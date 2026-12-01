@@ -85,6 +85,7 @@ import { composerDrafts, draftPersistence } from "../runtime/drafts";
 import { DRAFT_STRINGS } from "../runtime/draft_storage";
 import { DraftAttachmentCheckError } from "../runtime/draft_attachments";
 import { freshThreadState } from "../runtime/session_projection";
+import { COMPOSER_CONTROLS } from "../runtime/composer_strings";
 import { STRINGS } from "../runtime/strings";
 import { Composer } from "./Composer";
 
@@ -180,6 +181,68 @@ afterEach(() => {
   keys.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("only offers plain text entry and requires a person to submit a checked message", async () => {
+  const thread = conversation("checked-text");
+  thread.connectionId = "checked-connection";
+  thread.conversationAccess = {
+    kind: "zero-send",
+    receipt: {
+      accountVerified: true,
+      provider: "openai",
+      fileAccess: "read-only",
+      toolNetwork: false,
+      approval: "on-request",
+      model: "gpt-6-astra",
+      effort: "ultra",
+    },
+    shortText: { permit: "a".repeat(32) },
+  };
+  const key = `session:${thread.key}`;
+  const onSend = vi.fn().mockResolvedValue(undefined);
+  const props = {
+    thread,
+    imageEnabled: true,
+    onGoSettings: () => {},
+    onSend,
+    sendRequest: 0,
+  };
+  const view = mount(props);
+  const send = () =>
+    view
+      .render()
+      .find((node) => node.props["aria-label"] === STRINGS.composer.sendTitle)!;
+  composerDrafts.update(key, (draft) => ({
+    ...draft,
+    text: "/command",
+    attachments: [],
+  }));
+  expect(send().props.disabled).toBe(true);
+  composerDrafts.update(key, (draft) => ({
+    ...draft,
+    text: "Short question?",
+  }));
+  const labels = view.render().map((node) => node.props["aria-label"]);
+  expect(labels).not.toContain(STRINGS.composer.addTitle);
+  expect(labels).not.toContain(COMPOSER_CONTROLS.commandsTitle);
+  props.sendRequest++;
+  expect(send().props.disabled).toBe(false);
+  expect(onSend).not.toHaveBeenCalled();
+  view.send();
+  await vi.waitFor(() =>
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(
+      [{ type: "text", text: "Short question?" }],
+      expect.objectContaining({ text: "Short question?", attachments: [] }),
+    ),
+  );
+  delete thread.conversationAccess.shortText;
+  composerDrafts.update(key, (draft) => ({
+    ...draft,
+    text: "Another question?",
+  }));
+  expect(send().props.disabled).toBe(true);
+  expect(onSend).toHaveBeenCalledTimes(1);
 });
 
 it("an unmounted old attachment failure cannot release a remounted newer send or retain its already accepted text", async () => {

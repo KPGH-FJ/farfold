@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { composerDrafts } from "./drafts";
 import { appendToolOutput, COMMAND_OUTPUT_CAP } from "./artifacts";
 import {
+  currentModelImageInputBlock,
+  isKnownConfigUpdate,
+} from "./session_projection";
+import {
   applyConnectionLost,
   applyElicitation,
   applyTurnEnd,
@@ -255,6 +259,56 @@ describe("grouped select options", () => {
       { value: "x", name: "X", group: "Group 1" },
     ]);
   });
+});
+
+it("recognizes only finite image metadata on the current modern model", () => {
+  const thread = state();
+  const option = {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "m1",
+    options: [{ value: "m1", name: "M1" }],
+  };
+  const update = (configured: unknown) => ({
+    sessionUpdate: "config_option_update",
+    configOptions: [configured],
+  });
+  const meta = { farfoldImageInputBlocked: "settings_blocked" };
+  const blocked = { ...option, _meta: meta };
+  expect(isKnownConfigUpdate(update(blocked))).toBe(true);
+  applyUpdate(thread, update(blocked));
+  expect(currentModelImageInputBlock(thread)).toBe("settings_blocked");
+  thread.configCheck = {
+    status: "ready",
+    issues: [],
+    current: { model: "m2" },
+  };
+  expect(currentModelImageInputBlock(thread)).toBeNull();
+  thread.configCheck = {
+    status: "ready",
+    issues: [],
+    current: { model: "m1" },
+  };
+  expect(currentModelImageInputBlock(thread)).toBe("settings_blocked");
+  thread.configuring = true;
+  expect(currentModelImageInputBlock(thread)).toBeNull();
+  thread.configuring = false;
+  applyUpdate(thread, update({ ...blocked, currentValue: "unavailable" }));
+  expect(currentModelImageInputBlock(thread)).toBeNull();
+  for (const unknown of [
+    { ...option, _meta: { farfoldImageInputBlocked: "allow_images" } },
+    { ...option, _meta: { ...meta, otherExtension: true } },
+    { ...blocked, category: "thought_level" },
+  ]) {
+    expect(isKnownConfigUpdate(update(unknown))).toBe(false);
+    expect(
+      normalizeConfigOptions([unknown])[0].imageInputBlocked,
+    ).toBeUndefined();
+  }
+  applyUpdate(thread, update(option));
+  expect(currentModelImageInputBlock(thread)).toBeNull();
 });
 
 describe("round end / connection loss", () => {

@@ -60,6 +60,11 @@ vi.mock("../runtime/connection_account", () => ({
   useConnectionAccount: () => null,
 }));
 
+vi.mock("../runtime/connection_hold", async (original) => ({
+  ...(await original<typeof import("../runtime/connection_hold")>()),
+  usePreparationConnectionOwner: () => "fixture-preparation-owner",
+}));
+
 vi.mock("react", async (original) => {
   const actual = await original<typeof import("react")>();
   return {

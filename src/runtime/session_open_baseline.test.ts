@@ -113,6 +113,50 @@ function original(
   return state;
 }
 
+it("treats only this new draft's own starting title as a placeholder", () => {
+  const placeholder = {
+    kind: "draftTitlePlaceholder",
+    sessionId: header.sessionId,
+    connectionId: header.connectionId,
+    title: "Starting placeholder",
+  };
+  const openDraft = new OpeningBaseline({
+    agentId: input.agentId,
+    cwd: input.cwd,
+  });
+  openDraft.identify(header);
+  for (const event of [placeholder, title(placeholder.title)]) {
+    openDraft.observe(event);
+    applySessionEvent(openDraft.state, event, false);
+  }
+  const draft = openDraft.accept({ ...result, resumed: false }, null);
+  expect(draft.title).toBeNull();
+  expect(draft.metaDirty).toBe(false);
+  applySessionEvent(draft, title(placeholder.title), true);
+  expect(draft.title).toBeNull();
+  applySessionEvent(draft, title("Real title"), true);
+  expect(draft.title).toBe("Real title");
+
+  const otherDraft = new OpeningBaseline({
+    agentId: input.agentId,
+    cwd: input.cwd,
+  });
+  otherDraft.identify(header);
+  const wrongOwner = { ...placeholder, connectionId: "old-connection" };
+  otherDraft.observe(wrongOwner);
+  otherDraft.observe(title(placeholder.title));
+  expect(otherDraft.accept({ ...result, resumed: false }, null).title).toBe(
+    placeholder.title,
+  );
+  expect(staged([placeholder, title(placeholder.title)], result).title).toBe(
+    placeholder.title,
+  );
+  expect(
+    staged([placeholder, title(placeholder.title)], result, "Saved title")
+      .title,
+  ).toBe("Saved title");
+});
+
 it.each([
   [mode("work")],
   [mode("work"), options("model-a")],

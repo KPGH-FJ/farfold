@@ -165,6 +165,13 @@ it("repairs an old record with the explicit command and arguments while preservi
     envName: "LEGACY_KEY_NAME",
   });
   let nodes = await expanded();
+  for (const type of ["input", "textarea"]) {
+    expect(nodes.find((node) => node.type === type)?.props).toMatchObject({
+      autoCapitalize: "none",
+      autoCorrect: "off",
+      spellCheck: false,
+    });
+  }
   fill(nodes, "input", " /chosen/login-program ");
   fill(nodes, "textarea", "login\nargument with spaces\n\n--flag");
   nodes = render();

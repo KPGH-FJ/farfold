@@ -156,6 +156,11 @@ pub(super) struct Observed<T> {
     observation: Arc<Observation>,
     stream: usize,
 }
+impl<T> Observed<T> {
+    pub(super) fn private_startup_input(&mut self) -> &mut T {
+        &mut self.inner
+    }
+}
 pub(super) fn observe<W, R, E>(
     stdin: W,
     stdout: R,

@@ -44,6 +44,7 @@ import {
 } from "../runtime/sessions";
 import { draftPersistence, draftQueues } from "../runtime/drafts";
 import { STRINGS } from "../runtime/strings";
+import { ERROR_STRINGS } from "../runtime/error_strings";
 
 type Element = ReactElement<Record<string, unknown>>;
 function nodes(tree: ReactNode): Element[] {
@@ -121,6 +122,27 @@ it("does not present an acknowledgement action for a solely live unknown outcome
         node.props.children === STRINGS.thread.acknowledgeHistoricalOutcome,
     ),
   ).toBe(false);
+});
+
+it("keeps the unknown receipt when opening may continue the old work", () => {
+  const thread = freshThreadState("unsafe-open", "owned", "/owned", "native");
+  thread.historicalOutcomeUnknown = true;
+  vi.spyOn(threads, "thread").mockReturnValue(thread);
+  const acknowledgement = (state: ThreadState) =>
+    view(state).find(
+      (node) =>
+        node.props.children === STRINGS.thread.acknowledgeHistoricalOutcome,
+    );
+  const prior = acknowledgement(thread)!;
+  thread.reconnecting = true;
+  expect(acknowledgement(thread)).toBeUndefined();
+  (prior.props.onClick as () => void)();
+  expect(thread.historicalOutcomeUnknown).toBe(true);
+  thread.reconnecting = false;
+  thread.openError = ERROR_STRINGS.historyContinuationUnsafe;
+  expect(acknowledgement(thread)).toBeUndefined();
+  (prior.props.onClick as () => void)();
+  expect(thread.historicalOutcomeUnknown).toBe(true);
 });
 
 it("keeps an old rendered acknowledgement from dismissing the replacement view", () => {

@@ -28,6 +28,7 @@ pub(crate) mod browser_uds;
 mod codex_daily;
 mod cold_history_open;
 mod compaction_activity;
+pub(crate) mod copilot_sdk;
 pub mod delivery_flow;
 pub mod delivery_observation;
 mod dependency_environment;
@@ -60,6 +61,9 @@ pub mod original_config;
 mod original_config_backup;
 mod permission_effect;
 mod permission_guard;
+pub(crate) mod pi_sdk;
+#[cfg(all(test, target_os = "macos"))]
+mod pi_sdk_wire_tests;
 pub mod plugin_management;
 pub mod preparation;
 pub mod preparation_actions;
@@ -92,6 +96,7 @@ mod tool_activity;
 mod tool_media;
 pub(crate) mod transient_mcp;
 pub(crate) mod versions;
+pub(crate) mod vibe_auth;
 
 #[cfg(test)]
 mod regression_tests;

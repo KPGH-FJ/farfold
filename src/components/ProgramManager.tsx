@@ -6,6 +6,7 @@ import type { AgentCardModel, AgentsState } from "../runtime/agents";
 import { STRINGS } from "../runtime/strings";
 import { uiError } from "../runtime/ui_error";
 import { installProgressLabel } from "../runtime/program_progress";
+import { threads } from "../runtime/sessions";
 import { R5_PROGRAM_STRINGS as R } from "../runtime/r5_program_strings";
 import { ProgramChangeReview, type ProgramChange } from "./ProgramChangeReview";
 import { AGENT_REDESIGN as U } from "../runtime/agent_redesign_strings";
@@ -21,7 +22,11 @@ export interface Installation {
   selected: boolean;
   inUse: boolean;
   canUninstall: boolean;
+  sdkConversationScope?: "existingSettings" | "savedApi";
+  sdkConversations?: boolean;
+  sdkProgramCheck?: boolean;
 }
+type SdkProgramReport = { version: string; protocolSupported: boolean };
 export function useProgramInventory(
   card: AgentCardModel,
   busy: unknown,
@@ -109,6 +114,10 @@ export function ProgramManager({
   const [busy, setBusy] = useState<"check" | "remove" | "connect" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [sdkCheck, setSdkCheck] = useState<{
+    owner: string;
+    report: SdkProgramReport;
+  } | null>(null);
   const operationPending = useRef(false);
   const [change, setChange] = useState<ProgramChange | null>(null);
   const operationBusy = !!busy || !!agents.busy[card.id];
@@ -152,6 +161,9 @@ export function ProgramManager({
     items.find(
       (item) => item.selected && (item.programOnly || !card.programEnv),
     ) ?? items.find((item) => item.selected);
+  const sdkOwner = current?.sdkProgramCheck
+    ? JSON.stringify([card.id, current.id, current.path, current.version])
+    : null;
   const ready = card.status === "connected" || prerequisitesReady;
   const currentStatus =
     card.status === "connected"
@@ -232,6 +244,25 @@ export function ProgramManager({
               {item.managedRoot ? S.managed : R.external}
             </p>
           )}
+          {item.sdkConversations && (
+            <p className="program-row-description">
+              {item.sdkConversationScope === "savedApi"
+                ? R.sdkSavedApiSelected
+                : item.sdkConversationScope === "existingSettings"
+                  ? R.sdkSelected
+                  : R.sdkSelectionNeedsCheck}
+            </p>
+          )}
+          {item.sdkConversationScope === "savedApi" && (
+            <p className="program-row-description">{R.sdkSavedApiScope}</p>
+          )}
+          {item.sdkProgramCheck && sdkCheck && sdkCheck.owner === sdkOwner && (
+            <p className="program-row-description" role="status">
+              {sdkCheck.report.protocolSupported
+                ? R.sdkProgramReady(sdkCheck.report.version)
+                : R.sdkProgramUnsupported(sdkCheck.report.version)}
+            </p>
+          )}
           <details className="program-path">
             <summary>{R.installationDetails}</summary>
             {primary && (
@@ -276,6 +307,46 @@ export function ProgramManager({
               }
             >
               {S.select}
+            </button>
+          )}
+          {item.sdkProgramCheck && sdkOwner && (
+            <button
+              className="btn btn-ghost"
+              disabled={locked}
+              onClick={() => {
+                void act("check", async () => {
+                  setSdkCheck(null);
+                  const report = await invoke<SdkProgramReport>(
+                    "agent_sdk_program_check",
+                    { agentId: card.id, installationId: item.id },
+                  );
+                  setSdkCheck({ owner: sdkOwner, report });
+                });
+              }}
+            >
+              {R.sdkProgramCheck}
+            </button>
+          )}
+          {(item.sdkConversationScope || item.sdkConversations) && (
+            <button
+              className="btn btn-ghost"
+              disabled={locked}
+              onClick={() => {
+                void act("check", () =>
+                  threads.changeDraftRoute(card.id, () =>
+                    invoke<boolean | null>("agent_sdk_conversation_select", {
+                      agentId: card.id,
+                      installationId: item.sdkConversations ? null : item.id,
+                    }),
+                  ),
+                );
+              }}
+            >
+              {item.sdkConversations
+                ? R.sdkDisable
+                : item.sdkConversationScope === "savedApi"
+                  ? R.sdkSavedApiForNew
+                  : R.sdkForNew}
             </button>
           )}
           {item.managedRoot && item.canUninstall && (

@@ -642,3 +642,69 @@ it("does not start login if work appears before the draft close is acknowledged"
   expect(calls("auth_run")).toHaveLength(0);
   expect(threads.thread(f.key)).toBeDefined();
 });
+
+it.each(["complete", "cancel"] as const)(
+  "uses only the original browser attempt for %s",
+  async (outcome) => {
+    const target = { agentId: `browser-${outcome}`, cwd: "/original" };
+    const auth = deferred<{ kind: string; ptyId: null }>();
+    const original = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((command, args) =>
+      command === "auth_run" ? auth.promise : original(command, args),
+    );
+    const job = start(target, "agent");
+    const id = job.getSnapshot()!.attemptId;
+    await vi.waitFor(() => expect(calls("auth_run")).toHaveLength(1));
+    const channel = calls("auth_run")[0][1].onOutput;
+    await job.confirmBrowser(id);
+    channel.onmessage({ authStatus: "unknown" });
+    expect(job.getSnapshot()?.phase).toBe("unknown");
+    channel.onmessage({ authStage: "external-browser" });
+    expect(job.getSnapshot()).toMatchObject({
+      phase: "waiting",
+      browserStage: "waiting",
+    });
+    await job.confirmBrowser("different-attempt");
+    expect(calls("auth_confirm_browser")).toHaveLength(0);
+    if (outcome === "cancel") {
+      await job.cancel();
+      channel.onmessage({ authStage: "external-browser" });
+      await job.confirmBrowser(id);
+      expect(calls("auth_confirm_browser")).toHaveLength(0);
+      expect(calls("auth_cancel")).toEqual([
+        ["auth_cancel", { agentId: target.agentId, attemptId: id }],
+      ]);
+      auth.reject("AUTH_CANCELLED_BEFORE_COMPLETE");
+      await vi.waitFor(() =>
+        expect(job.getSnapshot()).toMatchObject({
+          phase: "cancelled",
+          browserCancelledBeforeComplete: true,
+          confirmedProtocolCancel: true,
+          operationConfirmed: false,
+        }),
+      );
+      expect(calls("auth_refresh")).toHaveLength(0);
+    } else {
+      await Promise.all([job.confirmBrowser(id), job.confirmBrowser(id)]);
+      channel.onmessage({ authStage: "external-browser" });
+      expect(calls("auth_confirm_browser")).toEqual([
+        ["auth_confirm_browser", { agentId: target.agentId, attemptId: id }],
+      ]);
+      expect(job.getSnapshot()).toMatchObject({
+        phase: "waiting",
+        browserStage: "confirming",
+        operationConfirmed: false,
+      });
+      expect(calls("auth_refresh")).toHaveLength(0);
+      auth.resolve({ kind: "agent", ptyId: null });
+      await vi.waitFor(() =>
+        expect(job.getSnapshot()).toMatchObject({
+          phase: "completed",
+          checked: true,
+          operationConfirmed: true,
+        }),
+      );
+      expect(calls("auth_refresh")).toEqual([["auth_refresh", target]]);
+    }
+  },
+);

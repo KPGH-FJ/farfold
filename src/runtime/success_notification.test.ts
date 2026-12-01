@@ -85,12 +85,22 @@ describe("actual live successful work eligibility", () => {
     {},
     { stopReason: "end_turn", error: "failure" },
     { stopReason: "end_turn", failure: { category: "service" } },
+    { stopReason: "end_turn", resultUnconfirmed: true },
   ])("never reports non-success official terminal %j", async (event) => {
     const f = fixture();
     f.reply();
     f.end(event);
     await tick();
     expect(f.notify).not.toHaveBeenCalled();
+    if (event.resultUnconfirmed) {
+      expect(f.s.items.at(-1)).toMatchObject({
+        kind: "settled",
+        status: "unknown",
+        replyReceived: false,
+      });
+      expect(f.s.historicalOutcomeUnknown).toBe(true);
+      expect(f.s.queuePaused).toBe("uncertain");
+    }
   });
   it("rejects history, empty endings and replay without a real local send owner", async () => {
     const f = fixture();

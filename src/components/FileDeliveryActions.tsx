@@ -7,7 +7,7 @@ import {
   type VerifiedFile,
 } from "../runtime/file_delivery";
 import { FILE_COPY_STRINGS as C } from "../runtime/file_copy_strings";
-import { copyFailureCode } from "../runtime/file_copy_types";
+import { copyStartFailureCode } from "../runtime/file_copy_types";
 import { fileCopyJobs } from "../runtime/file_copy_jobs";
 import { FileCopyJobsStatus } from "./FileCopyJobsStatus";
 import { TEXT_BLOCK_STRINGS as T } from "../runtime/text_block_strings";
@@ -173,8 +173,9 @@ export function FileDeliveryControls({
       try {
         await fileCopyJobs.begin(value, destination);
       } catch (error) {
-        if (copyFailureCode(error) !== "busy") throw error;
-        if (current(token)) setError(C.failures.busy);
+        const code = copyStartFailureCode(error);
+        if (code !== "busy" && code !== "destinationBusy") throw error;
+        if (current(token)) setError(C.failures[code]);
       }
     });
   };

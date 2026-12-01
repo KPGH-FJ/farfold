@@ -158,20 +158,32 @@ function capturePreservedNew(): PreservedNew {
     interrupted: draftPersistence.captureInteractionInterruption(),
   };
 }
+function ownsPreservedNew(ticket: PreservedNew) {
+  return (
+    !ticket.interrupted() &&
+    composerDrafts.read("new") === ticket.draft &&
+    composerDrafts.generation("new") === ticket.generation &&
+    JSON.stringify(choice) === ticket.selection
+  );
+}
+
 function assertPreservedNew(ticket: PreservedNew) {
-  if (
-    ticket.interrupted() ||
-    composerDrafts.read("new") !== ticket.draft ||
-    composerDrafts.generation("new") !== ticket.generation ||
-    JSON.stringify(choice) !== ticket.selection
-  )
-    throw new Error(REDESIGN.draftChanged);
+  if (!ownsPreservedNew(ticket)) throw new Error(REDESIGN.draftChanged);
   if (
     ticket.draft.sendPending ||
     ticket.draft.pendingConversation ||
     ticket.draft.attachments.some((a) => a.loading)
   )
     throw new Error(REDESIGN.pendingDraft);
+}
+
+function canMovePreparedDraft(draft: ComposerDraft) {
+  return (
+    !draft.sendPending &&
+    !draft.pendingConversation &&
+    !draft.queueEdit &&
+    !draft.attachments.some((item) => item.loading)
+  );
 }
 
 function stagePreservedNew(ticket: PreservedNew): boolean {
@@ -300,6 +312,15 @@ export const composerDrafts = {
   read(key: string): ComposerDraft {
     return values.get(key) ?? empty;
   },
+  /** Only the editor and choice that requested an asynchronous open may move. */
+  capturePreparedMove(): ((threadKey: string) => boolean) | null {
+    const ticket = capturePreservedNew();
+    if (ticket.interrupted() || !canMovePreparedDraft(ticket.draft))
+      return null;
+    return (threadKey) =>
+      ownsPreservedNew(ticket) &&
+      this.movePreparedToSession(threadKey, ticket.draft);
+  },
   /** Adopt only the current prepared input; never merge into another editor.
    * Both keys change in one save snapshot, and late imports lose the old key. */
   movePreparedToSession(threadKey: string, expected: ComposerDraft): boolean {
@@ -308,10 +329,7 @@ export const composerDrafts = {
       !threadKey ||
       this.read("new") !== expected ||
       values.has(destination) ||
-      expected.sendPending ||
-      expected.pendingConversation ||
-      expected.queueEdit ||
-      expected.attachments.some((item) => item.loading) ||
+      !canMovePreparedDraft(expected) ||
       draftPersistence.snapshot().interactionLocked
     )
       return false;

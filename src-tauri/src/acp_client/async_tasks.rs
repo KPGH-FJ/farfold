@@ -1,4 +1,4 @@
-//! Capability-negotiated AIR task control on the existing ACP connection.
+//! Control of officially reported tasks on their original connection.
 //! This is bounded live metadata, never a command executor or history ledger.
 use super::lifecycle::{ConnectionLife, WorkLease};
 use agent_client_protocol::{Agent, ConnectionTo, UntypedMessage};
@@ -6,8 +6,32 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
+mod grok;
+
 const LIMIT: usize = 512;
 pub(super) const STOP_METHOD: &str = "_session/async_task/stop";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Protocol {
+    #[default]
+    Unavailable,
+    Air,
+    Grok,
+}
+
+impl Protocol {
+    pub(super) fn from_initialize(agent_id: &str, handshake: &Value) -> Self {
+        if agent_id == "registry:grok-build"
+            && handshake.pointer("/_meta/grokShell") == Some(&Value::Bool(true))
+        {
+            Self::Grok
+        } else if supported(handshake) {
+            Self::Air
+        } else {
+            Self::Unavailable
+        }
+    }
+}
 
 pub(super) fn supported(handshake: &Value) -> bool {
     let Some(air) = handshake.pointer("/_meta/jetbrains/air") else {
@@ -61,7 +85,7 @@ pub(super) struct Completion {
 }
 
 pub(super) struct Tasks {
-    enabled: bool,
+    protocol: Protocol,
     connection: String,
     session: String,
     tasks: BTreeMap<String, Task>,
@@ -73,13 +97,13 @@ pub(super) struct Tasks {
 
 impl Tasks {
     pub(super) fn new(
-        enabled: bool,
+        protocol: Protocol,
         connection: String,
         session: String,
         life: Arc<ConnectionLife>,
     ) -> Self {
         Self {
-            enabled,
+            protocol,
             connection,
             session,
             tasks: BTreeMap::new(),
@@ -111,14 +135,16 @@ impl Tasks {
 
     pub(super) fn event(&self) -> Value {
         json!({"kind":"asyncTasks", "connectionId":self.connection, "sessionId":self.session,
-            "supported":self.enabled, "overflow":self.overflow || self.early.values().any(|value| value.state == "unknown"),
+            "supported":self.protocol != Protocol::Unavailable, "overflow":self.overflow || self.early.values().any(|value| value.state == "unknown"),
             "tasks":self.tasks.iter().map(|(id,t)| json!({"asyncTaskId":id,"name":t.name,
                 "taskType":t.task_type,"toolCallId":t.tool,"canStop":t.can_stop,
                 "state":t.state,"stopRequest":t.stop})).collect::<Vec<_>>()})
     }
 
     pub(super) fn observe(&mut self, params: &Value) -> Option<Value> {
-        if !self.enabled || params.get("sessionId").and_then(Value::as_str) != Some(&self.session) {
+        if self.protocol != Protocol::Air
+            || params.get("sessionId").and_then(Value::as_str) != Some(&self.session)
+        {
             return None;
         }
         let update = params.get("update")?;
@@ -135,45 +161,7 @@ impl Tasks {
                 None | Some(Value::Null) => None,
                 value => Some(text(value, 4096)?.to_owned()),
             };
-            if let Some(old) = self.tasks.get_mut(id) {
-                // A repeated ID cannot replace its original execution owner.
-                if old.name == name
-                    && old.task_type == task_type
-                    && old.tool == tool
-                    && old.can_stop == can_stop
-                {
-                    return None;
-                }
-                self.overflow = true;
-                old.can_stop = false;
-                if old.state == "running" {
-                    old.state = "unknown";
-                }
-            } else if self.tasks.len() + self.early.len() >= LIMIT && !self.early.contains_key(id) {
-                // Do not silently turn untracked reported work into idle.
-                self.overflow = true;
-            } else {
-                // A terminal may precede its announcement. Retain its original
-                // owner and never resurrect it as a controllable execution.
-                let early = self.early.remove(id);
-                let state = early.as_ref().map_or("running", |prior| prior.state);
-                if early.as_ref().is_some_and(|prior| prior.tool != tool) {
-                    self.overflow = true;
-                }
-                self.tasks.insert(
-                    id.to_owned(),
-                    Task {
-                        name: name.to_owned(),
-                        task_type: task_type.to_owned(),
-                        tool,
-                        can_stop: can_stop && early.is_none(),
-                        state,
-                        stop: "idle",
-                        deadline: None,
-                        reply: None,
-                    },
-                );
-            }
+            return self.announce(id, name, task_type, can_stop, tool);
         } else {
             if !self.tasks.contains_key(id) {
                 let tool = match update.get("toolCallId") {
@@ -222,6 +210,107 @@ impl Tasks {
         Some(self.event())
     }
 
+    fn announce(
+        &mut self,
+        id: &str,
+        name: &str,
+        task_type: &str,
+        can_stop: bool,
+        tool: Option<String>,
+    ) -> Option<Value> {
+        if let Some(old) = self.tasks.get_mut(id) {
+            // A repeated ID cannot replace its original execution owner.
+            if old.name == name
+                && old.task_type == task_type
+                && old.tool == tool
+                && old.can_stop == can_stop
+            {
+                return None;
+            }
+            self.overflow = true;
+            old.can_stop = false;
+            if old.state == "running" {
+                old.state = "unknown";
+            }
+        } else if self.tasks.len() + self.early.len() >= LIMIT && !self.early.contains_key(id) {
+            // Do not silently turn untracked reported work into idle.
+            self.overflow = true;
+        } else {
+            // A terminal may precede its announcement. Retain its original
+            // owner and never resurrect it as a controllable execution.
+            let early = self.early.remove(id);
+            let state = early.as_ref().map_or("running", |prior| prior.state);
+            if early.as_ref().is_some_and(|prior| prior.tool != tool) {
+                self.overflow = true;
+            }
+            self.tasks.insert(
+                id.to_owned(),
+                Task {
+                    name: name.to_owned(),
+                    task_type: task_type.to_owned(),
+                    tool,
+                    can_stop: can_stop && early.is_none(),
+                    state,
+                    stop: "idle",
+                    deadline: None,
+                    reply: None,
+                },
+            );
+        }
+        self.hold();
+        Some(self.event())
+    }
+
+    pub(super) fn observe_grok(
+        &mut self,
+        message: &UntypedMessage,
+        tools: &super::tool_activity::ToolActivity,
+    ) -> Option<Value> {
+        if self.protocol != Protocol::Grok {
+            return None;
+        }
+        match grok::update(message, &self.session)? {
+            grok::Update::Backgrounded(id)
+                if tools.owns_live_tool(id) && !self.tasks.contains_key(id) =>
+            {
+                self.announce(id, "后台命令", "shell", true, Some(id.to_owned()))
+            }
+            grok::Update::Completed { id, state } => {
+                if let Some(task) = self.tasks.get_mut(id) {
+                    if !matches!(task.state, "running" | "unknown") {
+                        return None;
+                    }
+                    task.state = state;
+                    if state == "unknown" {
+                        task.can_stop = false;
+                    }
+                } else if let Some(early) = self.early.get_mut(id) {
+                    if early.state != "unknown" || early.state == state {
+                        return None;
+                    }
+                    early.state = state;
+                } else if tools.owns_live_tool(id) {
+                    if self.tasks.len() + self.early.len() >= LIMIT {
+                        self.overflow = true;
+                    } else {
+                        self.early.insert(
+                            id.to_owned(),
+                            EarlyState {
+                                state,
+                                tool: Some(id.to_owned()),
+                            },
+                        );
+                    }
+                } else {
+                    return None;
+                }
+                self.hold();
+                Some(self.event())
+            }
+            _ => None,
+        }
+    }
+
     fn receipt(&self, id: &str, status: &str) -> Value {
         json!({"connectionId":self.connection,"sessionId":self.session,"asyncTaskId":id,"status":status})
     }
@@ -234,7 +323,7 @@ impl Tasks {
         reply: oneshot::Sender<Result<Value, String>>,
         completed: mpsc::UnboundedSender<Completion>,
     ) -> Value {
-        if !self.enabled
+        if self.protocol == Protocol::Unavailable
             || connection != self.connection
             || !self.tasks.get(id).is_some_and(|t| {
                 t.can_stop && t.state == "running" && matches!(t.stop, "idle" | "rejected")
@@ -243,10 +332,14 @@ impl Tasks {
             let _ = reply.send(Ok(self.receipt(id, "rejected")));
             return self.event();
         }
-        let request = UntypedMessage::new(
-            STOP_METHOD,
-            json!({"sessionId":self.session,"asyncTaskId":id}),
-        );
+        let request = if self.protocol == Protocol::Grok {
+            grok::stop(&self.session, id)
+        } else {
+            UntypedMessage::new(
+                STOP_METHOD,
+                json!({"sessionId":self.session,"asyncTaskId":id}),
+            )
+        };
         let task_id = id.to_owned();
         let sent = request.and_then(|request| {
             cx.send_request_to(Agent, request)
@@ -268,16 +361,20 @@ impl Tasks {
     }
 
     pub(super) fn complete(&mut self, completion: Completion) -> Option<Value> {
-        let status = match completion
-            .result
-            .ok()
-            .as_ref()
-            .and_then(|v| v.get("stopped"))
-            .and_then(Value::as_bool)
-        {
-            Some(true) => "accepted",
-            Some(false) => "rejected",
-            None => "unknown",
+        let status = if self.protocol == Protocol::Grok {
+            grok::stop_status(&completion.task_id, completion.result.as_ref().ok())
+        } else {
+            match completion
+                .result
+                .as_ref()
+                .ok()
+                .and_then(|value| value.get("stopped"))
+                .and_then(Value::as_bool)
+            {
+                Some(true) => "accepted",
+                Some(false) => "rejected",
+                None => "unknown",
+            }
         };
         let receipt = self.receipt(&completion.task_id, status);
         let task = self.tasks.get_mut(&completion.task_id)?;

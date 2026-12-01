@@ -131,7 +131,16 @@ export class OpeningBaseline {
       revision: configurationPauseRevision(this.state),
       configuration: kind === "configCheck",
     };
-    if (kind === "configOptions") {
+    if (
+      kind === "draftTitlePlaceholder" &&
+      !this.input.nativeSessionId &&
+      e.sessionId === this.identity.sessionId &&
+      e.connectionId === this.identity.connectionId &&
+      typeof e.title === "string" &&
+      e.title.trim()
+    ) {
+      this.state.draftTitlePlaceholder = e.title;
+    } else if (kind === "configOptions") {
       const options = normalizeConfigOptions(e.options);
       const modern = e.modern !== false;
       this.lastOptions = { options, modern };
@@ -175,6 +184,7 @@ export class OpeningBaseline {
         update?.sessionUpdate === "session_info_update" &&
         this.firstTitle === undefined &&
         typeof update.title === "string" &&
+        update.title !== this.state.draftTitlePlaceholder &&
         update.title.trim()
       )
         this.firstTitle = update.title;

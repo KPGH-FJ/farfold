@@ -336,6 +336,8 @@ it.each([
       (
         button(afterOpen, R.checkOfficialSettings)!.props.onClick as () => void
       )();
+    if (scenario !== "focus-before-acknowledgement")
+      foreground.dispatchEvent(new Event("blur"));
     foreground.dispatchEvent(new Event("focus"));
     foreground.dispatchEvent(new Event("focus"));
     if (scenario === "busy-then-enabled" || scenario === "busy-then-changed") {
@@ -348,7 +350,6 @@ it.each([
       scenario === "returned" ||
       scenario === "manual" ||
       scenario === "return-before-acknowledgement" ||
-      scenario === "focus-before-acknowledgement" ||
       scenario === "busy-then-enabled"
     ) {
       expect(h.recheck).toHaveBeenCalledExactlyOnceWith(
@@ -1289,6 +1290,57 @@ it("asks for a fresh choice when the declaration changes during silent connect",
     ),
   ).toBe(true);
 });
+
+it.each([false, true])(
+  "waits for a fresh click when the same login method changes, render before callback: %s",
+  async (renderFresh) => {
+    props.onConnect = vi.fn(async () => {});
+    props.onInfoChange = (info) => {
+      if (renderFresh && info?.executionReady) render(false);
+    };
+    h.methods.mockResolvedValue({ ...response(), executionReady: false });
+    const nodes = await settled();
+    h.methods.mockResolvedValue({
+      methods: [
+        {
+          ...response().methods[0],
+          name: "Fresh method",
+          completion: "return_and_verify",
+        },
+      ],
+      canLogout: false,
+      executionReady: true,
+    });
+    (
+      button(nodes, R.accountContinue("Original method"))!.props
+        .onClick as () => void
+    )();
+    for (let round = 0; round < 6; round++) await Promise.resolve();
+    const updated = await settled();
+    expect(h.begin).not.toHaveBeenCalled();
+    expect(
+      updated.some(
+        (node) =>
+          node.props.role === "alert" &&
+          Children.toArray(node.props.children as ReactNode).includes(
+            R.methodsChanged,
+          ),
+      ),
+    ).toBe(true);
+    (
+      button(updated, R.accountContinue("Fresh method"))!.props
+        .onClick as () => void
+    )();
+    expect(h.begin).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: expect.objectContaining({
+          id: "method",
+          completion: "return_and_verify",
+        }),
+      }),
+    );
+  },
+);
 
 it("shows a thrown connection failure and keeps the action retryable", async () => {
   props.onConnect = vi.fn(async () => {

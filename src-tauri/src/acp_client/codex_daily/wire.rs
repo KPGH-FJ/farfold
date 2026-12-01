@@ -11,9 +11,15 @@ use std::{
     io,
     marker::PhantomData,
     path::{Component, Path, PathBuf},
+    time::Instant,
 };
 
 const PROVIDER: &str = "openai";
+
+#[path = "wire_text.rs"]
+mod text;
+use text::TextTurn;
+pub(super) use text::{TextReplay, valid_text};
 
 #[derive(Deserialize)]
 struct Header<'a> {
@@ -30,6 +36,63 @@ struct Header<'a> {
 #[derive(Deserialize)]
 struct RpcError {
     code: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ErrorNotice {
+    thread_id: String,
+    turn_id: String,
+    will_retry: bool,
+    #[serde(deserialize_with = "object")]
+    error: TurnError,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnError {
+    codex_error_info: Option<Value>,
+}
+
+type ErrorDiagnostic = (&'static str, Option<u16>, bool);
+
+impl ErrorNotice {
+    fn diagnostic(&self) -> ErrorDiagnostic {
+        let (name, status) = match self.error.codex_error_info.as_ref() {
+            Some(Value::String(code)) => (
+                match code.as_str() {
+                    "unauthorized" => "unauthorized",
+                    "badRequest" => "bad_request",
+                    "rateLimitExceeded" => "rate_limit",
+                    "usageLimitExceeded" => "usage_limit",
+                    "modelNotFound" => "model_not_found",
+                    "serverOverloaded" => "server_overloaded",
+                    "internalServerError" => "internal_server_error",
+                    "sandboxError" => "sandbox_error",
+                    _ => "unknown",
+                },
+                None,
+            ),
+            Some(Value::Object(code)) if code.len() == 1 => {
+                let (key, detail) = code.iter().next().expect("one error variant");
+                let name = match key.as_str() {
+                    "httpConnectionFailed" => "http_connection_failed",
+                    "responseStreamConnectionFailed" => "stream_connection_failed",
+                    "responseStreamDisconnected" => "stream_disconnected",
+                    "responseTooManyFailedAttempts" => "stream_attempts_exhausted",
+                    _ => "unknown",
+                };
+                let status = (name != "unknown")
+                    .then(|| detail.get("httpStatusCode")?.as_u64())
+                    .flatten()
+                    .filter(|code| (100..=599).contains(code))
+                    .map(|code| code as u16);
+                (name, status)
+            }
+            _ => ("unknown", None),
+        };
+        (name, status, self.will_retry)
+    }
 }
 
 #[derive(Deserialize)]
@@ -114,6 +177,15 @@ struct Account {
 #[serde(rename_all = "camelCase")]
 struct Workspace {
     account_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AccountUpdate {
+    auth_mode: String,
+    reason: String,
+    #[serde(rename = "planType")]
+    _plan_type: Option<String>,
 }
 
 impl Accounts {
@@ -206,12 +278,29 @@ struct ThreadMetadata {
 struct Settings {
     model: String,
     model_provider: String,
+    #[serde(alias = "effort")]
     reasoning_effort: String,
     approval_policy: String,
     approvals_reviewer: String,
     cwd: String,
-    #[serde(deserialize_with = "object")]
+    #[serde(alias = "sandboxPolicy", deserialize_with = "object")]
     sandbox: Sandbox,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsChanged {
+    thread_id: String,
+    #[serde(deserialize_with = "object")]
+    thread_settings: TextSettings,
+}
+
+#[derive(Deserialize)]
+struct TextSettings {
+    // The short-text request explicitly disables all execution environments.
+    environments: [IgnoredAny; 0],
+    #[serde(flatten)]
+    settings: Settings,
 }
 
 #[derive(Deserialize)]
@@ -253,6 +342,8 @@ struct ThreadStatus {
 struct Status {
     #[serde(rename = "type")]
     kind: String,
+    #[serde(rename = "activeFlags")]
+    active_flags: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -320,14 +411,23 @@ enum Operation {
     Resume {
         account_sha256: String,
     },
+    ResumeText {
+        account_sha256: String,
+        turn_id: String,
+    },
+    ShortText {
+        account_sha256: String,
+        turn: Box<TextTurn>,
+    },
 }
 
 impl Operation {
     fn expected_account(&self) -> Option<&str> {
         match self {
-            Self::Start { account_sha256, .. } | Self::Resume { account_sha256 } => {
-                Some(account_sha256)
-            }
+            Self::Start { account_sha256, .. }
+            | Self::Resume { account_sha256 }
+            | Self::ResumeText { account_sha256, .. }
+            | Self::ShortText { account_sha256, .. } => Some(account_sha256),
             Self::Account => None,
         }
     }
@@ -340,7 +440,10 @@ enum Step {
     Open,
     Persist,
     ReadPersisted,
+    ReadTextHistory,
     VerifyAccount,
+    SendText,
+    VerifyTextAccount,
     Done,
 }
 
@@ -352,6 +455,13 @@ pub(super) struct Receipt {
     pub(super) effort: String,
     pub(super) provider: &'static str,
     pub(super) path: Option<PathBuf>,
+    pub(super) replay: Option<TextReplay>,
+}
+
+pub(super) struct TextReceipt {
+    pub(super) session: Receipt,
+    pub(super) turn_id: String,
+    pub(super) text: String,
 }
 
 pub(super) struct Exchange {
@@ -364,11 +474,35 @@ pub(super) struct Exchange {
     thread_id: Option<String>,
     path: Option<PathBuf>,
     account: Option<AccountIdentity>,
+    replay: Option<TextReplay>,
     pending: Vec<u8>,
     written: usize,
+    failed_frame: Option<&'static str>,
+    failed_error_notice: Option<ErrorDiagnostic>,
+    first_error_notice_at: Option<Instant>,
+    process_termination_started_at: Option<Instant>,
 }
 
 impl Exchange {
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn failed_frame(&self) -> Option<&'static str> {
+        self.failed_frame
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn failed_error_notice(&self) -> Option<ErrorDiagnostic> {
+        self.failed_error_notice
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn first_error_notice_at(&self) -> Option<Instant> {
+        self.first_error_notice_at
+    }
+
+    pub(super) fn process_termination_started_at(&self) -> Option<Instant> {
+        self.process_termination_started_at
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn stage(&self) -> &'static str {
         match self.step {
@@ -377,7 +511,10 @@ impl Exchange {
             Step::Open => "open",
             Step::Persist => "name",
             Step::ReadPersisted => "read",
+            Step::ReadTextHistory => "read_text_history",
             Step::VerifyAccount => "verify_account",
+            Step::SendText => "text_turn",
+            Step::VerifyTextAccount => "verify_text_account",
             Step::Done => "close",
         }
     }
@@ -417,22 +554,87 @@ impl Exchange {
         expected_account_sha256: &str,
         history_root: &Path,
     ) -> Result<Self> {
+        Self::resume_operation(
+            cwd,
+            model,
+            effort,
+            id,
+            expected_account_sha256,
+            history_root,
+            Operation::Resume {
+                account_sha256: expected_account_sha256.into(),
+            },
+        )
+    }
+
+    pub(super) fn resume_text(
+        cwd: &str,
+        model: &str,
+        effort: &str,
+        id: &str,
+        expected_account_sha256: &str,
+        history_root: &Path,
+        expected_turn_id: &str,
+    ) -> Result<Self> {
+        if !valid_thread_id(expected_turn_id) {
+            return Err(Code::InvalidRequest.into());
+        }
+        Self::resume_operation(
+            cwd,
+            model,
+            effort,
+            id,
+            expected_account_sha256,
+            history_root,
+            Operation::ResumeText {
+                account_sha256: expected_account_sha256.into(),
+                turn_id: expected_turn_id.into(),
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn short_text(
+        cwd: &str,
+        model: &str,
+        effort: &str,
+        id: &str,
+        expected_account_sha256: &str,
+        history_root: &Path,
+        input: &str,
+        approve: impl FnOnce(&Receipt) -> Result<()> + Send + 'static,
+    ) -> Result<Self> {
+        let turn = Box::new(TextTurn::new(input, approve)?);
+        Self::resume_operation(
+            cwd,
+            model,
+            effort,
+            id,
+            expected_account_sha256,
+            history_root,
+            Operation::ShortText {
+                account_sha256: expected_account_sha256.into(),
+                turn,
+            },
+        )
+    }
+
+    fn resume_operation(
+        cwd: &str,
+        model: &str,
+        effort: &str,
+        id: &str,
+        expected_account_sha256: &str,
+        history_root: &Path,
+        operation: Operation,
+    ) -> Result<Self> {
         if !valid_thread_id(id)
             || expected_account_sha256.len() != 64
             || !expected_account_sha256.bytes().all(lower_hex)
         {
             return Err(Code::InvalidRequest.into());
         }
-        Self::new(
-            Operation::Resume {
-                account_sha256: expected_account_sha256.into(),
-            },
-            Some(id.into()),
-            cwd,
-            model,
-            effort,
-            history_root,
-        )
+        Self::new(operation, Some(id.into()), cwd, model, effort, history_root)
     }
 
     fn new(
@@ -463,8 +665,13 @@ impl Exchange {
             thread_id,
             path: None,
             account: None,
+            replay: None,
             pending: vec![],
             written: 0,
+            failed_frame: None,
+            failed_error_notice: None,
+            first_error_notice_at: None,
+            process_termination_started_at: None,
         };
         exchange.call(Step::Initialize, "initialize", json!({
             "clientInfo":{"name":"farfold_codex_daily","title":"Farfold","version":env!("CARGO_PKG_VERSION")},
@@ -504,7 +711,9 @@ impl Exchange {
                     "config":{"model_reasoning_effort":self.effort,"web_search":"disabled"},
                 }),
             ),
-            Operation::Resume { .. } => self.call(
+            Operation::Resume { .. }
+            | Operation::ResumeText { .. }
+            | Operation::ShortText { .. } => self.call(
                 Step::Open,
                 "thread/resume",
                 // An unsent thread's saved metadata can contain no reasoning
@@ -587,7 +796,7 @@ impl Exchange {
     }
 
     fn accept_open(&mut self, result: ThreadResult) -> Result<()> {
-        let resumed = matches!(self.operation, Operation::Resume { .. });
+        let resumed = !matches!(self.operation, Operation::Start { .. });
         self.thread(result.thread, resumed)?;
         if result
             .runtime_workspace_roots
@@ -603,7 +812,14 @@ impl Exchange {
                 "thread/name/set",
                 json!({"threadId":self.thread_id,"name":title}),
             ),
-            _ => self.read_account(Step::VerifyAccount),
+            Operation::Resume { .. }
+            | Operation::ResumeText { .. }
+            | Operation::ShortText { .. } => self.call(
+                Step::ReadTextHistory,
+                "thread/turns/list",
+                json!({"threadId":self.thread_id,"limit":2,"itemsView":"full"}),
+            ),
+            Operation::Account => Err(Code::InvalidRequest.into()),
         }
     }
 
@@ -617,13 +833,46 @@ impl Exchange {
                 _ => Err(Code::InvalidOutput.into()),
             };
         }
+        if matches!(
+            method,
+            "turn/started"
+                | "turn/completed"
+                | "item/started"
+                | "item/completed"
+                | "item/agentMessage/delta"
+                | "item/reasoning/summaryTextDelta"
+                | "item/reasoning/summaryPartAdded"
+                | "item/reasoning/textDelta"
+                | "thread/tokenUsage/updated"
+                | "turn/moderationMetadata"
+                | "model/safetyBuffering/updated"
+                | "thread/readState/changed"
+        ) {
+            return self.text_notification(method, line);
+        }
         match method {
             "thread/started" if self.step == Step::Open || self.thread_id.is_some() => {
                 self.thread(read::<Event<ThreadMetadata>>(line)?.params.thread, false)
             }
+            "thread/settings/updated" if self.may_have_dispatched() => {
+                let event = read::<Event<SettingsChanged>>(line)?.params;
+                self.bind_thread(&event.thread_id)?;
+                let TextSettings {
+                    environments: [],
+                    settings,
+                } = event.thread_settings;
+                self.settings(&settings)
+            }
             "thread/status/changed" => {
                 let event = read::<Event<ThreadStatus>>(line)?.params;
-                if !matches!(event.status.kind.as_str(), "idle" | "notLoaded") {
+                let idle = matches!(event.status.kind.as_str(), "idle" | "notLoaded");
+                let active_without_tools = event.status.kind == "active"
+                    && self.may_have_dispatched()
+                    && event
+                        .status
+                        .active_flags
+                        .is_some_and(|flags| flags.is_empty());
+                if !(idle || active_without_tools) {
                     return Err(Code::InvalidOutput.into());
                 }
                 self.bind_thread(&event.thread_id)
@@ -649,15 +898,116 @@ impl Exchange {
                 }
                 Ok(())
             }
+            "account/updated"
+                if matches!(self.step, Step::SendText | Step::VerifyTextAccount)
+                    && self.may_have_dispatched()
+                    && (self.step != Step::SendText || self.written == self.pending.len()) =>
+            {
+                let event = read::<Event<AccountUpdate>>(line)?.params;
+                // Codex targets this initial discovery notification to the
+                // same authenticated owner. It grants no authority to send
+                // or finish; the final account read still must match.
+                if event.auth_mode == "chatgpt" && event.reason == "workspaceRoutingReady" {
+                    Ok(())
+                } else {
+                    Err(Code::InvalidOutput.into())
+                }
+            }
+            "account/rateLimits/updated" if self.may_have_dispatched() => Ok(()),
             _ => Err(Code::InvalidOutput.into()),
         }
     }
 
+    pub(super) fn may_have_dispatched(&self) -> bool {
+        matches!(&self.operation, Operation::ShortText { turn, .. } if turn.attempted())
+    }
+
+    fn text_notification(&mut self, method: &str, line: &[u8]) -> Result<()> {
+        let expected_thread = self.thread_id.as_deref().ok_or(Code::InvalidOutput)?;
+        if let Operation::ResumeText { turn_id, .. } = &self.operation
+            && method == "thread/tokenUsage/updated"
+        {
+            return text::verify_turn_usage(line, expected_thread, turn_id);
+        }
+        let Operation::ShortText { turn, .. } = &mut self.operation else {
+            return Err(Code::InvalidOutput.into());
+        };
+        if !turn.attempted() || (self.step == Step::SendText && self.written != self.pending.len())
+        {
+            return Err(Code::InvalidOutput.into());
+        }
+        turn.notification(method, expected_thread, &self.model, line)?;
+        self.verify_after_turn()
+    }
+
+    fn verify_after_turn(&mut self) -> Result<()> {
+        if self.step == Step::SendText
+            && matches!(&self.operation, Operation::ShortText { turn, .. } if turn.completed())
+        {
+            self.read_account(Step::VerifyTextAccount)?;
+        }
+        Ok(())
+    }
+
     fn frame(&mut self, line: &[u8]) -> Result<()> {
+        self.failed_frame = Some("malformed");
+        self.failed_error_notice = None;
         if !line.trim_ascii_start().starts_with(b"{") || !output::bounded_depth(line) {
             return Err(Code::InvalidOutput.into());
         }
         let header: Header<'_> = read(line)?;
+        self.failed_frame = Some(match header.method {
+            Some(_) if header.id.is_some() => "server_request",
+            Some("error") => {
+                if header.result.is_none()
+                    && header.error.is_none()
+                    && let Operation::ShortText { turn, .. } = &self.operation
+                    && turn.attempted()
+                    && let Ok(event) = read::<Event<ErrorNotice>>(line)
+                    && self.thread_id.as_deref() == Some(event.params.thread_id.as_str())
+                    && turn.matches_turn_for_diagnostics(&event.params.turn_id)
+                {
+                    // Capture ordering before fail-closed process teardown can
+                    // itself cause sockets to close.
+                    self.first_error_notice_at.get_or_insert_with(Instant::now);
+                    self.failed_error_notice = Some(event.params.diagnostic());
+                }
+                "app_server_error_notice"
+            }
+            Some("thread/settings/updated") => "thread_settings",
+            Some("thread/status/changed") => "thread_status",
+            Some("thread/readState/changed") => "thread_read_state",
+            Some("thread/tokenUsage/updated") => "thread_token_usage",
+            Some("turn/started" | "turn/completed") => "turn_event",
+            Some("turn/moderationMetadata") => "turn_moderation_metadata",
+            Some("item/started" | "item/completed") => "item_event",
+            Some("item/agentMessage/delta") => "agent_message_delta",
+            Some("item/reasoning/summaryTextDelta") => "reasoning_summary_text_delta",
+            Some("item/reasoning/summaryPartAdded") => "reasoning_summary_part_added",
+            Some("item/reasoning/textDelta") => "reasoning_text_delta",
+            Some("model/rerouted") => "model_rerouted",
+            Some("model/verification") => "model_verification",
+            Some("model/safetyBuffering/updated") => "model_safety_buffering",
+            Some("modelProvider/authRecoveryStarted") => "provider_auth_recovery_started",
+            Some("modelProvider/authRecoveryCompleted") => "provider_auth_recovery_completed",
+            Some("account/updated") => "account_updated",
+            Some("account/rateLimits/updated") => "account_rate_limits",
+            Some("warning") => "warning_notice",
+            Some("guardianWarning") => "guardian_warning_notice",
+            Some("deprecationNotice") => "deprecation_notice",
+            Some("mcpServer/startupStatus/updated") => "tool_startup_status",
+            Some("rawResponseItem/completed") => "raw_response_item_completed",
+            Some("rawResponse/completed") => "raw_response_completed",
+            Some(_) => "notification",
+            None if header.error.is_some() => "rpc_error",
+            None => "rpc_reply",
+        });
+        self.accept_frame(header, line)?;
+        self.failed_frame = None;
+        Ok(())
+    }
+
+    fn accept_frame(&mut self, header: Header<'_>, line: &[u8]) -> Result<()> {
         if let Some(method) = header.method {
             if header.id.is_some() || header.result.is_some() || header.error.is_some() {
                 return Err(Code::InvalidOutput.into());
@@ -684,6 +1034,7 @@ impl Exchange {
         if header.result.is_none() {
             return Err(Code::InvalidOutput.into());
         }
+        self.pending.fill(0);
         self.pending.clear();
         self.written = 0;
         match self.step {
@@ -724,30 +1075,88 @@ impl Exchange {
                 self.thread(read::<Reply<ThreadMetadata>>(line)?.result.thread, true)?;
                 self.read_account(Step::VerifyAccount)
             }
-            Step::VerifyAccount => {
+            Step::ReadTextHistory => {
+                let expected = match &self.operation {
+                    Operation::ResumeText { turn_id, .. } => Some(turn_id.as_str()),
+                    Operation::Resume { .. } | Operation::ShortText { .. } => None,
+                    _ => return Err(Code::InvalidOutput.into()),
+                };
+                self.replay = text::read_history(line, expected)?;
+                self.read_account(Step::VerifyAccount)
+            }
+            Step::VerifyAccount | Step::VerifyTextAccount => {
                 let account = read::<Reply<Accounts>>(line)?.result.identity()?;
                 if self.account.as_ref() != Some(&account) {
                     return Err(Code::SelectionChanged.into());
                 }
+                if self.step == Step::VerifyAccount
+                    && matches!(self.operation, Operation::ShortText { .. })
+                {
+                    let receipt = self.receipt()?;
+                    let Operation::ShortText { turn, .. } = &mut self.operation else {
+                        unreachable!()
+                    };
+                    let params = turn.approve(&receipt)?;
+                    return self.call(Step::SendText, "turn/start", params);
+                }
                 self.step = Step::Done;
                 Ok(())
+            }
+            Step::SendText => {
+                let Operation::ShortText { turn, .. } = &mut self.operation else {
+                    return Err(Code::InvalidOutput.into());
+                };
+                turn.acknowledge(line)?;
+                self.verify_after_turn()
             }
             _ => Err(Code::InvalidOutput.into()),
         }
     }
 
-    pub(super) fn finish(self, bytes: &[u8]) -> Result<Receipt> {
-        if !self.complete(bytes) || matches!(self.operation, Operation::Account) {
+    pub(super) fn finish(mut self, bytes: &[u8]) -> Result<Receipt> {
+        if !self.complete(bytes)
+            || matches!(
+                self.operation,
+                Operation::Account | Operation::ShortText { .. }
+            )
+        {
             return Err(Code::InvalidOutput.into());
         }
+        let mut receipt = self.receipt()?;
+        receipt.replay = self.replay.take();
+        Ok(receipt)
+    }
+
+    fn receipt(&self) -> Result<Receipt> {
         Ok(Receipt {
-            thread_id: self.thread_id.ok_or(Code::InvalidOutput)?,
-            account_sha256: self.account.ok_or(Code::InvalidOutput)?.fingerprint(),
-            cwd: self.cwd,
-            model: self.model,
-            effort: self.effort,
+            thread_id: self.thread_id.clone().ok_or(Code::InvalidOutput)?,
+            account_sha256: self
+                .account
+                .as_ref()
+                .ok_or(Code::InvalidOutput)?
+                .fingerprint(),
+            cwd: self.cwd.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
             provider: PROVIDER,
-            path: self.path,
+            path: self.path.clone(),
+            replay: None,
+        })
+    }
+
+    pub(super) fn finish_turn(self, bytes: &[u8]) -> Result<TextReceipt> {
+        if !self.complete(bytes) {
+            return Err(Code::InvalidOutput.into());
+        }
+        let session = self.receipt()?;
+        let Operation::ShortText { turn, .. } = self.operation else {
+            return Err(Code::InvalidOutput.into());
+        };
+        let (turn_id, text) = turn.finish()?;
+        Ok(TextReceipt {
+            session,
+            turn_id,
+            text,
         })
     }
 
@@ -772,6 +1181,11 @@ impl FixedExchange for Exchange {
             Ok(0) => Err(Code::QueryFailed.into()),
             Ok(written) => {
                 self.written += written;
+                if self.step == Step::SendText
+                    && let Operation::ShortText { turn, .. } = &mut self.operation
+                {
+                    turn.record_write();
+                }
                 Ok(())
             }
             Err(error)
@@ -801,6 +1215,13 @@ impl FixedExchange for Exchange {
 
     fn done(&self) -> bool {
         self.step == Step::Done
+    }
+
+    fn process_termination_started(&mut self) {
+        if matches!(self.operation, Operation::ShortText { .. }) {
+            self.process_termination_started_at
+                .get_or_insert_with(Instant::now);
+        }
     }
 }
 

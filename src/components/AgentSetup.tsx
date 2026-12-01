@@ -79,46 +79,29 @@ import { AgentOfficialReadOnlyCheck } from "./AgentOfficialReadOnlyCheck";
 import { WORKSPACE_STRINGS } from "../runtime/workspace_strings";
 import { PREPARATION_ACTION_STRINGS as C } from "../runtime/preparation_action_strings";
 import { agentStatus } from "../runtime/agent_status";
-import { setupStorage } from "../runtime/setup_storage";
-import type { InstallationInput } from "../runtime/installation_input";
+import {
+  setupStorage,
+  type AgentSetupProgress,
+  type AgentSetupSelection,
+} from "../runtime/setup_storage";
 import { useInstallationReview } from "./AgentInstallOptions";
 import "../agent-setup-presentation.css";
 import "../agent-redesign.css";
 import { AgentSetupExitReview } from "./AgentSetupExitReview";
+import {
+  abandonPreparationConnection,
+  usePreparationConnectionOwner,
+} from "../runtime/connection_hold";
 import { AgentSelectionReview } from "./AgentSelectionReview";
+import type { PreparationCloseReason } from "./useAuthCancelReturn";
 import { sameConfigurationSnapshot } from "../runtime/config_check";
 
-export interface AgentSetupSelection {
-  service: ServiceChoice | null;
-  config: Record<string, unknown>;
-}
+export {
+  initialAgentSetupProgress,
+  type AgentSetupProgress,
+  type AgentSetupSelection,
+} from "../runtime/setup_storage";
 const EMPTY_SELECTION: AgentSetupSelection = { service: null, config: {} };
-
-type AccessChoice = "existing" | "login" | "api";
-export interface AgentSetupProgress {
-  step: number;
-  choice: AccessChoice;
-  accessStage?: "method" | "account" | "api";
-  selection?: AgentSetupSelection;
-  authMethodId?: string;
-  preparationActionId?: string;
-  installationInput?: InstallationInput;
-  /** A rejected persisted installation field must not become implicit omission. */
-  installationInputInvalid?: boolean;
-}
-export const initialAgentSetupProgress = (
-  selection?: AgentSetupSelection,
-  connected = false,
-): AgentSetupProgress => ({
-  step: !connected
-    ? 0
-    : selection?.service || Object.keys(selection?.config ?? {}).length
-      ? 2
-      : 1,
-  choice: selection?.service ? "api" : "existing",
-  accessStage: selection?.service ? "api" : "method",
-  selection,
-});
 
 export function AgentSetup({
   card,
@@ -150,7 +133,7 @@ export function AgentSetup({
   locationLabel?: string;
   card: AgentCardModel;
   agents: AgentsState;
-  onClose: () => void;
+  onClose: (reason?: PreparationCloseReason) => void;
   onStart: (
     agentId: string,
     selection?: AgentSetupSelection,
@@ -168,6 +151,9 @@ export function AgentSetup({
   ) => Promise<boolean>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const preparationOwner = usePreparationConnectionOwner(
+    active ? card.id : null,
+  );
   const { controller, state: test } = usePreparation(
     card.id,
     draftReview,
@@ -191,7 +177,7 @@ export function AgentSetup({
   const [confirmExit, setConfirmExit] = useState(false);
   const installation = useInstallationReview(setupProgress, onProgress);
   const setChoice = (
-    value: AccessChoice,
+    value: AgentSetupProgress["choice"],
     authMethodId?: string,
     preparationActionId?: string,
   ) => {
@@ -669,11 +655,13 @@ export function AgentSetup({
         cwd ??
         (await invoke<string>("app_default_working_directory"));
       if (reconnect) await agents.reconnect(card, target);
-      else {
-        if (needsProgramInstall && installInput)
-          await agents.connect(card, target, installInput ?? undefined);
-        else await agents.connect(card, target);
-      }
+      else
+        await agents.connect(
+          card,
+          target,
+          installInput ?? undefined,
+          preparationOwner,
+        );
     } catch (reason) {
       setError(uiError(reason, S.defaultDirectoryError));
       throw reason;
@@ -989,6 +977,7 @@ export function AgentSetup({
             )}
             {(conversation ? authJob || authBusy || connected : true) && (
               <AgentAuthSection
+                onConfirmedAuthCancel={() => onClose("confirmed-auth-cancel")}
                 connection={
                   conversation
                     ? undefined
@@ -1091,7 +1080,14 @@ export function AgentSetup({
                     entryCwd ??
                     cwd ??
                     (await invoke<string>("app_default_working_directory"));
-                  if (!(await agents.connect(card, target)))
+                  if (
+                    !(await agents.connect(
+                      card,
+                      target,
+                      undefined,
+                      preparationOwner,
+                    ))
+                  )
                     throw new Error(
                       agents.errors[card.id] ??
                         STRINGS.agents.errors.connectFailed,
@@ -1478,6 +1474,10 @@ export function AgentSetup({
                 return;
               }
               const previous = entryProgress.current;
+              void abandonPreparationConnection(
+                card.id,
+                preparationOwner,
+              ).catch(() => undefined);
               controller.invalidate();
               onProgress({
                 ...latestProgress.current,

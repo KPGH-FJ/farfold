@@ -12,6 +12,8 @@ const MAX_METHODS: usize = 64;
 pub(crate) struct Handshake {
     pub(crate) typed: InitializeResponse,
     auth: Vec<Value>,
+    pub(super) session_title_supported: bool,
+    vibe_public_auth_offered: bool,
 }
 
 fn text(value: Option<&Value>, max: usize) -> Option<&str> {
@@ -209,6 +211,9 @@ fn public_method(method: &Value) -> Value {
 
 impl Handshake {
     pub(crate) fn decode(mut raw: Value) -> Result<Self, agent_client_protocol::Error> {
+        let session_title_supported = raw
+            .pointer("/agentCapabilities/sessionCapabilities/title")
+            .is_some_and(Value::is_object);
         let methods = raw
             .as_object_mut()
             .ok_or_else(agent_client_protocol::Error::invalid_params)?
@@ -238,7 +243,21 @@ impl Handshake {
         // another consumer and silently undo classification.
         let typed = serde_json::from_value(raw)
             .map_err(|_| agent_client_protocol::Error::invalid_params())?;
-        Ok(Self { typed, auth })
+        Ok(Self {
+            typed,
+            auth,
+            session_title_supported,
+            vibe_public_auth_offered: false,
+        })
+    }
+
+    pub(super) fn with_vibe_public_auth(mut self, offered: bool) -> Self {
+        self.vibe_public_auth_offered = offered;
+        self
+    }
+
+    pub(super) fn vibe_public_auth(&self) -> bool {
+        self.vibe_public_auth_offered && self.protocol_method(super::vibe_auth::METHOD)
     }
 
     pub(crate) fn auth_ids(&self) -> Vec<String> {

@@ -966,6 +966,102 @@ it("cancels a model read explicitly and ignores its late result without saving o
   expect(h.test).not.toHaveBeenCalled();
 });
 
+it("drops a model list that completes while explicit cancellation is awaiting its reply", async () => {
+  await newReadyEditor();
+  let resolveRead!: (result: ApiResult) => void;
+  let resolveCancel!: (confirmed: boolean) => void;
+  h.fetchModels.mockImplementationOnce(
+    () => new Promise<ApiResult>((resolve) => (resolveRead = resolve)),
+  );
+  vi.mocked(invoke).mockImplementationOnce(
+    () => new Promise<boolean>((resolve) => (resolveCancel = resolve)),
+  );
+
+  click(button(editorView(), S.fetchModels));
+  const first = h.fetchModels.mock.calls[0][0];
+  click(button(editorView(), E.cancelRead));
+  resolveRead({
+    requestId: first.requestId,
+    status: "success",
+    message: "STALE-READ",
+    models: ["stale-model"],
+  });
+  await settle();
+  expect(
+    editorView().some((node) => node.props.children === "STALE-READ"),
+  ).toBe(false);
+  expect(
+    editorView().some((node) => node.props.children === "stale-model"),
+  ).toBe(false);
+
+  h.fetchModels.mockImplementationOnce(async ({ requestId }) => ({
+    requestId,
+    status: "success",
+    message: "FRESH-READ",
+    models: ["fresh-model"],
+  }));
+  expect(button(editorView(), S.fetchModels).props.disabled).toBe(false);
+  click(button(editorView(), S.fetchModels));
+  resolveCancel(false);
+  await settle();
+  expect(
+    editorView().some((node) => node.props.children === "FRESH-READ"),
+  ).toBe(true);
+  expect(
+    editorView().some((node) => node.props.children === S.cancelFailed),
+  ).toBe(false);
+});
+
+it.each(["before", "same tick", "after"])(
+  "ignores a model-test reply when the cancel response arrives %s",
+  async (cancelTiming) => {
+    await newReadyEditor();
+    const panelView = () =>
+      child("test", byComponent(editorView(), "ApiTestPanel"));
+    panelView();
+    flush();
+    let resolveTest!: (result: ApiResult) => void;
+    let resolveCancel!: (confirmed: boolean) => void;
+    h.test.mockImplementationOnce(
+      () => new Promise<ApiResult>((resolve) => (resolveTest = resolve)),
+    );
+    vi.mocked(invoke).mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => (resolveCancel = resolve)),
+    );
+
+    click(button(panelView(), S.startTest));
+    const { requestId } = h.test.mock.calls[0][0];
+    click(button(panelView(), S.cancelTest));
+    if (cancelTiming !== "after") resolveCancel(false);
+    if (cancelTiming === "before") {
+      await settle();
+      expect(
+        panelView().some((node) => node.props.children === S.cancelFailed),
+      ).toBe(true);
+    }
+    resolveTest({
+      requestId,
+      status: "success",
+      message: "STALE-TEST",
+      models: [],
+      responseText: "stale response",
+    });
+    await settle();
+    expect(
+      panelView().some((node) => node.props.children === "STALE-TEST"),
+    ).toBe(false);
+    expect(
+      panelView().some((node) => node.props.children === "stale response"),
+    ).toBe(false);
+    if (cancelTiming === "after") resolveCancel(false);
+    await settle();
+    expect(button(panelView(), S.startTest).props.disabled).toBe(false);
+    expect(
+      panelView().some((node) => node.props.children === S.cancelFailed),
+    ).toBe(false);
+  },
+);
+
 it("keeps an unconfirmed model-read cancellation pending and offers another cancel attempt", async () => {
   await newReadyEditor();
   h.fetchModels.mockImplementation(() => new Promise<ApiResult>(() => {}));
@@ -979,6 +1075,32 @@ it("keeps an unconfirmed model-read cancellation pending and offers another canc
   expect(button(editorView(), E.cancelRead).props.disabled).toBe(false);
   expect(h.fetchModels).toHaveBeenCalledOnce();
   expect(h.save).not.toHaveBeenCalled();
+});
+
+it("keeps the next model test cancellable after a click on an already-settled check", async () => {
+  await newReadyEditor();
+  const panelView = () =>
+    child("test", byComponent(editorView(), "ApiTestPanel"));
+  panelView();
+  flush();
+  h.test
+    .mockImplementationOnce(async ({ requestId }) => ({
+      requestId,
+      status: "success",
+      message: "First check completed",
+      models: [],
+    }))
+    .mockImplementationOnce(() => new Promise<ApiResult>(() => {}));
+
+  click(button(panelView(), S.startTest));
+  const previousCancel = button(panelView(), S.cancelTest);
+  await settle();
+  click(previousCancel);
+  click(button(panelView(), S.startTest));
+  await settle();
+  expect(h.test).toHaveBeenCalledTimes(2);
+  expect(button(panelView(), S.cancelling)).toBeUndefined();
+  expect(button(panelView(), S.cancelTest)?.props.disabled).toBe(false);
 });
 
 it("opens the API account subpage and returns to the exact unsaved form without saving or sending its key", async () => {

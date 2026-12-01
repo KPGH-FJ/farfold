@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AUDIO_INPUT,
+  audioCapabilityNotice,
   selectedAudioCandidate,
   audioInputFailure,
   audioNameCandidate,
@@ -15,8 +17,36 @@ import {
   selectedImageCandidate,
   validateDraftImage,
 } from "./draft_images";
+import type { ImageInputBlock } from "./session_types";
+import { WORKSPACE_STRINGS } from "./workspace_strings";
 
 type Report = (message: string, failedImageId?: string) => void;
+
+export function composerAttachmentNotices(
+  chips: readonly DraftAttachment[],
+  imageEnabled: boolean,
+  imageBlock: ImageInputBlock | null,
+  audioEnabled: boolean | undefined,
+) {
+  const imageNotice = chips.some((chip) => chip.imageClassificationFailed)
+    ? IMAGE_INPUT_STRINGS.classificationFailed
+    : chips.some((chip) => chip.kind === "image")
+      ? imageBlock
+        ? WORKSPACE_STRINGS.imageInputBlocked[imageBlock]
+        : !imageEnabled
+          ? WORKSPACE_STRINGS.imageUnsupported
+          : null
+      : null;
+  const audioNotice = chips.some((chip) => chip.audioClassificationFailed)
+    ? AUDIO_INPUT.classificationFailed
+    : chips.some((chip) => chip.kind === "audio")
+      ? (audioCapabilityNotice(audioEnabled) ??
+        (chips.some((chip) => chip.kind === "audio" && !chip.localAudio)
+          ? AUDIO_INPUT.approvalRequired
+          : null))
+      : null;
+  return { imageNotice, audioNotice };
+}
 
 /** Saving waits only for unfinished input that still belongs to this draft.
  * Withdrawing input does not cancel its underlying read. The actual task still

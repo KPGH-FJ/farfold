@@ -121,12 +121,13 @@ pub(crate) use super::elicitation::{PendingElicitations, cancel as cancel_elicit
 #[derive(Clone)]
 pub(crate) struct SessionOps {
     pub(crate) configuration_dialect: super::session_config::Dialect,
+    pub(crate) session_title_supported: bool,
     pub(crate) live_status_enabled: bool,
     pub(crate) tool_media_enabled: bool,
     pub(crate) history_supplement_source: Option<super::history_supplement::Source>,
     pub(crate) session_tools: Arc<super::session_tools::Availability>,
     pub(crate) workspace_access: Arc<super::workspace_access::Availability>,
-    pub(crate) async_tasks_supported: Arc<AtomicBool>,
+    pub(super) async_task_protocol: super::async_tasks::Protocol,
     pub(crate) opening: Option<super::lifecycle::OpenReservation>,
     pub(crate) connection_id: String,
     pub(crate) verify_identity: super::manager::SessionIdentityCheck,
@@ -141,9 +142,10 @@ impl SessionOps {
         &self,
         session_id: &str,
         resumed: bool,
+        protect_native: bool,
         identity: &mut super::lifecycle::OpenIdentity,
     ) -> Result<(), String> {
-        if let Some(opening) = (self.verify_identity)(session_id, resumed)? {
+        if let Some(opening) = (self.verify_identity)(session_id, resumed, protect_native)? {
             identity.replace(opening);
         }
         Ok(())
@@ -347,8 +349,7 @@ struct DispatchContext<'a> {
     terminals: Option<&'a tool_terminal::Session>,
 }
 
-/// Handle one session-scoped dispatch: forward notifications to the frontend
-/// and serve agent→client requests (permission, elicitation).
+/// Forward original notifications and serve session-scoped requests.
 fn handle_session_dispatch(dispatch: Dispatch, ctx: &mut DispatchContext<'_>) {
     ctx.ops.life.touch();
     match dispatch {
@@ -383,7 +384,11 @@ fn handle_session_dispatch(dispatch: Dispatch, ctx: &mut DispatchContext<'_>) {
                     (ctx.events)(input);
                 }
             } else {
+                let task = ctx.async_tasks.observe_grok(&message, ctx.tools);
                 (ctx.events)(super::live_status::notification(message, ctx.live_status));
+                if let Some(event) = task {
+                    (ctx.events)(event);
+                }
             }
         }
         Dispatch::Request(message, responder) => {
@@ -563,6 +568,7 @@ async fn session_pump(
         deferred: _,
     } = received;
     let mut prompt_in_flight = false;
+    let mut service_revision_rejected = false;
     // A transport/error receipt cannot establish which context was committed.
     // This guard only gates the new fork action; it does not infer a stop.
     let mut fork_execution_known = true;
@@ -811,11 +817,11 @@ async fn session_pump(
                     None => turn_rx.recv().await,
                 }
             } => {
-                if let Some(prompt::Outcome { receipt_id, result: outcome, matched_wire_error }) = outcome {
+                if let Some(prompt::Outcome { receipt_id, result: outcome, matched_wire_error, result_unconfirmed }) = outcome {
                     failed_prompt = matched_wire_error.then_some(receipt_id);
                     ops.life.touch();
                     ctx.tools.finish_prompt(receipt_id, outcome.as_ref().is_ok_and(|reply| reply["stopReason"] == "cancelled"));
-                    fork_execution_known = outcome.as_ref().is_ok_and(|reply|matches!(reply.get("stopReason").and_then(Value::as_str),Some("end_turn"|"max_tokens"|"max_turn_requests"|"refusal"|"cancelled")));
+                    fork_execution_known = !result_unconfirmed && outcome.as_ref().is_ok_and(|reply|matches!(reply.get("stopReason").and_then(Value::as_str),Some("end_turn"|"max_tokens"|"max_turn_requests"|"refusal"|"cancelled")));
                     if prompt_in_flight {
                         prompt_in_flight = false;
                         prompt_cancelling = false;
@@ -827,7 +833,7 @@ async fn session_pump(
                     cancel_elicitations(&ops.elicitations, &mut elicitation_ids);
                     if let Some(requests) = &mcp_requests { requests.set_prompt_active(false); }
                     let failure = failures.finish(outcome.as_ref().ok());
-                    let mut event = prompt::turn_end_event(outcome);
+                    let mut event = prompt::turn_end_event(outcome, result_unconfirmed);
                     event["promptReceiptId"] = serde_json::json!(receipt_id);
                     if matched_wire_error { event["failedWorkCloseAvailable"] = true.into(); }
                     if let Some(failure) = failure { event["failure"] = failure; }
@@ -1147,6 +1153,7 @@ async fn session_pump(
                         inbox: &mut inbox, configuration: &mut configuration, models: &mut models,
                         opening: &mut opening, mutation: &mut mutation, mcp: mcp_requests.as_ref(),
                         turn: &turn_tx, in_flight: prompt_in_flight, unresolved,
+                        service_revision_rejected: &mut service_revision_rejected,
                     }, blocks, *grant, &result).await {
                         Ok(started) => {
                             failed_prompt = None;
@@ -1156,6 +1163,14 @@ async fn session_pump(
                         }
                         Err(error) => { let _ = result.send(super::active_prompt::DispatchResult::Rejected(error)); }
                     }
+                }
+                SessionControl::RetireChangedService { result, .. } => {
+                    if service_revision_rejected {
+                        restore_config::drain(&mut inbox, &mut ctx, &mut configuration, &mut models, &mut model_guard, &mut permission_guard, &mut opening, &mut mutation);
+                    }
+                    control::retire_changed_service(result, &ctx, service_revision_rejected,
+                        prompt_in_flight || prompt_cancelling || mutation.is_some()
+                        || prompt_owner.as_ref().is_some_and(prompt::Active::unresolved));
                 }
                 SessionControl::CancelPrompt { request, .. } => {
                     prompt::cancel(&cx, &mut ctx, prompt_owner.as_ref(), request, mcp_requests.as_ref());

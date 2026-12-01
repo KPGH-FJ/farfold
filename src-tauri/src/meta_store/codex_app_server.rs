@@ -6,11 +6,20 @@ use rusqlite::TransactionBehavior;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 pub(crate) struct Owner {
     pub model: String,
     pub effort: String,
     pub account_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_text: Option<FirstText>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum FirstText {
+    Pending { attempt: String },
+    Completed { turn_id: String },
 }
 
 fn key(index_id: &str) -> String {
@@ -18,6 +27,57 @@ fn key(index_id: &str) -> String {
 }
 
 impl MetaStore {
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn has_codex_app_server_session(&self, agent_id: &str) -> Result<bool, String> {
+        self.lock()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions JOIN settings
+                 ON settings.key='codexAppServer.owner:' || sessions.id WHERE sessions.agent_id=?1)",
+                [agent_id],
+                |row| row.get(0),
+            )
+            .map_err(|_| "无法确认对话来源".into())
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn update_codex_first_text(
+        &self,
+        index_id: &str,
+        expected: &Owner,
+        next: Option<FirstText>,
+    ) -> Result<Owner, String> {
+        let failure = "无法保存发送状态，请检查原对话";
+        let mut connection = self.lock()?;
+        let txn = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| failure)?;
+        let key = key(index_id);
+        let stored: String = txn
+            .query_row(
+                "SELECT settings.value FROM settings JOIN sessions ON sessions.id=?1 WHERE settings.key=?2",
+                params![index_id, key],
+                |row| row.get(0),
+            )
+            .map_err(|_| failure)?;
+        let mut actual: Owner = serde_json::from_str(&stored).map_err(|_| failure)?;
+        if &actual != expected {
+            return Err("发送状态已改变，请查看原对话".into());
+        }
+        actual.first_text = next;
+        let encoded = serde_json::to_string(&actual).map_err(|_| failure)?;
+        let changed = txn
+            .execute(
+                "UPDATE settings SET value=?1 WHERE key=?2 AND value=?3",
+                params![encoded, key, stored],
+            )
+            .map_err(|_| failure)?;
+        if changed != 1 {
+            return Err(failure.into());
+        }
+        txn.commit().map_err(|_| failure.to_string())?;
+        Ok(actual)
+    }
+
     pub(crate) fn codex_app_server_owner_for(
         &self,
         agent_id: &str,
@@ -124,8 +184,10 @@ mod tests {
             model: "selected".into(),
             effort: "high".into(),
             account_digest: "synthetic".into(),
+            first_text: None,
         };
         store.upsert_session(&row).unwrap();
+        assert!(!store.has_codex_app_server_session("codex").unwrap());
         assert!(
             store
                 .codex_app_server_owner_for("codex", "native", "/work")
@@ -137,6 +199,8 @@ mod tests {
         row.id = "codex:/work:owned".into();
         row.native_session_id = Some("owned".into());
         store.insert_codex_app_server_session(&row, &owner).unwrap();
+        assert!(store.has_codex_app_server_session("codex").unwrap());
+        assert!(!store.has_codex_app_server_session("copilot").unwrap());
         assert_eq!(store.get_session(&row.id).unwrap(), Some(row));
         assert!(
             store
@@ -156,6 +220,32 @@ mod tests {
                 .unwrap()
                 .model,
             "selected"
+        );
+        let index = "codex:/work:owned";
+        let claimed = store
+            .update_codex_first_text(
+                index,
+                &owner,
+                Some(FirstText::Pending {
+                    attempt: "one".into(),
+                }),
+            )
+            .unwrap();
+        assert!(store.update_codex_first_text(index, &owner, None).is_err());
+        let done = store
+            .update_codex_first_text(
+                index,
+                &claimed,
+                Some(FirstText::Completed {
+                    turn_id: "vendor-turn".into(),
+                }),
+            )
+            .unwrap();
+        assert!(matches!(done.first_text, Some(FirstText::Completed { .. })));
+        assert!(
+            store
+                .update_codex_first_text(index, &claimed, None)
+                .is_err()
         );
     }
 }

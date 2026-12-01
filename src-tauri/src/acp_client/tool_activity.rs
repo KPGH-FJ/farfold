@@ -11,6 +11,7 @@ pub(super) struct ToolActivity {
     active: BTreeSet<String>,
     lease: Option<WorkLease>,
     live: bool,
+    prompt_owner: Option<u64>,
     permission_input: Option<permission_input::PermissionInput>,
     stopped_close: stopped_close::Proof,
 }
@@ -21,6 +22,7 @@ impl ToolActivity {
             active: BTreeSet::new(),
             lease: None,
             live: false,
+            prompt_owner: None,
             permission_input: None,
             stopped_close: Default::default(),
         }
@@ -34,6 +36,7 @@ impl ToolActivity {
     pub(super) fn start_prompt(&mut self, receipt: u64) {
         self.begin_live();
         let clean = self.active.is_empty();
+        self.prompt_owner = clean.then_some(receipt);
         self.permission_input = clean.then(|| permission_input::PermissionInput::new(receipt));
         self.stopped_close.start(receipt, clean);
     }
@@ -76,6 +79,9 @@ impl ToolActivity {
         self.stopped_close.cancelled_permission(confirmed);
     }
     pub(super) fn finish_prompt(&mut self, receipt: u64, cancelled: bool) {
+        if self.prompt_owner == Some(receipt) {
+            self.prompt_owner = None;
+        }
         if self
             .permission_input
             .as_ref()
@@ -97,6 +103,9 @@ impl ToolActivity {
     }
     pub(super) fn busy(&self) -> bool {
         !self.active.is_empty()
+    }
+    pub(super) fn owns_live_tool(&self, id: &str) -> bool {
+        self.prompt_owner.is_some() && self.active.contains(id)
     }
     pub(super) fn event(&self) -> Value {
         json!({"kind":"toolActivity", "toolCallIds":self.active})

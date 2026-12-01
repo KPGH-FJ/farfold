@@ -109,7 +109,6 @@ export function failedWorkTarget(thread: ThreadState): FailedWorkTarget | null {
     thread.running ||
     thread.submitting ||
     thread.stopping ||
-    thread.stopUnconfirmed ||
     thread.openError ||
     thread.sourceError ||
     thread.historyUnavailable ||

@@ -79,6 +79,10 @@ vi.mock("../runtime/credentials", async (original) => ({
     return () => h.credentialListeners.delete(listener);
   },
 }));
+vi.mock("../runtime/preparation", async (original) => ({
+  ...(await original<typeof import("../runtime/preparation")>()),
+  getAgentPreparation: async () => ({ dependencies: [], links: [] }),
+}));
 vi.mock("../runtime/setup_storage", () => ({
   useSetupStorage: () => ({}),
   setupStorage: {

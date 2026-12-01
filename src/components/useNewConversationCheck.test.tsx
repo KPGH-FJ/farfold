@@ -1,0 +1,244 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AgentCardModel } from "../runtime/agents";
+
+const h = vi.hoisted(() => ({
+  cursor: 0,
+  slots: [] as { value?: unknown; deps?: unknown[]; cleanup?: () => void }[],
+  effects: [] as (() => void)[],
+  invoke: vi.fn(),
+  open: vi.fn(),
+}));
+
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
+  useState: (initial: unknown) => {
+    const slot = (h.slots[h.cursor++] ??= { value: initial });
+    return [
+      slot.value,
+      (next: unknown) => {
+        slot.value = typeof next === "function" ? next(slot.value) : next;
+      },
+    ];
+  },
+  useRef: (initial: unknown) =>
+    (h.slots[h.cursor++] ??= { value: { current: initial } }).value,
+  useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
+    const slot = (h.slots[h.cursor++] ??= {});
+    if (slot.deps && deps.every((value, i) => Object.is(value, slot.deps?.[i])))
+      return;
+    h.effects.push(() => {
+      slot.cleanup?.();
+      slot.cleanup = effect() || undefined;
+    });
+    slot.deps = deps;
+  },
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
+vi.mock("../runtime/sessions", () => ({ threads: { open: h.open } }));
+vi.mock("../runtime/setup_storage", () => ({
+  setupStorage: {
+    confirmedSelection: () => ({
+      service: null,
+      config: { model: "saved-model", reasoning: "high" },
+    }),
+  },
+}));
+vi.mock("../runtime/agent_preparation", () => ({
+  preparationProgram: (agent: AgentCardModel) => agent.programPath,
+}));
+
+import { useNewConversationCheck } from "./useNewConversationCheck";
+import { ZERO_SEND_STRINGS as S } from "../runtime/conversation_access";
+
+type Props = Parameters<typeof useNewConversationCheck>[0];
+const agent = {
+  id: "codex-acp",
+  programPath: "/installed/codex",
+} as AgentCardModel;
+const otherAgent = {
+  id: "another-agent",
+  programPath: "/installed/another-agent",
+} as AgentCardModel;
+const noCheck = { dependencies: [], links: [] };
+const checked = {
+  ...noCheck,
+  officialConversationCheck: {
+    id: "official-check",
+    modelOptionId: "model",
+    reasoningOptionId: "reasoning",
+  },
+};
+const opened = {
+  key: "owned-thread",
+  conversationAccess: { receipt: { model: "saved-model", effort: "high" } },
+};
+
+function render(overrides: Partial<Props> = {}) {
+  h.cursor = 0;
+  const view = useNewConversationCheck({
+    agent,
+    cwd: "/project",
+    eligible: true,
+    allowed: true,
+    onOpenIntent: () => () => true,
+    ...overrides,
+  });
+  for (const effect of h.effects.splice(0)) effect();
+  return view;
+}
+
+async function settle() {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const value = new Promise<T>((complete) => (resolve = complete));
+  return { value, resolve };
+}
+
+function action(view: ReturnType<typeof render>) {
+  expect(view.action).not.toBeNull();
+  return view.action!.props as { children: string; onClick: () => void };
+}
+
+beforeEach(() => {
+  h.slots = [];
+  h.invoke.mockReset();
+  h.open.mockReset();
+});
+afterEach(() => {
+  for (const slot of h.slots) slot.cleanup?.();
+});
+
+it("keeps ordinary opening blocked when the official route query fails", async () => {
+  h.invoke
+    .mockRejectedValueOnce(new Error("preparation command failed"))
+    .mockResolvedValueOnce(noCheck);
+  const view = render();
+  expect(h.invoke).toHaveBeenCalledExactlyOnceWith("agent_preparation", {
+    agentId: agent.id,
+    refresh: false,
+  });
+  expect(await view.allowsOrdinary()).toBe(false);
+  const failed = render();
+  expect(failed.blocksOrdinary).toBe(true);
+  expect(failed.notice).toBe(S.routeCheckFailed);
+  const retry = action(failed);
+  expect(retry.children).toBe(S.retryRouteCheck);
+  retry.onClick();
+  retry.onClick();
+  const retrying = render();
+  expect(retrying.blocksOrdinary).toBe(true);
+  expect(retrying.action).toBeNull();
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(await retrying.allowsOrdinary()).toBe(true);
+  expect(render().blocksOrdinary).toBe(false);
+  expect(h.open).not.toHaveBeenCalled();
+});
+
+it.each([null, undefined, {}, { ...noCheck, officialConversationCheck: null }])(
+  "blocks an incomplete declaration response (%j)",
+  async (response) => {
+    h.invoke.mockResolvedValue(response);
+    expect(await render().allowsOrdinary()).toBe(false);
+    const failed = render();
+    expect(failed.blocksOrdinary).toBe(true);
+    expect(failed.notice).toBe(S.routeCheckFailed);
+    expect(action(failed).children).toBe(S.retryRouteCheck);
+  },
+);
+
+it("leaves ordinary opening available after a successful no-check declaration", async () => {
+  h.invoke.mockResolvedValue(noCheck);
+  const pending = render({ agent: otherAgent });
+  expect(pending.blocksOrdinary).toBe(true);
+  expect(pending.blocksOrdinaryPreparation).toBe(false);
+  expect(await pending.allowsOrdinary()).toBe(true);
+  const ready = render({ agent: otherAgent });
+  expect(ready.blocksOrdinary).toBe(false);
+  expect(ready.notice).toBeNull();
+  expect(ready.action).toBeNull();
+});
+
+it("leaves a separately selected service outside the official route query", async () => {
+  const request = deferred<typeof checked>();
+  h.invoke.mockReturnValueOnce(request.value);
+  const pending = render().allowsOrdinary();
+  const withService = render({ eligible: false });
+  expect(await withService.allowsOrdinary()).toBe(true);
+  expect(withService.blocksOrdinary).toBe(false);
+  expect(withService.action).toBeNull();
+  request.resolve(checked);
+  expect(await pending).toBe(false);
+  const currentService = render({ eligible: false });
+  expect(currentService.action).toBeNull();
+  expect(currentService.notice).toBeNull();
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+});
+
+it("lets the folder picker remain available before any conversation can open", async () => {
+  h.invoke.mockRejectedValueOnce(new Error("preparation command failed"));
+  const folderless = render({ cwd: null });
+  expect(folderless.blocksOrdinary).toBe(false);
+  expect(folderless.action).toBeNull();
+  expect(folderless.notice).toBeNull();
+  expect(h.invoke).not.toHaveBeenCalled();
+
+  expect(await render().allowsOrdinary()).toBe(false);
+  expect(render().notice).toBe(S.routeCheckFailed);
+  expect(h.open).not.toHaveBeenCalled();
+});
+
+it("cannot authorize ordinary opening from a retired result after switching away and back", async () => {
+  const first = deferred<object>();
+  const current = deferred<typeof checked>();
+  h.invoke
+    .mockReturnValueOnce(first.value)
+    .mockResolvedValueOnce(noCheck)
+    .mockReturnValueOnce(current.value);
+  const oldGate = render().allowsOrdinary();
+  render({ agent: otherAgent });
+  const currentView = render();
+  first.resolve(noCheck);
+  expect(await oldGate).toBe(false);
+  expect(render().blocksOrdinary).toBe(true);
+  current.resolve(checked);
+  expect(await currentView.allowsOrdinary()).toBe(false);
+  expect(action(render()).children).toBe(S.open);
+});
+
+it("accepts just one explicit open, and ignores a result for a retired click owner", async () => {
+  const first = deferred<typeof opened>();
+  const finish = vi.fn(() => true);
+  const onOpenIntent = vi.fn(() => finish);
+  h.invoke.mockResolvedValue(checked);
+  h.open.mockReturnValueOnce(first.value).mockResolvedValueOnce(opened);
+  render({ onOpenIntent });
+  await settle();
+  const start = action(render({ onOpenIntent }));
+  start.onClick();
+  start.onClick();
+  expect(onOpenIntent).toHaveBeenCalledTimes(1);
+  expect(h.open).toHaveBeenCalledExactlyOnceWith({
+    agentId: agent.id,
+    cwd: "/project",
+    configOptions: { model: "saved-model", reasoning: "high" },
+    fresh: true,
+    openPurpose: "codex-official-check",
+  });
+  render({ allowed: false, onOpenIntent });
+  render({ onOpenIntent });
+  first.resolve(opened);
+  await settle();
+  expect(finish).not.toHaveBeenCalled();
+
+  action(render({ onOpenIntent })).onClick();
+  await settle();
+  expect(onOpenIntent).toHaveBeenCalledTimes(2);
+  expect(finish).toHaveBeenCalledExactlyOnceWith(
+    opened.key,
+    expect.any(Function),
+  );
+});

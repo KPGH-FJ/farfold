@@ -9,6 +9,27 @@ pub(crate) enum InitialConfigError {
 }
 
 impl MetaStore {
+    /// The first automatic title must preserve known native identity even when
+    /// an adapter returns it with a new work-folder scope.
+    pub(crate) fn has_native_session_or_dismissal(
+        &self,
+        row_id: &str,
+        agent_id: &str,
+        native_id: &str,
+    ) -> Result<bool, String> {
+        let connection = self.lock()?;
+        let prefix = format!("{agent_id}:");
+        let suffix = format!(":{native_id}");
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 OR (agent_id=?2 AND native_session_id=?3))
+                 OR EXISTS(SELECT 1 FROM dismissed_sessions WHERE id=?1 OR (substr(id,1,length(?4))=?4 AND substr(id,-length(?5))=?5))",
+                params![row_id, agent_id, native_id, prefix, suffix],
+                |row| row.get(0),
+            )
+            .map_err(|_| "未能检查新对话".into())
+    }
+
     pub(crate) fn save_initial_session_config(
         &self,
         requested: &SessionRow,

@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { AuthElicitationList } from "./AuthElicitationList";
+import { authSectionStatus } from "./AgentAuthSection.status";
+import { AuthBrowserConfirmation } from "./AgentAuthSection.browser";
+import { useAuthCancelReturn } from "./useAuthCancelReturn";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -16,6 +19,7 @@ import {
   beginAuthentication,
   beginPreparationAction,
   recheckAuthentication,
+  refreshAuthentication,
 } from "../runtime/auth_actions";
 import { authActive } from "../runtime/auth_activity";
 import {
@@ -98,6 +102,7 @@ export function AgentAuthSection({
   onChanged,
   onReconnect,
   onBusyChange,
+  onConfirmedAuthCancel,
   program,
   onOpenModels,
   canOpenModels = false,
@@ -184,6 +189,12 @@ export function AgentAuthSection({
   );
   const manualOwned = useRef(false);
   const job = useAuthenticationActivity(agentId);
+  const ownCancelReturn = useAuthCancelReturn(
+    job,
+    active,
+    targetKey,
+    onConfirmedAuthCancel,
+  );
   const activity = authenticationActivity(agentId);
   const occupied = authActive(job) || manualBusy;
   const live = useThreadsSnapshot();
@@ -325,7 +336,7 @@ export function AgentAuthSection({
       setError(null);
       setHidden(false);
       setChangingConnection(false);
-      beginAuthentication({
+      const started = beginAuthentication({
         target: { agentId, cwd: directory, source },
         method,
         manual,
@@ -339,6 +350,7 @@ export function AgentAuthSection({
           : {}),
         onChanged,
       });
+      ownCancelReturn(started?.getSnapshot()?.attemptId);
       if (connection && !logout && !manual) setStage("account");
       setAccountExit(null);
     } catch (reason) {
@@ -405,6 +417,8 @@ export function AgentAuthSection({
       invokeMethod(method);
       return;
     }
+    const acceptedChoice = acceptedView.current;
+    const originalSignature = methodSignature(method);
     void (async () => {
       const fresh = await ensureExecutable();
       if (!fresh) return;
@@ -420,13 +434,22 @@ export function AgentAuthSection({
         setError(R.methodsChanged);
         return;
       }
-      // Abort when the selection moved on while the connection was prepared.
-      if (
-        method.id !== "manual" &&
-        method.id !== "logout" &&
-        methodView.current.selected !== methodSignature(next)
-      )
-        return;
+      if (method.id !== "manual" && method.id !== "logout") {
+        const selected = methodView.current.selected;
+        const freshSignature = methodSignature(next);
+        if (selected !== originalSignature && selected !== freshSignature)
+          return;
+        // The click accepted the displayed method, even if React has already
+        // rendered its replacement under the same official ID.
+        if (freshSignature !== originalSignature) {
+          if (
+            currentView.current === viewKey ||
+            currentView.current === acceptedChoice
+          )
+            setError(R.methodsChanged);
+          return;
+        }
+      }
       invokeMethod(next);
     })();
   };
@@ -501,9 +524,11 @@ export function AgentAuthSection({
     )
       return;
     if (job && (selectedJob || visibleAccountExit)) {
-      await activity.recheck(async () => {
-        await recheckAuthentication(job.target, onChanged);
-      });
+      if (activity.getSnapshot()?.attemptId !== job.attemptId) return;
+      const check = loginConfirmed
+        ? refreshAuthentication
+        : recheckAuthentication;
+      await activity.recheck(() => check(job.target, onChanged));
     } else {
       const release = acquireManual(true);
       if (!release) return;
@@ -547,6 +572,7 @@ export function AgentAuthSection({
   const actionId = connection?.actionId ?? localActionId;
   const selectedAction = actions.find((action) => action.id === actionId);
   const apiSelected = connection?.choice === "api";
+  const manualFallback = !!info && methods.length === 0 && !apiSelected;
   const chosenMethod = methods.find(
     (method) =>
       method.id === (methodId === undefined ? selectedMethodId : methodId),
@@ -609,6 +635,11 @@ export function AgentAuthSection({
       job.operation.intent === "switch_account");
   const visibleAccountExit =
     sameJobTarget && !apiSelected && exiting && !changingConnection;
+  const manualFallbackJob =
+    sameJobTarget &&
+    manualFallback &&
+    job.operation.kind === "authentication" &&
+    job.operation.methodId === "manual";
   const protocolLogin =
     job?.operation.kind === "authentication" &&
     (job.operation.intent === undefined || job.operation.intent === "login") &&
@@ -616,6 +647,8 @@ export function AgentAuthSection({
     !job.terminalOutcome;
   const loginConfirmed =
     protocolLogin && !!job?.operationConfirmed && selectedJob;
+  const lateLoginCheckFailed =
+    loginConfirmed && !!job?.cancelRequested && !job.checked;
   const terminalOutcome = job?.terminalOutcome;
   const terminalReady =
     !!job?.terminal?.getSnapshot().id &&
@@ -694,70 +727,12 @@ export function AgentAuthSection({
     loginConfirmed &&
     job?.operation.kind === "authentication" &&
     job.operation.methodId === method.id;
-  const status =
-    job?.phase === "unknown"
-      ? job.finishRequested
-        ? S.finishUnknown
-        : S.unknown
-      : job?.phase === "cancelling"
-        ? job.finishRequested
-          ? S.finishClosing
-          : S.cancelling
-        : job?.phase === "checking"
-          ? loginConfirmed
-            ? S.loginConfirmedChecking
-            : job.finishRequested && !exiting
-              ? S.finishChecking
-              : exiting
-                ? job.operationConfirmed
-                  ? S.logoutChecking
-                  : S.accountChecking
-                : protocolLogin
-                  ? S.accountChecking
-                  : A.checking
-          : job?.phase === "completed"
-            ? loginConfirmed
-              ? job.checked
-                ? S.loginSucceeded
-                : S.loginConfirmedCheckFailed
-              : job.checked
-                ? exiting
-                  ? !job.operationConfirmed
-                    ? S.logoutNotConfirmed
-                    : job.operation.kind === "authentication" &&
-                        job.operation.intent === "switch_account"
-                      ? S.switchReady
-                      : S.logoutChecked
-                  : job.finishRequested
-                    ? S.finishChecked
-                    : configuring
-                      ? C.checked
-                      : A.connectionChecked
-                : exiting
-                  ? job.operationConfirmed
-                    ? S.logoutCheckFailed
-                    : A.reconnectFailed
-                  : A.reconnectFailed
-            : job?.phase === "cancelled"
-              ? configuring
-                ? C.cancelled
-                : S.cancelled
-              : job?.phase === "failed"
-                ? uiError(
-                    job.error,
-                    exiting
-                      ? S.logoutFailed
-                      : configuring
-                        ? C.failed
-                        : A.failed,
-                  )
-                : configuring
-                  ? C.waiting
-                  : exiting
-                    ? S.logoutWaiting
-                    : protocolLogin
-                      ? S.loginWaiting
-                      : S.waiting;
+  const status = authSectionStatus(job, {
+    configuring,
+    exiting,
+    protocolLogin,
+    loginConfirmed,
+  });
   const connectionOptions = authConnectionOptions({
     connection,
     existingAccount,
@@ -855,9 +830,11 @@ export function AgentAuthSection({
         ? methodTitle(completedMethod)
         : (job?.operation.title ?? R.existing);
   const summaryStatus = loginConfirmed
-    ? completedMethod?.apiKeyProvider
-      ? R.keyConfirmed
-      : R.confirmed
+    ? job?.cancelRequested
+      ? S.loginReturnedAfterCancel
+      : completedMethod?.apiKeyProvider
+        ? R.keyConfirmed
+        : R.confirmed
     : job?.terminal || configuring
       ? R.terminalChecked
       : R.checked;
@@ -1159,16 +1136,27 @@ export function AgentAuthSection({
       {completedSummary && (
         <div className="journey-connection-summary">
           <strong>{summaryTitle}</strong>
-          <span role="status">{summaryStatus}</span>
+          {!lateLoginCheckFailed && <span role="status">{summaryStatus}</span>}
         </div>
       )}
       {existingSummary && connection?.existingVerify && (
         <AgentExistingVerify verify={connection.existingVerify} />
       )}
       {completedSummary && !job.checked && (
-        <p className="auth-note" role="alert">
-          {status}
-        </p>
+        <>
+          <p className="auth-note" role="alert">
+            {status}
+          </p>
+          {lateLoginCheckFailed && (
+            <button
+              className="btn btn-text"
+              disabled={occupied || busy || checkBlocked || !directory}
+              onClick={() => void recheck()}
+            >
+              {S.check}
+            </button>
+          )}
+        </>
       )}
       {showApiSummary && connection?.apiSummary}
       {apiSelected &&
@@ -1179,7 +1167,7 @@ export function AgentAuthSection({
         !completedSummary &&
         (authActive(job) ||
           visibleAccountExit ||
-          (!changingConnection && selectedJob)) && (
+          (!changingConnection && (selectedJob || manualFallbackJob))) && (
           <div className="auth-progress">
             <div className="auth-name">{job.operation.title}</div>
             {(job.target.agentId !== agentId ||
@@ -1261,6 +1249,9 @@ export function AgentAuthSection({
                       {S.endConnection}
                     </button>
                   )}
+                {active && selectedJob && (
+                  <AuthBrowserConfirmation activity={activity} job={job} />
+                )}
                 {job.terminal && job.phase !== "cancelling" && (
                   <button
                     className="btn btn-primary"
@@ -1428,44 +1419,38 @@ export function AgentAuthSection({
             </div>
           );
         })(selectedMethod)}
-      {!authActive(job) &&
-        info &&
-        methods.length === 0 &&
-        !completedSummary &&
-        !apiSelected && (
-          <>
-            <AgentAccountLinks
-              active={active}
+      {!authActive(job) && !completedSummary && manualFallback && (
+        <>
+          <AgentAccountLinks
+            active={active}
+            agentId={agentId}
+            owner={officialPageOwner}
+            agentName={card?.name ?? agentId}
+            websiteUrl={
+              card?.presentation?.sourceUrl ??
+              card?.sourceUrl ??
+              card?.installGuide
+            }
+            onReturn={registrationReturn}
+            disabled={occupied || busy || workBlocked || !directory || !!source}
+          />
+          <details className="agent-account-more">
+            <summary>{P.moreLogin}</summary>
+            <ManualAuthSection
               agentId={agentId}
-              owner={officialPageOwner}
-              agentName={card?.name ?? agentId}
-              websiteUrl={
-                card?.presentation?.sourceUrl ??
-                card?.sourceUrl ??
-                card?.installGuide
-              }
-              onReturn={registrationReturn}
+              methodId="manual"
               disabled={
                 occupied || busy || workBlocked || !directory || !!source
               }
+              onAcquire={acquireManual}
+              onInvalidate={() => {
+                invalidateAuthentication(agentId);
+              }}
+              onRun={() => start({ id: "manual", kind: "terminal" }, true)}
             />
-            <details className="agent-account-more">
-              <summary>{P.moreLogin}</summary>
-              <ManualAuthSection
-                agentId={agentId}
-                methodId="manual"
-                disabled={
-                  occupied || busy || workBlocked || !directory || !!source
-                }
-                onAcquire={acquireManual}
-                onInvalidate={() => {
-                  invalidateAuthentication(agentId);
-                }}
-                onRun={() => start({ id: "manual", kind: "terminal" }, true)}
-              />
-            </details>
-          </>
-        )}
+          </details>
+        </>
+      )}
       {!authActive(job) && !apiSelected && (
         <AgentAuthManage
           accountOptions={accountOptions}

@@ -31,6 +31,8 @@ export interface PromptAdmission {
     | "config_confirmation_required"
     | "config_record_failed"
     | "service_unavailable"
+    | "image_model_unsupported"
+    | "image_disabled_by_settings"
     | "audio_unknown"
     | "audio_unsupported"
     | "audio_limit"
@@ -45,7 +47,7 @@ export function pauseQueue(s: ThreadState, reason: QueuePause): void {
   forgetConfigurationPause(s);
   s.queuePaused = reason;
 }
-function canAdmit(s: ThreadState): boolean {
+function canAdmit(s: ThreadState, checkedText = false): boolean {
   return (
     !s.running &&
     !s.submitting &&
@@ -60,11 +62,26 @@ function canAdmit(s: ThreadState): boolean {
     !hasPendingRequests(s) &&
     (!s.permissionConfigId || s.permissionState === "ready") &&
     !s.stopUnconfirmed &&
-    !s.conversationAccess &&
+    (checkedText || !s.conversationAccess) &&
     !s.modelDrift &&
     !s.connectionLost &&
     !s.openError &&
     s.workEnabled
+  );
+}
+export function canSendConversationText(s: ThreadState): boolean {
+  return (
+    s.identity === "established" &&
+    Boolean(
+      s.connectionId &&
+      s.conversationAccess?.receipt &&
+      s.conversationAccess.shortText,
+    ) &&
+    !s.queued.length &&
+    !s.items.length &&
+    !s.historicalOutcomeUnknown &&
+    (!s.queuePaused || s.queuePaused === "unavailable") &&
+    canAdmit(s, true)
   );
 }
 export function canDrain(s: ThreadState): boolean {

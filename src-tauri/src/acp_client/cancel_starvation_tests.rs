@@ -208,6 +208,7 @@ async fn cancellation_with_backlog(order: QueueOrder) {
             permit: waiting.acquire().await.unwrap(),
             owner,
             connection_id,
+            launched_service: None,
             session_id: opened.session_id.clone(),
             expected_current,
             progress: Arc::new(|_| Ok(())),

@@ -583,7 +583,7 @@ pub async fn agent_preparation(
         )?;
         if let Some(row) = &row {
             info.official_read_only_check = super::official_preflight::descriptor(row);
-            info.official_conversation_check = super::codex_daily::descriptor(row, &data);
+            info.official_conversation_check = super::codex_daily::descriptor(row, &data, &store)?;
             info.actions = super::preparation_actions::actions_for(&store, row, &data)?;
             let discovered = if row.source == "discovered" {
                 catalog.discovered_cached().unwrap_or_default()
@@ -621,6 +621,24 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn selected_official_conversation_stays_required_when_its_profile_cannot_launch() {
+        let data = tempfile::tempdir().unwrap();
+        let store = MetaStore::open(&data.path().join("fixture.sqlite3")).unwrap();
+        let mut codex = row("codex");
+        codex.source = "registry".into();
+        let check = |row: &AgentRow| {
+            super::super::codex_daily::descriptor(row, data.path(), &store).unwrap()
+        };
+        assert!(check(&codex).is_none());
+        // Even an invalid entry at the selected location must not grant ordinary access.
+        std::fs::write(data.path().join("codex-app-server"), b"fixture").unwrap();
+        assert!(check(&codex).is_some());
+        assert!(check(&row("other")).is_none());
+        assert!(check(&row("codex")).is_none());
     }
 
     #[test]

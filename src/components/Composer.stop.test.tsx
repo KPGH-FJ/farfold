@@ -44,6 +44,7 @@ import { DraftSaveError } from "../runtime/draft_storage";
 import { COMPOSER_CONTROLS as C } from "../runtime/composer_strings";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
 import { STRINGS } from "../runtime/strings";
+import { STOPPED_WORK_CLOSE } from "../runtime/stopped_work_close";
 import { emitOpeningHeader } from "../runtime/session_open_test_fixture";
 
 function renderComposer(props: ComponentProps<typeof Composer>) {
@@ -1195,6 +1196,47 @@ it("moves unknown stop recovery out of the scrollable transcript and into the co
     true,
   );
 });
+
+it.each([false, true])(
+  "offers the exact failed connection check near the composer without repeat stop (%s)",
+  (stopUnconfirmed) => {
+    const thread = freshThreadState("a:/p:failed", "a", "/p", "failed");
+    thread.identity = "established";
+    thread.connectionId = "failed-connection";
+    applyTurnEnd(thread, {
+      error: "AUTH_REQUIRED",
+      failedWorkCloseAvailable: true,
+    });
+    thread.connectionOutcomeUnknown = true;
+    thread.stopUnconfirmed = stopUnconfirmed;
+    thread.queuePaused = "uncertain";
+
+    const { button } = render(thread);
+    expect(button(STRINGS.composer.stopTitle)).toBeUndefined();
+    expect(button(STRINGS.repair.retryStop)).toBeUndefined();
+    expect(button(C.addQueued)?.props.disabled).toBe(true);
+
+    const html = renderToStaticMarkup(
+      <ThreadView
+        thread={thread}
+        active
+        agents={[]}
+        onGoSettings={() => {}}
+        onOpened={() => {}}
+      />,
+    );
+    expect(html.split(STOPPED_WORK_CLOSE.check)).toHaveLength(2);
+    expect(html.indexOf(STOPPED_WORK_CLOSE.check)).toBeGreaterThan(
+      html.indexOf('class="composer-wrap"'),
+    );
+    expect(html).not.toContain(`>${STOPPED_WORK_CLOSE.confirm}</button>`);
+    expect(
+      h.invoke.mock.calls.filter(
+        ([command]) => command !== "host_performance_origin",
+      ),
+    ).toEqual([]);
+  },
+);
 
 it("keeps stop available while work or permission settings pause sending and preserves the queue on confirmation", async () => {
   vi.useFakeTimers();

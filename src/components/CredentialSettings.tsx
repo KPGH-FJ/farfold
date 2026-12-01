@@ -256,8 +256,9 @@ function Editor({
         }),
       (result) => {
         setFetching(false);
-        setFetchNote(result.message);
-        if (result.status === "success") {
+        setCancellingRead(false);
+        setFetchNote(result?.message ?? null);
+        if (result?.status === "success") {
           setFetchedModels([...new Set(result.models)]);
           setSelectedModels([]);
           setModelQuery("");
@@ -274,14 +275,14 @@ function Editor({
     const ticket = fetchTicket.current;
     setCancellingRead(true);
     try {
-      const confirmed = await fetchScope.cancel();
+      const confirmed = await fetchScope.cancel(() =>
+        setFetchNote(S.cancelFailed),
+      );
       if (fetchTicket.current !== ticket) return;
       if (confirmed) {
         fetchScope.invalidate();
         setFetching(false);
-      } else setFetchNote(S.cancelFailed);
-    } catch {
-      if (fetchTicket.current === ticket) setFetchNote(S.cancelFailed);
+      }
     } finally {
       if (fetchTicket.current === ticket) setCancellingRead(false);
     }

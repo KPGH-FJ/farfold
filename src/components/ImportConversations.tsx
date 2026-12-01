@@ -58,9 +58,21 @@ interface PreviewInterest {
 
 type ListedConversation = DiscoveredConversation & { locationConflict?: true };
 
+interface LookupPagination {
+  cursor: string | null;
+  requested: ReadonlySet<string>;
+  repeated: boolean;
+}
+
+const EMPTY_PAGINATION: LookupPagination = {
+  cursor: null,
+  requested: new Set(),
+  repeated: false,
+};
+
 interface LookupDraft {
   rows: ListedConversation[];
-  cursor: string | null;
+  pagination: LookupPagination;
   missingLocationCount: number;
   searched: boolean;
   choosing: boolean;
@@ -183,7 +195,8 @@ export function ImportConversations({
   const requestedContextRef = useRef(requestedContext);
   requestedContextRef.current = requestedContext;
   const [rows, setRows] = useState<ListedConversation[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [pagination, setPagination] = useState(EMPTY_PAGINATION);
+  const { cursor } = pagination;
   const [missingLocationCount, setMissingLocationCount] = useState(0);
   const [searched, setSearched] = useState(false);
   const [choosing, setChoosing] = useState(true);
@@ -221,7 +234,7 @@ export function ImportConversations({
   useEffect(() => {
     lookupDrafts.current.set(JSON.stringify([agentId, lookupCwd]), {
       rows,
-      cursor,
+      pagination,
       missingLocationCount,
       searched,
       choosing,
@@ -237,7 +250,7 @@ export function ImportConversations({
     agentId,
     lookupCwd,
     rows,
-    cursor,
+    pagination,
     missingLocationCount,
     searched,
     choosing,
@@ -263,7 +276,7 @@ export function ImportConversations({
     setUnsupported(saved?.unsupported ?? false);
     setManualLoadSupport(false);
     setQuery(saved?.query ?? "");
-    setCursor(saved?.cursor ?? null);
+    setPagination(saved?.pagination ?? EMPTY_PAGINATION);
     setPreviewId(saved?.previewId ?? null);
     setSelected(new Set(saved?.selected));
     setAdded(saved?.added ?? {});
@@ -563,7 +576,8 @@ export function ImportConversations({
   };
   const discover = (more = false) =>
     work(async () => {
-      if (!selectedAgent) return;
+      if (!selectedAgent || (more && !cursor)) return;
+      const requestedCursor = more ? cursor : null;
       const revision = lookupRevision.current;
       const context = requestedContextRef.current;
       const scope = viewScope.current;
@@ -582,7 +596,7 @@ export function ImportConversations({
       const authentication = captureProgramAuthentication(agentId);
       const page = await discoverHistory(
         agentId,
-        more ? (cursor ?? undefined) : undefined,
+        requestedCursor ?? undefined,
         lookupCwd,
       )
         .catch((reason) => {
@@ -642,11 +656,15 @@ export function ImportConversations({
         );
       setSelected(retainEligible);
       setFailed(retainEligible);
-      setCursor(
-        page.nextCursor && (!more || page.nextCursor !== cursor)
-          ? page.nextCursor
-          : null,
-      );
+      const requested = new Set(requestedCursor ? pagination.requested : []);
+      if (requestedCursor) requested.add(requestedCursor);
+      const nextCursor = page.nextCursor || null;
+      const repeated = nextCursor !== null && requested.has(nextCursor);
+      setPagination({
+        cursor: repeated ? null : nextCursor,
+        requested,
+        repeated,
+      });
       setMissingLocationCount(
         (count) => (more ? count : 0) + (page.missingLocationCount ?? 0),
       );
@@ -712,7 +730,7 @@ export function ImportConversations({
       const resultKey = JSON.stringify([agentId, lookupCwd]);
       const originalDraft: LookupDraft = {
         rows,
-        cursor,
+        pagination,
         missingLocationCount,
         searched,
         choosing,
@@ -899,6 +917,7 @@ export function ImportConversations({
         : searched &&
             !listing &&
             !choosing &&
+            !pagination.repeated &&
             !omittedAllLocations &&
             (unsupported || !visible.length)
           ? "none"
@@ -1157,6 +1176,12 @@ export function ImportConversations({
           <div className="history-outcome partial" role="alert">
             <WarningCircleIcon size={20} />
             <p>{S.missingLocations(missingLocationCount)}</p>
+          </div>
+        )}
+        {!choosing && !listing && pagination.repeated && (
+          <div className="history-outcome partial" role="alert">
+            <WarningCircleIcon size={20} />
+            <p>{S.repeatedCursor}</p>
           </div>
         )}
         {onPrepare && needsPreparation && available.length > 0 && (

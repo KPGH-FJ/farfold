@@ -3,8 +3,10 @@
  * 「结论 + 下一步」，原始错误文本与代码收进可展开的技术详情。
  */
 export const ERROR_STRINGS = {
+  modelServiceConnectionFailed: "未能建立模型服务连接，请检查网络连接。",
+  programPreparationFailed: "程序未能开始处理这条消息。",
   serviceAuthenticationFailed:
-    "所选 API 的请求未通过认证，请在 API 配置中检查服务和密钥。",
+    "所选 API 拒绝了请求。请在 API 配置中检查服务、密钥和所选模型的访问权限。",
   /** Collapsed disclosure label for raw error text / codes. */
   technicalDetails: "技术详情",
   agentInitializeFailed: "连接检查未完成，请检查程序或启动设置后重试",
@@ -16,6 +18,16 @@ export const ERROR_STRINGS = {
     "打开对话尚未确认完成，等待已超时。原内容已保留，请先查看是否有待处理的提示。",
   agentOpenClosed:
     "打开对话尚未确认完成，未能取得结果。原内容已保留，请检查连接后重试。",
+  agentOpenSendOutcomeUnknown:
+    "上条消息结果尚未确认，草稿已保留。请暂时不要重发。",
+  historyContinuationUnsafe:
+    "读取可能让 Agent 继续上次未确认的任务。已暂停打开，草稿和待发消息已保留。",
+  agentOpenProgramPreparationFailed:
+    "程序未能准备好这段对话，消息尚未发送。原内容已保留。",
+  agentOpenServiceRuntimeUnverified:
+    "无法确认本次连接的 Agent 程序支持所选 API 服务。原内容已保留。请在设置中检查程序和服务后重试。",
+  agentOpenServiceConnectionBusy:
+    "这段对话的连接仍在使用，或尚未确认关闭。请稍后重连。待发消息已保留。",
   agentOpenWaitCancelled: "已取消等待读取。原内容已保留。",
   modelProviderCreditsExhausted:
     "当前模型的提供方额度已用尽。请在 Agent 的设置中查看可用模型。",

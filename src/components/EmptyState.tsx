@@ -9,12 +9,16 @@ import {
 import { PreservedDrafts } from "./PreservedDrafts";
 import { NewConversationLocationBar } from "./NewConversationLocationBar";
 import { useDraftPreparation } from "./useDraftPreparation";
+import { useDraftApiSource } from "./useDraftApiSource";
 import {
+  captureCheckedConversationOpen,
+  draftLocationGuard,
   usePreparedComposerOwner,
   usePreparedComposerPortal,
   useSavedPreparedConversation,
   type DraftPreparationNavigation,
   type PreparedConversationTransition,
+  type StartedConversationNavigation,
 } from "./usePreparedComposerOwner";
 import { useDraftWorkLocation } from "./useDraftWorkLocation";
 import { useDraftSendIntent, type DraftSendIntent } from "./useDraftSendIntent";
@@ -24,6 +28,7 @@ import {
 } from "./useDraftArchiveGuard";
 import { REDESIGN as R } from "../runtime/redesign_strings";
 import { serviceSelectionIsCurrent } from "../runtime/conversation_actions";
+import { selectedDraftConfiguration } from "../runtime/session_open_input";
 import { createPortal } from "react-dom";
 import { chooseDirectory } from "../runtime/dialogs";
 import type { UiNotice } from "../runtime/ui_error";
@@ -35,10 +40,7 @@ import {
 } from "../runtime/configuration_restore_feedback";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ServiceChoice } from "./ServicePicker";
-import {
-  listCredentials,
-  subscribeCredentialChanges,
-} from "../runtime/credentials";
+import { listCredentials } from "../runtime/credentials";
 import {
   NewConversationAgentDialog,
   NewConversationAgentSuggestions,
@@ -63,6 +65,7 @@ import {
 } from "../runtime/connection_intent";
 import { useConnectionHold } from "../runtime/connection_hold";
 import { ACCESS_STRINGS as A } from "../runtime/access_strings";
+import { currentModelImageInputBlock } from "../runtime/session_projection";
 import {
   modelConfigOption,
   configValueLabel,
@@ -156,7 +159,7 @@ export function EmptyState({
   };
   onGoSettings: DraftPreparationNavigation;
   onManageServices?: () => void;
-  onStarted: (key: string) => void;
+  onStarted: StartedConversationNavigation;
   onProjectChange: (cwd: string | null) => void;
 }) {
   const [folder, setFolder] = useState<string | null>(
@@ -221,39 +224,7 @@ export function EmptyState({
   const [service, setService] = useState<ServiceChoice | null>(
     newConversationChoice.service,
   );
-  const [serviceLabel, setServiceLabel] = useState<{
-    id: string;
-    label: string;
-  } | null>(null);
-  useEffect(() => {
-    const id = service?.id;
-    if (!id) return;
-    let current = true;
-    let revision = 0;
-    const read = () => {
-      const request = ++revision;
-      void listCredentials()
-        .then((items) => {
-          if (current && request === revision)
-            setServiceLabel({
-              id,
-              label:
-                items.find((item) => item.id === id)?.label ??
-                STRINGS.service.unavailable,
-            });
-        })
-        .catch(() => {
-          if (current && request === revision)
-            setServiceLabel({ id, label: W.savedSource });
-        });
-    };
-    read();
-    const unsubscribe = subscribeCredentialChanges(read);
-    return () => {
-      current = false;
-      unsubscribe();
-    };
-  }, [service?.id]);
+  const apiSource = useDraftApiSource(service);
   useEffect(() => {
     newConversationChoice.agentId = agentId;
     newConversationChoice.service = service;
@@ -326,7 +297,13 @@ export function EmptyState({
     if (refreshFolder) work.retry();
     if (opening && preparationIntent.current?.pair === pair) return;
     preparationIntent.current = { pair };
-    if (!draft || draft.connectionLost || draft.openError || draftError) {
+    if (
+      !draft ||
+      draft.draftRouteChanged ||
+      draft.connectionLost ||
+      draft.openError ||
+      draftError
+    ) {
       failedPairRef.current = null;
       setDraftError(null);
       setDraftRevision((value) => value + 1);
@@ -358,31 +335,29 @@ export function EmptyState({
       !preparationBlocked &&
       connectionAllowed &&
       !needsAuthentication &&
+      !picking &&
+      !unsent.sendPending &&
       !unsent.pendingConversation &&
+      !unsent.attachments.some((item) => item.loading) &&
       !!agentId &&
       work.enabled(agentId),
-    onOpened: onStarted,
+    onOpenIntent: () =>
+      captureCheckedConversationOpen(
+        selectionEpoch,
+        () =>
+          locationAllowed() &&
+          !archiveGuard.isBlocked() &&
+          !selectionReviewRef.current &&
+          !readRequired(),
+        onStarted,
+      ),
   });
   const currentPair = useRef(pair);
   currentPair.current = pair;
   const selectionEpoch = useRef(0);
   const locationState = useRef({ draft, unsent, picking });
   locationState.current = { draft, unsent, picking };
-  const locationAllowed = () => {
-    const value = locationState.current;
-    const saved = composerDrafts.read("new");
-    return (
-      mounted.current &&
-      activeRef.current &&
-      !value.picking &&
-      !draftPersistence.snapshot().interactionLocked &&
-      !value.unsent.pendingConversation &&
-      !saved.pendingConversation &&
-      !saved.sendPending &&
-      !value.draft?.submitting &&
-      !value.draft?.running
-    );
-  };
+  const locationAllowed = draftLocationGuard(mounted, activeRef, locationState);
   const { owner: locationOwner, begin: beginWorkLocation } =
     useDraftWorkLocation({
       context: JSON.stringify([
@@ -489,7 +464,7 @@ export function EmptyState({
   ]);
   useEffect(() => {
     const intent = preparationIntent.current;
-    if (!intent || officialOpen.blocksOrdinary) {
+    if (!intent || officialOpen.blocksOrdinaryPreparation) {
       setOpening(false);
       return;
     }
@@ -541,6 +516,7 @@ export function EmptyState({
       return true;
     };
     const requestedConfig = { ...newConversationChoice.config };
+    const draftConfigOptions = selectedDraftConfiguration(requestedConfig);
     intent.pair = pair;
     setDraftKey(null);
     setOpening(true);
@@ -581,6 +557,7 @@ export function EmptyState({
             !archiveGuard.isBlocked(),
           agentId,
           cwd: requestCwd!,
+          ...(draftConfigOptions && { draftConfigOptions }),
           service,
           serviceRevision: service?.revision,
           fresh: handedOffKeys.current.size > 0,
@@ -668,7 +645,7 @@ export function EmptyState({
     work.ready,
     agentId ? work.enabled(agentId) : false,
     unsent.pendingConversation,
-    officialOpen.blocksOrdinary,
+    officialOpen.blocksOrdinaryPreparation,
   ]);
   const modelOption = draft ? modelConfigOption(draft.configOptions) : null;
   const applyingModel = useRef<string | null>(null);
@@ -907,6 +884,7 @@ export function EmptyState({
     cwd !== null &&
     draft !== null &&
     draft.identity === "draft" &&
+    !draft.draftRouteChanged &&
     draft.agentId === agentId &&
     draft.cwd === requestCwd &&
     (service
@@ -937,6 +915,7 @@ export function EmptyState({
     usePreparedComposerPortal(composerTarget, active);
   const presentedDraft = useRef<string | null>(null);
   const workspaceKey =
+    (draft?.identity !== "draft" || !draft.draftRouteChanged) &&
     draft?.key === draftKey &&
     (ready ||
       handedOffKeys.current.has(draftKey) ||
@@ -973,6 +952,7 @@ export function EmptyState({
       ? A[service ? "apiAuthRequired" : "authRequired"]
       : null) ??
     (explicitReadRequired ? C.readPending : null) ??
+    apiSource.notice ??
     (!connectionAllowed ? A.disconnectedHint : null) ??
     confirmationFeedback(draftError, draft?.configError) ??
     officialOpen.notice ??
@@ -1085,6 +1065,11 @@ export function EmptyState({
       if (applyingModel.current === state.key) applyingModel.current = null;
     }
   };
+  const clearSelectionReview = () => {
+    selectionReviewRef.current = false;
+    setSelectionNeedsReview(false);
+    newConversationChoice.reviewRequired = false;
+  };
   const applyModel = async (choice: NewConversationModelChoice) => {
     locationOwner.current.retire();
     if (
@@ -1103,16 +1088,18 @@ export function EmptyState({
         choice.service.revision === service.revision);
     if (sameService) {
       if (readRequired()) throw new Error(C.readRequired);
+      apiSource.retry?.();
       // Explicit source choice releases review; unknown old options stay unapplied.
       if (selectionReviewRef.current) {
+        clearSelectionReview();
         requestPreparation();
         setDraftKey(null);
         newConversationChoice.config = {};
         setDraftError(null);
         failedPairRef.current = null;
-        return true;
+        return;
       }
-      if (service || choice.modelValue === null) return true;
+      if (service || choice.modelValue === null) return;
       if (
         !draft ||
         !modelOption ||
@@ -1134,13 +1121,15 @@ export function EmptyState({
           selectionEpoch.current !== epoch ||
           requestedAgent.current !== request
         )
-          return false;
+          return;
         throw reason;
       }
-      return true;
+      return;
     }
-    // Choosing a different source only replaces the unsent draft's selection.
-    // The normal preparation path checks it before sending is allowed.
+    // Commit the confirmation with the new choice before rendering the new
+    // pair. Preparation and sending still verify the latest service revision.
+    selectionEpoch.current++;
+    clearSelectionReview();
     setDraftKey(null);
     newConversationChoice.config = {};
     setService(choice.service);
@@ -1148,7 +1137,6 @@ export function EmptyState({
     setDraftError(null);
     failedPairRef.current = null;
     setChoiceDialog(null);
-    return true;
   };
   const agentChoiceTrigger = useRef<HTMLButtonElement>(null);
   const modelChoiceTrigger = useRef<HTMLButtonElement>(null);
@@ -1288,6 +1276,7 @@ export function EmptyState({
         draftKey="new"
         errorContextKey={pair}
         imageEnabled={imageOk}
+        imageInputBlocked={ready ? currentModelImageInputBlock(draft) : null}
         audioEnabled={audioCapability(
           agents.find((a) => a.id === agentId)?.handshake,
         )}
@@ -1308,10 +1297,11 @@ export function EmptyState({
           }
         }}
         disabled={
-          !(ready || (agentSendable && !draft)) ||
+          !(ready || (agentSendable && (!draft || draft.draftRouteChanged))) ||
           draftError !== null ||
           needsPreparation ||
-          selectionNeedsReview
+          selectionNeedsReview ||
+          apiSource.notice !== null
         }
         editableWhenDisabled
         prepareAction={
@@ -1325,13 +1315,7 @@ export function EmptyState({
         }
         placeholder={W.startPlaceholder}
         controls={controls}
-        caption={
-          !needsPreparation && service
-            ? serviceLabel?.id === service.id
-              ? serviceLabel.label
-              : W.savedSource
-            : undefined
-        }
+        caption={!needsPreparation ? apiSource.label : undefined}
         note={note}
         noteAction={draftError !== null}
         autofocus={active}
@@ -1452,21 +1436,7 @@ export function EmptyState({
             existingOption={service ? null : modelOption}
             readingModels={opening || !!draft?.configuring}
             readError={modelReadError}
-            onApply={async (choice) => {
-              const request = requestedAgent.current;
-              const epoch = selectionEpoch.current;
-              const applied = await applyModel(choice);
-              if (
-                !applied ||
-                requestedAgent.current !== request ||
-                selectionEpoch.current !== epoch ||
-                currentPair.current !== pair
-              )
-                return;
-              selectionReviewRef.current = false;
-              setSelectionNeedsReview(false);
-              newConversationChoice.reviewRequired = false;
-            }}
+            onApply={applyModel}
             onPrepare={() => prepareFromChoice(agentId ?? undefined)}
             onManageServices={
               onManageServices

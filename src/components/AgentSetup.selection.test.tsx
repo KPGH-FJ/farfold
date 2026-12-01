@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   authJob: null as unknown,
   refresh: vi.fn(async () => {}),
   close: vi.fn(),
+  abandonPreparation: vi.fn(async () => {}),
   getCapabilities: vi.fn(),
   listCredentials: vi.fn(),
 }));
@@ -64,6 +65,10 @@ vi.mock("react", async (original) => ({
 vi.mock("react-dom", async (original) => ({
   ...(await original<typeof import("react-dom")>()),
   createPortal: (node: ReactNode) => node,
+}));
+vi.mock("../runtime/connection_hold", async (original) => ({
+  ...(await original<typeof import("../runtime/connection_hold")>()),
+  abandonPreparationConnection: h.abandonPreparation,
 }));
 vi.mock("../runtime/agent_preparation", async (original) => {
   const actual =
@@ -244,6 +249,7 @@ beforeEach(() => {
   h.authJob = null;
   h.refresh.mockClear();
   h.close.mockClear();
+  h.abandonPreparation.mockClear();
   h.getCapabilities.mockReset().mockResolvedValue({
     apiTypes: [],
     validatedApiTypes: [],
@@ -1448,6 +1454,12 @@ it.each(["keep", "discard"])(
       ] as () => void
     )();
     expect(h.close).toHaveBeenCalledOnce();
+    if (decision === "discard") {
+      expect(h.abandonPreparation).toHaveBeenCalledExactlyOnceWith(
+        card.id,
+        expect.any(String),
+      );
+    } else expect(h.abandonPreparation).not.toHaveBeenCalled();
     expect(progress.selection?.config).toEqual({
       model: decision === "keep" ? "C" : "A",
     });

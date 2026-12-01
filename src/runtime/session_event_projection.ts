@@ -194,6 +194,7 @@ export function applySessionEvent(
       error: typeof e.error === "string" ? e.error : undefined,
       failure: e.failure,
       usage: e.usage,
+      resultUnconfirmed: e.resultUnconfirmed === true,
       failedWorkCloseAvailable:
         live && owner && e.failedWorkCloseAvailable === true ? true : undefined,
     });
@@ -226,6 +227,7 @@ export function applySessionEvent(
       effects &&
       !e.error &&
       !e.failure &&
+      e.resultUnconfirmed !== true &&
       e.stopReason === "end_turn" &&
       (result === "reply" || result === "tool")
     )

@@ -170,6 +170,14 @@ async fn protocol_open_errors_cannot_claim_application_owned_outcomes() {
         ),
         (
             "session/load",
+            json!({"code":-32603,"message":"AGENT_OPEN_SEND_OUTCOME_UNKNOWN"}),
+        ),
+        (
+            "session/load",
+            json!({"code":-32603,"message":"AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED"}),
+        ),
+        (
+            "session/load",
             json!({"code":-32603,"message":"fixture AGENT_INITIALIZE_TIMEOUT suffix","data":{"detail":"incoming-private-canary"}}),
         ),
         (
@@ -211,6 +219,8 @@ async fn protocol_open_errors_cannot_claim_application_owned_outcomes() {
     assert_eq!(
         received,
         [
+            "会话未能打开，请重试",
+            "会话未能打开，请重试",
             "会话未能打开，请重试",
             "会话未能打开，请重试",
             "会话未能打开，请重试",

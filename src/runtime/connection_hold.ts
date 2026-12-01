@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { AgentConnectionStatus } from "./agents";
 
 export interface ConnectionHoldTarget {
@@ -19,14 +19,17 @@ const connectionKey = (target: ConnectionHoldTarget) =>
   ]);
 
 /** A local view's ownership only: never starts an Agent or sends protocol work. */
-export function useConnectionHold(target: ConnectionHoldTarget | null): void {
+export function useConnectionHold(
+  target: ConnectionHoldTarget | null,
+  preparationOwner?: string,
+): void {
   const agentId = target?.agentId;
   const cwd = target?.cwd;
   const serviceContext = target?.serviceContext;
   const connectionId = target?.connectionId;
   useEffect(() => {
     if (!agentId) return;
-    const owner = crypto.randomUUID();
+    const owner = preparationOwner ?? crypto.randomUUID();
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const observed = new Set<string>();
@@ -96,5 +99,15 @@ export function useConnectionHold(target: ConnectionHoldTarget | null): void {
       unlisten?.();
       for (const connection of requested.values()) release(connection);
     };
-  }, [agentId, cwd, serviceContext, connectionId]);
+  }, [agentId, cwd, serviceContext, connectionId, preparationOwner]);
+}
+
+export function usePreparationConnectionOwner(agentId: string | null): string {
+  const [owner] = useState(() => crypto.randomUUID());
+  useConnectionHold(agentId ? { agentId } : null, owner);
+  return owner;
+}
+
+export function abandonPreparationConnection(agentId: string, owner: string) {
+  return invoke<void>("agent_abandon_preparation", { agentId, owner });
 }

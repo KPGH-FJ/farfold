@@ -322,7 +322,10 @@ export function NewConversationModelDialog({
     let current = true;
     setLoading(true);
     setLoadError(false);
-    void Promise.all([listCredentials(), getServiceCapabilities(agent.id)])
+    void Promise.all([
+      listCredentials(),
+      getServiceCapabilities(agent.id, true),
+    ])
       .then(([items, info]) => {
         if (!current) return;
         setRecords(items);

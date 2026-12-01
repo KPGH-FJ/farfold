@@ -8,6 +8,11 @@ use crate::acp_client::{
 use crate::meta_store::AgentRow;
 use std::path::Path;
 
+pub(crate) enum OpenOffer {
+    Prepared(TransientMcpOpen),
+    ForInstalledSdk(tauri::AppHandle),
+}
+
 pub(crate) fn prepare(
     app: &tauri::AppHandle,
     sharing: &crate::browser_sharing::BrowserSharing,
@@ -22,6 +27,36 @@ pub(crate) fn prepare(
         return Err(safe_open_error());
     }
     sharing.prepare(app, &agent.id, cwd)
+}
+
+pub(crate) fn prepare_sdk(
+    app: &tauri::AppHandle,
+    agent: &AgentRow,
+    cwd: &Path,
+    connection: &ManagedConnection,
+) -> Result<TransientMcpOpen, McpUnavailable> {
+    if connection.browser_launch != Some(LaunchKind::MachPiSdk) {
+        return Err(McpUnavailable::SourceNotReviewed);
+    }
+    if let Some(reason) = rejection(agent, connection, None) {
+        return Err(reason);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        crate::acp_client::browser_process::prepare(
+            app,
+            &app.state::<crate::browser_sharing::BrowserSharing>(),
+            &agent.id,
+            cwd,
+        )
+        .map_err(|_| McpUnavailable::PreparationFailed)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, cwd);
+        Err(McpUnavailable::SourceNotReviewed)
+    }
 }
 
 pub(crate) fn rejection(
@@ -43,7 +78,18 @@ pub(crate) fn rejection(
     // A prepared offer endorses this exact selected entrypoint. A fresh lookup
     // may otherwise launch another reviewed program with the same basename.
     // Canonical LaunchIdentity preserves ordinary executable symlink behavior.
-    if (authenticated || launch == Some(LaunchKind::OpenCode))
+    if launch == Some(LaunchKind::MachPiSdk) {
+        // This connection runs the embedded worker with the exact installed
+        // package, not the legacy launcher in the registered Agent row.
+        if connection.sdk_installation_id.is_none()
+            || connection.process_identity.get().is_none()
+            || !connection.handshake.get().is_some_and(|handshake| {
+                crate::acp_client::pi_sdk::browser_mcp_ready(&handshake.public_json())
+            })
+        {
+            return Some(McpUnavailable::LaunchUnconfirmed);
+        }
+    } else if (authenticated || launch == Some(LaunchKind::OpenCode))
         && (reviewed_launch(agent) != launch
             || connection.launch_identity.is_none()
             || connection.launch_identity

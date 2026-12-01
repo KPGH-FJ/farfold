@@ -9,6 +9,8 @@
 //! `init` is called once from `setup` with the real log dir; writers that
 //! fire earlier use the legacy macOS directory. Windows waits for setup's path.
 
+#[cfg(target_os = "macos")]
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -65,6 +67,28 @@ impl BrowserScreenshotFailure {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub(crate) enum CodexTunnelRoute {
+    Direct,
+    LocalSystemProxy,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub(crate) struct CodexTunnelIo {
+    pub(crate) elapsed_ms: u32,
+    pub(crate) ordinal: u8,
+    pub(crate) operation: &'static str,
+    pub(crate) kind: std::io::ErrorKind,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct CodexTunnelDiagnostic {
+    pub(crate) route: CodexTunnelRoute,
+    pub(crate) first_io: Option<CodexTunnelIo>,
+}
+
 enum LogFields<'a> {
     Message {
         module: &'a str,
@@ -76,7 +100,102 @@ enum LogFields<'a> {
     CodexConversationCheck {
         stage: &'static str,
         code: crate::acp_client::extension_inventory::Code,
+        frame: Option<&'static str>,
+        error_notice: Option<(&'static str, Option<u16>, bool)>,
+        tunnels: Option<(u8, u8, u8, u8)>,
+        tunnel_trace: Option<&'a [(u32, u8, &'static str)]>,
+        tunnel_diagnostic: Option<CodexTunnelDiagnostic>,
     },
+}
+
+#[cfg(target_os = "macos")]
+fn allowed_codex_tunnel_io_operation(operation: &str) -> bool {
+    matches!(
+        operation,
+        "connect_io"
+            | "ack_io"
+            | "to_origin_read_io"
+            | "to_origin_write_io"
+            | "to_origin_shutdown_io"
+            | "from_origin_read_io"
+            | "from_origin_write_io"
+            | "from_origin_shutdown_io"
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn codex_tunnel_diagnostic(diagnostic: CodexTunnelDiagnostic) -> String {
+    use std::io::ErrorKind;
+
+    let route = match diagnostic.route {
+        CodexTunnelRoute::Direct => "direct",
+        CodexTunnelRoute::LocalSystemProxy => "local_system_proxy",
+    };
+    let mut output = format!(" tunnel_route={route}");
+    if let Some(first) = diagnostic.first_io
+        && (1..=8).contains(&first.ordinal)
+        && allowed_codex_tunnel_io_operation(first.operation)
+    {
+        let kind = match first.kind {
+            ErrorKind::ConnectionReset => "connection_reset",
+            ErrorKind::ConnectionAborted => "connection_aborted",
+            ErrorKind::BrokenPipe => "broken_pipe",
+            ErrorKind::NotConnected => "not_connected",
+            ErrorKind::TimedOut => "timed_out",
+            ErrorKind::UnexpectedEof => "unexpected_eof",
+            ErrorKind::ConnectionRefused => "connection_refused",
+            _ => "other",
+        };
+        let _ = write!(
+            output,
+            " tunnel_first_io={}:{}:{}:{kind}",
+            first.elapsed_ms, first.ordinal, first.operation
+        );
+    }
+    output
+}
+
+#[cfg(target_os = "macos")]
+fn codex_tunnel_trace(trace: &[(u32, u8, &'static str)]) -> String {
+    let mut output = String::new();
+    for &(elapsed, ordinal, event) in trace.iter().take(48) {
+        let allowed = match ordinal {
+            0 => matches!(
+                event,
+                "accept_budget_exhausted"
+                    | "relay_window_elapsed"
+                    | "relay_closed"
+                    | "official_notice"
+                    | "process_termination_started"
+            ),
+            1..=8 => {
+                allowed_codex_tunnel_io_operation(event)
+                    || matches!(
+                        event,
+                        "admitted"
+                            | "connected"
+                            | "request_refused"
+                            | "concurrency_refused"
+                            | "connect_timeout"
+                            | "to_origin_eof"
+                            | "from_origin_eof"
+                            | "to_origin_byte_limit"
+                            | "from_origin_byte_limit"
+                    )
+            }
+            _ => false,
+        };
+        if !allowed {
+            continue;
+        }
+        let separator = if output.is_empty() {
+            " tunnel_trace="
+        } else {
+            ","
+        };
+        let _ = write!(output, "{separator}{elapsed}:{ordinal}:{event}");
+    }
+    output
 }
 
 fn now_millis() -> i64 {
@@ -240,9 +359,29 @@ impl AppLog {
                 )
             }
             #[cfg(target_os = "macos")]
-            LogFields::CodexConversationCheck { stage, code } => {
+            LogFields::CodexConversationCheck {
+                stage,
+                code,
+                frame,
+                error_notice,
+                tunnels,
+                tunnel_trace,
+                tunnel_diagnostic,
+            } => {
+                let frame = frame.unwrap_or("none");
+                let notice = error_notice.map_or_else(String::new, |(category, status, retry)| {
+                    let status =
+                        status.map_or_else(|| "none".to_owned(), |status| status.to_string());
+                    format!(" error_category={category} http_status={status} will_retry={retry}")
+                });
+                let tunnels = tunnels.map_or_else(String::new, |(admitted, connected, limit, request)| {
+                    format!(" tunnels_admitted={admitted} tunnels_connected={connected} tunnels_refused_limit={limit} tunnels_refused_request={request}")
+                });
+                let trace = tunnel_trace.map_or_else(String::new, codex_tunnel_trace);
+                let diagnostic =
+                    tunnel_diagnostic.map_or_else(String::new, codex_tunnel_diagnostic);
                 format!(
-                    "[{timestamp}] [{level}] [codex_conversation_check] stage={stage} code={code:?}\n"
+                    "[{timestamp}] [{level}] [codex_conversation_check] stage={stage} code={code:?} frame={frame}{notice}{tunnels}{trace}{diagnostic}\n"
                 )
             }
         };
@@ -308,13 +447,26 @@ pub(crate) fn record_browser_screenshot_failure(failure: BrowserScreenshotFailur
 pub(crate) fn record_codex_conversation_failure(
     stage: &'static str,
     code: crate::acp_client::extension_inventory::Code,
+    frame: Option<&'static str>,
+    error_notice: Option<(&'static str, Option<u16>, bool)>,
+    tunnels: Option<(u8, u8, u8, u8)>,
+    tunnel_trace: Option<&[(u32, u8, &'static str)]>,
+    tunnel_diagnostic: Option<CodexTunnelDiagnostic>,
 ) {
     if let Ok(mut guard) = slot().lock()
         && let Some(log) = guard.as_mut()
     {
         log.write_fields(
             Level::Warn,
-            LogFields::CodexConversationCheck { stage, code },
+            LogFields::CodexConversationCheck {
+                stage,
+                code,
+                frame,
+                error_notice,
+                tunnels,
+                tunnel_trace,
+                tunnel_diagnostic,
+            },
         );
     }
 }
@@ -326,6 +478,82 @@ pub(crate) fn error(module: &str, message: impl std::fmt::Display) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codex_first_io_logs_only_bounded_classification_and_route() {
+        use std::io::{Error, ErrorKind};
+
+        let private_error = Error::new(ErrorKind::ConnectionReset, "fixture-secret");
+        let first = CodexTunnelIo {
+            elapsed_ms: 10,
+            ordinal: 2,
+            operation: "to_origin_read_io",
+            kind: private_error.kind(),
+        };
+        assert_eq!(
+            codex_tunnel_diagnostic(CodexTunnelDiagnostic {
+                route: CodexTunnelRoute::LocalSystemProxy,
+                first_io: Some(first),
+            }),
+            " tunnel_route=local_system_proxy tunnel_first_io=10:2:to_origin_read_io:connection_reset"
+        );
+        assert_eq!(
+            codex_tunnel_diagnostic(CodexTunnelDiagnostic {
+                route: CodexTunnelRoute::Direct,
+                first_io: Some(CodexTunnelIo {
+                    kind: ErrorKind::PermissionDenied,
+                    ..first
+                }),
+            }),
+            " tunnel_route=direct tunnel_first_io=10:2:to_origin_read_io:other"
+        );
+        for invalid in [
+            CodexTunnelIo {
+                operation: "to_origin_read_io fixture-secret",
+                ..first
+            },
+            CodexTunnelIo {
+                ordinal: 9,
+                ..first
+            },
+        ] {
+            assert_eq!(
+                codex_tunnel_diagnostic(CodexTunnelDiagnostic {
+                    route: CodexTunnelRoute::Direct,
+                    first_io: Some(invalid),
+                }),
+                " tunnel_route=direct"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codex_tunnel_trace_logs_only_bounded_known_events() {
+        let mut trace = vec![
+            (4, 0, "official_notice"),
+            (5, 0, "process_termination_started"),
+            (6, 2, "from_origin_eof"),
+            (6, 2, "to_origin_read_io"),
+            (6, 2, "from_origin_write_io"),
+            (7, 2, "from_origin_shutdown_io"),
+            (6, 0, "connected"),
+            (7, 9, "from_origin_eof"),
+            (8, 1, "untrusted body=fixture-secret"),
+        ];
+        assert_eq!(
+            codex_tunnel_trace(&trace),
+            concat!(
+                " tunnel_trace=4:0:official_notice,5:0:process_termination_started,6:2:from_origin_eof,",
+                "6:2:to_origin_read_io,6:2:from_origin_write_io,7:2:from_origin_shutdown_io",
+            )
+        );
+        trace.resize(49, (9, 1, "connected"));
+        let output = codex_tunnel_trace(&trace);
+        assert_eq!(output.split(',').count(), 45);
+        assert!(!output.contains("fixture-secret"));
+    }
 
     #[test]
     fn civil_round_trip_and_stamp() {

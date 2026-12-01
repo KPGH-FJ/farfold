@@ -49,6 +49,137 @@ fn count_prefix(f: &Fixture, prefix: &str) -> usize {
         .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
         .count()
 }
+
+#[tokio::test]
+async fn vibe_unknown_history_is_blocked_before_initialize_for_all_reload_paths() {
+    use crate::acp_client::{open_purpose::OpenPurpose, session::SessionOpenIntent, session_index};
+
+    const NOT_SAFE: &str = "AGENT_OPEN_HISTORY_CONTINUATION_UNSAFE";
+    let f = configured(2);
+    let mut vibe = f.row.clone();
+    vibe.id = "registry:mistral-vibe".into();
+    vibe.source = "registry".into();
+    f.store.insert_agent(&vibe).unwrap();
+    let cwd = f.cwd.to_str().unwrap();
+    let original =
+        session_index::touch_session_row(&f.store, &vibe.id, cwd, "uncertain", None, None).unwrap();
+    let ended =
+        session_index::touch_session_row(&f.store, &vibe.id, cwd, "ended", None, None).unwrap();
+    let saved = json!({"version":1,"composers":{format!("session:{}", ended.id):{"text":"ordinary draft","attachments":[]}},"queues":{&original.id:{"blocks":[],"uncertainIndex":null,"outcomeUnknown":true},&ended.id:{"blocks":[[{"type":"text","text":"parked"}]],"uncertainIndex":null}},"feedback":{}});
+    f.store.set_setting("unsentWork.v1", &saved).unwrap();
+    let alternate = f.cwd.join("alternate");
+    std::fs::create_dir(&alternate).unwrap();
+    // If the guard regresses, let the peer finish immediately so the test can
+    // fail on the missing guard instead of waiting on the fixture barriers.
+    for gate in [
+        "listed_initialize",
+        "listed_release_uncertain",
+        "listed_release_ended",
+    ] {
+        std::fs::write(f.cwd.join(gate), b"ready").unwrap();
+    }
+
+    for (path, purpose) in [
+        (f.cwd.as_path(), OpenPurpose::Conversation),
+        (f.cwd.as_path(), OpenPurpose::ImportPreview),
+        (f.cwd.as_path(), OpenPurpose::SearchReadOnly),
+        (alternate.as_path(), OpenPurpose::Conversation),
+    ] {
+        let history = f
+            .manager
+            .admit_cold_history_for_test(&vibe, path, "uncertain", &[], &f.store, None)
+            .await
+            .unwrap();
+        let result = f
+            .manager
+            .open_session_owned_for_purpose(
+                &vibe,
+                path,
+                Some("uncertain".into()),
+                vec![],
+                Arc::new(|_| {}),
+                &f.store,
+                None,
+                purpose.preview_name().map(str::to_owned),
+                purpose,
+                Some(history),
+                None,
+            )
+            .await;
+        assert_eq!(result.err().as_deref(), Some(NOT_SAFE));
+    }
+
+    let history = f
+        .manager
+        .admit_cold_history_for_test(&vibe, &f.cwd, "uncertain", &[], &f.store, None)
+        .await
+        .unwrap();
+    let result = f
+        .manager
+        .open_session_admitted_with_mcp(
+            &vibe,
+            &f.cwd,
+            Some("uncertain".into()),
+            vec![],
+            Arc::new(|_| {}),
+            &f.store,
+            None,
+            None,
+            None,
+            Some(history),
+            None,
+            None,
+            SessionOpenIntent::ServiceReconnect,
+        )
+        .await;
+    assert_eq!(result.err().as_deref(), Some(NOT_SAFE));
+    assert_eq!(count_prefix(&f, "listed_init_"), 0);
+    assert_eq!(count_prefix(&f, "listed_load_"), 0);
+
+    f.store
+        .set_setting("unsentWork.v1", &json!({"version":2}))
+        .unwrap();
+    let malformed = f
+        .manager
+        .open_session_selected_with_mcp(
+            &vibe,
+            &f.cwd,
+            Some("uncertain".into()),
+            vec![],
+            Arc::new(|_| {}),
+            &f.store,
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(malformed.err().as_deref(), Some(NOT_SAFE));
+    assert_eq!(count_prefix(&f, "listed_init_"), 0);
+
+    f.store.set_setting("unsentWork.v1", &saved).unwrap();
+    let sibling = f
+        .manager
+        .open_session_selected_with_mcp(
+            &vibe,
+            &f.cwd,
+            Some("ended".into()),
+            vec![],
+            Arc::new(|_| {}),
+            &f.store,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sibling.session_id, "ended");
+    assert!(f.cwd.join("listed_load_ended").exists());
+    assert!(!f.cwd.join("listed_load_uncertain").exists());
+    assert_eq!(
+        f.store.get_setting("unsentWork.v1").unwrap().as_ref(),
+        Some(&saved)
+    );
+}
 async fn bounded_case(c: usize) {
     let f = configured(c);
     let mut second = f.row.clone();
@@ -233,7 +364,19 @@ async fn ready_startup_wakes_next_opener_outside_connection_and_activity_locks()
         // Move the sole permit into the real startup. No observer keeps an
         // extra clone that could conceal release under the connection lock.
         manager
-            .connect_launch_owned(&row, &cwd, &store, false, None, None, None, Some(history))
+            .connect_launch_owned(
+                &row,
+                &cwd,
+                &store,
+                false,
+                None,
+                None,
+                None,
+                Some(history),
+                None,
+                None,
+                None,
+            )
             .await
     });
     until(|| count_prefix(&f, "listed_init_") == 1).await;
@@ -763,6 +906,7 @@ async fn production_policy_keeps_mixed_raw_values_and_phase_token_collision_sepa
             history,
             None,
             None,
+            crate::acp_client::session::SessionOpenIntent::Regular,
         )
         .await
         .unwrap();

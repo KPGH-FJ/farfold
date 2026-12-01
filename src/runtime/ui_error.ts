@@ -1,5 +1,6 @@
 import { STRINGS } from "./strings";
 import { ERROR_STRINGS } from "./error_strings";
+import { WORKSPACE_STRINGS } from "./workspace_strings";
 
 export function isSessionToolChangePending(reason: unknown): boolean {
   return (
@@ -43,6 +44,16 @@ export function agentOpenError(reason: unknown): string | undefined {
       return ERROR_STRINGS.agentOpenTimeout;
     case "AGENT_OPEN_CLOSED":
       return ERROR_STRINGS.agentOpenClosed;
+    case "AGENT_OPEN_SEND_OUTCOME_UNKNOWN":
+      return ERROR_STRINGS.agentOpenSendOutcomeUnknown;
+    case "AGENT_OPEN_HISTORY_CONTINUATION_UNSAFE":
+      return ERROR_STRINGS.historyContinuationUnsafe;
+    case "AGENT_OPEN_PROGRAM_PREPARATION_FAILED":
+      return ERROR_STRINGS.agentOpenProgramPreparationFailed;
+    case "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED":
+      return ERROR_STRINGS.agentOpenServiceRuntimeUnverified;
+    case "AGENT_OPEN_SERVICE_CONNECTION_BUSY":
+      return ERROR_STRINGS.agentOpenServiceConnectionBusy;
     case "AGENT_OPEN_WAIT_CANCELLED":
       return ERROR_STRINGS.agentOpenWaitCancelled;
   }
@@ -50,8 +61,16 @@ export function agentOpenError(reason: unknown): string | undefined {
 
 export function confirmedPromptError(code: string): string | undefined {
   if (code === "AUTH_REQUIRED") return STRINGS.access.authRequired;
+  if (code === "PROMPT_IMAGE_MODEL_UNSUPPORTED")
+    return WORKSPACE_STRINGS.imageInputBlocked.model_text_only;
+  if (code === "PROMPT_IMAGE_DISABLED_BY_SETTINGS")
+    return WORKSPACE_STRINGS.imageInputBlocked.settings_blocked;
   if (code === "PROMPT_SERVICE_AUTH_FAILED")
     return ERROR_STRINGS.serviceAuthenticationFailed;
+  if (code === "PROMPT_MODEL_SERVICE_CONNECTION_FAILED")
+    return ERROR_STRINGS.modelServiceConnectionFailed;
+  if (code === "PROMPT_PROGRAM_PREPARATION_FAILED")
+    return ERROR_STRINGS.programPreparationFailed;
   if (code === "PROMPT_MODEL_PROVIDER_CREDITS_EXHAUSTED")
     return ERROR_STRINGS.modelProviderCreditsExhausted;
 }

@@ -22,6 +22,7 @@ mod auth_result_tests;
 mod list_result_tests;
 mod open_result;
 pub(crate) use open_result::OpenDelivery;
+mod grok_auth;
 mod owned_reply;
 pub(crate) use owned_reply::until_owner_ended;
 
@@ -31,8 +32,10 @@ pub(super) const OPEN_WAIT_TIMEOUT: &str = "AGENT_OPEN_TIMEOUT";
 pub(crate) struct Operation {
     pub abandoned: Arc<AtomicBool>,
     cancel: watch::Sender<bool>,
+    dispatch: Arc<std::sync::Mutex<()>>,
     events: Option<pump::SessionSink>,
     history: Option<super::history_admission::Permit>,
+    grok_auth: Option<grok_auth::Cancellation>,
 }
 
 impl Operation {
@@ -40,8 +43,10 @@ impl Operation {
         Self {
             abandoned: Arc::new(AtomicBool::new(false)),
             cancel: watch::channel(false).0,
+            dispatch: Default::default(),
             events: None,
             history: None,
+            grok_auth: None,
         }
     }
     pub(super) fn with_history(
@@ -60,8 +65,10 @@ impl Operation {
         Self {
             abandoned: self.abandoned.clone(),
             cancel: self.cancel.clone(),
+            dispatch: self.dispatch.clone(),
             events: self.events.clone(),
             history: None,
+            grok_auth: None,
         }
     }
     pub(crate) fn with_events(mut self, events: pump::SessionSink) -> Self {
@@ -69,8 +76,20 @@ impl Operation {
         self
     }
     pub fn abandon(&self) {
+        let _dispatch = self
+            .dispatch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.abandoned.store(true, Ordering::SeqCst);
         self.cancel.send_replace(true);
+    }
+    /// Only a synchronous dispatch may run under the cancellation lock.
+    pub(crate) fn dispatch_while_interested<T>(&self, send: impl FnOnce() -> T) -> Option<T> {
+        let _dispatch = self
+            .dispatch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.interested().then(send)
     }
     pub fn interested(&self) -> bool {
         !self.abandoned.load(Ordering::SeqCst)
@@ -88,6 +107,9 @@ impl Operation {
         cx: &ConnectionTo<Agent>,
         request: SentRequest<T>,
     ) -> Result<T, agent_client_protocol::Error> {
+        if let Some(cancellation) = self.grok_auth {
+            return cancellation.wait(self, cx, request).await;
+        }
         let id = request.id().clone();
         let mut cancellation = self.cancel.subscribe();
         if *cancellation.borrow() {
@@ -143,7 +165,9 @@ impl super::manager::ManagedConnection {
 impl ManagerCommand {
     fn budget(&self) -> Duration {
         Duration::from_secs(match self {
-            Self::Authenticate { .. } | Self::Logout { .. } => 60,
+            Self::Authenticate { .. }
+            | Self::AuthenticateVibePublic { .. }
+            | Self::Logout { .. } => 60,
             Self::OpenSession { .. } => 120,
             Self::ListSessions { .. } | Self::DeleteSession { .. } => 30,
             Self::McpRecoveryRead { .. } => 30,
@@ -152,9 +176,10 @@ impl ManagerCommand {
     }
     pub(crate) fn operation_key(&self) -> String {
         match self {
-            Self::Authenticate { .. } | Self::Logout { .. } | Self::AccountStatus { .. } => {
-                "authentication".into()
-            }
+            Self::Authenticate { .. }
+            | Self::AuthenticateVibePublic { .. }
+            | Self::Logout { .. }
+            | Self::AccountStatus { .. } => "authentication".into(),
             Self::ListSessions { .. } => "list".into(),
             Self::OpenSession {
                 native_session_id, ..
@@ -273,7 +298,7 @@ async fn authentication_result(
     reply: oneshot::Sender<Result<(), String>>,
     life: Arc<ConnectionLife>,
     deadline: tokio::time::Instant,
-    on_unknown: Arc<dyn Fn() + Send + Sync>,
+    on_unknown: Option<Arc<dyn Fn() + Send + Sync>>,
     lease: OperationLease,
     future: impl std::future::Future<Output = Result<(), String>>,
 ) {
@@ -287,8 +312,8 @@ async fn authentication_result(
     let outcome = tokio::select! {
         outcome = &mut future => outcome,
         _ = stop.changed() => Err("AUTH_CONNECTION_CLOSED".into()),
-        _ = tokio::time::sleep_until(deadline) => {
-            on_unknown();
+        _ = tokio::time::sleep_until(deadline), if on_unknown.is_some() => {
+            if let Some(notify) = on_unknown { notify(); }
             // A timeout only ends the initial wait. Do not abandon the only
             // result receiver or release account scope before a real outcome.
             tokio::select! {
@@ -354,33 +379,74 @@ pub(crate) async fn run(
         ManagerCommand::Authenticate {
             method_id,
             key,
-            operation,
+            mut operation,
             on_unknown,
             result,
         } => {
+            if method_id == super::vibe_auth::METHOD {
+                drop(_lease);
+                let _ = result.send(Err("请选择对应的网页登录方式".into()));
+                return;
+            }
             if !operation.interested() {
                 drop(_lease);
                 let _ = result.send(Err("AUTH_CANCELLED".into()));
                 return;
             }
+            if key.is_none() && method_id == grok_auth::METHOD {
+                // This method was already verified against this connection's handshake.
+                operation.grok_auth = Some(grok_auth::Cancellation::new());
+            }
             authentication_result(
                 result,
                 ops.life.clone(),
                 deadline,
-                on_unknown,
+                Some(on_unknown),
                 _lease,
                 async move {
                     let request = match key {
                         Some(key) => key.into_request(method_id),
-                        None => AuthenticateRequest::new(method_id),
+                        None => {
+                            let request = AuthenticateRequest::new(method_id);
+                            match operation.grok_auth {
+                                Some(cancellation) => cancellation.bind(request),
+                                None => request,
+                            }
+                        }
                     };
                     let events = operation.events.clone().unwrap_or_else(|| Arc::new(|_| {}));
                     ops.inquiries
                         .request(&operation, &cx, || cx.send_request(request), events)
                         .await
                         .map(|_| ())
-                        .map_err(authentication_error)
+                        .map_err(|error| {
+                            if operation.grok_auth.is_some()
+                                && !operation.interested()
+                                && grok_auth::confirmed(&error)
+                            {
+                                "AUTH_CANCELLED_RETURN".into()
+                            } else {
+                                authentication_error(error)
+                            }
+                        })
                 },
+            )
+            .await;
+        }
+        ManagerCommand::AuthenticateVibePublic {
+            operation,
+            on_unknown,
+            confirm,
+            result,
+        } => {
+            let events = operation.events.clone().unwrap_or_else(|| Arc::new(|_| {}));
+            authentication_result(
+                result,
+                ops.life.clone(),
+                deadline,
+                None,
+                _lease,
+                super::vibe_auth::run(&cx, &ops.inquiries, &operation, events, on_unknown, confirm),
             )
             .await;
         }
@@ -401,7 +467,7 @@ pub(crate) async fn run(
                 result,
                 ops.life.clone(),
                 deadline,
-                on_unknown,
+                Some(on_unknown),
                 _lease,
                 route.execute(&cx, &operation, &account, &effect_sent),
             )
@@ -542,9 +608,9 @@ mod tests {
                 reply,
                 task_life,
                 tokio::time::Instant::now() + Duration::from_millis(5),
-                Arc::new(move || {
+                Some(Arc::new(move || {
                     let _ = unknown.send(());
-                }),
+                })),
                 lease,
                 async { result.await.map_err(|_| "fixture".into()) },
             )

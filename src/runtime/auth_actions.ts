@@ -26,6 +26,14 @@ export async function recheckAuthentication(
   await onChanged();
 }
 
+export async function refreshAuthentication(
+  target: AuthTarget,
+  onChanged: () => Promise<void>,
+) {
+  await invoke("auth_refresh", { ...target });
+  await onChanged();
+}
+
 export function beginAuthentication(input: {
   target: AuthTarget;
   method: Pick<AuthMethodInfo, "id" | "kind"> &
@@ -124,6 +132,8 @@ export function beginAuthentication(input: {
         const channel = new Channel<PtyChunk>();
         channel.onmessage = (chunk) => {
           if (chunk.authStatus === "unknown") unknown();
+          if (chunk.authStage === "external-browser")
+            activity.browserReady(attemptId);
           activity.inquiryEvent(attemptId, chunk);
         };
         const options = {
@@ -148,13 +158,20 @@ export function beginAuthentication(input: {
       },
       cancel: () =>
         invoke("auth_cancel", { agentId: target.agentId, attemptId }),
+      confirmBrowser:
+        !input.logout && method.kind === "agent"
+          ? () =>
+              invoke("auth_confirm_browser", {
+                agentId: target.agentId,
+                attemptId,
+              })
+          : undefined,
       end: () => invoke("auth_end", { agentId: target.agentId, attemptId }),
       reconnect: async () => {
         if (input.logout) return reconnect();
         // Preserve the connection that accepted authentication. Terminal
         // configuration and logout still use their explicit replacement check.
-        await invoke("auth_refresh", { ...target });
-        await input.onChanged();
+        return refreshAuthentication(target, input.onChanged);
       },
     });
   }

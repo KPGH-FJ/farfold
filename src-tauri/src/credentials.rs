@@ -126,7 +126,10 @@ fn unique() -> String {
     )
 }
 fn read(store: &MetaStore) -> Result<Vec<Credential>, String> {
-    match store.get_setting(SETTING)? {
+    decode_pool(store.get_setting(SETTING)?)
+}
+fn decode_pool(value: Option<serde_json::Value>) -> Result<Vec<Credential>, String> {
+    match value {
         None => Ok(vec![]),
         Some(v) => serde_json::from_value(v).map_err(|_| "无法读取密钥设置，原数据已保留".into()),
     }
@@ -286,6 +289,32 @@ fn service_fingerprint(endpoint: &str, api_type: &str) -> String {
     digest(&(endpoint, api_type))
 }
 
+pub(crate) fn selected_service_revision(identity: &ServiceIdentity, revision: &str) -> String {
+    digest(&(identity, revision))
+}
+
+/// Compare the metadata behind the exact launch immediately before accepting
+/// new work. A saved revision and this acceptance cannot race. No vault access.
+pub(crate) fn with_current_service_connection<T>(
+    store: &MetaStore,
+    identity: &ServiceIdentity,
+    launch_revision: &str,
+    commit: impl FnOnce() -> T,
+) -> Result<Option<T>, String> {
+    store.with_setting(SETTING, |value| {
+        let item = decode_pool(value)?
+            .into_iter()
+            .find(|c| c.id == identity.id && !c.deleting)
+            .ok_or("此对话使用的 API 配置已移除")?;
+        let models = validate_models(&item.models, true)?;
+        let current = service_revision(&item.endpoint, &item.api_type, &models, &item.secret_ref);
+        if selected_service_revision(identity, &current) != launch_revision {
+            return Ok(None);
+        }
+        Ok(Some(commit()))
+    })
+}
+
 fn snapshot_with(
     store: &MetaStore,
     selection: &ServiceSelection,
@@ -340,6 +369,15 @@ pub(crate) fn service_snapshot(
 ) -> Result<ServiceSnapshot, String> {
     let _lock = MUTATION.lock().map_err(|_| "API 配置暂时不可用")?;
     snapshot_with(store, selection, expected, &Keychain)
+}
+
+pub(crate) fn saved_model_service_format(store: &MetaStore, id: &str) -> Result<String, String> {
+    let _lock = MUTATION.lock().map_err(|_| "API 配置暂时不可用")?;
+    read(store)?
+        .into_iter()
+        .find(|item| item.id == id && !item.deleting)
+        .map(|item| item.api_type)
+        .ok_or_else(|| "此对话使用的 API 配置已移除".into())
 }
 
 pub(crate) fn validate_service_identity(
@@ -1212,12 +1250,36 @@ mod tests {
             model: "fixture-model".into(),
         };
         let before = snapshot_with(&store, &selection, None, &vault).unwrap();
+        let old_launch = selected_service_revision(&before.identity, &before.connection_revision);
+        // A legacy extra spelling of the same model normalizes identically
+        // during launch and during the final prompt check.
+        let mut legacy = read(&store).unwrap();
+        legacy[0].models.push(" fixture-model ".into());
+        write(&store, &legacy).unwrap();
+        assert_eq!(
+            with_current_service_connection(&store, &before.identity, &old_launch, || "offered"),
+            Ok(Some("offered"))
+        );
         save(&store, &vault, input(Some(saved.id), "second")).unwrap();
         let after = snapshot_with(&store, &selection, Some(&before.identity), &vault).unwrap();
         assert_eq!(before.identity, after.identity);
         assert_ne!(before.connection_revision, after.connection_revision);
         assert_eq!(after.secret, "second");
         assert!(validate_service_identity(&store, &before.identity).is_ok());
+        let new_launch = selected_service_revision(&after.identity, &after.connection_revision);
+        let reads = vault.reads.get();
+        assert!(
+            with_current_service_connection(&store, &before.identity, &old_launch, || {
+                panic!("changed launch admitted another prompt")
+            })
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(
+            with_current_service_connection(&store, &after.identity, &new_launch, || "offered"),
+            Ok(Some("offered"))
+        );
+        assert_eq!(vault.reads.get(), reads);
         assert!(
             read(&store).unwrap()[0].grants.is_empty(),
             "saving is not authorization to an Agent"

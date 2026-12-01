@@ -99,3 +99,33 @@ it.each([
     for (let i = 0; i < 8; i++) await Promise.resolve();
   }
 });
+
+it.each([true, false])(
+  "commits checked-open input at actual navigation after the browser hides (%s)",
+  async (allow) => {
+    const state = freshThreadState("checked", "A", "/owned", "checked-native");
+    state.identity = "established";
+    h.threads.set(state.key, state);
+    let hidden!: () => void;
+    const surface = browserSurfaceGuard.register(
+      () => new Promise<void>((resolve) => (hidden = resolve)),
+    );
+    const move = vi.fn(() => allow);
+    try {
+      call("EmptyState", "onStarted", state.key, false, move);
+      expect(browserSurfaceGuard.hasPendingNavigation).toBe(true);
+      expect(component("EmptyState").active).toBe(true);
+      expect(move).not.toHaveBeenCalled();
+      hidden();
+      await vi.waitFor(() => {
+        expect(browserSurfaceGuard.hasPendingNavigation).toBe(false);
+      });
+      expect(move).toHaveBeenCalledOnce();
+      expect(component("EmptyState").active).toBe(!allow);
+      if (allow) expect(component("ThreadPage").viewKey).toBe(state.key);
+    } finally {
+      surface.release();
+      hidden?.();
+    }
+  },
+);

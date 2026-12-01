@@ -3,6 +3,8 @@ import { completion } from "./completion";
 import { ERROR_STRINGS } from "./error_strings";
 import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
+import { promptRejectionNotice } from "./prompt_blocks";
+import { WORKSPACE_STRINGS as W } from "./workspace_strings";
 
 const failures = [
   ["AGENT_INITIALIZE_FAILED", "连接检查未完成，请检查程序或启动设置后重试"],
@@ -20,7 +22,27 @@ const failures = [
     "AGENT_OPEN_CLOSED",
     "打开对话尚未确认完成，未能取得结果。原内容已保留，请检查连接后重试。",
   ],
+  [
+    "AGENT_OPEN_SEND_OUTCOME_UNKNOWN",
+    "上条消息结果尚未确认，草稿已保留。请暂时不要重发。",
+  ],
+  [
+    "AGENT_OPEN_HISTORY_CONTINUATION_UNSAFE",
+    ERROR_STRINGS.historyContinuationUnsafe,
+  ],
+  [
+    "AGENT_OPEN_PROGRAM_PREPARATION_FAILED",
+    ERROR_STRINGS.agentOpenProgramPreparationFailed,
+  ],
+  [
+    "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED",
+    "无法确认本次连接的 Agent 程序支持所选 API 服务。原内容已保留。请在设置中检查程序和服务后重试。",
+  ],
   ["AGENT_OPEN_WAIT_CANCELLED", "已取消等待读取。原内容已保留。"],
+  [
+    "AGENT_OPEN_SERVICE_CONNECTION_BUSY",
+    "这段对话的连接仍在使用，或尚未确认关闭。请稍后重连。待发消息已保留。",
+  ],
   [
     "AGENT_WORK_DIRECTORY_UNAVAILABLE",
     "工作文件夹不存在或无法访问，请恢复后重试。原内容已保留。",
@@ -100,15 +122,57 @@ it("shows the confirmed model-provider credit failure without raw diagnostics", 
   });
 });
 
-it("reports a rejected selected model-service key as a failed request", () => {
+it("reports selected service rejection with both key and model access guidance", () => {
   const code = "PROMPT_SERVICE_AUTH_FAILED";
   expect(uiError(code, "请求失败")).toBe(
     ERROR_STRINGS.serviceAuthenticationFailed,
   );
+  expect(uiError(code, "请求失败")).toMatch(/密钥.*模型.*访问权限/);
   expect(completion({ error: code })).toEqual({
     status: "failed",
     error: ERROR_STRINGS.serviceAuthenticationFailed,
   });
+});
+
+it("explains the exact model connection failure without exposing provider text", () => {
+  const code = "PROMPT_MODEL_SERVICE_CONNECTION_FAILED";
+  expect(uiError(code, "请求失败")).toBe(
+    ERROR_STRINGS.modelServiceConnectionFailed,
+  );
+  expect(completion({ error: code })).toEqual({
+    status: "failed",
+    error: ERROR_STRINGS.modelServiceConnectionFailed,
+  });
+  expect(uiError(code + " secret-canary", "请求失败")).toBe("请求失败");
+  expect(uiError("Connection error. secret-canary", "请求失败")).toBe(
+    "请求失败",
+  );
+});
+
+it("describes a matched program preparation failure without exposing diagnostics", () => {
+  const code = "PROMPT_PROGRAM_PREPARATION_FAILED";
+  expect(completion({ error: code })).toEqual({
+    status: "failed",
+    error: ERROR_STRINGS.programPreparationFailed,
+  });
+  expect(uiError(code + " private diagnostic", "请求失败")).toBe("请求失败");
+});
+
+it.each([
+  [
+    "image_model_unsupported",
+    "PROMPT_IMAGE_MODEL_UNSUPPORTED",
+    W.imageInputBlocked.model_text_only,
+  ],
+  [
+    "image_disabled_by_settings",
+    "PROMPT_IMAGE_DISABLED_BY_SETTINGS",
+    W.imageInputBlocked.settings_blocked,
+  ],
+] as const)("uses the fixed image notice for %s", (reason, code, notice) => {
+  expect(promptRejectionNotice({ status: "rejected", reason })).toBe(notice);
+  expect(uiError(new Error(code), "请求失败")).toBe(notice);
+  expect(uiError(`${code} extra details`, "请求失败")).toBe("请求失败");
 });
 
 it("keeps startup explanations free of product-forbidden terminology", () => {

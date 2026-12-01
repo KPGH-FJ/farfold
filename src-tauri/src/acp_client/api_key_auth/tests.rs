@@ -116,6 +116,8 @@ fn register(
             service: None,
         },
         ManagedConnection {
+            sdk_installation_id: None,
+            copilot_sdk_origin: None,
             launch_identity: None,
             connection_id: "fixture-connection".into(),
             account: Default::default(),

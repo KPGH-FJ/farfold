@@ -22,15 +22,16 @@ fn ops() -> SessionOps {
     let forms = Default::default();
     SessionOps {
         configuration_dialect: Default::default(),
+        session_title_supported: false,
         live_status_enabled: true,
         tool_media_enabled: true,
         history_supplement_source: None,
         session_tools: crate::acp_client::session_tools::Availability::unavailable(),
         workspace_access: crate::acp_client::workspace_access::Availability::new(None),
-        async_tasks_supported: Arc::new(AtomicBool::new(false)),
+        async_task_protocol: Default::default(),
         opening: None,
         connection_id: "preview-connection".into(),
-        verify_identity: Arc::new(|_, _| Ok(None)),
+        verify_identity: Arc::new(|_, _, _| Ok(None)),
         elicitations: forms,
         inquiries: ConnectionElicitations::new(
             Default::default(),

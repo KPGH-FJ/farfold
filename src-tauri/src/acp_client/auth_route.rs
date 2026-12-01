@@ -18,6 +18,17 @@ pub(super) fn verified_copilot_package(row: &AgentRow, store: &MetaStore, data: 
     copilot::verify(row, store, data).is_some()
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn copilot_sdk_program(
+    row: &AgentRow,
+    store: &MetaStore,
+    data: &Path,
+    installation: &str,
+) -> Option<PathBuf> {
+    let target = copilot::verify(row, store, data)?;
+    (target.installation_id == installation).then_some(target.platform)
+}
+
 #[cfg(test)]
 mod legacy_env_tests;
 

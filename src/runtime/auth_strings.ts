@@ -5,6 +5,12 @@ export const AUTH_ACTIVITY_STRINGS = {
   loginConfirmedChecking: "授权操作已返回，正在检查账号连接…",
   loginConfirmedCheckFailed:
     "授权操作已返回，但账号连接尚未检查完成。请重新检查。",
+  loginReturnedAfterCancel:
+    "取消未获确认，Agent 已返回授权结果。请核对当前账号。",
+  loginReturnedAfterCancelChecking:
+    "取消未获确认，Agent 已返回授权结果。正在检查连接…",
+  loginReturnedAfterCancelCheckFailed:
+    "取消未获确认，Agent 已返回授权结果。暂时无法确认账号连接。",
   loginAgain: "重新登录",
   methodChanged: "登录方式已变化，请重新选择后重试。",
   unknown: "结果尚未确认，等待 Agent 返回或取消操作",

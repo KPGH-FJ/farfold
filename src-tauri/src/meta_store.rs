@@ -754,6 +754,15 @@ impl MetaStore {
     // ------------------------------------------------------------------
 
     pub fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>, String> {
+        self.with_setting(key, Ok)
+    }
+
+    /// Permit a short, synchronous decision against the exact visible setting.
+    pub(crate) fn with_setting<T>(
+        &self,
+        key: &str,
+        decide: impl FnOnce(Option<serde_json::Value>) -> Result<T, String>,
+    ) -> Result<T, String> {
         let connection = self.lock()?;
         let mut statement = connection
             .prepare("SELECT value FROM settings WHERE key = ?1")
@@ -761,13 +770,14 @@ impl MetaStore {
         let mut rows = statement
             .query_map(params![key], |row| row.get::<_, String>(0))
             .map_err(sqlite_receipt)?;
-        match rows.next() {
+        let value = match rows.next() {
             None => Ok(None),
             Some(Err(error)) => Err(sqlite_receipt(error)),
             Some(Ok(raw)) => serde_json::from_str(&raw)
                 .map(Some)
                 .map_err(|error| format!("setting {key} is not JSON: {error}")),
-        }
+        }?;
+        decide(value)
     }
 
     pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<(), String> {

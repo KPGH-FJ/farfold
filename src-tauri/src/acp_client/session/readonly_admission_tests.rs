@@ -67,12 +67,15 @@ for line in sys.stdin:
             None,
             Some("read-mcp-token".into()),
             OpenPurpose::SearchReadOnly,
-            Some(offer),
+            Some(crate::acp_client::browser_capability::OpenOffer::Prepared(
+                offer,
+            )),
             None,
             None,
             None,
             None,
             None,
+            crate::acp_client::session::SessionOpenIntent::Regular,
         )
         .await;
     manager.stop_for_shutdown();

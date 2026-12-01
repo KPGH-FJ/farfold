@@ -17,6 +17,7 @@ import {
   type PromptAdmission,
 } from "./queue";
 import { nextItemId, sealStreams } from "./session_projection";
+import { forgetSessionIdentity } from "./session_identity_types";
 import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
 import type { ThreadState, ThreadItem } from "./session_types";
@@ -28,6 +29,8 @@ export interface PromptHooks {
   emit(key?: string): void;
   stop: StopConfirmation;
   owners: WeakMap<ThreadState, PromptRequestOwner>;
+  routeCurrent(s: ThreadState): boolean;
+  pendingRouteChange(s: ThreadState): Promise<void> | undefined;
   retireDraft(s: ThreadState): void;
   refreshIndex(): Promise<unknown>;
   finishArchive(s: ThreadState): void;
@@ -38,7 +41,12 @@ export async function drainPrompt(
   hooks: PromptHooks,
 ): Promise<SendAdmission> {
   const s = hooks.thread(key);
-  if (!s || !canDrain(s) || composerDrafts.read(`queue-edit:${key}`).queueEdit)
+  if (
+    !s ||
+    !hooks.routeCurrent(s) ||
+    !canDrain(s) ||
+    composerDrafts.read(`queue-edit:${key}`).queueEdit
+  )
     return { status: "queued" };
   const blocks = s.queued[0];
   const finishPreparation = hooks.stop.prepare(s);
@@ -118,9 +126,16 @@ export async function drainPrompt(
     await draftPersistence.flush();
     if (preparationRevoked()) return rejectPreparation();
     await archiveActivity.begin(key);
+    for (
+      let changing = hooks.pendingRouteChange(s);
+      changing;
+      changing = hooks.pendingRouteChange(s)
+    )
+      await changing;
     const interrupted = firstSendInterrupted?.();
     if (
       hooks.thread(key) !== s ||
+      !hooks.routeCurrent(s) ||
       preparationRevoked() ||
       s.connectionId !== submission.connectionId ||
       interrupted ||
@@ -193,6 +208,15 @@ export async function drainPrompt(
         s.stopping = false;
         s.stopUnconfirmed = false;
         s.items = s.items.filter((i) => i !== item);
+        if (
+          result.reason === "service_unavailable" &&
+          s.connectionId === submission.connectionId &&
+          !s.sourceError
+        ) {
+          forgetSessionIdentity(s);
+          s.sourceError = true;
+          s.openError = STRINGS.service.reconnect;
+        }
         const notice = promptRejectionItem(result, nextItemId);
         if (notice) s.items.push(notice);
         pauseQueue(

@@ -546,6 +546,7 @@ it("quarantines an offered prompt with no observed ending across an acknowledged
         agentId: hot.agentId,
         cwd: hot.cwd,
         sessionId: hot.nativeSessionId,
+        reconnectConnectionId: owner.connectionId,
       }),
     );
     expect(h.opens).toHaveLength(1);
@@ -556,6 +557,10 @@ it("quarantines an offered prompt with no observed ending across an acknowledged
     acknowledgeClose();
     const replacement = await reopening;
     expect(replacement).toBeDefined();
+    expect(h.opens.at(-1)?.args).not.toHaveProperty(
+      "openPurpose",
+      "service-reconnect",
+    );
     expect(replacement).not.toBe(hot);
     expect(replacement!.connectionId).not.toBe(owner.connectionId);
     expect(hot.processEndedConnectionId).toBeUndefined();

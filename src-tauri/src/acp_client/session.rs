@@ -22,6 +22,20 @@ use crate::acp_client::manager::{
 use crate::acp_client::pump::{OpenedSession, SessionControl, SessionSink};
 use crate::meta_store::{AgentRow, MetaStore};
 
+pub(super) const AUTH_REQUIRED_BEFORE_NEW_SESSION: &str = "AGENT_NEW_SESSION_AUTH_REQUIRED";
+pub(super) const UNSAFE_HISTORY_CONTINUATION: &str = "AGENT_OPEN_HISTORY_CONTINUATION_UNSAFE";
+
+pub(super) fn can_continue_unknown_history(agent: &AgentRow) -> bool {
+    agent.source == "registry" && agent.id == super::vibe_auth::AGENT_ID
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionOpenIntent {
+    Regular,
+    Preparation,
+    ServiceReconnect,
+}
+
 #[cfg(test)]
 #[path = "session/readonly_admission_tests.rs"]
 mod readonly;
@@ -431,11 +445,12 @@ impl AcpManager {
             events,
             store,
             selection,
-            mcp,
+            mcp.map(super::browser_capability::OpenOffer::Prepared),
             browser_unavailable,
             history,
             None,
             None,
+            SessionOpenIntent::Regular,
         )
         .await
     }
@@ -450,11 +465,12 @@ impl AcpManager {
         events: SessionSink,
         store: &MetaStore,
         selection: Option<crate::credentials::ServiceSelection>,
-        mcp: Option<super::transient_mcp::TransientMcpOpen>,
+        mcp: Option<super::browser_capability::OpenOffer>,
         browser_unavailable: Option<super::transient_mcp::McpUnavailable>,
         history: Option<super::history_admission::Permit>,
         opening_token: Option<String>,
         draft_wait: Option<&super::draft_wait::DraftWait>,
+        intent: SessionOpenIntent,
     ) -> Result<OpenedSession, String> {
         if native_session_id.is_some() && history.is_none() {
             return Err("无法确认读取许可，本次尚未开始".into());
@@ -478,6 +494,7 @@ impl AcpManager {
             history,
             opening_token,
             draft_wait,
+            intent,
         )
         .await
     }
@@ -513,6 +530,7 @@ impl AcpManager {
             history,
             opening_token,
             None,
+            SessionOpenIntent::Regular,
         )
         .await
     }
@@ -546,6 +564,7 @@ impl AcpManager {
             history,
             opening_token,
             None,
+            SessionOpenIntent::Regular,
         )
         .await
     }
@@ -562,14 +581,20 @@ impl AcpManager {
         selection: Option<crate::credentials::ServiceSelection>,
         preview_token: Option<String>,
         purpose: super::open_purpose::OpenPurpose,
-        mcp: Option<super::transient_mcp::TransientMcpOpen>,
+        mcp: Option<super::browser_capability::OpenOffer>,
         browser_unavailable: Option<super::transient_mcp::McpUnavailable>,
         reserved: Option<super::lifecycle::OpenReservation>,
         history: Option<super::history_admission::Permit>,
         opening_token: Option<String>,
         draft_wait: Option<&super::draft_wait::DraftWait>,
+        intent: SessionOpenIntent,
     ) -> Result<OpenedSession, String> {
-        use super::service_connection::{ServiceRecord, recorded_service, selection_for_open};
+        use super::service_connection::recorded_service;
+        let service_reconnect = intent == SessionOpenIntent::ServiceReconnect;
+        let existing_settings_preparation = intent == SessionOpenIntent::Preparation
+            && native_session_id.is_none()
+            && selection.is_none()
+            && mcp.is_none();
         purpose.validate(
             native_session_id.as_deref(),
             preview_token.as_deref(),
@@ -579,14 +604,37 @@ impl AcpManager {
         let fork_owned = reserved.is_some();
         let opening = Some(match reserved {
             Some(reservation) => reservation,
-            None => {
-                self.opening_sessions
-                    .reserve_open(&agent.id, cwd, native_session_id.as_deref())?
-            }
+            None => self
+                .opening_sessions
+                .reserve_open(&agent.id, cwd, native_session_id.as_deref())
+                .map_err(|error| {
+                    if service_reconnect {
+                        service_reconnect::BUSY.into()
+                    } else {
+                        error
+                    }
+                })?,
         });
+        if can_continue_unknown_history(agent)
+            && let Some(id) = &native_session_id
+        {
+            let cwd = cwd.to_str().ok_or(UNSAFE_HISTORY_CONTINUATION)?.to_owned();
+            let id = id.clone();
+            let agent = agent.id.clone();
+            let possible_send = store
+                .run(move |store| store.history_has_possible_send(&agent, &cwd, &id))
+                .await
+                .unwrap_or(true);
+            if possible_send {
+                return Err(UNSAFE_HISTORY_CONTINUATION.into());
+            }
+        }
         if let Some(id) = &native_session_id
             && let Some(owner) = self.session_owner(&agent.id, cwd, id)?
         {
+            if service_reconnect {
+                return Err(service_reconnect::BUSY.into());
+            }
             let sessions = owner.sessions.lock().map_err(|_| "无法读取对话状态")?;
             if preview_token.is_some()
                 || sessions
@@ -597,32 +645,41 @@ impl AcpManager {
             }
         }
         let recorded_config = if let Some(id) = &native_session_id {
-            let row_id =
-                super::session_index::session_row_id(&agent.id, &cwd.to_string_lossy(), id);
+            let sdk_agent = super::recipes::public_sdk_package(agent).is_some();
+            let scope = (
+                agent.id.clone(),
+                cwd.to_string_lossy().into_owned(),
+                id.clone(),
+            );
             store
                 .run(move |store| {
-                    store.require_mcp_ready(&row_id)?;
-                    Ok(store
-                        .get_session(&row_id)?
-                        .and_then(|row| row.config_options))
+                    super::service_connection::original_service_config(store, scope, sdk_agent)
                 })
                 .await?
         } else {
             None
         };
         let recorded = recorded_service(recorded_config.as_ref())?;
-        let (selection, expected) =
-            selection_for_open(native_session_id.is_some(), recorded.as_ref(), selection)?;
+        let route = super::service_connection::session_open_route(
+            agent,
+            native_session_id.as_deref(),
+            recorded.as_ref(),
+            selection,
+            intent == SessionOpenIntent::Regular
+                && purpose == super::open_purpose::OpenPurpose::Conversation,
+        )?;
         let (_, command_tx) = self
-            .connect_selected_owned(
+            .connect_selected_route(
                 agent,
                 cwd,
                 store,
-                selection,
-                expected,
+                route.selection,
+                route.expected,
                 true,
                 history.clone(),
                 draft_wait,
+                None,
+                route.sdk,
             )
             .await?;
         if let Some(id) = &native_session_id {
@@ -633,16 +690,30 @@ impl AcpManager {
             {
                 return Err("该 Agent 不支持恢复历史".into());
             }
-            if let Some(previous) = self.session_owner(&agent.id, cwd, id)?
-                && !std::sync::Arc::ptr_eq(&previous.state, &command_tx.state)
-            {
-                if previous.state.load(Ordering::SeqCst) == STATE_READY {
-                    self.close_session(&agent.id, cwd, id).await?;
-                } else {
-                    previous.life.closed().await?;
+            if let Some(previous) = self.session_owner(&agent.id, cwd, id)? {
+                if service_reconnect {
+                    return Err(service_reconnect::BUSY.into());
+                }
+                if !std::sync::Arc::ptr_eq(&previous.state, &command_tx.state) {
+                    if previous.state.load(Ordering::SeqCst) == STATE_READY {
+                        self.close_session(&agent.id, cwd, id).await?;
+                    } else {
+                        previous.life.closed().await?;
+                    }
                 }
             }
         }
+        use super::browser_capability::OpenOffer;
+        let (mcp, browser_unavailable) = match mcp {
+            Some(OpenOffer::Prepared(offer)) => (Some(offer), browser_unavailable),
+            Some(OpenOffer::ForInstalledSdk(app)) => {
+                match super::browser_capability::prepare_sdk(&app, agent, cwd, &command_tx) {
+                    Ok(offer) => (Some(offer), None),
+                    Err(reason) => (None, Some(reason)),
+                }
+            }
+            None => (None, browser_unavailable),
+        };
         // The current AgentRow/environment cannot endorse a reused process.
         // Only the exact connected process's immutable spawn facts may admit an
         // offer. Dropping a rejected offer revokes it before request serialization.
@@ -666,16 +737,7 @@ impl AcpManager {
         let service_record = if native_session_id.is_some() {
             recorded
         } else {
-            Some(
-                command_tx
-                    .service
-                    .as_ref()
-                    .map_or(ServiceRecord::Existing, |service| {
-                        ServiceRecord::Configured {
-                            identity: service.identity.clone(),
-                        }
-                    }),
-            )
+            Some(command_tx.new_service_record()?)
         };
         let (result_tx, result_rx) = oneshot::channel();
         let _history_delivery = history.clone();
@@ -712,9 +774,31 @@ impl AcpManager {
                 .map_err(|_| "新对话读取结果尚未确认".to_string())??
                 .accept();
         }
-        open_reply(result_rx, std::time::Duration::from_secs(120))
+        let result = open_reply(result_rx, std::time::Duration::from_secs(120))
             .await??
-            .accept()
+            .accept();
+        if !matches!(&result, Err(error) if error == AUTH_REQUIRED_BEFORE_NEW_SESSION) {
+            return result;
+        }
+        if existing_settings_preparation {
+            // This connection was created for this open. The typed rejection
+            // arrived before a session was created and accept released its lease.
+            let life = &command_tx.life;
+            let closed = match life.close(false, Some(std::time::Duration::ZERO)) {
+                Ok(true) => life.closed().await,
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = closed {
+                crate::logging::warn(
+                    "acp_client",
+                    format_args!(
+                        "could not confirm rejected preparation connection cleanup: {error}"
+                    ),
+                );
+            }
+        }
+        Err("AUTH_REQUIRED".into())
     }
 
     pub(crate) fn browser_tool_unavailable(
@@ -740,7 +824,7 @@ impl AcpManager {
         cwd: &Path,
         session_id: &str,
         blocks: Vec<ContentBlock>,
-        grant: super::active_prompt::Granted,
+        mut grant: super::active_prompt::Granted,
     ) -> Result<(), super::active_prompt::DispatchFailure> {
         // Declarations and the sending entry belong to this one actual owner;
         // cached cards and preparation connections cannot authorize this prompt.
@@ -754,6 +838,7 @@ impl AcpManager {
             session_control(&connection, session_id).map_err(|error| format!("FAILED: {error}"))?;
         embedded_context_admission(connection.handshake.get(), &blocks)?;
         audio_admission(connection.handshake.get(), &blocks)?;
+        grant.launched_service = connection.service.clone();
         let deadline = grant.deadline;
         let (result_tx, result_rx) = oneshot::channel();
         control
@@ -1400,5 +1485,8 @@ pub struct SessionListEntry {
 mod failed_work_close;
 mod stopped_tool_close;
 
+#[path = "session/service_reconnect.rs"]
+mod service_reconnect;
 #[cfg(test)]
 mod stopped_tool_close_tests;
+pub(super) use service_reconnect::BUSY as SERVICE_CONNECTION_BUSY;

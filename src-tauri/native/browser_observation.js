@@ -47,8 +47,16 @@ if (!s) {
   s.roots.add(document);
   globalThis[key] = s;
 }
-const flush = () => {
-  if (s.observer.takeRecords().length) {
+const flush = (nativeEditorRoot) => {
+  const records = s.observer.takeRecords();
+  if (
+    records.some(
+      (record) =>
+        !nativeEditorRoot ||
+        (record.type !== "childList" && record.type !== "characterData") ||
+        record.target.getRootNode() !== nativeEditorRoot,
+    )
+  ) {
     s.mutationVersion++;
     if (s.observation) s.invalidatedBy = "mutation";
     s.version++;
@@ -401,9 +409,16 @@ if (kind === "input") {
       ? HTMLTextAreaElement.prototype
       : HTMLInputElement.prototype;
   inputValueAccessor = Object.getOwnPropertyDescriptor(proto, "value");
+  // WebKit exposes the built-in editor's shadow tree in this content world.
+  // Drain only its synchronous value churn before dispatching page events.
+  const shadowRoot = el.shadowRoot;
+  const nativeEditorRoot =
+    shadowRoot?.mode === "user-agent" ? shadowRoot : null;
   inputMutationVersion = s.mutationVersion;
   inputManualVersion = s.manualVersion;
+  flush();
   inputValueAccessor.set.call(el, inputText);
+  flush(nativeEditorRoot);
   el.dispatchEvent(new Event("input", { bubbles: true }));
   el.dispatchEvent(new Event("change", { bubbles: true }));
 } else if (kind === "click" && actions(el).includes("click")) el.click();

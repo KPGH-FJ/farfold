@@ -60,7 +60,7 @@ impl State {
                 session_id.to_owned(),
             ),
             async_tasks: super::super::async_tasks::Tasks::new(
-                ops.async_tasks_supported.load(Ordering::SeqCst),
+                ops.async_task_protocol,
                 ops.connection_id.clone(),
                 session_id.to_owned(),
                 ops.life.clone(),
@@ -208,15 +208,16 @@ mod tests {
         let forms: PendingElicitations = Default::default();
         let ops = SessionOps {
             configuration_dialect: Default::default(),
+            session_title_supported: false,
             live_status_enabled: false,
             tool_media_enabled: false,
             history_supplement_source: None,
             session_tools: crate::acp_client::session_tools::Availability::unavailable(),
             workspace_access: crate::acp_client::workspace_access::Availability::new(None),
-            async_tasks_supported: Arc::new(AtomicBool::new(false)),
+            async_task_protocol: Default::default(),
             opening: None,
             connection_id: "finite-prefix-connection".into(),
-            verify_identity: Arc::new(|_, _| Ok(None)),
+            verify_identity: Arc::new(|_, _, _| Ok(None)),
             elicitations: forms.clone(),
             inquiries: crate::acp_client::elicitation::ConnectionElicitations::new(
                 forms,

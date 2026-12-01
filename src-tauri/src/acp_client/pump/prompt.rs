@@ -1,14 +1,35 @@
 //! One granted request, using the original pump guards and SDK actor.
 use super::super::active_prompt::{CancelRequest, DispatchResult, Granted, Phase, Progress};
+use super::super::service_connection::ServiceRecord;
 use super::*;
 use agent_client_protocol::schema::v1::{ContentBlock, ErrorCode, PromptRequest};
+
+fn copilot_text_preparation_error(
+    verified_copilot_sdk: bool,
+    matched_wire_error: bool,
+    error: &agent_client_protocol::Error,
+) -> Option<String> {
+    (verified_copilot_sdk
+        && matched_wire_error
+        && super::super::copilot_sdk::text_preparation_failed(error))
+    .then(|| "PROMPT_PROGRAM_PREPARATION_FAILED".into())
+}
 
 fn describe_prompt_error(
     agent_id: &str,
     matched_wire_error: bool,
     goose_relay: bool,
+    verified_pi_sdk: bool,
     error: agent_client_protocol::Error,
 ) -> String {
+    if verified_pi_sdk
+        && matched_wire_error
+        && error.code == ErrorCode::InternalError
+        && error.data.is_none()
+        && error.message == "Pi SDK model service connection failed before TLS"
+    {
+        return "PROMPT_MODEL_SERVICE_CONNECTION_FAILED".into();
+    }
     if goose_relay
         && matched_wire_error
         && error.code == ErrorCode::AuthRequired
@@ -67,6 +88,7 @@ pub(super) struct Outcome {
     pub receipt_id: u64,
     pub result: Result<Value, String>,
     pub matched_wire_error: bool,
+    pub result_unconfirmed: bool,
 }
 pub(super) struct Active {
     pub owner: super::super::history_admission::Owner,
@@ -96,6 +118,7 @@ pub(super) struct Input<'a, 'event> {
     pub turn: &'a mpsc::UnboundedSender<Outcome>,
     pub in_flight: bool,
     pub unresolved: bool,
+    pub service_revision_rejected: &'a mut bool,
 }
 pub(super) async fn send(
     input: Input<'_, '_>,
@@ -118,6 +141,7 @@ pub(super) async fn send(
         turn,
         in_flight,
         unresolved,
+        service_revision_rejected,
     } = input;
     if grant.connection_id != ctx.ops.connection_id || grant.session_id != ctx.session_id {
         return Err("SESSION_UNAVAILABLE".into());
@@ -215,14 +239,56 @@ pub(super) async fn send(
     if result.is_closed() {
         return Err("请求等待已结束，消息尚未发送".into());
     }
-    let observation = ctx
-        .ops
-        .prompt_escrow
-        .commit(ctx.session_id, &grant.permit, lease, grant.deadline)
+    if blocks
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image(_)))
+        && let Some(reason) = super::super::pi_sdk::image_input_rejection(
+            config_store.service_record.as_ref(),
+            configuration.modern_options(),
+            model_guard.single_model_value(),
+        )
+    {
+        return Err(reason.into());
+    }
+    let commit = || {
+        ctx.ops
+            .prompt_escrow
+            .commit(ctx.session_id, &grant.permit, lease, grant.deadline)
+    };
+    let checked = match (&grant.launched_service, &config_store.service_record) {
+        (Some(launch), Some(ServiceRecord::Configured { identity, .. }))
+            if launch.identity.id == identity.id
+                && launch.identity.fingerprint == identity.fingerprint =>
+        {
+            match crate::credentials::with_current_service_connection(
+                &config_store.store,
+                &launch.identity,
+                &launch.revision,
+                commit,
+            ) {
+                Ok(None) => {
+                    *service_revision_rejected = true;
+                    Err("所选 API 的设置已更新，请重新连接这段对话后再发送。原内容已保留。".into())
+                }
+                Ok(Some(committed)) => Ok(committed),
+                Err(error) => Err(error),
+            }
+        }
+        (Some(_), Some(ServiceRecord::Configured { .. })) => {
+            Err("无法确认此对话的服务来源，请重新连接后再发送。原内容已保留。".into())
+        }
+        _ => Ok(commit()),
+    };
+    let observation = checked
+        .map_err(|error| {
+            (ctx.events)(serde_json::json!({"kind":"serviceUnavailable","message":error}));
+            "SERVICE_UNAVAILABLE"
+        })?
         .map_err(|error| match error {
             super::super::history_admission::Failure::Timeout => "PROMPT_QUEUE_TIMEOUT",
             _ => "PROMPT_QUEUE_CANCELLED",
         })?;
+    *service_revision_rejected = false;
     // Commit is conservative: a panic/SDK registration error from here cannot
     // return an unsent rejection or release the exact process resource.
     let _ = (grant.progress)(Progress {
@@ -239,6 +305,14 @@ pub(super) async fn send(
     };
     let agent_id = config_store.agent_id.clone();
     let goose_relay = config_store.is_goose_relay();
+    let verified_pi_sdk = matches!(
+        config_store.service_record.as_ref(),
+        Some(ServiceRecord::PiSdk { origin }) if origin.source_fingerprint.is_some()
+    );
+    let verified_copilot_sdk = config_store
+        .service_record
+        .as_ref()
+        .is_some_and(ServiceRecord::uses_copilot_sdk);
     let sent = cx
         .send_request_to(Agent, PromptRequest::new(ctx.session_id.to_owned(), blocks))
         .on_receiving_result({
@@ -254,19 +328,35 @@ pub(super) async fn send(
                             .map_err(agent_client_protocol::Error::into_internal_error)
                     })
                     .map_err(|error| {
-                        describe_prompt_error(&agent_id, matched_wire_error, goose_relay, error)
+                        if let Some(message) = copilot_text_preparation_error(
+                            verified_copilot_sdk,
+                            matched_wire_error,
+                            &error,
+                        ) {
+                            return message;
+                        }
+                        describe_prompt_error(
+                            &agent_id,
+                            matched_wire_error,
+                            goose_relay,
+                            verified_pi_sdk,
+                            error,
+                        )
                     });
+                let result_unconfirmed = outcome.is_ok() && observation.result_unconfirmed();
                 observation.observe(&outcome);
                 let _ = turn.send(Outcome {
                     receipt_id,
                     result: outcome,
                     matched_wire_error,
+                    result_unconfirmed,
                 });
                 Ok(())
             }
         })
         .map_err(describe_acp_error);
     if sent.is_ok() {
+        configuration.mark_prompt_sent(model_guard.single_model_value());
         if let Some(terminals) = ctx.terminals {
             terminals.begin(receipt_id, active.observation.clone());
         }
@@ -357,11 +447,14 @@ pub(super) fn cancel(
 }
 
 /// `{kind:"turnEnd"}` event for a finished prompt request.
-pub(super) fn turn_end_event(outcome: Result<Value, String>) -> Value {
+pub(super) fn turn_end_event(outcome: Result<Value, String>, result_unconfirmed: bool) -> Value {
     match outcome {
         Ok(response) => {
             let mut event = serde_json::Map::new();
             event.insert("kind".to_string(), Value::String("turnEnd".to_string()));
+            if result_unconfirmed {
+                event.insert("resultUnconfirmed".to_string(), Value::Bool(true));
+            }
             if let Some(stop_reason) = response.get("stopReason") {
                 event.insert("stopReason".to_string(), stop_reason.clone());
             }
@@ -382,28 +475,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verified_copilot_maps_only_the_exact_matched_preparation_error() {
+        let error = agent_client_protocol::Error::new(
+            -32603,
+            "Copilot SDK text preparation failed before the turn",
+        );
+        assert_eq!(
+            copilot_text_preparation_error(true, true, &error).as_deref(),
+            Some("PROMPT_PROGRAM_PREPARATION_FAILED")
+        );
+        assert_eq!(copilot_text_preparation_error(false, true, &error), None);
+        assert_eq!(copilot_text_preparation_error(true, false, &error), None);
+        assert_eq!(
+            copilot_text_preparation_error(
+                true,
+                true,
+                &error.data(serde_json::json!({"details":"canary"}))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn verified_pi_sdk_maps_only_its_matched_connection_error() {
+        const CODE: &str = "PROMPT_MODEL_SERVICE_CONNECTION_FAILED";
+        const MESSAGE: &str = "Pi SDK model service connection failed before TLS";
+        let error = agent_client_protocol::Error::new(-32603, MESSAGE);
+        assert_eq!(
+            describe_prompt_error("registry:pi", true, false, true, error.clone()),
+            CODE
+        );
+        assert_ne!(
+            describe_prompt_error("registry:pi", true, false, false, error.clone()),
+            CODE
+        );
+        assert_ne!(
+            describe_prompt_error("registry:pi", false, false, true, error.clone()),
+            CODE
+        );
+        for unrelated in [
+            error.data(serde_json::json!({"details":"synthetic diagnostic canary"})),
+            agent_client_protocol::Error::internal_error(),
+            agent_client_protocol::Error::new(-32603, format!("{MESSAGE}: details")),
+            agent_client_protocol::Error::new(-32602, MESSAGE),
+        ] {
+            assert_ne!(
+                describe_prompt_error("registry:pi", true, false, true, unrelated),
+                CODE
+            );
+        }
+    }
+
+    #[test]
     fn registered_cline_maps_only_the_matched_vendor_oauth_error() {
         let error = agent_client_protocol::Error::internal_error().data(serde_json::json!({
             "details": "Cline requires re-authentication.",
             "private": "synthetic diagnostic canary"
         }));
         assert_eq!(
-            describe_prompt_error("registry:cline", true, false, error.clone()),
+            describe_prompt_error("registry:cline", true, false, false, error.clone()),
             "AUTH_REQUIRED"
         );
         assert_ne!(
-            describe_prompt_error("custom:cline", true, false, error.clone()),
+            describe_prompt_error("custom:cline", true, false, false, error.clone()),
             "AUTH_REQUIRED"
         );
         assert_ne!(
-            describe_prompt_error("registry:cline", false, false, error),
+            describe_prompt_error("registry:cline", false, false, false, error),
             "AUTH_REQUIRED"
         );
         let generic = agent_client_protocol::Error::internal_error().data(
             serde_json::json!({"details":"Prompt quoted: Cline requires re-authentication."}),
         );
         assert_ne!(
-            describe_prompt_error("registry:cline", true, false, generic),
+            describe_prompt_error("registry:cline", true, false, false, generic),
             "AUTH_REQUIRED"
         );
     }
@@ -414,21 +559,22 @@ mod tests {
         let mut error = agent_client_protocol::Error::internal_error();
         error.message = "Internal error: the provider for model nemotron-3-ultra-fp4 has exhausted its credits and cannot process requests".into();
         assert_eq!(
-            describe_prompt_error("registry:kimchi", true, false, error.clone()),
+            describe_prompt_error("registry:kimchi", true, false, false, error.clone()),
             CODE
         );
         assert_ne!(
-            describe_prompt_error("registry:poolside", true, false, error.clone()),
+            describe_prompt_error("registry:poolside", true, false, false, error.clone()),
             CODE
         );
         assert_ne!(
-            describe_prompt_error("registry:kimchi", false, false, error.clone()),
+            describe_prompt_error("registry:kimchi", false, false, false, error.clone()),
             CODE
         );
         assert_ne!(
             describe_prompt_error(
                 "registry:kimchi",
                 true,
+                false,
                 false,
                 error
                     .clone()
@@ -438,7 +584,7 @@ mod tests {
         );
         error.message.push_str(". Other diagnostic text.");
         assert_ne!(
-            describe_prompt_error("registry:kimchi", true, false, error),
+            describe_prompt_error("registry:kimchi", true, false, false, error),
             CODE
         );
     }
@@ -448,15 +594,15 @@ fn only_the_managed_goose_prompt_gets_the_service_authentication_error() {
     let failure = agent_client_protocol::Error::auth_required()
         .data(serde_json::json!({"reason":"turn_failed"}));
     assert_eq!(
-        describe_prompt_error("registry:goose", true, true, failure.clone()),
+        describe_prompt_error("registry:goose", true, true, false, failure.clone()),
         "PROMPT_SERVICE_AUTH_FAILED"
     );
     assert_eq!(
-        describe_prompt_error("registry:goose", true, false, failure.clone()),
+        describe_prompt_error("registry:goose", true, false, false, failure.clone()),
         "AUTH_REQUIRED"
     );
     assert_ne!(
-        describe_prompt_error("registry:goose", false, true, failure),
+        describe_prompt_error("registry:goose", false, true, false, failure),
         "PROMPT_SERVICE_AUTH_FAILED"
     );
 }

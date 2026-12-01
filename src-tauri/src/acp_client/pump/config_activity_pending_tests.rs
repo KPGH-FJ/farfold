@@ -87,12 +87,13 @@ async fn exercise_kind(kind: &str, mode: &str, expected_writes: usize) {
                 tool_media_enabled: false,
                 history_supplement_source: None,
                 configuration_dialect: Default::default(),
+                session_title_supported: false,
                 workspace_access: crate::acp_client::workspace_access::Availability::new(None),
                 prompt_escrow: Default::default(),
-                async_tasks_supported: Arc::new(AtomicBool::new(false)),
+                async_task_protocol: Default::default(),
                 opening: None,
                 connection_id: "configuration-activity-connection".into(),
-                verify_identity: Arc::new(|_, _| Ok(None)),
+                verify_identity: Arc::new(|_, _, _| Ok(None)),
                 elicitations: forms.clone(),
                 inquiries: ConnectionElicitations::new(
                     forms,
@@ -117,7 +118,7 @@ async fn exercise_kind(kind: &str, mode: &str, expected_writes: usize) {
                 tools.finish_prompt(47, true);
             }
             let mut tasks = crate::acp_client::async_tasks::Tasks::new(
-                false,
+                Default::default(),
                 ops.connection_id.clone(),
                 SESSION.into(),
                 life.clone(),

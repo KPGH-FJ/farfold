@@ -13,7 +13,19 @@ def send(v):
  with lock: print(json.dumps(dict(jsonrpc='2.0',**v)),flush=True)
 def reply(m,r): send({'id':m['id'],'result':r})
 def update(value): send({'method':'session/update','params':{'sessionId':'async-task-fixture','update':value}})
-def terminal(state): update({'sessionUpdate':'async_task_state_update','asyncTaskId':'task-1','toolCallId':'tool-1','state':state})
+def grok_update(value):
+ send({'method':'_x.ai/'+value['sessionUpdate'],'params':{'sessionId':'async-task-fixture','update':value,'unfamiliar':True}})
+def backgrounded(task):
+ grok_update({'sessionUpdate':'task_backgrounded','task_id':task,'tool_call_id':task})
+def grok_terminal(owner,state):
+ grok_update({'sessionUpdate':'task_completed','task_snapshot':{
+  'task_id':'task-1','owner_session_id':owner,'kind':'bash',
+  'completed':True,'is_backgrounded':True,'explicitly_killed':True,
+  'kill_result_delivered':False,'exit_code':0 if state=='completed' else None,
+  'signal':'killed' if state=='stopped' else None}})
+def terminal(state):
+ if grok: grok_terminal('async-task-fixture',state)
+ else: update({'sessionUpdate':'async_task_state_update','asyncTaskId':'task-1','toolCallId':'tool-1','state':state})
 def finish_later():
  for i in range(500):
   if os.path.exists(os.path.join(os.path.dirname(__file__),'release')):
@@ -26,16 +38,26 @@ for line in sys.stdin:
  m=json.loads(line); method=m.get('method'); p=m.get('params',{})
  if method=='initialize':
   capability=p.get('clientCapabilities',{}).get('_meta',{}).get('jetbrains',{}).get('air')
-  reply(m,{'protocolVersion':1,'agentCapabilities':{'loadSession':True},'authMethods':[],
-   '_meta':{'jetbrains':{'air':{'version':1,'capabilities':['asyncTasks'] if enabled else []}}}})
+  data={'jetbrains':{'air':{'version':1,'capabilities':['asyncTasks'] if enabled else []}}}
+  if grok: data={'grokShell':True}
+  reply(m,{'protocolVersion':1,'agentCapabilities':{'loadSession':True},'authMethods':[],'_meta':data})
  elif method=='session/new': reply(m,{'sessionId':'async-task-fixture'})
  elif method=='session/load':
-  update({'sessionUpdate':'async_task_spawned','asyncTaskId':'task-1','toolCallId':'tool-1','name':'Live task on load','taskType':'shell','canStop':True})
+  if grok:
+   update({'sessionUpdate':'tool_call','toolCallId':'cold','title':'Replayed tool'})
+   backgrounded('cold')
+  else: update({'sessionUpdate':'async_task_spawned','asyncTaskId':'task-1','toolCallId':'tool-1','name':'Live task on load','taskType':'shell','canStop':True})
   reply(m,{})
  elif method=='session/prompt':
   mode=p['prompt'][0]['text']
   send({'method':'_fixture/capability','params':{'sessionId':p['sessionId'],'air':capability}})
-  if mode!='complete': update({'sessionUpdate':'async_task_spawned','asyncTaskId':'task-1','toolCallId':'tool-1','name':'Controlled task','taskType':'shell','canStop':True})
+  if grok and mode!='complete':
+   backgrounded('unowned')
+   update({'sessionUpdate':'tool_call','toolCallId':'task-1','title':'Controlled tool'})
+   backgrounded('task-1')
+   update({'sessionUpdate':'tool_call_update','toolCallId':'task-1','status':'completed'})
+  elif mode!='complete':
+   update({'sessionUpdate':'async_task_spawned','asyncTaskId':'task-1','toolCallId':'tool-1','name':'Controlled task','taskType':'shell','canStop':True})
   if mode=='in-flight': pending=m
   else: reply(m,{'stopReason':'end_turn'})
  elif method=='session/cancel':
@@ -48,6 +70,13 @@ for line in sys.stdin:
   else:
    reply(m,{'stopped':mode!='rejected'})
    if mode in ('accepted','in-flight'): threading.Thread(target=finish_later,daemon=True).start()
+ elif method=='_x.ai/task/kill':
+  send({'method':'_fixture/grok-stop','params':p})
+  grok_terminal('foreign-session','stopped')
+  if mode=='grok-race': terminal('completed')
+  reply(m,{'result':{'taskId':'foreign-task' if mode=='grok-mismatch' else p['taskId'],
+   'outcome':'already_exited' if mode=='grok-race' else 'killed'}})
+  if mode=='grok-accepted': threading.Thread(target=finish_later,daemon=True).start()
 "#;
 
 struct Fixture {
@@ -65,17 +94,25 @@ impl Fixture {
         Self::with_capability(true, false).await
     }
     async fn with_capability(enabled: bool, load: bool) -> Self {
+        Self::launch(enabled, load, false, "async-task-wire-fixture").await
+    }
+
+    async fn launch(enabled: bool, load: bool, grok: bool, agent_id: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().canonicalize().unwrap();
         let script = cwd.join("peer.py");
         std::fs::write(
             &script,
-            format!("enabled={}\n{PEER}", if enabled { "True" } else { "False" }),
+            format!(
+                "enabled={}\ngrok={}\n{PEER}",
+                if enabled { "True" } else { "False" },
+                if grok { "True" } else { "False" }
+            ),
         )
         .unwrap();
         let store = MetaStore::open(&cwd.join("meta.db")).unwrap();
         let agent = AgentRow {
-            id: "async-task-wire-fixture".into(),
+            id: agent_id.into(),
             name: "Fixture".into(),
             source: "custom".into(),
             command: crate::platform_tests::python(),
@@ -171,6 +208,125 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.manager.stop_for_shutdown();
     }
+}
+
+#[tokio::test]
+async fn grok_async_task_stop_uses_live_owner_and_waits_for_original_task_terminal() {
+    let mut loaded = Fixture::launch(false, true, true, "registry:grok-build").await;
+    loaded
+        .until(|event| {
+            event["method"] == "_x.ai/task_backgrounded"
+                && event["params"]["unfamiliar"] == true
+                && event["params"]["update"]["task_id"] == "cold"
+        })
+        .await;
+    assert_eq!(loaded.stop("cold").await["status"], "rejected");
+    drop(loaded);
+
+    let mut f = Fixture::launch(false, false, true, "registry:grok-build").await;
+    let events = f.prompt("grok-accepted").await;
+    assert!(
+        events
+            .iter()
+            .filter(|event| event["kind"] == "asyncTasks")
+            .all(|event| {
+                event["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|task| task["asyncTaskId"] == "task-1")
+            })
+    );
+    assert!(events.iter().any(|event| event["kind"] == "asyncTasks"
+        && event["tasks"][0]["state"] == "running"
+        && event["tasks"][0]["canStop"] == true));
+    assert_eq!(f.stop("cold").await["status"], "rejected");
+    assert_eq!(f.stop("task-1").await["status"], "accepted");
+    assert_eq!(f.stop("task-1").await["status"], "rejected");
+    let mut wire_seen = false;
+    let mut accepted_seen = false;
+    let mut foreign_seen = false;
+    let events = f
+        .until(|event| {
+            if event["method"] == "_fixture/grok-stop" {
+                assert!(!wire_seen);
+                assert_eq!(
+                    event["params"],
+                    json!({"sessionId":"async-task-fixture","taskId":"task-1"})
+                );
+                wire_seen = true;
+            }
+            if event["kind"] == "asyncTasks" && event["tasks"][0]["stopRequest"] == "accepted" {
+                assert_eq!(event["tasks"][0]["state"], "running");
+                accepted_seen = true;
+            }
+            foreign_seen |=
+                event["params"]["update"]["task_snapshot"]["owner_session_id"] == "foreign-session";
+            wire_seen && accepted_seen && foreign_seen
+        })
+        .await;
+    assert!(
+        events
+            .iter()
+            .all(|event| event["tasks"][0]["state"] != "stopped")
+    );
+    std::fs::write(f.cwd.join("release"), "").unwrap();
+    f.until(|event| event["kind"] == "asyncTasks" && event["tasks"][0]["state"] == "stopped")
+        .await;
+}
+
+#[tokio::test]
+async fn grok_async_task_natural_exit_wins_kill_race() {
+    let mut f = Fixture::launch(false, false, true, "registry:grok-build").await;
+    f.prompt("grok-race").await;
+    assert_eq!(f.stop("task-1").await["status"], "unknown");
+    let events = f
+        .until(|event| event["kind"] == "asyncTasks" && event["tasks"][0]["state"] == "completed")
+        .await;
+    assert!(
+        events
+            .iter()
+            .all(|event| event["tasks"][0]["state"] != "stopped")
+    );
+    assert_eq!(f.stop("task-1").await["status"], "rejected");
+}
+
+#[tokio::test]
+async fn grok_async_task_control_requires_directory_identity_and_exact_reply() {
+    let mut custom = Fixture::launch(false, false, true, "unrelated-registration").await;
+    let events = custom.prompt("grok-accepted").await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event["method"] == "_x.ai/task_backgrounded")
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["kind"] == "asyncTasks" && event["supported"] == true)
+    );
+    assert_eq!(custom.stop("task-1").await["status"], "rejected");
+
+    let mut f = Fixture::launch(false, false, true, "registry:grok-build").await;
+    f.prompt("grok-mismatch").await;
+    assert_eq!(f.stop("task-1").await["status"], "unknown");
+    assert_eq!(f.stop("task-1").await["status"], "rejected");
+    let mut dispatches = 0;
+    let events = f
+        .until(|event| {
+            if event["method"] == "_fixture/grok-stop" {
+                dispatches += 1;
+            }
+            dispatches == 1
+                && event["kind"] == "asyncTasks"
+                && event["tasks"][0]["stopRequest"] == "unknown"
+        })
+        .await;
+    assert!(
+        events
+            .iter()
+            .all(|event| event["tasks"][0]["state"] != "stopped")
+    );
 }
 
 #[tokio::test]

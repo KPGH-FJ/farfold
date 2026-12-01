@@ -6,11 +6,38 @@ import type { ThreadState } from "./session_types";
 import { freshThreadState } from "./session_projection";
 import { STRINGS } from "./strings";
 import { composerDrafts, hasUnsentWork } from "./drafts";
+import type { draftQueues } from "./drafts";
+import { ERROR_STRINGS } from "./error_strings";
+import { markRestoredQueueAttachments } from "./recovered_attachments";
 import {
   agentOpenError,
   isSessionToolChangePending,
   workDirectoryError,
 } from "./ui_error";
+
+export function canAcknowledgeHistoricalOutcome(state: ThreadState): boolean {
+  return (
+    state.historicalOutcomeUnknown === true &&
+    !state.reconnecting &&
+    state.openError !== ERROR_STRINGS.historyContinuationUnsafe
+  );
+}
+
+export function restoreQueue(
+  state: ThreadState,
+  saved: ReturnType<typeof draftQueues.read>,
+): void {
+  if (!saved) return;
+  state.historicalOutcomeUnknown = saved.outcomeUnknown === true;
+  state.queued = saved.blocks;
+  markRestoredQueueAttachments(state.queued);
+  state.uncertainPrompt =
+    saved.uncertainIndex === null
+      ? null
+      : (saved.blocks[saved.uncertainIndex] ?? null);
+  if (saved.blocks.length)
+    state.queuePaused = state.uncertainPrompt ? "uncertain" : "stopped";
+}
 
 /** Generated only after this app's successful resumed session_open reply. */
 class HistoryReadFailure extends Error {
@@ -151,14 +178,29 @@ export function recoveryDraftService(state: ThreadState) {
 }
 
 /** A failed frontend admission still leaves its acknowledged backend route open. */
-export async function closeRecoveryRoute(state: ThreadState): Promise<void> {
+export async function closeRecoveryRoute(
+  state: ThreadState,
+): Promise<"service-reconnect" | undefined> {
   if (!state.historyUnavailable && !state.sourceError) return;
-  await invoke("session_close", {
-    agentId: state.agentId,
-    cwd: state.cwd,
-    sessionId: state.nativeSessionId,
-    ...(state.historyUnavailable ? { allowAlreadyClosed: true } : {}),
-  });
+  const reconnectConnectionId =
+    state.sourceError && !state.historyUnavailable
+      ? state.connectionId
+      : undefined;
+  try {
+    await invoke("session_close", {
+      agentId: state.agentId,
+      cwd: state.cwd,
+      sessionId: state.nativeSessionId,
+      ...(state.historyUnavailable ? { allowAlreadyClosed: true } : {}),
+      ...(reconnectConnectionId && { reconnectConnectionId }),
+    });
+    if (reconnectConnectionId && knownService(state.service))
+      return "service-reconnect";
+  } catch (error) {
+    if (reconnectConnectionId && state.connectionId === reconnectConnectionId)
+      state.openError = agentOpenError(error) ?? state.openError;
+    throw error;
+  }
 }
 
 /** This only decides whether to validate cwd; it never selects a state by native id. */

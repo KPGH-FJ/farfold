@@ -8,8 +8,44 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+
+mod short_text_network;
+pub(super) use short_text_network::ShortTextNetwork;
 
 const PROFILE: &str = "codex-app-server";
+const SYSTEM_CA_BUNDLE: &str = "/private/etc/ssl/cert.pem";
+
+fn configure_short_text_tls(command: &mut Command) -> Result<()> {
+    let bundle = Path::new(SYSTEM_CA_BUNDLE);
+    let trusted_file = bundle.symlink_metadata().is_ok_and(|metadata| {
+        metadata.is_file()
+            && metadata.uid() == 0
+            && metadata.mode() & 0o022 == 0
+            && metadata.mode() & 0o004 != 0
+            && metadata.len() != 0
+    });
+    let trusted_parents = bundle.ancestors().skip(1).all(|path| {
+        path.symlink_metadata().is_ok_and(|metadata| {
+            metadata.is_dir() && metadata.uid() == 0 && metadata.mode() & 0o022 == 0
+        })
+    });
+    if !trusted_file || !trusted_parents {
+        return Err(Code::Unavailable.into());
+    }
+    for name in [
+        "CODEX_CA_CERTIFICATE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+    ] {
+        command.env_remove(name);
+    }
+    // The isolated process cannot reach macOS trust services. The official
+    // client can verify certificates using this system bundle without them.
+    command.env("SSL_CERT_FILE", bundle);
+    Ok(())
+}
 
 struct Profile {
     root: PathBuf,
@@ -100,18 +136,46 @@ fn selection(row: &AgentRow, app_data: &Path) -> Result<Selection> {
     })
 }
 
-pub(super) fn ready(row: &AgentRow, app_data: &Path) -> bool {
-    selection(row, app_data).is_ok_and(|selected| selected.profile.auth_file_present())
+pub(super) fn profile_selected(
+    row: &AgentRow,
+    app_data: &Path,
+    store: &crate::meta_store::MetaStore,
+) -> std::result::Result<bool, String> {
+    use super::super::extension_inventory::launch;
+    if !launch::codex_registration(&row.id) {
+        return Ok(false);
+    }
+    // Keep the selected route even when its credentials, permissions or program
+    // cannot currently be verified. The explicit open rechecks them before use.
+    if row.source == "registry" || launch::admission(row).is_ok() {
+        match app_data.join(PROFILE).symlink_metadata() {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("未能核对对话的接入方式，请重试".into()),
+        }
+    }
+    store.has_codex_app_server_session(&row.id)
 }
 
 pub(super) struct Launch {
     pub(super) command: Option<Command>,
+    identity: Arc<LaunchIdentity>,
+    pub(super) cwd: PathBuf,
+    history_root: PathBuf,
+    short_text_network: Option<ShortTextNetwork>,
+    _scratch: tempfile::TempDir,
+}
+
+pub(super) struct LaunchIdentity {
     profile: Profile,
     program: ReviewedProgram,
     workspace: Directory,
-    pub(super) cwd: PathBuf,
-    history_root: PathBuf,
-    _scratch: tempfile::TempDir,
+}
+
+impl LaunchIdentity {
+    pub(super) fn current(&self) -> bool {
+        self.profile.current() && self.program.current() && self.workspace.current()
+    }
 }
 
 impl Launch {
@@ -120,7 +184,23 @@ impl Launch {
     }
 
     pub(super) fn current(&self) -> bool {
-        self.profile.current() && self.program.current() && self.workspace.current()
+        self.identity.current()
+    }
+
+    pub(super) fn identity(&self) -> Arc<LaunchIdentity> {
+        Arc::clone(&self.identity)
+    }
+
+    pub(super) fn short_text_network(&self) -> Option<ShortTextNetwork> {
+        self.short_text_network.clone()
+    }
+}
+
+impl Drop for Launch {
+    fn drop(&mut self) {
+        if let Some(network) = &self.short_text_network {
+            network.close();
+        }
     }
 }
 
@@ -130,6 +210,34 @@ pub(super) fn launch(
     cwd: &Path,
     model: &str,
     effort: &str,
+) -> Result<Launch> {
+    launch_isolated(row, app_data, cwd, model, effort, None)
+}
+
+pub(super) fn launch_short_text(
+    row: &AgentRow,
+    app_data: &Path,
+    cwd: &Path,
+    model: &str,
+    effort: &str,
+) -> Result<Launch> {
+    launch_isolated(
+        row,
+        app_data,
+        cwd,
+        model,
+        effort,
+        Some(ShortTextNetwork::hold()?),
+    )
+}
+
+fn launch_isolated(
+    row: &AgentRow,
+    app_data: &Path,
+    cwd: &Path,
+    model: &str,
+    effort: &str,
+    short_text_network: Option<ShortTextNetwork>,
 ) -> Result<Launch> {
     let Selection {
         profile,
@@ -158,7 +266,13 @@ pub(super) fn launch(
         .map_err(|_| Code::CwdUnavailable)?;
     let root = scratch.path();
     let profile_file = root.join("offline.sb");
-    let policy = policy(&profile.root, program.path(), root, &cwd)?;
+    let policy = policy(
+        &profile.root,
+        program.path(),
+        root,
+        &cwd,
+        short_text_network.as_ref().map(ShortTextNetwork::port),
+    )?;
     fs::write(&profile_file, policy).map_err(|_| Code::CwdUnavailable)?;
 
     let mut command = Command::new(SANDBOX_EXEC);
@@ -228,16 +342,34 @@ pub(super) fn launch(
     ] {
         command.args(["-c", option]);
     }
+    if let Some(network) = &short_text_network {
+        configure_short_text_tls(&mut command)?;
+        let proxy = network.proxy_url();
+        command.env("HTTPS_PROXY", &proxy).env("HTTP_PROXY", proxy);
+        command.args([
+            "-c",
+            "chatgpt_base_url=\"https://chatgpt.com/backend-api/\"",
+            "-c",
+            "openai_base_url=\"https://chatgpt.com/backend-api/codex\"",
+            "-c",
+            "features.restored_history_prewarm=false",
+            "-c",
+            "features.code_mode_prewarm=false",
+        ]);
+    }
     command.args(["app-server", "--listen", "stdio://"]);
     offline::prevent_inherited_connections(&mut command)?;
 
     let launch = Launch {
         command: Some(command),
         history_root: profile.root.join("sessions"),
-        profile,
-        program,
-        workspace,
+        identity: Arc::new(LaunchIdentity {
+            profile,
+            program,
+            workspace,
+        }),
         cwd,
+        short_text_network,
         _scratch: scratch,
     };
     if !launch.current() {
@@ -246,8 +378,19 @@ pub(super) fn launch(
     Ok(launch)
 }
 
-fn policy(profile: &Path, program: &Path, scratch: &Path, cwd: &Path) -> Result<String> {
+fn policy(
+    profile: &Path,
+    program: &Path,
+    scratch: &Path,
+    cwd: &Path,
+    network_port: Option<u16>,
+) -> Result<String> {
     let mut lines = offline::blocked_runtime_policy();
+    if let Some(port) = network_port {
+        lines.push(format!(
+            "(allow network-outbound (remote tcp \"localhost:{port}\"))"
+        ));
+    }
     lines.extend([
         format!(
             "(allow process-exec file-read* (literal {}))",
@@ -334,6 +477,7 @@ mod tests {
             Path::new("/bin/native"),
             Path::new("/tmp/owned"),
             Path::new("/home/user/selected"),
+            None,
         )
         .unwrap();
         let write_rules: Vec<_> = result
@@ -347,5 +491,49 @@ mod tests {
         assert!(result.contains("(deny network*)"));
         assert!(result.contains("process-fork"));
         assert!(result.contains("(allow file-read-metadata (literal \"/home/user/selected\"))"));
+    }
+
+    #[test]
+    fn short_text_policy_adds_only_the_held_loopback_destination() {
+        let short_text = policy(
+            Path::new("/app/isolated"),
+            Path::new("/bin/native"),
+            Path::new("/tmp/owned"),
+            Path::new("/home/user/selected"),
+            Some(43000),
+        )
+        .unwrap();
+        assert_eq!(
+            short_text
+                .lines()
+                .filter(|line| line.starts_with("(allow network"))
+                .collect::<Vec<_>>(),
+            ["(allow network-outbound (remote tcp \"localhost:43000\"))"]
+        );
+        assert!(short_text.contains("(deny network*)"));
+        assert!(short_text.contains("(deny process-fork)"));
+    }
+
+    #[test]
+    fn short_text_tls_uses_only_the_os_certificate_bundle() {
+        let mut command = Command::new("/usr/bin/false");
+        let excluded = [
+            "CODEX_CA_CERTIFICATE",
+            "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
+        ];
+        for name in excluded.into_iter().chain(["SSL_CERT_FILE"]) {
+            command.env(name, "/tmp/unreviewed-ca");
+        }
+        configure_short_text_tls(&mut command).unwrap();
+        let configured: HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            configured[std::ffi::OsStr::new("SSL_CERT_FILE")],
+            Some(std::ffi::OsStr::new(SYSTEM_CA_BUNDLE))
+        );
+        for name in excluded {
+            assert_eq!(configured[std::ffi::OsStr::new(name)], None);
+        }
     }
 }

@@ -51,13 +51,11 @@ fn context() -> (tempfile::TempDir, ConfigStore) {
         store,
         agent_id: "fixture-agent".into(),
         cwd: "/fixture".into(),
-        service_record: Some(ServiceRecord::Configured {
-            identity: ServiceIdentity {
-                id: "fixture-service".into(),
-                fingerprint,
-                model: "a".into(),
-            },
-        }),
+        service_record: Some(ServiceRecord::configured(ServiceIdentity {
+            id: "fixture-service".into(),
+            fingerprint,
+            model: "a".into(),
+        })),
         expected_model: Some("farfold_fixture/a".into()),
         verified_permission_option: false,
     };
@@ -80,8 +78,8 @@ fn stored(context: &ConfigStore) -> Value {
 
 fn identity(context: &ConfigStore) -> &ServiceIdentity {
     match context.service_record.as_ref().unwrap() {
-        ServiceRecord::Configured { identity } => identity,
-        ServiceRecord::Existing => panic!("the selected service must remain selected"),
+        ServiceRecord::Configured { identity, .. } => identity,
+        _ => panic!("the selected service must remain selected"),
     }
 }
 

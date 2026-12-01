@@ -246,6 +246,7 @@ impl Drop for KillOnDrop {
 
 pub(crate) struct ProcessTransport {
     pub agent: AcpAgent,
+    pub private_startup: Option<super::copilot_sdk::launch::PrivateInput>,
     pub control: ProcessControl,
     pub life: Arc<ConnectionLife>,
     pub data_dir: PathBuf,
@@ -276,12 +277,16 @@ fn spawn_process_in(
     agent: &AcpAgent,
     cwd: &Path,
     control: &ProcessControl,
+    has_private_startup: bool,
 ) -> Result<SpawnedProcess, agent_client_protocol::Error> {
     // Mirror the locked SDK's process construction, adding only this connection's
     // actual cwd. The SDK config has no cwd setter; ByteStreams and the existing
     // exact Child owner below still handle the protocol and process lifetime.
     let config = agent.config();
     let mut command = std::process::Command::new(config.command());
+    if has_private_startup {
+        super::copilot_sdk::launch::strip_inherited_environment(&mut command);
+    }
     command
         .args(config.arguments())
         .envs(config.environment())
@@ -365,9 +370,13 @@ impl ConnectTo<Client> for ProcessTransport {
         self,
         client: impl ConnectTo<Agent>,
     ) -> Result<(), agent_client_protocol::Error> {
-        let (stdin, stdout, stderr, mut child, group) =
-            spawn_process_in(&self.agent, Path::new(&self.cwd), &self.control)?;
-        let (stdin, stdout, mut stderr) =
+        let (stdin, stdout, stderr, mut child, group) = spawn_process_in(
+            &self.agent,
+            Path::new(&self.cwd),
+            &self.control,
+            self.private_startup.is_some(),
+        )?;
+        let (mut stdin, stdout, mut stderr) =
             io::observe(stdin, stdout, stderr, self.diagnostics.clone());
         let pid = child.id();
         let drain_stop = Arc::new(AtomicBool::new(false));
@@ -521,6 +530,23 @@ impl ConnectTo<Client> for ProcessTransport {
             .await
             .map_err(|_| agent_client_protocol::util::internal_error("无法确认连接进程"))?
             .map_err(agent_client_protocol::util::internal_error)?;
+        if let Some(startup) = self.private_startup {
+            let mut stopping = process.stop.subscribe();
+            let mut closing = self.life.stop_receiver();
+            let error = || agent_client_protocol::util::internal_error("无法交付所选 API 配置");
+            if *stopping.borrow() || *closing.borrow() {
+                return Err(error());
+            }
+            tokio::select! {
+                biased;
+                _ = stopping.changed() => return Err(error()),
+                _ = closing.changed() => return Err(error()),
+                result = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    startup.deliver(stdin.private_startup_input()),
+                ) => result.map_err(|_| error())?.map_err(agent_client_protocol::util::internal_error)?,
+            }
+        }
         super::process_bridge::run(
             stdin,
             stdout,

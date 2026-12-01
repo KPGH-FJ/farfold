@@ -117,6 +117,7 @@ pub(in crate::acp_client) trait FixedExchange {
     fn write(&mut self, writer: &mut dyn io::Write) -> Result<()>;
     fn received(&mut self, bytes: &mut Vec<u8>) -> Result<()>;
     fn done(&self) -> bool;
+    fn process_termination_started(&mut self) {}
 }
 pub(in crate::acp_client) trait Control {
     fn interested(&self) -> bool;
@@ -218,6 +219,12 @@ pub(in crate::acp_client) fn run_owned(
             streams.input.take();
             out.fill(0);
             out.clear();
+            if status.is_none()
+                && let Some(exchange) = rpc.as_mut()
+            {
+                // Record the local signal attempt. The child may exit before delivery.
+                exchange.process_termination_started();
+            }
             supervisor::signal_owned_group(owner.pid, supervisor::TERM);
         }
         if let Some(start) = stopping {

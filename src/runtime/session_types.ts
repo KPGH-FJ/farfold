@@ -147,6 +147,8 @@ export type ThreadItem = (
       id: string;
       label: string;
       allow: boolean | null;
+      /** Display fallback for a sparse tool update in the same round. */
+      toolTitle?: { toolCallId: string; title: string };
       time: number;
     }
   | {
@@ -181,6 +183,8 @@ export interface ConfigChoice {
   group?: string;
 }
 
+export type ImageInputBlock = "model_text_only" | "settings_blocked";
+
 export interface ConfigOptionView {
   id: string;
   name: string;
@@ -190,6 +194,7 @@ export interface ConfigOptionView {
   type: string;
   currentValue: unknown;
   options: ConfigChoice[];
+  imageInputBlocked?: ImageInputBlock;
 }
 
 export interface PermissionOption {
@@ -277,6 +282,8 @@ export interface ThreadState extends ReportedDetailsOwner {
   forkOperation?: import("./session_fork_types").ForkOperation;
   sourceError?: boolean;
   draftGroup?: string;
+  /** Local preview only. An explicit program preference change retired this route. */
+  draftRouteChanged?: true;
   title: string | null;
   items: ThreadItem[];
   running: boolean;
@@ -365,6 +372,8 @@ export interface ThreadState extends ReportedDetailsOwner {
   unrecoverable: boolean;
   /** Latest agent-reported title needs to reach the index row once. */
   metaDirty: boolean;
+  /** App-set starting placeholder, scoped to this freshly opened draft. */
+  draftTitlePlaceholder?: string;
   /** In-memory current webpage decision; never serialized as Agent history. */
   browserReadRequestId?: string | null;
 }

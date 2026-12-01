@@ -438,6 +438,104 @@ it("distinguishes an omitted first page from empty history and accepts a later v
   expect(h.preview).not.toHaveBeenCalled();
 });
 
+it("keeps the last page and stops a cursor cycle until the user starts a fresh lookup", async () => {
+  const last = { ...row, nativeSessionId: "last", title: "Last result" };
+  const firstPage = {
+    status: "supported",
+    sessions: [],
+    nextCursor: "A",
+    missingLocationCount: 2,
+  };
+  h.discover
+    .mockResolvedValueOnce(firstPage)
+    .mockResolvedValueOnce({
+      status: "supported",
+      sessions: [row],
+      nextCursor: "B",
+      missingLocationCount: 1,
+    })
+    .mockResolvedValueOnce({
+      status: "supported",
+      sessions: [last],
+      nextCursor: "A",
+    })
+    .mockResolvedValueOnce(firstPage);
+  const hasText = (text: string) =>
+    render().some((node) => node.props.children === text);
+  const cycleNotice = "Agent 返回了重复的分页位置，已停止继续查找。";
+
+  click(S.search);
+  await idle();
+  click(S.more);
+  await idle();
+  click(S.more);
+  await idle();
+
+  expect(h.discover.mock.calls).toEqual([
+    [agent.id, undefined, null],
+    [agent.id, "A", null],
+    [agent.id, "B", null],
+  ]);
+  for (const result of [row, last]) {
+    expect(
+      render().find((node) => node.props["aria-label"] === result.title)?.props
+        .disabled,
+    ).toBe(false);
+  }
+  expect(hasText(S.missingLocations(3))).toBe(true);
+  expect(button(S.more)).toBeUndefined();
+  expect(hasText(cycleNotice)).toBe(true);
+
+  click(S.again);
+  await idle();
+  expect(h.discover).toHaveBeenCalledTimes(4);
+  expect(h.discover).toHaveBeenLastCalledWith(agent.id, undefined, null);
+  expect(button(S.more)?.props.disabled).toBe(false);
+  expect(hasText(cycleNotice)).toBe(false);
+  expect(hasText(S.missingLocations(2))).toBe(true);
+});
+
+it.each([
+  {
+    description: "keeps the last page's new result selectable",
+    sessions: [row],
+  },
+  {
+    description: "avoids reporting empty history for an empty page",
+    sessions: [],
+  },
+])("stops a self-referencing cursor and $description", async ({ sessions }) => {
+  h.discover
+    .mockResolvedValueOnce({
+      status: "supported",
+      sessions: [],
+      nextCursor: "A",
+    })
+    .mockResolvedValueOnce({ status: "supported", sessions, nextCursor: "A" });
+
+  click(S.search);
+  await idle();
+  click(S.more);
+  await idle();
+
+  expect(h.discover.mock.calls).toEqual([
+    [agent.id, undefined, null],
+    [agent.id, "A", null],
+  ]);
+  expect(button(S.more)).toBeUndefined();
+  const results = render();
+  expect(results.some((node) => node.props.children === S.repeatedCursor)).toBe(
+    true,
+  );
+  expect(results.some((node) => node.props.children === S.empty)).toBe(false);
+  for (const result of sessions) {
+    expect(
+      results.find((node) => node.props["aria-label"] === result.title)?.props
+        .disabled,
+    ).toBe(false);
+  }
+});
+
 it("does not import a different folder through a selected result on a later page", async () => {
   const unchanged = {
     ...row,

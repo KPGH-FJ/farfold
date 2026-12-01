@@ -3,9 +3,24 @@ import type { AgentCardModel } from "../runtime/agents";
 import { preparationProgram } from "../runtime/agent_preparation";
 import { savedOfficialReadOnlyTarget } from "../runtime/official_readonly_check";
 import { ZERO_SEND_STRINGS as S } from "../runtime/conversation_access";
+import type { PreparationInfo } from "../runtime/preparation";
 import { threads } from "../runtime/sessions";
 import { setupStorage } from "../runtime/setup_storage";
 import { useConnectionPreparation } from "./useConnectionPreparation";
+
+function hasPreparationInfo(
+  info: PreparationInfo | undefined,
+): info is PreparationInfo {
+  if (!Array.isArray(info?.dependencies) || !Array.isArray(info.links))
+    return false;
+  const check = info.officialConversationCheck;
+  return (
+    check === undefined ||
+    (typeof check?.id === "string" &&
+      typeof check.modelOptionId === "string" &&
+      typeof check.reasoningOptionId === "string")
+  );
+}
 
 /** A deliberate open from the ordinary new-conversation page, independent of sending. */
 export function useNewConversationCheck({
@@ -13,32 +28,47 @@ export function useNewConversationCheck({
   cwd,
   eligible,
   allowed,
-  onOpened,
+  onOpenIntent,
 }: {
   agent?: AgentCardModel;
   cwd: string | null;
   eligible: boolean;
   allowed: boolean;
-  onOpened: (key: string) => void;
+  onOpenIntent: () => ((key: string, current: () => boolean) => boolean) | null;
 }) {
   const program = agent && preparationProgram(agent);
   const agentId = agent?.id ?? "";
-  const enabled = eligible && !!agent;
-  const { info, resolveInfo } = useConnectionPreparation(
+  // Selecting a folder does not open a conversation. Check its route before opening.
+  const enabled = eligible && !!agent && !!cwd;
+  const { info, error, loading, resolveInfo, retry } = useConnectionPreparation(
     agentId,
     program,
     false,
     enabled,
   );
-  const check = info?.officialConversationCheck;
+  const ready = hasPreparationInfo(info);
+  const check = ready ? info.officialConversationCheck : undefined;
+  const readFailed = enabled && !loading && (Boolean(error) || !ready);
+  const blocksOrdinaryPreparation = readFailed || Boolean(check);
   const selection = check && setupStorage.confirmedSelection(agentId);
   const target =
     cwd && selection && !selection.service
       ? savedOfficialReadOnlyTarget(agentId, cwd, check, selection.config)
       : null;
-  const owner = target ? JSON.stringify([program, target]) : "";
-  const live = useRef({ owner, allowed, onOpened });
-  live.current = { owner, allowed, onOpened };
+  const scopeKey = JSON.stringify([
+    agentId,
+    program,
+    cwd,
+    enabled,
+    allowed,
+    check,
+    target,
+  ]);
+  const live = useRef({ key: scopeKey });
+  if (live.current.key !== scopeKey) live.current = { key: scopeKey };
+  const scope = live.current;
+  const captureIntent = useRef(onOpenIntent);
+  captureIntent.current = onOpenIntent;
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -48,20 +78,16 @@ export function useNewConversationCheck({
   }, []);
   const running = useRef(false);
   const [opening, setOpening] = useState(false);
-  const [failedOwner, setFailedOwner] = useState("");
+  const [failedScope, setFailedScope] = useState<typeof scope>();
+  const current = () => mounted.current && live.current === scope;
 
   const open = async () => {
-    if (
-      !target ||
-      !check ||
-      !live.current.allowed ||
-      running.current ||
-      live.current.owner !== owner
-    )
-      return;
+    if (!target || !check || !allowed || running.current || !current()) return;
+    const finish = captureIntent.current();
+    if (!finish) return;
     running.current = true;
     setOpening(true);
-    setFailedOwner("");
+    setFailedScope(undefined);
     try {
       const opened = await threads.open({
         agentId: target.agentId,
@@ -79,15 +105,9 @@ export function useNewConversationCheck({
         receipt?.effort !== target.reasoningEffort
       )
         throw new Error(S.openFailed);
-      if (
-        mounted.current &&
-        live.current.owner === owner &&
-        live.current.allowed
-      )
-        live.current.onOpened(opened.key);
+      if (current() && !finish(opened.key, current)) setFailedScope(scope);
     } catch {
-      if (mounted.current && live.current.owner === owner)
-        setFailedOwner(owner);
+      if (current()) setFailedScope(scope);
     } finally {
       running.current = false;
       if (mounted.current) setOpening(false);
@@ -95,25 +115,47 @@ export function useNewConversationCheck({
   };
 
   return {
-    blocksOrdinary: Boolean(check),
-    allowsOrdinary: async () =>
-      !(await resolveInfo())?.officialConversationCheck,
-    action:
-      check && cwd ? (
-        <button
-          type="button"
-          className="btn btn-secondary"
-          disabled={!allowed || !target || opening}
-          onClick={() => void open()}
-        >
-          {opening ? S.opening : S.open}
-        </button>
-      ) : null,
-    notice:
-      check && cwd && !target
-        ? S.notReady
-        : owner && failedOwner === owner
-          ? S.openFailed
-          : null,
+    blocksOrdinaryPreparation,
+    blocksOrdinary: loading || blocksOrdinaryPreparation,
+    allowsOrdinary: async () => {
+      if (!current()) return false;
+      const result = await resolveInfo();
+      return (
+        current() &&
+        (result.kind === "disabled" ||
+          (result.kind === "loaded" &&
+            hasPreparationInfo(result.info) &&
+            result.info.officialConversationCheck === undefined))
+      );
+    },
+    action: readFailed ? (
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => {
+          if (current()) retry();
+        }}
+      >
+        {S.retryRouteCheck}
+      </button>
+    ) : check && cwd ? (
+      <button
+        type="button"
+        className="btn btn-secondary"
+        disabled={!allowed || !target || opening}
+        onClick={() => void open()}
+      >
+        {opening ? S.opening : S.open}
+      </button>
+    ) : null,
+    notice: loading
+      ? S.checkingRoute
+      : readFailed
+        ? S.routeCheckFailed
+        : check && cwd && !target
+          ? S.notReady
+          : failedScope === scope
+            ? S.openFailed
+            : null,
   };
 }

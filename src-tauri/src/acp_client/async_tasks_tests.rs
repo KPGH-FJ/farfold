@@ -4,7 +4,12 @@ fn fixture() -> (Tasks, Arc<ConnectionLife>) {
     let life = ConnectionLife::new();
     life.ready().unwrap();
     (
-        Tasks::new(true, "connection".into(), "session".into(), life.clone()),
+        Tasks::new(
+            Protocol::Air,
+            "connection".into(),
+            "session".into(),
+            life.clone(),
+        ),
         life,
     )
 }
@@ -14,6 +19,61 @@ fn spawn(id: &str) -> Value {
 fn end(id: &str, state: &str) -> Value {
     json!({"sessionId":"session","update":{"sessionUpdate":"async_task_state_update","asyncTaskId":id,"state":state,"toolCallId":"tool"}})
 }
+
+#[test]
+fn grok_async_task_requires_a_prompt_even_when_restore_observes_live_tools() {
+    let life = ConnectionLife::new();
+    life.ready().unwrap();
+    let mut tasks = Tasks::new(
+        Protocol::Grok,
+        "connection".into(),
+        "session".into(),
+        life.clone(),
+    );
+    let mut tools = super::super::tool_activity::ToolActivity::new(life);
+    let tool =
+        json!({"sessionId":"session","update":{"sessionUpdate":"tool_call","toolCallId":"task"}});
+    let backgrounded = UntypedMessage::new("_x.ai/task_backgrounded", json!({
+        "sessionId":"session","update":{"sessionUpdate":"task_backgrounded","task_id":"task","tool_call_id":"task"}
+    })).unwrap();
+
+    tools.begin_live();
+    tools.observe(&tool);
+    assert!(tools.busy());
+    assert!(tasks.observe_grok(&backgrounded, &tools).is_none());
+    tools.observe(&json!({"sessionId":"session","update":{
+        "sessionUpdate":"tool_call_update","toolCallId":"task","status":"completed"
+    }}));
+
+    tools.start_prompt(17);
+    tools.observe(&tool);
+    let replay = UntypedMessage::new("_x.ai/session/update", backgrounded.params()).unwrap();
+    assert!(tasks.observe_grok(&replay, &tools).is_none());
+    assert_eq!(
+        tasks.observe_grok(&backgrounded, &tools).unwrap()["tasks"][0]["state"],
+        "running"
+    );
+    tools.finish_prompt(17, false);
+    assert!(tasks.observe_grok(&backgrounded, &tools).is_none());
+    let terminal = |exit_code| {
+        UntypedMessage::new("_x.ai/task_completed", json!({
+        "sessionId":"session","update":{"sessionUpdate":"task_completed","task_snapshot":{
+            "task_id":"task","owner_session_id":"session","kind":"bash","completed":true,"is_backgrounded":true,
+            "explicitly_killed":true,"exit_code":exit_code,"signal":null
+        }}
+    })).unwrap()
+    };
+    let unknown = tasks.observe_grok(&terminal(Value::Null), &tools).unwrap();
+    assert_eq!(unknown["tasks"][0]["state"], "unknown");
+    assert_eq!(unknown["tasks"][0]["canStop"], false);
+    assert!(tasks.busy());
+    assert_eq!(
+        tasks.observe_grok(&terminal(json!(0)), &tools).unwrap()["tasks"][0]["state"],
+        "completed"
+    );
+    assert!(!tasks.busy());
+}
+
 #[test]
 fn async_task_terminal_before_spawn_cannot_reappear_running() {
     let (mut tasks, life) = fixture();
@@ -50,7 +110,7 @@ fn async_task_capability_gate_is_exact_and_retains_raw_only_for_other_profiles()
         &json!({"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}}})
     ));
     let (mut tasks, _) = fixture();
-    tasks.enabled = false;
+    tasks.protocol = Protocol::Unavailable;
     assert!(tasks.observe(&spawn("a")).is_none());
     assert!(!tasks.busy());
 }

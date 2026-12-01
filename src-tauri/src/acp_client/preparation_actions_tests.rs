@@ -236,6 +236,8 @@ fn api_connection(
             service: Some("service-fixture".into()),
         },
         super::super::manager::ManagedConnection {
+            sdk_installation_id: None,
+            copilot_sdk_origin: None,
             launch_identity: None,
             connection_id: "fixture-connection".into(),
             account: Default::default(),
