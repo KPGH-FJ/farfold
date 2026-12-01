@@ -186,20 +186,9 @@ function validateTarget(target) {
   return { pr, base, head, merge };
 }
 
-function verifyPublisherInputs(github, target) {
-  const user = github.owner();
-  const repo = github.read("");
-  const ref = github.read("git/ref/heads/main");
+function verifyCurrentTarget(github, target) {
   const pull = github.read("pulls/" + target.pr);
-  assert.ok(
-    user.id === ownerId &&
-      user.login === "KPGH-FJ" &&
-      repo.id === repositoryId &&
-      repo.full_name === repository &&
-      repo.default_branch === "main" &&
-      repo.permissions?.admin === true,
-    "The protected publisher needs the enrolled repository owner.",
-  );
+  const ref = github.read("git/ref/heads/main");
   assert.ok(
     ref.ref === "refs/heads/main" &&
       ref.object?.sha === target.base &&
@@ -215,6 +204,21 @@ function verifyPublisherInputs(github, target) {
       pull.merge_commit_sha === target.merge,
     "The current GitHub PR, main or merge preview differs from the authorized lease tuple.",
   );
+}
+
+function verifyPublisherInputs(github, target) {
+  const user = github.owner();
+  const repo = github.read("");
+  assert.ok(
+    user.id === ownerId &&
+      user.login === "KPGH-FJ" &&
+      repo.id === repositoryId &&
+      repo.full_name === repository &&
+      repo.default_branch === "main" &&
+      repo.permissions?.admin === true,
+    "The protected publisher needs the enrolled repository owner.",
+  );
+  verifyCurrentTarget(github, target);
   const commit = github.read("git/commits/" + target.merge);
   assert.equal(commit.sha, target.merge);
   assert.deepEqual(
@@ -676,6 +680,7 @@ export async function runCloudPublisherLease(
       receipt && secretRemoved,
       "The complete cloud lease operation was not verified.",
     );
+    verifyCurrentTarget(github, exact);
     return {
       ...receipt,
       credentialRevoked: true,

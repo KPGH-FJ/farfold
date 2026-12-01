@@ -80,6 +80,7 @@ function fixture({
   ignoreUpload = false,
   failReadback = false,
   revokeUnconfirmed = false,
+  targetAfterRevoke = target,
   oldWorkflow = false,
 } = {}) {
   const operations = [];
@@ -113,6 +114,7 @@ function fixture({
         state.postUploadObservations++;
         if (failReadback) throw Error("Environment readback unavailable");
       }
+      const current = state.revoked ? targetAfterRevoke : target;
       const map = {
         "": {
           id,
@@ -122,16 +124,16 @@ function fixture({
         },
         "git/ref/heads/main": {
           ref: "refs/heads/main",
-          object: { sha: target.base },
+          object: { sha: current.base },
         },
         ["pulls/" + target.pr]: {
           number: target.pr,
           state: "open",
           draft: false,
           merged: false,
-          merge_commit_sha: target.merge,
-          base: { ref: "main", sha: target.base, repo: { id } },
-          head: { sha: target.head, repo: { id } },
+          merge_commit_sha: current.merge,
+          base: { ref: "main", sha: current.base, repo: { id } },
+          head: { sha: current.head, repo: { id } },
         },
         ["git/commits/" + target.merge]: {
           sha: target.merge,
@@ -396,6 +398,26 @@ test("a successful hosted publication is proven by both exact successful checks"
       [801, "success"],
     ],
   );
+});
+
+test("rejects a stale hosted result after verified cleanup and revocation", async (t) => {
+  for (const field of ["base", "head", "merge"]) {
+    await t.test(field + " changed", async () => {
+      const { state, operations, start } = fixture({
+        conclusion: "success",
+        targetAfterRevoke: { ...target, [field]: "f".repeat(40) },
+      });
+      await assert.rejects(start(), /differs from the authorized lease tuple/);
+      assert.equal(state.secret, null);
+      assert.ok(state.revoked && !state.locked);
+      assert.deepEqual(
+        operations.filter((operation) =>
+          ["dispatch", "delete", "revoke"].includes(operation),
+        ),
+        ["dispatch", "delete", "revoke"],
+      );
+    });
+  }
 });
 
 test("an existing check updated in place remains valid when its only record matches the current run", async () => {
