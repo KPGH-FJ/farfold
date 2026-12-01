@@ -120,7 +120,7 @@ export class CopilotRpc {
     });
   }
 
-  readTurn(sessionId, clientTurnId, limit) {
+  readTurn(sessionId, clientTurnId, limit, source) {
     if (this.#failed || this.#turn) throw unavailable();
     let turn;
     const finished = new Promise((resolve, reject) => {
@@ -131,6 +131,7 @@ export class CopilotRpc {
         events: [],
         bytes: 0,
         limit,
+        source,
         stopRequested: false,
         timer,
         resolve,
@@ -182,6 +183,7 @@ export class CopilotRpc {
           turn.bytes > maxBody
         )
           throw unavailable();
+        turn.source?.(message);
         if (event.type === "session.idle") {
           if (idleCanSettle(turn, event)) {
             // Provisional idle from a pre-turn diagnostic must not duplicate the
@@ -551,7 +553,7 @@ export class CopilotTextSession {
     return session;
   }
 
-  static async readHistory(connection, target) {
+  static async readHistory(connection, target, source) {
     const events = [];
     const cursors = new Set();
     let cursor;
@@ -574,7 +576,15 @@ export class CopilotTextSession {
       bytes += Buffer.byteLength(JSON.stringify(page));
       if (bytes > maxBody) return null;
       for (const event of page.events) events.push(event);
-      if (!page.hasMore) return readTextHistory({ ...page, events }, target);
+      if (!page.hasMore) {
+        const history = readTextHistory({ ...page, events }, target);
+        if (history && source) {
+          for (const event of events) {
+            if (typeof event?.type === "string") source(event);
+          }
+        }
+        return history;
+      }
       cursor = page.cursor;
       if (typeof cursor !== "string" || !cursor || cursors.has(cursor))
         return null;
@@ -632,7 +642,7 @@ export class CopilotTextSession {
       );
   }
 
-  async send(text) {
+  async send(text, source) {
     if (
       this.#active ||
       !this.#usable ||
@@ -655,6 +665,7 @@ export class CopilotTextSession {
         this.target.sessionId,
         clientTurnId,
         maxEvents,
+        source,
       );
       const response = await this.#connection.request("session.send", {
         sessionId: this.target.sessionId,
@@ -711,6 +722,33 @@ const invalid = () =>
 const textPreparationUnavailable = () =>
   new WireError(-32603, "Copilot SDK text preparation failed before the turn");
 
+const privateSourceField =
+  /^(?:apiKey|auth|authorization|proxyAuthorization|token|accessToken|refreshToken|bearerToken|sessionToken|idToken|password|secret|clientSecret|credentials?|cookies?|setCookie|(?:request|response)?headers|error|errorMessage|errorBody|finalError|diagnostics?|stack|stackTrace|responseBody)$/i;
+const sourceErrorIdentifiers = [
+  "errorType",
+  "originatingMessageId",
+  "turnId",
+  "providerCallId",
+  "providerErrorCode",
+];
+
+function sourceField(key, value) {
+  if (privateSourceField.test(key.replace(/[-_]/g, ""))) return undefined;
+  if (key === "data" && this.type === "session.error") {
+    // The official error event can embed a provider response in its message
+    // and extensions. Keep only the fields used to identify the outcome.
+    const summary = {};
+    for (const field of sourceErrorIdentifiers) {
+      const identifier = value?.[field];
+      if (validId(identifier)) summary[field] = identifier;
+    }
+    if (Number.isInteger(value?.statusCode))
+      summary.statusCode = value.statusCode;
+    return summary;
+  }
+  return value;
+}
+
 export async function serveCopilotText(
   input,
   write,
@@ -746,6 +784,21 @@ export async function serveCopilotText(
     });
   }
 
+  function forwardSource(owner, original) {
+    let event;
+    try {
+      event = JSON.parse(JSON.stringify(original, sourceField));
+    } catch {
+      // A source frame that cannot be safely serialized cannot alter the turn.
+      return;
+    }
+    write({
+      jsonrpc: "2.0",
+      method: "_farfold/session/native_event",
+      params: { sessionId: owner, event },
+    });
+  }
+
   async function handle(method, params, run) {
     if (method === "initialize") {
       if (initialized || params.protocolVersion !== 1) throw invalid();
@@ -776,7 +829,10 @@ export async function serveCopilotText(
       }
       if (typeof params.sessionId !== "string" || !params.sessionId)
         throw invalid();
-      const history = await read({ ...target, sessionId: params.sessionId });
+      const history = await read(
+        { ...target, sessionId: params.sessionId },
+        (event) => forwardSource(params.sessionId, event),
+      );
       if (!history)
         throw new WireError(
           -32603,
@@ -821,6 +877,7 @@ export async function serveCopilotText(
     if (!session) throw invalid();
     const result = await session.send(
       blocks.map((block) => block.text).join("\n"),
+      (event) => forwardSource(params.sessionId, event),
     );
     if (result.kind === "reply") {
       update("agent", result.text);
@@ -1057,10 +1114,14 @@ async function runManagedWorker([
           withWriter((rpc) =>
             CopilotTextSession.open(rpc, { ...target, inference }),
           ),
-        read: async (original) => {
+        read: async (original, source) => {
           const reader = await start(readerPolicy);
           try {
-            return await CopilotTextSession.readHistory(reader.rpc, original);
+            return await CopilotTextSession.readHistory(
+              reader.rpc,
+              original,
+              source,
+            );
           } finally {
             await reader.close();
           }
