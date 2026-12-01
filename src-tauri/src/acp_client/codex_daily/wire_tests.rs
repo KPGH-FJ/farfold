@@ -240,7 +240,8 @@ fn short_text_dispatches_once_only_after_owner_approval_and_repeats_the_account_
     assert!(!exchange.done());
     assert!(requests(&mut exchange).is_empty());
     inject(&mut exchange, json!({"method":"warning","params":{"threadId":THREAD_ID,"message":"Fixture host unavailable"}})).unwrap();
-    inject(&mut exchange, json!({"method":"thread/status/changed","params":{"threadId":THREAD_ID,"status":{"type":"active","activeFlags":[]}}})).unwrap();
+    let status = json!({"method":"thread/status/changed","params":{"threadId":THREAD_ID,"status":{"type":"active","activeFlags":[]},"future":[1,null]}});
+    inject(&mut exchange, status.clone()).unwrap();
     inject(&mut exchange, json!({"method":"turn/started","params":{"threadId":THREAD_ID,"turn":turn(TURN,"inProgress",vec![])}})).unwrap();
     let reasoning = json!({"method":"item/reasoning/summaryTextDelta","params":{
         "threadId":THREAD_ID,"turnId":TURN,"itemId":"reasoning-item","delta":"fixture reasoning","extension":{"future":[1,null,3]}
@@ -286,6 +287,7 @@ fn short_text_dispatches_once_only_after_owner_approval_and_repeats_the_account_
         [
             "turn/moderationMetadata",
             "model/safetyBuffering/updated",
+            "thread/status/changed",
             "turn/started",
             "item/reasoning/summaryTextDelta",
             "item/completed",
@@ -294,7 +296,8 @@ fn short_text_dispatches_once_only_after_owner_approval_and_repeats_the_account_
             "thread/tokenUsage/updated",
         ]
     );
-    assert_eq!(notices[3], reasoning);
+    assert_eq!(notices[2], status);
+    assert_eq!(notices[4], reasoning);
     assert_eq!(notices.last(), Some(&safe_usage));
     assert_eq!(
         (

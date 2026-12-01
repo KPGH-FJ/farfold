@@ -925,11 +925,14 @@ impl Exchange {
                 if !(idle || active_without_tools) {
                     return Err(Code::InvalidOutput.into());
                 }
-                self.bind_thread(&event.thread_id)
+                self.bind_thread(&event.thread_id)?;
+                self.remember_owned_conversation_event(line)
             }
-            "thread/closed" | "warning" | "thread/goal/cleared" => {
-                self.bind_thread(&read::<Event<Related>>(line)?.params.thread_id)
+            "thread/closed" | "thread/goal/cleared" => {
+                self.bind_thread(&read::<Event<Related>>(line)?.params.thread_id)?;
+                self.remember_owned_conversation_event(line)
             }
+            "warning" => self.bind_thread(&read::<Event<Related>>(line)?.params.thread_id),
             "thread/name/updated" if self.step >= Step::Persist => {
                 let Operation::Start { title, .. } = &self.operation else {
                     return Err(Code::InvalidOutput.into());
@@ -998,6 +1001,15 @@ impl Exchange {
         let mut envelope = read::<Value>(line)?;
         keep_source_fields(&mut envelope);
         self.source_events.push(envelope);
+        Ok(())
+    }
+
+    fn remember_owned_conversation_event(&mut self, line: &[u8]) -> Result<()> {
+        // Keep the owned conversation status with its text result. Startup,
+        // settings, account and diagnostic messages stay in the verifier.
+        if self.may_have_dispatched() || matches!(self.operation, Operation::ResumeText { .. }) {
+            self.remember_source_event(line)?;
+        }
         Ok(())
     }
 
