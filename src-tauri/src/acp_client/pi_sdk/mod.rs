@@ -10,6 +10,31 @@ use crate::meta_store::{AgentRow, MetaStore};
 const WORKER: &str = include_str!("worker.mjs");
 const UNAVAILABLE: &str = "官方程序接入暂时不可用，请在程序管理中检查所选程序";
 
+pub(super) fn stopped_history_event(
+    method: &str,
+    params: &Value,
+    session_id: &str,
+    connection_id: &str,
+) -> Option<Value> {
+    if method != "_farfold/session/history_outcome"
+        || params.as_object()?.len() != 3
+        || params.get("sessionId")?.as_str()? != session_id
+        || params.get("stopReason")?.as_str()? != "aborted"
+    {
+        return None;
+    }
+    let message_id = params.get("userMessageId")?.as_str()?;
+    if message_id.is_empty() || message_id.len() > 128 || message_id.chars().any(char::is_control) {
+        return None;
+    }
+    Some(json!({
+        "kind": "historicalReplyStopped",
+        "nativeSessionId": session_id,
+        "connectionId": connection_id,
+        "userMessageId": message_id
+    }))
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Origin {

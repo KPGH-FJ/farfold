@@ -35,6 +35,7 @@ impl Drop for Opening {
 
 pub(super) struct State {
     pub(super) replayed_message: bool,
+    pub(super) pi_sdk_history: bool,
     pub(super) permission_ids: Vec<String>,
     pub(super) elicitation_ids: Vec<String>,
     pub(super) tools: super::super::tool_activity::ToolActivity,
@@ -51,6 +52,7 @@ impl State {
         let (expiry_tx, expiry_rx) = mpsc::unbounded_channel();
         Self {
             replayed_message: false,
+            pi_sdk_history: false,
             permission_ids: Vec::new(),
             elicitation_ids: Vec::new(),
             tools: super::super::tool_activity::ToolActivity::new(ops.life.clone()),
@@ -127,6 +129,17 @@ impl State {
         pending: &PendingPermissions,
         (ops, presentation): (&SessionOps, &super::super::live_status::Owner),
     ) {
+        let history_outcome = match &dispatch {
+            Dispatch::Notification(message) if self.pi_sdk_history => {
+                super::super::pi_sdk::stopped_history_event(
+                    message.method(),
+                    message.params(),
+                    session_id,
+                    &ops.connection_id,
+                )
+            }
+            _ => None,
+        };
         if let Dispatch::Notification(message) = &dispatch
             && message.method() == "session/update"
             && matches!(
@@ -169,6 +182,9 @@ impl State {
         // Preserve the original dispatcher and inquiry owners across load,
         // its queued prefix and the optional read-only empty-history inquiry.
         handle_session_dispatch(dispatch, &mut context);
+        if let Some(event) = history_outcome {
+            events(event);
+        }
     }
 }
 

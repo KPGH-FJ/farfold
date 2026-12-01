@@ -645,16 +645,42 @@ function finishTool(owner, id, result, isError) {
 
 function replay(owner) {
   // The active branch is supplied by Pi, not by a separate Farfold history.
+  let userMessageId;
+  let stopped = false;
+  const closeTurn = () => {
+    if (stopped && userMessageId) {
+      wire({
+        method: "_farfold/session/history_outcome",
+        params: {
+          sessionId: owner.nativeId,
+          userMessageId,
+          stopReason: "aborted",
+        },
+      });
+    }
+  };
   for (const entry of owner.manager.getBranch()) {
     if (entry.type !== "message") continue;
     const message = entry.message;
     if (message?.role === "user" || message?.role === "assistant") {
+      if (message.role === "user") {
+        closeTurn();
+        userMessageId =
+          typeof entry.id === "string" && entry.id.length <= 128
+            ? entry.id
+            : undefined;
+        stopped = false;
+      } else {
+        stopped = message.stopReason === "aborted";
+      }
       for (const content of contentBlocks(message.content)) {
         update(owner, {
           sessionUpdate:
             message.role === "user"
               ? "user_message_chunk"
               : "agent_message_chunk",
+          ...(message.role === "user" &&
+            userMessageId && { messageId: userMessageId }),
           content,
         });
       }
@@ -688,6 +714,7 @@ function replay(owner) {
       finishTool(owner, message.toolCallId, message, message.isError === true);
     }
   }
+  closeTurn();
 }
 
 function promptInput(parts, owner) {

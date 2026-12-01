@@ -735,3 +735,89 @@ async fn pi_sdk_worker_resolves_original_pending_approval_on_stop_and_leaves_oth
         "stop-before-approval\n"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pi_sdk_cold_load_projects_the_original_aborted_reply_with_saved_configuration() {
+    let f = Fixture::prepare(true);
+    let a = f.workspace("owned-cold-stop");
+    let (opened_a, mut events_a) = f.open(&a, None).await.unwrap();
+    let id_a = &opened_a.session_id;
+    f.prompt(&a, id_a, "stop-before-approval").await;
+    events_a.permission(id_a, &opened_a.connection_id).await;
+    f.manager
+        .session_cancel(&f.agent.id, &a, id_a)
+        .await
+        .unwrap();
+    events_a.end("cancelled").await;
+    assert!(f.manager.disconnect(&f.agent.id, &a).await.unwrap());
+    let row_id = super::session_index::session_row_id(&f.agent.id, a.to_str().unwrap(), id_a);
+    let row = f.store.get_session(&row_id).unwrap().unwrap();
+    let service = super::service_connection::recorded_service(row.config_options.as_ref())
+        .unwrap()
+        .unwrap();
+    let super::service_connection::ServiceRecord::PiSdk { origin } = service else {
+        panic!("expected the same SDK service");
+    };
+    let mut originals = std::fs::read_dir(origin.history_root.join(id_a))
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .filter(|item| {
+            item.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        });
+    let original = originals.next().expect("original fixture history");
+    assert!(originals.next().is_none());
+    let history = std::fs::read_to_string(&original).unwrap();
+    let original_stop = history
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter_map(|entry| entry.pointer("/message/stopReason").cloned())
+        .last();
+    assert_eq!(original_stop, Some(json!("aborted")));
+    let (restored, mut replayed_a) = f.open(&a, Some(id_a)).await.unwrap();
+    let mut events = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(event) = replayed_a.0.recv().await {
+            let stop = event["kind"] == "historicalReplyStopped";
+            events.push(event);
+            if stop {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let observed: Vec<_> = events
+            .iter()
+            .map(|event| {
+                (
+                    event["kind"].as_str(),
+                    event["method"].as_str(),
+                    event["update"]["sessionUpdate"].as_str(),
+                )
+            })
+            .collect();
+        panic!("historical stop did not arrive. Event kinds: {observed:?}");
+    });
+    while let Ok(event) = replayed_a.0.try_recv() {
+        events.push(event);
+    }
+    let mut stops = events
+        .iter()
+        .filter(|event| event["kind"] == "historicalReplyStopped");
+    let stopped = stops.next().unwrap();
+    assert!(stops.next().is_none());
+    assert_eq!(stopped["nativeSessionId"], id_a.as_str());
+    assert_eq!(stopped["connectionId"], restored.connection_id);
+    assert!(events.iter().any(|event| {
+        event["update"]["sessionUpdate"] == "user_message_chunk"
+            && event["update"]["messageId"] == stopped["userMessageId"]
+            && event["update"]["content"]["text"] == "stop-before-approval"
+    }));
+    assert!(!events.iter().any(|event| event["kind"] == "turnEnd"));
+    assert_eq!(std::fs::read_to_string(original).unwrap(), history);
+    assert_eq!(
+        std::fs::read_to_string(a.join("fixture-prompts.txt")).unwrap(),
+        "stop-before-approval\n"
+    );
+}

@@ -113,6 +113,13 @@ pub(crate) async fn open_session_on_connection(
     let resumed = native_session_id.is_some();
     let mut received =
         load_notifications::Opening::new(native_session_id.as_deref(), &ops, pending);
+    if pi_sdk
+        && purpose == super::super::open_purpose::OpenPurpose::Conversation
+        && preview_token.is_none()
+        && let Some(prefix) = received.as_mut()
+    {
+        prefix.pi_sdk_history = true;
+    }
     let mut set_starting_title = false;
     let (session_id, mut response, guard, retention, identity) = match native_session_id {
         None => {
@@ -486,8 +493,10 @@ pub(crate) async fn open_session_on_connection(
     }
     let mut deferred_models = model_ids(config_state.as_ref().unwrap_or(&Value::Null));
     if let Some(received) = received.as_mut() {
+        // The reply can arrive while the last history notifications are still
+        // in the route inbox. Their projection belongs to this open only.
         if purpose == super::super::open_purpose::OpenPurpose::Conversation
-            && recorded_config.is_none()
+            && (recorded_config.is_none() || received.pi_sdk_history)
         {
             let presentation = super::super::live_status::Owner::loading(
                 &ops,
@@ -504,6 +513,7 @@ pub(crate) async fn open_session_on_connection(
                 (&ops, &presentation),
             );
         }
+        received.pi_sdk_history = false;
         let (models, invalid) = std::mem::take(&mut received.deferred).apply(&mut configuration);
         deferred_models.extend(models);
         config_state = configuration.options();

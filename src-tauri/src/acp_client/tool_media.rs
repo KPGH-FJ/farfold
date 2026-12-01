@@ -103,7 +103,7 @@ pub(super) fn event(
 pub(super) fn guard_notification(value: Value) -> Value {
     if (matches!(
         value.get("kind").and_then(Value::as_str),
-        Some("toolMedia" | "permissionRequest" | "toolOutput")
+        Some("toolMedia" | "permissionRequest" | "toolOutput" | "historicalReplyStopped")
     ) || super::history_supplement::reserved_kind(&value))
         && value.get("update").is_none()
     {

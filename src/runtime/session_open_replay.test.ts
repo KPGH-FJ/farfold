@@ -37,6 +37,72 @@ const message = (id: string, text: string) => ({
   },
 });
 
+it("shows a stopped reply only beside its original user message during the owned cold replay", async () => {
+  const native = "owned-historical-stop";
+  const connectionId = "owned-history-connection";
+  h.invoke.mockImplementation(async (command, args) => {
+    if (command !== "session_open") return [];
+    const deliver = args.channel.onmessage;
+    deliver({
+      kind: "sessionOpening",
+      openToken: args.openToken,
+      cwd: "/history-stop",
+      sessionId: native,
+      connectionId,
+    });
+    const user = (messageId: string) => ({
+      update: {
+        sessionUpdate: "user_message_chunk",
+        messageId,
+        content: { type: "text", text: "Same input" },
+      },
+    });
+    const stopped = {
+      kind: "historicalReplyStopped",
+      nativeSessionId: native,
+      connectionId,
+      userMessageId: "first",
+    };
+    deliver(user("first"));
+    deliver({ ...stopped, nativeSessionId: "another-native" });
+    deliver({ ...stopped, connectionId: "another-connection" });
+    deliver({
+      kind: "notification",
+      method: "_farfold/session/history_outcome",
+      params: stopped,
+    });
+    deliver(stopped);
+    deliver(stopped);
+    deliver(user("second"));
+    deliver({ ...stopped, userMessageId: "first" });
+    deliver({ kind: "session_history_complete", openToken: args.openToken });
+    deliver({ ...stopped, userMessageId: "second" });
+    return {
+      cwd: "/history-stop",
+      nativeSessionId: native,
+      connectionId,
+      resumed: true,
+    };
+  });
+  const opened = await threads.open({
+    agentId: "owned-cold-history",
+    cwd: "/history-stop",
+    nativeSessionId: native,
+  });
+  expect(
+    opened.items.filter(({ kind }) => kind === "user" || kind === "notice"),
+  ).toMatchObject([
+    { kind: "user", messageId: "first" },
+    { kind: "notice", message: STRINGS.thread.stopped },
+    { kind: "user", messageId: "second" },
+  ]);
+  expect(opened.queuePaused).toBeNull();
+  expect(opened.uncertainPrompt).toBeNull();
+  expect(
+    h.invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+  ).toEqual([]);
+});
+
 it.each([false, true])(
   "shares the exact opening promise and retains replay/live/unknown order (response first=%s)",
   async (responseFirst) => {

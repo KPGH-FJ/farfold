@@ -201,6 +201,48 @@ export function pushNotification(s: ThreadState, update: unknown): void {
   appendRaw(s, update, "notification", true);
 }
 
+/** Original history displays a stopped reply without settling any live work. */
+export function applyHistoricalReplyStopped(
+  s: ThreadState,
+  event: unknown,
+): boolean {
+  if (!event || typeof event !== "object" || Array.isArray(event)) return false;
+  const marker = event as Record<string, unknown>;
+  if (
+    Object.keys(marker).length !== 4 ||
+    marker.kind !== "historicalReplyStopped" ||
+    !s.nativeSessionId ||
+    !s.connectionId ||
+    marker.nativeSessionId !== s.nativeSessionId ||
+    marker.connectionId !== s.connectionId ||
+    typeof marker.userMessageId !== "string" ||
+    !marker.userMessageId
+  )
+    return false;
+  let userIndex = s.items.length - 1;
+  while (userIndex >= 0 && s.items[userIndex].kind !== "user") userIndex--;
+  const user = s.items[userIndex];
+  if (user?.kind !== "user" || user.messageId !== marker.userMessageId)
+    return false;
+  if (
+    s.items
+      .slice(userIndex + 1)
+      .some(
+        (item) =>
+          item.kind === "notice" && item.message === STRINGS.thread.stopped,
+      )
+  )
+    return true;
+  sealStreams(s);
+  s.items.push({
+    kind: "notice",
+    id: nextItemId(),
+    message: STRINGS.thread.stopped,
+    time: Date.now(),
+  });
+  return true;
+}
+
 function appendStreamText(
   s: ThreadState,
   kind: "user" | "agent" | "thought",

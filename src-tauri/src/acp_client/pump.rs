@@ -556,7 +556,6 @@ async fn session_pump(
         .then(|| tool_terminal::Session::new(&config_store.cwd));
     let mut held_turn = None;
     let load_notifications::State {
-        replayed_message: _,
         mut permission_ids,
         mut elicitation_ids,
         mut tools,
@@ -565,7 +564,7 @@ async fn session_pump(
         mut failures,
         expiry_tx,
         mut expiry_rx,
-        deferred: _,
+        ..
     } = received;
     let mut prompt_in_flight = false;
     let mut service_revision_rejected = false;

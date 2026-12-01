@@ -9,7 +9,7 @@ import {
 } from "./session_recovery";
 import type { OpenResult } from "./session_open_types";
 import type { ThreadState } from "./session_types";
-import { pushRaw } from "./session_projection";
+import { applyHistoricalReplyStopped, pushRaw } from "./session_projection";
 import { isProgramStatusNotification } from "./program_status";
 import { isMessageUsageNotification } from "./message_usage";
 
@@ -102,6 +102,8 @@ export class SessionOpenReplay {
       token,
       (state, event, phase) => {
         this.baseline?.observe(event, phase);
+        if (phase === "history" && applyHistoricalReplyStopped(state, event))
+          return;
         applySessionEvent(state, event, phase === "following");
       },
       current,
