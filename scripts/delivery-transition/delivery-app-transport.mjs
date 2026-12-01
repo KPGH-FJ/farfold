@@ -7,6 +7,8 @@ import {
 } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
+import { request as requestHttps } from "node:https";
+import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const repository = "KPGH-FJ/farfold";
@@ -109,6 +111,53 @@ async function appJwt() {
   }
 }
 
+export function requestFreshMerge(
+  url,
+  { method, signal, headers, body },
+  connect = requestHttps,
+) {
+  assert.ok(
+    url.origin === apiOrigin &&
+      method === "PUT" &&
+      url.search === "" &&
+      /^\/repos\/KPGH-FJ\/farfold\/pulls\/[1-9][0-9]*\/merge-async$/.test(
+        url.pathname,
+      ) &&
+      typeof body === "string",
+    "Expected a scoped GitHub merge request",
+  );
+  return new Promise((resolve, reject) => {
+    const request = connect(
+      url,
+      {
+        method,
+        agent: false,
+        rejectUnauthorized: true,
+        signal,
+        headers: {
+          ...headers,
+          connection: "close",
+          "accept-encoding": "identity",
+          "cache-control": "no-store",
+          "content-length": String(Buffer.byteLength(body)),
+        },
+      },
+      (response) => {
+        const stream = Readable.toWeb(response);
+        resolve({
+          status: response.statusCode,
+          headers: new Headers(response.headers),
+          body: stream,
+          json: () => new Response(stream).json(),
+          reusedSocket: request.reusedSocket,
+        });
+      },
+    );
+    request.once("error", reject);
+    request.end(body);
+  });
+}
+
 async function request(
   auth,
   path,
@@ -120,12 +169,14 @@ async function request(
     "Unexpected authenticated GitHub route",
   );
   const started = Date.now();
+  const signal = AbortSignal.timeout(timeout);
   try {
-    return await fetcher(url, {
+    const send = method === "PUT" ? requestFreshMerge : fetcher;
+    return await send(url, {
       method,
       redirect: "error",
       cache: "no-store",
-      signal: AbortSignal.timeout(timeout),
+      signal,
       headers: {
         accept: "application/vnd.github+json",
         authorization: "Bearer " + auth,
@@ -139,7 +190,7 @@ async function request(
     });
   } catch (cause) {
     const code =
-      cause?.name === "TimeoutError"
+      cause?.name === "TimeoutError" || signal.reason?.name === "TimeoutError"
         ? "ETIMEDOUT"
         : (cause?.cause?.code ?? cause?.code);
     const error = new Error("GitHub " + method + " transport failed.");

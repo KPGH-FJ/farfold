@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import {
   mkdtempSync,
   readFileSync,
@@ -9,10 +10,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { test } from "node:test";
 import {
   repository,
   repositoryId,
+  requestFreshMerge,
   withCheckWriter,
 } from "./delivery-app-transport.mjs";
 import { sendOrRecoverMerge } from "./durable-merge.mjs";
@@ -59,6 +62,103 @@ const response = (status, body, correlation = requestId) => ({
     get: (name) => (name === "x-github-request-id" ? correlation : null),
   },
   json: async () => body,
+});
+
+test("a protected merge makes one fresh TLS request and preserves its response receipt", async (t) => {
+  const url = new URL(
+    "https://api.github.com/repos/" + repository + "/" + apiPath,
+  );
+  const body = JSON.stringify({ sha: head, note: "单次" });
+  const signal = AbortSignal.timeout(1000);
+  const opts = {
+    method: "PUT",
+    signal,
+    headers: {
+      authorization: "Bearer fixture-token",
+      "content-type": "application/json",
+    },
+    body,
+  };
+  for (const kind of [
+    "accepted",
+    "body-disconnected",
+    "transport-disconnected",
+    "redirect",
+  ]) {
+    await t.test(kind, async () => {
+      const calls = [];
+      const request = requestFreshMerge(
+        url,
+        opts,
+        (seenUrl, options, onResponse) => {
+          assert.equal(seenUrl.href, url.href);
+          assert.equal(options.agent, false);
+          assert.equal(options.rejectUnauthorized, true);
+          assert.equal(options.signal, signal);
+          assert.equal(options.method, "PUT");
+          assert.equal(
+            options.headers["content-length"],
+            "" + Buffer.byteLength(body),
+          );
+          assert.equal(options.headers.authorization, "Bearer fixture-token");
+          const client = new EventEmitter();
+          client.reusedSocket = false;
+          client.end = (payload) => {
+            calls.push(payload);
+            queueMicrotask(() => {
+              if (kind === "transport-disconnected") {
+                client.emit(
+                  "error",
+                  Object.assign(new Error("fixture"), { code: "ECONNRESET" }),
+                );
+                return;
+              }
+              const incoming = Readable.from(
+                (async function* () {
+                  if (kind === "body-disconnected")
+                    throw Error("fixture response interrupted");
+                  yield Buffer.from(JSON.stringify(pending()));
+                })(),
+              );
+              incoming.statusCode = kind === "redirect" ? 307 : 202;
+              incoming.headers = {
+                "x-github-request-id": requestId,
+                location: "https://example.invalid",
+              };
+              onResponse(incoming);
+            });
+          };
+          return client;
+        },
+      );
+      if (kind === "transport-disconnected") {
+        await assert.rejects(request, { code: "ECONNRESET" });
+      } else {
+        const accepted = await request;
+        assert.equal(accepted.reusedSocket, false);
+        assert.equal(accepted.headers.get("x-github-request-id"), requestId);
+        if (kind === "redirect") {
+          assert.equal(accepted.status, 307);
+          await accepted.body.cancel();
+        } else {
+          assert.equal(accepted.status, 202);
+          if (kind === "accepted")
+            assert.deepEqual(await accepted.json(), pending());
+          else
+            await assert.rejects(
+              accepted.json(),
+              /fixture response interrupted/,
+            );
+        }
+      }
+      assert.deepEqual(calls, [body]);
+    });
+  }
+  assert.throws(
+    () =>
+      requestFreshMerge(new URL("https://example.invalid/" + apiPath), opts),
+    /Expected a scoped GitHub merge request/,
+  );
 });
 
 test("credential cleanup requires a bounded readback after one withdrawal", async (t) => {
