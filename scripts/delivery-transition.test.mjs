@@ -10,10 +10,14 @@ test.each([
   const suite = fileURLToPath(
     new URL("./delivery-transition/" + file, import.meta.url),
   );
-  const child = spawnSync(process.execPath, ["--test", suite], {
-    encoding: "utf8",
-    timeout: 15_000,
-  });
+  const child = spawnSync(
+    process.execPath,
+    ["--test", "--test-reporter=tap", suite],
+    {
+      encoding: "utf8",
+      timeout: 15_000,
+    },
+  );
   expect(child.error).toBeUndefined();
   expect(child.status, child.stdout + child.stderr).toBe(0);
   expect(child.stdout).toContain("# fail 0");
