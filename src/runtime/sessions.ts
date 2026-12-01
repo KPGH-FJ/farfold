@@ -75,9 +75,12 @@ import {
 import { queuedAttachmentsNeedReview } from "./recovered_attachments";
 import { keepPromptAsDraft } from "./uncertain_prompt";
 import { archiveActivity } from "./archive_activity";
-import { archiveBlockReason, archiveIndexRow } from "./archive_admission";
+import {
+  archiveBlockReason,
+  archiveIndexRow,
+  observedArchiveEnding,
+} from "./archive_admission";
 import { LIBRARY } from "./library_strings";
-import { settledRoundResults } from "./round_result";
 import {
   SessionOpenReplay,
   applyFailedHistoryEvent,
@@ -115,11 +118,6 @@ export type { OpenResult } from "./session_open_types";
 /** View-model types live in `session_types.ts` (file-size cap); re-export
  *  so `../runtime/sessions` imports keep working. */
 import type { PromptBlock, ThreadItem, ThreadState } from "./session_types";
-import {
-  hasActiveTools,
-  hasPendingRequests,
-  hasUnconfirmedHistoryTools,
-} from "./session_types";
 export * from "./session_types";
 export {
   freshThreadState,
@@ -320,41 +318,9 @@ class ThreadsStore {
 
   private finishArchiveActivity(s: ThreadState): void {
     checkDesktopNotifications(s);
-    if (
-      this.thread(s.key) !== s ||
-      s.running ||
-      s.submitting ||
-      s.stopping ||
-      s.stopUnconfirmed ||
-      s.connectionLost ||
-      s.connectionOutcomeUnknown ||
-      s.uncertainPrompt ||
-      hasActiveTools(s) ||
-      hasUnconfirmedHistoryTools(s) ||
-      hasActiveCompaction(s) ||
-      hasPendingRequests(s) ||
-      (s.permissionConfigId && s.permissionState !== "ready")
-    )
-      return;
-    const end = s.items
-      .slice()
-      .reverse()
-      .find((item) => item.kind === "settled");
-    // Only endings observed in this execution carry replyReceived. A history
-    // replay or an old index timestamp cannot manufacture a terminal receipt.
-    if (
-      !end ||
-      end.kind !== "settled" ||
-      end.replyReceived === undefined ||
-      end.status === "unknown" ||
-      this.recordedEndings.has(end)
-    )
-      return;
-    if (
-      end.status === "done" &&
-      !["reply", "tool"].includes(settledRoundResults(s).get(end.id) ?? "none")
-    )
-      return;
+    if (this.thread(s.key) !== s) return;
+    const end = observedArchiveEnding(s, this.recordedEndings);
+    if (!end) return;
     this.recordedEndings.add(end);
     void archiveActivity
       .finish(s.key)

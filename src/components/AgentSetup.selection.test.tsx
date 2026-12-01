@@ -3,7 +3,6 @@ import {
   Children,
   isValidElement,
   type ComponentProps,
-  type ReactElement,
   type ReactNode,
 } from "react";
 const h = vi.hoisted(() => ({
@@ -134,40 +133,19 @@ import { ACCESS_STRINGS } from "../runtime/access_strings";
 import { STRINGS } from "../runtime/strings";
 import { AGENT_SETUP_STRINGS as M } from "../runtime/agent_setup_strings";
 import type { Credential, ServiceCapability } from "../runtime/credentials";
-import type { AgentCardModel, AgentsState } from "../runtime/agents";
-const card: AgentCardModel = {
-  id: "selection-owner",
-  name: "Example",
-  description: "",
-  status: "connected",
-  version: null,
-  authMethods: [],
-  discoveredPath: null,
-  registryVersion: null,
-  source: null,
-  installable: false,
-  registerable: false,
-  custom: true,
-  handshake: null,
-};
+import type { AgentsState } from "../runtime/agents";
+import {
+  collectAgentSetupSelectionNodes,
+  selectionCard as card,
+  type AgentSetupSelectionElement as Element,
+} from "./AgentSetup.selection.test-support";
 let progress: AgentSetupProgress;
 const changed = vi.fn((next: AgentSetupProgress) => {
   progress = next;
 });
-type Element = ReactElement<Record<string, unknown>>;
 function render(active = true, draftReview = false) {
   h.cursor = 0;
-  const nodes: Element[] = [];
-  const visit = (node: ReactNode) =>
-    Children.forEach(node, (child) => {
-      if (!isValidElement<Record<string, unknown>>(child)) return;
-      nodes.push(child);
-      visit(child.props.children as ReactNode);
-      const connection = child.props.connection as
-        { apiContent?: ReactNode } | undefined;
-      if (connection) visit(connection.apiContent);
-    });
-  visit(
+  const nodes = collectAgentSetupSelectionNodes(
     AgentSetup({
       card,
       agents: {
