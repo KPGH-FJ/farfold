@@ -7,6 +7,11 @@ request=$2
 request_sha=$3
 case "$mode" in --check|--run|--scope-test) ;; *) exit 2 ;; esac
 [[ $request_sha =~ ^[a-f0-9]{64}$ && -f $request && ! -L $request ]]
+if [[ $mode != --check ]]; then
+  [[ -t 0 ]] || { printf '%s\n' 'Open this launcher in Mac Terminal.' >&2; exit 2; }
+  log=$(/usr/bin/mktemp /private/tmp/farfold-cloud-publisher-terminal.XXXXXXXX)
+  printf 'Farfold publisher log: %s\n' "$log"
+fi
 node=/usr/local/libexec/farfold-delivery-review/node
 here=$(cd "$(/usr/bin/dirname "$0")" && /bin/pwd -P)
 pre=$(/usr/bin/mktemp -d /private/tmp/farfold-cloud-publisher.XXXXXXXX)
@@ -30,8 +35,6 @@ for file in "${files[@]}"; do /bin/cp "$here/$file" "$pre/$file"; done
   "$node" cloud-publisher-preflight.mjs "$request_sha" "$pre" "$mode"
 )
 [[ $mode != --check ]] || exit 0
-[[ -t 0 ]] || { printf '%s\n' 'Open this launcher in Mac Terminal.' >&2; exit 2; }
-log=$(/usr/bin/mktemp "$here/cloud-publisher-terminal.XXXXXXXX")
 /usr/bin/sudo -- /bin/bash -c '
   set -euo pipefail
   [[ $1 =~ ^/private/tmp/farfold-cloud-publisher[.][A-Za-z0-9]+$ && $2 =~ ^[a-f0-9]{64}$ && ($3 == --run || $3 == --scope-test) ]]
