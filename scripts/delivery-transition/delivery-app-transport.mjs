@@ -7,6 +7,7 @@ import {
 } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 
 export const repository = "KPGH-FJ/farfold";
 export const repositoryId = 1348426218;
@@ -180,7 +181,7 @@ function checkPermissions(actual, expected) {
 async function withCredential(
   scope,
   use,
-  { mint = appJwt, get = parsed, raw = request } = {},
+  { mint = appJwt, get = parsed, raw = request, wait = sleep } = {},
 ) {
   const full = { checks: "write", contents: "write" };
   const enrolled = await mint();
@@ -246,9 +247,21 @@ async function withCredential(
         method: "DELETE",
         status: 204,
       });
-      await get(token, "/installation/repositories?per_page=2", {
-        status: 401,
-      });
+      for (let attempt = 1; attempt <= 4; attempt += 1) {
+        const checked = await raw(
+          token,
+          "/installation/repositories?per_page=2",
+        );
+        await checked.body?.cancel();
+        if (checked.status === 401) break;
+        assert.ok(
+          checked.status === 200 && attempt < 4,
+          "GitHub did not confirm token revocation (HTTP " +
+            checked.status +
+            ").",
+        );
+        await wait(750);
+      }
       token = undefined;
     }
   }

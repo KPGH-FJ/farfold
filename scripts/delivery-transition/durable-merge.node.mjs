@@ -10,6 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import {
+  repository,
+  repositoryId,
+  withCheckWriter,
+} from "./delivery-app-transport.mjs";
 import { sendOrRecoverMerge } from "./durable-merge.mjs";
 
 const base = "a".repeat(40);
@@ -54,6 +59,77 @@ const response = (status, body, correlation = requestId) => ({
     get: (name) => (name === "x-github-request-id" ? correlation : null),
   },
   json: async () => body,
+});
+
+test("credential cleanup requires a bounded readback after one withdrawal", async (t) => {
+  for (const [statuses, confirmed] of [
+    [[401], true],
+    [[200, 401], true],
+    [[200, 200, 200, 200], false],
+    [[403], false],
+  ]) {
+    await t.test(statuses.join(" then "), async () => {
+      const operators = { checks: "write", contents: "write" };
+      const checksOnly = { ...operators, contents: "read" };
+      const membership = "/installation/repositories?per_page=2";
+      let deletes = 0;
+      let reads = 0;
+      let pauses = 0;
+      const operation = withCheckWriter(() => "checked", {
+        mint: () => ({ jwt: "test-jwt", installationId: 123 }),
+        get: async (credential, route, options) => {
+          switch (route) {
+            case "/app":
+              return {
+                id: appId,
+                owner: { login: "KPGH-FJ" },
+                permissions: operators,
+              };
+            case "/repos/" + repository + "/installation":
+              return {
+                id: 123,
+                app_id: appId,
+                account: { login: "KPGH-FJ" },
+                repository_selection: "selected",
+                suspended_at: null,
+                permissions: operators,
+              };
+            case "/app/installations/123/access_tokens":
+              return {
+                token: "fixture-installation-token",
+                expires_at: new Date(Date.now() + 10_000).toISOString(),
+                permissions: checksOnly,
+              };
+            case membership:
+              return {
+                total_count: 1,
+                repositories: [{ id: repositoryId, full_name: repository }],
+              };
+            case "/installation/token":
+              assert.deepEqual(options, { method: "DELETE", status: 204 });
+              deletes += 1;
+              return null;
+            default:
+              assert.fail("Unexpected mock request: " + route);
+          }
+        },
+        raw: (credential, route) => {
+          assert.equal(route, membership);
+          assert.equal(credential, "fixture-installation-token");
+          assert.equal(deletes, 1);
+          return { status: statuses[reads++] };
+        },
+        wait: () => {
+          pauses += 1;
+        },
+      });
+      if (confirmed) assert.equal(await operation, "checked");
+      else await assert.rejects(operation, /did not confirm token revocation/);
+      assert.equal(deletes, 1);
+      assert.equal(reads, statuses.length);
+      assert.equal(pauses, statuses.length - 1);
+    });
+  }
 });
 
 function fixture(t) {
