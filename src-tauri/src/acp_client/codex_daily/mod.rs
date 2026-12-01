@@ -82,6 +82,7 @@ pub enum ShortTextOutcome {
         session_id: String,
         turn_id: String,
         reply: String,
+        source_events: Vec<serde_json::Value>,
     },
     Rejected {
         message: &'static str,

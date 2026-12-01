@@ -22,6 +22,7 @@ export async function sendConversationText(
   draft: DraftSource,
   current: () => boolean,
   emit: () => void,
+  receiveSourceEvent: (event: unknown) => void,
 ): Promise<PromptAdmission> {
   const access = state.conversationAccess;
   const permit = access?.shortText?.permit;
@@ -114,12 +115,21 @@ export async function sendConversationText(
       !result.reply.trim()
     )
       throw unknown();
+    const sourceEvents = "sourceEvents" in result ? result.sourceEvents : [];
+    if (!Array.isArray(sourceEvents)) throw unknown();
     if (
       !current() ||
       state.connectionId !== connectionId ||
       state.connectionLost
     )
       throw new Error(S.shortTextUnknown);
+    for (const event of sourceEvents) {
+      receiveSourceEvent({
+        kind: "notification",
+        method: "_farfold/session/native_event",
+        params: { sessionId: result.sessionId, event },
+      });
+    }
     state.items.push({
       kind: "user",
       id: nextItemId(),

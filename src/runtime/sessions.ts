@@ -886,12 +886,17 @@ class ThreadsStore {
     const s = this.thread(key);
     if (s?.conversationAccess) {
       if (!sourceDraft) return { status: "rejected", reason: "unavailable" };
+      const channel = this.channels.get(key);
       return sendConversationText(
         s,
         blocks,
         sourceDraft,
-        () => this.thread(key) === s && !this.deletions.has(key),
+        () =>
+          this.thread(key) === s &&
+          this.channels.get(key) === channel &&
+          !this.deletions.has(key),
         () => this.emit(key),
+        (event) => this.applyChannelEvent(key, event),
       );
     }
     if (

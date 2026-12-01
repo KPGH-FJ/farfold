@@ -11,6 +11,7 @@ import { AgentPreparation } from "./agent_preparation";
 import { composerDrafts, draftPersistence } from "./drafts";
 import { emitOpeningHeader } from "./session_open_test_fixture";
 import { ZERO_SEND_STRINGS } from "./conversation_access";
+import * as sessionEvents from "./session_event_projection";
 const settings = new Map<string, unknown>();
 const readOnlyReceipt = {
   accountVerified: true,
@@ -37,6 +38,7 @@ beforeEach(() => {
   h.invoke.mockReset();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await draftPersistence.flush();
 });
 
@@ -96,32 +98,73 @@ it("keeps a checked ID as an established read-only conversation across open and 
 it.each([
   {
     id: "bounded",
-    result: {
-      status: "completed",
-      sessionId: "bounded",
-      turnId: "turn-1",
-      reply: "The actual reply.",
-    },
-    accepted: true,
+    status: "completed",
+    outcome: "accepted",
   },
+  { id: "legacy", status: "completed", outcome: "accepted" },
   {
     id: "mismatch",
-    result: {
-      status: "completed",
-      sessionId: "different",
-      turnId: "turn-1",
-      reply: "A different reply.",
-    },
-    accepted: false,
+    status: "completed",
+    outcome: "unknown",
   },
+  { id: "retired", status: "completed", outcome: "retired" },
+  { id: "rejected", status: "rejected", outcome: "rejected" },
+  { id: "unknown", status: "unknown", outcome: "unknown" },
 ])(
   "admits one explicit checked text send and follows only its matching completion: $id",
-  async ({ id, result, accepted }) => {
+  async ({ id, status, outcome }) => {
     const permit = "a".repeat(32);
     const text = "Reply with a short sentence.";
     const blocks = [{ type: "text", text }] as const;
+    const sessionId = id === "mismatch" ? "different" : id;
+    const sourceEvents = [
+      {
+        method: "item/reasoning/summaryTextDelta",
+        params: { threadId: sessionId, turnId: "turn-1", delta: "First" },
+      },
+      {
+        method: "thread/tokenUsage/updated",
+        params: { threadId: sessionId, turnId: "turn-1", usage: { input: 3 } },
+      },
+    ];
+    const applySessionEvent = sessionEvents.applySessionEvent;
+    const observed: unknown[] = [];
+    vi.spyOn(sessionEvents, "applySessionEvent").mockImplementation(
+      (...args) => {
+        const [owner, event] = args;
+        if (
+          event &&
+          typeof event === "object" &&
+          "method" in event &&
+          event.method === "_farfold/session/native_event"
+        )
+          observed.push({
+            key: owner.key,
+            connectionId: owner.connectionId,
+            displayedItems: owner.items.length,
+            event,
+          });
+        applySessionEvent(...args);
+      },
+    );
     h.invoke.mockImplementation(async (command, io) => {
-      if (command === "session_codex_short_text") return result;
+      if (command === "session_codex_short_text") {
+        if (id === "retired") {
+          await threads.close(state.key);
+          await threads.open({
+            agentId: state.agentId,
+            cwd: state.cwd,
+            nativeSessionId: state.nativeSessionId,
+          });
+        }
+        return {
+          status,
+          sessionId,
+          turnId: "turn-1",
+          reply: "The actual reply.",
+          ...(id !== "legacy" && { sourceEvents }),
+        };
+      }
       if (command !== "session_open") return localCommand(command, io);
       const opened = {
         cwd: io.cwd,
@@ -180,7 +223,7 @@ it.each([
     await expect(
       threads.send(state.key, [...blocks], { key, value }),
     ).rejects.toThrow(ZERO_SEND_STRINGS.sendingUnavailable);
-    if (accepted) {
+    if (outcome === "accepted") {
       await expect(submitted).resolves.toEqual({ status: "accepted" });
       expect(state.items).toMatchObject([
         { kind: "user", text },
@@ -189,14 +232,36 @@ it.each([
       ]);
     } else {
       await expect(submitted).rejects.toThrow(
-        ZERO_SEND_STRINGS.shortTextUnknown,
+        outcome === "rejected"
+          ? ZERO_SEND_STRINGS.shortTextRejected
+          : ZERO_SEND_STRINGS.shortTextUnknown,
       );
-      expect(state.items).toMatchObject([
-        { kind: "settled", status: "unknown", replyReceived: false },
-      ]);
+      if (outcome === "unknown")
+        expect(state.items).toMatchObject([
+          { kind: "settled", status: "unknown", replyReceived: false },
+        ]);
+      else expect(state.items).toEqual([]);
+      if (outcome === "retired")
+        expect(threads.thread(state.key)?.items).toEqual([]);
       expect(composerDrafts.read(key).text).toBe(text);
-      expect(state.openError).toBeNull();
+      expect(state.openError).toBe(
+        outcome === "rejected" ? ZERO_SEND_STRINGS.shortTextRecheck : null,
+      );
     }
+    expect(observed).toEqual(
+      id === "bounded"
+        ? sourceEvents.map((event) => ({
+            key: state.key,
+            connectionId: state.connectionId,
+            displayedItems: 0,
+            event: {
+              kind: "notification",
+              method: "_farfold/session/native_event",
+              params: { sessionId, event },
+            },
+          }))
+        : [],
+    );
     expect(state.conversationAccess?.shortText).toBeUndefined();
     expect(state.queued).toEqual([]);
     expect(

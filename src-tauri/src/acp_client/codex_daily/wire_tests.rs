@@ -242,6 +242,10 @@ fn short_text_dispatches_once_only_after_owner_approval_and_repeats_the_account_
     inject(&mut exchange, json!({"method":"warning","params":{"threadId":THREAD_ID,"message":"Fixture host unavailable"}})).unwrap();
     inject(&mut exchange, json!({"method":"thread/status/changed","params":{"threadId":THREAD_ID,"status":{"type":"active","activeFlags":[]}}})).unwrap();
     inject(&mut exchange, json!({"method":"turn/started","params":{"threadId":THREAD_ID,"turn":turn(TURN,"inProgress",vec![])}})).unwrap();
+    let reasoning = json!({"method":"item/reasoning/summaryTextDelta","params":{
+        "threadId":THREAD_ID,"turnId":TURN,"itemId":"reasoning-item","delta":"fixture reasoning","extension":{"future":[1,null,3]}
+    }});
+    inject(&mut exchange, reasoning.clone()).unwrap();
     inject(&mut exchange, json!({"method":"item/completed","params":{"threadId":THREAD_ID,"turnId":TURN,"item":final_text()}})).unwrap();
     inject(&mut exchange, json!({"method":"thread/readState/changed","params":{"threadId":THREAD_ID,"readState":{"revision":"opaque","firstUnread":{"type":"turn","turnId":OTHER_ID}}}})).unwrap();
     // Real terminal notification can be observed ahead of the RPC acknowledgement.
@@ -253,11 +257,13 @@ fn short_text_dispatches_once_only_after_owner_approval_and_repeats_the_account_
         json!({"turn":turn(TURN,"inProgress",vec![])}),
     )
     .unwrap();
-    inject(
-        &mut exchange,
-        json!({"method":"thread/tokenUsage/updated","params":{"threadId":THREAD_ID,"turnId":TURN}}),
-    )
-    .unwrap();
+    let mut usage = json!({"method":"thread/tokenUsage/updated","params":{
+        "threadId":THREAD_ID,"turnId":TURN,"tokenUsage":{"inputTokens":12},"future":{"exact":true}
+    }});
+    let safe_usage = usage.clone();
+    usage["params"]["future"]["authorization"] = json!("private-credential-canary");
+    usage["params"]["future"]["diagnostics"] = json!({"errorMessage":"private-diagnostic-canary"});
+    inject(&mut exchange, usage).unwrap();
     // Readiness in the completion batch cannot replace the final identity read.
     inject(&mut exchange, workspace_routing_ready()).unwrap();
     assert!(!exchange.done());
@@ -271,6 +277,25 @@ fn short_text_dispatches_once_only_after_owner_approval_and_repeats_the_account_
     )
     .unwrap();
     let result = exchange.finish_turn(&[]).unwrap();
+    let notices = &result.session.source_events;
+    assert_eq!(
+        notices
+            .iter()
+            .map(|notice| notice["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "turn/moderationMetadata",
+            "model/safetyBuffering/updated",
+            "turn/started",
+            "item/reasoning/summaryTextDelta",
+            "item/completed",
+            "thread/readState/changed",
+            "turn/completed",
+            "thread/tokenUsage/updated",
+        ]
+    );
+    assert_eq!(notices[3], reasoning);
+    assert_eq!(notices.last(), Some(&safe_usage));
     assert_eq!(
         (
             result.session.thread_id.as_str(),
@@ -548,11 +573,10 @@ fn cold_reads_only_the_owned_completed_text_turn() {
     };
     let mut exchange = make();
     request_history(&mut exchange);
-    inject(
-        &mut exchange,
-        json!({"method":"thread/tokenUsage/updated","params":{"threadId":THREAD_ID,"turnId":TURN}}),
-    )
-    .unwrap();
+    let usage = json!({"method":"thread/tokenUsage/updated","params":{
+        "threadId":THREAD_ID,"turnId":TURN,"tokenUsage":{"inputTokens":12},"future":[null,"metadata"]
+    }});
+    inject(&mut exchange, usage.clone()).unwrap();
     respond(
         &mut exchange,
         Step::ReadTextHistory,
@@ -562,6 +586,7 @@ fn cold_reads_only_the_owned_completed_text_turn() {
     verify_account(&mut exchange, "same-account-other-login");
     assert!(!exchange.may_have_dispatched());
     let receipt = exchange.finish(&[]).unwrap();
+    assert_eq!(receipt.source_events, [usage]);
     let replay = receipt.replay.unwrap();
     assert_eq!(
         (

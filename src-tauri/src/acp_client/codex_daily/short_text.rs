@@ -294,6 +294,7 @@ fn run_attempt(
                 session_id: scope.session,
                 turn_id: result.turn_id,
                 reply: result.text,
+                source_events: result.session.source_events,
             }
         }
         Err(_)

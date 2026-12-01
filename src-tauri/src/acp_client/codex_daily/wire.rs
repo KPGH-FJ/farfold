@@ -148,6 +148,53 @@ fn read<'de, T: Deserialize<'de>>(line: &'de [u8]) -> Result<T> {
     serde_json::from_slice(line).map_err(|_| Code::InvalidOutput.into())
 }
 
+fn keep_source_fields(value: &mut Value) {
+    match value {
+        Value::Object(fields) => fields.retain(|name, value| {
+            let key = name.replace(['-', '_'], "").to_ascii_lowercase();
+            if matches!(
+                key.as_str(),
+                "apikey"
+                    | "auth"
+                    | "authorization"
+                    | "proxyauthorization"
+                    | "token"
+                    | "accesstoken"
+                    | "refreshtoken"
+                    | "bearertoken"
+                    | "sessiontoken"
+                    | "idtoken"
+                    | "password"
+                    | "secret"
+                    | "clientsecret"
+                    | "credential"
+                    | "credentials"
+                    | "cookie"
+                    | "cookies"
+                    | "setcookie"
+                    | "headers"
+                    | "requestheaders"
+                    | "responseheaders"
+                    | "error"
+                    | "errormessage"
+                    | "errorbody"
+                    | "finalerror"
+                    | "diagnostic"
+                    | "diagnostics"
+                    | "stack"
+                    | "stacktrace"
+                    | "responsebody"
+            ) {
+                return false;
+            }
+            keep_source_fields(value);
+            true
+        }),
+        Value::Array(entries) => entries.iter_mut().for_each(keep_source_fields),
+        _ => {}
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Initialize {
@@ -456,6 +503,7 @@ pub(super) struct Receipt {
     pub(super) provider: &'static str,
     pub(super) path: Option<PathBuf>,
     pub(super) replay: Option<TextReplay>,
+    pub(super) source_events: Vec<Value>,
 }
 
 pub(super) struct TextReceipt {
@@ -475,6 +523,7 @@ pub(super) struct Exchange {
     path: Option<PathBuf>,
     account: Option<AccountIdentity>,
     replay: Option<TextReplay>,
+    source_events: Vec<Value>,
     pending: Vec<u8>,
     written: usize,
     failed_frame: Option<&'static str>,
@@ -666,6 +715,7 @@ impl Exchange {
             path: None,
             account: None,
             replay: None,
+            source_events: vec![],
             pending: vec![],
             written: 0,
             failed_frame: None,
@@ -927,7 +977,8 @@ impl Exchange {
         if let Operation::ResumeText { turn_id, .. } = &self.operation
             && method == "thread/tokenUsage/updated"
         {
-            return text::verify_turn_usage(line, expected_thread, turn_id);
+            text::verify_turn_usage(line, expected_thread, turn_id)?;
+            return self.remember_source_event(line);
         }
         let Operation::ShortText { turn, .. } = &mut self.operation else {
             return Err(Code::InvalidOutput.into());
@@ -937,7 +988,17 @@ impl Exchange {
             return Err(Code::InvalidOutput.into());
         }
         turn.notification(method, expected_thread, &self.model, line)?;
-        self.verify_after_turn()
+        self.verify_after_turn()?;
+        self.remember_source_event(line)
+    }
+
+    fn remember_source_event(&mut self, line: &[u8]) -> Result<()> {
+        // Capture only admitted session notifications, not RPC responses or
+        // warnings. The process output budget already bounds this collection.
+        let mut envelope = read::<Value>(line)?;
+        keep_source_fields(&mut envelope);
+        self.source_events.push(envelope);
+        Ok(())
     }
 
     fn verify_after_turn(&mut self) -> Result<()> {
@@ -1124,6 +1185,7 @@ impl Exchange {
         }
         let mut receipt = self.receipt()?;
         receipt.replay = self.replay.take();
+        receipt.source_events = self.source_events;
         Ok(receipt)
     }
 
@@ -1141,6 +1203,7 @@ impl Exchange {
             provider: PROVIDER,
             path: self.path.clone(),
             replay: None,
+            source_events: vec![],
         })
     }
 
@@ -1148,11 +1211,12 @@ impl Exchange {
         if !self.complete(bytes) {
             return Err(Code::InvalidOutput.into());
         }
-        let session = self.receipt()?;
+        let mut session = self.receipt()?;
         let Operation::ShortText { turn, .. } = self.operation else {
             return Err(Code::InvalidOutput.into());
         };
         let (turn_id, text) = turn.finish()?;
+        session.source_events = self.source_events;
         Ok(TextReceipt {
             session,
             turn_id,

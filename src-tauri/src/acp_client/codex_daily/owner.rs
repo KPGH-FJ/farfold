@@ -294,20 +294,32 @@ fn checked_open(
             },
         )?;
     }
-    let replay = receipt.replay.map_or_else(Vec::new, |turn| {
-        [
-            ("user_message_chunk", turn.user_text),
-            ("agent_message_chunk", turn.assistant_text),
-        ]
+    let mut replay: Vec<_> = receipt
+        .source_events
         .into_iter()
-        .map(|(kind, text)| {
+        .map(|event| {
             json!({
-                "sessionId": &receipt.thread_id,
-                "update":{"sessionUpdate":kind,"content":{"type":"text","text":text}},
+                "kind": "notification",
+                "method": "_farfold/session/native_event",
+                "params": {"sessionId": &receipt.thread_id, "event": event},
             })
         })
-        .collect()
-    });
+        .collect();
+    if let Some(turn) = receipt.replay {
+        replay.extend(
+            [
+                ("user_message_chunk", turn.user_text),
+                ("agent_message_chunk", turn.assistant_text),
+            ]
+            .into_iter()
+            .map(|(kind, text)| {
+                json!({
+                    "sessionId": &receipt.thread_id,
+                    "update":{"sessionUpdate":kind,"content":{"type":"text","text":text}},
+                })
+            }),
+        );
+    }
     let empty = replay.is_empty();
     Ok(Opened {
         result: SessionOpenResult {
