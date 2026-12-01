@@ -56,6 +56,10 @@ function fixture({
   existing = null,
   repoSecrets = [],
   changedRun = {},
+  changedJob = {},
+  conclusion = "failure",
+  missingPreview = false,
+  changedExactCheck = {},
   branches = [{ type: "branch", name: "main", id: 8 }],
   dispatchFailure = false,
   replaceOnDispatch = false,
@@ -161,7 +165,7 @@ function fixture({
           repository: { id },
           head_repository: { id },
           status: "completed",
-          conclusion: "failure",
+          conclusion,
           ...changedRun,
         },
         "actions/runs/1234/attempts/1/jobs?per_page=100": {
@@ -174,10 +178,34 @@ function fixture({
               run_attempt: 1,
               head_sha: target.base,
               status: "completed",
+              conclusion,
+              ...changedJob,
             },
           ],
         },
       };
+      for (const [index, sha] of [target.head, target.merge].entries()) {
+        const check = {
+          id: 800 + index,
+          head_sha: sha,
+          name: "Farfold final delivery",
+          app: { id: 5913751 },
+          status: "completed",
+          conclusion,
+          details_url: "https://github.com/" + repo + "/actions/runs/1234",
+          external_id: `farfold:${id}:${target.pr}:${target.base}:${target.head}:${target.merge}`,
+        };
+        const visible = index === 0 || !missingPreview;
+        const route =
+          "commits/" +
+          sha +
+          "/check-runs?filter=latest&app_id=5913751&check_name=Farfold%20final%20delivery";
+        map[route] = visible
+          ? { total_count: 1, check_runs: [check] }
+          : { total_count: 0, check_runs: [] };
+        map["check-runs/" + check.id] =
+          index === 1 ? { ...check, ...changedExactCheck } : check;
+      }
       assert.ok(Object.hasOwn(map, route), "Unexpected fixture route " + route);
       return map[route];
     },
@@ -278,6 +306,10 @@ test("the exact lease bytes travel through the Environment only and the exact in
   assert.equal(receipt.environmentSecretRemoved, true);
   assert.equal(receipt.runId, 1234);
   assert.equal(receipt.conclusion, "failure");
+  assert.deepEqual(receipt.checks, [
+    { id: 800, sha: target.head, conclusion: "failure" },
+    { id: 801, sha: target.merge, conclusion: "failure" },
+  ]);
   assert.equal(JSON.stringify(receipt).includes(token), false);
   assert.deepEqual(operations, [
     "lock",
@@ -288,6 +320,76 @@ test("the exact lease bytes travel through the Environment only and the exact in
     "revoke",
     "unlock",
   ]);
+});
+
+test("a successful hosted publication is proven by both exact successful checks", async () => {
+  const receipt = await fixture({ conclusion: "success" }).start();
+  assert.equal(receipt.conclusion, "success");
+  assert.deepEqual(
+    receipt.checks.map(({ id, conclusion }) => [id, conclusion]),
+    [
+      [800, "success"],
+      [801, "success"],
+    ],
+  );
+});
+
+test("a lease or job alone cannot produce a receipt without the finished same-run App check pair", async (t) => {
+  for (const [title, options, reason] of [
+    ["missing check", { missingPreview: true }, /Missing or ambiguous hosted/],
+    [
+      "wrong App",
+      { changedExactCheck: { app: { id: 15368 } } },
+      /does not bind/,
+    ],
+    [
+      "wrong candidate",
+      { changedExactCheck: { head_sha: target.head } },
+      /does not bind/,
+    ],
+    [
+      "old tuple",
+      { changedExactCheck: { external_id: "old" } },
+      /does not bind/,
+    ],
+    [
+      "old run",
+      {
+        changedExactCheck: {
+          details_url: "https://github.com/" + repo + "/actions/runs/8",
+        },
+      },
+      /does not bind/,
+    ],
+    [
+      "mismatched check conclusion",
+      { changedExactCheck: { conclusion: "success" } },
+      /does not bind/,
+    ],
+    [
+      "unfinished check",
+      { changedExactCheck: { status: "in_progress" } },
+      /does not bind/,
+    ],
+    [
+      "cancelled run",
+      { changedRun: { conclusion: "cancelled" } },
+      /success or failure/,
+    ],
+    [
+      "mismatched job conclusion",
+      { changedJob: { conclusion: "success" } },
+      /publisher job does not match/,
+    ],
+  ]) {
+    await t.test(title, async () => {
+      const { state, start } = fixture(options);
+      await assert.rejects(start(), reason);
+      assert.equal(state.dispatched, 1);
+      assert.equal(state.deleted, 1);
+      assert.equal(state.revoked, true);
+    });
+  }
 });
 
 test("dangerous existing secrets, a Tag or a mismatched PR stop the issuer before minting", async (t) => {

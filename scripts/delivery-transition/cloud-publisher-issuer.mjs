@@ -30,6 +30,7 @@ const originalKey = "FARFOLD_FINAL_PUBLISHER_PRIVATE_KEY";
 const workflowFile = "delivery-final.yml";
 const workflowPath = ".github/workflows/" + workflowFile;
 const jobName = "Publish final delivery result";
+const checkName = "Farfold final delivery";
 const ghSha256 =
   "2216d48b34858d5b4b13daad2c9e9c46f8c8952476646e1fb367e864074608e8";
 const checkScope = Object.freeze({ checks: "write", contents: "read" });
@@ -317,6 +318,52 @@ function validateRun(run, target, workflowId, id) {
   );
 }
 
+export function verifyHostedChecks(read, target, receipt) {
+  assert.ok(
+    Number.isSafeInteger(receipt.runId) &&
+      receipt.runId > 0 &&
+      ["success", "failure"].includes(receipt.conclusion),
+    "The exact hosted run must have a success or failure conclusion.",
+  );
+  const link =
+    "https://github.com/" + repository + "/actions/runs/" + receipt.runId;
+  const key = `farfold:${repositoryId}:${target.pr}:${target.base}:${target.head}:${target.merge}`;
+  const checkIDs = [target.head, target.merge].map((sha) => {
+    const listing = read(
+      "commits/" +
+        sha +
+        "/check-runs?filter=latest&app_id=" +
+        appId +
+        "&check_name=" +
+        encodeURIComponent(checkName),
+    );
+    assert.ok(
+      listing.total_count === 1 && listing.check_runs?.length === 1,
+      "Missing or ambiguous hosted Farfold check.",
+    );
+    const [candidate] = listing.check_runs;
+    assert.ok(Number.isSafeInteger(candidate.id) && candidate.id > 0);
+    const exact = read("check-runs/" + candidate.id);
+    assert.ok(
+      [candidate, exact].every(
+        (check) =>
+          check.id === candidate.id &&
+          check.head_sha === sha &&
+          check.name === checkName &&
+          check.app?.id === appId &&
+          check.external_id === key &&
+          check.details_url === link &&
+          check.status === "completed" &&
+          check.conclusion === receipt.conclusion,
+      ),
+      "The protected hosted check does not bind this run, App and candidate.",
+    );
+    return { id: candidate.id, sha, conclusion: exact.conclusion };
+  });
+  assert.notEqual(checkIDs[0].id, checkIDs[1].id);
+  return checkIDs;
+}
+
 async function readConfirmedRun(
   github,
   target,
@@ -331,6 +378,10 @@ async function readConfirmedRun(
     const run = github.read("actions/runs/" + runId);
     validateRun(run, target, workflowId, runId);
     if (run.status === "completed") {
+      assert.ok(
+        ["success", "failure"].includes(run.conclusion),
+        "The exact hosted run did not record a success or failure conclusion.",
+      );
       const jobs = complete(
         github.read("actions/runs/" + runId + "/attempts/1/jobs?per_page=100"),
         "jobs",
@@ -346,7 +397,8 @@ async function readConfirmedRun(
           job.run_id === runId &&
           job.run_attempt === 1 &&
           job.head_sha === target.base &&
-          job.status === "completed",
+          job.status === "completed" &&
+          job.conclusion === run.conclusion,
         "The publisher job does not match the protected run.",
       );
       const marker = JSON.stringify({
@@ -364,11 +416,15 @@ async function readConfirmedRun(
         1,
         "The protected cloud job did not confirm this exact lease digest.",
       );
-      return {
+      const terminal = {
         runId,
         runAttempt: 1,
         jobId: job.id,
         conclusion: run.conclusion,
+      };
+      return {
+        ...terminal,
+        checks: verifyHostedChecks(github.read, target, terminal),
       };
     }
     await wait(4_000);

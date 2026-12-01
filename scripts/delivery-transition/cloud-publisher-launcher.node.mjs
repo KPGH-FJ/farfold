@@ -5,10 +5,8 @@ import {
   programFiles,
   verifyCloudPublicationPreflight,
 } from "./cloud-publisher-preflight.mjs";
-import {
-  proveCheckLeaseCannotReadMergeOperation,
-  verifyHostedDenial,
-} from "./cloud-publisher-scope-proof.mjs";
+import { verifyHostedChecks } from "./cloud-publisher-issuer.mjs";
+import { proveCheckLeaseCannotReadMergeOperation } from "./cloud-publisher-scope-proof.mjs";
 
 const id = 1348426218;
 const repo = "KPGH-FJ/farfold";
@@ -304,11 +302,11 @@ test("readback requires two exact hosted failure checks, with their App, SHA, tu
   }
   const read = (route) => map.get(route);
   const receipt = { runId: run, conclusion: "failure" };
-  assert.equal(verifyHostedDenial(read, target, receipt).length, 2);
+  assert.equal(verifyHostedChecks(read, target, receipt).length, 2);
   map.get("check-runs/101").details_url =
     "https://github.com/" + repo + "/actions/runs/old";
   assert.throws(
-    () => verifyHostedDenial(read, target, receipt),
+    () => verifyHostedChecks(read, target, receipt),
     /does not bind/,
   );
 });

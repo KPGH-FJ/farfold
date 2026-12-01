@@ -14,12 +14,7 @@ import {
   withProtectedCloudLeaseLock,
   withValidatedCloudCredential,
 } from "./cloud-publisher-issuer.mjs";
-import {
-  appId,
-  repository,
-  repositoryId,
-  withMergeTransport,
-} from "./delivery-app-transport.mjs";
+import { repository, withMergeTransport } from "./delivery-app-transport.mjs";
 import {
   decodeAuthorizedRequest,
   requestName,
@@ -29,7 +24,6 @@ const operation = "13422ca9-6a35-4f9d-a430-37f8f05e32e3";
 const mergeCommit = "da9f8083e91736ca7e2c1e1abee28e0aea47cf00";
 const api = "https://api.github.com/repos/" + repository + "/";
 const route = "pulls/30/merge-async/" + operation;
-const checkName = "Farfold final delivery";
 
 export async function proveCheckLeaseCannotReadMergeOperation(
   token,
@@ -108,58 +102,15 @@ export async function runProtectedCloudPublisherLeaseWithScopeProof(
         return use(value);
       }),
   });
-  const checks = verifyHostedDenial(github.read, target, receipt);
+  assert.equal(
+    receipt.conclusion,
+    "failure",
+    "The deliberately blocked hosted control must fail.",
+  );
   return {
     ...receipt,
     scopeProof: { ...scopeProof, leaseDigest: receipt.leaseDigest },
-    checks,
   };
-}
-
-export function verifyHostedDenial(read, target, receipt) {
-  assert.ok(
-    Number.isSafeInteger(receipt.runId) &&
-      receipt.runId > 0 &&
-      receipt.conclusion === "failure",
-    "A deliberately blocked final publication must record the expected hosted failure.",
-  );
-  const link =
-    "https://github.com/" + repository + "/actions/runs/" + receipt.runId;
-  const key = `farfold:${repositoryId}:${target.pr}:${target.base}:${target.head}:${target.merge}`;
-  const checkIDs = [target.head, target.merge].map((sha) => {
-    const listing = read(
-      "commits/" +
-        sha +
-        "/check-runs?filter=latest&app_id=" +
-        appId +
-        "&check_name=" +
-        encodeURIComponent(checkName),
-    );
-    assert.ok(
-      listing.total_count === 1 && listing.check_runs?.length === 1,
-      "Missing or ambiguous hosted Farfold check.",
-    );
-    const [candidate] = listing.check_runs;
-    assert.ok(Number.isSafeInteger(candidate.id) && candidate.id > 0);
-    const exact = read("check-runs/" + candidate.id);
-    assert.ok(
-      [candidate, exact].every(
-        (check) =>
-          check.id === candidate.id &&
-          check.head_sha === sha &&
-          check.name === checkName &&
-          check.app?.id === appId &&
-          check.external_id === key &&
-          check.details_url === link &&
-          check.status === "completed" &&
-          check.conclusion === "failure",
-      ),
-      "The protected hosted check does not bind this run, App and candidate.",
-    );
-    return { id: candidate.id, sha, conclusion: exact.conclusion };
-  });
-  assert.notEqual(checkIDs[0].id, checkIDs[1].id);
-  return checkIDs;
 }
 
 if (
