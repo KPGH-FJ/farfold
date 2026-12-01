@@ -1,11 +1,13 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  boundPublisherLease,
   finalCheck,
   finalCheckEnforcement,
   githubClient,
   leasedPublisherCredential,
   privateEvidenceFor,
+  publisherDispatch,
   publishFinalDelivery,
   targetFor,
   verifyFinalDelivery,
@@ -770,6 +772,93 @@ describe("leased final publisher credentials", () => {
     expect(() =>
       leasedPublisherCredential("", target.number, target.base, now),
     ).toThrow(/short-lived publisher lease/);
+  });
+
+  it("binds the exact serialized lease before parsing it", () => {
+    const raw = JSON.stringify(lease);
+    const digest = createHash("sha256").update(raw, "utf8").digest("hex");
+    expect(
+      boundPublisherLease(raw, digest, target.number, target.base, now),
+    ).toEqual(lease);
+    for (const changed of [
+      raw + "\n",
+      raw.replace(lease.token, "ghs_" + "y".repeat(40)),
+    ]) {
+      expect(() =>
+        boundPublisherLease(changed, digest, target.number, target.base, now),
+      ).toThrow(/does not match this protected dispatch/);
+    }
+    expect(() =>
+      boundPublisherLease(raw, digest, target.number, "f".repeat(40), now),
+    ).toThrow(/does not match this PR and main/);
+  });
+});
+
+describe("publisher dispatch trust boundary", () => {
+  const environment = {
+    GITHUB_REPOSITORY: "KPGH-FJ/farfold",
+    GITHUB_REPOSITORY_ID: "1348426218",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_REF_PROTECTED: "true",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_ACTOR: "KPGH-FJ",
+    GITHUB_ACTOR_ID: "244309353",
+    GITHUB_TRIGGERING_ACTOR: "KPGH-FJ",
+    GITHUB_SHA: target.base,
+    GITHUB_WORKFLOW_SHA: target.base,
+    GITHUB_WORKFLOW_REF:
+      "KPGH-FJ/farfold/.github/workflows/delivery-final.yml@refs/heads/main",
+    GITHUB_RUN_ID: "46566031445",
+  };
+  const digest = "d".repeat(64);
+  const event = {
+    ref: "main",
+    repository: { id: 1348426218, full_name: "KPGH-FJ/farfold" },
+    sender: { id: 244309353, login: "KPGH-FJ", type: "User" },
+    inputs: { pr_number: "7", lease_digest: digest },
+  };
+
+  it("accepts only the precise first owner dispatch tuple", () => {
+    expect(publisherDispatch(environment, event)).toEqual({
+      number: 7,
+      digest,
+    });
+  });
+
+  it.each([
+    { GITHUB_EVENT_NAME: "workflow_run" },
+    { GITHUB_EVENT_NAME: "issue_comment" },
+    { GITHUB_RUN_ATTEMPT: "2" },
+    { GITHUB_ACTOR: "outsider" },
+    { GITHUB_ACTOR_ID: "5913751" },
+    { GITHUB_TRIGGERING_ACTOR: "outsider" },
+    { GITHUB_REF: "refs/tags/main" },
+    { GITHUB_REF_PROTECTED: "false" },
+    { GITHUB_WORKFLOW_SHA: "f".repeat(40) },
+    {
+      GITHUB_WORKFLOW_REF:
+        "KPGH-FJ/farfold/.github/workflows/other.yml@refs/heads/main",
+    },
+    { GITHUB_REPOSITORY_ID: "100" },
+  ])("rejects a runner outside the protected owner dispatch", (override) => {
+    expect(() =>
+      publisherDispatch({ ...environment, ...override }, event),
+    ).toThrow(/first dispatch from protected main/);
+  });
+
+  it.each([
+    { sender: { ...event.sender, type: "Bot" } },
+    { sender: { ...event.sender, id: 100 } },
+    { repository: { ...event.repository, id: 100 } },
+    { ref: "feature" },
+    { inputs: { ...event.inputs, lease_digest: "D".repeat(64) } },
+    { inputs: { pr_number: "7" } },
+    { inputs: { ...event.inputs, pr_number: "9007199254740992" } },
+  ])("rejects untrusted event or mismatched dispatch input", (override) => {
+    expect(() =>
+      publisherDispatch(environment, { ...event, ...override }),
+    ).toThrow();
   });
 });
 

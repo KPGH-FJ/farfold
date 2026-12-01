@@ -11,7 +11,6 @@ import {
   windowsAffectedTests,
 } from "./delivery-check.mjs";
 import {
-  codexReviewEvent,
   codexReviewProof,
   pullRequestComments,
 } from "./delivery-codex-review.mjs";
@@ -549,39 +548,49 @@ export function verifyFinalDelivery(client, target, now = Date.now()) {
   return { scope, runId: run.id, runAttempt: run.run_attempt, ...proof };
 }
 
-function requestedPr(eventName, event) {
-  if (eventName === "workflow_dispatch") {
-    const raw = event.inputs?.pr_number;
-    assert.ok(
-      typeof raw === "string" && /^[1-9][0-9]*$/.test(raw),
-      "Supply the pull request number.",
-    );
-    const number = Number(raw);
-    assert.ok(
+export function publisherDispatch(env, event) {
+  const repository = "KPGH-FJ/farfold";
+  const owner = "KPGH-FJ";
+  const ownerId = "244309353";
+  const repositoryId = "1348426218";
+  const main = "refs/heads/main";
+  assert.ok(
+    env.GITHUB_REPOSITORY === repository &&
+      env.GITHUB_REPOSITORY_ID === repositoryId &&
+      env.GITHUB_REF === main &&
+      env.GITHUB_REF_PROTECTED === "true" &&
+      env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      env.GITHUB_RUN_ATTEMPT === "1" &&
+      env.GITHUB_ACTOR === owner &&
+      env.GITHUB_ACTOR_ID === ownerId &&
+      env.GITHUB_TRIGGERING_ACTOR === owner &&
+      env.GITHUB_WORKFLOW_REF ===
+        `${repository}/.github/workflows/delivery-final.yml@${main}` &&
+      sha.test(env.GITHUB_SHA ?? "") &&
+      env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA &&
+      /^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? "") &&
+      ["main", main].includes(event?.ref) &&
+      event.repository?.full_name === repository &&
+      event.repository.id === Number(repositoryId) &&
+      event.sender?.login === owner &&
+      event.sender.id === Number(ownerId) &&
+      event.sender.type === "User",
+    "Final delivery publication requires the repository owner's first dispatch from protected main.",
+  );
+  const raw = event.inputs?.pr_number;
+  const digest = event.inputs?.lease_digest;
+  const number = Number(raw);
+  assert.ok(
+    typeof raw === "string" &&
+      /^[1-9][0-9]*$/.test(raw) &&
       Number.isSafeInteger(number),
-      "Pull request number is outside range.",
-    );
-    return number;
-  }
-  if (eventName === "issue_comment") {
-    const privateUpdate =
-      Number.isSafeInteger(event.issue?.number) &&
-      event.issue?.pull_request != null &&
-      ["created", "edited", "deleted"].includes(event.action) &&
-      event.comment?.author_association === "OWNER" &&
-      [event.comment?.body, event.changes?.body?.from].some(
-        (body) =>
-          typeof body === "string" &&
-          body.startsWith(privateProofMarker + "\n"),
-      );
-    return codexReviewEvent(event) || privateUpdate ? event.issue.number : null;
-  }
-  const run = event.workflow_run;
-  if (run?.event !== "pull_request" || run.path !== workflowPath) return null;
-  const linked = run.pull_requests ?? [];
-  if (linked.length !== 1 || !Number.isSafeInteger(linked[0].number))
-    return null;
-  return linked[0].number;
+    "Supply the exact pull request number.",
+  );
+  assert.ok(
+    typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest),
+    "Supply the SHA-256 digest of the protected publisher lease.",
+  );
+  return { number, digest };
 }
 
 export function finalCheckEnforcement(rules, publisherAppId) {
@@ -696,37 +705,35 @@ export function leasedPublisherCredential(raw, number, base, now = Date.now()) {
   return lease;
 }
 
-function main(env) {
+export function boundPublisherLease(
+  raw,
+  digest,
+  number,
+  base,
+  now = Date.now(),
+) {
   assert.ok(
-    env.GITHUB_REF === "refs/heads/main" &&
-      sha.test(env.GITHUB_SHA ?? "") &&
-      /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(env.GITHUB_REPOSITORY ?? "") &&
-      ["workflow_dispatch", "workflow_run", "issue_comment"].includes(
-        env.GITHUB_EVENT_NAME,
-      ) &&
-      /^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? ""),
-    "Final delivery must run from the trusted default branch.",
+    typeof raw === "string" && raw.length > 0,
+    "A protected short-lived publisher lease is required.",
   );
+  assert.equal(
+    createHash("sha256").update(raw, "utf8").digest("hex"),
+    digest,
+    "The supplied lease does not match this protected dispatch.",
+  );
+  return leasedPublisherCredential(raw, number, base, now);
+}
+
+function main(env) {
+  const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+  const { number, digest } = publisherDispatch(env, event);
   const {
     GITHUB_REPOSITORY: repo,
     GITHUB_SHA: base,
     GITHUB_RUN_ID: runId,
-    GITHUB_EVENT_NAME: eventName,
   } = env;
-  const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
-  const number = requestedPr(eventName, event);
-  if (!number) {
-    console.log(
-      "No uniquely associated PR. Use workflow_dispatch from main for a specific PR.",
-    );
-    return;
-  }
-  assert.ok(
-    Number.isSafeInteger(event.repository?.id),
-    "GitHub event lacks the verified repository identity.",
-  );
   const { FARFOLD_FINAL_PUBLISHER_LEASE: rawLease, ...verifyEnv } = env;
-  const lease = leasedPublisherCredential(rawLease, number, base);
+  const lease = boundPublisherLease(rawLease, digest, number, base);
   const client = {
     ...githubClient(repo, {
       ...verifyEnv,
@@ -750,6 +757,14 @@ function main(env) {
       { cause: error },
     );
   }
+  console.log(
+    JSON.stringify({
+      event: "farfold-cloud-publisher-lease-accepted",
+      pr: number,
+      digest,
+      runId,
+    }),
+  );
   const result = publishFinalDelivery(client, target, serverUrl, () => {
     const result = verifyFinalDelivery(client, target);
     assert.ok(

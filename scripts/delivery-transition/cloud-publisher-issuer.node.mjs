@@ -1,0 +1,467 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import {
+  runCloudPublisherLease,
+  withValidatedCloudCredential,
+} from "./cloud-publisher-issuer.mjs";
+import { decodeAuthorizedRequest } from "./publish-cloud-lease.mjs";
+
+const id = 1348426218;
+const now = 1_795_000_000_000;
+const ownerId = 244309353;
+const name = "FARFOLD_FINAL_PUBLISHER_LEASE";
+const platform = "environments/farfold-final-publisher";
+const path = ".github/workflows/delivery-final.yml";
+const repo = "KPGH-FJ/farfold";
+const expiresAt = new Date(now + 3_600_000).toISOString();
+const token = "ghs_issuance_fixture_nonsecret_only";
+const permissions = { checks: "write", contents: "read", metadata: "read" };
+const target = {
+  pr: 81,
+  base: "3".repeat(40),
+  head: "4".repeat(40),
+  merge: "5".repeat(40),
+};
+const checkDigest = (raw) => createHash("sha256").update(raw).digest("hex");
+const initialMetadata = {
+  name,
+  created_at: new Date(now).toISOString(),
+  updated_at: new Date(now).toISOString(),
+};
+
+test("the protected entry accepts only the exact enrolled Farfold request bytes", () => {
+  const row = {
+    schemaVersion: 1,
+    repository: repo,
+    repositoryId: id,
+    appId: 5913751,
+    ...target,
+  };
+  const expected = Buffer.from(JSON.stringify(row) + "\n");
+  const sha = checkDigest(expected);
+  assert.deepEqual(decodeAuthorizedRequest(expected, sha), target);
+  assert.throws(
+    () => decodeAuthorizedRequest(Buffer.from(JSON.stringify(row)), sha),
+    /exact enrollment/,
+  );
+  const foreign = Buffer.from(JSON.stringify({ ...row, appId: 1 }) + "\n");
+  assert.throws(
+    () => decodeAuthorizedRequest(foreign, checkDigest(foreign)),
+    /bind Farfold/,
+  );
+});
+
+function fixture({
+  existing = null,
+  repoSecrets = [],
+  changedRun = {},
+  branches = [{ type: "branch", name: "main", id: 8 }],
+  dispatchFailure = false,
+  replaceOnDispatch = false,
+  declineToEcho = false,
+  failUpload = false,
+  oldWorkflow = false,
+} = {}) {
+  const operations = [];
+  const state = {
+    secret: existing,
+    raw: "",
+    sha: null,
+    dispatched: 0,
+    uploaded: 0,
+    deleted: 0,
+    revoked: false,
+  };
+  const workflowBytes = Buffer.from(
+    oldWorkflow
+      ? "name: old\n"
+      : "    lease_digest:\n    environment: farfold-final-publisher\n",
+  );
+  const workflowBlob = createHash("sha1")
+    .update("blob " + workflowBytes.length + "\0")
+    .update(workflowBytes)
+    .digest("hex");
+  const github = {
+    owner() {
+      return { id: ownerId, login: "KPGH-FJ" };
+    },
+    read(route) {
+      const map = {
+        "": {
+          id,
+          full_name: repo,
+          default_branch: "main",
+          permissions: { admin: true },
+        },
+        "git/ref/heads/main": {
+          ref: "refs/heads/main",
+          object: { sha: target.base },
+        },
+        ["pulls/" + target.pr]: {
+          number: target.pr,
+          state: "open",
+          draft: false,
+          merged: false,
+          merge_commit_sha: target.merge,
+          base: { ref: "main", sha: target.base, repo: { id } },
+          head: { sha: target.head, repo: { id } },
+        },
+        ["git/commits/" + target.merge]: {
+          sha: target.merge,
+          parents: [target.base, target.head].map((sha) => ({ sha })),
+        },
+        "actions/workflows/delivery-final.yml": {
+          id: 91,
+          path,
+          state: "active",
+        },
+        ["contents/" + path + "?ref=" + target.base]: {
+          type: "file",
+          path,
+          sha: workflowBlob,
+          encoding: "base64",
+          content: workflowBytes.toString("base64"),
+        },
+        [platform]: {
+          name: "farfold-final-publisher",
+          id: 61,
+          protection_rules: [{ type: "branch_policy" }],
+          deployment_branch_policy: {
+            protected_branches: false,
+            custom_branch_policies: true,
+          },
+        },
+        [platform + "/deployment-branch-policies?per_page=100"]: {
+          total_count: branches.length,
+          branch_policies: branches,
+        },
+        [platform + "/variables/FARFOLD_FINAL_PUBLISHER_APP_ID"]: {
+          name: "FARFOLD_FINAL_PUBLISHER_APP_ID",
+          value: "5913751",
+        },
+        "actions/secrets?per_page=100": {
+          total_count: repoSecrets.length,
+          secrets: repoSecrets,
+        },
+        [platform + "/secrets?per_page=100"]: {
+          total_count: state.secret ? 1 : 0,
+          secrets: state.secret ? [state.secret] : [],
+        },
+        "actions/runs/1234": {
+          id: 1234,
+          workflow_id: 91,
+          event: "workflow_dispatch",
+          path,
+          head_branch: "main",
+          head_sha: target.base,
+          actor: { id: ownerId },
+          triggering_actor: { id: ownerId },
+          run_attempt: 1,
+          repository: { id },
+          head_repository: { id },
+          status: "completed",
+          conclusion: "failure",
+          ...changedRun,
+        },
+        "actions/runs/1234/attempts/1/jobs?per_page=100": {
+          total_count: 1,
+          jobs: [
+            {
+              id: 555,
+              name: "Publish final delivery result",
+              run_id: 1234,
+              run_attempt: 1,
+              head_sha: target.base,
+              status: "completed",
+            },
+          ],
+        },
+      };
+      assert.ok(Object.hasOwn(map, route), "Unexpected fixture route " + route);
+      return map[route];
+    },
+    log(job) {
+      assert.equal(job, 555);
+      return declineToEcho
+        ? "verify failed before lease acceptance"
+        : "timestamp " +
+            JSON.stringify({
+              event: "farfold-cloud-publisher-lease-accepted",
+              pr: target.pr,
+              digest: state.sha,
+              runId: "1234",
+            }) +
+            "\n";
+    },
+    putSecret(raw) {
+      operations.push("upload");
+      state.uploaded++;
+      assert.equal(
+        raw,
+        JSON.stringify({
+          base: target.base,
+          expiresAt,
+          head: target.head,
+          merge: target.merge,
+          pr: target.pr,
+          token,
+        }),
+      );
+      if (failUpload) throw Error("ambiguous upload");
+      state.secret = initialMetadata;
+      state.raw = raw;
+    },
+    dispatch(workflow, body) {
+      operations.push("dispatch");
+      state.dispatched++;
+      assert.equal(workflow, 91);
+      assert.deepEqual(body, {
+        ref: "main",
+        inputs: {
+          pr_number: String(target.pr),
+          lease_digest: checkDigest(state.raw),
+        },
+      });
+      state.sha = body.inputs.lease_digest;
+      assert.equal(JSON.stringify(body).includes(token), false);
+      if (replaceOnDispatch)
+        state.secret = {
+          ...initialMetadata,
+          updated_at: new Date(now + 10_000).toISOString(),
+        };
+      if (dispatchFailure) throw Error("dispatch response lost");
+      return {
+        workflow_run_id: 1234,
+        run_url: "https://api.github.com/repos/" + repo + "/actions/runs/1234",
+      };
+    },
+    deleteSecret() {
+      operations.push("delete");
+      state.deleted++;
+      state.secret = null;
+    },
+  };
+  const lock = async (use) => {
+    operations.push("lock");
+    try {
+      return await use();
+    } finally {
+      operations.push("unlock");
+    }
+  };
+  const credential = async (use) => {
+    operations.push("mint");
+    try {
+      return await use({ token, expiresAt, permissions });
+    } finally {
+      state.revoked = true;
+      operations.push("revoke");
+    }
+  };
+  const start = (input = target) =>
+    runCloudPublisherLease(input, {
+      github,
+      lock,
+      credential,
+      clock: () => now,
+    });
+  return { state, operations, start };
+}
+
+test("the exact lease bytes travel through the Environment only and the exact independent run is reconciled", async () => {
+  const { state, operations, start } = fixture();
+  const receipt = await start();
+  assert.equal(receipt.event, "farfold-cloud-publisher-lease-verified");
+  assert.equal(receipt.leaseDigest, state.sha);
+  assert.equal(receipt.credentialRevoked, true);
+  assert.equal(receipt.environmentSecretRemoved, true);
+  assert.equal(receipt.runId, 1234);
+  assert.equal(receipt.conclusion, "failure");
+  assert.equal(JSON.stringify(receipt).includes(token), false);
+  assert.deepEqual(operations, [
+    "lock",
+    "mint",
+    "upload",
+    "dispatch",
+    "delete",
+    "revoke",
+    "unlock",
+  ]);
+});
+
+test("dangerous existing secrets, a Tag or a mismatched PR stop the issuer before minting", async (t) => {
+  for (const [label, changes, selected, error] of [
+    [
+      "existing secret",
+      { existing: initialMetadata },
+      target,
+      /lease is occupied/,
+    ],
+    [
+      "repository fallback",
+      { repoSecrets: [{ name }] },
+      target,
+      /Repository-level/,
+    ],
+    [
+      "old long-lived key",
+      { repoSecrets: [{ name: "FARFOLD_FINAL_PUBLISHER_PRIVATE_KEY" }] },
+      target,
+      /Repository-level/,
+    ],
+    [
+      "old main consumer",
+      { oldWorkflow: true },
+      target,
+      /lease-bound publisher/,
+    ],
+    [
+      "tag policy",
+      { branches: [{ type: "tag", name: "main", id: 8 }] },
+      target,
+      /Branch main/,
+    ],
+    ["wrong head", {}, { ...target, head: "8".repeat(40) }, /differs/],
+  ]) {
+    await t.test(label, async () => {
+      const { operations, start } = fixture(changes);
+      await assert.rejects(start(selected), error);
+      assert.deepEqual(operations, ["lock", "unlock"]);
+    });
+  }
+});
+
+test("an ambiguous dispatch is attempted once, then confirmed-owned secret is removed and the token revoked", async () => {
+  const { state, start } = fixture({ dispatchFailure: true });
+  await assert.rejects(start(), /dispatch response lost/);
+  assert.equal(state.dispatched, 1);
+  assert.equal(state.secret, null);
+  assert.equal(state.revoked, true);
+});
+
+test("run impersonation or a missing digest proof is rejected, with owned secret removal", async (t) => {
+  for (const [label, cfg, pattern] of [
+    [
+      "changed actor",
+      { changedRun: { triggering_actor: { id: 7 } } },
+      /owner workflow run/,
+    ],
+    ["rerun", { changedRun: { run_attempt: 2 } }, /owner workflow run/],
+    ["stale digest", { declineToEcho: true }, /exact lease digest/],
+  ]) {
+    await t.test(label, async () => {
+      const { state, start } = fixture(cfg);
+      await assert.rejects(start(), pattern);
+      assert.equal(state.dispatched, 1);
+      assert.equal(state.deleted, 1);
+      assert.equal(state.revoked, true);
+    });
+  }
+});
+
+test("cleanup revokes this token and does not delete a secret with changed ownership metadata", async () => {
+  const { state, start } = fixture({ replaceOnDispatch: true });
+  await assert.rejects(start(), /metadata changed/);
+  assert.equal(state.deleted, 0);
+  assert.equal(state.revoked, true);
+});
+
+test("an unconfirmed upload does not dispatch or delete foreign state but revokes the token", async () => {
+  const { state, start } = fixture({ failUpload: true });
+  await assert.rejects(start(), /ambiguous upload/);
+  assert.equal(state.dispatched, 0);
+  assert.equal(state.deleted, 0);
+  assert.equal(state.revoked, true);
+});
+
+function issuanceFixture(scope) {
+  const calls = [];
+  const installation = 4545;
+  const full = { checks: "write", contents: "write", metadata: "read" };
+  const credentialDependencies = {
+    mint: async () => ({ jwt: "fixture-jwt", installationId: installation }),
+    raw: async (auth, route) => {
+      assert.equal(auth, token);
+      assert.equal(route, "/installation/repositories?per_page=2");
+      calls.push("revoke-readback");
+      return new Response(null, { status: 401 });
+    },
+  };
+  const fetcher = async (url, opts) => {
+    const path = new URL(url).pathname;
+    const auth = opts.headers.authorization;
+    calls.push(path);
+    if (path === "/app" || path.endsWith("/installation")) {
+      assert.equal(auth, "Bearer fixture-jwt");
+      return new Response(
+        JSON.stringify(
+          path === "/app"
+            ? { id: 5913751, owner: { login: "KPGH-FJ" }, permissions: full }
+            : {
+                id: installation,
+                app_id: 5913751,
+                account: { login: "KPGH-FJ" },
+                repository_selection: "selected",
+                suspended_at: null,
+                permissions: full,
+              },
+        ),
+      );
+    }
+    if (path.endsWith("/access_tokens")) {
+      assert.equal(auth, "Bearer fixture-jwt");
+      assert.deepEqual(JSON.parse(opts.body), {
+        repository_ids: [id],
+        permissions: { checks: "write", contents: "read" },
+      });
+      return new Response(
+        JSON.stringify({
+          token,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          permissions: scope,
+        }),
+        { status: 201 },
+      );
+    }
+    assert.equal(auth, "Bearer " + token);
+    if (path === "/installation/repositories")
+      return new Response(
+        JSON.stringify({
+          total_count: 1,
+          repositories: [{ id, full_name: repo }],
+        }),
+      );
+    assert.equal(path, "/installation/token");
+    return new Response(null, { status: 204 });
+  };
+  return {
+    calls,
+    start: (use) =>
+      withValidatedCloudCredential(use, { fetcher, credentialDependencies }),
+  };
+}
+
+test("the protected adapter hands over the identical token only after actual App response scope and membership check", async () => {
+  const { calls, start } = issuanceFixture(permissions);
+  const result = await start((record) => {
+    assert.equal(record.token, token);
+    assert.deepEqual(record.permissions, permissions);
+    assert.ok(calls.includes("/installation/repositories"));
+    return "success";
+  });
+  assert.equal(result, "success");
+  assert.deepEqual(calls.slice(-2), ["/installation/token", "revoke-readback"]);
+});
+
+test("a returned merge-capable token is revoked without being passed to the secret writer", async () => {
+  const { calls, start } = issuanceFixture({
+    ...permissions,
+    contents: "write",
+  });
+  await assert.rejects(
+    start(() => assert.fail("writer must not see broader credential")),
+    /Unexpected publisher permissions/,
+  );
+  assert.deepEqual(calls.slice(-2), ["/installation/token", "revoke-readback"]);
+});
