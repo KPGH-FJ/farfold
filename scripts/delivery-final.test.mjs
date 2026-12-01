@@ -115,7 +115,12 @@ describe("publishing the final GitHub check", () => {
 });
 
 describe("dedicated publisher", () => {
-  function github({ wrongApp = false, staleReadback = false } = {}) {
+  function github({
+    wrongApp = false,
+    staleReadback = false,
+    incompleteList = false,
+    suiteCount = 1,
+  } = {}) {
     const records = new Map();
     const calls = [];
     let serial = 10;
@@ -130,13 +135,31 @@ describe("dedicated publisher", () => {
         const route = args.find((arg) => arg.startsWith("repos/"));
         expect(options.env).not.toHaveProperty("FARFOLD_FINAL_PUBLISHER_TOKEN");
         expect(options.env.GH_TOKEN).toBe(body ? "app-token" : "read-token");
+        if (route.endsWith("/check-suites?per_page=1")) {
+          return JSON.stringify({
+            total_count: suiteCount,
+            check_suites: suiteCount ? [{ id: 1 }] : [],
+          });
+        }
         const commit = route.match(/commits\/([a-f]{40})\/check-runs/);
         if (commit) {
           expect(route).toContain("app_id=5913751");
           const check_runs = [...records.values()].filter(
             (item) => item.head_sha === commit[1],
           );
-          return JSON.stringify({ total_count: check_runs.length, check_runs });
+          // Model GitHub's default/latest view concealing a conflicting check.
+          if (!route.includes("filter=all")) {
+            const latest = check_runs.slice(-1);
+            return JSON.stringify({
+              total_count: latest.length,
+              check_runs: latest,
+            });
+          }
+          expect(route).toContain("per_page=100");
+          return JSON.stringify({
+            total_count: check_runs.length + Number(incompleteList),
+            check_runs,
+          });
         }
         const id = Number(route.split("/").at(-1));
         const previous = records.get(id);
@@ -228,6 +251,48 @@ describe("dedicated publisher", () => {
         throw new Error("signed record was withdrawn");
       }),
     ).toThrow(/did not confirm failure on both exact checks/);
+  });
+
+  it("does not write over a conflicting publisher check hidden by latest filtering", () => {
+    const { open, records, calls } = github();
+    const client = open();
+    const id = client.startCheck(target.head, "verified-run", "exact-key");
+    const check = records.get(id);
+    records.set(9, { ...check, id: 9, details_url: "different-run" });
+    expect(() => client.finishCheck(id, "success", "verified")).toThrow(
+      /complete, unique/,
+    );
+    expect(() =>
+      open().startCheck(target.head, "second-run", "exact-key"),
+    ).toThrow(/complete, unique/);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("blocks an incomplete check list or a lone check for a different tuple before writing", () => {
+    const incomplete = github({ incompleteList: true });
+    expect(() =>
+      incomplete.open().startCheck(target.head, "verified-run", "exact-key"),
+    ).toThrow(/complete, unique/);
+    expect(incomplete.calls).toHaveLength(0);
+
+    const other = github();
+    other.open().startCheck(target.head, "closed-run", "other-key");
+    expect(() =>
+      other.open().startCheck(target.head, "verified-run", "exact-key"),
+    ).toThrow(/different delivery/);
+    expect(other.calls).toHaveLength(1);
+  });
+
+  it("rejects before writing when GitHub's check-suite window can hide results", () => {
+    const overWindow = github({ suiteCount: 1001 });
+    expect(() =>
+      overWindow.open().startCheck(target.head, "verified-run", "exact-key"),
+    ).toThrow(/complete check history/);
+    expect(overWindow.calls).toHaveLength(0);
+    const exactWindow = github({ suiteCount: 1000 });
+    expect(
+      exactWindow.open().startCheck(target.head, "verified-run", "exact-key"),
+    ).toBe(10);
   });
 });
 

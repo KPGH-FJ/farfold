@@ -329,19 +329,28 @@ export function verifyHostedChecks(read, target, receipt) {
     "https://github.com/" + repository + "/actions/runs/" + receipt.runId;
   const key = `farfold:${repositoryId}:${target.pr}:${target.base}:${target.head}:${target.merge}`;
   const checkIDs = [target.head, target.merge].map((sha) => {
+    // GitHub only searches the 1,000 most recent check suites for a ref's checks.
+    const suites = read("commits/" + sha + "/check-suites?per_page=1");
+    assert.ok(
+      Number.isSafeInteger(suites?.total_count) &&
+        suites.total_count >= 0 &&
+        suites.total_count <= 1000 &&
+        Array.isArray(suites.check_suites) &&
+        suites.check_suites.length === Math.min(suites.total_count, 1),
+      "The complete hosted check suite range cannot be verified.",
+    );
     const listing = read(
       "commits/" +
         sha +
-        "/check-runs?filter=latest&app_id=" +
+        "/check-runs?filter=all&app_id=" +
         appId +
         "&check_name=" +
-        encodeURIComponent(checkName),
+        encodeURIComponent(checkName) +
+        "&per_page=100",
     );
-    assert.ok(
-      listing.total_count === 1 && listing.check_runs?.length === 1,
-      "Missing or ambiguous hosted Farfold check.",
-    );
-    const [candidate] = listing.check_runs;
+    const rows = complete(listing, "check_runs");
+    assert.ok(rows.length === 1, "Missing or ambiguous hosted Farfold check.");
+    const [candidate] = rows;
     assert.ok(Number.isSafeInteger(candidate.id) && candidate.id > 0);
     const exact = read("check-runs/" + candidate.id);
     assert.ok(

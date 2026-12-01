@@ -59,6 +59,11 @@ function fixture({
   changedJob = {},
   conclusion = "failure",
   missingPreview = false,
+  duplicatePreview = false,
+  incompletePreview = false,
+  previewSuiteCount = 5,
+  omitPreviewSuite = false,
+  priorPreviewCheckId = 801,
   changedExactCheck = {},
   branches = [{ type: "branch", name: "main", id: 8 }],
   dispatchFailure = false,
@@ -185,8 +190,16 @@ function fixture({
         },
       };
       for (const [index, sha] of [target.head, target.merge].entries()) {
+        const suiteCount = index === 0 ? 5 : previewSuiteCount;
+        map["commits/" + sha + "/check-suites?per_page=1"] = {
+          total_count: suiteCount,
+          check_suites:
+            suiteCount > 0 && (index === 0 || !omitPreviewSuite)
+              ? [{ id: 17 }]
+              : [],
+        };
         const check = {
-          id: 800 + index,
+          id: index === 0 ? 800 : priorPreviewCheckId,
           head_sha: sha,
           name: "Farfold final delivery",
           app: { id: 5913751 },
@@ -196,13 +209,31 @@ function fixture({
           external_id: `farfold:${id}:${target.pr}:${target.base}:${target.head}:${target.merge}`,
         };
         const visible = index === 0 || !missingPreview;
-        const route =
-          "commits/" +
-          sha +
-          "/check-runs?filter=latest&app_id=5913751&check_name=Farfold%20final%20delivery";
-        map[route] = visible
-          ? { total_count: 1, check_runs: [check] }
-          : { total_count: 0, check_runs: [] };
+        const prefix = "commits/" + sha + "/check-runs?filter=";
+        const context = "&app_id=5913751&check_name=Farfold%20final%20delivery";
+        const latest = visible ? [check] : [];
+        map[prefix + "latest" + context] = {
+          total_count: latest.length,
+          check_runs: latest,
+        };
+        map[prefix + "latest" + context + "&per_page=100"] =
+          map[prefix + "latest" + context];
+        const all =
+          index === 1 && duplicatePreview
+            ? [
+                check,
+                {
+                  ...check,
+                  id: 315,
+                  details_url: "https://github.com/" + repo + "/actions/runs/7",
+                },
+              ]
+            : latest;
+        map[prefix + "all" + context + "&per_page=100"] = {
+          total_count:
+            index === 1 && incompletePreview ? all.length + 1 : all.length,
+          check_runs: all,
+        };
         map["check-runs/" + check.id] =
           index === 1 ? { ...check, ...changedExactCheck } : check;
       }
@@ -334,9 +365,45 @@ test("a successful hosted publication is proven by both exact successful checks"
   );
 });
 
+test("an existing check updated in place remains valid when its only record matches the current run", async () => {
+  const receipt = await fixture({
+    priorPreviewCheckId: 315,
+    previewSuiteCount: 1000,
+  }).start();
+  assert.deepEqual(
+    receipt.checks.map(({ id }) => id),
+    [800, 315],
+  );
+});
+
 test("a lease or job alone cannot produce a receipt without the finished same-run App check pair", async (t) => {
   for (const [title, options, reason] of [
     ["missing check", { missingPreview: true }, /Missing or ambiguous hosted/],
+    [
+      "a historical same-name check hidden by the latest filter",
+      { duplicatePreview: true },
+      /Missing or ambiguous hosted/,
+    ],
+    [
+      "an incomplete full check listing",
+      { incompletePreview: true },
+      /incomplete check_runs listing/,
+    ],
+    [
+      "exceeding the check suite search cap",
+      { previewSuiteCount: 1001 },
+      /check suite range/,
+    ],
+    [
+      "unavailable suite count",
+      { previewSuiteCount: null },
+      /check suite range/,
+    ],
+    [
+      "missing suite page despite a nonzero count",
+      { omitPreviewSuite: true },
+      /check suite range/,
+    ],
     [
       "wrong App",
       { changedExactCheck: { app: { id: 15368 } } },

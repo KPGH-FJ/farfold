@@ -281,6 +281,10 @@ test("readback requires two exact hosted failure checks, with their App, SHA, tu
   const run = 733;
   const map = new Map();
   for (const [index, sha] of [target.head, target.merge].entries()) {
+    map.set("commits/" + sha + "/check-suites?per_page=1", {
+      total_count: 5,
+      check_suites: [{ id: 5 }],
+    });
     const id = 100 + index;
     const check = {
       id,
@@ -296,7 +300,7 @@ test("readback requires two exact hosted failure checks, with their App, SHA, tu
     map.set(
       "commits/" +
         sha +
-        "/check-runs?filter=latest&app_id=5913751&check_name=Farfold%20final%20delivery",
+        "/check-runs?filter=all&app_id=5913751&check_name=Farfold%20final%20delivery&per_page=100",
       { total_count: 1, check_runs: [check] },
     );
   }

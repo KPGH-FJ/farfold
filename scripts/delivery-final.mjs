@@ -186,15 +186,25 @@ export function githubClient(repo, env, execute = execFileSync) {
     );
   }
 
-  function latestCheck(api, head) {
+  function uniquePublisherCheck(api, head) {
+    // GitHub's ref-level check-run list excludes suites beyond its 1,000-suite window.
+    const suites = api(`commits/${head}/check-suites?per_page=1`);
+    assert.ok(
+      Number.isSafeInteger(suites.total_count) &&
+        suites.total_count >= 0 &&
+        suites.total_count <= 1000 &&
+        Array.isArray(suites.check_suites) &&
+        suites.check_suites.length === Math.min(suites.total_count, 1),
+      "GitHub cannot confirm a complete check history for this commit.",
+    );
     const existing = api(
-      `commits/${head}/check-runs?check_name=${encodeURIComponent(finalCheck)}&app_id=${appId}&filter=latest&per_page=100`,
+      `commits/${head}/check-runs?check_name=${encodeURIComponent(finalCheck)}&app_id=${appId}&filter=all&per_page=100`,
     );
     assert.ok(
       Array.isArray(existing.check_runs) &&
         existing.total_count === existing.check_runs.length &&
         existing.total_count <= 1,
-      "GitHub did not return a unique latest result from the dedicated publisher.",
+      "GitHub did not return a complete, unique result from the dedicated publisher.",
     );
     return existing.check_runs[0];
   }
@@ -264,16 +274,20 @@ export function githubClient(repo, env, execute = execFileSync) {
     },
     startCheck(head, serverUrl, key) {
       assert.ok(sha.test(head), "Refusing to publish without an exact commit.");
-      const latest = latestCheck(this.api, head);
-      const check = isPublisherCheck(latest, head, key)
-        ? latest
-        : write("POST", "", {
-            name: finalCheck,
-            head_sha: head,
-            status: "in_progress",
-            details_url: serverUrl,
-            external_id: key,
-          });
+      const existing = uniquePublisherCheck(this.api, head);
+      assert.ok(
+        !existing || isPublisherCheck(existing, head, key),
+        "The existing dedicated check belongs to a different delivery.",
+      );
+      const check =
+        existing ??
+        write("POST", "", {
+          name: finalCheck,
+          head_sha: head,
+          status: "in_progress",
+          details_url: serverUrl,
+          external_id: key,
+        });
       assert.ok(
         isPublisherCheck(check, head, key) && !checks.has(check.id),
         "GitHub did not return the exact check from the configured publisher App.",
@@ -293,6 +307,13 @@ export function githubClient(repo, env, execute = execFileSync) {
     finishCheck(id, conclusion, summary) {
       const { head, key, serverUrl } = checks.get(id) ?? {};
       assert.ok(head, "Cannot update an unknown check ID.");
+      if (conclusion === "success") {
+        const current = uniquePublisherCheck(this.api, head);
+        assert.ok(
+          isPublisherCheck(current, head, key) && current.id === id,
+          "Cannot approve an ambiguous or replaced publisher check.",
+        );
+      }
       const updated = write("PATCH", `/${id}`, {
         status: "completed",
         conclusion,
@@ -301,10 +322,11 @@ export function githubClient(repo, env, execute = execFileSync) {
       });
       const confirmed = this.api(`check-runs/${id}`);
       assert.ok(
-        [updated, confirmed, latestCheck(this.api, head)].every(
+        [updated, confirmed, uniquePublisherCheck(this.api, head)].every(
           (check) =>
             isPublisherCheck(check, head, key) &&
             check.id === id &&
+            check.details_url === serverUrl &&
             check.status === "completed" &&
             check.conclusion === conclusion &&
             check.output?.summary === summary,
