@@ -263,7 +263,7 @@ async fn execute_with_timeout_receipt<T>(
     }
 }
 
-async fn execute_list<T>(
+async fn execute_read<T>(
     reply: oneshot::Sender<Result<T, String>>,
     life: Arc<ConnectionLife>,
     operation: Operation,
@@ -273,8 +273,8 @@ async fn execute_list<T>(
 ) -> Option<T> {
     let settled = async move {
         let outcome = future.await;
-        // A real list result can wake a caller on another executor immediately.
-        // Finish this read reservation before admitting its next page or retry.
+        // A settled read can wake a caller on another executor immediately.
+        // Release this reservation before its next page or retry can begin.
         drop(lease);
         outcome
     };
@@ -366,13 +366,13 @@ pub(crate) async fn run(
             let _ = result.send(value);
         }
         ManagerCommand::AccountStatus { query, result } => {
-            execute(
+            execute_read(
                 result,
                 ops.life.clone(),
                 operation,
                 deadline,
-                false,
-                async { Ok(query.read(&cx).await) },
+                _lease,
+                query.read_checked(&cx),
             )
             .await;
         }
@@ -479,7 +479,7 @@ pub(crate) async fn run(
             all_pages,
             result,
         } => {
-            execute_list(
+            execute_read(
                 result,
                 ops.life.clone(),
                 operation,

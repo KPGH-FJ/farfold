@@ -140,6 +140,7 @@ import { AgentPrerequisites } from "./AgentPrerequisites";
 import { ProgramManager } from "./ProgramManager";
 import { CONNECTION_STRINGS as R } from "../runtime/r5_auth_strings";
 import { SETUP_PRESENTATION as P } from "../runtime/setup_presentation_strings";
+import { STRINGS } from "../runtime/strings";
 import type { AgentsState } from "../runtime/agents";
 type Element = ReactElement<Record<string, unknown>>;
 let props: ComponentProps<typeof AgentSetup>;
@@ -257,6 +258,24 @@ afterEach(() => {
   for (const effect of h.effects.values()) effect.cleanup?.();
   vi.unstubAllGlobals();
 });
+
+it.each([
+  { managementEntry: true, status: "installed", removable: true },
+  { managementEntry: false, status: "installed", removable: false },
+  { managementEntry: true, status: "discovered", removable: false },
+] as const)(
+  "shows removal only for a registered program entered through management ($status, $managementEntry)",
+  async ({ managementEntry, status, removable }) => {
+    props.card = { ...props.card, status };
+    props.intent = "use";
+    props.managementEntry = managementEntry;
+    const { setup } = await settled();
+    const removal = button(setup, STRINGS.access.remove);
+    expect(Boolean(removal)).toBe(removable);
+    if (removal) expect(removal.props.disabled).toBe(false);
+    expect(button(setup, P.nextAccount)).toBeDefined();
+  },
+);
 
 it.each(
   (["use", "manage"] as const).flatMap((intent) =>

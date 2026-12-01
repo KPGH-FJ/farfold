@@ -120,6 +120,7 @@ export function AgentSetup({
   returnLabel = S.useSelection,
   locationLabel,
   intent = "use",
+  managementEntry = false,
   conversation,
   sourceContext,
   draftReview = false,
@@ -128,6 +129,7 @@ export function AgentSetup({
   sourceContext?: string;
   draftReview?: boolean;
   intent?: "use" | "manage";
+  managementEntry?: boolean;
   cwd?: string | null;
   returnLabel?: string;
   locationLabel?: string;
@@ -915,6 +917,7 @@ export function AgentSetup({
             operationPending,
             progress,
             intent,
+            managementEntry,
             onRemoveAgent: () => setRemoving(true),
             onConnect: () => connect(),
             importControl,

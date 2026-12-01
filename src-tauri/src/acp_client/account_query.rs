@@ -1,6 +1,6 @@
 //! Read-only official account supplements. Never use authenticate as a query,
 //! expose a raw result, or confuse local credentials with service entitlement.
-use agent_client_protocol::{Agent, ConnectionTo, UntypedMessage};
+use agent_client_protocol::{Agent, ConnectionTo, ErrorCode, UntypedMessage};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -107,15 +107,26 @@ impl AccountQuery {
     }
 
     pub(crate) async fn read(self, cx: &ConnectionTo<Agent>) -> Option<AccountIdentity> {
-        let request = UntypedMessage::new(self.method(), json!({})).ok()?;
+        self.read_checked(cx).await.ok().flatten()
+    }
+
+    pub(crate) async fn read_checked(
+        self,
+        cx: &ConnectionTo<Agent>,
+    ) -> Result<Option<AccountIdentity>, String> {
+        const UNCONFIRMED: &str = "账号状态尚未确认";
+        let request = UntypedMessage::new(self.method(), json!({})).map_err(|_| UNCONFIRMED)?;
         let result = tokio::time::timeout(
             Duration::from_secs(3),
             cx.send_request_to(Agent, request).block_task(),
         )
         .await
-        .ok()?
-        .ok()?;
-        self.parse(&result)
+        .map_err(|_| UNCONFIRMED)?;
+        match result {
+            Ok(result) => Ok(self.parse(&result)),
+            Err(error) if error.code == ErrorCode::MethodNotFound => Ok(None),
+            Err(_) => Err(UNCONFIRMED.into()),
+        }
     }
 }
 

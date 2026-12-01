@@ -856,6 +856,9 @@ export function AgentHub({
         <AgentSetup
           key={progressKey(selectedCard.id)}
           intent={setupIntent(selectedCard.id)}
+          managementEntry={
+            effectiveIntent === "manage" && !draftReviewFor(selectedCard.id)
+          }
           cwd={progressDirectory(
             progressKey(selectedCard.id),
             preparationContext?.cwd,
