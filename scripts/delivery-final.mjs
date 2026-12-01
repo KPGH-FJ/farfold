@@ -20,6 +20,9 @@ import { classifyDeliveryPaths } from "./delivery-scope.mjs";
 
 const sha = /^[0-9a-f]{40}$/;
 const workflowPath = ".github/workflows/delivery.yml";
+const publisherWorkflow = ".github/workflows/delivery-final.yml";
+const publisherWorkflowId = 428841202;
+const publisherOwnerId = "244309353";
 const engineeringCheck = "Farfold delivery check";
 const windowsCheck = "Windows affected engineering checks";
 export const finalCheck = "Farfold final delivery";
@@ -224,6 +227,49 @@ export function githubClient(repo, env, execute = execFileSync) {
     ];
   }
 
+  function verifyPriorPublisherRun(api, existing, serverUrl, target) {
+    const prefix = `https://github.com/${repo}/actions/runs/`;
+    const priorUrl = existing.details_url;
+    const priorId = Number(priorUrl?.slice(prefix.length));
+    const currentNumber = Number(env.GITHUB_RUN_NUMBER);
+    assert.ok(
+      Number.isSafeInteger(priorId) &&
+        priorId > 0 &&
+        priorUrl === prefix + priorId &&
+        serverUrl === prefix + env.GITHUB_RUN_ID &&
+        String(priorId) !== env.GITHUB_RUN_ID &&
+        Number.isSafeInteger(currentNumber) &&
+        currentNumber > 0 &&
+        ((existing.status === "completed" &&
+          ["success", "failure"].includes(existing.conclusion)) ||
+          (existing.status === "in_progress" && existing.conclusion == null)),
+      "The existing check has no eligible prior publisher run or state.",
+    );
+    const previous = api(`actions/runs/${priorId}`);
+    assert.ok(
+      previous?.id === priorId &&
+        previous.html_url === priorUrl &&
+        previous.path === publisherWorkflow &&
+        previous.workflow_id === publisherWorkflowId &&
+        previous.event === "workflow_dispatch" &&
+        previous.head_branch === "main" &&
+        previous.head_sha === target.base &&
+        previous.repository?.id === target.repositoryId &&
+        previous.head_repository?.id === target.repositoryId &&
+        previous.actor?.id === Number(publisherOwnerId) &&
+        previous.triggering_actor?.id === Number(publisherOwnerId) &&
+        previous.run_attempt === 1 &&
+        Number.isSafeInteger(previous.run_number) &&
+        previous.run_number > 0 &&
+        previous.run_number < currentNumber &&
+        previous.status === "completed" &&
+        ["success", "failure", "cancelled", "timed_out"].includes(
+          previous.conclusion,
+        ),
+      "The existing check did not come from an earlier completed protected publisher run.",
+    );
+  }
+
   function updateCheck(api, binding, expected, conclusion, summary) {
     const { head, key, serverUrl } = binding;
     const { id } = expected;
@@ -324,7 +370,7 @@ export function githubClient(repo, env, execute = execFileSync) {
         rmSync(directory, { recursive: true, force: true });
       }
     },
-    startCheck(head, serverUrl, key) {
+    startCheck(head, serverUrl, key, target) {
       assert.ok(sha.test(head), "Refusing to publish without an exact commit.");
       const existing = uniquePublisherCheck(this.api, head);
       assert.ok(
@@ -335,21 +381,25 @@ export function githubClient(repo, env, execute = execFileSync) {
       const binding = { head, key, serverUrl };
       // Reuse the same check ID. Claim it as a failure before reading evidence
       // so a previous green cannot survive an interrupted recheck.
-      const check = existing
-        ? updateCheck(
-            this.api,
-            binding,
-            existing,
-            "failure",
-            "Rechecking current delivery evidence. The previous approval is no longer effective.",
-          )
-        : write("POST", "", {
-            name: finalCheck,
-            head_sha: head,
-            status: "in_progress",
-            details_url: serverUrl,
-            external_id: key,
-          });
+      let check;
+      if (existing) {
+        verifyPriorPublisherRun(this.api, existing, serverUrl, target);
+        check = updateCheck(
+          this.api,
+          binding,
+          existing,
+          "failure",
+          "Rechecking current delivery evidence. The previous approval is no longer effective.",
+        );
+      } else {
+        check = write("POST", "", {
+          name: finalCheck,
+          head_sha: head,
+          status: "in_progress",
+          details_url: serverUrl,
+          external_id: key,
+        });
+      }
       assert.ok(
         isPublisherCheck(check, head, key) &&
           check.details_url === serverUrl &&
@@ -614,7 +664,7 @@ export function verifyFinalDelivery(client, target, now = Date.now()) {
 export function publisherDispatch(env, event) {
   const repository = "KPGH-FJ/farfold";
   const owner = "KPGH-FJ";
-  const ownerId = "244309353";
+  const ownerId = publisherOwnerId;
   const repositoryId = "1348426218";
   const main = "refs/heads/main";
   assert.ok(
@@ -628,7 +678,7 @@ export function publisherDispatch(env, event) {
       env.GITHUB_ACTOR_ID === ownerId &&
       env.GITHUB_TRIGGERING_ACTOR === owner &&
       env.GITHUB_WORKFLOW_REF ===
-        `${repository}/.github/workflows/delivery-final.yml@${main}` &&
+        `${repository}/${publisherWorkflow}@${main}` &&
       sha.test(env.GITHUB_SHA ?? "") &&
       env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA &&
       /^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? "") &&
@@ -686,7 +736,7 @@ export function publishFinalDelivery(client, target, serverUrl, verifyCurrent) {
     let startError;
     for (const commit of [head, merge]) {
       try {
-        checks.push(client.startCheck(commit, serverUrl, key));
+        checks.push(client.startCheck(commit, serverUrl, key, target));
       } catch (error) {
         startError ??= error;
       }

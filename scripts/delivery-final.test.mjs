@@ -115,12 +115,16 @@ describe("publishing the final GitHub check", () => {
 });
 
 describe("dedicated publisher", () => {
+  const priorUrl = "https://github.com/owner/farfold/actions/runs/722";
+  const currentUrl = "https://github.com/owner/farfold/actions/runs/733";
+
   function github({
     wrongApp = false,
     staleReadback = false,
     incompleteList = false,
     suiteCount = 1,
     beforeList = () => {},
+    priorRun = {},
   } = {}) {
     const records = new Map();
     const calls = [];
@@ -130,67 +134,97 @@ describe("dedicated publisher", () => {
       FARFOLD_FINAL_PUBLISHER_TOKEN: "app-token",
       FARFOLD_FINAL_PUBLISHER_APP_ID: "5913751",
     };
-    const open = () =>
-      githubClient("owner/farfold", env, (_command, args, options) => {
-        const body = options.input ? JSON.parse(options.input) : null;
-        const route = args.find((arg) => arg.startsWith("repos/"));
-        expect(options.env).not.toHaveProperty("FARFOLD_FINAL_PUBLISHER_TOKEN");
-        expect(options.env.GH_TOKEN).toBe(body ? "app-token" : "read-token");
-        if (route.endsWith("/check-suites?per_page=1")) {
-          return JSON.stringify({
-            total_count: suiteCount,
-            check_suites: suiteCount ? [{ id: 1 }] : [],
-          });
-        }
-        const commit = route.match(/commits\/([a-f]{40})\/check-runs/);
-        if (commit) {
-          beforeList(records);
-          expect(route).toContain("app_id=5913751");
-          const check_runs = [...records.values()].filter(
-            (item) => item.head_sha === commit[1],
+    const open = (current = false) =>
+      githubClient(
+        "owner/farfold",
+        {
+          ...env,
+          GITHUB_RUN_ID: current ? "733" : "722",
+          GITHUB_RUN_NUMBER: current ? "11" : "10",
+        },
+        (_command, args, options) => {
+          const body = options.input ? JSON.parse(options.input) : null;
+          const route = args.find((arg) => arg.startsWith("repos/"));
+          expect(options.env).not.toHaveProperty(
+            "FARFOLD_FINAL_PUBLISHER_TOKEN",
           );
-          // Model GitHub's default/latest view concealing a conflicting check.
-          if (!route.includes("filter=all")) {
-            const latest = check_runs.slice(-1);
+          expect(options.env.GH_TOKEN).toBe(body ? "app-token" : "read-token");
+          if (route.endsWith("/actions/runs/722")) {
             return JSON.stringify({
-              total_count: latest.length,
-              check_runs: latest,
+              id: 722,
+              html_url: priorUrl,
+              workflow_id: 428841202,
+              path: ".github/workflows/delivery-final.yml",
+              event: "workflow_dispatch",
+              head_branch: "main",
+              head_sha: target.base,
+              repository: { id: target.repositoryId },
+              head_repository: { id: target.repositoryId },
+              actor: { id: 244309353 },
+              triggering_actor: { id: 244309353 },
+              run_attempt: 1,
+              run_number: 10,
+              status: "completed",
+              conclusion: "success",
+              ...priorRun,
             });
           }
-          expect(route).toContain("per_page=100");
-          return JSON.stringify({
-            total_count: check_runs.length + Number(incompleteList),
-            check_runs,
-          });
-        }
-        const id = Number(route.split("/").at(-1));
-        const previous = records.get(id);
-        if (!body) {
-          const confirmed = staleReadback
-            ? { ...previous, conclusion: "success" }
-            : previous;
-          return JSON.stringify(confirmed);
-        }
-        calls.push([args[2], body.conclusion, id]);
-        if (Number.isNaN(id)) {
-          const check = {
-            id: serial++,
-            app: { id: wrongApp ? 15368 : 5913751, slug: "publisher" },
-            ...body,
-          };
-          records.set(check.id, check);
+          if (route.endsWith("/check-suites?per_page=1")) {
+            return JSON.stringify({
+              total_count: suiteCount,
+              check_suites: suiteCount ? [{ id: 1 }] : [],
+            });
+          }
+          const commit = route.match(/commits\/([a-f]{40})\/check-runs/);
+          if (commit) {
+            beforeList(records);
+            expect(route).toContain("app_id=5913751");
+            const check_runs = [...records.values()].filter(
+              (item) => item.head_sha === commit[1],
+            );
+            // Model GitHub's default/latest view concealing a conflicting check.
+            if (!route.includes("filter=all")) {
+              const latest = check_runs.slice(-1);
+              return JSON.stringify({
+                total_count: latest.length,
+                check_runs: latest,
+              });
+            }
+            expect(route).toContain("per_page=100");
+            return JSON.stringify({
+              total_count: check_runs.length + Number(incompleteList),
+              check_runs,
+            });
+          }
+          const id = Number(route.split("/").at(-1));
+          const previous = records.get(id);
+          if (!body) {
+            const confirmed = staleReadback
+              ? { ...previous, conclusion: "success" }
+              : previous;
+            return JSON.stringify(confirmed);
+          }
+          calls.push([args[2], body.conclusion, id]);
+          if (Number.isNaN(id)) {
+            const check = {
+              id: serial++,
+              app: { id: wrongApp ? 15368 : 5913751, slug: "publisher" },
+              ...body,
+            };
+            records.set(check.id, check);
+            return JSON.stringify(check);
+          }
+          const check = { ...previous, ...body };
+          records.set(id, check);
           return JSON.stringify(check);
-        }
-        const check = { ...previous, ...body };
-        records.set(id, check);
-        return JSON.stringify(check);
-      });
+        },
+      );
     return { open, records, calls };
   }
 
   it("reuses the identical GitHub check IDs and reads both back as failed on revocation", () => {
     const { open, records, calls } = github();
-    publishFinalDelivery(open(), target, "verified-run", () => verified);
+    publishFinalDelivery(open(), target, priorUrl, () => verified);
     expect([...records.values()].map((check) => check.conclusion)).toEqual([
       "success",
       "success",
@@ -207,7 +241,7 @@ describe("dedicated publisher", () => {
       ),
     );
     expect(() =>
-      publishFinalDelivery(open(), target, "revocation-run", () => {
+      publishFinalDelivery(open(true), target, currentUrl, () => {
         expect([...records.values()].map((check) => check.conclusion)).toEqual([
           "failure",
           "failure",
@@ -299,10 +333,10 @@ describe("dedicated publisher", () => {
         }
       },
     });
-    open().startCheck(target.head, "original-run", "exact-key");
+    open().startCheck(target.head, priorUrl, "exact-key", target);
     watchClaim = true;
     expect(() =>
-      open().startCheck(target.head, "claiming-run", "exact-key"),
+      open(true).startCheck(target.head, currentUrl, "exact-key", target),
     ).toThrow(/owning run or observed state changed/);
     expect(calls).toHaveLength(1);
   });
@@ -331,14 +365,14 @@ describe("dedicated publisher", () => {
   it("claims an existing failed check and prevents its earlier run from updating it", () => {
     const { open, records, calls } = github();
     const prior = open();
-    const id = prior.startCheck(target.head, "prior-run", "exact-key");
+    const id = prior.startCheck(target.head, priorUrl, "exact-key", target);
     prior.finishCheck(id, "failure", "missing evidence");
-    const current = open();
-    expect(current.startCheck(target.head, "current-run", "exact-key")).toBe(
-      id,
-    );
+    const current = open(true);
+    expect(
+      current.startCheck(target.head, currentUrl, "exact-key", target),
+    ).toBe(id);
     expect(records.get(id)).toMatchObject({
-      details_url: "current-run",
+      details_url: currentUrl,
       status: "completed",
       conclusion: "failure",
     });
@@ -348,9 +382,41 @@ describe("dedicated publisher", () => {
     expect(calls).toHaveLength(3);
     current.finishCheck(id, "success", "verified");
     expect(records.get(id)).toMatchObject({
-      details_url: "current-run",
+      details_url: currentUrl,
       conclusion: "success",
     });
+  });
+
+  it.each([
+    { status: "in_progress", conclusion: null },
+    { workflow_id: 999 },
+    { run_attempt: 2 },
+    { run_number: 11 },
+    { triggering_actor: { id: 1 } },
+    { head_sha: "f".repeat(40) },
+  ])(
+    "rejects takeover of an unauthorized or unfinished prior run (%j)",
+    (priorRun) => {
+      const { open, calls } = github({ priorRun });
+      open().startCheck(target.head, priorUrl, "exact-key", target);
+      expect(() =>
+        open(true).startCheck(target.head, currentUrl, "exact-key", target),
+      ).toThrow(/earlier completed protected publisher run/);
+      expect(calls).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    { details_url: priorUrl + "/attempts/1" },
+    { status: "completed", conclusion: "neutral" },
+  ])("rejects takeover of an ineligible check record (%j)", (change) => {
+    const { open, calls, records } = github();
+    const id = open().startCheck(target.head, priorUrl, "exact-key", target);
+    records.set(id, { ...records.get(id), ...change });
+    expect(() =>
+      open(true).startCheck(target.head, currentUrl, "exact-key", target),
+    ).toThrow(/no eligible prior publisher run or state/);
+    expect(calls).toHaveLength(1);
   });
 
   it("blocks an incomplete check list or a lone check for a different tuple before writing", () => {
