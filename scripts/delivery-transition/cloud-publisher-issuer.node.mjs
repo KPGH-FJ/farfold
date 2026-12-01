@@ -73,6 +73,8 @@ function fixture({
   dispatchFailure = false,
   replaceOnDispatch = false,
   declineToEcho = false,
+  echoChanges = {},
+  extraEcho = null,
   failUpload = false,
   loseUploadAcknowledgement = false,
   loseDeleteAcknowledgement = false,
@@ -261,16 +263,21 @@ function fixture({
     },
     log(job) {
       assert.equal(job, 555);
-      return declineToEcho
-        ? "verify failed before lease acceptance"
-        : "timestamp " +
-            JSON.stringify({
-              event: "farfold-cloud-publisher-lease-accepted",
-              pr: target.pr,
-              digest: state.sha,
-              runId: "1234",
-            }) +
-            "\n";
+      if (declineToEcho) return "verify failed before lease acceptance";
+      const marker = {
+        event: "farfold-cloud-publisher-lease-accepted",
+        pr: target.pr,
+        digest: state.sha,
+        runId: "1234",
+        base: target.base,
+        head: target.head,
+        merge: target.merge,
+      };
+      const lines = [{ ...marker, ...echoChanges }];
+      if (extraEcho) lines.push({ ...marker, ...extraEcho });
+      return lines
+        .map((value) => "timestamp " + JSON.stringify(value) + "\n")
+        .join("");
     },
     putSecret(raw) {
       operations.push("upload");
@@ -574,6 +581,36 @@ test("run impersonation or a missing digest proof is rejected, with owned secret
     ],
     ["rerun", { changedRun: { run_attempt: 2 } }, /owner workflow run/],
     ["stale digest", { declineToEcho: true }, /exact lease digest/],
+    [
+      "another run in the log",
+      { echoChanges: { runId: "4321" } },
+      /exact lease digest, run and target tuple/,
+    ],
+    [
+      "stale log base",
+      { echoChanges: { base: "7".repeat(40) } },
+      /exact lease digest, run and target tuple/,
+    ],
+    [
+      "stale log head",
+      { echoChanges: { head: "7".repeat(40) } },
+      /exact lease digest, run and target tuple/,
+    ],
+    [
+      "stale log merge preview",
+      { echoChanges: { merge: "7".repeat(40) } },
+      /exact lease digest, run and target tuple/,
+    ],
+    [
+      "duplicate exact log",
+      { extraEcho: {} },
+      /exact lease digest, run and target tuple/,
+    ],
+    [
+      "valid log alongside a conflicting tuple",
+      { extraEcho: { head: "7".repeat(40) } },
+      /exact lease digest, run and target tuple/,
+    ],
   ]) {
     await t.test(label, async () => {
       const { state, start } = fixture(cfg);

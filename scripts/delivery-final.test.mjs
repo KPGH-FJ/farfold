@@ -117,6 +117,19 @@ describe("publishing the final GitHub check", () => {
 describe("dedicated publisher", () => {
   const priorUrl = "https://github.com/owner/farfold/actions/runs/722";
   const currentUrl = "https://github.com/owner/farfold/actions/runs/733";
+  const accepted = {
+    event: "farfold-cloud-publisher-lease-accepted",
+    pr: target.number,
+    digest: "2".repeat(64),
+    runId: "722",
+    base: target.base,
+    head: target.head,
+    merge: target.merge,
+  };
+  const acceptanceLine = (
+    row = accepted,
+    time = "2026-11-24T08:01:01.7362410Z",
+  ) => time + " " + JSON.stringify(row);
 
   function github({
     wrongApp = false,
@@ -125,6 +138,7 @@ describe("dedicated publisher", () => {
     suiteCount = 1,
     beforeList = () => {},
     priorRun = {},
+    priorLog = acceptanceLine(),
   } = {}) {
     const records = new Map();
     const calls = [];
@@ -169,6 +183,31 @@ describe("dedicated publisher", () => {
               ...priorRun,
             });
           }
+          if (
+            route.endsWith("/actions/runs/722/attempts/1/jobs?per_page=100")
+          ) {
+            return JSON.stringify({
+              total_count: 1,
+              jobs: [
+                {
+                  id: 17,
+                  name: "Publish final delivery result",
+                  run_id: 722,
+                  run_attempt: 1,
+                  head_sha: target.base,
+                  status: "completed",
+                  steps: [
+                    {
+                      name: "Verify engineering run and authenticated independent review",
+                      started_at: "2026-11-24T08:00:00Z",
+                      completed_at: "2026-11-24T08:02:00Z",
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          if (route.endsWith("/actions/jobs/17/logs")) return priorLog;
           if (route.endsWith("/check-suites?per_page=1")) {
             return JSON.stringify({
               total_count: suiteCount,
@@ -333,12 +372,14 @@ describe("dedicated publisher", () => {
         }
       },
     });
-    open().startCheck(target.head, priorUrl, "exact-key", target);
+    const original = open();
+    const id = original.startCheck(target.head, priorUrl, "exact-key", target);
+    original.finishCheck(id, "failure", "missing evidence");
     watchClaim = true;
     expect(() =>
       open(true).startCheck(target.head, currentUrl, "exact-key", target),
     ).toThrow(/owning run or observed state changed/);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 
   it.each([
@@ -398,15 +439,23 @@ describe("dedicated publisher", () => {
     "rejects takeover of an unauthorized or unfinished prior run (%j)",
     (priorRun) => {
       const { open, calls } = github({ priorRun });
-      open().startCheck(target.head, priorUrl, "exact-key", target);
+      const previous = open();
+      const id = previous.startCheck(
+        target.head,
+        priorUrl,
+        "exact-key",
+        target,
+      );
+      previous.finishCheck(id, "failure", "missing evidence");
       expect(() =>
         open(true).startCheck(target.head, currentUrl, "exact-key", target),
       ).toThrow(/earlier completed protected publisher run/);
-      expect(calls).toHaveLength(1);
+      expect(calls).toHaveLength(2);
     },
   );
 
   it.each([
+    { status: "in_progress", conclusion: null },
     { details_url: priorUrl + "/attempts/1" },
     { status: "completed", conclusion: "neutral" },
   ])("rejects takeover of an ineligible check record (%j)", (change) => {
@@ -418,6 +467,42 @@ describe("dedicated publisher", () => {
     ).toThrow(/no eligible prior publisher run or state/);
     expect(calls).toHaveLength(1);
   });
+
+  it.each([
+    ["missing", "", /missing or ambiguous/],
+    [
+      "duplicate",
+      acceptanceLine() + "\n" + acceptanceLine(),
+      /missing or ambiguous/,
+    ],
+    [
+      "outside verification",
+      acceptanceLine(accepted, "2026-11-24T08:03:00Z"),
+      /protected verification step/,
+    ],
+    ...["pr", "base", "head", "merge"].map((field) => [
+      "different " + field,
+      acceptanceLine({ ...accepted, [field]: "9".repeat(40) }),
+      /did not accept this exact delivery target/,
+    ]),
+  ])(
+    "does not take over a finished check when its old run log is %s",
+    (_name, priorLog, error) => {
+      const { open, calls } = github({ priorLog });
+      const previous = open();
+      const id = previous.startCheck(
+        target.head,
+        priorUrl,
+        "exact-key",
+        target,
+      );
+      previous.finishCheck(id, "failure", "missing evidence");
+      expect(() =>
+        open(true).startCheck(target.head, currentUrl, "exact-key", target),
+      ).toThrow(error);
+      expect(calls).toHaveLength(2);
+    },
+  );
 
   it("blocks an incomplete check list or a lone check for a different tuple before writing", () => {
     const incomplete = github({ incompleteList: true });

@@ -422,15 +422,18 @@ async function readConfirmedRun(
         pr: target.pr,
         digest: leaseDigest,
         runId: String(runId),
+        base: target.base,
+        head: target.head,
+        merge: target.merge,
       });
-      const markers = github
-        .log(job.id)
-        .split(/\r?\n/)
-        .filter((line) => line.endsWith(marker));
-      assert.equal(
-        markers.length,
-        1,
-        "The protected cloud job did not confirm this exact lease digest.",
+      const log = github.log(job.id);
+      const markerEvents = log.match(
+        /"event"\s*:\s*"farfold-cloud-publisher-lease-accepted"/g,
+      );
+      assert.ok(
+        markerEvents?.length === 1 &&
+          log.split(/\r?\n/).some((line) => line.endsWith(marker)),
+        "The protected cloud job did not confirm one exact lease digest, run and target tuple.",
       );
       const terminal = {
         runId,

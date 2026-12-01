@@ -23,6 +23,7 @@ const workflowPath = ".github/workflows/delivery.yml";
 const publisherWorkflow = ".github/workflows/delivery-final.yml";
 const publisherWorkflowId = 428841202;
 const publisherOwnerId = "244309353";
+const leaseAccepted = "farfold-cloud-publisher-lease-accepted";
 const engineeringCheck = "Farfold delivery check";
 const windowsCheck = "Windows affected engineering checks";
 export const finalCheck = "Farfold final delivery";
@@ -240,9 +241,8 @@ export function githubClient(repo, env, execute = execFileSync) {
         String(priorId) !== env.GITHUB_RUN_ID &&
         Number.isSafeInteger(currentNumber) &&
         currentNumber > 0 &&
-        ((existing.status === "completed" &&
-          ["success", "failure"].includes(existing.conclusion)) ||
-          (existing.status === "in_progress" && existing.conclusion == null)),
+        existing.status === "completed" &&
+        ["success", "failure"].includes(existing.conclusion),
       "The existing check has no eligible prior publisher run or state.",
     );
     const previous = api(`actions/runs/${priorId}`);
@@ -267,6 +267,79 @@ export function githubClient(repo, env, execute = execFileSync) {
           previous.conclusion,
         ),
       "The existing check did not come from an earlier completed protected publisher run.",
+    );
+    verifyPriorPublisherTarget(api, priorId, target);
+  }
+
+  function verifyPriorPublisherTarget(api, priorId, target) {
+    const { total_count: count, jobs } = api(
+      `actions/runs/${priorId}/attempts/1/jobs?per_page=100`,
+    );
+    assert.ok(
+      Array.isArray(jobs) && count === jobs.length && count <= 100,
+      "Could not read the earlier protected publisher job list.",
+    );
+    const matching = jobs.filter(
+      (job) => job.name === "Publish final delivery result",
+    );
+    const [job] = matching;
+    assert.ok(
+      matching.length === 1 &&
+        Number.isSafeInteger(job.id) &&
+        job.id > 0 &&
+        job.run_id === priorId &&
+        job.run_attempt === 1 &&
+        job.head_sha === target.base &&
+        job.status === "completed",
+      "Could not authenticate the earlier protected publishing job.",
+    );
+    const steps = job.steps?.filter(
+      (step) =>
+        step.name ===
+        "Verify engineering run and authenticated independent review",
+    );
+    assert.ok(
+      steps?.length === 1,
+      "The earlier publisher verification step is missing or ambiguous.",
+    );
+    const start = Date.parse(steps[0].started_at);
+    const end = Date.parse(steps[0].completed_at);
+    assert.ok(
+      Number.isFinite(start) && end >= start,
+      "The earlier publisher verification step has no bounded log window.",
+    );
+    const log = run(["api", `repos/${repo}/actions/jobs/${job.id}/logs`], {
+      encoding: "utf8",
+      maxBuffer: 512 * 1024,
+    });
+    const markerPrefix = `{"event":"${leaseAccepted}",`;
+    const acceptance = /"event"\s*:\s*"farfold-cloud-publisher-lease-accepted"/;
+    const lines = log.split(/\r?\n/).filter((line) => acceptance.test(line));
+    assert.equal(
+      lines.length,
+      1,
+      "The earlier publisher's accepted delivery target is missing or ambiguous.",
+    );
+    const at = lines[0].indexOf(" ");
+    const time = Date.parse(lines[0].slice(0, at));
+    const payload = lines[0].slice(at + 1);
+    assert.ok(
+      at > 0 &&
+        time >= start &&
+        time < end + 1000 &&
+        payload.startsWith(markerPrefix),
+      "The earlier publisher target was not logged by the protected verification step.",
+    );
+    const row = JSON.parse(payload);
+    assert.ok(
+      row.event === leaseAccepted &&
+        row.runId === String(priorId) &&
+        row.pr === target.number &&
+        row.base === target.base &&
+        row.head === target.head &&
+        row.merge === target.merge &&
+        /^[a-f0-9]{64}$/.test(row.digest ?? ""),
+      "The earlier protected publisher did not accept this exact delivery target.",
     );
   }
 
@@ -872,10 +945,13 @@ function main(env) {
   }
   console.log(
     JSON.stringify({
-      event: "farfold-cloud-publisher-lease-accepted",
+      event: leaseAccepted,
       pr: number,
       digest,
       runId,
+      base: target.base,
+      head: target.head,
+      merge: target.merge,
     }),
   );
   const result = publishFinalDelivery(client, target, serverUrl, () => {
