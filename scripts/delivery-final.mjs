@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   requiredAffectedCommands,
   requiredWindowsAffectedCommands,
@@ -209,6 +210,57 @@ export function githubClient(repo, env, execute = execFileSync) {
     return existing.check_runs[0];
   }
 
+  function checkState(check) {
+    return [
+      check.details_url,
+      check.status,
+      check.conclusion ?? null,
+      check.started_at ?? null,
+      check.completed_at ?? null,
+      check.output?.title ?? null,
+      check.output?.summary ?? null,
+      check.output?.text ?? null,
+      check.output?.annotations_count ?? 0,
+    ];
+  }
+
+  function updateCheck(api, binding, expected, conclusion, summary) {
+    const { head, key, serverUrl } = binding;
+    const { id } = expected;
+    // The protected workflow serializes its writers. GitHub's check-run PATCH
+    // does not offer a conditional update against the state read here.
+    const current = uniquePublisherCheck(api, head);
+    assert.ok(
+      isPublisherCheck(current, head, key) &&
+        current.id === id &&
+        isDeepStrictEqual(checkState(current), checkState(expected)),
+      "Cannot update a publisher check whose owning run or observed state changed.",
+    );
+    const updated = write("PATCH", `/${id}`, {
+      status: "completed",
+      conclusion,
+      details_url: serverUrl,
+      output: { title: finalCheck, summary },
+    });
+    const confirmed = api(`check-runs/${id}`);
+    const listed = uniquePublisherCheck(api, head);
+    assert.ok(
+      [updated, confirmed, listed].every(
+        (check) =>
+          isPublisherCheck(check, head, key) &&
+          check.id === id &&
+          check.details_url === serverUrl &&
+          check.status === "completed" &&
+          check.conclusion === conclusion &&
+          check.output?.title === finalCheck &&
+          check.output?.summary === summary &&
+          isDeepStrictEqual(checkState(check), checkState(listed)),
+      ),
+      "GitHub did not confirm the exact requested check result.",
+    );
+    return listed;
+  }
+
   return {
     api(path) {
       try {
@@ -276,60 +328,51 @@ export function githubClient(repo, env, execute = execFileSync) {
       assert.ok(sha.test(head), "Refusing to publish without an exact commit.");
       const existing = uniquePublisherCheck(this.api, head);
       assert.ok(
-        !existing || isPublisherCheck(existing, head, key),
+        !existing ||
+          (isPublisherCheck(existing, head, key) && !checks.has(existing.id)),
         "The existing dedicated check belongs to a different delivery.",
       );
-      const check =
-        existing ??
-        write("POST", "", {
-          name: finalCheck,
-          head_sha: head,
-          status: "in_progress",
-          details_url: serverUrl,
-          external_id: key,
-        });
+      const binding = { head, key, serverUrl };
+      // Reuse the same check ID. Claim it as a failure before reading evidence
+      // so a previous green cannot survive an interrupted recheck.
+      const check = existing
+        ? updateCheck(
+            this.api,
+            binding,
+            existing,
+            "failure",
+            "Rechecking current delivery evidence. The previous approval is no longer effective.",
+          )
+        : write("POST", "", {
+            name: finalCheck,
+            head_sha: head,
+            status: "in_progress",
+            details_url: serverUrl,
+            external_id: key,
+          });
       assert.ok(
-        isPublisherCheck(check, head, key) && !checks.has(check.id),
+        isPublisherCheck(check, head, key) &&
+          check.details_url === serverUrl &&
+          !checks.has(check.id) &&
+          (existing ||
+            (check.status === "in_progress" && check.conclusion == null)),
         "GitHub did not return the exact check from the configured publisher App.",
       );
-      checks.set(check.id, { head, key, serverUrl });
-      // A runner can stop before verification finishes. Remove the prior green
-      // in place before reading evidence, using the supported failure transition.
-      if (check.conclusion === "success") {
-        this.finishCheck(
-          check.id,
-          "failure",
-          "Rechecking current delivery evidence. The previous approval is no longer effective.",
-        );
-      }
+      checks.set(check.id, { binding, current: check });
       return check.id;
     },
     finishCheck(id, conclusion, summary) {
-      const { head, key, serverUrl } = checks.get(id) ?? {};
-      assert.ok(head, "Cannot update an unknown check ID.");
-      const current = uniquePublisherCheck(this.api, head);
+      const check = checks.get(id);
       assert.ok(
-        isPublisherCheck(current, head, key) && current.id === id,
-        "Cannot update an ambiguous or replaced publisher check.",
+        check && check.current.details_url === check.binding.serverUrl,
+        "Cannot update a check that this workflow run does not own.",
       );
-      const updated = write("PATCH", `/${id}`, {
-        status: "completed",
+      check.current = updateCheck(
+        this.api,
+        check.binding,
+        check.current,
         conclusion,
-        details_url: serverUrl,
-        output: { title: finalCheck, summary },
-      });
-      const confirmed = this.api(`check-runs/${id}`);
-      assert.ok(
-        [updated, confirmed, uniquePublisherCheck(this.api, head)].every(
-          (check) =>
-            isPublisherCheck(check, head, key) &&
-            check.id === id &&
-            check.details_url === serverUrl &&
-            check.status === "completed" &&
-            check.conclusion === conclusion &&
-            check.output?.summary === summary,
-        ),
-        "GitHub did not confirm the exact requested check result.",
+        summary,
       );
     },
   };

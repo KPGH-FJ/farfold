@@ -120,6 +120,7 @@ describe("dedicated publisher", () => {
     staleReadback = false,
     incompleteList = false,
     suiteCount = 1,
+    beforeList = () => {},
   } = {}) {
     const records = new Map();
     const calls = [];
@@ -143,6 +144,7 @@ describe("dedicated publisher", () => {
         }
         const commit = route.match(/commits\/([a-f]{40})\/check-runs/);
         if (commit) {
+          beforeList(records);
           expect(route).toContain("app_id=5913751");
           const check_runs = [...records.values()].filter(
             (item) => item.head_sha === commit[1],
@@ -285,6 +287,70 @@ describe("dedicated publisher", () => {
     ).toEqual([]);
     expect(records.get(10).status).toBe("in_progress");
     expect(records.get(11).conclusion).toBe("failure");
+  });
+
+  it("does not claim a prior check if it changed since the first observation", () => {
+    let followingRunReads = 0;
+    let watchClaim = false;
+    const { open, calls } = github({
+      beforeList(records) {
+        if (watchClaim && ++followingRunReads === 2) {
+          records.set(10, { ...records.get(10), details_url: "racing-run" });
+        }
+      },
+    });
+    open().startCheck(target.head, "original-run", "exact-key");
+    watchClaim = true;
+    expect(() =>
+      open().startCheck(target.head, "claiming-run", "exact-key"),
+    ).toThrow(/owning run or observed state changed/);
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    { details_url: "racing-run" },
+    { output: { title: "Farfold final delivery", summary: "changed state" } },
+    { status: "completed", conclusion: "failure" },
+  ])(
+    "will not finish or roll back if the same check drifted (%j)",
+    (change) => {
+      const { open, records, calls } = github();
+      const client = open();
+      const id = client.startCheck(target.head, "verified-run", "exact-key");
+      records.set(id, { ...records.get(id), ...change });
+      expect(() => client.finishCheck(id, "success", "verified")).toThrow(
+        /owning run or observed state changed/,
+      );
+      expect(() => client.finishCheck(id, "failure", "withdrawn")).toThrow(
+        /owning run or observed state changed/,
+      );
+      expect(calls).toHaveLength(1);
+    },
+  );
+
+  it("claims an existing failed check and prevents its earlier run from updating it", () => {
+    const { open, records, calls } = github();
+    const prior = open();
+    const id = prior.startCheck(target.head, "prior-run", "exact-key");
+    prior.finishCheck(id, "failure", "missing evidence");
+    const current = open();
+    expect(current.startCheck(target.head, "current-run", "exact-key")).toBe(
+      id,
+    );
+    expect(records.get(id)).toMatchObject({
+      details_url: "current-run",
+      status: "completed",
+      conclusion: "failure",
+    });
+    expect(() => prior.finishCheck(id, "failure", "withdrawn")).toThrow(
+      /owning run or observed state changed/,
+    );
+    expect(calls).toHaveLength(3);
+    current.finishCheck(id, "success", "verified");
+    expect(records.get(id)).toMatchObject({
+      details_url: "current-run",
+      conclusion: "success",
+    });
   });
 
   it("blocks an incomplete check list or a lone check for a different tuple before writing", () => {
