@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -43,18 +49,27 @@ const pending = (extra = {}) => ({
 });
 const response = (status, body, correlation = requestId) => ({
   status,
-  headers: { get: (name) => name === "x-github-request-id" ? correlation : null },
+  headers: {
+    get: (name) => (name === "x-github-request-id" ? correlation : null),
+  },
   json: async () => body,
 });
 
 function fixture(t) {
-  const journalDirectory = mkdtempSync(join(tmpdir(), "farfold-native-merge-test-"));
+  const journalDirectory = mkdtempSync(
+    join(tmpdir(), "farfold-native-merge-test-"),
+  );
   t.after(() => rmSync(journalDirectory, { recursive: true, force: true }));
   const path = (phase) => join(journalDirectory, `239-22-${phase}.json`);
   const read = (phase) => JSON.parse(readFileSync(path(phase), "utf8"));
-  const run = (options) => sendOrRecoverMerge({
-    journalDirectory, target, recheck: () => true, delay: async () => {}, ...options,
-  });
+  const run = (options) =>
+    sendOrRecoverMerge({
+      journalDirectory,
+      target,
+      recheck: () => true,
+      delay: async () => {},
+      ...options,
+    });
   return { journalDirectory, path, read, run };
 }
 
@@ -62,16 +77,30 @@ test("settles only the persisted 202 UUID after interruption, without rerunning 
   const { run, read } = fixture(t);
   const requests = [];
   let releaseDelay;
-  const deferred = new Promise((resolve) => { releaseDelay = resolve; });
+  const deferred = new Promise((resolve) => {
+    releaseDelay = resolve;
+  });
   let markDelayEntered;
-  const delayEntered = new Promise((resolve) => { markDelayEntered = resolve; });
+  const delayEntered = new Promise((resolve) => {
+    markDelayEntered = resolve;
+  });
   const first = run({
-    delay: async () => { markDelayEntered(); await deferred; },
+    delay: async () => {
+      markDelayEntered();
+      await deferred;
+    },
     transport: async (request) => {
       requests.push(request);
-      assert.deepEqual(request, { method: "PUT", path: apiPath, body: {
-        sha: head, merge_method: "merge", merge_action: "direct_merge", bypass_rules: true,
-      }});
+      assert.deepEqual(request, {
+        method: "PUT",
+        path: apiPath,
+        body: {
+          sha: head,
+          merge_method: "merge",
+          merge_action: "direct_merge",
+          bypass_rules: true,
+        },
+      });
       assert.equal(read("intent").state, "dispatch-intent");
       assert.deepEqual(read("intent").target, target);
       return response(202, pending());
@@ -90,14 +119,23 @@ test("settles only the persisted 202 UUID after interruption, without rerunning 
       return response(200, { status: "merged", details: { sha: mergeCommit } });
     },
   });
-  assert.ok(outcome.status === "merged" && outcome.uuid === uuid && outcome.mergeCommit === mergeCommit);
+  assert.ok(
+    outcome.status === "merged" &&
+      outcome.uuid === uuid &&
+      outcome.mergeCommit === mergeCommit,
+  );
   assert.deepEqual(read("terminal").result, outcome);
   // Simulate releasing the interrupted invocation after its receipt was read in a separate invocation.
   // Its injected transport rejects any unexpected GET without a network mutation.
   releaseDelay();
   await first;
   assert.equal(requests.filter(({ method }) => method === "PUT").length, 1);
-  assert.deepEqual(await run({ transport: () => assert.fail("Unexpected query after terminal receipt.") }), outcome);
+  assert.deepEqual(
+    await run({
+      transport: () => assert.fail("Unexpected query after terminal receipt."),
+    }),
+    outcome,
+  );
 });
 
 test("a visible existing 409 UUID is queried only after exact binding", async (t) => {
@@ -107,8 +145,17 @@ test("a visible existing 409 UUID is queried only after exact binding", async (t
     transport: async (request) => {
       requests.push(request.method);
       return request.method === "PUT"
-        ? response(409, pending({ app: { id: appId }, actor: { login: target.appSlug + "[bot]" } }))
-        : response(200, { status: "failed", details: { message: "Do not persist this response text" } });
+        ? response(
+            409,
+            pending({
+              app: { id: appId },
+              actor: { login: target.appSlug + "[bot]" },
+            }),
+          )
+        : response(200, {
+            status: "failed",
+            details: { message: "Do not persist this response text" },
+          });
     },
   });
   assert.deepEqual(requests, ["PUT", "GET"]);
@@ -132,51 +179,82 @@ test("mismatched 409 head, method, action, App or actor is never used to poll", 
     await t.test(JSON.stringify(details), async (subtest) => {
       const { run } = fixture(subtest);
       const calls = [];
-      const outcome = await run({ transport: async ({ method }) => {
-        calls.push(method);
-        return response(409, pending(details));
-      }});
+      const outcome = await run({
+        transport: async ({ method }) => {
+          calls.push(method);
+          return response(409, pending(details));
+        },
+      });
       assert.deepEqual(calls, ["PUT"]);
       assert.equal(outcome.status, "unknown");
       assert.equal(outcome.reason, "operation-binding-mismatch");
       assert.equal(outcome.uuid, undefined);
       assert.equal(outcome.diagnostic.httpStatus, 409);
-      assert.deepEqual(await run({ mode: "recover", transport: () => assert.fail("Retry") }), outcome);
+      assert.deepEqual(
+        await run({ mode: "recover", transport: () => assert.fail("Retry") }),
+        outcome,
+      );
     });
   }
 });
 
 test("a definitive initial refusal remains distinct from absent or malformed responses", async (t) => {
   const { run, read } = fixture(t);
-  const outcome = await run({ transport: async () => response(403, { credentials: "fake-sensitive-value" }) });
+  const outcome = await run({
+    transport: async () =>
+      response(403, { credentials: "fake-sensitive-value" }),
+  });
   assert.equal(outcome.status, "rejected");
   assert.equal(outcome.reason, "submission-refused");
   assert.equal(outcome.diagnostic.httpStatus, 403);
   assert.equal(outcome.diagnostic.requestId, requestId);
   assert.doesNotMatch(JSON.stringify(read("dispatch")), /fake-sensitive-value/);
-  assert.deepEqual(await run({ mode: "recover", transport: () => assert.fail("Retry") }), outcome);
+  assert.deepEqual(
+    await run({ mode: "recover", transport: () => assert.fail("Retry") }),
+    outcome,
+  );
 });
 
 test("unknown PUT outcome records only safe diagnostics and never replays", async (t) => {
   const { run, read } = fixture(t);
-  const underlying = Object.assign(new Error("Authorization: Bearer fake-secret"), { code: "UND_ERR_SOCKET" });
-  const outcome = await run({ transport: () => { throw new Error("transport failed, fake-secret", { cause: underlying }); } });
+  const underlying = Object.assign(
+    new Error("Authorization: Bearer fake-secret"),
+    { code: "UND_ERR_SOCKET" },
+  );
+  const outcome = await run({
+    transport: () => {
+      throw new Error("transport failed, fake-secret", { cause: underlying });
+    },
+  });
   assert.equal(outcome.status, "unknown");
   assert.equal(outcome.reason, "submission-unconfirmed");
   assert.equal(outcome.diagnostic.httpStatus, null);
   assert.equal(outcome.diagnostic.code, "UND_ERR_SOCKET");
   assert.equal(outcome.diagnostic.category, "socket");
-  assert.ok(outcome.diagnostic.elapsedMs >= 0 && Number.isFinite(Date.parse(outcome.diagnostic.observedAt)));
+  assert.ok(
+    outcome.diagnostic.elapsedMs >= 0 &&
+      Number.isFinite(Date.parse(outcome.diagnostic.observedAt)),
+  );
   assert.doesNotMatch(JSON.stringify(read("dispatch")), /fake-secret/);
-  assert.deepEqual(await run({ transport: () => assert.fail("Retry"), recheck: () => assert.fail("Recheck") }), outcome);
+  assert.deepEqual(
+    await run({
+      transport: () => assert.fail("Retry"),
+      recheck: () => assert.fail("Recheck"),
+    }),
+    outcome,
+  );
 });
 
 test("any 202 body read failure preserves the HTTP correlation without an apparent UUID", async (t) => {
   const { run } = fixture(t);
-  const outcome = await run({ transport: () => ({
-    ...response(202),
-    async json() { throw new Error("fake-secret"); },
-  }) });
+  const outcome = await run({
+    transport: () => ({
+      ...response(202),
+      async json() {
+        throw new Error("fake-secret");
+      },
+    }),
+  });
   assert.ok(outcome.status === "unknown" && !outcome.uuid);
   assert.equal(outcome.diagnostic.category, "unreadable-body");
   assert.equal(outcome.diagnostic.requestId, requestId);
@@ -189,7 +267,12 @@ test("recheck refusal durably prevents a send and no-intent recovery does not su
   const empty = await run({ mode: "recover", transport });
   assert.equal(empty.reason, "missing-original-intent");
   assert.deepEqual(readdirSync(journalDirectory), []);
-  const refusal = await run({ recheck: () => { throw Error("untrusted message"); }, transport });
+  const refusal = await run({
+    recheck: () => {
+      throw Error("untrusted message");
+    },
+    transport,
+  });
   assert.deepEqual(refusal, { status: "not-sent", reason: "recheck-refused" });
   assert.equal(read("intent").state, "recheck-refused");
   assert.deepEqual(await run({ mode: "recover", transport }), refusal);
@@ -199,16 +282,26 @@ test("recheck refusal durably prevents a send and no-intent recovery does not su
 test("an exclusive intent protects an in-flight request without attributing a result", async (t) => {
   const { run } = fixture(t);
   let markIssued;
-  const issued = new Promise((resolve) => { markIssued = resolve; });
+  const issued = new Promise((resolve) => {
+    markIssued = resolve;
+  });
   let release;
-  const blocked = new Promise((resolve) => { release = resolve; });
+  const blocked = new Promise((resolve) => {
+    release = resolve;
+  });
   const first = run({
     pollAttempts: 0,
-    transport: async () => { markIssued(); await blocked; return response(202, pending()); },
+    transport: async () => {
+      markIssued();
+      await blocked;
+      return response(202, pending());
+    },
   });
   await issued;
   assert.deepEqual(
-    await run({ transport: () => assert.fail("Another PUT while a sender is in flight.") }),
+    await run({
+      transport: () => assert.fail("Another PUT while a sender is in flight."),
+    }),
     { status: "unknown", reason: "missing-uuid-receipt" },
   );
   release();
@@ -224,15 +317,23 @@ test("an exclusive intent protects an in-flight request without attributing a re
 
 test("unavailable, pending and mismatched operation GETs stay unresolved", async (t) => {
   const { run } = fixture(t);
-  const sent = await run({ pollAttempts: 0, transport: () => response(202, pending()) });
+  const sent = await run({
+    pollAttempts: 0,
+    transport: () => response(202, pending()),
+  });
   assert.equal(sent.uuid, uuid);
   for (const [expected, reply] of [
     ["operation-unavailable", response(404)],
     ["operation-pending", response(200, pending())],
-    ["operation-binding-mismatch", response(200, { status: "failed", app_id: appId + 1 })],
+    [
+      "operation-binding-mismatch",
+      response(200, { status: "failed", app_id: appId + 1 }),
+    ],
   ]) {
     const outcome = await run({
-      mode: "recover", pollAttempts: 1, transport: ({ method }) => {
+      mode: "recover",
+      pollAttempts: 1,
+      transport: ({ method }) => {
         assert.equal(method, "GET");
         return reply;
       },
@@ -246,7 +347,9 @@ test("unavailable, pending and mismatched operation GETs stay unresolved", async
 test("a symlink at the intent path is an unresolved journal, not permission to send", async (t) => {
   const { run, path } = fixture(t);
   symlinkSync(path("missing"), path("intent"));
-  const outcome = await run({ transport: () => assert.fail("Unexpected HTTP request.") });
+  const outcome = await run({
+    transport: () => assert.fail("Unexpected HTTP request."),
+  });
   assert.equal(outcome.status, "unknown");
   assert.equal(outcome.reason, "journal-or-readback-unavailable");
 });
