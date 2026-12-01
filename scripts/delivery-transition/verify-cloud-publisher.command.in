@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+[[ $(/usr/bin/id -u) == 501 && $# == 3 ]]
+mode=$1
+request=$2
+request_sha=$3
+case "$mode" in --check|--run|--scope-test) ;; *) exit 2 ;; esac
+[[ $request_sha =~ ^[a-f0-9]{64}$ && -f $request && ! -L $request ]]
+if [[ $mode != --check ]]; then
+  [[ -t 0 ]] || { printf '%s\n' 'Open this launcher in Mac Terminal.' >&2; exit 2; }
+  log=$(/usr/bin/mktemp /private/tmp/farfold-cloud-publisher-terminal.XXXXXXXX)
+  printf 'Farfold publisher log: %s\n' "$log"
+fi
+node=/usr/local/libexec/farfold-delivery-review/node
+here=$(cd "$(/usr/bin/dirname "$0")" && /bin/pwd -P)
+pre=$(/usr/bin/mktemp -d /private/tmp/farfold-cloud-publisher.XXXXXXXX)
+files=(cloud-publisher-preflight.mjs launch-cloud-root.sh cloud-publisher-scope-proof.mjs cloud-publisher-issuer.mjs publish-cloud-lease.mjs delivery-app-transport.mjs manifest.sha)
+cleanup() {
+  local file
+  for file in "${files[@]}" publisher-lease-request.json; do /bin/rm -f -- "$pre/$file"; done
+  /bin/rmdir "$pre"
+}
+trap cleanup EXIT
+for file in "${files[@]}"; do /bin/cp "$here/$file" "$pre/$file"; done
+/bin/cp "$request" "$pre/publisher-lease-request.json"
+(
+  cd "$pre"
+  printf '%s  manifest.sha\n%s  launch-cloud-root.sh\n%s  publisher-lease-request.json\n' \
+    '@MANIFEST@' '@ROOT_LAUNCH@' "$request_sha" | /usr/bin/shasum -a 256 -c -s
+  /usr/bin/shasum -a 256 -c -s manifest.sha
+  for file in *.mjs; do "$node" --check "$file"; done
+  /bin/bash -n launch-cloud-root.sh
+  /usr/bin/codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "VEKTX9H2N7" and identifier "gh"' /Users/tw/.local/bin/gh
+  "$node" cloud-publisher-preflight.mjs "$request_sha" "$pre" "$mode"
+)
+[[ $mode != --check ]] || exit 0
+/usr/bin/sudo -- /bin/bash -c '
+  set -euo pipefail
+  [[ $1 =~ ^/private/tmp/farfold-cloud-publisher[.][A-Za-z0-9]+$ && $2 =~ ^[a-f0-9]{64}$ && ($3 == --run || $3 == --scope-test) ]]
+  root=$(/usr/bin/mktemp /usr/local/libexec/.farfold-cloud-issuer.XXXXXXXX)
+  trap "/bin/rm -f -- \"$root\"" EXIT
+  /usr/bin/install -o root -g wheel -m 0555 "$1/launch-cloud-root.sh" "$root"
+  printf "%s  %s\n" "@ROOT_LAUNCH@" "$root" | /usr/bin/shasum -a 256 -c -s
+  "$root" "$1" "@MANIFEST@" "$2" "$3"
+' farfold "$pre" "$request_sha" "$mode" 2>&1 | /usr/bin/tee "$log"

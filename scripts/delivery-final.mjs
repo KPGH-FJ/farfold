@@ -5,13 +5,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   requiredAffectedCommands,
   requiredWindowsAffectedCommands,
   windowsAffectedTests,
 } from "./delivery-check.mjs";
 import {
-  codexReviewEvent,
   codexReviewProof,
   pullRequestComments,
 } from "./delivery-codex-review.mjs";
@@ -20,10 +20,29 @@ import { classifyDeliveryPaths } from "./delivery-scope.mjs";
 
 const sha = /^[0-9a-f]{40}$/;
 const workflowPath = ".github/workflows/delivery.yml";
+const publisherWorkflow = ".github/workflows/delivery-final.yml";
+const publisherWorkflowId = 428841202;
+const publisherOwnerId = "244309353";
+const leaseAccepted = "farfold-cloud-publisher-lease-accepted";
 const engineeringCheck = "Farfold delivery check";
 const windowsCheck = "Windows affected engineering checks";
 export const finalCheck = "Farfold final delivery";
 const privateProofMarker = "<!-- farfold-private-delivery:v1 -->";
+
+const witnessSnapshot = `query($node: ID!) {
+  node(id: $node) {
+    __typename
+    ... on IssueComment {
+      id fullDatabaseId body createdAt updatedAt lastEditedAt
+      author { __typename ... on User { databaseId } }
+      userContentEdits(first: 3) {
+        totalCount
+        pageInfo { hasNextPage }
+        nodes { editedAt deletedAt editor { __typename ... on User { databaseId } } }
+      }
+    }
+  }
+}`;
 
 function sameTuple(left, right) {
   return (
@@ -40,11 +59,12 @@ export function privateEvidenceFor(
   run,
   now,
   publicKey,
+  graphql,
 ) {
   if (!scope.product && !scope.governance) return null;
   assert.ok(
     typeof publicKey === "string" && publicKey.trim(),
-    "Applicable private evidence or policy assessment needs a configured trusted custodian key.",
+    "Missing configuration: a trusted custodian public key is required.",
   );
   const witnesses = comments.filter(
     (comment) =>
@@ -73,7 +93,37 @@ export function privateEvidenceFor(
     scope,
     run,
     now,
+    witnessId: witness.id,
   });
+  // GitHub records the original body and the new body after the first edit.
+  // A signed comment is single-use. Any further edit requires a fresh signed ID.
+  assert.ok(
+    /^[A-Za-z0-9_+/=-]{3,180}$/.test(witness.node_id ?? ""),
+    "Private evidence comment lacks a verifiable node identity.",
+  );
+  const node = graphql(witnessSnapshot, witness.node_id)?.data?.node;
+  const history = node?.userContentEdits;
+  const owner = (actor) =>
+    actor?.__typename === "User" && actor.databaseId === witness.user.id;
+  assert.ok(
+    node?.__typename === "IssueComment" &&
+      node.id === witness.node_id &&
+      node.fullDatabaseId === String(witness.id) &&
+      node.body === witness.body &&
+      node.createdAt === witness.created_at &&
+      node.updatedAt === witness.updated_at &&
+      owner(node.author) &&
+      history?.totalCount === 2 &&
+      history.pageInfo?.hasNextPage === false &&
+      history.nodes?.length === 2 &&
+      typeof node.lastEditedAt === "string" &&
+      history.nodes[0]?.editedAt === node.lastEditedAt &&
+      history.nodes[1]?.editedAt === node.createdAt &&
+      history.nodes.every(
+        (edit) => edit?.deletedAt === null && owner(edit.editor),
+      ),
+    "Private evidence comment was edited again or its one-time publication could not be verified.",
+  );
   return {
     evidenceId: witness.id,
     evidenceDigest: createHash("sha256")
@@ -83,10 +133,24 @@ export function privateEvidenceFor(
   };
 }
 
-function githubClient(repo) {
+export function githubClient(repo, env, execute = execFileSync) {
+  const { FARFOLD_FINAL_PUBLISHER_TOKEN: publisherToken, ...readEnv } = env;
+  const appId = Number(env.FARFOLD_FINAL_PUBLISHER_APP_ID);
+  assert.ok(
+    /^[1-9][0-9]*$/.test(env.FARFOLD_FINAL_PUBLISHER_APP_ID ?? "") &&
+      Number.isSafeInteger(appId) &&
+      appId !== 15368 &&
+      publisherToken?.trim() &&
+      publisherToken !== readEnv.GH_TOKEN,
+    "Missing configuration: a dedicated final-publisher App and token are required.",
+  );
+  const writeEnv = { ...readEnv, GH_TOKEN: publisherToken };
+  const checks = new Map();
+
   function run(args, options = {}) {
     try {
-      return execFileSync("gh", args, {
+      return execute("gh", args, {
+        env: readEnv,
         stdio: [
           options.input === undefined ? "ignore" : "pipe",
           "pipe",
@@ -102,6 +166,220 @@ function githubClient(repo) {
       );
     }
   }
+  const isPublisherCheck = (check, head, key) =>
+    Number.isSafeInteger(check?.id) &&
+    check.id > 0 &&
+    check.head_sha === head &&
+    check.name === finalCheck &&
+    check.external_id === key &&
+    check.app?.id === appId &&
+    check.app.slug !== "github-actions";
+
+  function write(method, path, body) {
+    return JSON.parse(
+      run(
+        [
+          "api",
+          "--method",
+          method,
+          `repos/${repo}/check-runs${path}`,
+          "--input",
+          "-",
+        ],
+        { env: writeEnv, input: JSON.stringify(body), encoding: "utf8" },
+      ),
+    );
+  }
+
+  function uniquePublisherCheck(api, head) {
+    // GitHub's ref-level check-run list excludes suites beyond its 1,000-suite window.
+    const suites = api(`commits/${head}/check-suites?per_page=1`);
+    assert.ok(
+      Number.isSafeInteger(suites.total_count) &&
+        suites.total_count >= 0 &&
+        suites.total_count <= 1000 &&
+        Array.isArray(suites.check_suites) &&
+        suites.check_suites.length === Math.min(suites.total_count, 1),
+      "GitHub cannot confirm a complete check history for this commit.",
+    );
+    const existing = api(
+      `commits/${head}/check-runs?check_name=${encodeURIComponent(finalCheck)}&app_id=${appId}&filter=all&per_page=100`,
+    );
+    assert.ok(
+      Array.isArray(existing.check_runs) &&
+        existing.total_count === existing.check_runs.length &&
+        existing.total_count <= 1,
+      "GitHub did not return a complete, unique result from the dedicated publisher.",
+    );
+    return existing.check_runs[0];
+  }
+
+  function checkState(check) {
+    return [
+      check.details_url,
+      check.status,
+      check.conclusion ?? null,
+      check.started_at ?? null,
+      check.completed_at ?? null,
+      check.output?.title ?? null,
+      check.output?.summary ?? null,
+      check.output?.text ?? null,
+      check.output?.annotations_count ?? 0,
+    ];
+  }
+
+  function verifyPriorPublisherRun(api, existing, serverUrl, target) {
+    const prefix = `https://github.com/${repo}/actions/runs/`;
+    const priorUrl = existing.details_url;
+    const priorId = Number(priorUrl?.slice(prefix.length));
+    const currentNumber = Number(env.GITHUB_RUN_NUMBER);
+    assert.ok(
+      Number.isSafeInteger(priorId) &&
+        priorId > 0 &&
+        priorUrl === prefix + priorId &&
+        serverUrl === prefix + env.GITHUB_RUN_ID &&
+        String(priorId) !== env.GITHUB_RUN_ID &&
+        Number.isSafeInteger(currentNumber) &&
+        currentNumber > 0 &&
+        existing.status === "completed" &&
+        ["success", "failure"].includes(existing.conclusion),
+      "The existing check has no eligible prior publisher run or state.",
+    );
+    const previous = api(`actions/runs/${priorId}`);
+    assert.ok(
+      previous?.id === priorId &&
+        previous.html_url === priorUrl &&
+        previous.path === publisherWorkflow &&
+        previous.workflow_id === publisherWorkflowId &&
+        previous.event === "workflow_dispatch" &&
+        previous.head_branch === "main" &&
+        previous.head_sha === target.base &&
+        previous.repository?.id === target.repositoryId &&
+        previous.head_repository?.id === target.repositoryId &&
+        previous.actor?.id === Number(publisherOwnerId) &&
+        previous.triggering_actor?.id === Number(publisherOwnerId) &&
+        previous.run_attempt === 1 &&
+        Number.isSafeInteger(previous.run_number) &&
+        previous.run_number > 0 &&
+        previous.run_number < currentNumber &&
+        previous.status === "completed" &&
+        ["success", "failure", "cancelled", "timed_out"].includes(
+          previous.conclusion,
+        ),
+      "The existing check did not come from an earlier completed protected publisher run.",
+    );
+    verifyPriorPublisherTarget(api, priorId, target);
+  }
+
+  function verifyPriorPublisherTarget(api, priorId, target) {
+    const { total_count: count, jobs } = api(
+      `actions/runs/${priorId}/attempts/1/jobs?per_page=100`,
+    );
+    assert.ok(
+      Array.isArray(jobs) && count === jobs.length && count <= 100,
+      "Could not read the earlier protected publisher job list.",
+    );
+    const matching = jobs.filter(
+      (job) => job.name === "Publish final delivery result",
+    );
+    const [job] = matching;
+    assert.ok(
+      matching.length === 1 &&
+        Number.isSafeInteger(job.id) &&
+        job.id > 0 &&
+        job.run_id === priorId &&
+        job.run_attempt === 1 &&
+        job.head_sha === target.base &&
+        job.status === "completed",
+      "Could not authenticate the earlier protected publishing job.",
+    );
+    const steps = job.steps?.filter(
+      (step) =>
+        step.name ===
+        "Verify engineering run and authenticated independent review",
+    );
+    assert.ok(
+      steps?.length === 1,
+      "The earlier publisher verification step is missing or ambiguous.",
+    );
+    const start = Date.parse(steps[0].started_at);
+    const end = Date.parse(steps[0].completed_at);
+    assert.ok(
+      Number.isFinite(start) && end >= start,
+      "The earlier publisher verification step has no bounded log window.",
+    );
+    const log = run(["api", `repos/${repo}/actions/jobs/${job.id}/logs`], {
+      encoding: "utf8",
+      maxBuffer: 512 * 1024,
+    });
+    const markerPrefix = `{"event":"${leaseAccepted}",`;
+    const acceptance = /"event"\s*:\s*"farfold-cloud-publisher-lease-accepted"/;
+    const lines = log.split(/\r?\n/).filter((line) => acceptance.test(line));
+    assert.equal(
+      lines.length,
+      1,
+      "The earlier publisher's accepted delivery target is missing or ambiguous.",
+    );
+    const at = lines[0].indexOf(" ");
+    const time = Date.parse(lines[0].slice(0, at));
+    const payload = lines[0].slice(at + 1);
+    assert.ok(
+      at > 0 &&
+        time >= start &&
+        time < end + 1000 &&
+        payload.startsWith(markerPrefix),
+      "The earlier publisher target was not logged by the protected verification step.",
+    );
+    const row = JSON.parse(payload);
+    assert.ok(
+      row.event === leaseAccepted &&
+        row.runId === String(priorId) &&
+        row.pr === target.number &&
+        row.base === target.base &&
+        row.head === target.head &&
+        row.merge === target.merge &&
+        /^[a-f0-9]{64}$/.test(row.digest ?? ""),
+      "The earlier protected publisher did not accept this exact delivery target.",
+    );
+  }
+
+  function updateCheck(api, binding, expected, conclusion, summary) {
+    const { head, key, serverUrl } = binding;
+    const { id } = expected;
+    // The protected workflow serializes its writers. GitHub's check-run PATCH
+    // does not offer a conditional update against the state read here.
+    const current = uniquePublisherCheck(api, head);
+    assert.ok(
+      isPublisherCheck(current, head, key) &&
+        current.id === id &&
+        isDeepStrictEqual(checkState(current), checkState(expected)),
+      "Cannot update a publisher check whose owning run or observed state changed.",
+    );
+    const updated = write("PATCH", `/${id}`, {
+      status: "completed",
+      conclusion,
+      details_url: serverUrl,
+      output: { title: finalCheck, summary },
+    });
+    const confirmed = api(`check-runs/${id}`);
+    const listed = uniquePublisherCheck(api, head);
+    assert.ok(
+      [updated, confirmed, listed].every(
+        (check) =>
+          isPublisherCheck(check, head, key) &&
+          check.id === id &&
+          check.details_url === serverUrl &&
+          check.status === "completed" &&
+          check.conclusion === conclusion &&
+          check.output?.title === finalCheck &&
+          check.output?.summary === summary &&
+          isDeepStrictEqual(checkState(check), checkState(listed)),
+      ),
+      "GitHub did not confirm the exact requested check result.",
+    );
+    return listed;
+  }
+
   return {
     api(path) {
       try {
@@ -147,6 +425,7 @@ function githubClient(repo) {
         const unzip = (flag, ...rest) =>
           execFileSync("unzip", [flag, archive, ...rest], {
             encoding: "utf8",
+            env: readEnv,
             stdio: ["ignore", "pipe", "ignore"],
             maxBuffer: 64 * 1024,
             timeout: 5000,
@@ -164,57 +443,59 @@ function githubClient(repo) {
         rmSync(directory, { recursive: true, force: true });
       }
     },
-    startCheck(target, serverUrl) {
+    startCheck(head, serverUrl, key, target) {
+      assert.ok(sha.test(head), "Refusing to publish without an exact commit.");
+      const existing = uniquePublisherCheck(this.api, head);
       assert.ok(
-        sha.test(target),
-        "Refusing to publish a check without an exact commit.",
+        !existing ||
+          (isPublisherCheck(existing, head, key) && !checks.has(existing.id)),
+        "The existing dedicated check belongs to a different delivery.",
       );
-      const created = JSON.parse(
-        run(
-          [
-            "api",
-            "--method",
-            "POST",
-            `repos/${repo}/check-runs`,
-            "--input",
-            "-",
-          ],
-          {
-            input: JSON.stringify({
-              name: finalCheck,
-              head_sha: target,
-              status: "in_progress",
-              details_url: serverUrl,
-            }),
-          },
-        ),
-      );
+      const binding = { head, key, serverUrl };
+      // Reuse the same check ID. Claim it as a failure before reading evidence
+      // so a previous green cannot survive an interrupted recheck.
+      let check;
+      if (existing) {
+        verifyPriorPublisherRun(this.api, existing, serverUrl, target);
+        check = updateCheck(
+          this.api,
+          binding,
+          existing,
+          "failure",
+          "Rechecking current delivery evidence. The previous approval is no longer effective.",
+        );
+      } else {
+        check = write("POST", "", {
+          name: finalCheck,
+          head_sha: head,
+          status: "in_progress",
+          details_url: serverUrl,
+          external_id: key,
+        });
+      }
       assert.ok(
-        Number.isSafeInteger(created.id) &&
-          created.head_sha === target &&
-          created.name === finalCheck &&
-          created.app?.slug === "github-actions",
-        "GitHub did not issue the final check for the exact preview from GitHub Actions.",
+        isPublisherCheck(check, head, key) &&
+          check.details_url === serverUrl &&
+          !checks.has(check.id) &&
+          (existing ||
+            (check.status === "in_progress" && check.conclusion == null)),
+        "GitHub did not return the exact check from the configured publisher App.",
       );
-      return created.id;
+      checks.set(check.id, { binding, current: check });
+      return check.id;
     },
-    finishCheck(checkId, conclusion, summary) {
-      run(
-        [
-          "api",
-          "--method",
-          "PATCH",
-          `repos/${repo}/check-runs/${checkId}`,
-          "--input",
-          "-",
-        ],
-        {
-          input: JSON.stringify({
-            status: "completed",
-            conclusion,
-            output: { title: finalCheck, summary },
-          }),
-        },
+    finishCheck(id, conclusion, summary) {
+      const check = checks.get(id);
+      assert.ok(
+        check && check.current.details_url === check.binding.serverUrl,
+        "Cannot update a check that this workflow run does not own.",
+      );
+      check.current = updateCheck(
+        this.api,
+        check.binding,
+        check.current,
+        conclusion,
+        summary,
       );
     },
   };
@@ -441,6 +722,7 @@ function deliveryProof(client, target, scope, run, now) {
     run,
     now,
     client.publicKey,
+    client.graphql,
   );
   return { review, evidence };
 }
@@ -452,57 +734,107 @@ export function verifyFinalDelivery(client, target, now = Date.now()) {
   return { scope, runId: run.id, runAttempt: run.run_attempt, ...proof };
 }
 
-function requestedPr(eventName, event) {
-  if (eventName === "workflow_dispatch") {
-    const raw = event.inputs?.pr_number;
-    assert.ok(
-      typeof raw === "string" && /^[1-9][0-9]*$/.test(raw),
-      "Supply the pull request number.",
-    );
-    const number = Number(raw);
-    assert.ok(
+export function publisherDispatch(env, event) {
+  const repository = "KPGH-FJ/farfold";
+  const owner = "KPGH-FJ";
+  const ownerId = publisherOwnerId;
+  const repositoryId = "1348426218";
+  const main = "refs/heads/main";
+  assert.ok(
+    env.GITHUB_REPOSITORY === repository &&
+      env.GITHUB_REPOSITORY_ID === repositoryId &&
+      env.GITHUB_REF === main &&
+      env.GITHUB_REF_PROTECTED === "true" &&
+      env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      env.GITHUB_RUN_ATTEMPT === "1" &&
+      env.GITHUB_ACTOR === owner &&
+      env.GITHUB_ACTOR_ID === ownerId &&
+      env.GITHUB_TRIGGERING_ACTOR === owner &&
+      env.GITHUB_WORKFLOW_REF ===
+        `${repository}/${publisherWorkflow}@${main}` &&
+      sha.test(env.GITHUB_SHA ?? "") &&
+      env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA &&
+      /^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? "") &&
+      ["main", main].includes(event?.ref) &&
+      event.repository?.full_name === repository &&
+      event.repository.id === Number(repositoryId) &&
+      event.sender?.login === owner &&
+      event.sender.id === Number(ownerId) &&
+      event.sender.type === "User",
+    "Final delivery publication requires the repository owner's first dispatch from protected main.",
+  );
+  const raw = event.inputs?.pr_number;
+  const digest = event.inputs?.lease_digest;
+  const number = Number(raw);
+  assert.ok(
+    typeof raw === "string" &&
+      /^[1-9][0-9]*$/.test(raw) &&
       Number.isSafeInteger(number),
-      "Pull request number is outside range.",
-    );
-    return number;
-  }
-  if (eventName === "issue_comment") {
-    const privateUpdate =
-      Number.isSafeInteger(event.issue?.number) &&
-      event.issue?.pull_request != null &&
-      ["created", "edited", "deleted"].includes(event.action) &&
-      event.comment?.author_association === "OWNER" &&
-      [event.comment?.body, event.changes?.body?.from].some(
-        (body) =>
-          typeof body === "string" &&
-          body.startsWith(privateProofMarker + "\n"),
-      );
-    return codexReviewEvent(event) || privateUpdate ? event.issue.number : null;
-  }
-  const run = event.workflow_run;
-  if (run?.event !== "pull_request" || run.path !== workflowPath) return null;
-  const linked = run.pull_requests ?? [];
-  if (linked.length !== 1 || !Number.isSafeInteger(linked[0].number))
-    return null;
-  return linked[0].number;
+    "Supply the exact pull request number.",
+  );
+  assert.ok(
+    typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest),
+    "Supply the SHA-256 digest of the protected publisher lease.",
+  );
+  return { number, digest };
+}
+
+export function finalCheckEnforcement(rules, publisherAppId) {
+  assert.ok(
+    Array.isArray(rules),
+    "GitHub did not return the effective main rules.",
+  );
+  const named = rules.flatMap((rule) =>
+    rule.type === "required_status_checks"
+      ? (rule.parameters?.required_status_checks ?? [])
+          .filter((check) => check.context === finalCheck)
+          .map((check) => ({
+            id: check.integration_id,
+            strict: rule.parameters.strict_required_status_checks_policy,
+          }))
+      : [],
+  );
+  return named.length === 1 &&
+    named[0].id === publisherAppId &&
+    named[0].strict === true
+    ? "required"
+    : "advisory";
 }
 
 export function publishFinalDelivery(client, target, serverUrl, verifyCurrent) {
-  // GitHub needs a check on the PR head as well as the reviewed merge preview.
-  // Mark the head pending first and complete it last, after verifying both SHAs.
-  const checks = [client.startCheck(target.head, serverUrl)];
+  const { repositoryId, number, base, head, merge } = target;
+  const key = `farfold:${repositoryId}:${number}:${base}:${head}:${merge}`;
+  const checks = [];
   try {
-    checks.push(client.startCheck(target.merge, serverUrl));
+    let startError;
+    for (const commit of [head, merge]) {
+      try {
+        checks.push(client.startCheck(commit, serverUrl, key, target));
+      } catch (error) {
+        startError ??= error;
+      }
+    }
+    if (startError) throw startError;
     const result = verifyCurrent();
+    const summary = JSON.stringify({
+      decision: "verified",
+      repositoryId,
+      pr: number,
+      base,
+      head,
+      merge,
+      runId: result.runId,
+      runAttempt: result.runAttempt,
+      reviewDigest: result.review.reviewDigest,
+      evidenceDigest: result.evidence?.evidenceDigest ?? null,
+      enforcement: result.enforcement,
+    });
     for (const check of checks.toReversed()) {
-      client.finishCheck(
-        check,
-        "success",
-        "Current candidate, preview, engineering run and independent evidence verified.",
-      );
+      client.finishCheck(check, "success", summary);
     }
     return result;
   } catch (error) {
+    const unconfirmed = [];
     for (const check of checks) {
       try {
         client.finishCheck(
@@ -511,52 +843,117 @@ export function publishFinalDelivery(client, target, serverUrl, verifyCurrent) {
           "Final delivery requirements are not satisfied. See workflow log.",
         );
       } catch {
-        console.error(
-          "Could not publish a failed final delivery check to GitHub.",
-        );
+        unconfirmed.push(check);
       }
     }
+    if (checks.length !== 2 || unconfirmed.length > 0) {
+      throw new Error(
+        "Final delivery blocked, but GitHub did not confirm failure on both exact checks.",
+        { cause: error },
+      );
+    }
+    console.error(
+      "GitHub confirmed both exact final delivery checks are failing.",
+    );
     throw error;
   }
 }
 
-function main(env) {
+export function leasedPublisherCredential(raw, number, base, now = Date.now()) {
+  assert.ok(raw, "A protected short-lived publisher lease is required.");
+  let lease;
+  try {
+    lease = JSON.parse(raw);
+  } catch {
+    throw new Error("The protected publisher lease is malformed.");
+  }
   assert.ok(
-    env.GITHUB_REF === "refs/heads/main" &&
-      sha.test(env.GITHUB_SHA ?? "") &&
-      /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(env.GITHUB_REPOSITORY ?? "") &&
-      ["workflow_dispatch", "workflow_run", "issue_comment"].includes(
-        env.GITHUB_EVENT_NAME,
-      ) &&
-      /^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? ""),
-    "Final delivery must run from the trusted default branch.",
+    lease &&
+      typeof lease === "object" &&
+      Object.keys(lease).sort().join(",") ===
+        "base,expiresAt,head,merge,pr,token" &&
+      lease.pr === number &&
+      lease.base === base &&
+      sha.test(lease.base ?? "") &&
+      sha.test(lease.head ?? "") &&
+      sha.test(lease.merge ?? "") &&
+      new Set([lease.base, lease.head, lease.merge]).size === 3 &&
+      typeof lease.token === "string" &&
+      /^ghs_[A-Za-z0-9_.-]{20,4096}$/.test(lease.token),
+    "The protected publisher lease does not match this PR and main.",
   );
+  assert.ok(
+    typeof lease.expiresAt === "string" &&
+      Date.parse(lease.expiresAt) > now &&
+      Date.parse(lease.expiresAt) <= now + 60 * 60 * 1000 + 60 * 1000,
+    "The protected publisher lease is expired or has an invalid lifetime.",
+  );
+  return lease;
+}
+
+export function boundPublisherLease(
+  raw,
+  digest,
+  number,
+  base,
+  now = Date.now(),
+) {
+  assert.ok(
+    typeof raw === "string" && raw.length > 0,
+    "A protected short-lived publisher lease is required.",
+  );
+  assert.equal(
+    createHash("sha256").update(raw, "utf8").digest("hex"),
+    digest,
+    "The supplied lease does not match this protected dispatch.",
+  );
+  return leasedPublisherCredential(raw, number, base, now);
+}
+
+function main(env) {
+  const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+  const { number, digest } = publisherDispatch(env, event);
   const {
     GITHUB_REPOSITORY: repo,
     GITHUB_SHA: base,
     GITHUB_RUN_ID: runId,
-    GITHUB_EVENT_NAME: eventName,
   } = env;
-  const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
-  const number = requestedPr(eventName, event);
-  if (!number) {
-    console.log(
-      "No uniquely associated PR. Use workflow_dispatch from main for a specific PR.",
-    );
-    return;
-  }
-  assert.ok(
-    Number.isSafeInteger(event.repository?.id),
-    "GitHub event lacks the verified repository identity.",
-  );
+  const { FARFOLD_FINAL_PUBLISHER_LEASE: rawLease, ...verifyEnv } = env;
+  const lease = boundPublisherLease(rawLease, digest, number, base);
   const client = {
-    ...githubClient(repo),
+    ...githubClient(repo, {
+      ...verifyEnv,
+      FARFOLD_FINAL_PUBLISHER_TOKEN: lease.token,
+    }),
     publicKey: env.FARFOLD_PRIVATE_EVIDENCE_PUBLIC_KEY,
   };
   const snapshot = () =>
     targetFor(client.api, number, base, event.repository.id);
   const serverUrl = `https://github.com/${repo}/actions/runs/${runId}`;
-  const target = snapshot();
+  let target;
+  try {
+    target = snapshot();
+    assert.ok(
+      lease.head === target.head && lease.merge === target.merge,
+      "The protected publisher lease is for a different head or merge preview.",
+    );
+  } catch (error) {
+    throw new Error(
+      "Final delivery was not verified. The exact current PR tuple could not be resolved, so no withdrawal was confirmed.",
+      { cause: error },
+    );
+  }
+  console.log(
+    JSON.stringify({
+      event: leaseAccepted,
+      pr: number,
+      digest,
+      runId,
+      base: target.base,
+      head: target.head,
+      merge: target.merge,
+    }),
+  );
   const result = publishFinalDelivery(client, target, serverUrl, () => {
     const result = verifyFinalDelivery(client, target);
     assert.ok(
@@ -586,7 +983,15 @@ function main(env) {
         current.evidence?.evidenceDigest === result.evidence?.evidenceDigest,
       "Independent review or private evidence changed during final verification.",
     );
-    return result;
+    assert.ok(
+      Date.parse(lease.expiresAt) > Date.now(),
+      "The protected publisher lease expired during final verification.",
+    );
+    const enforcement = finalCheckEnforcement(
+      client.api("rules/branches/main?per_page=100"),
+      Number(env.FARFOLD_FINAL_PUBLISHER_APP_ID),
+    );
+    return { ...result, enforcement };
   });
   console.log(
     JSON.stringify({
