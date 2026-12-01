@@ -236,11 +236,7 @@ async function safeRequest(transport, request) {
       requestId = value;
   } catch {}
   const fields = { httpStatus, ...(requestId ? { requestId } : {}) };
-  if (
-    request.method === "PUT"
-      ? httpStatus === 202 || httpStatus === 409
-      : httpStatus === 200
-  ) {
+  if (request.method === "PUT" ? httpStatus === 202 : httpStatus === 200) {
     try {
       const data = await response.json();
       return {
@@ -319,10 +315,12 @@ function resumeDispatch(journal, intent) {
   );
   assert.ok(dispatch.result && typeof dispatch.result === "object");
   if (dispatch.result.status === "accepted") {
+    if (dispatch.result.source === "existing")
+      return result("unknown", "conflict-operation-unattributed");
     assert.ok(
       typeof dispatch.result.uuid === "string" &&
         uuid.test(dispatch.result.uuid) &&
-        ["accepted", "existing"].includes(dispatch.result.source),
+        dispatch.result.source === "accepted",
       "The dispatch record does not contain a verified UUID.",
     );
     return dispatch.result;
@@ -488,24 +486,28 @@ export async function sendOrRecoverMerge({
         });
         const { httpStatus } = diagnostic;
         const id = data?.details?.uuid;
-        const dispatch =
-          matchesPending(data, intent, id) &&
-          (httpStatus === 202 || httpStatus === 409)
-            ? {
-                status: "accepted",
-                uuid: id,
-                source: httpStatus === 202 ? "accepted" : "existing",
-                diagnostic,
-              }
-            : supportedRefusals.has(httpStatus)
-              ? result("rejected", "submission-refused", { diagnostic })
-              : result(
-                  "unknown",
-                  data
-                    ? "operation-binding-mismatch"
-                    : "submission-unconfirmed",
-                  { diagnostic },
-                );
+        let dispatch;
+        if (httpStatus === 409) {
+          // A conflict can refer to an operation created before this send.
+          dispatch = result("unknown", "conflict-operation-unattributed", {
+            diagnostic,
+          });
+        } else if (httpStatus === 202 && matchesPending(data, intent, id)) {
+          dispatch = {
+            status: "accepted",
+            uuid: id,
+            source: "accepted",
+            diagnostic,
+          };
+        } else if (supportedRefusals.has(httpStatus)) {
+          dispatch = result("rejected", "submission-refused", { diagnostic });
+        } else {
+          dispatch = result(
+            "unknown",
+            data ? "operation-binding-mismatch" : "submission-unconfirmed",
+            { diagnostic },
+          );
+        }
         if (!journal.write("dispatch", { intentSha256, result: dispatch }))
           return result("unknown", "duplicate-dispatch-receipt");
       } else {

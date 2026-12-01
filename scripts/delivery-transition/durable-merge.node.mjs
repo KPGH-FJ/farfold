@@ -5,6 +5,7 @@ import {
   readdirSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -138,35 +139,76 @@ test("settles only the persisted 202 UUID after interruption, without rerunning 
   );
 });
 
-test("a visible existing 409 UUID is queried only after exact binding", async (t) => {
-  const { run, read } = fixture(t);
-  const requests = [];
-  const outcome = await run({
-    transport: async (request) => {
-      requests.push(request.method);
-      return request.method === "PUT"
-        ? response(
-            409,
-            pending({
-              app: { id: appId },
-              actor: { login: target.appSlug + "[bot]" },
-            }),
-          )
-        : response(200, {
-            status: "failed",
-            details: { message: "Do not persist this response text" },
-          });
-    },
-  });
-  assert.deepEqual(requests, ["PUT", "GET"]);
-  assert.equal(outcome.status, "rejected");
-  assert.equal(outcome.source, "existing");
-  assert.equal(outcome.reason, "operation-rejected");
-  assert.equal(outcome.uuid, uuid);
-  assert.doesNotMatch(JSON.stringify(read("terminal")), /Do not persist/);
+test("a conflict cannot establish ownership of a previous operation", async (t) => {
+  for (const identity of [
+    {},
+    { app: { id: appId }, actor: { login: target.appSlug + "[bot]" } },
+  ]) {
+    await t.test(JSON.stringify(identity), async (subtest) => {
+      const { run, read } = fixture(subtest);
+      const requests = [];
+      const outcome = await run({
+        transport: ({ method }) => {
+          requests.push(method);
+          return response(409, pending(identity));
+        },
+      });
+      assert.deepEqual(requests, ["PUT"]);
+      assert.equal(outcome.status, "unknown");
+      assert.equal(outcome.reason, "conflict-operation-unattributed");
+      assert.equal(outcome.uuid, undefined);
+      assert.equal(outcome.diagnostic.httpStatus, 409);
+      assert.throws(() => read("terminal"), { code: "ENOENT" });
+      assert.deepEqual(
+        await run({ mode: "recover", transport: () => assert.fail("Retry") }),
+        outcome,
+      );
+    });
+  }
 });
 
-test("mismatched 409 head, method, action, App or actor is never used to poll", async (t) => {
+test("a confirmed 202 can settle as rejected through its saved UUID", async (t) => {
+  const { run, read } = fixture(t);
+  await run({ pollAttempts: 0, transport: () => response(202, pending()) });
+  const calls = [];
+  const outcome = await run({
+    mode: "recover",
+    transport: ({ method, path }) => {
+      calls.push({ method, path });
+      return response(200, {
+        status: "failed",
+        details: { message: "Private request detail" },
+      });
+    },
+  });
+  assert.deepEqual(calls, [{ method: "GET", path: apiPath + "/" + uuid }]);
+  assert.equal(outcome.status, "rejected");
+  assert.equal(outcome.reason, "operation-rejected");
+  assert.equal(outcome.uuid, uuid);
+  assert.equal(outcome.source, "accepted");
+  assert.doesNotMatch(
+    JSON.stringify(read("terminal")),
+    /Private request detail/,
+  );
+  assert.deepEqual(
+    await run({ mode: "recover", transport: () => assert.fail("Retry") }),
+    outcome,
+  );
+});
+
+test("a legacy conflict receipt stays unresolved after restart", async (t) => {
+  const { run, path, read } = fixture(t);
+  await run({ pollAttempts: 0, transport: () => response(202, pending()) });
+  const dispatch = read("dispatch");
+  dispatch.result.source = "existing";
+  writeFileSync(path("dispatch"), JSON.stringify(dispatch));
+  assert.deepEqual(
+    await run({ mode: "recover", transport: () => assert.fail("Retry") }),
+    { status: "unknown", reason: "conflict-operation-unattributed" },
+  );
+});
+
+test("mismatched accepted-response metadata is never used to poll", async (t) => {
   for (const details of [
     { expected_head_sha: base },
     { merge_method: "squash" },
@@ -182,14 +224,14 @@ test("mismatched 409 head, method, action, App or actor is never used to poll", 
       const outcome = await run({
         transport: async ({ method }) => {
           calls.push(method);
-          return response(409, pending(details));
+          return response(202, pending(details));
         },
       });
       assert.deepEqual(calls, ["PUT"]);
       assert.equal(outcome.status, "unknown");
       assert.equal(outcome.reason, "operation-binding-mismatch");
       assert.equal(outcome.uuid, undefined);
-      assert.equal(outcome.diagnostic.httpStatus, 409);
+      assert.equal(outcome.diagnostic.httpStatus, 202);
       assert.deepEqual(
         await run({ mode: "recover", transport: () => assert.fail("Retry") }),
         outcome,
