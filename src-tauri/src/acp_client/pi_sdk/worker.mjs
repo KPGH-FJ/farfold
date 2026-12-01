@@ -84,8 +84,10 @@ function modelUnavailable() {
   return new ProtocolError(-32602, "Pi cannot use the selected model");
 }
 
-function wire(value) {
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
+function wire(value, replacer) {
+  process.stdout.write(
+    JSON.stringify({ jsonrpc: "2.0", ...value }, replacer) + "\n",
+  );
 }
 
 function failure(id, error) {
@@ -579,6 +581,41 @@ function update(owner, value) {
     method: "session/update",
     params: { sessionId: owner.nativeId, update: value },
   });
+}
+
+function nativeEventValue(event) {
+  if (event.type !== "message_update") return event;
+  // Pi's JSON/RPC stream carries deltas and usage. Sending its in-process
+  // cumulative snapshots on each update would repeat the entire message.
+  const { message, assistantMessageEvent, ...envelope } = event;
+  if (message?.usage !== undefined) envelope.usage = message.usage;
+  if (!assistantMessageEvent || typeof assistantMessageEvent !== "object")
+    return { ...envelope, assistantMessageEvent };
+  const { partial, ...delta } = assistantMessageEvent;
+  if (delta.type === "toolcall_start") {
+    const tool = partial?.content?.[delta.contentIndex];
+    if (tool?.type === "toolCall") {
+      delta.id = tool.id;
+      delta.toolName = tool.name;
+    }
+  }
+  return { ...envelope, assistantMessageEvent: delta };
+}
+
+function forwardNativeEvent(owner, event) {
+  wire(
+    {
+      method: "_farfold/session/native_event",
+      params: { sessionId: owner.nativeId, event: nativeEventValue(event) },
+    },
+    // Pi repeats provider diagnostics in message and retry events. Diagnostic
+    // records also contain original error messages and stacks. Keep these in
+    // the worker, where the existing fixed diagnostic is chosen.
+    (key, value) =>
+      key === "errorMessage" || key === "finalError" || key === "diagnostics"
+        ? undefined
+        : value,
+  );
 }
 
 function tool(owner, run, id, name, input) {
@@ -1138,9 +1175,11 @@ async function main() {
         else await bridge.close(session);
       }
       const resultOptions = configuration(candidate);
-      candidate.unsubscribe = session.subscribe((event) =>
-        projectEvent(candidate, event),
-      );
+      candidate.unsubscribe = session.subscribe((event) => {
+        if (owner !== candidate) return;
+        forwardNativeEvent(candidate, event);
+        projectEvent(candidate, event);
+      });
       owner = candidate;
       const _meta = {
         farfoldPiSdk: {

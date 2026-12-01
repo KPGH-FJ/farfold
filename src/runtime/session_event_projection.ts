@@ -108,6 +108,10 @@ export function applySessionEvent(
   }
   const updateEnvelope = hasOwnUpdate(e);
   const kind = updateEnvelope ? undefined : e.kind;
+  // The source event already traversed the session event channel. Its
+  // separate display update owns rendering and interaction state.
+  if (kind === "notification" && e.method === "_farfold/session/native_event")
+    return;
   if (kind === "ownedTerminalExit") {
     if (Object.hasOwn(e, "sessionId")) {
       pushRaw(s, e);

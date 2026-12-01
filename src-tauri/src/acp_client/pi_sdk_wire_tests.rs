@@ -135,6 +135,10 @@ export async function createAgentSession(options) {
         emit({type:"agent_start"});
         emit({type:"message_start", message:user});
         emit({type:"message_end", message:user});
+        if (text === "fixture-text-native") {
+          emit({type:"future_session_envelope", extension:{sequence:[1,null,3]}});
+          emit({type:"auto_retry_end", success:false, finalError:"private-retry-canary"});
+        }
         if (!text.startsWith("fixture-text")) {
           const toolCallId = "fixture-tool-" + run;
           const args = {path:"fixture-result.txt", content:text};
@@ -166,10 +170,18 @@ export async function createAgentSession(options) {
         const message = {role:"assistant", provider:this.model.provider, model:this.model.id,
           stopReason:aborted ? "aborted" : "stop", content:aborted ? [] : [{type:"text", text:reply}],
           timestamp:Date.now()};
+        if (text === "fixture-text-native") {
+          message.usage = {input:7, output:2};
+          message.errorMessage = "private-provider-canary";
+          message.diagnostics = [{type:"error", error:{
+            message:"private-diagnostic-canary", stack:"private-stack-canary"
+          }}];
+        }
         if (!aborted) {
           emit({type:"message_start", message});
           emit({type:"message_update", message,
-            assistantMessageEvent:{type:"text_delta", contentIndex:0, delta:reply, partial:message}});
+            assistantMessageEvent:{type:"text_delta", contentIndex:0, delta:reply,
+              partial:text === "fixture-text-native" ? {content:"x".repeat(65_536)} : message}});
         }
         record(message);
         emit({type:"message_end", message});
@@ -446,6 +458,76 @@ fn reply_contains(events: &[Value], kind: &str, text: &str) -> bool {
     events.iter().any(|event| {
         event["update"]["sessionUpdate"] == kind && event["update"]["content"]["text"] == text
     })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pi_sdk_worker_delivers_native_events_in_order_without_private_diagnostics() {
+    let f = Fixture::prepare(false);
+    let cwd = f.workspace("native");
+    let (opened, mut events) = f.open(&cwd, None).await.unwrap();
+    f.prompt(&cwd, &opened.session_id, "fixture-text-native")
+        .await;
+    let observed = events.end("end_turn").await;
+    let native: Vec<_> = observed
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event["method"] == "_farfold/session/native_event")
+        .map(|(index, event)| {
+            assert_eq!(event["kind"], "notification");
+            assert_eq!(event["params"]["sessionId"], opened.session_id);
+            (index, &event["params"]["event"])
+        })
+        .collect();
+    assert_eq!(
+        native
+            .iter()
+            .map(|(_, event)| event["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "agent_start",
+            "message_start",
+            "message_end",
+            "future_session_envelope",
+            "auto_retry_end",
+            "message_start",
+            "message_update",
+            "message_end",
+            "agent_end",
+        ]
+    );
+    assert_eq!(
+        native[3].1,
+        &json!({ "type": "future_session_envelope", "extension": { "sequence": [1, null, 3] } })
+    );
+    assert_eq!(
+        native[4].1,
+        &json!({ "type": "auto_retry_end", "success": false })
+    );
+    assert_eq!(
+        native[5].1["message"]["usage"],
+        json!({"input":7,"output":2})
+    );
+    assert_eq!(
+        native[6].1,
+        &json!({
+            "type": "message_update",
+            "usage": {"input":7,"output":2},
+            "assistantMessageEvent": {"type":"text_delta","contentIndex":0,"delta":"fixture reply: fixture-text-native"},
+        })
+    );
+    let replies: Vec<_> = observed
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event["update"]["sessionUpdate"] == "agent_message_chunk")
+        .collect();
+    assert_eq!(replies.len(), 1);
+    assert!(native[6].0 < replies[0].0);
+    let wire = serde_json::to_string(&observed).unwrap();
+    assert!(!wire.contains("private-provider-canary"));
+    assert!(!wire.contains("private-retry-canary"));
+    assert!(!wire.contains("private-diagnostic-canary"));
+    assert!(!wire.contains("private-stack-canary"));
+    assert!(wire.len() < 65_536);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

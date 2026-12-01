@@ -7,6 +7,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { getProgramStatus } from "./program_status";
+import * as desktopNotifications from "./desktop_notifications";
 import {
   applySessionEvent,
   type SessionEventEffects,
@@ -69,6 +70,34 @@ function receive(s: ThreadState, event: unknown = notification(s)) {
   applySessionEvent(s, event, true, fx, s.connectionId);
   return fx;
 }
+
+it("keeps a native source event off the visible timeline while retaining normal notification behavior", () => {
+  const s = state();
+  s.running = true;
+  s.queuePaused = "stopped";
+  const notificationObserver = vi.spyOn(
+    desktopNotifications,
+    "observeDesktopNotification",
+  );
+  const before = JSON.stringify(s);
+  const fx = receive(s, {
+    kind: "notification",
+    method: "_farfold/session/native_event",
+    params: {
+      sessionId: s.nativeSessionId,
+      event: { type: "future_session_envelope", extension: [1, null, 3] },
+    },
+  });
+  expect(JSON.stringify(s)).toBe(before);
+  expect(fx.emit).not.toHaveBeenCalled();
+  expect(fx.drain).not.toHaveBeenCalled();
+  expect(notificationObserver).not.toHaveBeenCalled();
+  const ordinary = { kind: "notification", method: "_official/opaque" };
+  receive(s, ordinary);
+  expect(s.items).toMatchObject([
+    { kind: "raw", update: { method: ordinary.method } },
+  ]);
+});
 
 it.each(["notice", "progress"])(
   "stores the latest %s receipt outside state without execution or metadata effects",
