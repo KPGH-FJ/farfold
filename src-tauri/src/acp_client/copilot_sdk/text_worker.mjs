@@ -552,13 +552,34 @@ export class CopilotTextSession {
   }
 
   static async readHistory(connection, target) {
-    return readTextHistory(
-      await connection.request("sessions.readPersistedEvents", {
+    const events = [];
+    const cursors = new Set();
+    let cursor;
+    let bytes = 0;
+    // Keep the provider's single-use snapshot cursor on this connection. An
+    // expired snapshot must not be replaced with another journal generation.
+    for (;;) {
+      const page = await connection.request("sessions.readPersistedEvents", {
         sessionId: target.sessionId,
         max: maxEvents,
-      }),
-      target,
-    );
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      if (
+        page?.cursorStatus !== "ok" ||
+        !Array.isArray(page.events) ||
+        typeof page.hasMore !== "boolean"
+      )
+        return null;
+      // Preserve the previous history memory budget across all pages.
+      bytes += Buffer.byteLength(JSON.stringify(page));
+      if (bytes > maxBody) return null;
+      for (const event of page.events) events.push(event);
+      if (!page.hasMore) return readTextHistory({ ...page, events }, target);
+      cursor = page.cursor;
+      if (typeof cursor !== "string" || !cursor || cursors.has(cursor))
+        return null;
+      cursors.add(cursor);
+    }
   }
 
   get target() {
