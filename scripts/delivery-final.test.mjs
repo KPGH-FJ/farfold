@@ -262,10 +262,29 @@ describe("dedicated publisher", () => {
     expect(() => client.finishCheck(id, "success", "verified")).toThrow(
       /complete, unique/,
     );
+    expect(() => client.finishCheck(id, "failure", "withdrawn")).toThrow(
+      /complete, unique/,
+    );
     expect(() =>
       open().startCheck(target.head, "second-run", "exact-key"),
     ).toThrow(/complete, unique/);
     expect(calls).toHaveLength(1);
+  });
+
+  it("leaves an ambiguous check untouched when publication tries to report a failure", () => {
+    const { open, records, calls } = github();
+    expect(() =>
+      publishFinalDelivery(open(), target, "failed-run", () => {
+        const original = records.get(10);
+        records.set(9, { ...original, id: 9, details_url: "other-run" });
+        throw new Error("signed record was withdrawn");
+      }),
+    ).toThrow(/did not confirm failure on both exact checks/);
+    expect(
+      calls.filter(([method, , id]) => method === "PATCH" && id === 10),
+    ).toEqual([]);
+    expect(records.get(10).status).toBe("in_progress");
+    expect(records.get(11).conclusion).toBe("failure");
   });
 
   it("blocks an incomplete check list or a lone check for a different tuple before writing", () => {

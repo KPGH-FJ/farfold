@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   runCloudPublisherLease,
+  withCloudLeaseLock,
   withValidatedCloudCredential,
 } from "./cloud-publisher-issuer.mjs";
 import { decodeAuthorizedRequest } from "./publish-cloud-lease.mjs";
@@ -70,6 +74,12 @@ function fixture({
   replaceOnDispatch = false,
   declineToEcho = false,
   failUpload = false,
+  loseUploadAcknowledgement = false,
+  loseDeleteAcknowledgement = false,
+  acknowledgeDeleteWithoutRemoval = false,
+  ignoreUpload = false,
+  failReadback = false,
+  revokeUnconfirmed = false,
   oldWorkflow = false,
 } = {}) {
   const operations = [];
@@ -81,6 +91,9 @@ function fixture({
     uploaded: 0,
     deleted: 0,
     revoked: false,
+    locked: false,
+    marker: null,
+    postUploadObservations: 0,
   };
   const workflowBytes = Buffer.from(
     oldWorkflow
@@ -96,6 +109,10 @@ function fixture({
       return { id: ownerId, login: "KPGH-FJ" };
     },
     read(route) {
+      if (route === platform + "/secrets?per_page=100" && state.uploaded) {
+        state.postUploadObservations++;
+        if (failReadback) throw Error("Environment readback unavailable");
+      }
       const map = {
         "": {
           id,
@@ -268,8 +285,10 @@ function fixture({
         }),
       );
       if (failUpload) throw Error("ambiguous upload");
-      state.secret = initialMetadata;
+      if (!ignoreUpload) state.secret = initialMetadata;
       state.raw = raw;
+      if (loseUploadAcknowledgement)
+        throw Error("upload committed but response lost");
     },
     dispatch(workflow, body) {
       operations.push("dispatch");
@@ -298,15 +317,27 @@ function fixture({
     deleteSecret() {
       operations.push("delete");
       state.deleted++;
-      state.secret = null;
+      if (!acknowledgeDeleteWithoutRemoval) state.secret = null;
+      if (loseDeleteAcknowledgement)
+        throw Error("delete committed but response lost");
     },
   };
   const lock = async (use) => {
+    assert.equal(state.locked, false, "issuer lock already held");
     operations.push("lock");
     try {
-      return await use();
+      return await use({
+        hold(marker) {
+          state.locked = true;
+          state.marker = marker;
+        },
+        release() {
+          state.locked = false;
+          state.marker = null;
+        },
+      });
     } finally {
-      operations.push("unlock");
+      operations.push(state.locked ? "lock retained" : "unlock");
     }
   };
   const credential = async (use) => {
@@ -314,8 +345,9 @@ function fixture({
     try {
       return await use({ token, expiresAt, permissions });
     } finally {
-      state.revoked = true;
       operations.push("revoke");
+      if (revokeUnconfirmed) throw Error("token revoke reply lost");
+      state.revoked = true;
     }
   };
   const start = (input = target) =>
@@ -335,6 +367,7 @@ test("the exact lease bytes travel through the Environment only and the exact in
   assert.equal(receipt.leaseDigest, state.sha);
   assert.equal(receipt.credentialRevoked, true);
   assert.equal(receipt.environmentSecretRemoved, true);
+  assert.equal(state.locked, false);
   assert.equal(receipt.runId, 1234);
   assert.equal(receipt.conclusion, "failure");
   assert.deepEqual(receipt.checks, [
@@ -507,6 +540,7 @@ test("an ambiguous dispatch is attempted once, then confirmed-owned secret is re
   assert.equal(state.dispatched, 1);
   assert.equal(state.secret, null);
   assert.equal(state.revoked, true);
+  assert.equal(state.locked, false);
 });
 
 test("run impersonation or a missing digest proof is rejected, with owned secret removal", async (t) => {
@@ -534,14 +568,109 @@ test("cleanup revokes this token and does not delete a secret with changed owner
   await assert.rejects(start(), /metadata changed/);
   assert.equal(state.deleted, 0);
   assert.equal(state.revoked, true);
+  assert.equal(state.marker.phase, "cleanup-ownership-unconfirmed");
+  assert.equal(state.marker.observation, "present");
+  assert.equal(state.marker.revocationConfirmed, true);
 });
 
-test("an unconfirmed upload does not dispatch or delete foreign state but revokes the token", async () => {
-  const { state, start } = fixture({ failUpload: true });
-  await assert.rejects(start(), /ambiguous upload/);
-  assert.equal(state.dispatched, 0);
-  assert.equal(state.deleted, 0);
-  assert.equal(state.revoked, true);
+test("uncertain upload authenticates readback, revokes the token and retains the lock without deleting or dispatching", async (t) => {
+  for (const [label, options, phase, observation] of [
+    [
+      "write not seen yet",
+      { failUpload: true },
+      "upload-unconfirmed",
+      "absent",
+    ],
+    [
+      "write committed, lost response",
+      { loseUploadAcknowledgement: true },
+      "upload-unconfirmed",
+      "present",
+    ],
+    [
+      "unavailable authorized read",
+      { loseUploadAcknowledgement: true, failReadback: true },
+      "upload-unconfirmed",
+      "unavailable",
+    ],
+    [
+      "acknowledged but missing readback",
+      { ignoreUpload: true },
+      "upload-ownership-unconfirmed",
+      "absent",
+    ],
+  ])
+    await t.test(label, async () => {
+      const { state, start } = fixture(options);
+      await assert.rejects(start(), /did not confirm upload and ownership/);
+      assert.equal(state.postUploadObservations, 1);
+      assert.equal(state.dispatched, 0);
+      assert.equal(state.deleted, 0);
+      assert.equal(state.revoked, true);
+      assert.equal(state.locked, true);
+      assert.equal(state.marker.phase, phase);
+      assert.equal(state.marker.observation, observation);
+      assert.equal(state.marker.revocationConfirmed, true);
+      assert.equal(JSON.stringify(state.marker).includes(token), false);
+      await assert.rejects(start(), /issuer lock already held/);
+    });
+});
+
+test("uncertain delete is read back once and never retried, even when the secret is already absent", async (t) => {
+  for (const [options, observed] of [
+    [{ loseDeleteAcknowledgement: true }, "absent"],
+    [{ acknowledgeDeleteWithoutRemoval: true }, "present"],
+  ])
+    await t.test(observed, async () => {
+      const { state, start } = fixture(options);
+      await assert.rejects(start(), /did not confirm deletion and readback/);
+      assert.equal(state.deleted, 1);
+      assert.equal(state.postUploadObservations, 3);
+      assert.equal(state.revoked, true);
+      assert.equal(state.locked, true);
+      assert.equal(state.marker.phase, "cleanup-unconfirmed");
+      assert.equal(state.marker.observation, observed);
+    });
+});
+
+test("unconfirmed revocation retains the protected lock after a possible upload, even with verified secret removal", async () => {
+  const { state, operations, start } = fixture({ revokeUnconfirmed: true });
+  await assert.rejects(start(), /token revocation is unconfirmed/);
+  assert.equal(state.secret, null);
+  assert.equal(state.deleted, 1);
+  assert.equal(state.revoked, false);
+  assert.equal(operations.filter((value) => value === "revoke").length, 1);
+  assert.equal(state.marker.phase, "token-revocation-unconfirmed");
+  assert.equal(state.marker.secretRemoved, true);
+  assert.equal(state.marker.revocationConfirmed, false);
+});
+
+test("the protected filesystem lock survives unresolved status and blocks a second invocation", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "farfold-lease-lock-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const lockPath = join(directory, "cloud-publisher-lease.lock");
+  const start = (use) => withCloudLeaseLock(directory, process.geteuid(), use);
+  await start(({ hold, release }) => {
+    hold({ phase: "provisional" });
+    release();
+  });
+  assert.throws(() => lstatSync(lockPath), { code: "ENOENT" });
+  await assert.rejects(
+    start(({ hold }) => {
+      hold({ phase: "upload-unconfirmed", revocationConfirmed: true });
+      throw Error("protected state unknown");
+    }),
+    /protected state unknown/,
+  );
+  assert.deepEqual(JSON.parse(readFileSync(lockPath, "utf8")), {
+    phase: "upload-unconfirmed",
+    revocationConfirmed: true,
+  });
+  assert.equal(lstatSync(lockPath).mode & 0o777, 0o600);
+  await assert.rejects(
+    start(() => assert.fail("must not retry")),
+    /unresolved prior cleanup/,
+  );
 });
 
 function issuanceFixture(scope) {

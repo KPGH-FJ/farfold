@@ -307,13 +307,11 @@ export function githubClient(repo, env, execute = execFileSync) {
     finishCheck(id, conclusion, summary) {
       const { head, key, serverUrl } = checks.get(id) ?? {};
       assert.ok(head, "Cannot update an unknown check ID.");
-      if (conclusion === "success") {
-        const current = uniquePublisherCheck(this.api, head);
-        assert.ok(
-          isPublisherCheck(current, head, key) && current.id === id,
-          "Cannot approve an ambiguous or replaced publisher check.",
-        );
-      }
+      const current = uniquePublisherCheck(this.api, head);
+      assert.ok(
+        isPublisherCheck(current, head, key) && current.id === id,
+        "Cannot update an ambiguous or replaced publisher check.",
+      );
       const updated = write("PATCH", `/${id}`, {
         status: "completed",
         conclusion,

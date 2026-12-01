@@ -4,11 +4,14 @@ import { createHash } from "node:crypto";
 import {
   constants,
   closeSync,
+  fstatSync,
   fsyncSync,
+  ftruncateSync,
   lstatSync,
   openSync,
   readFileSync,
   unlinkSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -443,7 +446,60 @@ async function readConfirmedRun(
   );
 }
 
-async function publishLease(github, target, bound, credential, clock, wait) {
+function observeSecret(github) {
+  try {
+    const metadata = readEnvironmentSecret(github);
+    return { observation: metadata ? "present" : "absent", metadata };
+  } catch {
+    return { observation: "unavailable" };
+  }
+}
+
+function confirmedOwnedSecret(metadata, started, now) {
+  if (!sameSecret(metadata, metadata)) return false;
+  const updated = Date.parse(metadata.updated_at);
+  return (
+    metadata.created_at === metadata.updated_at &&
+    updated >= started - 60_000 &&
+    updated <= now + 60_000
+  );
+}
+
+function removeOwnedSecret(github, owned, retain) {
+  const before = observeSecret(github);
+  if (before.observation === "absent") return;
+  if (!sameSecret(owned, before.metadata)) {
+    retain("cleanup-ownership-unconfirmed", before.observation);
+    throw Error(
+      "The Environment lease metadata changed or could not be read. No secret was deleted.",
+    );
+  }
+  retain("delete-attempting", before.observation);
+  let acknowledged = false;
+  try {
+    github.deleteSecret();
+    acknowledged = true;
+  } catch {
+    // A failed client operation does not prove that GitHub did not receive it.
+  }
+  const after = observeSecret(github);
+  if (!acknowledged || after.observation !== "absent") {
+    retain("cleanup-unconfirmed", after.observation);
+    throw Error(
+      "GitHub did not confirm deletion and readback of the issuer Environment secret.",
+    );
+  }
+}
+
+async function publishLease(
+  github,
+  target,
+  bound,
+  credential,
+  clock,
+  wait,
+  lifecycle,
+) {
   const { token, expiresAt, permissions } = credential;
   const started = clock();
   const expires = Date.parse(expiresAt);
@@ -460,24 +516,35 @@ async function publishLease(github, target, bound, credential, clock, wait) {
     token,
   });
   const leaseDigest = digest(rawLease);
-  let accepted = false,
-    owned;
+  const retain = (phase, observation) =>
+    lifecycle.hold({ leaseDigest, expiresAt, phase, observation });
+  assert.equal(
+    readEnvironmentSecret(github),
+    null,
+    "An Environment lease appeared before upload.",
+  );
+  retain("upload-attempting", "absent");
+  let acknowledged = false;
   try {
-    assert.equal(
-      readEnvironmentSecret(github),
-      null,
-      "An Environment lease appeared before upload.",
-    );
     github.putSecret(rawLease);
-    accepted = true;
-    owned = readEnvironmentSecret(github);
-    assert.ok(
-      sameSecret(owned, owned) &&
-        owned.created_at === owned.updated_at &&
-        Date.parse(owned.updated_at) >= started - 60_000 &&
-        Date.parse(owned.updated_at) <= clock() + 60_000,
-      "The exact uploaded Environment secret metadata could not be identified.",
+    acknowledged = true;
+  } catch {
+    // Even if the caller saw an error, GitHub may still store the lease.
+  }
+  const observed = observeSecret(github);
+  const owned = observed.metadata;
+  if (!acknowledged || !confirmedOwnedSecret(owned, started, clock())) {
+    retain(
+      acknowledged ? "upload-ownership-unconfirmed" : "upload-unconfirmed",
+      observed.observation,
     );
+    throw Error(
+      "GitHub did not confirm upload and ownership of the Environment lease. No workflow was dispatched or secret deleted.",
+    );
+  }
+  retain("owned-secret", observed.observation);
+  let publicationError;
+  try {
     const result = github.dispatch(bound.workflowId, {
       ref: "main",
       inputs: {
@@ -513,21 +580,19 @@ async function publishLease(github, target, bound, credential, clock, wait) {
       permissions,
       ...verified,
     };
+  } catch (error) {
+    publicationError = error;
+    throw error;
   } finally {
-    if (accepted) {
-      const current = readEnvironmentSecret(github);
-      if (current) {
-        assert.ok(
-          sameSecret(owned, current),
-          "The Environment lease metadata changed. The issuer will revoke its token and leave this secret untouched.",
-        );
-        github.deleteSecret();
-        assert.equal(
-          readEnvironmentSecret(github),
-          null,
-          "GitHub did not confirm deletion of the issuer Environment secret.",
-        );
-      }
+    try {
+      removeOwnedSecret(github, owned, retain);
+      lifecycle.confirmRemoved();
+    } catch (cleanupError) {
+      if (!publicationError) throw cleanupError;
+      throw new AggregateError(
+        [publicationError, cleanupError],
+        "Publication also failed. " + cleanupError.message,
+      );
     }
   }
 }
@@ -543,12 +608,74 @@ export async function runCloudPublisherLease(
   } = {},
 ) {
   const exact = validateTarget(target);
-  return lock(async () => {
+  return lock(async ({ hold, release }) => {
     const bound = verifyPublisherInputs(github, exact);
-    const receipt = await credential((value) =>
-      publishLease(github, exact, bound, value, clock, wait),
+    let marker;
+    let secretRemoved = false;
+    const lifecycle = {
+      hold(details) {
+        marker = {
+          schemaVersion: 1,
+          environment: envName,
+          repository,
+          repositoryId,
+          appId,
+          target: exact,
+          ...details,
+          recordedAt: new Date(clock()).toISOString(),
+          revocationConfirmed: false,
+        };
+        hold(marker);
+      },
+      confirmRemoved() {
+        secretRemoved = true;
+      },
+    };
+    let primaryError;
+    let receipt;
+    try {
+      await credential(async (value) => {
+        try {
+          receipt = await publishLease(
+            github,
+            exact,
+            bound,
+            value,
+            clock,
+            wait,
+            lifecycle,
+          );
+        } catch (error) {
+          primaryError = error;
+        }
+      });
+    } catch (error) {
+      if (!marker) throw error;
+      hold({
+        ...marker,
+        phase: "token-revocation-unconfirmed",
+        previousPhase: marker.phase,
+        secretRemoved,
+        recordedAt: new Date(clock()).toISOString(),
+      });
+      throw Error(
+        "The check lease could have reached GitHub and token revocation is unconfirmed. The protected issuer lock is retained.",
+      );
+    }
+    if (marker) {
+      if (secretRemoved) release();
+      else
+        hold({
+          ...marker,
+          recordedAt: new Date(clock()).toISOString(),
+          revocationConfirmed: true,
+        });
+    }
+    if (primaryError) throw primaryError;
+    assert.ok(
+      receipt && secretRemoved,
+      "The complete cloud lease operation was not verified.",
     );
-    // The credential helper returns only after GitHub confirms the token was revoked.
     return {
       ...receipt,
       credentialRevoked: true,
@@ -674,22 +801,18 @@ export function protectedGitHubAdapter(stage) {
   };
 }
 
-export async function withProtectedCloudLeaseLock(use) {
-  assert.equal(
-    process.geteuid(),
-    0,
-    "The publishing lock requires existing root custody.",
-  );
+export async function withCloudLeaseLock(directory, owner, use) {
   const dir = openSync(
-    custody,
+    directory,
     constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
   );
-  const path = join(custody, "cloud-publisher-lease.lock");
+  const path = join(directory, "cloud-publisher-lease.lock");
   let fd;
+  let retained = false;
   try {
-    const stat = lstatSync(custody);
+    const stat = fstatSync(dir);
     assert.ok(
-      stat.isDirectory() && stat.uid === 0 && (stat.mode & 0o777) === 0o700,
+      stat.isDirectory() && stat.uid === owner && (stat.mode & 0o777) === 0o700,
     );
     try {
       fd = openSync(
@@ -708,15 +831,36 @@ export async function withProtectedCloudLeaseLock(use) {
       throw error;
     }
     fsyncSync(dir);
-    return await use();
+    return await use({
+      hold(marker) {
+        retained = true;
+        ftruncateSync(fd, 0);
+        writeSync(fd, JSON.stringify(marker) + "\n", 0, "utf8");
+        fsyncSync(fd);
+      },
+      release() {
+        retained = false;
+      },
+    });
   } finally {
     if (fd !== undefined) {
       closeSync(fd);
-      unlinkSync(path);
-      fsyncSync(dir);
+      if (!retained) {
+        unlinkSync(path);
+        fsyncSync(dir);
+      }
     }
     closeSync(dir);
   }
+}
+
+export function withProtectedCloudLeaseLock(use) {
+  assert.equal(
+    process.geteuid(),
+    0,
+    "The publishing lock requires existing root custody.",
+  );
+  return withCloudLeaseLock(custody, 0, use);
 }
 
 export const runProtectedCloudPublisherLease = (stage, target) =>
