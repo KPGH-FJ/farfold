@@ -13,13 +13,13 @@ export function useNewConversationCheck({
   cwd,
   eligible,
   allowed,
-  onOpened,
+  onOpenIntent,
 }: {
   agent?: AgentCardModel;
   cwd: string | null;
   eligible: boolean;
   allowed: boolean;
-  onOpened: (key: string) => void;
+  onOpenIntent: () => ((key: string, current: () => boolean) => boolean) | null;
 }) {
   const program = agent && preparationProgram(agent);
   const agentId = agent?.id ?? "";
@@ -36,9 +36,20 @@ export function useNewConversationCheck({
     cwd && selection && !selection.service
       ? savedOfficialReadOnlyTarget(agentId, cwd, check, selection.config)
       : null;
-  const owner = target ? JSON.stringify([program, target]) : "";
-  const live = useRef({ owner, allowed, onOpened });
-  live.current = { owner, allowed, onOpened };
+  const scopeKey = JSON.stringify([
+    agentId,
+    program,
+    cwd,
+    enabled,
+    allowed,
+    check,
+    target,
+  ]);
+  const live = useRef({ key: scopeKey });
+  if (live.current.key !== scopeKey) live.current = { key: scopeKey };
+  const scope = live.current;
+  const captureIntent = useRef(onOpenIntent);
+  captureIntent.current = onOpenIntent;
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -48,20 +59,16 @@ export function useNewConversationCheck({
   }, []);
   const running = useRef(false);
   const [opening, setOpening] = useState(false);
-  const [failedOwner, setFailedOwner] = useState("");
+  const [failedScope, setFailedScope] = useState<typeof scope>();
+  const current = () => mounted.current && live.current === scope;
 
   const open = async () => {
-    if (
-      !target ||
-      !check ||
-      !live.current.allowed ||
-      running.current ||
-      live.current.owner !== owner
-    )
-      return;
+    if (!target || !check || !allowed || running.current || !current()) return;
+    const finish = captureIntent.current();
+    if (!finish) return;
     running.current = true;
     setOpening(true);
-    setFailedOwner("");
+    setFailedScope(undefined);
     try {
       const opened = await threads.open({
         agentId: target.agentId,
@@ -79,15 +86,9 @@ export function useNewConversationCheck({
         receipt?.effort !== target.reasoningEffort
       )
         throw new Error(S.openFailed);
-      if (
-        mounted.current &&
-        live.current.owner === owner &&
-        live.current.allowed
-      )
-        live.current.onOpened(opened.key);
+      if (current() && !finish(opened.key, current)) setFailedScope(scope);
     } catch {
-      if (mounted.current && live.current.owner === owner)
-        setFailedOwner(owner);
+      if (current()) setFailedScope(scope);
     } finally {
       running.current = false;
       if (mounted.current) setOpening(false);
@@ -112,7 +113,7 @@ export function useNewConversationCheck({
     notice:
       check && cwd && !target
         ? S.notReady
-        : owner && failedOwner === owner
+        : failedScope === scope
           ? S.openFailed
           : null,
   };

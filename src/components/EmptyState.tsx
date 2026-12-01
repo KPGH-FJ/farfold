@@ -10,11 +10,14 @@ import { PreservedDrafts } from "./PreservedDrafts";
 import { NewConversationLocationBar } from "./NewConversationLocationBar";
 import { useDraftPreparation } from "./useDraftPreparation";
 import {
+  captureCheckedConversationOpen,
+  draftLocationGuard,
   usePreparedComposerOwner,
   usePreparedComposerPortal,
   useSavedPreparedConversation,
   type DraftPreparationNavigation,
   type PreparedConversationTransition,
+  type StartedConversationNavigation,
 } from "./usePreparedComposerOwner";
 import { useDraftWorkLocation } from "./useDraftWorkLocation";
 import { useDraftSendIntent, type DraftSendIntent } from "./useDraftSendIntent";
@@ -156,7 +159,7 @@ export function EmptyState({
   };
   onGoSettings: DraftPreparationNavigation;
   onManageServices?: () => void;
-  onStarted: (key: string) => void;
+  onStarted: StartedConversationNavigation;
   onProjectChange: (cwd: string | null) => void;
 }) {
   const [folder, setFolder] = useState<string | null>(
@@ -358,31 +361,29 @@ export function EmptyState({
       !preparationBlocked &&
       connectionAllowed &&
       !needsAuthentication &&
+      !picking &&
+      !unsent.sendPending &&
       !unsent.pendingConversation &&
+      !unsent.attachments.some((item) => item.loading) &&
       !!agentId &&
       work.enabled(agentId),
-    onOpened: onStarted,
+    onOpenIntent: () =>
+      captureCheckedConversationOpen(
+        selectionEpoch,
+        () =>
+          locationAllowed() &&
+          !archiveGuard.isBlocked() &&
+          !selectionReviewRef.current &&
+          !readRequired(),
+        onStarted,
+      ),
   });
   const currentPair = useRef(pair);
   currentPair.current = pair;
   const selectionEpoch = useRef(0);
   const locationState = useRef({ draft, unsent, picking });
   locationState.current = { draft, unsent, picking };
-  const locationAllowed = () => {
-    const value = locationState.current;
-    const saved = composerDrafts.read("new");
-    return (
-      mounted.current &&
-      activeRef.current &&
-      !value.picking &&
-      !draftPersistence.snapshot().interactionLocked &&
-      !value.unsent.pendingConversation &&
-      !saved.pendingConversation &&
-      !saved.sendPending &&
-      !value.draft?.submitting &&
-      !value.draft?.running
-    );
-  };
+  const locationAllowed = draftLocationGuard(mounted, activeRef, locationState);
   const { owner: locationOwner, begin: beginWorkLocation } =
     useDraftWorkLocation({
       context: JSON.stringify([

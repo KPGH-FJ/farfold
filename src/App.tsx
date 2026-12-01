@@ -10,7 +10,10 @@ import { openingInquiries } from "./runtime/opening_inquiries";
 import { historyReads } from "./runtime/session_history_admission";
 import { HistoryReadStatus } from "./components/HistoryReadStatus";
 import { REDESIGN as R } from "./runtime/redesign_strings";
-import { browserSurfaceGuard } from "./runtime/browser_surface";
+import {
+  afterBrowserClose,
+  browserSurfaceGuard,
+} from "./runtime/browser_surface";
 import { BrowserSurfaceNotice } from "./components/BrowserSurfaceNotice";
 import { replacesDraftChoice } from "./runtime/draft_choice";
 import { startWorkEvents } from "./runtime/work_policy";
@@ -116,13 +119,6 @@ type OpenRowIntent = {
   focusDestination?: boolean;
   libraryReturn?: LibraryReturnFocus;
 };
-function afterBrowserClose<Args extends unknown[]>(
-  action: (...args: Args) => void,
-) {
-  return (...args: Args) =>
-    browserSurfaceGuard.runLatest(() => action(...args));
-}
-
 export default function App() {
   const [themeMode, setThemeMode, themeStatus] = useThemePreference();
   const agents = useAgents();
@@ -573,10 +569,15 @@ export default function App() {
       setView({ kind: "agents" });
     },
   );
-  const opened = afterBrowserClose((key: string, focusFromSearch = false) => {
-    setThreadKey(key);
-    setView({ kind: "thread", key }, focusFromSearch ? { key } : null);
-  });
+  const opened = afterBrowserClose(
+    (key: string, focusFromSearch = false, beforeNavigate?: () => boolean) => {
+      if (beforeNavigate) {
+        if (currentView.current.kind !== "start" || !beforeNavigate()) return;
+      }
+      setThreadKey(key);
+      setView({ kind: "thread", key }, focusFromSearch ? { key } : null);
+    },
+  );
   const followRecovery = (
     originalKey: string,
     request: number,
