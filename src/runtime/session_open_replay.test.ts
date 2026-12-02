@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { threads } from "./sessions";
 import { STRINGS } from "./strings";
+import { composerDrafts, draftQueues } from "./drafts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -38,15 +39,26 @@ const message = (id: string, text: string) => ({
 });
 
 it("shows a stopped reply only beside its original user message during the owned cold replay", async () => {
+  const agentId = "owned-cold-history";
+  const cwd = "/history-stop";
   const native = "owned-historical-stop";
   const connectionId = "owned-history-connection";
+  const key = `${agentId}:${cwd}:${native}`;
+  const draftKey = `session:${key}`;
+  const uncertain = [
+    { type: "text" as const, text: "Confirm original outcome" },
+  ];
+  const waiting = [{ type: "text" as const, text: "Still waiting" }];
+  const draft = { text: "Independent new draft", attachments: [] };
+  draftQueues.write(key, [uncertain, waiting], 0, true);
+  composerDrafts.update(draftKey, () => draft);
   h.invoke.mockImplementation(async (command, args) => {
     if (command !== "session_open") return [];
     const deliver = args.channel.onmessage;
     deliver({
       kind: "sessionOpening",
       openToken: args.openToken,
-      cwd: "/history-stop",
+      cwd,
       sessionId: native,
       connectionId,
     });
@@ -78,29 +90,37 @@ it("shows a stopped reply only beside its original user message during the owned
     deliver({ kind: "session_history_complete", openToken: args.openToken });
     deliver({ ...stopped, userMessageId: "second" });
     return {
-      cwd: "/history-stop",
+      cwd,
       nativeSessionId: native,
       connectionId,
       resumed: true,
     };
   });
-  const opened = await threads.open({
-    agentId: "owned-cold-history",
-    cwd: "/history-stop",
-    nativeSessionId: native,
-  });
-  expect(
-    opened.items.filter(({ kind }) => kind === "user" || kind === "notice"),
-  ).toMatchObject([
-    { kind: "user", messageId: "first" },
-    { kind: "notice", message: STRINGS.thread.stopped },
-    { kind: "user", messageId: "second" },
-  ]);
-  expect(opened.queuePaused).toBeNull();
-  expect(opened.uncertainPrompt).toBeNull();
-  expect(
-    h.invoke.mock.calls.filter(([command]) => command === "session_prompt"),
-  ).toEqual([]);
+  try {
+    const opened = await threads.open({
+      agentId,
+      cwd,
+      nativeSessionId: native,
+    });
+    expect(
+      opened.items.filter(({ kind }) => kind === "user" || kind === "notice"),
+    ).toMatchObject([
+      { kind: "user", messageId: "first" },
+      { kind: "notice", message: STRINGS.thread.stopped },
+      { kind: "user", messageId: "second" },
+    ]);
+    expect(opened.queued).toEqual([uncertain, waiting]);
+    expect(opened.uncertainPrompt).toBe(opened.queued[0]);
+    expect(opened.queuePaused).toBe("uncertain");
+    expect(opened.historicalOutcomeUnknown).toBe(true);
+    expect(composerDrafts.read(draftKey)).toEqual(draft);
+    expect(
+      h.invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+    ).toEqual([]);
+  } finally {
+    composerDrafts.clear(draftKey);
+    draftQueues.write(key, [], null);
+  }
 });
 
 it.each([false, true])(

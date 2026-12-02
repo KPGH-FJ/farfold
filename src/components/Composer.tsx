@@ -33,7 +33,11 @@ import {
 import { configCheckMessage } from "../runtime/config_check";
 import { toUiNotice, uiError, type UiNotice } from "../runtime/ui_error";
 import { ErrorNotice } from "./ErrorNotice";
-import { ComposerWorkNotice } from "./ComposerWorkNotice";
+import {
+  ComposerWorkNotice,
+  composerPermissionNote,
+  composerHistoricalRequestNote,
+} from "./ComposerWorkNotice";
 import { traceAfterPaint } from "../runtime/performance-trace";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -730,18 +734,11 @@ export function Composer({
       prepareAction();
     else void doSend();
   };
-  const permissionNote =
-    thread?.permissionConfigId && thread.permissionState !== "ready"
-      ? thread.permissionState === "changing"
-        ? C.permissionChanging
-        : thread.permissionState === "unknown"
-          ? C.permissionUnknownNote
-          : C.permissionRequiredNote
-      : null;
   const noteMessage = typeof note === "string" ? note : (note?.message ?? null);
   const noteDetail = note && typeof note === "object" ? note.detail : undefined;
+  const canSendNewDraft = canSend && !willQueue && !queueEditing && !textOnly;
   const notes: [string | null | undefined, boolean, string?][] = [
-    [permissionNote, false],
+    [composerPermissionNote(thread), false],
     [imageNotice, false],
     [audioNotice, false],
     [suppressThreadOpenError ? null : thread?.openError, true],
@@ -764,6 +761,7 @@ export function Composer({
     ],
     [noteMessage, noteAction, noteDetail],
     [firstSendBlocked && !stopPending ? C.stopSendingPaused : null, false],
+    [composerHistoricalRequestNote(thread, canSendNewDraft), false],
   ];
   const [openNote, showAction, openNoteDetail] = notes.find(([text]) =>
     Boolean(text),

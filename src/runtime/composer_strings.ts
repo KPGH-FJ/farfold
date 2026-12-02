@@ -25,6 +25,7 @@ export const COMPOSER_CONTROLS = {
     "尚未收到停止确认，任务可能仍在执行。发送已暂停，草稿与待发消息已保留。",
   executionUnknown: "结果未知",
   stopSendingPaused: "发送已暂停",
+  newSendAfterHistoricalUnknown: "可以发送这条新消息。",
   reasoning: "思考深度",
   thinking: "思考",
   permission: "对话权限",

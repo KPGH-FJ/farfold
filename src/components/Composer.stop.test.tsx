@@ -146,6 +146,46 @@ it.each(["stopped", "work_disabled", "no_result"] as const)(
   },
 );
 
+it("distinguishes an available new send from an unresolved past request", () => {
+  const thread = freshThreadState("cold-unknown", "a", "/fixture", "cold");
+  thread.identity = "established";
+  thread.historicalOutcomeUnknown = true;
+  const key = `session:${thread.key}`;
+  composerDrafts.update(key, () => ({ text: "New draft", attachments: [] }));
+  try {
+    const ready = render(thread);
+    expect(ready.button(STRINGS.composer.sendTitle)?.props.disabled).toBe(
+      false,
+    );
+    expect(ready.html).toContain(C.newSendAfterHistoricalUnknown);
+
+    thread.connectionOutcomeUnknown = true;
+    const blocked = render(thread);
+    expect(blocked.button(STRINGS.composer.sendTitle)?.props.disabled).toBe(
+      true,
+    );
+    expect(blocked.html).not.toContain(C.newSendAfterHistoricalUnknown);
+
+    const waiting = [
+      { type: "text" as const, text: "Previously queued input" },
+    ];
+    thread.connectionOutcomeUnknown = false;
+    thread.queued = [waiting];
+    thread.queuePaused = "stopped";
+    const queued = render(thread);
+    expect(queued.button(C.addQueued)).toBeDefined();
+    expect(queued.html).not.toContain(C.newSendAfterHistoricalUnknown);
+    expect(thread.historicalOutcomeUnknown).toBe(true);
+    expect(thread.queued).toEqual([waiting]);
+    expect(composerDrafts.read(key).text).toBe("New draft");
+    expect(
+      h.invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+    ).toEqual([]);
+  } finally {
+    composerDrafts.clear(key);
+  }
+});
+
 it.each(["queued", "running", "permission"] as const)(
   "preserves the pause and queue label while %s still blocks new input",
   async (blocker) => {

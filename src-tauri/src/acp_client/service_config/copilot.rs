@@ -32,7 +32,7 @@ fn reviewed_api_types(name: Option<&str>, version: Option<&str>) -> &'static [&'
     match version {
         Some("1.0.112" | "1.0.114") => &["chat-completions", "responses", "messages"],
         Some("1.0.115") => &["chat-completions", "responses"],
-        Some("1.0.117") => &["responses"],
+        Some("1.0.117" | "1.0.118") => &["responses"],
         _ => &[],
     }
 }
@@ -132,14 +132,12 @@ pub(in crate::acp_client) fn needs_responses_outcome_check(
     api_type: Option<&str>,
 ) -> bool {
     api_type == Some("responses")
-        && handshake
-            .typed
-            .agent_info
-            .as_ref()
-            .is_some_and(|info| info.name == "Copilot" && info.version == "1.0.117")
+        && handshake.typed.agent_info.as_ref().is_some_and(|info| {
+            info.name == "Copilot" && matches!(info.version.as_str(), "1.0.117" | "1.0.118")
+        })
 }
 
-/// Copilot 1.0.117 emits these diagnostics as assistant text and can then
+/// Copilot 1.0.117 and 1.0.118 emit diagnostics as assistant text and can then
 /// return `end_turn` without a model result. Retain only the live wire shape.
 #[derive(Default)]
 pub(in crate::acp_client) enum ResponsesOutcome {
@@ -178,9 +176,10 @@ impl ResponsesOutcome {
                         ),
                     ) => Self::Retrying,
                     (Self::Retrying, Some(text))
-                        if text.starts_with(
+                        if (text.starts_with(
                             "Error: Failed to get response from the AI model; retried ",
-                        ) && text.contains(" seconds) Last error: ") =>
+                        ) && text.contains(" seconds) Last error: "))
+                            || provider_authentication_diagnostic(text) =>
                     {
                         Self::DiagnosticsOnly
                     }
@@ -196,6 +195,19 @@ impl ResponsesOutcome {
             && response["stopReason"] == "end_turn"
             && response.as_object().is_some_and(|object| object.len() == 1)
     }
+}
+
+fn provider_authentication_diagnostic(text: &str) -> bool {
+    let endpoint = text
+        .strip_prefix("Error: Authentication failed with provider at ")
+        .and_then(|tail| {
+            tail.strip_suffix(
+                " (HTTP 401).\n  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN.",
+            )
+        });
+    endpoint
+        .and_then(|endpoint| reqwest::Url::parse(endpoint).ok())
+        .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
 }
 
 pub(in crate::acp_client) fn require_explicit_model(model: &str) -> Result<(), String> {
@@ -358,14 +370,16 @@ mod tests {
         } else {
             assert!(narrowed.api_types.is_empty());
         }
-        let responses = super::super::capability(&row("1.0.117"));
-        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            assert_eq!(responses.api_types, ["responses"]);
-            assert!(responses.endpoint_rules.is_empty());
-        } else {
-            assert!(responses.api_types.is_empty());
+        for version in ["1.0.117", "1.0.118"] {
+            let responses = super::super::capability(&row(version));
+            if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                assert_eq!(responses.api_types, ["responses"]);
+                assert!(responses.endpoint_rules.is_empty());
+            } else {
+                assert!(responses.api_types.is_empty());
+            }
+            assert!(responses.validated_api_types.is_empty());
         }
-        assert!(responses.validated_api_types.is_empty());
         let mut agent = row("1.0.116");
         assert!(super::super::capability(&agent).api_types.is_empty());
         agent.handshake = None;
@@ -387,9 +401,13 @@ mod tests {
             ("Copilot", "1.0.117", "responses", true),
             ("Copilot", "1.0.117", "chat-completions", false),
             ("Copilot", "1.0.117", "messages", false),
-            ("Copilot", "1.0.118", "responses", false),
+            ("Copilot", "1.0.118", "responses", true),
+            ("Copilot", "1.0.118", "chat-completions", false),
+            ("Copilot", "1.0.118", "messages", false),
+            ("Copilot", "1.0.119", "responses", false),
             ("Other", "1.0.115", "responses", false),
             ("Other", "1.0.117", "responses", false),
+            ("Other", "1.0.118", "responses", false),
         ] {
             let handshake = Handshake::decode(json!({
                 "protocolVersion":1,
@@ -401,7 +419,43 @@ mod tests {
                 is_reviewed
             );
             assert!(verify_runtime(&handshake, None).is_err());
+            assert_eq!(
+                needs_responses_outcome_check(&handshake, Some(api_type)),
+                name == "Copilot"
+                    && matches!(version, "1.0.117" | "1.0.118")
+                    && api_type == "responses"
+            );
         }
+    }
+
+    #[test]
+    fn responses_authentication_diagnostics_are_not_model_success() {
+        let retry = json!({
+            "sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":"Info: Request failed due to a transient API error. Retrying..."}
+        });
+        let terminal = json!({
+            "sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":"Error: Authentication failed with provider at https://fixture.test/prefix/v1 (HTTP 401).\n  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN."}
+        });
+        let complete = json!({"stopReason":"end_turn"});
+
+        let mut outcome = ResponsesOutcome::default();
+        outcome.observe(&retry);
+        outcome.observe(&terminal);
+        assert!(outcome.unconfirmed(&complete));
+        assert!(!outcome.unconfirmed(&json!({"stopReason":"end_turn","usage":{"totalTokens":5}})));
+
+        let mut outcome = ResponsesOutcome::default();
+        outcome.observe(&terminal);
+        assert!(!outcome.unconfirmed(&complete));
+
+        let mut attributed = terminal;
+        attributed["messageId"] = json!("fixture-model-message");
+        let mut outcome = ResponsesOutcome::default();
+        outcome.observe(&retry);
+        outcome.observe(&attributed);
+        assert!(!outcome.unconfirmed(&complete));
     }
 
     #[test]
