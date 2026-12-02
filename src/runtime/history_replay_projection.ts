@@ -15,6 +15,11 @@ import {
   boundedHistoryToolSupplement,
   isOwnedHistoryToolSupplement,
 } from "./history_tool_supplement";
+import {
+  applyHistoryMessageImages,
+  isHistoryMessageImages,
+  prepareHistoryMessageImages,
+} from "./history_message_images";
 
 export type HistoryProjectionPhase = "history" | "following";
 type ProjectionOutcome = "consumed" | "discarded";
@@ -38,6 +43,7 @@ export class HistoryReplayProjection {
   private failure: unknown;
   private supplemented = false;
   private supplementData: unknown;
+  private messageImages: ReturnType<typeof prepareHistoryMessageImages>;
 
   constructor(
     state: ThreadState,
@@ -69,15 +75,20 @@ export class HistoryReplayProjection {
   /** Only the cold-open owner calls this; preview/search retain their scope. */
   supplement(event: unknown): boolean {
     const state = this.owned;
+    if (!state || !this.current() || this.marked || this.failed) return false;
+    if (isHistoryMessageImages(event)) {
+      this.messageImages ??= prepareHistoryMessageImages(
+        state,
+        event,
+        this.token,
+      );
+      return true;
+    }
     if (
-      !state ||
-      !this.current() ||
-      this.marked ||
-      this.failed ||
-      this.supplemented
+      this.supplemented ||
+      !isOwnedHistoryToolSupplement(state, event, this.token)
     )
       return false;
-    if (!isOwnedHistoryToolSupplement(state, event, this.token)) return false;
     // One bounded local result is consumed at the original prefix barrier, so
     // intervening official updates participate in exact text/tool matching.
     this.supplementData = boundedHistoryToolSupplement(event);
@@ -89,7 +100,8 @@ export class HistoryReplayProjection {
     const state = this.owned;
     if (!state || !this.current()) return "discarded";
     // Temporary live receipts never enter even an already-failed raw replay.
-    if (isProgramStatusNotification(event)) return "consumed";
+    if (isProgramStatusNotification(event) || isHistoryMessageImages(event))
+      return "consumed";
     if (this.failed) {
       if (isMessageUsageNotification(event)) return "consumed";
       pushRaw(state, event);
@@ -119,6 +131,9 @@ export class HistoryReplayProjection {
       if (!this.failed && this.supplementData !== undefined)
         applyHistoryToolSupplement(state, this.supplementData, this.token);
       this.supplementData = undefined;
+      if (!this.failed && !state.connectionLost && this.messageImages)
+        applyHistoryMessageImages(state, this.messageImages);
+      this.messageImages = undefined;
       this.readable = hasReadableMessages(state.items);
       this.hasHistoryContent = Boolean(
         state.items.length ||
@@ -185,6 +200,7 @@ export class HistoryReplayProjection {
   clear(): void {
     this.owned = undefined;
     this.supplementData = undefined;
+    this.messageImages = undefined;
     this.failure = undefined;
     this.failed = false;
   }

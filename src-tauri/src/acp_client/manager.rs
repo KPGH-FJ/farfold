@@ -191,6 +191,7 @@ pub struct AcpManager {
     log_dir: PathBuf,
     /// App data dir — home of `pids.json` for process supervision.
     data_dir: PathBuf,
+    resource_dir: Option<PathBuf>,
     /// requestId → responder for pending `session/request_permission` calls
     /// across every connection. Entries are removed when answered or when
     /// their session pump exits.
@@ -234,6 +235,7 @@ impl AcpManager {
             account_admission: Arc::new(AccountAdmission::default()),
             log_dir,
             data_dir,
+            resource_dir: None,
             pending_permissions: PendingPermissions::default(),
             pending_elicitations: PendingElicitations::default(),
             tool_recovery: Arc::new(super::session_tool_recovery::Reviews::default()),
@@ -243,6 +245,11 @@ impl AcpManager {
         };
         manager.spawn_idle_reaper();
         manager
+    }
+
+    pub(crate) fn with_resource_dir(mut self, resource_dir: Option<PathBuf>) -> Self {
+        self.resource_dir = resource_dir;
+        self
     }
 
     /// The sink queues UI events synchronously; it must not call back into this
@@ -609,7 +616,11 @@ impl AcpManager {
             configuration_dialect: Default::default(),
             live_status_enabled,
             tool_media_enabled: super::tool_media::enabled(agent),
-            history_supplement_source: super::history_supplement::Source::capture(agent),
+            history_supplement_source: super::history_supplement::OpeningSource::capture(
+                agent,
+                &self.data_dir,
+                self.resource_dir.as_deref(),
+            ),
             workspace_access: workspace_access.clone(),
             async_tasks_supported: Arc::new(AtomicBool::new(false)),
             opening: None,

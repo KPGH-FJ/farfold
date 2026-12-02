@@ -67,6 +67,7 @@ mod process;
 mod prompt_charge;
 mod prompt_wait;
 pub mod pump;
+mod qoder_history;
 pub(crate) mod recipes;
 mod reported_file_input;
 mod reported_output;

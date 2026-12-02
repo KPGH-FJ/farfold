@@ -1,0 +1,10 @@
+{
+  "name": "farfold-qoder-history-sdk",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.27.1",
+    "@qoder-ai/qoder-agent-sdk": "1.0.61",
+    "zod": "3.25.76"
+  }
+}

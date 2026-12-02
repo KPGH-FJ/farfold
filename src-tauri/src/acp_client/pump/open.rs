@@ -1,4 +1,5 @@
 //! Opening and loading on the existing connection.
+use super::super::history_supplement::{self, OpeningSource, message_images};
 use super::*;
 
 /// Own the local route until opening produces a result that OpenDelivery can
@@ -84,10 +85,26 @@ pub(crate) async fn open_session_on_connection(
     let downstream = events;
     let history_evidence = super::super::history_empty::Evidence::default();
     let observing_history = history_evidence.clone();
+    let image_replay = if purpose == super::super::open_purpose::OpenPurpose::Conversation
+        && preview_token.is_none()
+        && opening_token.is_some()
+        && matches!(ops.history_supplement_source, Some(OpeningSource::Qoder(_)))
+    {
+        native_session_id
+            .clone()
+            .map(message_images::Replay::new)
+            .map(Arc::new)
+    } else {
+        None
+    };
+    let observing_images = image_replay.clone();
     let interested = operation.observer();
     let events: SessionSink = Arc::new(move |value| {
         observing_history.observe(&value);
         if interested.interested() {
+            if let Some(replay) = &observing_images {
+                replay.observe(&value);
+            }
             downstream(value);
         }
     });
@@ -264,22 +281,54 @@ pub(crate) async fn open_session_on_connection(
             pending,
             (&ops, &presentation),
         );
-        let result = prefix
+        let cwd_label = cwd.to_string_lossy();
+        let supplement = prefix
             .while_loading(
                 &session_id,
                 &mut inbox_rx,
                 &events,
                 pending,
                 (&ops, &presentation),
-                super::super::history_supplement::read(
-                    source.clone(),
-                    &config_store,
-                    cwd,
-                    &session_id,
-                    &response,
-                    &operation,
-                    &ops.life,
-                ),
+                async {
+                    match source {
+                        OpeningSource::FastAgent(source) => {
+                            let result = history_supplement::read(
+                                source.clone(),
+                                &config_store,
+                                cwd,
+                                &session_id,
+                                &response,
+                                &operation,
+                                &ops.life,
+                            )
+                            .await;
+                            Some(history_supplement::event(
+                                result,
+                                token,
+                                &ops.connection_id,
+                                &session_id,
+                                &cwd_label,
+                            ))
+                        }
+                        OpeningSource::Qoder(source) => {
+                            let ids = image_replay.as_ref()?.finish();
+                            if ids.is_empty() {
+                                return None;
+                            }
+                            let images = source
+                                .read(&config_store, cwd, &session_id, &ids, &operation, &ops.life)
+                                .await
+                                .ok()?;
+                            message_images::event(
+                                images,
+                                token,
+                                &ops.connection_id,
+                                &session_id,
+                                &cwd_label,
+                            )
+                        }
+                    }
+                },
             )
             .await;
         prefix.drain(
@@ -291,14 +340,9 @@ pub(crate) async fn open_session_on_connection(
         );
         if operation.interested()
             && ops.life.state.load(Ordering::SeqCst) == super::super::lifecycle::READY
+            && let Some(value) = supplement
         {
-            events(super::super::history_supplement::event(
-                result,
-                token,
-                &ops.connection_id,
-                &session_id,
-                &cwd.to_string_lossy(),
-            ));
+            events(value);
         }
     }
 

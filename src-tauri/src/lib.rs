@@ -172,6 +172,7 @@ pub fn run() {
                 logging::default_log_dir(),
                 app_data_dir.clone(),
             )
+            .with_resource_dir(app.path().resource_dir().ok())
             .with_status_sink(std::sync::Arc::new(move |status| {
                 ui_transport::emit_event(&connection_events, "agent:status", status);
             }));

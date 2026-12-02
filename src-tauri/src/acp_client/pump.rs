@@ -123,7 +123,7 @@ pub(crate) struct SessionOps {
     pub(crate) configuration_dialect: super::session_config::Dialect,
     pub(crate) live_status_enabled: bool,
     pub(crate) tool_media_enabled: bool,
-    pub(crate) history_supplement_source: Option<super::history_supplement::Source>,
+    pub(super) history_supplement_source: Option<super::history_supplement::OpeningSource>,
     pub(crate) session_tools: Arc<super::session_tools::Availability>,
     pub(crate) workspace_access: Arc<super::workspace_access::Availability>,
     pub(crate) async_tasks_supported: Arc<AtomicBool>,

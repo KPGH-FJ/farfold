@@ -14,6 +14,20 @@ fn local_approval_and_output_kinds_are_not_notification_discriminators() {
     }
 }
 
+#[test]
+fn qoder_history_image_kind_is_reserved_even_with_an_official_update_field() {
+    let kind = super::super::history_supplement::message_images::KIND;
+    for raw in [
+        json!({"sessionId":"owned","kind":kind}),
+        json!({"sessionId":"owned","kind":kind,"update":{"sessionUpdate":"user_message_chunk"}}),
+    ] {
+        assert_eq!(
+            guard_notification(raw.clone()),
+            json!({"kind":"notification","method":"session/update","params":raw})
+        );
+    }
+}
+
 // Shape of the owned official Mistral 2.25.8 effect captured 2026-11-13.
 // Public synthetic bytes replace the captured image; this is not a codec test.
 fn sample(kind: &str) -> Value {
