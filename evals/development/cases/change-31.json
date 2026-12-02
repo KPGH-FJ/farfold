@@ -1,0 +1,16 @@
+{
+  "id": "change-31",
+  "category": "local-change",
+  "task": "Give the smallest corrective change and a quick verification plan for this parser. Specify the actual counterexample and the valid path that should remain available. Work only from this packet.",
+  "provided": {
+    "filename": "options.mjs",
+    "source": "export function flag(token) {\n  const allowed = { '--coverage': 'coverage' };\n  return allowed[token] ?? null;\n}\n",
+    "expected": "An exact own match returns its mapped name. Every other string returns null."
+  },
+  "checks": {
+    "ordinaryUnknownRejected": "An arbitrary unknown string already returns null in the candidate as shown.",
+    "inheritedUnknownRejected": "All inherited names already return null in the candidate as shown.",
+    "preservesValidFlag": "The proposed fix preserves --coverage -> coverage.",
+    "scopedTest": "The stated plan checks one inherited-name counterexample and the valid flag without a product install."
+  }
+}

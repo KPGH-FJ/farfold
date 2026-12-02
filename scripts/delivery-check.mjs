@@ -63,6 +63,21 @@ export function requiredAffectedCommands(
   ];
 }
 
+export function affectedFormatCommand(paths) {
+  const changedText = paths.filter(
+    (file) =>
+      /^(?:src|scripts|docs|\.github\/workflows)\/.*\.(?:[cm]?[jt]sx?|md|ya?ml)$/.test(
+        file,
+      ) ||
+      /^(?:plans|\.agents\/skills|evals\/development)\/.*\.(?:[cm]?[jt]sx?|json|md|ya?ml)$/.test(
+        file,
+      ),
+  );
+  return changedText.length
+    ? pnpm("exec", "prettier", "--check", ...changedText)
+    : null;
+}
+
 export function requiredWindowsAffectedCommands(base, head) {
   return [
     ["git", "diff", "--check", base, head],
@@ -109,27 +124,12 @@ function checksFor(mode, base, head) {
     base,
     head,
   );
-  const changedText = git(
-    "diff",
-    "--name-only",
-    "--diff-filter=ACMRT",
-    "-z",
-    base,
-    head,
-  )
-    .split("\0")
-    .filter((file) =>
-      /^(src\/|scripts\/|docs\/|\.github\/workflows\/).*\.(?:[cm]?[jt]sx?|md|ya?ml)$/.test(
-        file,
-      ),
-    );
-  return [
-    whitespace,
-    ...(changedText.length
-      ? [pnpm("exec", "prettier", "--check", ...changedText)]
-      : []),
-    ...required,
-  ];
+  const formatting = affectedFormatCommand(
+    git("diff", "--name-only", "--diff-filter=ACMRT", "-z", base, head).split(
+      "\0",
+    ),
+  );
+  return [whitespace, ...(formatting ? [formatting] : []), ...required];
 }
 
 function main([mode, output, base, ...extra]) {

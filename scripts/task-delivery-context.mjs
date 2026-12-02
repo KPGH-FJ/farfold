@@ -1,5 +1,4 @@
-// Entry points for the active Codex slice. Current conclusions and completion
-// conditions come from the task reader, and evidence remains at its source.
+// Legacy source hints remain available while each function moves into its spec.
 const sourcePaths = {
   "ARCH-08": [
     "src/components/AgentAuthSection.tsx",
@@ -17,16 +16,22 @@ const sourcePaths = {
   ],
 };
 
-export function renderDeliveryContext(tasks) {
+export function renderDeliveryContext(tasks, specs = []) {
   const paths = tasks.flatMap(({ id }) =>
     (sourcePaths[id] ?? []).map((path) => `- ${id} → ${path}`),
   );
+  const specPaths = [...new Set(specs)].flatMap(({ path, plan }) => [
+    `- 规格中的源码和观察入口：${path}`,
+    ...(plan ? [`- 执行计划与接续：${plan}`] : []),
+  ]);
   return [
     "",
     "## 开发与验证入口",
     "",
     ...paths,
-    ...(paths.length ? [""] : []),
+    ...specPaths,
+    ...(paths.length || specPaths.length ? [""] : []),
+    ...(specPaths.length ? ["适用方法见 AGENTS.md 的仓库 Skills。", ""] : []),
     "按当前状态链接复核证据原件与未解决条件。工作区会随开发变化，请核对 git status、HEAD 与正式应用身份。",
     "以任务编号查收录证据：corepack pnpm acceptance:index --requirement <ID>；逐家续验可加 --agent <ID> --standard <S1–S8>。",
     "工程检查、正式操作回执、独审及交付见 docs/development-delivery.md。",

@@ -737,6 +737,8 @@ describe("read-only query and command-line contract", () => {
       ["--agent"],
       ["--agent", "--standard", "S5"],
       ["--out", "ignored.json"],
+      ["constructor", "ignored"],
+      ["__proto__", "ignored"],
       ["--agent", agentId, "--agent", agentId],
       ["--validate", "index.json", "--mapping", "mapping.json"],
     ])

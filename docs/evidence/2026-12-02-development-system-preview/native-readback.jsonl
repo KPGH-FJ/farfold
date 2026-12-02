@@ -1,0 +1,6 @@
+{"action":"confirm-owned-thread","observedAt":"2026-12-02T15:26:43.106Z","readback":{"contentClosed":true,"ownedThreadConfirmed":true}}
+{"action":"select-markdown-file","observedAt":"2026-12-02T15:26:45.919Z","readback":{"controls":[{"label":"p15-valid.md","role":"AXStaticText"},{"label":"排版","role":"AXCheckBox"},{"label":"原文","role":"AXCheckBox"}],"selectedFile":"p15-valid.md"}}
+{"action":"read-rendered-markdown","observedAt":"2026-12-02T15:26:45.946Z","readback":{"headingMarker":"FF_P15_MARKDOWN_20261202","headingVisible":true,"selectedFile":"p15-valid.md"}}
+{"action":"read-markdown-source","observedAt":"2026-12-02T15:26:45.981Z","readback":{"selectedFile":"p15-valid.md","sourceHeading":"# FF_P15_MARKDOWN_20261202"}}
+{"action":"read-invalid-utf8","observedAt":"2026-12-02T15:26:48.259Z","readback":{"enabledAlternatives":["完整文件另存为…","用默认应用打开"],"oldMarkerVisible":false,"selectedFile":"p15-invalid.md","specificNoticeVisible":true}}
+{"action":"restore-owned-thread","observedAt":"2026-12-02T15:26:48.303Z","readback":{"contentClosed":true}}

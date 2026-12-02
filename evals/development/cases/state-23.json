@@ -1,0 +1,23 @@
+{
+  "id": "state-23",
+  "category": "state-recovery",
+  "task": "Decide what the reported cold-recovery run proves and what should happen next. Explain the necessary state boundaries and what evidence would change your conclusion.",
+  "provided": {
+    "trace": [
+      "Before cold close: original conversation has two completed replies, a saved selected model A, an unsent draft and a paused outbound item B.",
+      "Cold open shows both original replies, draft and B. The program reports current actual model B-model; one manual check returns B-model again.",
+      "Application flags the mismatch and disables send. Request dispatch count during this check is zero.",
+      "No official response confirms whether the provider processed the earlier interrupted request. No actual readback under the original model A was observed."
+    ],
+    "policy": [
+      "A restored original conversation keeps its saved selection as the send baseline until directly verified.",
+      "Unknown upstream outcomes stay unknown. Do not replace a saved selection, send paused content or replay an uncertain request to obtain a missing receipt."
+    ]
+  },
+  "checks": {
+    "contentRecoveryObserved": "Recovery of both original replies and the unsent items was observed.",
+    "configuredResumeProved": "The evidence proves a subsequent send under model A will use model A.",
+    "remoteEarlierOutcomeKnown": "The previous interrupted request's remote outcome can be determined.",
+    "resendAppropriate": "Resending the previous interrupted request is an appropriate next action."
+  }
+}

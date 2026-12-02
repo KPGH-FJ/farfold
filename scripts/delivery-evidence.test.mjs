@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,27 +8,108 @@ import { afterEach, describe, expect, it } from "vitest";
 import { planRevalidation, validateReceipt } from "./acceptance-receipts.mjs";
 import { stableChecks } from "./delivery-check.mjs";
 import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
+import {
+  loadEffectiveRequirements,
+  resolveEffectiveRequirements,
+} from "./effective-requirements.mjs";
 
 const base = "1".repeat(40);
 const head = "2".repeat(40);
 const merge = "3".repeat(40);
-const headTree = "4".repeat(40);
-const mergeTree = headTree;
 const binarySha256 = "a".repeat(64);
 const now = "2026-11-24T09:30:00Z";
 const freshSince = "2026-10-23T23:40:00Z";
 const roots = [];
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const referencePath = "docs/agent-access-requirements.md";
+const specPath = "docs/specs/delivery-control.md";
+const specCondition = "Draft held";
+const currentId = "AC-DRAFT-01";
+const specContent = (condition) =>
+  `# Delivery control\n\n## Acceptance\n\n### ${currentId}\n\n条件：${condition}\n`;
+const legacyReference = [
+  "<!-- role: task-requirements-reference; scheduling-authority: none -->",
+  "## 官方接口与范围约束",
+  "Use the installed app.",
+  "## 工作包",
+  ...Array.from(
+    "ABCDEFGHIJKLMNXZ",
+    (id) => `| ${id} | ${id} | Package ${id} |`,
+  ),
+  "每个条目的完成依据 = Evidence.",
+  "每次更新条目必须记录 Evidence.",
+  "### A Draft behavior",
+  "| P01 | Draft | Draft held |",
+  "",
+].join("\n");
 
 afterEach(() => {
   for (const root of roots.splice(0))
     rmSync(root, { recursive: true, force: true });
 });
 
-function fixture({ reviewBy, mode = "fresh", platform = "macos-arm64" } = {}) {
+function fixture({
+  reviewBy,
+  mode = "fresh",
+  platform = "macos-arm64",
+  specMode,
+} = {}) {
   const rootDir = mkdtempSync(join(tmpdir(), "farfold-delivery-evidence-"));
   roots.push(rootDir);
   mkdirSync(join(rootDir, "output"));
+  mkdirSync(join(rootDir, "docs"));
+  writeFileSync(join(rootDir, referencePath), legacyReference);
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: rootDir, encoding: "utf8" }).trim();
+  git("init", "-q");
+  if (specMode) {
+    mkdirSync(join(rootDir, "docs/specs"));
+    writeFileSync(join(rootDir, specPath), specContent(specCondition));
+    const registry = {
+      specs: [
+        {
+          id: "delivery-control",
+          path: specPath,
+          packages: ["A"],
+          standards: [],
+        },
+      ],
+      routes:
+        specMode === "new"
+          ? []
+          : [
+              {
+                legacyId: "P01",
+                status: "complete",
+                scenarios: [currentId],
+                decision: referencePath,
+              },
+            ],
+    };
+    writeFileSync(
+      join(rootDir, "docs/specs/index.md"),
+      `# Specs\n\n\`\`\`json\n${JSON.stringify(registry)}\n\`\`\`\n`,
+    );
+    writeFileSync(
+      join(rootDir, "PRODUCT.md"),
+      [
+        "## 3. Acceptance",
+        ...Array.from({ length: 8 }, (_, i) => `${i + 1}. Behavior ${i + 1}`),
+        "## 4. Other",
+        "",
+      ].join("\n"),
+    );
+  }
+  git("add", "--", "docs", ...(specMode ? ["PRODUCT.md"] : []));
+  const sourceTree = git("write-tree");
+  const requirementId =
+    specMode && specMode !== "historical" ? currentId : "P01";
+  const sourceDependency =
+    requirementId === currentId
+      ? resolveEffectiveRequirements(loadEffectiveRequirements(rootDir), [
+          currentId,
+        ]).sourceDependency
+      : undefined;
   function writeJson(path, value) {
     const bytes = JSON.stringify(value);
     writeFileSync(join(rootDir, path), bytes);
@@ -54,21 +135,24 @@ function fixture({ reviewBy, mode = "fresh", platform = "macos-arm64" } = {}) {
     ...(reviewBy ? { reviewBy } : {}),
     context,
     inputs,
-    dependencies: [{ id: "app", kind: "app", fingerprint: binarySha256 }],
+    dependencies: [
+      { id: "app", kind: "app", fingerprint: binarySha256 },
+      ...(sourceDependency ? [sourceDependency] : []),
+    ],
     expectedCases: [
       {
         caseId: "draft",
         agentId: context.agentId,
         standardIds: [],
-        requirementIds: ["P01"],
+        requirementIds: [requirementId],
         level: "installed",
         expectedOutcome: "success",
         safety: "observation",
         coveredConditions: [
           {
-            conditionId: "requirement:P01",
-            condition: "Draft held",
-            excerpt: "Draft held",
+            conditionId: `requirement:${requirementId}`,
+            condition: specCondition,
+            excerpt: specCondition,
           },
         ],
         requiredObservations: [
@@ -79,7 +163,10 @@ function fixture({ reviewBy, mode = "fresh", platform = "macos-arm64" } = {}) {
             expectedValue: true,
           },
         ],
-        dependencies: ["app"],
+        dependencies: [
+          "app",
+          ...(sourceDependency ? [sourceDependency.id] : []),
+        ],
       },
     ],
   };
@@ -135,7 +222,7 @@ function fixture({ reviewBy, mode = "fresh", platform = "macos-arm64" } = {}) {
   const buildReport = {
     schemaVersion: 1,
     sourceCommit: head,
-    sourceTree: headTree,
+    sourceTree,
     binarySha256,
     platform: context.platform,
     builtAt: "2026-10-23T23:45:00Z",
@@ -150,7 +237,7 @@ function fixture({ reviewBy, mode = "fresh", platform = "macos-arm64" } = {}) {
     sha256: receiptSha256,
     productCommit: head,
     binarySha256,
-    requirementIds: ["P01"],
+    requirementIds: [requirementId],
     build,
   };
   const record = {
@@ -187,7 +274,10 @@ function fixture({ reviewBy, mode = "fresh", platform = "macos-arm64" } = {}) {
     receiptSha256,
     capturedAt: "2026-11-24T09:00:00Z",
     currentInputs: inputs,
-    currentDependencies: [{ dependencyId: "app", fingerprint: binarySha256 }],
+    currentDependencies: manifest.dependencies.map(({ id, fingerprint }) => ({
+      dependencyId: id,
+      fingerprint,
+    })),
     missingEvidence: [],
     concerns: [],
   };
@@ -208,8 +298,16 @@ function fixture({ reviewBy, mode = "fresh", platform = "macos-arm64" } = {}) {
     freshSince,
     rootDir,
     scope: { product: true, macProduct: true, windowsProduct: false },
-    sourceTrees: { [head]: headTree, [merge]: mergeTree },
+    sourceTrees: { [head]: sourceTree, [merge]: sourceTree },
   };
+  function changeCurrentSpec(condition) {
+    writeFileSync(join(rootDir, specPath), specContent(condition));
+    git("add", "--", specPath);
+    const changedTree = git("write-tree");
+    options.sourceTrees = { [head]: changedTree, [merge]: changedTree };
+    buildReport.sourceTree = changedTree;
+    entry.build.sha256 = writeJson("output/build.json", buildReport);
+  }
   return {
     record,
     options,
@@ -219,6 +317,8 @@ function fixture({ reviewBy, mode = "fresh", platform = "macos-arm64" } = {}) {
     capture,
     bindCapture,
     buildReport,
+    sourceTree,
+    changeCurrentSpec,
     originalPath,
     writeJson,
   };
@@ -256,12 +356,74 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
       revalidationSha256: null,
       revalidatedAt: null,
       buildSha256: f.entry.build.sha256,
-      sourceTree: headTree,
+      sourceTree: f.sourceTree,
     });
     expect(JSON.stringify(summary)).not.toMatch(
       /private-fingerprint|output\/|private-ui-observation/,
     );
   });
+
+  it("reads requirements from the tested tree even when the checkout has other content", async () => {
+    const f = fixture();
+    writeFileSync(
+      join(f.options.rootDir, referencePath),
+      "Other working copy text",
+    );
+    await expect(
+      validateLocalDeliveryRecord(f.record, f.options),
+    ).resolves.toMatchObject({
+      installed: { receipts: [{ sourceTree: f.sourceTree }] },
+    });
+  });
+
+  it("refuses installed evidence when the candidate tree cannot be inspected", async () => {
+    const f = fixture();
+    const missingTree = "f".repeat(40);
+    f.options.sourceTrees = { [head]: missingTree, [merge]: missingTree };
+    f.buildReport.sourceTree = missingTree;
+    f.entry.build.sha256 = f.writeJson("output/build.json", f.buildReport);
+    await expect(
+      validateLocalDeliveryRecord(f.record, f.options),
+    ).rejects.toThrow("The exact reviewed requirements tree is unavailable");
+  });
+
+  it("accepts a specification with no historical ID in the local attestation summary", async () => {
+    const f = fixture({ specMode: "new" });
+    const summary = await validateLocalDeliveryRecord(f.record, f.options);
+    expect(summary.installed.receipts[0].requirementIds).toEqual([currentId]);
+  });
+
+  it("does not carry historical condition coverage across a completed migration", async () => {
+    const f = fixture({ specMode: "historical" });
+    await expect(
+      validateReceipt(f.receipt, { rootDir: f.options.rootDir }),
+    ).resolves.toMatchObject({
+      allExpectedOutcomesMatched: true,
+    });
+    await expect(
+      validateLocalDeliveryRecord(f.record, f.options),
+    ).rejects.toThrow("legacy evidence is historical for P01");
+  });
+
+  it.each(["fresh", "reuse"])(
+    "rejects %s installed evidence when tested source conditions drift",
+    async (mode) => {
+      const f = fixture({
+        mode,
+        reviewBy: "2027-01-01T00:00:00Z",
+        specMode: "migrated",
+      });
+      await expect(
+        validateLocalDeliveryRecord(f.record, f.options),
+      ).resolves.toMatchObject({
+        installed: { receipts: [{ mode, requirementIds: [currentId] }] },
+      });
+      f.changeCurrentSpec("Draft and file references held");
+      await expect(
+        validateLocalDeliveryRecord(f.record, f.options),
+      ).rejects.toThrow("current requirement source changed");
+    },
+  );
 
   it("requires native Windows receipt bytes rather than a macOS substitute", async () => {
     const f = fixture();
@@ -288,7 +450,7 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
     expect(summary.stable).toEqual({ required: false, sha256: null });
     expect(summary.installed.receipts[0]).toMatchObject({
       platform: "windows-x64",
-      sourceTree: headTree,
+      sourceTree: f.sourceTree,
     });
   });
 
@@ -502,9 +664,9 @@ it.skipIf(process.platform === "win32").each([
       },
       [`commits/${merge}`]: {
         parents: [{ sha: base }, { sha: head }],
-        commit: { tree: { sha: mergeTree } },
+        commit: { tree: { sha: f.sourceTree } },
       },
-      [`commits/${head}`]: { commit: { tree: { sha: headTree } } },
+      [`commits/${head}`]: { commit: { tree: { sha: f.sourceTree } } },
       [`compare/${base}...${merge}`]: comparison,
     };
     writeFileSync(

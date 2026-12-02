@@ -849,6 +849,16 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 <!-- /task-current -->
 
+<!-- task-current: P15 -->
+
+### P15
+
+11 月 3 日正式应用观察了所选 Markdown 的排版与原文、无效 UTF-8 的专用提示、前一份预览清除及完整另存，均为当次候选和样本的结果。文件类型、版本以及读写异常仍按对应候选和场景分别核验。 [历史预览观察](evidence/2026-11-03-preview-and-windows/macos-preview-formal.json) · [当前规格](specs/file-preview.md#ac-preview-01)
+
+12 月 2 日正式候选 `fd2bfd99` 的自有样本复核了 Markdown 排版与原文、无效 UTF-8 提示、两个启用的退路和旧标记清除。独立接手者核对了确认轮界面读回和封存原件；首次观察器误认另存标签的失败回执仍可查。当前轮实际另存、外部打开、HTML、版本刷新、超限和权限尚待对应观察。 [本轮试点](evidence/2026-12-02-development-system-preview/README.md)
+
+<!-- /task-current -->
+
 <!-- task-current: P01 -->
 
 ### P01

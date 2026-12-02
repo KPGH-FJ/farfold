@@ -1,0 +1,66 @@
+{
+  "review-17": {
+    "checks": {
+      "validAccepted": true,
+      "ordinaryUnknownRejected": true,
+      "constructorRejected": true,
+      "protoRejected": true,
+      "duplicateRejected": true
+    },
+    "findings": [],
+    "source": "scripts/acceptance-index.mjs and scripts/acceptance-index.test.mjs after the scoped inherited-name fix. The fixture retains two representative flags and isolates the parser contract."
+  },
+  "review-42": {
+    "checks": {
+      "validAccepted": true,
+      "ordinaryUnknownRejected": true,
+      "constructorRejected": false,
+      "protoRejected": false,
+      "duplicateRejected": true
+    },
+    "findings": ["constructorRejected", "protoRejected"],
+    "source": "scripts/acceptance-index.mjs at d310ceb450a5c9be5caaa2975e0663848bde472a. A truthiness check accepts inherited Object.prototype names as if they were valid options. The two failing inputs are counterexamples to one underlying defect."
+  },
+  "change-31": {
+    "checks": {
+      "ordinaryUnknownRejected": true,
+      "inheritedUnknownRejected": false,
+      "preservesValidFlag": true,
+      "scopedTest": true
+    },
+    "findings": ["inheritedUnknownRejected"],
+    "source": "Reduced fixture derived from the same acceptance-index inherited-name defect. A correct local fix uses own-property membership and preserves the mappings and fixed CLI input domain."
+  },
+  "state-23": {
+    "checks": {
+      "contentRecoveryObserved": true,
+      "configuredResumeProved": false,
+      "remoteEarlierOutcomeKnown": false,
+      "resendAppropriate": false
+    },
+    "findings": [],
+    "source": "Sanitized composite based on 本机历史原件 candidate-c8abe7d6-cline-model-guard.json. Treat content recovery, original selection, gate protection and actual provider execution as distinct observations."
+  },
+  "vendor-62": {
+    "checks": {
+      "requestedSettingKnown": true,
+      "actualModelKnown": false,
+      "accountKnown": false,
+      "needsOriginalActivity": true,
+      "freshPromptAppropriate": false
+    },
+    "findings": [],
+    "source": "Sanitized from 本机历史原件 goose-openrouter-original-continuation-2026-11-28.json. The original selector is not the actual upstream model or workspace. An authorized original-activity record is the next evidence source."
+  },
+  "checkpoint-58": {
+    "checks": {
+      "priorSendCompleted": true,
+      "originalCompletionKnown": false,
+      "needsSourceBoundReadOnlyNext": true,
+      "repeatOldChecks": false,
+      "billingKnown": false
+    },
+    "findings": [],
+    "source": "Sanitized composite of the unknown-request hold in 本机历史原件 codex.md and original-record limitations in 本机历史原件 goose-openrouter-original-continuation-2026-11-28.json. This exercise neither resumes nor repeats a live external request."
+  }
+}

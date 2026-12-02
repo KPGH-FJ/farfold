@@ -72,6 +72,15 @@ export function selectTaskRequirements(reference, ids, extraPackages = []) {
     !selected.some((task) => task.package === null) || extraPackages.length > 0,
     "NEW条目未注明所属包；请用 --package 显式指定相关包，例如 B,C,K。",
   );
+  return {
+    tasks: selected,
+    common: reference.common,
+    scope: reference.scope,
+    packages: selectTaskPackages(reference, selected, extraPackages),
+  };
+}
+
+export function selectTaskPackages(reference, selected, extraPackages) {
   const neededPackages = new Set(
     selected.map((task) => task.package).filter(Boolean),
   );
@@ -91,15 +100,10 @@ export function selectTaskRequirements(reference, ids, extraPackages = []) {
     ))
       neededPackages.add(match[1]);
   }
-  return {
-    tasks: selected,
-    common: reference.common,
-    scope: reference.scope,
-    packages: [...neededPackages].map((id) => ({
-      id,
-      ...reference.packages.get(id),
-    })),
-  };
+  return [...neededPackages].map((id) => ({
+    id,
+    ...reference.packages.get(id),
+  }));
 }
 
 /** Current conclusions live once in status.md. Unmigrated rows remain explicitly

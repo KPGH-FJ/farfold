@@ -1,0 +1,44 @@
+{
+  "taskId": "DEV-01",
+  "attemptId": "ffd59a8c-b60a-448c-b05c-5c5b31a1dbba",
+  "runId": "ad165d30-f93a-49e8-86ad-a288f7d42c67",
+  "source": {
+    "commit": "d310ceb450a5c9be5caaa2975e0663848bde472a",
+    "sha256": "516ef7e6959cf8f9209b98316bab04b1338987ee679fb5f05abd49e691f8ee1b",
+    "receiptSha256": "05517887e0289607396ef5c689b09d31c53c98de7018f6d38cd567a8ccb34c29",
+    "environment": {
+      "platform": "darwin",
+      "arch": "arm64",
+      "node": "v22.22.3",
+      "kernel": "27.0.0"
+    }
+  },
+  "startedAt": "2026-12-02T15:33:49.166Z",
+  "workerStartedAt": "2026-12-02T15:33:58.301Z",
+  "event": "verification-finished",
+  "eventFinishedAt": "2026-12-02T15:34:03.379Z",
+  "settledAt": "2026-12-02T15:34:03.469Z",
+  "status": "completed",
+  "reportSha256": "b314f35c34c93aa9b73d9fa0d6f1e7eeb94860ee55effdf3d5239972195c59fc",
+  "recordedChecks": [
+    {
+      "name": "task requirements",
+      "status": "passed"
+    },
+    {
+      "name": "repository documentation",
+      "status": "passed"
+    },
+    {
+      "name": "selected script tests",
+      "status": "passed",
+      "passed": 91
+    },
+    {
+      "name": "P15 installed observation receipt",
+      "status": "passed",
+      "passedCases": 1
+    }
+  ],
+  "acceptanceVerified": false
+}

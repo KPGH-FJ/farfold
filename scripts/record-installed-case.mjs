@@ -2,15 +2,17 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   canonicalJson,
   publicReceiptSummary,
   sealReceipt,
 } from "./acceptance-receipts.mjs";
 import {
-  parseTaskReference,
-  taskReferencePath,
-} from "./agent-task-reference.mjs";
+  assertCurrentRequirementCoverage,
+  loadEffectiveRequirements,
+  resolveEffectiveRequirements,
+} from "./effective-requirements.mjs";
 import { observeInstalledApp } from "./observe-installed-app.mjs";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -30,7 +32,51 @@ function inputs(snapshot) {
   return { installation: sha256(canonicalJson(identity)) };
 }
 
-async function begin(dir, specFile) {
+export function selectInstalledConditions(spec, effective) {
+  const coveredConditions = spec.conditions.map(({ id, excerpt }) => {
+    assert.ok(
+      typeof excerpt === "string" && excerpt,
+      "Enter a condition excerpt.",
+    );
+    const legacy = effective.reference.tasks.get(id);
+    const conditions =
+      legacy && !effective.routes.has(id)
+        ? [{ conditionId: `requirement:${id}`, condition: legacy.completion }]
+        : resolveEffectiveRequirements(effective, [id]).conditions;
+    const matches = conditions.filter(
+      ({ conditionId, condition }) =>
+        conditionId.startsWith("requirement:") && condition.includes(excerpt),
+    );
+    assert.equal(
+      matches.length,
+      1,
+      `Excerpt must identify one current condition for ${id}.`,
+    );
+    const { conditionId, condition } = matches[0];
+    return { conditionId, condition, excerpt };
+  });
+  const requirementIds = [
+    ...new Set(
+      coveredConditions.map(({ conditionId }) =>
+        conditionId.slice("requirement:".length),
+      ),
+    ),
+  ];
+  const usesSpec = requirementIds.some((id) => effective.scenarios.has(id));
+  assert.ok(
+    !usesSpec || !requirementIds.some((id) => id.startsWith("NEW-")),
+    "Use separate cases for current spec conditions and unmigrated NEW conditions with distinct package requirements.",
+  );
+  return {
+    coveredConditions,
+    requirementIds,
+    sourceDependency: usesSpec
+      ? resolveEffectiveRequirements(effective, requirementIds).sourceDependency
+      : undefined,
+  };
+}
+
+export async function beginInstalledCase(dir, specFile) {
   const spec = await json(specFile);
   const before = await observeInstalledApp(spec.threadSha256);
   assert.equal(
@@ -68,15 +114,8 @@ async function begin(dir, specFile) {
       Object.keys(spec.observations).length,
     "Specify expected UI observations.",
   );
-  const task = parseTaskReference(await readFile(taskReferencePath, "utf8"));
-  const coveredConditions = spec.conditions.map(({ id, excerpt }) => {
-    const condition = task.tasks.get(id)?.completion;
-    assert.ok(
-      typeof excerpt === "string" && excerpt && condition?.includes(excerpt),
-      `Excerpt missing from requirement ${id}.`,
-    );
-    return { conditionId: `requirement:${id}`, condition, excerpt };
-  });
+  const { coveredConditions, requirementIds, sourceDependency } =
+    selectInstalledConditions(spec, loadEffectiveRequirements(process.cwd()));
   const requiredObservations = Object.entries(spec.observations).map(
     ([observationId, expectedValue]) => {
       assert.ok(
@@ -117,13 +156,14 @@ async function begin(dir, specFile) {
             },
           ]
         : []),
+      ...(sourceDependency ? [sourceDependency] : []),
     ],
     expectedCases: [
       {
         caseId: spec.caseId,
         agentId: spec.agentId,
         standardIds: [],
-        requirementIds: [...new Set(spec.conditions.map(({ id }) => id))],
+        requirementIds,
         level,
         expectedOutcome: "success",
         safety: "observation",
@@ -134,6 +174,7 @@ async function begin(dir, specFile) {
           "observed-platform",
           "observed-agent",
           ...(before.rollout ? ["owned-rollout"] : []),
+          ...(sourceDependency ? [sourceDependency.id] : []),
         ],
       },
     ],
@@ -148,7 +189,7 @@ async function begin(dir, specFile) {
   };
 }
 
-async function finish(dir, uiFile) {
+export async function finishInstalledCase(dir, uiFile) {
   const before = await json(path.join(dir, "before.json"));
   const manifestPath = path.join(dir, "manifest.json");
   const manifest = await json(manifestPath);
@@ -194,6 +235,11 @@ async function finish(dir, uiFile) {
   assert.ok(
     stable,
     "App, process, environment, or owned rollout changed. Retain these observations and recapture against stable inputs.",
+  );
+  assertCurrentRequirementCoverage(
+    loadEffectiveRequirements(process.cwd()),
+    expected,
+    manifest,
   );
 
   const evidence = await Promise.all(
@@ -244,7 +290,7 @@ async function finish(dir, uiFile) {
   return publicReceiptSummary(report);
 }
 
-try {
+async function main() {
   const [mode, dir, input, ...extra] = process.argv.slice(2);
   assert.ok(
     ["begin", "finish"].includes(mode) &&
@@ -262,15 +308,25 @@ try {
   );
   assert.ok((await lstat(parent)).isDirectory());
   const report =
-    mode === "begin" ? await begin(dir, input) : await finish(dir, input);
+    mode === "begin"
+      ? await beginInstalledCase(dir, input)
+      : await finishInstalledCase(dir, input);
   console.log(jsonText(report).trimEnd());
-} catch (error) {
-  console.error(
-    error instanceof SyntaxError
-      ? "Invalid evidence JSON."
-      : error.code && error.code !== "ERR_ASSERTION"
-        ? "Could not safely record local evidence."
-        : error.message,
-  );
-  process.exitCode = 1;
 }
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+)
+  try {
+    await main();
+  } catch (error) {
+    console.error(
+      error instanceof SyntaxError
+        ? "Invalid evidence JSON."
+        : error.code && error.code !== "ERR_ASSERTION"
+          ? "Could not safely record local evidence."
+          : error.message,
+    );
+    process.exitCode = 1;
+  }

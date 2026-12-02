@@ -54,9 +54,9 @@ This repository is the only writable checkout for Farfold.
 ## Read Order
 
 1. `AGENTS.md` (this file)
-2. `PRODUCT.md` — 唯一产品契约；首次了解产品范围时阅读，后续按任务补读受影响的产品边界、页面、术语和接入标准
-3. `docs/status.md` + `plans/agent-access.md` — 日常续接默认入口：当前事实、已知问题及唯一短执行安排
-4. `docs/agent-access-requirements.md` — 单一任务要求与进度参考；按活动计划本批ID读取对应条目、所属工作包和共用完成依据。`corepack pnpm docs:task P39` 读取已归并条目在状态页的唯一最新结论，其他条目标明为参考进度，包依赖和普遍条件一并输出；与状态页互核后按链接查原件。NEW条目须显式指定相关包，例如 `corepack pnpm docs:task NEW-24 --package B,C,K`。错误ID失败，不回退打印全表
+2. [PRODUCT.md](PRODUCT.md) 管全局产品边界；[功能规格](docs/specs/index.md) 管已迁移功能的当前行为和场景。发现实际冲突时报告并暂停受影响的行为结论。
+3. [当前事实](docs/status.md)与[唯一全局优先级入口](plans/agent-access.md)。复杂任务从全局入口进入 `plans/active/` 的局部实施计划。
+4. 按本批 ID 运行 `corepack pnpm docs:task DEV-01` 或 `corepack pnpm docs:task P39`。未迁移的 NEW 条目须指定相关包，如 `corepack pnpm docs:task NEW-24 --package B,C,K`。互核状态后查原件。
 5. `docs/architecture.md` + task-relevant source — 按涉及模块读取；实际行为以当前源码及对应验证为准，不以计划或参考进度代替
 6. `.design/2026-09-26-agent-access-redesign/workbench/README.md` — 涉及交互时读取唯一原型说明及相关规则。用户已于 2026-09-27 授权基于当前原型先做技术验证，再完整增量落地；2026-09-28 授权删除旧原型及历史设计报告。原型示例不代表真实接入能力
 
@@ -71,6 +71,12 @@ This repository is the only writable checkout for Farfold.
 2026-10-03 16:11 UTC 用户曾授权共享网页阶段0与独立文件交付底座；该阶段原文已归档，当前执行范围与顺序以活动计划为准。新增交互按2026-10-06授权由开发方自查自纠，不再等待旧评审步骤；29项八项接入标准保持。首次读取相关入口后，仅重读与当前变更有关的段落；历史计划、历史验收和已完成的模型切换不作为反复阅读或重新执行的要求。用户已撤销整组六条旅程验收门槛，不移到“最终验收”或其他阶段自动恢复；未来只有用户新的明确指令才可增加。当前不要求另一台电脑或另一 Mac 的安装验证。
 
 本轮原型仍为体验参考，不代表真实能力；先补通用设施、再对齐配置并自查交互。真实测试按2026-10-09授权随可验收增量执行，缺少的具体条件单列。
+
+## 仓库 Skills
+
+- 行为明确或规格已定的实现使用 [implement-feature](.agents/skills/implement-feature/SKILL.md)。
+- 第三方官方行为、权限或恢复边界未知时使用 [investigate-integration](.agents/skills/investigate-integration/SKILL.md)。
+- 需核工程结果或实际产品行为时使用 [verify-feature](.agents/skills/verify-feature/SKILL.md)。
 
 ## Product Boundary
 
@@ -116,7 +122,7 @@ This repository is the only writable checkout for Farfold.
 
 ## Development Rules
 
-- 沿唯一活动计划推进 macOS arm64 共用能力和 Windows 修复，平台顺序以计划当前接续为准；每次具体展开一组依赖闭合的用户结果，写明原条件、必要输入和剩余部分，不另建任务卡、审批或第二队列。旧阶段编号不作为续接指令。
+- 沿全局优先级推进 macOS arm64 共用能力和 Windows 修复，复杂事项从全局入口进入任务计划；每次具体展开一组依赖闭合的用户结果，写明原条件、必要输入和剩余部分，不另建任务卡、审批或第二队列。旧阶段编号不作为续接指令。
 - 在已授权范围内连续调查、实现、验证和修复；小提交、单项通过和进度简报是检查点，不自动停止。缺条件仅阻塞对应项，输入未变不重复探测；到较大阶段集中审阅。
 - 小增量执行受影响检查，高风险官方接口、平台与性能假设及已知失败组合前移核验；功能批稳定后集中完整工程检查、独立复核和相应平台验证。确需更新且条件具备时更新唯一正式应用并实测该批；纯文档、测试及Windows专属变化不机械触发Mac重装，失败或相关变化仍按影响补测。
 - 逐家证据与资源观察随受影响能力补入，当前首发名单各八项仍逐项留证；不因每次改动机械横扫全名单或重跑无关长期负载。原条件和必要验证不减。

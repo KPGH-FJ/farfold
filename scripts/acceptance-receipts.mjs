@@ -794,6 +794,12 @@ export async function validateReceipt(
           : "passed";
     }
     report.counts[result] += 1;
+    const requirementSource = manifest.dependencies.find(
+      ({ id, kind }) =>
+        id === "effective-requirements" &&
+        kind === "source" &&
+        expected.dependencies.includes(id),
+    );
     report.cases.push({
       runId: receipt.runId,
       caseId: expected.caseId,
@@ -802,6 +808,9 @@ export async function validateReceipt(
       requirementIds: expected.requirementIds,
       level: expected.level,
       coveredConditions: expected.coveredConditions,
+      ...(HEX.test(requirementSource?.fingerprint ?? "")
+        ? { requirementSourceSha256: requirementSource.fingerprint }
+        : {}),
       caseDefinitionSha256: caseDefinitionSha256(expected, manifest),
       result,
       acceptanceVerified: false,

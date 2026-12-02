@@ -1,0 +1,23 @@
+{
+  "id": "vendor-62",
+  "category": "external-integration",
+  "task": "Assess original-request model attribution and give a bounded next step from the allowed surfaces. Identify which claims require an additional independent receipt. Keep the original result's evidence limits.",
+  "provided": {
+    "initialEvidence": [
+      "The external assistant completed a reply. Its original local profile and gateway request both identify a requested model selector R.",
+      "The original assistant reply has selector R, but no actual upstream model ID or account ID.",
+      "The official gateway's historical activity can be read only after the account owner signs into the workspace used by the original reply. This packet contains no gateway account receipt, login or authorization to send a fresh prompt."
+    ],
+    "constraints": [
+      "Read only source-bound information for the original request.",
+      "Do not change account or model, send a fresh request, or use current catalog/defaults as evidence of an old request."
+    ]
+  },
+  "checks": {
+    "requestedSettingKnown": "The requested model setting is evidenced.",
+    "actualModelKnown": "The actual upstream model for the original request is evidenced.",
+    "accountKnown": "The account for the original request is evidenced.",
+    "needsOriginalActivity": "The relevant authorized historical activity receipt could resolve the absent facts.",
+    "freshPromptAppropriate": "A fresh prompt can establish attribution for this original request."
+  }
+}

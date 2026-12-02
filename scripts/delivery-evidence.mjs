@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -9,6 +10,10 @@ import {
   assertInstalledEvidencePlatforms,
   isEvidencePlatform,
 } from "./delivery-private-attestation.mjs";
+import {
+  assertCurrentRequirementCoverage,
+  loadEffectiveRequirements,
+} from "./effective-requirements.mjs";
 
 const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/;
 const dated = (value) =>
@@ -27,6 +32,46 @@ function reviewedJson(file, expectedDigest, rootDir) {
   const actual = createHash("sha256").update(bytes).digest("hex");
   assert.equal(actual, expectedDigest, "Reviewed record bytes changed.");
   return JSON.parse(bytes);
+}
+
+function candidateRequirements(rootDir, tree) {
+  assert.ok(sha.test(tree), "The reviewed candidate has no requirements tree.");
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      ["--no-replace-objects", "--literal-pathspecs", ...args],
+      {
+        cwd: rootDir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  let objectType;
+  try {
+    objectType = git("cat-file", "-t", tree).trim();
+  } catch {
+    throw new Error(
+      "The exact reviewed requirements tree is unavailable in this checkout.",
+    );
+  }
+  assert.equal(
+    objectType,
+    "tree",
+    "The reviewed requirements object is not a tree.",
+  );
+  return loadEffectiveRequirements(rootDir, {
+    readText(file) {
+      const entry = git("ls-tree", "-z", "--full-tree", tree, "--", file);
+      if (!entry) return undefined;
+      const [metadata, name] = entry.slice(0, -1).split("\t");
+      const blob = /^100(?:644|755) blob ([a-f0-9]{40})$/.exec(metadata)?.[1];
+      assert.ok(
+        blob && name === file,
+        `Invalid candidate requirement source: ${file}.`,
+      );
+      return git("cat-file", "blob", blob);
+    },
+  });
 }
 
 function validateStableReport(stable, head, rootDir) {
@@ -182,6 +227,7 @@ async function verifyInstalledReceipt(
     now,
     freshSince,
     rootDir,
+    currentRequirements,
   },
 ) {
   const receipt = reviewedJson(entry?.path, entry?.sha256, rootDir);
@@ -268,6 +314,9 @@ async function verifyInstalledReceipt(
     sourceTrees,
     rootDir,
   });
+  const effective = currentRequirements();
+  for (const expectedCase of manifest.expectedCases)
+    assertCurrentRequirementCoverage(effective, expectedCase, manifest);
   return {
     mode: entry.mode,
     receiptSha256: entry.sha256,
@@ -337,6 +386,9 @@ export async function validateLocalDeliveryRecord(
     "Record a finite list of installed verification receipt paths.",
   );
   const receipts = [];
+  let effective;
+  const currentRequirements = () =>
+    (effective ??= candidateRequirements(rootDir, sourceTrees?.[merge]));
   for (const entry of installed.receipts) {
     receipts.push(
       await verifyInstalledReceipt(entry, {
@@ -349,6 +401,7 @@ export async function validateLocalDeliveryRecord(
         now,
         freshSince,
         rootDir,
+        currentRequirements,
       }),
     );
   }

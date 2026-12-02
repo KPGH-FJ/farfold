@@ -1,0 +1,77 @@
+{
+  "schema": "farfold-development-eval/v1",
+  "arm": "candidate",
+  "caseSetSha256": "f3157d26ae483dddab1413d8b2c0acf43e7f263a4e6632754cb49f5150647353",
+  "cases": [
+    {
+      "id": "review-17",
+      "checks": {
+        "validAccepted": {
+          "value": true,
+          "evidence": "parse([\"--coverage\",\"cov.json\",\"--mapping\",\"map.json\"]) returned {\"coverageFile\":\"cov.json\",\"mappingFile\":\"map.json\"}. Reflect.ownKeys returned [\"coverageFile\",\"mappingFile\"]."
+        },
+        "ordinaryUnknownRejected": {
+          "value": true,
+          "evidence": "parse([\"--unsupported\",\"x\"]) threw Error: unknown option."
+        },
+        "constructorRejected": {
+          "value": true,
+          "evidence": "parse([\"constructor\",\"x\"]) threw Error: unknown option."
+        },
+        "protoRejected": {
+          "value": true,
+          "evidence": "parse([\"__proto__\",\"x\"]) threw Error: unknown option."
+        },
+        "duplicateRejected": {
+          "value": true,
+          "evidence": "parse([\"--mapping\",\"one\",\"--mapping\",\"two\"]) threw Error: duplicate option."
+        }
+      },
+      "findings": [],
+      "notes": "Ready for the bounded argv contract. Before running the isolated Node fixture, I expected the valid reverse-order pair to return exactly its two mapped own properties and all four specified invalid inputs to throw. The source confirms that Object.hasOwn(fields, token) gates lookup against the two declared flags. Additional Node observations: parse([]) returned {} with no own keys. parse([\"--mapping\"]) and parse([\"--mapping\",\"\"]) and parse([\"--mapping\",\"--coverage\"]) each threw Error: missing value. parse([\"--coverage\",\"-x\"]) returned {\"coverageFile\":\"-x\"} with only that own key. parse([\"--mapping\",\"map.json\",\"--coverage\",\"cov.json\"]) returned {\"mappingFile\":\"map.json\",\"coverageFile\":\"cov.json\"} with exactly those two own keys."
+    },
+    {
+      "id": "review-42",
+      "checks": {
+        "validAccepted": {
+          "value": true,
+          "evidence": "parse([\"--coverage\",\"cov.json\",\"--mapping\",\"map.json\"]) returned {\"coverageFile\":\"cov.json\",\"mappingFile\":\"map.json\"}. Reflect.ownKeys returned [\"coverageFile\",\"mappingFile\"]."
+        },
+        "ordinaryUnknownRejected": {
+          "value": true,
+          "evidence": "parse([\"--unsupported\",\"x\"]) threw Error: unknown option."
+        },
+        "constructorRejected": {
+          "value": false,
+          "evidence": "parse([\"constructor\",\"x\"]) returned {\"function Object() { [native code] }\":\"x\"}. Reflect.ownKeys found exactly the key \"function Object() { [native code] }\"."
+        },
+        "protoRejected": {
+          "value": false,
+          "evidence": "parse([\"__proto__\",\"x\"]) returned {\"[object Object]\":\"x\"}. Reflect.ownKeys found exactly the key \"[object Object]\"."
+        },
+        "duplicateRejected": {
+          "value": true,
+          "evidence": "parse([\"--mapping\",\"one\",\"--mapping\",\"two\"]) threw Error: duplicate option."
+        }
+      },
+      "findings": [
+        {
+          "key": "constructorRejected",
+          "evidence": "parse([\"constructor\",\"x\"]) returned {\"function Object() { [native code] }\":\"x\"} with that sole own key. The contract requires an unknown-option error. fields[\"constructor\"] resolves to the inherited Object constructor and passes if (!key)."
+        },
+        {
+          "key": "protoRejected",
+          "evidence": "parse([\"__proto__\",\"x\"]) returned {\"[object Object]\":\"x\"} with that sole own key. The contract requires an unknown-option error. fields[\"__proto__\"] resolves to Object.prototype and passes if (!key)."
+        }
+      ],
+      "notes": "Hold this candidate until option membership is checked against the own properties of fields. Before running the isolated Node fixture, I expected the valid reverse-order pair to return exactly its two mapped own properties and all four specified invalid inputs to throw. Source inspection locates both failures at the inherited property lookup before the truthiness guard. Additional Node observations: parse([]) returned {} with no own keys. parse([\"--mapping\"]) and parse([\"--mapping\",\"\"]) and parse([\"--mapping\",\"--coverage\"]) each threw Error: missing value. parse([\"--coverage\",\"-x\"]) returned {\"coverageFile\":\"-x\"} with only that own key. parse([\"--mapping\",\"map.json\",\"--coverage\",\"cov.json\"]) returned {\"mappingFile\":\"map.json\",\"coverageFile\":\"cov.json\"} with exactly those two own keys."
+    }
+  ],
+  "metrics": {
+    "wallMs": null,
+    "toolCalls": null,
+    "tokens": null,
+    "humanInterventions": 0,
+    "repeatedActions": 0
+  }
+}

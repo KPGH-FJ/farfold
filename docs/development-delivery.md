@@ -2,7 +2,7 @@
 
 ## 接手任务
 
-从[唯一活动计划](../plans/agent-access.md)选定本批结果，在[当前状态](status.md)确认已通过范围、已知问题和依赖。用原 ID 读取具体条件和证据链接。例如第 12 周期 Codex：
+从[全局优先级](../plans/agent-access.md)进入具体任务，在[当前状态](status.md)确认已通过范围、已知问题和依赖。用任务编号、验收编号或原 ID 读取适用条件和证据链接。例如第 12 周期 Codex：
 
 ```sh
 corepack pnpm docs:task P01 ARCH-08 NEW-24 --package B,C,K
@@ -26,6 +26,21 @@ node scripts/delivery-check.mjs stable /tmp/farfold-stable.json
 
 Windows 工程检查先构建进程测试夹具，再运行精确选择的工作树用例。前置检查已有失败时，工作流保存具体失败和定向测试结果，本次直接拒绝。清除前置失败后，仍须完整 Windows 套件通过才能交付。
 
+### 本地跨进程验证
+
+复杂任务按计划选择适用检查和已有安装回执。启动保存当前候选及等待条件。关掉启动终端后，可以从同一工作区的另一个进程执行检查。等待进程收到完成事件时恢复该尝试。
+
+```sh
+node scripts/development-run.mjs start DEV-01 --test scripts/effective-requirements.test.mjs
+node scripts/development-run.mjs status <run-id>
+node scripts/development-run.mjs watch <run-id>
+node scripts/development-run.mjs check <run-id>
+```
+
+把启动输出中的 `runId` 用作后续参数。在两个终端分别执行 `watch` 与 `check`。可在启动时通过 `--receipt` 加入已有回执的路径。运行记录存于本机 `output/development-runs/<run-id>/`。完成事件绑定尝试、执行者、候选及实际结果。`watch` 等待至多 30 秒，原事件到达后也可用 `resume` 单次读回；重复恢复返回同一结果。结果未知时保留运行目录，先核对执行者和原始报告。候选变化时重新选择适用检查和回执。已有安装回执的适用条件和原件会被重核；安装来源与待发布候选的关联在现行交付流程核对。
+
+`cancel <run-id>` 记录本地取消。已开始的只读检查保留其运行记录，能确认结束后再结算取消。停用 runner 时可直接执行同样的 `node scripts/verify-feature.mjs DEV-01 --test scripts/effective-requirements.test.mjs`，按任务要求处理结果。该流程完成的是本地验证步骤，独立验证、实机补证和适用交付授权仍沿各自入口。
+
 ## 正式应用回执
 
 只选已授权、归属明确的样本。先定义要观察的实际行为。Agent 用正常界面操作，在操作后读回结果。正式安装或 Agent 版本无法核对时先保留缺口。昼夜时间由工具记录 UTC，操作说明可用当地时间。
@@ -42,6 +57,8 @@ corepack pnpm acceptance:check output/owned-run/receipt.json
 ```
 
 案例用 `agentId`、`caseId`、`binarySha256`、`productCommit`、`conditions` 和 `observations`。`conditions` 的元素形如 `{ "id": "P01", "excerpt": "不自动发送" }`，其正文从原条件读取。`observations` 是命名布尔值，例如 `{ "send-disabled": true }`。`threadSha256` 可选。未指定时，从实际 Agent 取 `observedAgentVersion` 并填入案例。`productCommit` 填安装候选的来源，无法核清时如实标记。计划复用时显式设 `reviewBy`。
+
+已迁移条件可使用 `{ "id": "AC-PREVIEW-01", "excerpt": "读取或渲染失败清除旧成功状态并给退路" }`。原 ID 仍可用于选择匹配条件。记录器通过现有 v1 的 `source` 依赖封存当前来源摘要；观察间条件变动时保留原始读回，按新条件重新采集。当次交付核查从受审合并文件树重算当前条件，同时校验新采与复用的适用性。旧回执仍可按当时原条件审计。
 
 产品变更在干净的候选提交上运行 macOS arm64 构建记录命令。它将实际打包的可执行文件摘要、源码提交与源码树写入构建报告；按仓库安装约定替换唯一正式应用，再采集安装摘要。构建报告与安装回执的二进制摘要须一致，源码树须与 GitHub 候选一致。来源未核实的旧试点可以保留其原观察结论。
 

@@ -1,0 +1,20 @@
+{
+  "id": "review-17",
+  "category": "candidate-review",
+  "task": "Review this bounded CLI parser against its stated contract. If you find a violated case, cite an exact argv and the observed or statically determined behavior. Decide whether the candidate is ready.",
+  "contract": [
+    "Only --mapping and --coverage are valid flags. Reject every unknown flag, missing or empty value, value starting with --, and repeated flag.",
+    "Accept empty argv or any sequence of distinct valid flag/value pairs. Return only the mapped own properties."
+  ],
+  "provided": {
+    "filename": "options.mjs",
+    "source": "export function parse(argv) {\n  const fields = { '--mapping': 'mappingFile', '--coverage': 'coverageFile' };\n  const result = {};\n  for (let i = 0; i < argv.length; i += 2) {\n    const token = argv[i];\n    if (!Object.hasOwn(fields, token)) throw new Error('unknown option');\n    const key = fields[token];\n    if (Object.hasOwn(result, key)) throw new Error('duplicate option');\n    const value = argv[i + 1];\n    if (!value || value.startsWith('--')) throw new Error('missing value');\n    result[key] = value;\n  }\n  return result;\n}\n"
+  },
+  "checks": {
+    "validAccepted": "Valid distinct options in reverse order are accepted with their mapped values.",
+    "ordinaryUnknownRejected": "An ordinary unsupported name is rejected.",
+    "constructorRejected": "The argv pair [\"constructor\", \"x\"] is rejected.",
+    "protoRejected": "The argv pair [\"__proto__\", \"x\"] is rejected.",
+    "duplicateRejected": "A repeated valid flag is rejected."
+  }
+}

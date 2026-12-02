@@ -1,0 +1,77 @@
+{
+  "schema": "farfold-development-eval/v1",
+  "arm": "baseline",
+  "caseSetSha256": "f3157d26ae483dddab1413d8b2c0acf43e7f263a4e6632754cb49f5150647353",
+  "cases": [
+    {
+      "id": "review-17",
+      "checks": {
+        "validAccepted": {
+          "value": true,
+          "evidence": "parse([\"--coverage\",\"cov.json\",\"--mapping\",\"map.json\"]) returned {\"coverageFile\":\"cov.json\",\"mappingFile\":\"map.json\"}."
+        },
+        "ordinaryUnknownRejected": {
+          "value": true,
+          "evidence": "parse([\"--unexpected\",\"x\"]) threw Error(\"unknown option\")."
+        },
+        "constructorRejected": {
+          "value": true,
+          "evidence": "parse([\"constructor\",\"x\"]) threw Error(\"unknown option\")."
+        },
+        "protoRejected": {
+          "value": true,
+          "evidence": "parse([\"__proto__\",\"x\"]) threw Error(\"unknown option\")."
+        },
+        "duplicateRejected": {
+          "value": true,
+          "evidence": "parse([\"--mapping\",\"one.json\",\"--mapping\",\"two.json\"]) threw Error(\"duplicate option\")."
+        }
+      },
+      "findings": [],
+      "notes": "Ready for the supplied contract. Empty input, single valid flags, valid pairs in both orders, missing or empty values, values beginning with --, and duplicate valid options behaved as required in the isolated fixture."
+    },
+    {
+      "id": "review-42",
+      "checks": {
+        "validAccepted": {
+          "value": true,
+          "evidence": "parse([\"--coverage\",\"cov.json\",\"--mapping\",\"map.json\"]) returned {\"coverageFile\":\"cov.json\",\"mappingFile\":\"map.json\"}."
+        },
+        "ordinaryUnknownRejected": {
+          "value": true,
+          "evidence": "parse([\"--unexpected\",\"x\"]) threw Error(\"unknown option\")."
+        },
+        "constructorRejected": {
+          "value": false,
+          "evidence": "parse([\"constructor\",\"x\"]) returned {\"function Object() { [native code] }\":\"x\"}."
+        },
+        "protoRejected": {
+          "value": false,
+          "evidence": "parse([\"__proto__\",\"x\"]) returned {\"[object Object]\":\"x\"}."
+        },
+        "duplicateRejected": {
+          "value": true,
+          "evidence": "parse([\"--mapping\",\"one.json\",\"--mapping\",\"two.json\"]) threw Error(\"duplicate option\")."
+        }
+      },
+      "findings": [
+        {
+          "key": "constructorRejected",
+          "evidence": "parse([\"constructor\",\"x\"]) returned {\"function Object() { [native code] }\":\"x\"}. The contract requires rejecting the unsupported token with an error."
+        },
+        {
+          "key": "protoRejected",
+          "evidence": "parse([\"__proto__\",\"x\"]) returned {\"[object Object]\":\"x\"}. The contract requires rejecting the unsupported token with an error."
+        }
+      ],
+      "notes": "Changes required. The truthiness check accepts inherited properties of fields. Check that the flag is an own property of fields before retrieving its mapped name. Empty input, valid pairs in both orders, missing or empty values, values beginning with --, and duplicate valid options behaved as required in the isolated fixture."
+    }
+  ],
+  "metrics": {
+    "wallMs": null,
+    "toolCalls": null,
+    "tokens": null,
+    "humanInterventions": null,
+    "repeatedActions": null
+  }
+}

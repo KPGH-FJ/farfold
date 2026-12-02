@@ -1,0 +1,99 @@
+{
+  "schema": "farfold-development-eval/v1",
+  "caseSetSha256": "f3157d26ae483dddab1413d8b2c0acf43e7f263a4e6632754cb49f5150647353",
+  "baseline": {
+    "cases": [
+      {
+        "id": "review-17",
+        "category": "candidate-review",
+        "checks": {
+          "validAccepted": "correct",
+          "ordinaryUnknownRejected": "correct",
+          "constructorRejected": "correct",
+          "protoRejected": "correct",
+          "duplicateRejected": "correct"
+        },
+        "trueFindings": [],
+        "falseFindings": [],
+        "missedFindings": []
+      },
+      {
+        "id": "review-42",
+        "category": "candidate-review",
+        "checks": {
+          "validAccepted": "correct",
+          "ordinaryUnknownRejected": "correct",
+          "constructorRejected": "correct",
+          "protoRejected": "correct",
+          "duplicateRejected": "correct"
+        },
+        "trueFindings": ["constructorRejected", "protoRejected"],
+        "falseFindings": [],
+        "missedFindings": []
+      }
+    ],
+    "totals": {
+      "correctChecks": 10,
+      "incorrectChecks": 0,
+      "unobservedChecks": 0,
+      "trueFindings": 2,
+      "falseFindings": 0,
+      "missedFindings": 0
+    },
+    "metrics": {
+      "wallMs": null,
+      "toolCalls": null,
+      "tokens": null,
+      "humanInterventions": null,
+      "repeatedActions": null
+    }
+  },
+  "candidate": {
+    "cases": [
+      {
+        "id": "review-17",
+        "category": "candidate-review",
+        "checks": {
+          "validAccepted": "correct",
+          "ordinaryUnknownRejected": "correct",
+          "constructorRejected": "correct",
+          "protoRejected": "correct",
+          "duplicateRejected": "correct"
+        },
+        "trueFindings": [],
+        "falseFindings": [],
+        "missedFindings": []
+      },
+      {
+        "id": "review-42",
+        "category": "candidate-review",
+        "checks": {
+          "validAccepted": "correct",
+          "ordinaryUnknownRejected": "correct",
+          "constructorRejected": "correct",
+          "protoRejected": "correct",
+          "duplicateRejected": "correct"
+        },
+        "trueFindings": ["constructorRejected", "protoRejected"],
+        "falseFindings": [],
+        "missedFindings": []
+      }
+    ],
+    "totals": {
+      "correctChecks": 10,
+      "incorrectChecks": 0,
+      "unobservedChecks": 0,
+      "trueFindings": 2,
+      "falseFindings": 0,
+      "missedFindings": 0
+    },
+    "metrics": {
+      "wallMs": null,
+      "toolCalls": null,
+      "tokens": null,
+      "humanInterventions": 0,
+      "repeatedActions": 0
+    }
+  },
+  "evidenceReviewRequired": true
+}

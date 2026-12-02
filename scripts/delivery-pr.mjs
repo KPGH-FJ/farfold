@@ -85,15 +85,15 @@ async function main([number, recordPath, ...extra]) {
   );
   const scope = classifyDeliveryPaths(paths);
   const receipts = record.installed?.receipts;
-  const sourceTrees =
+  const needsBuildTree =
     scope.product ||
-    (Array.isArray(receipts) && receipts.some((entry) => entry?.build))
-      ? {
-          [merge]: integration.commit?.tree?.sha,
-          [head]: gh("api", `repos/{owner}/{repo}/commits/${head}`).commit?.tree
-            ?.sha,
-        }
-      : {};
+    (Array.isArray(receipts) && receipts.some((entry) => entry?.build));
+  const sourceTrees = { [merge]: integration.commit?.tree?.sha };
+  if (needsBuildTree)
+    sourceTrees[head] = gh(
+      "api",
+      `repos/{owner}/{repo}/commits/${head}`,
+    ).commit?.tree?.sha;
   const evidence = await validateLocalDeliveryRecord(record, {
     base,
     head,

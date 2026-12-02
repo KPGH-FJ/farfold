@@ -19,6 +19,15 @@ import {
   taskStatusPath,
 } from "./agent-task-reference.mjs";
 import {
+  assertCurrentRequirementCoverage,
+  findBlockingRequirement,
+  loadEffectiveRequirements,
+  parseProductStandards as parseStandards,
+  requirementSourceId,
+  resolveEffectiveRequirements,
+} from "./effective-requirements.mjs";
+export { parseProductStandards as parseStandards } from "./effective-requirements.mjs";
+import {
   agentConditionsPath,
   parseAgentConditions,
 } from "./acceptance-agent-conditions.mjs";
@@ -91,22 +100,6 @@ export function parseAgentIds(text) {
   unique(ids, "first-release identity");
   assert.equal(ids.length, 21, "expected all 21 first-release identities");
   return ids;
-}
-
-export function parseStandards(text) {
-  const section = /^## 3\. [^\n]+\n([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(
-    text,
-  )?.[1];
-  assert.ok(section, "PRODUCT section 3 missing");
-  const standards = [...section.matchAll(/^(\d+)\. (.+)$/gm)].map(
-    ([, number, condition]) => ({ id: `S${number}`, condition }),
-  );
-  assert.deepEqual(
-    standards.map((item) => item.id),
-    Array.from({ length: 8 }, (_, i) => `S${i + 1}`),
-    "expected the original eight PRODUCT standards in order",
-  );
-  return standards;
 }
 
 export function parseAcceptanceAuthorities({
@@ -186,12 +179,17 @@ export function parseAcceptanceAuthorities({
 }
 
 export function loadAcceptanceAuthorities(rootDir = root) {
-  return parseAcceptanceAuthorities({
+  const authorities = parseAcceptanceAuthorities({
     productText: readFileSync(resolve(rootDir, "PRODUCT.md"), "utf8"),
     firstReleaseText: readFileSync(resolve(rootDir, directoryPath), "utf8"),
     requirementsText: readFileSync(resolve(rootDir, taskReferencePath), "utf8"),
     statusText: readFileSync(resolve(rootDir, taskStatusPath), "utf8"),
   });
+  // Resolver maps are runtime inputs, kept out of the serialized legacy catalog.
+  Object.defineProperty(authorities, "effectiveRequirements", {
+    value: loadEffectiveRequirements(rootDir),
+  });
+  return authorities;
 }
 
 export function loadAgentConditions(rootDir = root) {
@@ -217,6 +215,47 @@ function taskReference(authorities) {
   };
 }
 
+function currentScenarios(authorities) {
+  return [...(authorities.effectiveRequirements?.scenarios.values() ?? [])];
+}
+
+function allRequirementIds(authorities) {
+  return [
+    ...authorities.requirements.map(({ id }) => id),
+    ...currentScenarios(authorities).map(({ id }) => id),
+  ];
+}
+
+function historicalCoverageReason(coverage, authorities) {
+  const effective = authorities.effectiveRequirements;
+  if (!effective || !Array.isArray(coverage?.requirementIds)) return undefined;
+  const blocking = coverage.requirementIds
+    .map((id) => findBlockingRequirement(effective, id))
+    .find(Boolean);
+  if (blocking) return `requirement-${blocking.status}`;
+  if (coverage.requirementIds.some((id) => effective.routes.has(id)))
+    return "legacy-requirement-migrated";
+  if (!coverage.requirementIds.some((id) => effective.scenarios.has(id)))
+    return undefined;
+  if (!coverage.requirementSourceSha256) return "requirement-source-missing";
+  const current = resolveEffectiveRequirements(
+    effective,
+    coverage.requirementIds,
+    (Array.isArray(coverage.coveredConditions)
+      ? coverage.coveredConditions
+      : []
+    )
+      .map((item) => item?.conditionId)
+      .filter((id) => typeof id === "string" && id.startsWith("package:"))
+      .map((id) => id.slice("package:".length)),
+  );
+  if (
+    coverage.requirementSourceSha256 !== current.sourceDependency?.fingerprint
+  )
+    return "requirement-source-changed";
+  return undefined;
+}
+
 export function normalizeMapping(
   mapping = { links: [], newPackages: {} },
   authorities,
@@ -224,7 +263,7 @@ export function normalizeMapping(
   exactKeys(mapping, ["links", "newPackages"], [], "mapping");
   assert.ok(Array.isArray(mapping.links), "mapping.links must be an array");
   object(mapping.newPackages, "mapping.newPackages");
-  const tasks = new Set(authorities.requirements.map((item) => item.id));
+  const tasks = new Set(allRequirementIds(authorities));
   const standards = new Set(authorities.standards.map((item) => item.id));
   const packages = new Set(authorities.packages.map((item) => item.id));
   const links = new Map();
@@ -265,9 +304,9 @@ export function normalizeMapping(
       .filter((item) => links.has(item.id))
       .map((item) => ({
         standardId: item.id,
-        requirementIds: authorities.requirements
-          .filter((task) => links.get(item.id).includes(task.id))
-          .map((task) => task.id),
+        requirementIds: [...tasks].filter((id) =>
+          links.get(item.id).includes(id),
+        ),
       })),
     newPackages,
   };
@@ -278,6 +317,13 @@ function neededPackageIds(requirementIds, mapping, authorities) {
   const extraPackages = [
     ...new Set(requirementIds.flatMap((id) => mapping.newPackages[id] ?? [])),
   ];
+  const effective = authorities.effectiveRequirements;
+  if (effective && requirementIds.some((id) => effective.scenarios.has(id)))
+    return resolveEffectiveRequirements(
+      effective,
+      requirementIds,
+      extraPackages,
+    ).packages.map(({ id }) => id);
   return selectTaskRequirements(
     taskReference(authorities),
     requirementIds,
@@ -287,7 +333,12 @@ function neededPackageIds(requirementIds, mapping, authorities) {
 
 // This checks references and exact source text, not observations, authority,
 // permissions, test execution, or whether the claimed evidence level is true.
-export function validateCoverage(coverage, authorities, mapping) {
+export function validateCoverage(
+  coverage,
+  authorities,
+  mapping,
+  { historical = false } = {},
+) {
   const normalized = normalizeMapping(mapping, authorities);
   exactKeys(
     coverage,
@@ -306,6 +357,7 @@ export function validateCoverage(coverage, authorities, mapping) {
       "attemptResults",
       "requiresIndependentReview",
       "caseDefinitionSha256",
+      "requirementSourceSha256",
     ],
     "coverage",
   );
@@ -317,23 +369,29 @@ export function validateCoverage(coverage, authorities, mapping) {
         /^[a-f0-9]{64}$/.test(coverage.caseDefinitionSha256),
       "case definition digest must be a SHA256 string",
     );
+  if (coverage.requirementSourceSha256 !== undefined)
+    assert.ok(
+      typeof coverage.requirementSourceSha256 === "string" &&
+        /^[a-f0-9]{64}$/.test(coverage.requirementSourceSha256),
+      "requirement source digest must be a SHA256 string",
+    );
   assert.ok(authorities.agents.includes(coverage.agentId), "unknown agentId");
   unique(coverage.standardIds, "coverage standardIds", {
     allowEmpty: true,
   });
   unique(coverage.requirementIds, "coverage requirementIds");
   const standards = new Set(authorities.standards.map((item) => item.id));
-  const requirements = new Set(authorities.requirements.map((item) => item.id));
+  const requirements = new Set(allRequirementIds(authorities));
   for (const id of coverage.standardIds)
     assert.ok(standards.has(id), `unknown standard: ${id}`);
   for (const id of coverage.requirementIds) {
     assert.ok(requirements.has(id), `unknown requirement: ${id}`);
-    if (id.startsWith("NEW-"))
+    if (!historical && id.startsWith("NEW-"))
       assert.ok(
         Object.hasOwn(normalized.newPackages, id),
         `NEW requirement ${id} needs explicit newPackages; no inferred owner`,
       );
-    if (coverage.standardIds.length > 0)
+    if (!historical && coverage.standardIds.length > 0)
       assert.ok(
         normalized.links.some(
           (link) =>
@@ -343,21 +401,22 @@ export function validateCoverage(coverage, authorities, mapping) {
         `unmapped coverage requirement: ${id}`,
       );
   }
-  for (const id of coverage.standardIds)
-    assert.ok(
-      coverage.requirementIds.length === 0 ||
-        normalized.links.some(
-          (link) =>
-            link.standardId === id &&
-            link.requirementIds.some((task) =>
-              coverage.requirementIds.includes(task),
-            ),
-        ) ||
-        coverage.coveredConditions?.some(
-          (item) => item.conditionId === `standard:${id}`,
-        ),
-      `standard has no mapped requirement or direct condition coverage: ${id}`,
-    );
+  if (!historical)
+    for (const id of coverage.standardIds)
+      assert.ok(
+        coverage.requirementIds.length === 0 ||
+          normalized.links.some(
+            (link) =>
+              link.standardId === id &&
+              link.requirementIds.some((task) =>
+                coverage.requirementIds.includes(task),
+              ),
+          ) ||
+          coverage.coveredConditions?.some(
+            (item) => item.conditionId === `standard:${id}`,
+          ),
+        `standard has no mapped requirement or direct condition coverage: ${id}`,
+      );
   assert.ok(evidenceLevels.includes(coverage.level), "unknown evidence level");
   assert.ok(results.includes(coverage.result), "unknown coverage result");
   assert.equal(
@@ -434,16 +493,22 @@ export function validateCoverage(coverage, authorities, mapping) {
       coverage.coveredConditions.length > 0,
     "successful case needs explicit covered conditions",
   );
+  const packageIds = historical
+    ? authorities.packages.map(({ id }) => id)
+    : neededPackageIds(coverage.requirementIds, normalized, authorities);
   const allowed = new Set([
     ...coverage.standardIds.map((id) => `standard:${id}`),
     ...coverage.requirementIds.map((id) => `requirement:${id}`),
-    ...neededPackageIds(coverage.requirementIds, normalized, authorities).map(
-      (id) => `package:${id}`,
-    ),
+    ...packageIds.map((id) => `package:${id}`),
     ...authorities.common.map((item) => item.conditionId),
   ]);
   const conditions = new Map(
     authorities.conditions.map((item) => [item.conditionId, item.condition]),
+  );
+  for (const { id, condition } of currentScenarios(authorities))
+    conditions.set(`requirement:${id}`, condition);
+  const originalConditions = new Set(
+    authorities.requirements.map(({ conditionId }) => conditionId),
   );
   const seen = new Set();
   for (const covered of coverage.coveredConditions) {
@@ -458,11 +523,15 @@ export function validateCoverage(coverage, authorities, mapping) {
       allowed.has(covered.conditionId),
       "condition outside declared coverage",
     );
-    assert.equal(
-      covered.condition,
-      conditions.get(covered.conditionId),
-      "covered condition must preserve the full authoritative condition",
-    );
+    // A historical observation retains its original context. Only the
+    // frozen legacy requirement clauses still have an exact current copy.
+    if (!historical || originalConditions.has(covered.conditionId))
+      assert.equal(
+        covered.condition,
+        conditions.get(covered.conditionId),
+        "covered condition must preserve the full authoritative condition",
+      );
+    nonempty(covered.condition, "covered condition");
     nonempty(covered.excerpt, "covered condition excerpt");
     assert.ok(
       covered.condition.includes(covered.excerpt),
@@ -484,6 +553,29 @@ export function validateCoverage(coverage, authorities, mapping) {
       ),
       "requirement-only success needs each declared requirement condition",
     );
+  const effective = authorities.effectiveRequirements;
+  assert.ok(
+    historical ||
+      !effective ||
+      !coverage.requirementIds.some((id) => effective.routes.has(id)),
+    "migrated legacy observation is historical",
+  );
+  if (
+    !historical &&
+    effective &&
+    coverage.requirementIds.some((id) => effective.scenarios.has(id))
+  ) {
+    const source = {
+      id: requirementSourceId,
+      kind: "source",
+      fingerprint: coverage.requirementSourceSha256,
+    };
+    assertCurrentRequirementCoverage(
+      effective,
+      { ...coverage, dependencies: [source.id] },
+      { dependencies: [source] },
+    );
+  }
   return {
     mechanicallyValid: true,
     acceptanceVerified: false,
@@ -518,11 +610,16 @@ export function buildAcceptanceIndex({
     "coverage must be an array of validated cases",
   );
   const caseKeys = new Set();
+  const currentCoverage = [];
+  const historicalCoverage = [];
   for (const item of coverage) {
-    validateCoverage(item, authorities, normalized);
+    const reason = historicalCoverageReason(item, authorities);
+    validateCoverage(item, authorities, normalized, { historical: !!reason });
     const key = JSON.stringify([item.runId ?? null, item.caseId]);
     assert.ok(!caseKeys.has(key), `duplicate coverage case: ${item.caseId}`);
     caseKeys.add(key);
+    if (reason) historicalCoverage.push({ reason, observation: item });
+    else currentCoverage.push(item);
   }
   const cells = authorities.agents.flatMap((agentId) =>
     authorities.standards.map((standard) => {
@@ -543,7 +640,7 @@ export function buildAcceptanceIndex({
           ),
         ) ?? []),
       ];
-      const hasCoverage = coverage.some(
+      const hasCoverage = currentCoverage.some(
         (item) =>
           item.agentId === agentId && item.standardIds.includes(standard.id),
       );
@@ -569,7 +666,7 @@ export function buildAcceptanceIndex({
         observations: Object.fromEntries(
           evidenceLevels.map((level) => [
             level,
-            coverage
+            currentCoverage
               .filter(
                 (item) =>
                   item.agentId === agentId &&
@@ -589,6 +686,24 @@ export function buildAcceptanceIndex({
   const mapped = new Set(
     normalized.links.flatMap((item) => item.requirementIds),
   );
+  const effective = authorities.effectiveRequirements;
+  const currentRequirements = currentScenarios(authorities).map((scenario) => {
+    const blocking = findBlockingRequirement(effective, scenario.id);
+    return {
+      ...scenario,
+      standardIds: effective.specs.get(scenario.specId).standards,
+      ...(blocking
+        ? { blocked: { status: blocking.status, decision: blocking.decision } }
+        : {
+            requirementSourceSha256: resolveEffectiveRequirements(effective, [
+              scenario.id,
+            ]).sourceDependency.fingerprint,
+          }),
+      legacyIds: [...effective.routes]
+        .filter(([, route]) => route.scenarioIds.includes(scenario.id))
+        .map(([id]) => id),
+    };
+  });
   return {
     schemaVersion: 1,
     role: acceptanceIndexRole,
@@ -606,7 +721,11 @@ export function buildAcceptanceIndex({
     unmappedRequirementIds: authorities.requirements
       .filter((item) => !mapped.has(item.id))
       .map((item) => item.id),
-    coverage: structuredClone(coverage),
+    coverage: structuredClone(currentCoverage),
+    ...(currentRequirements.length ? { currentRequirements } : {}),
+    ...(historicalCoverage.length
+      ? { historicalCoverage: structuredClone(historicalCoverage) }
+      : {}),
     ...(agentEvidence === undefined ? {} : { agentEvidence }),
     cells,
   };
@@ -621,7 +740,10 @@ export function validateAcceptanceIndex(
   const rebuilt = buildAcceptanceIndex({
     authorities,
     mapping: index.mapping,
-    coverage: index.coverage,
+    coverage: [
+      ...index.coverage,
+      ...(index.historicalCoverage ?? []).map(({ observation }) => observation),
+    ],
     ...(index.agentEvidence === undefined
       ? {}
       : {
@@ -677,9 +799,24 @@ export function queryAcceptanceIndex(
     );
   if (requirementId !== undefined)
     assert.ok(
-      index.authorities.requirements.some((item) => item.id === requirementId),
+      allRequirementIds(authorities).includes(requirementId),
       `unknown requirementId: ${requirementId}`,
     );
+  const requirementAliases = requirementId
+    ? new Set([
+        requirementId,
+        ...(authorities.effectiveRequirements?.routes.get(requirementId)
+          ?.scenarioIds ?? []),
+        ...(index.currentRequirements?.find(({ id }) => id === requirementId)
+          ?.legacyIds ?? []),
+      ])
+    : null;
+  const matchesRequirement = (ids) =>
+    !requirementAliases || ids.some((id) => requirementAliases.has(id));
+  const matchesObservation = (item) =>
+    (!agentId || item.agentId === agentId) &&
+    (!standardId || item.standardIds.includes(standardId)) &&
+    matchesRequirement(item.requirementIds);
   const selectedRequirementIds = standardId
     ? new Set(
         index.mapping.links.find((link) => link.standardId === standardId)
@@ -702,9 +839,22 @@ export function queryAcceptanceIndex(
     ),
     requirements: index.authorities.requirements.filter((item) =>
       requirementId
-        ? item.id === requirementId
+        ? matchesRequirement([item.id])
         : !selectedRequirementIds || selectedRequirementIds.has(item.id),
     ),
+    ...(index.currentRequirements === undefined
+      ? {}
+      : {
+          currentRequirements: index.currentRequirements.filter(
+            ({ id, legacyIds, standardIds }) =>
+              matchesRequirement([id, ...legacyIds]) &&
+              (!selectedRequirementIds ||
+                standardIds.includes(standardId) ||
+                [id, ...legacyIds].some((value) =>
+                  selectedRequirementIds.has(value),
+                )),
+          ),
+        }),
     packages: index.authorities.packages,
     common: index.authorities.common,
     scope: index.authorities.scope,
@@ -725,8 +875,7 @@ export function queryAcceptanceIndex(
                           (!agentId || item.agentId === agentId) &&
                           (!standardId ||
                             item.standardIds.includes(standardId)) &&
-                          (!requirementId ||
-                            item.requirementIds.includes(requirementId)),
+                          matchesRequirement(item.requirementIds),
                       ),
                     }),
                   ),
@@ -752,14 +901,16 @@ export function queryAcceptanceIndex(
       (item) =>
         (!agentId || item.agentId === agentId) &&
         (!standardId || item.standardId === standardId) &&
-        (!requirementId || item.requirementIds.includes(requirementId)),
+        matchesRequirement(item.requirementIds),
     ),
-    coverage: index.coverage.filter(
-      (item) =>
-        (!agentId || item.agentId === agentId) &&
-        (!standardId || item.standardIds.includes(standardId)) &&
-        (!requirementId || item.requirementIds.includes(requirementId)),
-    ),
+    coverage: index.coverage.filter(matchesObservation),
+    ...(index.historicalCoverage === undefined
+      ? {}
+      : {
+          historicalCoverage: index.historicalCoverage.filter(
+            ({ observation }) => matchesObservation(observation),
+          ),
+        }),
   };
 }
 
@@ -778,8 +929,8 @@ export function parseAcceptanceIndexArguments(args) {
       assert.equal(args.length, 1, "--help must be used alone");
       return { help: true };
     }
+    assert.ok(Object.hasOwn(options, args[i]), `unknown option: ${args[i]}`);
     const key = options[args[i]];
-    assert.ok(key, `unknown option: ${args[i]}`);
     assert.ok(!Object.hasOwn(parsed, key), `duplicate option: ${args[i]}`);
     const value = args[++i];
     nonempty(value, args[i - 1]);
@@ -802,7 +953,7 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
       "Reads only and writes JSON to stdout. No product state or file is changed.",
       'Mapping: {"links":[{"standardId":"S5","requirementIds":["P18"]}],"newPackages":{}}',
       "NEW requirements need explicitly supplied newPackages, never inferred owners.",
-      "Coverage FILE is a JSON array of receipt-validator case summaries; exact source conditions and excerpts are checked, raw receipts and effects are not verified here.",
+      "Coverage FILE is a JSON array of receipt-validator case summaries; current spec conditions, source digests and excerpts are checked here. Older conditions stay historical.",
       "Source/fixture checks use shared; claimed layers remain independently reviewable.",
       "Validation establishes index structure and current source identity, never Agent acceptance.",
       "Unmapped requirements remain in the complete 151-item catalog; no pass state is generated.",

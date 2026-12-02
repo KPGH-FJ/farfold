@@ -288,6 +288,28 @@ describe("acceptance receipt integrity", () => {
     );
   });
 
+  it("keeps a current spec source in the private case report without changing receipt v1", async () => {
+    const f = await fixture("installed");
+    const [expected] = f.manifest.expectedCases;
+    const fingerprint = "c".repeat(64);
+    expected.standardIds = [];
+    expected.requirementIds = ["AC-PREVIEW-01"];
+    expected.coveredConditions[0].conditionId = "requirement:AC-PREVIEW-01";
+    expected.dependencies.push("effective-requirements");
+    f.manifest.dependencies.push({
+      id: "effective-requirements",
+      kind: "source",
+      fingerprint,
+    });
+    await f.saveManifest();
+    const report = await validateReceipt(f.receipt, { rootDir: f.root });
+    expect(report.allExpectedOutcomesMatched).toBe(true);
+    expect(report.cases[0].requirementSourceSha256).toBe(fingerprint);
+    expect(JSON.stringify(publicReceiptSummary(report))).not.toContain(
+      fingerprint,
+    );
+  });
+
   it("accepts an installed non-model observation without inventing a selected service or model", async () => {
     const f = await fixture("installed");
     f.manifest.expectedCases[0].standardIds = [];

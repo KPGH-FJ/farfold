@@ -4,16 +4,18 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  parseTaskReference,
   referenceRole,
   taskReferencePath,
   taskStatusPath,
   resolveTaskProgress,
 } from "./agent-task-reference.mjs";
+import {
+  historicalRequirementsPath,
+  loadEffectiveRequirements,
+  specIndexPath,
+} from "./effective-requirements.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const baselinePath =
-  "docs/archive/2026-10-17-documentation-alignment/plan-conditions.json";
 const baselineSha256 =
   "a5c231d101131af806b95ba174be1a7f6a360ae650912623b963a40159472b7e";
 const entrypoints = [
@@ -27,35 +29,34 @@ const entrypoints = [
   "docs/development-delivery.md",
   "docs/archive/README.md",
   "docs/archive/2026-10-17-documentation-alignment/INDEX.md",
+  "evals/development/README.md",
   "plans/agent-access.md",
   taskReferencePath,
   ".design/README.md",
   ".design/2026-09-26-agent-access-redesign/workbench/README.md",
 ];
 
-// Progress is deliberately not part of an original completion condition.
-// Original titles/completions stay fixed; an optional middle progress column may change.
-export function verifyPlan(text, baseline) {
-  const rows = new Map();
-  for (const line of text.split(/\r?\n/)) {
-    if (!/^\|\s*(?:ARCH-\d+|NEW-\d+|P\d+|H\d+)\s*\|/.test(line)) continue;
-    const cells = line
-      .split("|")
-      .slice(1, -1)
-      .map((cell) => cell.trim());
-    assert.ok([3, 4].includes(cells.length), "unexpected plan row shape");
-    const id = cells[0];
-    assert.ok(!rows.has(id), `duplicate plan ID: ${id}`);
-    rows.set(id, { title: cells[1], completion: cells.at(-1) });
-  }
+// The table retains the original transcription. Current spec clauses are
+// validated through the registry, independently of the frozen archive.
+export function verifyHistoricalRequirements(reference, baseline) {
   assert.equal(Object.keys(baseline.rows).length, baseline.originalCount);
-  for (const [id, condition] of Object.entries(baseline.rows))
+  for (const [id, condition] of Object.entries(baseline.rows)) {
+    const row = reference.tasks.get(id);
     assert.deepEqual(
-      rows.get(id),
+      row && { title: row.title, completion: row.completion },
       condition,
       `original condition changed: ${id}`,
     );
-  return { originalConditions: baseline.originalCount, currentRows: rows.size };
+  }
+  assert.equal(
+    reference.tasks.size,
+    baseline.originalCount,
+    "unexpected legacy row",
+  );
+  return {
+    originalConditions: baseline.originalCount,
+    currentRows: reference.tasks.size,
+  };
 }
 
 function headingIds(text) {
@@ -148,28 +149,78 @@ export function verifyExecutionEntrypoint(planText) {
 }
 
 export function checkProjectDocs() {
-  const raw = readFileSync(resolve(root, baselinePath));
+  const raw = readFileSync(resolve(root, historicalRequirementsPath));
   assert.equal(createHash("sha256").update(raw).digest("hex"), baselineSha256);
   const plans = readdirSync(resolve(root, "plans")).filter((name) =>
     name.endsWith(".md"),
   );
-  assert.deepEqual(plans, ["agent-access.md"], "keep one active Markdown plan");
-  const entrypoint = verifyExecutionEntrypoint(
-    readFileSync(resolve(root, "plans/agent-access.md"), "utf8"),
+  assert.deepEqual(plans, ["agent-access.md"], "keep one global priority file");
+  const priorities = readFileSync(
+    resolve(root, "plans/agent-access.md"),
+    "utf8",
   );
+  const entrypoint = verifyExecutionEntrypoint(priorities);
   const referenceText = readFileSync(resolve(root, taskReferencePath), "utf8");
   assert.ok(
     referenceText.includes(referenceRole),
     "reference has no scheduling authority",
   );
-  const plan = verifyPlan(referenceText, JSON.parse(raw));
-  const reference = resolveTaskProgress(
-    parseTaskReference(referenceText),
-    readFileSync(resolve(root, taskStatusPath), "utf8"),
+  const effective = loadEffectiveRequirements(root);
+  const plan = verifyHistoricalRequirements(
+    effective.reference,
+    JSON.parse(raw),
   );
+  const taskPlans = new Set();
+  const activeTaskPlans = [];
+  const completedTaskPlans = [];
+  for (const [directory, files] of [
+    ["active", activeTaskPlans],
+    ["completed", completedTaskPlans],
+  ]) {
+    const path = `plans/${directory}`;
+    if (!existsSync(resolve(root, path))) continue;
+    for (const file of readdirSync(resolve(root, path))) {
+      if (!file.endsWith(".md")) continue;
+      assert.match(
+        file,
+        /^DEV-\d+\.md$/,
+        `invalid task plan filename: ${file}`,
+      );
+      assert.ok(
+        !taskPlans.has(file),
+        `active and archived task plan duplicate: ${file}`,
+      );
+      taskPlans.add(file);
+      files.push(`${path}/${file}`);
+      if (directory === "active")
+        assert.ok(
+          priorities.includes(`](active/${file})`),
+          `active task plan missing from priorities: ${file}`,
+        );
+    }
+  }
+  for (const { plan } of effective.specs.values())
+    assert.ok(
+      !plan || [...activeTaskPlans, ...completedTaskPlans].includes(plan),
+      `unregistered spec task plan: ${plan}`,
+    );
+  for (const { decision } of effective.routes.values())
+    verifyLinks(`[决定](${decision})`, "AGENTS.md");
+  const workflowDocs = [
+    ...entrypoints,
+    specIndexPath,
+    ...[...effective.specs.values()].map(({ path }) => path),
+    ...activeTaskPlans,
+    ...completedTaskPlans,
+    ...["implement-feature", "investigate-integration", "verify-feature"].map(
+      (skill) => `.agents/skills/${skill}/SKILL.md`,
+    ),
+  ];
+  const statusText = readFileSync(resolve(root, taskStatusPath), "utf8");
+  const reference = resolveTaskProgress(effective.reference, statusText);
   let localLinks = 0;
   let localAnchors = 0;
-  for (const file of entrypoints) {
+  for (const file of workflowDocs) {
     const result = verifyLinks(readFileSync(resolve(root, file), "utf8"), file);
     localLinks += result.links;
     localAnchors += result.anchors;
@@ -177,11 +228,18 @@ export function checkProjectDocs() {
   return {
     ...plan,
     activePlans: plans.length,
+    activeTasks: activeTaskPlans.length,
+    completedTasks: completedTaskPlans.length,
+    specScenarios: effective.scenarios.size,
+    migratedRoutes: effective.routes.size,
+    unresolvedRequirementConflicts: [...effective.routes.values()]
+      .filter(({ status }) => status === "conflict")
+      .map(({ legacyId }) => legacyId),
     ...entrypoint,
     taskReference: taskReferencePath,
     workPackages: reference.packages.size,
     referenceSchedulingAuthority: false,
-    entrypoints: entrypoints.length,
+    entrypoints: workflowDocs.length,
     localLinks,
     localAnchors,
     progressFrozen: false,
