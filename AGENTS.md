@@ -55,7 +55,7 @@ This repository is the only writable checkout for Farfold.
 
 1. `AGENTS.md` (this file)
 2. [PRODUCT.md](PRODUCT.md) 管全局产品边界；[功能规格](docs/specs/index.md) 管已迁移功能的当前行为和场景。发现实际冲突时报告并暂停受影响的行为结论。
-3. [当前事实](docs/status.md)与[唯一全局优先级入口](plans/agent-access.md)。复杂任务从全局入口进入 `plans/active/` 的局部实施计划。
+3. [当前事实](docs/status.md)与[全局优先级](plans/agent-access.md)。`plans/agent-access.md` 是唯一全局优先级入口。复杂任务可使用由该入口链接的 `plans/active/<任务>.md`。任务计划不另排全局队列，当前行为以适用 spec 为准。
 4. 按本批 ID 运行 `corepack pnpm docs:task DEV-01` 或 `corepack pnpm docs:task P39`。未迁移的 NEW 条目须指定相关包，如 `corepack pnpm docs:task NEW-24 --package B,C,K`。互核状态后查原件。
 5. `docs/architecture.md` + task-relevant source — 按涉及模块读取；实际行为以当前源码及对应验证为准，不以计划或参考进度代替
 6. `.design/2026-09-26-agent-access-redesign/workbench/README.md` — 涉及交互时读取唯一原型说明及相关规则。用户已于 2026-09-27 授权基于当前原型先做技术验证，再完整增量落地；2026-09-28 授权删除旧原型及历史设计报告。原型示例不代表真实接入能力
@@ -130,7 +130,6 @@ This repository is the only writable checkout for Farfold.
 - 保留 Agent 原生事件与未知 envelope：协议事件原样进事件总线，UI 只做归一化投影。
 - 使用官方 `agent-client-protocol` Rust crate；仅执行 registry 条目或用户显式配置的命令；
   不从项目目录读取 Agent 启动配置。
-- Keep one active Markdown plan（`plans/agent-access.md`）。
 - 研发阶段本机只保留 `/Applications/Farfold.app`，开发与打包统一标识 `ai.farfold.desktop`；不另建 Dev/Test/QA 应用或应用备份，更新直接替换这一份。安装验证后移除重复 `.app` 产物；源码与验收证据保留。
 - 文档对齐不等于功能修复或安装验收；契约与实现冲突写入 `docs/status.md`，不改低产品要求。
 - 新证据改变结论时，已归并条目只更新状态页中的唯一结论并核对所有受影响任务链接；未归并条目仍同批更新状态页及参考进度，写清最新结论、证据和剩余缺口；已修问题从当前待修项移出，原失败保留在原始证据中。执行顺序变化时再改唯一计划。提交前实际运行本批 `docs:task` 并对照状态页；`docs:check` 只做结构与原条件核对。

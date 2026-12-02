@@ -1,0 +1,30 @@
+{
+  "schema": "development-run-observation-summary/v1",
+  "scope": "Local cross-process verification of DEV-01, including the private scoped installed-case receipt.",
+  "taskId": "DEV-01",
+  "candidate": {
+    "commit": "d310ceb450a5c9be5caaa2975e0663848bde472a",
+    "sha256": "6373d3aecaf44954f36671d516bc036ff7684319b6249463f13db7d8a5525e37",
+    "inputBinding": "worktree-inputs/v2",
+    "receiptSha256": "bd919f9ebfb4d7cf69a7d9a339caef4519d3f00441394d99f2a5f9fe2b153d2f"
+  },
+  "event": {
+    "type": "verification-finished",
+    "finishedAt": "2026-12-02T16:56:49.600Z",
+    "reportSha256": "4081920599be9715ac47b47ac1e5fedc6de4f22944ca68ed16502bd7bbd7cb7f"
+  },
+  "result": {
+    "settlement": "event",
+    "status": "completed",
+    "verification": "passed",
+    "acceptanceVerified": false,
+    "settledAt": "2026-12-02T16:56:49.772Z"
+  },
+  "covered": [
+    "task requirements",
+    "documentation",
+    "four targeted script suites (65 tests)",
+    "one installed case"
+  ],
+  "resumeReplay": "The watcher consumed the worker completion event; a repeated resume read the same settled attempt."
+}

@@ -1,0 +1,6 @@
+{"action":"confirm-owned-thread","readback":{"contentClosed":true}}
+{"action":"select-markdown-file","readback":{"paneNodesRead":26,"selectedFile":"p15-valid.md"}}
+{"action":"read-rendered-markdown","readback":{"headingMarker":"FF_P15_MARKDOWN_20261202","headingVisible":true,"selectedFile":"p15-valid.md"}}
+{"action":"read-markdown-source","readback":{"paneNodesRead":31,"selectedFile":"p15-valid.md","sourceHeading":"# FF_P15_MARKDOWN_20261202"}}
+{"action":"read-invalid-utf8","readback":{"enabledAlternatives":["完整文件另存为…","用默认应用打开"],"oldMarkerVisible":false,"paneNodesRead":21,"selectedFile":"p15-invalid.md","specificNoticeVisible":true}}
+{"action":"restore-owned-thread","readback":{"contentClosed":true}}

@@ -33,6 +33,8 @@ node evals/development/run.mjs compare "$EVAL_DIR/baseline-result.json" "$EVAL_D
 
 ## 首次比较记录
 
-两位独立上下文的 Agent 使用同一默认模型与推理设置，分别获得基线或候选方法包。两组都是 10 项判断正确，无误报或漏报。故障变体的两个反例来自同一个参数解析缺陷；正常变体没有报告问题。该样本未显示方法间差异。两组均无可比的耗时、调用量或 token 计量。 [基线原答](results/2026-12-02/baseline.json) · [候选原答](results/2026-12-02/candidate.json) · [程序分数](results/2026-12-02/comparison.json)
+两位独立上下文的 Agent 使用同一实际模型与推理设置（`gpt-6.2-sol / ultra`），分别获得基线或候选方法包。两组都是 10 项判断正确，无误报或漏报。故障变体的两个反例来自同一个参数解析缺陷；正常变体没有报告问题。该样本未显示方法间差异。已从原记录交叉核对独立输入、执行过程和原答摘要。耗时、调用量和 token 为单轮会话记录，费用未知。 [基线原答](results/2026-12-02/baseline.json) · [候选原答](results/2026-12-02/candidate.json) · [程序分数](results/2026-12-02/comparison.json)
 
 真实接手另行在 DEV-01 验证，无历史上下文的接手者从计划定位 P15，并依检查点核对新回执。该接手未重复桌面操作。 [接手任务](../../plans/active/DEV-01.md) · [确认轮观察](../../docs/evidence/2026-12-02-development-system-preview/README.md)
+
+两份历史输入可用 `node evals/development/run.mjs prepare baseline review-17 review-42` 和 `node evals/development/run.mjs prepare candidate review-17 review-42` 重新生成并核对摘要。工具记录中的实际调用符合各自的分发范围，文件系统没有做访问隔离。真实接手中，主代理在观察完成后补给了回执与读回的确切位置，接手者只读核对。 [执行与接手摘要](results/2026-12-02/executions.json)

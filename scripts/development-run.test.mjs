@@ -7,13 +7,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   cancelDevelopmentRun,
   checkDevelopmentRun,
   resumeDevelopmentRun,
   startDevelopmentRun,
+  verificationCandidate,
   watchDevelopmentRun,
 } from "./development-run.mjs";
 import { parseVerificationArguments } from "./verify-feature.mjs";
@@ -25,7 +26,7 @@ afterEach(() => {
   workspace = undefined;
 });
 
-function fixture() {
+function fixture(setup = () => []) {
   workspace = mkdtempSync(join(tmpdir(), "farfold-development-run-"));
   const git = (...args) =>
     execFileSync("git", args, { cwd: workspace, stdio: "ignore" });
@@ -47,7 +48,21 @@ function fixture() {
     "-m",
     "fixture",
   );
-  return startDevelopmentRun(workspace, parseVerificationArguments(["DEV-01"]));
+  return startDevelopmentRun(
+    workspace,
+    parseVerificationArguments(["DEV-01", ...setup()], { allowInputs: true }),
+  );
+}
+
+function checkReadsInput(input) {
+  mkdirSync(dirname(join(workspace, input)), { recursive: true });
+  writeFileSync(join(workspace, input), '{"passes":true}\n');
+  writeFileSync(
+    join(workspace, "scripts", "check-project-docs.mjs"),
+    `import { readFileSync } from "node:fs";
+process.exitCode = JSON.parse(readFileSync(${JSON.stringify(input)}, "utf8")).passes ? 0 : 1;
+`,
+  );
 }
 
 function record(runId, file) {
@@ -95,6 +110,91 @@ describe("development verification recovery", () => {
       JSON.parse(readFileSync(record(runId, "check-finished.json"), "utf8"))
         .report.status,
     ).toBe("passed");
+  });
+
+  it.each(["public/test-input.json", "verification.config.json"])(
+    "blocks unsettled success if untracked consumed input %s changes",
+    async (input) => {
+      const { runId } = fixture(() => {
+        checkReadsInput(input);
+        return [];
+      });
+      await checkDevelopmentRun(workspace, runId);
+      const eventPath = record(runId, "check-finished.json");
+      const original = readFileSync(eventPath, "utf8");
+      expect(JSON.parse(original).report.status).toBe("passed");
+      writeFileSync(join(workspace, input), '{"passes":false}\n');
+      expect(() =>
+        execFileSync(process.execPath, ["scripts/check-project-docs.mjs"], {
+          cwd: workspace,
+        }),
+      ).toThrow(expect.objectContaining({ status: 1 }));
+      expect(resumeDevelopmentRun(workspace, runId)).toMatchObject({
+        status: "blocked",
+        settlement: "drift",
+      });
+      expect(readFileSync(eventPath, "utf8")).toBe(original);
+    },
+  );
+
+  it("keeps a settled result bound to its original candidate after inputs change", async () => {
+    const input = "public/test-input.json";
+    const { runId } = fixture(() => {
+      checkReadsInput(input);
+      return [];
+    });
+    await checkDevelopmentRun(workspace, runId);
+    const settled = resumeDevelopmentRun(workspace, runId);
+    expect(settled.status).toBe("completed");
+    writeFileSync(join(workspace, input), '{"passes":false}\n');
+    expect(resumeDevelopmentRun(workspace, runId)).toEqual(settled);
+  });
+
+  it("binds a declared ignored input and tolerates generated output", async () => {
+    const input = "output/fixture-config.json";
+    const { runId } = fixture(() => {
+      writeFileSync(
+        join(workspace, ".gitignore"),
+        "/output/fixture-config.json\n",
+      );
+      checkReadsInput(input);
+      return ["--input", input];
+    });
+    await checkDevelopmentRun(workspace, runId);
+    const attempt = resumeDevelopmentRun(workspace, runId);
+    expect(attempt.status).toBe("completed");
+
+    const next = startDevelopmentRun(
+      workspace,
+      parseVerificationArguments(["DEV-01", "--input", input], {
+        allowInputs: true,
+      }),
+    );
+    await checkDevelopmentRun(workspace, next.runId);
+    writeFileSync(join(workspace, input), '{"passes":false}\n');
+    expect(resumeDevelopmentRun(workspace, next.runId)).toMatchObject({
+      status: "blocked",
+      settlement: "drift",
+    });
+  });
+
+  it("binds an explicit test path even when Git ignores it, and binds the selected invocation", () => {
+    const test = "scripts/local-control.test.mjs";
+    fixture(() => {
+      writeFileSync(join(workspace, ".gitignore"), `/${test}\n/output/\n`);
+      writeFileSync(join(workspace, test), "// first selection\n");
+      return [];
+    });
+    const options = parseVerificationArguments(["DEV-01", "--test", test]);
+    const first = verificationCandidate(workspace, options);
+    writeFileSync(join(workspace, test), "// changed selection\n");
+    const changed = verificationCandidate(workspace, options);
+    expect(changed.sha256).not.toBe(first.sha256);
+    expect(
+      verificationCandidate(workspace, { ...options, tests: [] }).sha256,
+    ).not.toBe(changed.sha256);
+    rmSync(join(workspace, test));
+    expect(() => verificationCandidate(workspace, options)).toThrow();
   });
 
   it("resumes a waiting process on the verification event", async () => {

@@ -3,7 +3,9 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
   fsyncSync,
+  fstatSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -15,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname, release, userInfo } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   parseVerificationArguments,
@@ -29,6 +31,15 @@ const now = () => new Date().toISOString();
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const own = () => ({ host: hostname(), account: userInfo().username });
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+const inputBinding = "worktree-inputs/v2";
+const worktreeInputPaths = [
+  ".",
+  ":(exclude,top)output/**",
+  ":(exclude,top).aoci/**",
+  ":(exclude,top)aoci.txt",
+  ":(exclude,top)aoci.code.txt",
+  ":(exclude,top)aoci.meta.txt",
+];
 
 function readJson(file) {
   try {
@@ -113,7 +124,21 @@ function git(workspace, ...args) {
 function receiptInputs(workspace, receiptFile) {
   if (!receiptFile) return null;
   const path = resolve(workspace, receiptFile);
-  const bytes = readFileSync(path);
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  let bytes;
+  try {
+    const stat = fstatSync(fd);
+    assert.ok(
+      stat.isFile() && stat.size <= 4 * 1024 * 1024,
+      "Verification receipt must be a regular file up to 4 MiB.",
+    );
+    bytes = readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   const receipt = JSON.parse(bytes);
   const artifacts = [
     receipt.manifest?.path,
@@ -151,8 +176,10 @@ export function verificationCandidate(workspace, options) {
     "diff",
     "--binary",
     "--no-ext-diff",
+    "--no-textconv",
     "HEAD",
     "--",
+    ...worktreeInputPaths,
   );
   const untracked = git(
     workspace,
@@ -161,26 +188,38 @@ export function verificationCandidate(workspace, options) {
     "--exclude-standard",
     "-z",
     "--",
-    "scripts",
-    "docs/specs",
-    "plans",
-    ".agents/skills",
-    "evals/development",
-    "src",
-    "src-tauri/src",
+    ...worktreeInputPaths,
   )
     .toString()
     .split("\0")
-    .filter(Boolean)
-    .sort();
-  const inputs = untracked.map((file) => {
-    const path = join(workspace, file);
-    assert.ok(
-      lstatSync(path).isFile(),
-      `Untracked verification input is not a regular file: ${file}`,
-    );
-    return [file, digest(readFileSync(path))];
-  });
+    .filter(Boolean);
+  // Source files can enter any versionable path. Generated evidence and
+  // ignored inputs are only dependencies when the verification names them.
+  const base = realpathSync(workspace);
+  const selection = {
+    taskId: options.taskId,
+    tests: options.tests ?? [],
+    packages: options.packages ?? [],
+    explicitInputs: options.inputs ?? [],
+    receiptPath: options.receipt ?? null,
+  };
+  const inputs = [
+    ...new Set([...untracked, ...selection.tests, ...selection.explicitInputs]),
+  ]
+    .sort()
+    .map((file) => {
+      const path = resolve(workspace, file);
+      const target = relative(base, realpathSync(path));
+      assert.ok(
+        target &&
+          target !== ".." &&
+          !target.startsWith(`..${sep}`) &&
+          !isAbsolute(target) &&
+          lstatSync(path).isFile(),
+        `Verification input is not a regular file inside the workspace: ${file}`,
+      );
+      return [file, digest(readFileSync(path))];
+    });
   const receipt = receiptInputs(workspace, options.receipt);
   const environment = {
     platform: process.platform,
@@ -190,10 +229,13 @@ export function verificationCandidate(workspace, options) {
   };
   return {
     commit,
+    inputBinding,
     sha256: digest(
       JSON.stringify({
+        inputBinding,
         commit,
         diff: digest(tracked),
+        selection,
         inputs,
         receipt,
         environment,
@@ -501,7 +543,10 @@ if (
     const [command, ...args] = process.argv.slice(2);
     let result;
     if (command === "start")
-      result = startDevelopmentRun(root, parseVerificationArguments(args));
+      result = startDevelopmentRun(
+        root,
+        parseVerificationArguments(args, { allowInputs: true }),
+      );
     else {
       assert.equal(args.length, 1, "Supply one development run ID.");
       const [id] = args;

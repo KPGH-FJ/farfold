@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import {
   parseTaskReference,
   selectTaskPackages,
@@ -21,6 +21,13 @@ const decisionPattern =
   /^(?:PRODUCT\.md|(?:docs|plans)\/[A-Za-z0-9._/-]+\.md)(?:#[\p{L}\p{N}_-]+)?$/u;
 const digest = (value) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+export function isRequirementSourceId(id) {
+  return (
+    id === requirementSourceId ||
+    (typeof id === "string" && /^effective-requirements:[a-f0-9]{64}$/.test(id))
+  );
+}
 
 function uniqueList(items, label, valid, allowEmpty = false) {
   assert.ok(
@@ -62,41 +69,97 @@ export function parseProductStandards(text) {
   return standards;
 }
 
-function parseScenarios(text, spec, scenarios) {
+function markdownOutline(text) {
+  const lines = text.replaceAll("\r\n", "\n").split("\n");
+  const headings = [];
+  const anchors = new Set();
+  const counts = new Map();
   let fence;
-  const visible = text
-    .split("\n")
-    .map((line) => {
-      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (fence) {
-        if (
-          marker &&
-          marker[1][0] === fence[0] &&
-          marker[1].length >= fence.length &&
-          !marker[2].trim()
-        )
-          fence = undefined;
-        return "";
+  let inComment = false;
+  const visible = lines.map((line, index) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (
+        marker &&
+        marker[1][0] === fence[0] &&
+        marker[1].length >= fence.length &&
+        !marker[2].trim()
+      )
+        fence = undefined;
+      return "";
+    }
+    if (marker && !inComment) {
+      fence = marker[1];
+      return "";
+    }
+    let visibleLine = line;
+    let start = inComment ? 0 : line.indexOf("<!--");
+    while (start !== -1) {
+      const end = line.indexOf("-->", start + (inComment ? 0 : 4));
+      inComment = end === -1;
+      if (inComment) {
+        visibleLine = visibleLine.slice(0, start);
+        break;
       }
-      if (marker) {
-        fence = marker[1];
-        return "";
+      const next = end + 3;
+      visibleLine =
+        visibleLine.slice(0, start) +
+        " ".repeat(next - start) +
+        line.slice(next);
+      start = line.indexOf("<!--", next);
+    }
+    const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(visibleLine);
+    if (heading) {
+      const label = heading[2];
+      const base = label
+        .replace(/<[^>]*>/g, "")
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\p{M}_\-\s]/gu, "")
+        .trim()
+        .replace(/\s/g, "-");
+      let count = counts.get(base) ?? 0;
+      let anchor = count ? `${base}-${count}` : base;
+      while (anchors.has(anchor)) {
+        count++;
+        anchor = `${base}-${count}`;
       }
-      return line;
-    })
-    .join("\n");
-  const title = /^# (.+)$/m.exec(visible)?.[1];
+      counts.set(base, count + 1);
+      anchors.add(anchor);
+      headings.push({ index, level: heading[1].length, label, anchor });
+    }
+    return visibleLine;
+  });
+  return { lines, visible, headings };
+}
+
+function sectionEnd(outline, heading) {
+  return (
+    outline.headings.find(
+      ({ index, level }) => index > heading.index && level <= heading.level,
+    )?.index ?? outline.lines.length
+  );
+}
+
+function parseScenarios(text, spec, scenarios) {
+  const outline = markdownOutline(text);
+  const title = outline.headings.find(({ level }) => level === 1)?.label;
   assert.ok(title, `spec title missing: ${spec.path}`);
   const ids = [];
-  const headings = [...visible.matchAll(/^### (AC-[^\n]+)$/gm)];
+  const scenarioDigests = new Map();
+  const headings = outline.headings.filter(
+    ({ level, label }) => level === 3 && label.startsWith("AC-"),
+  );
   assert.ok(headings.length, `spec has no acceptance scenarios: ${spec.path}`);
-  for (const [, id] of headings) {
+  for (const heading of headings) {
+    const { label: id } = heading;
     assert.ok(
       scenarioIdPattern.test(id) && id.length <= 31,
       `invalid scenario ID: ${id}`,
     );
     assert.ok(!scenarios.has(id), `duplicate scenario ID: ${id}`);
-    const body = visible.split(`\n### ${id}\n`)[1]?.split(/\n#{1,3} /)[0] ?? "";
+    const end = sectionEnd(outline, heading);
+    const body = outline.visible.slice(heading.index + 1, end).join("\n");
     const conditions = [...body.matchAll(/^条件：([^\n]+)$/gm)];
     assert.equal(conditions.length, 1, `expected one condition in ${id}`);
     const condition = conditions[0][1].trim();
@@ -105,6 +168,10 @@ function parseScenarios(text, spec, scenarios) {
       `invalid condition in ${id}`,
     );
     ids.push(id);
+    scenarioDigests.set(
+      id,
+      digest(outline.lines.slice(heading.index, end).join("\n").trim()),
+    );
     scenarios.set(id, {
       id,
       title,
@@ -113,7 +180,32 @@ function parseScenarios(text, spec, scenarios) {
       specId: spec.id,
     });
   }
-  return { title, scenarioIds: ids, sha256: digest(text) };
+  return { title, scenarioIds: ids, scenarioDigests };
+}
+
+function readSourceFragment(reference, readText, message) {
+  assert.ok(
+    typeof reference === "string" &&
+      decisionPattern.test(reference) &&
+      !reference.includes(".."),
+    `${message}: ${reference}`,
+  );
+  const [path, anchor] = reference.split("#");
+  assert.equal(
+    posix.normalize(path),
+    path,
+    `noncanonical source path: ${path}`,
+  );
+  const text = readText(path);
+  assert.ok(text, `${message}: ${reference}`);
+  if (!anchor) return text.replaceAll("\r\n", "\n").trim();
+  const outline = markdownOutline(text);
+  const heading = outline.headings.find((item) => item.anchor === anchor);
+  assert.ok(heading, `${message}: ${reference}`);
+  return outline.lines
+    .slice(heading.index, sectionEnd(outline, heading))
+    .join("\n")
+    .trim();
 }
 
 function readFrom(rootDir, file) {
@@ -133,9 +225,17 @@ export function loadEffectiveRequirements(
   const specs = new Map();
   const scenarios = new Map();
   const routes = new Map();
+  const sourceFragments = new Map();
   const text = readText(specIndexPath);
   if (text === undefined)
-    return { reference, specs, scenarios, routes, standards: new Map() };
+    return {
+      reference,
+      specs,
+      scenarios,
+      routes,
+      sourceFragments,
+      standards: new Map(),
+    };
   const blocks = [
     ...text.replaceAll("\r\n", "\n").matchAll(/^```json\n([\s\S]*?)\n```$/gm),
   ];
@@ -152,7 +252,12 @@ export function loadEffectiveRequirements(
   );
 
   for (const spec of registry.specs) {
-    entryKeys(spec, ["id", "path", "packages", "standards"], ["plan"], "spec");
+    entryKeys(
+      spec,
+      ["id", "path", "packages", "standards"],
+      ["plan", "contractSources"],
+      "spec",
+    );
     assert.ok(
       specIdPattern.test(spec.id) &&
         spec.path === `docs/specs/${spec.id}.md` &&
@@ -176,11 +281,28 @@ export function loadEffectiveRequirements(
       (id) => /^S[1-8]$/.test(id),
       true,
     );
+    const contractSources = spec.contractSources ?? [];
+    uniqueList(
+      contractSources,
+      "contract source",
+      (path) => typeof path === "string",
+      true,
+    );
+    for (const path of contractSources)
+      sourceFragments.set(
+        path,
+        readSourceFragment(
+          path,
+          readText,
+          `missing contract source for ${spec.id}`,
+        ),
+      );
     const source = readText(spec.path);
     assert.ok(source, `missing spec: ${spec.path}`);
     specs.set(spec.id, {
       ...spec,
-      ...parseScenarios(source.replaceAll("\r\n", "\n"), spec, scenarios),
+      contractSources,
+      ...parseScenarios(source, spec, scenarios),
     });
   }
   for (const route of registry.routes) {
@@ -200,12 +322,13 @@ export function loadEffectiveRequirements(
       ),
       `invalid legacy route status: ${status}`,
     );
-    assert.ok(
-      typeof decision === "string" &&
-        decisionPattern.test(decision) &&
-        !decision.includes("..") &&
-        readText(decision.split("#")[0]),
-      `missing decision source for ${legacyId}`,
+    sourceFragments.set(
+      decision,
+      readSourceFragment(
+        decision,
+        readText,
+        `missing decision source for ${legacyId}`,
+      ),
     );
     uniqueList(
       route.scenarios,
@@ -248,7 +371,7 @@ export function loadEffectiveRequirements(
       ({ id, condition }) => [id, condition],
     ),
   );
-  return { reference, specs, scenarios, routes, standards };
+  return { reference, specs, scenarios, routes, sourceFragments, standards };
 }
 
 export function findBlockingRequirement(effective, id) {
@@ -264,7 +387,8 @@ export function resolveEffectiveRequirements(
   ids,
   extraPackages = [],
 ) {
-  const { reference, specs, scenarios, routes, standards } = effective;
+  const { reference, specs, scenarios, routes, sourceFragments, standards } =
+    effective;
   assert.ok(ids.length, "请至少指定一个任务ID；不会默认输出全量明细。");
   const picked = new Set();
   const legacyIds = [];
@@ -333,23 +457,31 @@ export function resolveEffectiveRequirements(
       }),
     ),
   ].sort((a, b) => a.conditionId.localeCompare(b.conditionId, "en"));
+  const activeRoutes = [...routes.values()]
+    .filter(({ scenarioIds }) => scenarioIds.some((id) => picked.has(id)))
+    .sort((a, b) => a.legacyId.localeCompare(b.legacyId, "en"));
+  const scopeSources = [
+    ...new Set([
+      ...currentSpecs.flatMap(({ contractSources }) => contractSources),
+      ...activeRoutes.map(({ decision }) => decision),
+    ]),
+  ].sort();
   const sourceDependency = picked.size
     ? {
-        id: requirementSourceId,
+        id: `${requirementSourceId}:${digest(conditions.map(({ conditionId }) => conditionId))}`,
         kind: "source",
         fingerprint: digest({
           conditions,
           scope: reference.scope,
-          specs: currentSpecs.map(({ id, path, sha256 }) => ({
+          scenarios: current.map(({ id, specId }) => ({
             id,
-            path,
-            sha256,
+            sha256: specs.get(specId).scenarioDigests.get(id),
           })),
-          routes: [...routes.values()]
-            .filter(({ scenarioIds }) =>
-              scenarioIds.some((id) => picked.has(id)),
-            )
-            .sort((a, b) => a.legacyId.localeCompare(b.legacyId, "en")),
+          rules: scopeSources.map((path) => ({
+            path,
+            text: sourceFragments.get(path),
+          })),
+          routes: activeRoutes,
         }),
       }
     : undefined;
@@ -366,6 +498,7 @@ export function assertCurrentRequirementCoverage(
     coveredConditions = [],
     dependencies = [],
   } = expectedCase;
+  const requirementSources = dependencies.filter(isRequirementSourceId);
   for (const id of requirementIds) {
     assert.ok(
       !effective.routes.has(id),
@@ -378,7 +511,7 @@ export function assertCurrentRequirementCoverage(
   }
   if (!requirementIds.some((id) => effective.scenarios.has(id))) {
     assert.ok(
-      !dependencies.includes(requirementSourceId),
+      !requirementSources.length,
       "spec source requires a current scenario",
     );
     return;
@@ -391,11 +524,20 @@ export function assertCurrentRequirementCoverage(
       .map(({ conditionId }) => conditionId.slice("package:".length)),
   );
   assert.ok(
-    dependencies.includes(requirementSourceId),
+    requirementSources.length,
     "current requirement source missing from case",
   );
+  assert.ok(
+    !requirementSources.includes(requirementSourceId),
+    "legacy requirement source is historical; recapture against the current conditions",
+  );
   assert.deepEqual(
-    manifest.dependencies.find(({ id }) => id === requirementSourceId),
+    requirementSources,
+    [selected.sourceDependency.id],
+    "current requirement source changed; recapture against the current conditions",
+  );
+  assert.deepEqual(
+    manifest.dependencies.find(({ id }) => id === selected.sourceDependency.id),
     selected.sourceDependency,
     "current requirement source changed; recapture against the current conditions",
   );

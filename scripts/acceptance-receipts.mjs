@@ -5,6 +5,10 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  isRequirementSourceId,
+  requirementSourceId,
+} from "./effective-requirements.mjs";
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 export const EVIDENCE_LEVELS = Object.freeze([
@@ -794,12 +798,14 @@ export async function validateReceipt(
           : "passed";
     }
     report.counts[result] += 1;
-    const requirementSource = manifest.dependencies.find(
+    const requirementSources = manifest.dependencies.filter(
       ({ id, kind }) =>
-        id === "effective-requirements" &&
+        isRequirementSourceId(id) &&
         kind === "source" &&
         expected.dependencies.includes(id),
     );
+    const requirementSource =
+      requirementSources.length === 1 ? requirementSources[0] : undefined;
     report.cases.push({
       runId: receipt.runId,
       caseId: expected.caseId,
@@ -809,7 +815,12 @@ export async function validateReceipt(
       level: expected.level,
       coveredConditions: expected.coveredConditions,
       ...(HEX.test(requirementSource?.fingerprint ?? "")
-        ? { requirementSourceSha256: requirementSource.fingerprint }
+        ? {
+            ...(requirementSource.id !== requirementSourceId
+              ? { requirementSourceId: requirementSource.id }
+              : {}),
+            requirementSourceSha256: requirementSource.fingerprint,
+          }
         : {}),
       caseDefinitionSha256: caseDefinitionSha256(expected, manifest),
       result,

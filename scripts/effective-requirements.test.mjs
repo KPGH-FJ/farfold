@@ -85,6 +85,119 @@ describe("current feature requirements", () => {
     ).not.toThrow();
   });
 
+  it("binds applicable PRODUCT clauses without binding navigation or status", () => {
+    const effective = loadEffectiveRequirements(root);
+    const original = resolveEffectiveRequirements(effective, [scenario]);
+    const product = read("PRODUCT.md");
+    const editedProduct = product.replace(
+      "首片支持资源内嵌的单文件HTML/CSS/JavaScript",
+      "首片支持资源内嵌的单文件HTML/CSS，禁止 JavaScript",
+    );
+    expect(editedProduct).not.toBe(product);
+    const changed = withRegistry(() => {}, { "PRODUCT.md": editedProduct });
+    const replacement = resolveEffectiveRequirements(changed, [scenario]);
+    expect(replacement.sourceDependency.id).toBe(original.sourceDependency.id);
+    expect(replacement.sourceDependency.fingerprint).not.toBe(
+      original.sourceDependency.fingerprint,
+    );
+    const scope = {
+      requirementIds: [scenario],
+      coveredConditions: original.conditions.filter(
+        ({ conditionId }) => conditionId === `requirement:${scenario}`,
+      ),
+      dependencies: [original.sourceDependency.id],
+    };
+    expect(() =>
+      assertCurrentRequirementCoverage(changed, scope, {
+        dependencies: [original.sourceDependency],
+      }),
+    ).toThrow("current requirement source changed");
+
+    const unrelated = withRegistry(() => {}, {
+      "PRODUCT.md": product.replace("跨任务顺序见", "当前跨任务顺序见"),
+      [specPath]: read(specPath).replace(
+        "过程中的候选、证据和不足见",
+        "当期实际观察见",
+      ),
+      "docs/status.md": "# Changed status page\n",
+    });
+    expect(
+      resolveEffectiveRequirements(unrelated, [scenario]).sourceDependency,
+    ).toEqual(original.sourceDependency);
+  });
+
+  it("reads and binds the cited decision fragment by its heading", () => {
+    const path = "docs/approved-decision.md";
+    const useDecision = ({ routes }) => {
+      routes[0].decision = `${path}#approved-scope`;
+    };
+    const text =
+      "# Decision\n\n## Approved scope\n\nOne approved rule.\n\n## Navigation\n\nSee plans.\n";
+    const resolveDecision = (source) =>
+      resolveEffectiveRequirements(
+        withRegistry(useDecision, { [path]: source }),
+        [scenario],
+      ).sourceDependency;
+    const original = resolveDecision(text);
+    expect(
+      resolveDecision(text.replace("See plans.", "See the task.")),
+    ).toEqual(original);
+    const amended = resolveDecision(
+      text.replace("One approved rule.", "Amended rule."),
+    );
+    expect(amended.id).toBe(original.id);
+    expect(amended.fingerprint).not.toBe(original.fingerprint);
+    expect(() =>
+      resolveDecision(text.replace("## Approved scope", "## Moved")),
+    ).toThrow("missing decision source");
+  });
+
+  it("keeps distinct scenario ranges stable across an isolated requirement edit", () => {
+    const other = "AC-PREVIEW-02";
+    const spec = read(specPath).replace(
+      "## 实现与依据",
+      `### ${other}\n\n条件：刷新后显示核实的最新版本。\n\n## 实现与依据`,
+    );
+    const effective = withRegistry(() => {}, { [specPath]: spec });
+    const first = resolveEffectiveRequirements(effective, [scenario]);
+    const second = resolveEffectiveRequirements(effective, [other]);
+    expect(first.sourceDependency.id).not.toBe(second.sourceDependency.id);
+    expect(
+      resolveEffectiveRequirements(effective, [other, scenario])
+        .sourceDependency,
+    ).toEqual(
+      resolveEffectiveRequirements(effective, [scenario, other])
+        .sourceDependency,
+    );
+    const edited = withRegistry(() => {}, {
+      [specPath]: spec.replace(
+        "刷新后显示核实的最新版本。",
+        "刷新后核对时间和内容。",
+      ),
+    });
+    expect(
+      resolveEffectiveRequirements(edited, [scenario]).sourceDependency,
+    ).toEqual(first.sourceDependency);
+    const changed = resolveEffectiveRequirements(edited, [
+      other,
+    ]).sourceDependency;
+    expect(changed.id).toBe(second.sourceDependency.id);
+    expect(changed.fingerprint).not.toBe(second.sourceDependency.fingerprint);
+    expect(() =>
+      assertCurrentRequirementCoverage(
+        effective,
+        {
+          requirementIds: [scenario],
+          coveredConditions: first.conditions.filter(
+            ({ conditionId }) => conditionId === `requirement:${scenario}`,
+          ),
+          dependencies: [second.sourceDependency.id],
+        },
+        { dependencies: [second.sourceDependency] },
+      ),
+    ).toThrow("current requirement source changed");
+  });
+
   it("requires a distinct named remainder for a partial migration", () => {
     const spec = read(specPath).replace(
       "## 实现与依据",
@@ -107,6 +220,29 @@ describe("current feature requirements", () => {
         routes[0].status = "partial";
       }),
     ).toThrow("remaining legacy scenario");
+  });
+
+  it.each([
+    [
+      "# 规格\n\n<!--\n### AC-PREVIEW-01\n\n条件：示例。\n-->\n",
+      "spec has no acceptance scenarios",
+    ],
+    [
+      "# 规格\n\n### AC-PREVIEW-01\n\n<!--\n条件：示例。\n-->\n",
+      "expected one condition in AC-PREVIEW-01",
+    ],
+  ])("ignores headings and conditions in HTML comments", (source, message) => {
+    expect(() => withRegistry(() => {}, { [specPath]: source })).toThrow(
+      message,
+    );
+  });
+
+  it("rejects noncanonical decision paths before reading source", () => {
+    expect(() =>
+      withRegistry(({ routes }) => {
+        routes[0].decision = "docs//status.md";
+      }),
+    ).toThrow("noncanonical source path");
   });
 
   it("rejects duplicate, missing, conflicted and unverifiable routes", () => {

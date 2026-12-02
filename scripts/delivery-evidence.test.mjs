@@ -1,6 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,6 +78,7 @@ function fixture({
           path: specPath,
           packages: ["A"],
           standards: [],
+          contractSources: ["PRODUCT.md#11-delivery-boundary"],
         },
       ],
       routes:
@@ -96,6 +103,9 @@ function fixture({
         "## 3. Acceptance",
         ...Array.from({ length: 8 }, (_, i) => `${i + 1}. Behavior ${i + 1}`),
         "## 4. Other",
+        "## 11. Delivery boundary",
+        "",
+        "Draft contents stay local.",
         "",
       ].join("\n"),
     );
@@ -300,9 +310,9 @@ function fixture({
     scope: { product: true, macProduct: true, windowsProduct: false },
     sourceTrees: { [head]: sourceTree, [merge]: sourceTree },
   };
-  function changeCurrentSpec(condition) {
-    writeFileSync(join(rootDir, specPath), specContent(condition));
-    git("add", "--", specPath);
+  function pinChangedSource(path, content) {
+    writeFileSync(join(rootDir, path), content);
+    git("add", "--", path);
     const changedTree = git("write-tree");
     options.sourceTrees = { [head]: changedTree, [merge]: changedTree };
     buildReport.sourceTree = changedTree;
@@ -318,7 +328,7 @@ function fixture({
     bindCapture,
     buildReport,
     sourceTree,
-    changeCurrentSpec,
+    pinChangedSource,
     originalPath,
     writeJson,
   };
@@ -418,7 +428,38 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
       ).resolves.toMatchObject({
         installed: { receipts: [{ mode, requirementIds: [currentId] }] },
       });
-      f.changeCurrentSpec("Draft and file references held");
+      f.pinChangedSource(
+        specPath,
+        specContent("Draft and file references held"),
+      );
+      await expect(
+        validateLocalDeliveryRecord(f.record, f.options),
+      ).rejects.toThrow("current requirement source changed");
+    },
+  );
+
+  it.each(["fresh", "reuse"])(
+    "rechecks PRODUCT clauses in the pinned candidate tree for %s evidence",
+    async (mode) => {
+      const f = fixture({
+        mode,
+        reviewBy: "2027-01-01T00:00:00Z",
+        specMode: "migrated",
+      });
+      const productPath = join(f.options.rootDir, "PRODUCT.md");
+      const original = readFileSync(productPath, "utf8");
+      const changed = original.replace(
+        "Draft contents stay local.",
+        "Draft contents may be handed off before confirmation.",
+      );
+      expect(changed).not.toBe(original);
+      writeFileSync(productPath, changed);
+      await expect(
+        validateLocalDeliveryRecord(f.record, f.options),
+      ).resolves.toMatchObject({
+        installed: { receipts: [{ mode }] },
+      });
+      f.pinChangedSource("PRODUCT.md", changed);
       await expect(
         validateLocalDeliveryRecord(f.record, f.options),
       ).rejects.toThrow("current requirement source changed");

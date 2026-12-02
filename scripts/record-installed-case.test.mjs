@@ -52,13 +52,17 @@ it("retains begin and finish observations but refuses to seal across a source ch
     );
     await beginInstalledCase(dir, selected);
     const manifest = JSON.parse(await readFile(join(dir, "manifest.json")));
-    expect(manifest.expectedCases[0].requirementIds).toEqual([scenario.id]);
-
-    const original = effective.specs.get(scenario.specId);
-    effective.specs.set(scenario.specId, {
-      ...original,
-      sha256: "0".repeat(64),
-    });
+    const [expected] = manifest.expectedCases;
+    expect(expected.requirementIds).toEqual([scenario.id]);
+    expect(expected.dependencies).toContainEqual(
+      expect.stringMatching(/^effective-requirements:[a-f0-9]{64}$/),
+    );
+    const spec = effective.specs.get(scenario.specId);
+    const [source] = spec.contractSources;
+    effective.sourceFragments.set(
+      source,
+      `${effective.sourceFragments.get(source)}\nA changed applicable clause.`,
+    );
     vi.mocked(loadEffectiveRequirements).mockReturnValueOnce(effective);
     const uiPath = join(root, "readback.json");
     const ui = {

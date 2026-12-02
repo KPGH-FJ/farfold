@@ -39,6 +39,8 @@ node scripts/development-run.mjs check <run-id>
 
 把启动输出中的 `runId` 用作后续参数。在两个终端分别执行 `watch` 与 `check`。可在启动时通过 `--receipt` 加入已有回执的路径。运行记录存于本机 `output/development-runs/<run-id>/`。完成事件绑定尝试、执行者、候选及实际结果。`watch` 等待至多 30 秒，原事件到达后也可用 `resume` 单次读回；重复恢复返回同一结果。结果未知时保留运行目录，先核对执行者和原始报告。候选变化时重新选择适用检查和回执。已有安装回执的适用条件和原件会被重核；安装来源与待发布候选的关联在现行交付流程核对。
 
+候选摘要覆盖 Git 提交、工作区差异和所有可纳入 Git 的未跟踪输入，包括根目录配置与 `public/` 资源。默认排除 `output/`、AOCI 本机文件和 Git 忽略的缓存。回执及其原件由 `--receipt` 绑定。检查确实读取默认排除的仓库内文件时，用一个或多个 `--input <仓库相对路径>` 显式绑定。恢复时会重核这些输入，已结算的原记录继续归属其当时候选。
+
 `cancel <run-id>` 记录本地取消。已开始的只读检查保留其运行记录，能确认结束后再结算取消。停用 runner 时可直接执行同样的 `node scripts/verify-feature.mjs DEV-01 --test scripts/effective-requirements.test.mjs`，按任务要求处理结果。该流程完成的是本地验证步骤，独立验证、实机补证和适用交付授权仍沿各自入口。
 
 ## 正式应用回执

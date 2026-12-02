@@ -857,6 +857,8 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 12 月 2 日正式候选 `fd2bfd99` 的自有样本复核了 Markdown 排版与原文、无效 UTF-8 提示、两个启用的退路和旧标记清除。独立接手者核对了确认轮界面读回和封存原件；首次观察器误认另存标签的失败回执仍可查。当前轮实际另存、外部打开、HTML、版本刷新、超限和权限尚待对应观察。 [本轮试点](evidence/2026-12-02-development-system-preview/README.md)
 
+12 月 3 日正式候选 `514f6c3d` 按本机采集时的有效要求重新封存了窄范围案例。独立复核确认正常 Markdown 排版与原文标题、无效 UTF-8 的专用提示及两个启用退路。异常时完整遍历的文件栏辅助功能子树中未读到旧标题标记。原试点、首次复验的较宽摘录与限域复验分别留证。实际另存、外部打开、HTML、版本刷新、超限等仍待各自观察。 远端 DEV-01 的要求来源摘要与采集时不同。 [限域复验与原件摘要](evidence/2026-12-02-development-system-preview/revalidation-2026-12-03.md) · [独立复核](evidence/2026-12-02-development-system-preview/independent-review-2026-12-03.md)
+
 <!-- /task-current -->
 
 <!-- task-current: P01 -->

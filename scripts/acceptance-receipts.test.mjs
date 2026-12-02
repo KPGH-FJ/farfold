@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   mkdtemp,
   mkdir,
@@ -17,8 +18,14 @@ import {
   canonicalJson,
   planRevalidation,
   publicReceiptSummary,
+  sealReceipt,
   validateReceipt,
 } from "./acceptance-receipts.mjs";
+import {
+  assertCurrentRequirementCoverage,
+  loadEffectiveRequirements,
+  resolveEffectiveRequirements,
+} from "./effective-requirements.mjs";
 
 const exec = promisify(execFile);
 const roots = [];
@@ -305,9 +312,115 @@ describe("acceptance receipt integrity", () => {
     const report = await validateReceipt(f.receipt, { rootDir: f.root });
     expect(report.allExpectedOutcomesMatched).toBe(true);
     expect(report.cases[0].requirementSourceSha256).toBe(fingerprint);
+    expect(report.cases[0]).not.toHaveProperty("requirementSourceId");
     expect(JSON.stringify(publicReceiptSummary(report))).not.toContain(
       fingerprint,
     );
+  });
+
+  it("seals multiple spec ranges in v1 and revalidates only the changed range", async () => {
+    const root = new URL("..", import.meta.url);
+    const specPath = "docs/specs/file-preview.md";
+    const firstId = "AC-PREVIEW-01";
+    const secondId = "AC-PREVIEW-02";
+    const originalText = "刷新后显示核实的新版本。";
+    const read = (name) => readFileSync(new URL(name, root), "utf8");
+    const load = (condition) =>
+      loadEffectiveRequirements(undefined, {
+        readText: (name) =>
+          name === specPath
+            ? read(name).replace(
+                "## 实现与依据",
+                `### ${secondId}\n\n条件：${condition}\n\n## 实现与依据`,
+              )
+            : read(name),
+      });
+    const original = load(originalText);
+    const changed = load("刷新后核对文件的当前时间和正文。");
+    const f = await fixture();
+    const [first] = f.manifest.expectedCases;
+    const second = { ...clone(first), caseId: "P18-reloaded-file-content" };
+    const [attempt] = f.receipt.attempts;
+    f.manifest.expectedCases.push(second);
+    f.receipt.attempts.push({
+      ...clone(attempt),
+      attemptId: "attempt-02",
+      caseId: second.caseId,
+    });
+    for (const [entry, id] of [
+      [first, firstId],
+      [second, secondId],
+    ]) {
+      const selected = resolveEffectiveRequirements(original, [id]);
+      const conditionId = `requirement:${id}`;
+      const { condition } = selected.conditions.find(
+        (item) => item.conditionId === conditionId,
+      );
+      entry.standardIds = [];
+      entry.requirementIds = [id];
+      entry.coveredConditions = [
+        { conditionId, condition, excerpt: condition },
+      ];
+      entry.dependencies.push(selected.sourceDependency.id);
+      f.manifest.dependencies.push(selected.sourceDependency);
+    }
+    await f.saveManifest();
+    const actualsFile = "output/run/actuals.json";
+    const receiptFile = "output/run/receipt.json";
+    const { attempts, inputsAfter, finishedAt } = f.receipt;
+    await writeFile(
+      path.join(f.root, actualsFile),
+      JSON.stringify({ attempts, inputsAfter, finishedAt }),
+    );
+    const report = await sealReceipt(
+      f.receipt.manifest.path,
+      actualsFile,
+      receiptFile,
+      {
+        rootDir: f.root,
+      },
+    );
+    expect(report.allExpectedOutcomesMatched).toBe(true);
+    const receipt = JSON.parse(
+      await readFile(path.join(f.root, receiptFile), "utf8"),
+    );
+    expect(receipt.attempts).toHaveLength(2);
+    expect(
+      report.cases.map(({ requirementSourceId }) => requirementSourceId),
+    ).toEqual([first, second].map(({ dependencies }) => dependencies.at(-1)));
+    expect(
+      report.cases.map(
+        ({ requirementSourceSha256 }) => requirementSourceSha256,
+      ),
+    ).toEqual(
+      f.manifest.dependencies.slice(-2).map(({ fingerprint }) => fingerprint),
+    );
+    expect(() =>
+      assertCurrentRequirementCoverage(changed, first, f.manifest),
+    ).not.toThrow();
+    expect(() =>
+      assertCurrentRequirementCoverage(changed, second, f.manifest),
+    ).toThrow("current requirement source changed");
+    const changedSource = resolveEffectiveRequirements(changed, [
+      secondId,
+    ]).sourceDependency;
+    const planned = planRevalidation(f.manifest, {
+      currentInputs: f.manifest.inputs,
+      changes: [
+        {
+          dependencyId: changedSource.id,
+          fingerprint: changedSource.fingerprint,
+        },
+      ],
+      priorResults: report.cases,
+      now: "2026-10-24T00:05:00.000Z",
+    });
+    expect(
+      planned.cases.map(({ action, reasons }) => ({ action, reasons })),
+    ).toEqual([
+      { action: "reuse-candidate", reasons: [] },
+      { action: "revalidate", reasons: ["dependency-changed"] },
+    ]);
   });
 
   it("accepts an installed non-model observation without inventing a selected service or model", async () => {

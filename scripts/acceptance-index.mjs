@@ -21,6 +21,7 @@ import {
 import {
   assertCurrentRequirementCoverage,
   findBlockingRequirement,
+  isRequirementSourceId,
   loadEffectiveRequirements,
   parseProductStandards as parseStandards,
   requirementSourceId,
@@ -238,6 +239,11 @@ function historicalCoverageReason(coverage, authorities) {
   if (!coverage.requirementIds.some((id) => effective.scenarios.has(id)))
     return undefined;
   if (!coverage.requirementSourceSha256) return "requirement-source-missing";
+  if (
+    !coverage.requirementSourceId ||
+    coverage.requirementSourceId === requirementSourceId
+  )
+    return "requirement-source-unbound";
   const current = resolveEffectiveRequirements(
     effective,
     coverage.requirementIds,
@@ -250,6 +256,7 @@ function historicalCoverageReason(coverage, authorities) {
       .map((id) => id.slice("package:".length)),
   );
   if (
+    coverage.requirementSourceId !== current.sourceDependency?.id ||
     coverage.requirementSourceSha256 !== current.sourceDependency?.fingerprint
   )
     return "requirement-source-changed";
@@ -318,7 +325,12 @@ function neededPackageIds(requirementIds, mapping, authorities) {
     ...new Set(requirementIds.flatMap((id) => mapping.newPackages[id] ?? [])),
   ];
   const effective = authorities.effectiveRequirements;
-  if (effective && requirementIds.some((id) => effective.scenarios.has(id)))
+  if (
+    effective &&
+    requirementIds.some(
+      (id) => effective.scenarios.has(id) || effective.routes.has(id),
+    )
+  )
     return resolveEffectiveRequirements(
       effective,
       requirementIds,
@@ -357,6 +369,7 @@ export function validateCoverage(
       "attemptResults",
       "requiresIndependentReview",
       "caseDefinitionSha256",
+      "requirementSourceId",
       "requirementSourceSha256",
     ],
     "coverage",
@@ -374,6 +387,12 @@ export function validateCoverage(
       typeof coverage.requirementSourceSha256 === "string" &&
         /^[a-f0-9]{64}$/.test(coverage.requirementSourceSha256),
       "requirement source digest must be a SHA256 string",
+    );
+  if (coverage.requirementSourceId !== undefined)
+    assert.ok(
+      isRequirementSourceId(coverage.requirementSourceId) &&
+        coverage.requirementSourceSha256 !== undefined,
+      "requirement source identity needs a valid dependency ID and digest",
     );
   assert.ok(authorities.agents.includes(coverage.agentId), "unknown agentId");
   unique(coverage.standardIds, "coverage standardIds", {
@@ -560,13 +579,18 @@ export function validateCoverage(
       !coverage.requirementIds.some((id) => effective.routes.has(id)),
     "migrated legacy observation is historical",
   );
-  if (
-    !historical &&
+  const claimsCurrentScenario =
     effective &&
-    coverage.requirementIds.some((id) => effective.scenarios.has(id))
-  ) {
+    coverage.requirementIds.some((id) => effective.scenarios.has(id));
+  assert.ok(
+    historical ||
+      claimsCurrentScenario ||
+      coverage.requirementSourceId === undefined,
+    "spec source requires a current scenario",
+  );
+  if (!historical && claimsCurrentScenario) {
     const source = {
-      id: requirementSourceId,
+      id: coverage.requirementSourceId ?? requirementSourceId,
       kind: "source",
       fingerprint: coverage.requirementSourceSha256,
     };
@@ -621,11 +645,37 @@ export function buildAcceptanceIndex({
     if (reason) historicalCoverage.push({ reason, observation: item });
     else currentCoverage.push(item);
   }
+  const effective = authorities.effectiveRequirements;
+  const cellScopes = new Map();
+  for (const { standardId, requirementIds } of normalized.links) {
+    const currentIds = [];
+    const blockedRequirements = [];
+    for (const id of requirementIds) {
+      const relatedIds = [
+        id,
+        ...(effective?.routes.get(id)?.scenarioIds ?? []),
+      ];
+      const blocking =
+        effective &&
+        relatedIds
+          .map((related) => findBlockingRequirement(effective, related))
+          .find(Boolean);
+      if (blocking)
+        blockedRequirements.push({
+          requirementId: id,
+          status: blocking.status,
+          decision: blocking.decision,
+        });
+      else currentIds.push(id);
+    }
+    cellScopes.set(standardId, {
+      requirementIds,
+      packageIds: neededPackageIds(currentIds, normalized, authorities),
+      ...(blockedRequirements.length ? { blockedRequirements } : {}),
+    });
+  }
   const cells = authorities.agents.flatMap((agentId) =>
     authorities.standards.map((standard) => {
-      const requirementIds =
-        normalized.links.find((item) => item.standardId === standard.id)
-          ?.requirementIds ?? [];
       const declaredObservations = [
         ...(agentEvidence?.rows
           .find((row) => row.agentId === agentId)
@@ -647,8 +697,10 @@ export function buildAcceptanceIndex({
       return {
         agentId,
         standardId: standard.id,
-        requirementIds,
-        packageIds: neededPackageIds(requirementIds, normalized, authorities),
+        ...(cellScopes.get(standard.id) ?? {
+          requirementIds: [],
+          packageIds: [],
+        }),
         observationStatus:
           hasCoverage || declaredObservations.length
             ? "indexed-unreviewed"
@@ -686,18 +738,19 @@ export function buildAcceptanceIndex({
   const mapped = new Set(
     normalized.links.flatMap((item) => item.requirementIds),
   );
-  const effective = authorities.effectiveRequirements;
   const currentRequirements = currentScenarios(authorities).map((scenario) => {
     const blocking = findBlockingRequirement(effective, scenario.id);
+    const source = blocking
+      ? undefined
+      : resolveEffectiveRequirements(effective, [scenario.id]).sourceDependency;
     return {
       ...scenario,
       standardIds: effective.specs.get(scenario.specId).standards,
       ...(blocking
         ? { blocked: { status: blocking.status, decision: blocking.decision } }
         : {
-            requirementSourceSha256: resolveEffectiveRequirements(effective, [
-              scenario.id,
-            ]).sourceDependency.fingerprint,
+            requirementSourceId: source.id,
+            requirementSourceSha256: source.fingerprint,
           }),
       legacyIds: [...effective.routes]
         .filter(([, route]) => route.scenarioIds.includes(scenario.id))

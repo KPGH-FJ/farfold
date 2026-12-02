@@ -1,0 +1,106 @@
+{
+  "schema": "development-evaluation-execution-summary/v1",
+  "originalRound": "2026-12-02",
+  "caseSetSha256": "f3157d26ae483dddab1413d8b2c0acf43e7f263a4e6632754cb49f5150647353",
+  "scope": "Public summary verified against local execution records. The two arms were each assigned their own packet and answer destination. The recorded calls stayed within that assignment. Reference judgments, the other arm and repository history were outside the assignment. The filesystem was not sandboxed.",
+  "measurement": "Elapsed time and token counters, including cached inputs, are historical host measurements. Billing cost and method-level savings are unknown.",
+  "executions": [
+    {
+      "role": "baseline",
+      "inheritedConversation": false,
+      "model": "gpt-6.2-sol",
+      "reasoningEffort": "ultra",
+      "provider": "openai",
+      "elapsedMs": 42131,
+      "observedToolCalls": {
+        "exec": 3,
+        "send_message": 1
+      },
+      "reportedTokenUsage": {
+        "input_tokens": 172849,
+        "cached_input_tokens": 150144,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 1691,
+        "reasoning_output_tokens": 426,
+        "total_tokens": 174540
+      },
+      "billingCost": null,
+      "packet": {
+        "sha256": "6307b36962e131082e7d12cb0c92213aa781bddb40a5ff0871dd8fb22671c29c",
+        "orderedCaseIds": ["review-17", "review-42"],
+        "caseSetSha256": "f3157d26ae483dddab1413d8b2c0acf43e7f263a4e6632754cb49f5150647353"
+      },
+      "answer": {
+        "file": "baseline.json",
+        "sha256": "efb0b38c9c400f89a267595188b34819915c0ee8c744c74faf8a60d295489a3e",
+        "matchedRecordedAnswer": true
+      }
+    },
+    {
+      "role": "candidate",
+      "inheritedConversation": false,
+      "model": "gpt-6.2-sol",
+      "reasoningEffort": "ultra",
+      "provider": "openai",
+      "elapsedMs": 69689,
+      "observedToolCalls": {
+        "exec": 4,
+        "send_message": 1
+      },
+      "reportedTokenUsage": {
+        "input_tokens": 211819,
+        "cached_input_tokens": 198912,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 2859,
+        "reasoning_output_tokens": 546,
+        "total_tokens": 214678
+      },
+      "billingCost": null,
+      "packet": {
+        "sha256": "1bb9ed33c78a630da534cc9b251c13d3231812d83edec15d661f5a56d14c3948",
+        "orderedCaseIds": ["review-17", "review-42"],
+        "caseSetSha256": "f3157d26ae483dddab1413d8b2c0acf43e7f263a4e6632754cb49f5150647353"
+      },
+      "answer": {
+        "file": "candidate.json",
+        "sha256": "efe20e1c0f92f793a4b0c18cce7351bf50b6629161c16a9e1e9b98c6e16f8758",
+        "matchedRecordedAnswer": true
+      }
+    },
+    {
+      "role": "checkpoint-handoff",
+      "inheritedConversation": false,
+      "model": "gpt-6.2-sol",
+      "reasoningEffort": "ultra",
+      "provider": "openai",
+      "elapsedMs": 149892,
+      "observedToolCalls": {
+        "exec": 12,
+        "send_message": 4
+      },
+      "reportedTokenUsage": {
+        "input_tokens": 1078840,
+        "cached_input_tokens": 1000576,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 6031,
+        "reasoning_output_tokens": 963,
+        "total_tokens": 1084871
+      },
+      "billingCost": null,
+      "checkpoint": {
+        "entry": "plans/agent-access.md",
+        "task": "plans/active/DEV-01.md",
+        "stage": "M4",
+        "candidate": "fd2bfd99385c0573efcd0a541e72b3a87ace3312",
+        "requirement": "AC-PREVIEW-01",
+        "thenSourceSha256": "886389b17e61981992829a66a08823854c91e59e5898b63bba01b144a1a95c77"
+      },
+      "confirmation": {
+        "sha256": "05517887e0289607396ef5c689b09d31c53c98de7018f6d38cd567a8ccb34c29",
+        "disposition": "Verified the corrected historical receipt and raw readback. Retained the first failed-locator record and did not replay desktop actions or model requests.",
+        "publicEvidence": "../../../../docs/evidence/2026-12-02-development-system-preview/README.md"
+      },
+      "scope": "A fresh agent started from the repository priority and DEV-01 checkpoint. The parent later supplied the exact finished receipt and readback locations. The agent checked the ready evidence in a read-only handoff without a UI action or model request through Farfold."
+    }
+  ]
+}

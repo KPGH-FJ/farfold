@@ -1,11 +1,18 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   buildAcceptanceIndex,
   loadAcceptanceAuthorities,
   queryAcceptanceIndex,
+  validateCoverage,
 } from "./acceptance-index.mjs";
-import { resolveEffectiveRequirements } from "./effective-requirements.mjs";
+import {
+  loadEffectiveRequirements,
+  resolveEffectiveRequirements,
+  specIndexPath,
+} from "./effective-requirements.mjs";
 import { selectInstalledConditions } from "./record-installed-case.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -25,7 +32,7 @@ const currentCondition = {
   excerpt: scenario.condition.slice(0, 12),
 };
 
-function observation(caseId, requirementId, coveredCondition, sourceSha256) {
+function observation(caseId, requirementId, coveredCondition, source) {
   return {
     caseId,
     agentId: authorities.agents[0],
@@ -35,7 +42,8 @@ function observation(caseId, requirementId, coveredCondition, sourceSha256) {
     coveredConditions: [coveredCondition],
     result: "passed",
     acceptanceVerified: false,
-    ...(sourceSha256 ? { requirementSourceSha256: sourceSha256 } : {}),
+    ...(source ? { requirementSourceSha256: source.fingerprint } : {}),
+    ...(source?.id ? { requirementSourceId: source.id } : {}),
   };
 }
 
@@ -52,7 +60,7 @@ describe("effective requirement observations", () => {
       coveredConditions: [currentCondition],
       requirementIds: [currentId],
       sourceDependency: {
-        id: "effective-requirements",
+        id: expect.stringMatching(/^effective-requirements:[a-f0-9]{64}$/),
         kind: "source",
         fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
       },
@@ -79,14 +87,15 @@ describe("effective requirement observations", () => {
       authorities,
       coverage: [
         observation("old", "P15", legacyCondition),
-        observation(
-          "current",
-          currentId,
-          currentCondition,
-          sourceDependency.fingerprint,
-        ),
+        observation("current", currentId, currentCondition, sourceDependency),
         observation("unbound", currentId, currentCondition),
-        observation("drifted", currentId, currentCondition, "e".repeat(64)),
+        observation("old-source", currentId, currentCondition, {
+          fingerprint: sourceDependency.fingerprint,
+        }),
+        observation("drifted", currentId, currentCondition, {
+          ...sourceDependency,
+          fingerprint: "e".repeat(64),
+        }),
       ],
     });
     const query = (requirementId) =>
@@ -103,6 +112,7 @@ describe("effective requirement observations", () => {
     ).toEqual([
       "legacy-requirement-migrated",
       "requirement-source-missing",
+      "requirement-source-unbound",
       "requirement-source-changed",
     ]);
   });
@@ -120,7 +130,7 @@ describe("effective requirement observations", () => {
       "standalone",
       currentId,
       currentCondition,
-      sourceDependency.fingerprint,
+      sourceDependency,
     );
     const index = buildAcceptanceIndex({
       authorities: standalone,
@@ -150,7 +160,7 @@ describe("effective requirement observations", () => {
           "requirement-only",
           currentId,
           currentCondition,
-          sourceDependency.fingerprint,
+          sourceDependency,
         ),
       ],
     });
@@ -173,7 +183,7 @@ describe("effective requirement observations", () => {
       "before-package-change",
       currentId,
       currentCondition,
-      selected.sourceDependency.fingerprint,
+      selected.sourceDependency,
     );
     for (const conditionId of ["package:F", "package:G"]) {
       const { condition } = selected.conditions.find(
@@ -234,7 +244,7 @@ describe("effective requirement observations", () => {
         "before-decision",
         currentId,
         currentCondition,
-        sourceDependency.fingerprint,
+        sourceDependency,
       );
       const index = buildAcceptanceIndex({
         authorities: blockedAuthorities,
@@ -251,10 +261,122 @@ describe("effective requirement observations", () => {
       expect(query.currentRequirements[0]).not.toHaveProperty(
         "requirementSourceSha256",
       );
+      expect(query.currentRequirements[0]).not.toHaveProperty(
+        "requirementSourceId",
+      );
       expect(index.coverage).toEqual([]);
       expect(index.historicalCoverage).toEqual([
         { reason: `requirement-${status}`, observation: item },
       ]);
     },
   );
+
+  it("lists mixed explicit mappings without treating blocked requirements as executable", () => {
+    const conflictId = "AC-SKILLS-01";
+    const conflictPath = "docs/specs/skills-control.md";
+    const readText = (file) => readFileSync(resolve(root, file), "utf8");
+    const registry = JSON.parse(
+      readText(specIndexPath).match(/^```json\n([\s\S]*?)\n```$/m)[1],
+    );
+    registry.specs.push({
+      id: "skills-control",
+      path: conflictPath,
+      packages: ["E"],
+      standards: ["S5"],
+    });
+    const decision = registry.routes[0].decision;
+    registry.routes.push(
+      {
+        legacyId: "P39",
+        status: "conflict",
+        scenarios: [conflictId],
+        decision,
+      },
+      { legacyId: "P47", status: "cancelled", scenarios: [], decision },
+    );
+    const mixed = loadEffectiveRequirements(root, {
+      readText(file) {
+        if (file === specIndexPath)
+          return `# Specs\n\n\`\`\`json\n${JSON.stringify(registry)}\n\`\`\`\n`;
+        if (file === conflictPath)
+          return `# Skills fixture\n\n### ${conflictId}\n\n条件：Read official skill declarations.\n`;
+        return readText(file);
+      },
+    });
+    const mixedAuthorities = { ...authorities, effectiveRequirements: mixed };
+    const requirementIds = ["P18", "P39", "P47", currentId, conflictId];
+    const mapping = {
+      links: [
+        { standardId: "S5", requirementIds },
+        { standardId: "S7", requirementIds: ["P47"] },
+      ],
+      newPackages: {},
+    };
+    const priorCondition = mixed.reference.tasks.get("P47").completion;
+    const cancelled = {
+      ...observation("prior-cancelled", "P47", {
+        conditionId: "requirement:P47",
+        condition: priorCondition,
+        excerpt: priorCondition.slice(0, 8),
+      }),
+      standardIds: ["S5"],
+    };
+    const current = {
+      ...observation(
+        "selected-preview",
+        currentId,
+        currentCondition,
+        resolveEffectiveRequirements(mixed, [currentId]).sourceDependency,
+      ),
+      standardIds: ["S5"],
+    };
+    const index = buildAcceptanceIndex({
+      authorities: mixedAuthorities,
+      mapping,
+      coverage: [cancelled, current],
+    });
+    const query = queryAcceptanceIndex(
+      index,
+      {
+        agentId: current.agentId,
+        standardId: "S5",
+      },
+      { authorities: mixedAuthorities },
+    );
+    expect(query.cells).toMatchObject([
+      {
+        requirementIds: expect.arrayContaining(requirementIds),
+        packageIds: resolveEffectiveRequirements(mixed, [
+          currentId,
+          "P18",
+        ]).packages.map(({ id }) => id),
+        blockedRequirements: [
+          { requirementId: "P39", status: "conflict", decision },
+          { requirementId: "P47", status: "cancelled", decision },
+          { requirementId: conflictId, status: "conflict", decision },
+        ],
+      },
+    ]);
+    expect(
+      index.cells.find(({ standardId }) => standardId === "S7").packageIds,
+    ).toEqual([]);
+    expect(query.coverage).toEqual([current]);
+    expect(query.historicalCoverage).toEqual([
+      { reason: "requirement-cancelled", observation: cancelled },
+    ]);
+    expect(query.currentRequirements).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: conflictId,
+          blocked: { status: "conflict", decision },
+        }),
+      ]),
+    );
+    expect(() =>
+      validateCoverage(cancelled, mixedAuthorities, mapping),
+    ).toThrow(/已取消|historical/);
+    expect(() =>
+      resolveEffectiveRequirements(mixed, [currentId, conflictId]),
+    ).toThrow("当前条件存在冲突");
+  });
 });

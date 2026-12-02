@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateReceipt } from "./acceptance-receipts.mjs";
@@ -11,7 +11,10 @@ import {
 const root = fileURLToPath(new URL("..", import.meta.url));
 const reportExit = { passed: 0, failed: 1, blocked: 2, insufficient: 3 };
 
-export function parseVerificationArguments([taskId, ...args]) {
+export function parseVerificationArguments(
+  [taskId, ...args],
+  { allowInputs = false } = {},
+) {
   if (
     !/^(DEV-\d+|AC-[A-Z0-9]+(?:-[A-Z0-9]+)*|P\d+|H\d+|ARCH-\d+|NEW-\d+)$/.test(
       taskId ?? "",
@@ -19,6 +22,7 @@ export function parseVerificationArguments([taskId, ...args]) {
   )
     throw new Error("Give a task or acceptance ID.");
   const tests = [];
+  const inputs = [];
   let receipt;
   const packages = [];
   for (let i = 0; i < args.length; i += 2) {
@@ -40,6 +44,17 @@ export function parseVerificationArguments([taskId, ...args]) {
     )
       receipt = value;
     else if (
+      allowInputs &&
+      flag === "--input" &&
+      value &&
+      !value.startsWith("-") &&
+      !value.includes("\\") &&
+      !value
+        .split("/")
+        .some((segment) => !segment || segment === "." || segment === "..")
+    )
+      inputs.push(value);
+    else if (
       flag === "--package" &&
       /^[A-NXZ](?:,[A-NXZ])*$/.test(value ?? "") &&
       !packages.length
@@ -47,7 +62,13 @@ export function parseVerificationArguments([taskId, ...args]) {
       packages.push(...value.split(","));
     else throw new Error(`Invalid verification argument: ${flag}`);
   }
-  return { taskId, tests, receipt, packages };
+  return {
+    taskId,
+    tests,
+    receipt,
+    packages,
+    ...(inputs.length ? { inputs } : {}),
+  };
 }
 
 function runCheck(program, args, cwd) {
@@ -78,6 +99,20 @@ export async function verifyFeature(
   { taskId, tests, packages, receipt },
   cwd = root,
 ) {
+  for (const test of tests) {
+    const info = await stat(resolve(cwd, test)).catch(() => null);
+    if (!info?.isFile())
+      return {
+        taskId,
+        status: "blocked",
+        steps: [
+          {
+            status: "blocked",
+            detail: `Selected test file is unavailable: ${test}`,
+          },
+        ],
+      };
+  }
   const tasks = [
     taskId,
     ...(packages.length ? ["--package", packages.join(",")] : []),
