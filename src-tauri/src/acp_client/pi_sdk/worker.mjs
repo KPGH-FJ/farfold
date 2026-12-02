@@ -13,7 +13,7 @@ import * as nodeModule from "node:module";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const [sdkModule, ...workerArgs] = process.argv.slice(1);
 const isolatedHistoryRoot =
@@ -717,6 +717,27 @@ function replay(owner) {
   closeTurn();
 }
 
+function fileReferencePath(uri) {
+  const control = /[\u0000-\u001f\u007f]/;
+  if (
+    typeof uri !== "string" ||
+    !/^file:(?:\/(?!\/)|\/\/(?:localhost)?\/)/i.test(uri) ||
+    /[\\?#\u0000-\u0020\u007f]/.test(uri)
+  )
+    return undefined;
+  try {
+    const url = new URL(uri);
+    if (url.protocol !== "file:" || url.hostname || url.search || url.hash)
+      return undefined;
+    const path = fileURLToPath(url);
+    return isAbsolute(path) && !/^[\\/]{2}/.test(path) && !control.test(path)
+      ? path
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function promptInput(parts, owner) {
   if (!Array.isArray(parts) || !parts.length) throw invalid();
   const text = [];
@@ -738,6 +759,16 @@ function promptInput(parts, owner) {
         data: block.data,
       });
     } else {
+      const path =
+        block?.type === "resource_link"
+          ? fileReferencePath(block.uri)
+          : undefined;
+      if (path) {
+        // Pi accepts prompt text and images. Give its existing tools the
+        // selected location without opening or embedding the file here.
+        text.push("File reference: " + JSON.stringify(path));
+        continue;
+      }
       throw new ProtocolError(
         -32602,
         "Pi cannot accept this content with the selected model",

@@ -591,6 +591,71 @@ async fn pi_sdk_image_input_denials_reject_before_offering_the_prompt() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pi_sdk_passes_a_selected_local_file_as_a_reference_without_reading_it() {
+    let f = Fixture::prepare(true);
+    let cwd = f.workspace("file-reference");
+    let attachment = cwd.join("notes 中文 #.txt");
+    std::fs::write(&attachment, "fixture attachment body").unwrap();
+    let uri = reqwest::Url::from_file_path(&attachment).unwrap();
+    let (opened, mut events) = f.open(&cwd, None).await.unwrap();
+    let blocks: Vec<ContentBlock> = serde_json::from_value(json!([
+        {"type":"text","text":"fixture-text-before"},
+        {"type":"resource_link","name":"notes 中文 #.txt","uri":uri.as_str()},
+        {"type":"text","text":"fixture-text-after"}
+    ]))
+    .unwrap();
+    f.manager
+        .session_prompt(&f.agent.id, &cwd, &opened.session_id, blocks)
+        .await
+        .unwrap();
+    let result = events.until(|event| event["kind"] == "turnEnd").await;
+    assert_eq!(
+        result.last().unwrap()["stopReason"],
+        "end_turn",
+        "{result:?}"
+    );
+    let prompts_path = cwd.join("fixture-prompts.txt");
+    let prompts = std::fs::read_to_string(&prompts_path).unwrap();
+    assert_eq!(
+        prompts,
+        format!(
+            "fixture-text-before\nFile reference: {}\nfixture-text-after\n",
+            json!(attachment.to_str().unwrap())
+        )
+    );
+    assert!(!prompts.contains("fixture attachment body"));
+
+    for (index, uri) in [
+        "https://fixture.invalid/notes.txt",
+        "file://fixture.invalid/notes.txt",
+        "file:////fixture.invalid/notes.txt",
+        "file:///fixture/%00.txt",
+        "file:///fixture/%0A.txt",
+        "file:notes.txt",
+        "file:///fixture/notes.txt?",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let f = Fixture::prepare(true);
+        let cwd = f.workspace(&format!("unsupported-file-reference-{index}"));
+        let (opened, mut events) = f.open(&cwd, None).await.unwrap();
+        let unsupported: Vec<ContentBlock> = serde_json::from_value(json!([
+            {"type":"text","text":"fixture-text-unsupported"},
+            {"type":"resource_link","name":"notes.txt","uri":uri}
+        ]))
+        .unwrap();
+        f.manager
+            .session_prompt(&f.agent.id, &cwd, &opened.session_id, unsupported)
+            .await
+            .unwrap_or_else(|error| panic!("Could not run {uri}: {error}"));
+        let result = events.until(|event| event["kind"] == "turnEnd").await;
+        assert!(result.last().unwrap()["error"].is_string(), "{result:?}");
+        assert!(!cwd.join("fixture-prompts.txt").exists());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pi_sdk_worker_send_and_one_time_approval_round_trip_to_same_cold_history() {
     let f = Fixture::prepare(true);
     let legacy = f.workspace("legacy");
