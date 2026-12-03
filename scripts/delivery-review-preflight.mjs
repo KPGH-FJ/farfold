@@ -226,9 +226,20 @@ export function reviewIntakeSize(
   patch,
   repositoryDirectory = process.cwd(),
 ) {
-  const bytes = { comparison: comparison.length, patch: patch.length };
+  const bytes = {
+    comparison: comparison?.length ?? null,
+    patch: patch?.length ?? null,
+  };
+  if (target.files >= limits.filesExclusive) {
+    return {
+      target,
+      bytes,
+      limits,
+      result: "ordinary-intake-too-large",
+      exceeds: ["files"],
+    };
+  }
   const exceeds = [
-    ...(target.files >= limits.filesExclusive ? ["files"] : []),
     ...(bytes.comparison > limits.comparison ? ["comparison"] : []),
     ...(bytes.patch >= limits.patch ? ["patch"] : []),
   ];
@@ -239,7 +250,6 @@ export function reviewIntakeSize(
       listed.merge_base_commit?.sha === target.base &&
       Array.isArray(listed.files) &&
       listed.files.length === target.files &&
-      listed.files.length < 300 &&
       diff.startsWith("diff --git ") &&
       [...diff.matchAll(/^diff --git /gm)].length === target.files,
     "GitHub did not provide the exact comparison and diff.",
@@ -314,11 +324,14 @@ function main([number, ...extra]) {
   };
   const target = current();
   const path = `compare/${target.base}...${target.merge}`;
-  const result = reviewIntakeSize(
-    target,
-    github(path),
-    github(path, "application/vnd.github.diff"),
-  );
+  const result =
+    target.files >= limits.filesExclusive
+      ? reviewIntakeSize(target)
+      : reviewIntakeSize(
+          target,
+          github(path),
+          github(path, "application/vnd.github.diff"),
+        );
   assert.deepEqual(
     current(),
     target,

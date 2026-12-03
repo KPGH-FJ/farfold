@@ -161,6 +161,33 @@ it("routes a complete 100-path candidate away from ordinary intake", () => {
   ).toMatchObject({ result: "ordinary-intake-too-large", exceeds: ["files"] });
 });
 
+it("reports capacity for a 300-file candidate even when GitHub truncates the comparison", () => {
+  const target = reviewTarget(
+    { ...pull, changed_files: 300 },
+    main,
+    preview,
+    candidate,
+  );
+  const paths = Array.from({ length: target.files }, (_, index) => ({
+    filename: `docs/limit-${index}.md`,
+  }));
+  const patch = Buffer.from(
+    paths
+      .map(({ filename }) => `diff --git a/${filename} b/${filename}\n`)
+      .join(""),
+  );
+  for (const material of [
+    comparisonFor(base, paths),
+    comparisonFor(base, paths.slice(0, 1)),
+    undefined,
+  ]) {
+    expect(reviewIntakeSize(target, material, patch)).toMatchObject({
+      result: "ordinary-intake-too-large",
+      exceeds: ["files"],
+    });
+  }
+});
+
 it("blocks a stale preview, a different source tree or a foreign source", () => {
   expect(() =>
     reviewTarget(
