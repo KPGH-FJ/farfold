@@ -8,11 +8,13 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
+  localGitReader,
   measureReviewMaterial,
+  readPublicGitHub,
   reviewIntakeSize,
   reviewTarget,
 } from "./delivery-review-preflight.mjs";
@@ -48,6 +50,104 @@ const comparisonFor = (base, files) =>
     }),
   );
 const diff = "diff --git a/example b/example\n";
+
+it("takes public GitHub inputs with fixed HTTPS GET reads and no inherited credentials or config", () => {
+  for (const variable of [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "FARFOLD_TEST_PUBLISHER_CREDENTIAL",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "SSH_AUTH_SOCK",
+    "GIT_ASKPASS",
+  ])
+    vi.stubEnv(variable, "credential-boundary-test-value");
+  try {
+    const execute = vi.fn(() => Buffer.from("{}"));
+    expect(readPublicGitHub("pulls/38", undefined, execute)).toEqual(
+      Buffer.from("{}"),
+    );
+    expect(execute).toHaveBeenCalledExactlyOnceWith(
+      "/usr/bin/curl",
+      [
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--proto",
+        "=https",
+        "--request",
+        "GET",
+        "--connect-timeout",
+        "18",
+        "--max-time",
+        "30",
+        "-H",
+        "X-GitHub-Api-Version: 2022-11-28",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "https://api.github.com/repos/KPGH-FJ/farfold/pulls/38",
+      ],
+      {
+        env: { PATH: "/usr/bin:/bin" },
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 512 * 1024 + 1,
+        timeout: 32_000,
+      },
+    );
+    const git = vi.fn(() => Buffer.from("fixture"));
+    localGitReader("fixture-repository", git)(["rev-parse", "HEAD"]);
+    expect(git).toHaveBeenCalledWith(
+      "/usr/bin/git",
+      ["rev-parse", "HEAD"],
+      expect.objectContaining({
+        env: {
+          PATH: "/usr/bin:/bin",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: devNull,
+          GIT_NO_LAZY_FETCH: "1",
+          GIT_TERMINAL_PROMPT: "0",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("refuses alternate endpoints and media types and does not fall back on public read failures", () => {
+  const execute = vi.fn(() => {
+    throw new Error("fixture HTTP failure");
+  });
+  for (const path of [
+    "https://other.example/",
+    "issues/38",
+    "pulls/38\n",
+    "pulls/38?secret=value",
+  ]) {
+    expect(() => readPublicGitHub(path, undefined, execute)).toThrow(
+      /endpoint/,
+    );
+  }
+  expect(() =>
+    readPublicGitHub("pulls/38", "authorization: fixture", execute),
+  ).toThrow(/media type/);
+  expect(execute).not.toHaveBeenCalled();
+  expect(() =>
+    readPublicGitHub(
+      `compare/${base}...${merge}`,
+      "application/vnd.github.v3.diff",
+      execute,
+    ),
+  ).toThrow("fixture HTTP failure");
+  expect(execute).toHaveBeenCalledOnce();
+  expect(execute.mock.calls[0][1]).toContain(
+    "Accept: application/vnd.github.v3.diff",
+  );
+});
 
 function withRepository(check, { binary = false, largeBinary = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "farfold-intake-fixture-"));
@@ -321,10 +421,29 @@ it("reconstructs opaque binary changes without replacing the GitHub text hunks",
     ({ target, patch, files, directory }) => {
       expect(patch.toString()).toMatch(/^Binary files .+ differ$/m);
       const comparison = comparisonFor(target.base, files);
+      const eligibility = reviewIntakeSize(
+        target,
+        comparison,
+        patch,
+        directory,
+      );
+      expect(eligibility).toMatchObject({
+        result: "ordinary-intake-incomplete-binary",
+        bytes: { patch: patch.length, completePatch: expect.any(Number) },
+        exceeds: [],
+      });
+      expect(eligibility.bytes.completePatch).toBeGreaterThan(patch.length);
+      expect(eligibility.bytes.completePatch).toBeLessThan(240 * 1024);
+      const complete = execFileSync(
+        "git",
+        ["diff", "--binary", target.base, target.head],
+        { cwd: directory },
+      );
       expect(
-        reviewIntakeSize(target, comparison, patch, directory),
+        reviewIntakeSize(target, comparison, complete, directory),
       ).toMatchObject({
         result: "within-intake-limits",
+        bytes: { patch: complete.length, completePatch: complete.length },
       });
       const changedText = Buffer.from(
         patch.toString().replace("desired content", "altered content"),
@@ -372,23 +491,39 @@ it("requires the exact local candidate objects for opaque binary material", () =
     { binary: true },
   ));
 
-it("handles added and removed binary files above Node's default diff buffer", () =>
+it("blocks completed added and removed binary files above the ordinary patch limit", () =>
   withRepository(
-    ({ target, patch, files, directory }) => {
-      const generated = execFileSync(
-        "git",
-        ["diff", "--binary", target.base, target.head],
-        { cwd: directory, maxBuffer: 4 * 1024 * 1024 },
-      );
+    ({ target, files, directory }) => {
+      const diffWith = (...options) =>
+        execFileSync(
+          "git",
+          [
+            "diff",
+            "--no-ext-diff",
+            "--full-index",
+            ...options,
+            target.base,
+            target.head,
+            "--",
+          ],
+          { cwd: directory, maxBuffer: 4 * 1024 * 1024 },
+        );
+      const opaque = diffWith();
+      const generated = diffWith("--binary");
       expect(generated.length).toBeGreaterThan(1024 * 1024);
+      expect(opaque.length).toBeLessThan(240 * 1024);
       expect(
         reviewIntakeSize(
           target,
           comparisonFor(target.base, files),
-          patch,
+          opaque,
           directory,
         ),
-      ).toMatchObject({ result: "within-intake-limits" });
+      ).toMatchObject({
+        result: "ordinary-intake-too-large",
+        exceeds: ["completePatch"],
+        bytes: { patch: opaque.length, completePatch: generated.length },
+      });
     },
     { largeBinary: true },
   ));

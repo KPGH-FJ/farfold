@@ -7,6 +7,11 @@ import { pathToFileURL } from "node:url";
 
 const repository = "KPGH-FJ/farfold";
 const sha = /^[a-f0-9]{40}$/;
+const publicEndpoint =
+  /^(?:pulls\/[1-9]\d*|git\/ref\/heads\/main|git\/commits\/[a-f0-9]{40}|compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40})$/;
+const jsonMediaType = "application/vnd.github+json";
+const diffMediaType = "application/vnd.github.v3.diff";
+const systemPath = "/usr/bin:/bin";
 const limits = {
   filesExclusive: 100,
   comparison: 512 * 1024,
@@ -149,19 +154,26 @@ function completeBinaryDiff(target, patch, run) {
   return Buffer.from(completed.join(""), "latin1");
 }
 
-function verifyPatchTree(target, paths, patch, repositoryDirectory) {
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
-  );
-  const git = (args, input) =>
-    execFileSync("git", args, {
+export function localGitReader(repositoryDirectory, execute = execFileSync) {
+  return (args, input) =>
+    execute("/usr/bin/git", args, {
       cwd: repositoryDirectory,
-      env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
+      env: {
+        PATH: systemPath,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: devNull,
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_TERMINAL_PROMPT: "0",
+      },
       input,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       maxBuffer: localDiffBuffer,
       timeout: 30_000,
     });
+}
+
+function verifyPatchTree(target, paths, patch, repositoryDirectory) {
+  const git = localGitReader(repositoryDirectory);
   const objects = git([
     "rev-parse",
     "--path-format=absolute",
@@ -215,6 +227,7 @@ function verifyPatchTree(target, paths, patch, repositoryDirectory) {
       paths.sort(),
       "The GitHub comparison paths differ from the applied diff paths.",
     );
+    return completePatch;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -229,6 +242,7 @@ export function reviewIntakeSize(
   const bytes = {
     comparison: comparison?.length ?? null,
     patch: patch?.length ?? null,
+    completePatch: null,
   };
   const exceeds = [
     ...(target.files >= limits.filesExclusive ? ["files"] : []),
@@ -277,12 +291,25 @@ export function reviewIntakeSize(
     paths.add(filename);
     if (status === "renamed") paths.add(previous);
   }
-  verifyPatchTree(target, [...paths], patch, repositoryDirectory);
+  const completePatch = verifyPatchTree(
+    target,
+    [...paths],
+    patch,
+    repositoryDirectory,
+  );
+  bytes.completePatch = completePatch.length;
+  if (bytes.completePatch >= limits.patch) exceeds.push("completePatch");
+  let result = "within-intake-limits";
+  if (exceeds.length) result = "ordinary-intake-too-large";
+  // The current ordinary worker reads only the API diff. Local reconstruction
+  // proves tree identity but does not deliver that binary material to review.
+  else if (opaqueBinary.test(diff))
+    result = "ordinary-intake-incomplete-binary";
   return {
     target,
     bytes,
     limits,
-    result: "within-intake-limits",
+    result,
     exceeds,
   };
 }
@@ -308,7 +335,7 @@ export function measureReviewMaterial(target, read) {
   const patch =
     comparison.buffer.length > limits.comparison
       ? null
-      : readMaterial(read, path, "application/vnd.github.diff", limits.patch);
+      : readMaterial(read, path, diffMediaType, limits.patch);
   const result = reviewIntakeSize(target, comparison.buffer, patch?.buffer);
   const bytesLowerBound = [
     ...(comparison.truncated ? ["comparison"] : []),
@@ -317,17 +344,49 @@ export function measureReviewMaterial(target, read) {
   return bytesLowerBound.length ? { ...result, bytesLowerBound } : result;
 }
 
-function github(path, mediaType) {
-  return execFileSync(
-    "gh",
+export function readPublicGitHub(
+  path,
+  mediaType = jsonMediaType,
+  execute = execFileSync,
+) {
+  assert.ok(
+    typeof path === "string" &&
+      path.trim() === path &&
+      publicEndpoint.test(path),
+    "Unsupported public GitHub endpoint.",
+  );
+  assert.ok(
+    mediaType === jsonMediaType || mediaType === diffMediaType,
+    "Unsupported public GitHub media type.",
+  );
+  return execute(
+    "/usr/bin/curl",
     [
-      "api",
-      "--hostname",
-      "github.com",
-      ...(mediaType ? ["-H", `Accept: ${mediaType}`] : []),
-      `repos/${repository}/${path}`,
+      "--disable",
+      "--silent",
+      "--show-error",
+      "--fail",
+      "--proto",
+      "=https",
+      "--request",
+      "GET",
+      "--connect-timeout",
+      "18",
+      "--max-time",
+      "30",
+      "-H",
+      "X-GitHub-Api-Version: 2022-11-28",
+      "-H",
+      `Accept: ${mediaType}`,
+      `https://api.github.com/repos/${repository}/${path}`,
     ],
-    { maxBuffer: 4 * 1024 * 1024 },
+    {
+      env: { PATH: systemPath },
+      stdio: ["ignore", "pipe", "pipe"],
+      // Retain one byte beyond the accepted comparison limit as overflow proof.
+      maxBuffer: limits.comparison + 1,
+      timeout: 32_000,
+    },
   );
 }
 
@@ -336,7 +395,7 @@ function main([number, ...extra]) {
     /^[1-9]\d*$/.test(number ?? "") && extra.length === 0,
     "Use delivery-review-preflight.mjs <PR number>.",
   );
-  const read = (path) => JSON.parse(github(path));
+  const read = (path) => JSON.parse(readPublicGitHub(path));
   const current = () => {
     const pr = read(`pulls/${number}`);
     assert.ok(
@@ -351,14 +410,14 @@ function main([number, ...extra]) {
     );
   };
   const target = current();
-  const result = measureReviewMaterial(target, github);
+  const result = measureReviewMaterial(target, readPublicGitHub);
   assert.deepEqual(
     current(),
     target,
     "The PR changed while measuring the intake.",
   );
   console.log(JSON.stringify(result, null, 2));
-  if (result.exceeds.length) process.exitCode = 3;
+  if (result.result !== "within-intake-limits") process.exitCode = 3;
 }
 
 if (
