@@ -81,12 +81,12 @@ corepack pnpm acceptance:check output/owned-run/receipt.json
   review_git fetch --quiet --depth=1 --no-tags --no-recurse-submodules https://github.com/KPGH-FJ/farfold.git \
     refs/heads/main:refs/heads/main "refs/pull/$pr_number/head:refs/heads/candidate"
   test "$(review_git rev-parse refs/heads/main)" = "$verified_main"
-  review_git cat-file blob "$verified_main:scripts/delivery-review-preflight.mjs" > "$scratch/preflight.mjs"
+  review_git cat-file blob "${verified_main}:scripts/delivery-review-preflight.mjs" > "$scratch/preflight.mjs"
   /usr/bin/env -i PATH=/usr/bin:/bin /usr/local/libexec/farfold-delivery-review/node "$scratch/preflight.mjs" "$pr_number"
 )
 ```
 
-首次引入预检脚本时，受保护 `main` 可能尚无该文件。此时使用已经独立复核并批准的固定受保护入口，锁定该 PR 的基线、候选、合并预览、工程回执和完整补丁。该入口在独立 Git 索引中重建并核对源码树，管理员封存原始补丁，受信复核进程与 GitHub 返回的实际完整补丁逐字节比对。缺少可用的受保护入口时暂停送审，等待受信入口部署。
+首次引入预检脚本时，受保护 `main` 可能尚无该文件。此时使用已经独立复核并批准的固定受保护入口，锁定该 PR 的基线、候选、合并预览、工程回执和完整补丁。该入口在独立 Git 索引中重建并核对源码树，管理员封存原始补丁，受信复核进程与 GitHub 返回的实际完整补丁逐字节比对。该次验收覆盖首次引入路径。直接从受保护主线提取预检脚本的实测，要等脚本进入该主线后才能执行。缺少可用的受保护入口时暂停送审，等待受信入口部署。
 
 预检以匿名 HTTPS GET 读取 `KPGH-FJ/farfold`，在不继承认证或代理环境的子进程中执行。主线、候选、合并预览及共同源码树须匹配。容量适用时，以本地精确基线重建 GitHub 补丁的完整源码树，核对实际变更路径与比较清单，同时计量远端补丁、补齐后的实际补丁和比较 JSON。若 GitHub 只返回二进制变更标记，先核对标记与对象身份，再补齐载荷用于重建和计量。现有普通受信入口收到的仍是远端补丁，此类变更须走能够交付完整材料的入口，即使补齐后低于容量上限。缺少本地对象时取得脚本指定的提交。`bytesLowerBound` 标记截断响应的字节下界。退出 3 时按依赖拆分或使用已获准的完整复核方式。退出 1 时处理读取额度、取证或候选问题。受信入口继续独立核对最终输入及判定。
 
