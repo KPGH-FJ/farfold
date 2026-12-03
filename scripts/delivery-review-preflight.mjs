@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const repository = "KPGH-FJ/farfold";
@@ -11,10 +13,11 @@ const limits = {
   patch: 240 * 1024,
 };
 
-export function reviewTarget(pull, main, preview) {
+export function reviewTarget(pull, main, preview, candidate) {
   const base = main.object?.sha;
   const head = pull.head?.sha;
   const merge = pull.merge_commit_sha;
+  const tree = candidate?.commit?.tree?.sha;
   assert.ok(
     pull.state === "open" &&
       pull.draft === false &&
@@ -28,7 +31,8 @@ export function reviewTarget(pull, main, preview) {
   assert.ok(
     [base, head, merge].every((id) => sha.test(id ?? "")) &&
       preview.sha === merge &&
-      sha.test(preview.commit?.tree?.sha ?? "") &&
+      candidate?.sha === head &&
+      sha.test(tree ?? "") &&
       Number.isSafeInteger(pull.changed_files) &&
       pull.changed_files > 0,
     "Could not confirm the candidate and changed-file count.",
@@ -38,10 +42,93 @@ export function reviewTarget(pull, main, preview) {
     [base, head],
     "The current preview does not belong to this base and head.",
   );
-  return { pr: pull.number, base, head, merge, files: pull.changed_files };
+  assert.equal(
+    preview.commit?.tree?.sha,
+    tree,
+    "The current preview and candidate source trees differ.",
+  );
+  return {
+    pr: pull.number,
+    base,
+    head,
+    merge,
+    tree,
+    files: pull.changed_files,
+  };
 }
 
-export function reviewIntakeSize(target, comparison, patch) {
+function verifyPatchTree(target, paths, patch, repositoryDirectory) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+  );
+  const git = (args, input) =>
+    execFileSync("git", args, {
+      cwd: repositoryDirectory,
+      env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
+      input,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      timeout: 30_000,
+    }).toString("utf8");
+  const objects = git([
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "objects",
+  ]).trimEnd();
+  const scratch = mkdtempSync(join(tmpdir(), "farfold-review-intake-"));
+  const run = (args, input) => git([`--git-dir=${scratch}`, ...args], input);
+  try {
+    run(["init", "--bare", "--quiet", "--template="]);
+    writeFileSync(
+      join(scratch, "objects", "info", "alternates"),
+      objects + "\n",
+    );
+    try {
+      run(["read-tree", target.base]);
+    } catch {
+      throw new Error(
+        `The pinned baseline ${target.base} is unavailable locally. Fetch it and retry.`,
+      );
+    }
+    try {
+      run(["apply", "--cached", "--whitespace=nowarn", "-"], patch);
+    } catch {
+      throw new Error(
+        "The GitHub diff cannot be applied to the pinned baseline.",
+      );
+    }
+    assert.equal(
+      run(["write-tree"]).trim(),
+      target.tree,
+      "The GitHub diff does not reconstruct the exact candidate tree.",
+    );
+    const appliedPaths = run([
+      "diff",
+      "--cached",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      target.base,
+      "--",
+    ])
+      .split("\0")
+      .filter(Boolean);
+    assert.deepEqual(
+      appliedPaths.sort(),
+      paths.sort(),
+      "The GitHub comparison paths differ from the applied diff paths.",
+    );
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+export function reviewIntakeSize(
+  target,
+  comparison,
+  patch,
+  repositoryDirectory = process.cwd(),
+) {
   const bytes = { comparison: comparison.length, patch: patch.length };
   const exceeds = [
     ...(target.files >= limits.filesExclusive ? ["files"] : []),
@@ -60,6 +147,30 @@ export function reviewIntakeSize(target, comparison, patch) {
       [...diff.matchAll(/^diff --git /gm)].length === target.files,
     "GitHub did not provide the exact comparison and diff.",
   );
+  const destinations = new Set();
+  const paths = new Set();
+  for (const {
+    filename,
+    previous_filename: previous,
+    status,
+  } of listed.files) {
+    const moved = status === "renamed" || status === "copied";
+    assert.ok(
+      typeof filename === "string" &&
+        filename.length > 0 &&
+        !destinations.has(filename) &&
+        (!moved ||
+          (typeof previous === "string" &&
+            previous.length > 0 &&
+            previous !== filename)),
+      "GitHub did not provide unique and complete comparison paths.",
+    );
+    destinations.add(filename);
+    paths.add(filename);
+    if (status === "renamed") paths.add(previous);
+  }
+  if (!exceeds.length)
+    verifyPatchTree(target, [...paths], patch, repositoryDirectory);
   return {
     target,
     bytes,
@@ -94,13 +205,14 @@ function main([number, ...extra]) {
   const current = () => {
     const pr = read(`pulls/${number}`);
     assert.ok(
-      sha.test(pr.merge_commit_sha ?? ""),
-      "GitHub has no current merge preview.",
+      sha.test(pr.merge_commit_sha ?? "") && sha.test(pr.head?.sha ?? ""),
+      "GitHub has no current candidate or merge preview.",
     );
     return reviewTarget(
       pr,
       read("git/ref/heads/main"),
       read(`commits/${pr.merge_commit_sha}`),
+      read(`commits/${pr.head.sha}`),
     );
   };
   const target = current();
