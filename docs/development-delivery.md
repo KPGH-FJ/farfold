@@ -62,11 +62,31 @@ corepack pnpm acceptance:check output/owned-run/receipt.json
 
 ## 独立复核和合入
 
-准备独审请求前，在仓库根目录以受控 Node 的绝对路径运行公开只读预检。以下为已登记的 Mac 和 PR #38 的实际入口。
+准备独审请求前，从已核对的远端受保护 `main` 取得公开只读预检脚本。执行账号的文件访问权限仍然有效，清空环境只约束变量继承。预检可执行代码和依赖必须来自可信来源。PR 候选只以 Git 对象、补丁和 JSON 进入预检。候选代码及其测试由独立的工程工作流执行，适用的发布与合入沿各自的受保护入口执行。
+
+先读回 GitHub 生效的主线保护与 `main` 的完整提交号，设为 `verified_main`，本次 PR 号设为 `pr_number`。在已登记的 Mac 上，从新建的裸库提取该提交的脚本。裸库只获取对象，预检进程在其中运行。
 
 ```sh
-/usr/bin/env -i PATH=/usr/bin:/bin /usr/local/libexec/farfold-delivery-review/node scripts/delivery-review-preflight.mjs 38
+(
+  set -eu
+  : "${verified_main:?}" "${pr_number:?}"
+  scratch=$(/usr/bin/mktemp -d /private/tmp/farfold-preflight.XXXXXXXX)
+  trap '/bin/rm -rf -- "$scratch"' EXIT
+  review_git() {
+    /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      GIT_TERMINAL_PROMPT=0 /usr/bin/git --no-replace-objects "$@"
+  }
+  review_git init --bare --quiet --template= "$scratch/objects.git"
+  cd "$scratch/objects.git"
+  review_git fetch --quiet --depth=1 --no-tags --no-recurse-submodules https://github.com/KPGH-FJ/farfold.git \
+    refs/heads/main:refs/heads/main "refs/pull/$pr_number/head:refs/heads/candidate"
+  test "$(review_git rev-parse refs/heads/main)" = "$verified_main"
+  review_git cat-file blob "$verified_main:scripts/delivery-review-preflight.mjs" > "$scratch/preflight.mjs"
+  /usr/bin/env -i PATH=/usr/bin:/bin /usr/local/libexec/farfold-delivery-review/node "$scratch/preflight.mjs" "$pr_number"
+)
 ```
+
+首次引入预检脚本时，受保护 `main` 可能尚无该文件。此时使用已经独立复核并批准的固定受保护入口，锁定该 PR 的基线、候选、合并预览、工程回执和完整补丁。该入口在独立 Git 索引中重建并核对源码树，管理员封存原始补丁，受信复核进程与 GitHub 返回的实际完整补丁逐字节比对。缺少可用的受保护入口时暂停送审，等待受信入口部署。
 
 预检以匿名 HTTPS GET 读取 `KPGH-FJ/farfold`，在不继承认证或代理环境的子进程中执行。主线、候选、合并预览及共同源码树须匹配。容量适用时，以本地精确基线重建 GitHub 补丁的完整源码树，核对实际变更路径与比较清单，同时计量远端补丁、补齐后的实际补丁和比较 JSON。若 GitHub 只返回二进制变更标记，先核对标记与对象身份，再补齐载荷用于重建和计量。现有普通受信入口收到的仍是远端补丁，此类变更须走能够交付完整材料的入口，即使补齐后低于容量上限。缺少本地对象时取得脚本指定的提交。`bytesLowerBound` 标记截断响应的字节下界。退出 3 时按依赖拆分或使用已获准的完整复核方式。退出 1 时处理读取额度、取证或候选问题。受信入口继续独立核对最终输入及判定。
 
@@ -84,8 +104,10 @@ GitHub 在 `main` 上执行 PR 与工程检查规则。工程工作流验证合�
 
 `Farfold final delivery` 从 GitHub API 核验 Codex App 发布的独立代码审查。原始 App、机器人和最近编辑者身份均要匹配。审查须完成、无报告发现、对应当前候选，并在当前合并预览和工程运行启动后完成。候选须包含当前基线，候选与合并预览的源码树须相同。App 评论格式变化、空结果和旧结果都会拒绝放行。App 审查原始文件的范围是 GitHub 可访问的材料，私有实机原件由独立任务在受限环境复核。
 
+在另行检出并核对过的受保护主线快照中执行交付资料校验。`trusted_main_checkout` 指向该快照，脚本和所加载的仓库依赖来自同一已核对提交。使用交付记录的绝对路径传入数据。
+
 ```sh
-node scripts/delivery-pr.mjs <PR-number> /path/to/delivery-record.json
+(cd "$trusted_main_checkout" && node scripts/delivery-pr.mjs "$pr_number" "$delivery_record")
 ```
 
 本地交付记录顶层为 `base`、`head`、`review`、`stable`、`installed`。`review` 包含同样的 `base`、`head`、独立审查人、结论和摘要；接受既有回执时还须填 `review.revalidations`，逐项绑定 `receiptSha256` 与 `revalidationSha256`。适用的七项回执提供 `stable.report` 与 `stable.sha256`。安装回执项使用 `{ path, sha256, productCommit, binarySha256, requirementIds, mode, build }`，`build` 为构建记录的 `{ path, sha256 }`。复用额外提供 `revalidation: { path, sha256 }`。无适用证据时使用空列表。
