@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
   renameSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,7 +48,7 @@ const comparisonFor = (base, files) =>
   );
 const diff = "diff --git a/example b/example\n";
 
-function withRepository(check) {
+function withRepository(check, { binary = false, largeBinary = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "farfold-intake-fixture-"));
   const git = (...args) => execFileSync("git", args, { cwd: directory });
   const commit = (message) =>
@@ -65,26 +67,49 @@ function withRepository(check) {
   const previous = "docs/旧 file.md";
   const filename = "docs/renamed file.md";
   const changed = "docs/changed file.md";
+  const binaryPath = "docs/sample bin.dat";
+  const added = "docs/added sample.dat";
+  const removed = "docs/removed sample.dat";
   try {
     git("init", "--quiet", "--template=");
     mkdirSync(join(directory, "docs"));
     writeFileSync(join(directory, previous), "renamed content\n");
     writeFileSync(join(directory, changed), "initial content\n");
+    if (binary)
+      writeFileSync(join(directory, binaryPath), Buffer.from([0, 1, 2, 3]));
+    if (largeBinary)
+      writeFileSync(
+        join(directory, removed),
+        Buffer.concat([Buffer.from([0]), randomBytes(900_000)]),
+      );
     git("add", ".");
     commit("baseline");
     const base = git("rev-parse", "HEAD").toString().trim();
     renameSync(join(directory, previous), join(directory, filename));
     writeFileSync(join(directory, changed), "desired content\n");
+    if (binary)
+      writeFileSync(join(directory, binaryPath), Buffer.from([0, 1, 2, 4]));
+    if (largeBinary) {
+      unlinkSync(join(directory, removed));
+      writeFileSync(join(directory, added), Buffer.from([0, 1, 2, 4]));
+    }
     git("add", "-A");
     commit("candidate");
+    const head = git("rev-parse", "HEAD").toString().trim();
     const tree = git("rev-parse", "HEAD^{tree}").toString().trim();
     const patch = git("diff", "--no-ext-diff", "--find-renames", base, "HEAD");
     const files = [
       { filename: changed, status: "modified" },
       { filename, previous_filename: previous, status: "renamed" },
     ];
+    if (binary) files.push({ filename: binaryPath, status: "modified" });
+    if (largeBinary)
+      files.push(
+        { filename: added, status: "added" },
+        { filename: removed, status: "removed" },
+      );
     check({
-      target: { base, tree, files: files.length },
+      target: { base, head, tree, files: files.length },
       patch,
       files,
       directory,
@@ -217,3 +242,80 @@ it("rejects incomplete and duplicate advertised material", () =>
       ),
     ).toThrow(/unique and complete comparison paths/);
   }));
+
+it("reconstructs opaque binary changes without replacing the GitHub text hunks", () =>
+  withRepository(
+    ({ target, patch, files, directory }) => {
+      expect(patch.toString()).toMatch(/^Binary files .+ differ$/m);
+      const comparison = comparisonFor(target.base, files);
+      expect(
+        reviewIntakeSize(target, comparison, patch, directory),
+      ).toMatchObject({
+        result: "within-intake-limits",
+      });
+      const changedText = Buffer.from(
+        patch.toString().replace("desired content", "altered content"),
+      );
+      expect(() =>
+        reviewIntakeSize(target, comparison, changedText, directory),
+      ).toThrow(/exact candidate tree/);
+      const changedBinary = Buffer.from(
+        patch
+          .toString()
+          .replace(
+            /^Binary files .+ differ$/m,
+            "Binary files a/unlisted.dat and b/unlisted.dat differ",
+          ),
+      );
+      expect(() =>
+        reviewIntakeSize(target, comparison, changedBinary, directory),
+      ).toThrow(/opaque binary diff does not match/);
+    },
+    { binary: true },
+  ));
+
+it("requires the exact local candidate objects for opaque binary material", () =>
+  withRepository(
+    ({ target, patch, files, directory }) => {
+      const comparison = comparisonFor(target.base, files);
+      const missing = "f".repeat(40);
+      expect(() =>
+        reviewIntakeSize(
+          { ...target, head: missing },
+          comparison,
+          patch,
+          directory,
+        ),
+      ).toThrow(`The pinned candidate ${missing} is unavailable locally`);
+      expect(() =>
+        reviewIntakeSize(
+          { ...target, head: target.base },
+          comparison,
+          patch,
+          directory,
+        ),
+      ).toThrow(/local candidate tree differs/);
+    },
+    { binary: true },
+  ));
+
+it("handles added and removed binary files above Node's default diff buffer", () =>
+  withRepository(
+    ({ target, patch, files, directory }) => {
+      const generated = execFileSync(
+        "git",
+        ["diff", "--binary", target.base, target.head],
+        { cwd: directory, maxBuffer: 4 * 1024 * 1024 },
+      );
+      expect(generated.length).toBeGreaterThan(1024 * 1024);
+      expect(
+        reviewIntakeSize(
+          target,
+          comparisonFor(target.base, files),
+          patch,
+          directory,
+        ),
+      ).toMatchObject({ result: "within-intake-limits" });
+    },
+    { largeBinary: true },
+  ));

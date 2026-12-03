@@ -12,6 +12,7 @@ const limits = {
   comparison: 512 * 1024,
   patch: 240 * 1024,
 };
+const localDiffBuffer = 64 * 1024 * 1024;
 
 export function reviewTarget(pull, main, preview, candidate) {
   const base = main.object?.sha;
@@ -57,6 +58,97 @@ export function reviewTarget(pull, main, preview, candidate) {
   };
 }
 
+const opaqueBinary = /^Binary files .+ differ$/m;
+const indexLine = /^index ([a-f0-9]{4,40})\.\.([a-f0-9]{4,40})(\s\d+)?$/;
+const patchBlocks = (patch) => patch.split(/(?=^diff --git )/m);
+const blockHeader = (block) => block.slice(0, block.indexOf("\n"));
+
+function matchesOpaqueBlock(remote, canonical) {
+  const remoteLines = remote.split("\n");
+  const canonicalLines = canonical.split("\n");
+  return (
+    remoteLines.length === canonicalLines.length &&
+    remoteLines.every((line, index) => {
+      const expectedLine = canonicalLines[index];
+      if (line === expectedLine) return true;
+      const actual = indexLine.exec(line);
+      const expected = indexLine.exec(expectedLine);
+      return (
+        actual &&
+        expected &&
+        expected[1].startsWith(actual[1]) &&
+        expected[2].startsWith(actual[2]) &&
+        actual[3] === expected[3]
+      );
+    })
+  );
+}
+
+function completeBinaryDiff(target, patch, run) {
+  // Latin-1 provides a byte-for-byte round trip for the supplied text hunks.
+  const raw = patch.toString("latin1");
+  if (!opaqueBinary.test(raw)) return patch;
+  let headTree;
+  try {
+    headTree = run(["rev-parse", "--verify", `${target.head}^{tree}`])
+      .toString("utf8")
+      .trim();
+  } catch {
+    throw new Error(
+      `The pinned candidate ${target.head} is unavailable locally. Fetch it and retry the binary diff check.`,
+    );
+  }
+  assert.equal(
+    headTree,
+    target.tree,
+    "The local candidate tree differs from the GitHub candidate tree.",
+  );
+  const options = [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--full-index",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+  ];
+  const localDiff = (extra) => {
+    let bytes;
+    try {
+      bytes = run([...options, ...extra, target.base, target.head, "--"]);
+    } catch (error) {
+      if (error.code !== "ENOBUFS") throw error;
+      throw new Error(
+        "The local binary diff exceeded the 64 MiB verification buffer. Split the candidate or use the authorized segmented review.",
+      );
+    }
+    return new Map(
+      patchBlocks(bytes.toString("latin1")).map((block) => [
+        blockHeader(block),
+        block,
+      ]),
+    );
+  };
+  const localOpaque = localDiff([]);
+  const localBinary = localDiff(["--binary"]);
+  const completed = patchBlocks(raw).map((block) => {
+    if (!opaqueBinary.test(block)) return block;
+    const header = blockHeader(block);
+    const opaque = localOpaque.get(header);
+    const binary = localBinary.get(header);
+    assert.ok(
+      opaque &&
+        opaqueBinary.test(opaque) &&
+        matchesOpaqueBlock(block, opaque) &&
+        binary &&
+        /^GIT binary patch$/m.test(binary),
+      "A GitHub opaque binary diff does not match the exact local binary change.",
+    );
+    return binary;
+  });
+  return Buffer.from(completed.join(""), "latin1");
+}
+
 function verifyPatchTree(target, paths, patch, repositoryDirectory) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
@@ -67,14 +159,17 @@ function verifyPatchTree(target, paths, patch, repositoryDirectory) {
       env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
       input,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      maxBuffer: localDiffBuffer,
       timeout: 30_000,
-    }).toString("utf8");
+    });
   const objects = git([
     "rev-parse",
     "--path-format=absolute",
     "--git-path",
     "objects",
-  ]).trimEnd();
+  ])
+    .toString("utf8")
+    .trimEnd();
   const scratch = mkdtempSync(join(tmpdir(), "farfold-review-intake-"));
   const run = (args, input) => git([`--git-dir=${scratch}`, ...args], input);
   try {
@@ -90,15 +185,16 @@ function verifyPatchTree(target, paths, patch, repositoryDirectory) {
         `The pinned baseline ${target.base} is unavailable locally. Fetch it and retry.`,
       );
     }
+    const completePatch = completeBinaryDiff(target, patch, run);
     try {
-      run(["apply", "--cached", "--whitespace=nowarn", "-"], patch);
+      run(["apply", "--cached", "--whitespace=nowarn", "-"], completePatch);
     } catch {
       throw new Error(
         "The GitHub diff cannot be applied to the pinned baseline.",
       );
     }
     assert.equal(
-      run(["write-tree"]).trim(),
+      run(["write-tree"]).toString("utf8").trim(),
       target.tree,
       "The GitHub diff does not reconstruct the exact candidate tree.",
     );
@@ -111,6 +207,7 @@ function verifyPatchTree(target, paths, patch, repositoryDirectory) {
       target.base,
       "--",
     ])
+      .toString("utf8")
       .split("\0")
       .filter(Boolean);
     assert.deepEqual(
