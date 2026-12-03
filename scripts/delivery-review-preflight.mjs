@@ -18,7 +18,7 @@ export function reviewTarget(pull, main, preview, candidate) {
   const base = main.object?.sha;
   const head = pull.head?.sha;
   const merge = pull.merge_commit_sha;
-  const tree = candidate?.commit?.tree?.sha;
+  const tree = candidate?.tree?.sha;
   assert.ok(
     pull.state === "open" &&
       pull.draft === false &&
@@ -44,7 +44,7 @@ export function reviewTarget(pull, main, preview, candidate) {
     "The current preview does not belong to this base and head.",
   );
   assert.equal(
-    preview.commit?.tree?.sha,
+    preview.tree?.sha,
     tree,
     "The current preview and candidate source trees differ.",
   );
@@ -230,19 +230,20 @@ export function reviewIntakeSize(
     comparison: comparison?.length ?? null,
     patch: patch?.length ?? null,
   };
-  if (target.files >= limits.filesExclusive) {
+  const exceeds = [
+    ...(target.files >= limits.filesExclusive ? ["files"] : []),
+    ...(bytes.comparison > limits.comparison ? ["comparison"] : []),
+    ...(bytes.patch >= limits.patch ? ["patch"] : []),
+  ];
+  if (exceeds.length) {
     return {
       target,
       bytes,
       limits,
       result: "ordinary-intake-too-large",
-      exceeds: ["files"],
+      exceeds,
     };
   }
-  const exceeds = [
-    ...(bytes.comparison > limits.comparison ? ["comparison"] : []),
-    ...(bytes.patch >= limits.patch ? ["patch"] : []),
-  ];
   const listed = JSON.parse(comparison.toString("utf8"));
   const diff = patch.toString("utf8");
   assert.ok(
@@ -276,17 +277,44 @@ export function reviewIntakeSize(
     paths.add(filename);
     if (status === "renamed") paths.add(previous);
   }
-  if (!exceeds.length)
-    verifyPatchTree(target, [...paths], patch, repositoryDirectory);
+  verifyPatchTree(target, [...paths], patch, repositoryDirectory);
   return {
     target,
     bytes,
     limits,
-    result: exceeds.length
-      ? "ordinary-intake-too-large"
-      : "within-intake-limits",
+    result: "within-intake-limits",
     exceeds,
   };
+}
+
+function readMaterial(read, path, mediaType, limit) {
+  try {
+    return { buffer: read(path, mediaType), truncated: false };
+  } catch (error) {
+    if (
+      error.code !== "ENOBUFS" ||
+      !Buffer.isBuffer(error.stdout) ||
+      error.stdout.length <= limit
+    )
+      throw error;
+    return { buffer: error.stdout, truncated: true };
+  }
+}
+
+export function measureReviewMaterial(target, read) {
+  if (target.files >= limits.filesExclusive) return reviewIntakeSize(target);
+  const path = `compare/${target.base}...${target.merge}`;
+  const comparison = readMaterial(read, path, undefined, limits.comparison);
+  const patch =
+    comparison.buffer.length > limits.comparison
+      ? null
+      : readMaterial(read, path, "application/vnd.github.diff", limits.patch);
+  const result = reviewIntakeSize(target, comparison.buffer, patch?.buffer);
+  const bytesLowerBound = [
+    ...(comparison.truncated ? ["comparison"] : []),
+    ...(patch?.truncated ? ["patch"] : []),
+  ];
+  return bytesLowerBound.length ? { ...result, bytesLowerBound } : result;
 }
 
 function github(path, mediaType) {
@@ -318,20 +346,12 @@ function main([number, ...extra]) {
     return reviewTarget(
       pr,
       read("git/ref/heads/main"),
-      read(`commits/${pr.merge_commit_sha}`),
-      read(`commits/${pr.head.sha}`),
+      read(`git/commits/${pr.merge_commit_sha}`),
+      read(`git/commits/${pr.head.sha}`),
     );
   };
   const target = current();
-  const path = `compare/${target.base}...${target.merge}`;
-  const result =
-    target.files >= limits.filesExclusive
-      ? reviewIntakeSize(target)
-      : reviewIntakeSize(
-          target,
-          github(path),
-          github(path, "application/vnd.github.diff"),
-        );
+  const result = measureReviewMaterial(target, github);
   assert.deepEqual(
     current(),
     target,

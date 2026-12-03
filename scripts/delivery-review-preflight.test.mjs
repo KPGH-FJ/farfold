@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import {
+  measureReviewMaterial,
   reviewIntakeSize,
   reviewTarget,
 } from "./delivery-review-preflight.mjs";
@@ -32,7 +33,7 @@ const pull = {
   changed_files: 1,
 };
 const main = { object: { sha: base } };
-const candidate = { sha: head, commit: { tree: { sha: tree } } };
+const candidate = { sha: head, tree: { sha: tree } };
 const preview = {
   ...candidate,
   sha: merge,
@@ -139,6 +140,51 @@ it("measures bytes for the exact ready PR and preserves the strict patch boundar
   );
 });
 
+it("reports byte overflow even if the comparison or patch cannot be read in full", () => {
+  const target = reviewTarget(pull, main, preview, candidate);
+  const partial = Buffer.alloc(4 * 1024 * 1024, "a");
+  expect(reviewIntakeSize(target, partial)).toMatchObject({
+    result: "ordinary-intake-too-large",
+    bytes: { comparison: partial.length, patch: null },
+    exceeds: ["comparison"],
+  });
+  expect(
+    reviewIntakeSize(
+      target,
+      comparisonFor(base, [{ filename: "example" }]),
+      partial,
+    ),
+  ).toMatchObject({
+    result: "ordinary-intake-too-large",
+    exceeds: ["patch"],
+  });
+});
+
+it("reports an overflowing subprocess response as a capacity result with a byte lower bound", () => {
+  const target = reviewTarget(pull, main, preview, candidate);
+  const readLarge = () =>
+    execFileSync(
+      process.execPath,
+      ["-e", "process.stdout.write(Buffer.alloc(5 * 1024 * 1024, 97))"],
+      { maxBuffer: 4 * 1024 * 1024 },
+    );
+  expect(measureReviewMaterial(target, readLarge)).toMatchObject({
+    result: "ordinary-intake-too-large",
+    exceeds: ["comparison"],
+    bytesLowerBound: ["comparison"],
+    bytes: { patch: null },
+  });
+  expect(
+    measureReviewMaterial(target, (_path, mediaType) =>
+      mediaType ? readLarge() : comparisonFor(base, [{ filename: "example" }]),
+    ),
+  ).toMatchObject({
+    result: "ordinary-intake-too-large",
+    exceeds: ["patch"],
+    bytesLowerBound: ["patch"],
+  });
+});
+
 it("routes a complete 100-path candidate away from ordinary intake", () => {
   const target = reviewTarget(
     { ...pull, changed_files: 100 },
@@ -201,7 +247,7 @@ it("blocks a stale preview, a different source tree or a foreign source", () => 
     reviewTarget(
       pull,
       main,
-      { ...preview, commit: { tree: { sha: "e".repeat(40) } } },
+      { ...preview, tree: { sha: "e".repeat(40) } },
       candidate,
     ),
   ).toThrow(/source trees differ/);
