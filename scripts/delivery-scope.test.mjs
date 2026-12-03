@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { classifyDeliveryPaths } from "./delivery-scope.mjs";
 import {
+  affectedFormatCommand,
   parseWindowsTestResult,
   requiredAffectedCommands,
   requiredWindowsAffectedCommands,
@@ -59,6 +60,30 @@ describe("delivery scope", () => {
       macProduct: false,
       windowsProduct: false,
     });
+  });
+
+  it.each([
+    ["docs/specs/index.md", true],
+    ["docs/specs/draft-restoration.md", true],
+    ["plans/active/draft-restoration.md", true],
+    [".agents/skills/verify-feature/SKILL.md", true],
+    [".github/pull_request_template.md", true],
+    ["evals/development/cases/draft-restoration.json", false],
+  ])("keeps %s out of installed product scope", (path, governance) => {
+    const scope = classifyDeliveryPaths([path]);
+    expect(scope).toEqual({
+      frontend: false,
+      native: false,
+      product: false,
+      governance,
+      macNative: false,
+      windowsNative: false,
+      macProduct: false,
+      windowsProduct: false,
+    });
+    expect(affectedFormatCommand([path, "output/evaluation.json", ""])).toEqual(
+      ["corepack", "pnpm", "exec", "prettier", "--check", path],
+    );
   });
 
   it.each([

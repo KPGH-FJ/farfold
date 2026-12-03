@@ -54,6 +54,12 @@ corepack pnpm acceptance:check output/owned-run/receipt.json
 - 复用时从实际环境重新采集输入和适用依赖摘要，将其写进本次复验记录。字段为 `base`、`head`、`receiptSha256`、`capturedAt`、`currentInputs`、`currentDependencies`、`missingEvidence`、`concerns`。`currentDependencies` 逐项写 `dependencyId` 和当前 `fingerprint`。通过 `corepack pnpm acceptance:revalidate <receipt.json> <changes.json>` 单独查询时，将依赖列表传入 `changes` 字段。
 - 放行工具重算每案复验结论。`revalidate` 要求补验。`reuse-candidate` 还须由本次独立复核绑定原回执和复验记录摘要。原失败、结果未知、证据不可复核或新的不确定性继续留证。
 
+## PR 责任与接续
+
+从[全局优先级](../plans/agent-access.md)和本批要求取得候选范围。执行者先用 `gh pr list --head <branch> --state open` 查找本分支 PR，并用 `gh pr view` 确认仓库、目标分支和候选。已有同一 PR 时继续使用。需要新 PR 时以 `gh pr create --draft` 建立，按 [PR 模板](../.github/pull_request_template.md)给出要求、适用范围、证据和未决项。资料齐备后用 `gh pr ready` 进入正式审查，并用 `gh pr checks <number>` 及实际工作流运行读取结果。
+
+`delivery-pr.mjs` 只校验已有 PR 的交付资料。候选或主线变化时重核工程报告、审查和适用证据。受保护发布检查、授权确认、发送合入及结果读回各自沿当前部署入口执行。
+
 ## 独立复核和合入
 
 在 PR 中给出任务 ID、改动作用、原要求和证据摘要的定位、工程检查及余项。代码审查在独立上下文中核对当前差异、原要求和测试。可提交 `@codex review` 请求现有 Codex GitHub App 复审。在受限环境处理实机原件和规则变更的独立任务，记录实际执行编号、基线与候选完整 SHA、所读材料、发现及修正后结论。

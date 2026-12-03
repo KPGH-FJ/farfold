@@ -3,7 +3,7 @@ const frontendInput =
 const nativeInput = /^(?:src-tauri\/|rust-toolchain(?:\.toml)?$)/;
 const agentInstructions = /(?:^|\/)AGENTS(?:\.override)?\.md$/;
 const checkPolicy =
-  /^(?:\.github\/|scripts\/|plans\/|PRODUCT\.md$|docs\/(?:development-delivery|agent-access-requirements)\.md$|\.(?:gitattributes|gitignore|prettierignore|npmrc)$|(?:package\.json|pnpm-lock\.yaml)$|(?:tsconfig|vite|vitest)\.)/;
+  /^(?:\.github\/|\.agents\/skills\/|scripts\/|plans\/|PRODUCT\.md$|docs\/(?:specs\/|(?:development-delivery|agent-access-requirements)\.md$)|\.(?:gitattributes|gitignore|prettierignore|npmrc)$|(?:package\.json|pnpm-lock\.yaml)$|(?:tsconfig|vite|vitest)\.)/;
 const testOnly =
   /(?:\.(?:test|spec)(?:[.-]|$)|(?:^|\/)(?:tests|__tests__)\/|_tests\.rs$)/;
 
