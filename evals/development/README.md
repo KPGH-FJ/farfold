@@ -38,3 +38,5 @@ node evals/development/run.mjs compare "$EVAL_DIR/baseline-result.json" "$EVAL_D
 真实接手另行在 DEV-01 验证，无历史上下文的接手者从计划定位 P15，并依检查点核对新回执。该接手未重复桌面操作。 [接手任务](../../plans/active/DEV-01.md) · [确认轮观察](../../docs/evidence/2026-12-02-development-system-preview/README.md)
 
 两份历史输入可用 `node evals/development/run.mjs prepare baseline review-17 review-42` 和 `node evals/development/run.mjs prepare candidate review-17 review-42` 重新生成并核对摘要。工具记录中的实际调用符合各自的分发范围，文件系统没有做访问隔离。真实接手中，主代理在观察完成后补给了回执与读回的确切位置，接手者只读核对。 [执行与接手摘要](results/2026-12-02/executions.json)
+
+获准复核者可用公开执行索引中的角色、定位号和记录 SHA-256 请求本机原件。每份定位号对应本机索引所列原分派、执行动作和结果记录。 [执行索引](results/2026-12-02/executions.json)

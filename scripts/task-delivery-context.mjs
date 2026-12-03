@@ -11,6 +11,8 @@ const sourcePaths = {
   ],
   "NEW-24": [
     "src-tauri/src/acp_client/codex_daily/",
+    "src-tauri/src/acp_client/permission_effect.rs",
+    "src-tauri/src/acp_client/permission_guard.rs",
     "src/runtime/conversation_access.ts",
     "src/components/PromptAdmissionStatus.tsx",
   ],
@@ -20,16 +22,19 @@ export function renderDeliveryContext(tasks, specs = []) {
   const paths = tasks.flatMap(({ id }) =>
     (sourcePaths[id] ?? []).map((path) => `- ${id} → ${path}`),
   );
-  const specPaths = [...new Set(specs)].flatMap(({ path, plan }) => [
-    `- 规格中的源码和观察入口：${path}`,
-    ...(plan ? [`- 执行计划与接续：${plan}`] : []),
-  ]);
+  const specPaths = [...new Set(specs.map(({ path }) => path))].map(
+    (path) => `- 规格中的源码和观察入口：${path}`,
+  );
+  const planPaths = [
+    ...new Set(specs.map(({ plan }) => plan).filter(Boolean)),
+  ].map((plan) => `- 执行计划与接续：${plan}`);
   return [
     "",
     "## 开发与验证入口",
     "",
     ...paths,
     ...specPaths,
+    ...planPaths,
     ...(paths.length || specPaths.length ? [""] : []),
     ...(specPaths.length ? ["适用方法见 AGENTS.md 的仓库 Skills。", ""] : []),
     "按当前状态链接复核证据原件与未解决条件。工作区会随开发变化，请核对 git status、HEAD 与正式应用身份。",

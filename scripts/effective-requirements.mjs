@@ -17,6 +17,7 @@ export const historicalRequirementsPath =
 const specIdPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const scenarioIdPattern = /^AC-[A-Z0-9]+(?:-[A-Z0-9]+)*$/;
 const planPathPattern = /^plans\/(active|completed)\/DEV-[0-9]+\.md$/;
+const sharedSpecHeadings = new Set(["公共规范", "目标行为", "异常与恢复"]);
 const decisionPattern =
   /^(?:PRODUCT\.md|(?:docs|plans)\/[A-Za-z0-9._/-]+\.md)(?:#[\p{L}\p{N}_-]+)?$/u;
 const digest = (value) =>
@@ -141,10 +142,26 @@ function sectionEnd(outline, heading) {
   );
 }
 
-function parseScenarios(text, spec, scenarios) {
+function sectionText(outline, heading) {
+  return outline.lines
+    .slice(heading.index, sectionEnd(outline, heading))
+    .join("\n")
+    .trim();
+}
+
+function parseSpec(text, spec, scenarios) {
   const outline = markdownOutline(text);
   const title = outline.headings.find(({ level }) => level === 1)?.label;
   assert.ok(title, `spec title missing: ${spec.path}`);
+  const shared = outline.headings.filter(
+    ({ level, label }) => level === 2 && sharedSpecHeadings.has(label),
+  );
+  uniqueList(
+    shared.map(({ label }) => label),
+    `shared spec heading in ${spec.path}`,
+    (label) => sharedSpecHeadings.has(label),
+    true,
+  );
   const ids = [];
   const scenarioDigests = new Map();
   const headings = outline.headings.filter(
@@ -153,6 +170,14 @@ function parseScenarios(text, spec, scenarios) {
   assert.ok(headings.length, `spec has no acceptance scenarios: ${spec.path}`);
   for (const heading of headings) {
     const { label: id } = heading;
+    assert.ok(
+      !shared.some(
+        (section) =>
+          section.index < heading.index &&
+          heading.index < sectionEnd(outline, section),
+      ),
+      `acceptance scenario ${id} must be outside shared spec sections`,
+    );
     assert.ok(
       scenarioIdPattern.test(id) && id.length <= 31,
       `invalid scenario ID: ${id}`,
@@ -168,10 +193,7 @@ function parseScenarios(text, spec, scenarios) {
       `invalid condition in ${id}`,
     );
     ids.push(id);
-    scenarioDigests.set(
-      id,
-      digest(outline.lines.slice(heading.index, end).join("\n").trim()),
-    );
+    scenarioDigests.set(id, digest(sectionText(outline, heading)));
     scenarios.set(id, {
       id,
       title,
@@ -180,7 +202,15 @@ function parseScenarios(text, spec, scenarios) {
       specId: spec.id,
     });
   }
-  return { title, scenarioIds: ids, scenarioDigests };
+  return {
+    title,
+    scenarioIds: ids,
+    scenarioDigests,
+    sharedRules: shared.map((heading) => ({
+      path: `${spec.path}#${heading.anchor}`,
+      text: sectionText(outline, heading),
+    })),
+  };
 }
 
 function readSourceFragment(reference, readText, message) {
@@ -202,10 +232,7 @@ function readSourceFragment(reference, readText, message) {
   const outline = markdownOutline(text);
   const heading = outline.headings.find((item) => item.anchor === anchor);
   assert.ok(heading, `${message}: ${reference}`);
-  return outline.lines
-    .slice(heading.index, sectionEnd(outline, heading))
-    .join("\n")
-    .trim();
+  return sectionText(outline, heading);
 }
 
 function readFrom(rootDir, file) {
@@ -302,7 +329,7 @@ export function loadEffectiveRequirements(
     specs.set(spec.id, {
       ...spec,
       contractSources,
-      ...parseScenarios(source, spec, scenarios),
+      ...parseSpec(source, spec, scenarios),
     });
   }
   for (const route of registry.routes) {
@@ -382,6 +409,12 @@ export function findBlockingRequirement(effective, id) {
   );
 }
 
+export function scenarioIdsForPlan(effective, id) {
+  return [...effective.specs.values()]
+    .filter(({ plan }) => plan?.endsWith(`/${id}.md`))
+    .flatMap(({ scenarioIds }) => scenarioIds);
+}
+
 export function resolveEffectiveRequirements(
   effective,
   ids,
@@ -404,9 +437,13 @@ export function resolveEffectiveRequirements(
       `当前条件已取消：${id}；历史决定见 ${blocking?.decision}`,
     );
     if (scenarios.has(id)) picked.add(id);
-    else if (route)
+    else if (route) {
       for (const current of route.scenarioIds) picked.add(current);
-    else legacyIds.push(id);
+    } else if (/^DEV-[0-9]+$/.test(id)) {
+      const planned = scenarioIdsForPlan(effective, id);
+      assert.ok(planned.length, `未知执行任务：${id}；请核对全局优先级入口。`);
+      for (const current of planned) picked.add(current);
+    } else legacyIds.push(id);
   }
   for (const id of picked)
     assert.ok(!findBlockingRequirement(effective, id), `当前条件被阻断：${id}`);
@@ -466,6 +503,11 @@ export function resolveEffectiveRequirements(
       ...activeRoutes.map(({ decision }) => decision),
     ]),
   ].sort();
+  const sharedRules = currentSpecs.flatMap((spec) => spec.sharedRules);
+  const rules = new Map([
+    ...scopeSources.map((path) => [path, sourceFragments.get(path)]),
+    ...sharedRules.map(({ path, text }) => [path, text]),
+  ]);
   const sourceDependency = picked.size
     ? {
         id: `${requirementSourceId}:${digest(conditions.map(({ conditionId }) => conditionId))}`,
@@ -477,15 +519,23 @@ export function resolveEffectiveRequirements(
             id,
             sha256: specs.get(specId).scenarioDigests.get(id),
           })),
-          rules: scopeSources.map((path) => ({
+          rules: [...rules.keys()].sort().map((path) => ({
             path,
-            text: sourceFragments.get(path),
+            text: rules.get(path),
           })),
           routes: activeRoutes,
         }),
       }
     : undefined;
-  return { ...selected, packages, conditions, sourceDependency, current };
+  return {
+    ...selected,
+    packages,
+    conditions,
+    sourceDependency,
+    current,
+    sharedRules,
+    scopeSources,
+  };
 }
 
 export function assertCurrentRequirementCoverage(

@@ -94,14 +94,15 @@ async function main([number, recordPath, ...extra]) {
       "api",
       `repos/{owner}/{repo}/commits/${head}`,
     ).commit?.tree?.sha;
-  const evidence = await validateLocalDeliveryRecord(record, {
+  const localInputs = {
     base,
     head,
     merge,
     scope,
     sourceTrees,
     freshSince: pr.createdAt,
-  });
+  };
+  const evidence = await validateLocalDeliveryRecord(record, localInputs);
 
   const { workflow_runs: runs } = gh(
     "api",

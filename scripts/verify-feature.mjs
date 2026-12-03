@@ -6,6 +6,7 @@ import { validateReceipt } from "./acceptance-receipts.mjs";
 import {
   assertCurrentRequirementCoverage,
   loadEffectiveRequirements,
+  resolveEffectiveRequirements,
 } from "./effective-requirements.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -95,6 +96,36 @@ function runCheck(program, args, cwd) {
   };
 }
 
+export function assertReceiptCoversTask(effective, taskId, packages, manifest) {
+  const selected = resolveEffectiveRequirements(effective, [taskId], packages);
+  const ids = new Set(
+    [...selected.current, ...selected.tasks].map(({ id }) => id),
+  );
+  const applicable = manifest.expectedCases.filter(({ requirementIds }) =>
+    requirementIds.some((id) => ids.has(id)),
+  );
+  if (!applicable.length) {
+    const historical = [
+      ...new Set(
+        manifest.expectedCases.flatMap(({ requirementIds }) => requirementIds),
+      ),
+    ]
+      .filter((id) =>
+        effective.routes
+          .get(id)
+          ?.scenarioIds.some((scenario) => ids.has(scenario)),
+      )
+      .sort();
+    if (historical.length)
+      throw new Error(
+        `The receipt covers historical requirements ${historical.join(", ")}; current verification requires evidence bound to the effective specification.`,
+      );
+    throw new Error("The receipt does not cover the selected task.");
+  }
+  for (const entry of applicable)
+    assertCurrentRequirementCoverage(effective, entry, manifest);
+}
+
 export async function verifyFeature(
   { taskId, tests, packages, receipt },
   cwd = root,
@@ -139,18 +170,7 @@ export async function verifyFeature(
       if (!report.mechanicallyValid || !report.complete)
         throw new Error("The receipt is incomplete or mechanically invalid.");
       const effective = loadEffectiveRequirements(cwd);
-      const ids = taskId.startsWith("DEV-")
-        ? [...effective.specs.values()]
-            .filter(({ plan }) => plan?.endsWith(`/${taskId}.md`))
-            .flatMap(({ scenarioIds }) => scenarioIds)
-        : (effective.routes.get(taskId)?.scenarioIds ?? [taskId]);
-      const applicable = report.manifest.expectedCases.filter(
-        ({ requirementIds }) => requirementIds.some((id) => ids.includes(id)),
-      );
-      if (!applicable.length)
-        throw new Error("The receipt does not cover the selected task.");
-      for (const entry of applicable)
-        assertCurrentRequirementCoverage(effective, entry, report.manifest);
+      assertReceiptCoversTask(effective, taskId, packages, report.manifest);
       const status = report.allExpectedOutcomesMatched ? "passed" : "failed";
       steps.push({ receipt, status, counts: report.counts });
       if (status === "failed") return { taskId, status, steps };

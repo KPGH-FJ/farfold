@@ -31,8 +31,8 @@ const referencePath = "docs/agent-access-requirements.md";
 const specPath = "docs/specs/delivery-control.md";
 const specCondition = "Draft held";
 const currentId = "AC-DRAFT-01";
-const specContent = (condition) =>
-  `# Delivery control\n\n## Acceptance\n\n### ${currentId}\n\n条件：${condition}\n`;
+const specContent = (condition, publicRule = "Confirm the selected draft.") =>
+  `# Delivery control\n\n## 公共规范\n\n${publicRule}\n\n## Acceptance\n\n### ${currentId}\n\n条件：${condition}\n`;
 const legacyReference = [
   "<!-- role: task-requirements-reference; scheduling-authority: none -->",
   "## 官方接口与范围约束",
@@ -460,6 +460,26 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
         installed: { receipts: [{ mode }] },
       });
       f.pinChangedSource("PRODUCT.md", changed);
+      await expect(
+        validateLocalDeliveryRecord(f.record, f.options),
+      ).rejects.toThrow("current requirement source changed");
+    },
+  );
+
+  it.each(["fresh", "reuse"])(
+    "rechecks shared spec requirements in the pinned candidate tree for %s evidence",
+    async (mode) => {
+      const f = fixture({
+        mode,
+        reviewBy: "2027-01-01T00:00:00Z",
+        specMode: "migrated",
+      });
+      const changed = specContent(specCondition, "Confirm each send attempt.");
+      writeFileSync(join(f.options.rootDir, specPath), changed);
+      await expect(
+        validateLocalDeliveryRecord(f.record, f.options),
+      ).resolves.toMatchObject({ installed: { receipts: [{ mode }] } });
+      f.pinChangedSource(specPath, changed);
       await expect(
         validateLocalDeliveryRecord(f.record, f.options),
       ).rejects.toThrow("current requirement source changed");

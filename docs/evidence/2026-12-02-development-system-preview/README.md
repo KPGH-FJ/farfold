@@ -55,3 +55,5 @@ swiftc -typecheck scripts/observe-file-preview.swift
 | 生效要求来源                                           | `886389b17e61981992829a66a08823854c91e59e5898b63bba01b144a1a95c77` |
 
 [12 月 3 日整改后的限域复验与独立复核入口](independent-review-2026-12-03.md)。本页保留 12 月 2 日试点当时的结果。
+
+[12 月 3 日同源复验与独立复核](dev01-source-locked-review-2026-12-03.md)。

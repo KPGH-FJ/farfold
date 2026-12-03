@@ -41,6 +41,9 @@ describe("current feature requirements", () => {
     expect(fromAlias).toEqual(
       resolveEffectiveRequirements(effective, [scenario]),
     );
+    expect(fromAlias).toEqual(
+      resolveEffectiveRequirements(effective, ["DEV-01"]),
+    );
     expect(fromAlias.conditions).toContainEqual({
       conditionId: `requirement:${scenario}`,
       condition: history.rows.P15.completion,
@@ -113,18 +116,83 @@ describe("current feature requirements", () => {
       }),
     ).toThrow("current requirement source changed");
 
+    const originalSpec = read(specPath);
+    const navigationEdit = originalSpec.replace(
+      "## 实现与依据",
+      "## 实现与依据\n\n查看已收录的当前进度。",
+    );
+    expect(navigationEdit).not.toBe(originalSpec);
     const unrelated = withRegistry(() => {}, {
       "PRODUCT.md": product.replace("跨任务顺序见", "当前跨任务顺序见"),
-      [specPath]: read(specPath).replace(
-        "过程中的候选、证据和不足见",
-        "当期实际观察见",
-      ),
+      [specPath]: navigationEdit,
       "docs/status.md": "# Changed status page\n",
     });
     expect(
       resolveEffectiveRequirements(unrelated, [scenario]).sourceDependency,
     ).toEqual(original.sourceDependency);
   });
+
+  it.each(["公共规范", "目标行为", "异常与恢复"])(
+    "binds applicable %s to all scenarios and invalidates old coverage",
+    (heading) => {
+      const other = "AC-PREVIEW-02";
+      const source = [
+        "# 文件预览",
+        "",
+        `## ${heading}`,
+        "",
+        "使用当前选中文件。",
+        "",
+        "## 验收场景",
+        "",
+        `### ${scenario}`,
+        "",
+        "条件：显示已选文件。",
+        "",
+        `### ${other}`,
+        "",
+        "条件：重新读取已选文件。",
+        "",
+        "## 当前事实和定位",
+        "",
+        "查看状态。",
+      ].join("\n");
+      const original = withRegistry(() => {}, { [specPath]: source });
+      const changed = withRegistry(() => {}, {
+        [specPath]: source.replace(
+          "使用当前选中文件。",
+          "每次预览前必须先获得用户的明确确认。",
+        ),
+      });
+      const navigationChanged = withRegistry(() => {}, {
+        [specPath]: source.replace("查看状态。", "查看本轮进度。"),
+      });
+      for (const id of [scenario, other]) {
+        const before = resolveEffectiveRequirements(original, [id]);
+        const after = resolveEffectiveRequirements(changed, [id]);
+        expect(after.sourceDependency.id).toBe(before.sourceDependency.id);
+        expect(after.sourceDependency.fingerprint).not.toBe(
+          before.sourceDependency.fingerprint,
+        );
+        const coverage = {
+          requirementIds: [id],
+          coveredConditions: before.conditions.filter(
+            ({ conditionId }) => conditionId === `requirement:${id}`,
+          ),
+          dependencies: [before.sourceDependency.id],
+        };
+        expect(() =>
+          assertCurrentRequirementCoverage(changed, coverage, {
+            dependencies: [before.sourceDependency],
+          }),
+        ).toThrow("current requirement source changed");
+        expect(
+          resolveEffectiveRequirements(navigationChanged, [id])
+            .sourceDependency,
+        ).toEqual(before.sourceDependency);
+      }
+    },
+  );
 
   it("reads and binds the cited decision fragment by its heading", () => {
     const path = "docs/approved-decision.md";
@@ -196,6 +264,37 @@ describe("current feature requirements", () => {
         { dependencies: [second.sourceDependency] },
       ),
     ).toThrow("current requirement source changed");
+  });
+
+  it("resolves a task plan to the exact union of its feature scenarios", () => {
+    const otherSpec = "docs/specs/refresh-control.md";
+    const otherScenario = "AC-REFRESH-01";
+    const effective = withRegistry(
+      ({ specs }) => {
+        specs.push({
+          id: "refresh-control",
+          path: otherSpec,
+          plan: "plans/active/DEV-01.md",
+          packages: [],
+          standards: [],
+        });
+      },
+      {
+        [otherSpec]: `# Refresh\n\n## 公共规范\n\nUse the selected version.\n\n## 验收场景\n\n### ${otherScenario}\n\n条件：See latest.`,
+      },
+    );
+    const union = resolveEffectiveRequirements(effective, ["DEV-01"]);
+    expect(union).toEqual(
+      resolveEffectiveRequirements(effective, [scenario, otherScenario]),
+    );
+    expect(union.sharedRules.map(({ path }) => path)).toContain(
+      `${otherSpec}#公共规范`,
+    );
+    expect(
+      resolveEffectiveRequirements(effective, ["P15"]).current.map(
+        ({ id }) => id,
+      ),
+    ).toEqual([scenario]);
   });
 
   it("requires a distinct named remainder for a partial migration", () => {

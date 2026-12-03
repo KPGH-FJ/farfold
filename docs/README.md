@@ -2,29 +2,33 @@
 
 文档描述事实的层级与产品要求分开：产品契约规定应有行为，源码及对应验证说明实际行为；计划负责安排差距，历史只用于追溯。
 
-| 入口                                                                | 用途                                         |
-| ------------------------------------------------------------------- | -------------------------------------------- |
-| [PRODUCT.md](../PRODUCT.md)                                         | 唯一产品契约；不随缺陷下调承诺               |
-| [AGENTS.md](../AGENTS.md)                                           | 仓库工作规则                                 |
-| [architecture.md](architecture.md)                                  | 当前源码结构、数据和调用路径                 |
-| [研发交付](development-delivery.md)                                 | 受影响检查、正式应用回执、独审和 PR 放行     |
-| [status.md](status.md)                                              | 能力、验证范围、已知问题的当前基线           |
-| [全局优先级](../plans/agent-access.md)                              | 跨任务顺序、依赖和复杂任务入口               |
-| [功能规格](specs/index.md)                                          | 当前行为、验收场景、历史 ID 路由             |
-| [任务要求参考](agent-access-requirements.md)                        | 151条原始任务、工作包条件和进度；无调度权    |
-| [首批 Agent 名单](agent-first-release.md)                           | 探索目录范围、用户调整与历史边界             |
-| [INTERNAL-USE.md](../INTERNAL-USE.md)                               | 当前内部使用说明                             |
-| [设计说明](../.design/README.md)                                    | 唯一当前原型、运行方式与模拟边界             |
-| [evidence/](evidence/README.md)                                     | 带边界说明的原始验证材料                     |
-| [archive/](archive/README.md)                                       | 冻结的旧计划、研究、交付说明、截图和设计探索 |
-| [入口拆分记录](maintenance/2026-10-17-plan-entrypoint-split.json)   | 本批短计划、要求迁移和读取工具校验           |
-| [上批整理记录](maintenance/2026-10-17-documentation-alignment.json) | 原文归档、旧入口校正与保护校验               |
+| 入口                                                                              | 用途                                         |
+| --------------------------------------------------------------------------------- | -------------------------------------------- |
+| [PRODUCT.md](../PRODUCT.md)                                                       | 产品范围、共用约束与跨功能要求               |
+| [AGENTS.md](../AGENTS.md)                                                         | 仓库工作规则                                 |
+| [architecture.md](architecture.md)                                                | 当前源码结构、数据和调用路径                 |
+| [研发交付](development-delivery.md)                                               | 受影响检查、正式应用回执、独审和 PR 放行     |
+| [status.md](status.md)                                                            | 能力、验证范围、已知问题的当前基线           |
+| [全局优先级](../plans/agent-access.md)                                            | 跨任务顺序、依赖和复杂任务入口               |
+| [功能规格](specs/index.md)                                                        | 当前行为、验收场景、历史 ID 路由             |
+| [任务要求参考](agent-access-requirements.md)                                      | 原编号、未迁移条件及仍适用的工作包共同条件   |
+| [首批 Agent 名单](agent-first-release.md)                                         | 探索目录范围、用户调整与历史边界             |
+| [当前逐家验收表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json) | 各接法的正式分项、证据、未覆盖条件及复验依据 |
+| [INTERNAL-USE.md](../INTERNAL-USE.md)                                             | 当前内部使用说明                             |
+| [设计说明](../.design/README.md)                                                  | 唯一当前原型、运行方式与模拟边界             |
+| [evidence/](evidence/README.md)                                                   | 带边界说明的原始验证材料                     |
+| [archive/](archive/README.md)                                                     | 冻结的旧计划、研究、交付说明、截图和设计探索 |
+| [历史入口拆分记录](maintenance/2026-10-17-plan-entrypoint-split.json)             | 2026-10-17 的入口拆分、迁移与当时校验        |
+| [历史文档整理记录](maintenance/2026-10-17-documentation-alignment.json)           | 原文归档、旧入口校正与当时保护校验           |
+| [11 月 28 日工作区整理](archive/README.md)                                        | 分支与未提交工作盘点、缓存清理回执           |
 
 ## 代码与资产
 
 - `src/`：React 应用；`components/` 是统一界面，`runtime/` 是客户端状态与 IPC，不是 Agent 执行器。
 - `src-tauri/src/`：Rust 桌面入口、ACP 客户端、安装与认证、元数据及进程管理。
-- `scripts/`：更新链路使用的签名工具、文档维护检查和对应测试。
+- `scripts/`：任务读取、有效要求、证据与复验、开发运行及研发交付工具和测试。 [研发交付说明](development-delivery.md)
+- `.agents/skills/`：仓库内的实现、第三方接入调查与验证方法，由 [AGENTS.md](../AGENTS.md#仓库-skills)选择入口。
+- `.github/workflows/`：工程、平台专项与受保护终检工作流。 [生效规则及核对方式](development-delivery.md#独立复核和合入)
 - `assets/`、`src-tauri/icons/`：应用图标源文件与导出资产。
 - `.design/2026-09-26-agent-access-redesign/workbench/`：唯一当前原型；旧版本与历史设计报告已按 2026-09-28 授权删除。
 - `dist/`、`node_modules/`、`src-tauri/gen/`：生成输出或依赖；不作为实现事实来源。
@@ -34,9 +38,9 @@
 
 状态页集中写当前基线、验证范围和未解决问题，带日期的分批记录用于定位原件。复杂任务以稳定编号放在 `plans/active/`，由全局入口链接。达到退出条件后写明结果和证据，将计划移到 `plans/completed/`，同批更新优先级和规格中的任务引用。已移交 runner 的进度使用其运行记录。架构页说明当前代码结构。原件与旧链接的解析方式见[归档索引](archive/2026-10-17-documentation-alignment/INDEX.md)。
 
-任务交接只用于定位当时工作、进程和证据。当前事实以 `status.md` 为入口，执行顺序只由 `plans/agent-access.md` 决定；旧交接可保留一个指向当前状态的重定向，不以文件名、schema版本或“下一步”恢复旧任务。已执行的检查脚本、回执和冻结输入保持原件；它们的断言不构成新的产品要求。
+任务交接只用于定位当时工作、进程和证据。当前事实以 `status.md` 为入口，执行顺序只由 `plans/agent-access.md` 决定；旧交接可保留一个指向当前状态的重定向，不以文件名、schema版本或“下一步”恢复旧任务。正式结论保留足以复核的原始回执、必要脚本和输入；临时产物、重复副本及已结案历史材料按 [输出与证据留存规则](../AGENTS.md#输出与证据留存)清理、去重或归档，不将整个过程目录自动纳入永久保留。原回执的断言不构成新的产品要求，冻结原件不静默改写，删除或迁移另记结果。
 
-151条记录的编号、原题和完成条件在单一参考中完整保留。原文中的29家对应当时核验范围，当前首发名单和八项标准以产品契约为准。当前进度按对应证据更新，不能用整行冻结把旧进度也固化。可执行 `corepack pnpm docs:check` 核对原条件、唯一计划和当前导航；该检查不证明产品功能或真实Agent验收。每次阶段收口更新现有入口，避免再增加一份“当前计划”。
+151 条记录的编号、原题和完成条件在单一参考中完整保留。原文中的 29 家对应当时核验范围。现行名单读[源码允许名单](../src-tauri/src/acp_client/first_release.rs)，八项标准读[产品契约 §3](../PRODUCT.md#3-当前接入完成标准)。`corepack pnpm docs:check` 核对原条件、唯一计划、当前导航，也核对逐家表的名单、八项、S1–S2 证据路径和状态页计数。真实使用和正式安装按各自回执核验。
 
 ## 按任务读取
 
@@ -44,7 +48,7 @@
 
 `corepack pnpm docs:task DEV-01`、`corepack pnpm docs:task AC-PREVIEW-01` 和 `corepack pnpm docs:task P15` 可进入同一条当前预览条件。输出给出要求来源摘要、历史编号、当前事实和任务计划。已迁移条件从规格读取，未迁移条件继续从原参考读取。适用的实现、接入调查和验证方法见[仓库 Skills](../AGENTS.md#仓库-skills)。
 
-逐家查看可运行 `corepack pnpm acceptance:index --agent goose`，也可加 `--standard S3` 或 `--requirement P41`。该入口读取原第1阶段29家台账并保留出处、原版本及范围；历史余项和当时0/29不冒称今天的全量结论，当前事实仍看状态页。默认另读[第2阶段分项资料](evidence/2026-11-11-mcp-lifecycle/stage2-evidence.json)，包含两条文件样本及一条官方MCP生命周期观察，按明确的Agent、标准和任务关联筛选；原成功事实与局限一并保留，结果固定为未分类，不生成标准回执或通过数。查询时核对公开证据摘要，本机原件核查保留当时记录及边界。显式标准分项、未分配资料与显式传入的回执覆盖分别显示；`not-indexed`表示未收录，不能当作未测或失败。台账自由文字不自动变成成功/失败或整家通过。按任务查询复用状态页已归并结论，未归并参考进度仍保留来源标记。
+第 12 周期逐家现况读[当前逐家验收表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)和[状态页 ARCH-08](status.md#arch-08)。查早期证据可运行 `corepack pnpm acceptance:index --agent goose`，也可加 `--standard S3` 或 `--requirement P41`。该命令读取第 1 阶段 29 家台账与[第 2 阶段分项资料](evidence/2026-11-11-mcp-lifecycle/stage2-evidence.json)，保留原出处、版本、范围和当时结论。显式标准分项、未分配资料与显式传入的回执覆盖分别显示。`not-indexed` 表示未收录。按任务查询复用状态页已归并结论，未归并参考进度仍保留来源标记。
 
 维护当前进度时用最新结论、直接证据和剩余缺口替换失效说法。旧失败与当时未测范围留在原始证据中追溯；共用修复须核对所有关联任务，例如工具报告焦点同时涉及P39与P45。提交前运行本批实际任务命令，核对输出与状态页及证据是否一致。结构检查通过后仍需这项内容核对。本次来源排查和新会话读取记录见[入口维护记录](maintenance/2026-11-11-task-entrypoints.md)。
 
@@ -52,4 +56,4 @@
 
 ## 核对交付结果
 
-在 PR 的 Checks 查看 `Farfold delivery check`。到该 PR 对应的 `Farfold final delivery` 运行核对 PR 编号、合并预览和工程运行编号。适用证据有变化时，按[研发交付](development-delivery.md)重新核验并取得当次结果。
+在 PR 的 Checks 查看 `Farfold delivery check`，并核对 PR 的 base、head、合并预览和工程运行尝试。终检发布和主线所需检查各按实际 GitHub 结果查验。操作步骤、发布权限与恢复方式集中在[研发交付](development-delivery.md#独立复核和合入)。

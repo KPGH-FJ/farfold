@@ -458,6 +458,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 ### P33
 
+已独立读回 Qoder 1.1.104 当时正式安装下的默认历史样本。原回执只登记 ARCH-31，当前场景仍需与现行来源一致的覆盖，实时同工具终态仍缺现场证据。 [当前规格](specs/conversation-continuity.md#ac-continuity-01) · [独立接手](evidence/2026-12-03-dev-02-handoff.md)
+
 2026-11-20 CodeBuddy 正式原目录 2.184.0，按原 Hy4 / On 同一原对话热重连和冷开，两次均未自动派发。两条待发顺序、原选择及独立草稿保持。冷开只点一次继续，两条依序每条一次并实际完成，原工作未重跑，保留原工具结果未知。 [正式复验](evidence/2026-11-20-cycle12-codebuddy-disconnect-queue/README.md)
 
 2026-11-20 正式 `72e971df5` 从「带入已有对话」指定 Kilo 原样本目录，官方和本机目录一致，准确显示原记录已加入且不能重复加入。独立空目录对照无记录。两次只查列表，未尝试加载原正文或加入。 [正式目录查找](evidence/2026-11-20-cycle12-amp-kilo-entry-followup/README.md#kilo-按工作目录找到已加入的原会话)
@@ -852,6 +854,8 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 <!-- task-current: P15 -->
 
 ### P15
+
+正式安装 `1c628453` 的 P15 在来源 `34942b8b…` 下重新现场观察。Markdown 排版与原文、无效 UTF-8 提示、两个启用退路及完整文件栏中缺少旧标题均通过独立复核。实际另存、外部打开、HTML、版本和范围边界各自待验。 [同源复核](evidence/2026-12-02-development-system-preview/dev01-source-locked-review-2026-12-03.md)
 
 11 月 3 日正式应用观察了所选 Markdown 的排版与原文、无效 UTF-8 的专用提示、前一份预览清除及完整另存，均为当次候选和样本的结果。文件类型、版本以及读写异常仍按对应候选和场景分别核验。 [历史预览观察](evidence/2026-11-03-preview-and-windows/macos-preview-formal.json) · [当前规格](specs/file-preview.md#ac-preview-01)
 

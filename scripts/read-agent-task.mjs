@@ -45,16 +45,7 @@ export function readTaskRequirements(args) {
     effective.reference,
     readFileSync(resolve(root, taskStatusPath), "utf8"),
   );
-  const expanded = ids.flatMap((id) => {
-    if (!id.startsWith("DEV-")) return [id];
-    const specs = [...effective.specs.values()].filter(({ plan }) =>
-      plan?.endsWith(`/${id}.md`),
-    );
-    if (!specs.length)
-      throw new Error(`未知执行任务：${id}；请核对全局优先级入口。`);
-    return specs.flatMap(({ scenarioIds }) => scenarioIds);
-  });
-  const selection = resolveEffectiveRequirements(effective, expanded, packages);
+  const selection = resolveEffectiveRequirements(effective, ids, packages);
   if (selection.current.length) {
     const currentIds = new Set(selection.current.map(({ id }) => id));
     const routes = [...effective.routes.values()].filter(({ scenarioIds }) =>
@@ -82,6 +73,27 @@ export function readTaskRequirements(args) {
         ({ conditionId, condition, source }) =>
           `- ${conditionId} · ${source}\n  ${condition}`,
       ),
+      ...(selection.sharedRules.length
+        ? [
+            "",
+            "## 适用规格通则",
+            "",
+            ...selection.sharedRules.map(({ path, text }) =>
+              [
+                `- ${path}`,
+                ...text.split("\n").map((line) => `  ${line}`),
+              ].join("\n"),
+            ),
+          ]
+        : []),
+      ...(selection.scopeSources.length
+        ? [
+            "",
+            "## 适用契约与决定",
+            "",
+            ...selection.scopeSources.map((path) => `- ${path}`),
+          ]
+        : []),
       "",
       `来源 SHA-256 ${selection.sourceDependency.fingerprint}`,
       `规格目录 ${specIndexPath}`,

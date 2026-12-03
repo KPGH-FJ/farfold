@@ -14,6 +14,7 @@ import {
   specIndexPath,
 } from "./effective-requirements.mjs";
 import { selectInstalledConditions } from "./record-installed-case.mjs";
+import { assertReceiptCoversTask } from "./verify-feature.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const authorities = loadAcceptanceAuthorities(root);
@@ -48,6 +49,34 @@ function observation(caseId, requirementId, coveredCondition, source) {
 }
 
 describe("effective requirement observations", () => {
+  it("distinguishes a valid historical alias from unrelated receipt scope", () => {
+    const { sourceDependency } = resolveEffectiveRequirements(effective, [
+      currentId,
+    ]);
+    const current = {
+      ...observation("current", currentId, currentCondition, sourceDependency),
+      dependencies: [sourceDependency.id],
+    };
+    expect(() =>
+      assertReceiptCoversTask(effective, "DEV-01", [], {
+        expectedCases: [current],
+        dependencies: [sourceDependency],
+      }),
+    ).not.toThrow();
+    const historical = {
+      expectedCases: [observation("historical", "P15", legacyCondition)],
+    };
+    for (const id of ["DEV-01", currentId, "P15"])
+      expect(() =>
+        assertReceiptCoversTask(effective, id, [], historical),
+      ).toThrow(
+        "The receipt covers historical requirements P15; current verification requires evidence bound to the effective specification.",
+      );
+    expect(() =>
+      assertReceiptCoversTask(effective, "P39", [], historical),
+    ).toThrow("The receipt does not cover the selected task.");
+  });
+
   it("binds an installed case to the same stable condition via either human entry", () => {
     const select = (id) =>
       selectInstalledConditions(
@@ -56,6 +85,7 @@ describe("effective requirement observations", () => {
       );
     const current = select(currentId);
     expect(select("P15")).toEqual(current);
+    expect(select("DEV-01")).toEqual(current);
     expect(current).toEqual({
       coveredConditions: [currentCondition],
       requirementIds: [currentId],
@@ -115,6 +145,79 @@ describe("effective requirement observations", () => {
       "requirement-source-unbound",
       "requirement-source-changed",
     ]);
+  });
+
+  it("expires coverage when only a shared spec rule changes", () => {
+    const { sourceDependency } = resolveEffectiveRequirements(effective, [
+      currentId,
+    ]);
+    const item = observation(
+      "before-shared-rule-change",
+      currentId,
+      currentCondition,
+      sourceDependency,
+    );
+    const readText = (file) => readFileSync(resolve(root, file), "utf8");
+    const { path } = effective.specs.get(scenario.specId);
+    const previous = readText(path);
+    const changed = previous.replace(
+      "## 公共规范",
+      "## 公共规范\n\n每次预览前必须先获得用户的明确确认。",
+    );
+    expect(changed).not.toBe(previous);
+    const changedAuthorities = {
+      ...authorities,
+      effectiveRequirements: loadEffectiveRequirements(root, {
+        readText: (file) => (file === path ? changed : readText(file)),
+      }),
+    };
+    const index = buildAcceptanceIndex({
+      authorities: changedAuthorities,
+      coverage: [item],
+    });
+    expect(index.coverage).toEqual([]);
+    expect(index.historicalCoverage).toEqual([
+      { reason: "requirement-source-changed", observation: item },
+    ]);
+  });
+
+  it("keeps a single scenario query separate from its broader legacy alias and plan", () => {
+    const other = "AC-PREVIEW-02";
+    const readText = (file) => readFileSync(resolve(root, file), "utf8");
+    const { path } = effective.specs.get(scenario.specId);
+    const registry = JSON.parse(
+      readText(specIndexPath).match(/^```json\n([\s\S]*?)\n```$/m)[1],
+    );
+    registry.routes
+      .find(({ legacyId }) => legacyId === "P15")
+      .scenarios.push(other);
+    const modified = loadEffectiveRequirements(root, {
+      readText(file) {
+        if (file === specIndexPath)
+          return `# Specs\n\n\`\`\`json\n${JSON.stringify(registry)}\n\`\`\`\n`;
+        if (file === path)
+          return readText(file).replace(
+            "## 实现与依据",
+            `## 验收场景补充\n\n### ${other}\n\n条件：再读已选文件。\n\n## 实现与依据`,
+          );
+        return readText(file);
+      },
+    });
+    const modifiedAuthorities = {
+      ...authorities,
+      effectiveRequirements: modified,
+    };
+    const index = buildAcceptanceIndex({ authorities: modifiedAuthorities });
+    const scenariosFor = (requirementId) =>
+      queryAcceptanceIndex(
+        index,
+        { requirementId },
+        { authorities: modifiedAuthorities },
+      ).currentRequirements.map(({ id }) => id);
+    expect(scenariosFor(currentId)).toEqual([currentId]);
+    expect(scenariosFor(other)).toEqual([other]);
+    expect(scenariosFor("P15")).toEqual([currentId, other]);
+    expect(scenariosFor("DEV-01")).toEqual([currentId, other]);
   });
 
   it("indexes a stable spec condition that has no legacy alias", () => {

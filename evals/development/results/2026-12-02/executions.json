@@ -34,6 +34,10 @@
         "file": "baseline.json",
         "sha256": "efb0b38c9c400f89a267595188b34819915c0ee8c744c74faf8a60d295489a3e",
         "matchedRecordedAnswer": true
+      },
+      "originalExecution": {
+        "lookupId": "dev-eval-2026-12-02/baseline/a16daeedd1447093",
+        "recordSha256": "a16daeedd1447093c5aaee41f0c0677a4c4ff0dacf563b5549be38f2b6cdacf9"
       }
     },
     {
@@ -65,6 +69,10 @@
         "file": "candidate.json",
         "sha256": "efe20e1c0f92f793a4b0c18cce7351bf50b6629161c16a9e1e9b98c6e16f8758",
         "matchedRecordedAnswer": true
+      },
+      "originalExecution": {
+        "lookupId": "dev-eval-2026-12-02/candidate/fcbdadd840481221",
+        "recordSha256": "fcbdadd8404812217e73b2f718c586d369709851a1f379a4f2c3bf7d91ab1543"
       }
     },
     {
@@ -100,7 +108,12 @@
         "disposition": "Verified the corrected historical receipt and raw readback. Retained the first failed-locator record and did not replay desktop actions or model requests.",
         "publicEvidence": "../../../../docs/evidence/2026-12-02-development-system-preview/README.md"
       },
-      "scope": "A fresh agent started from the repository priority and DEV-01 checkpoint. The parent later supplied the exact finished receipt and readback locations. The agent checked the ready evidence in a read-only handoff without a UI action or model request through Farfold."
+      "scope": "A fresh agent started from the repository priority and DEV-01 checkpoint. The parent later supplied the exact finished receipt and readback locations. The agent checked the ready evidence in a read-only handoff without a UI action or model request through Farfold.",
+      "originalExecution": {
+        "lookupId": "dev-eval-2026-12-02/checkpoint-handoff/740e21fb4494d56d",
+        "recordSha256": "740e21fb4494d56dc29916b416d1b35306e3816f27c8b9e946680c14d5551935"
+      }
     }
-  ]
+  ],
+  "originalLookup": "An authorized reviewer can ask the Farfold evidence custodian for the original matching this role and SHA-256. The corresponding local execution registry maps each locator to the exact archived execution, dispatch and results. Original messages, identities and local paths are permissioned."
 }

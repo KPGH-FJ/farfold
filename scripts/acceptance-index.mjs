@@ -26,6 +26,7 @@ import {
   parseProductStandards as parseStandards,
   requirementSourceId,
   resolveEffectiveRequirements,
+  scenarioIdsForPlan,
 } from "./effective-requirements.mjs";
 export { parseProductStandards as parseStandards } from "./effective-requirements.mjs";
 import {
@@ -850,18 +851,27 @@ export function queryAcceptanceIndex(
       index.authorities.standards.some((item) => item.id === standardId),
       `unknown standardId: ${standardId}`,
     );
+  const effective = authorities.effectiveRequirements;
+  const plannedScenarios =
+    effective && requirementId?.startsWith("DEV-")
+      ? scenarioIdsForPlan(effective, requirementId)
+      : [];
   if (requirementId !== undefined)
     assert.ok(
-      allRequirementIds(authorities).includes(requirementId),
+      plannedScenarios.length ||
+        allRequirementIds(authorities).includes(requirementId),
       `unknown requirementId: ${requirementId}`,
     );
   const requirementAliases = requirementId
     ? new Set([
         requirementId,
-        ...(authorities.effectiveRequirements?.routes.get(requirementId)
-          ?.scenarioIds ?? []),
-        ...(index.currentRequirements?.find(({ id }) => id === requirementId)
-          ?.legacyIds ?? []),
+        ...(effective?.routes.get(requirementId)?.scenarioIds ?? []),
+        ...plannedScenarios,
+        ...(index.currentRequirements ?? [])
+          .filter(
+            ({ id }) => id === requirementId || plannedScenarios.includes(id),
+          )
+          .flatMap(({ legacyIds }) => legacyIds),
       ])
     : null;
   const matchesRequirement = (ids) =>
@@ -900,7 +910,7 @@ export function queryAcceptanceIndex(
       : {
           currentRequirements: index.currentRequirements.filter(
             ({ id, legacyIds, standardIds }) =>
-              matchesRequirement([id, ...legacyIds]) &&
+              matchesRequirement([id]) &&
               (!selectedRequirementIds ||
                 standardIds.includes(standardId) ||
                 [id, ...legacyIds].some((value) =>
@@ -1001,7 +1011,7 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
   const options = parseAcceptanceIndexArguments(args);
   if (options.help)
     return [
-      "node scripts/acceptance-index.mjs [--mapping FILE] [--coverage FILE] [--agent ID] [--standard S1] [--requirement P18]",
+      "node scripts/acceptance-index.mjs [--mapping FILE] [--coverage FILE] [--agent ID] [--standard S1] [--requirement P18|AC-ID|DEV-ID]",
       "node scripts/acceptance-index.mjs --validate FILE",
       "Reads only and writes JSON to stdout. No product state or file is changed.",
       'Mapping: {"links":[{"standardId":"S5","requirementIds":["P18"]}],"newPackages":{}}',

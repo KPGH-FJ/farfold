@@ -4,7 +4,7 @@ Farfold 是独立的多 Agent 桌面工作台，用同一套对话、任务状�
 
 当前内部版本为 **0.1.7**，内部使用平台为macOS Apple Silicon。唯一正式应用的当前身份见[正式应用与最近功能基线](docs/status.md#正式应用与最近功能基线)；Windows已有源码适配，实机另验。同一版本号不代表相同二进制，也不代表全部能力通过，当前验证范围见[当前状态](docs/status.md)。
 
-当前首发为 [21 家](docs/agent-first-release.md#当前保留的-21-项)，逐家按[产品契约的八项标准](PRODUCT.md#3-当前接入完成标准)验收。目录、源码、工程检查、受控样本、正式应用分项和真实Agent工作分别记证。2026-10-09既有授权允许在账号、服务和模型选择明确且条件具备时进行有界真实验证，无需再等待笼统确认；缺少具体条件逐项交接。**NEW-24受影响的新真实发送继续暂停**。原整组六条旅程门槛不恢复，公开签名、公证、分发及更新渠道仍按用户决定后置。
+当前首发为 [21 家](docs/agent-first-release.md#当前保留的-21-项)，逐家按[产品契约的八项标准](PRODUCT.md#3-当前接入完成标准)验收。目录、源码、工程检查、受控样本、正式应用分项和真实 Agent 工作分别记证。真实验证沿明确选择的账号、服务、模型和[当前授权](AGENTS.md)执行。Codex 的实际权限未核实或旧请求结果未知时保持停发，已核实权限的正式分项见[当前 API 接入补验](docs/status.md#arch-08)。公开签名、公证、分发及更新渠道按用户决定后置。
 
 - 可以先写无工作文件夹草稿；发送或使用文件入口时再明确选择位置。草稿、附件、待发和意见可保存恢复，文件需重新核验，未知结果不自动重发。
 - 对话资料搜索、多个已加载对话的正文查找、明确选择的未加载官方历史读取、当前附件解析文字查找各有范围，不是全量持久全文索引。
@@ -19,12 +19,14 @@ Farfold 是独立的多 Agent 桌面工作台，用同一套对话、任务状�
 ## 从这里开始
 
 - [产品契约](PRODUCT.md)：产品边界、页面规则与八项接入标准。
+- [功能规格](docs/specs/index.md)：已迁移的当前行为、适用依赖及验收条件。
 - [当前状态](docs/status.md)：当前实现、验证层级、失败和未解决问题。
 - [源码架构](docs/architecture.md)：模块职责、数据归属与生命周期。
 - [内部使用说明](INTERNAL-USE.md)：操作入口、范围限制与数据位置。
-- [唯一活动计划](plans/agent-access.md)：短执行入口，只安排顺序、依赖和本批出口。
-- [任务要求参考](docs/agent-access-requirements.md)：按任务ID查阅151条原始要求、所属包及共同完成条件，不另行调度。
+- [全局优先级](plans/agent-access.md)：唯一调度入口，链接正在执行的具体任务。
+- [任务要求参考](docs/agent-access-requirements.md)：保存 151 条原条件和工作包共同条件，未迁移任务继续由此读取。
 - [目录说明](docs/README.md)：当前文档、设计原型、证据与历史的分工。
+- [研发交付](docs/development-delivery.md)：从任务查询、工程检查和回执到 PR、独立复核及受保护交付。
 
 ## 开发
 
@@ -43,19 +45,9 @@ corepack pnpm tauri dev
 
 ## 检查与内部打包
 
-```sh
-corepack pnpm format:check
-corepack pnpm typecheck
-corepack pnpm test
-corepack pnpm build
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml --locked
-```
+开发中先执行受影响检查。稳定功能批按实际范围运行[工程检查](docs/development-delivery.md#工程检查)，需要时完成独立复核、正式安装和实际验证。仓库统一检查命令见 [AGENTS.md](AGENTS.md#checks)。
 
-开发中先执行受影响检查；依赖闭合的一批功能稳定后统一完成完整工程检查、独立复核、正式安装与本批实际验证。相关输入变化、失败或疑点仍须必要复核，不把分项通过当整项完成。
-
-首次了解产品范围后，续接默认读当前状态与短计划，再用 `corepack pnpm docs:task P13` 等按ID读取相关要求。NEW条目须显式指定相关包，例如 `corepack pnpm docs:task NEW-24 --package B,C,K`。工具补读已声明包依赖及普遍条件，错误ID或NEW缺少包会失败。参考保留151条原完成条件，原文中的29家对应当时的范围，当前名单见产品契约。`corepack pnpm docs:check` 检查文档边界和导航。
+续接时先确认[全局优先级](plans/agent-access.md)和[当前状态](docs/status.md)，再用 `corepack pnpm docs:task DEV-01` 查询任务计划与现行条件。原编号和验收编号同样可查询。未迁移的 NEW 条目须指定工作包。 [按任务读取](docs/README.md#按任务读取)
 
 前端build不产生安装验收。内部macOS应用使用：
 

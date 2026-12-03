@@ -199,11 +199,16 @@ export function checkProjectDocs() {
         );
     }
   }
-  for (const { plan } of effective.specs.values())
+  for (const { path, plan, sharedRules } of effective.specs.values()) {
     assert.ok(
       !plan || [...activeTaskPlans, ...completedTaskPlans].includes(plan),
       `unregistered spec task plan: ${plan}`,
     );
+    assert.ok(
+      sharedRules.some((rule) => rule.path === `${path}#公共规范`),
+      `missing ## 公共规范 in ${path}`,
+    );
+  }
   for (const { decision } of effective.routes.values())
     verifyLinks(`[决定](${decision})`, "AGENTS.md");
   const workflowDocs = [
