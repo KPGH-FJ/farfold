@@ -94,17 +94,17 @@ FARFOLD_PREFLIGHT
 
 在 PR 中给出任务 ID、改动作用、原要求和证据摘要的定位、工程检查及余项。代码审查在独立上下文中核对当前差异、原要求和测试。可提交 `@codex review` 请求现有 Codex GitHub App 复审。在受限环境处理实机原件和规则变更的独立任务，记录实际执行编号、基线与候选完整 SHA、所读材料、发现及修正后结论。
 
-GitHub 在 `main` 上执行 PR 与工程检查规则。工程工作流验证合并预览的两个父提交，按范围产生 `Farfold delivery check`。最终核验工作流从受保护的 `main` 读取核验代码，在工程工作流之后评估同一基线、候选、合并预览和工程报告。它把同一次判断发布到合并预览和候选提交，候选提交的检查最后通过，供 GitHub 合入规则识别。当前生效的必需检查以 [GitHub 主线规则](https://github.com/KPGH-FJ/farfold/rules?ref=main) 为准。
+2026-12-05 实读 `main` 要求经 PR 更新，并严格要求 `Farfold delivery check`（GitHub Actions App `15368`）和 `Farfold final delivery`（专用 App `5913751`）。专用 App 的例外仅适用于经 PR 更新 `main` 的独立更新规则。工程工作流验证合并预览的两个父提交，按范围产生 `Farfold delivery check`。最终核验工作流从受保护的 `main` 读取核验代码，在工程工作流之后评估同一基线、候选、合并预览和工程报告。它把同一次判断发布到合并预览和候选提交，候选提交的检查最后通过，供 GitHub 合入规则识别。当前生效的必需检查以 [GitHub 主线规则](https://github.com/KPGH-FJ/farfold/rules?ref=main) 为准。
 
-当前个人仓库的规则只能按检查名称和 GitHub App 身份识别发布者。同一仓库的工作流共用 GitHub Actions App 身份。专用检查由受保护 `main` 上的发布任务使用 `farfold-final-publisher` 环境发布。本机受保护入口保管 App 私钥，向 GitHub 核对令牌只限 Farfold、可写检查且只能读内容，再把同一份令牌与 PR、基线、候选和合并预览加密交给发布环境。派发只传 PR 编号与租约摘要。发布任务核对收到的原始租约、摘要、当前候选和 GitHub 派发来源。核验结束后，本机确认令牌已撤销并清理本次环境秘密。合入凭据由本机独立使用。新发布任务须进入受保护主线后才能验证真实云端发布、撤回、适用私有证据和合入，再启用永久必需检查。
+当前个人仓库的规则只能按检查名称和 GitHub App 身份识别发布者。同一仓库的工作流共用 GitHub Actions App 身份。专用检查由受保护 `main` 上的发布任务使用 `farfold-final-publisher` 环境发布。本机受保护入口保管 App 私钥，向 GitHub 核对令牌只限 Farfold、可写检查且只能读内容，再把同一份令牌与 PR、基线、候选和合并预览加密交给发布环境。派发只传 PR 编号与租约摘要。发布任务核对收到的原始租约、摘要、当前候选和 GitHub 派发来源。核验结束后，本机确认令牌已撤销并清理本次环境秘密。合入凭据由本机独立使用。观察事件显示 `protected-dispatch-required` 时，发布任务仍待受保护入口发起。 [主线终检工作流](https://github.com/KPGH-FJ/farfold/blob/93bb5b8fd162e88d5a96aaf8c7f110151a6f2f3e/.github/workflows/delivery-final.yml) · [主线发布入口模板](https://github.com/KPGH-FJ/farfold/blob/93bb5b8fd162e88d5a96aaf8c7f110151a6f2f3e/scripts/delivery-transition/verify-cloud-publisher.command.in)
 
-过渡规则生效期间，GitHub 要求 `Farfold transition review`、PR 和严格工程检查。完成同一候选的发布和撤回验证后，依授权启用来自专用 App 的严格 `Farfold final delivery`，读回生效后退役过渡检查。当前交付门槛以 GitHub 的生效规则为准，发布报告会注明 final 是否为必需检查。历史首次安装由本机受保护入口处理精确的 PR #22，合入前读取了验签结果、当时的过渡检查和生效规则。
+2026-12-05 的历史部署记录中，#39 的日志读取修复先进入主线，#38 随后完成同一候选和预览的双处撤回。GitHub 启用严格 final 后退役 `Farfold transition review`，专用 App 随后按正式门槛完成 #38 的普通合入。文档 PR #40 也沿正式门槛合入。更早的 #22 是固定目标的过渡安装，#33 记录缺证据时的拒绝。 [#39 修复](https://github.com/KPGH-FJ/farfold/pull/39) · [#38 撤回](https://github.com/KPGH-FJ/farfold/actions/runs/47476142459/attempts/1) · [#38 合入](https://github.com/KPGH-FJ/farfold/pull/38) · [#40 合入](https://github.com/KPGH-FJ/farfold/pull/40) · [#22 安装](https://github.com/KPGH-FJ/farfold/pull/22) · [#33 拒绝](https://github.com/KPGH-FJ/farfold/pull/33)
 
-本机的过渡发送与恢复共用 `scripts/delivery-transition/durable-merge.mjs`，由受保护入口提供精确候选和当前规则复核。正式发送前把目标、两处检查和发送意图写入本机持久记录；GitHub 明确受理本次请求后立即保存对应编号。重启只沿原编号查询。缺少受理编号或收到已有请求的冲突响应时，保留结果未知和实际观察，停止重新发送。同一入口分别读回隔离合入、GitHub 拒绝和响应丢失后的恢复，再进行主线试跑。
+本机的受保护合入发送与恢复共用 `scripts/delivery-transition/durable-merge.mjs`，由受保护入口提供精确候选和当前规则复核。正式发送前把目标、两处检查和发送意图写入本机持久记录；GitHub 明确受理本次请求后立即保存对应编号。重启只沿原编号查询。缺少受理编号或收到已有请求的冲突响应时，保留结果未知和实际观察，停止重新发送。[主线持久合入程序](https://github.com/KPGH-FJ/farfold/blob/93bb5b8fd162e88d5a96aaf8c7f110151a6f2f3e/scripts/delivery-transition/durable-merge.mjs)
 
 `Farfold final delivery` 从 GitHub API 核验 Codex App 发布的独立代码审查。原始 App、机器人和最近编辑者身份均要匹配。审查须完成、无报告发现、对应当前候选，并在当前合并预览和工程运行启动后完成。候选须包含当前基线，候选与合并预览的源码树须相同。App 评论格式变化、空结果和旧结果都会拒绝放行。App 审查原始文件的范围是 GitHub 可访问的材料，私有实机原件由独立任务在受限环境复核。
 
-在另行检出并核对过的受保护主线快照中执行交付资料校验。`trusted_main_checkout` 指向该快照，脚本和所加载的仓库依赖来自同一已核对提交。使用交付记录的绝对路径传入数据。
+在另行检出并核对过的受保护主线快照中执行交付资料校验。`trusted_main_checkout` 指向该快照，脚本和所加载的仓库依赖来自同一已核对提交。使用交付记录的绝对路径传入数据。交付记录里直接列出的文件路径可用绝对路径，相对路径从快照根目录解析。安装回执内部引用的清单和原件须在受限快照内按原相对路径可读。
 
 ```sh
 (cd "$trusted_main_checkout" && node scripts/delivery-pr.mjs "$pr_number" "$delivery_record")
@@ -116,7 +116,7 @@ GitHub 在 `main` 上执行 PR 与工程检查规则。工程工作流验证合�
 
 适用实机或治理复核时，受信保管方用隔离的 Ed25519 密钥签署独立执行的最小公开摘要，GitHub Actions 只持有 `FARFOLD_PRIVATE_EVIDENCE_PUBLIC_KEY` 公钥。签名涵盖实际审查执行编号、记录摘要、原件交接编号、PR 和版本、工程运行及尝试编号、适用回执和规则影响。署名前查阅原件并核对 `delivery-pr.mjs` 的结果。治理变更须附上规则怎样保留原验收要求的具体依据。签名格式以 `scripts/delivery-private-attestation.mjs` 为准。原件、会话正文、账号信息、机器路径和密钥留在受限环境。每个 PR 保留一条当前摘要。先由仓库所有者创建占位评论，复核方把该评论编号写进 V2 签名，再由所有者编辑一次填入摘要。评论首行用 `<!-- farfold-private-delivery:v1 -->`，其后是 V2 已签名的 JSON。补交须撤回旧摘要，取得绑定新评论编号的签名。当前公钥应由能独立运行复核且能保管私钥的执行环境提供；缺少受信记录时，适用的最终核验会拒绝。
 
-从本机受保护入口为当前 PR 启动一次短期发布并核对对应运行。该环境同一时刻只处理一份租约。工程、App 审查或保管方摘要发生变化时，需要按当前材料重新核验。发布任务只有在短期凭据与该次主线派发、当前 PR、基线、候选和合并预览一致时，才可更新检查。凭据缺失、过期或无法绑定当前候选时，需要重新发放凭据，此时云端任务不能确认旧状态已经撤回。基线推进后更新候选，重新取得对应工程结果和审查。证据到期时补验，再提交对应摘要。GitHub 会缓存上一轮状态，时钟跨过期限本身不会启动工作流。合入前重新运行，按同一候选、合并预览、工程尝试、审查和证据核对两处专用 App 检查，再由受保护入口提交匹配候选的合入请求并核对主线。确认撤回时须读回当前合入规则所要求的两处专用 App 检查均已失败，并核对合入请求从未发出或 GitHub 已拒绝原请求。合入请求在途或结果未知时保留原编号和待确认状态。
+从本机受保护入口为当前 PR 启动一次短期发布并核对对应运行。该环境同一时刻只处理一份租约。工程、App 审查或保管方摘要发生变化时，需要按当前材料重新核验。发布任务只有在短期凭据与该次主线派发、当前 PR、基线、候选和合并预览一致时，才可更新检查。凭据缺失、过期或无法绑定当前候选时，需要重新发放凭据，此时云端任务不能确认旧状态已经撤回。基线推进后更新候选，重新取得对应工程结果和审查。证据到期时补验，再提交对应摘要。GitHub 会缓存上一轮状态，时钟跨过期限本身不会启动工作流。合入前重新运行，按同一候选、合并预览、工程尝试、审查和证据核对两处专用 App 检查，再由受保护入口在取得独立合入授权后提交匹配候选的合入请求并核对主线。确认撤回时，从同一候选和合并预览已有的成功检查出发，读回这两处专用 App 检查均失败，并核对合入请求尚未发送或 GitHub 已拒绝原请求。合入请求在途或结果未知时保留原编号和待确认状态。
 
 2026-11-24，仓库所有者在原研发交付会话中明确授权把该 GitHub 仓库设为公开，原会话保留执行及无登录访问核验。该授权范围为仓库可见性。
 
