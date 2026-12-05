@@ -308,10 +308,15 @@ export function githubClient(repo, env, execute = execFileSync) {
       Number.isFinite(start) && end >= start,
       "The earlier publisher verification step has no bounded log window.",
     );
-    const log = run(["api", `repos/${repo}/actions/jobs/${job.id}/logs`], {
-      encoding: "utf8",
-      maxBuffer: 512 * 1024,
-    });
+    // gh guards raw logs even on a pipe. This read stays bounded and is never printed.
+    const log = run(
+      [
+        "api",
+        "--allow-escape-sequences",
+        `repos/${repo}/actions/jobs/${job.id}/logs`,
+      ],
+      { encoding: "utf8", maxBuffer: 512 * 1024 },
+    );
     const markerPrefix = `{"event":"${leaseAccepted}",`;
     const acceptance = /"event"\s*:\s*"farfold-cloud-publisher-lease-accepted"/;
     const lines = log.split(/\r?\n/).filter((line) => acceptance.test(line));
@@ -320,9 +325,14 @@ export function githubClient(repo, env, execute = execFileSync) {
       1,
       "The earlier publisher's accepted delivery target is missing or ambiguous.",
     );
-    const at = lines[0].indexOf(" ");
-    const time = Date.parse(lines[0].slice(0, at));
-    const payload = lines[0].slice(at + 1);
+    const [line] = lines;
+    assert.ok(
+      !/[\u0000-\u001f\u007f-\u009f]/u.test(line),
+      "The earlier publisher's accepted delivery target contains control characters.",
+    );
+    const at = line.indexOf(" ");
+    const time = Date.parse(line.slice(0, at));
+    const payload = line.slice(at + 1);
     assert.ok(
       at > 0 &&
         time >= start &&
