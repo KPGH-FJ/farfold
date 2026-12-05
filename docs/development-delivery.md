@@ -62,27 +62,21 @@ corepack pnpm acceptance:check output/owned-run/receipt.json
 
 ## 独立复核和合入
 
-准备独审请求前，从已核对的远端受保护 `main` 取得公开只读预检脚本。执行账号的文件访问权限仍然有效，清空环境只约束变量继承。预检可执行代码和依赖必须来自可信来源。PR 候选只以 Git 对象、补丁和 JSON 进入预检。候选代码及其测试由独立的工程工作流执行，适用的发布与合入沿各自的受保护入口执行。
+准备独审请求前，从已核对的受保护 `main` 取得公开只读预检入口。已登记的 Mac 使用同提交的启动器与文件沙箱。沙箱使用独立临时目录及清洁环境，阻止读取用户目录、其他临时工作目录和挂载卷中的文件内容，并限制写入到本次临时目录。候选只以 Git 对象、补丁和 JSON 进入沙箱，候选代码及测试由独立工程工作流执行。沙箱或其可信输入缺失时，预检停止。
 
-先读回 GitHub 生效的主线保护与 `main` 的完整提交号，设为 `verified_main`，本次 PR 号设为 `pr_number`。在已登记的 Mac 上，从新建的裸库提取该提交的脚本。裸库只获取对象，预检进程在其中运行。
+先读回 GitHub 生效的主线保护及 `main` 完整提交号。将该提交设为 `verified_main`，将已核对的本地 Git 对象存储设为 `trusted_main_checkout`，将 PR 号设为 `pr_number`。仅从该已核对的提交提取启动器和沙箱内容。启动器在沙箱内获取对象、提取同一 `main` 的预检脚本并运行。脚本再次核对实时主线。
 
 ```sh
 (
   set -eu
-  : "${verified_main:?}" "${pr_number:?}"
-  scratch=$(/usr/bin/mktemp -d /private/tmp/farfold-preflight.XXXXXXXX)
-  trap '/bin/rm -rf -- "$scratch"' EXIT
-  review_git() {
-    /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-      GIT_TERMINAL_PROMPT=0 /usr/bin/git --no-replace-objects "$@"
-  }
-  review_git init --bare --quiet --template= "$scratch/objects.git"
-  cd "$scratch/objects.git"
-  review_git fetch --quiet --depth=1 --no-tags --no-recurse-submodules https://github.com/KPGH-FJ/farfold.git \
-    refs/heads/main:refs/heads/main "refs/pull/$pr_number/head:refs/heads/candidate"
-  test "$(review_git rev-parse refs/heads/main)" = "$verified_main"
-  review_git cat-file blob "${verified_main}:scripts/delivery-review-preflight.mjs" > "$scratch/preflight.mjs"
-  /usr/bin/env -i PATH=/usr/bin:/bin /usr/local/libexec/farfold-delivery-review/node "$scratch/preflight.mjs" "$pr_number"
+  : "${verified_main:?}" "${trusted_main_checkout:?}" "${pr_number:?}"
+  launcher_dir=$(/usr/bin/mktemp -d /private/tmp/farfold-preflight-launcher.XXXXXXXX)
+  trap '/bin/rm -rf -- "$launcher_dir"' EXIT
+  for name in delivery-review-preflight-macos.sh delivery-review-preflight-macos.sb; do
+    /usr/bin/git -C "$trusted_main_checkout" --no-replace-objects \
+      cat-file blob "${verified_main}:scripts/$name" > "$launcher_dir/$name"
+  done
+  /bin/bash "$launcher_dir/delivery-review-preflight-macos.sh" "$verified_main" "$pr_number"
 )
 ```
 

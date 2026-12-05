@@ -390,10 +390,12 @@ export function readPublicGitHub(
   );
 }
 
-function main([number, ...extra]) {
+function main([number, expectedBase, ...extra]) {
   assert.ok(
-    /^[1-9]\d*$/.test(number ?? "") && extra.length === 0,
-    "Use delivery-review-preflight.mjs <PR number>.",
+    /^[1-9]\d*$/.test(number ?? "") &&
+      (expectedBase === undefined || sha.test(expectedBase)) &&
+      extra.length === 0,
+    "Use delivery-review-preflight.mjs <PR number> [verified main SHA].",
   );
   const read = (path) => JSON.parse(readPublicGitHub(path));
   const current = () => {
@@ -402,9 +404,16 @@ function main([number, ...extra]) {
       sha.test(pr.merge_commit_sha ?? "") && sha.test(pr.head?.sha ?? ""),
       "GitHub has no current candidate or merge preview.",
     );
+    const main = read("git/ref/heads/main");
+    if (expectedBase !== undefined)
+      assert.equal(
+        main.object?.sha,
+        expectedBase,
+        "Protected main moved after the local fetch.",
+      );
     return reviewTarget(
       pr,
-      read("git/ref/heads/main"),
+      main,
       read(`git/commits/${pr.merge_commit_sha}`),
       read(`git/commits/${pr.head.sha}`),
     );
