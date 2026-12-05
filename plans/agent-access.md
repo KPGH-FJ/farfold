@@ -37,7 +37,7 @@
 
 ## 当前接续 · macOS 第12周期
 
-[当前状态](../docs/status.md)维护分项证据与外部依赖。第8、10、11周期按阶段范围收口，第9周期 Windows 后置。
+[当前状态](../docs/status.md)维护分项证据与外部依赖。本批先复验[P0 第 3、4 项](../docs/status.md#本批原对话与待发恢复)。第8、10、11周期按阶段范围收口，第9周期 Windows 后置。
 
 1. **先验 S1–S2 完整流程。** 按[官方接法](../docs/evidence/2026-11-20-cycle12-s1-s2-sweep/official-inventory.md)逐家逐方式核程序、账号与服务、返回草稿、首答来源及适用恢复。每家遇首个停点即留证换下一家，余项待验；整批后修复复验。用同一已存 API 在两家兼容 Agent 分别实答，核跨家复用。21 家按[产品契约](../PRODUCT.md)收口。Gemini CLI、Antigravity 实际授权继续暂缓。
 2. **官方替代与复验。** OpenCode、Goose 同目录双前台实停及冷恢复已有分项。Mistral 已验单次拒绝、撤回后同页再询，在途断线恢复等官方。MiniMax 后台已验，续答慢等官方。Amp 双前台和冷开已验。Pi 网页及正式审批待续。Qoder、Cline 精确列表、Copilot 工具终态与 Amp 显式 MiMo 续答按[官方依赖](../docs/status.md#第-12-周期待配合)续核。

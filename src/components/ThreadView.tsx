@@ -11,6 +11,7 @@ import { MessageResendDialog } from "./MessageResendDialog";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
 import { ConnectionAccount } from "./ConnectionAccount";
 import { ErrorNotice } from "./ErrorNotice";
+import { ThreadHistoryNotice } from "./ThreadHistoryNotice";
 import { ArchivedWorkLocationNotice } from "./ArchivedWorkLocationNotice";
 import { currentWorkLocationGuidance } from "../runtime/archived_work_location";
 import { BrowserReadRequest } from "./BrowserReadRequest";
@@ -631,18 +632,11 @@ export function ThreadView({
                 unconfirmed
               />
             )}
-            {thread.historicalOutcomeUnknown && (
-              <div className="banner" role="status">
-                <span>{STRINGS.thread.historicalOutcomeUnknown}</span>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => threads.acknowledgeHistoricalOutcome(thread)}
-                >
-                  {STRINGS.thread.acknowledgeHistoricalOutcome}
-                </button>
-              </div>
-            )}
+            <ThreadHistoryNotice
+              thread={thread}
+              reading={recoveryBusy || creating}
+              onRetry={recover}
+            />
             {thread.openError && !recoveryNotice && (
               <ErrorNotice
                 className="banner error-notice"

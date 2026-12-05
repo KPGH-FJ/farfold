@@ -865,6 +865,12 @@ it("reconnect buffers replacement history and ignores a stale channel", async ()
       emitOpeningHeader(args, options);
       args.channel.onmessage({
         update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "Original question" },
+        },
+      });
+      args.channel.onmessage({
+        update: {
           sessionUpdate: "agent_message_chunk",
           content: { type: "text", text: "Initial history" },
         },
@@ -916,6 +922,12 @@ it("reconnect buffers replacement history and ignores a stale channel", async ()
     update: {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "STALE" },
+    },
+  });
+  incoming.onmessage({
+    update: {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "Original question" },
     },
   });
   incoming.onmessage({

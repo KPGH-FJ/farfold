@@ -5,6 +5,7 @@ import { applyConnectionLost } from "./session_projection";
 import {
   hasActiveWork,
   hasPendingRequests,
+  recordUnconfirmedHistoricalOutcome,
   type ThreadState,
 } from "./session_types";
 import { hasUnconfirmedToolTail } from "./thread_attention";
@@ -236,7 +237,7 @@ function applyUnconfirmedStopClose(
     hasActiveWork(thread);
   applyConnectionLost(thread, "user");
   thread.connectionOutcomeUnknown = false;
-  thread.historicalOutcomeUnknown ||= unresolved;
+  if (unresolved) recordUnconfirmedHistoricalOutcome(thread);
   pauseQueue(thread, thread.workEnabled ? "stopped" : "work_disabled");
   return true;
 }
@@ -263,7 +264,7 @@ export function applyStoppedWorkClose(
     return false;
   thread.activeToolCallIds = [];
   applyConnectionLost(thread, "user");
-  thread.historicalOutcomeUnknown = true;
+  recordUnconfirmedHistoricalOutcome(thread);
   pauseQueue(thread, workDisabled ? "work_disabled" : "stopped");
   return true;
 }
@@ -284,7 +285,7 @@ function applyFailedWorkClose(
   thread.processEndedConnectionId = expected.connectionId;
   thread.connectionOutcomeUnknown = false;
   applyConnectionLost(thread, "user");
-  thread.historicalOutcomeUnknown = true;
+  recordUnconfirmedHistoricalOutcome(thread);
   pauseQueue(thread, thread.workEnabled ? "stopped" : "work_disabled");
   return true;
 }

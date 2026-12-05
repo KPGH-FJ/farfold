@@ -144,14 +144,25 @@ function isPrePromptText(
   );
 }
 
-function textOf(content: unknown): string | null {
-  if (
-    content &&
-    typeof content === "object" &&
-    (content as { type?: unknown }).type === "text" &&
-    typeof (content as { text?: unknown }).text === "string"
-  ) {
-    return (content as { text: string }).text;
+function textOf(content: unknown, userMessage: boolean): string | null {
+  if (!content || typeof content !== "object") return null;
+  const block = content as Record<string, unknown>;
+  if (block.type === "text" && typeof block.text === "string")
+    return block.text;
+  // Preserve a declared inline slash token in its original position. A plain
+  // resource link, conflicting label or another URI remains an attachment.
+  if (userMessage && block.type === "resource_link") {
+    const meta = block._meta as Record<string, unknown> | null | undefined;
+    if (
+      meta?.displayAsPhrase === true &&
+      meta.mentionType === "command" &&
+      typeof meta.commandName === "string" &&
+      /^[\p{L}\p{N}_][\p{L}\p{N}_:-]*$/u.test(meta.commandName) &&
+      block.name === `/${meta.commandName}` &&
+      meta.displayText === block.name &&
+      block.uri === `command://${meta.commandName}`
+    )
+      return block.name as string;
   }
   return null;
 }
@@ -225,7 +236,7 @@ function appendStreamText(
     tail?.kind === kind &&
     (messageId === undefined || tail.messageId === messageId) &&
     (tail.streaming || (messageId !== undefined && !optimisticEcho));
-  const text = textOf(content);
+  const text = textOf(content, kind === "user");
   if (text === null) {
     const attachment =
       kind === "thought" ? null : normalizeMessageAttachment(content);

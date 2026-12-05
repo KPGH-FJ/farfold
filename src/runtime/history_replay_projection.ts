@@ -33,6 +33,7 @@ export class HistoryReplayProjection {
   private owned: ThreadState | undefined;
   private marked = false;
   private readable = false;
+  private replyOnly = false;
   private hasHistoryContent = false;
   private failed = false;
   private failure: unknown;
@@ -60,6 +61,10 @@ export class HistoryReplayProjection {
 
   get readablePrefix(): boolean {
     return this.readable;
+  }
+
+  get replyOnlyPrefix(): boolean {
+    return this.replyOnly;
   }
 
   get phase(): HistoryProjectionPhase {
@@ -119,7 +124,9 @@ export class HistoryReplayProjection {
       if (!this.failed && this.supplementData !== undefined)
         applyHistoryToolSupplement(state, this.supplementData, this.token);
       this.supplementData = undefined;
-      this.readable = hasReadableMessages(state.items);
+      const readableUser = hasReadableMessages(state.items, "user");
+      this.readable = readableUser || hasReadableMessages(state.items, "agent");
+      this.replyOnly = this.readable && !readableUser;
       this.hasHistoryContent = Boolean(
         state.items.length ||
         state.pendingPermissions.length ||

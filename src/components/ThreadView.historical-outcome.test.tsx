@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   Children,
   isValidElement,
+  type ComponentProps,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -37,6 +38,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { ThreadView } from "./ThreadView";
+import { ThreadHistoryNotice } from "./ThreadHistoryNotice";
 import {
   threads,
   freshThreadState,
@@ -49,8 +51,15 @@ type Element = ReactElement<Record<string, unknown>>;
 function nodes(tree: ReactNode): Element[] {
   const result: Element[] = [];
   Children.forEach(tree, (child) => {
-    if (isValidElement<Record<string, unknown>>(child))
-      result.push(child, ...nodes(child.props.children as ReactNode));
+    if (!isValidElement<Record<string, unknown>>(child)) return;
+    result.push(child);
+    const content =
+      child.type === ThreadHistoryNotice
+        ? ThreadHistoryNotice(
+            child.props as ComponentProps<typeof ThreadHistoryNotice>,
+          )
+        : (child.props.children as ReactNode);
+    result.push(...nodes(content));
   });
   return result;
 }
@@ -76,7 +85,10 @@ it("shows the shared historical notice and its real synchronous acknowledgement 
     "native",
   );
   thread.identity = "established";
+  thread.resumed = true;
+  thread.connectionId = "loaded";
   thread.historicalOutcomeUnknown = true;
+  thread.historicalOutcomeRestored = true;
   thread.connectionOutcomeUnknown = true;
   thread.stopUnconfirmed = true;
   vi.spyOn(threads, "thread").mockReturnValue(thread);

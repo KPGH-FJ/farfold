@@ -1,3 +1,4 @@
+import { conversationKey } from "./conversation_key";
 import { isAbsoluteFilePath } from "./file_paths";
 import { invoke } from "@tauri-apps/api/core";
 import { archiveActivity } from "./archive_activity";
@@ -52,7 +53,11 @@ export async function archiveIndexRow(
         )
           throw new Error(STRINGS.repair.archiveDirectoryUnknown);
         expectedCwd = value.cwd;
-        canonicalKey = `${row.agentId}:${value.cwd}:${row.nativeSessionId}`;
+        canonicalKey = conversationKey(
+          row.agentId,
+          value.cwd,
+          row.nativeSessionId,
+        );
       } catch {
         // Failure cannot establish which live state or saved input belongs here.
         throw new Error(STRINGS.repair.archiveDirectoryUnknown);

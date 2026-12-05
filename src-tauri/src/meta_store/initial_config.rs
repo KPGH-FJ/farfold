@@ -33,15 +33,9 @@ impl MetaStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| SaveFailed)?;
         mcp_pending::ensure_absent(&tx, &requested.id).map_err(|_| Changed)?;
-        // Dismissals use composite keys. Preserve even a historical matching
-        // native identity at a different directory; do not revive it implicitly.
-        let prefix = format!("{}:", requested.agent_id);
-        let suffix = format!(":{native}");
-        let dismissed: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM dismissed_sessions WHERE id=?1 OR (substr(id,1,length(?2))=?2 AND substr(id,-length(?3))=?3))",
-            params![requested.id, prefix, suffix], |row| row.get(0),
-        ).map_err(|_| SaveFailed)?;
-        if dismissed {
+        if session_identity::possible_dismissal(&tx, &requested.id, &requested.agent_id, native)
+            .map_err(|_| SaveFailed)?
+        {
             return Err(Changed);
         }
         let rows = {

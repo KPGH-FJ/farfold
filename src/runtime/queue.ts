@@ -5,7 +5,11 @@ import {
   type ThreadState,
 } from "./session_types";
 import { queuedAttachmentsNeedReview } from "./recovered_attachments";
-import { forgetConfigurationPause } from "./configuration_pause";
+import { ERROR_STRINGS } from "./error_strings";
+import {
+  configurationPauseRevision,
+  forgetConfigurationPause,
+} from "./configuration_pause";
 import { hasActiveCompaction } from "./compaction_activity";
 import { hasActiveFork } from "./session_fork_activity";
 export type QueuePause =
@@ -45,11 +49,19 @@ export function pauseQueue(s: ThreadState, reason: QueuePause): void {
   forgetConfigurationPause(s);
   s.queuePaused = reason;
 }
+export function historyBlocksContinuation(s: ThreadState): boolean {
+  return Boolean(
+    s.historyReplyOnly ||
+    s.historyUnavailable ||
+    s.openError === ERROR_STRINGS.historyContinuationUnsafe,
+  );
+}
 function canAdmit(s: ThreadState): boolean {
   return (
     !s.running &&
     !s.submitting &&
     !s.reconnecting &&
+    !historyBlocksContinuation(s) &&
     !s.configuring &&
     !s.configError &&
     !s.stopping &&
@@ -67,12 +79,33 @@ function canAdmit(s: ThreadState): boolean {
     s.workEnabled
   );
 }
+function canAdmitQueuedInput(s: ThreadState): boolean {
+  return canAdmit(s) && !s.queued.some(queuedAttachmentsNeedReview);
+}
 export function canDrain(s: ThreadState): boolean {
+  return !s.queuePaused && s.queued.length > 0 && canAdmitQueuedInput(s);
+}
+export function canContinueQueue(s: ThreadState): boolean {
+  return Boolean(s.queuePaused) && !s.unrecoverable && canAdmitQueuedInput(s);
+}
+export function captureQueueContinuation(thread: ThreadState) {
+  return {
+    thread,
+    head: thread.queued[0],
+    pause: thread.queuePaused,
+    revision: configurationPauseRevision(thread),
+  };
+}
+export type QueueContinuation = ReturnType<typeof captureQueueContinuation>;
+export function ownsQueueContinuation(
+  s: ThreadState,
+  target: QueueContinuation,
+) {
   return (
-    canAdmit(s) &&
-    !s.queuePaused &&
-    !s.queued.some(queuedAttachmentsNeedReview) &&
-    s.queued.length > 0
+    s === target.thread &&
+    s.queued[0] === target.head &&
+    s.queuePaused === target.pause &&
+    configurationPauseRevision(s) === target.revision
   );
 }
 /** An explicit new message can release an empty pause; existing input stays paused. */

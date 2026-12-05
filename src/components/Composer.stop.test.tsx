@@ -398,6 +398,12 @@ it("keeps a held submission in the draft when the reconnect button installs a re
       emitOpeningHeader(wire, result);
       wire.channel.onmessage({
         update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "Owned original request" },
+        },
+      });
+      wire.channel.onmessage({
+        update: {
           sessionUpdate: "agent_message_chunk",
           content: { type: "text", text: "Owned retained history" },
         },

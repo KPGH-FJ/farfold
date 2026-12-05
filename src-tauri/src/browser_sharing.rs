@@ -93,7 +93,7 @@ impl ToolSession {
     fn task_key(&self) -> Option<String> {
         self.native_session_id
             .get()
-            .map(|id| format!("{}:{}:{id}", self.agent_id, self.cwd))
+            .map(|id| crate::meta_store::session_identity::key(&self.agent_id, &self.cwd, id))
     }
 
     fn changed(&self) {
@@ -661,9 +661,10 @@ impl BrowserSharing {
             || target.native_session_id.is_empty()
             || !Path::new(&target.cwd).is_absolute()
             || task
-                != format!(
-                    "{}:{}:{}",
-                    target.agent_id, target.cwd, target.native_session_id
+                != crate::meta_store::session_identity::key(
+                    &target.agent_id,
+                    &target.cwd,
+                    &target.native_session_id,
                 )
         {
             return Err("当前对话已变化，请重新打开网页".into());

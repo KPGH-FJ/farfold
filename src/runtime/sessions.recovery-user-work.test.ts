@@ -309,6 +309,18 @@ it("a history turn end still removes only its unknown copy while newer drafts an
   state.uncertainPrompt = unknown;
   state.queuePaused = "uncertain";
   const invoke = transport(state, false, [
+    {
+      update: {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "uncertain original" },
+      },
+    },
+    {
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Reply to the recovered request" },
+      },
+    },
     { kind: "turnEnd", stopReason: "cancelled" },
   ]);
   const opening = threads.reconnect(state.key);

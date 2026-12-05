@@ -6,6 +6,8 @@ export interface OpenInput {
   agentId: string;
   cwd: string;
   nativeSessionId?: string;
+  /** Explicit reread of an existing incomplete conversation. Frontend only. */
+  retryHistory?: true;
   openPurpose?: "conversation" | "preparation" | "codex-official-check";
   configOptions?: Record<string, unknown> | null;
   fresh?: boolean;
@@ -18,5 +20,20 @@ export interface OpenInput {
 }
 
 export function draftGroup(input: OpenInput): string {
-  return `${input.agentId}|${input.cwd}|${JSON.stringify(input.service ?? null)}|${input.serviceRevision ?? ""}|${input.draftScope ?? ""}${input.openPurpose === "codex-official-check" ? "|official-check" : ""}`;
+  return JSON.stringify([
+    input.agentId,
+    input.cwd,
+    input.service ?? null,
+    input.serviceRevision ?? "",
+    input.draftScope ?? "",
+    input.openPurpose === "codex-official-check",
+  ]);
+}
+
+export function sessionOpeningKey(input: OpenInput): string {
+  return JSON.stringify([
+    draftGroup(input),
+    input.nativeSessionId ?? null,
+    input.nativeSessionId ? null : Boolean(input.fresh),
+  ]);
 }

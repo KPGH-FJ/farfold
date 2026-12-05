@@ -1,3 +1,4 @@
+import { conversationKey } from "./conversation_key";
 import { applyConfigCheck } from "./config_check";
 import { replacePermissionEffect } from "./permission_effect";
 import { readConversationAccess } from "./conversation_access";
@@ -29,7 +30,11 @@ export function openedThreadState(
   existing?: ThreadState,
   restoreQueue?: (state: ThreadState) => void,
 ): ThreadState {
-  const key = `${input.agentId}:${result.cwd}:${result.nativeSessionId}`;
+  const key = conversationKey(
+    input.agentId,
+    result.cwd,
+    result.nativeSessionId,
+  );
   const state = freshThreadState(
     key,
     input.agentId,
@@ -58,6 +63,7 @@ export function inheritOpeningWork(
     state.workEnabled = existing.workEnabled;
     state.forkOperation = existing.forkOperation;
   } else restoreQueue?.(state);
+  state.historicalOutcomeRestored = state.historicalOutcomeUnknown;
 }
 
 /** Install only the opening baseline on the supplied view. Callers preparing
@@ -70,7 +76,11 @@ export function applyOpeningResult(
   previousTitle?: string | null,
 ): void {
   forgetSessionIdentity(state);
-  state.key = `${input.agentId}:${result.cwd}:${result.nativeSessionId}`;
+  state.key = conversationKey(
+    input.agentId,
+    result.cwd,
+    result.nativeSessionId,
+  );
   state.agentId = input.agentId;
   state.cwd = result.cwd;
   state.nativeSessionId = result.nativeSessionId;

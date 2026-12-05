@@ -94,10 +94,14 @@ export function sameOfficialAttachment(a: Attachment, b: Attachment): boolean {
   return JSON.stringify(officialA) === JSON.stringify(officialB);
 }
 
-export function hasReadableMessages(items: readonly ThreadItem[]): boolean {
+export function hasReadableMessages(
+  items: readonly ThreadItem[],
+  kind?: "user" | "agent",
+): boolean {
   return items.some(
     (item) =>
       (item.kind === "user" || item.kind === "agent") &&
+      (kind === undefined || item.kind === kind) &&
       (item.text.trim().length > 0 ||
         (item.attachments ?? []).some(
           (attachment) =>

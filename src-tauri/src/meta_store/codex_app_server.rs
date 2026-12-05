@@ -17,6 +17,23 @@ fn key(index_id: &str) -> String {
     format!("codexAppServer.owner:{index_id}")
 }
 
+fn require_unambiguous_source(db: &rusqlite::Connection, index_id: &str) -> Result<(), String> {
+    let Some(old) = super::session_identity::legacy_candidate(index_id) else {
+        return Ok(());
+    };
+    let old_source: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
+            [key(&old)],
+            |row| row.get(0),
+        )
+        .map_err(|_| "无法确认对话来源")?;
+    if old_source {
+        return Err("无法确认旧对话的来源，原记录已保留".into());
+    }
+    Ok(())
+}
+
 impl MetaStore {
     pub(crate) fn codex_app_server_owner_for(
         &self,
@@ -37,6 +54,7 @@ impl MetaStore {
             .query(params![agent_id, native_id])
             .map_err(|_| failure)?;
         let Some(found) = matches.next().map_err(|_| failure)? else {
+            require_unambiguous_source(&db, &MetaStore::dismissed_id(agent_id, cwd, native_id))?;
             return Ok(None);
         };
         let directory: String = found.get(0).map_err(|_| failure)?;
@@ -50,8 +68,8 @@ impl MetaStore {
     }
 
     pub(crate) fn codex_app_server_owner(&self, index_id: &str) -> Result<Option<Owner>, String> {
-        let owner: Option<String> = self
-            .lock()?
+        let db = self.lock()?;
+        let owner: Option<String> = db
             .query_row(
                 "SELECT value FROM settings WHERE key=?1",
                 [key(index_id)],
@@ -59,6 +77,9 @@ impl MetaStore {
             )
             .optional()
             .map_err(|_| "无法确认对话来源")?;
+        if owner.is_none() {
+            require_unambiguous_source(&db, index_id)?;
+        }
         owner
             .map(|value| serde_json::from_str(&value).map_err(|_| "无法确认对话来源".into()))
             .transpose()

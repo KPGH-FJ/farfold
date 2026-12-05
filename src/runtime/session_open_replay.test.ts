@@ -22,6 +22,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { threads } from "./sessions";
 import { STRINGS } from "./strings";
+import { SessionOpenReplay } from "./session_open_replay";
+import type { ThreadState } from "./session_types";
+import { conversationKey } from "./conversation_key";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -35,6 +38,152 @@ const message = (id: string, text: string) => ({
     messageId: id,
     content: { type: "text", text },
   },
+});
+
+const replayInput = {
+  agentId: "owned",
+  cwd: "/replay",
+  nativeSessionId: "reading",
+};
+const replayResult = {
+  cwd: replayInput.cwd,
+  nativeSessionId: replayInput.nativeSessionId,
+  connectionId: "reading-connection",
+  resumed: true,
+  configOptions: [],
+  warnings: [],
+};
+
+function startReplay(
+  existing?: ThreadState,
+  restoreQueue?: (state: ThreadState) => void,
+) {
+  const replay = new SessionOpenReplay(
+    replayInput,
+    () => existing,
+    restoreQueue,
+    "reading-token",
+  );
+  replay.push({
+    kind: "sessionOpening",
+    openToken: replay.token,
+    cwd: replayResult.cwd,
+    sessionId: replayResult.nativeSessionId,
+    connectionId: replayResult.connectionId,
+  });
+  return replay;
+}
+
+function finishReplay(replay: SessionOpenReplay) {
+  expect(
+    replay.receiveMarker({
+      kind: "session_history_complete",
+      openToken: replay.token,
+    }),
+  ).toBe(true);
+}
+
+const originalQuestion = {
+  update: {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "text", text: "Original question" },
+  },
+};
+const olderEnding = { kind: "turnEnd", stopReason: "cancelled" };
+
+it.each([false, true])(
+  "only allows the original ending to settle the old queue when readable history is complete (%s)",
+  (complete) => {
+    const first = [{ type: "text" as const, text: "Original unknown input" }];
+    const later = [{ type: "text" as const, text: "Later input" }];
+    const queue = [first, later];
+    const replay = startReplay(undefined, (state) => {
+      state.queued = queue;
+      state.uncertainPrompt = first;
+      state.queuePaused = "uncertain";
+    });
+    if (complete) replay.push(originalQuestion);
+    replay.push(message("reply", "Readable reply"));
+    replay.push(olderEnding);
+    finishReplay(replay);
+    const state = replay.accept(replayResult, null);
+
+    expect(Boolean(state.historyReplyOnly)).toBe(!complete);
+    expect(state.queued).toBe(queue);
+    expect(queue).toEqual(complete ? [later] : [first, later]);
+    expect(state.uncertainPrompt).toBe(complete ? null : first);
+    if (!complete) expect(state.queuePaused).toBe("uncertain");
+  },
+);
+
+it("rejects a same-owner partial replacement before clearing old readable history or queue", () => {
+  const earlier = startReplay();
+  earlier.push(originalQuestion);
+  earlier.push(message("earlier-reply", "Earlier answer"));
+  finishReplay(earlier);
+  const original = earlier.accept(replayResult, null);
+  const items = original.items;
+  const first = [{ type: "text" as const, text: "Keep original input" }];
+  const later = [{ type: "text" as const, text: "Keep later input" }];
+  const queue = [first, later];
+  original.queued = queue;
+  original.uncertainPrompt = first;
+  original.queuePaused = "uncertain";
+
+  const retry = startReplay(original);
+  retry.push(message("partial-reply", "Reply only"));
+  retry.push(olderEnding);
+  finishReplay(retry);
+  expect(() => retry.accept(replayResult, null, original)).toThrow(
+    expect.objectContaining({ reason: "incomplete", failedKey: original.key }),
+  );
+  expect(original.items).toBe(items);
+  expect(original.queued).toBe(queue);
+  expect(queue).toEqual([first, later]);
+  expect(original.uncertainPrompt).toBe(first);
+});
+
+it("restores only the acknowledged owner's saved queue for formerly colliding identities", () => {
+  const agentId = "registry:dirac";
+  const first = { ...replayResult, cwd: "/work:a", nativeSessionId: "b" };
+  const second = { ...replayResult, cwd: "/work", nativeSessionId: "a:b" };
+  const work = new Map(
+    [first, second].map(({ cwd, nativeSessionId }) => [
+      conversationKey(agentId, cwd, nativeSessionId),
+      [[{ type: "text" as const, text: nativeSessionId }]],
+    ]),
+  );
+  const legacy = [[{ type: "text" as const, text: "Unclaimed legacy input" }]];
+  work.set(`${agentId}:/work:a:b`, legacy);
+  const restoreQueue = (state: ThreadState) => {
+    state.queued = work.get(state.key) ?? [];
+    state.uncertainPrompt = state.queued[0] ?? null;
+    state.queuePaused = "uncertain";
+  };
+
+  for (const result of [first, second]) {
+    const input = {
+      agentId,
+      cwd: result.cwd,
+      nativeSessionId: result.nativeSessionId,
+    };
+    const replay = new SessionOpenReplay(input, undefined, restoreQueue);
+    replay.push({
+      kind: "sessionOpening",
+      openToken: replay.token,
+      cwd: result.cwd,
+      sessionId: result.nativeSessionId,
+      connectionId: result.connectionId,
+    });
+    replay.push(message("reply", "Readable reply"));
+    finishReplay(replay);
+    const state = replay.accept(result, null);
+    const key = conversationKey(agentId, result.cwd, result.nativeSessionId);
+    expect(state.key).toBe(key);
+    expect(state.queued).toBe(work.get(key));
+    expect(state.uncertainPrompt).toBe(work.get(key)?.[0]);
+    expect(state.queued).not.toBe(legacy);
+  }
 });
 
 it.each([false, true])(

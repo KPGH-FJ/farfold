@@ -62,7 +62,11 @@ import {
 import { useWorkPolicy } from "../runtime/work_policy";
 import { STRINGS } from "../runtime/strings";
 import { hasPendingRequests } from "../runtime/session_types";
-import { canReleaseEmptyQueuePause } from "../runtime/queue";
+import {
+  canReleaseEmptyQueuePause,
+  captureQueueContinuation,
+  historyBlocksContinuation,
+} from "../runtime/queue";
 import { captureSubmissionStop } from "../runtime/stop_confirmation";
 import { hasActiveCompaction } from "../runtime/compaction_activity";
 import { LIBRARY } from "../runtime/library_strings";
@@ -84,7 +88,6 @@ import {
   addPickedAttachments,
 } from "../runtime/composer_attachment_import";
 import { IMAGE_INPUT_STRINGS } from "../runtime/draft_images";
-import { queuedAttachmentsNeedReview } from "../runtime/recovered_attachments";
 import { AttachmentRecovery } from "./AttachmentRecovery";
 import {
   draftPersistence,
@@ -283,6 +286,9 @@ export function Composer({
       ? STRINGS.repair.retryStop
       : STRINGS.composer.stopTitle;
   const queued = thread?.queued ?? [];
+  const queueContinuation = thread
+    ? captureQueueContinuation(thread)
+    : undefined;
   const needsQueue =
     !queueEditing &&
     Boolean(
@@ -307,7 +313,8 @@ export function Composer({
   const disabled =
     disabledProp ||
     (thread
-      ? thread.openError !== null ||
+      ? historyBlocksContinuation(thread) ||
+        thread.openError !== null ||
         thread.reconnecting ||
         thread.configuring ||
         Boolean(thread.configError) ||
@@ -1138,20 +1145,10 @@ export function Composer({
             <button
               type="button"
               className="btn btn-ghost"
-              disabled={
-                disabled ||
-                thread.running ||
-                thread.submitting ||
-                thread.stopping ||
-                thread.stopUnconfirmed ||
-                hasActiveCompaction(thread) ||
-                hasPendingRequests(thread) ||
-                !!thread.uncertainPrompt ||
-                thread.connectionOutcomeUnknown ||
-                thread.queued.some(queuedAttachmentsNeedReview) ||
-                Boolean(editingDraft.queueEdit)
+              disabled={disabled || !threads.canContinueQueue(thread)}
+              onClick={() =>
+                void threads.continueQueue(thread.key, queueContinuation)
               }
-              onClick={() => void threads.continueQueue(thread.key)}
             >
               {STRINGS.repair.continueQueue}
             </button>

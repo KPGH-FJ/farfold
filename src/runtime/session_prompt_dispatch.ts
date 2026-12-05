@@ -11,6 +11,7 @@ import {
   promptRejectionItem,
 } from "./prompt_blocks";
 import {
+  canContinueQueue,
   canDrain,
   pauseQueue,
   removeQueued,
@@ -32,14 +33,32 @@ export interface PromptHooks {
   refreshIndex(): Promise<unknown>;
   finishArchive(s: ThreadState): void;
   drain(key: string): Promise<SendAdmission>;
+  ownsContinuation?(): boolean;
 }
 export async function drainPrompt(
   key: string,
   hooks: PromptHooks,
 ): Promise<SendAdmission> {
   const s = hooks.thread(key);
-  if (!s || !canDrain(s) || composerDrafts.read(`queue-edit:${key}`).queueEdit)
+  const { ownsContinuation } = hooks;
+  const canDispatch = ownsContinuation ? canContinueQueue : canDrain;
+  if (
+    !s ||
+    !s.queued.length ||
+    ownsContinuation?.() === false ||
+    !canDispatch(s) ||
+    composerDrafts.read(`queue-edit:${key}`).queueEdit
+  )
     return { status: "queued" };
+  const interactionInterrupted =
+    draftPersistence.captureInteractionInterruption();
+  if (interactionInterrupted()) {
+    if (!s.queuePaused) {
+      pauseQueue(s, "stopped");
+      hooks.emit(key);
+    }
+    return { status: "queued" };
+  }
   const blocks = s.queued[0];
   const finishPreparation = hooks.stop.prepare(s);
   const submission = {
@@ -52,9 +71,6 @@ export async function drainPrompt(
   s.submitting = true;
   s.running = false;
   const firstPrompt = s.identity === "draft";
-  const firstSendInterrupted = firstPrompt
-    ? draftPersistence.captureInteractionInterruption()
-    : undefined;
   sealStreams(s);
   const text = promptText(blocks);
   const item: ThreadItem = {
@@ -79,6 +95,12 @@ export async function drainPrompt(
       );
   const preparationRevoked = () =>
     !submission.dispatched && s.promptSubmission !== submission;
+  const canPrepare = () =>
+    hooks.thread(key) === s &&
+    s.queued[0] === blocks &&
+    !preparationRevoked() &&
+    !interactionInterrupted() &&
+    ownsContinuation?.() !== false;
   const rejectPreparation = (interrupted?: boolean): SendAdmission => {
     s.running = false;
     s.items = s.items.filter((entry) => entry !== item);
@@ -107,27 +129,24 @@ export async function drainPrompt(
   };
   try {
     await validateQueuedAttachments(blocks, {
-      canApplyUpdates: () => !preparationRevoked(),
+      canApplyUpdates: canPrepare,
     });
-    if (preparationRevoked()) return rejectPreparation();
+    if (!canPrepare()) return rejectPreparation(interactionInterrupted());
     // Project checked dispatch content, not the earlier queue snapshot.
     item.attachments = localMessageAttachments(blocks);
     // Persist the in-flight input before it can reach an Agent. A crash in
     // this window restores an explicitly quarantined request, never a retry.
     hooks.emit(key);
     await draftPersistence.flush();
-    if (preparationRevoked()) return rejectPreparation();
+    if (!canPrepare()) return rejectPreparation(interactionInterrupted());
     await archiveActivity.begin(key);
-    const interrupted = firstSendInterrupted?.();
     if (
-      hooks.thread(key) !== s ||
-      preparationRevoked() ||
+      !canPrepare() ||
       s.connectionId !== submission.connectionId ||
-      interrupted ||
       composerDrafts.read(`queue-edit:${key}`).queueEdit ||
-      !canDrain({ ...s, running: false, submitting: false })
+      !canDispatch({ ...s, running: false, submitting: false })
     )
-      return rejectPreparation(interrupted);
+      return rejectPreparation(interactionInterrupted());
     const content = wirePromptBlocks(blocks);
     let owner!: PromptRequestOwner;
     owner = new PromptRequestOwner(
@@ -156,6 +175,7 @@ export async function drainPrompt(
     );
     hooks.owners.set(s, owner);
     submission.dispatched = true;
+    if (ownsContinuation) pauseQueue(s, null);
     const result = await invoke<PromptAdmission>("session_prompt", {
       agentId: s.agentId,
       cwd: s.cwd,
@@ -220,7 +240,7 @@ export async function drainPrompt(
       s.items = s.items.filter((i) => i !== item);
       if (s.uncertainPrompt === blocks) s.uncertainPrompt = null;
       if (firstPrompt) s.identity = "draft";
-      pauseQueue(s, "failed");
+      if (!ownsContinuation) pauseQueue(s, "failed");
       if (!firstPrompt)
         s.items.push({
           kind: "notice",

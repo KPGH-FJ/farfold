@@ -17,7 +17,7 @@ impl MetaStore {
             return Ok(false);
         };
         let work = SavedWork::read(&saved)?;
-        if work.possible_send_for(&Self::dismissed_id(agent, cwd, native))? {
+        if work.possible_send_or_legacy_for(&Self::dismissed_id(agent, cwd, native))? {
             return Ok(true);
         }
 
@@ -40,7 +40,7 @@ impl MetaStore {
             .query_map(params![agent, native, cwd], |row| row.get::<_, String>(0))
             .map_err(|_| UNREADABLE)?;
         for alias in aliases {
-            if work.possible_send_for(&alias.map_err(|_| UNREADABLE)?)? {
+            if work.possible_send_or_legacy_for(&alias.map_err(|_| UNREADABLE)?)? {
                 return Ok(true);
             }
         }
@@ -175,6 +175,16 @@ impl<'a> SavedWork<'a> {
         })
     }
 
+    fn possible_send_or_legacy_for(&self, id: &str) -> Result<bool, &'static str> {
+        if self.possible_send_for(id)? {
+            return Ok(true);
+        }
+        match super::session_identity::legacy_candidate(id) {
+            Some(old) => self.possible_send_for(&old),
+            None => Ok(false),
+        }
+    }
+
     fn possible_send_for(&self, id: &str) -> Result<bool, &'static str> {
         for prefix in ["session:", "resend:"] {
             if let Some(draft) = self.composers.get(&format!("{prefix}{id}")) {
@@ -237,12 +247,23 @@ pub(super) fn read_saved_work(connection: &Connection) -> Result<Option<Value>, 
 }
 
 pub(super) fn has_unsent_work(saved: &Value, id: &str) -> Result<bool, String> {
+    let work = SavedWork::read(saved)?;
+    if has_unsent_work_for(&work, id)? {
+        return Ok(true);
+    }
+    match super::session_identity::legacy_candidate(id) {
+        Some(old) => has_unsent_work_for(&work, &old),
+        None => Ok(false),
+    }
+}
+
+fn has_unsent_work_for(work: &SavedWork<'_>, id: &str) -> Result<bool, String> {
     let unreadable = UNREADABLE;
     let SavedWork {
         composers,
         feedback,
         queues,
-    } = SavedWork::read(saved)?;
+    } = work;
     for prefix in ["session:", "queue-edit:", "resend:"] {
         if let Some(draft) = composers.get(&format!("{prefix}{id}")) {
             let draft = draft.as_object().ok_or(unreadable)?;

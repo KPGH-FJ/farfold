@@ -1,10 +1,13 @@
+import { conversationKey } from "./conversation_key";
 import { HistoryReplayProjection } from "./history_replay_projection";
+import { hasReadableMessages } from "./message_attachments";
 import { OpeningBaseline, type OpeningIdentity } from "./session_open_baseline";
 import { applySessionEvent } from "./session_event_projection";
 import type { OpenInput } from "./session_open_input";
 import { STRINGS } from "./strings";
 import {
   historyProjectionFailure,
+  HistoryReadFailure,
   isHistoryReadFailure,
 } from "./session_recovery";
 import type { OpenResult } from "./session_open_types";
@@ -118,7 +121,11 @@ export class SessionOpenReplay {
   push(event: unknown): "consumed" | "discarded" {
     const header = openingIdentity(event, this.token);
     if (header) {
-      const key = `${this.input.agentId}:${header.cwd}:${header.sessionId}`;
+      const key = conversationKey(
+        this.input.agentId,
+        header.cwd,
+        header.sessionId,
+      );
       this.baseline?.identify(header, this.existing(key));
       this.identified = true;
       this.delivered?.();
@@ -171,8 +178,20 @@ export class SessionOpenReplay {
         );
       if (!this.identified || !this.baseline)
         throw new Error(STRINGS.repair.reconnectFailed);
-      this.baseline.accept(result, savedTitle, existing);
+      const replyOnly = result.resumed && this.projection.replyOnlyPrefix;
+      if (
+        replyOnly &&
+        existing &&
+        hasReadableMessages(existing.items, "user")
+      ) {
+        // The candidate omitted known user content from this exact conversation.
+        // Reject it before accepting its metadata or changing the original queue.
+        this.baseline.requireOwner(result, existing);
+        throw new HistoryReadFailure("incomplete", this.baseline.state.key);
+      }
+      this.baseline.accept(result, savedTitle, existing, replyOnly);
       const state = this.projection.take();
+      if (replyOnly) state.historyReplyOnly = true;
       this.permissionChanges = this.baseline.acceptedPermissionChanges;
       this.baseline = undefined;
       return state;

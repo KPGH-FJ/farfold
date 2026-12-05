@@ -14,6 +14,30 @@ import {
   type CompactionActivityState,
 } from "./compaction_activity";
 
+/** The saved conversation index row. */
+export interface IndexRow {
+  id: string;
+  agentId: string;
+  cwd: string;
+  nativeSessionId: string | null;
+  title: string | null;
+  configOptions: unknown | null;
+  pinned: boolean;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** External conversation shape accepted by the sidebar grouping helper. */
+export interface AgentOnlyRow {
+  key: string;
+  agentId: string;
+  cwd: string;
+  nativeSessionId: string;
+  title: string | null;
+  updatedAt: number;
+}
+
 /** Content blocks accepted by `session_prompt`. */
 export type PromptBlock =
   | { type: "text"; text: string }
@@ -350,9 +374,14 @@ export interface ThreadState extends ReportedDetailsOwner {
   connectionOutcomeUnknown: boolean;
   /** A saved older request had no confirmed outcome; not current live work. */
   historicalOutcomeUnknown?: boolean;
+  /** The notice came from work saved before the current open. */
+  historicalOutcomeRestored?: boolean;
+  historicalOutcomeNoticeAcknowledged?: boolean;
   /** The Agent restored this existing session, rather than creating a draft. */
   resumed: boolean;
   openError: string | null;
+  /** The accepted history contains a reply and no readable user message. */
+  historyReplyOnly?: boolean;
   /** App-owned replay admission failure; never inferred from remote text. */
   historyUnavailable: {
     reason: "empty" | "incomplete" | "unreadable";
@@ -367,6 +396,12 @@ export interface ThreadState extends ReportedDetailsOwner {
   metaDirty: boolean;
   /** In-memory current webpage decision; never serialized as Agent history. */
   browserReadRequestId?: string | null;
+}
+
+export function recordUnconfirmedHistoricalOutcome(state: ThreadState): void {
+  state.historicalOutcomeUnknown = true;
+  state.historicalOutcomeRestored = false;
+  state.historicalOutcomeNoticeAcknowledged = false;
 }
 
 export function hasPendingRequests(

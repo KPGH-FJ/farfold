@@ -1,3 +1,4 @@
+import { conversationKey } from "./conversation_key";
 import {
   composerDrafts,
   draftPersistence,
@@ -87,7 +88,11 @@ export function finishPendingConversation(
 export async function recoverPendingConversation(
   target: PendingConversation,
 ): Promise<string> {
-  const key = `${target.agentId}:${target.cwd}:${target.nativeSessionId}`;
+  const key = conversationKey(
+    target.agentId,
+    target.cwd,
+    target.nativeSessionId,
+  );
   const existing = threads.thread(key);
   if (existing && !existing.connectionLost && !existing.openError) return key;
   const restored = await threads.open({

@@ -1,3 +1,4 @@
+import { conversationKey } from "./conversation_key";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { OpenInput } from "./session_open_input";
 import { HISTORY_READ as S } from "./history_read_strings";
@@ -247,7 +248,11 @@ class HistoryReads {
   ) {
     if (!input.nativeSessionId) return;
     if (this.owners.has(token)) throw new Error(S.releaseUnconfirmed);
-    const target = `${input.agentId}:${input.cwd}:${input.nativeSessionId}`;
+    const target = conversationKey(
+      input.agentId,
+      input.cwd,
+      input.nativeSessionId,
+    );
     const owner = new HistoryReadOwner(
       key,
       token,

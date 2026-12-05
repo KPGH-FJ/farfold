@@ -17,7 +17,7 @@ import { replacePermissionEffect } from "./permission_effect";
 import { retainReportedDetails } from "./reported_details";
 import { hasOwnUpdate, isHistoryMarkerShape } from "./session_open_replay";
 import { conversationReadState } from "./conversation_read_state";
-import { pauseQueue, removeQueued } from "./queue";
+import { historyBlocksContinuation, pauseQueue, removeQueued } from "./queue";
 import { STRINGS } from "./strings";
 import { forgetSessionIdentity } from "./session_identity_types";
 import { receiveSessionUsage } from "./session_usage_notification";
@@ -129,8 +129,9 @@ export function applySessionEvent(
     ((kind === "turnEnd" || kind === "toolActivity") &&
       Object.hasOwn(e, "sessionId")) ||
     (kind === "turnEnd" &&
-      endingOwner &&
-      !endingOwner.ending(e.promptReceiptId))
+      (endingOwner
+        ? !endingOwner.ending(e.promptReceiptId)
+        : historyBlocksContinuation(s)))
   ) {
     pushRaw(s, e);
     effects?.emit();

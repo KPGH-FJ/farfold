@@ -102,6 +102,12 @@ beforeEach(() => {
       });
       wire.channel.onmessage({
         update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "Original request in saved history" },
+        },
+      });
+      wire.channel.onmessage({
+        update: {
           sessionUpdate: "agent_message_chunk",
           content: { type: "text", text: "Owned retained history" },
         },

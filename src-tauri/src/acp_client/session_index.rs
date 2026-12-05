@@ -15,9 +15,9 @@ pub(crate) fn now_millis() -> i64 {
         .unwrap_or_default()
 }
 
-/// Composite meta_store row id: `<agent_id>:<cwd>:<native_session_id>`.
+/// The exact metadata identity for this agent, directory and native session.
 pub(crate) fn session_row_id(agent_id: &str, cwd: &str, native_session_id: &str) -> String {
-    format!("{agent_id}:{cwd}:{native_session_id}")
+    crate::meta_store::session_identity::key(agent_id, cwd, native_session_id)
 }
 
 /// Create or refresh the index atomically. Automatic titles only fill an

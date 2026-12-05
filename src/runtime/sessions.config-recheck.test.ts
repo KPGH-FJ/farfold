@@ -55,6 +55,12 @@ function opened(
   });
   args.channel.onmessage({
     update: {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "Earlier request" },
+    },
+  });
+  args.channel.onmessage({
+    update: {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "Existing history" },
     },
@@ -568,7 +574,7 @@ it("retires unbound replay staging after a rejected reload without changing the 
     return command === "settings_get" ? null : [];
   });
   await expect(threads.recheckConfig(old.key)).rejects.toBeTruthy();
-  expect(project).toHaveBeenCalledTimes(1);
+  expect(project).toHaveBeenCalledTimes(2);
   expect(take).not.toHaveBeenCalled();
   expect(
     (project.mock.contexts[0] as HistoryReplayProjection).state,
