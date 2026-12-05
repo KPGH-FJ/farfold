@@ -64,20 +64,26 @@ corepack pnpm acceptance:check output/owned-run/receipt.json
 
 准备独审请求前，从已核对的受保护 `main` 取得公开只读预检入口。已登记的 Mac 使用同提交的启动器与文件沙箱。沙箱使用独立临时目录及清洁环境，拒绝读取 `/Users`、`/Volumes`、`/Network`、`/private/var/folders`、`/private/var/tmp` 和 `/private/var/root` 下的文件。它也拒绝读取 `/private/tmp` 中本次临时目录以外的文件内容，以及 `/usr/local` 中已登记 Node 可执行文件以外的文件内容。文件写入限本次临时目录和 `/dev/null`。候选只以 Git 对象、补丁和 JSON 进入沙箱，候选代码及测试由独立工程工作流执行。沙箱或其可信输入缺失时，预检停止。
 
-先读回 GitHub 生效的主线保护及 `main` 完整提交号。将该提交设为 `verified_main`，将已核对的本地 Git 对象存储设为 `trusted_main_checkout`，将 PR 号设为 `pr_number`。仅从该已核对的提交提取启动器和沙箱内容。启动器在沙箱内获取对象、提取同一 `main` 的预检脚本并运行。脚本再次核对实时主线。
+先读回 GitHub 生效的主线保护及 `main` 完整提交号。将该提交设为 `verified_main`，将已核对的本地 Git 对象存储设为 `trusted_main_checkout`，将 PR 号设为 `pr_number`。从当前交互 Shell 直接运行下列命令，先清理环境再启动 Bash。启动前置步骤只从该已核对的提交读取本地启动器和沙箱内容。启动器在沙箱内获取对象、提取同一 `main` 的预检脚本并运行。脚本再次核对实时主线。
 
 ```sh
-(
-  set -eu
-  : "${verified_main:?}" "${trusted_main_checkout:?}" "${pr_number:?}"
-  launcher_dir=$(/usr/bin/mktemp -d /private/tmp/farfold-preflight-launcher.XXXXXXXX)
-  trap '/bin/rm -rf -- "$launcher_dir"' EXIT
-  for name in delivery-review-preflight-macos.sh delivery-review-preflight-macos.sb; do
+/usr/bin/env -i PATH=/usr/bin:/bin /bin/bash --noprofile --norc -euo pipefail -s -- \
+  "$verified_main" "$trusted_main_checkout" "$pr_number" <<'FARFOLD_PREFLIGHT'
+verified_main=$1
+trusted_main_checkout=$2
+pr_number=$3
+[[ $verified_main =~ ^[a-f0-9]{40}$ && $trusted_main_checkout == /* && $pr_number =~ ^[1-9][0-9]*$ ]]
+umask 077
+launcher_dir=$(/usr/bin/mktemp -d /private/tmp/farfold-preflight-launcher.XXXXXXXX)
+trap '/bin/rm -rf -- "$launcher_dir"' EXIT
+for name in delivery-review-preflight-macos.sh delivery-review-preflight-macos.sb; do
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= \
     /usr/bin/git -C "$trusted_main_checkout" --no-replace-objects \
-      cat-file blob "${verified_main}:scripts/$name" > "$launcher_dir/$name"
-  done
-  /bin/bash "$launcher_dir/delivery-review-preflight-macos.sh" "$verified_main" "$pr_number"
-)
+    cat-file blob "${verified_main}:scripts/$name" > "$launcher_dir/$name"
+done
+/usr/bin/env -i PATH=/usr/bin:/bin /bin/bash --noprofile --norc \
+  "$launcher_dir/delivery-review-preflight-macos.sh" "$verified_main" "$pr_number"
+FARFOLD_PREFLIGHT
 ```
 
 首次引入预检脚本时，受保护 `main` 可能尚无该文件。此时使用已经独立复核并批准的固定受保护入口，锁定该 PR 的基线、候选、合并预览、工程回执和完整补丁。该入口在独立 Git 索引中重建并核对源码树，管理员封存原始补丁，受信复核进程与 GitHub 返回的实际完整补丁逐字节比对。该次验收覆盖首次引入路径。直接从受保护主线提取预检脚本的实测，要等脚本进入该主线后才能执行。缺少可用的受保护入口时暂停送审，等待受信入口部署。
