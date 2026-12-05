@@ -45,6 +45,8 @@ export function agentOpenError(reason: unknown): string | undefined {
       return ERROR_STRINGS.agentOpenClosed;
     case "AGENT_OPEN_WAIT_CANCELLED":
       return ERROR_STRINGS.agentOpenWaitCancelled;
+    case "AGENT_OPEN_HISTORY_CONTINUATION_UNSAFE":
+      return ERROR_STRINGS.historyContinuationUnsafe;
   }
 }
 

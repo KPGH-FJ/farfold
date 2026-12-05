@@ -672,6 +672,10 @@ class ThreadsStore {
         agentId: input.agentId,
         cwd: input.cwd,
         nativeSessionId: input.nativeSessionId ?? null,
+        ...(input.nativeSessionId &&
+          draftQueues.hasUnconfirmedOutcome(
+            `${input.agentId}:${input.cwd}:${input.nativeSessionId}`,
+          ) && { outcomeUnconfirmed: true }),
         configOptions: input.configOptions ?? null,
         ...(input.openPurpose || input.draftScope
           ? { openPurpose: input.openPurpose ?? "preparation" }

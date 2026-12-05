@@ -22,6 +22,12 @@ use crate::acp_client::manager::{
 use crate::acp_client::pump::{OpenedSession, SessionControl, SessionSink};
 use crate::meta_store::{AgentRow, MetaStore};
 
+pub(super) const UNSAFE_HISTORY_CONTINUATION: &str = "AGENT_OPEN_HISTORY_CONTINUATION_UNSAFE";
+
+pub(super) fn history_load_can_resume_unknown_work(agent: &AgentRow) -> bool {
+    agent.source == "registry" && agent.id == "registry:mistral-vibe"
+}
+
 #[cfg(test)]
 #[path = "session/readonly_admission_tests.rs"]
 mod readonly;
@@ -584,6 +590,20 @@ impl AcpManager {
                     .reserve_open(&agent.id, cwd, native_session_id.as_deref())?
             }
         });
+        if history_load_can_resume_unknown_work(agent)
+            && let Some(id) = &native_session_id
+        {
+            let cwd = cwd.to_str().ok_or(UNSAFE_HISTORY_CONTINUATION)?.to_owned();
+            let id = id.clone();
+            let agent_id = agent.id.clone();
+            let possible_send = store
+                .run(move |store| store.history_has_possible_send(&agent_id, &cwd, &id))
+                .await
+                .unwrap_or(true);
+            if possible_send {
+                return Err(UNSAFE_HISTORY_CONTINUATION.into());
+            }
+        }
         if let Some(id) = &native_session_id
             && let Some(owner) = self.session_owner(&agent.id, cwd, id)?
         {

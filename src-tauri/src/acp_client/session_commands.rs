@@ -39,6 +39,7 @@ pub async fn session_open(
     agent_id: String,
     cwd: String,
     native_session_id: Option<String>,
+    outcome_unconfirmed: Option<bool>,
     config_options: Option<Value>,
     service: Option<crate::credentials::ServiceSelection>,
     open_purpose: Option<String>,
@@ -55,6 +56,14 @@ pub async fn session_open(
     let store = app.state::<MetaStore>();
     let row = require_agent_row(&app, &agent_id).await?;
     let cwd = validate_cwd_async(&cwd).await?;
+    // A renderer can know the result is uncertain before its state is saved.
+    // Without this hint, the shared open path still checks the saved work.
+    if resumed
+        && outcome_unconfirmed == Some(true)
+        && super::session::history_load_can_resume_unknown_work(&row)
+    {
+        return Err(super::session::UNSAFE_HISTORY_CONTINUATION.into());
+    }
     let config = parse_config_map(config_options)?;
     let explicit_check = open_purpose.as_deref() == Some(super::codex_daily::PURPOSE);
     let previous = native_session_id

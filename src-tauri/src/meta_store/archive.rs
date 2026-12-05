@@ -1,9 +1,52 @@
 //! Archive metadata and saved unsent input share the existing SQLite transaction.
 use super::{MetaStore, SessionRow, now_millis, row_to_session};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 impl MetaStore {
+    /// History may resume an unresolved send. Unsubmitted drafts and paused
+    /// queue entries alone do not make a history read unsafe.
+    pub(crate) fn history_has_possible_send(
+        &self,
+        agent: &str,
+        cwd: &str,
+        native: &str,
+    ) -> Result<bool, String> {
+        let connection = self.lock()?;
+        let Some(saved) = read_saved_work(&connection)? else {
+            return Ok(false);
+        };
+        let work = SavedWork::read(&saved)?;
+        if work.possible_send_for(&Self::dismissed_id(agent, cwd, native))? {
+            return Ok(true);
+        }
+
+        // A first send can record its ownership before a regular conversation
+        // draft exists. A different cwd cannot make its native identity safe.
+        for draft in work.composers.values() {
+            let draft = draft.as_object().ok_or(UNREADABLE)?;
+            if let Some(target) = draft.get("pendingConversation") {
+                let (owner, _, original) = pending_target(target).ok_or(UNREADABLE)?;
+                if owner == agent && original == native {
+                    return Ok(true);
+                }
+            }
+        }
+
+        let mut statement = connection
+            .prepare("SELECT id FROM sessions WHERE agent_id = ?1 AND native_session_id = ?2 AND cwd != ?3")
+            .map_err(|_| UNREADABLE)?;
+        let aliases = statement
+            .query_map(params![agent, native, cwd], |row| row.get::<_, String>(0))
+            .map_err(|_| UNREADABLE)?;
+        for alias in aliases {
+            if work.possible_send_for(&alias.map_err(|_| UNREADABLE)?)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// These edits must never write a previously read archive flag back after
     /// the archive admission check has serialized a newer decision.
     pub(crate) fn edit_session_metadata(
@@ -114,6 +157,72 @@ impl MetaStore {
 
 const UNREADABLE: &str = "未能读取未发送内容，请先恢复后再继续";
 
+struct SavedWork<'a> {
+    composers: &'a Map<String, Value>,
+    feedback: &'a Map<String, Value>,
+    queues: &'a Map<String, Value>,
+}
+
+impl<'a> SavedWork<'a> {
+    fn read(saved: &'a Value) -> Result<Self, &'static str> {
+        if saved["version"] != 1 {
+            return Err(UNREADABLE);
+        }
+        Ok(Self {
+            composers: saved["composers"].as_object().ok_or(UNREADABLE)?,
+            feedback: saved["feedback"].as_object().ok_or(UNREADABLE)?,
+            queues: saved["queues"].as_object().ok_or(UNREADABLE)?,
+        })
+    }
+
+    fn possible_send_for(&self, id: &str) -> Result<bool, &'static str> {
+        for prefix in ["session:", "resend:"] {
+            if let Some(draft) = self.composers.get(&format!("{prefix}{id}")) {
+                let draft = draft.as_object().ok_or(UNREADABLE)?;
+                draft
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or(UNREADABLE)?;
+                draft
+                    .get("attachments")
+                    .and_then(Value::as_array)
+                    .ok_or(UNREADABLE)?;
+                if optional_bool(draft.get("sendPending"))? {
+                    return Ok(true);
+                }
+            }
+        }
+        let Some(queue) = self.queues.get(id) else {
+            return Ok(false);
+        };
+        let blocks = queue["blocks"].as_array().ok_or(UNREADABLE)?;
+        if !blocks.iter().all(Value::is_array) {
+            return Err(UNREADABLE);
+        }
+        let uncertain = match queue.get("uncertainIndex").ok_or(UNREADABLE)? {
+            Value::Null => false,
+            index
+                if index
+                    .as_u64()
+                    .is_some_and(|index| index < blocks.len() as u64) =>
+            {
+                true
+            }
+            _ => return Err(UNREADABLE),
+        };
+        Ok(optional_bool(queue.get("outcomeUnknown"))? || uncertain)
+    }
+}
+
+fn optional_bool(value: Option<&Value>) -> Result<bool, &'static str> {
+    value.map_or(Ok(false), |value| value.as_bool().ok_or(UNREADABLE))
+}
+
+fn pending_target(target: &Value) -> Option<(&str, &str, &str)> {
+    let field = |key| target[key].as_str().filter(|value| !value.is_empty());
+    Some((field("agentId")?, field("cwd")?, field("nativeSessionId")?))
+}
+
 pub(super) fn read_saved_work(connection: &Connection) -> Result<Option<Value>, String> {
     let raw: Option<String> = connection
         .query_row(
@@ -129,12 +238,11 @@ pub(super) fn read_saved_work(connection: &Connection) -> Result<Option<Value>, 
 
 pub(super) fn has_unsent_work(saved: &Value, id: &str) -> Result<bool, String> {
     let unreadable = UNREADABLE;
-    if saved["version"] != 1 {
-        return Err(unreadable.into());
-    }
-    let composers = saved["composers"].as_object().ok_or(unreadable)?;
-    let feedback = saved["feedback"].as_object().ok_or(unreadable)?;
-    let queues = saved["queues"].as_object().ok_or(unreadable)?;
+    let SavedWork {
+        composers,
+        feedback,
+        queues,
+    } = SavedWork::read(saved)?;
     for prefix in ["session:", "queue-edit:", "resend:"] {
         if let Some(draft) = composers.get(&format!("{prefix}{id}")) {
             let draft = draft.as_object().ok_or(unreadable)?;
@@ -181,10 +289,7 @@ pub(super) fn has_unsent_work(saved: &Value, id: &str) -> Result<bool, String> {
         }
     }
     if let Some(queue) = queues.get(id) {
-        let unknown = match queue.get("outcomeUnknown") {
-            Some(value) => value.as_bool().ok_or(unreadable)?,
-            None => false,
-        };
+        let unknown = optional_bool(queue.get("outcomeUnknown"))?;
         if unknown
             || !queue["blocks"].as_array().ok_or(unreadable)?.is_empty()
             || queue.get("uncertainIndex").is_some_and(|v| !v.is_null())
@@ -199,6 +304,72 @@ pub(super) fn has_unsent_work(saved: &Value, id: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn history_possible_send_checks_original_and_different_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MetaStore::open(&dir.path().join("meta.db")).unwrap();
+        let (agent, cwd, native) = ("registry:mistral-vibe", "/original", "native");
+        let row = crate::acp_client::session_index::touch_session_row(
+            &store, agent, cwd, native, None, None,
+        )
+        .unwrap();
+        let composer = format!("session:{}", row.id);
+        let mut saved = json!({
+            "version": 1,
+            "composers": { &composer: {"text": "draft", "attachments": []} },
+            "queues": { &row.id: {"blocks": [[{"type": "text", "text": "queued"}]], "uncertainIndex": null} },
+            "feedback": {},
+        });
+        store.set_setting("unsentWork.v1", &saved).unwrap();
+        assert!(!store.history_has_possible_send(agent, cwd, native).unwrap());
+
+        for (composers, queues) in [
+            (
+                json!({&composer: {"text":"draft", "attachments":[], "sendPending":true}}),
+                json!({}),
+            ),
+            (
+                json!({}),
+                json!({&row.id: {"blocks":[], "uncertainIndex":null, "outcomeUnknown":true}}),
+            ),
+            (
+                json!({}),
+                json!({&row.id: {"blocks":[[{"type":"text", "text":"unknown"}]], "uncertainIndex":0}}),
+            ),
+            (
+                json!({"new": {"text":"first send", "attachments":[], "pendingConversation": {
+                    "agentId":agent, "cwd":cwd, "nativeSessionId":native
+                }}}),
+                json!({}),
+            ),
+        ] {
+            saved["composers"] = composers;
+            saved["queues"] = queues;
+            store.set_setting("unsentWork.v1", &saved).unwrap();
+            assert!(store.history_has_possible_send(agent, cwd, native).unwrap());
+            assert!(
+                store
+                    .history_has_possible_send(agent, "/other", native)
+                    .unwrap()
+            );
+            assert!(
+                !store
+                    .history_has_possible_send(agent, cwd, "sibling")
+                    .unwrap()
+            );
+            assert!(
+                !store
+                    .history_has_possible_send("otro", cwd, native)
+                    .unwrap()
+            );
+        }
+
+        saved["queues"] = json!({&row.id: {"blocks":[], "uncertainIndex":0}});
+        saved["composers"] = json!({});
+        store.set_setting("unsentWork.v1", &saved).unwrap();
+        assert!(store.history_has_possible_send(agent, cwd, native).is_err());
+    }
 
     #[test]
     fn archive_checks_every_owned_unsent_kind_and_keeps_unrelated_rows_available() {
