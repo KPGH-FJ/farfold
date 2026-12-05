@@ -163,6 +163,23 @@ describe("dedicated publisher", () => {
             "FARFOLD_FINAL_PUBLISHER_TOKEN",
           );
           expect(options.env.GH_TOKEN).toBe(body ? "app-token" : "read-token");
+          if (route.endsWith("/actions/jobs/17/logs")) {
+            if (priorLog.includes("\u001b")) {
+              // gh 2.106.0 refuses raw terminal escapes unless explicitly allowed.
+              if (!args.includes("--allow-escape-sequences")) {
+                throw new Error("CLI refused terminal escape sequences");
+              }
+              expect(args).toEqual(["api", "--allow-escape-sequences", route]);
+              expect(options).toMatchObject({
+                encoding: "utf8",
+                maxBuffer: 512 * 1024,
+                timeout: 30000,
+                stdio: ["ignore", "pipe", "ignore"],
+              });
+            }
+            return priorLog;
+          }
+          expect(args).not.toContain("--allow-escape-sequences");
           if (route.endsWith("/actions/runs/722")) {
             return JSON.stringify({
               id: 722,
@@ -207,7 +224,6 @@ describe("dedicated publisher", () => {
               ],
             });
           }
-          if (route.endsWith("/actions/jobs/17/logs")) return priorLog;
           if (route.endsWith("/check-suites?per_page=1")) {
             return JSON.stringify({
               total_count: suiteCount,
@@ -467,6 +483,39 @@ describe("dedicated publisher", () => {
     ).toThrow(/no eligible prior publisher run or state/);
     expect(calls).toHaveLength(1);
   });
+
+  it("reuses both checks when unrelated prior job log output contains terminal escapes", () => {
+    const priorLog =
+      "2026-11-24T08:00:03Z \u001b[2Kunrelated runner output\n" +
+      acceptanceLine();
+    const { open, records } = github({ priorLog });
+    publishFinalDelivery(open(), target, priorUrl, () => verified);
+    expect(() =>
+      publishFinalDelivery(open(true), target, currentUrl, () => {
+        throw new Error("signed record was withdrawn");
+      }),
+    ).toThrow("signed record was withdrawn");
+    expect([...records].map(([id, check]) => [id, check.conclusion])).toEqual([
+      [10, "failure"],
+      [11, "failure"],
+    ]);
+  });
+
+  it.each([
+    ["C0", acceptanceLine().replace(',"pr":', ',\t"pr":')],
+    ["DEL", acceptanceLine({ ...accepted, extra: "\u007f" })],
+    ["C1", acceptanceLine({ ...accepted, extra: "\u009b" })],
+  ])(
+    "rejects literal %s controls in the selected prior job log marker",
+    (_kind, priorLog) => {
+      const { open, calls } = github({ priorLog });
+      publishFinalDelivery(open(), target, priorUrl, () => verified);
+      expect(() =>
+        publishFinalDelivery(open(true), target, currentUrl, () => verified),
+      ).toThrow("did not confirm failure on both exact checks");
+      expect(calls).toHaveLength(4);
+    },
+  );
 
   it.each([
     ["missing", "", /missing or ambiguous/],
