@@ -932,6 +932,37 @@ describe("hosted final delivery", () => {
     });
   });
 
+  it.each([
+    "docs/specs/file-preview.md",
+    ".agents/skills/verify-feature/SKILL.md",
+  ])("requires a trusted witness when the only changed path is %s", (path) => {
+    // Use the final verifier's real path-to-evidence decision with every
+    // non-witness prerequisite satisfied by the existing fixture client.
+    const { comment, publicKey } = buildAttestation({ governance: true });
+    expect(() =>
+      verifyFinalDelivery(client({ path, publicKey }), target, now),
+    ).toThrow(/exactly one authenticated custodian record/i);
+    expect(
+      verifyFinalDelivery(
+        client({ path, publicKey, comments: [providerComment(), comment] }),
+        target,
+        now,
+      ),
+    ).toMatchObject({
+      scope: { product: false, governance: true },
+      evidence: { evidenceId: 40 },
+    });
+  });
+
+  it("does not use method-evaluation judgments as product or policy approval", () => {
+    const path = "evals/development/reference/judgments.json";
+    const result = verifyFinalDelivery(client({ path }), target, now);
+    expect(result).toMatchObject({
+      scope: { product: false, governance: false },
+      evidence: null,
+    });
+  });
+
   it("does not treat a plain owner comment as independent private evidence", () => {
     const scope = classifyDeliveryPaths(["scripts/delivery-final.mjs"]);
     const { comment, publicKey } = buildAttestation(scope);

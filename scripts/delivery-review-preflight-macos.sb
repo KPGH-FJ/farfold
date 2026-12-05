@@ -1,0 +1,32 @@
+(version 1)
+(allow default)
+
+; Candidate data stays out of user files, other temporary work and mounted
+; volumes. Allow the installed interpreter to load from its registered path.
+(deny file-read*
+  (subpath "/Users")
+  (subpath "/Volumes")
+  (subpath "/Network")
+  (subpath "/private/var/folders")
+  (subpath "/private/var/tmp")
+  (subpath "/private/var/root"))
+(deny file-read-data
+  (require-all
+    (subpath "/private/tmp")
+    (require-not (subpath (param "RUNROOT")))))
+(deny file-read-data
+  (require-all
+    (subpath "/usr/local")
+    (require-not (literal "/usr/local/libexec/farfold-delivery-review/node"))))
+
+(deny file-write*
+  (require-not
+    (require-any
+      (subpath (param "RUNROOT"))
+      (literal "/dev/null"))))
+
+(deny mach-lookup
+  (global-name "com.apple.securityd")
+  (global-name "com.apple.SecurityServer")
+  (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.secd"))
