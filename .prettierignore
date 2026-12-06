@@ -373,3 +373,13 @@ docs/evidence/2026-11-22-cycle12-codex-kilo-service-route/guard.json
 docs/evidence/2026-11-22-cycle12-codex-kilo-service-route/positive-wire.json
 docs/evidence/2026-11-22-cycle12-codex-kilo-service-route/v2-control.json
 docs/evidence/2026-11-22-cycle12-codex-kilo-service-route/v2.json
+
+# Captured integration receipts retain the exact bytes of the observed runs.
+docs/evidence/2026-11-22-cycle12-api-compatibility/copilot-acp-request-correlation.json
+docs/evidence/2026-11-22-cycle12-api-compatibility/copilot-acp-writer-race.json
+docs/evidence/2026-11-22-cycle12-api-compatibility/copilot-sdk-request-correlation.json
+docs/evidence/2026-11-22-cycle12-api-compatibility/goose-1.59.1-controlled-api.json
+docs/evidence/2026-11-22-cycle12-official-return/claude-0.109.1-isolated-config.json
+docs/evidence/2026-11-22-cycle12-official-return/claude-0.109.1-isolated.json
+docs/evidence/2026-11-22-cycle12-service-edit/copilot-401-after-close.json
+docs/evidence/2026-11-22-cycle12-service-edit/copilot-401-while-open.json
