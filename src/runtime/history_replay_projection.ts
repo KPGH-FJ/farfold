@@ -81,28 +81,53 @@ export class HistoryReplayProjection {
   includesPreviouslyReadUsers(items: readonly ThreadItem[]): boolean {
     const expected = items.filter(
       (item): item is UserItem =>
-        readableUser(item) &&
-        (Boolean(item.messageId) || wasObservedUserMessage(item)),
+        readableUser(item) && wasObservedUserMessage(item),
     );
     if (!expected.length) return true;
     let matched = 0;
     for (const candidate of this.historyUsers) {
-      const previous = expected[matched];
-      const containsText = previous.messageId
-        ? candidate.messageId === previous.messageId &&
-          candidate.text.startsWith(previous.text) &&
-          candidate.attachments.length >= previous.attachments.length
-        : candidate.text === previous.text &&
-          candidate.attachments.length === previous.attachments.length;
-      if (
-        containsText &&
-        previous.attachments.every((attachment, index) =>
-          sameOfficialAttachment(attachment, candidate.attachments[index]),
-        )
-      ) {
+      let textOffset = 0;
+      let attachmentOffset = 0;
+      while (matched < expected.length) {
+        const previous = expected[matched];
+        if (!previous.messageId) {
+          if (
+            textOffset === 0 &&
+            attachmentOffset === 0 &&
+            candidate.text === previous.text &&
+            candidate.attachments.length === previous.attachments.length &&
+            previous.attachments.every((attachment, index) =>
+              sameOfficialAttachment(attachment, candidate.attachments[index]),
+            )
+          )
+            matched++;
+          break;
+        }
+        if (candidate.messageId !== previous.messageId) break;
+        // One official message may combine pieces that the live view split
+        // around a local display item or notification. Preserve the observed
+        // pieces in order, without reading optimistic attachments as history.
+        const textStart = candidate.text.indexOf(previous.text, textOffset);
+        if (textStart < 0) break;
+        let nextAttachment = attachmentOffset;
+        for (const attachment of previous.attachments) {
+          const position = candidate.attachments.findIndex(
+            (item, index) =>
+              index >= nextAttachment &&
+              sameOfficialAttachment(attachment, item),
+          );
+          if (position < 0) {
+            nextAttachment = -1;
+            break;
+          }
+          nextAttachment = position + 1;
+        }
+        if (nextAttachment < 0) break;
+        textOffset = textStart + previous.text.length;
+        attachmentOffset = nextAttachment;
         matched++;
-        if (matched === expected.length) return true;
       }
+      if (matched === expected.length) return true;
     }
     return false;
   }

@@ -24,6 +24,7 @@ import { threads } from "./sessions";
 import { STRINGS } from "./strings";
 import { SessionOpenReplay } from "./session_open_replay";
 import type { ThreadState } from "./session_types";
+import { applySessionEvent } from "./session_event_projection";
 import { conversationKey } from "./conversation_key";
 
 afterEach(() => {
@@ -215,6 +216,48 @@ it("accepts a completed previously read question with the same official identity
 
   expect(reopened.items).toContainEqual(
     expect.objectContaining({ kind: "user", text: completed }),
+  );
+});
+
+it("accepts combined official text without treating a local document preview as replayed attachment data", () => {
+  const replay = startReplay();
+  replay.push(originalQuestion);
+  finishReplay(replay);
+  const first = replay.accept(replayResult, null);
+  const question = (text: string) => ({
+    update: {
+      sessionUpdate: "user_message_chunk",
+      messageId: "reviewed-document",
+      content: { type: "text", text },
+    },
+  });
+
+  first.running = true;
+  first.items.push({
+    kind: "user",
+    id: "local-document-preview",
+    text: "Review this document",
+    attachments: [
+      {
+        kind: "resource_link",
+        name: "reviewed.docx",
+        uri: "file:///reviewed.docx",
+      },
+    ],
+    streaming: false,
+    time: 0,
+  });
+  first.roundItemBase = first.items.length;
+  applySessionEvent(first, question("Review this document"), true);
+  applySessionEvent(first, question(" and its verified paragraphs."), true);
+
+  const retry = startReplay(first);
+  retry.push(originalQuestion);
+  const official = "Review this document and its verified paragraphs.";
+  retry.push(question(official));
+  finishReplay(retry);
+  expect(retry.accept(replayResult, null, first).items).toContainEqual(
+    expect.objectContaining({ kind: "user", text: official, attachments: [] }),
   );
 });
 
