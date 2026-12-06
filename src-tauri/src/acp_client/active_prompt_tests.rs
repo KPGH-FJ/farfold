@@ -429,9 +429,9 @@ async fn original_deadline_and_queued_config_drift_cannot_dispatch_after_grant()
                 .unwrap();
             start(&mut a, &da).await;
             start(&mut b, &db).await;
+            let (bc, _) = blocks(2);
             let (request, mut progress) =
                 s.request(&c, "expires", Instant::now() + Duration::from_millis(100));
-            let (bc, _) = blocks(2);
             let pending = s.manager.admit_prompt(Input {
                 agent: &c.agent,
                 cwd: &s.cwd,
@@ -456,7 +456,10 @@ async fn original_deadline_and_queued_config_drift_cannot_dispatch_after_grant()
             });
             tokio::pin!(pending);
             tokio::select! {_=waiting(&mut progress)=>{},_=&mut pending=>panic!("expected queue")}
-            std::fs::write(c.fence.with_extension("drift"), "m2").unwrap();
+            // The fixture reads the marker once, so publish it complete.
+            let drift_update = c.fence.with_extension("drift-staging");
+            std::fs::write(&drift_update, "m2").unwrap();
+            std::fs::rename(drift_update, c.fence.with_extension("drift")).unwrap();
             loop {
                 let event = c.events.recv().await.unwrap();
                 assert!(
