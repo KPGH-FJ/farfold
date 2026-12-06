@@ -84,12 +84,14 @@ function finishReplay(replay: SessionOpenReplay) {
   ).toBe(true);
 }
 
-const originalQuestion = {
+const question = (text: string, messageId?: string) => ({
   update: {
     sessionUpdate: "user_message_chunk",
-    content: { type: "text", text: "Original question" },
+    ...(messageId ? { messageId } : {}),
+    content: { type: "text", text },
   },
-};
+});
+const originalQuestion = question("Original question");
 const olderEnding = { kind: "turnEnd", stopReason: "cancelled" };
 
 it.each([false, true])(
@@ -118,32 +120,15 @@ it.each([false, true])(
 );
 
 it.each([
-  {
-    partialLastQuestion: false,
-    hasMessageId: true,
-    originallyFollowing: false,
-  },
-  { partialLastQuestion: true, hasMessageId: true, originallyFollowing: false },
-  {
-    partialLastQuestion: false,
-    hasMessageId: false,
-    originallyFollowing: false,
-  },
-  {
-    partialLastQuestion: false,
-    hasMessageId: false,
-    originallyFollowing: true,
-  },
+  [false, true, false],
+  [true, true, false],
+  [false, false, false],
+  [false, false, true],
 ])(
-  "keeps the last previously read question despite following chunks (%o)",
-  ({ partialLastQuestion, hasMessageId, originallyFollowing }) => {
-    const latestQuestion = {
-      update: {
-        sessionUpdate: "user_message_chunk",
-        ...(hasMessageId ? { messageId: "known-latest" } : {}),
-        content: { type: "text", text: "Last previously read question" },
-      },
-    };
+  "keeps already-read questions (partial %s, ID %s, following %s)",
+  (partialLastQuestion, hasMessageId, originallyFollowing) => {
+    const id = hasMessageId ? "known-latest" : undefined;
+    const latestQuestion = question("Last previously read question", id);
     const earlier = startReplay();
     earlier.push(originalQuestion);
     earlier.push(message("earlier-reply", "Earlier answer"));
@@ -164,23 +149,10 @@ it.each([
     retry.push(message("earlier-reply", "Earlier answer"));
     retry.push(message("partial-reply", "Reply without the latest question"));
     retry.push(olderEnding);
-    if (partialLastQuestion)
-      retry.push({
-        update: {
-          ...latestQuestion.update,
-          content: { type: "text", text: "Last previously read" },
-        },
-      });
+    if (partialLastQuestion) retry.push(question("Last previously read", id));
     finishReplay(retry);
     retry.push(
-      partialLastQuestion
-        ? {
-            update: {
-              ...latestQuestion.update,
-              content: { type: "text", text: " question" },
-            },
-          }
-        : latestQuestion,
+      partialLastQuestion ? question(" question", id) : latestQuestion,
     );
     expect(() => retry.accept(replayResult, null, original)).toThrow(
       expect.objectContaining({
@@ -195,22 +167,63 @@ it.each([
   },
 );
 
+it.each([undefined, "reply-id"])(
+  "keeps replies missing from the completed replay (%s)",
+  (messageId) => {
+    const answer = (text: string) => ({
+      sessionId: replayResult.nativeSessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        ...(messageId ? { messageId } : {}),
+        content: { type: "text", text },
+      },
+    });
+    const originalReplay = startReplay();
+    originalReplay.push(originalQuestion);
+    originalReplay.push(answer("An already visible reply"));
+    finishReplay(originalReplay);
+    const original = originalReplay.accept(replayResult, null);
+    const originalItems = original.items;
+
+    for (const prefix of ["", "An already "]) {
+      const partial = startReplay(original);
+      partial.push(originalQuestion);
+      if (prefix) partial.push(answer(prefix));
+      finishReplay(partial);
+      partial.push(
+        answer(prefix ? "visible reply" : "An already visible reply"),
+      );
+      expect(() => partial.accept(replayResult, null, original)).toThrow(
+        expect.objectContaining({ reason: "incomplete" }),
+      );
+      expect(original.items).toBe(originalItems);
+    }
+
+    const complete = startReplay(original);
+    complete.push(originalQuestion);
+    complete.push(answer("An already "));
+    complete.push({ update: { sessionUpdate: "future_reply_metadata" } });
+    complete.push(answer("visible reply"));
+    finishReplay(complete);
+    const reopened = complete.accept(replayResult, null, original);
+    expect(
+      reopened.items
+        .filter((item) => item.kind === "agent")
+        .map((item) => item.text)
+        .join(""),
+    ).toBe("An already visible reply");
+  },
+);
+
 it("accepts a completed previously read question with the same official identity before the marker", () => {
-  const question = (text: string) => ({
-    update: {
-      sessionUpdate: "user_message_chunk",
-      messageId: "known-user",
-      content: { type: "text", text },
-    },
-  });
   const earlier = startReplay();
-  earlier.push(question("Previously read prefix"));
+  earlier.push(question("Previously read prefix", "known-user"));
   finishReplay(earlier);
   const original = earlier.accept(replayResult, null);
 
   const retry = startReplay(original);
   const completed = "Previously read prefix, completed before the marker";
-  retry.push(question(completed));
+  retry.push(question(completed, "known-user"));
   finishReplay(retry);
   const reopened = retry.accept(replayResult, null, original);
 
@@ -220,23 +233,16 @@ it("accepts a completed previously read question with the same official identity
 });
 
 it("accepts the same official question when a raw update splits its replayed rows", () => {
-  const question = (text: string) => ({
-    update: {
-      sessionUpdate: "user_message_chunk",
-      messageId: "known-user",
-      content: { type: "text", text },
-    },
-  });
   const first = startReplay();
-  first.push(question("Previously "));
-  first.push(question("read question"));
+  first.push(question("Previously ", "known-user"));
+  first.push(question("read question", "known-user"));
   finishReplay(first);
   const original = first.accept(replayResult, null);
 
   const retry = startReplay(original);
-  retry.push(question("Previously "));
+  retry.push(question("Previously ", "known-user"));
   retry.push({ update: { sessionUpdate: "future_user_metadata", value: 5 } });
-  retry.push(question("read question"));
+  retry.push(question("read question", "known-user"));
   finishReplay(retry);
 
   expect(
@@ -255,13 +261,7 @@ it.each([false, true])(
     replay.push(message("earlier-answer", "Earlier answer"));
     finishReplay(replay);
     const first = replay.accept(replayResult, null);
-    const question = (text: string) => ({
-      update: {
-        sessionUpdate: "user_message_chunk",
-        ...(hasId ? { messageId: "reviewed-document" } : {}),
-        content: { type: "text", text },
-      },
-    });
+    const id = hasId ? "reviewed-document" : undefined;
 
     first.running = true;
     first.items.push({
@@ -279,14 +279,18 @@ it.each([false, true])(
       time: 0,
     });
     first.roundItemBase = first.items.length;
-    applySessionEvent(first, question("Review this document"), true);
-    applySessionEvent(first, question(" and its verified paragraphs."), true);
+    applySessionEvent(first, question("Review this document", id), true);
+    applySessionEvent(
+      first,
+      question(" and its verified paragraphs.", id),
+      true,
+    );
 
     const retry = startReplay(first);
     retry.push(originalQuestion);
     retry.push(message("earlier-answer", "Earlier answer"));
     const official = "Review this document and its verified paragraphs.";
-    retry.push(question(official));
+    retry.push(question(official, id));
     finishReplay(retry);
     expect(retry.accept(replayResult, null, first).items).toContainEqual(
       expect.objectContaining({

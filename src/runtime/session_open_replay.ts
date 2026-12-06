@@ -100,6 +100,7 @@ export class SessionOpenReplay {
   ) {
     this.token = token;
     this.baseline = new OpeningBaseline(input, undefined, restoreQueue);
+    this.baseline.state.resumed = Boolean(input.nativeSessionId);
     this.projection = new HistoryReplayProjection(
       this.baseline.state,
       token,
@@ -183,10 +184,9 @@ export class SessionOpenReplay {
         result.resumed &&
         existing &&
         ((replyOnly && hasReadableMessages(existing.items, "user")) ||
-          !this.projection.includesPreviouslyReadUsers(existing.items))
+          !this.projection.includesPreviouslyReadMessages(existing.items))
       ) {
-        // A delivered prefix can contain older questions while omitting known
-        // later content. Following events cannot complete that prefix.
+        // Later events do not complete a prefix missing previously read text.
         this.baseline.requireOwner(result, existing);
         throw new HistoryReadFailure("incomplete", this.baseline.state.key);
       }
