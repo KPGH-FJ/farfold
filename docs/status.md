@@ -214,6 +214,8 @@
 
 ## 按任务维护的最新结论
 
+2026-12-06，第 3、4 项 `f3a91235` 装机核到 Mistral 拦截旧请求并保留草稿、待发，Dirac 部分回放保留回复及草稿并暂停发送。独审阻断，待补协议证据、原对话续答、空闲确认、附件重核与待发按序接纳。[原对话](specs/conversation-continuity.md) · [待发](specs/request-control.md)
+
 <!-- task-current: H08 -->
 
 ### H08
