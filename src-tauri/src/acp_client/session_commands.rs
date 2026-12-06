@@ -1,7 +1,8 @@
 //! Tauri commands for the session layer (see `session.rs` for the
 //! `AcpManager` implementation and wire types).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -703,12 +704,25 @@ pub async fn session_list(
             ))
         })
         .await?;
+    Ok(merge_session_list(
+        &agent_id, &cwd, &remote, &rows, &dismissed,
+    ))
+}
+
+fn merge_session_list(
+    agent_id: &str,
+    cwd: &Path,
+    remote: &[Value],
+    rows: &[SessionRow],
+    dismissed: &HashSet<String>,
+) -> Vec<SessionListEntry> {
+    let cwd_string = cwd.to_string_lossy();
     let mut meta_by_native: HashMap<String, &SessionRow> = rows
         .iter()
         .filter_map(|row| row.native_session_id.clone().map(|id| (id, row)))
         .collect();
     let mut entries = Vec::new();
-    for info in &remote {
+    for info in remote {
         let Some(native) = info.get("sessionId").and_then(Value::as_str) else {
             continue;
         };
@@ -716,12 +730,12 @@ pub async fn session_list(
             .get("cwd")
             .and_then(Value::as_str)
             .unwrap_or(&cwd_string);
-        if !same_dir(info_cwd, &cwd) {
+        if !same_dir(info_cwd, cwd) {
             continue;
         }
         // Tombstoned sessions (discarded drafts, deletes) must not
         // reappear from the agent-side list.
-        if dismissed.contains(&MetaStore::dismissed_id(&agent_id, &cwd_string, native)) {
+        if MetaStore::session_list_is_dismissed(dismissed, agent_id, &cwd_string, native) {
             continue;
         }
         let meta = meta_by_native.remove(native);
@@ -758,7 +772,72 @@ pub async fn session_list(
         });
     }
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
-    Ok(entries)
+    entries
+}
+
+#[cfg(test)]
+mod session_list_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_dismissal_hides_agent_entry_and_preserves_explicit_reimport() {
+        let agent = "registry:goose";
+        let cwd = "/work:copy";
+        let native = "thread:one";
+        let dismissed = HashSet::from([format!("{agent}:{cwd}:{native}")]);
+        let remote = [
+            json!({"sessionId": native, "cwd": cwd}),
+            json!({"sessionId": "visible", "cwd": cwd}),
+        ];
+        let listing = merge_session_list(agent, Path::new(cwd), &remote, &[], &dismissed);
+        assert_eq!(listing.len(), 1);
+        assert_eq!(listing[0].native_session_id, "visible");
+
+        let saved = SessionRow {
+            id: MetaStore::dismissed_id(agent, cwd, native),
+            agent_id: agent.into(),
+            cwd: cwd.into(),
+            native_session_id: Some(native.into()),
+            title: Some("User imported again".into()),
+            config_options: None,
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            updated_at: 2,
+        };
+        let listing = merge_session_list(agent, Path::new(cwd), &remote, &[saved], &dismissed);
+        assert_eq!(listing.len(), 2);
+        assert_eq!(listing[0].native_session_id, native);
+        assert_eq!(listing[0].source, "farfold");
+    }
+
+    #[test]
+    fn escaped_dismissal_is_scoped_to_its_exact_original_tuple() {
+        let agent = "registry:goose";
+        let dismissed = HashSet::from([MetaStore::dismissed_id(agent, "/work:copy", "thread")]);
+        let original = [json!({"sessionId": "thread", "cwd": "/work:copy"})];
+        let sibling = [json!({"sessionId": "copy:thread", "cwd": "/work"})];
+        assert!(
+            merge_session_list(agent, Path::new("/work:copy"), &original, &[], &dismissed)
+                .is_empty()
+        );
+        assert_eq!(
+            merge_session_list(agent, Path::new("/work"), &sibling, &[], &dismissed).len(),
+            1
+        );
+        assert_eq!(
+            merge_session_list(
+                "registry:dirac",
+                Path::new("/work:copy"),
+                &original,
+                &[],
+                &dismissed
+            )
+            .len(),
+            1
+        );
+    }
 }
 
 /// Retain an uncertain remote close until the Agent confirms or the connection ends.

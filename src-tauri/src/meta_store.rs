@@ -712,6 +712,19 @@ impl MetaStore {
         session_identity::key(agent_id, cwd, native_session_id)
     }
 
+    /// An old joined key can hide an Agent entry, but cannot establish ownership.
+    pub(crate) fn session_list_is_dismissed(
+        dismissed: &std::collections::HashSet<String>,
+        agent_id: &str,
+        cwd: &str,
+        native_session_id: &str,
+    ) -> bool {
+        let current = Self::dismissed_id(agent_id, cwd, native_session_id);
+        dismissed.contains(&current)
+            || session_identity::legacy_candidate(&current)
+                .is_some_and(|legacy| dismissed.contains(&legacy))
+    }
+
     /// Record a tombstone; idempotent.
     pub fn dismiss_session(&self, id: &str) -> Result<(), String> {
         let connection = self.lock()?;
