@@ -31,10 +31,10 @@ export function canAcknowledgeHistoricalOutcome(state: ThreadState): boolean {
 }
 
 export function acknowledgeHistoricalOutcomeNotice(state: ThreadState): void {
-  // A trusted replay can retire a previously loaded notice. A connection
-  // whose load could resume work rejects the saved unknown before replay.
+  // A safe open can dismiss an idle historical notice. Parked work still
+  // belongs to the unresolved request until its own outcome is known.
   if (
-    state.historicalOutcomeRestored &&
+    state.historicalOutcomeRestored === "idle" &&
     state.resumed &&
     state.connectionId &&
     !state.connectionLost &&

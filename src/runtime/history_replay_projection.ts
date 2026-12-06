@@ -1,12 +1,15 @@
 import { finishHistoryPrefix } from "./history_replay";
-import { hasReadableMessages } from "./message_attachments";
-import { pushRaw } from "./session_projection";
+import {
+  hasReadableMessages,
+  sameOfficialAttachment,
+} from "./message_attachments";
+import { pushRaw, wasObservedUserMessage } from "./session_projection";
 import {
   historyProjectionFailure,
   requireReadableProjectedHistory,
 } from "./session_recovery";
 import type { OpenResult } from "./session_open_types";
-import type { ThreadState } from "./session_types";
+import type { ThreadItem, ThreadState } from "./session_types";
 import { isProgramStatusNotification } from "./program_status";
 import { isMessageUsageNotification } from "./message_usage";
 import { STRINGS } from "./strings";
@@ -18,6 +21,13 @@ import {
 
 export type HistoryProjectionPhase = "history" | "following";
 type ProjectionOutcome = "consumed" | "discarded";
+
+type UserItem = Extract<ThreadItem, { kind: "user" }>;
+type ReadUser = Pick<UserItem, "messageId" | "text" | "attachments">;
+
+function readableUser(item: ThreadItem): item is UserItem {
+  return item.kind === "user" && hasReadableMessages([item], "user");
+}
 type Project = (
   state: ThreadState,
   event: unknown,
@@ -34,6 +44,7 @@ export class HistoryReplayProjection {
   private marked = false;
   private readable = false;
   private replyOnly = false;
+  private historyUsers: ReadUser[] = [];
   private hasHistoryContent = false;
   private failed = false;
   private failure: unknown;
@@ -65,6 +76,35 @@ export class HistoryReplayProjection {
 
   get replyOnlyPrefix(): boolean {
     return this.replyOnly;
+  }
+
+  includesPreviouslyReadUsers(items: readonly ThreadItem[]): boolean {
+    const expected = items.filter(
+      (item): item is UserItem =>
+        readableUser(item) &&
+        (Boolean(item.messageId) || wasObservedUserMessage(item)),
+    );
+    if (!expected.length) return true;
+    let matched = 0;
+    for (const candidate of this.historyUsers) {
+      const previous = expected[matched];
+      const containsText = previous.messageId
+        ? candidate.messageId === previous.messageId &&
+          candidate.text.startsWith(previous.text) &&
+          candidate.attachments.length >= previous.attachments.length
+        : candidate.text === previous.text &&
+          candidate.attachments.length === previous.attachments.length;
+      if (
+        containsText &&
+        previous.attachments.every((attachment, index) =>
+          sameOfficialAttachment(attachment, candidate.attachments[index]),
+        )
+      ) {
+        matched++;
+        if (matched === expected.length) return true;
+      }
+    }
+    return false;
   }
 
   get phase(): HistoryProjectionPhase {
@@ -117,22 +157,33 @@ export class HistoryReplayProjection {
 
   /** The entrypoint validates the control's exact shape and ownership first.
    * A repeated marker cannot admit following text or zero its observed time. */
-  mark(token: string): boolean {
+  mark(token: string, trackUserPrefix = false): boolean {
     const state = this.owned;
     if (!state || !this.current() || token !== this.token) return false;
     if (!this.marked) {
       if (!this.failed && this.supplementData !== undefined)
         applyHistoryToolSupplement(state, this.supplementData, this.token);
       this.supplementData = undefined;
-      const readableUser = hasReadableMessages(state.items, "user");
-      this.readable = readableUser || hasReadableMessages(state.items, "agent");
-      this.replyOnly = this.readable && !readableUser;
+      const hasReadableUser = hasReadableMessages(state.items, "user");
+      this.readable =
+        hasReadableUser || hasReadableMessages(state.items, "agent");
+      this.replyOnly = this.readable && !hasReadableUser;
       this.hasHistoryContent = Boolean(
         state.items.length ||
         state.pendingPermissions.length ||
         state.pendingElicitations.length,
       );
       finishHistoryPrefix(state);
+      if (trackUserPrefix) {
+        // Following chunks can append to the same item. Keep the completed
+        // prefix's text and attachment references rather than the mutable item.
+        for (const item of state.items) {
+          if (readableUser(item)) {
+            const { messageId, text, attachments } = item;
+            this.historyUsers.push({ messageId, text, attachments });
+          }
+        }
+      }
       this.marked = true;
     }
     return true;
@@ -191,6 +242,7 @@ export class HistoryReplayProjection {
 
   clear(): void {
     this.owned = undefined;
+    this.historyUsers = [];
     this.supplementData = undefined;
     this.failure = undefined;
     this.failed = false;

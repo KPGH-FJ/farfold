@@ -53,6 +53,7 @@ export function historyBlocksContinuation(s: ThreadState): boolean {
   return Boolean(
     s.historyReplyOnly ||
     s.historyUnavailable ||
+    (s.historicalOutcomeUnknown && s.historicalOutcomeRestored === "parked") ||
     s.openError === ERROR_STRINGS.historyContinuationUnsafe,
   );
 }

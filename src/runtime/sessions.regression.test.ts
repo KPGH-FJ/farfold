@@ -654,23 +654,38 @@ it.each([undefined, "future_reason", "refusal", "max_tokens"])(
     expect(s.queuePaused).toBeTruthy();
   },
 );
-it("unacknowledged stop becomes unknown, retains queue and accepts a late result once", async () => {
+it("unacknowledged stop retains queued work until a matching late result arrives", async () => {
   vi.useFakeTimers();
   const s = seed("stop-timeout");
-  s.running = true;
-  s.queued = [[{ type: "text", text: "keep" }]];
+  h.invoke.mockImplementation(async (command: string, args) => {
+    if (command !== "session_prompt") return [];
+    args.admissionChannel.onmessage({ receiptId: 51, phase: "offered" });
+    return { status: "accepted" };
+  });
+  expect(
+    await threads.send(s.key, [{ type: "text", text: "Original input" }]),
+  ).toEqual({ status: "accepted" });
+  expect(s.running).toBe(true);
+  s.queued.push([{ type: "text", text: "keep" }]);
   await threads.cancel(s.key);
   await vi.advanceTimersByTimeAsync(30000);
   expect(s.stopping).toBe(false);
   expect(s.stopUnconfirmed).toBe(true);
   expect(threads.needsAttention(s)).toBe(true);
   await threads.continueQueue(s.key);
-  expect(h.invoke.mock.calls.some(([cmd]) => cmd === "session_prompt")).toBe(
-    false,
-  );
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+  ).toHaveLength(1);
   expect(s.queued).toHaveLength(1);
   event(s.key, { kind: "turnEnd", stopReason: "cancelled" });
-  event(s.key, { kind: "turnEnd", stopReason: "cancelled" });
+  expect(s.stopUnconfirmed).toBe(true);
+  const matchingEnd = {
+    kind: "turnEnd",
+    promptReceiptId: 51,
+    stopReason: "cancelled",
+  };
+  event(s.key, matchingEnd);
+  event(s.key, matchingEnd);
   expect(s.stopUnconfirmed).toBe(false);
   expect(s.items.filter((i) => i.kind === "settled")).toHaveLength(1);
   expect(s.items.at(-1)).toMatchObject({ status: "stopped" });

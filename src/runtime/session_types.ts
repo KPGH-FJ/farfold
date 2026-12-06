@@ -374,8 +374,8 @@ export interface ThreadState extends ReportedDetailsOwner {
   connectionOutcomeUnknown: boolean;
   /** A saved older request had no confirmed outcome; not current live work. */
   historicalOutcomeUnknown?: boolean;
-  /** The notice came from work saved before the current open. */
-  historicalOutcomeRestored?: boolean;
+  /** Saved uncertainty with parked work stays protected through later edits. */
+  historicalOutcomeRestored?: "idle" | "parked";
   historicalOutcomeNoticeAcknowledged?: boolean;
   /** The Agent restored this existing session, rather than creating a draft. */
   resumed: boolean;
@@ -400,7 +400,7 @@ export interface ThreadState extends ReportedDetailsOwner {
 
 export function recordUnconfirmedHistoricalOutcome(state: ThreadState): void {
   state.historicalOutcomeUnknown = true;
-  state.historicalOutcomeRestored = false;
+  state.historicalOutcomeRestored = undefined;
   state.historicalOutcomeNoticeAcknowledged = false;
 }
 

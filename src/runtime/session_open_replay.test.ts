@@ -92,8 +92,8 @@ const originalQuestion = {
 const olderEnding = { kind: "turnEnd", stopReason: "cancelled" };
 
 it.each([false, true])(
-  "only allows the original ending to settle the old queue when readable history is complete (%s)",
-  (complete) => {
+  "does not let a previous ending settle parked work when earlier user history is present (%s)",
+  (hasEarlierQuestion) => {
     const first = [{ type: "text" as const, text: "Original unknown input" }];
     const later = [{ type: "text" as const, text: "Later input" }];
     const queue = [first, later];
@@ -102,45 +102,120 @@ it.each([false, true])(
       state.uncertainPrompt = first;
       state.queuePaused = "uncertain";
     });
-    if (complete) replay.push(originalQuestion);
+    if (hasEarlierQuestion) replay.push(originalQuestion);
     replay.push(message("reply", "Readable reply"));
     replay.push(olderEnding);
     finishReplay(replay);
     const state = replay.accept(replayResult, null);
 
-    expect(Boolean(state.historyReplyOnly)).toBe(!complete);
+    expect(Boolean(state.historyReplyOnly)).toBe(!hasEarlierQuestion);
     expect(state.queued).toBe(queue);
-    expect(queue).toEqual(complete ? [later] : [first, later]);
-    expect(state.uncertainPrompt).toBe(complete ? null : first);
-    if (!complete) expect(state.queuePaused).toBe("uncertain");
+    expect(queue).toEqual([first, later]);
+    expect(state.uncertainPrompt).toBe(first);
+    expect(state.queuePaused).toBe("uncertain");
   },
 );
 
-it("rejects a same-owner partial replacement before clearing old readable history or queue", () => {
+it.each([
+  {
+    partialLastQuestion: false,
+    hasMessageId: true,
+    originallyFollowing: false,
+  },
+  { partialLastQuestion: true, hasMessageId: true, originallyFollowing: false },
+  {
+    partialLastQuestion: false,
+    hasMessageId: false,
+    originallyFollowing: false,
+  },
+  {
+    partialLastQuestion: false,
+    hasMessageId: false,
+    originallyFollowing: true,
+  },
+])(
+  "keeps the last previously read question despite following chunks (%o)",
+  ({ partialLastQuestion, hasMessageId, originallyFollowing }) => {
+    const latestQuestion = {
+      update: {
+        sessionUpdate: "user_message_chunk",
+        ...(hasMessageId ? { messageId: "known-latest" } : {}),
+        content: { type: "text", text: "Last previously read question" },
+      },
+    };
+    const earlier = startReplay();
+    earlier.push(originalQuestion);
+    earlier.push(message("earlier-reply", "Earlier answer"));
+    if (!originallyFollowing) earlier.push(latestQuestion);
+    finishReplay(earlier);
+    if (originallyFollowing) earlier.push(latestQuestion);
+    const original = earlier.accept(replayResult, null);
+    const items = original.items;
+    const first = [{ type: "text" as const, text: "Keep original input" }];
+    const later = [{ type: "text" as const, text: "Keep later input" }];
+    const queue = [first, later];
+    original.queued = queue;
+    original.uncertainPrompt = first;
+    original.queuePaused = "uncertain";
+
+    const retry = startReplay(original);
+    retry.push(originalQuestion);
+    retry.push(message("earlier-reply", "Earlier answer"));
+    retry.push(message("partial-reply", "Reply without the latest question"));
+    retry.push(olderEnding);
+    if (partialLastQuestion)
+      retry.push({
+        update: {
+          ...latestQuestion.update,
+          content: { type: "text", text: "Last previously read" },
+        },
+      });
+    finishReplay(retry);
+    retry.push(
+      partialLastQuestion
+        ? {
+            update: {
+              ...latestQuestion.update,
+              content: { type: "text", text: " question" },
+            },
+          }
+        : latestQuestion,
+    );
+    expect(() => retry.accept(replayResult, null, original)).toThrow(
+      expect.objectContaining({
+        reason: "incomplete",
+        failedKey: original.key,
+      }),
+    );
+    expect(original.items).toBe(items);
+    expect(original.queued).toBe(queue);
+    expect(queue).toEqual([first, later]);
+    expect(original.uncertainPrompt).toBe(first);
+  },
+);
+
+it("accepts a completed previously read question with the same official identity before the marker", () => {
+  const question = (text: string) => ({
+    update: {
+      sessionUpdate: "user_message_chunk",
+      messageId: "known-user",
+      content: { type: "text", text },
+    },
+  });
   const earlier = startReplay();
-  earlier.push(originalQuestion);
-  earlier.push(message("earlier-reply", "Earlier answer"));
+  earlier.push(question("Previously read prefix"));
   finishReplay(earlier);
   const original = earlier.accept(replayResult, null);
-  const items = original.items;
-  const first = [{ type: "text" as const, text: "Keep original input" }];
-  const later = [{ type: "text" as const, text: "Keep later input" }];
-  const queue = [first, later];
-  original.queued = queue;
-  original.uncertainPrompt = first;
-  original.queuePaused = "uncertain";
 
   const retry = startReplay(original);
-  retry.push(message("partial-reply", "Reply only"));
-  retry.push(olderEnding);
+  const completed = "Previously read prefix, completed before the marker";
+  retry.push(question(completed));
   finishReplay(retry);
-  expect(() => retry.accept(replayResult, null, original)).toThrow(
-    expect.objectContaining({ reason: "incomplete", failedKey: original.key }),
+  const reopened = retry.accept(replayResult, null, original);
+
+  expect(reopened.items).toContainEqual(
+    expect.objectContaining({ kind: "user", text: completed }),
   );
-  expect(original.items).toBe(items);
-  expect(original.queued).toBe(queue);
-  expect(queue).toEqual([first, later]);
-  expect(original.uncertainPrompt).toBe(first);
 });
 
 it("restores only the acknowledged owner's saved queue for formerly colliding identities", () => {

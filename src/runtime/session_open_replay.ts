@@ -113,7 +113,7 @@ export class SessionOpenReplay {
 
   receiveMarker(event: unknown): boolean {
     if (!isOwnerHistoryMarker(event, this.token)) return false;
-    if (!this.projection.mark(this.token)) return false;
+    if (!this.projection.mark(this.token, true)) return false;
     this.delivered?.();
     return true;
   }
@@ -180,12 +180,13 @@ export class SessionOpenReplay {
         throw new Error(STRINGS.repair.reconnectFailed);
       const replyOnly = result.resumed && this.projection.replyOnlyPrefix;
       if (
-        replyOnly &&
+        result.resumed &&
         existing &&
-        hasReadableMessages(existing.items, "user")
+        ((replyOnly && hasReadableMessages(existing.items, "user")) ||
+          !this.projection.includesPreviouslyReadUsers(existing.items))
       ) {
-        // The candidate omitted known user content from this exact conversation.
-        // Reject it before accepting its metadata or changing the original queue.
+        // A delivered prefix can contain older questions while omitting known
+        // later content. Following events cannot complete that prefix.
         this.baseline.requireOwner(result, existing);
         throw new HistoryReadFailure("incomplete", this.baseline.state.key);
       }

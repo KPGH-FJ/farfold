@@ -252,7 +252,7 @@ it("restores queued work only under the actual key and copies its mutable contai
   expect(() => opening.accept(result, null)).toThrow();
 });
 
-it("does not remove old uncertain work until successful acceptance, while preserving later user additions", () => {
+it("keeps old uncertain work and later additions despite an unowned historical ending", () => {
   const existing = freshThreadState(
     "known-agent:/canonical:known",
     input.agentId,
@@ -270,7 +270,7 @@ it("does not remove old uncertain work until successful acceptance, while preser
   const end = { kind: "turnEnd", stopReason: "cancelled" };
   opening.observe(end);
   applySessionEvent(opening.state, end, false);
-  expect(opening.state.queued).toEqual([]);
+  expect(opening.state.queued).toEqual([uncertain]);
   expect(existing.queued).toEqual([uncertain]);
   expect(existing.uncertainPrompt).toBe(uncertain);
   existing.queued.push(later);
@@ -280,9 +280,9 @@ it("does not remove old uncertain work until successful acceptance, while preser
     existing,
   );
   expect(accepted.queued).toBe(originalQueue);
-  expect(accepted.queued).toEqual([later]);
-  expect(accepted.uncertainPrompt).toBeNull();
-  expect(accepted.queuePaused).toBe("stopped");
+  expect(accepted.queued).toEqual([uncertain, later]);
+  expect(accepted.uncertainPrompt).toBe(uncertain);
+  expect(accepted.queuePaused).toBe("uncertain");
 });
 
 it("keeps original drafts untouched when baseline conversion fails after a private turn end", () => {
@@ -327,9 +327,10 @@ it("keeps the old owner's newer queue state instead of reviving cleared uncertai
   const opening = new OpeningBaseline(input, existing);
   opening.identify(header);
 
-  // A matching receipt on the old live owner can arrive during the read.
-  const end = { kind: "turnEnd", stopReason: "cancelled" };
-  applySessionEvent(existing, end, true);
+  // The old live owner has already accepted a matching receipt.
+  existing.queued.shift();
+  existing.uncertainPrompt = null;
+  existing.queuePaused = "stopped";
   const accepted = opening.accept(result, null, existing, true);
 
   expect(accepted.queued).toBe(existing.queued);

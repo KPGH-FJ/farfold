@@ -211,6 +211,17 @@ export function pushNotification(s: ThreadState, update: unknown): void {
   appendRaw(s, update, "notification", true);
 }
 
+const observedUserMessages = new WeakSet<ThreadItem>();
+
+export function wasObservedUserMessage(item: ThreadItem): boolean {
+  return observedUserMessages.has(item);
+}
+
+function appendObservedMessage(state: ThreadState, item: ThreadItem): void {
+  if (item.kind === "user") observedUserMessages.add(item);
+  state.items.push(item);
+}
+
 function appendStreamText(
   s: ThreadState,
   kind: "user" | "agent" | "thought",
@@ -273,7 +284,7 @@ function appendStreamText(
         }
       }
       sealStreams(s);
-      s.items.push({
+      appendObservedMessage(s, {
         kind,
         id: nextItemId(),
         ...(messageId === undefined ? {} : { messageId }),
@@ -316,6 +327,8 @@ function appendStreamText(
     last.text.includes(text)
   ) {
     if (messageId !== undefined) last.messageId = messageId;
+    if (last.text === text && !last.attachments.length)
+      observedUserMessages.add(last);
     return;
   }
   if (kind !== "user" || messageId !== undefined) sealStreams(s);
@@ -335,7 +348,7 @@ function appendStreamText(
     time: Date.now(),
     ...(kind === "user" ? { attachments: [] } : {}),
   } as ThreadItem;
-  s.items.push(item);
+  appendObservedMessage(s, item);
   if (announcement) draftAnnouncements.add(item);
 }
 
