@@ -1,9 +1,5 @@
 # Farfold 当前状态
 
-## 本批原对话与待发恢复
-
-2026-12-05，首发暂缓。独立分支从对齐后的 `main` 合入第 3、4 项。Mistral Vibe 的加载前保护先提交，原请求未可信恢复时，「已知悉」只收起提示。Dirac 部分回放保留已读回复、草稿和有序待发，直到完整读取条件满足才解除相应限制。异常退出回归由隔离写进程与独立读进程核对草稿、附件字节、未知首项和待发顺序。已核前端和 Rust 定向回归，本分支的正式安装和实际入口复验另记。[原对话验收](specs/conversation-continuity.md#ac-continuity-01) · [待发验收](specs/request-control.md#ac-request-02) · [结果未知时重开](specs/request-control.md#ac-request-04)
-
 2026-11-15 首发范围更新：Kimi CLI Legacy（`kimi`）因厂商停止维护，从源码首发目录、安装入口及整家验收范围移出。当批正式候选实装目录为 28 家，按原八项验收。已有登记、程序、配置、历史与旧证据保留。[首发名单](agent-first-release.md) · [本批实装](evidence/2026-11-15-cycle7-acceptance/README.md)
 
 2026-11-15 首发范围续调：按用户授权从源码首发目录移出 Nova。官方现行 1.1.65 的 V1 权限分支仍不兼容；用户保存后结束原设置终端，正式 1.1.49 仍显示需要登录。本机正式入口已核 27 项且 Nova 退出目录；原 28 家验收和已有登记、程序、配置、历史保留。[范围](agent-first-release.md) · [核验](evidence/2026-11-15-cycle12-continuation/README.md)

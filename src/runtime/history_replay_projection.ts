@@ -4,9 +4,9 @@ import {
   sameOfficialAttachment,
 } from "./message_attachments";
 import {
-  isDraftAnnouncement,
   pushRaw,
-  wasObservedUserMessage,
+  retainObservedReplies,
+  wasObservedMessage,
 } from "./session_projection";
 import {
   historyProjectionFailure,
@@ -32,9 +32,9 @@ type ReadMessage = Pick<MessageItem, "kind" | "messageId" | "text"> & {
 };
 
 function isReadMessage(item: ThreadItem): item is MessageItem {
-  return item.kind === "user"
-    ? wasObservedUserMessage(item)
-    : item.kind === "agent" && !isDraftAnnouncement(item);
+  return (
+    (item.kind === "user" || item.kind === "agent") && wasObservedMessage(item)
+  );
 }
 type Project = (
   state: ThreadState,
@@ -182,8 +182,18 @@ export class HistoryReplayProjection {
     const state = this.owned;
     if (!state || !this.current() || token !== this.token) return false;
     if (!this.marked) {
-      if (!this.failed && this.supplementData !== undefined)
+      if (!this.failed && this.supplementData !== undefined) {
+        const original = state.items;
         applyHistoryToolSupplement(state, this.supplementData, this.token);
+        // The supplement can split observed text into new display rows.
+        if (
+          original !== state.items &&
+          original.every(
+            (item) => item.kind !== "agent" || wasObservedMessage(item),
+          )
+        )
+          retainObservedReplies(state.items);
+      }
       this.supplementData = undefined;
       const hasReadableUser = hasReadableMessages(state.items, "user");
       this.readable =

@@ -211,24 +211,37 @@ export function pushNotification(s: ThreadState, update: unknown): void {
   appendRaw(s, update, "notification", true);
 }
 
-const observedUserMessages = new WeakSet<ThreadItem>();
+const observedMessages = new WeakSet<ThreadItem>();
 
-export function wasObservedUserMessage(item: ThreadItem): boolean {
-  return observedUserMessages.has(item);
+export function wasObservedMessage(item: ThreadItem): boolean {
+  return observedMessages.has(item);
 }
 
-function appendObservedMessage(state: ThreadState, item: ThreadItem): void {
-  if (item.kind === "user") observedUserMessages.add(item);
+export function retainObservedReplies(items: readonly ThreadItem[]): void {
+  for (const item of items)
+    if (item.kind === "agent") observedMessages.add(item);
+}
+
+function appendObservedMessage(
+  state: ThreadState,
+  knownReply: boolean,
+  item: ThreadItem,
+): void {
+  if (item.kind === "user" || knownReply) observedMessages.add(item);
   state.items.push(item);
 }
+
+type AssistantSource = "announcement" | "observed";
 
 function appendStreamText(
   s: ThreadState,
   kind: "user" | "agent" | "thought",
   content: unknown,
   declaredMessageId?: unknown,
-  announcement = false,
+  source?: AssistantSource,
 ): void {
+  const announcement = source === "announcement";
+  const knownReply = source === "observed";
   const messageId =
     typeof declaredMessageId === "string" ? declaredMessageId : undefined;
   const tail = streamTailItem(s.items);
@@ -246,6 +259,7 @@ function appendStreamText(
   const sameMessage =
     tail?.kind === kind &&
     (messageId === undefined || tail.messageId === messageId) &&
+    (kind !== "agent" || wasObservedMessage(tail) === knownReply) &&
     (tail.streaming || (messageId !== undefined && !optimisticEcho));
   const text = textOf(content, kind === "user");
   if (text === null) {
@@ -284,7 +298,7 @@ function appendStreamText(
         }
       }
       sealStreams(s);
-      appendObservedMessage(s, {
+      appendObservedMessage(s, knownReply, {
         kind,
         id: nextItemId(),
         ...(messageId === undefined ? {} : { messageId }),
@@ -328,7 +342,7 @@ function appendStreamText(
   ) {
     if (messageId !== undefined) last.messageId = messageId;
     if (last.text === text && !last.attachments.length)
-      observedUserMessages.add(last);
+      observedMessages.add(last);
     return;
   }
   if (kind !== "user" || messageId !== undefined) sealStreams(s);
@@ -348,7 +362,7 @@ function appendStreamText(
     time: Date.now(),
     ...(kind === "user" ? { attachments: [] } : {}),
   } as ThreadItem;
-  appendObservedMessage(s, item);
+  appendObservedMessage(s, knownReply, item);
   if (announcement) draftAnnouncements.add(item);
 }
 
@@ -779,10 +793,19 @@ export function applyUpdate(
     pushRaw(s, update, "asyncTaskUpdate");
   else {
     const point = historyForkHint(s, update, envelope);
+    const frame = envelope as { sessionId?: unknown; update?: unknown } | null;
+    const owned =
+      Boolean(s.nativeSessionId) &&
+      frame?.sessionId === s.nativeSessionId &&
+      frame.update === update;
     projectedTool = applyUpdateContent(
       s,
       point ? { ...u, messageId: point.messageId } : update,
-      isPrePromptText(s, update, envelope),
+      isPrePromptText(s, update, envelope)
+        ? "announcement"
+        : owned
+          ? "observed"
+          : undefined,
     );
     const last = lastItem(s);
     if (
@@ -800,7 +823,7 @@ export function applyUpdate(
 function applyUpdateContent(
   s: ThreadState,
   update: unknown,
-  announcement: boolean,
+  source?: AssistantSource,
 ): ToolCallView | undefined {
   const u = update as Record<string, unknown> | null;
   const kind = u?.sessionUpdate;
@@ -813,7 +836,7 @@ function applyUpdateContent(
       appendStreamText(s, "user", u?.content, u?.messageId);
       return;
     case "agent_message_chunk":
-      appendStreamText(s, "agent", u?.content, u?.messageId, announcement);
+      appendStreamText(s, "agent", u?.content, u?.messageId, source);
       return;
     case "agent_thought_chunk":
       appendStreamText(s, "thought", u?.content, u?.messageId);
