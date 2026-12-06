@@ -219,47 +219,84 @@ it("accepts a completed previously read question with the same official identity
   );
 });
 
-it("accepts combined official text without treating a local document preview as replayed attachment data", () => {
-  const replay = startReplay();
-  replay.push(originalQuestion);
-  finishReplay(replay);
-  const first = replay.accept(replayResult, null);
+it("accepts the same official question when a raw update splits its replayed rows", () => {
   const question = (text: string) => ({
     update: {
       sessionUpdate: "user_message_chunk",
-      messageId: "reviewed-document",
+      messageId: "known-user",
       content: { type: "text", text },
     },
   });
+  const first = startReplay();
+  first.push(question("Previously "));
+  first.push(question("read question"));
+  finishReplay(first);
+  const original = first.accept(replayResult, null);
 
-  first.running = true;
-  first.items.push({
-    kind: "user",
-    id: "local-document-preview",
-    text: "Review this document",
-    attachments: [
-      {
-        kind: "resource_link",
-        name: "reviewed.docx",
-        uri: "file:///reviewed.docx",
-      },
-    ],
-    streaming: false,
-    time: 0,
-  });
-  first.roundItemBase = first.items.length;
-  applySessionEvent(first, question("Review this document"), true);
-  applySessionEvent(first, question(" and its verified paragraphs."), true);
-
-  const retry = startReplay(first);
-  retry.push(originalQuestion);
-  const official = "Review this document and its verified paragraphs.";
-  retry.push(question(official));
+  const retry = startReplay(original);
+  retry.push(question("Previously "));
+  retry.push({ update: { sessionUpdate: "future_user_metadata", value: 5 } });
+  retry.push(question("read question"));
   finishReplay(retry);
-  expect(retry.accept(replayResult, null, first).items).toContainEqual(
-    expect.objectContaining({ kind: "user", text: official, attachments: [] }),
-  );
+
+  expect(
+    retry
+      .accept(replayResult, null, original)
+      .items.filter((item) => item.kind === "user")
+      .map(({ text }) => text),
+  ).toEqual(["Previously ", "read question"]);
 });
+
+it.each([false, true])(
+  "accepts the officially observed text without treating a local document preview as an official attachment (%s)",
+  (hasId) => {
+    const replay = startReplay();
+    replay.push(originalQuestion);
+    replay.push(message("earlier-answer", "Earlier answer"));
+    finishReplay(replay);
+    const first = replay.accept(replayResult, null);
+    const question = (text: string) => ({
+      update: {
+        sessionUpdate: "user_message_chunk",
+        ...(hasId ? { messageId: "reviewed-document" } : {}),
+        content: { type: "text", text },
+      },
+    });
+
+    first.running = true;
+    first.items.push({
+      kind: "user",
+      id: "local-document-preview",
+      text: "Review this document",
+      attachments: [
+        {
+          kind: "resource_link",
+          name: "reviewed.docx",
+          uri: "file:///reviewed.docx",
+        },
+      ],
+      streaming: false,
+      time: 0,
+    });
+    first.roundItemBase = first.items.length;
+    applySessionEvent(first, question("Review this document"), true);
+    applySessionEvent(first, question(" and its verified paragraphs."), true);
+
+    const retry = startReplay(first);
+    retry.push(originalQuestion);
+    retry.push(message("earlier-answer", "Earlier answer"));
+    const official = "Review this document and its verified paragraphs.";
+    retry.push(question(official));
+    finishReplay(retry);
+    expect(retry.accept(replayResult, null, first).items).toContainEqual(
+      expect.objectContaining({
+        kind: "user",
+        text: official,
+        attachments: [],
+      }),
+    );
+  },
+);
 
 it("restores only the acknowledged owner's saved queue for formerly colliding identities", () => {
   const agentId = "registry:dirac";

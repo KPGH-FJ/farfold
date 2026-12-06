@@ -90,23 +90,11 @@ export class HistoryReplayProjection {
       let attachmentOffset = 0;
       while (matched < expected.length) {
         const previous = expected[matched];
-        if (!previous.messageId) {
-          if (
-            textOffset === 0 &&
-            attachmentOffset === 0 &&
-            candidate.text === previous.text &&
-            candidate.attachments.length === previous.attachments.length &&
-            previous.attachments.every((attachment, index) =>
-              sameOfficialAttachment(attachment, candidate.attachments[index]),
-            )
-          )
-            matched++;
+        if (previous.messageId && candidate.messageId !== previous.messageId)
           break;
-        }
-        if (candidate.messageId !== previous.messageId) break;
-        // One official message may combine pieces that the live view split
-        // around a local display item or notification. Preserve the observed
-        // pieces in order, without reading optimistic attachments as history.
+        // Display item boundaries can differ between live and replayed
+        // content. Consume observed pieces in order; overlapping matches
+        // cannot make an omitted later question look present.
         const textStart = candidate.text.indexOf(previous.text, textOffset);
         if (textStart < 0) break;
         let nextAttachment = attachmentOffset;
@@ -202,10 +190,18 @@ export class HistoryReplayProjection {
       if (trackUserPrefix) {
         // Following chunks can append to the same item. Keep the completed
         // prefix's text and attachment references rather than the mutable item.
+        let previous: ReadUser | undefined;
         for (const item of state.items) {
-          if (readableUser(item)) {
-            const { messageId, text, attachments } = item;
-            this.historyUsers.push({ messageId, text, attachments });
+          if (item.kind === "agent") previous = undefined;
+          if (!readableUser(item)) continue;
+          const { messageId, text, attachments } = item;
+          if (previous && previous.messageId === messageId) {
+            // A raw update can split one message across display rows.
+            previous.text += text;
+            previous.attachments = [...previous.attachments, ...attachments];
+          } else {
+            previous = { messageId, text, attachments };
+            this.historyUsers.push(previous);
           }
         }
       }
