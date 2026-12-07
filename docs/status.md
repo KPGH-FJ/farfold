@@ -214,7 +214,7 @@
 
 ## 按任务维护的最新结论
 
-2026-12-06，第 3、4 项 `f3a91235` 装机核到 Mistral 拦截旧请求并保留草稿、待发，Dirac 部分回放保留回复及草稿并暂停发送。独审阻断，待补协议证据、原对话续答、空闲确认、附件重核与待发按序接纳。[原对话](specs/conversation-continuity.md) · [待发](specs/request-control.md)
+2026-12-06，第 3、4 项 `0400d081` 装机。Mistral 草稿待发保留，观测内零加载零发送。Dirac 缺原问，保留回复、禁发。OpenCode（Big Pickle）空闲确认、附件重核、顺序回复及队列清空有证，逐条接纳和出队待验。Pi（OpenRouter，Nemotron 3 Ultra／Medium）先给记号后答对，冷开续答待验。旧索引仅工程已验，独审未签。[原对话](specs/conversation-continuity.md) · [待发](specs/request-control.md)
 
 <!-- task-current: H08 -->
 
