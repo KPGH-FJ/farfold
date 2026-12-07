@@ -2,7 +2,7 @@ name: Farfold delivery
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/native-delivery-verification-base]
   push:
     branches: [main]
 
