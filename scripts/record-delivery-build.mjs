@@ -6,6 +6,7 @@ import {
   existsSync,
   lstatSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -33,7 +34,87 @@ function sourceIdentity() {
   };
 }
 
-export function verifyPackagedIdentity(bundle, executable, versions, manifest) {
+function resourceFile(root, relative, maxSize) {
+  const file = join(root, relative);
+  assert.equal(realpathSync(file), file, `Linked Qoder resource: ${relative}.`);
+  const stat = lstatSync(file);
+  assert.ok(
+    stat.isFile() && stat.size > 0 && stat.size <= maxSize,
+    `Invalid Qoder resource: ${relative}.`,
+  );
+  return readFileSync(file);
+}
+
+function verifyPackagedQoder(bundle, checkout) {
+  const sdkName = "@qoder-ai/qoder-agent-sdk";
+  const lock = JSON.parse(
+    readFileSync(
+      join(checkout, "scripts", "qoder-history-sdk", "package-lock.json"),
+      "utf8",
+    ),
+  );
+  const staged = join(realpathSync(checkout), "src-tauri", "resources");
+  const packaged = join(realpathSync(bundle), "Contents", "Resources");
+  const direct = lock.packages[""].dependencies;
+  const sdkVersion = direct[sdkName];
+  assert.ok(
+    sdkVersion,
+    "The Qoder history SDK is missing from the dependency lock.",
+  );
+  function matchingResource(relative, maxSize) {
+    const original = resourceFile(staged, relative, maxSize);
+    const actual = resourceFile(packaged, relative, maxSize);
+    assert.ok(
+      actual.equals(original),
+      `Packaged Qoder resource differs from staging: ${relative}.`,
+    );
+    return actual;
+  }
+  for (const [name, version] of Object.entries(direct)) {
+    const file = join(
+      "qoder-history-sdk",
+      "node_modules",
+      name,
+      "package.json",
+    );
+    const manifest = JSON.parse(matchingResource(file, 64 * 1024));
+    assert.equal(manifest.name, name, `Unexpected identity in ${file}.`);
+    assert.equal(manifest.version, version, `Unexpected version in ${file}.`);
+    assert.equal(
+      version,
+      lock.packages[`node_modules/${name}`].version,
+      `Unexpected locked version in ${file}.`,
+    );
+    if (name === sdkName) {
+      assert.equal(
+        manifest.type,
+        "module",
+        `Unexpected module type in ${file}.`,
+      );
+      assert.equal(
+        manifest.exports?.["."]?.default,
+        "./dist/index.js",
+        `Unexpected public entry in ${file}.`,
+      );
+    }
+  }
+  const entry = matchingResource(
+    join("qoder-history-sdk", "node_modules", sdkName, "dist", "index.js"),
+    1024 * 1024,
+  );
+  return {
+    qoderHistorySdkVersion: sdkVersion,
+    qoderHistoryEntrySha256: createHash("sha256").update(entry).digest("hex"),
+  };
+}
+
+export function verifyPackagedIdentity(
+  bundle,
+  executable,
+  versions,
+  manifest,
+  checkout = process.cwd(),
+) {
   const info = join(bundle, "Contents", "Info.plist");
   const plist = (key) =>
     execFileSync("/usr/libexec/PlistBuddy", ["-c", `Print ${key}`, info], {
@@ -73,6 +154,7 @@ export function verifyPackagedIdentity(bundle, executable, versions, manifest) {
     "The packaged release manifest differs from the source file.",
   );
   return {
+    ...verifyPackagedQoder(bundle, checkout),
     bundleVersion,
     releaseManifestSha256: createHash("sha256")
       .update(packagedManifest)

@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  cpSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,15 +15,57 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { verifyPackagedIdentity } from "./record-delivery-build.mjs";
 
+const sdkName = "@qoder-ai/qoder-agent-sdk";
+const sdkPath = join("qoder-history-sdk", "node_modules", sdkName);
+const sdkEntry = Buffer.from("export const read = () => [];\n");
+
+function writeQoderFixture(checkout, packagedResources) {
+  const specification = join(checkout, "scripts", "qoder-history-sdk");
+  mkdirSync(specification, { recursive: true });
+  const lock = readFileSync(
+    new URL("./qoder-history-sdk/package-lock.json", import.meta.url),
+  );
+  writeFileSync(join(specification, "package-lock.json"), lock);
+  const staged = join(checkout, "src-tauri", "resources", "qoder-history-sdk");
+  for (const [name, version] of Object.entries(
+    JSON.parse(lock).packages[""].dependencies,
+  )) {
+    const pkg = join(staged, "node_modules", name);
+    mkdirSync(pkg, { recursive: true });
+    const manifest = { name, version };
+    if (name === sdkName) {
+      Object.assign(manifest, {
+        type: "module",
+        exports: { ".": { default: "./dist/index.js" } },
+      });
+      mkdirSync(join(pkg, "dist"), { recursive: true });
+      writeFileSync(join(pkg, "dist", "index.js"), sdkEntry);
+    }
+    writeFileSync(join(pkg, "package.json"), JSON.stringify(manifest));
+  }
+  cpSync(staged, join(packagedResources, "qoder-history-sdk"), {
+    recursive: true,
+  });
+}
+
 describe.skipIf(process.platform !== "darwin")(
   "packaged macOS identity",
   () => {
     const manifest = Buffer.from('{"version":"0.1.7"}\n');
     const versions = { marketing: "0.1.7", build: "42" };
     let bundle;
+    let checkout;
     let info;
     let executable;
     let resource;
+
+    const verify = () =>
+      verifyPackagedIdentity(bundle, executable, versions, manifest, checkout);
+    function changeDeclaration(dir, fields) {
+      const path = join(dir, "package.json");
+      const data = JSON.parse(readFileSync(path, "utf8"));
+      writeFileSync(path, JSON.stringify({ ...data, ...fields }));
+    }
 
     function writeInfo({
       binary = "farfold",
@@ -42,10 +86,12 @@ describe.skipIf(process.platform !== "darwin")(
 
     beforeAll(() => {
       bundle = mkdtempSync(join(tmpdir(), "farfold-delivery-identity-"));
+      checkout = join(bundle, "checkout");
       info = join(bundle, "Contents", "Info.plist");
       resource = join(bundle, "Contents", "Resources", "release-manifest.json");
       executable = join(bundle, "arm64-probe");
       mkdirSync(join(bundle, "Contents", "Resources"), { recursive: true });
+      writeQoderFixture(checkout, join(bundle, "Contents", "Resources"));
       execFileSync(
         "/usr/bin/xcrun",
         ["clang", "-arch", "arm64", "-c", "-x", "c", "-", "-o", executable],
@@ -60,10 +106,12 @@ describe.skipIf(process.platform !== "darwin")(
     it("reads the marketing version and source resource from the package", () => {
       writeInfo();
       writeFileSync(resource, manifest);
-      expect(
-        verifyPackagedIdentity(bundle, executable, versions, manifest),
-      ).toEqual({
+      expect(verify()).toEqual({
         bundleVersion: "0.1.7",
+        qoderHistorySdkVersion: "1.0.61",
+        qoderHistoryEntrySha256: createHash("sha256")
+          .update(sdkEntry)
+          .digest("hex"),
         releaseManifestSha256: createHash("sha256")
           .update(manifest)
           .digest("hex"),
@@ -76,17 +124,99 @@ describe.skipIf(process.platform !== "darwin")(
       [{ build: "43" }, /build version differs/],
     ])("rejects a conflicting Info.plist value %j", (change, message) => {
       writeInfo(change);
-      expect(() =>
-        verifyPackagedIdentity(bundle, executable, versions, manifest),
-      ).toThrow(message);
+      expect(() => verify()).toThrow(message);
+    });
+
+    it.each([
+      [
+        "missing SDK",
+        (pkg) => rmSync(pkg, { recursive: true }),
+        /qoder-agent-sdk/,
+      ],
+      [
+        "wrong version",
+        (pkg) => changeDeclaration(pkg, { version: "0.0.0" }),
+        /qoder-agent-sdk/,
+      ],
+      [
+        "wrong package and staging version",
+        (pkg) => {
+          for (const dir of [
+            pkg,
+            join(checkout, "src-tauri", "resources", sdkPath),
+          ]) {
+            changeDeclaration(dir, { version: "0.0.0" });
+          }
+        },
+        /version/,
+      ],
+      [
+        "unusable public declaration in package and staging",
+        (pkg) => {
+          for (const dir of [
+            pkg,
+            join(checkout, "src-tauri", "resources", sdkPath),
+          ]) {
+            changeDeclaration(dir, { exports: {} });
+          }
+        },
+        /public entry/,
+      ],
+      [
+        "missing public entry",
+        (pkg) => rmSync(join(pkg, "dist", "index.js")),
+        /index\.js/,
+      ],
+      [
+        "different public entry",
+        (pkg) => writeFileSync(join(pkg, "dist", "index.js"), "export {};"),
+        /index\.js/,
+      ],
+      [
+        "linked public entry",
+        (pkg) => {
+          const path = join(pkg, "dist", "index.js");
+          rmSync(path);
+          symlinkSync(
+            join(
+              checkout,
+              "src-tauri",
+              "resources",
+              sdkPath,
+              "dist",
+              "index.js",
+            ),
+            path,
+          );
+        },
+        /index\.js/,
+      ],
+      [
+        "missing direct dependency",
+        (pkg) => rmSync(join(pkg, "..", "..", "zod", "package.json")),
+        /zod/,
+      ],
+    ])("rejects a package with %s", (_reason, change, message) => {
+      writeInfo();
+      writeFileSync(resource, manifest);
+      const resources = join(bundle, "Contents", "Resources");
+      const sdk = join(resources, sdkPath);
+      try {
+        change(sdk);
+        expect(() => verify()).toThrow(message);
+      } finally {
+        rmSync(join(resources, "qoder-history-sdk"), {
+          recursive: true,
+          force: true,
+        });
+        writeQoderFixture(checkout, resources);
+      }
     });
 
     it("rejects changed manifest bytes even though the version still agrees", () => {
       writeInfo();
       writeFileSync(resource, Buffer.from('{"version":"0.1.7"} '));
-      expect(() =>
-        verifyPackagedIdentity(bundle, executable, versions, manifest),
-      ).toThrow(/manifest differs/);
+      expect(() => verify()).toThrow(/manifest differs/);
     });
   },
 );
@@ -118,6 +248,7 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
         inputResources,
       ])
         mkdirSync(directory, { recursive: true });
+      writeQoderFixture(checkout, resources);
       const manifest = '{"version":"0.1.7"}\n';
       writeFileSync(join(resources, "release-manifest.json"), manifest);
       writeFileSync(join(inputResources, "release-manifest.json"), manifest);
@@ -162,7 +293,7 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
           { cwd: checkout, encoding: "utf8" },
         ).trim();
       runGit("init", "-q");
-      runGit("add", "src-tauri");
+      runGit("add", "src-tauri", "scripts");
       runGit("commit", "-qm", "Add isolated recorder sources");
       // Only the build-command boundary is controlled. The CLI reads the
       // checkout, calls macOS package tools and writes the real JSON output.
@@ -200,6 +331,10 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
         sourceCommit: runGit("rev-parse", "HEAD"),
         sourceTree: runGit("rev-parse", "HEAD^{tree}"),
         bundleVersion: "0.1.7",
+        qoderHistorySdkVersion: "1.0.61",
+        qoderHistoryEntrySha256: createHash("sha256")
+          .update(sdkEntry)
+          .digest("hex"),
         releaseManifestSha256: createHash("sha256")
           .update(manifest)
           .digest("hex"),
