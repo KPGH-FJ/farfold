@@ -1,6 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
 const mock = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mock.invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mock.invoke,
+  Channel: class {},
+}));
 beforeEach(() => {
   vi.resetModules();
   mock.invoke.mockReset();
@@ -546,4 +549,103 @@ it("loads an old unsent value without activity without writing, then preserves i
   expect(restored.fileFeedbackDrafts.read("a", "/notes.md").text).toBe(
     "shorten",
   );
+});
+
+it.each([
+  ["deleting the last character", "original", ""],
+  ["removing the last attachment", "", ""],
+  ["leaving whitespace", "original", "  "],
+])(
+  "keeps an unconfirmed send after %s and a cold restart",
+  async (_, initial, remaining) => {
+    const key = "agent:/work:original";
+    const editor = `session:${key}`;
+    let savedValue: unknown = null;
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "settings_get") return savedValue;
+      if (command === "settings_set") savedValue = structuredClone(args.value);
+      return null;
+    });
+    const live = await import("./drafts");
+    const { beginComposerPendingSend } =
+      await import("../components/composer_pending_send");
+    await live.draftPersistence.load();
+    live.composerDrafts.update(editor, () => ({
+      text: initial,
+      attachments: initial
+        ? []
+        : [
+            {
+              id: "f",
+              kind: "file",
+              name: "notes.md",
+              uri: "file:///notes.md",
+            },
+          ],
+    }));
+    beginComposerPendingSend(editor);
+    await live.draftPersistence.flush();
+    live.composerDrafts.update(editor, (draft) => ({
+      ...draft,
+      text: remaining,
+      attachments: [],
+    }));
+    await live.draftPersistence.flush();
+
+    vi.resetModules();
+    mock.invoke.mockClear();
+    const restored = await import("./drafts");
+    const { archiveBlockReason } = await import("./archive_admission");
+    await restored.draftPersistence.load();
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { Composer } = await import("../components/Composer");
+    const { freshThreadState } = await import("./session_projection");
+    const thread = freshThreadState(key, "agent", "/work", "original");
+    thread.identity = "established";
+    const markup = renderToStaticMarkup(
+      createElement(Composer, {
+        thread,
+        imageEnabled: false,
+        onGoSettings: () => {},
+      }),
+    );
+    const { DRAFT_STRINGS } = await import("./draft_storage");
+    expect(markup).toContain(DRAFT_STRINGS.uncertain);
+    expect(restored.composerDrafts.read(editor)).toMatchObject({
+      text: remaining,
+      attachments: [],
+      sendPending: true,
+    });
+    expect(restored.unsentConversationKeys()).toEqual([key]);
+    expect(archiveBlockReason(key, undefined, () => false)).toBe("unsent");
+    expect(mock.invoke.mock.calls.map(([name]) => name)).toEqual([
+      "settings_get",
+      "host_performance_origin",
+    ]);
+  },
+);
+
+it("releases an empty editor when its original send receives a result", async () => {
+  mock.invoke.mockResolvedValue(null);
+  const d = await import("./drafts");
+  const { beginComposerPendingSend } =
+    await import("../components/composer_pending_send");
+  await d.draftPersistence.load();
+  const key = "agent:/work:original";
+  const editor = `session:${key}`;
+  d.composerDrafts.update(editor, () => ({
+    text: "original",
+    attachments: [],
+  }));
+  const release = beginComposerPendingSend(editor);
+  d.composerDrafts.update(editor, (draft) => ({ ...draft, text: "" }));
+  expect(d.hasUnsentWork(key)).toBe(true);
+  expect(release()).toBe(true);
+  expect(d.unsentConversationKeys()).toEqual([]);
+  await d.draftPersistence.flush();
+  const written = mock.invoke.mock.calls
+    .filter(([name]) => name === "settings_set")
+    .at(-1)?.[1].value;
+  expect(written.composers).not.toHaveProperty(editor);
 });
