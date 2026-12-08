@@ -8,7 +8,7 @@ import {
   type ReportedArtifactFile,
   type ReportedArtifactOrigin,
 } from "../runtime/reported_artifacts";
-import type { VerifiedFile } from "../runtime/file_delivery";
+import type { OpenFilePreview, VerifiedFile } from "../runtime/file_delivery";
 import type { AttachmentPdfPreviewTarget } from "../runtime/attachment_search_source";
 import type { FileFeedbackDestination } from "../runtime/drafts";
 import type { PreviewReadingPositionRef } from "../runtime/preview_reading_position";
@@ -105,6 +105,7 @@ export interface OpenedFileRequest {
   cwd: string;
   path: string;
   expectedFile?: VerifiedFile;
+  selectedFile?: VerifiedFile;
   selection: number;
   pdfSearchTarget?: AttachmentPdfPreviewTarget;
 }
@@ -220,7 +221,7 @@ export function ArtifactPane({
     setOpenedFile({ ...fileRequest, cwd: thread.cwd, scope: roundId });
     chooseContent("files");
   }, [fileRequest, thread.key]);
-  const openFile = (path: string, expectedFile?: VerifiedFile) => {
+  const openFile: OpenFilePreview = (path, source) => {
     if (!ownsContent()) return;
     retirePicker();
     setOpenedFile({
@@ -228,7 +229,7 @@ export function ArtifactPane({
       cwd: thread.cwd,
       scope: roundId,
       path,
-      expectedFile,
+      ...source,
       selection: --fileSelection.current,
     });
     chooseContent("files");
@@ -669,7 +670,7 @@ export function ArtifactPane({
           active={active && open && !showingBrowser}
           isCurrent={ownsPicker}
           onOpenFile={(file) => {
-            if (ownsPicker()) openFile(file.resolvedPath);
+            if (ownsPicker()) openFile(file.path, { selectedFile: file });
           }}
         />
       </div>
@@ -697,6 +698,7 @@ export function ArtifactPane({
             key={`${currentFile.taskKey}:${currentFile.selection}`}
             path={currentFile.path}
             expectedFile={currentFile.expectedFile}
+            selectedFile={currentFile.selectedFile}
             threadKey={thread.key}
             workingDirectory={thread.cwd}
             readingPosition={readingPosition}
