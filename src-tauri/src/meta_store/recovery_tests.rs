@@ -17,6 +17,82 @@ fn saved_agent() -> AgentRow {
 }
 
 #[test]
+fn startup_rejects_incompatible_schema_without_rewriting_the_database() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("meta.sqlite3");
+    {
+        let fixture = Connection::open(&path).unwrap();
+        fixture.execute_batch(schema::SCHEMA).unwrap();
+        fixture
+            .execute_batch(
+                "ALTER TABLE sessions DROP COLUMN config_options;
+                 INSERT INTO settings VALUES ('draft.fixture', 'keep this draft');",
+            )
+            .unwrap();
+        let integrity: String = fixture
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+    }
+    let original = std::fs::read(&path).unwrap();
+    let failure = MetaStore::open(&path)
+        .err()
+        .expect("an unreadable session table must prevent startup");
+    assert!(failure.starts_with("FARFOLD_STORAGE:unsupported:"));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn startup_adds_missing_tombstone_table_to_the_original_metadata_schema() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("meta.sqlite3");
+    {
+        let fixture = Connection::open(&path).unwrap();
+        fixture.execute_batch(schema::SCHEMA).unwrap();
+        fixture
+            .execute_batch(
+                "DROP TABLE dismissed_sessions;
+                 INSERT INTO settings VALUES ('fixture.original', '\"preserve\"');",
+            )
+            .unwrap();
+    }
+
+    let store = MetaStore::open(&path).unwrap();
+    let original = store.get_setting("fixture.original").unwrap();
+    assert_eq!(original, Some(serde_json::json!("preserve")));
+    let tombstone_count: i64 = store
+        .lock()
+        .unwrap()
+        .query_row("SELECT count(*) FROM dismissed_sessions", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(tombstone_count, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_accepts_an_aliased_directory_but_rejects_a_linked_database() {
+    let fixture = tempfile::tempdir().unwrap();
+    let directory = fixture.path().join("data");
+    let alias = fixture.path().join("directory-alias");
+    std::fs::create_dir(&directory).unwrap();
+    std::os::unix::fs::symlink(&directory, &alias).unwrap();
+    let actual = directory.join("meta.sqlite3");
+    let first = MetaStore::open(&alias.join("meta.sqlite3")).unwrap();
+    first.set_setting("fixture", &json!(true)).unwrap();
+    drop(first);
+    let reopened = MetaStore::open(&alias.join("meta.sqlite3")).unwrap();
+    assert_eq!(reopened.get_setting("fixture").unwrap(), Some(json!(true)));
+    drop(reopened);
+
+    let before = std::fs::read(&actual).unwrap();
+    std::os::unix::fs::symlink(&actual, directory.join("linked.sqlite3")).unwrap();
+    assert!(MetaStore::open(&alias.join("linked.sqlite3")).is_err());
+    assert_eq!(std::fs::read(&actual).unwrap(), before);
+}
+
+#[test]
 fn invalid_launch_settings_never_become_default_arguments_or_environment() {
     let directory = tempfile::tempdir().unwrap();
     let store = MetaStore::open(&directory.path().join("meta.sqlite3")).unwrap();
