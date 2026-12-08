@@ -597,6 +597,41 @@ it("coalesces streamed revisions and DOM mutations into one pending frame", () =
   expect(frames.size).toBe(0);
 });
 
+it("updates only the current highlight on navigation and refreshes every highlight when text changes", () => {
+  const fixture = transcript();
+  fixture.text.data = "正文、正文";
+  const highlights = mockHighlights();
+  const read = () =>
+    ConversationFind({ host: fixture.host, revision: 1, onClose: vi.fn() });
+  const input = render(read).find((node) => node.type === "input")!;
+  (input.props.onChange as (event: unknown) => void)({
+    target: { value: "正文" },
+  });
+  const view = render(read);
+  const all = highlights.get("conversation-find")!;
+  expect(all.ranges).toHaveLength(2);
+  expect(highlights.get("conversation-find-current")!.ranges).toEqual([
+    all.ranges[0],
+  ]);
+  (
+    view.find((node) => node.props["aria-label"] === R.findNext)!.props
+      .onClick as () => void
+  )();
+  render(read);
+  expect(highlights.get("conversation-find")).toBe(all);
+  expect(highlights.get("conversation-find-current")!.ranges).toEqual([
+    all.ranges[1],
+  ]);
+
+  fixture.text.data += "、正文";
+  fixture.mutate(false);
+  const refreshed = render(read);
+  expect(highlights.get("conversation-find")!.ranges).toHaveLength(3);
+  expect(
+    refreshed.find((node) => node.props.role === "status")!.props.children,
+  ).toBe(R.findPosition(2, 3));
+});
+
 it("adds highlights incrementally instead of passing every match as an argument", () => {
   const fixture = transcript();
   const highlights = mockHighlights();
