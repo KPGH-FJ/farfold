@@ -25,6 +25,8 @@ export const FILE_DELIVERY_STRINGS = {
   save: "另存为…",
   saveTitle: "另存已核实的文件",
   snapshot: "导出修改后文本…",
+  snapshotDestinationFailed: "未能选择文本快照的保存位置，请重新选择。",
+  snapshotUnconfirmed: "尚未确认文本快照是否保存，请先检查所选位置。",
   snapshotTitle: "导出修改后文本快照",
   snapshotNote: "只导出这一步的修改后文本，不代表取得了完整原文件。",
   snapshotName: "文稿快照.txt",
