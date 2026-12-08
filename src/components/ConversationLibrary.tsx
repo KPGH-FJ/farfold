@@ -53,6 +53,7 @@ import { STRINGS } from "../runtime/strings";
 import { settledRoundResults } from "../runtime/round_result";
 import { maintenanceLabel } from "../runtime/compaction_strings";
 import { hasReadableMessages } from "../runtime/message_attachments";
+import { LibraryIndexSaveNotices } from "./AcceptedSessionIndexNotice";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
 import { AgentLogo } from "./AgentLogo";
@@ -148,9 +149,11 @@ export function ConversationLibrary({
   header,
   onSelectLoaded,
   onSelectAttachment,
+  onShowLoaded,
   agentOwners,
 }: {
   active?: boolean;
+  onShowLoaded?: (key: string, current: () => boolean) => void;
   agentOwners?: ReadonlyMap<string, object>;
   agents: AgentCardModel[];
   filter: LibraryFilter;
@@ -588,6 +591,15 @@ export function ConversationLibrary({
             </button>
           </div>
         </div>
+        {active &&
+          tab === "all" &&
+          !selection.agent &&
+          !selection.group &&
+          !selection.favorites &&
+          !query.trim() &&
+          searchScope === "metadata" && (
+            <LibraryIndexSaveNotices onShowLoaded={onShowLoaded} />
+          )}
         <p className="library-search-boundary">
           {searchScope === "attachments"
             ? ATTACHMENT_SEARCH.boundary

@@ -214,3 +214,51 @@ it.each(["unknown", "lost"] as const)(
     ).toHaveLength(1);
   },
 );
+
+it("offers the original loaded conversation and retries only the selected unsaved index entry", async () => {
+  const h = await openDraft();
+  const { thread, threads, acceptedSessionIndex: saved } = h;
+  await threads.send(thread.key, [{ type: "text", text: "First message" }]);
+  h.finish();
+  const other = {
+    ...thread,
+    key: "another-conversation",
+    nativeSessionId: "other",
+  };
+  saved.save(other, async () => {});
+  await vi.waitFor(() => expect(saved.failures()).toHaveLength(2));
+  const original = saved
+    .failures()
+    .find((target) => target.key === thread.key)!;
+  expect(saved.ownsView(original, thread)).toBe(true);
+  expect(saved.ownsView(original, { ...thread })).toBe(false);
+  expect(saved.ownsView(original, undefined)).toBe(false);
+  thread.connectionLost = true;
+  expect(saved.ownsView(original, thread)).toBe(false);
+  thread.connectionLost = false;
+  const previous = thread.connectionId;
+  thread.connectionId = "replacement";
+  expect(saved.ownsView(original, thread)).toBe(false);
+  thread.connectionId = previous;
+  h.restoreWrites();
+  const offset = ipc.invoke.mock.calls.length;
+  await Promise.all([saved.retry(thread.key), saved.retry(thread.key)]);
+  expect(
+    ipc.invoke.mock.calls
+      .slice(offset)
+      .filter(([cmd]) => cmd === "session_touch"),
+  ).toEqual([
+    [
+      "session_touch",
+      expect.objectContaining({ sessionId: thread.nativeSessionId }),
+    ],
+  ]);
+  expect(saved.failures().map((target) => target.key)).toEqual([other.key]);
+  expect(saved.ownsView(original, thread)).toBe(false);
+  expect(
+    ipc.invoke.mock.calls.filter(([cmd]) => cmd === "session_open"),
+  ).toHaveLength(1);
+  expect(
+    ipc.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+  ).toHaveLength(1);
+});

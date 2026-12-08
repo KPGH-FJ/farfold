@@ -3,6 +3,8 @@ import {
   acceptedSessionIndex,
   SESSION_INDEX_SAVE,
 } from "../runtime/accepted_session_index";
+import { STRINGS } from "../runtime/strings";
+import { threads } from "../runtime/sessions";
 import { ErrorNotice } from "./ErrorNotice";
 
 export function AcceptedSessionIndexNotice({
@@ -17,8 +19,25 @@ export function AcceptedSessionIndexNotice({
     read,
   );
   if (!visible) return null;
+  return <SaveNotice sessionKey={sessionKey} />;
+}
+
+function SaveNotice({
+  sessionKey,
+  title,
+  onShow,
+}: {
+  sessionKey: string;
+  title?: string;
+  onShow?: () => void;
+}) {
   return (
-    <ErrorNotice message={SESSION_INDEX_SAVE.failed}>
+    <ErrorNotice title={title} message={SESSION_INDEX_SAVE.failed}>
+      {onShow && (
+        <button type="button" className="btn btn-ghost" onClick={onShow}>
+          {SESSION_INDEX_SAVE.showOriginal}
+        </button>
+      )}
       <button
         type="button"
         className="btn btn-ghost"
@@ -30,4 +49,35 @@ export function AcceptedSessionIndexNotice({
       </button>
     </ErrorNotice>
   );
+}
+
+/** A failed local save is reachable from the library without inventing a saved row. */
+export function LibraryIndexSaveNotices({
+  onShowLoaded,
+}: {
+  onShowLoaded?: (key: string, current: () => boolean) => void;
+}) {
+  const failures = useSyncExternalStore(
+    acceptedSessionIndex.subscribe,
+    acceptedSessionIndex.failures,
+    acceptedSessionIndex.failures,
+  );
+  return failures.map((target) => {
+    const current = () =>
+      acceptedSessionIndex.ownsView(target, threads.thread(target.key));
+    return (
+      <SaveNotice
+        key={target.key}
+        sessionKey={target.key}
+        title={target.title || STRINGS.sessions.newSession}
+        onShow={
+          onShowLoaded && current()
+            ? () => {
+                if (current()) onShowLoaded(target.key, current);
+              }
+            : undefined
+        }
+      />
+    );
+  });
 }

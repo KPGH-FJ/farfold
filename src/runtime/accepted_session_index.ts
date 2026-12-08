@@ -4,14 +4,16 @@ import type { IndexRow, ThreadState } from "./session_types";
 export const SESSION_INDEX_SAVE = {
   failed: "消息已发出，尚未确认这段对话已保存到列表。请在关闭应用前重试保存。",
   retry: "重试保存对话",
+  showOriginal: "查看原对话",
 } as const;
 
 type Target = Pick<
   ThreadState,
-  "key" | "agentId" | "cwd" | "nativeSessionId" | "title"
+  "key" | "agentId" | "cwd" | "nativeSessionId" | "title" | "connectionId"
 >;
 type Entry = {
   target: Target;
+  original: WeakSet<Target>;
   refresh: () => Promise<unknown>;
   failed: boolean;
   saving?: Promise<void>;
@@ -21,7 +23,17 @@ type Entry = {
 // The original Agent request and its contents are never part of a retry.
 const pending = new Map<string, Entry>();
 const listeners = new Set<() => void>();
+let failures: readonly Target[] = [];
 function publish() {
+  const next = [...pending.values()]
+    .filter((entry) => entry.failed)
+    .map((entry) => entry.target);
+  if (
+    next.length === failures.length &&
+    next.every((target, index) => target === failures[index])
+  )
+    return;
+  failures = next;
   for (const listener of listeners) listener();
 }
 
@@ -78,13 +90,32 @@ export const acceptedSessionIndex = {
       listeners.delete(fn);
     };
   },
+  failures: () => failures,
+  ownsView(target: Target, thread: ThreadState | undefined) {
+    const entry = pending.get(target.key);
+    return (
+      entry?.target === target &&
+      !!thread &&
+      entry.original.has(thread) &&
+      !thread.connectionLost &&
+      !thread.reconnecting &&
+      !thread.unrecoverable &&
+      !!target.connectionId &&
+      thread.key === target.key &&
+      thread.agentId === target.agentId &&
+      thread.cwd === target.cwd &&
+      thread.nativeSessionId === target.nativeSessionId &&
+      thread.connectionId === target.connectionId
+    );
+  },
   failed: (key: string) => pending.get(key)?.failed === true,
   hasPending: () => pending.size > 0,
   save(state: Target, refresh: Entry["refresh"]) {
     if (pending.has(state.key)) return;
-    const { key, agentId, cwd, nativeSessionId, title } = state;
+    const { key, agentId, cwd, nativeSessionId, title, connectionId } = state;
     const entry: Entry = {
-      target: { key, agentId, cwd, nativeSessionId, title },
+      target: { key, agentId, cwd, nativeSessionId, title, connectionId },
+      original: new WeakSet([state]),
       refresh,
       failed: false,
     };
