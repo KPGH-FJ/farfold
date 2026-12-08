@@ -458,6 +458,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 ### P33
 
+12 月 9 日源码候选在「带入已有对话」新增本机按标识查找。选择 Agent 后可直接定位已加入的原对话并核对原文件夹。重复标识、原文件夹缺失及打开前身份变化会阻止打开。未命中时保留所填标识并提示原文件夹的查找入口。组件回归覆盖未选目录、无匹配、跨 Agent 同标识、重复及再次核对。此候选尚无正式应用实测。 [入口回归](../src/components/ImportConversations.tool-media.test.tsx) · [操作回归](../src/components/KnownHistoryImport.lifetime.test.tsx)
+
 2026-11-20 CodeBuddy 正式原目录 2.184.0，按原 Hy4 / On 同一原对话热重连和冷开，两次均未自动派发。两条待发顺序、原选择及独立草稿保持。冷开只点一次继续，两条依序每条一次并实际完成，原工作未重跑，保留原工具结果未知。 [正式复验](evidence/2026-11-20-cycle12-codebuddy-disconnect-queue/README.md)
 
 2026-11-20 正式 `72e971df5` 从「带入已有对话」指定 Kilo 原样本目录，官方和本机目录一致，准确显示原记录已加入且不能重复加入。独立空目录对照无记录。两次只查列表，未尝试加载原正文或加入。 [正式目录查找](evidence/2026-11-20-cycle12-amp-kilo-entry-followup/README.md#kilo-按工作目录找到已加入的原会话)
