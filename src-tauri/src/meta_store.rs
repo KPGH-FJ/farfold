@@ -16,6 +16,8 @@ mod archive;
 pub(crate) mod codex_app_server;
 mod custom_agent;
 mod fork;
+mod history_association;
+pub(crate) use history_association::saved_history_row;
 mod initial_config;
 pub(crate) use initial_config::InitialConfigError;
 pub(crate) mod mcp_pending;
@@ -415,13 +417,18 @@ impl MetaStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "未能加入对话，请重试")?;
-        let existing = transaction.query_row(
-            "SELECT id, agent_id, cwd, native_session_id, title, config_options, pinned, archived, created_at, updated_at
-             FROM sessions WHERE agent_id = ?1 AND native_session_id = ?2 ORDER BY created_at LIMIT 1",
-            params![agent_id, native_session_id], row_to_session,
-        ).optional().map_err(|_| "无法核对已有对话，请重试")?;
-        let row = match existing {
-            Some(existing) => existing,
+        let existing = {
+            let mut statement = transaction.prepare(
+                "SELECT id, agent_id, cwd, native_session_id, title, config_options, pinned, archived, created_at, updated_at
+                 FROM sessions WHERE agent_id = ?1 AND native_session_id = ?2",
+            ).map_err(|_| "无法核对已有对话，请重试")?;
+            statement
+                .query_map(params![agent_id, native_session_id], row_to_session)
+                .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+                .map_err(|_| "无法核对已有对话，请重试")?
+        };
+        let row = match saved_history_row(&existing, agent_id, native_session_id, cwd)? {
+            Some(existing) => existing.clone(),
             None => {
                 let now = now_millis();
                 let row = SessionRow {
