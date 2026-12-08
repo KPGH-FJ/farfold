@@ -957,6 +957,8 @@ it.each(["duplicate", "different source", "retry after failure"] as const)(
         await (restoreButton().props.onClick as () => Promise<void>)();
         await settle();
         expect(restore.mock.calls).toEqual([[savedKey], [savedKey]]);
+        render();
+        expect(props.onPreparedKey).toHaveBeenLastCalledWith("prepared");
         expect(composerDrafts.read("new").text).toBe(saved.text);
         expect(composerDrafts.preserved()).not.toContainEqual([
           savedKey,

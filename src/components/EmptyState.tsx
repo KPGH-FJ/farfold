@@ -1229,7 +1229,15 @@ export function EmptyState({
             pendingInquiryAbort.current?.abort();
             locationOwner.current.retire();
             selectionEpoch.current++;
+            const originalInput = composerDrafts.read("new");
+            const originalChoice = JSON.stringify(newConversationChoice);
             if (!(await onRestoreDraft(key)) || !mounted.current) return;
+            // Retrying only the previous save does not replace the editor.
+            if (
+              composerDrafts.read("new") === originalInput &&
+              JSON.stringify(newConversationChoice) === originalChoice
+            )
+              return;
             const restored = newConversationChoice;
             setFolder(restored.cwd);
             setAgentId(restored.agentId);
