@@ -383,6 +383,63 @@ it.each(["manual", "automatic", "pagination", "busy pagination"])(
   },
 );
 
+it("keeps large-file content withdrawn when a concurrent manual refresh remains pending", async () => {
+  vi.useFakeTimers();
+  const file = { ...receipt, size: 2 * 1024 * 1024 };
+  const previous = "Previous disk fragment";
+  const automatic = deferred<unknown>();
+  const manual = deferred<unknown>();
+  h.inspectLink.mockResolvedValue(file);
+  h.readBlock.mockResolvedValue({ file: { ...file }, text: previous });
+  h.checkRevision
+    .mockReturnValueOnce(automatic.promise)
+    .mockReturnValueOnce(manual.promise);
+  await ready();
+  expect(render().html).toContain(previous);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "hint");
+
+  click(S.refresh);
+  expect(h.checkRevision).toHaveBeenNthCalledWith(2, file, "content");
+  automatic.reject({ code: "missing" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render().html).toContain(S.withdrawn.missing);
+  expect(render().html).not.toContain(previous);
+
+  manual.reject({ code: "pending" });
+  await vi.advanceTimersByTimeAsync(0);
+  const result = render().html;
+  expect(result).toContain(S.withdrawn.missing);
+  expect(result).not.toContain(previous);
+  expect(button(S.open)).toBeUndefined();
+  expect(button(T.save)).toBeUndefined();
+  expect(button(S.feedback)).toBeUndefined();
+});
+
+it("withdraws the large-file preview if its manual recheck reports removal while hidden", async () => {
+  vi.useFakeTimers();
+  const file = { ...receipt, size: 2 * 1024 * 1024 };
+  const previous = "Previous disk fragment";
+  const manual = deferred<unknown>();
+  h.inspectLink.mockResolvedValue(file);
+  h.readBlock.mockResolvedValue({ file: { ...file }, text: previous });
+  h.checkRevision.mockReturnValueOnce(manual.promise);
+  await ready();
+  expect(render().html).toContain(previous);
+
+  click(S.refresh);
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
+  render({ ...props, active: false });
+  render();
+  manual.reject({ code: "missing" });
+  await vi.advanceTimersByTimeAsync(0);
+  const result = render({ ...props, active: true }).html;
+  expect(result).toContain(S.withdrawn.missing);
+  expect(result).not.toContain(previous);
+  expect(button(S.open)).toBeUndefined();
+  expect(button(T.save)).toBeUndefined();
+});
+
 // Independent P20 review: exercise the actual parent and monitor during the
 // second asynchronous read, after checkRevision has already found a new file.
 it.each(["success", "failure", "pending"])(

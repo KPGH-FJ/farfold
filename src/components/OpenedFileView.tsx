@@ -462,8 +462,9 @@ export function OpenedFileView({
     const textReceipt =
       previous.identity === identity
         ? (previous.withdrawnFile ??
-          previous.block?.file ??
-          (previous.text !== undefined ? previous.file : undefined))
+          (previous.block || previous.text !== undefined
+            ? previous.file
+            : undefined))
         : undefined;
     const oldVisual = preserve ? previous.visual : undefined;
     const oldDocument =
@@ -706,7 +707,7 @@ export function OpenedFileView({
           latestBlockStatus.current = status;
           setBlockStatus(status);
         }
-        setView(
+        const failedView: View =
           preserve || (textReceipt && (readWait || code === "tooLarge"))
             ? {
                 ...previous,
@@ -754,7 +755,15 @@ export function OpenedFileView({
                   phase: "failed",
                   withdrawnFile: textReceipt,
                   note: openFailureNotice(error),
-                },
+                };
+        // An earlier check may have withdrawn this snapshot while the read ran.
+        setView((latest) =>
+          textReceipt &&
+          latest.identity === identity &&
+          latest.phase === "failed" &&
+          latest.withdrawnFile === textReceipt
+            ? latest
+            : failedView,
         );
       }
       if (preserve && valid && readWait) throw { code: readWait };
