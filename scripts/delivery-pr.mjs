@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,120 @@ function gh(...args) {
   return JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
 }
 
+function readPullRequest(number) {
+  return gh(
+    "pr",
+    "view",
+    number,
+    "--json",
+    "url,state,isDraft,baseRefName,baseRefOid,headRefOid,potentialMergeCommit,mergeable,reviewDecision,createdAt",
+  );
+}
+
+function git(...args) {
+  return execFileSync("git", ["--no-replace-objects", ...args]);
+}
+
+function hasCommit(oid) {
+  const result = spawnSync(
+    "git",
+    ["--no-replace-objects", "cat-file", "-e", `${oid}^{commit}`],
+    { stdio: "ignore" },
+  );
+  if (result.error) throw result.error;
+  return result.status === 0;
+}
+
+function readChangedPaths(pr, base, head, preview) {
+  const merge = preview.sha;
+  const missing = [base, merge].filter((oid) => !hasCommit(oid));
+  if (missing.length) {
+    const repository = new URL(pr.url);
+    const pullPath = /^\/([\w.-]+)\/([\w.-]+)\/pull\/[1-9]\d*$/;
+    assert.ok(
+      repository.protocol === "https:" &&
+        !repository.username &&
+        !repository.password &&
+        pullPath.test(repository.pathname),
+      "GitHub did not identify a repository for the exact delivery commits.",
+    );
+    repository.pathname = repository.pathname.replace(pullPath, "/$1/$2.git");
+    repository.search = "";
+    repository.hash = "";
+    try {
+      git(
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-auto-maintenance",
+        "--no-recurse-submodules",
+        "--refmap=",
+        "--",
+        repository.href,
+        ...missing,
+      );
+    } catch (error) {
+      throw new Error("Could not fetch the exact delivery commits.", {
+        cause: error,
+      });
+    }
+    assert.ok(
+      missing.every(hasCommit),
+      "Could not fetch the exact delivery commits.",
+    );
+  }
+  const [header] = git("cat-file", "commit", merge)
+    .toString("utf8")
+    .split("\n\n", 1);
+  const identity = header
+    .split("\n")
+    .filter((line) => line.startsWith("tree ") || line.startsWith("parent "));
+  assert.deepEqual(
+    identity,
+    [`tree ${preview.tree.sha}`, `parent ${base}`, `parent ${head}`],
+    "Local merge object differs from the GitHub merge preview.",
+  );
+
+  const directory = mkdtempSync(join(tmpdir(), "farfold-delivery-scope-"));
+  try {
+    const file = join(directory, "paths");
+    // With rename detection off, both sides of a move stay in scope.
+    git(
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-relative",
+      "--no-renames",
+      "--ignore-submodules=none",
+      "--name-status",
+      "-z",
+      `--output=${file}`,
+      base,
+      merge,
+      "--",
+    );
+    const records = new TextDecoder("utf-8", { fatal: true })
+      .decode(readFileSync(file))
+      .split("\0");
+    assert.ok(
+      records.pop() === "" && records.length > 0 && records.length % 2 === 0,
+      "Git did not provide the complete delivery scope.",
+    );
+    const paths = [];
+    for (let index = 0; index < records.length; index += 2) {
+      assert.ok(
+        /^[ADMT]$/.test(records[index]),
+        "Git reported an unexpected change in the delivery scope.",
+      );
+      paths.push(records[index + 1]);
+    }
+    return paths;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 async function main([number, recordPath, ...extra]) {
   assert.ok(
     /^[1-9]\d*$/.test(number ?? "") && recordPath && !extra.length,
@@ -26,13 +140,7 @@ async function main([number, recordPath, ...extra]) {
     sha.test(base ?? "") && sha.test(head ?? ""),
     "A delivery record needs full base and head SHAs.",
   );
-  const pr = gh(
-    "pr",
-    "view",
-    number,
-    "--json",
-    "url,state,isDraft,baseRefName,baseRefOid,headRefOid,potentialMergeCommit,mergeable,reviewDecision,createdAt",
-  );
+  const pr = readPullRequest(number);
   assert.ok(
     pr.state === "OPEN" && !pr.isDraft && pr.baseRefName === "main",
     "Expected an open, ready PR targeting main.",
@@ -50,47 +158,26 @@ async function main([number, recordPath, ...extra]) {
     sha.test(merge ?? ""),
     "GitHub has not published a candidate merge commit.",
   );
-  const integration = gh("api", `repos/{owner}/{repo}/commits/${merge}`);
+  const integration = gh("api", `repos/{owner}/{repo}/git/commits/${merge}`);
   assert.deepEqual(
-    integration.parents.map(({ sha }) => sha),
-    [base, head],
+    [integration.sha, ...integration.parents.map(({ sha }) => sha)],
+    [merge, base, head],
     "GitHub tested merge parents differ from the reviewed base and head.",
   );
-  const comparison = gh(
-    "api",
-    `repos/{owner}/{repo}/compare/${base}...${merge}`,
-  );
-  const { files } = comparison;
-  // GitHub truncates compare file lists at 300. Refuse ambiguous scope rather
-  // than silently omitting the applicable evidence requirements.
   assert.ok(
-    comparison.base_commit?.sha === base &&
-      comparison.merge_base_commit?.sha === base &&
-      Array.isArray(files) &&
-      files.length > 0 &&
-      files.length < 300,
-    "Could not determine the complete candidate scope from GitHub.",
+    sha.test(integration.tree?.sha ?? ""),
+    "GitHub did not return the tree of the tested merge preview.",
   );
-  const paths = files.flatMap(
-    ({ filename, previous_filename: previous, status }) => {
-      assert.ok(
-        typeof filename === "string" &&
-          filename.length > 0 &&
-          (!["renamed", "copied"].includes(status) ||
-            (typeof previous === "string" && previous.length > 0)),
-        "GitHub change did not include all required file paths.",
-      );
-      return previous ? [filename, previous] : [filename];
-    },
+  const scope = classifyDeliveryPaths(
+    readChangedPaths(pr, base, head, integration),
   );
-  const scope = classifyDeliveryPaths(paths);
   const receipts = record.installed?.receipts;
   const sourceTrees =
     scope.product ||
     (Array.isArray(receipts) && receipts.some((entry) => entry?.build))
       ? {
-          [merge]: integration.commit?.tree?.sha,
-          [head]: gh("api", `repos/{owner}/{repo}/commits/${head}`).commit?.tree
+          [merge]: integration.tree?.sha,
+          [head]: gh("api", `repos/{owner}/{repo}/git/commits/${head}`).tree
             ?.sha,
         }
       : {};
@@ -170,6 +257,18 @@ async function main([number, recordPath, ...extra]) {
     branch.commit.sha,
     base,
     "main changed. Review the new base and recheck.",
+  );
+  const current = readPullRequest(number);
+  assert.ok(
+    current.state === "OPEN" &&
+      !current.isDraft &&
+      current.baseRefName === "main" &&
+      current.baseRefOid === base &&
+      current.headRefOid === head &&
+      current.potentialMergeCommit?.oid === merge &&
+      current.mergeable === "MERGEABLE" &&
+      current.reviewDecision !== "CHANGES_REQUESTED",
+    "GitHub PR changed while checking delivery evidence.",
   );
   console.log(
     JSON.stringify(
