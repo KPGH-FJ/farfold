@@ -622,14 +622,17 @@ export function hasUnconfirmedLegacyWork(currentKey: string): boolean {
   );
 }
 
-/** Keep ambiguous drafts outside either possible owner's composer. */
+/** Show retained legacy work even when its original index row is missing. */
 export function retainedLegacyWork(availableOwners: ReadonlySet<string>) {
-  const oldKeys = new Set<string>();
-  for (const key of availableOwners) {
-    const old = legacyConversationKey(key);
-    if (old && !availableOwners.has(old)) oldKeys.add(old);
+  const savedKeys = new Set(queueValues.keys());
+  for (const draftKey of values.keys()) {
+    const key = conversationKey(draftKey);
+    if (key) savedKeys.add(key);
   }
-  return [...oldKeys].flatMap((key) => {
+  return [...savedKeys].flatMap((key) => {
+    // Legacy conversation keys always contain colons. Current escaped keys
+    // do not, and a still-indexed legacy key remains in its own conversation.
+    if (!key.includes(":") || availableOwners.has(key)) return [];
     const composers = (["session", "queue-edit", "resend"] as const).flatMap(
       (kind) => {
         const draft = values.get(`${kind}:${key}`);

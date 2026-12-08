@@ -227,3 +227,45 @@ it.each([
     expect(saved().composers[`session:${oldKey}`]).toMatchObject(draft);
   },
 );
+
+it("shows unindexed legacy work only after the available conversations load", async () => {
+  const { composerDrafts, draftQueues, originalQueue } =
+    await setup("uncertain-queue");
+  const { PreservedDrafts } = await import("./PreservedDrafts");
+  const onRestore = vi.fn();
+  const render = (owners?: ReadonlySet<string>) =>
+    renderToStaticMarkup(
+      <PreservedDrafts
+        availableFeedbackOwners={owners}
+        onRestore={onRestore}
+      />,
+    );
+  expect(render()).not.toContain("synthetic held draft");
+  const html = render(new Set());
+  expect(html).toContain("synthetic held draft");
+  expect(html).toContain("synthetic.txt");
+  expect(html).toContain("synthetic previous uncertain");
+  expect(html).toContain("synthetic paused after uncertain");
+  expect(html).not.toContain("<button");
+  expect(html).not.toContain("synthetic-only-private-location");
+  expect(render(new Set([oldKey]))).not.toContain("synthetic held draft");
+  expect(composerDrafts.read(`session:${oldKey}`)).toMatchObject(draft);
+  expect(draftQueues.read(oldKey)).toEqual(originalQueue);
+  expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+    "settings_get",
+  ]);
+});
+
+it.each(["composer", "queue"] as const)(
+  "finds an unindexed legacy %s on its own",
+  async (kind) => {
+    const { composerDrafts, draftQueues } = await setup("uncertain-queue");
+    const { retainedLegacyWork } = await import("../runtime/drafts");
+    if (kind === "composer") draftQueues.write(oldKey, [], null);
+    else composerDrafts.clear(`session:${oldKey}`);
+    const entries = retainedLegacyWork(new Set());
+    expect(entries.map(({ key }) => key)).toEqual([oldKey]);
+    expect(entries[0].composers).toHaveLength(kind === "composer" ? 1 : 0);
+    expect(Boolean(entries[0].queue)).toBe(kind === "queue");
+  },
+);
