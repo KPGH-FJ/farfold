@@ -213,6 +213,16 @@ export class PromptRequestOwner {
   isOffered(): boolean {
     return this.offered;
   }
+  hasCurrentWaitingCancellation(): boolean {
+    // Only a matching receipt can set cancelledBeforeOffer. Retiring or
+    // replacing its connection also retires this proof for the pending send.
+    return (
+      this.cancelledBeforeOffer &&
+      !this.ended &&
+      this.current() &&
+      this.connectionId === this.thread.connectionId
+    );
+  }
   async cancel(explicit = true): Promise<CancelDispatch> {
     if (this.ended || !this.current()) return "inactive";
     if (this.cancelling) return this.cancelling;
