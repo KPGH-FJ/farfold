@@ -1,9 +1,18 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 const mock = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: mock.invoke,
   Channel: class {},
 }));
+// Prepare the renderer module graph before Vitest times the cold-restart case.
+// Each case still resets all modules before loading the saved conversation.
+beforeAll(async () => {
+  mock.invoke.mockResolvedValue(null);
+  await Promise.all([
+    import("../components/Composer"),
+    import("react-dom/server"),
+  ]);
+});
 beforeEach(() => {
   vi.resetModules();
   mock.invoke.mockReset();
