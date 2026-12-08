@@ -45,6 +45,12 @@ fn now_millis() -> i64 {
         .unwrap_or_default()
 }
 
+pub(crate) struct DiagnosticAgent {
+    pub(crate) source: String,
+    pub(crate) configured: bool,
+    pub(crate) has_handshake: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRow {
@@ -386,6 +392,27 @@ impl MetaStore {
             .map_err(|error| format!("cannot list agents: {error}"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("cannot decode agent rows: {error}"))
+    }
+
+    pub(crate) fn diagnostic_agents(&self) -> Result<Vec<DiagnosticAgent>, String> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT source, command != '', COALESCE(json_valid(handshake), 0)
+                 FROM agents ORDER BY name, id",
+            )
+            .map_err(sqlite_receipt)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(DiagnosticAgent {
+                    source: row.get(0)?,
+                    configured: row.get(1)?,
+                    has_handshake: row.get(2)?,
+                })
+            })
+            .map_err(sqlite_receipt)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(sqlite_receipt)
     }
 
     pub fn remove_agent(&self, agent_id: &str) -> Result<bool, String> {

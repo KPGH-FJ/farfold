@@ -149,10 +149,10 @@ fn diagnostic_preferences(store: &MetaStore) -> Result<Map<String, Value>, Strin
     Ok(redact_settings(settings))
 }
 
-fn redact_agents(rows: &[crate::meta_store::AgentRow]) -> Value {
+fn redact_agents(rows: &[crate::meta_store::DiagnosticAgent]) -> Value {
     Value::Array(rows.iter().enumerate().map(|(i, row)| serde_json::json!({
         "index": i, "source": match row.source.as_str() { "discovered" => "discovered", "registry" => "registry", _ => "custom" },
-        "configured": !row.command.is_empty(), "hasHandshake": row.handshake.is_some()
+        "configured": row.configured, "hasHandshake": row.has_handshake
     })).collect())
 }
 
@@ -357,7 +357,7 @@ fn diagnostic_entries(
         data: serde_json::to_vec_pretty(&Value::Object(diagnostic_preferences(store)?))
             .map_err(|e| e.to_string())?,
     });
-    let agent_rows = store.list_agents()?;
+    let agent_rows = store.diagnostic_agents()?;
     entries.push(ZipEntry {
         name: "agents.json".into(),
         data: serde_json::to_vec_pretty(&redact_agents(&agent_rows)).map_err(|e| e.to_string())?,
@@ -726,6 +726,57 @@ mod tests {
             )
             .unwrap();
         assert_eq!(original, "malformed private config original");
+    }
+
+    #[test]
+    fn diagnostic_agent_summary_survives_unreadable_private_launch_records() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("diagnostics.sqlite");
+        let store = MetaStore::open(&path).unwrap();
+        let fixture = rusqlite::Connection::open(&path).unwrap();
+        fixture
+            .execute_batch(
+                r#"INSERT INTO agents (
+                    id, name, source, command, args, env, handshake, created_at, updated_at
+                 ) VALUES (
+                    'z-private', 'Owned same name', 'unrecognized-private-source', '',
+                    '[]', 'malformed private environment', 'malformed private handshake', 1, 1
+                 ), (
+                    'a-private', 'Owned same name', 'registry', '/owned/private/command',
+                    'malformed private args', '{}', '{"agentInfo":{"name":"owned private"}}', 2, 2
+                 ), (
+                    'first-private', 'An owned name', 'discovered', '/owned/private/discovered',
+                    '[]', '{"OWNED_ENV":"owned private value"}', NULL, 3, 3
+                 );"#,
+            )
+            .unwrap();
+
+        assert!(store.list_agents().is_err());
+        let (_, entries) = diagnostic_entries(&store, directory.path(), "", None).unwrap();
+        let archive_path = directory.path().join("owned-agent-diagnostics.zip");
+        write_zip(&archive_path, &entries).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(archive_path).unwrap()).unwrap();
+        let agents: Value =
+            serde_json::from_reader(archive.by_name("agents.json").unwrap()).unwrap();
+        assert_eq!(
+            agents,
+            serde_json::json!([
+                {"index":0,"source":"discovered","configured":true,"hasHandshake":false},
+                {"index":1,"source":"registry","configured":true,"hasHandshake":true},
+                {"index":2,"source":"custom","configured":false,"hasHandshake":false}
+            ])
+        );
+        let manifest: Value =
+            serde_json::from_reader(archive.by_name("manifest.json").unwrap()).unwrap();
+        assert_eq!(manifest["agentCount"], 3);
+        let original: String = fixture
+            .query_row(
+                "SELECT args FROM agents WHERE id = 'a-private'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(original, "malformed private args");
     }
 
     #[test]
