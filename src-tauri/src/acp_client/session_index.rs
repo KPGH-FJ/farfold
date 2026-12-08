@@ -47,6 +47,33 @@ pub(crate) fn touch_session_row(
     })
 }
 
+/// An accepted prompt keeps the exact index identity returned when its work
+/// opened, even if the original directory name now resolves somewhere else.
+pub(super) fn touch_resolved_session(
+    store: &MetaStore,
+    agent_id: &str,
+    cwd: &Path,
+    session_id: &str,
+    title: Option<&str>,
+    config_options: Option<Value>,
+    expected_session_key: Option<&str>,
+) -> Result<SessionRow, String> {
+    let cwd = cwd.to_string_lossy();
+    let id = session_row_id(agent_id, &cwd, session_id);
+    if expected_session_key.is_some_and(|expected| expected != id) {
+        return Err("原对话的工作位置已变化，尚未保存到列表".into());
+    }
+    if store
+        .codex_app_server_owner(&id)?
+        .is_some_and(|owner| !owner.workspace_write)
+    {
+        return store
+            .get_session(&id)?
+            .ok_or_else(|| "无法读取对话信息".into());
+    }
+    touch_session_row(store, agent_id, &cwd, session_id, title, config_options)
+}
+
 /// Parse `YYYY-MM-DDTHH:MM:SS(.frac)?(Z|±HH:MM)` into epoch millis.
 /// Returns `None` for anything else; callers fall back to stored timestamps.
 pub(crate) fn iso8601_millis(input: &str) -> Option<i64> {
@@ -158,6 +185,34 @@ mod tests {
             session_row_id("codex", "/tmp/proj", "ses_1"),
             "codex:/tmp/proj:ses_1"
         );
+    }
+
+    #[test]
+    fn accepted_index_only_touches_its_original_resolved_directory() {
+        let store = store();
+        let original = Path::new("/original-location");
+        let moved = Path::new("/renamed-location");
+        let expected = session_row_id("sample", &original.to_string_lossy(), "conversation");
+        let moved_id = session_row_id("sample", &moved.to_string_lossy(), "conversation");
+        let touch = |cwd, key| {
+            touch_resolved_session(
+                &store,
+                "sample",
+                cwd,
+                "conversation",
+                Some("Original"),
+                None,
+                key,
+            )
+        };
+
+        assert!(touch(moved, Some(&expected)).is_err());
+        assert!(store.get_session(&expected).unwrap().is_none());
+        assert!(store.get_session(&moved_id).unwrap().is_none());
+        assert_eq!(touch(original, Some(&expected)).unwrap().id, expected);
+        // Ordinary metadata callers without an accepted prompt keep their own
+        // explicitly resolved directory.
+        assert_eq!(touch(moved, None).unwrap().id, moved_id);
     }
 
     #[test]

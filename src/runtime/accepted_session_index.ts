@@ -37,19 +37,24 @@ function publish() {
   for (const listener of listeners) listener();
 }
 
-async function confirmed(target: Target): Promise<boolean> {
-  // The backend may already have indexed an accepted prompt, even if a title
-  // update failed. A matching persisted identity makes the conversation reachable.
-  type ListedRow = IndexRow & { configurationUnavailable?: true };
-  const rows = await invoke<ListedRow[]>("session_index_list");
-  return rows.some(
-    (row) =>
-      !row.configurationUnavailable &&
-      row.id === target.key &&
-      row.agentId === target.agentId &&
-      row.cwd === target.cwd &&
-      row.nativeSessionId === target.nativeSessionId,
+type ListedRow = IndexRow & { configurationUnavailable?: true };
+function confirmsTarget(
+  target: Target,
+  row: ListedRow | null | undefined,
+): boolean {
+  return Boolean(
+    row &&
+    !row.configurationUnavailable &&
+    row.id === target.key &&
+    row.agentId === target.agentId &&
+    row.cwd === target.cwd &&
+    row.nativeSessionId === target.nativeSessionId,
   );
+}
+async function confirmed(target: Target): Promise<boolean> {
+  // A backend index write may have succeeded before a title update failed.
+  const rows = await invoke<ListedRow[]>("session_index_list");
+  return rows.some((row) => confirmsTarget(target, row));
 }
 function saveEntry(entry: Entry): Promise<void> {
   if (entry.saving) return entry.saving;
@@ -57,13 +62,16 @@ function saveEntry(entry: Entry): Promise<void> {
   const current = () => pending.get(target.key) === entry;
   entry.saving = (async () => {
     try {
-      await invoke("session_touch", {
+      const row = await invoke<ListedRow>("session_touch", {
         agentId: target.agentId,
         cwd: target.cwd,
         sessionId: target.nativeSessionId,
         title: target.title,
         configOptions: null,
+        expectedSessionKey: target.key,
       });
+      if (!confirmsTarget(target, row))
+        throw new Error(SESSION_INDEX_SAVE.failed);
     } catch {
       if (!current()) return;
       if (!(await confirmed(target).catch(() => false))) {

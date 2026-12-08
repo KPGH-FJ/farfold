@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { conversationKey } from "./conversation_key";
 import { createColdOutcomeProbe } from "./sessions.cold-outcome.test-fixture";
 import { emitOpeningHeader } from "./session_open_test_fixture";
 import type { PromptBlock } from "./session_types";
@@ -142,6 +143,14 @@ beforeEach(() => {
       if (h.pendingAdmission) return h.pendingAdmission;
       wire.admissionChannel.onmessage({ receiptId, phase: "offered" });
       return { status: h.admission };
+    }
+    if (command === "session_touch") {
+      return {
+        id: conversationKey(args.agentId, args.cwd, args.sessionId),
+        agentId: args.agentId,
+        cwd: args.cwd,
+        nativeSessionId: args.sessionId,
+      };
     }
     return command === "session_index_list" ? [] : null;
   });

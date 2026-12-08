@@ -1181,25 +1181,17 @@ pub fn session_touch(
     session_id: String,
     title: Option<String>,
     config_options: Option<Value>,
+    expected_session_key: Option<String>,
 ) -> Result<SessionRow, String> {
     let cwd = validate_cwd(&cwd)?;
-    let store = app.state::<MetaStore>();
-    let id = super::session_index::session_row_id(&agent_id, &cwd.to_string_lossy(), &session_id);
-    if store
-        .codex_app_server_owner(&id)?
-        .is_some_and(|owner| !owner.workspace_write)
-    {
-        return store
-            .get_session(&id)?
-            .ok_or_else(|| "无法读取对话信息".into());
-    }
-    touch_session_row(
-        &store,
+    super::session_index::touch_resolved_session(
+        &app.state::<MetaStore>(),
         &agent_id,
-        &cwd.to_string_lossy(),
+        &cwd,
         &session_id,
         title.as_deref(),
         config_options,
+        expected_session_key.as_deref(),
     )
 }
 

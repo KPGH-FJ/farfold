@@ -176,8 +176,10 @@ beforeEach(async () => {
 it("holds the exact quit until the original accepted conversation can be indexed", async () => {
   let failWrite = true;
   h.invoke.mockImplementation(async (command) => {
-    if (command === "session_touch" && failWrite)
-      throw new Error("controlled index failure");
+    if (command === "session_touch") {
+      if (failWrite) throw new Error("controlled index failure");
+      return { ...target, id: target.key };
+    }
     if (command === "session_index_list") return [];
   });
   const target = {

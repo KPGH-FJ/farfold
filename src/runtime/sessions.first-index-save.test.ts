@@ -22,6 +22,7 @@ async function openDraft(
     nativeSessionId = "original";
   const data = new Map<string, unknown>();
   let writeFails = true;
+  let suppliedReceipt: ListedRow | null = null;
   let row: ListedRow | null = null;
   let wire: { channel: { onmessage: (message: unknown) => void } };
   ipc.invoke.mockImplementation(async (command, args) => {
@@ -52,6 +53,7 @@ async function openDraft(
       return { status: admission };
     }
     if (command === "session_touch") {
+      if (suppliedReceipt) return suppliedReceipt;
       if (writeFails) throw new Error("controlled index write failure");
       row = {
         id: thread.key,
@@ -71,6 +73,9 @@ async function openDraft(
     threads,
     thread,
     acceptedSessionIndex,
+    fromWrite: (value: ListedRow | null) => {
+      suppliedReceipt = value;
+    },
     restoreWrites: () => {
       writeFails = false;
     },
@@ -148,6 +153,37 @@ it("confirms only the same saved identity after a failed automatic title write",
     nativeSessionId: thread.nativeSessionId,
     title: "User title",
   });
+  await saved.retry(thread.key);
+  expect(saved.hasPending()).toBe(false);
+  expect(
+    ipc.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+  ).toHaveLength(1);
+});
+
+it("keeps the original save pending when a successful write receipt names the relocated directory", async () => {
+  const h = await openDraft();
+  const { thread, threads, acceptedSessionIndex: saved } = h;
+  const moved = {
+    id: "first-index-save:/relocated:one",
+    agentId: thread.agentId,
+    cwd: "/relocated",
+    nativeSessionId: thread.nativeSessionId,
+  };
+  h.fromWrite(moved);
+  h.list(moved);
+  await threads.send(thread.key, [{ type: "text", text: "First message" }]);
+  await vi.waitFor(() => expect(saved.failed(thread.key)).toBe(true));
+  expect(ipc.invoke).toHaveBeenCalledWith(
+    "session_touch",
+    expect.objectContaining({
+      cwd: thread.cwd,
+      expectedSessionKey: thread.key,
+    }),
+  );
+  await expect(saved.retry(thread.key)).rejects.toThrow("重试保存");
+  expect(thread.queued).toEqual([]);
+  h.fromWrite(null);
+  h.restoreWrites();
   await saved.retry(thread.key);
   expect(saved.hasPending()).toBe(false);
   expect(
