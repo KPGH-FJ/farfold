@@ -460,6 +460,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 2026-11-20 CodeBuddy 正式原目录 2.184.0，按原 Hy4 / On 同一原对话热重连和冷开，两次均未自动派发。两条待发顺序、原选择及独立草稿保持。冷开只点一次继续，两条依序每条一次并实际完成，原工作未重跑，保留原工具结果未知。 [正式复验](evidence/2026-11-20-cycle12-codebuddy-disconnect-queue/README.md)
 
+12 月 9 日源码候选在历史查找期间支持 Escape、窗口右上角关闭和点击遮罩。隔离 Chrome 中三种方式均能返回原入口，改开另一个 Agent 后，迟到的原列表不会显示在新来源，原查询次数保持一次。保留底部关闭及进行中的操作提示。本项使用真实 React 对话框与受控列表，尚待正式应用验证。 [对话框回归](../src/components/ImportConversations.tool-media.test.tsx)
+
 2026-11-20 正式 `72e971df5` 从「带入已有对话」指定 Kilo 原样本目录，官方和本机目录一致，准确显示原记录已加入且不能重复加入。独立空目录对照无记录。两次只查列表，未尝试加载原正文或加入。 [正式目录查找](evidence/2026-11-20-cycle12-amp-kilo-entry-followup/README.md#kilo-按工作目录找到已加入的原会话)
 
 2026-11-20 Mistral Vibe 正式从原对话热重连及正常退出冷开，原设置、两条待发次序和独立草稿均保持。两次 `session/load` 未读完且触发厂商续跑原轮，Farfold 未派发续问，用户继续待发尚未验。该中断样本等待官方安全读取及恢复。 [正式回执](evidence/2026-11-20-cycle12-mistral-queue-recovery/README.md)

@@ -90,6 +90,7 @@ import { freshThreadState } from "../runtime/session_projection";
 import { PNG_IMAGE_TEST_DATA } from "../runtime/image_fixtures.test-support";
 import { ImportConversations } from "./ImportConversations";
 import { KnownHistoryImport } from "./KnownHistoryImport";
+import { WorkspaceDialog } from "./WorkspaceDialog";
 import { IMPORT_STRINGS as S } from "../runtime/import_strings";
 import type { AgentCardModel } from "../runtime/agents";
 import type { DiscoveredConversation } from "../runtime/history_import";
@@ -303,6 +304,34 @@ it("does not expose incomplete preview tools", async () => {
   await show("completed", false);
   expect(render().some((node) => node.type === ToolStep)).toBe(false);
 });
+it("keeps the standard close controls available during a read-only lookup", async () => {
+  let finish!: (page: unknown) => void;
+  h.discover.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  click(button(S.search));
+  await vi.waitFor(() => expect(h.discover).toHaveBeenCalledOnce());
+  const dialog = render().find((node) => node.type === WorkspaceDialog)!;
+  expect(dialog.props.busy).not.toBe(true);
+  expect(
+    render().find((node) => node.props.className === "history-import")?.props[
+      "aria-busy"
+    ],
+  ).toBe(true);
+  (dialog.props.onClose as () => void)();
+  expect(props.onClose).toHaveBeenCalledOnce();
+  props = { ...props, open: false };
+  render();
+  finish({ status: "supported", sessions: [], nextCursor: null });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(h.discover).toHaveBeenCalledTimes(1);
+  expect(h.preview).not.toHaveBeenCalled();
+  expect(h.commit).not.toHaveBeenCalled();
+  expect(h.prompt).not.toHaveBeenCalled();
+});
+
 it("hides preview media and closes its exact readonly owner without committing", async () => {
   await show();
   click(button(S.cancel));
