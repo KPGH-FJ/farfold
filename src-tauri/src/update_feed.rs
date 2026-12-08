@@ -43,7 +43,7 @@ async fn read_metadata_response(mut response: Response) -> Result<Value, String>
         .map_err(|_| "Managed update metadata is invalid JSON".to_string())
 }
 
-fn endpoint_url(
+pub(crate) fn endpoint_url(
     endpoint: &str,
     version: &str,
     arch: &str,
