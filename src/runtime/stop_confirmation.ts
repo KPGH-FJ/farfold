@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { pauseQueue } from "./queue";
 import type { ThreadState } from "./session_types";
 
+export const STOP_CONFIRMATION_TIMEOUT_MS = 30_000;
+
 const stopIntents = new WeakMap<ThreadState, object>();
 
 export function recordStopIntent(thread: ThreadState): void {
@@ -94,7 +96,6 @@ export class StopConfirmation {
     s: ThreadState,
     current: () => ThreadState | undefined,
     emit: () => void,
-    includePendingAdmission = false,
   ): () => boolean {
     this.clear(s.key);
     s.stopUnconfirmed = false;
@@ -102,9 +103,7 @@ export class StopConfirmation {
       this.timers.delete(s.key);
       if (
         current() !== s ||
-        (!s.running &&
-          !s.connectionOutcomeUnknown &&
-          !(includePendingAdmission && s.submitting)) ||
+        (!s.running && !s.connectionOutcomeUnknown) ||
         !s.stopping
       )
         return;
@@ -112,7 +111,7 @@ export class StopConfirmation {
       s.stopUnconfirmed = true;
       s.queuePaused = "uncertain";
       emit();
-    }, 30_000);
+    }, STOP_CONFIRMATION_TIMEOUT_MS);
     this.timers.set(s.key, timer);
     // Completion, expiry or a later retry retires this particular request.
     return () => this.timers.get(s.key) === timer;

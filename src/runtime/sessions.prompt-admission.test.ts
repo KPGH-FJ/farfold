@@ -362,6 +362,73 @@ it("real send waits without claiming Agent work and keeps the exact queue/draft 
   expect(drafts.composerDrafts.read(`session:${state.key}`)).toBe(before);
 });
 
+it("reports an unconfirmed early stop while keeping the original request eligible for exactly one owned cancellation", async () => {
+  const { request, args, resolve } = await send();
+  vi.useFakeTimers();
+  try {
+    await threads.cancel(state.key);
+    expect(state.promptAdmission?.cancelling).toBe(true);
+    expect(calls("session_prompt_cancel")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(state.promptAdmission?.notice).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.promptAdmission?.notice).toBe(
+      "尚未确认取消结果，消息不会自动重发。",
+    );
+    expect(state.queued).toEqual([blocks]);
+    expect(calls("session_cancel")).toHaveLength(0);
+    expect(calls("session_prompt")).toHaveLength(1);
+
+    progress(args, "waiting", 11);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls("session_prompt_cancel")).toHaveLength(1);
+    expect(calls("session_prompt_cancel")[0][1]).toMatchObject({
+      sessionId: "owned-session",
+      receiptId: 11,
+      promptToken: args.promptToken,
+    });
+    expect(state.promptAdmission?.notice).toBe("已取消等待，原内容已保留。");
+    await threads.cancel(state.key);
+    expect(calls("session_prompt_cancel")).toHaveLength(1);
+    resolve({ status: "rejected", reason: "send_wait_cancelled" });
+    await request;
+    expect(state.promptAdmission).toBeNull();
+    expect(state.queued).toEqual([blocks]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a stop unconfirmed if the offer and stop acknowledgement arrive past its deadline", async () => {
+  const { request, args, resolve } = await send();
+  vi.useFakeTimers();
+  try {
+    await threads.cancel(state.key);
+    await vi.advanceTimersByTimeAsync(30_000);
+    h.cancel = { receiptId: 11, outcome: "cancelRequested" };
+    progress(args, "offered", 11);
+    await vi.advanceTimersByTimeAsync(0);
+    resolve({ status: "accepted" });
+    await request;
+    expect(state.running).toBe(true);
+    expect(state.stopping).toBe(false);
+    expect(state.stopUnconfirmed).toBe(true);
+    expect(state.queuePaused).toBe("uncertain");
+    expect(calls("session_prompt_cancel")).toHaveLength(1);
+    expect(calls("session_cancel")).toHaveLength(0);
+
+    event({ kind: "turnEnd", promptReceiptId: 999, stopReason: "cancelled" });
+    expect(state.stopUnconfirmed).toBe(true);
+    event({ kind: "turnEnd", promptReceiptId: 11, stopReason: "cancelled" });
+    expect(state.stopUnconfirmed).toBe(false);
+    expect(state.running).toBe(false);
+    expect(state.queuePaused).toBe("stopped");
+    expect(calls("session_prompt")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("a cancellation click before the receipt is sent once with its eventual owner receipt", async () => {
   const { request, args, resolve } = await send();
   await threads.cancel(state.key);
