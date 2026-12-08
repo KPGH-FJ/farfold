@@ -1,12 +1,18 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { planRevalidation, validateReceipt } from "./acceptance-receipts.mjs";
-import { stableChecks } from "./delivery-check.mjs";
+import { requiredAffectedCommands, stableChecks } from "./delivery-check.mjs";
 import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
 
 const base = "1".repeat(40);
@@ -14,6 +20,7 @@ const head = "2".repeat(40);
 const merge = "3".repeat(40);
 const headTree = "4".repeat(40);
 const mergeTree = headTree;
+const defaultCandidate = { base, head, merge, headTree, mergeTree };
 const binarySha256 = "a".repeat(64);
 const now = "2026-11-24T09:30:00Z";
 const freshSince = "2026-10-23T23:40:00Z";
@@ -25,7 +32,13 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
 });
 
-function fixture({ reviewBy, mode = "fresh", platform = "macos-arm64" } = {}) {
+function fixture({
+  reviewBy,
+  mode = "fresh",
+  platform = "macos-arm64",
+  candidate = defaultCandidate,
+} = {}) {
+  const { base, head, merge, headTree, mergeTree } = candidate;
   const rootDir = mkdtempSync(join(tmpdir(), "farfold-delivery-evidence-"));
   roots.push(rootDir);
   mkdirSync(join(rootDir, "output"));
@@ -462,71 +475,278 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
   });
 });
 
-it.skipIf(process.platform === "win32").each([
-  ["expired installed receipt", () => {}, "review-horizon-reached"],
-  [
-    "different comparison merge base",
-    (comparison) => {
-      comparison.merge_base_commit.sha = head;
-    },
-    "complete candidate scope",
-  ],
-  [
-    "rename without its original path",
-    (comparison) => {
-      comparison.files[0].status = "renamed";
-    },
-    "all required file paths",
-  ],
-])(
-  "rejects %s on the actual CLI before reading the CI",
-  (_label, change, message) => {
-    const f = fixture({ reviewBy: "2026-10-25T00:00:00Z" });
-    f.writeJson("output/record.json", f.record);
-    const comparison = {
-      base_commit: { sha: base },
-      merge_base_commit: { sha: base },
-      files: [{ filename: "public/brand/wordmark.svg", status: "modified" }],
+function git(cwd, ...args) {
+  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+}
+
+function createPreview({ adds, removes, diverged }) {
+  const remote = mkdtempSync(join(tmpdir(), "farfold-delivery-git-"));
+  roots.push(remote);
+  git(remote, "init", "--quiet");
+  git(remote, "config", "user.name", "Delivery fixture");
+  git(remote, "config", "user.email", "fixture@example.invalid");
+  git(remote, "config", "commit.gpgsign", "false");
+  function write(path) {
+    const target = join(remote, path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, "fixture content\n");
+  }
+  function commit(message) {
+    git(remote, "add", "-A");
+    git(remote, "commit", "--quiet", "-m", message);
+    return git(remote, "rev-parse", "HEAD");
+  }
+  write("docs/original.md");
+  removes.forEach(write);
+  const initial = commit("Initial base");
+  removes.forEach((file) => rmSync(join(remote, file)));
+  adds.forEach(write);
+  const head = commit("PR changes");
+  const headTree = git(remote, "rev-parse", "HEAD^{tree}");
+  let base = initial;
+  let mergeTree = headTree;
+  if (diverged) {
+    git(remote, "checkout", "--quiet", "--detach", initial);
+    write("src/base-only.ts");
+    base = commit("Advance base independently");
+    git(remote, "merge", "--quiet", "--no-ff", "--no-commit", head);
+    mergeTree = git(remote, "write-tree");
+  }
+  const merge = git(
+    remote,
+    "commit-tree",
+    mergeTree,
+    "-p",
+    base,
+    "-p",
+    head,
+    "-m",
+    "Synthetic merge",
+  );
+  git(remote, "update-ref", "refs/pull/2/merge", merge);
+  return { base, head, merge, headTree, mergeTree, remote };
+}
+
+function runDeliveryCli({
+  adds = ["public/brand/wordmark.svg"],
+  removes = [],
+  diverged = false,
+  product = true,
+  installed = true,
+  objects = "present",
+  currentPr,
+  previewTree,
+  reviewBy,
+} = {}) {
+  const candidate = createPreview({ adds, removes, diverged });
+  const { base, head, merge, headTree, mergeTree, remote } = candidate;
+  const f = fixture({ reviewBy, candidate });
+  if (!product)
+    f.record.stable = { required: false, reason: "No product changes" };
+  if (!product || !installed) {
+    f.record.installed = {
+      required: false,
+      reason: "No product changes",
+      receipts: [],
     };
-    change(comparison);
-    const ghResults = {
-      pr: {
-        state: "OPEN",
-        createdAt: freshSince,
-        isDraft: false,
-        baseRefName: "main",
-        baseRefOid: base,
-        headRefOid: head,
-        mergeable: "MERGEABLE",
-        potentialMergeCommit: { oid: merge },
-      },
-      [`commits/${merge}`]: {
-        parents: [{ sha: base }, { sha: head }],
-        commit: { tree: { sha: mergeTree } },
-      },
-      [`commits/${head}`]: { commit: { tree: { sha: headTree } } },
-      [`compare/${base}...${merge}`]: comparison,
-    };
-    writeFileSync(
-      join(f.options.rootDir, "gh"),
-      `#!${process.execPath}\nconst results=${JSON.stringify(ghResults)}; const [method,path]=process.argv.slice(2); const key=method==='pr'?'pr':path.split('/').slice(3).join('/'); if (!(key in results)) { console.error('Unexpected GitHub request'); process.exit(8); } console.log(JSON.stringify(results[key]));\n`,
-      { mode: 0o700 },
-    );
-    const cli = fileURLToPath(new URL("./delivery-pr.mjs", import.meta.url));
-    const result = spawnSync(
-      process.execPath,
-      [cli, "2", "output/record.json"],
+  }
+  const cwd = f.options.rootDir;
+  git(cwd, "init", "--quiet");
+  const repoUrl = "https://github.com/fixture/repo";
+  const fetchUrl = pathToFileURL(
+    objects === "unavailable" ? join(cwd, "missing-repository") : remote,
+  ).href;
+  git(cwd, "config", `url.${fetchUrl}.insteadOf`, `${repoUrl}.git`);
+  if (objects === "present")
+    git(cwd, "fetch", "--quiet", "--no-write-fetch-head", remote, base, merge);
+  const hasMerge = () =>
+    spawnSync("git", ["cat-file", "-e", `${merge}^{commit}`], { cwd })
+      .status === 0;
+  const before = hasMerge();
+  const refs = git(cwd, "for-each-ref");
+  f.writeJson("output/record.json", f.record);
+  const pr = {
+    url: `${repoUrl}/pull/2`,
+    state: "OPEN",
+    createdAt: freshSince,
+    isDraft: false,
+    baseRefName: "main",
+    baseRefOid: base,
+    headRefOid: head,
+    mergeable: "MERGEABLE",
+    potentialMergeCommit: { oid: merge },
+  };
+  const preview = {
+    sha: merge,
+    parents: [{ sha: base }, { sha: head }],
+    tree: { sha: previewTree ?? mergeTree },
+  };
+  const ghResults = {
+    pr,
+    currentPr: { ...pr, ...currentPr },
+    [`git/commits/${merge}`]: preview,
+    [`git/commits/${head}`]: { sha: head, tree: { sha: headTree } },
+    [`actions/workflows/delivery.yml/runs?event=pull_request&head_sha=${head}&per_page=30`]:
       {
-        cwd: f.options.rootDir,
-        env: {
-          ...process.env,
-          PATH: `${f.options.rootDir}:${process.env.PATH}`,
-        },
-        encoding: "utf8",
+        workflow_runs: [
+          {
+            id: 1,
+            run_attempt: 1,
+            head_sha: head,
+            path: ".github/workflows/delivery.yml",
+            conclusion: "success",
+            pull_requests: [{ number: 2 }],
+          },
+        ],
       },
-    );
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(message);
-    expect(result.stdout).toBe("");
+    "actions/runs/1/attempts/1/jobs": {
+      jobs: [
+        {
+          name: "Farfold delivery check",
+          head_sha: head,
+          status: "completed",
+          conclusion: "success",
+        },
+      ],
+    },
+    "branches/main": { commit: { sha: base }, protected: true },
+    report: {
+      mode: "affected",
+      base,
+      head: merge,
+      inputsStable: true,
+      results: requiredAffectedCommands({ frontend: product }, base, merge).map(
+        (command) => ({ command, exitCode: 0 }),
+      ),
+    },
+  };
+  f.writeJson("gh-results.json", ghResults);
+  writeFileSync(
+    join(f.options.rootDir, "gh"),
+    `#!${process.execPath}
+const { existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const results = JSON.parse(readFileSync("gh-results.json", "utf8"));
+const [method, path] = process.argv.slice(2);
+if (method === "run" && path === "download") {
+  const dir = process.argv[process.argv.indexOf("--dir") + 1];
+  writeFileSync(join(dir, "delivery-checks.json"), JSON.stringify(results.report));
+} else {
+  const key = method === "pr" ? (existsSync("gh-pr-read") ? "currentPr" : "pr") : path.split("/").slice(3).join("/");
+  if (method === "pr") writeFileSync("gh-pr-read", "");
+  if (!(key in results)) {
+    console.error("Unexpected GitHub request: " + key);
+    process.exit(8);
+  }
+  console.log(JSON.stringify(results[key]));
+}
+`,
+    { mode: 0o700 },
+  );
+  const cli = fileURLToPath(new URL("./delivery-pr.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, "2", "output/record.json"], {
+    cwd,
+    env: { ...process.env, PATH: `${cwd}:${process.env.PATH}` },
+    encoding: "utf8",
+  });
+  return {
+    ...result,
+    before,
+    after: hasMerge(),
+    refsUnchanged: refs === git(cwd, "for-each-ref"),
+    fetchHeadWritten: existsSync(join(cwd, ".git", "FETCH_HEAD")),
+  };
+}
+
+it.skipIf(process.platform === "win32")(
+  "classifies all 302 changed paths from the exact merge, including a move out of product scope",
+  () => {
+    const result = runDeliveryCli({
+      adds: [
+        ...Array.from({ length: 300 }, (_, index) => `docs/change-${index}.md`),
+        "docs/wordmark.svg",
+      ],
+      removes: ["public/brand/wordmark.svg"],
+    });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      decision: "local-evidence-verified",
+      scope: { frontend: true, macProduct: true },
+    });
   },
 );
+
+it.skipIf(process.platform === "win32")(
+  "fetches missing exact commit objects without writing refs or FETCH_HEAD",
+  () => {
+    const result = runDeliveryCli({ objects: "recover" });
+    expect(result.stderr).toBe("");
+    expect(result).toMatchObject({
+      status: 0,
+      before: false,
+      after: true,
+      refsUnchanged: true,
+      fetchHeadWritten: false,
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "checks a diverged PR against its actual merge preview and excludes changes already on base",
+  () => {
+    const result = runDeliveryCli({
+      adds: ["docs/pr-only.md"],
+      diverged: true,
+      product: false,
+    });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      scope: { product: false },
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  [
+    "expired installed receipt",
+    { reviewBy: "2026-10-25T00:00:00Z" },
+    "review-horizon-reached",
+  ],
+  [
+    "missing exact merge commit when Git fetch fails",
+    { objects: "unavailable" },
+    "Could not fetch the exact delivery commits",
+  ],
+  [
+    "local preview tree mismatching the GitHub object",
+    { previewTree: headTree },
+    "Local merge object differs from the GitHub merge preview",
+  ],
+  [
+    "product deletion without installation evidence",
+    { adds: [], removes: ["public/brand/wordmark.svg"], installed: false },
+    "The installed applicability claim differs from the assessed candidate scope",
+  ],
+  [
+    "different base after reading CI",
+    { currentPr: { baseRefOid: merge } },
+    "PR changed while checking delivery evidence",
+  ],
+  [
+    "different head after reading CI",
+    { currentPr: { headRefOid: merge } },
+    "PR changed while checking delivery evidence",
+  ],
+  [
+    "different merge preview after reading CI",
+    { currentPr: { potentialMergeCommit: { oid: base } } },
+    "PR changed while checking delivery evidence",
+  ],
+])("rejects %s on the actual CLI", (_label, options, message) => {
+  const result = runDeliveryCli(options);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(message);
+  expect(result.stdout).toBe("");
+});
