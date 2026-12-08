@@ -1192,7 +1192,7 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 [C12 逐家验收表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json) · [本批断线与待发](evidence/2026-11-19-cycle12-disconnect-pair-queue/README.md) · [后台停止和冷回读](evidence/2026-11-19-cycle12-official-background-stop/README.md)
 
-2026-12-09 设置诊断从允许显示的项目读取，草稿等私有记录不扫描。遇到无关旧设置无法读取时，仍可预览及导出诊断。隔离 SQLite 复现原失败，候选实际写 ZIP 并读回两项允许的设置，原草稿及坏值保留。正式应用待测。[诊断导出回归](../src-tauri/src/diagnostics.rs)
+2026-12-09 设置诊断从允许显示的项目读取，草稿等私有记录不扫描。遇到无关旧设置无法读取时，仍可预览及导出诊断。隔离 SQLite 复现原失败，候选实际写 ZIP 并读回两项允许的设置，原草稿及坏值保留。对话诊断直接限于总数和归档数，旧模型配置无法解码仍可导出准确计数；正式应用待测。[诊断导出回归](../src-tauri/src/diagnostics.rs)
 
 ## 历史、原件与维护
 

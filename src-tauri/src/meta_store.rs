@@ -603,6 +603,16 @@ impl MetaStore {
         }
     }
 
+    pub(crate) fn diagnostic_session_counts(&self) -> Result<(i64, i64), String> {
+        self.lock()?
+            .query_row(
+                "SELECT COUNT(*), COUNT(CASE WHEN archived != 0 THEN 1 END) FROM sessions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sqlite_receipt)
+    }
+
     pub fn list_sessions(&self) -> Result<Vec<SessionRow>, String> {
         let connection = self.lock()?;
         let mut statement = connection

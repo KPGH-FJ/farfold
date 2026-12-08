@@ -362,10 +362,13 @@ fn diagnostic_entries(
         name: "agents.json".into(),
         data: serde_json::to_vec_pretty(&redact_agents(&agent_rows)).map_err(|e| e.to_string())?,
     });
-    let sessions = store.list_sessions()?;
+    let (session_count, archived_session_count) = store.diagnostic_session_counts()?;
     entries.push(ZipEntry {
         name: "sessions.json".into(),
-        data: serde_json::to_vec_pretty(&serde_json::json!({"count": sessions.len(), "archived": sessions.iter().filter(|s| s.archived).count()})).map_err(|e| e.to_string())?,
+        data: serde_json::to_vec_pretty(
+            &serde_json::json!({"count": session_count, "archived": archived_session_count}),
+        )
+        .map_err(|e| e.to_string())?,
     });
     // User-authored text is explicitly shown in full before export; never treated as a log.
     if !note.trim().is_empty() {
@@ -377,7 +380,7 @@ fn diagnostic_entries(
     let generated_at = timestamp_name();
     let manifest = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "generatedAt": generated_at,
-        "agentCount": agent_rows.len(), "sessionCount": sessions.len(),
+        "agentCount": agent_rows.len(), "sessionCount": session_count,
         "logFiles": entries.iter().filter(|e| e.name.starts_with("logs/")).count(),
         "limitedLogs": true, "includesUserNote": !note.trim().is_empty(),
         "includesNotificationDiagnostic": includes_notification,
@@ -679,6 +682,50 @@ mod tests {
             )
             .unwrap();
         assert_eq!(original, "owned malformed original");
+    }
+
+    #[test]
+    fn diagnostic_counts_include_original_rows_without_decoding_private_session_configuration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("diagnostics.sqlite");
+        let store = MetaStore::open(&path).unwrap();
+        let fixture = rusqlite::Connection::open(&path).unwrap();
+        fixture
+            .execute_batch(
+                "INSERT INTO sessions (
+                     id, agent_id, cwd, native_session_id, title, config_options,
+                     pinned, archived, created_at, updated_at
+                 ) VALUES (
+                     'original-one', 'owned', '/owned/private', 'native-1',
+                     'owned private title', 'malformed private config original', 0, 0, 1, 1
+                 ), (
+                     'original-two', 'owned', '/owned/archived', 'native-2',
+                     'owned archived title', NULL, 0, 1, 2, 2
+                 );",
+            )
+            .unwrap();
+        assert!(store.list_sessions().is_err());
+        let (_, entries) = diagnostic_entries(&store, directory.path(), "", None).unwrap();
+        let sessions = entries
+            .iter()
+            .find(|entry| entry.name == "sessions.json")
+            .unwrap();
+        let summary: Value = serde_json::from_slice(&sessions.data).unwrap();
+        assert_eq!(summary, serde_json::json!({"count": 2, "archived": 1}));
+        let manifest = entries
+            .iter()
+            .find(|entry| entry.name == "manifest.json")
+            .unwrap();
+        let manifest: Value = serde_json::from_slice(&manifest.data).unwrap();
+        assert_eq!(manifest["sessionCount"], 2);
+        let original: String = fixture
+            .query_row(
+                "SELECT config_options FROM sessions WHERE id = 'original-one'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(original, "malformed private config original");
     }
 
     #[test]
