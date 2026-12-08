@@ -71,6 +71,7 @@ describe.skipIf(process.platform !== "darwin")(
       binary = "farfold",
       version = "0.1.7",
       build = "42",
+      minimum = "11.0",
     } = {}) {
       writeFileSync(
         info,
@@ -80,6 +81,7 @@ describe.skipIf(process.platform !== "darwin")(
 <key>CFBundleExecutable</key><string>${binary}</string>
 <key>CFBundleShortVersionString</key><string>${version}</string>
 <key>CFBundleVersion</key><string>${build}</string>
+<key>LSMinimumSystemVersion</key><string>${minimum}</string>
 </dict></plist>`,
       );
     }
@@ -94,7 +96,18 @@ describe.skipIf(process.platform !== "darwin")(
       writeQoderFixture(checkout, join(bundle, "Contents", "Resources"));
       execFileSync(
         "/usr/bin/xcrun",
-        ["clang", "-arch", "arm64", "-c", "-x", "c", "-", "-o", executable],
+        [
+          "clang",
+          "-arch",
+          "arm64",
+          "-mmacosx-version-min=11.0",
+          "-c",
+          "-x",
+          "c",
+          "-",
+          "-o",
+          executable,
+        ],
         { input: "int farfold_delivery_identity_probe;" },
       );
     });
@@ -108,6 +121,8 @@ describe.skipIf(process.platform !== "darwin")(
       writeFileSync(resource, manifest);
       expect(verify()).toEqual({
         bundleVersion: "0.1.7",
+        minimumSystemVersion: "11.0",
+        executableMinimumSystemVersion: "11.0",
         qoderHistorySdkVersion: "1.0.61",
         qoderHistoryEntrySha256: createHash("sha256")
           .update(sdkEntry)
@@ -122,6 +137,7 @@ describe.skipIf(process.platform !== "darwin")(
       [{ binary: "different" }, /different executable/],
       [{ version: "0.1.8" }, /Farfold version differs/],
       [{ build: "43" }, /build version differs/],
+      [{ minimum: "10.13" }, /declares macOS 10\.13 but.*requires 11\.0/],
     ])("rejects a conflicting Info.plist value %j", (change, message) => {
       writeInfo(change);
       expect(() => verify()).toThrow(message);
@@ -213,6 +229,15 @@ describe.skipIf(process.platform !== "darwin")(
       }
     });
 
+    it("accepts a deliberately higher declared system minimum", () => {
+      writeInfo({ minimum: "11.1" });
+      writeFileSync(resource, manifest);
+      expect(verify()).toMatchObject({
+        minimumSystemVersion: "11.1",
+        executableMinimumSystemVersion: "11.0",
+      });
+    });
+
     it("rejects changed manifest bytes even though the version still agrees", () => {
       writeInfo();
       writeFileSync(resource, Buffer.from('{"version":"0.1.7"} '));
@@ -267,12 +292,23 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
 <key>CFBundleExecutable</key><string>farfold</string>
 <key>CFBundleShortVersionString</key><string>0.1.7</string>
 <key>CFBundleVersion</key><string>42</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>`,
       );
       execFileSync(
         "/usr/bin/xcrun",
-        ["clang", "-arch", "arm64", "-x", "c", "-", "-o", executable],
+        [
+          "clang",
+          "-arch",
+          "arm64",
+          "-mmacosx-version-min=11.0",
+          "-x",
+          "c",
+          "-",
+          "-o",
+          executable,
+        ],
         { input: "int main(void) { return 0; }" },
       );
       execFileSync("/usr/bin/codesign", ["--sign", "-", "--force", bundle]);
@@ -331,6 +367,8 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
         sourceCommit: runGit("rev-parse", "HEAD"),
         sourceTree: runGit("rev-parse", "HEAD^{tree}"),
         bundleVersion: "0.1.7",
+        minimumSystemVersion: "11.0",
+        executableMinimumSystemVersion: "11.0",
         qoderHistorySdkVersion: "1.0.61",
         qoderHistoryEntrySha256: createHash("sha256")
           .update(sdkEntry)

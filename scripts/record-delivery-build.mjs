@@ -108,6 +108,12 @@ function verifyPackagedQoder(bundle, checkout) {
   };
 }
 
+function macOSVersionParts(version) {
+  const match = /^(\d{1,5})\.(\d{1,5})(?:\.(\d{1,5}))?$/.exec(version);
+  assert.ok(match, "Invalid macOS minimum system version in the package.");
+  return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
+}
+
 export function verifyPackagedIdentity(
   bundle,
   executable,
@@ -146,6 +152,32 @@ export function verifyPackagedIdentity(
   }).trim();
   assert.equal(architecture, "arm64", "The packaged executable is not arm64.");
 
+  const minimumSystemVersion = plist("LSMinimumSystemVersion");
+  const build = execFileSync(
+    "/usr/bin/xcrun",
+    ["vtool", "-show-build", executable],
+    {
+      encoding: "utf8",
+    },
+  );
+  const executableMinimumSystemVersion = build.match(
+    /^[ \t]*minos[ \t]+([\d.]+)[ \t]*$/m,
+  )?.[1];
+  assert.ok(
+    /^[ \t]*platform[ \t]+MACOS[ \t]*$/m.test(build) &&
+      executableMinimumSystemVersion,
+    "The packaged executable has no macOS deployment version.",
+  );
+  const declared = macOSVersionParts(minimumSystemVersion);
+  const linked = macOSVersionParts(executableMinimumSystemVersion);
+  const difference = declared
+    .map((part, index) => part - linked[index])
+    .find((part) => part !== 0);
+  assert.ok(
+    (difference ?? 0) >= 0,
+    `The bundle declares macOS ${minimumSystemVersion} but the executable requires ${executableMinimumSystemVersion}.`,
+  );
+
   const packagedManifest = readFileSync(
     join(bundle, "Contents", "Resources", "release-manifest.json"),
   );
@@ -156,6 +188,8 @@ export function verifyPackagedIdentity(
   return {
     ...verifyPackagedQoder(bundle, checkout),
     bundleVersion,
+    minimumSystemVersion,
+    executableMinimumSystemVersion,
     releaseManifestSha256: createHash("sha256")
       .update(packagedManifest)
       .digest("hex"),
