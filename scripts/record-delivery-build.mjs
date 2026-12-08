@@ -146,7 +146,7 @@ async function main([output, ...extra]) {
   const identity = verifyPackagedIdentity(
     bundle,
     executable,
-    version,
+    versions,
     manifest,
   );
   execFileSync(
