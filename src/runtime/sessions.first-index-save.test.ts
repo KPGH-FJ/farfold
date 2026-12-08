@@ -1,0 +1,149 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import type { ThreadState, IndexRow } from "./session_types";
+
+const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class {},
+  invoke: ipc.invoke,
+}));
+
+async function openDraft(existingTitle = false) {
+  const { emitOpeningHeader } = await import("./session_open_test_fixture");
+  const { threads } = await import("./sessions");
+  const { draftPersistence } = await import("./drafts");
+  const { acceptedSessionIndex } = await import("./accepted_session_index");
+  const agentId = "first-index-save",
+    cwd = "/index-fixture",
+    nativeSessionId = "original";
+  const data = new Map<string, unknown>();
+  let writeFails = true;
+  let row: Partial<IndexRow> | null = null;
+  let wire: { channel: { onmessage: (message: unknown) => void } };
+  ipc.invoke.mockImplementation(async (command, args) => {
+    if (command === "settings_get") return data.get(args.key) ?? null;
+    if (command === "settings_set") {
+      data.set(args.key, args.value);
+      return;
+    }
+    if (command === "session_index_list") return row ? [row] : [];
+    if (command === "session_open") {
+      wire = args;
+      const result = {
+        cwd,
+        nativeSessionId,
+        connectionId: "original-connection",
+        resumed: false,
+        service: null,
+        configOptions: [],
+        configCheck: { status: "ready", issues: [], current: { choices: [] } },
+      };
+      emitOpeningHeader(args, result);
+      return result;
+    }
+    if (command === "session_prompt") {
+      args.admissionChannel.onmessage({ receiptId: 71, phase: "offered" });
+      return { status: "accepted" };
+    }
+    if (command === "session_touch") {
+      if (writeFails) throw new Error("controlled index write failure");
+      row = {
+        id: thread.key,
+        agentId,
+        cwd,
+        nativeSessionId,
+        title: args.title,
+      };
+      return row;
+    }
+    return null;
+  });
+  await draftPersistence.load();
+  const thread: ThreadState = await threads.open({ agentId, cwd });
+  if (existingTitle) thread.title = "Existing title";
+  return {
+    threads,
+    thread,
+    acceptedSessionIndex,
+    restoreWrites: () => {
+      writeFails = false;
+    },
+    list: (value: Partial<IndexRow>) => {
+      row = value;
+    },
+    finish: () => {
+      wire.channel.onmessage({
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Original reply" },
+        },
+      });
+      wire.channel.onmessage({
+        kind: "turnEnd",
+        promptReceiptId: 71,
+        stopReason: "end_turn",
+      });
+    },
+  };
+}
+
+beforeEach(() => {
+  vi.resetModules();
+  ipc.invoke.mockReset();
+});
+
+it.each([false, true])(
+  "keeps an accepted first send out of the queue while its original index write can be retried, existing title %s",
+  async (existingTitle) => {
+    const h = await openDraft(existingTitle);
+    const { thread, threads, acceptedSessionIndex: saved } = h;
+    expect(
+      await threads.send(thread.key, [{ type: "text", text: "First message" }]),
+    ).toEqual({ status: "accepted" });
+    h.finish();
+    await vi.waitFor(() => expect(saved.failed(thread.key)).toBe(true));
+    expect(thread.identity).toBe("established");
+    expect(thread.queued).toEqual([]);
+    expect(thread.items).toContainEqual(
+      expect.objectContaining({ kind: "settled", status: "done" }),
+    );
+    await expect(saved.flush()).rejects.toThrow("重试保存");
+    h.restoreWrites();
+    await Promise.all([saved.retry(thread.key), saved.flush()]);
+    expect(saved.hasPending()).toBe(false);
+    await vi.waitFor(() =>
+      expect(threads.getSnapshot().index[0]).toMatchObject({
+        id: thread.key,
+        nativeSessionId: thread.nativeSessionId,
+        title: existingTitle ? "Existing title" : "First message",
+      }),
+    );
+    expect(
+      ipc.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+    ).toHaveLength(1);
+  },
+);
+
+it("confirms only the same saved identity after a failed automatic title write", async () => {
+  const h = await openDraft();
+  const { thread, threads, acceptedSessionIndex: saved } = h;
+  h.list({
+    id: thread.key,
+    agentId: thread.agentId,
+    cwd: "/different",
+    nativeSessionId: thread.nativeSessionId,
+  });
+  await threads.send(thread.key, [{ type: "text", text: "First message" }]);
+  await vi.waitFor(() => expect(saved.failed(thread.key)).toBe(true));
+  h.list({
+    id: thread.key,
+    agentId: thread.agentId,
+    cwd: thread.cwd,
+    nativeSessionId: thread.nativeSessionId,
+    title: "User title",
+  });
+  await saved.retry(thread.key);
+  expect(saved.hasPending()).toBe(false);
+  expect(
+    ipc.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+  ).toHaveLength(1);
+});

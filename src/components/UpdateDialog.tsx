@@ -11,6 +11,7 @@ import {
   managedUpdateSnapshot,
   type ManagedUpdateSnapshot,
 } from "../runtime/managed-update";
+import { acceptedSessionIndex } from "../runtime/accepted_session_index";
 import { threads, useThreadsSnapshot } from "../runtime/sessions";
 import {
   composerDrafts,
@@ -57,7 +58,10 @@ const installPorts: UpdateInstallPorts = {
     ),
   lockInteraction: (value) => draftPersistence.lockInteraction(value),
   pauseQueues: () => threads.pauseQueuesForExit(),
-  flush: () => draftPersistence.flush(),
+  flush: async () => {
+    await draftPersistence.flush();
+    await acceptedSessionIndex.flush();
+  },
   install: managedUpdateInstall,
   readSnapshot: managedUpdateSnapshot,
 };

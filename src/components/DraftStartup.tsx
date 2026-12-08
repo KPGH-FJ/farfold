@@ -3,6 +3,10 @@ import { ConversationArchiveJobsStatus } from "./ConversationArchiveJobsStatus";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import {
+  acceptedSessionIndex,
+  SESSION_INDEX_SAVE,
+} from "../runtime/accepted_session_index";
 import { draftPersistence } from "../runtime/drafts";
 import { DRAFT_STRINGS, useDraftSaveStatus } from "../runtime/draft_storage";
 import { threads } from "../runtime/sessions";
@@ -138,6 +142,15 @@ export function DraftStartup({ children }: { children: ReactNode }) {
           await draftPersistence.flush();
         } else if (setupStorage.hasPending()) {
           await setupStorage.flush();
+        } else if (acceptedSessionIndex.hasPending()) {
+          await acceptedSessionIndex.flush().catch((reason) => {
+            if (
+              currentExit.current === token &&
+              saveAttempt.current === attempt
+            )
+              setExitReadError(SESSION_INDEX_SAVE.failed);
+            throw reason;
+          });
         } else if (!conversationReadState.hasPending()) {
           break;
         }

@@ -11,6 +11,7 @@ import { MessageResendDialog } from "./MessageResendDialog";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
 import { ConnectionAccount } from "./ConnectionAccount";
 import { ErrorNotice } from "./ErrorNotice";
+import { AcceptedSessionIndexNotice } from "./AcceptedSessionIndexNotice";
 import { ThreadHistoryNotice } from "./ThreadHistoryNotice";
 import { ArchivedWorkLocationNotice } from "./ArchivedWorkLocationNotice";
 import { currentWorkLocationGuidance } from "../runtime/archived_work_location";
@@ -639,6 +640,7 @@ export function ThreadView({
                 unconfirmed
               />
             )}
+            <AcceptedSessionIndexNotice sessionKey={thread.key} />
             <ThreadHistoryNotice
               thread={thread}
               reading={recoveryBusy || creating}
