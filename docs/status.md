@@ -861,6 +861,8 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### H02
 
+2026-12-09 保存恢复副本期间保留原工作，等待 SQLite 或目标磁盘时仍可检查资料状态。已经开始退出后，不创建新的部分副本。本机用实际 SQLite 备份和临时文件核对活动互斥、读取原草稿和原文件保护，正式应用待复验。[恢复入口](../src-tauri/src/storage_recovery.rs)
+
 2026-11-11修复已随92e052a67安装。合法音频/文档备份中的未发送内容不再被过期字段清单拒绝；未知未来字段仍阻止整组恢复，不从元数据获得新的文件读取许可。生产格式及真实WebKit/Chrome受控预览/选择/取消回归通过；正式恢复入口、完整IPC、整库损坏/中断及系统故障原条件仍开放。此前版本99拒绝覆盖等原分项保留。[本批范围](evidence/2026-11-11-reviewed-reliability/README.md)；[原进度](maintenance/2026-11-11-task-current-source/previous-progress.json)。
 
 <!-- /task-current -->
