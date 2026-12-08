@@ -78,6 +78,7 @@ function start(
     method: { id: "login", kind },
     manual,
     logout,
+    expectedConnectionId: logout ? "reviewed-preparation" : undefined,
     onChanged: async () => {},
   });
 }

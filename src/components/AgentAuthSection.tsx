@@ -60,10 +60,12 @@ import {
   authMethodGroup,
   currentMethodRoles,
   methodTitle,
+  methodSignature,
 } from "./agent_auth_options";
 import {
   AgentAccountExit,
   AgentAuthManage,
+  useAccountExitReview,
   AgentAuthWorkBlockers,
   AgentExistingVerify,
 } from "./AgentAuthManage";
@@ -78,18 +80,6 @@ export type {
 } from "./agent_auth_types";
 
 const A = STRINGS.agents.auth;
-const methodSignature = (
-  method: Pick<AuthMethodInfo, "id" | "kind"> & Partial<AuthMethodInfo>,
-) =>
-  JSON.stringify([
-    method.id,
-    method.kind,
-    method.purpose ?? null,
-    method.completion ?? "exit_code",
-    method.apiKeyProvider ?? null,
-    method.unavailableReason ?? null,
-  ]);
-
 export function AgentAuthSection({
   agentId,
   cwd,
@@ -108,6 +98,7 @@ export function AgentAuthSection({
   canOpenModels = false,
   onOpenConversation,
   active = true,
+  logoutConnectionId,
   card,
   onConnect,
   onInfoChange,
@@ -182,10 +173,9 @@ export function AgentAuthSection({
     directory ?? null,
     source,
     active,
+    logoutConnectionId,
   );
-  const [accountExit, setAccountExit] = useState<"logout" | "switch" | null>(
-    null,
-  );
+  const accountExit = useAccountExitReview(logoutConnectionId);
   const manualOwned = useRef(false);
   const job = useAuthenticationActivity(agentId);
   const ownCancelReturn = useAuthCancelReturn(
@@ -219,7 +209,7 @@ export function AgentAuthSection({
   useEffect(() => {
     target.current = targetKey;
     setSelectedMethodId(null);
-    setAccountExit(null);
+    accountExit.clear();
     setError(null);
     setLocalActionId(null);
     setChangingConnection(false);
@@ -258,7 +248,7 @@ export function AgentAuthSection({
       methodsOwner.current = "";
       setInfo(null);
       infoChange.current?.(null);
-      setAccountExit(null);
+      accountExit.clear();
       setReload((value) => value + 1);
     });
     return () => {
@@ -328,6 +318,7 @@ export function AgentAuthSection({
       target.current !== targetKey ||
       (currentView.current !== viewKey &&
         currentView.current !== acceptedView.current) ||
+      (logout && !accountExit.isCurrent()) ||
       (!logout && !verified && !methodIsCurrent(method, manual)) ||
       occupied ||
       busy ||
@@ -347,6 +338,9 @@ export function AgentAuthSection({
         manual,
         logout,
         switchAccount,
+        ...(logout
+          ? { expectedConnectionId: accountExit.selection?.connectionId }
+          : {}),
         ...(credential
           ? {
               credentialId: credential.id,
@@ -357,13 +351,18 @@ export function AgentAuthSection({
       });
       ownCancelReturn(started?.getSnapshot()?.attemptId);
       if (connection && !logout && !manual) setStage("account");
-      setAccountExit(null);
+      accountExit.clear();
     } catch (reason) {
       setError(uiError(reason, A.failed));
     }
   };
   const accountExitAvailable =
-    !!info?.canLogout && !occupied && !workBlocked && !!directory && !source;
+    !!info?.canLogout &&
+    !!logoutConnectionId &&
+    !occupied &&
+    !workBlocked &&
+    !!directory &&
+    !source;
   const canSwitchAccount =
     !!info?.canLogout &&
     info.methods.some(
@@ -382,7 +381,7 @@ export function AgentAuthSection({
       hasCurrentWork()
     )
       return;
-    setAccountExit(intent);
+    accountExit.choose(intent);
   };
   const ensureExecutable = async (): Promise<AuthMethodsResponse | null> => {
     if (info?.executionReady || !onConnect) return info;
@@ -459,9 +458,9 @@ export function AgentAuthSection({
   };
   const confirmAccountExit = () => {
     if (
-      !accountExit ||
+      !accountExit.isCurrent() ||
       !accountExitAvailable ||
-      (accountExit === "switch" && !canSwitchAccount) ||
+      (accountExit.selection?.intent === "switch" && !canSwitchAccount) ||
       methodsOwner.current !== targetKey ||
       target.current !== targetKey ||
       hasCurrentWork()
@@ -472,7 +471,7 @@ export function AgentAuthSection({
         { id: "logout", kind: "agent" },
         false,
         true,
-        accountExit === "switch",
+        accountExit.selection?.intent === "switch",
         undefined,
         true,
       ),
@@ -782,7 +781,7 @@ export function AgentAuthSection({
     if (!option) return;
     const [kind, id] = JSON.parse(encoded) as [string, string?];
     setChangingConnection(true);
-    setAccountExit(null);
+    accountExit.clear();
     setRegistrationNotice(false);
     setLocalStage("method");
     if (kind === "existing") {
@@ -1129,6 +1128,7 @@ export function AgentAuthSection({
         )}
       {!apiSelected && (
         <ConnectionAccount
+          connectionId={logoutConnectionId}
           agentId={agentId}
           cwd={directory}
           source={source}
@@ -1487,11 +1487,11 @@ export function AgentAuthSection({
           onAccountExit={chooseAccountExit}
         />
       )}
-      {!authActive(job) && accountExit && (
+      {!authActive(job) && accountExit.selection && (
         <AgentAccountExit
-          intent={accountExit}
+          intent={accountExit.selection.intent}
           available={accountExitAvailable}
-          onCancel={() => setAccountExit(null)}
+          onCancel={() => accountExit.clear()}
           onConfirm={confirmAccountExit}
         />
       )}

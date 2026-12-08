@@ -33,6 +33,7 @@ export interface AgentAuthSectionProps {
   agentId: string;
   cwd?: string | null;
   source?: string;
+  logoutConnectionId?: string;
   apiState?: ApiConfigurationState;
   apiUnavailableReason?: string | null;
   methodId?: string | null;

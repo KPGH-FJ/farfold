@@ -978,6 +978,7 @@ export function AgentSetup({
             )}
             {(conversation ? authJob || authBusy || connected : true) && (
               <AgentAuthSection
+                logoutConnectionId={prepConnection?.connectionId}
                 onConfirmedAuthCancel={() => onClose("confirmed-auth-cancel")}
                 connection={
                   conversation
