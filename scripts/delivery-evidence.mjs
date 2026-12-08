@@ -8,7 +8,7 @@ import {
   assertEvidenceScope,
   assertInstalledEvidencePlatforms,
   isEvidencePlatform,
-} from "./delivery-private-attestation.mjs";
+} from "./delivery-scope.mjs";
 
 const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/;
 const dated = (value) =>

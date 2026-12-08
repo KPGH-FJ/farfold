@@ -124,6 +124,7 @@ This repository is the only writable checkout for Farfold.
 - 保留 Agent 原生事件与未知 envelope：协议事件原样进事件总线，UI 只做归一化投影。
 - 使用官方 `agent-client-protocol` Rust crate；仅执行 registry 条目或用户显式配置的命令；
   不从项目目录读取 Agent 启动配置。
+- GitHub 开发用 `flynvn`，推送和建 PR 前核对实际认证身份。规则变更由 `KPGH-FJ` 按用户授权执行。按[研发交付](docs/development-delivery.md#独立复核和合入)核对当前工程、独立审查和适用实机证据，由 `KPGH-FJ` 最终批准。满足生效门槛后按 GitHub 原生方式合入。
 - Keep one active Markdown plan（`plans/agent-access.md`）。
 - 研发阶段本机只保留 `/Applications/Farfold.app`，开发与打包统一标识 `ai.farfold.desktop`；不另建 Dev/Test/QA 应用或应用备份，更新直接替换这一份。安装验证后移除重复 `.app` 产物；源码与验收证据保留。
 - 文档对齐不等于功能修复或安装验收；契约与实现冲突写入 `docs/status.md`，不改低产品要求。
