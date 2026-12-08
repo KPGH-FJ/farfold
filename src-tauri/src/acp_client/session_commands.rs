@@ -1453,6 +1453,6 @@ pub fn session_dismiss(
 
 /// Every meta_store session row, newest first (sidebar session flow).
 #[tauri::command]
-pub fn session_index_list(app: AppHandle) -> Result<Vec<SessionRow>, String> {
-    app.state::<MetaStore>().list_sessions()
+pub async fn session_index_list(app: AppHandle) -> Result<Vec<SessionRow>, String> {
+    app.state::<MetaStore>().run(MetaStore::list_sessions).await
 }
