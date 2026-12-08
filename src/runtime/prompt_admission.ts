@@ -176,6 +176,16 @@ export class PromptRequestOwner {
     }
     if (this.cancelRequested && !this.cancelling) void this.cancel(false);
   }
+  hasCurrentWaitingCancellation(): boolean {
+    // Only a matching receipt can set cancelledBeforeOffer. Retiring or
+    // replacing its connection also retires this proof for the pending send.
+    return (
+      this.cancelledBeforeOffer &&
+      !this.ended &&
+      this.current() &&
+      this.connectionId === this.thread.connectionId
+    );
+  }
   accepted(): void {
     if (this.ended || this.endingObserved || !this.current()) return;
     this.offered = true;
@@ -212,16 +222,6 @@ export class PromptRequestOwner {
   }
   isOffered(): boolean {
     return this.offered;
-  }
-  hasCurrentWaitingCancellation(): boolean {
-    // Only a matching receipt can set cancelledBeforeOffer. Retiring or
-    // replacing its connection also retires this proof for the pending send.
-    return (
-      this.cancelledBeforeOffer &&
-      !this.ended &&
-      this.current() &&
-      this.connectionId === this.thread.connectionId
-    );
   }
   async cancel(explicit = true): Promise<CancelDispatch> {
     if (this.ended || !this.current()) return "inactive";
