@@ -721,8 +721,7 @@ impl AcpManager {
         let identity_read = super::identity_read::Availability::new(account_query);
         let session_tools = super::session_tools::Availability::new(agent);
         let live_status_enabled = super::recipes::goose_acp(agent);
-        let opencode_tool_outcomes =
-            super::live_status::ToolOutcomeSource::reviewed_opencode(agent);
+        let opencode_tool_outcomes = super::browser_capability::reviewed_opencode_launch(agent);
         let kilo_shell_exit = if agent.id == "registry:kilo" {
             let row = agent.clone();
             let data = self.data_dir.clone();

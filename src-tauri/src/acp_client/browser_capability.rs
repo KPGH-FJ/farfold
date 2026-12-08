@@ -41,6 +41,18 @@ impl LaunchKind {
 mod offer;
 pub(crate) use offer::{OpenOffer, prepare, prepare_sdk, rejection};
 
+pub(super) fn reviewed_opencode_launch(agent: &AgentRow) -> bool {
+    let command = Path::new(&agent.command);
+    agent.id == "opencode"
+        && agent.source == "discovered"
+        && agent.args == ["acp"]
+        && command.is_absolute()
+        && command
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "opencode" || (cfg!(windows) && name == "opencode.exe"))
+}
+
 pub(crate) fn reviewed_launch(agent: &AgentRow) -> Option<LaunchKind> {
     // Catalog discovery/installation assigns these sources; self-chosen names
     // or handshake claims alone do not establish a reviewed launch. This is a
@@ -61,24 +73,7 @@ pub(crate) fn reviewed_launch(agent: &AgentRow) -> Option<LaunchKind> {
             _ => {}
         }
     }
-    if command.is_absolute()
-        && agent.source == "discovered"
-        && agent.id == "opencode"
-        && agent.args == ["acp"]
-        && matches!(
-            command.file_name().and_then(|name| name.to_str()),
-            Some("opencode")
-        )
-    {
-        return Some(LaunchKind::OpenCode);
-    }
-    #[cfg(windows)]
-    if command.is_absolute()
-        && agent.source == "discovered"
-        && agent.id == "opencode"
-        && agent.args == ["acp"]
-        && command.file_name().and_then(|name| name.to_str()) == Some("opencode.exe")
-    {
+    if reviewed_opencode_launch(agent) {
         return Some(LaunchKind::OpenCode);
     }
     if agent.source != "registry"
