@@ -895,7 +895,7 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### P18
 
-12 月 8 日源码候选修正手选文件从检查到打开之间的位置和版本交接。若这段时间目标已更换，内容栏提示重新选择。组件回归核到常规 Markdown、工作簿和 HTML 各自的查看入口，使用替换目标及同路径版本变化反例；原位刷新和大文字按片查看沿原规则。此项安装版实测待补。 [选择器交接](../src/components/ArtifactPane.file-picker.test.tsx) · [文件打开回归](../src/components/OpenedFileView.test.tsx)
+12 月 8 日源码候选修正手选文件从检查到打开之间的位置和版本交接。若这段时间目标已更换，内容栏提示重新选择。组件回归核到常规 Markdown、工作簿和 HTML 各自的查看入口，使用替换目标及同路径版本变化反例；原位刷新和大文字按片查看沿原规则。此项安装版实测待补。 [选择器交接](../src/components/ArtifactPane.file-picker.test.tsx) · [文件打开回归](../src/components/OpenedFileView.selection.test.tsx)
 
 2026-11-20 Copilot 沿原 Auto 真实写入并从「本轮产物」打开 45 字节成品。冷开同一原对话后从原回复再次打开，零发送。原件、末尾换行和厂商同工具批准记录均可复核。 [正式回执与文件](evidence/2026-11-20-cycle12-native-entry/README.md#copilot-成品与冷开)
 
