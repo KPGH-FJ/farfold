@@ -9,6 +9,7 @@ import {
   type ApprovedDocumentText,
 } from "./document_input_types";
 import { draftPersistence } from "./draft_storage";
+import { legacyConversationKey } from "./conversation_key";
 import { REDESIGN } from "./redesign_strings";
 import { archiveActivity, parseArchiveActivity } from "./archive_activity";
 import {
@@ -610,6 +611,40 @@ export const draftQueues = {
     changed(key);
   },
 };
+
+export function hasUnconfirmedLegacyWork(currentKey: string): boolean {
+  const old = legacyConversationKey(currentKey);
+  if (!old) return false;
+  return (
+    draftQueues.hasUnconfirmedOutcome(old) ||
+    values.get(`session:${old}`)?.sendPending === true ||
+    values.get(`resend:${old}`)?.sendPending === true
+  );
+}
+
+/** Keep ambiguous drafts outside either possible owner's composer. */
+export function retainedLegacyWork(availableOwners: ReadonlySet<string>) {
+  const oldKeys = new Set<string>();
+  for (const key of availableOwners) {
+    const old = legacyConversationKey(key);
+    if (old && !availableOwners.has(old)) oldKeys.add(old);
+  }
+  return [...oldKeys].flatMap((key) => {
+    const composers = (["session", "queue-edit", "resend"] as const).flatMap(
+      (kind) => {
+        const draft = values.get(`${kind}:${key}`);
+        return draft &&
+          (draft.text || draft.attachments.length || draft.sendPending)
+          ? [{ kind, draft }]
+          : [];
+      },
+    );
+    const queue = queueValues.get(key);
+    return composers.length || queue?.blocks.length || queue?.outcomeUnknown
+      ? [{ key, composers, queue }]
+      : [];
+  });
+}
 
 export function hasUnsentWork(threadKey: string) {
   return (

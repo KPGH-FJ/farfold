@@ -13,6 +13,7 @@ import {
 import { hasUnresolvedAsyncTaskStop } from "./async_tasks";
 import { hasActiveCompaction } from "./compaction_activity";
 import { hasActiveFork } from "./session_fork_activity";
+import { hasUnconfirmedLegacyWork } from "./drafts";
 export type QueuePause =
   | "work_disabled"
   | "unavailable"
@@ -57,6 +58,7 @@ export function historyBlocksContinuation(s: ThreadState): boolean {
   return Boolean(
     s.historyReplyOnly ||
     s.historyUnavailable ||
+    hasUnconfirmedLegacyWork(s.key) ||
     s.openError === ERROR_STRINGS.historyContinuationUnsafe,
   );
 }
