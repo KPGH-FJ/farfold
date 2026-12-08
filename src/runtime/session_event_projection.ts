@@ -548,6 +548,7 @@ export function flushSessionMetadata(
     agentId: s.agentId,
     cwd: s.cwd,
     sessionId: s.nativeSessionId,
+    expectedSessionKey: s.key,
     title: s.title,
     configOptions: null,
   })
