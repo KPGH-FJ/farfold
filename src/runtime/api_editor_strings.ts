@@ -14,6 +14,8 @@ export const API_EDITOR_STRINGS = {
   modelInvalid: "请输入有效的模型 ID，并移除换行等特殊字符。",
   pendingModel: "还有一个模型 ID 尚未添加。请先添加，或清空输入后保存。",
   noTestRequired: "保存无需先测试",
+  savedKeyChanged:
+    "已保存的服务发生变化，请重新打开核对，或输入本次要测试的密钥。",
   cancelRead: "取消读取",
   modelScope: "列表可读取，不代表每个模型均可用。",
   accountHelp: "没有账号或密钥，查看获取流程",
