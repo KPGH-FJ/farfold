@@ -1,5 +1,5 @@
 import { useState, type RefObject } from "react";
-import { Channel } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   agentLogout,
   type AgentCardModel,
@@ -52,14 +52,30 @@ export function AgentRemoveDialog({
   const [signOut, setSignOut] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const requestedInstallations = [...uninstall];
+  const stillRemovable = (items: ProgramInventory["items"]) =>
+    requestedInstallations.every((id) =>
+      items.some(
+        (item) => item.id === id && item.managedRoot && item.canUninstall,
+      ),
+    );
+  const selectionChanged = !stillRemovable(inventory.items);
   const disabled = blocked || working || !!agents.busy[card.id];
 
   const confirm = async () => {
-    if (disabled) return;
+    if (disabled || selectionChanged) return;
     setWorking(true);
     setError(null);
     try {
       if (signOut && canLogout && cwd) {
+        if (requestedInstallations.length > 0) {
+          const current = await invoke<ProgramInventory["items"]>(
+            "agent_installations",
+            { agentId: card.id },
+          );
+          if (!stillRemovable(current))
+            throw new Error(STRINGS.access.removeInstallChanged);
+        }
         // The live connection is still needed for the exit request, so the
         // account step always runs before access removal ends connections.
         let unknown = false;
@@ -75,7 +91,7 @@ export function AgentRemoveDialog({
         if (unknown) throw new Error(STRINGS.access.removeSignOutUnknown);
       }
       const outcome = await agents.remove(card.id, {
-        uninstall: [...uninstall],
+        uninstall: requestedInstallations,
       });
       if (outcome?.removed) onRemoved();
     } catch (reason) {
@@ -143,6 +159,11 @@ export function AgentRemoveDialog({
             <span>{STRINGS.access.removeSignOut}</span>
           </label>
         )}
+        {selectionChanged && (
+          <p role="alert" className="workspace-error">
+            {STRINGS.access.removeInstallChanged}
+          </p>
+        )}
         {blocked && <p className="auth-note">{STRINGS.access.removeBusy}</p>}
         {error && (
           <p role="alert" className="workspace-error">
@@ -162,7 +183,7 @@ export function AgentRemoveDialog({
         <button
           type="button"
           className="btn btn-danger"
-          disabled={disabled}
+          disabled={disabled || selectionChanged}
           onClick={() => void confirm()}
         >
           {working ? STRINGS.common.loading : STRINGS.access.confirmRemove}

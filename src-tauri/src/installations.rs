@@ -550,6 +550,25 @@ pub async fn agent_installations(
     .await
     .map_err(|_| "无法读取程序清单".to_string())?
 }
+pub(crate) fn reviewed_removals(
+    inventory: &[InstallationView],
+    requested: &[String],
+) -> Result<Vec<Installation>, String> {
+    requested
+        .iter()
+        .map(|id| {
+            let view = inventory
+                .iter()
+                .find(|view| &view.item.id == id)
+                .ok_or("此安装未由 Farfold 登记，接入保持不变")?;
+            if !view.can_uninstall {
+                return Err("此程序目前不能卸载，接入保持不变。请重新核对程序清单。".into());
+            }
+            Ok(view.item.clone())
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub async fn agent_installation_select(
     app: AppHandle,
@@ -1191,6 +1210,31 @@ mod tests {
         let component = items.iter().find(|item| !item.program_only).unwrap();
         assert_eq!(component.version.as_deref(), Some("1.12.0"));
     }
+    #[test]
+    fn removing_access_requires_every_checked_program_to_remain_removable() {
+        let view = |id: &str, can_uninstall: bool| InstallationView {
+            item: serde_json::from_value(serde_json::json!({
+                "id": id, "agentId": "fixture", "path": id, "command": id,
+                "args": [], "source": "registry", "managedRoot": id, "programOnly": false
+            }))
+            .unwrap(),
+            selected: !can_uninstall,
+            in_use: false,
+            can_uninstall,
+            sdk_public_import: None,
+            sdk_conversation_scope: None,
+            sdk_conversations: false,
+            sdk_program_check: false,
+        };
+        let inventory = [view("unused", true), view("now-selected", false)];
+        for unavailable in ["now-selected", "no-longer-listed"] {
+            assert!(reviewed_removals(&inventory, &["unused".into(), unavailable.into()]).is_err());
+        }
+        let allowed = reviewed_removals(&inventory, &["unused".into()]).unwrap();
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0].id, "unused");
+    }
+
     #[test]
     fn uninstall_refuses_selected_and_preserves_other_installs_and_history() {
         let dir = tempfile::tempdir().unwrap();
