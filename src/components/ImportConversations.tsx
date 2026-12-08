@@ -43,6 +43,9 @@ import { renderHistoryPreviewBody } from "./HistoryPreviewBody";
 import { KnownHistoryImport } from "./KnownHistoryImport";
 import { KnownHistoryReader } from "../runtime/known_history_import";
 import { agentOpenError } from "../runtime/ui_error";
+import { importConversationBatch } from "./ImportConversations.batch";
+
+export { importConversationBatch } from "./ImportConversations.batch";
 
 interface AddedConversation {
   saved: IndexRow;
@@ -58,13 +61,31 @@ interface PreviewInterest {
 
 type ListedConversation = DiscoveredConversation & { locationConflict?: true };
 
+interface LookupPagination {
+  cursor: string | null;
+  requested: ReadonlySet<string>;
+  repeated: boolean;
+}
+
+const EMPTY_PAGINATION: LookupPagination = {
+  cursor: null,
+  requested: new Set(),
+  repeated: false,
+};
+
+interface KnownReadSupport {
+  agentKey: string;
+  context: object;
+}
+
 interface LookupDraft {
   rows: ListedConversation[];
-  cursor: string | null;
+  pagination: LookupPagination;
   missingLocationCount: number;
   searched: boolean;
   choosing: boolean;
   unsupported: boolean;
+  knownReadSupport: KnownReadSupport | null;
   query: string;
   selected: Set<string>;
   previewId: string | null;
@@ -94,43 +115,6 @@ function resolveAddedConversation(
     saved.nativeSessionId === row.nativeSessionId
     ? saved
     : null;
-}
-
-export async function importConversationBatch(
-  rows: DiscoveredConversation[],
-  actions: {
-    save: (row: DiscoveredConversation) => Promise<IndexRow | null>;
-    release: () => Promise<void>;
-    onAdded: (nativeSessionId: string, saved: IndexRow) => void;
-  },
-) {
-  const failures: string[] = [];
-  let count = 0;
-  let cleanupFailed = false;
-  for (const [index, row] of rows.entries()) {
-    let committed = false;
-    try {
-      const saved = await actions.save(row);
-      if (!saved) break;
-      committed = true;
-      actions.onAdded(row.nativeSessionId, saved);
-      count++;
-      await actions.release();
-    } catch {
-      // Releasing a preview cannot undo a confirmed index write.
-      if (!committed) failures.push(row.nativeSessionId);
-      try {
-        await actions.release();
-      } catch {
-        cleanupFailed = true;
-        failures.push(
-          ...rows.slice(index + 1).map((item) => item.nativeSessionId),
-        );
-        break;
-      }
-    }
-  }
-  return { count, failures, cleanupFailed };
 }
 
 export function ImportConversations({
@@ -183,12 +167,15 @@ export function ImportConversations({
   const requestedContextRef = useRef(requestedContext);
   requestedContextRef.current = requestedContext;
   const [rows, setRows] = useState<ListedConversation[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [pagination, setPagination] = useState(EMPTY_PAGINATION);
+  const { cursor } = pagination;
   const [missingLocationCount, setMissingLocationCount] = useState(0);
   const [searched, setSearched] = useState(false);
   const [choosing, setChoosing] = useState(true);
   const [unsupported, setUnsupported] = useState(false);
-  const [manualLoadSupport, setManualLoadSupport] = useState(false);
+  const [knownReadSupport, setKnownReadSupport] =
+    useState<KnownReadSupport | null>(null);
+  const knownReadContexts = useRef(new Map<string, object>());
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [receivedPreview, setPreview] = useState<HistoryPreview | null>(null);
@@ -221,11 +208,12 @@ export function ImportConversations({
   useEffect(() => {
     lookupDrafts.current.set(JSON.stringify([agentId, lookupCwd]), {
       rows,
-      cursor,
+      pagination,
       missingLocationCount,
       searched,
       choosing,
       unsupported,
+      knownReadSupport,
       query,
       selected,
       previewId,
@@ -237,11 +225,12 @@ export function ImportConversations({
     agentId,
     lookupCwd,
     rows,
-    cursor,
+    pagination,
     missingLocationCount,
     searched,
     choosing,
     unsupported,
+    knownReadSupport,
     query,
     selected,
     previewId,
@@ -261,9 +250,9 @@ export function ImportConversations({
     setSearched(saved?.searched ?? false);
     setChoosing(!saved?.searched);
     setUnsupported(saved?.unsupported ?? false);
-    setManualLoadSupport(false);
+    setKnownReadSupport(saved?.knownReadSupport ?? null);
     setQuery(saved?.query ?? "");
-    setCursor(saved?.cursor ?? null);
+    setPagination(saved?.pagination ?? EMPTY_PAGINATION);
     setPreviewId(saved?.previewId ?? null);
     setSelected(new Set(saved?.selected));
     setAdded(saved?.added ?? {});
@@ -278,6 +267,11 @@ export function ImportConversations({
     requestedContextRef.current === context;
   const selectedAgent = available.find((card) => card.id === agentId);
   const selectedAgentId = selectedAgent?.id;
+  const selectedAgentKey = historyPreviewAgentKey(selectedAgent);
+  const canReadKnown = () =>
+    !!knownReadSupport &&
+    knownReadSupport.agentKey === selectedAgentKey &&
+    knownReadSupport.context === knownReadContexts.current.get(agentId);
   const newConversationAgentId =
     selectedAgent && isAgentPresentable(selectedAgent)
       ? selectedAgent.id
@@ -288,7 +282,7 @@ export function ImportConversations({
     agentId,
     lookupCwd,
     query,
-    historyPreviewAgentKey(selectedAgent),
+    selectedAgentKey,
     newConversationAgentId,
   ]);
   const viewScope = useRef({ key: viewKey });
@@ -362,7 +356,12 @@ export function ImportConversations({
   }, [viewKey, rows, index]);
   useEffect(() => {
     const retire = (agent?: string) => {
-      if (!agent || agent === agentIdRef.current) known.retire();
+      if (agent) knownReadContexts.current.delete(agent);
+      else knownReadContexts.current.clear();
+      if (!agent || agent === agentIdRef.current) {
+        known.retire();
+        if (mounted.current) setKnownReadSupport(null);
+      }
       const owner = previewInterest.current;
       if (owner && (!agent || owner.agentId === agent)) {
         owner.retire();
@@ -563,7 +562,8 @@ export function ImportConversations({
   };
   const discover = (more = false) =>
     work(async () => {
-      if (!selectedAgent) return;
+      if (!selectedAgent || (more && !cursor)) return;
+      const requestedCursor = more ? cursor : null;
       const revision = lookupRevision.current;
       const context = requestedContextRef.current;
       const scope = viewScope.current;
@@ -577,12 +577,14 @@ export function ImportConversations({
       )
         return;
       setPreviewId(null);
-      setManualLoadSupport(false);
+      setKnownReadSupport(null);
       setListing(true);
       const authentication = captureProgramAuthentication(agentId);
+      const knownReadContext = knownReadContexts.current.get(agentId) ?? {};
+      knownReadContexts.current.set(agentId, knownReadContext);
       const page = await discoverHistory(
         agentId,
-        more ? (cursor ?? undefined) : undefined,
+        requestedCursor ?? undefined,
         lookupCwd,
       )
         .catch((reason) => {
@@ -642,18 +644,29 @@ export function ImportConversations({
         );
       setSelected(retainEligible);
       setFailed(retainEligible);
-      setCursor(
-        page.nextCursor && (!more || page.nextCursor !== cursor)
-          ? page.nextCursor
-          : null,
-      );
+      const requested = new Set(requestedCursor ? pagination.requested : []);
+      if (requestedCursor) requested.add(requestedCursor);
+      const nextCursor = page.nextCursor || null;
+      const repeated = nextCursor !== null && requested.has(nextCursor);
+      setPagination({
+        cursor: repeated ? null : nextCursor,
+        requested,
+        repeated,
+      });
       setMissingLocationCount(
         (count) => (more ? count : 0) + (page.missingLocationCount ?? 0),
       );
       setSearched(true);
       setChoosing(false);
       setUnsupported(page.status === "unsupported");
-      setManualLoadSupport(page.canLoad === true);
+      if (
+        page.canLoad === true &&
+        knownReadContexts.current.get(agentId) === knownReadContext
+      )
+        setKnownReadSupport({
+          agentKey: selectedAgentKey,
+          context: knownReadContext,
+        });
     });
   const view = (row: ListedConversation) =>
     work(async () => {
@@ -712,11 +725,12 @@ export function ImportConversations({
       const resultKey = JSON.stringify([agentId, lookupCwd]);
       const originalDraft: LookupDraft = {
         rows,
-        cursor,
+        pagination,
         missingLocationCount,
         searched,
         choosing,
         unsupported,
+        knownReadSupport,
         query,
         selected,
         previewId,
@@ -805,13 +819,26 @@ export function ImportConversations({
           pendingImports.current.delete(owner);
       }
     });
-  const openExisting = (row: ListedConversation) =>
+  const openSaved = (
+    resolve: () => IndexRow | null | undefined,
+    interested: () => boolean,
+  ) =>
     work(async () => {
-      if (!currentListedRow(row)) return;
-      const revision = lookupRevision.current;
-      const context = requestedContextRef.current;
-      const scope = viewScope.current;
-      const current = () => {
+      if (!interested()) return;
+      if (!resolve()) throw new Error(S.savedUnavailable);
+      await release();
+      if (!interested()) return;
+      const found = resolve();
+      if (!found) throw new Error(S.savedUnavailable);
+      close();
+      onOpen(found);
+    });
+  const openExisting = (row: ListedConversation) => {
+    const revision = lookupRevision.current;
+    const context = requestedContextRef.current;
+    const scope = viewScope.current;
+    return openSaved(
+      () => {
         const index = threads.getSnapshot().index;
         return resolveAddedConversation(
           row,
@@ -820,21 +847,14 @@ export function ImportConversations({
           new Map(index.map((entry) => [entry.id, entry])),
           added,
         );
-      };
-      if (!current()) throw new Error(S.savedUnavailable);
-      await release();
-      if (
-        !openRef.current ||
-        !currentLookup(revision, context) ||
-        viewScope.current !== scope ||
-        !currentListedRow(row)
-      )
-        return;
-      const found = current();
-      if (!found) throw new Error(S.savedUnavailable);
-      close();
-      onOpen(found);
-    });
+      },
+      () =>
+        openRef.current &&
+        currentLookup(revision, context) &&
+        viewScope.current === scope &&
+        currentListedRow(row),
+    );
+  };
   const knownScope = viewScope.current;
   const knownContext = requestedContextRef.current;
   const knownRevision = lookupRevision.current;
@@ -849,26 +869,15 @@ export function ImportConversations({
   ) => {
     const replacing = pendingProgramAuthenticationChange(agentId);
     if (replacing) await replacing;
-    if (
-      !selectedAgent ||
-      !manualLoadSupport ||
-      !knownCurrent() ||
-      !interested()
-    )
+    if (!selectedAgent || !canReadKnown() || !knownCurrent() || !interested())
       return;
-    const association = historyPreviewAssociationKey(
-      threads.getSnapshot().index,
-      agentId,
-      id,
+    const index = threads.getSnapshot().index;
+    const [saved, other] = index.filter(
+      (row) => row.agentId === agentId && row.nativeSessionId === id,
     );
-    if (
-      threads
-        .getSnapshot()
-        .index.some(
-          (row) => row.agentId === agentId && row.nativeSessionId === id,
-        )
-    )
-      throw new Error(S.knownAlreadyAdded);
+    if (other) throw new Error(S.savedUnavailable);
+    if (saved) return saved;
+    const association = historyPreviewAssociationKey(index, agentId, id);
     const authentication = captureProgramAuthentication(agentId);
     await known.read(
       agentId,
@@ -877,6 +886,7 @@ export function ImportConversations({
         interested() &&
         authentication.current() &&
         !hasPendingProgramAuthenticationChange(agentId) &&
+        canReadKnown() &&
         knownCurrent() &&
         historyPreviewAssociationKey(
           threads.getSnapshot().index,
@@ -899,6 +909,7 @@ export function ImportConversations({
         : searched &&
             !listing &&
             !choosing &&
+            !pagination.repeated &&
             !omittedAllLocations &&
             (unsupported || !visible.length)
           ? "none"
@@ -1114,7 +1125,7 @@ export function ImportConversations({
             )}
           </div>
         )}
-        {!choosing && !listing && manualLoadSupport && (
+        {!choosing && !listing && canReadKnown() && (
           <details className="history-location history-hint">
             <summary>{S.knownTitle}</summary>
             <KnownHistoryImport
@@ -1126,6 +1137,21 @@ export function ImportConversations({
               run={work}
               release={release}
               read={readKnown}
+              openExisting={(saved, interested) =>
+                openSaved(
+                  () =>
+                    threads
+                      .getSnapshot()
+                      .index.find(
+                        (row) =>
+                          row.id === saved.id &&
+                          row.agentId === agentId &&
+                          row.nativeSessionId === saved.nativeSessionId &&
+                          row.cwd === saved.cwd,
+                      ),
+                  () => knownCurrent() && canReadKnown() && interested(),
+                )
+              }
               add={() => known.add(() => threads.refreshIndex())}
             />
           </details>
@@ -1157,6 +1183,12 @@ export function ImportConversations({
           <div className="history-outcome partial" role="alert">
             <WarningCircleIcon size={20} />
             <p>{S.missingLocations(missingLocationCount)}</p>
+          </div>
+        )}
+        {!choosing && !listing && pagination.repeated && (
+          <div className="history-outcome partial" role="alert">
+            <WarningCircleIcon size={20} />
+            <p>{S.repeatedCursor}</p>
           </div>
         )}
         {onPrepare && needsPreparation && available.length > 0 && (

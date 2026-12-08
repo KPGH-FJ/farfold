@@ -142,6 +142,7 @@ import {
 import { allowAutomaticConnection } from "../runtime/connection_intent";
 import { freshThreadState } from "../runtime/session_projection";
 import { pauseQueueForExit } from "../runtime/prompt_admission";
+import { browserSurfaceGuard } from "../runtime/browser_surface";
 import type { AgentCardModel } from "../runtime/agents";
 import { removalArchive } from "../runtime/worktree_remove.test-fixtures";
 
@@ -203,6 +204,12 @@ function composerControls(): Element[] {
   } finally {
     Object.assign(h, { slots, cursor, effects, renderingComposer: false });
   }
+}
+function beginModelCheck() {
+  const check = composerControls().find(
+    (node) => node.type === "button" && node.props.children === "检查模型设置",
+  )!;
+  (check.props.onClick as () => void)();
 }
 function chooseSameAgent() {
   (control("选择 Agent").props.onClick as () => void)();
@@ -269,7 +276,9 @@ async function beginSend() {
 }
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.mocked(invoke).mockResolvedValue(null);
+  vi.mocked(invoke).mockImplementation(async (name) =>
+    name === "agent_preparation" ? { dependencies: [], links: [] } : null,
+  );
   h.slots = [];
   h.effects = [];
   h.workReady = true;
@@ -302,7 +311,11 @@ beforeEach(() => {
     h.threads.delete(key);
   });
   props.active = true;
-  vi.mocked(props.onStarted).mockClear();
+  vi.mocked(props.onStarted)
+    .mockReset()
+    .mockImplementation((_key, _focus, prepare) => {
+      prepare?.();
+    });
   vi.mocked(props.onPreparedKey!).mockClear();
   allowAutomaticConnection("ready-agent");
   Object.assign(newConversationChoice, {
@@ -330,6 +343,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   composerDrafts.clear("new");
+  composerDrafts.clear("session:official-checked");
 });
 
 it("restores a complete ready choice and draft without opening a new conversation on mount", async () => {
@@ -345,10 +359,108 @@ it("restores a complete ready choice and draft without opening a new conversatio
   expect({ ...newConversationChoice }).toEqual(choice);
 });
 
-it("opens the declared checked conversation only on the ordinary open action and preserves unsent text", async () => {
+function conflictingModel() {
+  const model = "mistral-medium-3.5";
+  const reportedModel = "zai-glm-5-3-flash-vibe-free";
+  newConversationChoice.config = { model, reasoning: "high" };
+  const state = prepared();
+  const modelOption = state.configOptions[0];
+  modelOption.currentValue = reportedModel;
+  modelOption.options = [{ value: reportedModel, name: "Other" }];
+  return state;
+}
+
+it("keeps a cold draft unsent while the Agent's saved model is being checked and after a conflict", async () => {
+  const state = conflictingModel();
+  const config = { ...newConversationChoice.config };
+  const original = composerDrafts.read("new");
+  let reportModel = () => {};
+  const readback = new Promise<void>((resolve) => {
+    reportModel = resolve;
+  });
+  h.open.mockImplementation(async () => {
+    await readback;
+    h.threads.set(state.key, state);
+    return state;
+  });
+  composer();
+  await settle();
+  try {
+    expect(composer().props.disabled).toBe(true);
+    const originalSend = composer().props.onSend as NonNullable<
+      ComponentProps<typeof Composer>["onSend"]
+    >;
+    expect(await beginSend()).toBe(false);
+    expect(h.open).not.toHaveBeenCalled();
+    beginModelCheck();
+    render();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.open).toHaveBeenCalledOnce();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(composer().props.disabled).toBe(true);
+    const editor = composerControls().find((node) => node.type === "textarea")!;
+    (editor.props.onKeyDown as (event: unknown) => void)({
+      key: "Enter",
+      nativeEvent: {},
+      preventDefault: vi.fn(),
+    });
+    expect(h.open).toHaveBeenCalledOnce();
+    expect(h.send).not.toHaveBeenCalled();
+    reportModel();
+    await settle();
+    render();
+    expect(composer().props.disabled).toBe(true);
+    expect(composer().props.sendRequest).toBe(0);
+    expect(h.setConfig).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(newConversationChoice.config).toEqual(config);
+    expect(
+      await originalSend([{ type: "text", text: original.text }], original),
+    ).toBe(false);
+    const draft = composerDrafts.read("new");
+    expect(draft.text).toBe(original.text);
+    expect(draft.attachments).toEqual(original.attachments);
+    expect(draft.sendPending).toBeFalsy();
+    expect(draft.pendingConversation).toBeUndefined();
+  } finally {
+    reportModel();
+    await settle();
+  }
+});
+
+it("does not restart preparation when an earlier send callback arrives after a model conflict", async () => {
+  const state = conflictingModel();
+  h.open.mockImplementation(async () => {
+    h.threads.set(state.key, state);
+    return state;
+  });
+  const delayedSend = composer().props.onSend as NonNullable<
+    ComponentProps<typeof Composer>["onSend"]
+  >;
+  (control("模型与来源").props.onClick as () => void)();
+  render();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(composer().props.disabled).toBe(true);
+
+  const current = composerDrafts.read("new");
+  expect(
+    await delayedSend([{ type: "text", text: current.text }], current),
+  ).toBe(false);
+  render();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(h.send).not.toHaveBeenCalled();
+  expect(composer().props.disabled).toBe(true);
+  expect(composerDrafts.read("new")).toBe(current);
+});
+
+function checkedConversation() {
   vi.mocked(invoke).mockImplementation(async (name) =>
     name === "agent_preparation"
       ? {
+          dependencies: [],
+          links: [],
           officialConversationCheck: {
             id: "official-check",
             modelOptionId: "model",
@@ -357,7 +469,7 @@ it("opens the declared checked conversation only on the ordinary open action and
         }
       : null,
   );
-  const state = prepared();
+  const state = prepared("official-checked");
   state.identity = "established";
   state.conversationAccess = {
     kind: "zero-send",
@@ -371,7 +483,22 @@ it("opens the declared checked conversation only on the ordinary open action and
       effort: "high",
     },
   };
-  h.open.mockResolvedValue(state);
+  return state;
+}
+
+function checkedOpenAction() {
+  return render().find(
+    (node) =>
+      node.type === "button" && node.props.children === ZERO_SEND_STRINGS.open,
+  )!;
+}
+
+it("moves unsent text and attachments to the declared conversation without sending", async () => {
+  const state = checkedConversation();
+  h.open.mockImplementation(async () => {
+    h.threads.set(state.key, state);
+    return state;
+  });
   const original = composerDrafts.read("new");
   render();
   await settle();
@@ -379,10 +506,7 @@ it("opens the declared checked conversation only on the ordinary open action and
   await vi.advanceTimersByTimeAsync(300);
   expect(h.open).not.toHaveBeenCalled();
   expect(composer().props.disabled).toBe(true);
-  const action = render().find(
-    (node) =>
-      node.type === "button" && node.props.children === ZERO_SEND_STRINGS.open,
-  )!;
+  const action = checkedOpenAction();
   expect(action.props.disabled).toBe(false);
   (action.props.onClick as () => void)();
   (action.props.onClick as () => void)();
@@ -394,9 +518,186 @@ it("opens the declared checked conversation only on the ordinary open action and
     fresh: true,
     openPurpose: "codex-official-check",
   });
-  expect(props.onStarted).toHaveBeenCalledExactlyOnceWith(state.key);
+  expect(props.onStarted).toHaveBeenCalledExactlyOnceWith(
+    state.key,
+    false,
+    expect.any(Function),
+  );
   expect(h.send).not.toHaveBeenCalled();
-  expect(composerDrafts.read("new")).toBe(original);
+  expect(composerDrafts.read(`session:${state.key}`)).toBe(original);
+  expect(composerDrafts.hasContent("new")).toBe(false);
+});
+
+it.each(["acknowledged", "edited", "superseded", "failed"])(
+  "keeps checked-open input visible while native browser hide is %s",
+  async (outcome) => {
+    const state = checkedConversation();
+    h.open.mockImplementation(async () => {
+      h.threads.set(state.key, state);
+      return state;
+    });
+    let resume!: () => void;
+    let fail!: (reason: unknown) => void;
+    const hide = new Promise<void>((resolve, reject) => {
+      resume = resolve;
+      fail = reject;
+    });
+    const surface = browserSurfaceGuard.register(
+      async () => {},
+      () => hide,
+    );
+    const opened = vi.fn();
+    vi.mocked(props.onStarted).mockImplementationOnce(
+      (key, _focus?: boolean, prepare?: () => boolean) => {
+        browserSurfaceGuard.runLatest(() => {
+          if (prepare?.() !== false) opened(key);
+        });
+      },
+    );
+
+    try {
+      const original = composerDrafts.read("new");
+      render();
+      await settle();
+      (checkedOpenAction().props.onClick as () => void)();
+      await settle();
+      expect(browserSurfaceGuard.hasPendingNavigation).toBe(true);
+      expect(opened).not.toHaveBeenCalled();
+      expect(composerDrafts.read("new")).toBe(original);
+      expect(composerDrafts.hasContent(`session:${state.key}`)).toBe(false);
+
+      if (outcome === "edited")
+        composerDrafts.update("new", (draft) => ({
+          ...draft,
+          text: "New edit while navigating",
+        }));
+      if (outcome === "superseded") browserSurfaceGuard.runLatest(() => {});
+      const currentInput = composerDrafts.read("new");
+      if (outcome === "failed") fail(new Error("native hide failed"));
+      else resume();
+      await settle();
+      if (outcome === "acknowledged") {
+        expect(opened).toHaveBeenCalledExactlyOnceWith(state.key);
+        expect(composerDrafts.read(`session:${state.key}`)).toBe(original);
+        expect(composerDrafts.hasContent("new")).toBe(false);
+      } else {
+        expect(opened).not.toHaveBeenCalled();
+        expect(composerDrafts.read("new")).toBe(currentInput);
+        expect(composerDrafts.hasContent(`session:${state.key}`)).toBe(false);
+      }
+      expect(h.send).not.toHaveBeenCalled();
+    } finally {
+      browserSurfaceGuard.runLatest(() => {});
+      resume();
+      surface.release();
+      await settle();
+    }
+  },
+);
+
+it.each(["edited", "destination", "left and returned", "failed"] as const)(
+  "retains its source draft without sending when the checked open is %s",
+  async (outcome) => {
+    const state = checkedConversation();
+    const navigated = vi.fn();
+    vi.mocked(props.onStarted).mockImplementationOnce(
+      (key, _focus, prepare) => {
+        if (prepare?.() !== false) navigated(key);
+      },
+    );
+    const destinationKey = `session:${state.key}`;
+    let finish!: (state: ThreadState) => void;
+    h.open.mockImplementation(
+      () =>
+        new Promise<ThreadState>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    render();
+    await settle();
+    (checkedOpenAction().props.onClick as () => void)();
+    expect(h.open).toHaveBeenCalledOnce();
+    if (outcome === "edited")
+      composerDrafts.update("new", (draft) => ({
+        ...draft,
+        text: "An edit during the check",
+      }));
+    if (outcome === "destination")
+      composerDrafts.update(destinationKey, () => ({
+        text: "Already owned by the destination editor",
+        attachments: [],
+      }));
+    if (outcome === "left and returned") {
+      props.active = false;
+      render();
+      props.active = true;
+      render();
+    }
+    const expected = composerDrafts.read("new");
+    const destination = composerDrafts.read(destinationKey);
+    if (outcome === "failed") state.conversationAccess = undefined;
+    h.threads.set(state.key, state);
+    finish(state);
+    await settle();
+    render();
+    expect(navigated).not.toHaveBeenCalled();
+    expect(h.discard).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(composerDrafts.read("new")).toBe(expected);
+    expect(composerDrafts.read(destinationKey)).toBe(destination);
+  },
+);
+
+it("does not replace a newer browser navigation when a checked open replies", async () => {
+  const state = checkedConversation();
+  let finish!: (state: ThreadState) => void;
+  h.open.mockImplementation(
+    () => new Promise<ThreadState>((resolve) => (finish = resolve)),
+  );
+  const original = composerDrafts.read("new");
+  render();
+  await settle();
+  (checkedOpenAction().props.onClick as () => void)();
+  expect(h.open).toHaveBeenCalledOnce();
+
+  let hidden!: () => void;
+  const surface = browserSurfaceGuard.register(
+    () => new Promise<void>((resolve) => (hidden = resolve)),
+  );
+  const newerNavigation = vi.fn();
+  browserSurfaceGuard.runLatest(newerNavigation);
+  try {
+    finish(state);
+    await settle();
+    expect(props.onStarted).not.toHaveBeenCalled();
+    expect(composerDrafts.read("new")).toBe(original);
+    expect(composerDrafts.hasContent(`session:${state.key}`)).toBe(false);
+    hidden();
+    await settle();
+    expect(newerNavigation).toHaveBeenCalledOnce();
+  } finally {
+    surface.release();
+    hidden?.();
+    await settle();
+  }
+});
+
+it("does not request a checked open while its attachment is still loading", async () => {
+  checkedConversation();
+  composerDrafts.update("new", (draft) => ({
+    ...draft,
+    attachments: draft.attachments.map((item) => ({ ...item, loading: true })),
+  }));
+  const draft = composerDrafts.read("new");
+  render();
+  await settle();
+  const action = checkedOpenAction();
+  expect(action.props.disabled).toBe(true);
+  (action.props.onClick as () => void)();
+  await settle();
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+  expect(composerDrafts.read("new")).toBe(draft);
 });
 
 it.each(["retry", "reselect"] as const)(
@@ -412,7 +713,10 @@ it.each(["retry", "reselect"] as const)(
     });
     const sendButton = () =>
       composerControls().find(
-        (node) => node.props["aria-label"] === STRINGS.composer.sendTitle,
+        (node) =>
+          node.type === "button" &&
+          typeof node.props.className === "string" &&
+          node.props.className.split(" ").includes("c-send"),
       )!;
     const workNotice = () =>
       composerControls().find((node) => node.type === ComposerWorkNotice);
@@ -443,7 +747,13 @@ it.each(["retry", "reselect"] as const)(
     render();
     await vi.advanceTimersByTimeAsync(300);
     expect(h.workRetry).toHaveBeenCalledExactlyOnceWith("/project");
-    if (action === "retry") expect(h.open).not.toHaveBeenCalled();
+    if (action === "retry") {
+      expect(h.open).not.toHaveBeenCalled();
+      expect(composer().props.disabled).toBe(true);
+      beginModelCheck();
+      render();
+      await vi.advanceTimersByTimeAsync(300);
+    }
     expect(workNotice()?.props.message).not.toBe(
       ERROR_STRINGS.workDirectoryUnavailable,
     );
@@ -699,7 +1009,7 @@ it.each(["agent", "model"])(
   },
 );
 
-it("an earlier send callback reuses the now-confirmed same draft after attachment preparation", async () => {
+it("an earlier send callback cannot submit a draft before or after its settings check", async () => {
   const oldSend = composer().props.onSend as (
     blocks: unknown[],
     draft: unknown,
@@ -713,24 +1023,18 @@ it("an earlier send callback reuses the now-confirmed same draft after attachmen
   expect(h.open).toHaveBeenCalledOnce();
   expect(composer().props.disabled).toBe(false);
   expect(composerDrafts.read("new")).toBe(original);
-  // Composer may finish attachment work/flush after this same-pair view is
-  // ready. Its captured callback still belongs to the original submitted input.
-  composerDrafts.update("new", (draft) => ({ ...draft, sendPending: true }));
-  const blocks = [{ type: "text", text: original.text }];
-  const result = await oldSend(blocks, composerDrafts.read("new"));
-  if (
-    result === false &&
-    composerDrafts.read("new").sendPending &&
-    !composerDrafts.read("new").pendingConversation
-  )
-    composerDrafts.update("new", (draft) => ({ ...draft, sendPending: false }));
-  render();
-  await vi.advanceTimersByTimeAsync(300);
-  render();
+  expect(await oldSend([{ type: "text", text: original.text }], original)).toBe(
+    false,
+  );
+  expect(h.send).not.toHaveBeenCalled();
+  expect(composerDrafts.read("new")).toBe(original);
+  await beginSend();
   expect(h.open).toHaveBeenCalledOnce();
   expect(h.discard).not.toHaveBeenCalled();
   expect(h.threads.get("prepared")).toBe(state);
-  expect(h.send).toHaveBeenCalledExactlyOnceWith("prepared", blocks);
+  expect(h.send).toHaveBeenCalledExactlyOnceWith("prepared", [
+    { type: "text", text: "Explicit request" },
+  ]);
   expect(props.onStarted).toHaveBeenCalledExactlyOnceWith("prepared");
   expect(newConversationChoice.config).toEqual({
     model: "saved-model",
@@ -738,7 +1042,7 @@ it("an earlier send callback reuses the now-confirmed same draft after attachmen
   });
 });
 
-it("first send prepares once, confirms the saved configuration before one send, then consumes that intent", async () => {
+it("checks the saved settings once and waits for a separate explicit first send", async () => {
   const state = prepared();
   state.configOptions[0].currentValue = "other-model";
   state.configOptions[1].currentValue = "low";
@@ -766,21 +1070,12 @@ it("first send prepares once, confirms the saved configuration before one send, 
     );
     target.identity = "established";
   });
-  const sending = beginSend();
-  const settled = sending.catch(() => {});
-  let preparedOnly = false;
-  void sending.then(
-    (result) => {
-      preparedOnly = result === false;
-    },
-    () => {},
-  );
   try {
+    composer();
     await settle();
-    if (preparedOnly) {
-      render();
-      await vi.advanceTimersByTimeAsync(300);
-    }
+    beginModelCheck();
+    render();
+    await vi.advanceTimersByTimeAsync(300);
     expect(h.open).toHaveBeenCalledOnce();
     expect(h.setConfig).toHaveBeenNthCalledWith(
       1,
@@ -792,14 +1087,12 @@ it("first send prepares once, confirms the saved configuration before one send, 
     expect(composerDrafts.read("new").text).toBe("Keep this draft");
     expect(composerDrafts.read("new").attachments[0].name).toBe("keep.txt");
     releaseModel();
-    await sending;
     await settle();
     render();
-    if (preparedOnly) {
-      // Consume only the real one-shot request raised after config is ready.
-      expect(composer().props.sendRequest).toBeGreaterThan(0);
-      await beginSend();
-    }
+    expect(composer().props.disabled).toBe(false);
+    expect(composer().props.sendRequest).toBe(0);
+    expect(h.send).not.toHaveBeenCalled();
+    await beginSend();
     expect(h.setConfig).toHaveBeenNthCalledWith(
       2,
       "prepared",
@@ -824,7 +1117,7 @@ it("first send prepares once, confirms the saved configuration before one send, 
     expect(h.send).toHaveBeenCalledOnce();
   } finally {
     releaseModel();
-    await settled;
+    await settle();
   }
 });
 
@@ -862,17 +1155,14 @@ it("an unknown first-send result retains its target and never prepares or sends 
   h.send.mockImplementation(async (key: string, blocks) => {
     h.threads.get(key)!.uncertainPrompt = blocks;
   });
-  let result: void | false;
+  composer();
+  await settle();
+  beginModelCheck();
+  render();
+  await vi.advanceTimersByTimeAsync(300);
   let failure: unknown;
   try {
-    result = await beginSend();
-    if (result === false) {
-      render();
-      await vi.advanceTimersByTimeAsync(300);
-      render();
-      expect(composer().props.sendRequest).toBeGreaterThan(0);
-      await beginSend();
-    }
+    await beginSend();
   } catch (error) {
     failure = error;
   }

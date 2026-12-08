@@ -70,8 +70,14 @@ export interface ServiceCapability {
   unavailableReason: string | null;
   endpointRules?: ServiceEndpointRule[];
 }
-export const getServiceCapabilities = (agentId: string) =>
-  invoke<ServiceCapability>("service_capabilities", { agentId });
+export const getServiceCapabilities = (
+  agentId: string,
+  forNewConversation = false,
+) =>
+  invoke<ServiceCapability>("service_capabilities", {
+    agentId,
+    ...(forNewConversation ? { forNewConversation: true } : {}),
+  });
 
 const changeEvent = "credentials-changed";
 export function subscribeCredentialChanges(callback: () => void): () => void {
@@ -124,44 +130,54 @@ export const cancelApiRequest = (requestId: string) =>
 
 /** Owns only an explicit diagnostic, with no automatic retries or retained keys. */
 export class ApiRequestScope {
-  private active: string | null = null;
+  private active: { id: string; cancelRequested: boolean } | null = null;
   constructor(private readonly cancelRequest = cancelApiRequest) {}
   async run(
     request: (id: string) => Promise<ApiResult>,
-    receive: (result: ApiResult) => void,
+    receive: (result: ApiResult | null) => void,
     fail: (reason: unknown) => void,
   ): Promise<void> {
     if (this.active) return;
-    const id = crypto.randomUUID();
-    this.active = id;
+    const operation = { id: crypto.randomUUID(), cancelRequested: false };
+    this.active = operation;
     try {
-      const result = await request(id);
-      if (this.active === id) {
-        if (result.requestId !== id)
+      const result = await request(operation.id);
+      if (this.active === operation) {
+        if (result.requestId !== operation.id)
           throw new Error("Unexpected diagnostic result");
-        receive(result);
+        // A discarded result settles the UI without claiming remote cancellation.
+        receive(
+          operation.cancelRequested && result.status !== "cancelled"
+            ? null
+            : result,
+        );
       }
     } catch (error) {
-      if (this.active === id) fail(error);
+      if (this.active === operation) {
+        if (operation.cancelRequested) receive(null);
+        else fail(error);
+      }
     } finally {
-      if (this.active === id) this.active = null;
+      if (this.active === operation) this.active = null;
     }
   }
-  async cancel(): Promise<boolean> {
-    const id = this.active;
-    if (!id) return true;
+  async cancel(onUnconfirmed?: () => void): Promise<boolean> {
+    const operation = this.active;
+    if (!operation) return true;
+    operation.cancelRequested = true;
+    let confirmed = false;
     try {
-      const confirmed = await this.cancelRequest(id);
-      // A normal result may arrive while cancellation is in flight.
-      return confirmed || this.active !== id;
-    } catch (error) {
-      if (this.active !== id) return true;
-      throw error;
+      confirmed = await this.cancelRequest(operation.id);
+    } catch {
+      // The request may still settle after a failed cancellation call.
     }
+    if (confirmed || this.active !== operation) return true;
+    onUnconfirmed?.();
+    return false;
   }
   invalidate(): void {
-    const id = this.active;
+    const operation = this.active;
     this.active = null;
-    if (id) void this.cancelRequest(id).catch(() => undefined);
+    if (operation) void this.cancelRequest(operation.id).catch(() => undefined);
   }
 }

@@ -1,3 +1,4 @@
+import { canReceiveConnectionTail } from "./connection_close";
 import type { ThreadState } from "./session_types";
 
 /** One reported message, never context occupancy or conversation totals. */
@@ -38,7 +39,7 @@ const identity = (s: ThreadState) =>
 const available = (s: ThreadState) =>
   Boolean(
     s.connectionId &&
-    !s.connectionLost &&
+    canReceiveConnectionTail(s) &&
     !s.reconnecting &&
     !s.sourceError &&
     !s.openError &&

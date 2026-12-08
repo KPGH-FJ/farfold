@@ -183,6 +183,34 @@ describe("account activity continuity", () => {
     expect(job.getSnapshot()?.phase).toBe("cancelled");
     expect(job.getSnapshot()?.checked).toBe(false);
   });
+  it.each([true, false])(
+    "returns after a confirmed protocol cancellation only for the current user cancel (%s)",
+    async (requested) => {
+      const job = new AuthActivity();
+      const response = deferred<void>();
+      const cancel = vi.fn(async () => {});
+      const reconnect = vi.fn(async () => {});
+      job.begin(target, operation("login"), "attempt");
+      const finished = job.protocol({
+        run: () => response.promise,
+        cancel,
+        reconnect,
+      });
+      if (requested) {
+        await job.cancel();
+        expect(job.getSnapshot()?.phase).toBe("cancelling");
+        expect(job.getSnapshot()?.confirmedProtocolCancel).toBeUndefined();
+      }
+      response.reject(new Error("AUTH_CANCELLED_RETURN"));
+      await finished;
+      expect(job.getSnapshot()?.phase).toBe(requested ? "cancelled" : "failed");
+      expect(job.getSnapshot()?.confirmedProtocolCancel).toBe(
+        requested ? true : undefined,
+      );
+      expect(cancel).toHaveBeenCalledTimes(requested ? 1 : 0);
+      expect(reconnect).not.toHaveBeenCalled();
+    },
+  );
   it("does not let a late cancel or end failure overwrite a completed or newer attempt", async () => {
     const job = new AuthActivity();
     const response = deferred<void>();

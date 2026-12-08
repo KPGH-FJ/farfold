@@ -5,6 +5,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 struct AtDelivery {
     life: Arc<ConnectionLife>,
+    key: &'static str,
     available: Mutex<Vec<bool>>,
 }
 
@@ -16,17 +17,18 @@ impl Wake for AtDelivery {
     fn wake_by_ref(self: &Arc<Self>) {
         // oneshot::send calls this before it returns. Inspect that exact
         // delivery boundary, without depending on executor timing or sleeps.
-        let next = self.life.operation("list".into());
+        let next = self.life.operation(self.key.into());
         self.available.lock().unwrap().push(next.is_ok());
     }
 }
 
-async fn terminal_delivery(outcome: Result<u8, String>) {
+async fn terminal_delivery(key: &'static str, outcome: Result<u8, String>) {
     let life = ConnectionLife::new();
     life.ready().unwrap();
-    let lease = life.operation("list".into()).unwrap();
+    let lease = life.operation(key.into()).unwrap();
     let observer = Arc::new(AtDelivery {
         life: life.clone(),
+        key,
         available: Mutex::new(vec![]),
     });
     let waker = Waker::from(observer.clone());
@@ -37,7 +39,7 @@ async fn terminal_delivery(outcome: Result<u8, String>) {
             .is_pending()
     );
     let expected = outcome.clone();
-    execute_list(
+    execute_read(
         reply,
         life,
         Operation::new(),
@@ -52,12 +54,14 @@ async fn terminal_delivery(outcome: Result<u8, String>) {
 
 #[tokio::test]
 async fn next_page_is_admitted_at_success_delivery() {
-    terminal_delivery(Ok(1)).await;
+    terminal_delivery("list", Ok(1)).await;
 }
 
 #[tokio::test]
 async fn retry_is_admitted_at_remote_failure_delivery() {
-    terminal_delivery(Err("fixture remote failure".into())).await;
+    for key in ["list", "authentication"] {
+        terminal_delivery(key, Err("fixture remote failure".into())).await;
+    }
 }
 
 struct PendingQuery(Arc<AtomicBool>);
@@ -92,7 +96,7 @@ async fn pending_list_keeps_lease_until_caller_cancels() {
     let lease = life.operation("list".into()).unwrap();
     let dropped = Arc::new(AtomicBool::new(false));
     let (reply, receive) = oneshot::channel();
-    let mut work = Box::pin(execute_list(
+    let mut work = Box::pin(execute_read(
         reply,
         life.clone(),
         Operation::new(),
@@ -128,7 +132,7 @@ async fn expired_or_abandoned_queue_drops_list_future_and_lease() {
             None
         };
         assert_eq!(
-            execute_list(
+            execute_read(
                 reply,
                 life.clone(),
                 Operation::new(),
@@ -158,7 +162,7 @@ async fn timed_out_readonly_list_drops_query_and_releases_lease() {
     let (reply, receive) = oneshot::channel();
     let operation = Operation::new();
     assert_eq!(
-        execute_list(
+        execute_read(
             reply,
             life.clone(),
             operation.clone(),

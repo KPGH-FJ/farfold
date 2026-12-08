@@ -243,6 +243,7 @@ fn controlled_owner_panic_reaps_the_same_child_before_attempting_master_retireme
             called.store(true, Ordering::SeqCst);
         });
         let settled = TerminalOwner {
+            group_signals_retired: false,
             child: &mut child,
             _group: &group,
             pid: None,

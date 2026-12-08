@@ -101,11 +101,26 @@ pub(super) fn event(
 /// The Agent may report any unknown fields, including host-like names. Keep
 /// the full original body as a notification; never grant it a local event kind.
 pub(super) fn guard_notification(value: Value) -> Value {
-    if (matches!(
-        value.get("kind").and_then(Value::as_str),
-        Some("toolMedia" | "permissionRequest" | "toolOutput")
+    let kind = value.get("kind").and_then(Value::as_str);
+    if matches!(
+        kind,
+        Some(
+            super::history_supplement::message_images::KIND
+                | super::history_supplement::message_images::TOOL_OUTCOMES_KIND
+                | super::tool_activity::OWNED_STOP_KIND
+        )
+    ) || ((matches!(
+        kind,
+        Some(
+            "toolMedia"
+                | "permissionRequest"
+                | "toolOutput"
+                | "historicalReplyStopped"
+                | super::live_status::TOOL_RESULT_UNCONFIRMED
+                | super::live_status::TOOL_RESULT_INTERRUPTED
+        )
     ) || super::history_supplement::reserved_kind(&value))
-        && value.get("update").is_none()
+        && value.get("update").is_none())
     {
         json!({"kind":"notification","method":"session/update","params":value})
     } else {

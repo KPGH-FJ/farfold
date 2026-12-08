@@ -10,15 +10,18 @@ use agent_client_protocol::{
 };
 use serde_json::Value;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, Ordering},
 };
 use tokio::time::Instant;
+
+use super::super::service_config::copilot::{ByokOutcome, ByokOutcomeCheck};
 
 #[derive(Clone, Default)]
 pub(in crate::acp_client) struct PromptEscrow {
     state: Arc<Mutex<State>>,
     pool: Option<Arc<super::super::history_admission::Admission>>,
+    copilot_byok_check: Arc<OnceLock<ByokOutcomeCheck>>,
 }
 #[derive(Default)]
 struct State {
@@ -32,11 +35,15 @@ struct Resource {
     slot: Option<OfferedSlot>,
     work: Option<WorkLease>,
     completed: Arc<AtomicBool>,
+    copilot_byok_outcome: ByokOutcome,
 }
 enum WirePrompt {
     Unsent,
     Sent(RequestId),
-    Answered { error: bool },
+    Answered {
+        error: bool,
+        result_unconfirmed: bool,
+    },
 }
 impl Resource {
     // Called after a known result, confirmed exact session close or owner reap.
@@ -71,6 +78,7 @@ pub(in crate::acp_client) struct PromptObservation {
     id: u64,
     session_id: Arc<str>,
     completed: Arc<AtomicBool>,
+    check_copilot_byok_outcome: bool,
 }
 
 pub(in crate::acp_client) enum SessionCloseConfirmation {
@@ -96,6 +104,9 @@ impl PromptEscrow {
             WorkLease,
             OfferedSlot,
         )>()
+    }
+    pub(in crate::acp_client) fn check_copilot_byok_outcome(&self, check: ByokOutcomeCheck) {
+        self.copilot_byok_check.get_or_init(|| check);
     }
     /// Synchronous final pre-SDK boundary. `work` and `permit` are still
     /// definitely unsent on any failure before commit_prompt succeeds.
@@ -133,16 +144,18 @@ impl PromptEscrow {
             slot: Some(slot),
             work: Some(work),
             completed: completed.clone(),
+            copilot_byok_outcome: ByokOutcome::default(),
         });
         Ok(PromptObservation {
             cell: Arc::downgrade(&self.state),
             id,
             session_id,
             completed,
+            check_copilot_byok_outcome: self.copilot_byok_check.get().is_some(),
         })
     }
 
-    /// Keep only the request identity and the shape of its first wire reply.
+    /// Keep the request identity, first reply shape and scoped diagnostic state.
     /// The SDK still owns matching, decoding and delivery to the session pump.
     pub(in crate::acp_client) fn inspect(&self, message: &RawJsonRpcMessage, outgoing: bool) {
         match (outgoing, message) {
@@ -173,7 +186,37 @@ impl PromptEscrow {
                         matches!(&resource.wire, WirePrompt::Sent(request) if request == id)
                     })
                 {
-                    resource.wire = WirePrompt::Answered { error: matches!(response, Response::Error { .. }) };
+                    resource.wire = WirePrompt::Answered {
+                        error: matches!(response, Response::Error { .. }),
+                        result_unconfirmed: matches!(response, Response::Result { result, .. }
+                            if resource.copilot_byok_outcome.unconfirmed(result)),
+                    };
+                }
+            }
+            (false, RawJsonRpcMessage::Notification(notification))
+                if notification.method.as_ref() == "session/update" =>
+            {
+                let Some(&check) = self.copilot_byok_check.get() else {
+                    return;
+                };
+                let Some(RawJsonRpcParams::Object(params)) = notification.params.as_ref() else {
+                    return;
+                };
+                let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
+                    return;
+                };
+                if let Ok(mut state) = self.state.lock()
+                    && let Some(resource) = state.resources.iter_mut().find(|resource| {
+                        resource.session_id.as_ref() == session_id
+                            && matches!(resource.wire, WirePrompt::Sent(_))
+                    })
+                {
+                    let update = params
+                        .get("update")
+                        .filter(|_| !params.contains_key("_meta"));
+                    resource
+                        .copilot_byok_outcome
+                        .observe(check, update.unwrap_or(&Value::Null));
                 }
             }
             _ => {}
@@ -206,10 +249,28 @@ impl PromptObservation {
             cell.lock().is_ok_and(|state| {
                 state.resources.iter().any(|resource| {
                     resource.id == self.id
-                        && matches!(resource.wire, WirePrompt::Answered { error: true })
+                        && matches!(resource.wire, WirePrompt::Answered { error: true, .. })
                 })
             })
         })
+    }
+
+    pub(in crate::acp_client) fn result_unconfirmed(&self) -> bool {
+        self.check_copilot_byok_outcome
+            && self.cell.upgrade().is_some_and(|cell| {
+                cell.lock().is_ok_and(|state| {
+                    state.resources.iter().any(|resource| {
+                        resource.id == self.id
+                            && matches!(
+                                resource.wire,
+                                WirePrompt::Answered {
+                                    result_unconfirmed: true,
+                                    ..
+                                }
+                            )
+                    })
+                })
+            })
     }
 
     pub(in crate::acp_client) fn awaits_wire_response(&self, session_id: &str) -> bool {

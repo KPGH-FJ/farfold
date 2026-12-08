@@ -59,5 +59,7 @@ export const FILE_COPY_STRINGS = {
     cleanupUnknown: "临时文件清理结果未确认，请先核对保存结果。",
     unavailable: "无法确认此次操作结果。",
     busy: "当前保存任务较多，请先查看或关闭已结束的记录。",
-  } satisfies Record<CopyFailureCode, string>,
+    destinationBusy:
+      "此位置已有一条尚未结束或尚未核实的保存。本次未开始，请改选位置或核对原保存结果。",
+  } satisfies Record<CopyFailureCode | "destinationBusy", string>,
 } as const;

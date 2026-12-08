@@ -361,7 +361,7 @@ it("preserves unknown after a cancellation left material instead of claiming no 
   h.state.uncertain = true;
   const html = renderToStaticMarkup(render());
   expect(html).toContain(S.states.unknown);
-  expect(html).toContain(S.unknown);
+  expect(html).toContain(S.unknownRetained);
   expect(html).toContain("/repo/possibly-created");
   expect(html).not.toContain("未开始创建");
   expect(html).not.toContain(S.errors.cancelled);

@@ -39,12 +39,7 @@ fn levels<'a>(list: &'a Value, key: &str) -> Option<BTreeSet<&'a str>> {
     Some(values)
 }
 
-/// The same official session/new response must declare both controls identically.
-/// A real mode or another thinking declaration cannot be treated as a mirror.
-pub(in crate::acp_client) fn declared_thought_mode_mirror(response: &Value) -> Option<String> {
-    let modes = response.get("modes")?;
-    let current = level(modes.get("currentModeId")?)?;
-    let legacy = levels(modes.get("availableModes")?, "id")?;
+fn unique_thought_option(response: &Value) -> Option<&Value> {
     let entries = response.get("configOptions")?.as_array()?;
     if entries
         .iter()
@@ -56,17 +51,39 @@ pub(in crate::acp_client) fn declared_thought_mode_mirror(response: &Value) -> O
         .iter()
         .filter(|option| option["id"] == "thought_level" || option["category"] == "thought_level");
     let option = thinking.next()?;
-    if thinking.next().is_some()
-        || option["id"] != "thought_level"
-        || option["category"] != "thought_level"
-        || option["type"] != "select"
-        || level(option.get("currentValue")?)? != current
+    (thinking.next().is_none()
+        && option["id"] == "thought_level"
+        && option["category"] == "thought_level"
+        && option["type"] == "select")
+        .then_some(option)
+}
+
+/// The same official session/new response must declare both controls identically.
+pub(in crate::acp_client) fn declared_thought_mode_mirror(response: &Value) -> Option<String> {
+    let modes = response.get("modes")?;
+    let current = level(modes.get("currentModeId")?)?;
+    let legacy = levels(modes.get("availableModes")?, "id")?;
+    let option = unique_thought_option(response)?;
+    if level(option.get("currentValue")?)? != current
         || !legacy.contains(current)
         || levels(option.get("options")?, "value")? != legacy
     {
         return None;
     }
     Some(current.to_owned())
+}
+
+/// The verified Pi SDK exposes only the canonical thinking control. Give the
+/// draft restore path the readback it needs to collapse an equal legacy pair.
+pub(in crate::acp_client) fn sdk_thought_mode_mirror(response: &Value) -> Option<String> {
+    if response.get("modes").is_some() {
+        return None;
+    }
+    let option = unique_thought_option(response)?;
+    let current = level(option.get("currentValue")?)?;
+    levels(option.get("options")?, "value")?
+        .contains(current)
+        .then(|| current.to_owned())
 }
 
 #[cfg(test)]
@@ -111,6 +128,38 @@ mod tests {
                 .unwrap()
                 .push(extra);
             assert_eq!(declared_thought_mode_mirror(&disputed), None);
+        }
+    }
+
+    #[test]
+    fn verified_sdk_uses_only_the_unambiguous_current_thinking_control() {
+        let mut sdk = response();
+        assert_eq!(sdk_thought_mode_mirror(&sdk), None);
+        sdk.as_object_mut().unwrap().remove("modes");
+        assert_eq!(declared_thought_mode_mirror(&sdk), None);
+        assert_eq!(sdk_thought_mode_mirror(&sdk).as_deref(), Some("off"));
+
+        for (path, replacement) in [
+            ("/configOptions/0/currentValue", json!("high")),
+            ("/configOptions/0/currentValue", json!("off\n")),
+            ("/configOptions/0/options/0/value", json!("off")),
+            ("/configOptions/0/type", json!("boolean")),
+        ] {
+            let mut disputed = sdk.clone();
+            *disputed.pointer_mut(path).unwrap() = replacement;
+            assert_eq!(sdk_thought_mode_mirror(&disputed), None, "{path}");
+        }
+        for extra in [
+            json!({"id": "mode"}),
+            json!({"category": "mode"}),
+            json!({"category": "thought_level"}),
+        ] {
+            let mut disputed = sdk.clone();
+            disputed["configOptions"]
+                .as_array_mut()
+                .unwrap()
+                .push(extra);
+            assert_eq!(sdk_thought_mode_mirror(&disputed), None);
         }
     }
 

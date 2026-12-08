@@ -26,16 +26,34 @@ const macArgumentNames = [...macArgumentsSource.matchAll(/@"(\w+)":/g)].map(
 );
 const macOperation = `(async function (${macArgumentNames.join(",")}) {\n${program}\n})`;
 
+type MutationType = "childList" | "characterData" | "attributes";
+
 // Run the production script against an owned input fixture. The fixture models
 // native value access and website event handlers, not the verification decision.
 function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
   let stored = "OLD_VALUE_NOT_TO_EXPORT";
   let reads = 0,
     writes = 0,
+    clicks = 0,
     forbidRead = false;
-  let handler: (() => void) | undefined;
-  let pendingMutation = false;
+  const websiteHandlers = new Map<string, () => void>();
+  type EditorRoot = {
+    mode: "user-agent" | "closed";
+    host: Field;
+    querySelectorAll: () => [];
+  };
+  const observedRoots = new Set<object>();
+  const pendingMutations: {
+    type: MutationType;
+    target: { getRootNode: () => object };
+  }[] = [];
+  const queueMutation = (root: object, type: MutationType) => {
+    if (observedRoots.has(root))
+      pendingMutations.push({ type, target: { getRootNode: () => root } });
+  };
+  let nativeSetMutation: (() => void) | undefined;
   let mutation: (() => void) | undefined;
+  let queueMutationDuringHitTest = false;
   const listeners = new Map<
     string,
     ((event: { isTrusted: boolean }) => void)[]
@@ -52,6 +70,7 @@ function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
     parentElement = null;
     labels = [];
     id = "message";
+    shadowRoot?: EditorRoot;
     get type() {
       return this.attrs.get("type");
     }
@@ -66,6 +85,7 @@ function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
     set value(text: string) {
       writes++;
       stored = text;
+      nativeSetMutation?.();
     }
     getAttribute(name: string) {
       return this.attrs.get(name) ?? null;
@@ -74,7 +94,9 @@ function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
       return null;
     }
     matches(selector: string) {
-      return selector.startsWith("input,textarea");
+      return tag === "BUTTON"
+        ? selector.startsWith("button,")
+        : selector.startsWith("input,textarea");
     }
     getBoundingClientRect() {
       return {
@@ -91,15 +113,33 @@ function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
     contains() {
       return false;
     }
+    click() {
+      clicks++;
+    }
     dispatchEvent(event: { type: string; isTrusted: boolean }) {
-      if (event.type === "input") handler?.();
+      websiteHandlers.get(event.type)?.();
       for (const listener of listeners.get(event.type) ?? []) listener(event);
       return true;
     }
   }
   const field = new Field(),
     fields = [field];
+  const attachEditor = (host: Field, mode: EditorRoot["mode"]): EditorRoot => {
+    const root: EditorRoot = { host, mode, querySelectorAll: () => [] };
+    host.shadowRoot = root;
+    return root;
+  };
   const location = { href: "https://example.test/" };
+  const document = {
+    querySelectorAll: () => fields.filter((item) => item.isConnected),
+    querySelector: () => field,
+    elementFromPoint: () => {
+      if (queueMutationDuringHitTest) queueMutation(document, "childList");
+      return fields.find((item) => item.isConnected);
+    },
+    body: null,
+    title: "Controlled input",
+  };
   const context = vm.createContext({
     location,
     innerWidth: 640,
@@ -110,13 +150,7 @@ function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
       isTrusted = false;
       constructor(public type: string) {}
     },
-    document: {
-      querySelectorAll: () => fields.filter((item) => item.isConnected),
-      querySelector: () => field,
-      elementFromPoint: () => fields.find((item) => item.isConnected),
-      body: null,
-      title: "Controlled input",
-    },
+    document,
     getComputedStyle: () => ({
       visibility: "visible",
       opacity: "1",
@@ -132,11 +166,11 @@ function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
       constructor(callback: () => void) {
         mutation = callback;
       }
-      observe() {}
+      observe(root: object) {
+        observedRoots.add(root);
+      }
       takeRecords() {
-        const records = pendingMutation ? [{}] : [];
-        pendingMutation = false;
-        return records;
+        return pendingMutations.splice(0);
       }
     },
     __farfoldManualActivity: () => {},
@@ -160,7 +194,10 @@ function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
       Date.now() + 5000,
       ...(platform === "windows" ? [0] : []),
     );
-  const act = (text = "APPROVED_TEXT_NOT_TO_EXPORT") =>
+  const act = (
+    text = "APPROVED_TEXT_NOT_TO_EXPORT",
+    kind: "input" | "click" = "input",
+  ) =>
     run(
       "act",
       "epoch",
@@ -168,7 +205,7 @@ function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
       "1",
       "observation-1",
       "n1",
-      "input",
+      kind,
       text,
       Date.now() + 5000,
       ...(platform === "windows" ? [0] : []),
@@ -180,8 +217,32 @@ function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
     location,
     reads: () => reads,
     writes: () => writes,
-    onInput: (next: () => void) => {
-      handler = next;
+    clicks: () => clicks,
+    onInput: (next: () => void, event = "input") => {
+      websiteHandlers.set(event, next);
+    },
+    builtInEditor: (
+      type: MutationType = "childList",
+      mode: EditorRoot["mode"] = "user-agent",
+    ) => {
+      const root = attachEditor(field, mode);
+      nativeSetMutation = () => queueMutation(root, type);
+    },
+    includeNeighborEditorMutation: () => {
+      const neighbor = new Field();
+      fields.push(neighbor);
+      const neighborEditor = attachEditor(neighbor, "user-agent");
+      const previous = nativeSetMutation;
+      nativeSetMutation = () => {
+        previous?.();
+        queueMutation(neighborEditor, "childList");
+      };
+    },
+    mutateDocument: () => {
+      queueMutation(document, "childList");
+    },
+    mutateDuringHitTest: () => {
+      queueMutationDuringHitTest = true;
     },
     forbidRead: () => {
       forbidRead = true;
@@ -201,7 +262,7 @@ function inputPage(tag = "INPUT", platform: "windows" | "macos" = "windows") {
     transientProtection: (delivery: string) => {
       field.attrs.set("type", "password");
       field.attrs.set("type", "text");
-      if (delivery === "queued") pendingMutation = true;
+      if (delivery === "queued") queueMutation(document, "attributes");
       else mutation?.();
     },
     listenerCount: (type: string) => listeners.get(type)?.length ?? 0,
@@ -441,6 +502,131 @@ describe("one-time native input verification", () => {
 });
 
 describe("shared authority retirement receipts", () => {
+  it.each(["macos", "windows"] as const)(
+    "does not click when the page changes during the last target check on %s",
+    async (platform) => {
+      const current = inputPage("BUTTON", platform);
+      expect(await current.observe()).toMatchObject({
+        nodes: [{ ref: "n1", actions: ["click"] }],
+      });
+      expect(await current.act("", "click")).toMatchObject({ applied: true });
+      expect(current.clicks()).toBe(1);
+
+      const changed = inputPage("BUTTON", platform);
+      await changed.observe();
+      changed.mutateDuringHitTest();
+      expect(await changed.act("", "click")).toMatchObject({
+        outcome: "rejected",
+        applied: false,
+        guardClass: "version",
+      });
+      expect(changed.clicks()).toBe(0);
+    },
+  );
+
+  it.each(["macos", "windows"] as const)(
+    "rejects a newly invalidated observation before writing on %s",
+    async (platform) => {
+      const page = inputPage("INPUT", platform);
+      const events: string[] = [];
+      await page.observe();
+      page.mutateDuringHitTest();
+      page.onInput(() => events.push("input"));
+      page.onInput(() => events.push("change"), "change");
+
+      expect(await page.act()).toMatchObject({
+        outcome: "rejected",
+        applied: false,
+        guardClass: "version",
+        verification: "unverified",
+      });
+      expect(page.reads()).toBe(0);
+      expect(page.writes()).toBe(0);
+      expect(events).toEqual([]);
+      expect(page.field.value).toBe("OLD_VALUE_NOT_TO_EXPORT");
+    },
+  );
+
+  it.each([
+    ["INPUT", "childList"],
+    ["TEXTAREA", "characterData"],
+  ] as const)(
+    "verifies the macOS %s when its native setter only mutates its own editor",
+    async (tag, mutation) => {
+      const page = inputPage(tag, "macos");
+      page.builtInEditor(mutation);
+      await page.observe();
+      const reply = await page.act();
+      expect(reply).toMatchObject({
+        outcome: "dispatched",
+        applied: true,
+        verification: "matched",
+      });
+      expect(reply).not.toHaveProperty("sharingInvalidated");
+      expect(page.reads()).toBe(1);
+      expect(page.writes()).toBe(1);
+    },
+  );
+
+  it.each(["attributes", "another editor", "author root"])(
+    "still retires sharing when the setter also produces %s mutations",
+    async (change) => {
+      const page = inputPage("INPUT", "macos");
+      page.builtInEditor(
+        change === "attributes" ? "attributes" : "childList",
+        change === "author root" ? "closed" : "user-agent",
+      );
+      if (change === "another editor") page.includeNeighborEditorMutation();
+      await page.observe();
+      page.forbidRead();
+      expect(await page.act()).toMatchObject({
+        outcome: "dispatched",
+        applied: true,
+        verification: "unverified",
+        sharingInvalidated: true,
+      });
+      expect(page.reads()).toBe(0);
+      expect(page.writes()).toBe(1);
+    },
+  );
+
+  it.each(["input", "change"])(
+    "still retires sharing when a website %s listener changes the page",
+    async (event) => {
+      const page = inputPage("INPUT", "macos");
+      page.builtInEditor();
+      await page.observe();
+      page.forbidRead();
+      page.onInput(page.mutateDocument, event);
+      expect(await page.act()).toMatchObject({
+        outcome: "dispatched",
+        applied: true,
+        verification: "unverified",
+        sharingInvalidated: true,
+      });
+      expect(page.reads()).toBe(0);
+      expect(page.writes()).toBe(1);
+    },
+  );
+
+  it("checks editor mutations initiated by a website listener after the setter", async () => {
+    const page = inputPage("INPUT", "macos");
+    page.builtInEditor();
+    await page.observe();
+    page.forbidRead();
+    page.onInput(() => {
+      page.field.value = "WEBSITE_REWRITE_NOT_TO_EXPORT";
+    });
+    expect(await page.act()).toMatchObject({
+      outcome: "dispatched",
+      applied: true,
+      verification: "unverified",
+      sharingInvalidated: true,
+    });
+    expect(page.reads()).toBe(0);
+    expect(page.writes()).toBe(2);
+  });
+
   it.each(["macos", "windows"] as const)(
     "marks protected input before dispatch for retirement on %s",
     async (platform) => {

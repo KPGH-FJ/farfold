@@ -22,6 +22,7 @@ pub(crate) mod mcp_pending;
 pub(crate) mod prompt_templates;
 pub(crate) mod remembered_pages;
 pub(crate) mod schema;
+pub(crate) mod session_identity;
 mod startup_restore;
 mod storage_recovery;
 #[cfg(test)]
@@ -103,8 +104,7 @@ impl MetaStore {
             .await
             .map_err(|_| "无法读取或保存设置".to_string())?
     }
-    /// Open (or create) the store at `path`. Schema is created if missing;
-    /// no migrations — this is a fresh store, not a successor of the old DB.
+    /// Open or create the store, normalizing ambiguous legacy index identities.
     pub fn open(path: &Path) -> Result<Self, String> {
         // Check an existing file before any schema or journal-mode mutation.
         // Zero-length/truncated databases are not treated as a fresh install.
@@ -112,7 +112,7 @@ impl MetaStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(io_receipt)?;
         }
-        let connection = storage_recovery::open_connection(path, existing)?;
+        let mut connection = storage_recovery::open_connection(path, existing)?;
         if connection
             .is_readonly(rusqlite::MAIN_DB)
             .map_err(sqlite_receipt)?
@@ -122,6 +122,7 @@ impl MetaStore {
         connection
             .execute_batch(schema::SCHEMA)
             .map_err(sqlite_receipt)?;
+        session_identity::migrate(&mut connection).map_err(sqlite_receipt)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             maintenance: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -704,11 +705,24 @@ impl MetaStore {
     //
     // Tombstones hide agent-side sessions from the `session/list` merge:
     // discarded unprompted drafts and deleted sessions must not reappear as
-    // `source: "agent"` rows. Id = `agent_id:cwd:native_session_id`.
+    // `source: "agent"` rows. The key uses the same identity as the index.
 
     /// Compose the tombstone key for an agent-side session.
     pub fn dismissed_id(agent_id: &str, cwd: &str, native_session_id: &str) -> String {
-        format!("{agent_id}:{cwd}:{native_session_id}")
+        session_identity::key(agent_id, cwd, native_session_id)
+    }
+
+    /// An old joined key can hide an Agent entry, but cannot establish ownership.
+    pub(crate) fn session_list_is_dismissed(
+        dismissed: &std::collections::HashSet<String>,
+        agent_id: &str,
+        cwd: &str,
+        native_session_id: &str,
+    ) -> bool {
+        let current = Self::dismissed_id(agent_id, cwd, native_session_id);
+        dismissed.contains(&current)
+            || session_identity::legacy_candidate(&current)
+                .is_some_and(|legacy| dismissed.contains(&legacy))
     }
 
     /// Record a tombstone; idempotent.
@@ -754,6 +768,15 @@ impl MetaStore {
     // ------------------------------------------------------------------
 
     pub fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>, String> {
+        self.with_setting(key, Ok)
+    }
+
+    /// Permit a short, synchronous decision against the exact visible setting.
+    pub(crate) fn with_setting<T>(
+        &self,
+        key: &str,
+        decide: impl FnOnce(Option<serde_json::Value>) -> Result<T, String>,
+    ) -> Result<T, String> {
         let connection = self.lock()?;
         let mut statement = connection
             .prepare("SELECT value FROM settings WHERE key = ?1")
@@ -761,13 +784,14 @@ impl MetaStore {
         let mut rows = statement
             .query_map(params![key], |row| row.get::<_, String>(0))
             .map_err(sqlite_receipt)?;
-        match rows.next() {
+        let value = match rows.next() {
             None => Ok(None),
             Some(Err(error)) => Err(sqlite_receipt(error)),
             Some(Ok(raw)) => serde_json::from_str(&raw)
                 .map(Some)
                 .map_err(|error| format!("setting {key} is not JSON: {error}")),
-        }
+        }?;
+        decide(value)
     }
 
     pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<(), String> {

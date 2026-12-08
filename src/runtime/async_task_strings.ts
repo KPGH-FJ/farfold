@@ -1,7 +1,10 @@
 export const ASYNC_TASKS = {
   title: "后台任务",
+  activityTitle: "对话活动",
+  followUp: "自动后续处理",
   update: "后台任务更新",
   stop: "停止任务",
+  stopFollowUp: "停止后续处理",
   source: "查看来源步骤",
   sourceUnavailable: "来源步骤尚未载入或无法确定",
   running: "仍在运行",
@@ -14,5 +17,6 @@ export const ASYNC_TASKS = {
   stopped: "已停止",
   overflow: "仍有任务状态未能确认，请保留对话连接。",
   disconnected: "连接已结束，无法核实此任务的结果。",
-  description: "仅显示 Agent 已报告的任务；停止回复不会自动停止这些任务。",
+  description: "停止回复不会自动停止后台任务。",
+  stopMayResume: "停止后台任务后，Agent 可能自动调用模型更新结果。",
 } as const;

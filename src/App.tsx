@@ -10,7 +10,10 @@ import { openingInquiries } from "./runtime/opening_inquiries";
 import { historyReads } from "./runtime/session_history_admission";
 import { HistoryReadStatus } from "./components/HistoryReadStatus";
 import { REDESIGN as R } from "./runtime/redesign_strings";
-import { browserSurfaceGuard } from "./runtime/browser_surface";
+import {
+  afterBrowserClose,
+  browserSurfaceGuard,
+} from "./runtime/browser_surface";
 import { BrowserSurfaceNotice } from "./components/BrowserSurfaceNotice";
 import { replacesDraftChoice } from "./runtime/draft_choice";
 import { startWorkEvents } from "./runtime/work_policy";
@@ -116,13 +119,6 @@ type OpenRowIntent = {
   focusDestination?: boolean;
   libraryReturn?: LibraryReturnFocus;
 };
-function afterBrowserClose<Args extends unknown[]>(
-  action: (...args: Args) => void,
-) {
-  return (...args: Args) =>
-    browserSurfaceGuard.runLatest(() => action(...args));
-}
-
 export default function App() {
   const [themeMode, setThemeMode, themeStatus] = useThemePreference();
   const agents = useAgents();
@@ -445,7 +441,7 @@ export default function App() {
       intent: "use" | "manage" = "use",
       repair?: AgentRepairRequest,
       ownsSelection?: ReturnType<typeof captureDraftConfigurationRepair>,
-      draftFocus?: () => void,
+      draftOrigin?: { restoreFocus?: () => void },
     ) => {
       const draftCwd = newConversationChoice.cwd ?? defaultCwd;
       let applyToDraft: AgentPreparationContext["applyToDraft"];
@@ -482,23 +478,24 @@ export default function App() {
         };
       } else draftRepairOwner.current = null;
       if (view.kind !== "agents")
-        rememberOrigin(
-          false,
-          agentId && intent === "use" ? draftFocus : undefined,
-        );
+        rememberOrigin(false, agentId ? draftOrigin?.restoreFocus : undefined);
       setHubTarget(agentId ?? null);
       setHubRestoredState(undefined);
       setHubIntent(intent);
       setHubView(intent === "manage" ? "added" : "discover");
       setHubRequest((revision) => revision + 1);
+      const fromComposer = draftOrigin && (agentId || draftOrigin.restoreFocus);
       originatingDraft.current =
-        view.kind === "start" ? composerDrafts.read("new") : null;
+        view.kind === "start" && fromComposer
+          ? composerDrafts.read("new")
+          : null;
       setHubContext(
-        view.kind === "start" && draftCwd
+        view.kind === "start" && fromComposer && draftCwd
           ? {
               agentId: newConversationChoice.agentId ?? undefined,
               cwd: draftCwd,
               locationLabel: newConversationChoice.cwd ?? LIBRARY.ordinary,
+              useDraftDirectory: !!newConversationChoice.cwd,
               selection: {
                 service: newConversationChoice.service,
                 config: { ...newConversationChoice.config },
@@ -538,7 +535,7 @@ export default function App() {
     agentId?: string,
     intent?: "use" | "manage",
     repair?: AgentRepairRequest,
-    draftFocus?: () => void,
+    draftOrigin?: { restoreFocus?: () => void },
   ) =>
     openAgentsAfterClose(
       agentId,
@@ -547,7 +544,7 @@ export default function App() {
       repair?.draftConfiguration && currentView.current.kind === "start"
         ? captureDraftConfigurationRepair()
         : undefined,
-      draftFocus,
+      draftOrigin,
     );
   const prepareHistoryAgent = afterBrowserClose(
     (agentId: string | undefined, cwd: string | null) => {
@@ -573,10 +570,15 @@ export default function App() {
       setView({ kind: "agents" });
     },
   );
-  const opened = afterBrowserClose((key: string, focusFromSearch = false) => {
-    setThreadKey(key);
-    setView({ kind: "thread", key }, focusFromSearch ? { key } : null);
-  });
+  const opened = afterBrowserClose(
+    (key: string, focusFromSearch = false, beforeNavigate?: () => boolean) => {
+      if (beforeNavigate) {
+        if (currentView.current.kind !== "start" || !beforeNavigate()) return;
+      }
+      setThreadKey(key);
+      setView({ kind: "thread", key }, focusFromSearch ? { key } : null);
+    },
+  );
   const followRecovery = (
     originalKey: string,
     request: number,
@@ -1096,7 +1098,7 @@ export default function App() {
               }
               onProjectChange={() => undefined}
               onGoSettings={(agentId, repair, draftFocus) =>
-                openAgents(agentId, "use", repair, draftFocus)
+                openAgents(agentId, "use", repair, { restoreFocus: draftFocus })
               }
               onManageServices={() => openSettings("keys")}
               availableFeedbackOwners={availableFeedbackOwners}
@@ -1251,8 +1253,7 @@ export default function App() {
               preparationContext={hubContext}
               onReturn={returnToOrigin}
               returnToDraftOnClose={
-                hubTarget !== null &&
-                hubIntent === "use" &&
+                (hubTarget === null || hubIntent === "use") &&
                 routeHistory.current.at(-1)?.kind === "start"
               }
               onStart={useAgent}

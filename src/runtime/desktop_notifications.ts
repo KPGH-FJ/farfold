@@ -222,6 +222,7 @@ function noticeFor(
       stopReason: typeof e.stopReason === "string" ? e.stopReason : undefined,
       error: typeof e.error === "string" ? e.error : undefined,
       failure: e.failure,
+      resultUnconfirmed: e.resultUnconfirmed === true,
     });
     return status === "failed" || status === "unknown"
       ? { kind: "interrupted" }

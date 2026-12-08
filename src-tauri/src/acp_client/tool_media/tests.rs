@@ -2,8 +2,8 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn local_approval_and_output_kinds_are_not_notification_discriminators() {
-    for kind in ["permissionRequest", "toolOutput"] {
+fn local_approval_output_and_history_kinds_are_not_notification_discriminators() {
+    for kind in ["permissionRequest", "toolOutput", "historicalReplyStopped"] {
         let raw = json!({"sessionId":"owned","kind":kind,"futureField":true});
         assert_eq!(
             guard_notification(raw.clone()),
@@ -11,6 +11,20 @@ fn local_approval_and_output_kinds_are_not_notification_discriminators() {
         );
         let with_update = json!({"sessionId":"owned","kind":kind,"update":null});
         assert_eq!(guard_notification(with_update.clone()), with_update);
+    }
+}
+
+#[test]
+fn agent_updates_cannot_claim_owned_stop_evidence() {
+    for update in [None, Some(json!({"sessionUpdate":"future"}))] {
+        let mut raw = json!({"kind":"ownedToolStop","sessionId":"owned","connectionId":"connection","receiptId":7,"toolCallId":"tool"});
+        if let Some(update) = update {
+            raw["update"] = update;
+        }
+        assert_eq!(
+            guard_notification(raw.clone()),
+            json!({"kind":"notification","method":"session/update","params":raw})
+        );
     }
 }
 

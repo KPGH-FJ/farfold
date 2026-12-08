@@ -241,15 +241,13 @@ fn configured_store(prefix: &str) -> (tempfile::TempDir, ConfigStore) {
         store,
         agent_id: "fixture-agent".into(),
         cwd: "/fixture".into(),
-        service_record: Some(
-            super::super::service_connection::ServiceRecord::Configured {
-                identity: ServiceIdentity {
-                    id: "fixture-service".into(),
-                    fingerprint,
-                    model: "a".into(),
-                },
+        service_record: Some(super::super::service_connection::ServiceRecord::configured(
+            ServiceIdentity {
+                id: "fixture-service".into(),
+                fingerprint,
+                model: "a".into(),
             },
-        ),
+        )),
         expected_model: Some(format!("{prefix}a")),
         verified_permission_option: false,
     };
@@ -281,8 +279,14 @@ async fn configuration_change_configured_model_change_keeps_source_and_checks_me
             Some(requested.value.as_str())
         );
         let (
-            Some(super::super::service_connection::ServiceRecord::Configured { identity: before }),
-            Some(super::super::service_connection::ServiceRecord::Configured { identity: after }),
+            Some(super::super::service_connection::ServiceRecord::Configured {
+                identity: before,
+                ..
+            }),
+            Some(super::super::service_connection::ServiceRecord::Configured {
+                identity: after,
+                ..
+            }),
         ) = (&original.service_record, &candidate.service_record)
         else {
             panic!("configured source must remain configured");

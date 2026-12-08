@@ -13,6 +13,13 @@ import { createRememberedBrowserPagesClient } from "./browser_remembered";
 
 /** One in-memory coordinator for the trusted main application's native surface. */
 export const browserSurfaceGuard = new BrowserSurfaceGuard();
+export function afterBrowserClose<Args extends unknown[]>(
+  action: (...args: Args) => void,
+) {
+  return (...args: Args) =>
+    browserSurfaceGuard.runLatest(() => action(...args));
+}
+
 export const rememberedBrowserPagesClient =
   createRememberedBrowserPagesClient(invoke);
 export const browserWorkspaceClient = createBrowserWorkspaceClient(

@@ -4,9 +4,9 @@ use std::{collections::HashMap, path::Path, sync::atomic::Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tauri::Manager as _;
 
+use super::lifecycle::PreparationView;
 use super::manager::{
     AcpManager, AgentConnectionStatus, ConnectionKey, ManagedConnection, STATE_READY,
 };
@@ -34,17 +34,151 @@ pub(crate) struct PreparedService {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum ServiceRecord {
     Existing,
-    Configured { identity: ServiceIdentity },
+    PiSdk {
+        origin: super::pi_sdk::Origin,
+    },
+    Configured {
+        identity: ServiceIdentity,
+        #[serde(
+            rename = "copilotSdk",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        copilot_sdk: Option<super::copilot_sdk::origin::Origin>,
+    },
 }
+
+impl ServiceRecord {
+    pub(super) fn configured(identity: ServiceIdentity) -> Self {
+        Self::Configured {
+            identity,
+            copilot_sdk: None,
+        }
+    }
+
+    pub(super) fn uses_copilot_sdk(&self) -> bool {
+        matches!(
+            self,
+            Self::Configured {
+                copilot_sdk: Some(_),
+                ..
+            }
+        )
+    }
+}
+
+pub(super) enum SdkOpen {
+    Pi(super::pi_sdk::Open),
+    CopilotNew,
+    CopilotRestore {
+        native_id: String,
+        origin: super::copilot_sdk::origin::Origin,
+    },
+}
+
+pub(super) struct SessionOpenRoute {
+    pub selection: Option<ServiceSelection>,
+    pub expected: Option<ServiceIdentity>,
+    pub sdk: Option<SdkOpen>,
+}
+
+pub(super) fn session_open_route(
+    agent: &AgentRow,
+    native_id: Option<&str>,
+    recorded: Option<&ServiceRecord>,
+    requested: Option<ServiceSelection>,
+    regular_new: bool,
+) -> Result<SessionOpenRoute, String> {
+    let (selection, expected) =
+        selection_for_session_open(agent, native_id.is_some(), recorded, requested)?;
+    let sdk = match (native_id, recorded) {
+        (
+            Some(native_id),
+            Some(ServiceRecord::Configured {
+                copilot_sdk: Some(origin),
+                ..
+            }),
+        ) => Some(SdkOpen::CopilotRestore {
+            native_id: native_id.to_owned(),
+            origin: origin.clone(),
+        }),
+        (_, Some(ServiceRecord::PiSdk { origin })) => {
+            Some(SdkOpen::Pi(super::pi_sdk::Open::Restore(origin.clone())))
+        }
+        (None, _) if regular_new && super::recipes::public_sdk_package(agent).is_some() => {
+            Some(SdkOpen::Pi(super::pi_sdk::Open::New))
+        }
+        (None, _)
+            if regular_new
+                && selection.is_some()
+                && super::service_config::copilot::registered(agent) =>
+        {
+            Some(SdkOpen::CopilotNew)
+        }
+        _ => None,
+    };
+    Ok(SessionOpenRoute {
+        selection,
+        expected,
+        sdk,
+    })
+}
+
+const INVALID_SAVED_SOURCE: &str = "无法读取此对话的 API 来源，原记录已保留";
+const COPILOT_SDK_UNAVAILABLE: &str = "这段对话的原官方接法暂时无法打开，原记录和未发送内容已保留";
+const COPILOT_SDK_WRONG_DIRECTORY: &str = "对话属于其他工作文件夹，请从原处打开";
 
 pub(crate) fn recorded_service(config: Option<&Value>) -> Result<Option<ServiceRecord>, String> {
     config
         .and_then(|v| v.get("_farfoldService"))
         .map(|value| {
-            serde_json::from_value(value.clone())
-                .map_err(|_| "无法读取此对话的 API 来源，原记录已保留".into())
+            let record: ServiceRecord =
+                serde_json::from_value(value.clone()).map_err(|_| INVALID_SAVED_SOURCE)?;
+            if value.get("copilotSdk").is_some() && !record.uses_copilot_sdk() {
+                return Err(INVALID_SAVED_SOURCE.into());
+            }
+            Ok(record)
         })
         .transpose()
+}
+
+pub(super) fn guard_copilot_sdk_history_scope(
+    store: &MetaStore,
+    agent_id: &str,
+    cwd: &str,
+    native_id: &str,
+) -> Result<(), String> {
+    if agent_id == super::service_config::copilot::AGENT_ID
+        && store.list_sessions()?.into_iter().any(|row| {
+            row.agent_id == agent_id
+                && row.native_session_id.as_deref() == Some(native_id)
+                && row.cwd != cwd
+                && row
+                    .config_options
+                    .as_ref()
+                    .is_some_and(|config| config.pointer("/_farfoldService/copilotSdk").is_some())
+        })
+    {
+        return Err(COPILOT_SDK_WRONG_DIRECTORY.into());
+    }
+    Ok(())
+}
+
+pub(super) fn original_service_config(
+    store: &MetaStore,
+    scope: (String, String, String),
+    check_pi_scope: bool,
+) -> Result<Option<Value>, String> {
+    let (agent_id, cwd, native_id) = scope;
+    if check_pi_scope {
+        super::pi_sdk::guard_history_scope(store, &agent_id, &cwd, &native_id)?;
+    }
+    guard_copilot_sdk_history_scope(store, &agent_id, &cwd, &native_id)?;
+    let row_id = super::session_index::session_row_id(&agent_id, &cwd, &native_id);
+    store.require_mcp_ready(&row_id)?;
+    Ok(store
+        .get_session(&row_id)?
+        .and_then(|row| row.config_options))
 }
 
 /// Restoration follows the saved source; a caller cannot replace it by selection.
@@ -53,11 +187,38 @@ pub(crate) fn selection_for_open(
     recorded: Option<&ServiceRecord>,
     requested: Option<ServiceSelection>,
 ) -> Result<(Option<ServiceSelection>, Option<ServiceIdentity>), String> {
+    // The ordinary connection cannot own a recorded Copilot SDK conversation.
+    // Fail before startup or credential lookup while the managed route is unavailable.
+    if recorded.is_some_and(ServiceRecord::uses_copilot_sdk) {
+        return Err(COPILOT_SDK_UNAVAILABLE.into());
+    }
+    select_service(restored, recorded, requested)
+}
+
+pub(super) fn selection_for_session_open(
+    agent: &AgentRow,
+    restored: bool,
+    recorded: Option<&ServiceRecord>,
+    requested: Option<ServiceSelection>,
+) -> Result<(Option<ServiceSelection>, Option<ServiceIdentity>), String> {
+    if recorded.is_some_and(ServiceRecord::uses_copilot_sdk)
+        && (!restored || !super::service_config::copilot::registered(agent))
+    {
+        return Err(COPILOT_SDK_UNAVAILABLE.into());
+    }
+    select_service(restored, recorded, requested)
+}
+
+fn select_service(
+    restored: bool,
+    recorded: Option<&ServiceRecord>,
+    requested: Option<ServiceSelection>,
+) -> Result<(Option<ServiceSelection>, Option<ServiceIdentity>), String> {
     if !restored {
         return Ok((requested, None));
     }
     match recorded {
-        Some(ServiceRecord::Configured { identity }) => {
+        Some(ServiceRecord::Configured { identity, .. }) => {
             if requested
                 .as_ref()
                 .is_some_and(|s| s.id != identity.id || s.model != identity.model)
@@ -97,6 +258,7 @@ impl AcpManager {
             conversation,
             None,
             None,
+            None,
         )
         .await
     }
@@ -112,6 +274,36 @@ impl AcpManager {
         conversation: bool,
         history: Option<super::history_admission::Permit>,
         draft_wait: Option<&super::draft_wait::DraftWait>,
+        preparation_view: Option<PreparationView>,
+    ) -> Result<(AgentConnectionStatus, ManagedConnection), String> {
+        self.connect_selected_route(
+            agent,
+            cwd,
+            store,
+            selection,
+            expected,
+            conversation,
+            history,
+            draft_wait,
+            preparation_view,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn connect_selected_route(
+        &self,
+        agent: &AgentRow,
+        cwd: &Path,
+        store: &MetaStore,
+        selection: Option<ServiceSelection>,
+        expected: Option<ServiceIdentity>,
+        conversation: bool,
+        history: Option<super::history_admission::Permit>,
+        draft_wait: Option<&super::draft_wait::DraftWait>,
+        preparation_view: Option<PreparationView>,
+        sdk: Option<SdkOpen>,
     ) -> Result<(AgentConnectionStatus, ManagedConnection), String> {
         let _configuration = if let Some(wait) = draft_wait {
             wait.admit(&agent.id, |owner| {
@@ -138,10 +330,38 @@ impl AcpManager {
         if history.is_some() && !super::cold_history_open::same_launch(agent, &current) {
             return Err("读取设置已变化，本次尚未开始，请重新打开".into());
         }
-        if conversation {
+        let (sdk, copilot) = match sdk {
+            Some(SdkOpen::Pi(open)) => {
+                let row = current.clone();
+                let data = self.data_directory().to_owned();
+                (
+                    store
+                        .run(move |store| super::pi_sdk::resolve(store, &row, &data, open))
+                        .await?,
+                    None,
+                )
+            }
+            Some(open) => (
+                None,
+                self.prepare_copilot_sdk(
+                    &current,
+                    cwd,
+                    store,
+                    selection.as_ref(),
+                    expected.as_ref(),
+                    open,
+                )
+                .await?,
+            ),
+            None => (None, None),
+        };
+        if conversation && sdk.is_none() && copilot.is_none() {
             super::preparation::require_dependencies(&current)?;
         }
-        let prepared = if let Some(selection) = selection {
+        if sdk.is_some() && selection.is_some() {
+            return Err("此接法目前只支持已有设置，请选择原有服务".into());
+        }
+        let prepared = if let Some(selection) = selection.filter(|_| copilot.is_none()) {
             let row = current.clone();
             let data_dir = self.data_directory().to_owned();
             let (mut prepared, goose_upstream) = store
@@ -164,13 +384,10 @@ impl AcpManager {
                         &mut environment,
                         crate::auth::resolve_agent_env(&row.id, &row.env)?,
                     );
-                    let key =
-                        serde_json::to_vec(&(&snapshot.identity, &snapshot.connection_revision))
-                            .map_err(|_| "无法准备 API 配置")?;
-                    let revision = Sha256::digest(key)
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>();
+                    let revision = crate::credentials::selected_service_revision(
+                        &snapshot.identity,
+                        &snapshot.connection_revision,
+                    );
                     let (model_id, delivery, goose_upstream) = if goose {
                         if snapshot.api_type != "chat-completions" {
                             return Err("Goose 需要 Chat Completions 格式的 API 配置".into());
@@ -221,7 +438,10 @@ impl AcpManager {
             cwd: cwd.to_path_buf(),
             candidate: false,
             conversation_id: conversation.then(super::manager::next_connection_id),
-            service: prepared.as_ref().map(|p| p.context.revision.clone()),
+            service: copilot
+                .as_ref()
+                .map(|(context, _)| context.revision.clone())
+                .or_else(|| prepared.as_ref().map(|p| p.context.revision.clone())),
         };
         let status = self
             .connect_launch_owned(
@@ -233,6 +453,9 @@ impl AcpManager {
                 key.conversation_id.clone(),
                 None,
                 history,
+                preparation_view,
+                sdk,
+                copilot,
             )
             .await?;
         let connection = self
@@ -241,6 +464,105 @@ impl AcpManager {
             .cloned()
             .ok_or("连接已结束，请重试")?;
         Ok((status, connection))
+    }
+
+    async fn prepare_copilot_sdk(
+        &self,
+        agent: &AgentRow,
+        cwd: &Path,
+        store: &MetaStore,
+        selection: Option<&ServiceSelection>,
+        expected: Option<&ServiceIdentity>,
+        open: SdkOpen,
+    ) -> Result<Option<(ServiceContext, super::copilot_sdk::launch::Launch)>, String> {
+        let agent = agent.clone();
+        let data = self.data_directory().to_owned();
+        let cwd = cwd.to_owned();
+        let selected = selection.cloned().ok_or(COPILOT_SDK_UNAVAILABLE)?;
+        let expected = expected.cloned();
+        let result = store
+            .run({
+                let data = data.clone();
+                let cwd = cwd.clone();
+                move |store| {
+                    let installation = match &open {
+                        SdkOpen::CopilotNew => {
+                            let Some(id) = super::pi_sdk::selected(store, &agent.id)? else {
+                                return Ok(None);
+                            };
+                            let format = crate::credentials::saved_model_service_format(
+                                store,
+                                &selected.id,
+                            )?;
+                            if !super::copilot_sdk::TEXT_API_TYPES.contains(&format.as_str()) {
+                                return Ok(None);
+                            }
+                            id
+                        }
+                        SdkOpen::CopilotRestore { native_id, origin } => {
+                            let source = expected.as_ref().ok_or(COPILOT_SDK_UNAVAILABLE)?;
+                            let row_id = super::session_index::session_row_id(
+                                &agent.id,
+                                &cwd.to_string_lossy(),
+                                native_id,
+                            );
+                            let row = store.get_session(&row_id)?.ok_or(COPILOT_SDK_UNAVAILABLE)?;
+                            if recorded_service(row.config_options.as_ref())?
+                                != Some(ServiceRecord::Configured {
+                                    identity: source.clone(),
+                                    copilot_sdk: Some(origin.clone()),
+                                })
+                            {
+                                return Err(COPILOT_SDK_UNAVAILABLE.into());
+                            }
+                            origin.confirm_history(
+                                &row,
+                                source,
+                                &cwd,
+                                native_id,
+                                origin.installation_id(),
+                            )?;
+                            origin.installation_id().to_owned()
+                        }
+                        SdkOpen::Pi(_) => return Err(COPILOT_SDK_UNAVAILABLE.into()),
+                    };
+                    let managed = super::copilot_sdk::launch::resolve_managed(
+                        store,
+                        &agent,
+                        &data,
+                        &installation,
+                    )?;
+                    let snapshot =
+                        crate::credentials::service_snapshot(store, &selected, expected.as_ref())?;
+                    let context = ServiceContext {
+                        model_id: snapshot.identity.model.clone(),
+                        revision: crate::credentials::selected_service_revision(
+                            &snapshot.identity,
+                            &snapshot.connection_revision,
+                        ),
+                        identity: snapshot.identity.clone(),
+                    };
+                    let inference =
+                        super::service_config::copilot_sdk_route::TextInference::from_snapshot(
+                            &context, snapshot,
+                        )?;
+                    if let SdkOpen::CopilotRestore { origin, .. } = &open {
+                        origin.confirm_inference_route(
+                            expected.as_ref().ok_or(COPILOT_SDK_UNAVAILABLE)?,
+                            &inference.route,
+                        )?;
+                    }
+                    Ok(Some((context, managed, inference)))
+                }
+            })
+            .await?;
+        let Some((context, managed, inference)) = result else {
+            return Ok(None);
+        };
+        Ok(Some((
+            context,
+            managed.prepare(&data, &cwd, inference).await?,
+        )))
     }
 
     /// A native session has one live owner across all service connections.
@@ -291,6 +613,7 @@ impl AcpManager {
 pub async fn service_capabilities(
     app: tauri::AppHandle,
     agent_id: String,
+    for_new_conversation: Option<bool>,
 ) -> Result<super::service_config::ServiceCapability, String> {
     let agent = super::manager::require_agent_row(&app, &agent_id).await?;
     if super::service_config::copilot::registered(&agent) {
@@ -298,13 +621,25 @@ pub async fn service_capabilities(
         return app
             .state::<MetaStore>()
             .run(move |store| {
-                Ok(
+                let mut capability =
                     if super::service_config::copilot::verified(&agent, store, &data) {
                         super::service_config::capability(&agent)
                     } else {
                         super::service_config::copilot::unavailable()
-                    },
-                )
+                    };
+                if for_new_conversation == Some(true)
+                    && let Some(id) = super::pi_sdk::selected(store, &agent.id)?
+                    && super::copilot_sdk::launch::resolve_managed(store, &agent, &data, &id)
+                        .is_ok()
+                {
+                    for format in super::copilot_sdk::TEXT_API_TYPES {
+                        if !capability.api_types.contains(format) {
+                            capability.api_types.push(format);
+                        }
+                    }
+                    capability.unavailable_reason = None;
+                }
+                Ok(capability)
             })
             .await;
     }
@@ -339,9 +674,7 @@ mod tests {
     }
     #[test]
     fn restored_source_is_never_replaced_or_guessed() {
-        let record = ServiceRecord::Configured {
-            identity: identity(),
-        };
+        let record = ServiceRecord::configured(identity());
         let (selection, expected) = selection_for_open(true, Some(&record), None).unwrap();
         assert_eq!(selection.unwrap().id, "service-a");
         assert_eq!(expected, Some(identity()));
@@ -388,12 +721,174 @@ mod tests {
                 .is_none()
         );
         assert!(recorded_service(Some(&json!({"_farfoldService":{"kind":"configured"}}))).is_err());
-        let record = ServiceRecord::Configured {
-            identity: identity(),
-        };
+        let record = ServiceRecord::configured(identity());
         let restored = recorded_service(Some(&json!({"_farfoldService": record})))
             .unwrap()
             .unwrap();
         assert!(restored == record);
+    }
+
+    #[test]
+    fn ordinary_configured_record_serializes_to_the_exact_legacy_shape() {
+        let original = r#"{"kind":"configured","identity":{"id":"service-a","fingerprint":"endpoint-and-format","model":"model-a"}}"#;
+        let decoded: ServiceRecord = serde_json::from_str(original).unwrap();
+        assert!(decoded == ServiceRecord::configured(identity()));
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), original);
+    }
+
+    fn sdk_record() -> Value {
+        json!({
+            "_farfoldService": {
+                "kind": "configured",
+                "identity": identity(),
+                "copilotSdk": {"installationId": "managed-installation", "registeredModel": "farfold-fixture/model-a"}
+            }
+        })
+    }
+
+    #[test]
+    fn selects_sdk_only_for_a_new_saved_api_or_the_recorded_copilot_owner() {
+        let agent = AgentRow {
+            id: super::super::service_config::copilot::AGENT_ID.into(),
+            name: "Copilot".into(),
+            source: "registry".into(),
+            command: "/fixture/node".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            version: None,
+            handshake: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let select = |model: &str| {
+            Some(ServiceSelection {
+                id: "service-a".into(),
+                model: model.into(),
+                revision: None,
+            })
+        };
+        assert!(
+            session_open_route(&agent, None, None, None, true)
+                .unwrap()
+                .sdk
+                .is_none()
+        );
+        assert!(matches!(
+            session_open_route(&agent, None, None, select("model-a"), true)
+                .unwrap()
+                .sdk,
+            Some(SdkOpen::CopilotNew)
+        ));
+        let legacy = ServiceRecord::configured(identity());
+        assert!(
+            session_open_route(&agent, Some("old"), Some(&legacy), None, true)
+                .unwrap()
+                .sdk
+                .is_none()
+        );
+        let recorded = recorded_service(Some(&sdk_record())).unwrap().unwrap();
+        assert!(
+            matches!(session_open_route(&agent, Some("sdk-original"), Some(&recorded), None, false).unwrap().sdk,
+            Some(SdkOpen::CopilotRestore { native_id, .. }) if native_id == "sdk-original")
+        );
+        assert!(
+            session_open_route(
+                &agent,
+                Some("sdk-original"),
+                Some(&recorded),
+                select("other-model"),
+                true
+            )
+            .is_err()
+        );
+        let other = AgentRow {
+            id: "other".into(),
+            ..agent
+        };
+        assert!(
+            session_open_route(&other, Some("sdk-original"), Some(&recorded), None, true).is_err()
+        );
+    }
+
+    #[test]
+    fn ordinary_open_rejects_sdk_records_with_or_without_a_matching_service_selection() {
+        let saved = sdk_record();
+        let record = recorded_service(Some(&saved)).unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&record).unwrap(),
+            saved["_farfoldService"]
+        );
+        for requested in [
+            None,
+            Some(ServiceSelection {
+                id: "service-a".into(),
+                model: "model-a".into(),
+                revision: None,
+            }),
+        ] {
+            assert_eq!(
+                selection_for_open(true, Some(&record), requested).unwrap_err(),
+                COPILOT_SDK_UNAVAILABLE
+            );
+        }
+        let mut broken = saved;
+        broken["_farfoldService"]["copilotSdk"] = Value::Null;
+        assert_eq!(
+            recorded_service(Some(&broken)).err().as_deref(),
+            Some(INVALID_SAVED_SOURCE)
+        );
+    }
+
+    #[test]
+    fn rejects_another_directory_for_the_same_sdk_agent_and_native_id() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = MetaStore::open(&scratch.path().join("fixture.sqlite3")).unwrap();
+        let agent_id = super::super::service_config::copilot::AGENT_ID;
+        store
+            .insert_agent(&AgentRow {
+                id: agent_id.into(),
+                source: "registry".into(),
+                name: "Fixture".into(),
+                command: "/fixture/unused".into(),
+                args: vec![],
+                env: vec![],
+                version: None,
+                handshake: None,
+                created_at: 0,
+                updated_at: 0,
+            })
+            .unwrap();
+        let save = |cwd: &str, native_id: &str, config| {
+            super::super::session_index::touch_session_row(
+                &store,
+                agent_id,
+                cwd,
+                native_id,
+                None,
+                Some(config),
+            )
+            .unwrap();
+        };
+        let scope =
+            |agent, cwd, native| guard_copilot_sdk_history_scope(&store, agent, cwd, native);
+        save("/original", "native-same", sdk_record());
+        save(
+            "/another",
+            "native-same",
+            json!({"_farfoldService": ServiceRecord::configured(identity())}),
+        );
+        save(
+            "/original",
+            "native-acp",
+            json!({"_farfoldService": ServiceRecord::configured(identity())}),
+        );
+
+        assert!(scope(agent_id, "/original", "native-same").is_ok());
+        assert_eq!(
+            scope(agent_id, "/another", "native-same").unwrap_err(),
+            COPILOT_SDK_WRONG_DIRECTORY
+        );
+        assert!(scope(agent_id, "/another", "native-acp").is_ok());
+        assert!(scope("an-unrelated-agent", "/another", "native-same").is_ok());
     }
 }

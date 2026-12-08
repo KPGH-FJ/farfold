@@ -25,7 +25,10 @@ fn actual_unclaimed_dispatch_blocks_automatic_retirement_until_exact_claim_or_pr
     assert!(!life.close(false, Some(Duration::ZERO)).unwrap());
     assert!(life.close(false, None).is_err());
     assert!(life.release_for_configuration().is_err());
-    assert!(life.operation("account_change".into()).is_err());
+    assert_eq!(
+        life.operation("account_change".into()).err().unwrap(),
+        "此 Agent 的对话消息归属尚未确认。请先检查连接状态，再继续账号设置。"
+    );
     assert_eq!(life.state.load(Ordering::SeqCst), READY);
     assert!(!*life.stop_receiver().borrow());
     // A local view/window going away is not actual process termination.

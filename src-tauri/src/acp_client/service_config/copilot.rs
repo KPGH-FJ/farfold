@@ -1,7 +1,7 @@
 //! Connection-scoped Copilot CLI BYOK through its documented provider environment.
 //! Source: https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server
-//! Installed 1.0.112 and its official 1.0.114 update were exercised against
-//! loopback peers for all listed formats with synthetic credentials and no login.
+//! The registered 1.0.112 package and its official runtime updates were
+//! exercised with synthetic services. Keep each runtime's verified formats.
 use std::{collections::HashMap, ffi::OsString, path::Path};
 
 use crate::{
@@ -25,30 +25,41 @@ pub(in crate::acp_client) fn registered(agent: &AgentRow) -> bool {
     agent.source == "registry" && agent.id == AGENT_ID
 }
 
-fn supported_runtime(name: Option<&str>, version: Option<&str>) -> bool {
-    name == Some("Copilot") && matches!(version, Some("1.0.112" | "1.0.114"))
+fn reviewed_api_types(name: Option<&str>, version: Option<&str>) -> &'static [&'static str] {
+    if name != Some("Copilot") {
+        return &[];
+    }
+    match version {
+        Some("1.0.112" | "1.0.114") => &["chat-completions", "responses", "messages"],
+        Some("1.0.115" | "1.0.117" | "1.0.118" | "1.0.119") => &["chat-completions", "responses"],
+        _ => &[],
+    }
 }
 
-fn eligible(agent: &AgentRow) -> bool {
+fn registered_api_types(agent: &AgentRow) -> &'static [&'static str] {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        || !registered(agent)
+        || agent.version.as_deref() != Some("1.0.112")
+    {
+        return &[];
+    }
     let reported = agent
         .handshake
         .as_ref()
         .and_then(|value| value.get("agentInfo"));
-    cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && registered(agent)
-        && agent.version.as_deref() == Some("1.0.112")
-        && supported_runtime(
-            reported
-                .and_then(|info| info.get("name"))
-                .and_then(|value| value.as_str()),
-            reported
-                .and_then(|info| info.get("version"))
-                .and_then(|value| value.as_str()),
-        )
+    reviewed_api_types(
+        reported
+            .and_then(|info| info.get("name"))
+            .and_then(|value| value.as_str()),
+        reported
+            .and_then(|info| info.get("version"))
+            .and_then(|value| value.as_str()),
+    )
 }
 
 pub(in crate::acp_client) fn verified(agent: &AgentRow, store: &MetaStore, data: &Path) -> bool {
-    eligible(agent) && auth_route::verified_copilot_package(agent, store, data)
+    !registered_api_types(agent).is_empty()
+        && auth_route::verified_copilot_package(agent, store, data)
 }
 
 pub(in crate::acp_client) fn unavailable() -> ServiceCapability {
@@ -62,28 +73,166 @@ pub(in crate::acp_client) fn unavailable() -> ServiceCapability {
 }
 
 pub(super) fn capability(agent: &AgentRow) -> ServiceCapability {
-    if !eligible(agent) {
+    let api_types = registered_api_types(agent);
+    if api_types.is_empty() {
         return unavailable();
     }
     ServiceCapability {
-        api_types: vec!["chat-completions", "responses", "messages"],
-        validated_api_types: vec!["chat-completions"],
+        api_types: api_types.to_vec(),
+        validated_api_types: api_types
+            .iter()
+            .copied()
+            .filter(|api_type| *api_type == "chat-completions")
+            .collect(),
         selection_scope: "connection",
         unavailable_reason: None,
-        endpoint_rules: vec![MESSAGES_ENDPOINT],
+        endpoint_rules: api_types
+            .contains(&"messages")
+            .then_some(MESSAGES_ENDPOINT)
+            .into_iter()
+            .collect(),
     }
 }
 
-pub(in crate::acp_client) fn verify_runtime(handshake: &Handshake) -> Result<(), String> {
+pub(in crate::acp_client) fn launched_api_type(
+    environment: &HashMap<String, String>,
+) -> Option<&'static str> {
+    match (
+        environment.get("COPILOT_PROVIDER_TYPE").map(String::as_str),
+        environment
+            .get("COPILOT_PROVIDER_WIRE_API")
+            .map(String::as_str),
+    ) {
+        (Some("openai"), Some("completions")) => Some("chat-completions"),
+        (Some("openai"), Some("responses")) => Some("responses"),
+        (Some("anthropic"), Some("completions")) => Some("messages"),
+        _ => None,
+    }
+}
+
+pub(in crate::acp_client) fn verify_runtime(
+    handshake: &Handshake,
+    api_type: Option<&str>,
+) -> Result<(), String> {
     let info = handshake.typed.agent_info.as_ref();
-    if supported_runtime(
+    let types = reviewed_api_types(
         info.map(|value| value.name.as_str()),
         info.map(|value| value.version.as_str()),
-    ) {
+    );
+    if api_type.is_some_and(|api_type| types.contains(&api_type)) {
         Ok(())
     } else {
         Err(UNAVAILABLE.into())
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::acp_client) enum ByokOutcomeCheck {
+    Responses,
+    ChatCompletions,
+}
+
+pub(in crate::acp_client) fn byok_outcome_check(
+    handshake: &Handshake,
+    api_type: Option<&str>,
+) -> Option<ByokOutcomeCheck> {
+    let info = handshake.typed.agent_info.as_ref()?;
+    match (info.name.as_str(), info.version.as_str(), api_type) {
+        ("Copilot", "1.0.117" | "1.0.118" | "1.0.119", Some("responses")) => {
+            Some(ByokOutcomeCheck::Responses)
+        }
+        ("Copilot", "1.0.117" | "1.0.118" | "1.0.119", Some("chat-completions")) => {
+            Some(ByokOutcomeCheck::ChatCompletions)
+        }
+        _ => None,
+    }
+}
+
+/// Verified Copilot BYOK routes can emit diagnostics as assistant text and
+/// return `end_turn` without a model result. Retain only the live wire shape.
+#[derive(Default)]
+pub(in crate::acp_client) enum ByokOutcome {
+    #[default]
+    Empty,
+    Retrying,
+    DiagnosticsOnly,
+    Other,
+}
+
+impl ByokOutcome {
+    pub(in crate::acp_client) fn observe(
+        &mut self,
+        check: ByokOutcomeCheck,
+        update: &serde_json::Value,
+    ) {
+        match update
+            .get("sessionUpdate")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some(
+                "available_commands_update"
+                | "config_option_update"
+                | "session_info_update"
+                | "usage_update",
+            ) => {}
+            Some("agent_message_chunk")
+                if update.get("messageId").is_none() && update.get("_meta").is_none() =>
+            {
+                let content = &update["content"];
+                let text = content["text"]
+                    .as_str()
+                    .filter(|_| content["type"] == "text");
+                *self = match (&*self, text) {
+                    (Self::Empty, Some(text))
+                        if check == ByokOutcomeCheck::ChatCompletions
+                            && text.strip_prefix("Error: 400 ").is_some_and(|detail| {
+                                !detail.trim().is_empty() && !detail.contains(['\r', '\n'])
+                            }) =>
+                    {
+                        // This untagged frame is ambiguous until the terminal
+                        // reply. Keep it unknown if no model result follows.
+                        Self::DiagnosticsOnly
+                    }
+                    (
+                        Self::Empty | Self::Retrying,
+                        Some(
+                            "Info: Request failed due to a transient API error. Retrying..."
+                            | "Info: Response was interrupted due to a server error. Retrying...",
+                        ),
+                    ) => Self::Retrying,
+                    (Self::Retrying, Some(text))
+                        if (text.starts_with(
+                            "Error: Failed to get response from the AI model; retried ",
+                        ) && text.contains(" seconds) Last error: "))
+                            || provider_authentication_diagnostic(text) =>
+                    {
+                        Self::DiagnosticsOnly
+                    }
+                    _ => Self::Other,
+                };
+            }
+            _ => *self = Self::Other,
+        }
+    }
+
+    pub(in crate::acp_client) fn unconfirmed(&self, response: &serde_json::Value) -> bool {
+        matches!(self, Self::DiagnosticsOnly)
+            && response["stopReason"] == "end_turn"
+            && response.as_object().is_some_and(|object| object.len() == 1)
+    }
+}
+
+fn provider_authentication_diagnostic(text: &str) -> bool {
+    let endpoint = text
+        .strip_prefix("Error: Authentication failed with provider at ")
+        .and_then(|tail| {
+            tail.strip_suffix(
+                " (HTTP 401).\n  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN.",
+            )
+        });
+    endpoint
+        .and_then(|endpoint| reqwest::Url::parse(endpoint).ok())
+        .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
 }
 
 pub(in crate::acp_client) fn require_explicit_model(model: &str) -> Result<(), String> {
@@ -238,7 +387,26 @@ mod tests {
                 assert!(capability.validated_api_types.is_empty());
             }
         }
-        let mut agent = row("1.0.115");
+        let narrowed = super::super::capability(&row("1.0.115"));
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            assert_eq!(narrowed.api_types, ["chat-completions", "responses"]);
+            assert_eq!(narrowed.validated_api_types, ["chat-completions"]);
+            assert!(narrowed.endpoint_rules.is_empty());
+        } else {
+            assert!(narrowed.api_types.is_empty());
+        }
+        for version in ["1.0.117", "1.0.118", "1.0.119"] {
+            let capability = super::super::capability(&row(version));
+            if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                assert_eq!(capability.api_types, ["chat-completions", "responses"]);
+                assert_eq!(capability.validated_api_types, ["chat-completions"]);
+            } else {
+                assert!(capability.api_types.is_empty());
+                assert!(capability.validated_api_types.is_empty());
+            }
+            assert!(capability.endpoint_rules.is_empty());
+        }
+        let mut agent = row("1.0.116");
         assert!(super::super::capability(&agent).api_types.is_empty());
         agent.handshake = None;
         assert!(super::super::capability(&agent).api_types.is_empty());
@@ -249,19 +417,98 @@ mod tests {
 
     #[test]
     fn actual_runtime_needs_the_matching_identity_before_ready() {
-        for (name, version, is_reviewed) in [
-            ("Copilot", "1.0.112", true),
-            ("Copilot", "1.0.114", true),
-            ("Copilot", "1.0.115", false),
-            ("Other", "1.0.114", false),
+        for (name, version, api_type, is_reviewed) in [
+            ("Copilot", "1.0.112", "messages", true),
+            ("Copilot", "1.0.114", "messages", true),
+            ("Copilot", "1.0.115", "responses", true),
+            ("Copilot", "1.0.115", "chat-completions", true),
+            ("Copilot", "1.0.115", "messages", false),
+            ("Copilot", "1.0.116", "responses", false),
+            ("Copilot", "1.0.117", "responses", true),
+            ("Copilot", "1.0.117", "chat-completions", true),
+            ("Copilot", "1.0.117", "messages", false),
+            ("Copilot", "1.0.118", "responses", true),
+            ("Copilot", "1.0.118", "chat-completions", true),
+            ("Copilot", "1.0.118", "messages", false),
+            ("Copilot", "1.0.119", "responses", true),
+            ("Copilot", "1.0.119", "chat-completions", true),
+            ("Copilot", "1.0.119", "messages", false),
+            ("Copilot", "1.0.120", "responses", false),
+            ("Other", "1.0.115", "responses", false),
+            ("Other", "1.0.117", "responses", false),
+            ("Other", "1.0.118", "responses", false),
         ] {
             let handshake = Handshake::decode(json!({
                 "protocolVersion":1,
                 "agentInfo":{"name":name,"version":version}
             }))
             .unwrap();
-            assert_eq!(verify_runtime(&handshake).is_ok(), is_reviewed);
+            assert_eq!(
+                verify_runtime(&handshake, Some(api_type)).is_ok(),
+                is_reviewed
+            );
+            assert!(verify_runtime(&handshake, None).is_err());
+            assert_eq!(
+                byok_outcome_check(&handshake, Some(api_type)).is_some(),
+                is_reviewed && matches!(version, "1.0.117" | "1.0.118" | "1.0.119")
+            );
         }
+    }
+
+    #[test]
+    fn byok_authentication_diagnostics_are_not_model_success() {
+        let retry = json!({
+            "sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":"Info: Request failed due to a transient API error. Retrying..."}
+        });
+        let terminal = json!({
+            "sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":"Error: Authentication failed with provider at https://fixture.test/prefix/v1 (HTTP 401).\n  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN."}
+        });
+        let complete = json!({"stopReason":"end_turn"});
+
+        let mut outcome = ByokOutcome::default();
+        outcome.observe(ByokOutcomeCheck::Responses, &retry);
+        outcome.observe(ByokOutcomeCheck::Responses, &terminal);
+        assert!(outcome.unconfirmed(&complete));
+        assert!(!outcome.unconfirmed(&json!({"stopReason":"end_turn","usage":{"totalTokens":5}})));
+
+        let mut outcome = ByokOutcome::default();
+        outcome.observe(ByokOutcomeCheck::Responses, &terminal);
+        assert!(!outcome.unconfirmed(&complete));
+
+        let mut attributed = terminal;
+        attributed["messageId"] = json!("fixture-model-message");
+        let mut outcome = ByokOutcome::default();
+        outcome.observe(ByokOutcomeCheck::Responses, &retry);
+        outcome.observe(ByokOutcomeCheck::Responses, &attributed);
+        assert!(!outcome.unconfirmed(&complete));
+    }
+
+    #[test]
+    fn only_unattributed_chat_bad_request_followed_by_a_bare_end_is_unknown() {
+        let diagnostic = json!({
+            "sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":"Error: 400 rejected test input"}
+        });
+        let complete = json!({"stopReason":"end_turn"});
+        let mut outcome = ByokOutcome::default();
+        outcome.observe(ByokOutcomeCheck::ChatCompletions, &diagnostic);
+        assert!(outcome.unconfirmed(&complete));
+        assert!(!outcome.unconfirmed(&json!({"stopReason":"end_turn","usage":{"totalTokens":5}})));
+
+        let mut attributed = diagnostic.clone();
+        attributed["messageId"] = json!("fixture-model-message");
+        outcome.observe(ByokOutcomeCheck::ChatCompletions, &attributed);
+        assert!(!outcome.unconfirmed(&complete));
+
+        let mut outcome = ByokOutcome::default();
+        outcome.observe(ByokOutcomeCheck::ChatCompletions, &attributed);
+        assert!(!outcome.unconfirmed(&complete));
+
+        let mut outcome = ByokOutcome::default();
+        outcome.observe(ByokOutcomeCheck::Responses, &diagnostic);
+        assert!(!outcome.unconfirmed(&complete));
     }
 
     #[test]
@@ -282,6 +529,7 @@ mod tests {
         assert_eq!(additions["COPILOT_PROVIDER_TYPE"], "openai");
         assert_eq!(additions["COPILOT_PROVIDER_WIRE_API"], "completions");
         assert_eq!(additions["COPILOT_PROVIDERS_CONFIG"], "/dev/null");
+        assert_eq!(launched_api_type(&additions), Some("chat-completions"));
         assert_eq!(additions.len(), 6);
         assert_eq!(inherited["COPILOT_MODEL"], "original-model");
     }
@@ -340,6 +588,7 @@ mod tests {
             assert_eq!(additions["COPILOT_PROVIDER_BASE_URL"], endpoint);
             assert_eq!(additions["COPILOT_PROVIDER_TYPE"], "openai");
             assert_eq!(additions["COPILOT_PROVIDER_WIRE_API"], "responses");
+            assert_eq!(launched_api_type(&additions), Some("responses"));
         }
     }
 
@@ -369,6 +618,7 @@ mod tests {
             assert_eq!(additions["COPILOT_PROVIDER_BASE_URL"], launch);
             assert_eq!(additions["COPILOT_PROVIDER_TYPE"], "anthropic");
             assert_eq!(additions["COPILOT_PROVIDER_WIRE_API"], "completions");
+            assert_eq!(launched_api_type(&additions), Some("messages"));
             let base = crate::credentials::validate_endpoint(saved).unwrap();
             let base = crate::api_endpoint::base_url(&base, "messages").unwrap();
             assert_eq!(format!("{launch}/v1/messages"), format!("{base}/messages"));

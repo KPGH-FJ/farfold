@@ -6,6 +6,10 @@ import {
 import { PREPARATION_ACTION_STRINGS } from "../runtime/preparation_action_strings";
 import { uiError } from "../runtime/ui_error";
 
+type PreparationResult =
+  { kind: "loaded"; info: PreparationInfo } | { kind: "failed"; error: string };
+type PreparationScope = { target: string; enabled: boolean };
+
 export function useConnectionPreparation(
   agentId: string,
   program: string | undefined,
@@ -14,12 +18,11 @@ export function useConnectionPreparation(
 ) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{
-    target: string;
-    info?: PreparationInfo;
-    error?: string;
+    scope: PreparationScope;
+    value: PreparationResult;
   }>();
   const pending = useRef<
-    { target: string; info: Promise<PreparationInfo | undefined> } | undefined
+    { scope: PreparationScope; value: Promise<PreparationResult> } | undefined
   >(undefined);
   const target = JSON.stringify([
     agentId,
@@ -27,41 +30,56 @@ export function useConnectionPreparation(
     declarationsReady,
     revision,
   ]);
+  const live = useRef<PreparationScope | undefined>(undefined);
+  if (live.current?.target !== target || live.current.enabled !== enabled)
+    live.current = { target, enabled };
+  const scope = live.current;
   useEffect(() => {
-    if (!enabled) return;
-    let current = true;
-    const read = getAgentPreparation(agentId)
-      .then((info) => {
-        if (current) setResult({ target, info });
-        return info;
-      })
-      .catch((reason) => {
-        if (current)
-          setResult({
-            target,
-            error: uiError(reason, PREPARATION_ACTION_STRINGS.loadFailed),
-          });
-        return undefined;
-      });
-    const owner = { target, info: read };
+    if (!scope.enabled) return;
+    const owner = {
+      scope,
+      value: getAgentPreparation(agentId).then<
+        PreparationResult,
+        PreparationResult
+      >(
+        (info) => ({ kind: "loaded", info }),
+        (reason: unknown) => ({
+          kind: "failed",
+          error: uiError(reason, PREPARATION_ACTION_STRINGS.loadFailed),
+        }),
+      ),
+    };
     pending.current = owner;
+    void owner.value.then((value) => {
+      if (live.current === scope && pending.current === owner)
+        setResult({ scope, value });
+    });
     return () => {
-      current = false;
       if (pending.current === owner) pending.current = undefined;
     };
-  }, [agentId, target, enabled]);
+  }, [agentId, scope]);
 
-  const ready = enabled && result?.target === target;
+  const ready = result?.scope === scope ? result.value : undefined;
   return {
-    info: ready ? result.info : undefined,
-    error: ready ? result.error : undefined,
+    info: ready?.kind === "loaded" ? ready.info : undefined,
+    error: ready?.kind === "failed" ? ready.error : undefined,
     loading: enabled && !ready,
-    async resolveInfo() {
+    async resolveInfo(): Promise<
+      PreparationResult | { kind: "disabled" | "obsolete" }
+    > {
+      if (live.current !== scope) return { kind: "obsolete" };
+      if (!scope.enabled) return { kind: "disabled" };
       const owner = pending.current;
-      if (!enabled || owner?.target !== target) return undefined;
-      const value = await owner.info;
-      return pending.current === owner ? value : undefined;
+      if (owner?.scope !== scope) return { kind: "obsolete" };
+      const value = await owner.value;
+      return live.current === scope && pending.current === owner
+        ? value
+        : { kind: "obsolete" };
     },
-    retry: () => setRevision((current) => current + 1),
+    retry: () => {
+      if (live.current !== scope) return;
+      live.current = undefined;
+      setRevision((current) => current + 1);
+    },
   };
 }

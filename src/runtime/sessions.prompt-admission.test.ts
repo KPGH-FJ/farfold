@@ -138,6 +138,43 @@ function event(value: unknown) {
 const calls = (name: string) =>
   h.invoke.mock.calls.filter(([command]) => command === name);
 
+it.each([false, true])(
+  "keeps the original service recovery action when its private notice arrived first: %s",
+  async (receiveNotice) => {
+    const { request, resolve } = await send();
+    const message = "模型服务设置已更新，请重新连接此对话。";
+    if (receiveNotice) event({ kind: "serviceUnavailable", message });
+    resolve({ status: "rejected", reason: "service_unavailable" });
+    await request;
+    expect(state.sourceError).toBe(true);
+    expect(state.openError).toBe(
+      receiveNotice ? message : "请检查 API 配置，再重新连接此对话",
+    );
+    expect(state.queued).toEqual([blocks]);
+    expect(state.queuePaused).toBe("unavailable");
+    expect(calls("session_open")).toHaveLength(0);
+    expect(calls("session_prompt")).toHaveLength(1);
+    expect(drafts.composerDrafts.read(`session:${state.key}`).text).toBe(
+      "keep local draft",
+    );
+  },
+);
+
+it.each<PromptAdmission>([
+  { status: "unknown", reason: "service_unavailable" },
+  { status: "rejected", reason: "failed" },
+])(
+  "does not infer a changed service from $status / $reason",
+  async (result) => {
+    const { request, resolve } = await send();
+    resolve(result);
+    await request;
+    expect(state.sourceError).toBeFalsy();
+    expect(state.openError).toBeNull();
+    expect(state.queued).toEqual([blocks]);
+  },
+);
+
 it.each([true, false])(
   "closes only the owned failed connection whether the process event or command result arrives first (%s)",
   async (eventFirst) => {
@@ -172,6 +209,17 @@ it.each([true, false])(
       { type: "text", text: "keep queued message" },
     ] satisfies PromptBlock[];
     state.queued = [queued];
+    const pausedReason = state.queuePaused;
+    await threads.cancel(state.key);
+    expect(calls("session_cancel")).toHaveLength(0);
+    expect(calls("session_prompt_cancel")).toHaveLength(0);
+    expect(state).toMatchObject({
+      stopping: false,
+      stopUnconfirmed: false,
+      connectionOutcomeUnknown: true,
+      queuePaused: pausedReason,
+      queued: [queued],
+    });
     const localDraft = drafts.composerDrafts.read(`session:${state.key}`);
     const proof = {
       connectionId: target.connectionId,
@@ -530,6 +578,7 @@ it.each([
 it.each([
   { error: "AUTH_REQUIRED", waitFirst: false },
   { error: "owned transport error", waitFirst: true },
+  { error: "PROMPT_MODEL_SERVICE_CONNECTION_FAILED", waitFirst: false },
 ])(
   "an owned $error ending stays settled across late offered progress and accepted acknowledgement",
   async ({ error, waitFirst }) => {

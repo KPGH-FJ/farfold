@@ -22,6 +22,7 @@ export class SessionDeliveryFlow {
   private running = false;
   private wakeAgain = false;
   private retired = false;
+  private releaseSent = false;
   private lastSequence = 0n;
   private paused?: PullPause;
   private consume?: (event: unknown) => DeliveryTransfer;
@@ -30,6 +31,11 @@ export class SessionDeliveryFlow {
     private agentId: string,
     private openToken: string,
   ) {}
+
+  settleBeforeProcessExit(): Promise<void> | undefined {
+    if (!this.queueId || this.retired) return;
+    return this.settle(performance.now() + 5_000);
+  }
 
   /** Finish a normal pull/ACK pass started after this call. A command reply
    * never substitutes for the synchronously consumed configuration events. */
@@ -213,7 +219,8 @@ export class SessionDeliveryFlow {
     this.release();
   }
   private release() {
-    if (!this.queueId) return;
+    if (!this.queueId || this.releaseSent) return;
+    this.releaseSent = true;
     try {
       void invoke("session_delivery_retire", this.args()).catch(() => {});
     } catch {

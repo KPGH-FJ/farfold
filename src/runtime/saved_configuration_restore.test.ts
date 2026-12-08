@@ -77,6 +77,46 @@ it("uses a checked fresh-connection mirror only from the application-owned openi
   }
 });
 
+it("accepts inactive legacy effort only from an owned fresh opening result", () => {
+  const input = { agentId: "chosen", cwd: "/controlled" };
+  const result = {
+    cwd: input.cwd,
+    nativeSessionId: "native",
+    connectionId: "owned",
+    resumed: false,
+    warnings: [],
+    configOptions: [],
+    configOptionsModern: true,
+    meta: { legacyReasoningEffortNoopModel: "original-model" },
+  };
+  expect(
+    openedThreadState(input, result, null).legacyReasoningEffortNoopModel,
+  ).toBeUndefined();
+  const proven = {
+    ...result,
+    legacyReasoningEffortNoopModel: "original-model",
+  };
+  expect(
+    openedThreadState(input, proven, null).legacyReasoningEffortNoopModel,
+  ).toBe("original-model");
+  for (const patch of [
+    { resumed: true },
+    { connectionId: "" },
+    { configOptionsModern: false },
+    { legacyReasoningEffortNoopModel: "invalid value" },
+    { service: { id: "other", model: "original-model", fingerprint: "other" } },
+  ]) {
+    expect(
+      openedThreadState(input, { ...proven, ...patch }, null)
+        .legacyReasoningEffortNoopModel,
+    ).toBeUndefined();
+  }
+  expect(
+    openedThreadState({ ...input, nativeSessionId: "previous" }, proven, null)
+      .legacyReasoningEffortNoopModel,
+  ).toBeUndefined();
+});
+
 it("preserves only original protected intent plus the complete current nonprotected projection", () => {
   const value = state();
   value.configCheck = {

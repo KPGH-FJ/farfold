@@ -22,6 +22,16 @@ import {
   type BrowserWorkspaceProps as PageProps,
 } from "./BrowserWorkspacePage";
 
+function pageTabAddress(value: string | undefined): URL | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface BrowserWorkspaceProps extends Omit<
   PageProps,
   | "client"
@@ -209,6 +219,39 @@ export function BrowserWorkspace({
               }}
             >
               {state.tabs.map((tab, index) => {
+                const address = tab.page?.localFileName
+                  ? null
+                  : pageTabAddress(tab.page?.url);
+                const neighbors = address
+                  ? state.tabs.flatMap((other, position) => {
+                      const url = other.page?.localFileName
+                        ? null
+                        : pageTabAddress(other.page?.url);
+                      return url?.host === address.host
+                        ? [{ url, position }]
+                        : [];
+                    })
+                  : [];
+                const repeatedPath = neighbors.filter(
+                  ({ url }) => url.pathname === address?.pathname,
+                );
+                const caption =
+                  address &&
+                  (neighbors.length === 1
+                    ? address.host
+                    : [
+                        address.host,
+                        address.pathname,
+                        repeatedPath.length > 1
+                          ? String(
+                              repeatedPath.findIndex(
+                                ({ position }) => position === index,
+                              ) + 1,
+                            )
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · "));
                 const title =
                   tab.page?.localFileName || tab.page?.url || S.newTab;
                 const closeBusy = state.changing || tab.closing;
@@ -224,10 +267,11 @@ export function BrowserWorkspace({
                       aria-selected={tab.id === state.selected}
                       tabIndex={tab.id === state.selected ? 0 : -1}
                       title={title}
+                      aria-label={title}
                       disabled={state.changing || tab.closing}
                       onClick={() => void tabs.select(tab.id)}
                     >
-                      <span>{tab.opening ? S.loading : title}</span>
+                      <span>{tab.opening ? S.loading : caption || title}</span>
                     </button>
                     <button
                       type="button"

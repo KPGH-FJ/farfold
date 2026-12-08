@@ -651,3 +651,153 @@ fn replacement_change_and_exit_admission_are_mutually_exclusive() {
     assert_eq!(state.1.load(Ordering::SeqCst), EXITING);
     assert!(state.begin_change().is_err());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn confirmed_drafts_survive_an_abrupt_writer_exit() {
+    use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Command;
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
+    use tauri::webview::InvokeRequest;
+
+    const PREFIX: &str = "farfold-owned-draft-crash-";
+    const ATTACHMENT: &[u8] = b"user-selected fixture bytes\n";
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    if cwd.parent() == Some(temp.as_path())
+        && cwd
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(PREFIX)
+    {
+        let role = fs::read_to_string(cwd.join("role")).unwrap();
+        assert!(matches!(role.as_str(), "write" | "recover"));
+        let state = StorageRecoveryState::new(MetaStore::default_path(&cwd));
+        let app = mock_builder()
+            .manage(state)
+            .invoke_handler(|invoke| {
+                crate::dispatch_storage_command(
+                    invoke,
+                    tauri::generate_handler![crate::auth::settings_get, crate::auth::settings_set],
+                )
+            })
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let storage = app.state::<StorageRecoveryState>();
+        storage.0.lock().unwrap().initialize(|store| {
+            assert!(app.manage(store));
+            Ok(())
+        });
+        assert!(storage.0.lock().unwrap().status.ready);
+        let invoke = |name: &str, body| {
+            let response = get_ipc_response(
+                &window,
+                InvokeRequest {
+                    cmd: name.to_owned(),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .unwrap();
+            response.deserialize::<serde_json::Value>().unwrap()
+        };
+        let key = "unsentWork.v1";
+        if role == "write" {
+            storage.mark_editable().unwrap();
+            let uri = tauri::Url::from_file_path(cwd.join("note.txt")).unwrap();
+            let snapshot = json!({
+                "version": 1,
+                "composers": {"session:fixture-agent:/fixture:native": {
+                    "text": "未发出的原文 D\n保留第二行及末尾空格 ",
+                    "attachments": [{"id": "owned-file", "kind": "file", "name": "note.txt",
+                                     "uri": uri, "deliveryMode": "location"}]
+                }},
+                "choice": {"agentId": null, "cwd": null, "service": null, "config": {}},
+                "feedback": {},
+                "queues": {"fixture-agent:/fixture:native": {
+                    "blocks": [[{"type": "text", "text": "A · outcome unknown"}],
+                               [{"type": "text", "text": "B · pending"}],
+                               [{"type": "text", "text": "C · pending"}]],
+                    "uncertainIndex": 0, "outcomeUnknown": true
+                }}
+            });
+            assert_eq!(
+                invoke("settings_set", json!({"key": key, "value": snapshot})),
+                json!(null)
+            );
+            let confirmed = invoke("settings_get", json!({"key": key}));
+            assert_eq!(confirmed, snapshot);
+            println!("P0_WRITER {} {}", std::process::id(), confirmed);
+            std::io::stdout().flush().unwrap();
+            // Only this isolated test process receives the signal, with SQLite still open.
+            unsafe { libc::raise(libc::SIGKILL) };
+            unreachable!();
+        }
+        let recovered = invoke("settings_get", json!({"key": key}));
+        let uri = recovered["composers"]["session:fixture-agent:/fixture:native"]["attachments"][0]
+            ["uri"]
+            .as_str()
+            .unwrap();
+        let attachment = tauri::Url::parse(uri).unwrap().to_file_path().unwrap();
+        assert_eq!(attachment, cwd.join("note.txt"));
+        assert_eq!(fs::read(attachment).unwrap(), ATTACHMENT);
+        println!("P0_READER {} {}", std::process::id(), recovered);
+        return;
+    }
+
+    let dir = tempfile::Builder::new()
+        .prefix(PREFIX)
+        .tempdir_in(temp)
+        .unwrap();
+    fs::write(dir.path().join("note.txt"), ATTACHMENT).unwrap();
+    let run = |role| {
+        fs::write(dir.path().join("role"), role).unwrap();
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "storage_recovery::tests::confirmed_drafts_survive_an_abrupt_writer_exit",
+                "--nocapture",
+            ])
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    let writer = run("write");
+    assert_eq!(writer.status.signal(), Some(libc::SIGKILL), "{writer:?}");
+    let wal_path = MetaStore::default_path(dir.path()).with_extension("sqlite3-wal");
+    let wal_bytes = fs::metadata(wal_path).unwrap().len();
+    assert!(wal_bytes > 32);
+    let reader = run("recover");
+    assert!(reader.status.success(), "{reader:?}");
+    fn receipt(output: &[u8], label: &str) -> (u32, serde_json::Value) {
+        let raw = std::str::from_utf8(output)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap();
+        let (pid, snapshot) = raw.split_once(' ').unwrap();
+        (
+            pid.parse().unwrap(),
+            serde_json::from_str(snapshot).unwrap(),
+        )
+    }
+    let (writer_pid, before) = receipt(&writer.stdout, "P0_WRITER ");
+    let (reader_pid, after) = receipt(&reader.stdout, "P0_READER ");
+    assert_ne!(writer_pid, reader_pid);
+    assert_eq!(before, after);
+    println!(
+        "P0_CRASH writer={writer_pid} signal=SIGKILL reader={reader_pid} wal_bytes={wal_bytes} attachment_bytes={}",
+        ATTACHMENT.len()
+    );
+    println!("P0_CRASH_RECOVERED {after}");
+}

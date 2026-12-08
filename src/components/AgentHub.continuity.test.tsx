@@ -172,14 +172,14 @@ it.each(["manual", "failure"])(
   },
 );
 
-it("holds the selected preparation only while its page is visible without starting a connection", () => {
+it("leaves the selected preparation's connection to the visible setup", () => {
   render();
   expect(h.hold).toHaveBeenLastCalledWith(null);
   clickEntry("A", true);
-  render();
-  expect(h.hold).toHaveBeenLastCalledWith({ agentId: "A" });
+  expect(setup().props.active).toBe(true);
+  expect(h.hold).toHaveBeenLastCalledWith(null);
   props.active = false;
-  render();
+  expect(setup().props.active).toBe(false);
   expect(h.hold).toHaveBeenLastCalledWith(null);
   expect(h.invoke.mock.calls.some(([name]) => name === "agent_connect")).toBe(
     false,
@@ -409,11 +409,73 @@ it("keeps an unfinished Agent's separate conversation preparation in management 
   expect(props.onReturn).toHaveBeenCalledOnce();
 });
 
+it("opens the explicit new draft folder without taking over another unfinished preparation", async () => {
+  const oldScope = JSON.stringify(["A", "/old-wizard", null]);
+  storage.remember("A", oldScope, progress);
+  const selection = { service: null, config: { model: "draft-model" } };
+  const draftScope = JSON.stringify(["A", "/new-draft", selection]);
+  props = {
+    ...props,
+    initialAgentId: "A",
+    returnToDraftOnClose: true,
+    preparationContext: {
+      agentId: "A",
+      cwd: "/new-draft",
+      useDraftDirectory: true,
+      selection,
+    },
+  };
+  expect(setup().props).toMatchObject({
+    cwd: "/new-draft",
+    intent: "use",
+    progress: { selection },
+  });
+  const draftProgress = {
+    ...(setup().props.progress as AgentSetupProgress),
+    step: 2,
+  };
+  setProgress(draftProgress);
+  closeSetup();
+  await storage.flush();
+  expect(props.onReturn).toHaveBeenCalledOnce();
+  expect(props.onStart).not.toHaveBeenCalled();
+  expect(storage.snapshot().pending.A).toBe(oldScope);
+  expect(storage.snapshot().progress[oldScope]).toEqual(progress);
+  expect(storage.snapshot().progress[draftScope]).toEqual(draftProgress);
+
+  props = { ...props, requestRevision: 1 };
+  expect(setup().props.progress).toEqual(draftProgress);
+  props = {
+    ...props,
+    requestRevision: 2,
+    initialIntent: "manage",
+    preparationContext: undefined,
+  };
+  expect(setup().props).toMatchObject({
+    cwd: "/old-wizard",
+    progress,
+  });
+});
+
 it("keeps ordinary directory management inside the directory", () => {
   clickEntry("A", true);
   closeSetup();
   expect(props.onReturn).not.toHaveBeenCalled();
 });
+
+it.each([true, false])(
+  "returns after confirmed authentication cancellation only to an originating draft (%s)",
+  (fromDraft) => {
+    props.returnToDraftOnClose = fromDraft;
+    clickEntry("A", true);
+    (setup().props.onClose as (reason: "confirmed-auth-cancel") => void)(
+      "confirmed-auth-cancel",
+    );
+    expect(props.onReturn).toHaveBeenCalledTimes(fromDraft ? 1 : 0);
+    expect(props.onStart).not.toHaveBeenCalled();
+    expect(render().some((node) => node.type === Setup)).toBe(false);
+  },
+);
 
 it("returns only the targeted draft preparation to its origin, even without a work folder", () => {
   props.initialAgentId = "A";

@@ -1,5 +1,10 @@
 //! Explicit user login commands. No command is inferred from identity or prose.
-use crate::{auth, meta_store::MetaStore, pty};
+use crate::{
+    acp_client::manager::{AccountScope, AcpManager},
+    auth,
+    meta_store::{AgentRow, MetaStore},
+    pty,
+};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tauri::ipc::Channel;
@@ -101,15 +106,11 @@ pub async fn auth_manual_run(
         .configuration_guard(&app.state::<MetaStore>())
         .await?;
     attempt.check()?;
-    let scope = app
-        .state::<crate::acp_client::manager::AcpManager>()
-        .reserve_account_change(&agent_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         attempt.check()?;
         let store = app.state::<MetaStore>();
-        let row = store.get_agent(&agent_id)?.ok_or("请先连接 Agent")?;
-        let config = read(&store, &agent_id, &method_id)?.ok_or("请先保存登录配置")?;
-        validate(&config)?;
+        let (row, config, scope) =
+            prepare_manual_terminal(&app.state::<AcpManager>(), &store, &agent_id, &method_id)?;
         auth::terminal::run(
             &app.state::<pty::PtyManager>(),
             &config.command,
@@ -128,6 +129,20 @@ pub async fn auth_manual_run(
     .await
     .map_err(|_| "登录操作未完成")?
 }
+
+fn prepare_manual_terminal(
+    manager: &AcpManager,
+    store: &MetaStore,
+    agent_id: &str,
+    method_id: &str,
+) -> Result<(AgentRow, ManualAuth, AccountScope), String> {
+    let row = store.get_agent(agent_id)?.ok_or("请先连接 Agent")?;
+    let config = read(store, agent_id, method_id)?.ok_or("请先保存登录配置")?;
+    validate(&config)?;
+    let scope = manager.reserve_preparation_action(&row, &config.command, &config.args)?;
+    Ok((row, config, scope))
+}
+
 fn run_error(error: String) -> String {
     if error == "AUTH_CANCELLED" {
         error
@@ -138,6 +153,120 @@ fn run_error(error: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    const INITIALIZE_ONLY: &str = r#"
+import json,sys
+for line in sys.stdin:
+    request = json.loads(line)
+    assert request['method'] == 'initialize', 'unexpected probe'
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'protocolVersion':1,'agentCapabilities':{},'authMethods':[]}}),flush=True)
+"#;
+
+    struct ManualLoginFixture {
+        manager: AcpManager,
+        store: MetaStore,
+        cwd: PathBuf,
+        _directory: tempfile::TempDir,
+    }
+
+    impl ManualLoginFixture {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let cwd = directory.path().canonicalize().unwrap();
+            Self {
+                manager: AcpManager::new(cwd.join("logs"), cwd.clone()),
+                store: MetaStore::open(&cwd.join("meta.db")).unwrap(),
+                cwd,
+                _directory: directory,
+            }
+        }
+
+        fn register(&self, id: &str, program: &Path) -> AgentRow {
+            let row = AgentRow {
+                id: id.into(),
+                name: id.into(),
+                source: "custom".into(),
+                command: program.display().to_string(),
+                args: vec![],
+                env: vec![],
+                version: None,
+                handshake: None,
+                created_at: 0,
+                updated_at: 0,
+            };
+            self.store.insert_agent(&row).unwrap();
+            row
+        }
+    }
+
+    impl Drop for ManualLoginFixture {
+        fn drop(&mut self) {
+            self.manager.stop_for_shutdown();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn manual_login_reserves_both_known_programs_without_blocking_unrelated_work() {
+        let fixture = ManualLoginFixture::new();
+        let primary = crate::platform_tests::python_peer(&fixture.cwd, "primary", INITIALIZE_ONLY);
+        let terminal =
+            crate::platform_tests::python_peer(&fixture.cwd, "terminal", INITIALIZE_ONLY);
+        let other = crate::platform_tests::python_peer(&fixture.cwd, "other", INITIALIZE_ONLY);
+        let requested = fixture.register("manual-login", &primary);
+        let original_alias = fixture.register("primary-alias", &primary);
+        let companion_alias = fixture.register("terminal-alias", &terminal);
+        let unrelated = fixture.register("unrelated", &other);
+        let config = ManualAuth {
+            command: terminal.display().to_string(),
+            args: vec!["login".into()],
+            env_name: None,
+        };
+        fixture
+            .store
+            .set_setting(
+                &setting_key(&requested.id, "manual"),
+                &serde_json::to_value(config).unwrap(),
+            )
+            .unwrap();
+        for row in [&original_alias, &companion_alias, &unrelated] {
+            fixture
+                .manager
+                .connect(row, &fixture.cwd, &fixture.store)
+                .await
+                .unwrap();
+        }
+        let live = |row: &AgentRow| {
+            fixture
+                .manager
+                .live_connection(&row.id, &fixture.cwd)
+                .unwrap()
+        };
+        let original = live(&original_alias);
+        let companion = live(&companion_alias);
+        let independent = live(&unrelated);
+        let prepare =
+            || prepare_manual_terminal(&fixture.manager, &fixture.store, &requested.id, "manual");
+        let blocked = "此 Agent 还有操作待确认。请等待操作结束，再继续账号设置。";
+
+        let pending_login_program = companion.life.operation("list".into()).unwrap();
+        assert_eq!(prepare().err().as_deref(), Some(blocked));
+        drop(pending_login_program);
+        let pending_registered_program = original.life.operation("list".into()).unwrap();
+        assert_eq!(prepare().err().as_deref(), Some(blocked));
+        drop(pending_registered_program);
+
+        let _unrelated_work = independent.life.work().unwrap();
+        let (_, selected, scope) = prepare().unwrap();
+        assert_eq!(selected.command, companion_alias.command);
+        assert_eq!(selected.args, ["login"]);
+        assert!(original.life.work().is_err());
+        assert!(companion.life.work().is_err());
+        drop(scope);
+        assert!(original.life.work().is_ok());
+        assert!(companion.life.work().is_ok());
+    }
+
     #[test]
     fn rejects_new_environment_only_or_empty_command_configuration() {
         for env_name in [None, Some("LEGACY_KEY".into())] {

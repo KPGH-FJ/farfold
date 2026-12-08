@@ -514,7 +514,7 @@ impl ConfigStore {
         let Some(choice) = choice.filter(|choice| choice.category == "model") else {
             return Ok(candidate);
         };
-        let Some(super::service_connection::ServiceRecord::Configured { identity }) =
+        let Some(super::service_connection::ServiceRecord::Configured { identity, .. }) =
             &mut candidate.service_record
         else {
             return Ok(candidate);
@@ -541,7 +541,7 @@ impl ConfigStore {
         Ok(candidate)
     }
     pub(crate) async fn validate_service(&self) -> Result<(), String> {
-        if let Some(super::service_connection::ServiceRecord::Configured { identity }) =
+        if let Some(super::service_connection::ServiceRecord::Configured { identity, .. }) =
             &self.service_record
         {
             let identity = identity.clone();

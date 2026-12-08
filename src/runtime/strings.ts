@@ -415,6 +415,8 @@ export const STRINGS = {
       "回复结果未知，请等待 Agent 更新；需要结束时可停止当前任务",
     modelLocked: "已有对话的模型与思考选项请在聊天中调整",
     historyUnavailable: "未能完整读取对话内容，请重试或新开对话",
+    historyReplyOnly:
+      "这次只读回了回复，尚未读到你发送的消息。已暂停发送，草稿和待发消息会保留。",
     deliveryInterrupted:
       "界面未能完整接收对话内容，当前工作的结果仍不确定。请重新查看连接状态。",
     historyEmpty: "未能读取对话内容，请重试读取或新开会话",
@@ -510,6 +512,7 @@ export const STRINGS = {
     rawUpdate: "未识别的更新",
     rawNotification: "未识别的消息",
     connectionLost: "连接中断，结果未知",
+    incompleteOutput: "最后的输出可能不完整，已收到的内容仍可查看。",
     connectionIdle: "连接已结束，可重新连接后继续",
     connectionStandby: "此对话已待命，可以恢复连接后继续",
     connectionDisconnected: "连接已结束，可以重新连接后继续",

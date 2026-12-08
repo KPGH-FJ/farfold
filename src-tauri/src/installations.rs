@@ -47,6 +47,18 @@ pub struct InstallationView {
     selected: bool,
     in_use: bool,
     can_uninstall: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sdk_public_import: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sdk_conversation_scope: Option<SdkConversationScope>,
+    sdk_conversations: bool,
+    sdk_program_check: bool,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SdkConversationScope {
+    ExistingSettings,
+    SavedApi,
 }
 fn read(store: &MetaStore) -> Result<Vec<Installation>, String> {
     store
@@ -406,6 +418,67 @@ pub(crate) fn owned_root(item: &Installation, data: &Path) -> Result<PathBuf, St
     crate::managed_paths::recorded_root(data, &item.agent_id, &root, layout, true)
         .ok_or_else(|| "安装位置已改变，不能卸载".into())
 }
+
+fn sdk_public_import(
+    item: &Installation,
+    agent_id: &str,
+    declared_package: (&str, &str),
+    data: &Path,
+) -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let (package, bin) = declared_package;
+    let release = item.release.as_ref()?;
+    let launch = item.node_launch.as_ref()?;
+    let root = item.managed_root.as_deref()?;
+    if item.agent_id != agent_id
+        || item.id != identity(agent_id, root)
+        || item.source != "managed"
+        || !item.program_only
+        || !item.args.is_empty()
+        || item.command != item.path
+        || release.package != package
+        || release.bin != bin
+        || item.version.as_deref() != Some(release.version.as_str())
+    {
+        return None;
+    }
+    let root = crate::managed_paths::recorded_root(
+        data,
+        agent_id,
+        Path::new(root),
+        crate::managed_paths::Layout::Companion,
+        false,
+    )?;
+    crate::program_launch::public_sdk_import(&root, Path::new(&item.path), launch, release)
+}
+
+pub(crate) fn sdk_launch_files(
+    store: &MetaStore,
+    row: &AgentRow,
+    data: &Path,
+    id: &str,
+) -> Option<(PathBuf, PathBuf)> {
+    let (package, bin) = crate::acp_client::recipes::public_sdk_package(row)?;
+    let item = read(store).ok()?.into_iter().find(|item| item.id == id)?;
+    let import = sdk_public_import(&item, &row.id, (package, bin), data)?;
+    let root = PathBuf::from(item.managed_root?);
+    let module = root
+        .join("node_modules")
+        .join(package)
+        .join(import.strip_prefix("./")?);
+    Some((PathBuf::from(item.node_launch?.node), module))
+}
+
+fn sdk_retention_applies(row: Option<&AgentRow>, item: &Installation) -> bool {
+    crate::acp_client::pi_sdk::uses_saved_api_selection(&item.agent_id)
+        || (item.program_only
+            && row
+                .and_then(crate::acp_client::recipes::public_sdk_package)
+                .is_some())
+}
+
 #[tauri::command]
 pub async fn agent_installations(
     app: AppHandle,
@@ -414,6 +487,18 @@ pub async fn agent_installations(
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<MetaStore>();
         let row = store.get_agent(&agent_id)?;
+        let sdk_package = row
+            .as_ref()
+            .and_then(crate::acp_client::recipes::public_sdk_package);
+        let sdk_selection = if sdk_package.is_some()
+            || row
+                .as_ref()
+                .is_some_and(|row| crate::acp_client::pi_sdk::uses_saved_api_selection(&row.id))
+        {
+            crate::acp_client::pi_sdk::selected(&store, &agent_id)?
+        } else {
+            None
+        };
         let manager = app.state::<AcpManager>();
         let connected = manager.candidate_pending(&agent_id)?
             || manager
@@ -427,12 +512,37 @@ pub async fn agent_installations(
                 let selected = selected(&item, row.as_ref());
                 // Idle connections end themselves during uninstall; only
                 // selection state and confirmed ownership gate the action.
-                let can_uninstall = !selected && owned_root(&item, &data).is_ok();
+                let sdk_conversations = sdk_selection.as_deref() == Some(&item.id);
+                let sdk_in_history = !selected
+                    && sdk_retention_applies(row.as_ref(), &item)
+                    && crate::acp_client::pi_sdk::retains_installation(&store, &agent_id, &item.id)
+                        .unwrap_or(true);
+                let can_uninstall =
+                    !selected && !sdk_in_history && owned_root(&item, &data).is_ok();
+                let sdk_public_import = sdk_package
+                    .and_then(|package| sdk_public_import(&item, &agent_id, package, &data));
+                let sdk_program_check = selected
+                    && row.as_ref().is_some_and(|row| {
+                        crate::acp_client::copilot_sdk::can_check_installation(
+                            row, &store, &data, &item.id,
+                        )
+                    });
+                let sdk_conversation_scope = if sdk_program_check {
+                    Some(SdkConversationScope::SavedApi)
+                } else if sdk_public_import.is_some() {
+                    Some(SdkConversationScope::ExistingSettings)
+                } else {
+                    None
+                };
                 InstallationView {
                     item,
                     selected,
                     in_use: selected && connected,
                     can_uninstall,
+                    sdk_public_import,
+                    sdk_conversation_scope,
+                    sdk_conversations,
+                    sdk_program_check,
                 }
             })
             .collect())
@@ -576,8 +686,14 @@ fn remove_installed_with_lookup(
         .iter()
         .find(|i| i.id == installation_id && i.agent_id == agent_id)
         .ok_or("此安装未由 Farfold 登记，不能卸载")?;
-    if selected(item, store.get_agent(agent_id)?.as_ref()) {
+    let row = store.get_agent(agent_id)?;
+    if selected(item, row.as_ref()) {
         return Err("请先切换程序或移除此接入，再卸载".into());
+    }
+    if sdk_retention_applies(row.as_ref(), item)
+        && crate::acp_client::pi_sdk::retains_installation(store, agent_id, installation_id)?
+    {
+        return Err("此程序仍用于新对话或已保存的对话".into());
     }
     let root = owned_root(item, data)?;
     let affected: Vec<_> = items
@@ -729,6 +845,10 @@ mod history_tests;
 #[cfg(test)]
 #[path = "installations/program_directory_tests.rs"]
 mod program_directory_tests;
+
+#[cfg(test)]
+#[path = "installations/sdk_import_tests.rs"]
+mod sdk_import_tests;
 
 #[cfg(test)]
 mod tests {

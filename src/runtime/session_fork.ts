@@ -1,3 +1,4 @@
+import { conversationKey } from "./conversation_key";
 import { SessionDeliveryObserver } from "./session_delivery_observer";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -413,7 +414,11 @@ export class SessionForks {
         )
           throw new Error("incomplete independent fork receipt");
         await replay.waitForReady(true);
-        const key = `${parent.agentId}:${opened.cwd}:${opened.nativeSessionId}`;
+        const key = conversationKey(
+          parent.agentId,
+          opened.cwd,
+          opened.nativeSessionId,
+        );
         if (!current() || this.ports.thread(key))
           throw new Error("fork target already present");
         await this.ports.refreshIndex();

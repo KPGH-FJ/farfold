@@ -1,19 +1,69 @@
 import { isAbsoluteFilePath } from "./file_paths";
+import { conversationKey } from "./conversation_key";
 import { invoke } from "@tauri-apps/api/core";
 import type { OpenInput, OpenResult } from "./sessions";
 import type { ServiceIdentity } from "./credentials";
 import type { ThreadState } from "./session_types";
 import { freshThreadState } from "./session_projection";
 import { STRINGS } from "./strings";
-import { composerDrafts, hasUnsentWork } from "./drafts";
+import { composerDrafts, hasUnsentWork, type draftQueues } from "./drafts";
+import { ERROR_STRINGS } from "./error_strings";
+import { markRestoredQueueAttachments } from "./recovered_attachments";
 import {
   agentOpenError,
   isSessionToolChangePending,
   workDirectoryError,
 } from "./ui_error";
 
+export function showHistoricalOutcomeNotice(state: ThreadState): boolean {
+  return (
+    state.historicalOutcomeUnknown === true &&
+    !state.historicalOutcomeNoticeAcknowledged
+  );
+}
+
+export function canAcknowledgeHistoricalOutcome(state: ThreadState): boolean {
+  return (
+    showHistoricalOutcomeNotice(state) &&
+    !state.reconnecting &&
+    state.openError !== ERROR_STRINGS.historyContinuationUnsafe
+  );
+}
+
+export function acknowledgeHistoricalOutcomeNotice(state: ThreadState): void {
+  // A trusted replay can retire a previously loaded notice. A connection
+  // whose load could resume work rejects the saved unknown before replay.
+  if (
+    state.historicalOutcomeRestored &&
+    state.resumed &&
+    state.connectionId &&
+    !state.connectionLost &&
+    !state.openError &&
+    !state.historyUnavailable &&
+    !state.historyReplyOnly
+  ) {
+    state.historicalOutcomeUnknown = false;
+  } else state.historicalOutcomeNoticeAcknowledged = true;
+}
+
+export function restoreQueue(
+  state: ThreadState,
+  saved: ReturnType<typeof draftQueues.read>,
+): void {
+  if (!saved) return;
+  state.historicalOutcomeUnknown = saved.outcomeUnknown === true;
+  state.queued = saved.blocks;
+  markRestoredQueueAttachments(state.queued);
+  state.uncertainPrompt =
+    saved.uncertainIndex === null
+      ? null
+      : (saved.blocks[saved.uncertainIndex] ?? null);
+  if (saved.blocks.length)
+    state.queuePaused = state.uncertainPrompt ? "uncertain" : "stopped";
+}
+
 /** Generated only after this app's successful resumed session_open reply. */
-class HistoryReadFailure extends Error {
+export class HistoryReadFailure extends Error {
   constructor(
     readonly reason: "empty" | "incomplete",
     readonly failedKey: string,
@@ -44,7 +94,7 @@ export function historyProjectionFailure(
   original: TypeError,
 ): TypeError {
   return new HistoryProjectionFailure(
-    `${agentId}:${result.cwd}:${result.nativeSessionId}`,
+    conversationKey(agentId, result.cwd, result.nativeSessionId),
     original,
   );
 }
@@ -73,7 +123,7 @@ export function requireReadableProjectedHistory(
   lost: boolean,
 ): void {
   if (lost) throw new Error(STRINGS.thread.connectionLost);
-  const key = `${agentId}:${result.cwd}:${result.nativeSessionId}`;
+  const key = conversationKey(agentId, result.cwd, result.nativeSessionId);
   if (!complete) throw new HistoryReadFailure("incomplete", key);
   if (!readablePrefix) throw new HistoryReadFailure("empty", key);
 }
@@ -86,10 +136,11 @@ interface RecoveryInput {
 
 export function recoveryTarget(input: RecoveryInput, result?: OpenResult) {
   const cwd = result?.resumed ? result.cwd : input.cwd;
+  const native = input.nativeSessionId ?? "";
   return {
     cwd,
-    key: `${input.agentId}:${cwd}:${input.nativeSessionId}`,
-    originalKey: `${input.agentId}:${input.cwd}:${input.nativeSessionId}`,
+    key: conversationKey(input.agentId, cwd, native),
+    originalKey: conversationKey(input.agentId, input.cwd, native),
   };
 }
 
@@ -144,21 +195,45 @@ export function retainRecoveryFailure(
   } else if (!state.unrecoverable) state.connectionLost = true;
 }
 
-export function recoveryDraftService(state: ThreadState) {
+export function recoveryDraftInput(state: ThreadState | undefined): OpenInput {
+  if (
+    !state ||
+    (!state.modelDrift && !state.unrecoverable && !state.historyUnavailable)
+  )
+    throw new Error(STRINGS.repair.newDraftFailed);
   if (state.historyUnavailable && !state.historyUnavailable.sourceKnown)
     throw new Error(STRINGS.repair.newDraftFailed);
-  return state.service;
+  return {
+    agentId: state.agentId,
+    cwd: state.cwd,
+    service: state.service,
+    fresh: true,
+  };
 }
 
 /** A failed frontend admission still leaves its acknowledged backend route open. */
-export async function closeRecoveryRoute(state: ThreadState): Promise<void> {
-  if (!state.historyUnavailable && !state.sourceError) return;
-  await invoke("session_close", {
-    agentId: state.agentId,
-    cwd: state.cwd,
-    sessionId: state.nativeSessionId,
-    ...(state.historyUnavailable ? { allowAlreadyClosed: true } : {}),
-  });
+export async function closeRecoveryRoute(
+  state: ThreadState,
+): Promise<"service-reconnect" | undefined> {
+  const reread = state.historyUnavailable || state.historyReplyOnly;
+  if (!reread && !state.sourceError) return;
+  const reconnectConnectionId =
+    state.sourceError && !reread ? state.connectionId : undefined;
+  try {
+    await invoke("session_close", {
+      agentId: state.agentId,
+      cwd: state.cwd,
+      sessionId: state.nativeSessionId,
+      ...(reread ? { allowAlreadyClosed: true } : {}),
+      ...(reconnectConnectionId && { reconnectConnectionId }),
+    });
+    if (reconnectConnectionId && knownService(state.service))
+      return "service-reconnect";
+  } catch (error) {
+    if (reconnectConnectionId && state.connectionId === reconnectConnectionId)
+      state.openError = agentOpenError(error) ?? state.openError;
+    throw error;
+  }
 }
 
 /** This only decides whether to validate cwd; it never selects a state by native id. */
@@ -169,20 +244,20 @@ export function needsCanonicalRecovery(
   input: OpenInput,
   states: ReadonlyMap<string, ThreadState>,
 ): boolean {
+  if (!input.nativeSessionId) return false;
   const exact = states.get(
-    `${input.agentId}:${input.cwd}:${input.nativeSessionId}`,
+    conversationKey(input.agentId, input.cwd, input.nativeSessionId),
   );
   return Boolean(
-    input.nativeSessionId &&
-    ((exact?.openError &&
+    (exact?.openError &&
       !exact.historyUnavailable &&
       (exact as ValidationPlaceholder)[cwdValidationFailed]) ||
-      (!exact &&
-        [...states.values()].some(
-          (state) =>
-            state.agentId === input.agentId &&
-            (state.resumed || state.historyUnavailable),
-        ))),
+    (!exact &&
+      [...states.values()].some(
+        (state) =>
+          state.agentId === input.agentId &&
+          (state.resumed || state.historyUnavailable),
+      )),
   );
 }
 
@@ -235,7 +310,9 @@ export async function canonicalRecoveryOpen(
     preserveQueues?: boolean,
   ) => ThreadState,
 ): Promise<ThreadState> {
-  const key = `${input.agentId}:${input.cwd}:${input.nativeSessionId}`;
+  const native = input.nativeSessionId;
+  if (!native) throw new Error(STRINGS.repair.reconnectFailed);
+  const key = conversationKey(input.agentId, input.cwd, native);
   const original = states.get(key);
   let cwd: string;
   try {
@@ -252,10 +329,10 @@ export async function canonicalRecoveryOpen(
   } catch (error) {
     if (original && states.get(key) !== original) throw error;
     const placeholder = failed(
-      `${input.agentId}:${input.cwd}:${input.nativeSessionId}`,
+      key,
       input.agentId,
       input.cwd,
-      input.nativeSessionId ?? "",
+      native,
       workDirectoryError(error) ?? STRINGS.repair.reconnectFailed,
       false,
       true,
@@ -269,15 +346,7 @@ export async function canonicalRecoveryOpen(
   if (cwd !== input.cwd && placeholder) {
     if (!emptyFailedPlaceholder(placeholder)) {
       const message = STRINGS.repair.historyTargetHasContent;
-      failed(
-        key,
-        input.agentId,
-        input.cwd,
-        input.nativeSessionId ?? "",
-        message,
-        false,
-        true,
-      );
+      failed(key, input.agentId, input.cwd, native, message, false, true);
       throw new Error(message);
     }
     states.delete(key);

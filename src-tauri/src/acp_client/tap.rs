@@ -39,6 +39,13 @@ const UPDATE_CLASSES: &[&str] = &[
     "tool",
     "other",
 ];
+const SESSION_ID_SHAPES: &[&str] = &[
+    "missing",
+    "null",
+    "empty_string",
+    "nonempty_string",
+    "other",
+];
 
 fn update_class(update: &serde_json::Value) -> &'static str {
     match update
@@ -88,10 +95,11 @@ pub(super) fn diagnostic_record_observed(
     configuration: Option<(&ConfigurationObservation, u64)>,
 ) -> serde_json::Value {
     let value = serde_json::from_str::<serde_json::Value>(line).ok();
-    let event = value
+    let method = value
         .as_ref()
         .and_then(|v| v.get("method"))
-        .and_then(|v| v.as_str())
+        .and_then(|v| v.as_str());
+    let event = method
         .filter(|method| EVENTS.contains(method))
         .unwrap_or_else(|| {
             if value
@@ -111,6 +119,23 @@ pub(super) fn diagnostic_record_observed(
         "none"
     };
     let mut record = serde_json::json!({"version":1,"ts":now_millis(),"dir":direction,"event":event,"bytes":line.len(),"error":error});
+    if direction == "in"
+        && event == "other"
+        && error == "none"
+        && method.is_some_and(|name| !name.is_empty())
+        && let Some(message) = value.as_ref()
+        && message.get("jsonrpc").and_then(serde_json::Value::as_str) == Some("2.0")
+        && message.get("result").is_none()
+    {
+        let shape = match message.pointer("/params/sessionId") {
+            None => "missing",
+            Some(serde_json::Value::Null) => "null",
+            Some(serde_json::Value::String(id)) if id.is_empty() => "empty_string",
+            Some(serde_json::Value::String(_)) => "nonempty_string",
+            Some(_) => "other",
+        };
+        record["sessionIdShape"] = shape.into();
+    }
     if direction == "in" && event == "session/update" && error == "none" {
         record["updateClass"] = value
             .as_ref()
@@ -156,6 +181,16 @@ pub(crate) fn safe_record(value: &serde_json::Value) -> Option<serde_json::Value
         && sequence > 0
     {
         safe["wireSequence"] = sequence.into();
+    }
+    if dir == "in"
+        && event == "other"
+        && error == "none"
+        && let Some(shape) = value
+            .get("sessionIdShape")
+            .and_then(serde_json::Value::as_str)
+        && SESSION_ID_SHAPES.contains(&shape)
+    {
+        safe["sessionIdShape"] = shape.into();
     }
     if dir == "in"
         && event == "session/update"
@@ -407,6 +442,87 @@ mod tests {
             record["updateClass"] = class.into();
             record["event"] = "response".into();
             assert!(safe_record(&record).unwrap().get("updateClass").is_none());
+        }
+    }
+
+    #[test]
+    fn incoming_other_diagnostics_keep_only_the_session_id_shape() {
+        use serde_json::{Value, json};
+
+        for (session_id, expected) in [
+            (None, "missing"),
+            (Some(Value::Null), "null"),
+            (Some(json!("")), "empty_string"),
+            (Some(json!("session-private-canary")), "nonempty_string"),
+            (Some(json!({"value":"object-private-canary"})), "other"),
+        ] {
+            let mut message = json!({
+                "jsonrpc":"2.0",
+                "id":"request-private-canary",
+                "method":"extension-private-canary",
+                "params":{
+                    "message":"content-private-canary",
+                    "nested":{"sessionId":"nested-private-canary"}
+                }
+            });
+            if let Some(session_id) = session_id {
+                message["params"]["sessionId"] = session_id;
+            }
+            let record = diagnostic_record(&message.to_string(), "in");
+            assert_eq!(record["event"], "other");
+            assert_eq!(record["sessionIdShape"], expected);
+            assert_eq!(safe_record(&record), Some(record.clone()));
+            assert!(!record.to_string().contains("canary"));
+        }
+    }
+
+    #[test]
+    fn incoming_other_diagnostics_reject_untrusted_shapes_and_other_scopes() {
+        use serde_json::json;
+
+        let legacy =
+            json!({"version":1,"ts":1,"dir":"in","event":"other","bytes":2,"error":"none"});
+        assert_eq!(safe_record(&legacy), Some(legacy.clone()));
+        let mut forged = legacy.clone();
+        forged["sessionIdShape"] = json!("private-canary");
+        assert_eq!(safe_record(&forged), Some(legacy.clone()));
+        forged["sessionIdShape"] = json!({"shape":"missing"});
+        assert_eq!(safe_record(&forged), Some(legacy.clone()));
+
+        for (field, value) in [
+            ("dir", "out"),
+            ("dir", "err"),
+            ("event", "session/update"),
+            ("event", "response"),
+            ("error", "protocol"),
+        ] {
+            let mut scoped = legacy.clone();
+            scoped[field] = json!(value);
+            let mut input = scoped.clone();
+            input["sessionIdShape"] = json!("nonempty_string");
+            assert_eq!(safe_record(&input), Some(scoped));
+        }
+        for (direction, line) in [
+            ("in", "not JSON"),
+            ("in", r#"{"jsonrpc":"1.0","method":"future/ext"}"#),
+            ("in", r#"{"jsonrpc":"2.0","method":""}"#),
+            (
+                "in",
+                r#"{"jsonrpc":"2.0","id":1,"method":"future/ext","result":{}}"#,
+            ),
+            (
+                "in",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"canary"}}"#,
+            ),
+            ("in", r#"{"jsonrpc":"2.0","method":"session/update"}"#),
+            ("out", r#"{"jsonrpc":"2.0","method":"future/ext"}"#),
+            ("err", r#"{"jsonrpc":"2.0","method":"future/ext"}"#),
+        ] {
+            assert!(
+                diagnostic_record(line, direction)
+                    .get("sessionIdShape")
+                    .is_none()
+            );
         }
     }
 

@@ -28,6 +28,7 @@ pub(crate) enum Outcome {
     Timeout,
     Ended,
     StartFailed,
+    ServiceRuntimeUnverified,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

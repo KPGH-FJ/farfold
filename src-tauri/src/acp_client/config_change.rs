@@ -19,7 +19,7 @@ pub(super) fn configuration_snapshot(
         "permissionState": permission.state(),
         "permissionEffect": permission.effect(),
         "service": match &store.service_record {
-            Some(crate::acp_client::service_connection::ServiceRecord::Configured { identity }) => Some(identity),
+            Some(crate::acp_client::service_connection::ServiceRecord::Configured { identity, .. }) => Some(identity),
             _ => None,
         },
     })

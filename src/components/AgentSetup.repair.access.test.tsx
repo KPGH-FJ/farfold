@@ -21,6 +21,12 @@ import { ProgramManager } from "./ProgramManager";
 import { SETUP_PRESENTATION as P } from "../runtime/setup_presentation_strings";
 import { ACCESS_STRINGS as S } from "../runtime/access_strings";
 
+const preparationOwner = vi.hoisted(() => "fixture-preparation-owner");
+vi.mock("../runtime/connection_hold", async (original) => ({
+  ...(await original<typeof import("../runtime/connection_hold")>()),
+  usePreparationConnectionOwner: () => preparationOwner,
+}));
+
 it("shares reviewed startup input between first install and program updates without changing the draft", async () => {
   props.card = { ...card, status: "none", custom: false, installable: true };
   props.conversation = undefined;
@@ -78,6 +84,7 @@ it("shares reviewed startup input between first install and program updates with
     props.card,
     "/old",
     installationInput,
+    preparationOwner,
   );
   nodes = render();
   const manager = nodes.find((node) => node.type === ProgramManager)!;
@@ -121,7 +128,12 @@ it("allows the selected registered program to connect when an installation draft
   expect(connect.props.disabled).toBe(false);
   (connect.props.onClick as () => void)();
   await Promise.resolve();
-  expect(props.agents.connect).toHaveBeenCalledWith(props.card, "/old");
+  expect(props.agents.connect).toHaveBeenCalledWith(
+    props.card,
+    "/old",
+    undefined,
+    preparationOwner,
+  );
 });
 
 it.each(["/tmp/auth-alias", "/private/tmp/auth-alias"])(
@@ -393,7 +405,12 @@ it.each(["method", "account", "api", undefined] as const)(
     expect(connectButton.props.disabled).toBe(false);
     (connectButton.props.onClick as () => void)();
     await Promise.resolve();
-    expect(connect).toHaveBeenCalledExactlyOnceWith(props.card, "/old");
+    expect(connect).toHaveBeenCalledExactlyOnceWith(
+      props.card,
+      "/old",
+      undefined,
+      preparationOwner,
+    );
     props.card = { ...props.card, status: "connected" };
     render();
     nodes = render();
@@ -447,7 +464,12 @@ it("waits for declared installation prerequisites before installing an unregiste
   expect(installButton().props.disabled).toBe(false);
   (installButton().props.onClick as () => void)();
   await Promise.resolve();
-  expect(connect).toHaveBeenCalledExactlyOnceWith(props.card, "/old");
+  expect(connect).toHaveBeenCalledExactlyOnceWith(
+    props.card,
+    "/old",
+    undefined,
+    preparationOwner,
+  );
   expect(props.onStart).not.toHaveBeenCalled();
   expect(h.prepare).not.toHaveBeenCalled();
 });
@@ -473,7 +495,12 @@ it("does not require installation tools again to connect an installed program", 
   expect(connectButton.props.disabled).toBe(false);
   (connectButton.props.onClick as () => void)();
   await Promise.resolve();
-  expect(connect).toHaveBeenCalledExactlyOnceWith(props.card, "/old");
+  expect(connect).toHaveBeenCalledExactlyOnceWith(
+    props.card,
+    "/old",
+    undefined,
+    preparationOwner,
+  );
 });
 
 it.each([undefined, { service: null, config: {} }])(
@@ -518,7 +545,12 @@ it.each([
     const button = programConnect(nodes);
     (button.props.onClick as () => void)();
     await Promise.resolve();
-    expect(connect).toHaveBeenCalledExactlyOnceWith(props.card, "/old");
+    expect(connect).toHaveBeenCalledExactlyOnceWith(
+      props.card,
+      "/old",
+      undefined,
+      preparationOwner,
+    );
     expect(props.progress.step).toBe(0);
     props.card = { ...props.card, status: "connected" };
     render();
@@ -571,7 +603,12 @@ it("establishes one preparation connection at the account step when only a conve
   });
   render();
   await Promise.resolve();
-  expect(connect).toHaveBeenCalledExactlyOnceWith(props.card, "/old");
+  expect(connect).toHaveBeenCalledExactlyOnceWith(
+    props.card,
+    "/old",
+    undefined,
+    preparationOwner,
+  );
   render();
   await Promise.resolve();
   expect(connect).toHaveBeenCalledTimes(1);

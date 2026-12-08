@@ -10,7 +10,7 @@ use std::{
 
 const LIMIT: u64 = 64 * 1024;
 
-fn text(path: &Path, root: &Path) -> Option<String> {
+pub(super) fn text(path: &Path, root: &Path) -> Option<String> {
     let canonical = path.canonicalize().ok()?;
     if !canonical.starts_with(root) {
         return None;

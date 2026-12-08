@@ -65,7 +65,8 @@ it("saves source removal and complete target adoption together, preserving opini
         d.composerDrafts.read("session:owned") === original,
     ),
   );
-  expect(d.composerDrafts.movePreparedToSession("owned", original)).toBe(true);
+  const move = d.composerDrafts.capturePreparedMove();
+  expect(move?.("owned")).toBe(true);
   stop();
   expect(observed).toEqual([true]);
   expect(d.composerDrafts.generation("new")).toBe(generation + 1);
@@ -128,4 +129,20 @@ it("refuses a stale input snapshot and an existing destination without publishin
   expect(d.composerDrafts.revision()).toBe(revision);
   expect(d.composerDrafts.read("new")).toBe(latest);
   expect(d.composerDrafts.read("session:owned")).toBe(destination);
+});
+
+it("retires an asynchronous move after a draft lock or choice change", async () => {
+  const { d } = await fixture();
+  const original = d.composerDrafts.read("new");
+  const beforeLock = d.composerDrafts.capturePreparedMove();
+  const release = d.draftPersistence.acquireInteractionLock();
+  expect(d.composerDrafts.capturePreparedMove()).toBeNull();
+  release();
+  expect(beforeLock?.("owned")).toBe(false);
+
+  const beforeChoice = d.composerDrafts.capturePreparedMove();
+  d.newConversationChoice.config = { model: "other", reasoning: "off" };
+  expect(beforeChoice?.("owned")).toBe(false);
+  expect(d.composerDrafts.read("new")).toBe(original);
+  expect(d.composerDrafts.hasContent("session:owned")).toBe(false);
 });

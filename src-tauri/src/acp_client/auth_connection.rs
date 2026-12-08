@@ -22,12 +22,19 @@ impl AcpManager {
         let query = selected.handshake.get().and_then(|h| {
             super::account_query::AccountQuery::declared(&h.public_json(), selected.account_query)
         });
-        if let Some(query) = query {
+        let check_result = if let Some(query) = query {
             let (result, reply) = tokio::sync::oneshot::channel();
             selected.send(super::manager::ManagerCommand::AccountStatus { query, result })?;
-            let identity = reply.await.map_err(|_| "账号连接已结束，请重新检查")??;
+            let reply = reply.await.map_err(|_| "账号连接已结束，请重新检查")?;
+            let (identity, check_result) = match reply {
+                Ok(identity) => (identity, Ok(())),
+                Err(error) => (None, Err(error)),
+            };
             *selected.account.lock().map_err(|_| "账号状态尚未确认")? = identity;
-        }
+            check_result
+        } else {
+            Ok(())
+        };
         let connections = self.lock()?;
         let (key, connection) = connections
             .iter()
@@ -38,6 +45,7 @@ impl AcpManager {
             .ok_or("账号连接已结束，请重新检查")?;
         let status = Self::status_of(key, connection);
         self.publish_status(status.clone());
+        check_result?;
         Ok(status)
     }
 }

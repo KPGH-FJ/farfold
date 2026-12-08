@@ -6,4 +6,17 @@ export const R5_PROGRAM_STRINGS = {
   manageInstallations: "管理程序与版本",
   installationDetails: "安装详情",
   external: "外部安装",
+  sdkForNew: "新对话使用 SDK",
+  sdkSelected: "新对话使用此 SDK · 沿用已有设置",
+  sdkSavedApiForNew: "新对话使用 SDK 接入已保存的 API",
+  sdkSavedApiSelected: "已启用新对话的 SDK 接法",
+  sdkSavedApiScope:
+    "新对话明确选择已保存的 Chat Completions 或 Responses API 时使用，仅支持文字。沿用已有设置、其他 API 格式和已有对话按原接法打开。",
+  sdkSelectionNeedsCheck: "已保存此接法，请检查当前程序。",
+  sdkDisable: "新对话恢复原接法",
+  sdkProgramCheck: "检查官方 SDK 程序",
+  sdkProgramReady: (version: string) =>
+    `官方 SDK 程序 ${version} 已通过连接检查。`,
+  sdkProgramUnsupported: (version: string) =>
+    `官方 SDK 程序 ${version} 的连接暂不兼容。`,
 } as const;

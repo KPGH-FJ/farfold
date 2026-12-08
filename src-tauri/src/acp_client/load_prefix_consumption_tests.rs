@@ -236,6 +236,7 @@ async fn run(mode: &'static str) {
                     history,
                     Some("owned-prefix-token".into()),
                     None,
+                    crate::acp_client::session::SessionOpenIntent::Regular,
                 )
                 .await
                 .expect("load and its original notification consumer must progress concurrently");

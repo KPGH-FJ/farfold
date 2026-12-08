@@ -155,6 +155,119 @@ impl Fixture {
     }
 }
 
+#[cfg(unix)]
+fn cline_image_fixture(version: &str, registry: bool) -> Fixture {
+    let mut fixture = Fixture::new(json!({"promptCapabilities":{"image":true}}));
+    // The controlled peer speaks ACP but uses the ordinary launch layout.
+    // No installed Agent or account is needed to exercise the actual owner.
+    let node = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("node"))
+        .find(|file| file.is_file())
+        .expect("Node for the controlled ACP peer");
+    let package = fixture.cwd.join("node_modules/cline");
+    let loader = package.join("bin/cline");
+    std::fs::create_dir_all(loader.parent().unwrap()).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        json!({"name":"cline","version":version,"bin":{"cline":"./bin/cline"}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &loader,
+        r#"
+const { createInterface } = require("node:readline");
+const { version } = require("../package.json");
+const input = createInterface({ input: process.stdin });
+input.on("line", line => {
+  const msg = JSON.parse(line);
+  let result;
+  if (msg.method === "initialize") {
+    result = {
+      protocolVersion: 1,
+      agentCapabilities: { promptCapabilities: { image: true } },
+      agentInfo: { name: "cline", version },
+      authMethods: [],
+    };
+  } else if (msg.method === "session/new") {
+    result = { sessionId: "controlled-cline-" + process.pid, configOptions: [] };
+  } else {
+    return;
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }) + "\n");
+});
+"#,
+    )
+    .unwrap();
+    if registry {
+        fixture.row.id = "registry:cline".into();
+        fixture.row.source = "registry".into();
+    } else {
+        fixture.row.id = "custom-cline".into();
+    }
+    fixture.row.name = "Cline fixture".into();
+    fixture.row.version = Some(version.into());
+    fixture.row.command = node.to_str().unwrap().into();
+    fixture.row.args = vec![loader.to_str().unwrap().into(), "--acp".into()];
+    fixture.store.insert_agent(&fixture.row).unwrap();
+    fixture
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cline_image_text_only_transport_rejects_without_consuming_text_or_image() {
+    let image = || {
+        serde_json::from_value::<Vec<ContentBlock>>(json!([
+            {"type":"text","text":"Describe the attached image"},
+            {"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8P8/AAj+Av6xMrqrAAAAAElFTkSuQmCC"}
+        ]))
+        .unwrap()
+    };
+    for (version, registry, blocked) in [
+        ("3.0.74", true, true),
+        ("3.0.76", true, true),
+        ("3.0.77", true, false),
+        ("3.0.76", false, false),
+    ] {
+        let fixture = cline_image_fixture(version, registry);
+        let id = fixture.open().await;
+        let (result, sent) = fixture.intercepted(&id, image()).await;
+        if blocked {
+            assert_eq!(
+                result,
+                Err("FAILED:PROMPT_IMAGE_TRANSPORT_UNSUPPORTED".into())
+            );
+            assert!(
+                sent.is_empty(),
+                "rejection must precede SessionControl send"
+            );
+            let conn = fixture
+                .manager
+                .session_connection(&fixture.row.id, &fixture.cwd, &id)
+                .unwrap();
+            let handshake = conn.handshake.get().unwrap();
+            assert!(handshake.typed.agent_capabilities.prompt_capabilities.image);
+            assert_eq!(
+                handshake
+                    .public_json()
+                    .pointer("/agentCapabilities/promptCapabilities/image"),
+                Some(&Value::Bool(false))
+            );
+            let text_only = vec![image().remove(0)];
+            let (plain, sent) = fixture.intercepted(&id, text_only.clone()).await;
+            assert_eq!(plain, Ok(()));
+            assert_eq!(sent, vec![text_only]);
+        } else {
+            assert_eq!(result, Ok(()));
+            assert_eq!(sent, vec![image()]);
+        }
+        fixture
+            .manager
+            .disconnect(&fixture.row.id, &fixture.cwd)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn prompt_context_false_or_omitted_actual_session_rejects_despite_supported_preparation_and_cache()
  {

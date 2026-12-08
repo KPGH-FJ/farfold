@@ -27,6 +27,7 @@ import {
 import { ThreadView } from "./ThreadView";
 import { ToolStep } from "./thread-items";
 import { TranscriptSearchContext } from "./transcript-search";
+import { STRINGS } from "../runtime/strings";
 const channel = threads as unknown as {
   applyChannelEvent(key: string, event: unknown): void;
 };
@@ -64,6 +65,115 @@ beforeEach(() => {
 });
 afterEach(() => {
   h.invoke.mockReset();
+  vi.useRealTimers();
+});
+
+it.each([
+  ["allow", true, "completed"],
+  ["reject", false, "failed"],
+] as const)(
+  "keeps the %s decision and the real tool result without a second tool step",
+  async (optionId, allow, status) => {
+    vi.useFakeTimers();
+    h.invoke.mockResolvedValue({ status: "submitted" });
+    const s = state(`confirmation-only-${optionId}`);
+    channel.applyChannelEvent(s.key, {
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "write",
+        title: "Write marker",
+        kind: "edit",
+        status: "pending",
+      },
+    });
+    channel.applyChannelEvent(s.key, {
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Waiting for confirmation" },
+      },
+    });
+    channel.applyChannelEvent(s.key, {
+      kind: "permissionRequest",
+      requestId: "approval",
+      toolCall: {
+        toolCallId: "confirmation",
+        title: "Confirm marker write",
+        kind: "other",
+        status: "pending",
+      },
+      options,
+    });
+    expect(approval(render(s))).toContain("Confirm marker write");
+    expect(s.items).toContainEqual(
+      expect.objectContaining({ kind: "agent", streaming: false }),
+    );
+    threads.decidePermission(s.key, "approval", optionId, optionId, allow);
+    await vi.runAllTimersAsync();
+    channel.applyChannelEvent(s.key, {
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "write",
+        status,
+      },
+    });
+    channel.applyChannelEvent(s.key, {
+      kind: "turnEnd",
+      stopReason: "end_turn",
+    });
+
+    const tools = s.items.flatMap((item) =>
+      item.kind === "tool" ? [item.call] : [],
+    );
+    expect(tools).toHaveLength(1);
+    expect(tools[0]).toMatchObject({ toolCallId: "write", status });
+    expect(s.items).toContainEqual(
+      expect.objectContaining({ kind: "decision", allow }),
+    );
+    expect(render(s)).not.toContain(STRINGS.thread.toolResultUnknown);
+  },
+);
+
+it("shows a real tool update delivered after its approval decision", async () => {
+  vi.useFakeTimers();
+  h.invoke.mockResolvedValue({ status: "submitted" });
+  const s = state("approval-before-sparse-tool-result");
+  channel.applyChannelEvent(s.key, {
+    kind: "permissionRequest",
+    requestId: "approval",
+    toolCall: { toolCallId: "write", title: "Write marker", kind: "edit" },
+    options,
+  });
+  threads.decidePermission(s.key, "approval", "allow", "Allow", true);
+  await vi.runAllTimersAsync();
+  channel.applyChannelEvent(s.key, {
+    update: {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "write",
+      status: "completed",
+    },
+  });
+  channel.applyChannelEvent(s.key, {
+    kind: "permissionRequest",
+    requestId: "late-approval",
+    toolCall: {
+      toolCallId: "write",
+      title: "Review marker",
+      status: "pending",
+    },
+    options,
+  });
+
+  const tools = s.items.flatMap((item) =>
+    item.kind === "tool" ? [item.call] : [],
+  );
+  expect(tools).toHaveLength(1);
+  expect(tools[0]).toMatchObject({
+    toolCallId: "write",
+    title: "Write marker",
+    kind: "other",
+    status: "completed",
+  });
+  expect(approval(render(s))).toContain("Review marker");
 });
 
 it("keeps the original approval visible and disabled until stop is confirmed", () => {
@@ -244,6 +354,13 @@ it("withdraws a queued remembered choice when matching tool output is accepted",
   try {
     const s = state("approval-output-withdrawal");
     const requestId = "approval";
+    channel.applyChannelEvent(s.key, {
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "tool",
+        title: "Tool with reported output",
+      },
+    });
     channel.applyChannelEvent(s.key, {
       kind: "permissionRequest",
       requestId,

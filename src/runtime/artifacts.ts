@@ -44,6 +44,7 @@ export type PaneCard =
       outputTruncated: boolean;
       outputIncomplete?: boolean;
       status: string;
+      historyOutcome?: ToolCallView["historyOutcome"];
       failed: boolean;
       time: number;
     }
@@ -54,6 +55,7 @@ export type PaneCard =
       outputTruncated: boolean;
       outputIncomplete?: boolean;
       status: string;
+      historyOutcome?: ToolCallView["historyOutcome"];
       failed: boolean;
       time: number;
     };
@@ -220,17 +222,21 @@ export function paneCards(
     const time = item.call.endedAt ?? item.call.startedAt;
     // Match the message's activity evidence without rewriting the official call.
     const status =
+      !item.call.historyOutcome &&
       toolActivityState(s, item.call, stoppedToolCalls) === "unknown"
         ? "unknown"
         : item.call.status;
     const output = commandOutput(item.call);
+    const historyOutcome = item.call.historyOutcome;
+    const failed = Boolean(historyOutcome) || status === "failed";
     if (item.call.kind === "execute") {
       cards.push({
         kind: "command",
         title: item.call.title || item.call.name || "",
         ...output,
         status,
-        failed: status === "failed",
+        ...(historyOutcome ? { historyOutcome } : {}),
+        failed,
         time,
       });
     }
@@ -241,7 +247,8 @@ export function paneCards(
           title: item.call.title || item.call.name || "",
           ...output,
           status,
-          failed: status === "failed",
+          ...(historyOutcome ? { historyOutcome } : {}),
+          failed,
           time,
         });
     }

@@ -28,6 +28,7 @@ export function agentSetupProgram({
   operationPending,
   progress,
   intent,
+  managementEntry = false,
   onRemoveAgent,
   onConnect,
   importControl,
@@ -47,6 +48,7 @@ export function agentSetupProgram({
   operationPending: boolean;
   progress: { label: string; canCancelInstall: boolean } | null;
   intent: "use" | "manage";
+  managementEntry?: boolean;
   /** Opens the unified removal flow; the dialog itself confirms. */
   onRemoveAgent: () => void;
   onConnect: () => Promise<void>;
@@ -147,7 +149,7 @@ export function agentSetupProgram({
             }}
           />
         </fieldset>
-        {intent === "manage" && registered && (
+        {registered && (intent === "manage" || managementEntry) && (
           <button
             className="btn btn-ghost"
             disabled={busy || authBusy || operationPending}

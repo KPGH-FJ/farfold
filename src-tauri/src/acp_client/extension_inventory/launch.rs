@@ -16,11 +16,15 @@ use std::{
 #[path = "launch_tests.rs"]
 mod tests;
 
+pub(in crate::acp_client) fn codex_registration(id: &str) -> bool {
+    matches!(id, "codex" | "registry:codex-acp")
+}
+
 pub(in crate::acp_client) fn admission(row: &AgentRow) -> Result<()> {
     if !cfg!(any(target_os = "macos", windows)) {
         return Err(Code::PlatformUnsupported.into());
     }
-    if !matches!(row.id.as_str(), "codex" | "registry:codex-acp") {
+    if !codex_registration(&row.id) {
         return Err(Code::NotReviewed.into());
     }
     // Binary name alone cannot establish the relay. Only the public Node bin

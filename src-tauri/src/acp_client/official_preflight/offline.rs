@@ -381,10 +381,12 @@ fn native_program(row: &AgentRow, override_path: Option<&Path>) -> Option<PathBu
             return native_from_package(package).filter(|native| native == &selected);
         }
         let wrapper = selected.parent()?.parent()?;
-        if !wrapper.ends_with(CLI_NPM) || selected != wrapper.join("bin/codex.js") {
-            return None;
+        if wrapper.ends_with(CLI_NPM) && selected == wrapper.join("bin/codex.js") {
+            return native_from_wrapper(wrapper);
         }
-        return native_from_wrapper(wrapper);
+        return (selected == path)
+            .then(|| registered_direct_bundle(row, &selected))
+            .flatten();
     }
     let entry = Path::new(row.args.first()?).canonicalize().ok()?;
     let package = entry.ancestors().find(|path| path.ends_with(ADAPTER_NPM))?;
@@ -395,6 +397,68 @@ fn native_program(row: &AgentRow, override_path: Option<&Path>) -> Option<PathBu
     } else {
         native_from_wrapper(&modules.join(CLI_NPM))
     }
+}
+
+fn registered_direct_bundle(row: &AgentRow, selected: &Path) -> Option<PathBuf> {
+    let registered_path = row
+        .env
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "CODEX_PATH")
+        .map(|(_, value)| Path::new(value))?;
+    if row.source != "registry"
+        || !extension_inventory::launch::codex_registration(&row.id)
+        || registered_path != selected
+    {
+        return None;
+    }
+
+    // The official platform archive can contain @openai/codex and its native
+    // binary directly, without an npm wrapper. Bind this layout to the
+    // candidate directory beside the selected, managed adapter installation.
+    let entry = Path::new(row.args.first()?).canonicalize().ok()?;
+    let adapter = entry.ancestors().find(|path| path.ends_with(ADAPTER_NPM))?;
+    let installation = adapter.ancestors().nth(3)?;
+    let data = installation.ancestors().nth(3)?;
+    crate::managed_paths::recorded_root(
+        data,
+        &row.id,
+        installation,
+        crate::managed_paths::Layout::Agent,
+        false,
+    )?;
+    let candidates = data.join("official-program-candidates");
+    let package = selected.ancestors().nth(4)?;
+    if package.parent()? != candidates
+        || selected != package.join("vendor").join(PLATFORM.1).join("bin/codex")
+    {
+        return None;
+    }
+    let uid = unsafe { libc::geteuid() };
+    directory(data, uid).ok()?;
+    for path in selected
+        .parent()?
+        .ancestors()
+        .take_while(|p| p.starts_with(&candidates))
+    {
+        directory(path, uid).ok()?;
+    }
+
+    let version = package.file_name()?.to_str()?.strip_prefix("codex-")?;
+    semver::Version::parse(version).ok()?;
+    let manifest = regular(&package.join("package.json"))?;
+    let metadata = manifest.metadata().ok()?;
+    if metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
+        return None;
+    }
+    let manifest = read_package_manifest(manifest)?;
+    let target = PLATFORM.0.strip_prefix("@openai/codex-")?;
+    if manifest.get("name")?.as_str()? != CLI_NPM
+        || manifest.get("version")?.as_str()? != format!("{version}-{target}")
+    {
+        return None;
+    }
+    native_bundle(package)
 }
 
 fn native_from_wrapper(wrapper: &Path) -> Option<PathBuf> {
@@ -425,22 +489,22 @@ fn native_bundle(package: &Path) -> Option<PathBuf> {
 }
 
 fn package_named(package: &Path, names: &[&str]) -> bool {
-    let Some(file) = regular(&package.join("package.json")) else {
-        return false;
-    };
+    regular(&package.join("package.json"))
+        .and_then(read_package_manifest)
+        .is_some_and(|manifest| {
+            manifest
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|name| names.contains(&name))
+        })
+}
+
+fn read_package_manifest(file: File) -> Option<serde_json::Value> {
     let mut bytes = Vec::new();
     if file.take(65_537).read_to_end(&mut bytes).is_err() || bytes.len() > 65_536 {
-        return false;
+        return None;
     }
-    serde_json::from_slice::<serde_json::Value>(&bytes)
-        .ok()
-        .and_then(|manifest| {
-            manifest
-                .get("name")?
-                .as_str()
-                .map(|name| names.contains(&name))
-        })
-        == Some(true)
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn regular(path: &Path) -> Option<File> {
@@ -630,6 +694,71 @@ pub(in crate::acp_client) fn quote(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_registered_direct_official_bundle_and_keeps_unrelated_paths_out() {
+        let temporary = tempfile::tempdir().unwrap();
+        let data = temporary.path().canonicalize().unwrap();
+        let adapter =
+            crate::managed_paths::parent(&data, "codex", crate::managed_paths::Layout::Agent)
+                .join("install-fixture")
+                .join(ADAPTER_NPM)
+                .join("dist/index.js");
+        fs::create_dir_all(adapter.parent().unwrap()).unwrap();
+        fs::write(&adapter, "").unwrap();
+        let candidates = data.join("official-program-candidates");
+        let package = candidates.join("codex-0.172.0");
+        let binary = package.join("vendor").join(PLATFORM.1).join("bin/codex");
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let manifest = package.join("package.json");
+        let target = PLATFORM.0.strip_prefix("@openai/codex-").unwrap();
+        let exact_manifest = serde_json::json!({
+            "name": "@openai/codex",
+            "version": format!("0.172.0-{target}"),
+        });
+        fs::write(&manifest, exact_manifest.to_string()).unwrap();
+        let mut row = AgentRow {
+            id: "codex".into(),
+            name: "Codex".into(),
+            source: "registry".into(),
+            command: "node".into(),
+            args: vec![adapter.to_str().unwrap().into()],
+            env: vec![("CODEX_PATH".into(), binary.to_str().unwrap().into())],
+            version: None,
+            handshake: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+
+        assert_eq!(native_program(&row, Some(&binary)), Some(binary.clone()));
+
+        fs::write(
+            &manifest,
+            serde_json::json!({"name":"@openai/codex","version":"0.172.0-linux-arm64"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(native_program(&row, Some(&binary)), None);
+        fs::write(&manifest, exact_manifest.to_string()).unwrap();
+
+        let unrelated_package = data.join("unreviewed").join("codex-0.172.0");
+        fs::create_dir(unrelated_package.parent().unwrap()).unwrap();
+        fs::rename(&package, &unrelated_package).unwrap();
+        let unrelated = unrelated_package.join(binary.strip_prefix(&package).unwrap());
+        row.env[0].1 = unrelated.to_str().unwrap().into();
+        assert_eq!(native_program(&row, Some(&unrelated)), None);
+        fs::rename(unrelated_package, &package).unwrap();
+
+        let alias = candidates.join("codex-link");
+        std::os::unix::fs::symlink(&package, &alias).unwrap();
+        let symlinked = alias.join(binary.strip_prefix(&package).unwrap());
+        row.env[0].1 = symlinked.to_str().unwrap().into();
+        assert_eq!(native_program(&row, Some(&symlinked)), None);
+
+        row.env.clear();
+        assert_eq!(native_program(&row, Some(&binary)), None);
+    }
 
     #[test]
     fn installation_identity_rejects_replacement_and_protected_modes() {

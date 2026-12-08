@@ -156,6 +156,148 @@ it.each(["before", "after"])(
   },
 );
 
+async function startOwnedToolStop(id: string) {
+  const state = threads.markOpenFailed(`a:/p:${id}`, "a", "/p", id, "fixture");
+  ready(state);
+  const channel = threads as unknown as {
+    applyChannelEvent(
+      key: string,
+      event: unknown,
+      live?: boolean,
+      connectionId?: string,
+    ): void;
+  };
+  const apply = (
+    event: unknown,
+    live = true,
+    connectionId = state.connectionId,
+  ) => channel.applyChannelEvent(state.key, event, live, connectionId);
+  const handle = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command, args) =>
+    command === "session_prompt_cancel"
+      ? cancelReply(args)
+      : handle(command, args),
+  );
+  await threads.send(state.key, [{ type: "text", text: "Wait briefly" }]);
+  const prompt = invoke.mock.calls.find(
+    ([command]) => command === "session_prompt",
+  )![1] as PromptArgs;
+  const promptReceiptId = receipt(prompt);
+  const targetId = "target-tool";
+  const unrelatedId = "other-tool";
+  for (const toolCallId of [targetId, unrelatedId]) {
+    apply({
+      sessionId: id,
+      update: { sessionUpdate: "tool_call", toolCallId, status: "in_progress" },
+    });
+  }
+  apply({ kind: "toolActivity", toolCallIds: [targetId, unrelatedId] });
+  const tool = (id: string) =>
+    state.items.find(
+      (item): item is Extract<(typeof state.items)[number], { kind: "tool" }> =>
+        item.kind === "tool" && item.call.toolCallId === id,
+    )!;
+  const event = {
+    kind: "ownedToolStop",
+    connectionId: state.connectionId,
+    sessionId: id,
+    receiptId: promptReceiptId,
+    toolCallId: targetId,
+  };
+  await threads.cancel(state.key);
+  return {
+    state,
+    apply,
+    tool,
+    event,
+    targetId,
+    unrelatedId,
+    end: () =>
+      apply({ kind: "turnEnd", promptReceiptId, stopReason: "cancelled" }),
+  };
+}
+
+it("shows only the exact tool's interruption after the matched reply and keeps queued work paused", async () => {
+  const { state, apply, tool, event, end, targetId, unrelatedId } =
+    await startOwnedToolStop("owned-tool-stop");
+  const waiting: PromptBlock[] = [{ type: "text", text: "Keep later input" }];
+  await threads.send(state.key, waiting);
+  const target = tool(targetId).call;
+  const unrelated = tool(unrelatedId).call;
+  apply(event);
+  expect(target.historyOutcome).toBeUndefined();
+
+  end();
+  state.historicalOutcomeUnknown = true;
+  for (const foreign of [
+    { ...event, connectionId: "retired" },
+    { ...event, sessionId: "elsewhere" },
+    { ...event, receiptId: event.receiptId + 1 },
+    { ...event, toolCallId: "missing" },
+    { ...event, extra: true },
+  ])
+    apply(foreign);
+  apply(event, false);
+  apply(event, true, "retired");
+  expect(target.historyOutcome).toBeUndefined();
+
+  const settled = state.items.find((item) => item.kind === "settled");
+  expect(settled).toMatchObject({ status: "stopped", stopReason: "cancelled" });
+  apply(event);
+  apply(event);
+  expect(target).toMatchObject({
+    status: "in_progress",
+    historyOutcome: "interrupted",
+  });
+  expect(unrelated).toMatchObject({ status: "in_progress" });
+  expect(unrelated.historyOutcome).toBeUndefined();
+  expect(state.activeToolCallIds).toEqual([unrelatedId]);
+  expect(state.queued).toEqual([waiting]);
+  expect(state.queuePaused).toBe("stopped");
+  expect(state.historicalOutcomeUnknown).toBe(true);
+  expect(
+    invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+  ).toHaveLength(1);
+});
+
+it("ignores an ambiguous tool, official terminal status, or a stop retired by the next prompt", async () => {
+  const { state, apply, tool, event, end, targetId, unrelatedId } =
+    await startOwnedToolStop("retired-tool-stop");
+  end();
+  const target = tool(targetId);
+  const duplicate = {
+    ...target,
+    id: "duplicate-tool-item",
+    call: { ...target.call },
+  };
+  state.items.push(duplicate);
+  apply(event);
+  expect(target.call.historyOutcome).toBeUndefined();
+  state.items.pop();
+  apply({
+    sessionId: event.sessionId,
+    update: {
+      sessionUpdate: "tool_call_update",
+      toolCallId: targetId,
+      status: "completed",
+    },
+  });
+  apply(event);
+  expect(target.call).toMatchObject({ status: "completed" });
+  expect(target.call.historyOutcome).toBeUndefined();
+
+  state.connectionLost = true;
+  apply({ ...event, toolCallId: unrelatedId });
+  expect(tool(unrelatedId).call.historyOutcome).toBeUndefined();
+  state.connectionLost = false;
+  await threads.send(state.key, [
+    { type: "text", text: "An explicit new prompt" },
+  ]);
+  expect(state.ownedTerminalStop).toBeUndefined();
+  apply({ ...event, toolCallId: unrelatedId });
+  expect(tool(unrelatedId).call.historyOutcome).toBeUndefined();
+});
+
 it.each(
   ["attachment", "draft-save", "activity-save"].flatMap((stage) =>
     (["draft", "established"] as const).map(

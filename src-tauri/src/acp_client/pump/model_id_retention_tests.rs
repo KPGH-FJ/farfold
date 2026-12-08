@@ -34,15 +34,17 @@ fn drain(initial: Value, snapshots: Vec<Value>) -> Observed {
     let ops = SessionOps {
         session_tools: crate::acp_client::session_tools::Availability::unavailable(),
         live_status_enabled: false,
+        tool_outcome_source: Default::default(),
         tool_media_enabled: false,
         history_supplement_source: None,
         configuration_dialect: Default::default(),
+        session_title_supported: false,
         workspace_access: crate::acp_client::workspace_access::Availability::new(None),
         prompt_escrow: Default::default(),
-        async_tasks_supported: Arc::new(AtomicBool::new(false)),
+        async_task_protocol: Default::default(),
         opening: None,
         connection_id: connection.into(),
-        verify_identity: Arc::new(|_, _| Ok(None)),
+        verify_identity: Arc::new(|_, _, _| Ok(None)),
         elicitations: forms.clone(),
         inquiries: ConnectionElicitations::new(forms, life.clone(), connection.into()),
         life: life.clone(),
@@ -56,7 +58,7 @@ fn drain(initial: Value, snapshots: Vec<Value>) -> Observed {
     let (expirations, _expired) = mpsc::unbounded_channel();
     let mut tools = ToolActivity::new(life.clone());
     let mut compactions = CompactionActivity::new(life.clone(), connection.into(), session.into());
-    let mut tasks = Tasks::new(false, connection.into(), session.into(), life);
+    let mut tasks = Tasks::new(Default::default(), connection.into(), session.into(), life);
     let live_status = crate::acp_client::live_status::Owner::inactive(&ops, session);
     let mut ctx = DispatchContext {
         live_status: &live_status,

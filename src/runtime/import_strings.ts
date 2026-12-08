@@ -9,7 +9,7 @@ export const IMPORT_STRINGS = {
   knownRead: "读取这条对话",
   knownAdd: "加入这条对话",
   knownAdded: "这条对话已加入，可以从对话列表打开。",
-  knownAlreadyAdded: "这条对话已在列表中，请从已有对话打开。",
+  knownAlreadyAdded: "这条对话已加入。",
   knownInvalid: "请填写对话标识并选择原文件夹。",
 
   stepsLabel: "带入步骤",
@@ -26,6 +26,7 @@ export const IMPORT_STRINGS = {
   emptyHint: "可以选择原文件夹重新查找，或更换 Agent。",
   missingLocations: (count: number) =>
     `Agent 返回的 ${count} 条记录缺少有效的原文件夹。请选择原文件夹重新查找。`,
+  repeatedCursor: "Agent 返回了重复的分页位置，已停止继续查找。",
   queryHint: "试试其他关键词，或清除搜索查看全部结果。",
   partialHint: "成功项不会重复加入。失败项保留选择，可单独重试。",
   joinedHint: "已加入的对话保留原 Agent 和位置，没有自动发送消息。",

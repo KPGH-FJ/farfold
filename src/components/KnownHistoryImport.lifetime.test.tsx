@@ -70,6 +70,7 @@ it("keeps the read focus anchor while busy without allowing another action", asy
     run,
     read,
     release,
+    openExisting: vi.fn(),
     add: vi.fn(),
   });
   const button = nodes(tree).find(
@@ -118,6 +119,7 @@ it.each(["read-after-release", "directory-after-modal"])(
       },
       release,
       read,
+      openExisting: vi.fn(),
       add: vi.fn(),
     });
     const label =

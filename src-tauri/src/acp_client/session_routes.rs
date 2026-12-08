@@ -187,6 +187,14 @@ impl Routes {
                     });
                 }
             }
+        } else if is_new_session_setup_progress(&message) {
+            // Grok reports setup before it returns a session ID, and can
+            // report an allocated ID even when creation later fails. This
+            // is setup progress, so leave it to the SDK's notification path.
+            return Ok(Handled::No {
+                message,
+                retry: false,
+            });
         } else {
             let lease = self
                 .unclaimed
@@ -222,6 +230,40 @@ fn unavailable(entry: &Entry) {
 fn session_id(message: &Dispatch) -> Option<&str> {
     message.message()?.params().get("sessionId")?.as_str()
 }
+
+fn is_new_session_setup_progress(dispatch: &Dispatch) -> bool {
+    let Dispatch::Notification(message) = dispatch else {
+        return false;
+    };
+    let params = message.params();
+    message.method() == "_x.ai/session/setup"
+        && params.as_object().is_some_and(|params| params.len() == 3)
+        && params.get("method").and_then(serde_json::Value::as_str) == Some("session/new")
+        && matches!(
+            params.get("phase").and_then(serde_json::Value::as_str),
+            Some(
+                "auth"
+                    | "resolve_workspace"
+                    | "folder_trust"
+                    | "plugin_registry"
+                    | "mcp_merge"
+                    | "local_workspace"
+                    | "persistence_init"
+                    | "spawn_session_actor"
+                    | "workspace_handshake"
+                    | "model_switch"
+                    | "model_not_allowed"
+                    | "git_discovery"
+                    | "finalize_response"
+                    | "tool_overrides"
+                    | "response_ready"
+            )
+        )
+        && params
+            .get("sessionId")
+            .is_some_and(|id| id.is_null() || id.as_str().is_some_and(|id| !id.is_empty()))
+}
+
 impl Inbox {
     /// Snapshot only the currently queued prefix. Processing it may admit
     /// additional frames; those remain owned by this same FIFO for later polls.

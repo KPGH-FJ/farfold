@@ -15,6 +15,16 @@ import {
   boundedHistoryToolSupplement,
   isOwnedHistoryToolSupplement,
 } from "./history_tool_supplement";
+import {
+  applyHistoryMessageImages,
+  isHistoryMessageImages,
+  prepareHistoryMessageImages,
+} from "./history_message_images";
+import {
+  applyHistoryToolOutcomes,
+  isHistoryToolOutcomes,
+  prepareHistoryToolOutcomes,
+} from "./history_tool_outcomes";
 
 export type HistoryProjectionPhase = "history" | "following";
 type ProjectionOutcome = "consumed" | "discarded";
@@ -33,11 +43,14 @@ export class HistoryReplayProjection {
   private owned: ThreadState | undefined;
   private marked = false;
   private readable = false;
+  private replyOnly = false;
   private hasHistoryContent = false;
   private failed = false;
   private failure: unknown;
   private supplemented = false;
   private supplementData: unknown;
+  private messageImages: ReturnType<typeof prepareHistoryMessageImages>;
+  private toolOutcomes: ReturnType<typeof prepareHistoryToolOutcomes>;
 
   constructor(
     state: ThreadState,
@@ -62,6 +75,10 @@ export class HistoryReplayProjection {
     return this.readable;
   }
 
+  get replyOnlyPrefix(): boolean {
+    return this.replyOnly;
+  }
+
   get phase(): HistoryProjectionPhase {
     return this.marked ? "following" : "history";
   }
@@ -69,15 +86,28 @@ export class HistoryReplayProjection {
   /** Only the cold-open owner calls this; preview/search retain their scope. */
   supplement(event: unknown): boolean {
     const state = this.owned;
+    if (!state || !this.current() || this.marked || this.failed) return false;
+    if (isHistoryToolOutcomes(event)) {
+      this.toolOutcomes ??= prepareHistoryToolOutcomes(
+        state,
+        event,
+        this.token,
+      );
+      return true;
+    }
+    if (isHistoryMessageImages(event)) {
+      this.messageImages ??= prepareHistoryMessageImages(
+        state,
+        event,
+        this.token,
+      );
+      return true;
+    }
     if (
-      !state ||
-      !this.current() ||
-      this.marked ||
-      this.failed ||
-      this.supplemented
+      this.supplemented ||
+      !isOwnedHistoryToolSupplement(state, event, this.token)
     )
       return false;
-    if (!isOwnedHistoryToolSupplement(state, event, this.token)) return false;
     // One bounded local result is consumed at the original prefix barrier, so
     // intervening official updates participate in exact text/tool matching.
     this.supplementData = boundedHistoryToolSupplement(event);
@@ -89,7 +119,12 @@ export class HistoryReplayProjection {
     const state = this.owned;
     if (!state || !this.current()) return "discarded";
     // Temporary live receipts never enter even an already-failed raw replay.
-    if (isProgramStatusNotification(event)) return "consumed";
+    if (
+      isProgramStatusNotification(event) ||
+      isHistoryMessageImages(event) ||
+      isHistoryToolOutcomes(event)
+    )
+      return "consumed";
     if (this.failed) {
       if (isMessageUsageNotification(event)) return "consumed";
       pushRaw(state, event);
@@ -116,10 +151,18 @@ export class HistoryReplayProjection {
     const state = this.owned;
     if (!state || !this.current() || token !== this.token) return false;
     if (!this.marked) {
+      if (!this.failed && !state.connectionLost && this.toolOutcomes)
+        applyHistoryToolOutcomes(state, this.toolOutcomes);
+      this.toolOutcomes = undefined;
       if (!this.failed && this.supplementData !== undefined)
         applyHistoryToolSupplement(state, this.supplementData, this.token);
       this.supplementData = undefined;
-      this.readable = hasReadableMessages(state.items);
+      if (!this.failed && !state.connectionLost && this.messageImages)
+        applyHistoryMessageImages(state, this.messageImages);
+      this.messageImages = undefined;
+      const readableUser = hasReadableMessages(state.items, "user");
+      this.readable = readableUser || hasReadableMessages(state.items, "agent");
+      this.replyOnly = this.readable && !readableUser;
       this.hasHistoryContent = Boolean(
         state.items.length ||
         state.pendingPermissions.length ||
@@ -185,6 +228,8 @@ export class HistoryReplayProjection {
   clear(): void {
     this.owned = undefined;
     this.supplementData = undefined;
+    this.messageImages = undefined;
+    this.toolOutcomes = undefined;
     this.failure = undefined;
     this.failed = false;
   }

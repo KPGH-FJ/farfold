@@ -131,7 +131,8 @@ impl AcpManager {
                     .as_ref()
                     .and_then(|row| row.config_options.as_ref()),
             )?;
-            let (_, identity) = super::service_connection::selection_for_open(
+            let (_, identity) = super::service_connection::selection_for_session_open(
+                agent,
                 true,
                 recorded.as_ref(),
                 selection.cloned(),

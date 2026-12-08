@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
   closePreview: vi.fn(),
   commit: vi.fn(),
   refresh: vi.fn(),
+  accountChanged: undefined as ((agentId: string) => void) | undefined,
+  credentialsChanged: undefined as (() => void) | undefined,
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
@@ -53,11 +55,17 @@ vi.mock("react", async (original) => ({
 vi.mock("../runtime/dialogs", () => ({ chooseDirectory: h.choose }));
 vi.mock("../runtime/credentials", async (original) => ({
   ...(await original<typeof import("../runtime/credentials")>()),
-  subscribeCredentialChanges: () => () => {},
+  subscribeCredentialChanges: (listener: () => void) => {
+    h.credentialsChanged = listener;
+    return () => {};
+  },
 }));
 vi.mock("../runtime/authentication", async (original) => ({
   ...(await original<typeof import("../runtime/authentication")>()),
-  subscribeAuthenticationChanges: () => () => {},
+  subscribeAuthenticationChanges: (listener: (agentId: string) => void) => {
+    h.accountChanged = listener;
+    return () => {};
+  },
 }));
 vi.mock("../runtime/history_import", () => ({
   discoverHistory: h.discover,
@@ -166,17 +174,23 @@ async function idle() {
     expect(button(S.chooseLocation)?.props.disabled).toBe(false),
   );
 }
+function knownReadIsOffered() {
+  return render().some((node) => node.type === KnownHistoryImport);
+}
 function readKnown(cwd: string, id = "typed-id") {
   const entry = render().find((node) => node.type === KnownHistoryImport);
   expect(entry).toBeDefined();
   const { reader, read, run } = entry!.props as ComponentProps<
     typeof KnownHistoryImport
   >;
-  return { reader, pending: run(() => read(id, cwd, () => true)) };
+  const pending = run(() => read(id, cwd, () => true).then(() => undefined));
+  return { reader, pending };
 }
 beforeEach(() => {
   h.slots.length = 0;
   h.effects.length = 0;
+  h.accountChanged = undefined;
+  h.credentialsChanged = undefined;
   h.choose.mockReset();
   h.discover.mockReset().mockResolvedValue({
     status: "supported",
@@ -436,6 +450,104 @@ it("distinguishes an omitted first page from empty history and accepts a later v
       .disabled,
   ).toBe(false);
   expect(h.preview).not.toHaveBeenCalled();
+});
+
+it("keeps the last page and stops a cursor cycle until the user starts a fresh lookup", async () => {
+  const last = { ...row, nativeSessionId: "last", title: "Last result" };
+  const firstPage = {
+    status: "supported",
+    sessions: [],
+    nextCursor: "A",
+    missingLocationCount: 2,
+  };
+  h.discover
+    .mockResolvedValueOnce(firstPage)
+    .mockResolvedValueOnce({
+      status: "supported",
+      sessions: [row],
+      nextCursor: "B",
+      missingLocationCount: 1,
+    })
+    .mockResolvedValueOnce({
+      status: "supported",
+      sessions: [last],
+      nextCursor: "A",
+    })
+    .mockResolvedValueOnce(firstPage);
+  const hasText = (text: string) =>
+    render().some((node) => node.props.children === text);
+  const cycleNotice = "Agent 返回了重复的分页位置，已停止继续查找。";
+
+  click(S.search);
+  await idle();
+  click(S.more);
+  await idle();
+  click(S.more);
+  await idle();
+
+  expect(h.discover.mock.calls).toEqual([
+    [agent.id, undefined, null],
+    [agent.id, "A", null],
+    [agent.id, "B", null],
+  ]);
+  for (const result of [row, last]) {
+    expect(
+      render().find((node) => node.props["aria-label"] === result.title)?.props
+        .disabled,
+    ).toBe(false);
+  }
+  expect(hasText(S.missingLocations(3))).toBe(true);
+  expect(button(S.more)).toBeUndefined();
+  expect(hasText(cycleNotice)).toBe(true);
+
+  click(S.again);
+  await idle();
+  expect(h.discover).toHaveBeenCalledTimes(4);
+  expect(h.discover).toHaveBeenLastCalledWith(agent.id, undefined, null);
+  expect(button(S.more)?.props.disabled).toBe(false);
+  expect(hasText(cycleNotice)).toBe(false);
+  expect(hasText(S.missingLocations(2))).toBe(true);
+});
+
+it.each([
+  {
+    description: "keeps the last page's new result selectable",
+    sessions: [row],
+  },
+  {
+    description: "avoids reporting empty history for an empty page",
+    sessions: [],
+  },
+])("stops a self-referencing cursor and $description", async ({ sessions }) => {
+  h.discover
+    .mockResolvedValueOnce({
+      status: "supported",
+      sessions: [],
+      nextCursor: "A",
+    })
+    .mockResolvedValueOnce({ status: "supported", sessions, nextCursor: "A" });
+
+  click(S.search);
+  await idle();
+  click(S.more);
+  await idle();
+
+  expect(h.discover.mock.calls).toEqual([
+    [agent.id, undefined, null],
+    [agent.id, "A", null],
+  ]);
+  expect(button(S.more)).toBeUndefined();
+  const results = render();
+  expect(results.some((node) => node.props.children === S.repeatedCursor)).toBe(
+    true,
+  );
+  expect(results.some((node) => node.props.children === S.empty)).toBe(false);
+  for (const result of sessions) {
+    expect(
+      results.find((node) => node.props["aria-label"] === result.title)?.props
+        .disabled,
+    ).toBe(false);
+  }
 });
 
 it("does not import a different folder through a selected result on a later page", async () => {
@@ -725,6 +837,116 @@ it("retains selection and query by Agent and returns to existing results without
   expect(button(S.add)?.props.disabled).toBe(false);
   expect(h.discover).toHaveBeenCalledTimes(2);
   expect(render().some((node) => node.props.children === row.title)).toBe(true);
+});
+
+it("keeps a confirmed known-ID entry when returning to the same Agent and location", async () => {
+  h.discover.mockResolvedValueOnce({
+    status: "unsupported",
+    canLoad: true,
+    sessions: [],
+    nextCursor: null,
+  });
+  click(S.search);
+  await idle();
+  expect(knownReadIsOffered()).toBe(true);
+
+  props = { ...props, initialAgentId: "b", requestRevision: 2 };
+  await idle();
+  expect(knownReadIsOffered()).toBe(false);
+
+  props = { ...props, initialAgentId: "a", requestRevision: 3 };
+  await idle();
+  expect(knownReadIsOffered()).toBe(true);
+  expect(h.discover).toHaveBeenCalledTimes(1);
+  expect(h.preview).not.toHaveBeenCalled();
+});
+
+it("keeps known-ID support scoped to the confirmed folder", async () => {
+  h.choose.mockResolvedValueOnce("/first-folder");
+  click(S.chooseLocation);
+  await idle();
+  h.discover.mockResolvedValueOnce({
+    status: "unsupported",
+    canLoad: true,
+    sessions: [],
+    nextCursor: null,
+  });
+  click(S.search);
+  await idle();
+  expect(knownReadIsOffered()).toBe(true);
+
+  h.choose.mockResolvedValueOnce("/other-folder");
+  click(S.chooseLocation);
+  await idle();
+  expect(knownReadIsOffered()).toBe(false);
+
+  h.choose.mockResolvedValueOnce("/first-folder");
+  click(S.chooseLocation);
+  await idle();
+  expect(knownReadIsOffered()).toBe(true);
+  expect(h.discover).toHaveBeenCalledExactlyOnceWith(
+    "a",
+    undefined,
+    "/first-folder",
+  );
+});
+
+it.each(["account", "credentials", "registration"])(
+  "requires a fresh lookup after a change to %s while another Agent is selected",
+  async (change) => {
+    h.discover.mockResolvedValue({
+      status: "unsupported",
+      canLoad: true,
+      sessions: [],
+      nextCursor: null,
+    });
+    click(S.search);
+    await idle();
+    expect(knownReadIsOffered()).toBe(true);
+    h.accountChanged?.("unrelated-agent");
+    expect(knownReadIsOffered()).toBe(true);
+
+    props = { ...props, initialAgentId: "b", requestRevision: 2 };
+    await idle();
+    if (change === "account") h.accountChanged?.("a");
+    if (change === "credentials") h.credentialsChanged?.();
+    if (change === "registration")
+      props = {
+        ...props,
+        agents: props.agents.map((card) =>
+          card.id === "a" ? { ...card, programPath: "/changed-program" } : card,
+        ),
+      };
+
+    props = { ...props, initialAgentId: "a", requestRevision: 3 };
+    await idle();
+    expect(knownReadIsOffered()).toBe(false);
+    expect(h.discover).toHaveBeenCalledTimes(1);
+
+    click(S.again);
+    await idle();
+    expect(knownReadIsOffered()).toBe(true);
+    expect(h.discover).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("does not offer known-ID reads based on a lookup that predates a credential change", async () => {
+  let finish!: (page: unknown) => void;
+  h.discover.mockImplementationOnce(
+    () => new Promise((resolve) => (finish = resolve)),
+  );
+  click(S.search);
+  await vi.waitFor(() => expect(h.discover).toHaveBeenCalledTimes(1));
+  h.credentialsChanged?.();
+  finish({
+    status: "unsupported",
+    canLoad: true,
+    sessions: [],
+    nextCursor: null,
+  });
+  await idle();
+  expect(knownReadIsOffered()).toBe(false);
+  expect(h.preview).not.toHaveBeenCalled();
 });
 
 it("retains chosen rows hidden by a local query and makes their count explicit before adding", async () => {

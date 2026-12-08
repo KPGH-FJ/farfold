@@ -36,6 +36,7 @@ import type {
   PermissionOption,
   PlanEntry,
   TerminalCommandPermission,
+  ThreadItem,
   ToolCallView,
   ToolContent,
 } from "../runtime/sessions";
@@ -438,8 +439,12 @@ export function ToolStep({
   onOpenFile?: OpenMessageFile;
 }) {
   const expansion = useSearchExpansion();
+  const historicalLabel =
+    call.historyOutcome && T.toolOutcome[call.historyOutcome];
   const glyph =
-    activity === "unknown" ? { cls: "wait", ch: "?" } : stepGlyph(call.status);
+    activity === "unknown" && !historicalLabel
+      ? { cls: "wait", ch: "?" }
+      : stepGlyph(historicalLabel ? "failed" : call.status);
   const stats = diffStats(call.content);
   const duration = durationLabel(call);
   const loc = call.locations[0]?.path;
@@ -452,9 +457,11 @@ export function ToolStep({
       <div className="step">
         <span className={`g ${glyph.cls}`}>{glyph.ch}</span>
         <span className="cmd">
-          {call.status === "completed" && activity !== "unknown"
-            ? toolSummary(presentedToolKind(call))
-            : kindLabel(presentedToolKind(call))}
+          {historicalLabel
+            ? `${kindLabel(presentedToolKind(call))} · ${historicalLabel}`
+            : call.status === "completed" && activity !== "unknown"
+              ? toolSummary(presentedToolKind(call))
+              : kindLabel(presentedToolKind(call))}
           {loc && (
             <span className="loc">
               <MessageFileLink path={loc} onOpenFile={onOpenFile}>
@@ -518,6 +525,37 @@ export function ToolStep({
         </div>
       )}
     </div>
+  );
+}
+
+export function ToolOutcomeChips({
+  items,
+  activity,
+}: {
+  items: readonly ThreadItem[];
+  activity: (call: ToolCallView) => "active" | "finished" | "unknown";
+}) {
+  let interrupted = false;
+  let rejected = false;
+  let failed = false;
+  for (const item of items) {
+    if (item.kind !== "tool") continue;
+    const { call } = item;
+    if (call.historyOutcome === "interrupted") interrupted = true;
+    else if (call.historyOutcome === "user-rejected") rejected = true;
+    else if (call.status === "failed" && activity(call) === "finished")
+      failed = true;
+  }
+  return (
+    <>
+      {interrupted && (
+        <span className="workspace-step-failed">{W.stepsInterrupted}</span>
+      )}
+      {rejected && (
+        <span className="workspace-step-failed">{W.stepsUserRejected}</span>
+      )}
+      {failed && <span className="workspace-step-failed">{W.stepsFailed}</span>}
+    </>
   );
 }
 

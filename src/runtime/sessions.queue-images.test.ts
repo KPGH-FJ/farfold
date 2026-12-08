@@ -16,6 +16,7 @@ import {
   prepareDraftAttachments,
 } from "./draft_attachments";
 import { TestImageDecoder } from "./image_fixtures.test-support";
+import { WORKSPACE_STRINGS } from "./workspace_strings";
 
 // Owned two-pixel RGB PNGs encoded with the standard zlib/PNG container.
 // The decoder peer verifies control flow, not native browser or model vision.
@@ -126,6 +127,29 @@ async function prepareImage(uri = URI) {
   expect(prepared[0]!.data).toBe(BEFORE);
   return attachmentPromptBlocks("queued image", prepared, true);
 }
+
+it("keeps text and image paused when the actual route rejects image sending", async () => {
+  const { state } = scenario("unsupported-image-transport");
+  const next: PromptBlock[] = [
+    { type: "text", text: "Describe this picture" },
+    { type: "image", mimeType: "image/png", data: BEFORE },
+  ];
+  h.invoke.mockImplementation(async (command: string) =>
+    command === "session_prompt"
+      ? { status: "rejected", reason: "image_transport_unsupported" }
+      : null,
+  );
+  await threads.send(state.key, next);
+  expect(state.queued).toEqual([next]);
+  expect(state.queuePaused).toBe("unavailable");
+  expect(state.uncertainPrompt).toBeNull();
+  expect(state.items).toMatchObject([
+    { kind: "notice", message: WORKSPACE_STRINGS.imageUnsupported },
+  ]);
+  expect(
+    h.invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+  ).toHaveLength(1);
+});
 
 it("projects the exact newly read queued image that the real drain submits, rather than the prepare-time bytes", async () => {
   const f = scenario("changed-queued-image");

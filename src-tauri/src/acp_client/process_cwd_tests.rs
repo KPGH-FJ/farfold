@@ -9,6 +9,36 @@ use crate::meta_store::{AgentRow, MetaStore};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn disarmed_owner_retries_child_wait_after_an_unavailable_receipt() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new("/bin/cat");
+    let group = crate::process_platform::prepare_command(&mut command).unwrap();
+    let mut child = async_process::Command::from(command)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let pid = child.id();
+    let mut owner = super::OwnedProcess {
+        child,
+        _group: group.attach_or_reap(Some(pid), || false).unwrap(),
+        pid,
+        drain_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        armed: false,
+        diagnostics: super::Diagnostics::open(temp.path(), "wait-once-more"),
+    };
+    // Exercise the final wait state independently of scheduler timing.
+    assert!(owner.reap_group(&None).is_none());
+    drop(input);
+    let exit = tokio::time::timeout(std::time::Duration::from_secs(3), owner.status())
+        .await
+        .unwrap();
+    assert!(owner.reap_group(&Some(exit)).is_some());
+    assert!(!owner.armed);
+}
+
 #[test]
 fn unavailable_work_directory_has_a_fixed_path_free_error() {
     let root = tempfile::tempdir().unwrap();
@@ -158,6 +188,95 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.manager.stop_for_shutdown();
     }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_keeps_the_exited_leader_waitable_until_owned_descendants_finish() {
+    use std::time::Duration;
+
+    let f = Fixture::new();
+    std::fs::write(
+        &f.row.args[1],
+        r#"import json, os, signal, sys, time
+from pathlib import Path
+
+def stop(*_):
+    os._exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+member = os.fork()
+if member == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    Path('member-ready').touch()
+    time.sleep(10)
+    os._exit(0)
+while not Path('member-ready').exists():
+    time.sleep(.005)
+Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'member': member}))
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get('method') == 'initialize':
+        print(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': {'protocolVersion': 1}}), flush=True)
+"#,
+    )
+    .unwrap();
+    let ready = f.manager.connect(&f.row, &f.cwd, &f.store).await.unwrap();
+    assert_eq!(ready.state, "ready");
+    let observed = f.observation();
+    let leader = observed["pid"].as_u64().unwrap() as u32;
+    let member = observed["member"].as_u64().unwrap() as i32;
+    let manager = f.manager.clone();
+    let shutdown = tokio::task::spawn_blocking(move || manager.stop_for_shutdown());
+    let anchored = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut exit_observed = None;
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    leader,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if result < 0 {
+                assert_eq!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::ECHILD)
+                );
+                break false;
+            }
+            if unsafe { info.si_pid() } == leader as i32 {
+                assert_eq!(
+                    unsafe { libc::kill(member, 0) },
+                    0,
+                    "original member is still running"
+                );
+                let since = exit_observed.get_or_insert_with(tokio::time::Instant::now);
+                if since.elapsed() >= Duration::from_millis(200) {
+                    break true;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    shutdown.await.unwrap();
+    assert!(
+        anchored.unwrap(),
+        "shutdown reaped the leader while its group was still active"
+    );
+    assert_ne!(
+        unsafe { libc::kill(member, 0) },
+        0,
+        "original member exited"
+    );
+    assert_ne!(
+        unsafe { libc::kill(leader as i32, 0) },
+        0,
+        "original leader was reaped"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

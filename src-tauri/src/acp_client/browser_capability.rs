@@ -21,12 +21,16 @@ pub(crate) enum LaunchKind {
     MachFastAgent,
     #[cfg(target_os = "macos")]
     MachMistralVibe,
+    MachPiSdk,
 }
 
 impl LaunchKind {
     pub(crate) fn authenticated_channel(self) -> bool {
         #[cfg(target_os = "macos")]
-        if matches!(self, Self::MachFastAgent | Self::MachMistralVibe) {
+        if matches!(
+            self,
+            Self::MachFastAgent | Self::MachMistralVibe | Self::MachPiSdk
+        ) {
             return true;
         }
         false
@@ -35,7 +39,7 @@ impl LaunchKind {
 
 #[path = "browser_offer.rs"]
 mod offer;
-pub(crate) use offer::{prepare, rejection};
+pub(crate) use offer::{OpenOffer, prepare, prepare_sdk, rejection};
 
 pub(crate) fn reviewed_launch(agent: &AgentRow) -> Option<LaunchKind> {
     // Catalog discovery/installation assigns these sources; self-chosen names

@@ -55,7 +55,7 @@ import {
   sameReadingFile,
 } from "../runtime/preview_reading_position";
 import { FILE_COPY_STRINGS as C } from "../runtime/file_copy_strings";
-import { copyFailureCode } from "../runtime/file_copy_types";
+import { copyStartFailureCode } from "../runtime/file_copy_types";
 import { fileCopyJobs } from "../runtime/file_copy_jobs";
 import { FileCopyJobsStatus } from "./FileCopyJobsStatus";
 import { VisualFilePreview } from "./VisualFilePreview";
@@ -1120,7 +1120,7 @@ export function OpenedFileView({
                       await fileCopyJobs.begin(value, destination);
                     } catch (error) {
                       return C.failures[
-                        copyFailureCode(error) ?? "unavailable"
+                        copyStartFailureCode(error) ?? "unavailable"
                       ];
                     }
                     return null;

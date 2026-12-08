@@ -8,10 +8,20 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { threads } from "./sessions";
 import { AgentPreparation } from "./agent_preparation";
-import { draftPersistence } from "./drafts";
+import { composerDrafts, draftPersistence } from "./drafts";
 import { emitOpeningHeader } from "./session_open_test_fixture";
 import { ZERO_SEND_STRINGS } from "./conversation_access";
+import * as sessionEvents from "./session_event_projection";
 const settings = new Map<string, unknown>();
+const readOnlyReceipt = {
+  accountVerified: true,
+  provider: "openai",
+  fileAccess: "read-only",
+  toolNetwork: false,
+  approval: "on-request",
+  model: "gpt-6-astra",
+  effort: "ultra",
+} as const;
 function localCommand(command: string, args?: Record<string, unknown>) {
   if (command === "settings_get")
     return args?.key === "autoArchiveDays"
@@ -28,19 +38,12 @@ beforeEach(() => {
   h.invoke.mockReset();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await draftPersistence.flush();
 });
 
 it("keeps a checked ID as an established read-only conversation across open and reopen without prompt admission", async () => {
-  const receipt = {
-    accountVerified: true,
-    provider: "openai",
-    fileAccess: "read-only",
-    toolNetwork: false,
-    approval: "on-request",
-    model: "gpt-6-astra",
-    effort: "ultra",
-  };
+  const receipt = readOnlyReceipt;
   const input = { agentId: "receipt-test", cwd: "/receipt" };
   const opens: { purpose: unknown; nativeId: unknown }[] = [];
   h.invoke.mockImplementation(async (command, io) => {
@@ -92,6 +95,320 @@ it("keeps a checked ID as an established read-only conversation across open and 
   ).toBe(false);
 });
 
+it.each([
+  {
+    id: "bounded",
+    status: "completed",
+    outcome: "accepted",
+  },
+  { id: "legacy", status: "completed", outcome: "accepted" },
+  {
+    id: "mismatch",
+    status: "completed",
+    outcome: "unknown",
+  },
+  { id: "retired", status: "completed", outcome: "retired" },
+  { id: "rejected", status: "rejected", outcome: "rejected" },
+  { id: "unknown", status: "unknown", outcome: "unknown" },
+])(
+  "admits one explicit checked text send and follows only its matching completion: $id",
+  async ({ id, status, outcome }) => {
+    const permit = "a".repeat(32);
+    const text = "Reply with a short sentence.";
+    const blocks = [{ type: "text", text }] as const;
+    const sessionId = id === "mismatch" ? "different" : id;
+    const sourceEvents = [
+      {
+        method: "item/reasoning/summaryTextDelta",
+        params: { threadId: sessionId, turnId: "turn-1", delta: "First" },
+      },
+      {
+        method: "thread/tokenUsage/updated",
+        params: { threadId: sessionId, turnId: "turn-1", usage: { input: 3 } },
+      },
+    ];
+    const applySessionEvent = sessionEvents.applySessionEvent;
+    const observed: unknown[] = [];
+    vi.spyOn(sessionEvents, "applySessionEvent").mockImplementation(
+      (...args) => {
+        const [owner, event] = args;
+        if (
+          event &&
+          typeof event === "object" &&
+          "method" in event &&
+          event.method === "_farfold/session/native_event"
+        )
+          observed.push({
+            key: owner.key,
+            connectionId: owner.connectionId,
+            displayedItems: owner.items.length,
+            event,
+          });
+        applySessionEvent(...args);
+      },
+    );
+    h.invoke.mockImplementation(async (command, io) => {
+      if (command === "session_codex_short_text") {
+        if (id === "retired") {
+          await threads.close(state.key);
+          await threads.open({
+            agentId: state.agentId,
+            cwd: state.cwd,
+            nativeSessionId: state.nativeSessionId,
+          });
+        }
+        return {
+          status,
+          sessionId,
+          turnId: "turn-1",
+          reply: "The actual reply.",
+          ...(id !== "legacy" && { sourceEvents }),
+        };
+      }
+      if (command !== "session_open") return localCommand(command, io);
+      const opened = {
+        cwd: io.cwd,
+        nativeSessionId: id,
+        connectionId: `connection-${id}`,
+        resumed: Boolean(io.nativeSessionId),
+        historyEmptyConfirmed: true,
+        conversationAccess: {
+          kind: "zero-send",
+          receipt: readOnlyReceipt,
+          ...(io.nativeSessionId && { shortText: { permit } }),
+        },
+      };
+      emitOpeningHeader(io, opened);
+      if (opened.resumed)
+        io.channel.onmessage({
+          kind: "session_history_complete",
+          openToken: io.openToken,
+        });
+      return opened;
+    });
+    const original = await threads.open({
+      agentId: "receipt-test",
+      cwd: `/receipt-${id}`,
+      fresh: true,
+      openPurpose: "codex-official-check",
+    });
+    original.connectionLost = true;
+    const state = await threads.open({
+      agentId: original.agentId,
+      cwd: original.cwd,
+      nativeSessionId: original.nativeSessionId,
+    });
+    expect(state.key).toBe(original.key);
+    expect(state.resumed).toBe(true);
+    expect(
+      h.invoke.mock.calls.some(
+        ([command]) => command === "session_codex_short_text",
+      ),
+    ).toBe(false);
+    const key = `session:${state.key}`;
+    composerDrafts.update(key, (draft) => ({ ...draft, text }));
+    const value = composerDrafts.read(key);
+    await expect(threads.send(state.key, [...blocks])).resolves.toEqual({
+      status: "rejected",
+      reason: "unavailable",
+    });
+    await expect(
+      threads.send(state.key, [...blocks, ...blocks], { key, value }),
+    ).rejects.toThrow(ZERO_SEND_STRINGS.sendingUnavailable);
+    const submitted = threads.send(state.key, [...blocks], { key, value });
+    await threads.cancel(state.key);
+    expect(
+      h.invoke.mock.calls.some(([command]) => command === "session_cancel"),
+    ).toBe(false);
+    await expect(
+      threads.send(state.key, [...blocks], { key, value }),
+    ).rejects.toThrow(ZERO_SEND_STRINGS.sendingUnavailable);
+    if (outcome === "accepted") {
+      await expect(submitted).resolves.toEqual({ status: "accepted" });
+      expect(state.items).toMatchObject([
+        { kind: "user", text },
+        { kind: "agent", text: "The actual reply." },
+        { kind: "settled", status: "done", replyReceived: true },
+      ]);
+    } else {
+      await expect(submitted).rejects.toThrow(
+        outcome === "rejected"
+          ? ZERO_SEND_STRINGS.shortTextRejected
+          : ZERO_SEND_STRINGS.shortTextUnknown,
+      );
+      if (outcome === "unknown")
+        expect(state.items).toMatchObject([
+          { kind: "settled", status: "unknown", replyReceived: false },
+        ]);
+      else expect(state.items).toEqual([]);
+      if (outcome === "retired")
+        expect(threads.thread(state.key)?.items).toEqual([]);
+      expect(composerDrafts.read(key).text).toBe(text);
+      expect(state.openError).toBe(
+        outcome === "rejected" ? ZERO_SEND_STRINGS.shortTextRecheck : null,
+      );
+    }
+    expect(observed).toEqual(
+      id === "bounded"
+        ? sourceEvents.map((event) => ({
+            key: state.key,
+            connectionId: state.connectionId,
+            displayedItems: 0,
+            event: {
+              kind: "notification",
+              method: "_farfold/session/native_event",
+              params: { sessionId, event },
+            },
+          }))
+        : [],
+    );
+    expect(state.conversationAccess?.shortText).toBeUndefined();
+    expect(state.queued).toEqual([]);
+    expect(
+      h.invoke.mock.calls.filter(
+        ([command]) => command === "session_codex_short_text",
+      ),
+    ).toEqual([
+      [
+        "session_codex_short_text",
+        {
+          agentId: state.agentId,
+          cwd: state.cwd,
+          sessionId: id,
+          connectionId: state.connectionId,
+          permit,
+          text,
+        },
+      ],
+    ]);
+    expect(
+      h.invoke.mock.calls.some(([command]) => command === "session_prompt"),
+    ).toBe(false);
+  },
+);
+
+it.each([
+  [
+    "AGENT_OPEN_SEND_OUTCOME_UNKNOWN",
+    "上条消息结果尚未确认，草稿已保留。请暂时不要重发。",
+  ],
+  [
+    "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED",
+    "无法确认本次连接的 Agent 程序支持所选 API 服务。原内容已保留。请在设置中检查程序和服务后重试。",
+  ],
+])(
+  "presents %s on cold open and keeps the original draft protected",
+  async (reason, message) => {
+    const input = {
+      agentId: "receipt-test",
+      cwd: "/receipt-unknown",
+      nativeSessionId: reason,
+    };
+    const key = `${input.agentId}:${input.cwd}:${input.nativeSessionId}`;
+    const draftKey = `session:${key}`;
+    const text = "Keep this pending draft.";
+    h.invoke.mockImplementation(async (command, io) => {
+      if (command === "agent_work_get") return { cwd: io.cwd };
+      if (command === "session_open") throw reason;
+      return localCommand(command, io);
+    });
+    composerDrafts.update(draftKey, (draft) => ({ ...draft, text }));
+
+    await expect(threads.open(input)).rejects.toBe(reason);
+    expect(threads.thread(key)).toMatchObject({
+      openError: message,
+      connectionLost: true,
+    });
+    await expect(
+      threads.send(key, [{ type: "text", text }], {
+        key: draftKey,
+        value: composerDrafts.read(draftKey),
+      }),
+    ).rejects.toThrow("消息未发送");
+    expect(composerDrafts.read(draftKey).text).toBe(text);
+    expect(
+      h.invoke.mock.calls.filter(([command]) =>
+        ["session_prompt", "session_codex_short_text"].includes(command),
+      ),
+    ).toEqual([]);
+  },
+);
+
+it("rechecks the same checked conversation after a confirmed non-send and keeps the draft until manual send", async () => {
+  const input = {
+    agentId: "receipt-test",
+    cwd: "/receipt-expired",
+    nativeSessionId: "expired-permit",
+  };
+  const text = "Keep this draft for a manual send.";
+  const blocks = [{ type: "text", text }] as const;
+  const opens: unknown[] = [];
+  const sends: unknown[] = [];
+  const oldPermit = "a".repeat(32);
+  const newPermit = "b".repeat(32);
+  h.invoke.mockImplementation(async (command, io) => {
+    if (command === "agent_work_get") return { cwd: io.cwd };
+    if (command === "session_codex_short_text") {
+      sends.push(io.permit);
+      return io.permit === oldPermit
+        ? { status: "rejected", message: "Expired" }
+        : {
+            status: "completed",
+            sessionId: input.nativeSessionId,
+            turnId: "manual",
+            reply: "Done.",
+          };
+    }
+    if (command !== "session_open") return localCommand(command, io);
+    opens.push(io.nativeSessionId);
+    const opened = {
+      cwd: io.cwd,
+      nativeSessionId: io.nativeSessionId,
+      connectionId: `checked-${opens.length}`,
+      resumed: true,
+      historyEmptyConfirmed: true,
+      conversationAccess: {
+        kind: "zero-send",
+        receipt: readOnlyReceipt,
+        shortText: { permit: opens.length === 1 ? oldPermit : newPermit },
+      },
+    };
+    emitOpeningHeader(io, opened);
+    io.channel.onmessage({
+      kind: "session_history_complete",
+      openToken: io.openToken,
+    });
+    return opened;
+  });
+
+  const state = await threads.open(input);
+  const key = `session:${state.key}`;
+  composerDrafts.update(key, (draft) => ({ ...draft, text }));
+  const value = composerDrafts.read(key);
+  await expect(
+    threads.send(state.key, [...blocks], { key, value }),
+  ).rejects.toThrow(ZERO_SEND_STRINGS.shortTextRejected);
+  expect(state.items).toEqual([]);
+  expect(state.conversationAccess?.shortText).toBeUndefined();
+  expect(state.conversationAccess?.receipt).toBeUndefined();
+  expect(state.openError).toBe(ZERO_SEND_STRINGS.shortTextRecheck);
+
+  const reopened = await threads.reconnect(state.key);
+  expect(reopened?.key).toBe(state.key);
+  expect(reopened?.openError).toBeNull();
+  expect(reopened?.conversationAccess?.receipt).toEqual(readOnlyReceipt);
+  expect(opens).toEqual([input.nativeSessionId, input.nativeSessionId]);
+  expect(composerDrafts.read(key).text).toBe(text);
+  expect(sends).toEqual([oldPermit]);
+  await expect(
+    threads.send(state.key, [...blocks], {
+      key,
+      value: composerDrafts.read(key),
+    }),
+  ).resolves.toEqual({ status: "accepted" });
+  expect(sends).toEqual([oldPermit, newPermit]);
+});
+
 it("rejects a legacy receipt returned for the checked-conversation action", async () => {
   h.invoke.mockImplementation(async (command, io) => {
     if (command !== "session_open") return localCommand(command, io);
@@ -116,6 +433,116 @@ it("rejects a legacy receipt returned for the checked-conversation action", asyn
     h.invoke.mock.calls.filter(([command]) => command === "session_open"),
   ).toHaveLength(1);
 });
+
+it("opens verified official work without sending, then admits one ordinary prompt and reopens its original history", async () => {
+  const input = { agentId: "work-receipt-test", cwd: "/work-receipt" };
+  let opens = 0;
+  h.invoke.mockImplementation(async (command, io) => {
+    if (command === "session_prompt") {
+      io.admissionChannel.onmessage({ phase: "offered", receiptId: 41 });
+      return { status: "accepted" };
+    }
+    if (command !== "session_open") return localCommand(command, io);
+    opens += 1;
+    const result = {
+      cwd: input.cwd,
+      nativeSessionId: "official-work",
+      connectionId: `work-connection-${opens}`,
+      resumed: Boolean(io.nativeSessionId),
+      workspaceWriteVerified: true,
+      configCheck: {
+        status: "ready",
+        issues: [],
+        protectedIds: [],
+        current: { choices: [] },
+      },
+    };
+    emitOpeningHeader(io, result);
+    if (result.resumed) {
+      for (const [role, content] of [
+        ["user", "One ordinary prompt"],
+        ["agent", "Original file stays available"],
+      ]) {
+        io.channel.onmessage({
+          sessionId: result.nativeSessionId,
+          update: {
+            sessionUpdate: `${role}_message_chunk`,
+            content: { type: "text", text: content },
+          },
+        });
+      }
+      io.channel.onmessage({
+        kind: "session_history_complete",
+        openToken: io.openToken,
+      });
+    }
+    return result;
+  });
+  const prompts = () =>
+    h.invoke.mock.calls.filter(([command]) => command === "session_prompt");
+  const state = await threads.open({
+    ...input,
+    fresh: true,
+    openPurpose: "codex-official-work",
+  });
+  expect(state.workspaceWriteVerified).toBe(true);
+  expect(state.conversationAccess).toBeUndefined();
+  expect(state.identity).toBe("established");
+  expect(prompts()).toHaveLength(0);
+  const message = [{ type: "text" as const, text: "One ordinary prompt" }];
+  await expect(threads.send(state.key, message)).resolves.toMatchObject({
+    status: "accepted",
+  });
+  expect(prompts()).toHaveLength(1);
+  expect(prompts()[0]?.[1]).toMatchObject({
+    sessionId: state.nativeSessionId,
+    content: message,
+  });
+  state.connectionLost = true;
+  const reopened = await threads.open({
+    ...input,
+    nativeSessionId: state.nativeSessionId,
+  });
+  expect(reopened.key).toBe(state.key);
+  expect(reopened.workspaceWriteVerified).toBe(true);
+  expect(reopened.items).toContainEqual(
+    expect.objectContaining({ text: "Original file stays available" }),
+  );
+  expect(prompts()).toHaveLength(1);
+});
+
+it.each([
+  { workspaceWriteVerified: "true" },
+  { workspaceWriteVerified: true, conversationAccess: { kind: "zero-send" } },
+  { workspaceWriteVerified: true, service: { id: "another-source" } },
+])(
+  "blocks an official work response lacking exclusive write verification: %j",
+  async (receipt) => {
+    h.invoke.mockImplementation(async (command, io) => {
+      if (command !== "session_open") return localCommand(command, io);
+      const result = {
+        cwd: io.cwd,
+        nativeSessionId: "unverified-work",
+        connectionId: "unverified-work-connection",
+        resumed: false,
+        ...receipt,
+      };
+      emitOpeningHeader(io, result);
+      return result;
+    });
+    await expect(
+      threads.open({
+        agentId: "work-receipt-test",
+        cwd: "/invalid-work",
+        fresh: true,
+        openPurpose: "codex-official-work",
+      }),
+    ).rejects.toThrow(ZERO_SEND_STRINGS.openWorkFailed);
+    expect(
+      h.invoke.mock.calls.some(([command]) => command === "session_prompt"),
+    ).toBe(false);
+  },
+);
 
 const waitTarget = { agentId: "draft-wait", cancelWaitingDraft: true } as const;
 type DraftOpening = {

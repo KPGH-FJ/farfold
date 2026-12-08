@@ -496,3 +496,59 @@ threading.Thread(target=exit_after_fence, daemon=True).start()
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn immediate_peer_exit_delivers_its_final_session_update_and_prompt_receipt_in_order() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let (store, manager, row) = fixture(&cwd);
+    let _stop = Stop(manager.clone());
+    let script = PEER.replace(
+        "  if text=='start':",
+        r#"  if text=='immediate':
+   for text in ('first chunk', 'owned final marker'):
+    send({'method':'session/update','params':{'sessionId':'tail','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':text}}}})
+   send({'id':m['id'],'result':{'stopReason':'end_turn'}})
+   import os;os._exit(0)
+  if text=='start':"#,
+    );
+    std::fs::write(cwd.join("peer.py"), script).unwrap();
+    {
+        let (tx, rx) = mpsc::channel();
+        let sink: SessionSink = Arc::new(move |event| {
+            if event["update"]["content"]["text"] == "first chunk" {
+                // A busy session delivery owner holds the preceding update
+                // while the SDK can already receive the final response and EOF.
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            let _ = tx.send(event);
+        });
+        let opened = manager
+            .open_session(&row, &cwd, None, vec![], sink, &store)
+            .await
+            .unwrap();
+        let blocks = serde_json::from_value(json!([{"type":"text","text":"immediate"}])).unwrap();
+        manager
+            .session_prompt(&row.id, &cwd, &opened.session_id, blocks)
+            .await
+            .unwrap();
+        let mut observed = vec![];
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(4)).unwrap();
+            if event["update"]["content"]["text"] == "owned final marker" {
+                observed.push("text");
+            }
+            if event["kind"] == "turnEnd" {
+                observed.push(if event["stopReason"] == "end_turn" {
+                    "success"
+                } else {
+                    "unknown"
+                });
+            }
+            if event["kind"] == "connectionLost" {
+                break;
+            }
+        }
+        assert_eq!(observed, ["text", "success"]);
+    }
+}

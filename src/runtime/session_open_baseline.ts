@@ -1,3 +1,4 @@
+import { conversationKey } from "./conversation_key";
 import { applyConfigCheck, type ConfigCheck } from "./config_check";
 import {
   configurationPauseRevision,
@@ -79,7 +80,11 @@ export class OpeningBaseline {
     if (this.observed) throw new Error(STRINGS.repair.reconnectFailed);
     this.finishPause();
     this.identity = { ...identity };
-    this.state.key = `${this.input.agentId}:${identity.cwd}:${identity.sessionId}`;
+    this.state.key = conversationKey(
+      this.input.agentId,
+      identity.cwd,
+      identity.sessionId,
+    );
     this.state.cwd = identity.cwd;
     this.state.nativeSessionId = identity.sessionId;
     this.state.connectionId = identity.connectionId;
@@ -131,7 +136,16 @@ export class OpeningBaseline {
       revision: configurationPauseRevision(this.state),
       configuration: kind === "configCheck",
     };
-    if (kind === "configOptions") {
+    if (
+      kind === "draftTitlePlaceholder" &&
+      !this.input.nativeSessionId &&
+      e.sessionId === this.identity.sessionId &&
+      e.connectionId === this.identity.connectionId &&
+      typeof e.title === "string" &&
+      e.title.trim()
+    ) {
+      this.state.draftTitlePlaceholder = e.title;
+    } else if (kind === "configOptions") {
       const options = normalizeConfigOptions(e.options);
       const modern = e.modern !== false;
       this.lastOptions = { options, modern };
@@ -175,17 +189,14 @@ export class OpeningBaseline {
         update?.sessionUpdate === "session_info_update" &&
         this.firstTitle === undefined &&
         typeof update.title === "string" &&
+        update.title !== this.state.draftTitlePlaceholder &&
         update.title.trim()
       )
         this.firstTitle = update.title;
     }
   }
 
-  accept(
-    result: OpenResult,
-    savedTitle: string | null | undefined,
-    existing?: ThreadState,
-  ): ThreadState {
+  requireOwner(result: OpenResult, existing?: ThreadState): void {
     if (
       !this.identity ||
       this.accepted ||
@@ -197,9 +208,23 @@ export class OpeningBaseline {
       (existing !== undefined && existing !== this.existing)
     )
       throw new Error(STRINGS.repair.reconnectFailed);
+  }
+
+  accept(
+    result: OpenResult,
+    savedTitle: string | null | undefined,
+    existing?: ThreadState,
+    partialHistory = false,
+  ): ThreadState {
+    this.requireOwner(result, existing);
     this.finishPause();
     const state = this.state;
-    const uncertain = state.uncertainPrompt;
+    const inheritedUncertain = this.existing
+      ? this.existing.uncertainPrompt
+      : this.initialUncertain;
+    const uncertain = partialHistory
+      ? inheritedUncertain
+      : state.uncertainPrompt;
     state.queuePaused = this.initialPause;
     clearConfigurationPauseOwner(state);
     // The returned permission baseline precedes historical turn-end effects.
@@ -251,12 +276,15 @@ export class OpeningBaseline {
     // Commit only removals that this private reducer actually performed. Any
     // newly added user queue entry remains in its original container.
     if (this.originalQueue) {
-      const removed = new Set(
-        this.originalMembers.filter((entry) => !state.queued.includes(entry)),
-      );
-      for (let index = this.originalQueue.length - 1; index >= 0; index--)
-        if (removed.has(this.originalQueue[index]))
-          this.originalQueue.splice(index, 1);
+      // A terminal result from incomplete history cannot settle a saved request.
+      if (!partialHistory) {
+        const removed = new Set(
+          this.originalMembers.filter((entry) => !state.queued.includes(entry)),
+        );
+        for (let index = this.originalQueue.length - 1; index >= 0; index--)
+          if (removed.has(this.originalQueue[index]))
+            this.originalQueue.splice(index, 1);
+      }
       state.queued = this.originalQueue;
     }
     if (this.existing) {
@@ -289,6 +317,18 @@ export class OpeningBaseline {
             : pause,
         );
       }
+    }
+    if (partialHistory) {
+      state.connectionOutcomeUnknown ||= Boolean(
+        this.existing?.connectionOutcomeUnknown,
+      );
+      state.stopUnconfirmed ||= Boolean(this.existing?.stopUnconfirmed);
+      if (
+        state.uncertainPrompt ||
+        state.connectionOutcomeUnknown ||
+        state.stopUnconfirmed
+      )
+        pauseQueue(state, "uncertain");
     }
     this.accepted = true;
     return state;

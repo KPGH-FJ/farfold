@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FileCopyJobs } from "./file_copy_jobs";
-import type { CopyStatus } from "./file_copy_types";
+import { copyStartFailureCode, type CopyStatus } from "./file_copy_types";
 const file = {
   root: "/w",
   path: "a",
@@ -70,7 +70,7 @@ it.each([
   ["file", { ...file, path: "b", resolvedPath: "/w/b", name: "b" }],
   ["version", { ...file, version: "2", sha256: "new" }],
 ] as const)(
-  "reports a different %s attempting the active destination as busy",
+  "reports a destination conflict for a different %s without starting another copy",
   async (_kind, other) => {
     const api = port();
     const jobs = new FileCopyJobs(api);
@@ -78,7 +78,9 @@ it.each([
     const [original] = jobs.getSnapshot();
     expect(original.status?.state).toBe("copying");
 
-    await expect(jobs.begin(other, "/out/a")).rejects.toEqual({ code: "busy" });
+    await expect(
+      jobs.begin(other, "/out/a").catch(copyStartFailureCode),
+    ).resolves.toBe("destinationBusy");
 
     expect(jobs.getSnapshot()).toEqual([original]);
     expect(api.prepare).toHaveBeenCalledExactlyOnceWith(file, "/out/a");

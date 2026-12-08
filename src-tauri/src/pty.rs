@@ -77,6 +77,7 @@ fn finish_exit(
 
 // Borrowed view of the EXISTING sole worker, not another owner/thread/permit.
 struct TerminalOwner<'a> {
+    group_signals_retired: bool,
     child: &'a mut dyn portable_pty::Child,
     _group: &'a crate::process_platform::OwnedGroup,
     pid: Option<u32>,
@@ -91,6 +92,48 @@ struct TerminalOwner<'a> {
     writer: Option<&'a Input>,
 }
 impl TerminalOwner<'_> {
+    fn poll_exit(&mut self, code: &mut Option<u32>) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(pid) = self.pid {
+            if !self.group_signals_retired {
+                let Ok(Some(status)) = crate::supervisor::unreaped_child_status(pid) else {
+                    return false;
+                };
+                *code = Some(portable_pty::ExitStatus::from(status).exit_code());
+                if !crate::supervisor::only_owned_group_leader(pid) {
+                    return false;
+                }
+                self.group_signals_retired = true;
+            }
+            return matches!(self.child.try_wait(), Ok(Some(_)));
+        }
+        if code.is_none()
+            && let Ok(Some(status)) = self.child.try_wait()
+        {
+            *code = Some(status.exit_code());
+        }
+        #[cfg(windows)]
+        let group_active = self._group.active();
+        #[cfg(unix)]
+        let group_active = self.pid.is_some_and(crate::supervisor::owned_group_alive);
+        code.is_some() && !group_active
+    }
+
+    fn signal(&mut self, signal: i32) {
+        if self.group_signals_retired {
+            return;
+        }
+        if let Some(pid) = self.pid {
+            #[cfg(target_os = "macos")]
+            if crate::supervisor::unreaped_child_status(pid).is_err() {
+                return;
+            }
+            crate::supervisor::signal_owned_group(pid, signal);
+        } else {
+            let _ = self.child.kill();
+        }
+    }
+
     fn settle(&mut self) -> bool {
         let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut code = None;
@@ -100,34 +143,21 @@ impl TerminalOwner<'_> {
             loop {
                 if (self.stop.load(Ordering::SeqCst) || code.is_some()) && stopping.is_none() {
                     stopping = Some(Instant::now());
-                    if let Some(pid) = self.pid {
-                        crate::supervisor::signal_owned_group(pid, crate::supervisor::HANGUP);
-                    } else {
-                        let _ = self.child.kill();
-                    }
+                    self.signal(crate::supervisor::HANGUP);
                 }
                 if let Some(started) = stopping {
                     if !terminated && started.elapsed() >= Duration::from_millis(250) {
-                        if let Some(pid) = self.pid {
-                            crate::supervisor::signal_owned_group(pid, crate::supervisor::TERM);
+                        if self.pid.is_some() {
+                            self.signal(crate::supervisor::TERM);
                         }
                         terminated = true;
                     }
                     if !killed && started.elapsed() >= Duration::from_secs(2) {
-                        if let Some(pid) = self.pid {
-                            crate::supervisor::signal_owned_group(pid, crate::supervisor::KILL);
-                        } else {
-                            let _ = self.child.kill();
-                        }
+                        self.signal(crate::supervisor::KILL);
                         killed = true;
                     }
                 }
-                if code.is_none()
-                    && let Ok(Some(status)) = self.child.try_wait()
-                {
-                    code = Some(status.exit_code());
-                }
-                if code.is_some() && !self.pid.is_some_and(crate::supervisor::owned_group_alive) {
+                if self.poll_exit(&mut code) {
                     break;
                 }
                 thread::sleep(Duration::from_millis(if killed { 100 } else { 25 }));
@@ -163,25 +193,25 @@ impl TerminalOwner<'_> {
         false
     }
     fn reap_after_failure(&mut self) {
+        let mut code = None;
         loop {
+            // Trait implementations can panic. Keep the same owner and retry.
             #[cfg(windows)]
-            self._group.terminate();
-            #[cfg(unix)]
-            if let Some(pid) = self.pid {
-                crate::supervisor::signal_owned_group(pid, crate::supervisor::KILL);
+            {
+                self._group.terminate();
+                let _ =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.child.kill()));
             }
-            // Trait code can panic as well as return an I/O error. Neither may
-            // unwind away this original owner or falsely confirm cleanup.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.child.kill()));
-            let reaped = matches!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.child.try_wait())),
-                Ok(Ok(Some(_)))
-            );
-            #[cfg(windows)]
-            let inactive = !self._group.active();
             #[cfg(unix)]
-            let inactive = !self.pid.is_some_and(crate::supervisor::owned_group_alive);
-            if reaped && inactive {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.signal(crate::supervisor::KILL)
+            }));
+            if matches!(
+                std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(|| self.poll_exit(&mut code))
+                ),
+                Ok(true)
+            ) {
                 return;
             }
             thread::sleep(Duration::from_millis(100));
@@ -702,6 +732,71 @@ mod tests {
         assert!(completed.load(Ordering::SeqCst));
         assert_eq!(code, 0);
         assert!(!manager.lock().unwrap().contains_key(&id));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shutdown_keeps_the_exited_terminal_leader_until_its_member_is_gone() {
+        let manager = Arc::new(PtyManager::new());
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("member");
+        let script = concat!(
+            "import os,signal,sys,time\n",
+            "signal.signal(signal.SIGHUP,lambda *_:sys.exit())\n",
+            "if os.fork()==0:\n",
+            " signal.signal(signal.SIGHUP,signal.SIG_IGN)\n",
+            " signal.signal(signal.SIGTERM,signal.SIG_IGN)\n",
+            " with open(sys.argv[1],'w') as f:f.write(str(os.getpid()))\n",
+            "time.sleep(8)\n",
+        );
+        let id = manager
+            .spawn(
+                "/usr/bin/python3",
+                &[
+                    "-c".into(),
+                    script.into(),
+                    ready.to_string_lossy().into_owned(),
+                ],
+                &[],
+                dir.path(),
+                PtySize::default(),
+                Arc::new(|_| {}),
+            )
+            .unwrap();
+        let session = manager.lock().unwrap().get(&id).unwrap().clone();
+        let leader = session.pid.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let member = loop {
+            if let Ok(raw) = std::fs::read_to_string(&ready)
+                && let Ok(member) = raw.parse::<libc::pid_t>()
+            {
+                break member;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(unsafe { libc::getpgid(member) }, leader as libc::pid_t);
+        let shutdown = thread::spawn(move || manager.stop_for_shutdown());
+        let mut seen = false;
+        // Observe well within the TERM-to-KILL grace interval.
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            match crate::supervisor::unreaped_child_status(leader) {
+                Ok(Some(_)) => {
+                    seen = unsafe { libc::getpgid(member) } == leader as libc::pid_t;
+                    break;
+                }
+                Err(_) => break,
+                Ok(None) => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        shutdown.join().unwrap();
+        assert!(
+            seen,
+            "the exited terminal leader lost its PID while its member was live"
+        );
+        assert!(session.exit.0.lock().unwrap().is_some());
+        assert_eq!(unsafe { libc::getpgid(member) }, -1);
     }
 
     #[cfg(unix)]

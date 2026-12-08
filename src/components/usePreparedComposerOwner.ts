@@ -4,12 +4,14 @@ import {
   composerDrafts,
   newConversationChoice,
   useComposerDraft,
+  type ComposerDraft,
 } from "../runtime/drafts";
-import { useDraftSaveStatus } from "../runtime/draft_storage";
+import { draftPersistence, useDraftSaveStatus } from "../runtime/draft_storage";
 import type { ThreadState } from "../runtime/session_types";
 import { threads } from "../runtime/sessions";
 import { captureConfigurationOwner } from "../runtime/saved_configuration_restore";
 import type { AgentRepairRequest } from "../runtime/agent_repair";
+import { browserSurfaceGuard } from "../runtime/browser_surface";
 
 const selectedSource = () =>
   JSON.stringify([
@@ -164,6 +166,59 @@ export type PreparedConversationTransition = (
   state: ThreadState,
   move: () => boolean,
 ) => boolean;
+
+export type StartedConversationNavigation = (
+  key: string,
+  focusFromSearch?: boolean,
+  beforeNavigate?: () => boolean,
+) => void;
+
+export function draftLocationGuard(
+  mounted: { current: boolean },
+  active: { current: boolean },
+  location: {
+    current: {
+      draft: ThreadState | null;
+      unsent: ComposerDraft;
+      picking: boolean;
+    };
+  },
+) {
+  return () => {
+    const { draft, unsent, picking } = location.current;
+    const saved = composerDrafts.read("new");
+    return (
+      mounted.current &&
+      active.current &&
+      !picking &&
+      !draftPersistence.snapshot().interactionLocked &&
+      !unsent.pendingConversation &&
+      !saved.pendingConversation &&
+      !saved.sendPending &&
+      !draft?.submitting &&
+      !draft?.running
+    );
+  };
+}
+
+/** Keep input owned by the visible editor until its navigation can commit. */
+export function captureCheckedConversationOpen(
+  selectionEpoch: { current: number },
+  allowed: () => boolean,
+  navigate: StartedConversationNavigation,
+) {
+  const epoch = selectionEpoch.current;
+  const current = () => selectionEpoch.current === epoch && allowed();
+  if (!current() || browserSurfaceGuard.hasPendingNavigation) return null;
+  const move = composerDrafts.capturePreparedMove();
+  if (!move) return null;
+  return (key: string, openingCurrent: () => boolean) => {
+    if (!current() || browserSurfaceGuard.hasPendingNavigation) return false;
+    navigate(key, false, () => openingCurrent() && current() && move(key));
+    return true;
+  };
+}
+
 export function useSavedPreparedConversation(
   state: ThreadState | null,
   current: (() => boolean) | null,

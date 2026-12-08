@@ -1,11 +1,11 @@
-import { AUDIO_INPUT, audioCapabilityNotice } from "../runtime/audio_input";
+import { AUDIO_INPUT } from "../runtime/audio_input";
 import { useProjectFiles } from "./useProjectFiles";
 import { ProjectFileScanNotice } from "./ProjectFileScanNotice";
 import { useComposerFileDrop } from "./useComposerFileDrop";
 import { FILE_DROP_STRINGS } from "../runtime/composer_file_drop";
 import { DocumentComposerAttachments } from "./DocumentComposerAttachments";
 import { useComposerSourceError } from "./useComposerSourceError";
-import { beginComposerPendingSend } from "./composer_pending_send";
+import { useComposerSend } from "./useComposerSend";
 import { ThreadUsage } from "./ThreadUsage";
 import {
   ComposerTemplateActions,
@@ -33,7 +33,11 @@ import {
 import { configCheckMessage } from "../runtime/config_check";
 import { toUiNotice, uiError, type UiNotice } from "../runtime/ui_error";
 import { ErrorNotice } from "./ErrorNotice";
-import { ComposerWorkNotice } from "./ComposerWorkNotice";
+import {
+  ComposerWorkNotice,
+  composerPermissionNote,
+  composerHistoricalRequestNote,
+} from "./ComposerWorkNotice";
 import { traceAfterPaint } from "../runtime/performance-trace";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -62,8 +66,16 @@ import {
 import { useWorkPolicy } from "../runtime/work_policy";
 import { STRINGS } from "../runtime/strings";
 import { hasPendingRequests } from "../runtime/session_types";
-import { canReleaseEmptyQueuePause } from "../runtime/queue";
-import { captureSubmissionStop } from "../runtime/stop_confirmation";
+import type { ImageInputBlock } from "../runtime/session_types";
+import { currentModelImageInputBlock } from "../runtime/session_projection";
+import { validConversationText } from "../runtime/conversation_access";
+import {
+  canReleaseEmptyQueuePause,
+  canSendConversationText,
+  captureQueueContinuation,
+  historyBlocksContinuation,
+} from "../runtime/queue";
+import { failedWorkTarget } from "../runtime/stopped_work_close";
 import { hasActiveCompaction } from "../runtime/compaction_activity";
 import { LIBRARY } from "../runtime/library_strings";
 import { abandonPendingConversation } from "../runtime/pending_conversation";
@@ -76,15 +88,11 @@ import {
 } from "../runtime/drafts";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import {
-  attachmentPromptBlocks,
-  prepareDraftAttachments,
-} from "../runtime/draft_attachments";
-import {
   addClipboardImages,
   addPickedAttachments,
+  composerAttachmentNotices,
 } from "../runtime/composer_attachment_import";
 import { IMAGE_INPUT_STRINGS } from "../runtime/draft_images";
-import { queuedAttachmentsNeedReview } from "../runtime/recovered_attachments";
 import { AttachmentRecovery } from "./AttachmentRecovery";
 import {
   draftPersistence,
@@ -94,6 +102,7 @@ import {
 export function Composer({
   thread,
   imageEnabled,
+  imageInputBlocked = currentModelImageInputBlock(thread),
   audioEnabled,
   embedContext = false,
   onGoSettings,
@@ -112,6 +121,7 @@ export function Composer({
   attachmentControls,
   editableWhenDisabled = false,
   prepareAction,
+  prepareActionLabel,
   onRequireFolder,
   sendRequest,
   placeholder,
@@ -125,6 +135,8 @@ export function Composer({
 }: {
   thread: ThreadState | null;
   imageEnabled: boolean;
+  /** Override only when this editor uses a separately verified owner. */
+  imageInputBlocked?: ImageInputBlock | null;
   audioEnabled?: boolean;
   /** `promptCapabilities.embeddedContext` — `@` picks embed file text. */
   embedContext?: boolean;
@@ -144,7 +156,6 @@ export function Composer({
   noteAction?: boolean;
   /** The parent already presents this thread's failed-open reason and action. */
   suppressThreadOpenError?: boolean;
-  /** Fill its parent column (start page) instead of the 680px measure. */
   fit?: boolean;
   draftKey?: string;
   /** User-selected context, independent from a replacement prepared thread. */
@@ -153,6 +164,7 @@ export function Composer({
   attachmentControls?: ReactNode;
   editableWhenDisabled?: boolean;
   prepareAction?: () => void;
+  prepareActionLabel?: string;
   /** Invoked when a file action needs a working folder that is not set. */
   onRequireFolder?: () => void | Promise<unknown>;
   /** One-shot send trigger: each new value runs the send path once when
@@ -193,8 +205,10 @@ export function Composer({
         typeof value === "function" ? value(draft.attachments) : value,
     }));
   };
+  const textOnly = Boolean(thread?.conversationAccess);
   const [focus, setFocus] = useState(false);
-  const [plusOpen, setPlusOpen] = useState(false);
+  const [showPlus, setPlusOpen] = useState(false);
+  const plusOpen = showPlus && !textOnly;
   const plusAnchor = useRef<HTMLButtonElement>(null);
   const plusOwner = useRef<string | null>(null);
   plusOwner.current = active && plusOpen ? storageKey : null;
@@ -204,7 +218,7 @@ export function Composer({
   const templates = usePromptTemplates();
   const shortcutAnchor = useRef<HTMLButtonElement>(null);
   const shortcutOwner = useRef<string | null>(null);
-  const shortcutOpen = active && shortcutScope === storageKey;
+  const shortcutOpen = !textOnly && active && shortcutScope === storageKey;
   shortcutOwner.current = shortcutOpen ? storageKey : null;
   const {
     sendError,
@@ -223,8 +237,6 @@ export function Composer({
     blocks: PromptBlock[];
   } | null>(null);
   const [uncertainError, setUncertainError] = useState<string | null>(null);
-  // `@` mention picker: anchor = index of the triggering `@` in `text`;
-  // query is the text after it (closes on whitespace or deletion).
   const [mentionAt, setMentionAt] = useState(-1);
   const [dismissedSuggestion, setDismissedSuggestion] = useState<{
     key: string;
@@ -268,7 +280,18 @@ export function Composer({
   }, [text, storageKey]);
   const workCwd = thread?.cwd ?? workContext?.cwd ?? null;
   const workAgentId = thread?.agentId ?? workContext?.agentId ?? null;
-  const ownWork = useWorkPolicy(workPolicy ? null : workCwd);
+  const openedConnectionId =
+    thread?.identity === "established" &&
+    !thread.reconnecting &&
+    !thread.connectionLost &&
+    !thread.historyUnavailable &&
+    thread.openError === null
+      ? thread.connectionId
+      : undefined;
+  const ownWork = useWorkPolicy(
+    workPolicy ? null : workCwd,
+    openedConnectionId,
+  );
   const work = workPolicy ?? ownWork;
   const running = thread?.running ?? false;
   const stopPending = Boolean(
@@ -276,14 +299,20 @@ export function Composer({
     thread?.stopUnconfirmed ||
     thread?.connectionOutcomeUnknown,
   );
-  const showStop = !queueEditing && (running || stopPending);
+  const showStop =
+    !textOnly &&
+    !queueEditing &&
+    (running || stopPending) &&
+    !(thread && failedWorkTarget(thread));
   const stopLabel = thread?.stopping
     ? STRINGS.repair.stopping
     : thread?.stopUnconfirmed
       ? STRINGS.repair.retryStop
       : STRINGS.composer.stopTitle;
   const queued = thread?.queued ?? [];
+  const continuation = thread && captureQueueContinuation(thread);
   const needsQueue =
+    !textOnly &&
     !queueEditing &&
     Boolean(
       running ||
@@ -292,7 +321,6 @@ export function Composer({
       (thread?.queuePaused && !canReleaseEmptyQueuePause(thread)) ||
       queued.length,
     );
-  // The new-conversation editor returns a stalled first message to its draft.
   const firstSendBlocked =
     needsQueue &&
     storageKey === "new" &&
@@ -306,8 +334,10 @@ export function Composer({
       : STRINGS.composer.sendTitle;
   const disabled =
     disabledProp ||
+    Boolean(thread?.conversationAccess && !canSendConversationText(thread)) ||
     (thread
-      ? thread.openError !== null ||
+      ? historyBlocksContinuation(thread) ||
+        thread.openError !== null ||
         thread.reconnecting ||
         thread.configuring ||
         Boolean(thread.configError) ||
@@ -324,6 +354,7 @@ export function Composer({
     key: storageKey,
     blocked: () => busy.current,
     enabled:
+      !textOnly &&
       active &&
       !inputDisabled &&
       !input.sendPending &&
@@ -343,8 +374,6 @@ export function Composer({
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   };
-  // Slash popup: whole input is a single `/token` and the agent declared
-  // commands. Mention popup: live query after the `@` anchor.
   const commands = thread?.availableCommands ?? [];
   const commandNeedle = commandQuery.trim().toLocaleLowerCase();
   const searchedCommands = commands.filter((command) =>
@@ -368,8 +397,7 @@ export function Composer({
   const suggestionsDismissed =
     dismissedSuggestion?.key === storageKey &&
     dismissedSuggestion.text === text;
-  const slashQ = slashQuery(text);
-  // W3-7：斜杠菜单与快捷指令面板共用同一分组列表（Agent 命令 + 模板）。
+  const slashQ = textOnly ? null : slashQuery(text);
   const slashActions =
     slashQ === null
       ? []
@@ -377,7 +405,8 @@ export function Composer({
   const slashOpen =
     !shortcutOpen && !suggestionsDismissed && slashActions.length > 0;
   const slashList = slashActions;
-  const mentionQ = mentionAt >= 0 ? mentionQuery(text, mentionAt) : null;
+  const mentionQ =
+    !textOnly && mentionAt >= 0 ? mentionQuery(text, mentionAt) : null;
   const mentionOpen =
     !inputDisabled &&
     !shortcutOpen &&
@@ -424,7 +453,6 @@ export function Composer({
     };
   }, []);
   useEffect(() => setPickIndex(0), [slashQ, mentionQ, currentFiles?.requestId]);
-
   // `@` file search asks for a working folder first when none is chosen.
   // Once per mention session; a cancelled choice simply does nothing.
   const folderAsked = useRef(false);
@@ -437,7 +465,6 @@ export function Composer({
     folderAsked.current = true;
     void onRequireFolder?.();
   }, [mentionOpen, cwd, onRequireFolder]);
-
   const pickSlash = (index: number) => {
     const action = slashActions[index];
     if (
@@ -462,7 +489,6 @@ export function Composer({
     areaRef.current?.focus();
     requestAnimationFrame(autogrow);
   };
-
   const pickFile = (index: number) => {
     const owner = filePickerOwner.current;
     if (
@@ -499,21 +525,15 @@ export function Composer({
     areaRef.current?.focus();
     requestAnimationFrame(autogrow);
   };
-  const imageNotice = chips.some((chip) => chip.imageClassificationFailed)
-    ? IMAGE_INPUT_STRINGS.classificationFailed
-    : !imageEnabled && chips.some((chip) => chip.kind === "image")
-      ? W.imageUnsupported
-      : null;
-  const audioNotice = chips.some((chip) => chip.audioClassificationFailed)
-    ? AUDIO_INPUT.classificationFailed
-    : chips.some((chip) => chip.kind === "audio")
-      ? (audioCapabilityNotice(audioEnabled) ??
-        (chips.some((chip) => chip.kind === "audio" && !chip.localAudio)
-          ? AUDIO_INPUT.approvalRequired
-          : null))
-      : null;
+  const { imageNotice, audioNotice } = composerAttachmentNotices(
+    chips,
+    imageEnabled,
+    imageInputBlocked,
+    audioEnabled,
+  );
   const canSend =
     Boolean(text.trim() || chips.length > 0) &&
+    (!textOnly || (!chips.length && validConversationText(text.trim()))) &&
     active &&
     !disabled &&
     !firstSendBlocked &&
@@ -544,8 +564,6 @@ export function Composer({
     setMentionAt(-1);
     areaRef.current?.focus();
   };
-  // Same staleness guards as templates: a menu left open across a
-  // conversation switch must never write into the other draft (W3-7).
   const insertCommand = (name: string) => {
     if (inputDisabled || shortcutOwner.current !== storageKey) return;
     if (!liveCommands.current.some((item) => item.name === name)) return;
@@ -567,80 +585,28 @@ export function Composer({
     setPlusOpen(false);
     areaRef.current?.focus();
   };
-  const doSend = async () => {
-    if (!canSend || busy.current) return;
-    busy.current = true;
-    setSendError(null);
-    setPlusOpen(false);
-    setMentionAt(-1);
-    let submitted = input;
-    const targetKey = storageKey;
-    const targetErrorContext = errorContext;
-    const submissionStopped = captureSubmissionStop(thread);
-    const interactionInterrupted =
-      draftPersistence.captureInteractionInterruption();
-    const submissionInterrupted = () =>
-      submissionStopped() ||
-      interactionInterrupted() ||
-      Boolean(
-        !onSend &&
-        thread &&
-        (thread.connectionLost || threads.thread(thread.key) !== thread),
-      );
-    let releasePending = () => false;
-    try {
-      await draftPersistence.flush();
-      if (submissionInterrupted()) return;
-      const prepared = await prepareDraftAttachments(
-        submitted.attachments,
-        embedContext,
-      );
-      const payload = attachmentPromptBlocks(text, prepared, embedContext);
-      if (composerDrafts.read(targetKey) !== submitted) return;
-      // A stop or disconnect during saving keeps the input in the editor.
-      if (submissionInterrupted()) return;
-      if (!queueEditing) releasePending = beginComposerPendingSend(targetKey);
-      submitted = composerDrafts.read(targetKey);
-      await draftPersistence.flush();
-      if (submissionInterrupted()) {
-        releasePending();
-        await draftPersistence.flush();
-        return;
-      }
-      let sent: void | boolean = true;
-      if (onSend) {
-        sent = await onSend(payload, submitted);
-      } else if (thread) {
-        await threads.send(thread.key, payload, {
-          key: targetKey,
-          value: submitted,
-        });
-      }
-      // `false` means the send did not happen (e.g. waiting on a folder
-      // choice): keep the draft instead of treating it as delivered.
-      if (sent !== false) composerDrafts.clearIfUnchanged(targetKey, submitted);
-      const released = releasePending();
-      if (sent !== false || released) await draftPersistence.flush();
-      requestAnimationFrame(autogrow);
-    } catch (error) {
-      releasePending();
-      if (
-        liveKey.current === targetKey &&
-        liveErrorContext.current === targetErrorContext
-      )
-        setSendFailure(error);
-    } finally {
-      if (liveKey.current === targetKey) busy.current = false;
-    }
-  };
-  const handledSendRequest = useRef(sendRequest);
-  useEffect(() => {
-    if (sendRequest === undefined || sendRequest === handledSendRequest.current)
-      return;
-    handledSendRequest.current = sendRequest;
-    if (canSend) void doSend();
-  }, [sendRequest, canSend]);
-
+  const doSend = useComposerSend({
+    input,
+    draftKey: storageKey,
+    errorContext,
+    thread,
+    busy,
+    canSend,
+    queueEditing,
+    embedContext,
+    sendRequest,
+    acceptSendRequest: active && !textOnly,
+    isCurrentDraft: () => liveKey.current === storageKey,
+    isCurrentSelection: () => liveErrorContext.current === errorContext,
+    onBegin: () => {
+      setPlusOpen(false);
+      setMentionAt(-1);
+    },
+    onSend,
+    onSettled: () => requestAnimationFrame(autogrow),
+    setSendError,
+    setSendFailure,
+  });
   const pickFiles = async () => {
     const generation = composerDrafts.generation(storageKey);
     let picked: string | string[] | null;
@@ -661,6 +627,7 @@ export function Composer({
     }
   };
   const onPaste = (e: React.ClipboardEvent) => {
+    if (textOnly) return;
     const files = [...e.clipboardData.files].filter((f) =>
       f.type.startsWith("image/"),
     );
@@ -677,15 +644,12 @@ export function Composer({
   const onChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     traceAfterPaint("input_paint");
     const value = e.target.value;
-    // 「@」在开头或空白后 → 打开项目文件选择（picker 读光标前的
-    // 子串做模糊匹配；选中后整段 `@query` 从文本中移除换成 chip）。
-    const at = mentionAnchor(value);
+    const at = textOnly ? -1 : mentionAnchor(value);
     if (at >= 0) setMentionAt(at);
     setDismissedSuggestion(null);
     setText(value);
     autogrow();
   };
-
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Legacy WebKit can dispatch compositionend before its confirming keydown;
     // that key still reports 229 even though isComposing has already cleared.
@@ -733,18 +697,11 @@ export function Composer({
       prepareAction();
     else void doSend();
   };
-  const permissionNote =
-    thread?.permissionConfigId && thread.permissionState !== "ready"
-      ? thread.permissionState === "changing"
-        ? C.permissionChanging
-        : thread.permissionState === "unknown"
-          ? C.permissionUnknownNote
-          : C.permissionRequiredNote
-      : null;
   const noteMessage = typeof note === "string" ? note : (note?.message ?? null);
   const noteDetail = note && typeof note === "object" ? note.detail : undefined;
+  const canSendNewDraft = canSend && !willQueue && !queueEditing && !textOnly;
   const notes: [string | null | undefined, boolean, string?][] = [
-    [permissionNote, false],
+    [composerPermissionNote(thread), false],
     [imageNotice, false],
     [audioNotice, false],
     [suppressThreadOpenError ? null : thread?.openError, true],
@@ -767,6 +724,7 @@ export function Composer({
     ],
     [noteMessage, noteAction, noteDetail],
     [firstSendBlocked && !stopPending ? C.stopSendingPaused : null, false],
+    [composerHistoricalRequestNote(thread, canSendNewDraft), false],
   ];
   const [openNote, showAction, openNoteDetail] = notes.find(([text]) =>
     Boolean(text),
@@ -942,6 +900,7 @@ export function Composer({
             draftKey={editingKey}
             queueEditing
             imageEnabled={imageEnabled}
+            imageInputBlocked={imageInputBlocked}
             audioEnabled={audioEnabled}
             embedContext={embedContext}
             onGoSettings={onGoSettings}
@@ -1134,24 +1093,14 @@ export function Composer({
                     ? STRINGS.repair.queuePaused
                     : STRINGS.composer.queuedTail}
           </span>
-          {thread?.queuePaused && (
+          {thread?.queuePaused && continuation && (
             <button
               type="button"
               className="btn btn-ghost"
-              disabled={
-                disabled ||
-                thread.running ||
-                thread.submitting ||
-                thread.stopping ||
-                thread.stopUnconfirmed ||
-                hasActiveCompaction(thread) ||
-                hasPendingRequests(thread) ||
-                !!thread.uncertainPrompt ||
-                thread.connectionOutcomeUnknown ||
-                thread.queued.some(queuedAttachmentsNeedReview) ||
-                Boolean(editingDraft.queueEdit)
+              disabled={disabled || !threads.canContinueQueue(thread)}
+              onClick={() =>
+                void threads.continueQueue(continuation.key, continuation)
               }
-              onClick={() => void threads.continueQueue(thread.key)}
             >
               {STRINGS.repair.continueQueue}
             </button>
@@ -1278,7 +1227,7 @@ export function Composer({
             {fileDrop.error}
           </p>
         )}
-        {contextChips}
+        {!textOnly && contextChips}
         <DocumentComposerAttachments
           key={storageKey}
           draftKey={storageKey}
@@ -1329,27 +1278,29 @@ export function Composer({
           }}
         >
           <div className="c-tools">
-            <button
-              ref={plusAnchor}
-              type="button"
-              className="icon-btn"
-              title={STRINGS.composer.addTitle}
-              aria-label={STRINGS.composer.addTitle}
-              aria-expanded={plusOpen}
-              aria-haspopup="dialog"
-              disabled={inputDisabled}
-              onClick={() => {
-                plusAnchor.current?.focus();
-                setPlusOpen((v) => !v);
-              }}
-            >
-              <PlusIcon size={20} />
-            </button>
+            {!textOnly && (
+              <button
+                ref={plusAnchor}
+                type="button"
+                className="icon-btn"
+                title={STRINGS.composer.addTitle}
+                aria-label={STRINGS.composer.addTitle}
+                aria-expanded={plusOpen}
+                aria-haspopup="dialog"
+                disabled={inputDisabled}
+                onClick={() => {
+                  plusAnchor.current?.focus();
+                  setPlusOpen((v) => !v);
+                }}
+              >
+                <PlusIcon size={20} />
+              </button>
+            )}
             {controls}
-            {!queueEditing && (
+            {!textOnly && !queueEditing && (
               <WorkspaceAccessControl thread={thread} active={active} />
             )}
-            {thread && !queueEditing && (
+            {thread && !textOnly && !queueEditing && (
               <button
                 ref={shortcutAnchor}
                 type="button"
@@ -1388,7 +1339,7 @@ export function Composer({
                 className="c-prepare"
                 onClick={prepareAction}
               >
-                {W.prepareAgent}
+                {prepareActionLabel ?? W.prepareAgent}
               </button>
             ) : (
               <button
@@ -1482,7 +1433,7 @@ export function Composer({
                 ? STRINGS.composer.hintQueue
                 : sendActionLabel
                   ? R.keyboardAction(sendActionLabel)
-                  : W.keyboardSend}
+                  : !prepareActionLabel && W.keyboardSend}
         </span>
       </div>
       {active && plusOpen && (

@@ -1,10 +1,61 @@
+import { conversationKey } from "./conversation_key";
 import { isAbsoluteFilePath } from "./file_paths";
 import { invoke } from "@tauri-apps/api/core";
 import { archiveActivity } from "./archive_activity";
 import { draftPersistence, draftQueues, hasUnsentWork } from "./drafts";
 import type { IndexRow } from "./sessions";
-import { hasActiveWork, type ThreadState } from "./session_types";
+import {
+  hasActiveTools,
+  hasActiveWork,
+  hasPendingRequests,
+  hasUnconfirmedHistoryTools,
+  type ThreadItem,
+  type ThreadState,
+} from "./session_types";
+import { hasActiveCompaction } from "./compaction_activity";
+import { settledRoundResults } from "./round_result";
 import { STRINGS } from "./strings";
+
+export function observedArchiveEnding(
+  s: ThreadState,
+  recordedEndings: WeakSet<ThreadItem>,
+): ThreadItem | undefined {
+  if (
+    s.running ||
+    s.submitting ||
+    s.stopping ||
+    s.stopUnconfirmed ||
+    s.connectionLost ||
+    s.connectionOutcomeUnknown ||
+    s.uncertainPrompt ||
+    hasActiveTools(s) ||
+    hasUnconfirmedHistoryTools(s) ||
+    hasActiveCompaction(s) ||
+    hasPendingRequests(s) ||
+    (s.permissionConfigId && s.permissionState !== "ready")
+  )
+    return;
+  const end = s.items
+    .slice()
+    .reverse()
+    .find((item) => item.kind === "settled");
+  // Only endings observed in this execution carry replyReceived. A history
+  // replay or an old index timestamp cannot manufacture a terminal receipt.
+  if (
+    !end ||
+    end.kind !== "settled" ||
+    end.replyReceived === undefined ||
+    end.status === "unknown" ||
+    recordedEndings.has(end)
+  )
+    return;
+  if (
+    end.status === "done" &&
+    !["reply", "tool"].includes(settledRoundResults(s).get(end.id) ?? "none")
+  )
+    return;
+  return end;
+}
 
 export function archiveBlockReason(
   key: string,
@@ -52,7 +103,11 @@ export async function archiveIndexRow(
         )
           throw new Error(STRINGS.repair.archiveDirectoryUnknown);
         expectedCwd = value.cwd;
-        canonicalKey = `${row.agentId}:${value.cwd}:${row.nativeSessionId}`;
+        canonicalKey = conversationKey(
+          row.agentId,
+          value.cwd,
+          row.nativeSessionId,
+        );
       } catch {
         // Failure cannot establish which live state or saved input belongs here.
         throw new Error(STRINGS.repair.archiveDirectoryUnknown);

@@ -62,6 +62,13 @@ impl Plan {
         store: &ConfigStore,
         dialect: crate::acp_client::session_config::Dialect,
     ) -> Result<Option<Self>, String> {
+        // A cold Cline load returns the ACP process's own selection. An
+        // existing Hub session can still use another model for this ID.
+        if opening.restored && dialect == crate::acp_client::session_config::Dialect::Cline {
+            return Err(
+                "无法确认此对话恢复后使用的模型。原记录已保留，可在新对话选择模型。".into(),
+            );
+        }
         let Some(record) = opening.recorded.as_ref().filter(|_| opening.restored) else {
             return Ok(None);
         };

@@ -38,11 +38,13 @@ export function ApiTestPanel({
   const start = () => {
     if (busy || disabled || !effectiveModel) return;
     setBusy(true);
+    setCancelling(false);
     setError(null);
     setResult(null);
     void scope.run(
       (requestId) => testApi({ requestId, source, model: effectiveModel }),
       (value) => {
+        setError(null);
         setResult(value);
         setBusy(false);
         setCancelling(false);
@@ -54,18 +56,13 @@ export function ApiTestPanel({
       },
     );
   };
-  const cancel = async () => {
+  const cancel = () => {
     setCancelling(true);
     setError(null);
-    try {
-      if (!(await scope.cancel())) {
-        setError(S.cancelFailed);
-        setCancelling(false);
-      }
-    } catch {
+    void scope.cancel(() => {
       setError(S.cancelFailed);
       setCancelling(false);
-    }
+    });
   };
   return (
     <section className="api-test-panel" aria-label={S.test}>
@@ -97,7 +94,7 @@ export function ApiTestPanel({
             type="button"
             className="btn btn-ghost"
             disabled={cancelling}
-            onClick={() => void cancel()}
+            onClick={cancel}
           >
             {cancelling ? S.cancelling : S.cancelTest}
           </button>

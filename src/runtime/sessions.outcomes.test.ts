@@ -4,7 +4,11 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke, Channel: class {} }));
 import { threads, type PromptBlock } from "./sessions";
 import { composerDrafts, draftPersistence, draftQueues } from "./drafts";
 import { archiveActivity } from "./archive_activity";
-import { canReleaseEmptyQueuePause } from "./queue";
+import {
+  canReleaseEmptyQueuePause,
+  captureQueueContinuation,
+  pauseQueue,
+} from "./queue";
 import type { ThreadState } from "./session_types";
 import { markRestoredQueueAttachments } from "./recovered_attachments";
 
@@ -98,6 +102,336 @@ it("pauses queued input after an empty ending and never records it as completed 
     invoke.mock.calls.filter(([command]) => command === "session_prompt"),
   ).toHaveLength(1);
   expect(archiveActivity.finish).not.toHaveBeenCalled();
+});
+
+it("keeps an edited queue paused when Continue arrives during the previous reply", async () => {
+  const s = state();
+  await threads.send(s.key, text("Running request"));
+  await threads.send(s.key, text("Queued input"));
+  const edited = text("Explicitly edited queued input");
+  threads.replaceQueued(s.key, threads.beginQueueEdit(s.key, 0), edited);
+  expect(s.running).toBe(true);
+  expect(s.queuePaused).toBe("stopped");
+
+  await threads.continueQueue(s.key);
+  const pauseWhileRunning = s.queuePaused;
+  reply(s.key);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  const sent = () =>
+    invoke.mock.calls
+      .filter(([command]) => command === "session_prompt")
+      .map(([, args]) => args.content);
+  expect.soft(pauseWhileRunning).toBe("stopped");
+  expect.soft(s.queuePaused).toBe("stopped");
+  expect.soft(s.queued).toEqual([edited]);
+  expect.soft(sent()).toEqual([text("Running request")]);
+
+  await threads.continueQueue(s.key);
+  expect(sent()).toEqual([text("Running request"), edited]);
+  expect(s.queued).toEqual([]);
+});
+
+it.each<[string, Partial<ThreadState>]>([
+  ["stopping", { stopping: true }],
+  ["reconnecting", { reconnecting: true }],
+  ["configuration error", { configError: "Configuration needs a check" }],
+  ["pending approval", { browserReadRequestId: "approval" }],
+])("does not clear the original pause during %s", async (_label, blocked) => {
+  const s = state();
+  const next = text("Queued before explicit continuation");
+  Object.assign(s, { queuePaused: "failed", queued: [next] }, blocked);
+
+  await threads.continueQueue(s.key);
+
+  expect(s.queuePaused).toBe("failed");
+  expect(s.queued).toEqual([next]);
+  expect(
+    invoke.mock.calls.some(([command]) => command === "session_prompt"),
+  ).toBe(false);
+});
+
+it("keeps the queue paused while draft storage owns the input", async () => {
+  const s = state();
+  const next = text("Keep through the storage lock");
+  s.queuePaused = "stopped";
+  s.queued = [next];
+  const unlock = draftPersistence.acquireInteractionLock();
+  try {
+    await threads.continueQueue(s.key);
+    expect(s.queuePaused).toBe("stopped");
+    expect(s.queued).toEqual([next]);
+    expect(
+      invoke.mock.calls.some(([command]) => command === "session_prompt"),
+    ).toBe(false);
+  } finally {
+    unlock();
+  }
+
+  await threads.continueQueue(s.key);
+  expect(
+    invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+  ).toHaveLength(1);
+  expect(s.queued).toEqual([]);
+});
+
+it.each(["replacement thread", "replacement queue head"])(
+  "ignores a Continue rendered for a different %s",
+  async (replacement) => {
+    const old = state();
+    const head = text("Previously rendered input");
+    old.queuePaused = "stopped";
+    old.queued = [head];
+    const expected = captureQueueContinuation(old);
+    const next = text("Replacement input");
+    let current = old;
+    if (replacement === "replacement thread") {
+      current = { ...old, queued: [next] };
+      const store = threads as unknown as { threads: Map<string, ThreadState> };
+      store.threads.set(old.key, current);
+    } else {
+      old.queued = [next];
+    }
+
+    await threads.continueQueue(old.key, expected);
+
+    expect(current.queuePaused).toBe("stopped");
+    expect(current.queued).toEqual([next]);
+    expect(
+      invoke.mock.calls.some(([command]) => command === "session_prompt"),
+    ).toBe(false);
+  },
+);
+
+it("rejects a rendered Continue after a new writer pauses the same input for the same reason", async () => {
+  const s = state();
+  const head = text("Same paused input");
+  s.queuePaused = "stopped";
+  s.queued = [head];
+  const expected = captureQueueContinuation(s);
+  pauseQueue(s, "stopped");
+
+  await threads.continueQueue(s.key, expected);
+
+  expect(s.queuePaused).toBe("stopped");
+  expect(s.queued).toEqual([head]);
+  expect(
+    invoke.mock.calls.some(([command]) => command === "session_prompt"),
+  ).toBe(false);
+});
+
+it.each(["draft lock", "new pause with the same reason"])(
+  "revokes Continue when preparation is interrupted by %s",
+  async (interruption) => {
+    const s = state();
+    const head = text("Paused input under attachment preparation");
+    s.queuePaused = "stopped";
+    s.queued = [head];
+    let finishSaving!: () => void;
+    vi.mocked(draftPersistence.flush).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSaving = resolve;
+        }),
+    );
+
+    const resume = threads.continueQueue(s.key, captureQueueContinuation(s));
+    await vi.waitFor(() => expect(finishSaving).toBeDefined());
+    expect.soft(s.queuePaused).toBe("stopped");
+    if (interruption === "draft lock") {
+      const unlock = draftPersistence.acquireInteractionLock();
+      unlock();
+    } else {
+      await threads.cancel(s.key);
+    }
+    finishSaving();
+    await resume;
+
+    expect.soft(s.queuePaused).toBe("stopped");
+    expect.soft(s.queued).toEqual([head]);
+    const prompts = () =>
+      invoke.mock.calls.filter(([command]) => command === "session_prompt");
+    expect.soft(prompts()).toHaveLength(0);
+
+    await threads.continueQueue(s.key, captureQueueContinuation(s));
+    expect(prompts()).toHaveLength(1);
+    expect(s.queued).toEqual([]);
+  },
+);
+
+it.each([
+  ["a held draft lock during preparation", true, true],
+  ["a brief draft lock during preparation", true, false],
+  ["a brief draft lock during the composer handoff", false, false],
+] as const)(
+  "keeps an established conversation's input paused after %s",
+  async (_label, preparing, held) => {
+    const s = state();
+    const next = text("New input for the established conversation");
+    const draftKey = `session:${s.key}`;
+    s.identity = "established";
+    composerDrafts.update(draftKey, () => ({
+      text: "New input for the established conversation",
+      attachments: [],
+      sendPending: true,
+    }));
+
+    const save = vi.mocked(draftPersistence.flush);
+    if (preparing) save.mockResolvedValueOnce();
+    let finishSaving!: () => void;
+    save.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSaving = resolve;
+        }),
+    );
+    const send = threads.send(s.key, next, {
+      key: draftKey,
+      value: composerDrafts.read(draftKey),
+    });
+    await vi.waitFor(() => expect(finishSaving).toBeDefined());
+
+    const unlock = draftPersistence.acquireInteractionLock();
+    try {
+      if (!held) unlock();
+      finishSaving();
+      await send;
+    } finally {
+      unlock();
+    }
+
+    const prompts = () =>
+      invoke.mock.calls.filter(([command]) => command === "session_prompt");
+    expect(prompts()).toHaveLength(0);
+    expect(s.items).toEqual([]);
+    expect(s.queuePaused).toBe("stopped");
+    expect(s.queued).toEqual([next]);
+
+    await threads.continueQueue(s.key, captureQueueContinuation(s));
+    expect(prompts().map(([, args]) => args.content)).toEqual([next]);
+    expect(s.queued).toEqual([]);
+  },
+);
+
+it("pauses only the async stop's conversation until its task ends and the user continues", async () => {
+  const stopped = state();
+  const other = state();
+  stopped.identity = other.identity = "established";
+  const target = {
+    asyncTaskId: "target",
+    name: "Controlled task",
+    taskType: "shell",
+    toolCallId: "target-tool",
+    canStop: true,
+    state: "running",
+    stopRequest: "idle",
+  };
+  const tasks = {
+    kind: "asyncTasks",
+    connectionId: stopped.connectionId,
+    sessionId: stopped.nativeSessionId,
+    supported: true,
+    overflow: false,
+    tasks: [target],
+  };
+  event(stopped.key, tasks);
+  event(other.key, {
+    ...tasks,
+    connectionId: other.connectionId,
+    sessionId: other.nativeSessionId,
+  });
+  const next = text("Wait for the original task");
+  const later = text("Another message for the same conversation");
+  const independent = text("Other conversation can still work");
+  const prompts = () =>
+    invoke.mock.calls
+      .filter(([command]) => command === "session_prompt")
+      .map(([, args]) => ({ id: args.sessionId, content: args.content }));
+  const sibling = {
+    ...target,
+    asyncTaskId: "sibling",
+    toolCallId: "sibling-tool",
+    state: "completed",
+  };
+  let replyToStop!: (receipt: unknown) => void;
+  invoke.mockImplementation(async (command: string, args) => {
+    if (command === "session_stop_task")
+      return new Promise((resolve) => {
+        replyToStop = resolve;
+      });
+    if (command === "session_prompt") {
+      offer(args);
+      return { status: "accepted" };
+    }
+    return command === "settings_get" ? null : [];
+  });
+  stopped.queued = [next];
+  const stopping = threads.stopTask(stopped.key, stopped.asyncTasks!.tasks[0]);
+  await vi.waitFor(() => expect(replyToStop).toBeDefined());
+
+  expect.soft(stopped.queuePaused).toBe("stopped");
+  event(stopped.key, { ...tasks, tasks: [target, sibling] });
+  expect.soft(threads.canContinueQueue(stopped)).toBe(false);
+  await threads.continueQueue(stopped.key);
+  expect.soft(prompts()).toEqual([]);
+  replyToStop({
+    connectionId: stopped.connectionId,
+    sessionId: stopped.nativeSessionId,
+    asyncTaskId: target.asyncTaskId,
+    status: "accepted",
+  });
+  await stopping;
+  expect(stopped.asyncTasks!.tasks[0]).toMatchObject({
+    state: "running",
+    stopRequest: "accepted",
+  });
+  event(stopped.key, { ...tasks, tasks: [target, sibling] });
+  expect(threads.canContinueQueue(stopped)).toBe(false);
+  await threads.continueQueue(stopped.key);
+  expect(prompts()).toEqual([]);
+
+  await threads.send(stopped.key, later);
+  await threads.send(other.key, independent);
+  expect
+    .soft(prompts())
+    .toEqual([{ id: other.nativeSessionId, content: independent }]);
+  expect.soft(stopped.queued).toEqual([next, later]);
+  expect.soft(other.queuePaused).toBeNull();
+  event(stopped.key, {
+    ...tasks,
+    connectionId: "old",
+    tasks: [{ ...target, state: "stopped" }],
+  });
+  expect.soft(threads.canContinueQueue(stopped)).toBe(false);
+
+  event(stopped.key, { ...tasks, tasks: [{ ...target, state: "stopped" }] });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect.soft(stopped.queuePaused).toBe("stopped");
+  expect.soft(prompts()).toHaveLength(1);
+  await threads.continueQueue(stopped.key);
+  expect(prompts().at(-1)).toEqual({
+    id: stopped.nativeSessionId,
+    content: next,
+  });
+  expect(stopped.queued).toEqual([later]);
+});
+
+it("keeps the exact prior pause when preparation fails before making an offer", async () => {
+  const s = state();
+  const head = text("Do not consume on a failed save");
+  s.queuePaused = "no_result";
+  s.queued = [head];
+  vi.mocked(draftPersistence.flush).mockRejectedValueOnce(
+    new Error("Save failed"),
+  );
+
+  await threads.continueQueue(s.key, captureQueueContinuation(s));
+
+  expect(s.queuePaused).toBe("no_result");
+  expect(s.queued).toEqual([head]);
+  expect(
+    invoke.mock.calls.some(([command]) => command === "session_prompt"),
+  ).toBe(false);
 });
 
 it("admits only an explicit new message after a confirmed failure with an empty queue", async () => {
@@ -482,4 +816,107 @@ it("keeps a manual restore unchanged when refreshing its activity cannot be save
   expect(
     invoke.mock.calls.some(([command]) => command === "session_meta_archive"),
   ).toBe(false);
+});
+
+it("pauses only the async stop's conversation until its task ends and the user continues", async () => {
+  const stopped = state();
+  const other = state();
+  stopped.identity = other.identity = "established";
+  const target = {
+    asyncTaskId: "target",
+    name: "Controlled task",
+    taskType: "shell",
+    toolCallId: "target-tool",
+    canStop: true,
+    state: "running",
+    stopRequest: "idle",
+  };
+  const tasks = {
+    kind: "asyncTasks",
+    connectionId: stopped.connectionId,
+    sessionId: stopped.nativeSessionId,
+    supported: true,
+    overflow: false,
+    tasks: [target],
+  };
+  event(stopped.key, tasks);
+  event(other.key, {
+    ...tasks,
+    connectionId: other.connectionId,
+    sessionId: other.nativeSessionId,
+  });
+  const next = text("Wait for the original task");
+  const later = text("Another message for the same conversation");
+  const independent = text("Other conversation can still work");
+  const prompts = () =>
+    invoke.mock.calls
+      .filter(([command]) => command === "session_prompt")
+      .map(([, args]) => ({ id: args.sessionId, content: args.content }));
+  const sibling = {
+    ...target,
+    asyncTaskId: "sibling",
+    toolCallId: "sibling-tool",
+    state: "completed",
+  };
+  let replyToStop!: (receipt: unknown) => void;
+  invoke.mockImplementation(async (command: string, args) => {
+    if (command === "session_stop_task")
+      return new Promise((resolve) => {
+        replyToStop = resolve;
+      });
+    if (command === "session_prompt") {
+      offer(args);
+      return { status: "accepted" };
+    }
+    return command === "settings_get" ? null : [];
+  });
+  stopped.queued = [next];
+  const stopping = threads.stopTask(stopped.key, stopped.asyncTasks!.tasks[0]);
+  await vi.waitFor(() => expect(replyToStop).toBeDefined());
+
+  expect.soft(stopped.queuePaused).toBe("stopped");
+  event(stopped.key, { ...tasks, tasks: [target, sibling] });
+  expect.soft(threads.canContinueQueue(stopped)).toBe(false);
+  await threads.continueQueue(stopped.key);
+  expect.soft(prompts()).toEqual([]);
+  replyToStop({
+    connectionId: stopped.connectionId,
+    sessionId: stopped.nativeSessionId,
+    asyncTaskId: target.asyncTaskId,
+    status: "accepted",
+  });
+  await stopping;
+  expect(stopped.asyncTasks!.tasks[0]).toMatchObject({
+    state: "running",
+    stopRequest: "accepted",
+  });
+  event(stopped.key, { ...tasks, tasks: [target, sibling] });
+  expect(threads.canContinueQueue(stopped)).toBe(false);
+  await threads.continueQueue(stopped.key);
+  expect(prompts()).toEqual([]);
+
+  await threads.send(stopped.key, later);
+  await threads.send(other.key, independent);
+  expect
+    .soft(prompts())
+    .toEqual([{ id: other.nativeSessionId, content: independent }]);
+  expect.soft(stopped.queued).toEqual([next, later]);
+  expect.soft(other.queuePaused).toBeNull();
+  event(stopped.key, {
+    ...tasks,
+    connectionId: "old",
+    tasks: [{ ...target, state: "stopped" }],
+  });
+  expect.soft(threads.canContinueQueue(stopped)).toBe(false);
+
+  event(stopped.key, { ...tasks, tasks: [{ ...target, state: "stopped" }] });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect.soft(stopped.queuePaused).toBe("stopped");
+  expect.soft(prompts()).toHaveLength(1);
+  await threads.continueQueue(stopped.key);
+  expect(prompts().at(-1)).toEqual({
+    id: stopped.nativeSessionId,
+    content: next,
+  });
+  expect(stopped.queued).toEqual([later]);
 });

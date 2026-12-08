@@ -16,10 +16,12 @@ const SESSION: &str = "restore-proof";
 const PEER: &str = r#"
 import sys,json,os,copy
 path=sys.argv[1];root=os.path.dirname(path)
+cline=os.path.exists(os.path.join(root,'cline-fixture'))
 if os.path.exists(path):
  with open(path) as f: calls=json.load(f)
 else: calls=[]
 restoring=False
+active_model=None
 options=[
  {'id':'model','name':'Model','category':'model','type':'select','currentValue':'m1','options':[{'value':v,'name':v} for v in ['m1','m2']]},
  {'id':'reasoning_effort','name':'Thinking','category':'thought_level','type':'select','currentValue':'low','options':[{'value':v,'name':v} for v in ['low','high']]}]
@@ -36,12 +38,19 @@ for line in sys.stdin:
  if method=='session/load': restoring=True
  calls.append({'method':method,'restoring':restoring,'params':p});save()
  result={};prefix=[];suffix=[]
- if method=='initialize': result={'protocolVersion':1,'agentCapabilities':{'loadSession':True},'authMethods':[],'_meta':{'jetbrains':{'air':{'version':1,'capabilities':['asyncTasks']}}}}
+ if method=='initialize':
+  result={'protocolVersion':1,'agentCapabilities':{'loadSession':True},'authMethods':[],'_meta':{'jetbrains':{'air':{'version':1,'capabilities':['asyncTasks']}}}}
+  if cline: result['agentInfo']={'name':'cline','title':'Cline CLI','version':'3.0.74'}
  elif method in ('session/new','session/load'):
   if method=='session/load':
    if p['sessionId']!='restore-proof': raise ValueError('wrong native session')
    options[0]['currentValue']='m1';options[1]['currentValue']='low'
+   if cline:
+    active_model='m2' if os.path.exists(os.path.join(root,'cline-resident')) else 'm1'
+    calls[-1]['effectiveModel']=active_model;save()
    prefix=[update()];suffix=[update()]
+   if cline:
+    prefix.append({'method':'session/update','params':{'sessionId':'restore-proof','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'owned prior reply'}}}})
    if os.path.exists(os.path.join(root,'fault')):
     with open(os.path.join(root,'fault')) as f: mode=f.read()
     if mode=='flow-load-prefix':
@@ -79,6 +88,9 @@ for line in sys.stdin:
    prefix=[update()];result={'configOptions':copy.deepcopy(options)}
  elif method=='session/prompt': result={'stopReason':'end_turn'}
  elif method=='session/cancel': continue
+ if method=='session/prompt' and cline:
+  if active_model is None: active_model=options[0]['currentValue']
+  calls[-1]['effectiveModel']=active_model;save()
  if 'id' in m: send_batch(prefix+[{'id':m['id'],'result':result}]+suffix)
 "#;
 
@@ -97,16 +109,24 @@ impl Drop for Fixture {
     }
 }
 impl Fixture {
-    async fn established() -> Self {
+    fn new(cline: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().canonicalize().unwrap();
         std::fs::write(cwd.join("peer.py"), PEER).unwrap();
+        if cline {
+            std::fs::write(cwd.join("cline-fixture"), "").unwrap();
+        }
         let store = MetaStore::open(&cwd.join("meta.db")).unwrap();
         let manager = Arc::new(AcpManager::new(cwd.join("logs"), cwd.clone()));
         let row = AgentRow {
-            id: "configuration-restore-fixture".into(),
+            id: if cline {
+                "registry:cline"
+            } else {
+                "configuration-restore-fixture"
+            }
+            .into(),
             name: "Fixture".into(),
-            source: "custom".into(),
+            source: if cline { "registry" } else { "custom" }.into(),
             command: crate::platform_tests::python(),
             args: vec![
                 "-u".into(),
@@ -123,7 +143,7 @@ impl Fixture {
         let events = Arc::new(Mutex::new(Vec::new()));
         let captured = events.clone();
         let sink: SessionSink = Arc::new(move |event| captured.lock().unwrap().push(event));
-        let fixture = Self {
+        Self {
             manager,
             store,
             row,
@@ -131,7 +151,10 @@ impl Fixture {
             events,
             sink,
             _dir: dir,
-        };
+        }
+    }
+    async fn start(&self) {
+        let fixture = self;
         let opened = fixture
             .manager
             .open_session(
@@ -145,6 +168,10 @@ impl Fixture {
             .await
             .unwrap();
         assert_eq!(opened.session_id, SESSION);
+    }
+    async fn established() -> Self {
+        let fixture = Self::new(false);
+        fixture.start().await;
         let blocks = serde_json::from_value(json!([{"type":"text","text":"fixture"}])).unwrap();
         fixture
             .manager
@@ -261,7 +288,94 @@ impl Fixture {
             )
             .await
     }
+
+    async fn set_model(&self, model: &str) -> Result<Value, String> {
+        self.manager
+            .session_set_config(&self.row.id, &self.cwd, SESSION, "model", json!(model))
+            .await
+    }
+
+    async fn offer_prompt(&self) -> Result<(), String> {
+        self.manager
+            .session_prompt(
+                &self.row.id,
+                &self.cwd,
+                SESSION,
+                serde_json::from_value(json!([{"type":"text","text":"test prompt"}])).unwrap(),
+            )
+            .await
+    }
 }
+
+#[tokio::test]
+async fn cline_cold_load_keeps_history_readable_without_reapplying_or_dispatching() {
+    for model in ["m1", "m2"] {
+        let fixture = Fixture::new(true);
+        fixture.start().await;
+        if model == "m2" {
+            fixture.set_model(model).await.unwrap();
+        }
+        fixture.offer_prompt().await.unwrap();
+        fixture.wait_event("turnEnd").await;
+        let record = fixture.record();
+        if model == "m1" {
+            std::fs::write(fixture.cwd.join("cline-resident"), "").unwrap();
+        }
+
+        let opened = fixture.cold().await.unwrap();
+        assert_eq!(opened.session_id, SESSION);
+        assert!(fixture.events.lock().unwrap().iter().any(|event| {
+            event.pointer("/update/content/text") == Some(&json!("owned prior reply"))
+        }));
+        assert_eq!(
+            opened.config_check.status, "blocked",
+            "saved model: {model}"
+        );
+        assert!(fixture.set_model(model).await.is_err());
+        assert!(fixture.offer_prompt().await.is_err());
+        assert_eq!(fixture.record(), record);
+        assert!(fixture.restore_sets().is_empty());
+        fixture.assert_identity_and_no_prompt();
+        assert!(
+            fixture.calls().iter().any(|call| {
+                call["method"] == "session/load" && call["effectiveModel"] != model
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn cline_running_rejects_model_change_but_keeps_original_model_sendable() {
+    let fixture = Fixture::new(true);
+    fixture.start().await;
+    fixture.set_model("m2").await.unwrap();
+    fixture.offer_prompt().await.unwrap();
+    fixture.wait_event("turnEnd").await;
+
+    let record = fixture.record();
+    assert!(fixture.set_model("m1").await.is_err());
+    assert_eq!(fixture.record(), record);
+    fixture.events.lock().unwrap().clear();
+    fixture.offer_prompt().await.unwrap();
+    fixture.wait_event("turnEnd").await;
+    let calls = fixture.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call["method"] == "session/set_config_option")
+            .count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call["method"] == "session/prompt")
+            .map(|call| call["effectiveModel"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["m2", "m2"]
+    );
+}
+
 fn assert_choices(snapshot: &Value, model: &str, effort: &str) {
     let choices = snapshot["choices"].as_array().unwrap();
     assert_eq!(choices.len(), 2);

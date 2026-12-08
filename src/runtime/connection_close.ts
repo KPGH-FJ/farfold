@@ -7,6 +7,22 @@ export type ConnectionCloseReason =
   | "startup_failed"
   | "unexpected";
 
+/** Only receive and preserve facts from the original channel while a typed
+ * process exit drains its tail. Outbound actions still see connectionLost. */
+export function canReceiveConnectionTail(thread: {
+  connectionLost: boolean;
+  connectionId?: string;
+  drainingProcessExitConnectionId?: string;
+}): boolean {
+  return (
+    !thread.connectionLost ||
+    Boolean(
+      thread.connectionId &&
+      thread.drainingProcessExitConnectionId === thread.connectionId,
+    )
+  );
+}
+
 export function connectionCloseReason(value: unknown): ConnectionCloseReason {
   switch (value) {
     case "idle":
