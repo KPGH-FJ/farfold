@@ -18,7 +18,7 @@ mod managed_check;
 pub(super) mod origin;
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
 mod status;
-#[cfg(all(target_os = "macos", any(target_arch = "aarch64", test)))]
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
 mod text_policy;
 
 pub(crate) fn can_check_installation(
