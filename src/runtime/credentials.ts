@@ -92,8 +92,11 @@ export async function saveCredential(
   window.dispatchEvent(new Event(changeEvent));
   return result;
 }
-export async function deleteCredential(id: string): Promise<void> {
-  await invoke("credential_delete", { id });
+export async function deleteCredential(
+  id: string,
+  expected: ExpectedService,
+): Promise<void> {
+  await invoke("credential_delete", { id, expected });
   window.dispatchEvent(new Event(changeEvent));
 }
 

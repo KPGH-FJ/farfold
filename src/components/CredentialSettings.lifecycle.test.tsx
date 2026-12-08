@@ -665,7 +665,11 @@ it.each([false, true])(
     expect(button(dialog, S.delete).props.disabled).toBe(false);
     click(button(dialog, S.delete));
     await settle();
-    expect(h.remove).toHaveBeenCalledExactlyOnceWith(loginKey.id);
+    expect(h.remove).toHaveBeenCalledExactlyOnceWith(loginKey.id, {
+      revision: loginKey.revision,
+      label: loginKey.label,
+      provider: loginKey.provider,
+    });
     expect(records(rootView())).toHaveLength(0);
     expect(h.save).not.toHaveBeenCalled();
     expect(h.fetchModels).not.toHaveBeenCalled();
@@ -721,7 +725,11 @@ it("keeps the query and clear exit after deleting its only match from three reco
   const dialog = child("delete-dialog", byComponent(rootView(), "Dialog"));
   click(button(dialog, S.delete));
   await settle();
-  expect(h.remove).toHaveBeenCalledExactlyOnceWith("beta");
+  expect(h.remove).toHaveBeenCalledExactlyOnceWith("beta", {
+    revision: saved.revision,
+    label: "Beta service",
+    provider: "OwnProvider",
+  });
   expect(searchInput(rootView()).props.value).toBe("BetaModel");
   expect(records(rootView())).toHaveLength(0);
   click(button(rootView(), "清除搜索"));
@@ -736,6 +744,56 @@ it("keeps saved configuration search when temporarily hidden", async () => {
   ).toBe(true);
   expect(searchInput(rootView()).props.value).toBe("GammaModel");
   expect(records(rootView())).toHaveLength(1);
+});
+
+it("keeps a replacement key safe when an earlier delete dialog is still open", async () => {
+  h.items = [saved];
+  rootView();
+  flush();
+  await settle();
+  click(button(rootView(), S.delete));
+  rootView();
+  flush();
+  await settle();
+  const replacement = {
+    ...saved,
+    revision: "r2",
+    label: "Replacement service",
+  };
+  h.items = [replacement];
+  h.remove.mockImplementation(async (_id, expected) => {
+    if (expected && expected.revision !== replacement.revision) {
+      throw new Error("CREDENTIAL_DELETE_CHANGED");
+    }
+    h.items = [];
+  });
+  const dialog = () =>
+    child("delete-dialog", byComponent(rootView(), "Dialog"));
+  click(button(dialog(), S.delete));
+  await settle();
+  expect(h.items).toEqual([replacement]);
+  expect(h.remove).toHaveBeenCalledExactlyOnceWith(saved.id, {
+    revision: saved.revision,
+    label: saved.label,
+    provider: saved.provider,
+  });
+  expect(button(dialog(), S.delete).props.disabled).toBe(true);
+  expect(dialog().some((n) => n.props.children === S.deleteChanged)).toBe(true);
+  click(button(dialog(), S.cancel));
+  click(button(rootView(), S.delete));
+  const current = dialog();
+  expect(current.some((n) => n.props.children === replacement.label)).toBe(
+    true,
+  );
+  expect(button(current, S.delete).props.disabled).toBe(false);
+  click(button(current, S.delete));
+  await settle();
+  expect(h.remove).toHaveBeenLastCalledWith(saved.id, {
+    revision: replacement.revision,
+    label: replacement.label,
+    provider: replacement.provider,
+  });
+  expect(h.items).toEqual([]);
 });
 
 it("shows affected saved conversations, including archived ones, before deletion and keeps cancel non-destructive", async () => {
