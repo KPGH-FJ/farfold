@@ -56,6 +56,9 @@ export const IMPORT_STRINGS = {
   newChat: "新开对话",
   preview: "正文预览",
   empty: "没有找到对话",
+  emptyPages: "已加载的页面中没有对话",
+  noMatchesInPages: "已加载的对话中没有匹配项",
+  moreHistoryHint: "还有后续页面，可以点「加载更多」继续查找。",
   noMatches: "当前搜索没有匹配的对话。",
   clearQuery: "清除搜索",
   unsupported: "这个 Agent 没有提供对话列表。已加入的对话仍可从列表打开。",
@@ -112,3 +115,20 @@ export const IMPORT_STRINGS = {
     "处理期间可以关闭窗口；再次打开会继续显示同一次操作，不会重复加入。",
   cleanupFailed: "预览尚未关闭，请重试关闭后再进行下一步。",
 } as const;
+
+export function historyEmptyMessage(
+  unsupported: boolean,
+  filtered: boolean,
+  hasMore: boolean,
+) {
+  const s = IMPORT_STRINGS;
+  if (unsupported) return { title: s.unsupportedTitle, hint: s.unsupported };
+  if (hasMore)
+    return {
+      title: filtered ? s.noMatchesInPages : s.emptyPages,
+      hint: s.moreHistoryHint,
+    };
+  return filtered
+    ? { title: s.noMatches, hint: s.queryHint }
+    : { title: s.empty, hint: s.emptyHint };
+}
