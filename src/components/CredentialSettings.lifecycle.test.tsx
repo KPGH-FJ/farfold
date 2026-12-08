@@ -1113,19 +1113,7 @@ it("reads an added login key while the library is hidden and preserves its open 
   click(button(rootView(), S.add));
   input(labelInput(editorView()), "Unsent service");
   rootView(false);
-  h.items = [
-    ...h.items,
-    {
-      ...saved,
-      id: "login-key",
-      label: "Saved login key",
-      purpose: "authentication",
-      endpoint: "",
-      apiType: "",
-      models: [],
-      complete: false,
-    },
-  ];
+  h.items = [...h.items, loginKey];
   window.dispatchEvent(new Event("credentials-changed"));
   await settle();
 
@@ -1133,10 +1121,7 @@ it("reads an added login key while the library is hidden and preserves its open 
   expect(searchInput(rootView()).props.value).toBe("GammaModel");
   expect(records(rootView())).toHaveLength(1);
   input(searchInput(rootView()), "");
-  const newKey = rootView().find(
-    (node) => node.type === "h3" && node.props.children === "Saved login key",
-  );
-  expect(newKey).toBeDefined();
+  expect(records(rootView()).map((node) => node.key)).toContain(loginKey.id);
   expect(h.save).not.toHaveBeenCalled();
   expect(h.test).not.toHaveBeenCalled();
 });
