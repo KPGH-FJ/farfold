@@ -332,7 +332,9 @@ pub(crate) fn begin_scoped(
 }
 #[tauri::command]
 pub fn agent_install_cancel(agent_id: String) -> Result<(), String> {
-    if let Some(job) = jobs().lock().map_err(|_| "无法取消安装")?.get(&agent_id) {
+    if let Some(job) = jobs().lock().map_err(|_| "无法取消安装")?.get(&agent_id)
+        && job.request_id.is_none()
+    {
         cancel_job(job)?;
     }
     Ok(())
@@ -469,6 +471,26 @@ mod tests {
         );
         drop(lease);
         assert!(begin("fixture", Channel::new(|_| Ok(()))).is_ok());
+    }
+
+    #[test]
+    fn program_cancel_leaves_an_independent_dependency_job_with_its_owner() {
+        let id = "program-cancel-during-dependency";
+        let program = begin(id, Channel::new(|_| Ok(()))).unwrap();
+        program.job.commit(|| Ok(())).unwrap();
+        drop(program);
+
+        let dependency =
+            begin_scoped(id, Channel::new(|_| Ok(())), Some("dependency".into())).unwrap();
+        agent_install_cancel(id.into()).unwrap();
+        assert!(dependency.job.check().is_ok());
+        cancel_matching(id, "dependency").unwrap();
+        assert!(dependency.job.check().is_err());
+        drop(dependency);
+
+        let next_program = begin(id, Channel::new(|_| Ok(()))).unwrap();
+        agent_install_cancel(id.into()).unwrap();
+        assert!(next_program.job.check().is_err());
     }
 
     #[test]

@@ -119,7 +119,10 @@ export function ProgramManager({
 }) {
   const S = STRINGS.access;
   const { items, refresh } = inventory;
-  const [busy, setBusy] = useState<"check" | "remove" | "connect" | null>(null);
+  const [busy, setBusy] = useState<
+    "check" | "sdk" | "remove" | "connect" | null
+  >(null);
+  const checking = busy === "check" || busy === "sdk";
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [sdkCheck, setSdkCheck] = useState<{
@@ -133,7 +136,7 @@ export function ProgramManager({
   // only in-flight operations, inventory state and explicit blockers lock.
   const locked = operationBusy || inventory.loading || !!inventory.error;
   const act = async (
-    kind: "check" | "remove" | "connect",
+    kind: "check" | "sdk" | "remove" | "connect",
     fn: () => Promise<unknown>,
   ) => {
     if (
@@ -332,7 +335,7 @@ export function ProgramManager({
               className="btn btn-ghost"
               disabled={locked}
               onClick={() => {
-                void act("check", async () => {
+                void act("sdk", async () => {
                   setSdkCheck(null);
                   const report = await invoke<SdkProgramReport>(
                     "agent_sdk_program_check",
@@ -350,7 +353,7 @@ export function ProgramManager({
               className="btn btn-ghost"
               disabled={locked}
               onClick={() => {
-                void act("check", () =>
+                void act("sdk", () =>
                   threads.changeDraftRoute(card.id, () =>
                     invoke<boolean | null>("agent_sdk_conversation_select", {
                       agentId: card.id,
@@ -421,26 +424,28 @@ export function ProgramManager({
         </div>
       )}
       {(busy === "connect" ||
-        busy === "check" ||
+        checking ||
         agents.busy[card.id] === "install") && (
         <p role="status">
           {busy === "connect"
             ? STRINGS.agents.connecting
-            : busy === "check"
+            : checking
               ? S.checking
               : installProgressLabel(
                   progress,
                   STRINGS.install.stages[progress?.stage ?? "prepare"] ??
                     STRINGS.common.loading,
                 )}
-          {busy !== "connect" && (
-            <button
-              className="btn btn-text"
-              onClick={() => void agents.cancelInstall(card.id)}
-            >
-              {S.cancelOperation}
-            </button>
-          )}
+          {busy !== "connect" &&
+            busy !== "sdk" &&
+            agents.busy[card.id] === "install" && (
+              <button
+                className="btn btn-text"
+                onClick={() => void agents.cancelInstall(card.id)}
+              >
+                {S.cancelOperation}
+              </button>
+            )}
         </p>
       )}
       {inventory.loading && (
