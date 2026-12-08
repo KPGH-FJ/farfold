@@ -9,7 +9,10 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: ipc.invoke,
 }));
 
-async function openDraft(existingTitle = false) {
+async function openDraft(
+  existingTitle = false,
+  admission: "accepted" | "unknown" | "lost" = "accepted",
+) {
   const { emitOpeningHeader } = await import("./session_open_test_fixture");
   const { threads } = await import("./sessions");
   const { draftPersistence } = await import("./drafts");
@@ -44,7 +47,9 @@ async function openDraft(existingTitle = false) {
     }
     if (command === "session_prompt") {
       args.admissionChannel.onmessage({ receiptId: 71, phase: "offered" });
-      return { status: "accepted" };
+      if (admission === "lost")
+        throw new Error("controlled admission reply lost");
+      return { status: admission };
     }
     if (command === "session_touch") {
       if (writeFails) throw new Error("controlled index write failure");
@@ -72,7 +77,7 @@ async function openDraft(existingTitle = false) {
     list: (value: ListedRow) => {
       row = value;
     },
-    finish: () => {
+    finish: (receiptId = 71) => {
       wire.channel.onmessage({
         update: {
           sessionUpdate: "agent_message_chunk",
@@ -81,7 +86,7 @@ async function openDraft(existingTitle = false) {
       });
       wire.channel.onmessage({
         kind: "turnEnd",
-        promptReceiptId: 71,
+        promptReceiptId: receiptId,
         stopReason: "end_turn",
       });
     },
@@ -172,3 +177,40 @@ it("keeps an accepted conversation protected when its own listed configuration c
     ipc.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
   ).toHaveLength(1);
 });
+
+it.each(["unknown", "lost"] as const)(
+  "indexes a first message only after its own ending arrives following a %s admission reply",
+  async (outcome) => {
+    const h = await openDraft(false, outcome);
+    const { thread, threads, acceptedSessionIndex: saved } = h;
+    const first = [
+      { type: "text" as const, text: "An independently ended first message" },
+    ];
+    expect(await threads.send(thread.key, first)).toEqual({
+      status: "unknown",
+    });
+    expect(thread.uncertainPrompt).toBe(first);
+    h.finish(72);
+    expect(saved.hasPending()).toBe(false);
+    expect(thread.uncertainPrompt).toBe(first);
+    expect(
+      ipc.invoke.mock.calls.filter(([cmd]) => cmd === "session_touch"),
+    ).toHaveLength(0);
+    h.finish();
+    expect(thread.uncertainPrompt).toBeNull();
+    expect(thread.queued).toEqual([]);
+    await vi.waitFor(() => expect(saved.failed(thread.key)).toBe(true));
+    h.restoreWrites();
+    await saved.retry(thread.key);
+    await vi.waitFor(() =>
+      expect(threads.getSnapshot().index[0]).toMatchObject({
+        id: thread.key,
+        nativeSessionId: thread.nativeSessionId,
+        title: first[0].text,
+      }),
+    );
+    expect(
+      ipc.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+    ).toHaveLength(1);
+  },
+);

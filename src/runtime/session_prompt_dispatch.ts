@@ -119,7 +119,10 @@ export async function drainPrompt(
     if (interactionInterrupted() && !s.queuePaused) pauseQueue(s, "stopped");
     return { status: "rejected", reason: "unavailable" };
   };
+  let admitted = false;
   const admit = () => {
+    if (admitted) return;
+    admitted = true;
     if (s.promptSubmission === submission) removeQueued(s, blocks);
     if (s.uncertainPrompt === blocks) s.uncertainPrompt = null;
     s.identity = "established";
@@ -180,6 +183,8 @@ export async function drainPrompt(
       },
       () => {
         submission.deliveryConfirmed = true;
+        // A matching ending can follow an already-returned, unknown admission.
+        if (s.promptSubmission !== submission) admit();
       },
     );
     hooks.owners.set(s, owner);
