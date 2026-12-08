@@ -334,6 +334,91 @@ it("waits for another explicit recheck after a manual check returns pending", as
   expect(h.checkRevision).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  ["automatic first", "missing", "pending"],
+  ["manual first", "redirected", "busy"],
+] as const)(
+  "withdraws inline text after identity loss during a concurrent manual refresh (%s)",
+  async (order, loss, wait) => {
+    vi.useFakeTimers();
+    await ready();
+    const automatic = deferred<unknown>();
+    const manual = deferred<unknown>();
+    h.checkRevision
+      .mockReturnValueOnce(automatic.promise)
+      .mockReturnValueOnce(manual.promise);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(receipt, "hint");
+
+    click(S.refresh);
+    expect(h.checkRevision).toHaveBeenNthCalledWith(2, receipt, "content");
+    const loading = render().html;
+    expect(loading).toContain(S.loading);
+    expect(loading).not.toContain("Real disk content");
+    expect(button(S.open)).toBeUndefined();
+    expect(button(T.save)).toBeUndefined();
+
+    if (order === "automatic first") {
+      automatic.reject({ code: loss });
+      await vi.advanceTimersByTimeAsync(0);
+      render();
+      manual.reject({ code: wait });
+    } else {
+      manual.reject({ code: wait });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(render().html).toContain(S.revisionNotices[wait]);
+      automatic.reject({ code: loss });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const result = render().html;
+    expect(result).not.toContain("Real disk content");
+    expect(result).toContain(S.withdrawn[loss]);
+    expect(button(S.open)).toBeUndefined();
+    expect(button(T.save)).toBeUndefined();
+    expect(button(S.feedback)).toBeUndefined();
+  },
+);
+
+it.each(["automatic first", "manual first"])(
+  "shows a freshly verified inline version after the old receipt loses access (%s)",
+  async (order) => {
+    vi.useFakeTimers();
+    await ready();
+    const automatic = deferred<unknown>();
+    const manual = deferred<unknown>();
+    const next = { ...receipt, version: "fresh-v2", sha256: "fresh-sha2" };
+    h.checkRevision
+      .mockReturnValueOnce(automatic.promise)
+      .mockReturnValueOnce(manual.promise);
+    h.readText.mockResolvedValueOnce({
+      file: { ...next },
+      text: "Fresh disk content",
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    click(S.refresh);
+    expect(render().html).not.toContain("Real disk content");
+
+    if (order === "automatic first") {
+      automatic.reject({ code: "missing" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(render().html).not.toContain("Real disk content");
+      manual.resolve({ kind: "verified", file: next });
+    } else {
+      manual.resolve({ kind: "verified", file: next });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(render().html).toContain("Fresh disk content");
+      automatic.reject({ code: "missing" });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const result = render().html;
+    expect(h.readText).toHaveBeenLastCalledWith(next);
+    expect(result).toContain("Fresh disk content");
+    expect(result).not.toContain(S.withdrawn.missing);
+    expect(result).not.toContain("Real disk content");
+    expect(button(S.open)).toBeDefined();
+  },
+);
+
 it.each(["manual", "automatic", "pagination", "busy pagination"])(
   "preserves the verified scope of large-file text after %s failure",
   async (route) => {

@@ -145,6 +145,12 @@ type Operation = {
   fileAction?: { file: VerifiedFile; revoked: boolean };
 };
 
+function awaitingTextReceipt(view: View) {
+  return view.phase === "loading" || view.phase === "paused"
+    ? view.withdrawnFile
+    : undefined;
+}
+
 function extension(name: string) {
   return name.toLowerCase().split(".").pop() ?? "";
 }
@@ -1083,9 +1089,11 @@ export function OpenedFileView({
     },
     apply: applyTarget,
   });
+  const waitingTextReceipt = awaitingTextReceipt(shown);
   const revisionNotice = useFileRevisionMonitor({
     identity,
-    file: file && !isHtml(file) ? file : undefined,
+    // An already-started check can still revoke this receipt during rereading.
+    file: file && !isHtml(file) ? file : waitingTextReceipt,
     active:
       active &&
       shown.phase === "ready" &&
@@ -1099,7 +1107,7 @@ export function OpenedFileView({
         !isOfficePreview(file) ||
         (officeStatus?.file === file && officeStatus.state === "ready")),
     blocked:
-      Boolean(shown.pending) ||
+      Boolean(waitingTextReceipt || shown.pending) ||
       Boolean(shown.textCheckPaused) ||
       Boolean(officeRefreshing() || officeRefreshUncertain()) ||
       Boolean(workbookRecovery) ||
@@ -1108,11 +1116,13 @@ export function OpenedFileView({
     onFailure: (target, code) => {
       const notice = withdrawnNotice(code);
       const current = latestView.current;
+      const ownsShownText =
+        current.file === target.file &&
+        (current.text !== undefined || Boolean(current.block));
       if (
         !notice ||
         current.identity !== target.identity ||
-        current.file !== target.file ||
-        (current.text === undefined && !current.block)
+        (!ownsShownText && awaitingTextReceipt(current) !== target.file)
       )
         return false;
       withdrawText(current, notice);
