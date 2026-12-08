@@ -40,6 +40,7 @@ import { retainReportedDetails } from "./reported_details";
 import { historyForkHint } from "./history_fork_point";
 import { selectablePermissionOption } from "./permission_options";
 import type {
+  Attachment,
   ConfigChoice,
   ConfigOptionView,
   ImageInputBlock,
@@ -112,11 +113,64 @@ export function freshThreadState(
 let itemSeq = 0;
 export const nextItemId = () => `it-${++itemSeq}`;
 
-// Classification stays with the existing rendered item, never in history or a log.
+// Classification stays with the existing rendered item.
 const draftAnnouncements = new WeakSet<ThreadItem>();
+const observedMessages = new WeakSet<ThreadItem>();
+type UserItem = Extract<ThreadItem, { kind: "user" }>;
+type UserEcho = {
+  messageId: string | undefined;
+  textLength: number;
+  attachmentCount: number | null;
+};
+const userEchoes = new WeakMap<UserItem, UserEcho>();
 
 export function isDraftAnnouncement(item: ThreadItem): boolean {
   return draftAnnouncements.has(item);
+}
+
+export function wasObservedMessage(item: ThreadItem): boolean {
+  return observedMessages.has(item);
+}
+
+export function retainObservedMessage(
+  source: ThreadItem,
+  item: ThreadItem,
+): void {
+  if (wasObservedMessage(source)) observedMessages.add(item);
+}
+
+function observeUserEcho(
+  item: UserItem,
+  messageId: string | undefined,
+  part: string | Attachment,
+): void {
+  if (wasObservedMessage(item)) return;
+  let echo = userEchoes.get(item);
+  if (!echo || echo.messageId !== messageId) {
+    echo = { messageId, textLength: 0, attachmentCount: 0 };
+    userEchoes.set(item, echo);
+  }
+  if (typeof part === "string") {
+    if (echo.textLength < item.text.length) {
+      if (item.text.startsWith(part, echo.textLength))
+        echo.textLength += part.length;
+      else echo.textLength = item.text.startsWith(part) ? part.length : 0;
+    }
+  } else if (echo.attachmentCount !== null) {
+    // A different order does not confirm the attachments in this rendered row.
+    const expected = item.attachments[echo.attachmentCount];
+    if (expected)
+      echo.attachmentCount = sameOfficialAttachment(expected, part)
+        ? echo.attachmentCount + 1
+        : null;
+  }
+  if (
+    echo.textLength === item.text.length &&
+    echo.attachmentCount === item.attachments.length
+  ) {
+    observedMessages.add(item);
+    userEchoes.delete(item);
+  }
 }
 
 function isPrePromptText(
@@ -257,13 +311,16 @@ export function applyHistoricalReplyStopped(
   return true;
 }
 
+type MessageSource = "announcement" | "observed";
+
 function appendStreamText(
   s: ThreadState,
   kind: "user" | "agent" | "thought",
   content: unknown,
   declaredMessageId?: unknown,
-  announcement = false,
+  source?: MessageSource,
 ): void {
+  const observed = source === "observed";
   const messageId =
     typeof declaredMessageId === "string" ? declaredMessageId : undefined;
   const tail = streamTailItem(s.items);
@@ -281,6 +338,7 @@ function appendStreamText(
   const sameMessage =
     tail?.kind === kind &&
     (messageId === undefined || tail.messageId === messageId) &&
+    (kind === "thought" || wasObservedMessage(tail) === observed) &&
     (tail.streaming || (messageId !== undefined && !optimisticEcho));
   const text = textOf(content, kind === "user");
   if (text === null) {
@@ -300,26 +358,25 @@ function appendStreamText(
         tail.streaming = true;
         return;
       }
-      if (
-        last?.kind === kind &&
-        (last.kind === "user" || last.kind === "agent")
-      ) {
+      if (kind === "user" && last?.kind === "user") {
         // Exact echoed attachments can refer to our already-visible optimistic
         // message. Never infer identity from a filename or media type alone.
         const duplicate =
           !last.streaming &&
-          kind === "user" &&
           (messageId === undefined || optimisticEcho) &&
+          (wasObservedMessage(last) === observed || optimisticEcho) &&
           last.attachments?.some((existing) =>
             sameOfficialAttachment(existing, attachment),
           );
         if (duplicate) {
           if (messageId !== undefined) last.messageId = messageId;
+          if (observed && optimisticEcho)
+            observeUserEcho(last, messageId, attachment);
           return;
         }
       }
       sealStreams(s);
-      s.items.push({
+      const item: ThreadItem = {
         kind,
         id: nextItemId(),
         ...(messageId === undefined ? {} : { messageId }),
@@ -334,14 +391,16 @@ function appendStreamText(
           : {}),
         streaming: true,
         time: Date.now(),
-      });
+      };
+      s.items.push(item);
+      if (observed) observedMessages.add(item);
       return;
     }
     pushRaw(s, content ?? {});
     return;
   }
   if (sameMessage) {
-    if (!announcement) draftAnnouncements.delete(tail);
+    if (source !== "announcement") draftAnnouncements.delete(tail);
     if (tail.kind === "agent")
       tail.contentOrder = appendMessageContentPart(tail.contentOrder, {
         kind: "text",
@@ -359,9 +418,11 @@ function appendStreamText(
     last &&
     last.kind === "user" &&
     (messageId === undefined || optimisticEcho) &&
+    (wasObservedMessage(last) === observed || optimisticEcho) &&
     last.text.includes(text)
   ) {
     if (messageId !== undefined) last.messageId = messageId;
+    if (observed && optimisticEcho) observeUserEcho(last, messageId, text);
     return;
   }
   if (kind !== "user" || messageId !== undefined) sealStreams(s);
@@ -382,7 +443,8 @@ function appendStreamText(
     ...(kind === "user" ? { attachments: [] } : {}),
   } as ThreadItem;
   s.items.push(item);
-  if (announcement) draftAnnouncements.add(item);
+  if (source === "announcement") draftAnnouncements.add(item);
+  if (observed) observedMessages.add(item);
 }
 
 function normalizeLocations(raw: unknown): ToolLocation[] {
@@ -882,10 +944,19 @@ export function applyUpdate(
     pushRaw(s, update, "asyncTaskUpdate");
   else {
     const point = historyForkHint(s, update, envelope);
+    const frame = envelope as { sessionId?: unknown; update?: unknown } | null;
+    const owned =
+      Boolean(s.nativeSessionId) &&
+      frame?.sessionId === s.nativeSessionId &&
+      frame.update === update;
     projectedTool = applyUpdateContent(
       s,
       point ? { ...u, messageId: point.messageId } : update,
-      isPrePromptText(s, update, envelope),
+      isPrePromptText(s, update, envelope)
+        ? "announcement"
+        : owned
+          ? "observed"
+          : undefined,
     );
     const last = lastItem(s);
     if (
@@ -903,7 +974,7 @@ export function applyUpdate(
 function applyUpdateContent(
   s: ThreadState,
   update: unknown,
-  announcement: boolean,
+  source?: MessageSource,
 ): ToolCallView | undefined {
   const u = update as Record<string, unknown> | null;
   const kind = u?.sessionUpdate;
@@ -913,10 +984,10 @@ function applyUpdateContent(
       if (!applyCompaction(s.items, u!, nextItemId)) pushRaw(s, update);
       return;
     case "user_message_chunk":
-      appendStreamText(s, "user", u?.content, u?.messageId);
+      appendStreamText(s, "user", u?.content, u?.messageId, source);
       return;
     case "agent_message_chunk":
-      appendStreamText(s, "agent", u?.content, u?.messageId, announcement);
+      appendStreamText(s, "agent", u?.content, u?.messageId, source);
       return;
     case "agent_thought_chunk":
       appendStreamText(s, "thought", u?.content, u?.messageId);
