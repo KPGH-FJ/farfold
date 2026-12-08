@@ -302,6 +302,7 @@ impl Resources {
         let group = self.group.as_ref().unwrap();
         let slave_drop = catch_unwind(AssertUnwindSafe(|| drop(self.slave.take())));
         let mut terminal = TerminalOwner {
+            group_signals_retired: false,
             child: self.child.as_mut().unwrap().as_mut(),
             _group: group,
             pid: self.pid,
@@ -462,6 +463,7 @@ fn run_owner(work: Work) {
             crate::logging::info("pty", format_args!("spawn: {id} (pid {:?})", resources.pid));
             // The same worker continues R3, never hands Child/Job to another.
             let settled = TerminalOwner {
+                group_signals_retired: false,
                 child: resources.child.as_mut().unwrap().as_mut(),
                 _group: resources.group.as_ref().unwrap(),
                 pid: resources.pid,

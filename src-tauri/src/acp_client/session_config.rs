@@ -11,7 +11,9 @@ use super::{
 };
 
 pub(crate) const LEGACY_MODEL_ID: &str = "__farfold_legacy_model";
+pub(super) mod autohand;
 mod deferred;
+mod minimax;
 pub(super) mod pi;
 mod vibe;
 pub(crate) use deferred::Deferred;
@@ -21,7 +23,9 @@ pub(super) use vibe::THINKING_ID;
 pub(crate) enum Dialect {
     #[default]
     Standard,
+    Cline,
     CodeBuddy,
+    MiniMax,
     Vibe,
     UnverifiedVibe,
 }
@@ -31,6 +35,17 @@ impl Dialect {
     pub(crate) fn requires_explicit_model(self) -> bool {
         self == Self::CodeBuddy
     }
+
+    fn options(self, options: Value) -> Value {
+        match self {
+            Self::MiniMax => minimax::options(options),
+            _ => self.vibe_options(options),
+        }
+    }
+}
+
+pub(super) fn registered_cline(agent: &crate::meta_store::AgentRow) -> bool {
+    agent.source == "registry" && agent.id == "registry:cline"
 }
 
 pub(super) fn ordinary_codebuddy_launch(
@@ -49,6 +64,14 @@ pub(super) fn ordinary_codebuddy_launch(
 const UNCONFIRMED: &str = "Agent 未确认所选模型，请检查后重试";
 
 #[derive(Clone, Default)]
+enum ClineModel {
+    #[default]
+    BeforeFirstPrompt,
+    UnverifiedLoad,
+    Active(String),
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct SessionConfig {
     dialect: Dialect,
     options: Option<Value>,
@@ -58,6 +81,7 @@ pub(crate) struct SessionConfig {
     invalid_options_revision: u64,
     model_update: Option<(u64, Option<String>)>,
     applied_model: Option<String>,
+    cline_model: ClineModel,
 }
 
 #[derive(Clone)]
@@ -158,8 +182,30 @@ impl SessionConfig {
     }
 
     pub(crate) fn model_applied(&self, model: Option<&str>) -> bool {
+        if self.dialect == Dialect::Cline {
+            return match &self.cline_model {
+                ClineModel::BeforeFirstPrompt => model.is_some(),
+                ClineModel::UnverifiedLoad => false,
+                ClineModel::Active(active) => model == Some(active.as_str()),
+            };
+        }
         !self.dialect.requires_explicit_model()
             || model.is_some_and(|value| self.applied_model.as_deref() == Some(value))
+    }
+
+    pub(super) fn mark_loaded(&mut self) {
+        if self.dialect == Dialect::Cline {
+            self.cline_model = ClineModel::UnverifiedLoad;
+        }
+    }
+
+    pub(super) fn mark_prompt_sent(&mut self, model: Option<&str>) {
+        if self.dialect == Dialect::Cline
+            && matches!(&self.cline_model, ClineModel::BeforeFirstPrompt)
+            && let Some(model) = model
+        {
+            self.cline_model = ClineModel::Active(model.to_owned());
+        }
     }
 
     fn declared_model(options: &Value) -> Option<&str> {
@@ -180,6 +226,23 @@ impl SessionConfig {
             return Err(UNCONFIRMED.into());
         }
         let legacy = id == LEGACY_MODEL_ID;
+        // The current Cline Hub can acknowledge an ACP model setter without
+        // changing the already initialized inference process.
+        if self.dialect == Dialect::Cline
+            && !matches!(&self.cline_model, ClineModel::BeforeFirstPrompt)
+            && (id == "model"
+                || legacy
+                || self
+                    .modern_options()
+                    .and_then(Value::as_array)
+                    .is_some_and(|options| {
+                        options
+                            .iter()
+                            .any(|option| option["id"] == id && option["category"] == "model")
+                    }))
+        {
+            return Err("此对话暂时无法切换模型。当前设置和原记录已保留。".into());
+        }
         if legacy {
             let option = self.legacy_option().ok_or(UNCONFIRMED)?;
             if !value.is_string()

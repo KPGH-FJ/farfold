@@ -113,3 +113,232 @@ fn live_status_initialize_opt_in_changes_only_the_reviewed_goose_route() {
     );
     assert_eq!(enabled, original);
 }
+
+#[test]
+fn kilo_unconfirmed_shell_result_requires_the_same_session_and_an_explicit_null_exit() {
+    let mut raw = json!({"sessionId":"owned","update":{
+        "sessionUpdate":"tool_call_update","toolCallId":"command","status":"completed",
+        "rawOutput":{"output":"User aborted the command","metadata":{"exit":null}}
+    }});
+    let original = raw.clone();
+    assert_eq!(
+        reported_tool_outcome(ToolOutcomeSource::Kilo, &raw, "owned", "connection"),
+        Some(json!({
+            "kind": "toolResultUnconfirmed",
+            "connectionId": "connection",
+            "sessionId": "owned",
+            "toolCallId": "command",
+        }))
+    );
+    assert_eq!(raw, original);
+    assert!(
+        reported_tool_outcome(ToolOutcomeSource::Kilo, &raw, "foreign", "connection").is_none()
+    );
+    for exit in [json!(0), json!(143), json!("null")] {
+        raw["update"]["rawOutput"]["metadata"]["exit"] = exit;
+        assert!(
+            reported_tool_outcome(ToolOutcomeSource::Kilo, &raw, "owned", "connection").is_none()
+        );
+    }
+    raw["update"]["rawOutput"]["metadata"] = json!({});
+    assert!(reported_tool_outcome(ToolOutcomeSource::Kilo, &raw, "owned", "connection").is_none());
+    raw["update"]["rawOutput"]["metadata"]["exit"] = Value::Null;
+    raw["update"]["status"] = json!("failed");
+    assert!(reported_tool_outcome(ToolOutcomeSource::Kilo, &raw, "owned", "connection").is_none());
+}
+
+#[test]
+fn opencode_shell_interruption_requires_the_exact_failed_tool_update_and_reviewed_route() {
+    let raw = json!({"sessionId":"owned","update":{
+        "sessionUpdate":"tool_call_update","toolCallId":"command","kind":"execute","status":"failed",
+        "rawOutput":{"error":"Command stopped by the user.",
+            "metadata":{"interrupted":true,"shellID":"original-shell"}}
+    }});
+    let event = |params: &Value| {
+        reported_tool_outcome(ToolOutcomeSource::OpenCode, params, "owned", "connection")
+    };
+    let original = raw.clone();
+    assert_eq!(
+        event(&raw),
+        Some(json!({
+            "kind": "toolResultInterrupted",
+            "connectionId": "connection",
+            "sessionId": "owned",
+            "toolCallId": "command",
+        }))
+    );
+    assert_eq!(raw, original);
+    for source in [ToolOutcomeSource::Unavailable, ToolOutcomeSource::Kilo] {
+        assert!(reported_tool_outcome(source, &raw, "owned", "connection").is_none());
+    }
+    for (path, value) in [
+        ("/sessionId", json!("previous")),
+        ("/update/toolCallId", json!("")),
+        ("/update/sessionUpdate", json!("tool_call")),
+        ("/update/status", json!("completed")),
+        ("/update/kind", json!("edit")),
+        ("/update/rawOutput/metadata/interrupted", json!(false)),
+        ("/update/rawOutput/metadata/interrupted", json!("true")),
+        ("/update/rawOutput/metadata/interrupted", Value::Null),
+        ("/update/rawOutput/metadata/shellID", json!(" ")),
+        (
+            "/update/rawOutput/metadata",
+            json!({"shellID":"original-shell","exit":0}),
+        ),
+    ] {
+        let mut other = raw.clone();
+        *other.pointer_mut(path).unwrap() = value;
+        assert!(event(&other).is_none(), "matched {path}");
+    }
+}
+
+#[test]
+fn devin_interruption_requires_the_exact_failed_exec_and_reviewed_scope() {
+    // The sparse update does not repeat kind. The original tool call
+    // carries execute, which the conversation projection checks by tool ID.
+    let raw = json!({"sessionId":"owned","update":{
+        "sessionUpdate":"tool_call_update","toolCallId":"call_b51d7daecd0709a4","status":"failed",
+        "_meta":{"cognition.ai/inferenceToolName":"exec","cognition.ai/canceled":true}
+    }});
+    let event = |source: ToolOutcomeSource, trusted_scope, params: &Value| {
+        reported_tool_outcome(
+            source.for_update(trusted_scope),
+            params,
+            "owned",
+            "connection",
+        )
+    };
+    let original = raw.clone();
+    assert_eq!(
+        event(ToolOutcomeSource::Devin, true, &raw),
+        Some(json!({
+            "kind":"toolResultInterrupted", "connectionId":"connection", "sessionId":"owned",
+            "toolCallId":"call_b51d7daecd0709a4"
+        }))
+    );
+    assert_eq!(raw, original);
+    for source in [
+        ToolOutcomeSource::Unavailable,
+        ToolOutcomeSource::Kilo,
+        ToolOutcomeSource::OpenCode,
+    ] {
+        assert!(event(source, true, &raw).is_none());
+    }
+    assert!(event(ToolOutcomeSource::Devin, false, &raw).is_none());
+    for (path, value) in [
+        ("/sessionId", json!("previous")),
+        ("/update/sessionUpdate", json!("tool_call")),
+        ("/update/toolCallId", json!("")),
+        ("/update/status", json!("completed")),
+        ("/update/_meta/cognition.ai~1canceled", json!(false)),
+        ("/update/_meta/cognition.ai~1canceled", json!("true")),
+        (
+            "/update/_meta/cognition.ai~1inferenceToolName",
+            json!("get_output"),
+        ),
+        (
+            "/update/_meta",
+            json!({"cognition.ai/inferenceToolName":"exec"}),
+        ),
+    ] {
+        let mut changed = raw.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(
+            event(ToolOutcomeSource::Devin, true, &changed).is_none(),
+            "{path}"
+        );
+    }
+    let mut other_tool = raw;
+    other_tool["update"]["kind"] = json!("read");
+    assert!(event(ToolOutcomeSource::Devin, true, &other_tool).is_none());
+}
+
+#[test]
+fn tool_outcome_source_requires_the_reviewed_opencode_launch_and_initialize() {
+    use super::super::handshake::Handshake;
+    use crate::meta_store::AgentRow;
+
+    let row = AgentRow {
+        id: "opencode".into(),
+        name: "OpenCode".into(),
+        source: "discovered".into(),
+        command: "/bin/opencode".into(),
+        args: vec!["acp".into()],
+        env: vec![],
+        version: None,
+        handshake: None,
+        created_at: 1,
+        updated_at: 1,
+    };
+    assert!(ToolOutcomeSource::reviewed_opencode(&row));
+    for other in [
+        AgentRow {
+            source: "custom".into(),
+            ..row.clone()
+        },
+        AgentRow {
+            args: vec!["alternate".into()],
+            ..row.clone()
+        },
+        AgentRow {
+            command: "opencode".into(),
+            ..row.clone()
+        },
+    ] {
+        assert!(!ToolOutcomeSource::reviewed_opencode(&other));
+    }
+    let handshake = |name: &str, version: &str| {
+        Handshake::decode(json!({
+            "protocolVersion":1, "agentInfo":{"name":name,"version":version}
+        }))
+        .unwrap()
+    };
+    let opencode = handshake("OpenCode", "2.4.3");
+    let kilo = handshake("Kilo", "7.8.1");
+    let devin = handshake("affogato", "3000.16.11");
+    assert!(matches!(
+        ToolOutcomeSource::from_initialize(false, true, false, &opencode),
+        ToolOutcomeSource::OpenCode
+    ));
+    for other in [
+        ToolOutcomeSource::from_initialize(false, false, false, &opencode),
+        ToolOutcomeSource::from_initialize(false, true, false, &handshake("OpenCode", "2.4.4")),
+        ToolOutcomeSource::from_initialize(true, false, false, &opencode),
+        ToolOutcomeSource::from_initialize(false, true, false, &kilo),
+        ToolOutcomeSource::from_initialize(false, false, false, &devin),
+        ToolOutcomeSource::from_initialize(
+            false,
+            false,
+            true,
+            &handshake("affogato", "3000.15.14"),
+        ),
+        ToolOutcomeSource::from_initialize(
+            false,
+            false,
+            true,
+            &handshake("Devin Agent", "3000.16.11"),
+        ),
+    ] {
+        assert!(matches!(other, ToolOutcomeSource::Unavailable));
+    }
+    assert!(matches!(
+        ToolOutcomeSource::from_initialize(true, false, false, &kilo),
+        ToolOutcomeSource::Kilo
+    ));
+    assert!(matches!(
+        ToolOutcomeSource::from_initialize(false, false, true, &devin),
+        ToolOutcomeSource::Devin
+    ));
+}
+
+#[test]
+fn agent_notifications_cannot_supply_local_tool_outcome_events() {
+    for kind in [TOOL_RESULT_UNCONFIRMED, TOOL_RESULT_INTERRUPTED] {
+        let raw = json!({"kind":kind,"sessionId":"owned",
+            "connectionId":"connection","toolCallId":"command"});
+        assert_eq!(
+            super::super::tool_media::guard_notification(raw.clone()),
+            json!({"kind":"notification","method":"session/update","params":raw})
+        );
+    }
+}

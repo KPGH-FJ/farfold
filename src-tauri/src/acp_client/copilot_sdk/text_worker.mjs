@@ -1,0 +1,1159 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { readSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { createInterface } from "node:readline";
+
+// Official Copilot headless stdio uses Content-Length JSON-RPC framing.
+const maxHeader = 1024;
+const maxBody = 8 * 1024 * 1024;
+const timeoutMs = 45_000;
+const unknown = Object.freeze({ kind: "unknown" });
+const unavailable = () =>
+  new Error("Copilot SDK connection could not be confirmed");
+const mcpInventoryMethod = "session.mcp.listConfigured";
+
+function isMcpPreparationError(data) {
+  return (
+    data?.errorType === "query" &&
+    validId(data.originatingMessageId) &&
+    data.turnId === undefined &&
+    data.statusCode === undefined &&
+    data.providerCallId === undefined &&
+    data.providerErrorCode === undefined &&
+    typeof data.message === "string" &&
+    data.message.startsWith(
+      "Execution failed: MCP initialization before the turn failed:",
+    )
+  );
+}
+
+function preparationError(events) {
+  const errors = records(events, "session.error");
+  if (
+    errors.length === 1 &&
+    isMcpPreparationError(errors[0]) &&
+    !events.some((event) =>
+      /^(user\.|assistant\.|model\.|tool\.|permission\.|abort$)/.test(
+        event?.type,
+      ),
+    )
+  )
+    return errors[0];
+}
+
+function preparationFailureAtIdle(events, messageId) {
+  const idle = events.at(-1);
+  return (
+    validId(messageId) &&
+    idle?.type === "session.idle" &&
+    idle.data?.aborted !== true &&
+    preparationError(events)?.originatingMessageId === messageId
+  );
+}
+
+function idleCanSettle(turn, idle) {
+  const root = turn.events.find(
+    (event) =>
+      event.type === "user.message" &&
+      event.data?.clientTurnId === turn.clientTurnId,
+  )?.data;
+  if (!root) return false;
+  if (idle.data?.aborted === true) return turn.stopRequested;
+  return (
+    turn.events.some(
+      (event) =>
+        event.type === "assistant.turn_end" &&
+        event.data?.turnId === root.turnId,
+    ) &&
+    turn.events.some(
+      (event) =>
+        (event.type === "assistant.message" ||
+          event.type === "session.error") &&
+        event.data?.originatingMessageId === root.messageId &&
+        event.data?.turnId === root.turnId,
+    )
+  );
+}
+
+export class CopilotRpc {
+  #child;
+  #pending;
+  #turn;
+  #id = 0;
+  #failed = false;
+
+  constructor(child) {
+    this.#child = child;
+    child.on("error", () => this.close());
+    child.stdin.on("error", () => this.close());
+    // Provider diagnostics can contain credential material.
+    child.stderr.resume();
+    void this.#read().catch(() => this.close());
+  }
+
+  async checkProtocol() {
+    const { protocolVersion } = await this.request("status.get", {});
+    if (protocolVersion !== 4) {
+      this.close();
+      throw unavailable();
+    }
+  }
+
+  request(method, params) {
+    if (this.#failed || this.#pending) return Promise.reject(unavailable());
+    const id = ++this.#id;
+    return new Promise((resolve, reject) => {
+      const body = Buffer.from(
+        JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+      );
+      if (body.length > maxBody) return reject(unavailable());
+      const timer = setTimeout(() => this.close(), timeoutMs);
+      this.#pending = { id, method, resolve, reject, timer };
+      this.#child.stdin.write(
+        Buffer.concat([
+          Buffer.from(`Content-Length: ${body.length}\r\n\r\n`),
+          body,
+        ]),
+      );
+    });
+  }
+
+  readTurn(sessionId, clientTurnId, limit, source) {
+    if (this.#failed || this.#turn) throw unavailable();
+    let turn;
+    const finished = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => this.close(), timeoutMs);
+      turn = {
+        sessionId,
+        clientTurnId,
+        events: [],
+        bytes: 0,
+        limit,
+        source,
+        stopRequested: false,
+        timer,
+        resolve,
+        reject,
+      };
+      this.#turn = turn;
+    });
+    // The turn may finish or close before the send RPC returns its message ID.
+    void finished.catch(() => {});
+    return {
+      finished,
+      admitted: (messageId) => {
+        if (this.#turn !== turn || !validId(messageId)) return;
+        turn.messageId = messageId;
+        if (preparationFailureAtIdle(turn.events, messageId))
+          this.#settle(turn);
+      },
+      requestStop: () => {
+        if (this.#turn !== turn) return false;
+        turn.stopRequested = true;
+        return true;
+      },
+      close: () => {
+        if (this.#turn === turn) {
+          this.#turn = undefined;
+          clearTimeout(turn.timer);
+          turn.reject(unavailable());
+        }
+      },
+    };
+  }
+
+  #settle(turn) {
+    this.#turn = undefined;
+    clearTimeout(turn.timer);
+    turn.resolve(turn.events);
+  }
+
+  #receive(message, bytes) {
+    if (message?.jsonrpc !== "2.0") throw unavailable();
+    if (message.method === "session.event" && message.id === undefined) {
+      const turn = this.#turn;
+      const { sessionId, event } = message.params ?? {};
+      if (turn && sessionId === turn.sessionId) {
+        turn.bytes += bytes;
+        if (
+          typeof event?.type !== "string" ||
+          turn.events.length >= turn.limit ||
+          turn.bytes > maxBody
+        )
+          throw unavailable();
+        turn.source?.(message);
+        if (event.type === "session.idle") {
+          if (idleCanSettle(turn, event)) {
+            // Provisional idle from a pre-turn diagnostic must not duplicate the
+            // normal turn's terminal event if later activity contradicted it.
+            turn.events = turn.events.filter(
+              (entry) => entry.type !== "session.idle",
+            );
+            turn.events.push(event);
+            this.#settle(turn);
+          } else if (
+            event.data?.aborted !== true &&
+            preparationError(turn.events)
+          ) {
+            turn.events.push(event);
+            if (preparationFailureAtIdle(turn.events, turn.messageId))
+              this.#settle(turn);
+          }
+        } else {
+          turn.events.push(event);
+        }
+      }
+      return;
+    }
+    // This text route has no interactive tools and never approves a host callback.
+    if (typeof message.method === "string") {
+      if (message.id !== undefined) throw unavailable();
+      return;
+    }
+    const pending = this.#pending;
+    if (!pending || pending.id !== message.id) throw unavailable();
+    this.#pending = undefined;
+    clearTimeout(pending.timer);
+    if (Object.hasOwn(message, "result") && !Object.hasOwn(message, "error"))
+      pending.resolve(message.result);
+    else if (
+      pending.method === mcpInventoryMethod &&
+      message.error?.code === -32603 &&
+      typeof message.error.message === "string" &&
+      message.error.message.startsWith(
+        "Request session.mcp.listConfigured failed with message: Failed to read the MCP server's linked account: Persistence error:",
+      ) &&
+      message.error.message.endsWith("Operation not permitted (os error 1)")
+    )
+      pending.reject(textPreparationUnavailable());
+    else pending.reject(unavailable());
+  }
+
+  async #read() {
+    let buffered = Buffer.alloc(0);
+    let length;
+    for await (const chunk of this.#child.stdout) {
+      buffered = Buffer.concat([buffered, chunk]);
+      for (;;) {
+        if (length === undefined) {
+          const end = buffered.indexOf("\r\n\r\n");
+          if (end < 0 && buffered.length <= maxHeader) break;
+          if (end < 0 || end > maxHeader) throw unavailable();
+          const entries = buffered
+            .subarray(0, end)
+            .toString("ascii")
+            .split("\r\n")
+            .filter((part) => /^content-length:/i.test(part));
+          const match =
+            entries.length === 1 && /^content-length: (\d+)$/i.exec(entries[0]);
+          length = match && Number(match[1]);
+          if (!length || length > maxBody) throw unavailable();
+          buffered = buffered.subarray(end + 4);
+        }
+        if (buffered.length < length) break;
+        this.#receive(
+          JSON.parse(buffered.subarray(0, length).toString("utf8")),
+          length,
+        );
+        buffered = buffered.subarray(length);
+        length = undefined;
+      }
+    }
+    this.close();
+  }
+
+  close() {
+    if (this.#failed) return;
+    this.#failed = true;
+    for (const wait of [this.#pending, this.#turn]) {
+      if (!wait) continue;
+      clearTimeout(wait.timer);
+      wait.reject(unavailable());
+    }
+    this.#pending = undefined;
+    this.#turn = undefined;
+    this.#child.stdin.destroy();
+    this.#child.kill();
+  }
+}
+
+// Normalize only the official SDK events needed by the text conversation.
+// Native history owns the transcript. No response is inferred from idle alone.
+
+function validId(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 256;
+}
+
+function records(events, type) {
+  return events
+    .filter((event) => event?.type === type)
+    .map((event) => event.data);
+}
+
+function hasToolActivity(events) {
+  return events.some(
+    (event) =>
+      typeof event?.type === "string" &&
+      (event.type.startsWith("tool.execution_") ||
+        event.type.startsWith("permission.request")),
+  );
+}
+
+function completedAbort(events, root) {
+  const starts = events.filter(
+    (event) => event?.type === "assistant.turn_start",
+  );
+  const aborts = events.filter((event) => event?.type === "abort");
+  const ends = events.filter((event) => event?.type === "assistant.turn_end");
+  const [start] = starts;
+  const [abort] = aborts;
+  const [end] = ends;
+  const abortIndex = events.indexOf(abort);
+  const endIndex = events.indexOf(end);
+  return (
+    validId(root?.turnId) &&
+    validId(root.interactionId) &&
+    starts.length === 1 &&
+    start.data?.turnId === root.turnId &&
+    start.data?.interactionId === root.interactionId &&
+    validId(start.id) &&
+    aborts.length === 1 &&
+    abort.data?.reason === "user_initiated" &&
+    abort.parentId === start.id &&
+    validId(abort.id) &&
+    ends.length === 1 &&
+    end.data?.turnId === root.turnId &&
+    end.parentId === abort.id &&
+    events.indexOf(start) < abortIndex &&
+    abortIndex < endIndex &&
+    // Persisted history can omit model events. An explicit success in the
+    // abort-to-end sequence contradicts a stopped result for this turn.
+    !records(
+      events.slice(abortIndex + 1, endIndex),
+      "model.call_finished",
+    ).some(
+      (call) =>
+        call?.turnId === root.turnId &&
+        (call.interactionId === undefined ||
+          call.interactionId === root.interactionId) &&
+        call.outcome === "success",
+    ) &&
+    !hasToolActivity(events) &&
+    records(events, "assistant.message").length === 0 &&
+    records(events, "session.error").length === 0
+  );
+}
+
+function classify(events, root, wireModel) {
+  if (
+    !validId(root?.messageId) ||
+    !validId(root.turnId) ||
+    hasToolActivity(events)
+  )
+    return unknown;
+  const owned = (data) =>
+    data?.originatingMessageId === root.messageId &&
+    data?.turnId === root.turnId;
+  const endings = records(events, "assistant.turn_end");
+  if (endings.length !== 1 || endings[0]?.turnId !== root.turnId)
+    return unknown;
+
+  const messages = records(events, "assistant.message");
+  const errors = records(events, "session.error");
+  if (messages.length === 0 && errors.length === 1 && owned(errors[0])) {
+    // An unattributed, generic or late provider diagnostic stays unknown.
+    return errors[0].statusCode === 401 &&
+      errors[0].errorType === "authentication"
+      ? { kind: "serviceAuthenticationFailed" }
+      : unknown;
+  }
+  if (errors.length > 0 || messages.length !== 1 || !owned(messages[0]))
+    return unknown;
+  const reply = messages[0];
+  return reply.model === wireModel &&
+    typeof reply.content === "string" &&
+    reply.content.trim() &&
+    Array.isArray(reply.toolRequests) &&
+    reply.toolRequests.length === 0
+    ? { kind: "reply", text: reply.content }
+    : unknown;
+}
+
+export function liveTextResult(
+  events,
+  { clientTurnId, messageId, text, wireModel, stopAcknowledged = false },
+) {
+  if (preparationFailureAtIdle(events, messageId))
+    return { kind: "preTurnPreparationFailed" };
+  const idle = records(events, "session.idle");
+  if (idle.length !== 1 || !idle[0]) return unknown;
+  const roots = records(events, "user.message");
+  const root = roots[0];
+  if (
+    roots.length !== 1 ||
+    !validId(clientTurnId) ||
+    !validId(messageId) ||
+    root?.clientTurnId !== clientTurnId ||
+    root?.messageId !== messageId ||
+    !validId(root.turnId) ||
+    root?.content !== text
+  )
+    return unknown;
+  if (idle[0].aborted === true)
+    return stopAcknowledged &&
+      !hasToolActivity(events) &&
+      completedAbort(
+        events.slice(events.findIndex((event) => event?.data === root) + 1),
+        root,
+      ) &&
+      records(events, "model.call_finished").some(
+        (call) => call?.turnId === root.turnId && call?.outcome === "cancelled",
+      )
+      ? { kind: "cancelled" }
+      : unknown;
+  if (idle[0].aborted !== undefined && idle[0].aborted !== false)
+    return unknown;
+  return classify(events, root, wireModel);
+}
+
+export function readTextHistory(
+  page,
+  { sessionId, directory, modelId, wireModel },
+) {
+  if (
+    page?.hasMore !== false ||
+    page.cursorStatus !== "ok" ||
+    !Array.isArray(page.events)
+  )
+    return null;
+  const starts = records(page.events, "session.start");
+  const start = starts[0];
+  if (
+    starts.length !== 1 ||
+    start?.sessionId !== sessionId ||
+    start?.context?.cwd !== directory ||
+    start?.selectedModel !== modelId ||
+    start?.providerRouting?.registeredModel !== modelId ||
+    start?.providerRouting?.capiEnabled !== false
+  )
+    return null;
+
+  const history = [];
+  const ids = new Set();
+  const recordedMessageIds = new Set(
+    records(page.events, "user.message").map((root) => root?.messageId),
+  );
+  let segment;
+  for (const event of page.events) {
+    if (event?.type !== "user.message") {
+      if (
+        event?.type === "session.error" &&
+        isMcpPreparationError(event.data) &&
+        !recordedMessageIds.has(event.data.originatingMessageId)
+      )
+        continue;
+      segment?.events.push(event);
+      continue;
+    }
+    if (segment) history.push(segment);
+    const root = event.data;
+    if (
+      !validId(root?.clientTurnId) ||
+      !validId(root?.messageId) ||
+      ids.has(root.messageId) ||
+      typeof root?.content !== "string"
+    )
+      return null;
+    ids.add(root.messageId);
+    segment = { root, events: [] };
+  }
+  if (segment) history.push(segment);
+  return history.map(({ root, events }) => ({
+    text: root.content,
+    result: completedAbort(events, root)
+      ? { kind: "cancelled" }
+      : classify(events, root, wireModel),
+  }));
+}
+
+const maxEvents = 512;
+const maxTextLength = 64 * 1024;
+
+function sessionOptions({ sessionId, directory, modelId }, inference) {
+  return {
+    sessionId,
+    workingDirectory: directory,
+    model: modelId,
+    github: { capi: { enabled: false } },
+    inference,
+    sessionCapabilities: [],
+    tools: { availableTools: [] },
+    events: { streaming: true },
+    enableConfigDiscovery: false,
+    mcp: {
+      disabledServers: [
+        "github-mcp-server",
+        "githubiq",
+        "WorkIQ",
+        "browser-use",
+        "github-copilot-browser",
+        "computer-use",
+      ],
+      oauthTokenStorage: "in-memory",
+    },
+    hooks: { enableRepositoryHooks: false },
+    skills: { enabled: false },
+  };
+}
+
+export class CopilotTextSession {
+  #connection;
+  #target;
+  #active;
+  #usable = true;
+  #closed = false;
+
+  constructor(connection, target) {
+    this.#connection = connection;
+    this.#target = Object.freeze({ ...target });
+  }
+
+  static async open(connection, { directory, modelId, wireModel, inference }) {
+    const target = {
+      sessionId: randomUUID(),
+      directory,
+      modelId,
+      wireModel,
+    };
+    const result = await connection.request(
+      "session.create",
+      sessionOptions(target, inference),
+    );
+    return this.#confirmedSession(connection, target, result);
+  }
+
+  static async resume(
+    connection,
+    { sessionId, directory, modelId, wireModel, inference },
+  ) {
+    const target = { sessionId, directory, modelId, wireModel };
+    const history = await this.readHistory(connection, target);
+    if (
+      !history ||
+      history.some((entry) => entry.result.kind === "unknown") ||
+      history.at(-1)?.result.kind === "serviceAuthenticationFailed"
+    )
+      throw new Error("SDK original request outcome not confirmed");
+    const result = await connection.request("session.resume", {
+      ...sessionOptions(target, inference),
+      continuePendingWork: false,
+    });
+    return this.#confirmedSession(connection, target, result);
+  }
+
+  static async #confirmedSession(connection, target, result) {
+    if (
+      result?.sessionId !== target.sessionId ||
+      result.nativeSessionId !== target.sessionId ||
+      result.isRemote !== false
+    )
+      throw new Error("SDK original session not confirmed");
+    const session = new CopilotTextSession(connection, target);
+    if (!(await session.#checkRoute()))
+      throw new Error("SDK model and text scope not confirmed");
+    await session.#checkPreparation();
+    return session;
+  }
+
+  static async readHistory(connection, target, source) {
+    const events = [];
+    const cursors = new Set();
+    let cursor;
+    let bytes = 0;
+    // Keep the provider's single-use snapshot cursor on this connection. An
+    // expired snapshot must not be replaced with another journal generation.
+    for (;;) {
+      const page = await connection.request("sessions.readPersistedEvents", {
+        sessionId: target.sessionId,
+        max: maxEvents,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      if (
+        page?.cursorStatus !== "ok" ||
+        !Array.isArray(page.events) ||
+        typeof page.hasMore !== "boolean"
+      )
+        return null;
+      // Preserve the previous history memory budget across all pages.
+      bytes += Buffer.byteLength(JSON.stringify(page));
+      if (bytes > maxBody) return null;
+      for (const event of page.events) events.push(event);
+      if (!page.hasMore) {
+        const history = readTextHistory({ ...page, events }, target);
+        if (history && source) {
+          for (const event of events) {
+            if (typeof event?.type === "string") source(event);
+          }
+        }
+        return history;
+      }
+      cursor = page.cursor;
+      if (typeof cursor !== "string" || !cursor || cursors.has(cursor))
+        return null;
+      cursors.add(cursor);
+    }
+  }
+
+  get target() {
+    return this.#target;
+  }
+
+  async #checkRoute() {
+    const params = { sessionId: this.target.sessionId };
+    const model = await this.#connection.request(
+      "session.model.getCurrent",
+      params,
+    );
+    if (model?.modelId !== this.target.modelId) return false;
+    const catalog = await this.#connection.request(
+      "session.tools.getCurrentMetadata",
+      params,
+    );
+    return Array.isArray(catalog?.tools) && catalog.tools.length === 0;
+  }
+
+  async #checkPreparation() {
+    // The inventory does not start or authenticate MCP servers. Only the exact
+    // linked-account failure proves this known obstacle before sending.
+    try {
+      await this.#connection.request(mcpInventoryMethod, {
+        sessionId: this.target.sessionId,
+      });
+    } catch (failure) {
+      if (failure instanceof WireError) throw failure;
+    }
+  }
+
+  stop() {
+    const run = this.#active;
+    if (!run || run.stopRequested) return;
+    run.stopRequested = true;
+    if (run.admitted) this.#requestStop(run);
+  }
+
+  #requestStop(run) {
+    if (!run.reader.requestStop()) return;
+    run.stopReceipt = this.#connection
+      .request("session.abort", {
+        sessionId: this.target.sessionId,
+        reason: "user_initiated",
+      })
+      .then(
+        (receipt) => receipt?.success === true,
+        () => false,
+      );
+  }
+
+  async send(text, source) {
+    if (
+      this.#active ||
+      !this.#usable ||
+      typeof text !== "string" ||
+      !text.trim() ||
+      text.length > maxTextLength
+    )
+      return { kind: "blocked" };
+    const run = { stopRequested: false, admitted: false };
+    this.#active = run;
+    try {
+      if (!(await this.#checkRoute())) {
+        this.#usable = false;
+        return { kind: "blocked" };
+      }
+      await this.#checkPreparation();
+      if (run.stopRequested) return { kind: "cancelled" };
+      const clientTurnId = randomUUID();
+      run.reader = this.#connection.readTurn(
+        this.target.sessionId,
+        clientTurnId,
+        maxEvents,
+        source,
+      );
+      const response = await this.#connection.request("session.send", {
+        sessionId: this.target.sessionId,
+        prompt: text,
+        clientTurnId,
+      });
+      run.reader.admitted(response?.messageId);
+      run.admitted = true;
+      if (run.stopRequested) this.#requestStop(run);
+      const events = await run.reader.finished;
+      const result = liveTextResult(events, {
+        clientTurnId,
+        messageId: response?.messageId,
+        text,
+        wireModel: this.target.wireModel,
+        stopAcknowledged: await run.stopReceipt,
+      });
+      this.#usable = result.kind === "reply" || result.kind === "cancelled";
+      return result;
+    } catch (failure) {
+      // Sending may already have reached Copilot. There is no retry or alternate send.
+      this.#usable = false;
+      if (!run.reader && failure instanceof WireError)
+        return { kind: "preTurnPreparationFailed" };
+      return run.reader ? unknown : { kind: "blocked" };
+    } finally {
+      run.reader?.close();
+      this.#active = undefined;
+    }
+  }
+
+  async close() {
+    if (this.#active || this.#closed) return false;
+    this.#closed = true;
+    this.#usable = false;
+    await this.#connection.request("sessions.close", {
+      sessionId: this.target.sessionId,
+    });
+    return true;
+  }
+}
+
+// Feed the common conversation wire in the controlled SDK text path.
+// The caller supplies the verified SDK factories and owns the child process.
+class WireError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const invalid = () =>
+  new WireError(-32602, "Copilot SDK conversation does not match the request");
+const textPreparationUnavailable = () =>
+  new WireError(-32603, "Copilot SDK text preparation failed before the turn");
+
+const privateSourceField =
+  /^(?:apiKey|auth|authorization|proxyAuthorization|token|accessToken|refreshToken|bearerToken|sessionToken|idToken|password|secret|clientSecret|credentials?|cookies?|setCookie|(?:request|response)?headers|error|errorMessage|errorBody|finalError|diagnostics?|stack|stackTrace|responseBody)$/i;
+const sourceErrorIdentifiers = [
+  "errorType",
+  "originatingMessageId",
+  "turnId",
+  "providerCallId",
+  "providerErrorCode",
+];
+
+function sourceField(key, value) {
+  if (privateSourceField.test(key.replace(/[-_]/g, ""))) return undefined;
+  if (key === "data" && this.type === "session.error") {
+    // The official error event can embed a provider response in its message
+    // and extensions. Keep only the fields used to identify the outcome.
+    const summary = {};
+    for (const field of sourceErrorIdentifiers) {
+      const identifier = value?.[field];
+      if (validId(identifier)) summary[field] = identifier;
+    }
+    if (Number.isInteger(value?.statusCode))
+      summary.statusCode = value.statusCode;
+    return summary;
+  }
+  return value;
+}
+
+export async function serveCopilotText(
+  input,
+  write,
+  { target, open, read, resume },
+) {
+  let session;
+  let sessionId;
+  let initialized = false;
+  let prompting;
+  const configOptions = [
+    {
+      type: "select",
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: target.wireModel,
+      options: [{ value: target.wireModel, name: target.modelName }],
+    },
+  ];
+
+  function update(role, text) {
+    write({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate:
+            role === "user" ? "user_message_chunk" : "agent_message_chunk",
+          content: { type: "text", text },
+        },
+      },
+    });
+  }
+
+  function forwardSource(owner, original) {
+    let event;
+    try {
+      event = JSON.parse(JSON.stringify(original, sourceField));
+    } catch {
+      // A source frame that cannot be safely serialized cannot alter the turn.
+      return;
+    }
+    write({
+      jsonrpc: "2.0",
+      method: "_farfold/session/native_event",
+      params: { sessionId: owner, event },
+    });
+  }
+
+  async function handle(method, params, run) {
+    if (method === "initialize") {
+      if (initialized || params.protocolVersion !== 1) throw invalid();
+      initialized = true;
+      return {
+        protocolVersion: 1,
+        agentInfo: { name: "farfold-copilot-sdk-text", version: "1" },
+        authMethods: [],
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { close: {} },
+        },
+      };
+    }
+    if (!initialized) throw invalid();
+    if (method === "session/new" || method === "session/load") {
+      if (
+        sessionId ||
+        params.cwd !== target.directory ||
+        !Array.isArray(params.mcpServers) ||
+        params.mcpServers.length !== 0
+      )
+        throw invalid();
+      if (method === "session/new") {
+        session = await open();
+        sessionId = session.target.sessionId;
+        return { sessionId, configOptions };
+      }
+      if (typeof params.sessionId !== "string" || !params.sessionId)
+        throw invalid();
+      const history = await read(
+        { ...target, sessionId: params.sessionId },
+        (event) => forwardSource(params.sessionId, event),
+      );
+      if (!history)
+        throw new WireError(
+          -32603,
+          "Copilot SDK original history could not be confirmed",
+        );
+      sessionId = params.sessionId;
+      for (const row of history) {
+        update("user", row.text);
+        if (row.result.kind === "reply") update("agent", row.result.text);
+      }
+      return { configOptions };
+    }
+    if (!sessionId || params.sessionId !== sessionId) throw invalid();
+    if (method === "session/close") {
+      if (session && !(await session.close())) throw invalid();
+      session = undefined;
+      sessionId = undefined;
+      return {};
+    }
+    if (method === "session/set_config_option") {
+      if (params.configId !== "model" || params.value !== target.wireModel)
+        throw invalid();
+      return { configOptions };
+    }
+    if (method !== "session/prompt")
+      throw new WireError(-32601, "Copilot SDK text operation is unavailable");
+    const blocks = params.prompt;
+    if (
+      !Array.isArray(blocks) ||
+      !blocks.length ||
+      blocks.some(
+        (block) => block?.type !== "text" || typeof block.text !== "string",
+      )
+    )
+      throw invalid();
+    if (!session && resume) {
+      const resumed = await resume({ ...target, sessionId });
+      if (resumed?.target.sessionId !== sessionId) throw invalid();
+      session = resumed;
+    }
+    if (run.stopRequested) return { stopReason: "cancelled" };
+    if (!session) throw invalid();
+    const result = await session.send(
+      blocks.map((block) => block.text).join("\n"),
+      (event) => forwardSource(params.sessionId, event),
+    );
+    if (result.kind === "reply") {
+      update("agent", result.text);
+      return { stopReason: "end_turn" };
+    }
+    if (result.kind === "cancelled") return { stopReason: "cancelled" };
+    if (result.kind === "blocked") throw invalid();
+    if (result.kind === "serviceAuthenticationFailed")
+      throw new WireError(
+        -32603,
+        "Copilot SDK selected model service authentication failed",
+      );
+    if (result.kind === "preTurnPreparationFailed")
+      throw textPreparationUnavailable();
+    throw new WireError(
+      -32603,
+      "Copilot SDK original request outcome could not be confirmed",
+    );
+  }
+
+  async function respond(request, run) {
+    let response;
+    try {
+      if (prompting && prompting !== run) throw invalid();
+      const result = await handle(request.method, request.params ?? {}, run);
+      response = { result };
+    } catch (failure) {
+      const error =
+        failure instanceof WireError
+          ? failure
+          : new WireError(
+              -32603,
+              "Copilot SDK operation could not be confirmed",
+            );
+      response = { error: { code: error.code, message: error.message } };
+    }
+    if (run) prompting = undefined;
+    write({ jsonrpc: "2.0", id: request.id, ...response });
+  }
+
+  for await (const line of input) {
+    let request;
+    try {
+      request = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (request?.jsonrpc !== "2.0" || typeof request.method !== "string")
+      continue;
+    if (request.id === undefined && request.method === "session/cancel") {
+      if (prompting && sessionId && request.params?.sessionId === sessionId) {
+        prompting.stopRequested = true;
+        session?.stop();
+      }
+      continue;
+    }
+    if (typeof request.id !== "number" && typeof request.id !== "string")
+      continue;
+    if (request.method === "session/prompt" && !prompting) {
+      const run = { stopRequested: false };
+      prompting = run;
+      run.done = respond(request, run);
+    } else {
+      await respond(request);
+    }
+  }
+  await prompting?.done;
+}
+
+const privateInputLimit = 128 * 1024;
+
+function readExactly(length) {
+  const buffer = Buffer.alloc(length);
+  try {
+    let offset = 0;
+    while (offset < length) {
+      const received = readSync(0, buffer, offset, length - offset, null);
+      if (!received) throw unavailable();
+      offset += received;
+    }
+    return buffer;
+  } catch (failure) {
+    buffer.fill(0);
+    throw failure;
+  }
+}
+
+function privateConfiguration() {
+  const length = readExactly(4).readUInt32BE();
+  if (!length || length > privateInputLimit) throw unavailable();
+  const input = readExactly(length);
+  let configuration;
+  try {
+    configuration = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(input),
+    );
+  } finally {
+    input.fill(0);
+  }
+  const { directory, inference } = configuration;
+  if (
+    typeof directory !== "string" ||
+    directory !== process.cwd() ||
+    inference?.providers?.length !== 1 ||
+    inference?.models?.length !== 1
+  )
+    throw unavailable();
+  const [provider] = inference.providers;
+  const [model] = inference.models;
+  if (
+    typeof provider?.name !== "string" ||
+    !provider.name ||
+    model?.provider !== provider.name ||
+    typeof model?.id !== "string" ||
+    !model.id ||
+    model.wireModel !== model.id ||
+    typeof provider.apiKey !== "string" ||
+    !provider.apiKey
+  )
+    throw unavailable();
+  return {
+    inference,
+    target: {
+      directory,
+      modelId: `${provider.name}/${model.id}`,
+      modelName: model.id,
+      wireModel: model.wireModel,
+    },
+  };
+}
+
+function nativeEnvironment(scratch) {
+  const environment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => {
+      const key = name.toUpperCase();
+      if (["COPILOT_HOME", "COPILOT_CACHE_HOME"].includes(key)) return true;
+      return !/^(COPILOT_|GITHUB_|GH_|NODE_|DYLD_|LD_)|TOKEN|SECRET|API_KEY|PASSWORD|CREDENTIAL|PROXY/.test(
+        key,
+      );
+    }),
+  );
+  environment.COPILOT_AUTO_UPDATE = "false";
+  environment.COPILOT_TELEMETRY_DISABLED = "true";
+  environment.COPILOT_PLUGIN_DIR_ONLY = "true";
+  environment.TMPDIR = scratch;
+  return environment;
+}
+
+async function startNative(program, policy, scratch) {
+  const child = spawn(
+    "/usr/bin/sandbox-exec",
+    [
+      "-p",
+      policy,
+      program,
+      "--headless",
+      "--no-auto-update",
+      "--disable-builtin-mcps",
+      "--stdio",
+    ],
+    { cwd: scratch, env: nativeEnvironment(scratch), stdio: "pipe" },
+  );
+  const exited = once(child, "close").catch(() => {});
+  const rpc = new CopilotRpc(child);
+  async function close() {
+    rpc.close();
+    await exited;
+  }
+  try {
+    await rpc.checkProtocol();
+    return { rpc, close };
+  } catch (failure) {
+    await close();
+    throw failure;
+  }
+}
+
+async function runManagedWorker([
+  program,
+  writerPolicy,
+  readerPolicy,
+  scratch,
+  warmCachePolicy,
+]) {
+  if (
+    !program ||
+    !isAbsolute(program) ||
+    !writerPolicy ||
+    !readerPolicy ||
+    !warmCachePolicy ||
+    !scratch ||
+    !isAbsolute(scratch) ||
+    new Set([writerPolicy, readerPolicy, warmCachePolicy]).size !== 3
+  )
+    throw unavailable();
+  const configuration = privateConfiguration();
+  const { target, inference } = configuration;
+  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let writer;
+  let cacheAttempted = false;
+
+  async function start(policy) {
+    try {
+      return await startNative(program, policy, scratch);
+    } catch (failure) {
+      // Only a failed status check reaches here. The warm-up never receives a
+      // session configuration, permission callback, or model request.
+      if (cacheAttempted) throw failure;
+      cacheAttempted = true;
+      const warmup = await startNative(program, warmCachePolicy, scratch);
+      await warmup.close();
+      return startNative(program, policy, scratch);
+    }
+  }
+
+  async function withWriter(operation) {
+    writer ??= await start(writerPolicy);
+    try {
+      return await operation(writer.rpc);
+    } catch (failure) {
+      await writer.close();
+      writer = undefined;
+      throw failure;
+    }
+  }
+
+  try {
+    await serveCopilotText(
+      input,
+      (event) => process.stdout.write(`${JSON.stringify(event)}\n`),
+      {
+        target,
+        open: () =>
+          withWriter((rpc) =>
+            CopilotTextSession.open(rpc, { ...target, inference }),
+          ),
+        read: async (original, source) => {
+          const reader = await start(readerPolicy);
+          try {
+            return await CopilotTextSession.readHistory(
+              reader.rpc,
+              original,
+              source,
+            );
+          } finally {
+            await reader.close();
+          }
+        },
+        resume: (original) =>
+          withWriter((rpc) =>
+            CopilotTextSession.resume(rpc, { ...original, inference }),
+          ),
+      },
+    );
+  } finally {
+    input.close();
+    await writer?.close();
+  }
+}
+
+if (process.argv[1] === "--farfold-copilot-sdk-text") {
+  void runManagedWorker(process.argv.slice(2)).catch(() => {
+    process.exitCode = 1;
+  });
+}

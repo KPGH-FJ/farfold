@@ -1,3 +1,4 @@
+import { canReceiveConnectionTail } from "./connection_close";
 import { retainReportedDetails } from "./reported_details";
 import type { ThreadState } from "./session_types";
 
@@ -27,7 +28,7 @@ export function getSessionCumulativeTokens(
   if (!receipt) return null;
   if (
     !s.connectionId ||
-    s.connectionLost ||
+    !canReceiveConnectionTail(s) ||
     s.reconnecting ||
     s.openError ||
     s.historyUnavailable ||
@@ -82,7 +83,7 @@ export function receiveSessionUsage(
     (deliveryConnectionId !== undefined &&
       deliveryConnectionId !== s.connectionId) ||
     (owns && !owns()) ||
-    s.connectionLost ||
+    !canReceiveConnectionTail(s) ||
     !record(hint.usage)
   )
     return false;

@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   slots: [] as { value?: unknown; deps?: unknown[]; cleanup?: () => void }[],
   effects: [] as (() => void)[],
   credentials: vi.fn(),
+  subscribe: vi.fn(),
   open: vi.fn(),
   send: vi.fn(),
 }));
@@ -55,7 +56,7 @@ vi.mock("../runtime/connection_hold", () => ({ useConnectionHold: () => {} }));
 vi.mock("../runtime/credentials", async (original) => ({
   ...(await original<typeof import("../runtime/credentials")>()),
   listCredentials: h.credentials,
-  subscribeCredentialChanges: () => () => {},
+  subscribeCredentialChanges: h.subscribe,
 }));
 vi.mock("../runtime/setup_storage", () => ({
   useSetupStorage: () => ({}),
@@ -77,6 +78,7 @@ vi.mock(
 import { EmptyState } from "./EmptyState";
 import { Composer } from "./Composer";
 import { NewConversationModelDialog } from "./NewConversationPickers";
+import { PreservedDrafts } from "./PreservedDrafts";
 import { composerDrafts, newConversationChoice } from "../runtime/drafts";
 import { allowAutomaticConnection } from "../runtime/connection_intent";
 import { freshThreadState } from "../runtime/session_projection";
@@ -93,6 +95,7 @@ const props = {
   onGoSettings: vi.fn(),
   onStarted: vi.fn(),
   onProjectChange: vi.fn(),
+  onRestoreDraft: vi.fn(),
 };
 function nodes(node: ReactNode): Element[] {
   return Children.toArray(node).flatMap((child) =>
@@ -138,6 +141,8 @@ beforeEach(() => {
   h.slots = [];
   h.effects = [];
   h.credentials.mockReset().mockResolvedValue([credential]);
+  h.subscribe.mockReset().mockImplementation(() => () => {});
+  props.onRestoreDraft.mockReset();
   h.open
     .mockReset()
     .mockResolvedValue(
@@ -162,6 +167,88 @@ afterEach(() => {
   vi.useRealTimers();
   composerDrafts.clear("new");
 });
+
+it("pauses a restored draft on first display when its selected service was removed", async () => {
+  newConversationChoice.service!.revision = "current";
+  const otherService = { ...credential, id: "other", label: "Other service" };
+  h.credentials.mockResolvedValue([otherService]);
+
+  composer();
+  await vi.advanceTimersByTimeAsync(0);
+
+  const view = composer();
+  expect(view.props.caption).toBe("配置不可用");
+  expect(view.props.disabled).toBe(true);
+  expect(view.props.note).toBe("原来源或模型尚未确认，请重新选择后发送。");
+  expect(view.props.editableWhenDisabled).toBe(true);
+  expect(newConversationChoice.service).toEqual({
+    id: "api",
+    model: "model",
+    revision: "current",
+  });
+  expect(newConversationChoice.reviewRequired).toBe(false);
+  expect(composerDrafts.read("new").text).toBe("Keep this draft");
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it("keeps the current same-model service available after an older selection's lookup finishes", async () => {
+  const otherService = { ...credential, id: "other", label: "Other service" };
+  let resolveOriginal!: (items: Credential[]) => void;
+  h.credentials.mockImplementationOnce(
+    () => new Promise<Credential[]>((resolve) => (resolveOriginal = resolve)),
+  );
+  h.credentials.mockResolvedValue([otherService]);
+  newConversationChoice.service!.revision = "current";
+  expect(composer().props.disabled).toBe(true);
+
+  props.onRestoreDraft.mockImplementation(async () => {
+    newConversationChoice.service = {
+      id: "other",
+      model: "model",
+      revision: "current",
+    };
+  });
+  const preserved = render().find((node) => node.type === PreservedDrafts)!;
+  await (preserved.props.onRestore as (key: string) => Promise<void>)("other");
+  composer();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(composer().props.disabled).toBe(false);
+
+  resolveOriginal([]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(composer().props.caption).toBe(otherService.label);
+  expect(composer().props.disabled).toBe(false);
+  expect(newConversationChoice.reviewRequired).toBe(false);
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it("pauses an open draft on a credential change and ignores an older in-flight read", async () => {
+  newConversationChoice.service!.revision = "current";
+  composer();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(composer().props.disabled).toBe(false);
+  const notify = h.subscribe.mock.calls[0][0] as () => void;
+
+  let resolveEarlier!: (items: Credential[]) => void;
+  h.credentials.mockImplementationOnce(
+    () => new Promise<Credential[]>((resolve) => (resolveEarlier = resolve)),
+  );
+  notify();
+  expect(composer().props.disabled).toBe(true);
+  h.credentials.mockResolvedValue([]);
+  notify();
+  await vi.advanceTimersByTimeAsync(0);
+  resolveEarlier([credential]);
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(composer().props.caption).toBe("配置不可用");
+  expect(composer().props.disabled).toBe(true);
+  expect(newConversationChoice.reviewRequired).toBe(false);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+});
+
 it.each(["", "old"])(
   "blocks requested preparation and direct send of a cold saved API choice with revision %j",
   async (revision) => {
@@ -236,4 +323,55 @@ it("prepares a current source only after explicit reselection and preserves the 
   expect(newConversationChoice.reviewRequired).toBe(false);
   expect(h.send).not.toHaveBeenCalled();
   expect(composerDrafts.read("new").text).toBe("Keep this draft");
+});
+
+it("keeps a confirmed source change when rendering the new selection before the picker promise settles", async () => {
+  requestPreparation();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(composer().props.disabled).toBe(true);
+  expect(newConversationChoice.reviewRequired).toBe(true);
+  expect(h.open).not.toHaveBeenCalled();
+
+  const picker = render().find(
+    (node) => node.type === NewConversationModelDialog,
+  )!;
+  const applied = (picker.props.onApply as (value: unknown) => Promise<void>)({
+    service: { id: "api", model: "model", revision: "current" },
+    modelValue: null,
+  });
+  composer();
+  await applied;
+  await vi.advanceTimersByTimeAsync(300);
+
+  expect(newConversationChoice.reviewRequired).toBe(false);
+  expect(h.open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ serviceRevision: "current" }),
+  );
+  expect(h.send).not.toHaveBeenCalled();
+  expect(composerDrafts.read("new").text).toBe("Keep this draft");
+});
+
+it("checks the service again before preparing a newly selected revision", async () => {
+  requestPreparation();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(newConversationChoice.reviewRequired).toBe(true);
+
+  const picker = render().find(
+    (node) => node.type === NewConversationModelDialog,
+  )!;
+  h.credentials.mockResolvedValue([
+    { ...credential, revision: "changed-again" },
+  ]);
+  const applied = (picker.props.onApply as (value: unknown) => Promise<void>)({
+    service: { id: "api", model: "model", revision: "current" },
+    modelValue: null,
+  });
+  composer();
+  await applied;
+  await vi.advanceTimersByTimeAsync(300);
+
+  expect(composer().props.disabled).toBe(true);
+  expect(newConversationChoice.reviewRequired).toBe(true);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
 });

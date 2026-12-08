@@ -1,3 +1,5 @@
+import { validCompactionId } from "./compaction";
+import { canReceiveConnectionTail } from "./connection_close";
 import type { ThreadState } from "./session_types";
 
 /** Current connection ownership only. Replayed transcript cards grant no work. */
@@ -11,13 +13,17 @@ export interface CompactionActivityState {
 
 type Owner = Pick<
   ThreadState,
-  "connectionId" | "nativeSessionId" | "connectionLost" | "compactionActivity"
+  | "connectionId"
+  | "nativeSessionId"
+  | "connectionLost"
+  | "drainingProcessExitConnectionId"
+  | "compactionActivity"
 >;
 
 export function hasActiveCompaction(thread: Owner): boolean {
   const activity = thread.compactionActivity;
   return Boolean(
-    !thread.connectionLost &&
+    canReceiveConnectionTail(thread) &&
     thread.connectionId &&
     activity?.connectionId === thread.connectionId &&
     activity.sessionId === thread.nativeSessionId &&
@@ -38,7 +44,7 @@ export function unconfirmedCompactionOutcome(thread: Owner): boolean {
     thread.connectionId &&
     activity?.connectionId === thread.connectionId &&
     activity.sessionId === thread.nativeSessionId &&
-    (thread.connectionLost || activity.processEnded) &&
+    (!canReceiveConnectionTail(thread) || activity.processEnded) &&
     (activity.compactionIds.length || activity.uncertain),
   );
 }
@@ -51,7 +57,7 @@ export function receiveCompactionActivity(
   value: Record<string, unknown>,
 ): boolean {
   if (
-    thread.connectionLost ||
+    !canReceiveConnectionTail(thread) ||
     !thread.connectionId ||
     thread.compactionActivity?.processEnded ||
     value.connectionId !== thread.connectionId ||
@@ -64,13 +70,7 @@ export function receiveCompactionActivity(
   const ids = value.compactionIds;
   if (
     ids.length > 512 ||
-    ids.some(
-      (id) =>
-        typeof id !== "string" ||
-        !id ||
-        id.includes("\0") ||
-        new TextEncoder().encode(id).byteLength > 4096,
-    ) ||
+    !ids.every(validCompactionId) ||
     new Set(ids).size !== ids.length
   )
     return false;
@@ -89,7 +89,7 @@ export function receiveCompactionActivity(
     thread.compactionActivity = {
       connectionId: thread.connectionId,
       sessionId: thread.nativeSessionId,
-      compactionIds: [...ids] as string[],
+      compactionIds: [...ids],
       uncertain: value.uncertain,
     };
   }

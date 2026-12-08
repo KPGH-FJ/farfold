@@ -144,6 +144,9 @@ export function ThreadPage({
   );
   const snapshot = useThreadsSnapshot();
   const row = snapshot.index.find((r) => r.id === viewKey);
+  const rememberedBrowserOwner = thread
+    ? ownerForRememberedPages(thread, row)
+    : null;
   const archiveReason = useArchiveBlockReasons([viewKey]).get(viewKey);
   const archiveBlocked = !row?.archived && archiveReason;
   // 删除与归档共用活跃度门禁：进行中或未确认的对话先完成再删除。
@@ -404,7 +407,12 @@ export function ThreadPage({
             onContentModeChange={setContentMode}
             key={thread.key}
             thread={thread}
-            rememberedBrowserOwner={ownerForRememberedPages(thread, row)}
+            rememberedBrowserOwner={rememberedBrowserOwner}
+            conversationSaved={
+              rememberedBrowserOwner !== null &&
+              row?.archived === false &&
+              row.configOptions != null
+            }
             active={
               active &&
               !menu &&

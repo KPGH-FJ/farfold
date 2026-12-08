@@ -45,7 +45,7 @@ pub(crate) async fn open_session_on_connection(
     preview_token: Option<String>,
     opening_token: Option<String>,
     recorded_config: Option<Value>,
-    config_store: super::super::model_guard::ConfigStore,
+    mut config_store: super::super::model_guard::ConfigStore,
     config_options: Vec<(String, Value)>,
     events: SessionSink,
     sessions: &SessionMap,
@@ -53,7 +53,7 @@ pub(crate) async fn open_session_on_connection(
     mut ops: SessionOps,
     operation: Operation,
     mut mcp: Option<super::super::transient_mcp::TransientMcpOpen>,
-    browser_unavailable: Option<super::super::transient_mcp::McpUnavailable>,
+    mut browser_unavailable: Option<super::super::transient_mcp::McpUnavailable>,
 ) -> Result<OpenedSession, String> {
     // Direct manager commands share the same immutable admission as wrappers.
     purpose.validate(
@@ -71,8 +71,18 @@ pub(crate) async fn open_session_on_connection(
     }
 
     let has_mcp = mcp.is_some();
+    let pi_sdk = matches!(
+        config_store.service_record,
+        Some(super::super::service_connection::ServiceRecord::PiSdk { .. })
+    );
+    let copilot_sdk = config_store
+        .service_record
+        .as_ref()
+        .is_some_and(super::super::service_connection::ServiceRecord::uses_copilot_sdk);
     let describe_open_error = |error: agent_client_protocol::Error| {
-        if has_mcp {
+        if copilot_sdk && super::super::copilot_sdk::text_preparation_failed(&error) {
+            "AGENT_OPEN_PROGRAM_PREPARATION_FAILED".into()
+        } else if has_mcp && !pi_sdk {
             super::super::transient_mcp::safe_open_error()
         } else if error.code == agent_client_protocol::schema::v1::ErrorCode::AuthRequired {
             "AUTH_REQUIRED".into()
@@ -120,9 +130,22 @@ pub(crate) async fn open_session_on_connection(
     let resumed = native_session_id.is_some();
     let mut received =
         load_notifications::Opening::new(native_session_id.as_deref(), &ops, pending);
+    if pi_sdk
+        && purpose == super::super::open_purpose::OpenPurpose::Conversation
+        && preview_token.is_none()
+        && let Some(prefix) = received.as_mut()
+    {
+        prefix.pi_sdk_history = true;
+    }
+    let mut set_starting_title = false;
     let (session_id, mut response, guard, retention, identity) = match native_session_id {
         None => {
-            let params = super::super::transient_mcp::session_params(cwd, None, mcp.as_ref());
+            let mut params = super::super::transient_mcp::session_params(cwd, None, mcp.as_ref());
+            super::super::pi_sdk::session_meta(
+                &mut params,
+                config_store.service_record.as_ref(),
+                &config_options,
+            );
             let request =
                 UntypedMessage::new("session/new", &params).map_err(describe_open_error)?;
             let response = ops
@@ -134,7 +157,15 @@ pub(crate) async fn open_session_on_connection(
                     events.clone(),
                 )
                 .await
-                .map_err(describe_open_error)?;
+                .map_err(|error| {
+                    if (!has_mcp || pi_sdk)
+                        && error.code == agent_client_protocol::schema::v1::ErrorCode::AuthRequired
+                    {
+                        super::super::session::AUTH_REQUIRED_BEFORE_NEW_SESSION.into()
+                    } else {
+                        describe_open_error(error)
+                    }
+                })?;
             // The remote conversation now exists even if response validation or
             // route registration fails. Preserve that unconfirmed state.
             let retention = ops.life.session()?;
@@ -146,7 +177,14 @@ pub(crate) async fn open_session_on_connection(
                 .and_then(Value::as_str)
                 .ok_or_else(|| "session/new response lacks sessionId".to_string())?
                 .to_string();
-            ops.verify_session_identity(&session_id, false, &mut identity)?;
+            set_starting_title = config_store.verified_permission_option
+                && config_store.expected_model.is_some()
+                && ops.session_title_supported
+                && response
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .is_none_or(|title| title.trim().is_empty());
+            ops.verify_session_identity(&session_id, false, set_starting_title, &mut identity)?;
             if let Some(token) = &opening_token {
                 events(
                     serde_json::json!({"kind":"sessionOpening", "openToken":token,
@@ -176,7 +214,13 @@ pub(crate) async fn open_session_on_connection(
                     "connectionId":ops.connection_id, "sessionId":id, "cwd":cwd.to_string_lossy()}),
                 );
             }
-            let params = super::super::transient_mcp::session_params(cwd, Some(&id), mcp.as_ref());
+            let mut params =
+                super::super::transient_mcp::session_params(cwd, Some(&id), mcp.as_ref());
+            super::super::pi_sdk::session_meta(
+                &mut params,
+                config_store.service_record.as_ref(),
+                &[],
+            );
             let request =
                 UntypedMessage::new("session/load", &params).map_err(describe_open_error)?;
             let load = ops.inquiries.request(
@@ -212,7 +256,7 @@ pub(crate) async fn open_session_on_connection(
                         ops.opening.take(),
                     )
                     .with_history(operation.history());
-                    ops.verify_session_identity(&id, true, &mut identity)?;
+                    ops.verify_session_identity(&id, true, false, &mut identity)?;
                     (id, response, guard, retention, identity)
                 }
                 Err(error) => {
@@ -223,6 +267,13 @@ pub(crate) async fn open_session_on_connection(
         }
     };
 
+    super::super::pi_sdk::confirm_source(config_store.service_record.as_mut(), &response)?;
+    if pi_sdk && has_mcp && !super::super::pi_sdk::browser_mcp_ready(&response) {
+        // Pi successfully opened the conversation, but its SDK did not attach
+        // the helper. Tear down the offer before presenting an ordinary route.
+        drop(mcp.take());
+        browser_unavailable = Some(super::super::transient_mcp::McpUnavailable::PreparationFailed);
+    }
     let mut history_empty_confirmed = false;
     if resumed
         && purpose == super::super::open_purpose::OpenPurpose::Conversation
@@ -364,9 +415,17 @@ pub(crate) async fn open_session_on_connection(
             &config_store.cwd,
             &session_id,
         );
+        let agent_id = config_store.agent_id.clone();
+        let native_id = session_id.clone();
         let exists = config_store
             .store
-            .run(move |store| Ok(store.get_session(&row_id)?.is_some()))
+            .run(move |store| {
+                if set_starting_title {
+                    store.has_native_session_or_dismissal(&row_id, &agent_id, &native_id)
+                } else {
+                    Ok(store.get_session(&row_id)?.is_some())
+                }
+            })
             .await?;
         if exists {
             return Err("Agent 返回的对话标识已有历史记录，请先断开新连接后检查接入".into());
@@ -376,6 +435,9 @@ pub(crate) async fn open_session_on_connection(
     let dialect = ops.configuration_dialect;
     let mut configuration =
         super::super::session_config::SessionConfig::from_connection(&response, dialect);
+    if resumed {
+        configuration.mark_loaded();
+    }
     let mut config_state = configuration.options();
     config_store.validate_goose_provider(configuration.modern_options())?;
     if config_options
@@ -473,6 +535,9 @@ pub(crate) async fn open_session_on_connection(
         config_store.validate_model(config_state.as_ref().unwrap_or(&Value::Null))?;
     }
     config_store.validate_service().await?;
+    if set_starting_title {
+        set_draft_title(cx, &ops, &operation, &session_id, &events).await?;
+    }
     let mut model_guard = super::super::model_guard::ModelGuard::for_connection(
         config_state.as_ref().unwrap_or(&Value::Null),
         recorded_config.as_ref(),
@@ -484,8 +549,15 @@ pub(crate) async fn open_session_on_connection(
     }
     let mut deferred_models = model_ids(config_state.as_ref().unwrap_or(&Value::Null));
     if let Some(received) = received.as_mut() {
+        // The reply can arrive while the last history notifications are still
+        // in the route inbox. Their projection belongs to this open only.
         if purpose == super::super::open_purpose::OpenPurpose::Conversation
-            && recorded_config.is_none()
+            && (recorded_config.is_none()
+                || received.pi_sdk_history
+                || matches!(
+                    ops.tool_outcome_source,
+                    super::super::live_status::ToolOutcomeSource::Devin
+                ))
         {
             let presentation = super::super::live_status::Owner::loading(
                 &ops,
@@ -502,6 +574,7 @@ pub(crate) async fn open_session_on_connection(
                 (&ops, &presentation),
             );
         }
+        received.pi_sdk_history = false;
         let (models, invalid) = std::mem::take(&mut received.deferred).apply(&mut configuration);
         deferred_models.extend(models);
         config_state = configuration.options();
@@ -629,4 +702,37 @@ pub(crate) async fn open_session_on_connection(
         permission_effect: ready.permission_effect,
         warnings: ready.warnings,
     })
+}
+
+/// Set a neutral starting title before exposing this new selected-service
+/// draft. The Agent's later automatic title can otherwise use another model.
+async fn set_draft_title(
+    cx: &ConnectionTo<Agent>,
+    ops: &SessionOps,
+    operation: &Operation,
+    session_id: &str,
+    events: &SessionSink,
+) -> Result<(), String> {
+    const TITLE: &str = "未命名会话";
+    const UNCONFIRMED: &str = "未能确认新对话的标题，请重试";
+    if !operation.interested() {
+        return Err(UNCONFIRMED.into());
+    }
+    events(serde_json::json!({
+        "kind":"draftTitlePlaceholder", "sessionId":session_id,
+        "connectionId":ops.connection_id, "title":TITLE,
+    }));
+    let request = UntypedMessage::new(
+        "session/set_title",
+        serde_json::json!({"sessionId":session_id,"title":TITLE}),
+    )
+    .map_err(|_| UNCONFIRMED)?;
+    let response = operation
+        .request(cx, cx.send_request_to(Agent, request))
+        .await
+        .map_err(|_| UNCONFIRMED)?;
+    if !operation.interested() || response.get("title").and_then(Value::as_str) != Some(TITLE) {
+        return Err(UNCONFIRMED.into());
+    }
+    Ok(())
 }

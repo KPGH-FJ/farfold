@@ -156,6 +156,8 @@ export function BrowserWorkspacePage({
   const hintId = useId();
   const errorId = useId();
   const surface = useRef<HTMLDivElement>(null);
+  const snapshotButton = useRef<HTMLButtonElement>(null);
+  const snapshotHeading = useRef<HTMLElement>(null);
   const initial = useRef(initialPage);
   const closeReady = useRef(onCloseReady);
   closeReady.current = onCloseReady;
@@ -829,7 +831,23 @@ export function BrowserWorkspacePage({
   const visibleState =
     belongsToTask && state?.taskKey === taskKey ? state : null;
   const visibleSnapshot =
-    belongsToTask && snapshot?.taskKey === taskKey ? snapshot : null;
+    visibleState?.phase === "ready" &&
+    snapshot?.taskKey === taskKey &&
+    snapshot.label === visibleState.label &&
+    snapshot.revision === visibleState.revision
+      ? snapshot
+      : null;
+  useLayoutEffect(() => {
+    const opener = snapshotButton.current;
+    if (
+      active &&
+      visible &&
+      visibleSnapshot &&
+      opener &&
+      opener.ownerDocument.activeElement === opener
+    )
+      snapshotHeading.current?.focus({ preventScroll: true });
+  }, [active, visible, visibleSnapshot]);
   const visibleAddress = belongsToTask ? address : "";
   const hasPage = !!visibleState && visibleState.phase !== "closed";
   const isLocal = visibleState?.localFileName !== undefined;
@@ -1135,11 +1153,13 @@ export function BrowserWorkspacePage({
               <button
                 type="button"
                 className="browser-workspace-icon"
+                ref={snapshotButton}
+                aria-disabled={operation === "snapshot" || undefined}
                 onClick={() => void readSnapshot()}
                 title={operation === "snapshot" ? S.reading : S.read}
                 aria-label={operation === "snapshot" ? S.reading : S.read}
                 disabled={
-                  operation !== null ||
+                  (operation !== null && operation !== "snapshot") ||
                   blocked ||
                   visibleState?.phase !== "ready" ||
                   scope.current?.isRetired ||
@@ -1358,13 +1378,20 @@ export function BrowserWorkspacePage({
           aria-label={S.snapshotTitle}
         >
           <header>
-            <strong>{S.snapshotTitle}</strong>
+            <strong ref={snapshotHeading} tabIndex={-1}>
+              {S.snapshotTitle}
+            </strong>
             <button
               type="button"
               className="browser-workspace-icon"
               title={S.snapshotClose}
               aria-label={S.snapshotClose}
-              onClick={() => setSnapshot(null)}
+              onClick={() => {
+                setSnapshot(null);
+                const opener = snapshotButton.current;
+                if (active && visible && opener && !opener.disabled)
+                  opener.focus({ preventScroll: true });
+              }}
             >
               <XIcon size={15} aria-hidden="true" />
             </button>

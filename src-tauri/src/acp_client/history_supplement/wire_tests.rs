@@ -80,6 +80,7 @@ for line in sys.stdin:
             Some(history),
             Some("exact-open".into()),
             None,
+            crate::acp_client::session::SessionOpenIntent::Regular,
         )
         .await
         .unwrap();

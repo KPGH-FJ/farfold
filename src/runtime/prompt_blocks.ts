@@ -12,6 +12,7 @@ import type { PromptAdmission } from "./queue";
 import { documentMediaFormat } from "./document_media_type";
 import { COMPOSER_CONTROLS as C } from "./composer_strings";
 import { PROMPT_ADMISSION as P } from "./prompt_admission_strings";
+import { WORKSPACE_STRINGS } from "./workspace_strings";
 
 export function promptText(
   blocks: readonly PromptBlock[],
@@ -39,6 +40,12 @@ export function promptRejectionNotice(result: PromptAdmission): string | null {
       return P.cancelled;
     case "send_wait_timeout":
       return P.timeout;
+    case "image_transport_unsupported":
+      return WORKSPACE_STRINGS.imageUnsupported;
+    case "image_model_unsupported":
+      return WORKSPACE_STRINGS.imageInputBlocked.model_text_only;
+    case "image_disabled_by_settings":
+      return WORKSPACE_STRINGS.imageInputBlocked.settings_blocked;
   }
   const audioReasons = {
     audio_unknown: AUDIO_INPUT.capabilityUnknown,

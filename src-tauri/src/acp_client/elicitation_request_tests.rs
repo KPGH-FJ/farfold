@@ -9,14 +9,15 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 const PEER: &str = r#"
-import sys,json
+import sys,json,threading,time
+from pathlib import Path
 def send(v): print(json.dumps(dict(jsonrpc='2.0',**v)),flush=True)
 def reply(m,r): send({'id':m['id'],'result':r})
 auth=None
 for line in sys.stdin:
  m=json.loads(line); method=m.get('method'); p=m.get('params',{})
  if method=='initialize':
-  reply(m,{'protocolVersion':1,'agentCapabilities':{},'authMethods':[{'id':x,'name':x} for x in ['form','url','early-failure','cancel','wrong-owner','unknown-method']]})
+  reply(m,{'protocolVersion':1,'agentCapabilities':{},'authMethods':[{'id':x,'name':x} for x in ['form','url','early-failure','cancel','wrong-owner','unknown-method','grok.com']]})
  elif method=='session/new':
   auth=m
   send({'id':801,'method':'elicitation/create','params':{'requestId':m['id'],'mode':'form','message':'Confirm new conversation','requestedSchema':{'type':'object','properties':{}}}})
@@ -24,13 +25,37 @@ for line in sys.stdin:
   reply(auth,{'sessionId':'opened-after-question'})
  elif method=='authenticate':
   auth=m; mode=p['methodId']
+  if mode=='grok.com':
+   seq=p.get('_meta',{}).get('request_seq')
+   if type(seq) is not int or seq<=0: raise ValueError('missing numeric Grok request sequence')
+   Path('grok-auth-started').write_text(str(seq))
+   continue
   q={'requestId':m['id'],'mode':'form' if mode=='form' else 'url','message':'Controlled inquiry','requestedSchema':{'type':'object','properties':{'answer':{'type':'string'}}},'url':'https://example.test/connect','elicitationId':'auth-step','_meta':{'future':False}}
   if mode=='wrong-owner': q['requestId']='unowned'
   send({'id':701,'method':'_fixture/future_question' if mode=='unknown-method' else 'elicitation/create','params':q})
   if mode=='early-failure':
    send({'method':'elicitation/complete','params':{'elicitationId':'auth-step'}})
    send({'id':auth['id'],'error':{'code':-32602,'message':'controlled authentication failed'}})
+ elif method=='_x.ai/auth/cancel':
+  assert p=={'request_seq':auth['params']['_meta']['request_seq']}
+  with Path('grok-cancel-received').open('a') as witness: witness.write('cancel\n')
+  if Path('grok-cancel-unsupported').exists():
+   send({'id':m['id'],'error':{'code':-32601,'message':'Method not found'}})
+   continue
+  reply(m,{'cancelled':True})
+  def finish_grok(original):
+   for _ in range(500):
+    if Path('grok-release-original').exists():
+     send({'id':original,'error':{'code':-32000,'message':'Authentication cancelled'}})
+     return
+    time.sleep(.01)
+  threading.Thread(target=finish_grok,args=(auth['id'],),daemon=True).start()
  elif method=='$/cancel_request':
+  if auth['params']['methodId']=='grok.com':
+   assert Path('grok-cancel-unsupported').exists()
+   Path('grok-standard-cancel').write_text('sent')
+   send({'id':auth['id'],'error':{'code':-32800,'message':'controlled cancellation'}})
+   continue
   send({'id':auth['id'],'error':{'code':-32800,'message':'controlled cancellation'}})
   send({'method':'elicitation/complete','params':{'elicitationId':'auth-step'}})
  elif m.get('id')==701 and auth['params']['methodId']!='early-failure':
@@ -95,6 +120,102 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.manager.stop_for_shutdown();
     }
+}
+
+async fn await_grok_witness(fixture: &Fixture, file: &str) {
+    let path = fixture.cwd.join(file);
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !path.is_file() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn grok_cancel_waits_for_original_authentication_and_preserves_its_owner() {
+    let f = Fixture::new().await;
+    let run = f.manager.authenticate(
+        &f.agent.id,
+        &f.cwd,
+        "grok.com",
+        f.operation.clone(),
+        Arc::new(|| {}),
+    );
+    tokio::pin!(run);
+    tokio::select! {
+        result = &mut run => panic!("authentication did not wait: {result:?}"),
+        _ = await_grok_witness(&f, "grok-auth-started") => {},
+    }
+    f.operation.abandon();
+    tokio::select! {
+        result = &mut run => panic!("cancel delivery ended authentication: {result:?}"),
+        _ = await_grok_witness(&f, "grok-cancel-received") => {},
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), &mut run)
+            .await
+            .is_err()
+    );
+    let other = f.manager.authenticate(
+        &f.agent.id,
+        &f.cwd,
+        "grok.com",
+        AuthenticationOperation::new(),
+        Arc::new(|| {}),
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), other)
+            .await
+            .expect("the original operation still holds the gate")
+            .is_err()
+    );
+    f.operation.abandon();
+    std::fs::write(f.cwd.join("grok-release-original"), "").unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(4), &mut run)
+            .await
+            .unwrap()
+            .unwrap_err(),
+        "AUTH_CANCELLED_RETURN"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.cwd.join("grok-cancel-received")).unwrap(),
+        "cancel\n"
+    );
+    assert!(!f.cwd.join("grok-standard-cancel").exists());
+}
+
+#[tokio::test]
+async fn unsupported_grok_cancel_extension_falls_back_to_the_original_acp_request() {
+    let f = Fixture::new().await;
+    std::fs::write(f.cwd.join("grok-cancel-unsupported"), "").unwrap();
+    let run = f.manager.authenticate(
+        &f.agent.id,
+        &f.cwd,
+        "grok.com",
+        f.operation.clone(),
+        Arc::new(|| {}),
+    );
+    tokio::pin!(run);
+    tokio::select! {
+        result = &mut run => panic!("authentication did not wait: {result:?}"),
+        _ = await_grok_witness(&f, "grok-auth-started") => {},
+    }
+    f.operation.abandon();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(4), &mut run)
+            .await
+            .unwrap()
+            .unwrap_err(),
+        "AUTH_CANCELLED"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.cwd.join("grok-cancel-received")).unwrap(),
+        "cancel\n"
+    );
+    assert!(f.cwd.join("grok-standard-cancel").is_file());
 }
 
 #[tokio::test]

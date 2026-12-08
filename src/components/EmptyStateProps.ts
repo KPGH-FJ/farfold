@@ -1,0 +1,34 @@
+import type { ReactNode } from "react";
+import type { AgentCardModel } from "../runtime/agents";
+import type { ServiceChoice } from "./ServicePicker";
+import type {
+  DraftPreparationNavigation,
+  PreparedConversationTransition,
+  StartedConversationNavigation,
+} from "./usePreparedComposerOwner";
+
+export interface EmptyStateProps {
+  onRestoreDraft?: (key: string) => Promise<void>;
+  availableFeedbackOwners?: ReadonlySet<string>;
+  onPreparedKey?: (key: string | null) => void;
+  onPreparedComposerOwner?: (current: (() => boolean) | null) => void;
+  onPreparedSaved?: PreparedConversationTransition;
+  composerTarget?: HTMLElement | null;
+  header?: ReactNode;
+  active?: boolean;
+  agents: AgentCardModel[];
+  /** Conversation history membership for the shared "我的 Agent" rule. */
+  historyAgentIds?: ReadonlySet<string>;
+  /** Explicit selection from Agent discovery. */
+  initialAgentId?: string | null;
+  initialAgentRevision?: number;
+  initialSelection?: {
+    requiresReview?: boolean;
+    service: ServiceChoice | null;
+    config: Record<string, unknown>;
+  };
+  onGoSettings: DraftPreparationNavigation;
+  onManageServices?: () => void;
+  onStarted: StartedConversationNavigation;
+  onProjectChange: (cwd: string | null) => void;
+}

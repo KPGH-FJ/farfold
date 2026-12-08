@@ -151,6 +151,15 @@ impl ToolActivity {
     pub(super) fn busy(&self) -> bool {
         !self.active.is_empty()
     }
+    pub(super) fn owns_live_tool(&self, id: &str) -> bool {
+        self.prompt_owner.is_some() && self.active.contains_key(id)
+    }
+    pub(super) fn owns_executing_tool(&self, id: &str) -> bool {
+        self.prompt_owner.is_some() && self.active.get(id) == Some(&true)
+    }
+    pub(super) fn current_prompt_owner(&self) -> Option<u64> {
+        self.prompt_owner
+    }
     pub(super) fn event(&self) -> Value {
         json!({"kind":"toolActivity", "toolCallIds":self.active.keys().collect::<Vec<_>>()})
     }
@@ -246,9 +255,12 @@ mod tests {
         let now = Instant::now();
         tools.start_prompt(41);
         tools.observe(&tool_update("tool_call", "original", "pending"));
+        assert!(!tools.owns_executing_tool("original"));
         tools.note_owned_stop(41, now, 111);
         assert!(tools.owned_stop().is_none());
         tools.observe(&tool_update("tool_call_update", "original", "in_progress"));
+        assert!(tools.owns_executing_tool("original"));
+        assert!(!tools.owns_executing_tool("other"));
         tools.note_owned_stop(42, now, 111);
         assert!(tools.owned_stop().is_none());
         tools.observe(&tool_update("tool_call", "other", "pending"));
@@ -258,6 +270,7 @@ mod tests {
         tools.note_owned_stop(41, now, 111);
         let exact = tools.owned_stop().unwrap().clone();
         tools.finish_prompt(41, true);
+        assert!(!tools.owns_executing_tool("original"));
         assert_eq!(tools.event()["toolCallIds"], json!(["original"]));
         assert_eq!(life.work.load(Ordering::SeqCst), 1);
         assert!(tools.conclude_owned_stop(&exact));

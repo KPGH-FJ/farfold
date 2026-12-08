@@ -90,6 +90,30 @@ function unambiguousThoughtOption(options: readonly ConfigOptionView[]) {
     : undefined;
 }
 
+function inactiveLegacyEffort(
+  state: ThreadState,
+  saved: Record<string, unknown>,
+): boolean {
+  const model = modelConfigOption(state.configOptions);
+  const thinking = state.configOptions.find(
+    ({ id }) => id === "thinking_level",
+  );
+  return (
+    state.identity === "draft" &&
+    !state.service &&
+    state.legacyReasoningEffortNoopModel !== undefined &&
+    model?.id === "model" &&
+    model.type === "select" &&
+    model.currentValue === state.legacyReasoningEffortNoopModel &&
+    model.currentValue === saved.model &&
+    saved.reasoning_effort === "high" &&
+    typeof saved.thinking_level === "string" &&
+    thinking?.type === "select" &&
+    thinking.currentValue === saved.thinking_level &&
+    !state.configOptions.some(({ id }) => id === "reasoning_effort")
+  );
+}
+
 /** Restore the original complete map before protecting its declared choices. */
 export async function restoreSavedConfiguration(
   state: ThreadState,
@@ -105,6 +129,8 @@ export async function restoreSavedConfiguration(
     typeof saved.mode === "string" &&
     saved.mode === saved.thought_level;
   if (redundantLegacyMode) delete saved.mode;
+  const dropInactiveEffort = inactiveLegacyEffort(state, selection);
+  if (dropInactiveEffort) delete saved.reasoning_effort;
   const modelId = modelConfigOption(state.configOptions)?.id;
   const choices = Object.entries(saved).sort(
     ([a], [b]) => Number(b === modelId) - Number(a === modelId),
@@ -116,6 +142,8 @@ export async function restoreSavedConfiguration(
       requireConfigurationReadback(
         unambiguousThoughtOption(state.configOptions) !== undefined,
       );
+    if (dropInactiveEffort)
+      requireConfigurationReadback(inactiveLegacyEffort(state, selection));
   };
   for (const [id, value] of choices) {
     if (!hooks.current()) return false;

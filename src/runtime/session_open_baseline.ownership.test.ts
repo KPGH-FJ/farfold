@@ -156,3 +156,143 @@ it("foreign result identity cannot publish an otherwise readable permission pref
   ).toThrow();
   expect(value.acceptedPermissionChanges).toBe(0);
 });
+
+const historyMarker = {
+  kind: "session_history_complete",
+};
+const userText = {
+  update: {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "text", text: "earlier user message" },
+  },
+};
+it("records the owned reply-only prefix separately from messages after the marker", () => {
+  const value = replay();
+  value.push(body);
+  const marker = { ...historyMarker, openToken: value.token };
+  expect(value.receiveMarker(marker)).toBe(true);
+  value.push(userText);
+  expect(value.receiveMarker(marker)).toBe(true);
+
+  const state = value.accept(result, null);
+  expect(state.historyReplyOnly).toBe(true);
+  expect(state.items).toEqual([
+    expect.objectContaining({ kind: "agent", text: "retained" }),
+    expect.objectContaining({ kind: "user", text: "earlier user message" }),
+  ]);
+  expect(state.historyUnavailable).toBeNull();
+  expect(state.queuePaused).toBeNull();
+});
+
+it("continues the same live assistant message across opening acceptance", () => {
+  const value = replay();
+  value.push(body);
+  value.receiveMarker({ ...historyMarker, openToken: value.token });
+  const firstChunk = {
+    update: {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "live-message",
+      content: { type: "text", text: "first " },
+    },
+  };
+  value.push(firstChunk);
+
+  const state = value.accept(result, null);
+  expect(state.historyReplyOnly).toBe(true);
+  applySessionEvent(
+    state,
+    {
+      update: {
+        ...firstChunk.update,
+        content: { type: "text", text: "second" },
+      },
+    },
+    true,
+  );
+  expect(state.items).toEqual([
+    expect.objectContaining({ kind: "agent", text: "retained" }),
+    expect.objectContaining({
+      kind: "agent",
+      messageId: "live-message",
+      text: "first second",
+    }),
+  ]);
+});
+
+it("continues a replayed assistant message when the live update keeps its ID", () => {
+  const value = replay();
+  const original = { ...body.update, messageId: "replayed-message" };
+  value.push({ update: original });
+  value.receiveMarker({ ...historyMarker, openToken: value.token });
+  const state = value.accept(result, null);
+  expect(state.historyReplyOnly).toBe(true);
+
+  applySessionEvent(
+    state,
+    {
+      update: {
+        ...original,
+        content: { type: "text", text: " then continued" },
+      },
+    },
+    true,
+  );
+  expect(state.items).toEqual([
+    expect.objectContaining({
+      kind: "agent",
+      messageId: original.messageId,
+      text: "retained then continued",
+    }),
+  ]);
+});
+
+it.each([
+  userText.update.content,
+  { type: "resource_link", uri: "file:///owned/input.txt", name: "input.txt" },
+])(
+  "counts readable user text or an attachment in the prefix ($type)",
+  (content) => {
+    const value = replay();
+    value.push({ update: { sessionUpdate: "user_message_chunk", content } });
+    value.push(body);
+    value.receiveMarker({ ...historyMarker, openToken: value.token });
+
+    const state = value.accept(result, null);
+    expect(state.items.some((item) => item.kind === "user")).toBe(true);
+    expect(state.historyReplyOnly).toBeUndefined();
+  },
+);
+
+it("keeps the notice out of a confirmed empty history that gets a later reply", () => {
+  const value = replay();
+  value.receiveMarker({ ...historyMarker, openToken: value.token });
+  value.push(body);
+
+  const state = value.accept({ ...result, historyEmptyConfirmed: true }, null);
+  expect(state.historyReplyOnly).toBeUndefined();
+});
+
+it("a foreign or malformed marker cannot confirm reply-only history", () => {
+  const value = replay();
+  value.push(body);
+  expect(value.receiveMarker({ ...historyMarker, openToken: "foreign" })).toBe(
+    false,
+  );
+  expect(
+    value.receiveMarker({
+      ...historyMarker,
+      openToken: value.token,
+      extra: true,
+    }),
+  ).toBe(false);
+  expect(() => value.accept(result, null)).toThrow();
+});
+
+it("a new open does not publish the history notice", () => {
+  const value = replay();
+  value.push(body);
+  value.receiveMarker({ ...historyMarker, openToken: value.token });
+
+  const state = value.accept({ ...result, resumed: false }, null);
+  expect(state.historyReplyOnly).toBeUndefined();
+});

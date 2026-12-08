@@ -159,6 +159,7 @@ export const WORKTREE_STRINGS = {
   materials: "可能留下的位置",
   materialsNote:
     "这些位置来自未确认的操作；不表示文件存在或工作树已完成。核查后才能另行加入清单和使用。",
+  unknownRetained: "相关位置的记录已保留。",
   review: "查看未知结果说明",
   reviewNote:
     "结果仍未知。将保留可能留下的位置，不会删除材料或重试；确认已查看后可继续其他操作。这不代表本次操作成功或此前操作已停止。",

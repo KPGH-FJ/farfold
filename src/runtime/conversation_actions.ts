@@ -9,6 +9,7 @@ export { transcriptMarkdown } from "./conversation_export";
 
 export type StoredServiceRecord =
   | { kind: "existing" }
+  | { kind: "piSdk" }
   | {
       kind: "configured";
       identity?: { id?: string; model?: string; fingerprint?: string };
@@ -28,7 +29,7 @@ export function historicalSelectionNeedsReview(
   if (record._farfoldConfig !== 2 || !Array.isArray(record.choices))
     return true;
   const source = record._farfoldService;
-  if (source?.kind === "existing") return false;
+  if (source?.kind === "existing" || source?.kind === "piSdk") return false;
   const incomplete =
     source?.kind !== "configured" ||
     !source.identity?.id ||

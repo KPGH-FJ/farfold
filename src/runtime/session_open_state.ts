@@ -1,3 +1,4 @@
+import { conversationKey } from "./conversation_key";
 import { applyConfigCheck } from "./config_check";
 import { replacePermissionEffect } from "./permission_effect";
 import { readConversationAccess } from "./conversation_access";
@@ -29,7 +30,11 @@ export function openedThreadState(
   existing?: ThreadState,
   restoreQueue?: (state: ThreadState) => void,
 ): ThreadState {
-  const key = `${input.agentId}:${result.cwd}:${result.nativeSessionId}`;
+  const key = conversationKey(
+    input.agentId,
+    result.cwd,
+    result.nativeSessionId,
+  );
   const state = freshThreadState(
     key,
     input.agentId,
@@ -58,6 +63,7 @@ export function inheritOpeningWork(
     state.workEnabled = existing.workEnabled;
     state.forkOperation = existing.forkOperation;
   } else restoreQueue?.(state);
+  state.historicalOutcomeRestored = state.historicalOutcomeUnknown;
 }
 
 /** Install only the opening baseline on the supplied view. Callers preparing
@@ -70,7 +76,11 @@ export function applyOpeningResult(
   previousTitle?: string | null,
 ): void {
   forgetSessionIdentity(state);
-  state.key = `${input.agentId}:${result.cwd}:${result.nativeSessionId}`;
+  state.key = conversationKey(
+    input.agentId,
+    result.cwd,
+    result.nativeSessionId,
+  );
   state.agentId = input.agentId;
   state.cwd = result.cwd;
   state.nativeSessionId = result.nativeSessionId;
@@ -87,20 +97,40 @@ export function applyOpeningResult(
   state.draftGroup = draftGroup(input);
   state.resumed = result.resumed;
   state.conversationAccess = readConversationAccess(result.conversationAccess);
+  state.workspaceWriteVerified =
+    result.workspaceWriteVerified === true &&
+    !result.conversationAccess &&
+    !result.service
+      ? true
+      : undefined;
   state.identity =
-    result.resumed || state.conversationAccess ? "established" : "draft";
+    result.resumed || state.conversationAccess || state.workspaceWriteVerified
+      ? "established"
+      : "draft";
   state.title = savedTitle?.trim() ? savedTitle : (previousTitle ?? null);
   state.configOptions = normalizeConfigOptions(result.configOptions);
   state.currentModeId = null;
   state.modesSeparate = false;
-  state.legacyThoughtModeMirror =
+  const freshOptionsOwned =
     !result.resumed &&
     result.configOptionsModern === true &&
     typeof result.connectionId === "string" &&
-    result.connectionId.length > 0 &&
+    result.connectionId.length > 0;
+  state.legacyThoughtModeMirror =
+    freshOptionsOwned &&
     typeof result.legacyThoughtModeMirror === "string" &&
     /^[a-z]{1,32}$/.test(result.legacyThoughtModeMirror)
       ? result.legacyThoughtModeMirror
+      : undefined;
+  state.legacyReasoningEffortNoopModel =
+    freshOptionsOwned &&
+    state.identity === "draft" &&
+    !input.nativeSessionId &&
+    !input.service &&
+    !state.service &&
+    typeof result.legacyReasoningEffortNoopModel === "string" &&
+    /^[A-Za-z0-9._/-]{1,128}$/.test(result.legacyReasoningEffortNoopModel)
+      ? result.legacyReasoningEffortNoopModel
       : undefined;
   state.configCheck = null;
   state.modelDrift = false;

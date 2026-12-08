@@ -7,22 +7,33 @@ import { OwnedSessionChannel, SessionChannels } from "./session_channels";
 import { openDeliveryConsumer } from "./session_open_delivery";
 import { openingInquiries } from "./opening_inquiries";
 import { drainPrompt } from "./session_prompt_dispatch";
+import { sendConversationText } from "./conversation_text_send";
 import { pauseQueueForExit, persistedQueue } from "./prompt_admission";
 import {
   retirePromptSubmission,
   type PromptRequestOwner,
 } from "./prompt_admission";
+import { canReceiveConnectionTail } from "./connection_close";
 import { ProcessEndedChannel } from "./session_process_ended";
-import { createSessionIndexReader } from "./session_index_refresh";
+import {
+  createSessionIndexReader,
+  type IndexRow,
+} from "./session_index_refresh";
+export type { AgentOnlyRow, IndexRow } from "./session_index_refresh";
 import { requestSessionDeletion, SessionDeletions } from "./session_deletion";
 import type { SessionDeletionInput } from "./session_deletion";
-import { draftGroup, type OpenInput } from "./session_open_input";
+import {
+  draftGroup,
+  sessionOpeningKey,
+  type OpenInput,
+} from "./session_open_input";
 export type { OpenInput } from "./session_open_input";
 import * as Auth from "./authentication";
 import {
   discardEmptyDraft,
   retirePreparationRead,
 } from "./session_draft_cleanup";
+import { SessionDraftRoutes } from "./session_draft_routes";
 import type { ConfigCheck } from "./config_check";
 import {
   ConfigurationRecheck,
@@ -47,23 +58,14 @@ import { SessionForks } from "./session_fork";
 import type { HistoryForkPoint } from "./history_fork_point";
 import { threadNeedsAttention } from "./thread_attention";
 import { unfinishedStoppedToolCallIds } from "./stopped_tool_results";
-import { WorkConnectionClosures } from "./stopped_work_close";
-/**
- * Session command client and normalized conversation state.
- * Agent updates enter the shared `applyUpdate` projection.
- * Wire shapes mirror native session commands, pump and meta_store. Updates arrive
- * over a per-conversation `Channel` as `{sessionId, update}` envelopes;
- * side-band events carry `kind`: `permissionRequest` | `elicitation` |
- * `interactionsCancelled` | `turnEnd` | `connectionLost` | `notification`.
- *
- * Internal `session*` identifiers follow AGENTS.md's UI vocabulary boundary.
- */
+import { failedWorkTarget, WorkConnectionClosures } from "./stopped_work_close";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { checkDesktopNotifications } from "./desktop_notifications";
 import { paneCards } from "./artifacts";
 import { canSelectArtifact } from "./artifact_view";
 import type { PaneCard } from "./artifacts";
 import { STRINGS } from "./strings";
+import { conversationKey } from "./conversation_key";
 import { InteractionActions } from "./interaction_actions";
 import {
   captureSubmissionStop,
@@ -76,15 +78,14 @@ import {
   draftPersistence,
   type ComposerDraft,
 } from "./drafts";
-import {
-  markRestoredQueueAttachments,
-  queuedAttachmentsNeedReview,
-} from "./recovered_attachments";
-import { keepPromptAsDraft } from "./uncertain_prompt";
+import { removeUncertainInput } from "./uncertain_prompt";
 import { archiveActivity } from "./archive_activity";
-import { archiveBlockReason, archiveIndexRow } from "./archive_admission";
+import {
+  archiveBlockReason,
+  archiveIndexRow,
+  observedArchiveEnding,
+} from "./archive_admission";
 import { LIBRARY } from "./library_strings";
-import { settledRoundResults } from "./round_result";
 import {
   SessionOpenReplay,
   applyFailedHistoryEvent,
@@ -95,38 +96,29 @@ import {
   historyFailureKey,
   recoveryTarget,
   retainRecoveryFailure,
-  recoveryDraftService,
+  recoveryDraftInput,
   closeRecoveryRoute,
   needsCanonicalRecovery,
   canonicalRecoveryOpen,
+  acknowledgeHistoricalOutcomeNotice,
+  canAcknowledgeHistoricalOutcome,
+  restoreQueue,
 } from "./session_recovery";
 import {
+  canContinueQueue,
   canDrain,
   canReleaseEmptyQueuePause,
+  captureQueueContinuation,
+  historyBlocksContinuation,
+  ownsQueueContinuation,
   pauseQueue,
   removeQueued,
   type PromptAdmission,
+  type QueueContinuation,
 } from "./queue";
 import { configurationPauseRevision } from "./configuration_pause";
 export type { PaneCard };
 export { paneCards };
-// ---------------------------------------------------------------------------
-// Wire types
-// ---------------------------------------------------------------------------
-/** meta_store session row (`<agentId>:<cwd>:<nativeSessionId>`). */
-export interface IndexRow {
-  id: string;
-  agentId: string;
-  cwd: string;
-  nativeSessionId: string | null;
-  title: string | null;
-  configOptions: unknown | null;
-  pinned: boolean;
-  archived: boolean;
-  createdAt: number;
-  updatedAt: number;
-}
-
 import type { OpenResult } from "./session_open_types";
 import {
   readConversationAccess,
@@ -134,24 +126,9 @@ import {
 } from "./conversation_access";
 export type { OpenResult } from "./session_open_types";
 
-/** External conversation shape accepted by the sidebar grouping helper. */
-export interface AgentOnlyRow {
-  key: string;
-  agentId: string;
-  cwd: string;
-  nativeSessionId: string;
-  title: string | null;
-  updatedAt: number;
-}
-
 /** View-model types live in `session_types.ts` (file-size cap); re-export
  *  so `../runtime/sessions` imports keep working. */
 import type { PromptBlock, ThreadItem, ThreadState } from "./session_types";
-import {
-  hasActiveTools,
-  hasPendingRequests,
-  hasUnconfirmedHistoryTools,
-} from "./session_types";
 export * from "./session_types";
 export {
   freshThreadState,
@@ -168,11 +145,7 @@ export {
   configValueLabel,
   synthesizeModeOption,
 } from "./session_projection";
-import {
-  freshThreadState,
-  applyConnectionLost,
-  nextItemId,
-} from "./session_projection";
+import { freshThreadState, applyConnectionLost } from "./session_projection";
 import { ThreadNotifications } from "./thread_notifications";
 import { observeBrowserRequests } from "./session_browser_attention";
 
@@ -189,6 +162,10 @@ export interface ThreadsSnapshot {
 export const DEFAULT_AUTO_ARCHIVE_DAYS = 30;
 
 export type SendAdmission = PromptAdmission | { status: "queued" };
+
+function restoreSavedQueue(state: ThreadState): void {
+  restoreQueue(state, draftQueues.read(state.key));
+}
 
 class ThreadsStore {
   constructor() {
@@ -249,10 +226,14 @@ class ThreadsStore {
     return !this.deletions.has(key) && this.forks.prepareNew(key, operationId);
   }
   private deletions = new SessionDeletions();
-  /** dedupe concurrent opens (same agent+cwd+native target). */
   private openings = new Map<string, Promise<ThreadState>>();
-  /** Reuse unprompted conversations for the same agent and folder. */
   private drafts = new Map<string, string>();
+  private draftRoutes = new SessionDraftRoutes(
+    this.threads,
+    (s) => this.forgetDraft(s),
+    () => this.emit(undefined, true),
+  );
+  changeDraftRoute = this.draftRoutes.change;
   private interactions = new InteractionActions(
     (key) => this.thread(key),
     (key) => this.emit(key),
@@ -267,8 +248,7 @@ class ThreadsStore {
     current: (key) => this.thread(key),
     emit: (key) => this.emit(key, true),
     saved: (state) => {
-      if (this.drafts.get(state.draftGroup ?? "") === state.key)
-        this.drafts.delete(state.draftGroup ?? "");
+      this.unlinkDraft(state);
       void this.refreshIndex(true);
     },
   });
@@ -295,7 +275,7 @@ class ThreadsStore {
   // The running state stays live. A cold start cannot infer a result for
   // owned work interrupted before its exact terminal receipt was observed.
   private hasUnfinishedOwnedWork(state: ThreadState): boolean {
-    if (!state.connectionId || state.connectionLost) return false;
+    if (!state.connectionId || !canReceiveConnectionTail(state)) return false;
     if (
       !state.historyUnavailable &&
       state.running &&
@@ -349,41 +329,9 @@ class ThreadsStore {
 
   private finishArchiveActivity(s: ThreadState): void {
     checkDesktopNotifications(s);
-    if (
-      this.thread(s.key) !== s ||
-      s.running ||
-      s.submitting ||
-      s.stopping ||
-      s.stopUnconfirmed ||
-      s.connectionLost ||
-      s.connectionOutcomeUnknown ||
-      s.uncertainPrompt ||
-      hasActiveTools(s) ||
-      hasUnconfirmedHistoryTools(s) ||
-      hasActiveCompaction(s) ||
-      hasPendingRequests(s) ||
-      (s.permissionConfigId && s.permissionState !== "ready")
-    )
-      return;
-    const end = s.items
-      .slice()
-      .reverse()
-      .find((item) => item.kind === "settled");
-    // Only endings observed in this execution carry replyReceived. A history
-    // replay or an old index timestamp cannot manufacture a terminal receipt.
-    if (
-      !end ||
-      end.kind !== "settled" ||
-      end.replyReceived === undefined ||
-      end.status === "unknown" ||
-      this.recordedEndings.has(end)
-    )
-      return;
-    if (
-      end.status === "done" &&
-      !["reply", "tool"].includes(settledRoundResults(s).get(end.id) ?? "none")
-    )
-      return;
+    if (this.thread(s.key) !== s) return;
+    const end = observedArchiveEnding(s, this.recordedEndings);
+    if (!end) return;
     this.recordedEndings.add(end);
     void archiveActivity
       .finish(s.key)
@@ -391,17 +339,7 @@ class ThreadsStore {
   }
 
   private restoreQueue(state: ThreadState): void {
-    const saved = draftQueues.read(state.key);
-    if (!saved) return;
-    state.historicalOutcomeUnknown = saved.outcomeUnknown === true;
-    state.queued = saved.blocks;
-    markRestoredQueueAttachments(state.queued);
-    state.uncertainPrompt =
-      saved.uncertainIndex === null
-        ? null
-        : (saved.blocks[saved.uncertainIndex] ?? null);
-    if (saved.blocks.length)
-      state.queuePaused = state.uncertainPrompt ? "uncertain" : "stopped";
+    restoreQueue(state, draftQueues.read(state.key));
   }
 
   needsAttention(s: ThreadState): boolean {
@@ -410,10 +348,13 @@ class ThreadsStore {
 
   /** Dismiss only the historical notice on this exact currently shown view. */
   acknowledgeHistoricalOutcome(state: ThreadState): void {
-    if (this.thread(state.key) !== state || !state.historicalOutcomeUnknown)
+    if (
+      this.thread(state.key) !== state ||
+      !canAcknowledgeHistoricalOutcome(state)
+    )
       return;
-    state.historicalOutcomeUnknown = false;
-    this.emit(state.key);
+    acknowledgeHistoricalOutcomeNotice(state);
+    this.emit(state.key, state.historicalOutcomeUnknown);
   }
 
   setAutoArchiveDays(days: number): Promise<void> {
@@ -521,9 +462,19 @@ class ThreadsStore {
     input: OpenInput,
     recheck?: ConfigurationRecheck,
   ): Promise<ThreadState> {
+    const draftRevision = this.draftRoutes.opening(input);
+    const changing =
+      draftRevision === undefined
+        ? undefined
+        : this.draftRoutes.pending(input.agentId);
+    if (changing) return changing.then(() => this.openTarget(input, recheck));
     let retryState: ThreadState | undefined;
     if (input.nativeSessionId) {
-      const key = `${input.agentId}:${input.cwd}:${input.nativeSessionId}`;
+      const key = conversationKey(
+        input.agentId,
+        input.cwd,
+        input.nativeSessionId,
+      );
       if (this.deletions.has(key))
         return Promise.reject(new Error(LIBRARY.deleteReasons.unconfirmed));
       const existing = this.threads.get(key);
@@ -532,6 +483,7 @@ class ThreadsStore {
       if (
         existing &&
         !recheck &&
+        !(input.retryHistory && existing.historyReplyOnly) &&
         !existing.openError &&
         !existing.connectionLost
       ) {
@@ -548,13 +500,17 @@ class ThreadsStore {
       if (
         draft &&
         draft.identity === "draft" &&
+        this.draftRoutes.canUse(draft) &&
         !draft.openError &&
         !draft.connectionLost
       ) {
         return Promise.resolve(draft);
       }
     }
-    const openingKey = `${draftGroup(input)} ${input.nativeSessionId ?? (input.fresh ? "fresh" : "-")}`;
+    const openingKey = JSON.stringify([
+      sessionOpeningKey(input),
+      draftRevision ?? null,
+    ]);
     const pending = this.openings.get(openingKey);
     if (pending) {
       historyReads.join(openingKey, input);
@@ -582,7 +538,7 @@ class ThreadsStore {
     const replay = new SessionOpenReplay(
       input,
       (key) => this.threads.get(key),
-      (state) => this.restoreQueue(state),
+      restoreSavedQueue,
       undefined,
       () => !retryState || this.thread(retryState.key) === retryState,
     );
@@ -604,14 +560,21 @@ class ThreadsStore {
     let receivingReplay = true;
     let bindFailedReplay: ((state: ThreadState) => void) | undefined;
     const promise = (async (): Promise<ThreadState> => {
+      let openPurpose =
+        input.openPurpose ?? (input.draftScope ? "preparation" : undefined);
       if (recheck) await recheck.detach();
-      else if (retryState?.historyUnavailable || retryState?.sourceError)
-        await closeRecoveryRoute(retryState);
+      else if (
+        retryState?.historyUnavailable ||
+        retryState?.historyReplyOnly ||
+        retryState?.sourceError
+      )
+        openPurpose = (await closeRecoveryRoute(retryState)) ?? openPurpose;
       if (retryState && this.thread(retryState.key) !== retryState)
         throw new Error(STRINGS.repair.reconnectFailed);
       routePrepared = true;
       if (retryState) {
         retirePromptSubmission(retryState);
+        this.promptOwners.get(retryState)?.end();
         this.channels.delete(retryState.key);
       }
       const openToken = replay.token;
@@ -619,6 +582,11 @@ class ThreadsStore {
       const processEndedChannel = new ProcessEndedChannel(
         (key) => this.thread(key),
         (key, event) => this.applyChannelEvent(key, event),
+        {
+          settle: () => delivery.settleBeforeProcessExit(),
+          owns: (key) => this.channels.get(key) === channel,
+          changed: (key) => this.emit(key),
+        },
       );
       let historyFailed = false;
       let failedLive = false;
@@ -667,15 +635,19 @@ class ThreadsStore {
       if (replacing) await replacing;
       authentication = Auth.captureProgramAuthentication(input.agentId);
       admission?.dispatch();
+      const { draftConfigOptions } = input;
       const result = await invoke<OpenResult>("session_open", {
         processEndedChannel,
         agentId: input.agentId,
         cwd: input.cwd,
         nativeSessionId: input.nativeSessionId ?? null,
+        ...(input.nativeSessionId &&
+          draftQueues.hasUnconfirmedOutcome(
+            conversationKey(input.agentId, input.cwd, input.nativeSessionId),
+          ) && { outcomeUnconfirmed: true }),
         configOptions: input.configOptions ?? null,
-        ...(input.openPurpose || input.draftScope
-          ? { openPurpose: input.openPurpose ?? "preparation" }
-          : {}),
+        ...(draftConfigOptions && { draftConfigOptions }),
+        ...(openPurpose && { openPurpose }),
         service: input.service
           ? {
               ...input.service,
@@ -696,12 +668,29 @@ class ThreadsStore {
         (retryState?.conversationAccess && !access)
       )
         throw new Error(ZERO_SEND_STRINGS.openFailed);
+      if (
+        (input.openPurpose === "codex-official-work" ||
+          retryState?.workspaceWriteVerified) &&
+        (result.workspaceWriteVerified !== true ||
+          result.conversationAccess != null ||
+          result.service != null)
+      )
+        throw new Error(ZERO_SEND_STRINGS.openWorkFailed);
       recheck?.validateResult(result);
       // The hidden state receives the prefix once; its marker is acknowledged
       // before pull pauses. The command can return without any further body.
       await replay.waitForReady(result.resumed);
-      const key = `${input.agentId}:${result.cwd}:${result.nativeSessionId}`;
+      const key = conversationKey(
+        input.agentId,
+        result.cwd,
+        result.nativeSessionId,
+      );
       await this.indexReader.refresh().catch(() => undefined);
+      const routeChange =
+        draftRevision === undefined
+          ? undefined
+          : this.draftRoutes.pending(input.agentId);
+      if (routeChange) await routeChange;
       recheck?.validateResult(result);
       let state: ThreadState;
       try {
@@ -736,6 +725,7 @@ class ThreadsStore {
         } else channel.dispose();
         throw error;
       }
+      this.draftRoutes.bind(state, draftRevision);
       Auth.bindProgramAuthentication(state, authentication);
       if (!access)
         authentication.observe(input.cwd, undefined, state.serviceContext);
@@ -787,6 +777,7 @@ class ThreadsStore {
         if (
           (!input.nativeSessionId || previous) &&
           input.openPurpose !== "codex-official-check" &&
+          input.openPurpose !== "codex-official-work" &&
           !previous?.conversationAccess
         )
           authentication?.observe(
@@ -805,7 +796,7 @@ class ThreadsStore {
               target.cwd,
               input.nativeSessionId,
             );
-          if (!previous) this.restoreQueue(old);
+          if (!previous) restoreSavedQueue(old);
           if (old.key !== key) {
             const revision = this.removeThread(old.key);
             if (revision)
@@ -840,18 +831,7 @@ class ThreadsStore {
   }
   /** Explicit recovery exit: a separate empty draft, never a resumed prompt. */
   async newAfterRecoveryFailure(key: string): Promise<ThreadState> {
-    const old = this.thread(key);
-    if (
-      !old ||
-      (!old.modelDrift && !old.unrecoverable && !old.historyUnavailable)
-    )
-      throw new Error(STRINGS.repair.newDraftFailed);
-    return this.open({
-      agentId: old.agentId,
-      cwd: old.cwd,
-      service: recoveryDraftService(old),
-      fresh: true,
-    });
+    return this.open(recoveryDraftInput(this.thread(key)));
   }
   /** Preserve failed state; restart-resume failures render as 无法恢复. */
   markOpenFailed(
@@ -866,7 +846,7 @@ class ThreadsStore {
     const state =
       this.threads.get(key) ??
       freshThreadState(key, agentId, cwd, nativeSessionId);
-    if (!this.threads.has(key)) this.restoreQueue(state);
+    if (!this.threads.has(key)) restoreSavedQueue(state);
     state.identity = "established";
     state.openError = error;
     state.unrecoverable = unrecoverable;
@@ -902,40 +882,59 @@ class ThreadsStore {
   ): Promise<SendAdmission> {
     const s = this.thread(key);
     if (s?.conversationAccess) {
-      if (sourceDraft) throw new Error(ZERO_SEND_STRINGS.sendingUnavailable);
-      return { status: "rejected", reason: "unavailable" };
+      if (!sourceDraft) return { status: "rejected", reason: "unavailable" };
+      const channel = this.channels.get(key);
+      return sendConversationText(
+        s,
+        blocks,
+        sourceDraft,
+        () =>
+          this.thread(key) === s &&
+          this.channels.get(key) === channel &&
+          !this.deletions.has(key),
+        () => this.emit(key),
+        (event) => this.applyChannelEvent(key, event),
+      );
     }
-    if (!s || !blocks.length || this.deletions.has(key)) {
+    if (
+      !s ||
+      !blocks.length ||
+      !this.draftRoutes.canUse(s) ||
+      this.deletions.has(key)
+    ) {
       if (sourceDraft) throw new Error(STRINGS.repair.sendFailed);
       return { status: "rejected", reason: "unavailable" };
     }
     const connectionId = s.connectionId;
     const stopped = captureSubmissionStop(s);
-    const firstSendInterrupted =
-      s.identity === "draft"
+    const interactionInterrupted =
+      s.identity === "draft" || sourceDraft
         ? draftPersistence.captureInteractionInterruption()
         : undefined;
     const interrupted = () =>
       stopped() ||
       s.connectionLost ||
       s.reconnecting ||
+      historyBlocksContinuation(s) ||
       s.connectionId !== connectionId ||
-      this.thread(key) !== s;
+      this.thread(key) !== s ||
+      !this.draftRoutes.canUse(s);
     if (s.configuring) await this.configurations.requests.get(key);
-    if (this.deletions.has(key))
+    if (this.deletions.has(key) || historyBlocksContinuation(s))
       return { status: "rejected", reason: "unavailable" };
     if (s.configError) throw new Error(STRINGS.repair.configFailed);
     if (
       sourceDraft &&
       (interrupted() ||
-        firstSendInterrupted?.() ||
-        draftPersistence.snapshot().interactionLocked ||
+        interactionInterrupted?.() ||
         (sourceDraft.key !== `session:${key}` &&
           sourceDraft.key !== `resend:${key}`) ||
         composerDrafts.read(sourceDraft.key) !== sourceDraft.value)
     )
       throw new Error(STRINGS.repair.sendFailed);
-    if (firstSendInterrupted?.())
+    if (!this.draftRoutes.canUse(s))
+      return { status: "rejected", reason: "unavailable" };
+    if (interactionInterrupted?.())
       return { status: "rejected", reason: "unavailable" };
     // Explicit new input can start after permission/work is restored for an
     // empty queue. Never resume existing or uncertain queued input.
@@ -950,6 +949,14 @@ class ThreadsStore {
     this.emit();
     if (releaseDraft) {
       const revision = draftPersistence.revision();
+      const restoreDraft = async (error: unknown): Promise<never> => {
+        releaseDraft();
+        removeQueued(s, blocks);
+        this.emit(key);
+        if (draftPersistence.wasSaved(revision))
+          await draftPersistence.flush().catch(() => undefined);
+        throw error;
+      };
       // No request can drain while the queue is taking ownership of this input.
       try {
         await draftPersistence.flush().catch((error: unknown) => {
@@ -957,16 +964,11 @@ class ThreadsStore {
         });
         if (interrupted()) throw new Error(STRINGS.repair.sendFailed);
       } catch (error) {
-        releaseDraft();
-        removeQueued(s, blocks);
-        this.emit(key);
-        if (draftPersistence.wasSaved(revision))
-          await draftPersistence.flush().catch(() => undefined);
-        throw error;
+        return restoreDraft(error);
       } finally {
         this.pendingQueueHandoffs.delete(blocks);
       }
-      if (draftPersistence.snapshot().interactionLocked) {
+      if (interactionInterrupted?.()) {
         if (!s.queuePaused) {
           pauseQueue(s, "stopped");
           this.emit(key);
@@ -980,11 +982,18 @@ class ThreadsStore {
         canReleaseEmptyQueuePause({ ...s, queued: [] }, blocks)
       )
         s.queuePaused = null;
+      const result = await this.drainQueue(key);
+      if (result.status === "rejected" && !this.draftRoutes.canUse(s))
+        return restoreDraft(new Error(STRINGS.repair.sendFailed));
+      return result;
     }
     return this.drainQueue(key);
   }
 
-  private drainQueue(key: string): Promise<SendAdmission> {
+  private drainQueue(
+    key: string,
+    ownsContinuation?: () => boolean,
+  ): Promise<SendAdmission> {
     const next = this.thread(key)?.queued[0];
     if (next && this.pendingQueueHandoffs.has(next))
       return Promise.resolve({ status: "queued" });
@@ -993,40 +1002,51 @@ class ThreadsStore {
       emit: (key) => this.emit(key),
       stop: this.stopConfirmation,
       owners: this.promptOwners,
-      retireDraft: (state) => {
-        this.drafts.delete(state.draftGroup ?? "");
-      },
+      routeCurrent: this.draftRoutes.canUse,
+      pendingRouteChange: this.draftRoutes.pendingFor,
+      retireDraft: (state) => this.unlinkDraft(state),
       refreshIndex: () => this.refreshIndex(),
       finishArchive: (state) => this.finishArchiveActivity(state),
       drain: (key) => this.drainQueue(key),
+      ownsContinuation,
     });
   }
 
-  async continueQueue(key: string): Promise<void> {
+  canContinueQueue(s: ThreadState): boolean {
+    const next = s.queued[0];
+    return (
+      this.thread(s.key) === s &&
+      canContinueQueue(s) &&
+      !this.deletions.has(s.key) &&
+      this.draftRoutes.canUse(s) &&
+      !draftPersistence.snapshot().interactionLocked &&
+      !(next && this.pendingQueueHandoffs.has(next)) &&
+      !composerDrafts.read(`queue-edit:${s.key}`).queueEdit
+    );
+  }
+
+  async continueQueue(
+    key: string,
+    expected?: QueueContinuation,
+  ): Promise<void> {
     const s = this.thread(key);
-    if (
-      !s ||
-      s.conversationAccess ||
-      this.deletions.has(key) ||
-      s.uncertainPrompt ||
-      s.connectionOutcomeUnknown ||
-      s.queued.some(queuedAttachmentsNeedReview) ||
-      hasActiveCompaction(s) ||
-      hasActiveFork(s) ||
-      composerDrafts.read(`queue-edit:${key}`).queueEdit ||
-      s.configuring ||
-      (s.permissionConfigId && s.permissionState !== "ready") ||
-      Boolean(s.openError) ||
-      s.unrecoverable ||
-      s.stopUnconfirmed ||
-      s.modelDrift ||
-      !s.workEnabled ||
-      s.connectionLost
-    )
+    if (!s || !this.canContinueQueue(s)) return;
+    const target = expected ?? captureQueueContinuation(s);
+    if (!ownsQueueContinuation(s, target)) return;
+    if (!target.head) {
+      pauseQueue(s, null);
+      this.emit(key);
       return;
-    s.queuePaused = null;
-    this.emit();
-    await this.drainQueue(key);
+    }
+    const interrupted = draftPersistence.captureInteractionInterruption();
+    await this.drainQueue(
+      key,
+      () =>
+        this.thread(key) === s &&
+        ownsQueueContinuation(s, target) &&
+        !this.deletions.has(key) &&
+        !interrupted(),
+    );
   }
 
   updateWork(
@@ -1117,29 +1137,7 @@ class ThreadsStore {
     original: PromptBlock[],
     keep: boolean,
   ): void {
-    const s = this.thread(key);
-    if (
-      !s ||
-      s.submitting ||
-      s.uncertainPrompt !== original ||
-      !s.queued.includes(original)
-    )
-      throw new Error(STRINGS.repair.uncertainChanged);
-    if (keep)
-      composerDrafts.update(`session:${key}`, (draft) =>
-        keepPromptAsDraft(draft, original),
-      );
-    removeQueued(s, original);
-    s.uncertainPrompt = null;
-    pauseQueue(s, s.connectionOutcomeUnknown ? "uncertain" : "stopped");
-    s.items.push({
-      kind: "notice",
-      id: nextItemId(),
-      time: Date.now(),
-      message: keep
-        ? STRINGS.repair.uncertainKept
-        : STRINGS.repair.uncertainAbandoned,
-    });
+    removeUncertainInput(this.thread(key), original, keep);
     this.emit(key);
   }
 
@@ -1159,6 +1157,8 @@ class ThreadsStore {
 
   async cancel(key: string): Promise<void> {
     const thread = this.thread(key);
+    if (thread && (thread.conversationAccess || failedWorkTarget(thread)))
+      return;
     if (thread) recordStopIntent(thread);
     const owner = thread && this.promptOwners.get(thread);
     if (owner && !owner.isOffered()) {
@@ -1316,13 +1316,14 @@ class ThreadsStore {
     const s = this.thread(key);
     if (!s || s.unrecoverable) return;
     try {
-      if (hasConfigurationRecheckRecovery(s))
+      if (!s.historyReplyOnly && hasConfigurationRecheckRecovery(s))
         return await this.recheckConfig(key, interest);
       return await this.open({
         ...interest,
         agentId: s.agentId,
         cwd: s.cwd,
         nativeSessionId: s.nativeSessionId,
+        ...(s.historyReplyOnly && { retryHistory: true }),
       });
     } catch (error) {
       const failedKey = historyFailureKey(error);
@@ -1357,7 +1358,7 @@ class ThreadsStore {
     this.stopConfirmation.clear(key);
     this.channels.delete(key);
     this.removeThread(key);
-    if (s) this.drafts.delete(s.draftGroup ?? "");
+    if (s) this.unlinkDraft(s);
     this.emit();
     if (!s) return;
     await invoke("session_close", {
@@ -1406,19 +1407,22 @@ class ThreadsStore {
     await this.refreshIndex();
   }
 
-  /** Discard an unprompted draft: close the agent session and tombstone it
-   *  so `session/list` cannot resurface it as an agent-side row. */
-  async discardDraft(key: string, strict = false): Promise<void> {
-    await discardEmptyDraft(
-      this.threads.get(key),
-      (s) => {
-        if (this.threads.get(key) !== s) return;
-        this.removeThread(key);
-        this.channels.delete(key);
-        if (this.drafts.get(s.draftGroup ?? "") === key)
-          this.drafts.delete(s.draftGroup ?? "");
-        this.emit();
-      },
+  private unlinkDraft(s: ThreadState) {
+    if (s.draftGroup && this.drafts.get(s.draftGroup) === s.key)
+      this.drafts.delete(s.draftGroup);
+  }
+  private forgetDraft(s: ThreadState) {
+    if (this.threads.get(s.key) !== s) return;
+    this.removeThread(s.key);
+    this.channels.delete(s.key);
+    this.unlinkDraft(s);
+    this.emit(s.key);
+  }
+  /** Tombstone only a discarded unprompted draft. */
+  discardDraft(key: string, strict = false): Promise<void> {
+    return discardEmptyDraft(
+      this.thread(key),
+      (s) => this.forgetDraft(s),
       strict,
     );
   }
@@ -1433,8 +1437,7 @@ class ThreadsStore {
         this.removeThread(key);
       }
       this.channels.delete(key);
-      if (this.drafts.get(s.draftGroup ?? "") === key)
-        this.drafts.delete(s.draftGroup ?? "");
+      this.unlinkDraft(s);
       this.emit(key);
     });
   }
@@ -1442,7 +1445,8 @@ class ThreadsStore {
   async delete(row: SessionDeletionInput) {
     const native = row.nativeSessionId;
     if (!native) throw new Error(LIBRARY.deleteLocalNotRemoved);
-    const key = row.id ?? row.key ?? `${row.agentId}:${row.cwd}:${native}`;
+    const key =
+      row.id ?? row.key ?? conversationKey(row.agentId, row.cwd, native);
     const blocked = this.archiveBlockReason(key);
     if (blocked) throw new Error(LIBRARY.deleteReasons[blocked]);
     return this.deletions.run(
@@ -1467,8 +1471,7 @@ class ThreadsStore {
         );
         if (this.threads.get(key) === s) {
           this.removeThread(key);
-          if (s && this.drafts.get(s.draftGroup ?? "") === key)
-            this.drafts.delete(s.draftGroup ?? "");
+          if (s) this.unlinkDraft(s);
           this.channels.delete(key);
         }
         await this.refreshIndex();

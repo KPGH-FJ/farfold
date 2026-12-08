@@ -31,15 +31,17 @@ fn forward(params: &[Value], live: bool, retain: bool) -> Observed {
     let ops = SessionOps {
         session_tools: crate::acp_client::session_tools::Availability::unavailable(),
         live_status_enabled: false,
+        tool_outcome_source: Default::default(),
         tool_media_enabled: false,
         history_supplement_source: None,
         configuration_dialect: Default::default(),
+        session_title_supported: false,
         workspace_access: crate::acp_client::workspace_access::Availability::new(None),
         prompt_escrow: Default::default(),
-        async_tasks_supported: Arc::new(AtomicBool::new(false)),
+        async_task_protocol: Default::default(),
         opening: None,
         connection_id: CONNECTION.into(),
-        verify_identity: Arc::new(|_, _| Ok(None)),
+        verify_identity: Arc::new(|_, _, _| Ok(None)),
         elicitations: forms.clone(),
         inquiries: ConnectionElicitations::new(forms, life.clone(), CONNECTION.into()),
         life: life.clone(),
@@ -72,7 +74,12 @@ fn forward(params: &[Value], live: bool, retain: bool) -> Observed {
         tools.begin_live();
     }
     let mut compactions = CompactionActivity::new(life.clone(), CONNECTION.into(), SESSION.into());
-    let mut tasks = Tasks::new(false, CONNECTION.into(), SESSION.into(), life.clone());
+    let mut tasks = Tasks::new(
+        Default::default(),
+        CONNECTION.into(),
+        SESSION.into(),
+        life.clone(),
+    );
     {
         let live_status = crate::acp_client::live_status::Owner::inactive(&ops, SESSION);
         let mut ctx = DispatchContext {

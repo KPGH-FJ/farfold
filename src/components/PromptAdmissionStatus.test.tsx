@@ -47,4 +47,7 @@ it("does not confuse a hidden view or actual Agent work with waiting", () => {
   thread.submitting = false;
   thread.promptAdmission = null;
   expect(PromptAdmissionStatus({ thread, active: true })).toBeNull();
+  thread.submitting = true;
+  thread.conversationAccess = { kind: "zero-send" };
+  expect(PromptAdmissionStatus({ thread, active: true })).toBeNull();
 });

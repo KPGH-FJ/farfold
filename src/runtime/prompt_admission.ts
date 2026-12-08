@@ -1,3 +1,4 @@
+import { canReceiveConnectionTail } from "./connection_close";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ThreadState } from "./session_types";
 import { composerDrafts } from "./drafts";
@@ -115,7 +116,7 @@ export function persistedQueue(thread: ThreadState) {
         ];
   const uncertain =
     thread.uncertainPrompt ??
-    (!thread.connectionLost && !submission?.deliveryConfirmed
+    (canReceiveConnectionTail(thread) && !submission?.deliveryConfirmed
       ? submission?.blocks
       : undefined);
   const index = uncertain ? blocks.indexOf(uncertain) : -1;

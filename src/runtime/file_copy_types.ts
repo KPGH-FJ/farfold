@@ -108,6 +108,15 @@ export function copyFailureCode(value: unknown): CopyFailureCode | undefined {
     ? (code as CopyFailureCode)
     : undefined;
 }
+// A second local request can be refused before it receives a native operation ID.
+export const COPY_DESTINATION_BUSY = Symbol("copy destination busy");
+export function copyStartFailureCode(
+  value: unknown,
+): CopyFailureCode | "destinationBusy" | undefined {
+  return value === COPY_DESTINATION_BUSY
+    ? "destinationBusy"
+    : copyFailureCode(value);
+}
 export function parseCopyStatus(
   value: unknown,
   file: VerifiedFile,

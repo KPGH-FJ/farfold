@@ -1,13 +1,15 @@
 //! Tauri commands for the session layer (see `session.rs` for the
 //! `AcpManager` implementation and wire types).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::delivery_flow::Wake;
 use super::delivery_observation::DeliveryChannel;
 use super::draft_wait::DraftWaitReceipt;
+use super::history_admission_commands::{HistoryPreparation, HistoryRequest};
 use super::mutation::DeleteFailure;
 use agent_client_protocol::schema::v1::ContentBlock;
 use serde_json::Value;
@@ -19,13 +21,123 @@ pub use crate::acp_client::pump::ProcessEndedReceipt;
 use crate::acp_client::pump::{
     FailedWorkCloseReceipt, SessionSink, StoppedToolCloseReceipt, UnconfirmedStopCloseReceipt,
 };
-use crate::acp_client::session::{InteractionReply, SessionListEntry, SessionOpenResult};
+use crate::acp_client::session::{
+    InteractionReply, SessionListEntry, SessionOpenIntent, SessionOpenResult,
+};
 use crate::acp_client::session_index::{
     iso8601_millis, parse_config_map, same_dir, touch_session_row,
 };
 use crate::lifemodel;
 use crate::logging;
-use crate::meta_store::{LocalSessionDeleteError, MetaStore, SessionRow};
+use crate::meta_store::{AgentRow, LocalSessionDeleteError, MetaStore, SessionRow};
+
+pub(super) struct SessionOpenTarget {
+    pub(super) row: AgentRow,
+    pub(super) cwd: std::path::PathBuf,
+    pub(super) config: Vec<(String, Value)>,
+    pub(super) preparation: Option<HistoryPreparation>,
+}
+
+pub(super) async fn validate_session_open_target(
+    agent: impl Future<Output = Result<AgentRow, String>>,
+    cwd: &str,
+    config_options: Option<Value>,
+    history: Option<&HistoryRequest>,
+) -> Result<SessionOpenTarget, String> {
+    // Rejections before queueing still need to retire the renderer's exact
+    // opening. Arm the pre-transport guard before any fallible validation.
+    let preparation = history.map(|request| HistoryPreparation::new(request.progress.clone()));
+    let row = agent.await?;
+    let cwd = validate_cwd_async(cwd).await?;
+    let config = parse_config_map(config_options)?;
+    Ok(SessionOpenTarget {
+        row,
+        cwd,
+        config,
+        preparation,
+    })
+}
+
+fn merge_sdk_draft_config(config: &mut Vec<(String, Value)>, draft: Value) -> Result<(), String> {
+    const INVALID: &str = "无法确认草稿的模型选择，请检查后重试";
+    let draft = draft.as_object().ok_or(INVALID)?;
+    for (id, value) in draft {
+        let max = match id.as_str() {
+            "model" => 512,
+            "thought_level" => 64,
+            _ => return Err(INVALID.into()),
+        };
+        if value.as_str().is_none_or(|value| {
+            value.is_empty()
+                || value.len() > max
+                || value.trim() != value
+                || value.chars().any(char::is_control)
+        }) {
+            return Err(INVALID.into());
+        }
+    }
+    for (id, value) in draft {
+        if !config.iter().any(|(explicit, _)| explicit == id) {
+            config.push((id.clone(), value.clone()));
+        }
+    }
+    config.sort_by(|(left, _), (right, _)| left.cmp(right));
+    Ok(())
+}
+
+#[cfg(test)]
+mod sdk_draft_config_tests {
+    use super::merge_sdk_draft_config;
+    use serde_json::json;
+
+    #[test]
+    fn draft_only_fills_config_ids_not_supplied_explicitly() {
+        let mut config = vec![("model".to_owned(), json!("provider/selected"))];
+        merge_sdk_draft_config(
+            &mut config,
+            json!({"model":"provider/draft","thought_level":"medium"}),
+        )
+        .unwrap();
+        assert_eq!(
+            config,
+            vec![
+                ("model".to_owned(), json!("provider/selected")),
+                ("thought_level".to_owned(), json!("medium")),
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_draft_options_do_not_modify_the_launch_config() {
+        let mut config = Vec::new();
+        for draft in [
+            json!({"model":"provider/selected","thought_level":["medium"]}),
+            json!({"model":"provider/selected","transport":"sdk"}),
+            json!({"model":"provider/selected\n"}),
+        ] {
+            assert!(merge_sdk_draft_config(&mut config, draft).is_err());
+            assert!(config.is_empty());
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn prepare_official_history(
+    manager: &AcpManager,
+    row: &crate::meta_store::AgentRow,
+    cwd: &std::path::Path,
+    native_id: &str,
+    config: &[(String, Value)],
+    store: &MetaStore,
+    request: HistoryRequest,
+) -> Result<super::history_admission::Permit, String> {
+    let mut preparation = HistoryPreparation::new(request.progress.clone());
+    let permit = manager
+        .admit_cold_history(row, cwd, native_id, config, store, None, request)
+        .await?;
+    preparation.ready();
+    Ok(permit)
+}
 
 /// Open (or resume) a session. `channel` receives every event for this
 /// session: raw `session/update` params, `permissionRequest`, `turnEnd`,
@@ -39,7 +151,9 @@ pub async fn session_open(
     agent_id: String,
     cwd: String,
     native_session_id: Option<String>,
+    outcome_unconfirmed: Option<bool>,
     config_options: Option<Value>,
+    draft_config_options: Option<Value>,
     service: Option<crate::credentials::ServiceSelection>,
     open_purpose: Option<String>,
     open_token: String,
@@ -51,20 +165,83 @@ pub async fn session_open(
     // An empty native id means "create", never "load".
     let native_session_id = native_session_id.filter(|id| !id.is_empty());
     let resumed = native_session_id.is_some();
+    let intent = match open_purpose.as_deref() {
+        Some("preparation") => SessionOpenIntent::Preparation,
+        Some("service-reconnect") => SessionOpenIntent::ServiceReconnect,
+        _ => SessionOpenIntent::Regular,
+    };
+    let service_reconnect = intent == SessionOpenIntent::ServiceReconnect;
+    let existing_settings = service.is_none();
+    if service_reconnect && !resumed {
+        return Err("无法确认这段对话的原有连接".into());
+    }
     let manager = app.state::<AcpManager>();
     let store = app.state::<MetaStore>();
-    let row = require_agent_row(&app, &agent_id).await?;
-    let cwd = validate_cwd_async(&cwd).await?;
-    let config = parse_config_map(config_options)?;
+    let request = native_session_id
+        .as_ref()
+        .map(|_| {
+            HistoryRequest::from_window(
+                &manager,
+                &window,
+                &open_token,
+                &agent_id,
+                admission_channel,
+            )
+        })
+        .transpose()?;
+    let SessionOpenTarget {
+        row,
+        cwd,
+        mut config,
+        mut preparation,
+    } = validate_session_open_target(
+        require_agent_row(&app, &agent_id),
+        &cwd,
+        config_options,
+        request.as_ref(),
+    )
+    .await?;
+    // The renderer can already know this outcome while its saved draft state
+    // is on the way to SQLite. A missing hint never relaxes the durable guard.
+    if resumed
+        && outcome_unconfirmed == Some(true)
+        && super::session::can_continue_unknown_history(&row)
+    {
+        return Err(super::session::UNSAFE_HISTORY_CONTINUATION.into());
+    }
+    if let Some(draft) = draft_config_options
+        && !resumed
+        && service.is_none()
+        && matches!(open_purpose.as_deref(), None | Some("conversation"))
+        && super::recipes::public_sdk_package(&row).is_some()
+        && super::pi_sdk::selected(&store, &row.id)?.is_some()
+    {
+        merge_sdk_draft_config(&mut config, draft)?;
+    }
     let explicit_check = open_purpose.as_deref() == Some(super::codex_daily::PURPOSE);
     let previous = native_session_id
         .as_ref()
         .map(|id| store.codex_app_server_owner_for(&agent_id, id, &cwd.to_string_lossy()))
         .transpose()?
         .flatten();
-    if explicit_check || previous.is_some() {
+    let explicit_work = open_purpose.as_deref() == Some(super::codex_work::PURPOSE);
+    let stored_work = previous.as_ref().is_some_and(|owner| owner.workspace_write);
+    let workspace_write = explicit_work || stored_work;
+    if workspace_write {
         if !crate::browser_workspace::caller_allowed(&webview)
             || service.is_some()
+            || explicit_check
+            || (explicit_work && resumed)
+        {
+            return Err("无法确认这段对话的账号来源".into());
+        }
+        if resumed && outcome_unconfirmed == Some(true) {
+            return Err(super::session::UNSAFE_HISTORY_CONTINUATION.into());
+        }
+    } else if explicit_check || previous.is_some() {
+        if !crate::browser_workspace::caller_allowed(&webview)
+            || service.is_some()
+            || service_reconnect
             || (explicit_check && resumed)
         {
             return Err("无法确认这段对话的账号来源".into());
@@ -75,7 +252,21 @@ pub async fn session_open(
         {
             let delivery =
                 DeliveryChannel::new(&manager, &window, &agent_id, &open_token, channel)?;
-            let opened = super::codex_daily::open(
+            let history = if let Some(native_id) = native_session_id.as_deref() {
+                let request = request.ok_or("无法确认读取许可，本次尚未开始")?;
+                if let Some(preparation) = &mut preparation {
+                    preparation.ready();
+                }
+                Some(
+                    prepare_official_history(
+                        &manager, &row, &cwd, native_id, &config, &store, request,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            let official = super::codex_daily::open(
                 &app,
                 &store,
                 super::codex_daily::OpenRequest {
@@ -83,19 +274,37 @@ pub async fn session_open(
                     cwd,
                     native_id: native_session_id,
                     options: config,
-                    previous,
                 },
+                history,
             )
             .await?;
+            let opened = official.result;
             delivery.send(serde_json::json!({
                 "kind":"sessionOpening", "openToken":open_token, "connectionId":opened.connection_id,
                 "sessionId":opened.native_session_id, "cwd":opened.cwd,
             })).map_err(|_| "未能显示这段已保存的对话，请从列表打开")?;
             if resumed {
+                for update in official.replay {
+                    delivery
+                        .send(update)
+                        .map_err(|_| "未能完整读取对话内容，请重试")?;
+                }
                 delivery.send(serde_json::json!({"kind":"session_history_complete", "openToken":open_token}))
                     .map_err(|_| "未能完整读取对话内容，请重试")?;
             }
             return Ok(opened);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if !resumed
+        && !workspace_write
+        && service.is_none()
+        && intent != SessionOpenIntent::Preparation
+        && super::extension_inventory::launch::codex_registration(&row.id)
+    {
+        let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
+        if super::codex_daily::descriptor(&row, &data, &store)?.is_some() {
+            return Err("请先核对账号和权限再打开新对话".into());
         }
     }
     let draft_wait = if let Some(channel) = draft_wait_channel {
@@ -119,21 +328,6 @@ pub async fn session_open(
     };
     // One authoritative cold admission, before any browser transport or
     // process preparation. The admitted-open method must never enqueue again.
-    let request = native_session_id
-        .as_ref()
-        .map(|_| {
-            super::history_admission_commands::HistoryRequest::from_window(
-                &manager,
-                &window,
-                &open_token,
-                &agent_id,
-                admission_channel,
-            )
-        })
-        .transpose()?;
-    let mut preparation = request.as_ref().map(|request| {
-        super::history_admission_commands::HistoryPreparation::new(request.progress.clone())
-    });
     let channel = DeliveryChannel::new(&manager, &window, &agent_id, &open_token, channel)?;
     let delivery_failed = Arc::new(AtomicBool::new(false));
     let delivery_state = delivery_failed.clone();
@@ -145,6 +339,7 @@ pub async fn session_open(
     });
     // The connected tool starts without page permission. Preview opens use the
     // separate discovery path and do not receive this transient transport.
+    use super::browser_capability::OpenOffer;
     use super::transient_mcp::McpUnavailable;
     let (history, (mcp, browser_unavailable)) = manager
         .prepare_history_open(
@@ -159,14 +354,22 @@ pub async fn session_open(
                 if let Some(preparation) = &mut preparation {
                     preparation.ready();
                 }
-                if super::browser_capability::eligible(&row) {
+                if workspace_write {
+                    (None, Some(McpUnavailable::NotEnabledForConversation))
+                } else if intent == SessionOpenIntent::Regular
+                    && super::recipes::public_sdk_package(&row).is_some()
+                {
+                    // The same registration can own old ACP conversations and
+                    // new SDK ones. Resolve the transport on the actual launch.
+                    (Some(OpenOffer::ForInstalledSdk(app.clone())), None)
+                } else if super::browser_capability::eligible(&row) {
                     match super::browser_capability::prepare(
                         &app,
                         &app.state::<crate::browser_sharing::BrowserSharing>(),
                         &row,
                         &cwd,
                     ) {
-                        Ok(mcp) => (Some(mcp), None),
+                        Ok(mcp) => (Some(OpenOffer::Prepared(mcp)), None),
                         Err(_) => {
                             logging::warn(
                                 "acp_client",
@@ -196,6 +399,11 @@ pub async fn session_open(
                 history,
                 Some(open_token.clone()),
                 draft_wait.as_deref(),
+                if workspace_write {
+                    SessionOpenIntent::WorkspaceWrite
+                } else {
+                    intent
+                },
             )
             .await
     };
@@ -227,6 +435,9 @@ pub async fn session_open(
         ),
     );
     let connection = manager.session_connection(&agent_id, &cwd, &opened.session_id)?;
+    if workspace_write != connection.single_session_worker {
+        return Err("无法确认这段对话的账号来源".into());
+    }
     {
         // Drain-before-register => failed open, never a usable unobservable route.
         // Register-before-drain => one sink held by that exact SessionEntry.
@@ -246,10 +457,35 @@ pub async fn session_open(
     let identity_read = super::identity_read::capability(&connection);
     let session_tool_inventory =
         super::session_tools::opened_capability(&connection, &opened.session_id, &opened.response);
-    let legacy_thought_mode_mirror = opened.declared_thought_mode_mirror.filter(|_| {
-        opened.connection_id == connection.connection_id
-            && super::session_config::pi::reviewed_component(&row, connection.handshake.get())
-    });
+    let legacy_thought_mode_mirror = if resumed || opened.connection_id != connection.connection_id
+    {
+        None
+    } else if connection.sdk_installation_id.is_some() {
+        super::session_config::pi::sdk_thought_mode_mirror(&opened.response)
+    } else {
+        opened.declared_thought_mode_mirror.filter(|_| {
+            super::session_config::pi::reviewed_component(&row, connection.handshake.get())
+        })
+    };
+    let legacy_reasoning_effort_noop_model = if !resumed
+        && intent == SessionOpenIntent::Regular
+        && existing_settings
+        && opened.config_options_modern
+        && opened.connection_id == connection.connection_id
+        && row.id == "registry:autohand"
+    {
+        app.path().app_data_dir().ok().and_then(|data| {
+            super::session_config::autohand::legacy_reasoning_effort_noop_model(
+                &row,
+                &connection,
+                &store,
+                &data,
+                &opened.response,
+            )
+        })
+    } else {
+        None
+    };
     let source = connection.service;
     let cwd_string = cwd.to_string_lossy().into_owned();
     if resumed {
@@ -262,6 +498,7 @@ pub async fn session_open(
     }
     Ok(SessionOpenResult {
         conversation_access: None,
+        workspace_write_verified: workspace_write,
         history_empty_confirmed: opened.history_empty_confirmed,
         identity_read,
         session_tool_inventory,
@@ -276,6 +513,7 @@ pub async fn session_open(
         config_options: opened.config_options.unwrap_or(Value::Null),
         config_options_modern: opened.config_options_modern,
         legacy_thought_mode_mirror,
+        legacy_reasoning_effort_noop_model,
         config_check: opened.config_check,
         permission_config_id: opened.permission_config_id,
         permission_state: opened.permission_state,
@@ -292,6 +530,52 @@ pub async fn session_open(
 
 /// Send a prompt; resolves once the request is sent. Turn completion arrives
 /// on the session channel as `{kind:"turnEnd"}`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn session_codex_short_text(
+    app: AppHandle,
+    webview: tauri::Webview,
+    agent_id: String,
+    cwd: String,
+    session_id: String,
+    connection_id: String,
+    permit: String,
+    text: String,
+) -> super::codex_daily::ShortTextOutcome {
+    use super::codex_daily::ShortTextOutcome;
+    if !crate::browser_workspace::caller_allowed(&webview)
+        || !app
+            .state::<crate::storage_recovery::StorageRecoveryState>()
+            .allows("session_codex_short_text")
+    {
+        return ShortTextOutcome::Rejected {
+            message: "目前无法确认这条消息的发送条件",
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        super::codex_daily::dispatch(
+            &app,
+            super::codex_daily::AttemptInput {
+                agent_id,
+                cwd,
+                session_id,
+                connection_id,
+                permit,
+                text,
+            },
+        )
+        .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (agent_id, cwd, session_id, connection_id, permit, text);
+        ShortTextOutcome::Rejected {
+            message: "当前系统暂不支持发送这条消息",
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptAdmission {
@@ -316,6 +600,9 @@ fn prompt_failure_admission(error: &str) -> PromptAdmission {
         "FAILED:PROMPT_AUDIO_DURATION_LIMIT" => "audio_duration_limit",
         "FAILED:PROMPT_AUDIO_FORMAT_UNSUPPORTED" => "audio_format_unsupported",
         "FAILED:PROMPT_AUDIO_INVALID" => "audio_invalid",
+        "FAILED:PROMPT_IMAGE_TRANSPORT_UNSUPPORTED" => "image_transport_unsupported",
+        "FAILED: PROMPT_IMAGE_MODEL_UNSUPPORTED" => "image_model_unsupported",
+        "FAILED: PROMPT_IMAGE_DISABLED_BY_SETTINGS" => "image_disabled_by_settings",
         "FAILED: PROMPT_PERMISSION_SCOPE_UNVERIFIED" => "permission_scope_unverified",
         "FAILED: SERVICE_UNAVAILABLE" => "service_unavailable",
         error if error.starts_with("FAILED: CONFIG_") => {
@@ -407,11 +694,20 @@ pub async fn session_prompt(
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     let cwd = validate_cwd_async(&cwd).await?;
     let store = app.state::<MetaStore>();
-    if store
-        .codex_app_server_owner_for(&agent_id, &session_id, &cwd.to_string_lossy())?
-        .is_some()
+    if let Some(owner) =
+        store.codex_app_server_owner_for(&agent_id, &session_id, &cwd.to_string_lossy())?
     {
-        return Err("这段对话目前只可核对连接，发送尚未开放".into());
+        if !owner.workspace_write {
+            return Err("这段对话目前只可核对连接，发送尚未开放".into());
+        }
+        let connection =
+            app.state::<AcpManager>()
+                .session_connection(&agent_id, &cwd, &session_id)?;
+        if !connection.single_session_worker
+            || connection_id.as_deref() != Some(&connection.connection_id)
+        {
+            return Err("无法确认这段对话的账号来源".into());
+        }
     }
     let blocks: Vec<ContentBlock> = serde_json::from_value(content)
         .map_err(|error| format!("invalid prompt content: {error}"))?;
@@ -480,58 +776,8 @@ pub async fn session_prompt(
 }
 
 #[cfg(test)]
-mod prompt_context_admission_tests {
-    use super::*;
-
-    #[test]
-    fn exact_unsent_reasons_and_existing_rejections_keep_their_public_classification() {
-        for (error, reason) in [
-            ("FAILED:PROMPT_AUDIO_UNKNOWN", "audio_unknown"),
-            ("FAILED:PROMPT_AUDIO_UNSUPPORTED", "audio_unsupported"),
-            ("FAILED:PROMPT_AUDIO_LIMIT", "audio_limit"),
-            ("FAILED:PROMPT_AUDIO_DURATION_LIMIT", "audio_duration_limit"),
-            (
-                "FAILED:PROMPT_AUDIO_FORMAT_UNSUPPORTED",
-                "audio_format_unsupported",
-            ),
-            ("FAILED:PROMPT_AUDIO_INVALID", "audio_invalid"),
-            (
-                "FAILED:PROMPT_EMBEDDED_CONTEXT_UNKNOWN",
-                "embedded_context_unknown",
-            ),
-            (
-                "FAILED:PROMPT_EMBEDDED_CONTEXT_UNSUPPORTED",
-                "embedded_context_unsupported",
-            ),
-            ("WORK_DISABLED", "work_disabled"),
-            ("UNAVAILABLE", "unavailable"),
-            ("FAILED: SESSION_UNAVAILABLE", "unavailable"),
-            ("FAILED: SERVICE_UNAVAILABLE", "service_unavailable"),
-            ("FAILED: CONFIG_RECORD_FAILED", "config_record_failed"),
-            (
-                "FAILED: CONFIG_CONFIRMATION_REQUIRED",
-                "config_confirmation_required",
-            ),
-            ("FAILED: CONFIG_BLOCKED", "config_blocked"),
-            ("FAILED: session is closed", "failed"),
-        ] {
-            assert_eq!(
-                serde_json::to_value(prompt_failure_admission(error)).unwrap(),
-                serde_json::json!({"status":"rejected","reason":reason})
-            );
-        }
-        for error in [
-            "session prompt deadline elapsed",
-            "session prompt channel closed",
-            "PROMPT_EMBEDDED_CONTEXT_UNKNOWN",
-        ] {
-            assert_eq!(
-                serde_json::to_value(prompt_failure_admission(error)).unwrap(),
-                serde_json::json!({"status":"unknown","reason":"uncertain"})
-            );
-        }
-    }
-}
+#[path = "session_commands/prompt_context_admission_tests.rs"]
+mod prompt_context_admission_tests;
 
 /// `session/set_mode` for agents that expose `modes` outside
 /// `configOptions` (the frontend routes the synthetic `mode` option here).
@@ -694,12 +940,25 @@ pub async fn session_list(
             ))
         })
         .await?;
+    Ok(merge_session_list(
+        &agent_id, &cwd, &remote, &rows, &dismissed,
+    ))
+}
+
+fn merge_session_list(
+    agent_id: &str,
+    cwd: &Path,
+    remote: &[Value],
+    rows: &[SessionRow],
+    dismissed: &HashSet<String>,
+) -> Vec<SessionListEntry> {
+    let cwd_string = cwd.to_string_lossy();
     let mut meta_by_native: HashMap<String, &SessionRow> = rows
         .iter()
         .filter_map(|row| row.native_session_id.clone().map(|id| (id, row)))
         .collect();
     let mut entries = Vec::new();
-    for info in &remote {
+    for info in remote {
         let Some(native) = info.get("sessionId").and_then(Value::as_str) else {
             continue;
         };
@@ -707,12 +966,12 @@ pub async fn session_list(
             .get("cwd")
             .and_then(Value::as_str)
             .unwrap_or(&cwd_string);
-        if !same_dir(info_cwd, &cwd) {
+        if !same_dir(info_cwd, cwd) {
             continue;
         }
         // Tombstoned sessions (discarded drafts, deletes) must not
         // reappear from the agent-side list.
-        if dismissed.contains(&MetaStore::dismissed_id(&agent_id, &cwd_string, native)) {
+        if MetaStore::session_list_is_dismissed(dismissed, agent_id, &cwd_string, native) {
             continue;
         }
         let meta = meta_by_native.remove(native);
@@ -749,8 +1008,12 @@ pub async fn session_list(
         });
     }
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
-    Ok(entries)
+    entries
 }
+
+#[cfg(test)]
+#[path = "session_commands/session_list_tests.rs"]
+mod session_list_tests;
 
 /// Retain an uncertain remote close until the Agent confirms or the connection ends.
 #[tauri::command]
@@ -760,6 +1023,7 @@ pub async fn session_close(
     cwd: String,
     session_id: String,
     allow_already_closed: Option<bool>,
+    reconnect_connection_id: Option<String>,
 ) -> Result<(), String> {
     let cwd = validate_cwd_async(&cwd).await?;
     if app
@@ -769,12 +1033,16 @@ pub async fn session_close(
             &cwd.to_string_lossy(),
             &session_id,
         ))?
-        .is_some()
+        .is_some_and(|owner| !owner.workspace_write)
     {
         return Ok(());
     }
     let manager = app.state::<AcpManager>();
-    if allow_already_closed.unwrap_or(false) {
+    if let Some(connection_id) = reconnect_connection_id {
+        manager
+            .close_session_for_reconnect(&agent_id, &cwd, &session_id, &connection_id)
+            .await
+    } else if allow_already_closed.unwrap_or(false) {
         manager
             .close_session_for_auth(&agent_id, &cwd, &session_id)
             .await
@@ -917,7 +1185,10 @@ pub fn session_touch(
     let cwd = validate_cwd(&cwd)?;
     let store = app.state::<MetaStore>();
     let id = super::session_index::session_row_id(&agent_id, &cwd.to_string_lossy(), &session_id);
-    if store.codex_app_server_owner(&id)?.is_some() {
+    if store
+        .codex_app_server_owner(&id)?
+        .is_some_and(|owner| !owner.workspace_write)
+    {
         return store
             .get_session(&id)?
             .ok_or_else(|| "无法读取对话信息".into());

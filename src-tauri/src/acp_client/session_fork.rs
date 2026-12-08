@@ -175,6 +175,7 @@ fn opened_result(
     let source = connection.service;
     SessionOpenResult {
         conversation_access: None,
+        workspace_write_verified: false,
         history_empty_confirmed: opened.history_empty_confirmed,
         identity_read,
         session_tool_inventory,
@@ -186,6 +187,7 @@ fn opened_result(
         config_options: opened.config_options.unwrap_or(Value::Null),
         config_options_modern: opened.config_options_modern,
         legacy_thought_mode_mirror: None,
+        legacy_reasoning_effort_noop_model: None,
         config_check: opened.config_check,
         permission_config_id: opened.permission_config_id,
         permission_state: opened.permission_state,

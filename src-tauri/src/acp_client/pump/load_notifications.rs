@@ -35,6 +35,7 @@ impl Drop for Opening {
 
 pub(super) struct State {
     pub(super) replayed_message: bool,
+    pub(super) pi_sdk_history: bool,
     pub(super) permission_ids: Vec<String>,
     pub(super) elicitation_ids: Vec<String>,
     pub(super) tools: super::super::tool_activity::ToolActivity,
@@ -51,6 +52,7 @@ impl State {
         let (expiry_tx, expiry_rx) = mpsc::unbounded_channel();
         Self {
             replayed_message: false,
+            pi_sdk_history: false,
             permission_ids: Vec::new(),
             elicitation_ids: Vec::new(),
             tools: super::super::tool_activity::ToolActivity::new(ops.life.clone()),
@@ -60,7 +62,7 @@ impl State {
                 session_id.to_owned(),
             ),
             async_tasks: super::super::async_tasks::Tasks::new(
-                ops.async_tasks_supported.load(Ordering::SeqCst),
+                ops.async_task_protocol,
                 ops.connection_id.clone(),
                 session_id.to_owned(),
                 ops.life.clone(),
@@ -127,6 +129,17 @@ impl State {
         pending: &PendingPermissions,
         (ops, presentation): (&SessionOps, &super::super::live_status::Owner),
     ) {
+        let history_outcome = match &dispatch {
+            Dispatch::Notification(message) if self.pi_sdk_history => {
+                super::super::pi_sdk::stopped_history_event(
+                    message.method(),
+                    message.params(),
+                    session_id,
+                    &ops.connection_id,
+                )
+            }
+            _ => None,
+        };
         if let Dispatch::Notification(message) = &dispatch
             && message.method() == "session/update"
             && matches!(
@@ -169,6 +182,9 @@ impl State {
         // Preserve the original dispatcher and inquiry owners across load,
         // its queued prefix and the optional read-only empty-history inquiry.
         handle_session_dispatch(dispatch, &mut context);
+        if let Some(event) = history_outcome {
+            events(event);
+        }
     }
 }
 
@@ -208,15 +224,17 @@ mod tests {
         let forms: PendingElicitations = Default::default();
         let ops = SessionOps {
             configuration_dialect: Default::default(),
+            session_title_supported: false,
             live_status_enabled: false,
+            tool_outcome_source: Default::default(),
             tool_media_enabled: false,
             history_supplement_source: None,
             session_tools: crate::acp_client::session_tools::Availability::unavailable(),
             workspace_access: crate::acp_client::workspace_access::Availability::new(None),
-            async_tasks_supported: Arc::new(AtomicBool::new(false)),
+            async_task_protocol: Default::default(),
             opening: None,
             connection_id: "finite-prefix-connection".into(),
-            verify_identity: Arc::new(|_, _| Ok(None)),
+            verify_identity: Arc::new(|_, _, _| Ok(None)),
             elicitations: forms.clone(),
             inquiries: crate::acp_client::elicitation::ConnectionElicitations::new(
                 forms,

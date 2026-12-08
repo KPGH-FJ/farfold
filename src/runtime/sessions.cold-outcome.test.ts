@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Children, isValidElement, type ReactNode } from "react";
+import { createColdOutcomeProbe } from "./sessions.cold-outcome.test-fixture";
 import { emitOpeningHeader } from "./session_open_test_fixture";
 import type { PromptBlock } from "./session_types";
 
@@ -80,6 +80,7 @@ type Runtime = {
   threads: typeof import("./sessions").threads;
 };
 const runtimes: Runtime[] = [];
+const { mountExitProbe, expectNoColdDispatch } = createColdOutcomeProbe(h);
 
 beforeEach(() => {
   vi.resetModules();
@@ -209,61 +210,6 @@ async function reloadPersisted(previous: Runtime, sessionId = nativeId) {
     ),
   ).toBe(false);
   return { ...runtime, state };
-}
-
-function buttonByText(
-  node: ReactNode,
-  label: string,
-): (() => void) | undefined {
-  for (const child of Children.toArray(node)) {
-    if (!isValidElement<{ children?: ReactNode; onClick?: () => void }>(child))
-      continue;
-    if (child.type === "button" && child.props.children === label)
-      return child.props.onClick;
-    const nested = buttonByText(child.props.children, label);
-    if (nested) return nested;
-  }
-}
-
-async function mountExitProbe() {
-  const { DraftStartup } = await import("../components/DraftStartup");
-  const { EXIT_IMPACT } = await import("./exit_impact");
-  const render = () => {
-    h.exitCursor = 0;
-    return DraftStartup({ children: null });
-  };
-  let saved: typeof h.settings | undefined;
-  const baseInvoke = h.invoke.getMockImplementation()!;
-  h.invoke.mockImplementation((command, args) => {
-    if (command === "app_exit_after_save") saved = structuredClone(h.settings);
-    return baseInvoke(command, args);
-  });
-  render();
-  const cleanup = h.exitEffects.splice(0).map((effect) => effect());
-  return {
-    ready: () =>
-      vi.waitFor(() =>
-        expect(h.exitListeners.has("app:exit-deferred")).toBe(true),
-      ),
-    button: (label: "stay" | "exit") =>
-      buttonByText(render(), EXIT_IMPACT[label]),
-    saved: () => saved,
-    dispose: () => cleanup.forEach((dispose) => dispose?.()),
-  };
-}
-
-function expectNoColdDispatch(promptCount: number): void {
-  expect(h.prompts).toHaveLength(promptCount);
-  expect(
-    h.invoke.mock.calls.filter(([command]) =>
-      [
-        "session_cancel",
-        "session_prompt_cancel",
-        "session_set_config",
-        "session_set_mode",
-      ].includes(command),
-    ),
-  ).toEqual([]);
 }
 
 it("restores a known-unsent queue when its exact process ends during local preparation", async () => {
@@ -546,6 +492,7 @@ it("quarantines an offered prompt with no observed ending across an acknowledged
         agentId: hot.agentId,
         cwd: hot.cwd,
         sessionId: hot.nativeSessionId,
+        reconnectConnectionId: owner.connectionId,
       }),
     );
     expect(h.opens).toHaveLength(1);
@@ -556,6 +503,10 @@ it("quarantines an offered prompt with no observed ending across an acknowledged
     acknowledgeClose();
     const replacement = await reopening;
     expect(replacement).toBeDefined();
+    expect(h.opens.at(-1)?.args).not.toHaveProperty(
+      "openPurpose",
+      "service-reconnect",
+    );
     expect(replacement).not.toBe(hot);
     expect(replacement!.connectionId).not.toBe(owner.connectionId);
     expect(hot.processEndedConnectionId).toBeUndefined();

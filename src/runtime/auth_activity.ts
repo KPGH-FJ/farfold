@@ -53,6 +53,11 @@ export interface AuthActivitySnapshot {
     | null;
   /** A successful flow response, distinct from a later connection recheck. */
   operationConfirmed: boolean;
+  /** A request to cancel protocol authentication, independently of its reply. */
+  cancelRequested?: true;
+  confirmedProtocolCancel?: true;
+  browserStage?: "waiting" | "confirming";
+  browserCancelledBeforeComplete?: true;
   checked: boolean;
   /** The user chose to end this terminal and check, retained across close retries. */
   finishRequested: boolean;
@@ -65,6 +70,7 @@ export class AuthActivity {
   private value: AuthActivitySnapshot | null = null;
   private listeners = new Set<() => void>();
   private cancelOperation: (() => Promise<void>) | null = null;
+  private confirmBrowserOperation: (() => Promise<void>) | null = null;
   private endOperation: (() => Promise<void>) | null = null;
   private finishIntent = false;
   private startCancelled = false;
@@ -102,8 +108,38 @@ export class AuthActivity {
     this.finishIntent = false;
     this.startCancelled = false;
     this.cancelOperation = null;
+    this.confirmBrowserOperation = null;
     this.endOperation = null;
     this.listeners.forEach((listener) => listener());
+  }
+  browserReady(attemptId: string) {
+    const current = this.value;
+    if (
+      !current ||
+      !this.canStart(attemptId) ||
+      !this.confirmBrowserOperation ||
+      current.browserStage ||
+      (current.phase !== "waiting" && current.phase !== "unknown")
+    )
+      return;
+    this.update({ phase: "waiting", browserStage: "waiting", error: null });
+  }
+  async confirmBrowser(attemptId: string) {
+    const confirm = this.confirmBrowserOperation;
+    if (
+      !confirm ||
+      !this.canStart(attemptId) ||
+      this.value?.phase !== "waiting" ||
+      this.value.browserStage !== "waiting"
+    )
+      return;
+    this.update({ browserStage: "confirming" });
+    try {
+      await confirm();
+    } catch (error) {
+      if (this.canStart(attemptId) && this.value?.phase === "waiting")
+        this.update({ phase: "unknown", error });
+    }
   }
   inquiryEvent(attemptId: string, raw: unknown) {
     if (
@@ -185,11 +221,13 @@ export class AuthActivity {
   async protocol(ports: {
     run: (unknown: () => void) => Promise<unknown>;
     cancel: () => Promise<void>;
+    confirmBrowser?: () => Promise<void>;
     end?: () => Promise<void>;
     reconnect: () => Promise<void>;
   }) {
     const id = this.value?.attemptId;
     this.cancelOperation = ports.cancel;
+    this.confirmBrowserOperation = ports.confirmBrowser ?? null;
     this.endOperation = ports.end ?? null;
     this.update({ phase: "waiting" });
     try {
@@ -203,18 +241,31 @@ export class AuthActivity {
       });
       if (this.value?.attemptId !== id) return;
       this.update({ operationConfirmed: true });
-      // A late successful response after cancellation is still a real success,
-      // never labelled as cancelled or as proven model availability.
+      // Preserve the original response independently of the cancellation and
+      // of the following account connection check.
       await this.check(ports.reconnect);
     } catch (error) {
-      if (this.value?.attemptId === id)
+      if (this.value?.attemptId === id) {
+        const code = String(error).replace(/^Error:\s*/, "");
+        const browserCancelledBeforeComplete =
+          code === "AUTH_CANCELLED_BEFORE_COMPLETE" &&
+          this.confirmBrowserOperation !== null &&
+          this.value?.cancelRequested;
+        const confirmedCancel =
+          browserCancelledBeforeComplete ||
+          (code === "AUTH_CANCELLED_RETURN" && this.value?.cancelRequested);
         this.update({
           phase:
-            String(error).replace(/^Error:\s*/, "") === "AUTH_CANCELLED"
+            code === "AUTH_CANCELLED" || confirmedCancel
               ? "cancelled"
               : "failed",
-          error,
+          error: confirmedCancel ? null : error,
+          ...(confirmedCancel ? { confirmedProtocolCancel: true } : {}),
+          ...(browserCancelledBeforeComplete
+            ? { browserCancelledBeforeComplete: true }
+            : {}),
         });
+      }
     }
   }
   terminal(ports: {
@@ -304,6 +355,7 @@ export class AuthActivity {
     this.update({
       phase: "cancelling",
       error: null,
+      ...(!verify && !this.value?.terminal ? { cancelRequested: true } : {}),
       finishRequested: this.finishIntent,
     });
     try {

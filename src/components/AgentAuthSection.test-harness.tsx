@@ -21,6 +21,9 @@ const h = vi.hoisted(() => ({
   recheck: vi.fn(async (_target: unknown, changed: () => Promise<void>) => {
     await changed();
   }),
+  refresh: vi.fn(async (_target: unknown, changed: () => Promise<void>) => {
+    await changed();
+  }),
   changed: vi.fn(async () => {}),
   openModels: vi.fn(),
   threads: new Map<string, ThreadState>(),
@@ -75,6 +78,7 @@ vi.mock("../runtime/auth_actions", () => ({
   beginAuthentication: vi.fn(),
   beginPreparationAction: h.prepare,
   recheckAuthentication: h.recheck,
+  refreshAuthentication: h.refresh,
 }));
 vi.mock("../runtime/sessions", () => ({
   useThreadsSnapshot: () => ({ threads: h.threads }),

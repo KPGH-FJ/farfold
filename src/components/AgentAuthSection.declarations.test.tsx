@@ -336,6 +336,8 @@ it.each([
       (
         button(afterOpen, R.checkOfficialSettings)!.props.onClick as () => void
       )();
+    if (scenario !== "focus-before-acknowledgement")
+      foreground.dispatchEvent(new Event("blur"));
     foreground.dispatchEvent(new Event("focus"));
     foreground.dispatchEvent(new Event("focus"));
     if (scenario === "busy-then-enabled" || scenario === "busy-then-changed") {
@@ -348,7 +350,6 @@ it.each([
       scenario === "returned" ||
       scenario === "manual" ||
       scenario === "return-before-acknowledgement" ||
-      scenario === "focus-before-acknowledgement" ||
       scenario === "busy-then-enabled"
     ) {
       expect(h.recheck).toHaveBeenCalledExactlyOnceWith(
@@ -1264,6 +1265,100 @@ it("shows borrowed declarations without a connect button and connects silently b
   );
 });
 
+async function coldCodeBuddyFooter() {
+  const connecting = deferred<void>();
+  const connect = vi.fn(() => connecting.promise);
+  const receivePrimary = vi.fn();
+  const methods = {
+    canLogout: false,
+    methods: [
+      { id: "wechat", name: "Login with WeChat", kind: "agent" },
+      { id: "enterprise", name: "Enterprise Domain", kind: "agent" },
+    ],
+  };
+  props = {
+    ...props,
+    agentId: "codebuddy-code",
+    methodId: "wechat",
+    connection: connection({
+      choice: "login",
+      onPrimaryChange: receivePrimary,
+    }),
+    onConnect: connect,
+  };
+  h.methods
+    .mockResolvedValueOnce({ ...methods, executionReady: false })
+    .mockResolvedValue({ ...methods, executionReady: true });
+  await settled();
+  const primary = receivePrimary.mock.lastCall?.[0] as
+    import("../runtime/access_primary").AgentAccessPrimary | undefined;
+  expect(primary?.disabled).toBe(false);
+  expect(primary?.label).toBe(R.accountContinue("Login with WeChat"));
+  return { primary: primary!, connect, connecting, methods };
+}
+
+it("continues the selected CodeBuddy login once from a cold setup footer", async () => {
+  const { primary, connect, connecting, methods } = await coldCodeBuddyFooter();
+  primary.run();
+  primary.run();
+  expect(connect).toHaveBeenCalledOnce();
+  expect(h.begin).not.toHaveBeenCalled();
+
+  const statusRefresh = deferred<typeof methods>();
+  h.methods.mockImplementationOnce(() => statusRefresh.promise);
+  for (const listener of h.status)
+    listener({ payload: { agentId: "codebuddy-code" } });
+  await settled();
+  connecting.resolve();
+  for (let round = 0; round < 6; round++) await Promise.resolve();
+  expect(h.methods).toHaveBeenCalledTimes(3);
+  expect(h.begin).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      target: expect.objectContaining({
+        agentId: "codebuddy-code",
+        cwd: "/original",
+      }),
+      method: expect.objectContaining({ id: "wechat", kind: "agent" }),
+    }),
+  );
+  statusRefresh.resolve(methods);
+});
+
+it.each(["closed", "directory changed"])(
+  "does not start the pending CodeBuddy login after leaving setup: %s",
+  async (departure) => {
+    const { primary, connecting } = await coldCodeBuddyFooter();
+    primary.run();
+    if (departure === "closed") {
+      for (const effect of h.effects) effect?.cleanup?.();
+    } else {
+      const original = props;
+      props = { ...props, cwd: "/another" };
+      await settled();
+      props = original;
+      await settled();
+    }
+    connecting.resolve();
+    for (let round = 0; round < 6; round++) await Promise.resolve();
+    expect(h.begin).not.toHaveBeenCalled();
+  },
+);
+
+it("does not start a prior CodeBuddy login after the selected method changes", async () => {
+  const { primary, connecting, methods } = await coldCodeBuddyFooter();
+  primary.run();
+  const statusRefresh = deferred<typeof methods>();
+  h.methods.mockImplementationOnce(() => statusRefresh.promise);
+  for (const listener of h.status)
+    listener({ payload: { agentId: "codebuddy-code" } });
+  props = { ...props, methodId: "enterprise" };
+  await settled();
+  connecting.resolve();
+  for (let round = 0; round < 6; round++) await Promise.resolve();
+  expect(h.begin).not.toHaveBeenCalled();
+  statusRefresh.resolve(methods);
+});
+
 it("asks for a fresh choice when the declaration changes during silent connect", async () => {
   props.onConnect = vi.fn(async () => {});
   h.methods.mockResolvedValue({ ...response(), executionReady: false });
@@ -1289,6 +1384,57 @@ it("asks for a fresh choice when the declaration changes during silent connect",
     ),
   ).toBe(true);
 });
+
+it.each([false, true])(
+  "waits for a fresh click when the same login method changes, render before callback: %s",
+  async (renderFresh) => {
+    props.onConnect = vi.fn(async () => {});
+    props.onInfoChange = (info) => {
+      if (renderFresh && info?.executionReady) render(false);
+    };
+    h.methods.mockResolvedValue({ ...response(), executionReady: false });
+    const nodes = await settled();
+    h.methods.mockResolvedValue({
+      methods: [
+        {
+          ...response().methods[0],
+          name: "Fresh method",
+          completion: "return_and_verify",
+        },
+      ],
+      canLogout: false,
+      executionReady: true,
+    });
+    (
+      button(nodes, R.accountContinue("Original method"))!.props
+        .onClick as () => void
+    )();
+    for (let round = 0; round < 6; round++) await Promise.resolve();
+    const updated = await settled();
+    expect(h.begin).not.toHaveBeenCalled();
+    expect(
+      updated.some(
+        (node) =>
+          node.props.role === "alert" &&
+          Children.toArray(node.props.children as ReactNode).includes(
+            R.methodsChanged,
+          ),
+      ),
+    ).toBe(true);
+    (
+      button(updated, R.accountContinue("Fresh method"))!.props
+        .onClick as () => void
+    )();
+    expect(h.begin).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: expect.objectContaining({
+          id: "method",
+          completion: "return_and_verify",
+        }),
+      }),
+    );
+  },
+);
 
 it("shows a thrown connection failure and keeps the action retryable", async () => {
   props.onConnect = vi.fn(async () => {

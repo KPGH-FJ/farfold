@@ -1,4 +1,4 @@
-//! Capability-negotiated AIR task control on the existing ACP connection.
+//! Control of officially reported tasks on their original connection.
 //! This is bounded live metadata, never a command executor or history ledger.
 use super::lifecycle::{ConnectionLife, WorkLease};
 use agent_client_protocol::{Agent, ConnectionTo, UntypedMessage};
@@ -6,8 +6,42 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
+mod codebuddy;
+mod grok;
+
 const LIMIT: usize = 512;
+const STOP_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+const STOP_TERMINAL_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const STOP_METHOD: &str = "_session/async_task/stop";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Protocol {
+    #[default]
+    Unavailable,
+    Air,
+    Grok,
+    CodeBuddy,
+}
+
+impl Protocol {
+    pub(super) fn from_initialize(
+        agent_id: &str,
+        handshake: &Value,
+        ordinary_codebuddy: bool,
+    ) -> Self {
+        if ordinary_codebuddy {
+            Self::CodeBuddy
+        } else if agent_id == "registry:grok-build"
+            && handshake.pointer("/_meta/grokShell") == Some(&Value::Bool(true))
+        {
+            Self::Grok
+        } else if supported(handshake) {
+            Self::Air
+        } else {
+            Self::Unavailable
+        }
+    }
+}
 
 pub(super) fn supported(handshake: &Value) -> bool {
     let Some(air) = handshake.pointer("/_meta/jetbrains/air") else {
@@ -35,10 +69,23 @@ struct Task {
     task_type: String,
     tool: Option<String>,
     can_stop: bool,
+    tool_identity_required: bool,
     state: &'static str,
     stop: &'static str,
-    deadline: Option<tokio::time::Instant>,
+    reply_deadline: Option<tokio::time::Instant>,
+    terminal_deadline: Option<tokio::time::Instant>,
     reply: Option<oneshot::Sender<Result<Value, String>>>,
+}
+
+impl Task {
+    fn observe_state(&mut self, state: &'static str) {
+        self.state = state;
+        if state == "unknown" {
+            self.can_stop = false;
+        } else {
+            self.terminal_deadline = None;
+        }
+    }
 }
 
 struct EarlyState {
@@ -61,11 +108,12 @@ pub(super) struct Completion {
 }
 
 pub(super) struct Tasks {
-    enabled: bool,
+    protocol: Protocol,
     connection: String,
     session: String,
     tasks: BTreeMap<String, Task>,
     early: BTreeMap<String, EarlyState>,
+    codebuddy_early_exits: codebuddy::EarlyExits,
     overflow: bool,
     life: Arc<ConnectionLife>,
     lease: Option<WorkLease>,
@@ -73,17 +121,18 @@ pub(super) struct Tasks {
 
 impl Tasks {
     pub(super) fn new(
-        enabled: bool,
+        protocol: Protocol,
         connection: String,
         session: String,
         life: Arc<ConnectionLife>,
     ) -> Self {
         Self {
-            enabled,
+            protocol,
             connection,
             session,
             tasks: BTreeMap::new(),
             early: BTreeMap::new(),
+            codebuddy_early_exits: codebuddy::EarlyExits::default(),
             overflow: false,
             life,
             lease: None,
@@ -110,15 +159,21 @@ impl Tasks {
     }
 
     pub(super) fn event(&self) -> Value {
-        json!({"kind":"asyncTasks", "connectionId":self.connection, "sessionId":self.session,
-            "supported":self.enabled, "overflow":self.overflow || self.early.values().any(|value| value.state == "unknown"),
+        let mut event = json!({"kind":"asyncTasks", "connectionId":self.connection, "sessionId":self.session,
+            "supported":self.protocol != Protocol::Unavailable, "overflow":self.overflow || self.early.values().any(|value| value.state == "unknown"),
             "tasks":self.tasks.iter().map(|(id,t)| json!({"asyncTaskId":id,"name":t.name,
                 "taskType":t.task_type,"toolCallId":t.tool,"canStop":t.can_stop,
-                "state":t.state,"stopRequest":t.stop})).collect::<Vec<_>>()})
+                "state":t.state,"stopRequest":t.stop})).collect::<Vec<_>>()});
+        if self.protocol == Protocol::Grok {
+            event["stopMayResume"] = json!(true);
+        }
+        event
     }
 
     pub(super) fn observe(&mut self, params: &Value) -> Option<Value> {
-        if !self.enabled || params.get("sessionId").and_then(Value::as_str) != Some(&self.session) {
+        if self.protocol != Protocol::Air
+            || params.get("sessionId").and_then(Value::as_str) != Some(&self.session)
+        {
             return None;
         }
         let update = params.get("update")?;
@@ -135,45 +190,7 @@ impl Tasks {
                 None | Some(Value::Null) => None,
                 value => Some(text(value, 4096)?.to_owned()),
             };
-            if let Some(old) = self.tasks.get_mut(id) {
-                // A repeated ID cannot replace its original execution owner.
-                if old.name == name
-                    && old.task_type == task_type
-                    && old.tool == tool
-                    && old.can_stop == can_stop
-                {
-                    return None;
-                }
-                self.overflow = true;
-                old.can_stop = false;
-                if old.state == "running" {
-                    old.state = "unknown";
-                }
-            } else if self.tasks.len() + self.early.len() >= LIMIT && !self.early.contains_key(id) {
-                // Do not silently turn untracked reported work into idle.
-                self.overflow = true;
-            } else {
-                // A terminal may precede its announcement. Retain its original
-                // owner and never resurrect it as a controllable execution.
-                let early = self.early.remove(id);
-                let state = early.as_ref().map_or("running", |prior| prior.state);
-                if early.as_ref().is_some_and(|prior| prior.tool != tool) {
-                    self.overflow = true;
-                }
-                self.tasks.insert(
-                    id.to_owned(),
-                    Task {
-                        name: name.to_owned(),
-                        task_type: task_type.to_owned(),
-                        tool,
-                        can_stop: can_stop && early.is_none(),
-                        state,
-                        stop: "idle",
-                        deadline: None,
-                        reply: None,
-                    },
-                );
-            }
+            return self.announce(id, name, task_type, can_stop, tool);
         } else {
             if !self.tasks.contains_key(id) {
                 let tool = match update.get("toolCallId") {
@@ -204,22 +221,182 @@ impl Tasks {
                 return Some(self.event());
             }
             let task = self.tasks.get_mut(id).unwrap();
-            if update
-                .get("toolCallId")
-                .is_some_and(|value| value.as_str() != task.tool.as_deref())
+            let tool = update.get("toolCallId");
+            if (task.tool_identity_required && tool.and_then(Value::as_str).is_none())
+                || tool.is_some_and(|value| value.as_str() != task.tool.as_deref())
             {
                 return None;
             }
             if !matches!(task.state, "running" | "unknown") {
                 return None;
             }
-            task.state = reported_state(update);
-            if task.state == "unknown" {
-                task.can_stop = false;
-            }
+            task.observe_state(reported_state(update));
         }
         self.hold();
         Some(self.event())
+    }
+
+    fn announce(
+        &mut self,
+        id: &str,
+        name: &str,
+        task_type: &str,
+        can_stop: bool,
+        tool: Option<String>,
+    ) -> Option<Value> {
+        if let Some(old) = self.tasks.get_mut(id) {
+            // A repeated ID cannot replace its original execution owner.
+            if old.name == name
+                && old.task_type == task_type
+                && old.tool == tool
+                && old.can_stop == can_stop
+            {
+                return None;
+            }
+            self.overflow = true;
+            old.tool_identity_required |= old.tool != tool;
+            old.can_stop = false;
+            if old.state == "running" {
+                old.state = "unknown";
+            }
+        } else if self.tasks.len() + self.early.len() >= LIMIT && !self.early.contains_key(id) {
+            // Do not silently turn untracked reported work into idle.
+            self.overflow = true;
+        } else {
+            // An early terminal can settle only its own tool.
+            let early = self.early.remove(id);
+            let tool_identity_required = early.as_ref().is_some_and(|prior| prior.tool != tool);
+            let state = match &early {
+                Some(prior) if !tool_identity_required => prior.state,
+                Some(_) => {
+                    self.overflow = true;
+                    "unknown"
+                }
+                None => "running",
+            };
+            self.tasks.insert(
+                id.to_owned(),
+                Task {
+                    name: name.to_owned(),
+                    task_type: task_type.to_owned(),
+                    tool,
+                    can_stop: can_stop && early.is_none(),
+                    tool_identity_required,
+                    state,
+                    stop: "idle",
+                    reply_deadline: None,
+                    terminal_deadline: None,
+                    reply: None,
+                },
+            );
+        }
+        self.hold();
+        Some(self.event())
+    }
+
+    pub(super) fn observe_grok(
+        &mut self,
+        message: &UntypedMessage,
+        tools: &super::tool_activity::ToolActivity,
+    ) -> Option<Value> {
+        if self.protocol != Protocol::Grok {
+            return None;
+        }
+        match grok::update(message, &self.session)? {
+            grok::Update::Backgrounded(id)
+                if tools.owns_live_tool(id) && !self.tasks.contains_key(id) =>
+            {
+                self.announce(id, "后台命令", "shell", true, Some(id.to_owned()))
+            }
+            grok::Update::Completed { id, state } => {
+                if let Some(task) = self.tasks.get_mut(id) {
+                    if !matches!(task.state, "running" | "unknown") {
+                        return None;
+                    }
+                    task.observe_state(state);
+                } else if let Some(early) = self.early.get_mut(id) {
+                    if early.state != "unknown" || early.state == state {
+                        return None;
+                    }
+                    early.state = state;
+                } else if tools.owns_live_tool(id) {
+                    if self.tasks.len() + self.early.len() >= LIMIT {
+                        self.overflow = true;
+                    } else {
+                        self.early.insert(
+                            id.to_owned(),
+                            EarlyState {
+                                state,
+                                tool: Some(id.to_owned()),
+                            },
+                        );
+                    }
+                } else {
+                    return None;
+                }
+                self.hold();
+                Some(self.event())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn observe_update(
+        &mut self,
+        params: &Value,
+        tools: &super::tool_activity::ToolActivity,
+    ) -> Option<Value> {
+        if self.protocol == Protocol::CodeBuddy {
+            self.observe_codebuddy(params, tools)
+        } else {
+            self.observe(params)
+        }
+    }
+
+    fn observe_codebuddy(
+        &mut self,
+        params: &Value,
+        tools: &super::tool_activity::ToolActivity,
+    ) -> Option<Value> {
+        match codebuddy::update(params, &self.session)? {
+            codebuddy::Update::Backgrounded { terminal, tool } if tools.owns_live_tool(tool) => {
+                if !self.tasks.contains_key(terminal)
+                    && self.tasks.len() + self.early.len() < LIMIT
+                    && let Some(prompt) = tools.current_prompt_owner()
+                    && let Some(state) = self.codebuddy_early_exits.take(prompt, terminal)
+                {
+                    self.early.insert(
+                        terminal.to_owned(),
+                        EarlyState {
+                            state,
+                            tool: Some(tool.to_owned()),
+                        },
+                    );
+                }
+                self.announce(terminal, "后台命令", "shell", true, Some(tool.to_owned()))
+            }
+            codebuddy::Update::Exited { terminal, state } => {
+                let Some(task) = self.tasks.get_mut(terminal) else {
+                    if tools.busy()
+                        && let Some(prompt) = tools.current_prompt_owner()
+                    {
+                        self.codebuddy_early_exits.observe(prompt, terminal, state);
+                    }
+                    return None;
+                };
+                // A terminal ID alone cannot settle a known tool conflict.
+                if task.tool_identity_required
+                    || !matches!(task.state, "running" | "unknown")
+                    || task.state == state
+                {
+                    return None;
+                }
+                task.observe_state(state);
+                self.hold();
+                Some(self.event())
+            }
+            _ => None,
+        }
     }
 
     fn receipt(&self, id: &str, status: &str) -> Value {
@@ -234,7 +411,7 @@ impl Tasks {
         reply: oneshot::Sender<Result<Value, String>>,
         completed: mpsc::UnboundedSender<Completion>,
     ) -> Value {
-        if !self.enabled
+        if self.protocol == Protocol::Unavailable
             || connection != self.connection
             || !self.tasks.get(id).is_some_and(|t| {
                 t.can_stop && t.state == "running" && matches!(t.stop, "idle" | "rejected")
@@ -243,10 +420,14 @@ impl Tasks {
             let _ = reply.send(Ok(self.receipt(id, "rejected")));
             return self.event();
         }
-        let request = UntypedMessage::new(
-            STOP_METHOD,
-            json!({"sessionId":self.session,"asyncTaskId":id}),
-        );
+        let request = match self.protocol {
+            Protocol::Grok => grok::stop(&self.session, id),
+            Protocol::CodeBuddy => codebuddy::stop(&self.session, id),
+            _ => UntypedMessage::new(
+                STOP_METHOD,
+                json!({"sessionId":self.session,"asyncTaskId":id}),
+            ),
+        };
         let task_id = id.to_owned();
         let sent = request.and_then(|request| {
             cx.send_request_to(Agent, request)
@@ -260,29 +441,55 @@ impl Tasks {
             self.tasks.get_mut(id).unwrap().stop = "unknown";
         } else {
             let task = self.tasks.get_mut(id).unwrap();
+            let now = tokio::time::Instant::now();
             task.stop = "requested";
-            task.deadline = Some(tokio::time::Instant::now() + Duration::from_secs(10));
+            task.reply_deadline = Some(now + STOP_REPLY_TIMEOUT);
+            task.terminal_deadline = Some(now + STOP_TERMINAL_TIMEOUT);
             task.reply = Some(reply);
         }
         self.event()
     }
 
     pub(super) fn complete(&mut self, completion: Completion) -> Option<Value> {
-        let status = match completion
-            .result
-            .ok()
-            .as_ref()
-            .and_then(|v| v.get("stopped"))
-            .and_then(Value::as_bool)
+        let status = match self.protocol {
+            Protocol::Grok => {
+                grok::stop_status(&completion.task_id, completion.result.as_ref().ok())
+            }
+            Protocol::CodeBuddy => {
+                codebuddy::stop_status(&completion.task_id, completion.result.as_ref().ok())
+            }
+            _ => match completion
+                .result
+                .as_ref()
+                .ok()
+                .and_then(|value| value.get("stopped"))
+                .and_then(Value::as_bool)
+            {
+                Some(true) => "accepted",
+                Some(false) => "rejected",
+                None => "unknown",
+            },
+        };
+        let task = self.tasks.get(&completion.task_id)?;
+        if task.stop == "unknown" && task.terminal_deadline.is_none() {
+            // Only the original task terminal can settle an expired stop.
+            return None;
+        }
+        let status = if task
+            .terminal_deadline
+            .is_some_and(|deadline| deadline <= tokio::time::Instant::now())
         {
-            Some(true) => "accepted",
-            Some(false) => "rejected",
-            None => "unknown",
+            "unknown"
+        } else {
+            status
         };
         let receipt = self.receipt(&completion.task_id, status);
         let task = self.tasks.get_mut(&completion.task_id)?;
         task.stop = status;
-        task.deadline = None;
+        task.reply_deadline = None;
+        if status != "accepted" {
+            task.terminal_deadline = None;
+        }
         if let Some(reply) = task.reply.take() {
             let _ = reply.send(Ok(receipt));
         }
@@ -291,18 +498,27 @@ impl Tasks {
     }
 
     pub(super) fn deadline(&self) -> Option<tokio::time::Instant> {
-        self.tasks.values().filter_map(|task| task.deadline).min()
+        self.tasks
+            .values()
+            .flat_map(|task| [task.reply_deadline, task.terminal_deadline])
+            .flatten()
+            .min()
     }
 
     pub(super) fn expire(&mut self) -> Value {
         let connection = &self.connection;
         let session = &self.session;
+        let now = tokio::time::Instant::now();
         for (id, task) in &mut self.tasks {
             if task
-                .deadline
-                .is_some_and(|deadline| deadline <= tokio::time::Instant::now())
+                .terminal_deadline
+                .is_some_and(|deadline| deadline <= now)
             {
-                task.deadline = None;
+                task.terminal_deadline = None;
+                task.stop = "unknown";
+            }
+            if task.reply_deadline.is_some_and(|deadline| deadline <= now) {
+                task.reply_deadline = None;
                 task.stop = "unknown";
                 if let Some(reply) = task.reply.take() {
                     let _ = reply.send(Ok(json!({"connectionId":connection,"sessionId":session,"asyncTaskId":id,"status":"unknown"})));

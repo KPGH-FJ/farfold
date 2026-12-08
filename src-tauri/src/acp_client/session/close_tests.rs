@@ -12,6 +12,9 @@ fn register(manager: &AcpManager, key: ConnectionKey, state: u8) -> ManagedConne
     life.state.store(state, Ordering::SeqCst);
     let (command_tx, _receive) = mpsc::unbounded_channel();
     let connection = ManagedConnection {
+        sdk_installation_id: None,
+        copilot_sdk_origin: None,
+        single_session_worker: false,
         launch_identity: None,
         connection_id: "fixture-connection".into(),
         account: Default::default(),

@@ -192,11 +192,13 @@ export function agentInstall(
 export async function agentConnect(
   agentId: string,
   cwd: string,
+  preparationOwner?: string,
 ): Promise<AgentConnectionStatus> {
   allowAutomaticConnection(agentId);
   const status = await invoke<AgentConnectionStatus>("agent_connect", {
     agentId,
     cwd,
+    ...(preparationOwner ? { preparationOwner } : {}),
   });
   return status;
 }
@@ -268,13 +270,13 @@ export interface AuthRunResult {
   ptyId: string | null;
 }
 
-/** Output frame pushed over the PTY channel: `{id, data?}` (base64 chunk) or
- *  `{id, exit}` when the child terminates. */
+/** Output frame for a terminal or a protocol authentication attempt. */
 export interface PtyChunk {
   id?: string;
   data?: string;
   exit?: number;
   authStatus?: "unknown";
+  authStage?: "external-browser";
 }
 
 export function authMethods(
@@ -696,6 +698,7 @@ export interface AgentsState {
     card: AgentCardModel,
     cwd?: string,
     input?: InstallationInput,
+    preparationOwner?: string,
   ) => Promise<boolean>;
   reconnect: (card: AgentCardModel, cwd?: string) => Promise<void>;
   remove: (
@@ -900,7 +903,12 @@ export function useAgents(): AgentsState {
   }, []);
 
   const connect = useCallback(
-    async (card: AgentCardModel, cwd?: string, input?: InstallationInput) => {
+    async (
+      card: AgentCardModel,
+      cwd?: string,
+      input?: InstallationInput,
+      preparationOwner?: string,
+    ) => {
       setBusyFor(card.id, "connect");
       setErrorFor(card.id, null);
       try {
@@ -929,7 +937,7 @@ export function useAgents(): AgentsState {
           }
           setBusyFor(card.id, "connect");
         }
-        await agentConnect(card.id, target);
+        await agentConnect(card.id, target, preparationOwner);
         await refresh();
         return true;
       } catch (reason) {

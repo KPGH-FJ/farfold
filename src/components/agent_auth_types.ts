@@ -41,6 +41,7 @@ export interface AgentAuthSectionProps {
   onChanged: () => Promise<void>;
   onReconnect: () => Promise<void>;
   onBusyChange?: (busy: boolean) => void;
+  onConfirmedAuthCancel?: () => void;
   program?: string;
   onOpenModels?: () => void;
   canOpenModels?: boolean;

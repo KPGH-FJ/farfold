@@ -5,7 +5,11 @@ use std::sync::atomic::AtomicU64;
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) type SessionIdentityCheck = Arc<
-    dyn Fn(&str, bool) -> Result<Option<crate::acp_client::lifecycle::OpenReservation>, String>
+    dyn Fn(
+            &str,
+            bool,
+            bool,
+        ) -> Result<Option<crate::acp_client::lifecycle::OpenReservation>, String>
         + Send
         + Sync,
 >;
@@ -19,7 +23,7 @@ impl AcpManager {
         let connections = Arc::downgrade(&self.connections);
         let (agent_id, cwd, life) = (key.agent_id.clone(), key.cwd.clone(), life.clone());
         let openings = self.opening_sessions.clone();
-        Arc::new(move |session_id, resumed| {
+        Arc::new(move |session_id, resumed, protect_native| {
             if session_id.is_empty() {
                 return Err("Agent 未返回有效的对话标识，请检查接入后重试".into());
             }
@@ -28,7 +32,11 @@ impl AcpManager {
             let reservation = if resumed {
                 None
             } else {
-                let (opening, exclusive) = openings.claim(&agent_id, &cwd, Some(session_id))?;
+                let (opening, exclusive) = if protect_native {
+                    openings.claim_fork(&agent_id, &cwd, session_id)?
+                } else {
+                    openings.claim(&agent_id, &cwd, Some(session_id))?
+                };
                 if !exclusive {
                     life.retain_opening(opening);
                     return Err("此对话上次打开尚未结束，请等待结果后重试".into());
@@ -39,7 +47,7 @@ impl AcpManager {
             let map = connections.lock().map_err(|_| "无法读取对话状态")?;
             for (key, connection) in map.iter() {
                 if key.agent_id == agent_id
-                    && key.cwd == cwd
+                    && (protect_native || key.cwd == cwd)
                     && !key.candidate
                     && !Arc::ptr_eq(&life.state, &connection.state)
                     && connection
@@ -104,6 +112,10 @@ pub(crate) struct ConnectionKey {
 
 #[derive(Clone)]
 pub(crate) struct ManagedConnection {
+    pub(in crate::acp_client) sdk_installation_id: Option<String>,
+    pub(in crate::acp_client) copilot_sdk_origin:
+        Option<crate::acp_client::copilot_sdk::origin::Origin>,
+    pub(crate) single_session_worker: bool,
     pub(crate) launch_identity: Option<LaunchIdentity>,
     pub(crate) connection_id: String,
     pub(crate) account: Arc<Mutex<Option<crate::acp_client::account_status::AccountIdentity>>>,
@@ -127,4 +139,38 @@ pub(crate) struct ManagedConnection {
     pub(crate) mcp_spawn_facts: Arc<OnceLock<crate::acp_client::process::McpSpawnFacts>>,
     pub(crate) life: Arc<ConnectionLife>,
     pub(crate) service: Option<crate::acp_client::service_connection::ServiceContext>,
+}
+
+impl ManagedConnection {
+    pub(in crate::acp_client) fn new_service_record(
+        &self,
+    ) -> Result<crate::acp_client::service_connection::ServiceRecord, String> {
+        use crate::acp_client::{pi_sdk, service_connection::ServiceRecord};
+        if let Some(installation_id) = &self.sdk_installation_id {
+            return Ok(ServiceRecord::PiSdk {
+                origin: pi_sdk::Origin {
+                    installation_id: installation_id.clone(),
+                    source_fingerprint: None,
+                    history_root: self
+                        .handshake
+                        .get()
+                        .and_then(pi_sdk::history_root)
+                        .ok_or("无法核对原对话的位置，请检查所选程序")?,
+                },
+            });
+        }
+        Ok(self
+            .service
+            .as_ref()
+            .map_or(ServiceRecord::Existing, |service| {
+                if let Some(origin) = &self.copilot_sdk_origin {
+                    ServiceRecord::Configured {
+                        identity: service.identity.clone(),
+                        copilot_sdk: Some(origin.clone()),
+                    }
+                } else {
+                    ServiceRecord::configured(service.identity.clone())
+                }
+            }))
+    }
 }

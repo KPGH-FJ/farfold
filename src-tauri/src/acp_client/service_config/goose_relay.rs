@@ -1,4 +1,4 @@
-//! A single Goose connection's adapter for one selected Chat Completions service.
+//! A connection's relay for one selected model service and wire format.
 use std::{
     collections::VecDeque, convert::Infallible, io, net::Ipv4Addr, sync::Arc, time::Duration,
 };
@@ -36,11 +36,18 @@ type RelayBody = UnsyncBoxBody<Bytes, io::Error>;
 
 pub(crate) struct Relay {
     base_url: String,
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+    port: u16,
     token: String,
     server: JoinHandle<()>,
 }
 
 impl Relay {
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+
     pub(crate) fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -58,7 +65,13 @@ impl Drop for Relay {
     }
 }
 
-// No Debug or serialization. Only the local credential crosses into Goose.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WireApi {
+    ChatCompletions,
+    Responses,
+}
+
+// No Debug or serialization. Only the local credential crosses into the Agent.
 struct Route {
     host: String,
     authorization: String,
@@ -66,13 +79,31 @@ struct Route {
     upstream: reqwest::Url,
     upstream_authorization: HeaderValue,
     client: reqwest::Client,
+    wire_api: WireApi,
 }
 
 pub(crate) async fn start(endpoint: String, model: String, key: String) -> Result<Relay, String> {
     let base = crate::credentials::validate_endpoint(&endpoint)?;
     let upstream =
         reqwest::Url::parse(&format!("{base}/chat/completions")).map_err(|_| START_ERROR)?;
-    spawn(upstream, model, key, client(true)?).await
+    spawn(
+        upstream,
+        model,
+        key,
+        client(true)?,
+        WireApi::ChatCompletions,
+    )
+    .await
+}
+
+pub(crate) async fn start_responses(
+    endpoint: String,
+    model: String,
+    key: String,
+) -> Result<Relay, String> {
+    let base = crate::credentials::validate_endpoint(&endpoint)?;
+    let upstream = reqwest::Url::parse(&format!("{base}/responses")).map_err(|_| START_ERROR)?;
+    spawn(upstream, model, key, client(true)?, WireApi::Responses).await
 }
 
 fn client(https_only: bool) -> Result<reqwest::Client, String> {
@@ -94,6 +125,7 @@ async fn spawn(
     model: String,
     key: String,
     client: reqwest::Client,
+    wire_api: WireApi,
 ) -> Result<Relay, String> {
     if !crate::credentials::valid_model(&model) || key.trim().is_empty() || key.len() > 16384 {
         return Err(START_ERROR.into());
@@ -115,9 +147,12 @@ async fn spawn(
         upstream,
         upstream_authorization,
         client,
+        wire_api,
     });
     Ok(Relay {
         base_url: format!("http://{address}/v1"),
+        #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+        port: address.port(),
         token,
         server: tokio::spawn(serve(listener, route)),
     })
@@ -175,10 +210,13 @@ async fn dispatch(request: Request<Incoming>, route: &Route) -> Response<RelayBo
         return error(StatusCode::UNAUTHORIZED, "当前连接未获授权");
     }
     match (
+        route.wire_api,
         request.method(),
         request.uri().path_and_query().map(|uri| uri.as_str()),
     ) {
-        (&Method::GET, Some("/v1/models")) if request.body().is_end_stream() => {
+        (WireApi::ChatCompletions, &Method::GET, Some("/v1/models"))
+            if request.body().is_end_stream() =>
+        {
             // The user already picked this model. A vendor model list is
             // optional and does not verify that the user's key can run it.
             json_response(
@@ -189,12 +227,15 @@ async fn dispatch(request: Request<Incoming>, route: &Route) -> Response<RelayBo
                 }),
             )
         }
-        (&Method::POST, Some("/v1/chat/completions")) => chat(request, route).await,
+        (WireApi::ChatCompletions, &Method::POST, Some("/v1/chat/completions"))
+        | (WireApi::Responses, &Method::POST, Some("/v1/responses")) => {
+            inference(request, route).await
+        }
         _ => error(StatusCode::NOT_FOUND, "当前连接未提供此操作"),
     }
 }
 
-async fn chat(request: Request<Incoming>, route: &Route) -> Response<RelayBody> {
+async fn inference(request: Request<Incoming>, route: &Route) -> Response<RelayBody> {
     if !has_mime(request.headers(), "application/json") {
         return error(StatusCode::BAD_REQUEST, "模型请求格式无效");
     }
@@ -218,8 +259,11 @@ async fn chat(request: Request<Incoming>, route: &Route) -> Response<RelayBody> 
         return error(StatusCode::BAD_REQUEST, "模型请求格式无效");
     };
     if body.get("model").and_then(Value::as_str) != Some(route.model.as_str())
-        || body.get("messages").and_then(Value::as_array).is_none()
         || body.get("models").is_some()
+        || !match route.wire_api {
+            WireApi::ChatCompletions => body.get("messages").and_then(Value::as_array).is_some(),
+            WireApi::Responses => responses_text_body(&body),
+        }
     {
         return error(StatusCode::BAD_REQUEST, "模型请求与所选 API 服务不符");
     }
@@ -262,9 +306,48 @@ async fn chat(request: Request<Incoming>, route: &Route) -> Response<RelayBody> 
         return error(StatusCode::BAD_GATEWAY, "模型服务返回了无效内容");
     }
     if streaming {
-        return respond(StatusCode::OK, content_type, stream(response));
+        return respond(
+            StatusCode::OK,
+            content_type,
+            stream(response, route.wire_api),
+        );
     }
-    non_streaming(response).await
+    non_streaming(response, route.wire_api).await
+}
+
+fn responses_text_body(body: &Value) -> bool {
+    let input = &body["input"];
+    body.get("messages").is_none()
+        && body
+            .get("tools")
+            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+        && body
+            .get("background")
+            .is_none_or(|v| v.as_bool() == Some(false))
+        && ["conversation", "previous_response_id", "prompt"]
+            .iter()
+            .all(|field| body[*field].is_null())
+        && (input.is_string()
+            || input
+                .as_array()
+                .is_some_and(|items| items.iter().all(text_message)))
+}
+
+fn text_message(message: &Value) -> bool {
+    let content = &message["content"];
+    message.get("type").is_none_or(|kind| kind == "message")
+        && matches!(
+            message["role"].as_str(),
+            Some("user" | "assistant" | "system" | "developer")
+        )
+        && (content.is_string()
+            || content.as_array().is_some_and(|parts| {
+                parts.iter().all(|part| match part["type"].as_str() {
+                    Some("input_text" | "output_text") => part["text"].is_string(),
+                    Some("refusal") => part["refusal"].is_string(),
+                    _ => false,
+                })
+            }))
 }
 
 fn has_mime(headers: &HeaderMap, expected: &str) -> bool {
@@ -273,13 +356,14 @@ fn has_mime(headers: &HeaderMap, expected: &str) -> bool {
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(expected))
 }
 
-fn stream(response: reqwest::Response) -> RelayBody {
+fn stream(response: reqwest::Response, wire_api: WireApi) -> RelayBody {
     let source = Sse {
         response,
         pending: VecDeque::new(),
         remaining: RESPONSE_LIMIT,
         cursor: 0,
         line_start: 0,
+        wire_api,
     };
     let chunks = futures_lite::stream::try_unfold(source, |mut source| async move {
         Ok::<_, io::Error>(
@@ -298,6 +382,7 @@ struct Sse {
     remaining: usize,
     cursor: usize,
     line_start: usize,
+    wire_api: WireApi,
 }
 
 impl Sse {
@@ -311,7 +396,7 @@ impl Sse {
                 let bytes: Vec<_> = self.pending.drain(..end).collect();
                 self.cursor = 0;
                 self.line_start = 0;
-                if usable_event(&bytes) {
+                if usable_event(&bytes, self.wire_api) {
                     return Ok(Some(Bytes::from(bytes)));
                 }
                 return Err(response_interrupted());
@@ -369,7 +454,7 @@ impl Sse {
     }
 }
 
-fn usable_event(bytes: &[u8]) -> bool {
+fn usable_event(bytes: &[u8], wire_api: WireApi) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
@@ -380,7 +465,12 @@ fn usable_event(bytes: &[u8]) -> bool {
         };
         let value = value.strip_prefix(' ').unwrap_or(value);
         match name {
-            "event" if value.trim().eq_ignore_ascii_case("error") => return false,
+            "event"
+                if value.trim().eq_ignore_ascii_case("error")
+                    || (wire_api == WireApi::Responses && failed_responses_event(value.trim())) =>
+            {
+                return false;
+            }
             "data" => {
                 data.push_str(value);
                 data.push('\n');
@@ -392,7 +482,27 @@ fn usable_event(bytes: &[u8]) -> bool {
     if data.is_empty() || data == "[DONE]" {
         return true;
     }
-    serde_json::from_str::<Value>(data).is_ok_and(|value| usable_json(&value))
+    serde_json::from_str::<Value>(data).is_ok_and(|value| {
+        usable_json(&value)
+            && (wire_api == WireApi::ChatCompletions
+                || (value["type"].as_str().is_some_and(|kind| {
+                    kind.starts_with("response.") && !failed_responses_event(kind)
+                }) && value.get("response").is_none_or(|response| {
+                    usable_json(response)
+                        && response["incomplete_details"].is_null()
+                        && !matches!(
+                            response["status"].as_str(),
+                            Some("failed" | "incomplete" | "cancelled")
+                        )
+                })))
+    })
+}
+
+fn failed_responses_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "response.failed" | "response.incomplete" | "response.cancelled" | "response.error"
+    )
 }
 
 fn usable_json(value: &Value) -> bool {
@@ -405,7 +515,7 @@ fn response_interrupted() -> io::Error {
     io::Error::other("无法继续读取模型服务的响应")
 }
 
-async fn non_streaming(mut response: reqwest::Response) -> Response<RelayBody> {
+async fn non_streaming(mut response: reqwest::Response, wire_api: WireApi) -> Response<RelayBody> {
     let mut body = Vec::new();
     loop {
         match response.chunk().await {
@@ -417,7 +527,13 @@ async fn non_streaming(mut response: reqwest::Response) -> Response<RelayBody> {
         }
     }
     match serde_json::from_slice::<Value>(&body) {
-        Ok(value) if usable_json(&value) => {
+        Ok(value)
+            if usable_json(&value)
+                && (wire_api == WireApi::ChatCompletions
+                    || (value["object"] == "response"
+                        && value["status"] == "completed"
+                        && value["incomplete_details"].is_null())) =>
+        {
             respond(StatusCode::OK, "application/json", full(Bytes::from(body)))
         }
         _ => error(StatusCode::BAD_GATEWAY, "模型服务返回了无效内容"),
@@ -542,6 +658,7 @@ mod tests {
             MODEL.into(),
             KEY.into(),
             client(false).unwrap(),
+            WireApi::ChatCompletions,
         )
         .await
         .unwrap()
@@ -617,6 +734,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn responses_relay_accepts_only_selected_text_and_sanitizes_failed_replies() {
+        let (upstream, mut received, fixture) = mocked_upstream(|request| {
+            let input: Value = serde_json::from_slice(&request.body).unwrap();
+            let body = if input["input"] == "fail" {
+                json!({"object":"response","status":"failed","error":{"message":PRIVATE_ERROR}})
+            } else {
+                json!({"object":"response","status":"completed","model":MODEL,"output":[]})
+            };
+            json_response(StatusCode::OK, body)
+        })
+        .await;
+        let relay = spawn(
+            reqwest::Url::parse(&format!("{upstream}/v1/responses")).unwrap(),
+            MODEL.into(),
+            KEY.into(),
+            client(false).unwrap(),
+            WireApi::Responses,
+        )
+        .await
+        .unwrap();
+        let local = client(false).unwrap();
+        let send = |path, body: &Value| {
+            local
+                .post(format!("{}/{path}", relay.base_url()))
+                .bearer_auth(relay.token())
+                .json(body)
+        };
+        let valid = json!({"model":MODEL,"input":[{"role":"user","content":[{"type":"input_text","text":"exact request"}]}]});
+        for request in [
+            send("chat/completions", &valid),
+            send("responses?other", &valid),
+            send("responses", &prompt(MODEL, false)),
+            send("responses", &json!({"model":"other","input":"text"})),
+            send(
+                "responses",
+                &json!({"model":MODEL,"input":"text","tools":[{"type":"web_search"}]}),
+            ),
+            send(
+                "responses",
+                &json!({"model":MODEL,"input":"text","previous_response_id":"other"}),
+            ),
+            local
+                .get(format!("{}/models", relay.base_url()))
+                .bearer_auth(relay.token()),
+        ] {
+            assert!(request.send().await.unwrap().status().is_client_error());
+        }
+        assert!(received.try_recv().is_err());
+        let response = send("responses", &valid).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["status"],
+            "completed"
+        );
+        let wire = received.recv().await.unwrap();
+        assert_eq!(wire.path, "/selected/v1/responses");
+        assert_eq!(wire.headers[AUTHORIZATION], format!("Bearer {KEY}"));
+        assert_eq!(serde_json::from_slice::<Value>(&wire.body).unwrap(), valid);
+
+        let response = send("responses", &json!({"model":MODEL,"input":"fail"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert!(!response.text().await.unwrap().contains(PRIVATE_ERROR));
+        assert!(received.try_recv().is_ok());
+        assert!(received.try_recv().is_err());
+        fixture.abort();
+    }
+
+    #[tokio::test]
     async fn never_follows_redirects_or_returns_private_error_content() {
         let (other, mut escaped, other_fixture) =
             mocked_upstream(|_| json_response(StatusCode::OK, json!({ "choices": [] }))).await;
@@ -669,18 +857,37 @@ mod tests {
 
     #[test]
     fn rejects_explicit_and_json_stream_errors_before_forwarding_the_event() {
-        assert!(usable_event(b"data: {\"choices\":[]}\r\n\r\n"));
-        assert!(usable_event(b"data: [DONE]\n\n"));
+        assert!(usable_event(
+            b"data: {\"choices\":[]}\r\n\r\n",
+            WireApi::ChatCompletions
+        ));
+        assert!(usable_event(b"data: [DONE]\n\n", WireApi::ChatCompletions));
         assert!(!usable_event(
-            b"event: error\r\ndata: {\"message\":\"private diagnostic\"}\r\n\r\n"
+            b"event: error\r\ndata: {\"message\":\"private diagnostic\"}\r\n\r\n",
+            WireApi::ChatCompletions
         ));
         assert!(!usable_event(
-            b"data: {\"error\":\ndata: {\"message\":\"private diagnostic\"}}\n\n"
+            b"data: {\"error\":\ndata: {\"message\":\"private diagnostic\"}}\n\n",
+            WireApi::ChatCompletions
         ));
     }
 
-    #[tokio::test]
-    async fn streams_before_upstream_completion_and_drop_cancels_open_connections() {
+    #[test]
+    fn responses_stream_only_forwards_responses_events_without_failure_diagnostics() {
+        let wire = WireApi::Responses;
+        assert!(usable_event(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"text\"}\n\n", wire));
+        assert!(usable_event(b"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"error\":null}}\n\n", wire));
+        for frame in [
+            "event: response.failed\ndata: {\"message\":\"private\"}\n\n",
+            "data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"private\"}}}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"error\":{\"message\":\"private\"}}}\n\n",
+            "data: {\"choices\":[]}\n\n",
+        ] {
+            assert!(!usable_event(frame.as_bytes(), wire));
+        }
+    }
+
+    async fn verify_stream_disconnect(drop_listener: bool) {
         let (signal, closed) = oneshot::channel();
         let signal = std::sync::Mutex::new(Some(signal));
         let first = "data: {\"choices\":[]}\n\n";
@@ -716,16 +923,31 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(chunk, first);
-        drop(relay);
-        let rest = timeout(Duration::from_secs(3), response.chunk())
-            .await
-            .unwrap();
-        assert!(matches!(rest, Ok(None) | Err(_)));
+        if drop_listener {
+            drop(relay);
+            let rest = timeout(Duration::from_secs(3), response.chunk())
+                .await
+                .unwrap();
+            assert!(matches!(rest, Ok(None) | Err(_)));
+            assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        } else {
+            drop(response);
+            assert!(tokio::net::TcpStream::connect(address).await.is_ok());
+        }
         timeout(Duration::from_secs(3), closed)
             .await
             .unwrap()
             .unwrap();
-        assert!(tokio::net::TcpStream::connect(address).await.is_err());
         fixture.abort();
+    }
+
+    #[tokio::test]
+    async fn streams_before_upstream_completion_and_drop_cancels_open_connections() {
+        verify_stream_disconnect(true).await;
+    }
+
+    #[tokio::test]
+    async fn client_cancel_closes_upstream_with_the_relay_still_available() {
+        verify_stream_disconnect(false).await;
     }
 }

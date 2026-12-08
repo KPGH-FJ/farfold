@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { KnownHistoryReader } from "../runtime/known_history_import";
+import type { IndexRow } from "../runtime/sessions";
 import { IMPORT_STRINGS as S } from "../runtime/import_strings";
 import { chooseDirectory } from "../runtime/dialogs";
 import { renderHistoryPreviewBody } from "./HistoryPreviewBody";
@@ -12,6 +13,7 @@ export function KnownHistoryImport({
   run,
   release,
   read,
+  openExisting,
   add,
 }: {
   reader: KnownHistoryReader;
@@ -20,12 +22,18 @@ export function KnownHistoryImport({
   current: () => boolean;
   run: (action: () => Promise<void>) => Promise<void>;
   release: () => Promise<void>;
-  read: (id: string, cwd: string, interested: () => boolean) => Promise<void>;
+  read: (
+    id: string,
+    cwd: string,
+    interested: () => boolean,
+  ) => Promise<IndexRow | void>;
+  openExisting: (row: IndexRow, interested: () => boolean) => Promise<void>;
   add: () => Promise<void>;
 }) {
   const [id, setId] = useState("");
   // Only an explicitly chosen lookup folder is reused, never the app default.
   const [cwd, setCwd] = useState(initialCwd);
+  const [existing, setExisting] = useState<IndexRow | null>(null);
   const lifetime = useRef({ alive: false });
   useLayoutEffect(() => {
     const owner = { alive: true };
@@ -52,6 +60,7 @@ export function KnownHistoryImport({
           autoComplete="off"
           onChange={(event) => {
             reader.reset();
+            setExisting(null);
             setId(event.target.value);
           }}
         />
@@ -71,7 +80,10 @@ export function KnownHistoryImport({
               const next = await chooseDirectory(cwd ?? undefined);
               if (!next || !interested()) return;
               await release();
-              if (interested()) setCwd(next);
+              if (interested()) {
+                setExisting(null);
+                setCwd(next);
+              }
             });
           }}
         >
@@ -94,8 +106,12 @@ export function KnownHistoryImport({
             if (cwd)
               void run(async () => {
                 if (!interested()) return;
+                setExisting(null);
                 await release();
-                if (interested()) await read(id.trim(), cwd, interested);
+                if (!interested()) return;
+                reader.reset();
+                const saved = await read(id.trim(), cwd, interested);
+                if (saved && interested()) setExisting(saved);
               });
           }}
         >
@@ -105,6 +121,24 @@ export function KnownHistoryImport({
       {reader.state.error && <p role="alert">{reader.state.error}</p>}
       {reader.state.saved?.nativeSessionId === id.trim() && (
         <p role="status">{S.knownAdded}</p>
+      )}
+      {existing && (
+        <div>
+          <p role="status">{S.knownAlreadyAdded}</p>
+          {existing.cwd !== cwd && (
+            <p>
+              {S.savedLocation}：{existing.cwd}
+            </p>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={busy}
+            onClick={() => void openExisting(existing, interest())}
+          >
+            {S.open}
+          </button>
+        </div>
       )}
       {preview && (
         <div className="history-preview">

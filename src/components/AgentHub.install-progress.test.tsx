@@ -268,6 +268,7 @@ it.each(["install", "connect"] as const)(
     agents.cards[0].status = "installed";
     clickCard(primary());
     let setup = render().find((node) => node.type === AgentSetup)!;
+    expect(setup.props.managementEntry).not.toBe(true);
     const useProgress = {
       step: 2,
       choice: "api",
@@ -285,6 +286,7 @@ it.each(["install", "connect"] as const)(
     clickCard(manage);
     setup = render().find((node) => node.type === AgentSetup)!;
     expect(setup.props.intent).toBe("use");
+    expect(setup.props.managementEntry).toBe(true);
     expect(setup.props.progress).toEqual(useProgress);
     const manageProgress = {
       ...useProgress,

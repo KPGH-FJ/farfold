@@ -36,6 +36,12 @@ export const WORKSPACE_STRINGS = {
   removeAttachment: (name: string) => `移除 ${name}`,
   removeQueued: "移除待发消息",
   imageUnsupported: "当前 Agent 不支持图片，请移除图片或选择其他 Agent。",
+  imageInputBlocked: {
+    model_text_only:
+      "当前模型不接收图片。可以换一个支持图片的模型，或移除图片后发送。",
+    settings_blocked:
+      "当前设置已关闭图片输入。可以检查设置，或移除图片后发送。",
+  },
   steps: (count: number) => `${count} 个步骤`,
   stepsRunning: "正在处理",
   stepsPending: "等待处理",

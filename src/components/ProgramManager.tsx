@@ -6,6 +6,7 @@ import type { AgentCardModel, AgentsState } from "../runtime/agents";
 import { STRINGS } from "../runtime/strings";
 import { uiError } from "../runtime/ui_error";
 import { installProgressLabel } from "../runtime/program_progress";
+import { threads } from "../runtime/sessions";
 import { R5_PROGRAM_STRINGS as R } from "../runtime/r5_program_strings";
 import { ProgramChangeReview, type ProgramChange } from "./ProgramChangeReview";
 import { AGENT_REDESIGN as U } from "../runtime/agent_redesign_strings";
@@ -21,7 +22,11 @@ export interface Installation {
   selected: boolean;
   inUse: boolean;
   canUninstall: boolean;
+  sdkConversationScope?: "existingSettings" | "savedApi";
+  sdkConversations?: boolean;
+  sdkProgramCheck?: boolean;
 }
+type SdkProgramReport = { version: string; protocolSupported: boolean };
 export function useProgramInventory(
   card: AgentCardModel,
   busy: unknown,
@@ -54,7 +59,15 @@ export function useProgramInventory(
     return () => {
       revision.current++;
     };
-  }, [refresh, card.status, card.version, card.programPath, busy, enabled]);
+  }, [
+    refresh,
+    card.status,
+    card.version,
+    card.programEnv,
+    card.programPath,
+    busy,
+    enabled,
+  ]);
   return { items, error, loading, refresh };
 }
 export type ProgramInventory = ReturnType<typeof useProgramInventory>;
@@ -66,7 +79,7 @@ export function programSummary(
   if (inventory.loading) return S.loading;
   if (inventory.error) return S.unknownVersion;
   const programs = inventory.items.filter(
-    (item) => item.programOnly || !card.programEnv,
+    (item) => item.programOnly === Boolean(card.programEnv),
   );
   const selected = programs.find((item) => item.selected);
   const version =
@@ -109,6 +122,10 @@ export function ProgramManager({
   const [busy, setBusy] = useState<"check" | "remove" | "connect" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [sdkCheck, setSdkCheck] = useState<{
+    owner: string;
+    report: SdkProgramReport;
+  } | null>(null);
   const operationPending = useRef(false);
   const [change, setChange] = useState<ProgramChange | null>(null);
   const operationBusy = !!busy || !!agents.busy[card.id];
@@ -148,10 +165,14 @@ export function ProgramManager({
     }
   };
   const progress = agents.installProgress[card.id];
+  const companionProgramsApply = Boolean(card.programEnv);
   const current =
     items.find(
-      (item) => item.selected && (item.programOnly || !card.programEnv),
-    ) ?? items.find((item) => item.selected);
+      (item) => item.selected && item.programOnly === companionProgramsApply,
+    ) ?? items.find((item) => item.selected && !item.programOnly);
+  const sdkOwner = current?.sdkProgramCheck
+    ? JSON.stringify([card.id, current.id, current.path, current.version])
+    : null;
   const ready = card.status === "connected" || prerequisitesReady;
   const currentStatus =
     card.status === "connected"
@@ -163,6 +184,7 @@ export function ProgramManager({
   const changeScope = JSON.stringify([
     card.id,
     card.status,
+    card.programEnv,
     card.programPath,
     items,
     locked,
@@ -201,8 +223,16 @@ export function ProgramManager({
       {R.officialGuide}
     </button>
   );
-  const renderInstallation = (item: Installation, primary = false) => (
-    <div className="program-row" data-selected={item.selected} key={item.id}>
+  const renderInstallation = (
+    item: Installation,
+    primary = false,
+    appliesToLaunch = !item.programOnly || companionProgramsApply,
+  ) => (
+    <div
+      className="program-row"
+      data-selected={appliesToLaunch && item.selected}
+      key={item.id}
+    >
       <div className="program-row-main">
         <div className="program-row-summary">
           <div className="program-row-title">
@@ -211,14 +241,14 @@ export function ProgramManager({
             </strong>
             <span
               className={
-                item.selected && (!primary || ready)
+                appliesToLaunch && item.selected && (!primary || ready)
                   ? "program-selected"
                   : "program-not-selected"
               }
             >
               {primary
                 ? currentStatus
-                : item.selected
+                : item.selected && appliesToLaunch
                   ? item.inUse
                     ? S.inUse
                     : S.selected
@@ -230,6 +260,25 @@ export function ProgramManager({
               {item.programOnly || !card.programEnv ? S.program : S.component}
               {" · "}
               {item.managedRoot ? S.managed : R.external}
+            </p>
+          )}
+          {item.sdkConversations && (
+            <p className="program-row-description">
+              {item.sdkConversationScope === "savedApi"
+                ? R.sdkSavedApiSelected
+                : item.sdkConversationScope === "existingSettings"
+                  ? R.sdkSelected
+                  : R.sdkSelectionNeedsCheck}
+            </p>
+          )}
+          {item.sdkConversationScope === "savedApi" && (
+            <p className="program-row-description">{R.sdkSavedApiScope}</p>
+          )}
+          {item.sdkProgramCheck && sdkCheck && sdkCheck.owner === sdkOwner && (
+            <p className="program-row-description" role="status">
+              {sdkCheck.report.protocolSupported
+                ? R.sdkProgramReady(sdkCheck.report.version)
+                : R.sdkProgramUnsupported(sdkCheck.report.version)}
             </p>
           )}
           <details className="program-path">
@@ -262,7 +311,7 @@ export function ProgramManager({
               {U.programCheck}
             </button>
           )}
-          {!item.selected && (
+          {!item.selected && appliesToLaunch && (
             <button
               className="btn btn-primary"
               disabled={
@@ -276,6 +325,46 @@ export function ProgramManager({
               }
             >
               {S.select}
+            </button>
+          )}
+          {item.sdkProgramCheck && sdkOwner && (
+            <button
+              className="btn btn-ghost"
+              disabled={locked}
+              onClick={() => {
+                void act("check", async () => {
+                  setSdkCheck(null);
+                  const report = await invoke<SdkProgramReport>(
+                    "agent_sdk_program_check",
+                    { agentId: card.id, installationId: item.id },
+                  );
+                  setSdkCheck({ owner: sdkOwner, report });
+                });
+              }}
+            >
+              {R.sdkProgramCheck}
+            </button>
+          )}
+          {(item.sdkConversationScope || item.sdkConversations) && (
+            <button
+              className="btn btn-ghost"
+              disabled={locked}
+              onClick={() => {
+                void act("check", () =>
+                  threads.changeDraftRoute(card.id, () =>
+                    invoke<boolean | null>("agent_sdk_conversation_select", {
+                      agentId: card.id,
+                      installationId: item.sdkConversations ? null : item.id,
+                    }),
+                  ),
+                );
+              }}
+            >
+              {item.sdkConversations
+                ? R.sdkDisable
+                : item.sdkConversationScope === "savedApi"
+                  ? R.sdkSavedApiForNew
+                  : R.sdkForNew}
             </button>
           )}
           {item.managedRoot && item.canUninstall && (

@@ -93,6 +93,46 @@ describe("browser sharing boundary", () => {
       connectionId: "owned-connection",
     });
 
+  it("rechecks the same browser controller when the conversation is first saved", async () => {
+    const { client, controller } = setup();
+    const unsaved = info({
+      phase: "unavailable",
+      reason: "tool_not_connected",
+      connectionAvailable: false,
+      connectionReason: "saved_conversation_required",
+    });
+    const delayed = deferred<BrowserShareInfo>();
+    client.status
+      .mockResolvedValueOnce(unsaved)
+      .mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce(connectable());
+    await controller.start();
+    expect(controller.getSnapshot().info?.connectionReason).toBe(
+      "saved_conversation_required",
+    );
+    const previousLookup = controller.refresh();
+
+    controller.setConversationSaved(true);
+    await vi.waitFor(() => {
+      expect(controller.getSnapshot().info?.connectionAvailable).toBe(true);
+    });
+    delayed.resolve(unsaved);
+    await previousLookup;
+    controller.setConversationSaved(true);
+
+    expect(controller.getSnapshot().info?.connectionId).toBe(
+      "owned-connection",
+    );
+    expect(client.status).toHaveBeenCalledTimes(3);
+    expect(client.status).toHaveBeenLastCalledWith({
+      ...scope,
+      label: page.label,
+    });
+    expect(client.listenChanged).toHaveBeenCalledTimes(1);
+    expect(client.connect).not.toHaveBeenCalled();
+    expect(client.allow).not.toHaveBeenCalled();
+  });
+
   it("connects only on explicit action with the authoritative connection and grants nothing", async () => {
     const { controller, client } = setup();
     client.status.mockResolvedValue(connectable());

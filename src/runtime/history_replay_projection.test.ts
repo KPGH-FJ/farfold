@@ -162,6 +162,31 @@ it("does not let post-marker text or a repeated marker repair an empty historica
   expect(historyFailureKey(error)).toBe("agent:/known:known-history");
 });
 
+it.each([false, true])(
+  "only counts readable user content at the original prefix boundary (historical attachment: %s)",
+  (historicalAttachment) => {
+    const history = new HistoryReplayProjection(fresh(), "owner", apply);
+    const userAttachment = {
+      update: {
+        sessionUpdate: "user_message_chunk",
+        content: {
+          type: "resource_link",
+          name: "note.txt",
+          uri: "file:///note.txt",
+        },
+      },
+    };
+    if (historicalAttachment) history.push(userAttachment);
+    history.push(message("original reply"));
+    history.mark("owner");
+    if (!historicalAttachment) history.push(userAttachment);
+    expect(history.mark("owner")).toBe(true);
+    history.requireReadable("agent", result, false);
+    expect(history.readablePrefix).toBe(true);
+    expect(history.replyOnlyPrefix).toBe(!historicalAttachment);
+  },
+);
+
 it("retains incomplete failure despite readable unacknowledged content", () => {
   const history = new HistoryReplayProjection(fresh(), "owner", apply);
   history.push(message("unconfirmed"));

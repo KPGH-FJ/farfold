@@ -306,7 +306,10 @@ async fn account_recheck_refuses_work_in_its_exact_connection_without_closing_it
         .recheck_authentication(&f.row.id, &f.cwd, &f.store)
         .await
         .unwrap_err();
-    assert!(error.contains("任务"));
+    assert_eq!(
+        error,
+        "此 Agent 的工作仍在进行或结果待确认。请先处理这项工作，再继续账号设置。"
+    );
     assert_eq!(
         original.state.load(Ordering::SeqCst),
         super::manager::STATE_READY
@@ -485,6 +488,7 @@ async fn expired_queued_prompt_never_reaches_the_agent() {
         owner,
         receipt_id,
         connection_id: connection.connection_id.clone(),
+        launched_service: None,
         session_id: opened.session_id.clone(),
         expected_current: opened.config_check.current,
         progress: Arc::new(|_| Ok(())),
@@ -749,6 +753,178 @@ async fn cancelled_candidate_reaps_child_before_allowing_another_launch() {
     assert_ne!(crate::platform_tests::process_check(pid), 0);
     assert!(!f.manager.candidate_pending(&f.row.id).unwrap());
     assert_eq!(f.store.get_agent(&f.row.id).unwrap().unwrap(), f.row);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotated_selected_api_rejects_next_prompt_on_the_old_process() {
+    use super::{
+        manager::ManagerCommand,
+        model_guard::ConfigStore,
+        service_connection::{PreparedService, ServiceContext, ServiceRecord},
+    };
+    use crate::credentials::{ServiceIdentity, selected_service_revision};
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    let peer = PEER.replace(
+        "'fixture'),'configOptions':[]",
+        "'fixture'),'configOptions':[{'id':'model','name':'Model','category':'model','type':'select','currentValue':'model','options':[{'value':'model','name':'Model'}]}]",
+    );
+    assert_ne!(peer, PEER);
+    std::fs::write(f.cwd.join("peer.py"), peer).unwrap();
+    let digest = |value: Value| {
+        Sha256::digest(value.to_string())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let endpoint = "https://fixture.test/v1";
+    let api = "responses";
+    let model = "model";
+    let identity = ServiceIdentity {
+        id: "owned-api".into(),
+        fingerprint: digest(json!([endpoint, api])),
+        model: model.into(),
+    };
+    let save = |reference: &str| {
+        f.store
+            .set_setting(
+                "credentials.v1",
+                &json!([{
+                    "id": identity.id, "label":"Owned", "provider":"fixture",
+                    "endpoint":endpoint, "apiType":api, "models":[model],
+                    "secretRef":reference, "retired":[], "grants":[], "deleting":false
+                }]),
+            )
+            .unwrap();
+        selected_service_revision(
+            &identity,
+            &digest(json!([endpoint, api, [model], reference])),
+        )
+    };
+    let launch_revision = save("original-fixture-ref");
+    f.manager
+        .connect_launch_owned(
+            &f.row,
+            &f.cwd,
+            &f.store,
+            false,
+            Some(PreparedService {
+                environment: crate::shell_env::command_env(),
+                context: ServiceContext {
+                    identity: identity.clone(),
+                    revision: launch_revision.clone(),
+                    model_id: model.into(),
+                },
+                delivery: None,
+                relay: None,
+            }),
+            Some(super::manager::next_connection_id()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let connection = f.manager.lock().unwrap().values().next().unwrap().clone();
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let sink = captured.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    connection
+        .send(ManagerCommand::OpenSession {
+            fork_owned: false,
+            purpose: super::open_purpose::OpenPurpose::Conversation,
+            native_session_id: None,
+            preview_token: None,
+            opening_token: None,
+            recorded_config: None,
+            config_store: Box::new(ConfigStore {
+                store: f.store.clone(),
+                agent_id: f.row.id.clone(),
+                cwd: f.cwd.to_string_lossy().into(),
+                service_record: Some(ServiceRecord::configured(identity.clone())),
+                expected_model: Some(model.into()),
+                verified_permission_option: false,
+            }),
+            config_options: vec![],
+            mcp: None,
+            browser_unavailable: None,
+            events: Arc::new(move |event| sink.lock().unwrap().push(event)),
+            result: tx,
+        })
+        .unwrap();
+    let opened = rx.await.unwrap().unwrap().accept().unwrap();
+    let prompt = || serde_json::from_value(json!([{"type":"text","text":"owned prompt"}])).unwrap();
+    f.manager
+        .session_prompt(&f.row.id, &f.cwd, &opened.session_id, prompt())
+        .await
+        .unwrap();
+    until(|| {
+        captured
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "elicitation")
+    })
+    .await;
+
+    assert_ne!(save("replacement-fixture-ref"), launch_revision);
+    f.manager
+        .session_cancel(&f.row.id, &f.cwd, &opened.session_id)
+        .await
+        .unwrap();
+    until(|| {
+        captured
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "turnEnd")
+    })
+    .await;
+    let rejected = f
+        .manager
+        .session_prompt(&f.row.id, &f.cwd, &opened.session_id, prompt())
+        .await;
+    assert_eq!(rejected, Err("FAILED: SERVICE_UNAVAILABLE".into()));
+    assert!(captured.lock().unwrap().iter().any(|e| {
+        e["kind"] == "serviceUnavailable"
+            && e["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("重新连接"))
+    }));
+    let current = f
+        .manager
+        .session_connection(&f.row.id, &f.cwd, &opened.session_id)
+        .unwrap();
+    assert_eq!(current.connection_id, connection.connection_id);
+    until(|| {
+        let logs = std::fs::read_dir(f.cwd.join("logs"))
+            .unwrap()
+            .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+            .collect::<String>();
+        logs.matches("\"event\":\"session/prompt\"").count() == 1
+    })
+    .await;
+    let busy = "AGENT_OPEN_SERVICE_CONNECTION_BUSY";
+    let reconnect = |connection_id| {
+        f.manager
+            .close_session_for_reconnect(&f.row.id, &f.cwd, &opened.session_id, connection_id)
+    };
+    assert_eq!(reconnect("other-connection").await, Err(busy.into()));
+    let other_session = connection.life.session().unwrap().registered();
+    assert_eq!(reconnect(&connection.connection_id).await, Err(busy.into()));
+    drop(other_session);
+    let work = connection.life.work().unwrap();
+    assert_eq!(reconnect(&connection.connection_id).await, Err(busy.into()));
+    drop(work);
+    assert!(!connection.life.finished());
+    let pid = connection
+        .child_pid
+        .load(std::sync::atomic::Ordering::SeqCst);
+    reconnect(&connection.connection_id).await.unwrap();
+    assert!(connection.life.finished());
+    assert_ne!(crate::platform_tests::process_check(pid as i32), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

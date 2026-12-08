@@ -1,0 +1,262 @@
+//! A selected workspace keeps one official Codex process and uses the common
+//! conversation transport for prompts, events, approvals and stop.
+use super::manager::{AcpManager, ManagedConnection};
+#[cfg(target_os = "macos")]
+use super::manager::{ConnectionKey, next_connection_id};
+use crate::meta_store::{AgentRow, MetaStore, codex_app_server::Owner};
+use serde_json::Value;
+use std::{collections::HashMap, path::Path};
+
+pub(super) const PURPOSE: &str = "codex-official-work";
+const UNCONFIRMED: &str = "未能确认官方账号、模型和工作文件夹权限，请重新检查";
+
+pub(super) struct Launch {
+    pub(super) command: String,
+    pub(super) args: Vec<String>,
+    pub(super) environment: HashMap<String, String>,
+    #[cfg(target_os = "macos")]
+    _native: super::codex_daily::transport::WorkLaunch,
+}
+
+impl Launch {
+    pub(super) fn close_network(&self) {
+        #[cfg(target_os = "macos")]
+        self._native.close_network();
+    }
+
+    pub(super) fn keep_scratch(&mut self) {
+        #[cfg(target_os = "macos")]
+        self._native.keep_scratch();
+    }
+}
+
+pub(super) struct Opening(std::sync::Arc<super::lifecycle::ConnectionLife>, bool);
+
+impl Opening {
+    pub(super) fn own(connection: &ManagedConnection) -> Self {
+        Self(connection.life.clone(), false)
+    }
+
+    pub(super) fn delivered(&mut self) {
+        self.1 = true;
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if !self.1 {
+            // This dedicated process cannot have received a user prompt yet.
+            let _ = self
+                .0
+                .close_for(true, None, super::lifecycle::CloseReason::StartupFailed);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn connect(
+    manager: &AcpManager,
+    row: &AgentRow,
+    cwd: &Path,
+    store: &MetaStore,
+    native_id: Option<&str>,
+    config: &[(String, Value)],
+    history: Option<super::history_admission::Permit>,
+) -> Result<(ManagedConnection, Owner), String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (manager, row, cwd, store, native_id, config, history);
+        return Err("当前系统还不能打开这个工作对话".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let cd = cwd.to_str().ok_or(UNCONFIRMED)?;
+        let data = manager.data_directory();
+        let account_digest = super::codex_daily::checked_work_account(row, data, store).await?;
+        let owner = if let Some(id) = native_id {
+            store
+                .codex_app_server_owner_for(&row.id, id, cd)?
+                .filter(|owner| owner.workspace_write && owner.account_digest == account_digest)
+                .ok_or(UNCONFIRMED)?
+        } else {
+            Owner {
+                model: selected(config, "model")?,
+                effort: selected(config, "reasoning_effort")?,
+                account_digest,
+                workspace_write: true,
+                first_text: None,
+            }
+        };
+        let mut native =
+            super::codex_daily::transport::launch_work(row, data, cwd, &owner.model, &owner.effort)
+                .map_err(|error| launch_failure("work_launch", error.code))?;
+        let worker_path = native
+            .write_worker("worker.mjs", include_bytes!("worker.mjs"))
+            .map_err(|error| launch_failure("work_worker", error.code))?;
+        native
+            .write_worker("events.mjs", include_bytes!("events.mjs"))
+            .map_err(|error| launch_failure("work_events", error.code))?;
+        let command = native.take_command().ok_or(UNCONFIRMED)?;
+        let dirs = crate::shell_env::command_env()
+            .get("PATH")
+            .map(|paths| {
+                std::env::split_paths(paths)
+                    .filter(|p| p.is_absolute())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let node = crate::agent_discovery::find_binary("node", &dirs)
+            .and_then(|path| path.canonicalize().ok())
+            .filter(|path| trusted_node(path))
+            .ok_or("未找到可信的 Node 程序")?;
+        let mut removed =
+            std::collections::BTreeSet::from(["NODE_OPTIONS".into(), "NODE_PATH".into()]);
+        for (name, _) in std::env::vars_os() {
+            if let Some(name) = name.to_str().filter(|name| name.starts_with("NODE_")) {
+                removed.insert(name.to_owned());
+            }
+        }
+        let mut environment = HashMap::new();
+        for (name, value) in command.get_envs() {
+            let name = argument(name)?;
+            if let Some(value) = value.filter(|_| !name.starts_with("NODE_")) {
+                environment.insert(name, argument(value)?);
+            } else {
+                removed.insert(name);
+            }
+        }
+        let mut args: Vec<String> = removed
+            .into_iter()
+            .flat_map(|name| ["-u".into(), name])
+            .collect();
+        args.extend([
+            argument(node.as_os_str())?,
+            argument(worker_path.as_os_str())?,
+            cd.to_owned(),
+            owner.account_digest.clone(),
+            owner.model.clone(),
+            owner.effort.clone(),
+            argument(command.get_program())?,
+        ]);
+        for value in command.get_args() {
+            args.push(argument(value)?);
+        }
+        if !native.current() || native.cwd() != cwd {
+            return Err(UNCONFIRMED.into());
+        }
+        let native = tauri::async_runtime::spawn_blocking(move || {
+            native
+                .enable_network()
+                .map_err(|error| launch_failure("work_network", error.code))?;
+            Ok::<_, String>(native)
+        })
+        .await
+        .map_err(|_| UNCONFIRMED)??;
+        let work = Launch {
+            command: "/usr/bin/env".into(),
+            args,
+            environment,
+            _native: native,
+        };
+        let key = ConnectionKey {
+            agent_id: row.id.clone(),
+            cwd: cwd.to_owned(),
+            candidate: false,
+            conversation_id: Some(next_connection_id()),
+            service: None,
+        };
+        manager
+            .connect_codex_work(
+                row,
+                cwd,
+                store,
+                key.conversation_id.clone().ok_or(UNCONFIRMED)?,
+                history,
+                work,
+            )
+            .await?;
+        let connection = manager.lock()?.get(&key).cloned().ok_or(UNCONFIRMED)?;
+        Ok((connection, owner))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn launch_failure(stage: &'static str, code: super::extension_inventory::Code) -> String {
+    crate::logging::record_codex_conversation_failure(stage, code, None, None, None, None, None);
+    UNCONFIRMED.into()
+}
+
+#[cfg(target_os = "macos")]
+fn trusted_node(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.symlink_metadata().is_ok_and(|data| {
+        data.is_file()
+            && data.mode() & 0o022 == 0
+            && (data.uid() == 0 || data.uid() == unsafe { libc::geteuid() })
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn argument(value: &std::ffi::OsStr) -> Result<String, String> {
+    value
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| UNCONFIRMED.into())
+}
+
+#[cfg(target_os = "macos")]
+fn selected(options: &[(String, Value)], id: &str) -> Result<String, String> {
+    let mut values = options.iter().filter(|(key, _)| key == id);
+    let selected = values.next().and_then(|(_, value)| value.as_str());
+    selected
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                && values.next().is_none()
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| "请先确认模型和思考强度".into())
+}
+
+pub(super) fn save_owner(
+    store: &MetaStore,
+    row: &AgentRow,
+    cwd: &Path,
+    opened: &super::pump::OpenedSession,
+    owner: &Owner,
+) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (store, row, cwd, opened, owner);
+        return Err(UNCONFIRMED.into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let config = opened.config_options.as_ref().ok_or(UNCONFIRMED)?;
+        let guard = super::model_guard::ModelGuard::new(config, None, false);
+        if guard.single_model_value() != Some(owner.model.as_str()) || !guard.admissible() {
+            return Err(UNCONFIRMED.into());
+        }
+        let cwd = cwd.to_str().ok_or(UNCONFIRMED)?;
+        let now = super::session_index::now_millis();
+        let mut config = guard.record();
+        config["_farfoldService"] = serde_json::json!({"kind":"existing"});
+        store.insert_codex_app_server_session(
+            &crate::meta_store::SessionRow {
+                id: super::session_index::session_row_id(&row.id, cwd, &opened.session_id),
+                agent_id: row.id.clone(),
+                native_session_id: Some(opened.session_id.clone()),
+                cwd: cwd.to_owned(),
+                title: None,
+                config_options: Some(config),
+                pinned: false,
+                archived: false,
+                created_at: now,
+                updated_at: now,
+            },
+            owner,
+        )
+    }
+}

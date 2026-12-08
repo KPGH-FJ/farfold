@@ -33,17 +33,32 @@ export function startWorkEvents(): () => void {
     void listener.then((off) => off()).catch(() => undefined);
   };
 }
-export function useWorkPolicy(cwd: string | null) {
+export function useWorkPolicy(cwd: string | null, openedConnectionId?: string) {
   const [revision, setRevision] = useState(0);
   type Owner = { requestedCwd: string | null; revision: number };
   const owner = useRef<Owner>({ requestedCwd: cwd, revision });
-  if (owner.current.requestedCwd !== cwd || owner.current.revision !== revision)
-    owner.current = { requestedCwd: cwd, revision };
-  const currentOwner = owner.current;
   const [snapshot, setSnapshot] = useState<{
     owner: Owner;
     value: WorkSnapshot;
   } | null>(null);
+  const lastOpening = useRef({ cwd, connectionId: openedConnectionId });
+  const previousOpening = lastOpening.current;
+  const reopenedSameFolder =
+    cwd !== null &&
+    previousOpening.cwd === cwd &&
+    openedConnectionId !== undefined &&
+    previousOpening.connectionId !== openedConnectionId;
+  if (previousOpening.cwd !== cwd || reopenedSameFolder)
+    lastOpening.current = { cwd, connectionId: openedConnectionId };
+  // A successful open can make the original directory readable again. Keep a
+  // known policy and retire only a failed or pending same-directory read.
+  if (
+    owner.current.requestedCwd !== cwd ||
+    owner.current.revision !== revision ||
+    (reopenedSameFolder && snapshot?.owner !== owner.current)
+  )
+    owner.current = { requestedCwd: cwd, revision };
+  const currentOwner = owner.current;
   const [failure, setFailure] = useState<{
     owner: Owner;
     message: string;

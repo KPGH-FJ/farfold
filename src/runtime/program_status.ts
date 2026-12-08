@@ -1,3 +1,4 @@
+import { canReceiveConnectionTail } from "./connection_close";
 import type { ThreadState } from "./session_types";
 
 export interface ProgramStatus {
@@ -35,7 +36,7 @@ const contextOf = (thread: ThreadState) =>
 const connected = (thread: ThreadState) =>
   Boolean(
     thread.connectionId &&
-    !thread.connectionLost &&
+    canReceiveConnectionTail(thread) &&
     !thread.sourceError &&
     !thread.reconnecting &&
     !thread.historyUnavailable &&

@@ -31,6 +31,7 @@ pub(super) fn start(
 ) -> Option<Pending> {
     let target = ctx.tools.owned_stop()?.clone();
     if target.receipt_id != outcome.receipt_id
+        || outcome.result_unconfirmed
         || outcome.matched_wire_error
         || !outcome
             .result

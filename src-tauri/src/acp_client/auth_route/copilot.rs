@@ -7,10 +7,12 @@ use std::io::Read as _;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 pub(super) struct Target {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) installation_id: String,
     version: &'static str,
     node: String,
     loader: String,
-    platform: PathBuf,
+    pub(super) platform: PathBuf,
 }
 
 fn scoped_version(row: &AgentRow) -> Option<&'static str> {
@@ -138,6 +140,8 @@ pub(super) fn verify(row: &AgentRow, store: &MetaStore, data: &Path) -> Option<T
     exact_file(&target)?;
     let target = executable(&target)?;
     Some(Target {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        installation_id: item.id.clone(),
         version,
         node: row.command.clone(),
         loader: row.args[0].clone(),

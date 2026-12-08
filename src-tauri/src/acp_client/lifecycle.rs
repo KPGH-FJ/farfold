@@ -185,10 +185,13 @@ impl Drop for OpenIdentity {
     }
 }
 
+pub(super) type PreparationView = (String, String);
+
 struct Activity {
     last: Instant,
     operations: HashSet<String>,
     views: HashSet<(String, String)>,
+    preparation_view: Option<PreparationView>,
     sessions: usize,
     close_reason: Option<CloseReason>,
     closing_opens: Vec<OpenReservation>,
@@ -261,6 +264,10 @@ impl ConnectionLife {
         drop(history);
     }
     pub fn new() -> Arc<Self> {
+        Self::for_preparation(None)
+    }
+
+    pub(super) fn for_preparation(preparation_view: Option<PreparationView>) -> Arc<Self> {
         Arc::new(Self {
             state: Arc::new(AtomicU8::new(CONNECTING)),
             routes: Arc::new(super::session_routes::Routes::default()),
@@ -271,6 +278,7 @@ impl ConnectionLife {
                 last: Instant::now(),
                 operations: HashSet::new(),
                 views: HashSet::new(),
+                preparation_view,
                 sessions: 0,
                 close_reason: None,
                 closing_opens: Vec::new(),
@@ -321,6 +329,41 @@ impl ConnectionLife {
             activity.last = Instant::now();
         }
         Ok(())
+    }
+
+    pub(super) fn share_preparation(&self, view: Option<&PreparationView>) -> Result<(), String> {
+        let mut activity = self.activity.lock().map_err(|_| "无法读取连接状态")?;
+        // A later caller can borrow the connection, but cannot acquire its
+        // original right to close it when abandoning a page.
+        if activity.preparation_view.as_ref() != view {
+            activity.preparation_view = None;
+        }
+        Ok(())
+    }
+
+    pub(super) fn abandon_preparation(&self, view: &PreparationView) -> Result<bool, String> {
+        let mut activity = self.activity.lock().map_err(|_| "无法读取连接状态")?;
+        if activity.preparation_view.as_ref() != Some(view) {
+            return Ok(false);
+        }
+        activity.preparation_view = None;
+        activity.views.remove(view);
+        if self.state.load(Ordering::SeqCst) != READY
+            || self.work.load(Ordering::SeqCst) != 0
+            || !activity.views.is_empty()
+            || !activity.operations.is_empty()
+            || activity.sessions != 0
+            || !activity.closing_opens.is_empty()
+            || !activity.closing_history.is_empty()
+            || !activity.closing_admissions.is_empty()
+            || self.routes.has_unclaimed()
+        {
+            return Ok(false);
+        }
+        activity.close_reason = Some(CloseReason::User);
+        self.state.store(CLOSING, Ordering::SeqCst);
+        self.stop.send_replace(true);
+        Ok(true)
     }
     /// Recovery capability alone cannot prove this conversation is safe to evict.
     /// An open which fails after the Agent created its conversation keeps this
@@ -397,19 +440,28 @@ impl ConnectionLife {
             }
             return Err("连接正在关闭，请稍后重试".into());
         }
-        let changing_account = key == "account_change";
-        let active_account_blocker = changing_account
-            && (self.work.load(Ordering::SeqCst) != 0 || !state.operations.is_empty());
-        if changing_account && !active_account_blocker && !state.closing_opens.is_empty() {
-            return Err(
-                "上次打开对话的结果尚未确认。请先保存工作，再正常退出并重新打开 Farfold，然后继续账号设置。"
-                    .into(),
-            );
-        }
-        if active_account_blocker
-            || (changing_account && self.routes.has_unclaimed())
-            || (key != "authentication" && state.operations.contains("account_change"))
-        {
+        if key == "account_change" {
+            if self.work.load(Ordering::SeqCst) != 0 {
+                return Err(
+                    "此 Agent 的工作仍在进行或结果待确认。请先处理这项工作，再继续账号设置。"
+                        .into(),
+                );
+            }
+            if !state.operations.is_empty() {
+                return Err("此 Agent 还有操作待确认。请等待操作结束，再继续账号设置。".into());
+            }
+            if !state.closing_opens.is_empty() {
+                return Err(
+                    "上次打开对话的结果尚未确认。请先保存工作，再正常退出并重新打开 Farfold，然后继续账号设置。"
+                        .into(),
+                );
+            }
+            if self.routes.has_unclaimed() {
+                return Err(
+                    "此 Agent 的对话消息归属尚未确认。请先检查连接状态，再继续账号设置。".into(),
+                );
+            }
+        } else if key != "authentication" && state.operations.contains("account_change") {
             return Err("请先完成此 Agent 的任务、待处理事项及账号操作".into());
         }
         if !state.operations.insert(key.clone()) {
@@ -521,6 +573,30 @@ impl ConnectionLife {
         self.state.store(CLOSING, Ordering::SeqCst);
         self.stop.send_replace(true);
         Ok(true)
+    }
+
+    /// An explicit reconnect may retire only the process owning this one
+    /// idle, established conversation, after the pump proves the rejection.
+    pub(super) fn retire_changed_service(&self) -> Result<(), String> {
+        let busy = super::session::SERVICE_CONNECTION_BUSY;
+        let mut activity = self.activity.lock().map_err(|_| busy)?;
+        if self.state.load(Ordering::SeqCst) != READY
+            || self.work.load(Ordering::SeqCst) != 0
+            || activity.sessions != 1
+            || activity.views.len() > 1
+            || activity.detached_work != 0
+            || !activity.operations.is_empty()
+            || !activity.closing_opens.is_empty()
+            || !activity.closing_admissions.is_empty()
+            || !activity.closing_history.is_empty()
+            || self.routes.has_unclaimed()
+        {
+            return Err(busy.into());
+        }
+        activity.close_reason = Some(CloseReason::Configuration);
+        self.state.store(CLOSING, Ordering::SeqCst);
+        self.stop.send_replace(true);
+        Ok(())
     }
     pub fn finish(&self, outcome: Result<(), String>) {
         // The process owner calls this only after actual reap. Release any open
@@ -744,7 +820,10 @@ mod tests {
         drop(work);
         let account = life.operation("account_change".into()).unwrap();
         assert!(life.work().is_err());
-        assert!(life.operation("open:new".into()).is_err());
+        assert_eq!(
+            life.operation("open:new".into()).err().unwrap(),
+            "请先完成此 Agent 的任务、待处理事项及账号操作"
+        );
         assert!(life.operation("authentication".into()).is_ok());
         drop(account);
         assert!(life.work().is_ok());
@@ -759,17 +838,17 @@ mod tests {
         let reservation = opens.reserve("agent", path, "session").unwrap();
         drop(OpenIdentity::new(life.clone(), Some(reservation)));
 
-        let assert_active_blocker = || {
-            assert_eq!(
-                life.operation("account_change".into()).err().unwrap(),
-                "请先完成此 Agent 的任务、待处理事项及账号操作"
-            );
-        };
         let work = life.work().unwrap();
-        assert_active_blocker();
-        drop(work);
         let list = life.operation("list".into()).unwrap();
-        assert_active_blocker();
+        assert_eq!(
+            life.operation("account_change".into()).err().unwrap(),
+            "此 Agent 的工作仍在进行或结果待确认。请先处理这项工作，再继续账号设置。"
+        );
+        drop(work);
+        assert_eq!(
+            life.operation("account_change".into()).err().unwrap(),
+            "此 Agent 还有操作待确认。请等待操作结束，再继续账号设置。"
+        );
         drop(list);
         assert_eq!(
             life.operation("account_change".into()).err().unwrap(),

@@ -865,6 +865,12 @@ it("reconnect buffers replacement history and ignores a stale channel", async ()
       emitOpeningHeader(args, options);
       args.channel.onmessage({
         update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "Original question" },
+        },
+      });
+      args.channel.onmessage({
+        update: {
           sessionUpdate: "agent_message_chunk",
           content: { type: "text", text: "Initial history" },
         },
@@ -916,6 +922,12 @@ it("reconnect buffers replacement history and ignores a stale channel", async ()
     update: {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "STALE" },
+    },
+  });
+  incoming.onmessage({
+    update: {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "Original question" },
     },
   });
   incoming.onmessage({
@@ -1417,4 +1429,44 @@ it("preserves history and queued work if reconnecting a removed API fails", asyn
     "session_close",
     "session_open",
   ]);
+  expect(h.invoke).toHaveBeenCalledWith(
+    "session_open",
+    expect.objectContaining({
+      nativeSessionId: s.nativeSessionId,
+      openPurpose: "service-reconnect",
+    }),
+  );
+});
+
+it("targets the rejected connection and keeps the queue paused while it is still in use", async () => {
+  const s = seed("busy-managed-reconnect");
+  s.service = { id: "chosen-api", model: "model", fingerprint: "url-format" };
+  s.queued = [[{ type: "text", text: "wait for explicit send" }]];
+  event(s.key, { kind: "serviceUnavailable", message: "服务设置已更改" });
+  h.invoke.mockImplementation(async (command: string) => {
+    if (command === "session_close")
+      throw new Error("AGENT_OPEN_SERVICE_CONNECTION_BUSY");
+    return [];
+  });
+  await threads.reconnect(s.key);
+  expect(h.invoke.mock.calls).toEqual([
+    [
+      "session_close",
+      {
+        agentId: s.agentId,
+        cwd: s.cwd,
+        sessionId: s.nativeSessionId,
+        reconnectConnectionId: s.connectionId,
+      },
+    ],
+  ]);
+  expect(s.openError).toBe(
+    "这段对话的连接仍在使用，或尚未确认关闭。请稍后重连。待发消息已保留。",
+  );
+  expect(s.reconnecting).toBe(false);
+  expect(s.sourceError).toBe(true);
+  expect(s.queued).toEqual([
+    [{ type: "text", text: "wait for explicit send" }],
+  ]);
+  expect(s.queuePaused).toBe("unavailable");
 });

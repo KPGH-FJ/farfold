@@ -29,6 +29,11 @@ import {
 import { STRINGS } from "../runtime/strings";
 import { queueEditorKey, startQueueEditor } from "../runtime/queue_edit";
 import { COMPOSER_CONTROLS } from "../runtime/composer_strings";
+import {
+  freshThreadState,
+  normalizeConfigOptions,
+} from "../runtime/session_projection";
+import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 type Element = ReactElement<Record<string, unknown>>;
 function capture(props: ComponentProps<typeof Composer>) {
   let tree: ReactNode;
@@ -48,6 +53,65 @@ function capture(props: ComponentProps<typeof Composer>) {
   return { html, elements };
 }
 afterEach(() => vi.restoreAllMocks());
+
+it("keeps a selected model's unsupported image editable without sending or affecting an independent draft", () => {
+  const thread = freshThreadState("image-model-owner", "a", "/p", "native");
+  const config = {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "text",
+    options: [{ value: "text", name: "Text model" }],
+  };
+  thread.configOptions = normalizeConfigOptions([
+    { ...config, _meta: { farfoldImageInputBlocked: "model_text_only" } },
+  ]);
+  const draftKey = "session:image-model-owner";
+  const independent = "session:image-model-other";
+  const onSend = vi.fn();
+  const props = {
+    thread,
+    draftKey,
+    imageEnabled: true,
+    onGoSettings() {},
+    onSend,
+  };
+  composerDrafts.update(draftKey, () => ({
+    text: "Keep this text",
+    attachments: [{ id: "held", kind: "image", name: "held.png" }],
+  }));
+  const original = composerDrafts.read(draftKey);
+  composerDrafts.update(independent, () => original);
+  try {
+    const send = (view: ReturnType<typeof capture>) =>
+      view.elements.find(
+        (node) => node.props["aria-label"] === STRINGS.composer.sendTitle,
+      )!;
+    const blocked = capture(props);
+    expect(blocked.html).toContain(W.imageInputBlocked.model_text_only);
+    expect(blocked.html).toContain("held.png");
+    expect(
+      blocked.elements.find((node) => node.type === "textarea")?.props.disabled,
+    ).toBe(false);
+    expect(send(blocked).props.disabled).toBe(true);
+    (send(blocked).props.onClick as () => void)();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(composerDrafts.read(draftKey)).toBe(original);
+    const other = capture({ ...props, thread: null, draftKey: independent });
+    expect(send(other).props.disabled).toBe(false);
+    expect(other.html).not.toContain(W.imageInputBlocked.model_text_only);
+    composerDrafts.update(draftKey, (draft) => ({ ...draft, attachments: [] }));
+    expect(send(capture(props)).props.disabled).toBe(false);
+    composerDrafts.update(draftKey, () => original);
+    thread.configOptions = normalizeConfigOptions([config]);
+    expect(send(capture(props)).props.disabled).toBe(false);
+    expect(composerDrafts.read(draftKey)).toBe(original);
+  } finally {
+    composerDrafts.clear(draftKey);
+    composerDrafts.clear(independent);
+  }
+});
 
 it("requires explicit attachment review in a restored new draft and does not send after confirming", async () => {
   vi.spyOn(draftPersistence, "flush").mockResolvedValue();

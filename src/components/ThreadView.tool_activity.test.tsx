@@ -16,6 +16,7 @@ import {
 } from "../runtime/sessions";
 import { ThreadView } from "./ThreadView";
 import { composerDrafts } from "../runtime/drafts";
+import { applySessionEvent } from "../runtime/session_event_projection";
 
 beforeEach(() => {
   work.ready = true;
@@ -117,6 +118,120 @@ it("does not animate historical or disconnected unfinished steps as currently ex
   expect(history).not.toContain('class="g run"');
   expect(history).toContain("步骤结果未知");
 });
+
+it.each([false, true])(
+  "keeps the command result unknown when only its exit is unconfirmed (live: %s)",
+  (live) => {
+    const thread = freshThreadState("a:/p:tools", "a", "/p", "tools");
+    const owner = { connectionId: "owner", sessionId: "tools" };
+    thread.connectionId = owner.connectionId;
+    const toolCallId = "command";
+    applySessionEvent(
+      thread,
+      {
+        sessionId: owner.sessionId,
+        update: { sessionUpdate: "tool_call", toolCallId, kind: "execute" },
+      },
+      live,
+    );
+    const result = (exit: number | null) => ({
+      sessionId: owner.sessionId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId,
+        status: "completed",
+        rawOutput: { output: "command output", metadata: { exit } },
+      },
+    });
+    applySessionEvent(thread, result(null), live);
+    const hint = { kind: "toolResultUnconfirmed", ...owner, toolCallId };
+    applySessionEvent(thread, { ...hint, connectionId: "other" }, live);
+    expect(render(thread)).toContain("执行 · 步骤已结束");
+
+    applySessionEvent(thread, hint, live);
+    expect(render(thread)).toContain("步骤结果未知");
+    expect(render(thread)).not.toContain("执行 · 步骤已结束");
+    expect(thread.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "tool",
+          call: expect.objectContaining({
+            status: "completed",
+            rawOutput: result(null).update.rawOutput,
+          }),
+        }),
+      ]),
+    );
+
+    applySessionEvent(thread, result(0), live);
+    expect(render(thread)).toContain("执行 · 步骤已结束");
+    expect(render(thread)).not.toContain("步骤结果未知");
+  },
+);
+
+it.each([false, true])(
+  "labels the same command interruption without changing its raw failure (live: %s)",
+  (live) => {
+    const thread = freshThreadState("a:/p:tools", "a", "/p", "tools");
+    const owner = { connectionId: "owner", sessionId: "tools" };
+    thread.connectionId = owner.connectionId;
+    const toolCallId = "command";
+    const rawOutput = {
+      error: "Command stopped by the user.",
+      metadata: { interrupted: true, shellID: "original-shell" },
+    };
+    for (const [id, kind, status, output] of [
+      [toolCallId, "execute", "failed", rawOutput],
+      ["other-failure", "execute", "failed", { error: "command failure" }],
+      ["not-execution", "edit", "failed", rawOutput],
+      ["successful", "execute", "completed", { metadata: { exit: 0 } }],
+    ]) {
+      applySessionEvent(
+        thread,
+        {
+          sessionId: owner.sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: id,
+            kind,
+            status,
+            rawOutput: output,
+          },
+        },
+        live,
+      );
+    }
+    const hint = { kind: "toolResultInterrupted", ...owner, toolCallId };
+    for (const unowned of [
+      { ...hint, connectionId: "previous-connection" },
+      { ...hint, sessionId: "other-session" },
+      { ...hint, toolCallId: "not-execution" },
+      { ...hint, toolCallId: "successful" },
+      { ...hint, update: {} },
+    ])
+      applySessionEvent(thread, unowned, live);
+    expect(render(thread)).not.toContain("有步骤已中止");
+    applySessionEvent(thread, hint, live);
+    const html = render(thread);
+    expect(html).toContain("有步骤已中止");
+    expect(html).toContain("执行 · 已中止");
+    expect(html).toContain("有步骤未成功");
+    expect(html).toContain("执行 · 步骤已结束");
+    expect(thread.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "tool",
+          call: expect.objectContaining({
+            toolCallId,
+            status: "failed",
+            rawOutput,
+          }),
+        }),
+      ]),
+    );
+  },
+);
+
 it("describes an officially pending step as waiting without changing its status", () => {
   const thread = state();
   applyUpdate(thread, {

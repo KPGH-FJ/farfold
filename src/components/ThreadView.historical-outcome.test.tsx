@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   Children,
   isValidElement,
+  type ComponentProps,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -37,6 +38,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { ThreadView } from "./ThreadView";
+import { ThreadHistoryNotice } from "./ThreadHistoryNotice";
 import {
   threads,
   freshThreadState,
@@ -44,13 +46,21 @@ import {
 } from "../runtime/sessions";
 import { draftPersistence, draftQueues } from "../runtime/drafts";
 import { STRINGS } from "../runtime/strings";
+import { ERROR_STRINGS } from "../runtime/error_strings";
 
 type Element = ReactElement<Record<string, unknown>>;
 function nodes(tree: ReactNode): Element[] {
   const result: Element[] = [];
   Children.forEach(tree, (child) => {
-    if (isValidElement<Record<string, unknown>>(child))
-      result.push(child, ...nodes(child.props.children as ReactNode));
+    if (!isValidElement<Record<string, unknown>>(child)) return;
+    result.push(child);
+    const content =
+      child.type === ThreadHistoryNotice
+        ? ThreadHistoryNotice(
+            child.props as ComponentProps<typeof ThreadHistoryNotice>,
+          )
+        : (child.props.children as ReactNode);
+    result.push(...nodes(content));
   });
   return result;
 }
@@ -76,7 +86,10 @@ it("shows the shared historical notice and its real synchronous acknowledgement 
     "native",
   );
   thread.identity = "established";
+  thread.resumed = true;
+  thread.connectionId = "loaded";
   thread.historicalOutcomeUnknown = true;
+  thread.historicalOutcomeRestored = true;
   thread.connectionOutcomeUnknown = true;
   thread.stopUnconfirmed = true;
   vi.spyOn(threads, "thread").mockReturnValue(thread);
@@ -121,6 +134,27 @@ it("does not present an acknowledgement action for a solely live unknown outcome
         node.props.children === STRINGS.thread.acknowledgeHistoricalOutcome,
     ),
   ).toBe(false);
+});
+
+it("keeps the unknown receipt when opening may continue the old work", () => {
+  const thread = freshThreadState("unsafe-open", "owned", "/owned", "native");
+  thread.historicalOutcomeUnknown = true;
+  vi.spyOn(threads, "thread").mockReturnValue(thread);
+  const acknowledgement = (state: ThreadState) =>
+    view(state).find(
+      (node) =>
+        node.props.children === STRINGS.thread.acknowledgeHistoricalOutcome,
+    );
+  const prior = acknowledgement(thread)!;
+  thread.reconnecting = true;
+  expect(acknowledgement(thread)).toBeUndefined();
+  (prior.props.onClick as () => void)();
+  expect(thread.historicalOutcomeUnknown).toBe(true);
+  thread.reconnecting = false;
+  thread.openError = ERROR_STRINGS.historyContinuationUnsafe;
+  expect(acknowledgement(thread)).toBeUndefined();
+  (prior.props.onClick as () => void)();
+  expect(thread.historicalOutcomeUnknown).toBe(true);
 });
 
 it("keeps an old rendered acknowledgement from dismissing the replacement view", () => {

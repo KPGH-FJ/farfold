@@ -113,6 +113,50 @@ function original(
   return state;
 }
 
+it("treats only this new draft's own starting title as a placeholder", () => {
+  const placeholder = {
+    kind: "draftTitlePlaceholder",
+    sessionId: header.sessionId,
+    connectionId: header.connectionId,
+    title: "Starting placeholder",
+  };
+  const openDraft = new OpeningBaseline({
+    agentId: input.agentId,
+    cwd: input.cwd,
+  });
+  openDraft.identify(header);
+  for (const event of [placeholder, title(placeholder.title)]) {
+    openDraft.observe(event);
+    applySessionEvent(openDraft.state, event, false);
+  }
+  const draft = openDraft.accept({ ...result, resumed: false }, null);
+  expect(draft.title).toBeNull();
+  expect(draft.metaDirty).toBe(false);
+  applySessionEvent(draft, title(placeholder.title), true);
+  expect(draft.title).toBeNull();
+  applySessionEvent(draft, title("Real title"), true);
+  expect(draft.title).toBe("Real title");
+
+  const otherDraft = new OpeningBaseline({
+    agentId: input.agentId,
+    cwd: input.cwd,
+  });
+  otherDraft.identify(header);
+  const wrongOwner = { ...placeholder, connectionId: "old-connection" };
+  otherDraft.observe(wrongOwner);
+  otherDraft.observe(title(placeholder.title));
+  expect(otherDraft.accept({ ...result, resumed: false }, null).title).toBe(
+    placeholder.title,
+  );
+  expect(staged([placeholder, title(placeholder.title)], result).title).toBe(
+    placeholder.title,
+  );
+  expect(
+    staged([placeholder, title(placeholder.title)], result, "Saved title")
+      .title,
+  ).toBe("Saved title");
+});
+
 it.each([
   [mode("work")],
   [mode("work"), options("model-a")],
@@ -310,6 +354,31 @@ it("keeps original drafts untouched when baseline conversion fails after a priva
   ).toThrow(TypeError);
   expect(existing.queued).toHaveLength(1);
   expect(existing.uncertainPrompt).toBe(existing.queued[0]);
+});
+
+it("keeps the old owner's newer queue state instead of reviving cleared uncertainty during a partial read", () => {
+  const existing = freshThreadState(
+    "known-agent:/canonical:known",
+    input.agentId,
+    "/canonical",
+    "known",
+  );
+  const uncertain = [{ type: "text" as const, text: "Old uncertain input" }];
+  const later = [{ type: "text" as const, text: "Later input" }];
+  existing.queued = [uncertain, later];
+  existing.uncertainPrompt = uncertain;
+  existing.queuePaused = "uncertain";
+  const opening = new OpeningBaseline(input, existing);
+  opening.identify(header);
+
+  // A matching receipt on the old live owner can arrive during the read.
+  const end = { kind: "turnEnd", stopReason: "cancelled" };
+  applySessionEvent(existing, end, true);
+  const accepted = opening.accept(result, null, existing, true);
+
+  expect(accepted.queued).toBe(existing.queued);
+  expect(accepted.queued).toEqual([later]);
+  expect(accepted.uncertainPrompt).toBeNull();
 });
 
 it("validates every relevant conditional legacy conversion even if a later full replacement removes mode", () => {

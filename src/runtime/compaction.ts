@@ -23,6 +23,15 @@ export function compactionTerminal(status: string): boolean {
   return ["completed", "failed", "cancelled"].includes(status);
 }
 
+export function validCompactionId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    !value.includes("\0") &&
+    new TextEncoder().encode(value).byteLength <= 4096
+  );
+}
+
 function block(value: unknown): boolean {
   if (!record(value) || typeof value.type !== "string") return false;
   if (value.type === "text") return typeof value.text === "string";
@@ -37,7 +46,7 @@ export function applyCompaction(
   update: Record<string, unknown>,
   nextId: () => string,
 ): boolean {
-  if (typeof update.compactionId !== "string") return false;
+  if (!validCompactionId(update.compactionId)) return false;
   const existing = items.find(
     (item): item is CompactionView =>
       item.kind === "compaction" && item.compactionId === update.compactionId,

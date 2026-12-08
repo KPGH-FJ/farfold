@@ -44,6 +44,93 @@ async fn final_io(logs: &Path) -> Value {
     .expect("parent pipe observations must survive cancellation and cleanup")
 }
 
+#[tokio::test]
+async fn private_sdk_input_arrives_before_acp_and_is_outside_the_diagnostics() {
+    use crate::acp_client::{
+        copilot_sdk::launch::PrivateInput, service_config::copilot_sdk_route::TextInference,
+        service_connection::ServiceContext,
+    };
+    use crate::credentials::{ServiceIdentity, ServiceSnapshot, selected_service_revision};
+
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let logs = cwd.join("logs");
+    let diagnostics = Diagnostics::open(&logs, "private-sdk-fixture");
+    let control = ProcessControl::new(diagnostics.clone());
+    let life = ConnectionLife::new();
+    let ingress = life.ingress.clone();
+    let identity = ServiceIdentity {
+        id: "fixture".into(),
+        fingerprint: "owned".into(),
+        model: "fixture-model".into(),
+    };
+    let context = ServiceContext {
+        model_id: identity.model.clone(),
+        revision: selected_service_revision(&identity, "fixture-revision"),
+        identity: identity.clone(),
+    };
+    let inference = TextInference::from_snapshot(
+        &context,
+        ServiceSnapshot {
+            identity,
+            endpoint: "https://example.test/v1".into(),
+            api_type: "chat-completions".into(),
+            models: vec![context.model_id.clone()],
+            secret: "PRIVATE_PIPE_CANARY".into(),
+            connection_revision: "fixture-revision".into(),
+        },
+    )
+    .unwrap();
+    let command = "import json,os,sys\np=sys.stdin.buffer\na=json.loads(p.read(int.from_bytes(p.read(4),'big')))\nassert a['directory']==os.getcwd() and a['inference']['providers'][0]['apiKey']=='PRIVATE_PIPE_CANARY'\nb=p.readline()\nr=json.loads(b)\nassert r['method']=='initialize'\nprint(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':{'protocolVersion':1,'count':len(b)}}),flush=True)\np.read()\n";
+    let script = cwd.join("synthetic_private_sdk.py");
+    std::fs::write(&script, command).unwrap();
+    let transport = ProcessTransport {
+        private_startup: Some(PrivateInput::new(&cwd, &inference).unwrap()),
+        agent: AcpAgent::new(
+            AcpAgentConfig::new("/usr/bin/python3").args([script.to_string_lossy().into_owned()]),
+        ),
+        control: control.clone(),
+        life,
+        data_dir: cwd.clone(),
+        agent_id: "private-sdk-fixture".into(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        diagnostics,
+    };
+    let (received, receipt) = tokio::sync::oneshot::channel();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        ingress.observe(Client.builder().name("fixture").connect_with(
+            transport,
+            move |cx: ConnectionTo<Agent>| async move {
+                let response: Value = cx
+                    .send_request(UntypedMessage::new(
+                        "initialize",
+                        json!({"protocolVersion":1}),
+                    )?)
+                    .block_task()
+                    .await?;
+                let _ = received.send(response);
+                Ok(())
+            },
+        )),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let receipt = receipt.await.unwrap();
+    assert_eq!(receipt["protocolVersion"], 1);
+    tokio::time::timeout(Duration::from_secs(5), control.closed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(final_io(&logs).await["stdin"]["bytes"], receipt["count"]);
+    assert!(
+        records(&logs)
+            .iter()
+            .all(|record| !record.to_string().contains("PRIVATE_PIPE_CANARY"))
+    );
+}
+
 async fn witness(source: &str, closed_input: bool) -> (tempfile::TempDir, Value, Vec<Value>) {
     let root = tempfile::tempdir().unwrap();
     let script = root.path().join("synthetic_peer.py");
@@ -55,6 +142,7 @@ async fn witness(source: &str, closed_input: bool) -> (tempfile::TempDir, Value,
     let life = ConnectionLife::new();
     let ingress = life.ingress.clone();
     let transport = ProcessTransport {
+        private_startup: None,
         agent: AcpAgent::new(AcpAgentConfig::new("/usr/bin/python3").args([
             "-u".to_owned(),
             script.to_string_lossy().into_owned(),

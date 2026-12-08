@@ -55,6 +55,10 @@ export class SessionDeliveryObserver {
       throw new Error("delivery consumption pending");
   }
 
+  settleBeforeProcessExit(): Promise<void> | undefined {
+    return this.flow.settleBeforeProcessExit();
+  }
+
   receive(
     input: unknown,
     consume: (event: unknown) => Consumption | Promise<DeliveryOutcome>,

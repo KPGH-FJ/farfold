@@ -41,7 +41,7 @@ async fn authentication_delivery_releases_reservation_before_confirmed_reply() {
             reply,
             life,
             tokio::time::Instant::now() + Duration::from_secs(1),
-            Arc::new(|| {}),
+            Some(Arc::new(|| {})),
             lease,
             async move { outcome },
         )
@@ -70,7 +70,7 @@ async fn authentication_expired_delivery_releases_without_starting() {
         reply,
         life,
         tokio::time::Instant::now(),
-        Arc::new(|| {}),
+        Some(Arc::new(|| {})),
         lease,
         async { panic!("an expired authentication must never reach the peer") },
     )
@@ -101,7 +101,7 @@ async fn authentication_closing_retains_ownership_until_process_completion() {
             reply,
             task_life,
             tokio::time::Instant::now() + Duration::from_secs(1),
-            Arc::new(|| {}),
+            Some(Arc::new(|| {})),
             lease,
             async move {
                 let _ = started.send(());

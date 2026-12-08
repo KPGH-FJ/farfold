@@ -76,6 +76,7 @@ export interface AgentPreparationContext {
   selection?: AgentSetupSelection;
   returnLabel?: string;
   locationLabel?: string;
+  useDraftDirectory?: boolean;
   repair?: AgentRepairRequest;
   conversation?: ConversationRepairContext;
   /** Prepare a separate draft choice and return to its unchanged origin. */
@@ -285,9 +286,7 @@ export function AgentHub({
         : (restoredState?.detail ?? null)),
   );
   useConnectionHold(
-    active && (selectedCard || detailCard)
-      ? { agentId: (selectedCard ?? detailCard)!.id }
-      : null,
+    active && !selectedCard && detailCard ? { agentId: detailCard.id } : null,
   );
   const conversationFor = (agentId: string) =>
     effectiveIntent === "manage" && preparationContext?.agentId === agentId
@@ -319,7 +318,7 @@ export function AgentHub({
             "conversation",
             conversationFor(agentId)!.key,
           ])
-        : preservesOrigin(agentId)
+        : preservesOrigin(agentId) || preparationContext?.useDraftDirectory
           ? preparationProgressKey(agentId, preparationContext)
           : setupStorage.scope(
               agentId,
@@ -370,6 +369,19 @@ export function AgentHub({
         : {}),
     };
   };
+  const rememberProgress = (agentId: string, progress: AgentSetupProgress) => {
+    const scope = progressKey(agentId);
+    if (localProgress(agentId)) {
+      setConversationProgress((previous) => ({
+        ...previous,
+        [scope]: progress,
+      }));
+    } else {
+      setupStorage.remember(agentId, scope, progress, {
+        preservePending: preparationContext?.useDraftDirectory,
+      });
+    }
+  };
   useEffect(() => {
     if (
       active &&
@@ -378,11 +390,7 @@ export function AgentHub({
       !localProgress(selectedCard.id) &&
       !setup.progress[progressKey(selectedCard.id)]
     )
-      setupStorage.remember(
-        selectedCard.id,
-        progressKey(selectedCard.id),
-        progressFor(selectedCard),
-      );
+      rememberProgress(selectedCard.id, progressFor(selectedCard));
   }, [active, setup.ready, selectedCard?.id, intent, preparationContext]);
   useEffect(() => {
     if (
@@ -399,14 +407,7 @@ export function AgentHub({
         : undefined;
     if (!card || !repair) return;
     appliedRepair.current = entryKey;
-    const scope = progressKey(card.id);
-    const progress = locateAgentRepair(progressFor(card), repair);
-    if (localProgress(card.id))
-      setConversationProgress((previous) => ({
-        ...previous,
-        [scope]: progress,
-      }));
-    else setupStorage.remember(card.id, scope, progress);
+    rememberProgress(card.id, locateAgentRepair(progressFor(card), repair));
   }, [active, setup.ready, entryKey, agents.cards]);
   liveEntry.current = { active, entry: entryKey };
   const prepare = (
@@ -421,14 +422,18 @@ export function AgentHub({
     setIntent(nextIntent);
     setSelected(agentId);
   };
-  const closePreparation = (agentId: string) => {
+  const closePreparation = (
+    agentId: string,
+    reason?: "confirmed-auth-cancel",
+  ) => {
     navigationRevision.current++;
     setSelected(null);
     if (
-      initialAgentId === agentId &&
-      (initialIntent === "manage" ||
-        returnToDraftOnClose ||
-        draftReviewFor(agentId))
+      (reason === "confirmed-auth-cancel" && returnToDraftOnClose) ||
+      (initialAgentId === agentId &&
+        (initialIntent === "manage" ||
+          returnToDraftOnClose ||
+          draftReviewFor(agentId)))
     )
       onReturn();
   };
@@ -439,14 +444,7 @@ export function AgentHub({
   ) => {
     preparationReturnFocus.current = opener ?? null;
     navigationRevision.current++;
-    const scope = progressKey(card.id);
-    const progress = { ...progressFor(card), step };
-    if (localProgress(card.id))
-      setConversationProgress((previous) => ({
-        ...previous,
-        [scope]: progress,
-      }));
-    else setupStorage.remember(card.id, scope, progress);
+    rememberProgress(card.id, { ...progressFor(card), step });
     // Keep this entry's intent and all choices; only locate the same operation.
     setDetail(null);
     setSelected(card.id);
@@ -858,6 +856,9 @@ export function AgentHub({
         <AgentSetup
           key={progressKey(selectedCard.id)}
           intent={setupIntent(selectedCard.id)}
+          managementEntry={
+            effectiveIntent === "manage" && !draftReviewFor(selectedCard.id)
+          }
           cwd={progressDirectory(
             progressKey(selectedCard.id),
             preparationContext?.cwd,
@@ -888,16 +889,8 @@ export function AgentHub({
               ? preparationContext?.repair?.sourceContext
               : undefined)
           }
-          onProgress={(progress) => {
-            const scope = progressKey(selectedCard.id);
-            if (localProgress(selectedCard.id))
-              setConversationProgress((previous) => ({
-                ...previous,
-                [scope]: progress,
-              }));
-            else setupStorage.remember(selectedCard.id, scope, progress);
-          }}
-          onClose={() => closePreparation(selectedCard.id)}
+          onProgress={(progress) => rememberProgress(selectedCard.id, progress)}
+          onClose={(reason) => closePreparation(selectedCard.id, reason)}
           onStart={async (agentId, selection) => {
             const applyToDraft = draftReviewFor(agentId);
             if (applyToDraft) {

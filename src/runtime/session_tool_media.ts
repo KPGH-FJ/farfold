@@ -1,3 +1,4 @@
+import { canReceiveConnectionTail } from "./connection_close";
 import {
   attachmentMediaAdmission,
   MAX_MESSAGE_MEDIA_BYTES,
@@ -61,7 +62,7 @@ export function rememberToolMediaSource(
     update.toolCallId !== call.toolCallId ||
     call.status !== "completed" ||
     !s.connectionId ||
-    s.connectionLost ||
+    !canReceiveConnectionTail(s) ||
     (owns && !owns()) ||
     (deliveryConnectionId !== undefined &&
       deliveryConnectionId !== s.connectionId)
@@ -106,7 +107,7 @@ export function receiveToolMedia(
     event.sessionId !== s.nativeSessionId ||
     event.toolCallId !== source.call.toolCallId ||
     source.identity !== identity(s) ||
-    s.connectionLost ||
+    !canReceiveConnectionTail(s) ||
     (source.owns && !source.owns()) ||
     (owns && !owns()) ||
     (deliveryConnectionId !== undefined &&

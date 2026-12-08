@@ -238,6 +238,7 @@ it("observes the actual prepared target while reserving the sole editor for the 
     true,
     expect.anything(),
     false,
+    undefined,
   );
   expect(tree.some((node) => node.type === Composer)).toBe(false);
   expect(

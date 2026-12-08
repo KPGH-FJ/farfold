@@ -14,6 +14,14 @@ use crate::{credentials::ServiceSnapshot, meta_store::AgentRow};
 #[path = "service_config_claude_tests.rs"]
 mod claude_tests;
 pub(super) mod copilot;
+#[cfg_attr(
+    not(any(test, all(target_os = "macos", target_arch = "aarch64"))),
+    expect(
+        dead_code,
+        reason = "the SDK conversation route is only available on macOS arm64"
+    )
+)]
+pub(super) mod copilot_sdk_route;
 pub(super) mod goose;
 pub(super) mod goose_relay;
 

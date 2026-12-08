@@ -19,11 +19,19 @@ pub(super) fn action(
     row: &AgentRow,
     data: &Path,
 ) -> Result<Option<PreparationAction>, String> {
-    // The 0.9.0 registry binary uses the selected Amp CLI by default. This
-    // scope governs the supplemental action only, never the ACP connection.
+    action_with(store, row, data, is_signed_amp_cli)
+}
+
+fn action_with(
+    store: &MetaStore,
+    row: &AgentRow,
+    data: &Path,
+    is_official_external: impl FnOnce(&Path) -> bool,
+) -> Result<Option<PreparationAction>, String> {
+    // The registered adapter launches the explicitly selected Amp CLI in its
+    // direct CLI transport. This proof is only for the separate account action.
     if row.id != AGENT
         || row.source != "registry"
-        || row.version.as_deref() != Some("0.9.0")
         || !row.args.is_empty()
         || crate::process_platform::program_name(Path::new(&row.command)).as_deref()
             != Some("amp-acp")
@@ -63,13 +71,15 @@ pub(super) fn action(
         .count();
     let (config_env, home_env) = config_environment_names();
     if adapter_matches != 1
-        || companion_matches != 1
         || crate::credentials::has_environment_grant(
             store,
             AGENT,
             &[KEY, COMPANION, TRANSPORT, SERVER, config_env, home_env],
         )?
     {
+        return Ok(None);
+    }
+    if companion_matches > 1 || (companion_matches == 0 && !is_official_external(program)) {
         return Ok(None);
     }
     Ok(Some(PreparationAction {
@@ -80,6 +90,29 @@ pub(super) fn action(
         args: vec!["login".into()],
         source_url: "https://ampcode.com/docs/cli#manage-cli-accounts".into(),
     }))
+}
+
+#[cfg(target_os = "macos")]
+fn is_signed_amp_cli(program: &Path) -> bool {
+    // Match the official Amp CLI publisher without pinning the executable or
+    // its release. The source is the CLI selected in this Agent's registration.
+    std::process::Command::new("/usr/bin/codesign")
+        .args([
+            "--verify",
+            "--strict",
+            r#"-R=identifier "com.ampcode.amp.cli" and anchor apple generic and certificate leaf[subject.OU] = "PZT9BJUAA5""#,
+        ])
+        .arg(program)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_signed_amp_cli(_: &Path) -> bool {
+    false
 }
 
 pub(super) fn check_environment(env: &HashMap<String, String>) -> Result<(), String> {
@@ -229,6 +262,41 @@ mod tests {
         record_with_program(&store, &row, &new_root, Some(&receipt(alternative))).unwrap();
         assert!(expected(&changed, &action.command, &action.args).is_err());
         assert!(expected(&changed, &changed.env[0].1, &action.args).is_ok());
+    }
+
+    #[test]
+    fn amp_login_accepts_the_current_registered_adapter_and_exact_official_external_cli() {
+        let (data, store, mut row) = fixture();
+        row.version = Some("0.13.0".into());
+        let adapter_root = Path::new(&row.command).parent().unwrap();
+        record(&store, &row, adapter_root).unwrap();
+
+        let selected_dir = tempfile::tempdir().unwrap();
+        let selected = write_program(&selected_dir.path().canonicalize().unwrap(), "amp");
+        row.env[0].1 = selected.display().to_string();
+        assert!(action(&store, &row, data.path()).unwrap().is_none());
+        let approved = |path: &Path| path == selected;
+        let action = action_with(&store, &row, data.path(), approved)
+            .unwrap()
+            .unwrap();
+        assert_eq!(action.command, row.env[0].1);
+        assert_eq!(action.args, ["login"]);
+
+        let replacement_dir = tempfile::tempdir().unwrap();
+        let replacement = write_program(&replacement_dir.path().canonicalize().unwrap(), "amp");
+        row.env[0].1 = replacement.display().to_string();
+        assert!(
+            action_with(&store, &row, data.path(), approved)
+                .unwrap()
+                .is_none()
+        );
+        row.env[0].1 = selected.display().to_string();
+        row.source = "custom".into();
+        assert!(
+            action_with(&store, &row, data.path(), approved)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

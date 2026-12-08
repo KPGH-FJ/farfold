@@ -7,6 +7,7 @@ export interface CompletionEvent {
   error?: string;
   failure?: unknown;
   usage?: unknown;
+  resultUnconfirmed?: boolean;
   failedWorkCloseAvailable?: true;
 }
 
@@ -48,7 +49,7 @@ export function completion(event: CompletionEvent): {
       ? "failed"
       : event.stopReason === "cancelled"
         ? "stopped"
-        : event.stopReason === "end_turn"
+        : event.stopReason === "end_turn" && !event.resultUnconfirmed
           ? "done"
           : "unknown",
   };

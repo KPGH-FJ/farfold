@@ -135,6 +135,63 @@ async fn first_matching_wire_error_is_distinct_from_local_and_duplicate_errors()
 }
 
 #[tokio::test]
+async fn copilot_diagnostics_only_do_not_confirm_a_model_result() {
+    for (enabled, same_session, assistant_id, extra_result_field, expected) in [
+        (true, true, false, None, true),
+        (false, true, false, None, false),
+        (true, false, false, None, false),
+        (true, true, true, None, false),
+        (true, true, false, Some("usage"), false),
+        (true, true, false, Some("futureOfficialResult"), false),
+    ] {
+        let g = gate();
+        let cell = PromptEscrow::for_pool(g.clone());
+        if enabled {
+            cell.check_copilot_byok_outcome(ByokOutcomeCheck::Responses);
+        }
+        let permit = grant(&g, "copilot").await;
+        let observation = cell
+            .commit("owned-session", &permit, life().work().unwrap(), deadline())
+            .unwrap();
+        let inspect = |frame: Value, outgoing| {
+            cell.inspect(&serde_json::from_value(frame).unwrap(), outgoing);
+        };
+        inspect(
+            json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"owned-session"}}),
+            true,
+        );
+        let session = if same_session {
+            "owned-session"
+        } else {
+            "another-session"
+        };
+        let update = |update| {
+            inspect(
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}}),
+                false,
+            );
+        };
+        update(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Info: Request failed due to a transient API error. Retrying..."}}),
+        );
+        let mut terminal_text = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 5.00 seconds) Last error: fixture"}});
+        if assistant_id {
+            terminal_text["messageId"] = json!("original-assistant");
+        }
+        update(terminal_text);
+        let mut response = json!({"stopReason":"end_turn"});
+        if let Some(field) = extra_result_field {
+            response[field] = json!({"totalTokens":3});
+        }
+        assert!(!observation.result_unconfirmed());
+        inspect(json!({"jsonrpc":"2.0","id":1,"result":response}), false);
+        assert_eq!(observation.result_unconfirmed(), expected);
+        observation.observe(&Ok(response));
+        assert!(!observation.unresolved());
+    }
+}
+
+#[tokio::test]
 async fn close_waits_for_wire_answer_before_its_event_is_projected() {
     let pool = gate();
     let life = life();

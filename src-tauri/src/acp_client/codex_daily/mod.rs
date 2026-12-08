@@ -2,7 +2,9 @@
 #[cfg(target_os = "macos")]
 mod owner;
 #[cfg(target_os = "macos")]
-mod transport;
+mod short_text;
+#[cfg(target_os = "macos")]
+pub(super) mod transport;
 #[cfg(any(target_os = "macos", test))]
 mod wire;
 
@@ -24,6 +26,14 @@ pub struct Descriptor {
 pub struct ConversationAccess {
     kind: &'static str,
     receipt: Receipt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    short_text: Option<ShortTextAccess>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShortTextAccess {
+    permit: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,18 +48,47 @@ struct Receipt {
     effort: String,
 }
 
-pub(super) fn descriptor(row: &AgentRow, data: &std::path::Path) -> Option<Descriptor> {
+pub(super) fn descriptor(
+    row: &AgentRow,
+    data: &std::path::Path,
+    store: &crate::meta_store::MetaStore,
+) -> Result<Option<Descriptor>, String> {
     #[cfg(target_os = "macos")]
-    if transport::ready(row, data) {
-        return Some(Descriptor {
+    if transport::profile_selected(row, data, store)? {
+        return Ok(Some(Descriptor {
             id: PURPOSE,
             model_option_id: "model",
             reasoning_option_id: "reasoning_effort",
-        });
+        }));
     }
-    let _ = (row, data);
-    None
+    let _ = (row, data, store);
+    Ok(None)
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use owner::{OpenRequest, open};
+pub(super) use owner::{OpenRequest, checked_work_account, open};
+#[cfg(target_os = "macos")]
+pub(super) use short_text::{AttemptInput, dispatch};
+
+#[derive(Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ShortTextOutcome {
+    #[cfg(target_os = "macos")]
+    Completed {
+        session_id: String,
+        turn_id: String,
+        reply: String,
+        source_events: Vec<serde_json::Value>,
+    },
+    Rejected {
+        message: &'static str,
+    },
+    #[cfg(target_os = "macos")]
+    Unknown {
+        message: &'static str,
+    },
+}

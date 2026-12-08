@@ -335,6 +335,7 @@ it.each([
 
 it("groups compatible saved services and applies the clicked model", async () => {
   const tree = await loaded();
+  expect(h.capability).toHaveBeenCalledExactlyOnceWith(agent.id, true);
   expect(
     tree.some(
       (node) =>

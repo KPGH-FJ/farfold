@@ -11,6 +11,7 @@ import { MessageResendDialog } from "./MessageResendDialog";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
 import { ConnectionAccount } from "./ConnectionAccount";
 import { ErrorNotice } from "./ErrorNotice";
+import { ThreadHistoryNotice } from "./ThreadHistoryNotice";
 import { ArchivedWorkLocationNotice } from "./ArchivedWorkLocationNotice";
 import { currentWorkLocationGuidance } from "../runtime/archived_work_location";
 import { BrowserReadRequest } from "./BrowserReadRequest";
@@ -69,7 +70,10 @@ import { CompressionDescription } from "./CompressionDescription";
 import { ConfigCheckReview } from "./ConfigCheckReview";
 import { useOriginalSessionConfigRecovery } from "./OriginalSessionConfigRecovery";
 import { configRecheckBusy } from "../runtime/session_config_recheck";
-import { canExplainFailedToolQueue } from "../runtime/queue";
+import {
+  canExplainFailedToolQueue,
+  canSendConversationText,
+} from "../runtime/queue";
 import { FailedToolQueueHint } from "./FailedToolQueueHint";
 import { StoppedWorkClose } from "./StoppedWorkClose";
 import { composerDrafts, useComposerDraft } from "../runtime/drafts";
@@ -161,10 +165,12 @@ export function ThreadView({
   draftComposerRef,
   preparedComposerIsCurrent,
   rememberedBrowserOwner,
+  conversationSaved,
   attachmentSearchRequest,
 }: {
   attachmentSearchRequest?: AttachmentSearchRequest | null;
   rememberedBrowserOwner?: RememberedBrowserOwner | null;
+  conversationSaved?: boolean;
   draftComposerRef?: React.Ref<HTMLDivElement>;
   preparedComposerIsCurrent?: (() => boolean) | null;
   onBrowserOwnersChange?: (taskKey: string, ownsPages: boolean) => void;
@@ -220,6 +226,7 @@ export function ThreadView({
     active,
     browserSharingClient,
     thread.connectionLost,
+    conversationSaved,
   );
   const viewBrowser = () => {
     onContentModeChange?.("browser");
@@ -242,6 +249,7 @@ export function ThreadView({
   const queueInput = useComposerDraft(`queue-edit:${thread.key}`);
   const readRequired = pendingPreparationRead(thread);
   const draftReadRequired = thread.identity === "draft" && readRequired;
+  const checkedTextReady = canSendConversationText(thread);
   const artifactReturnFocus =
     artifactReturnFocusRef ?? localArtifactReturnFocus;
   const ownsContent = useContentOwner(thread, active);
@@ -624,9 +632,6 @@ export function ThreadView({
             {thread.sessionToolRecoveryRequired && (
               <SessionToolRecovery thread={thread} active={active} />
             )}
-            {active && (
-              <StoppedWorkClose thread={thread} ownsView={ownsContent} failed />
-            )}
             {active && thread.stopUnconfirmed && (
               <StoppedWorkClose
                 thread={thread}
@@ -634,18 +639,11 @@ export function ThreadView({
                 unconfirmed
               />
             )}
-            {thread.historicalOutcomeUnknown && (
-              <div className="banner" role="status">
-                <span>{STRINGS.thread.historicalOutcomeUnknown}</span>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => threads.acknowledgeHistoricalOutcome(thread)}
-                >
-                  {STRINGS.thread.acknowledgeHistoricalOutcome}
-                </button>
-              </div>
-            )}
+            <ThreadHistoryNotice
+              thread={thread}
+              reading={recoveryBusy || creating}
+              onRetry={recover}
+            />
             {thread.openError && !recoveryNotice && (
               <ErrorNotice
                 className="banner error-notice"
@@ -1196,6 +1194,9 @@ export function ThreadView({
           </div>
         )}
         <div className="composer-wrap">
+          {active && (
+            <StoppedWorkClose thread={thread} ownsView={ownsContent} failed />
+          )}
           {thread.conversationAccess && (
             <ConversationAccessNotice access={thread.conversationAccess} />
           )}
@@ -1293,13 +1294,21 @@ export function ThreadView({
               suppressThreadOpenError={
                 recoveryNotice || Boolean(thread.openError)
               }
-              disabled={draftReadRequired || !!thread.conversationAccess}
+              disabled={draftReadRequired}
               note={
                 thread.conversationAccess
-                  ? ZERO_SEND_STRINGS.sendingUnavailable
+                  ? thread.submitting
+                    ? ZERO_SEND_STRINGS.shortTextSending
+                    : checkedTextReady
+                      ? ZERO_SEND_STRINGS.shortTextReady
+                      : ZERO_SEND_STRINGS.sendingUnavailable
                   : draftReadRequired
                     ? C.readRequired
-                    : undefined
+                    : thread.workspaceWriteVerified &&
+                        !thread.connectionLost &&
+                        !thread.openError
+                      ? ZERO_SEND_STRINGS.workConfirmed
+                      : undefined
               }
               prepareAction={draftReadRequired ? onGoSettings : undefined}
               onSend={

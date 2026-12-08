@@ -14,6 +14,7 @@ import {
   toolActivityState,
   type ThreadState,
 } from "../runtime/sessions";
+import { conversationKey } from "../runtime/conversation_key";
 import { composerDrafts, draftPersistence } from "../runtime/drafts";
 import { STRINGS } from "../runtime/strings";
 import { ThreadView } from "./ThreadView";
@@ -30,7 +31,7 @@ const render = (thread: ThreadState) =>
   );
 function prior(id: string) {
   const state = threads.markOpenFailed(
-    `fixture:/p:${id}`,
+    conversationKey("fixture", "/p", id),
     "fixture",
     "/p",
     id,
@@ -61,6 +62,12 @@ function replay(args: Record<string, any>, configCheck?: unknown) {
     cwd: result.cwd,
     sessionId: result.nativeSessionId,
     connectionId: result.connectionId,
+  });
+  args.channel.onmessage({
+    update: {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "Original question" },
+    },
   });
   args.channel.onmessage({
     update: {
@@ -478,7 +485,13 @@ it.each([
     openError: null,
     connectionLost: false,
     unrecoverable: false,
-    items: [expect.objectContaining({ text: "Recovered conversation" })],
+    items: [
+      expect.objectContaining({ kind: "user", text: "Original question" }),
+      expect.objectContaining({
+        kind: "agent",
+        text: "Recovered conversation",
+      }),
+    ],
   });
 });
 
@@ -492,7 +505,7 @@ it("does not claim unread history was preserved when a cold open has no load cap
   await expect(
     threads.open({ agentId: "fixture", cwd: "/p", nativeSessionId: id }),
   ).rejects.toBeTruthy();
-  const state = threads.thread(`fixture:/p:${id}`)!;
+  const state = threads.thread(conversationKey("fixture", "/p", id))!;
   expect(state.items).toEqual([]);
   const html = render(state);
   expect(html).toContain("该 Agent 不支持恢复历史");

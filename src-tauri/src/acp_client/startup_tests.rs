@@ -73,6 +73,84 @@ async fn startup_failure_eof_before_response_has_safe_ended_code() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn selected_service_runtime_rejection_is_safe_and_keeps_existing_settings() {
+    use crate::acp_client::{
+        service_config::{copilot, goose},
+        service_connection::{PreparedService, ServiceContext},
+    };
+    for agent_id in [copilot::AGENT_ID, goose::AGENT_ID] {
+        let fixture = startup_fixture(&format!(
+            "reply(m,{{'protocolVersion':1,'agentCapabilities':{{'loadSession':True}},'agentInfo':{{'name':'{CANARY}','version':'sensitive-file.py'}}}})"
+        ));
+        let mut agent = fixture.row.clone();
+        agent.id = agent_id.into();
+        agent.source = "registry".into();
+        agent.args.push("--reject-init".into());
+        fixture.store.insert_agent(&agent).unwrap();
+        let service = PreparedService {
+            environment: Default::default(),
+            context: ServiceContext {
+                identity: crate::credentials::ServiceIdentity {
+                    id: "fixture-service".into(),
+                    fingerprint: "fixture-fingerprint".into(),
+                    model: "fixture-model".into(),
+                },
+                revision: "fixture-revision".into(),
+                model_id: "fixture-model".into(),
+            },
+            delivery: None,
+            relay: None,
+        };
+        let error = fixture
+            .manager
+            .connect_launch(&agent, &fixture.cwd, &fixture.store, false, Some(service))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED");
+        until(|| fixture.manager.status(agent_id).unwrap().is_empty()).await;
+        assert_eq!(fixture.store.get_agent(agent_id).unwrap().unwrap(), agent);
+        let read_logs = || {
+            std::fs::read_dir(fixture.cwd.join("logs"))
+                .unwrap()
+                .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        until(|| {
+            read_logs()
+                .iter()
+                .any(|body| body.contains("\"startupOutcome\":\"service_runtime_unverified\""))
+        })
+        .await;
+        let logs = read_logs();
+        assert!(logs.iter().all(|body| {
+            !body.contains(CANARY)
+                && !body.contains("sensitive-file.py")
+                && !body.contains("session/new")
+                && !body.contains("session/load")
+                && !body.contains("session/prompt")
+        }));
+        assert!(logs.iter().flat_map(|body| body.lines()).any(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            record["startupOutcome"] == "service_runtime_unverified"
+                && record["failurePhase"] == "initialize"
+                && record["initializeAccepted"] == true
+        }));
+
+        let existing = fixture
+            .manager
+            .connect_launch(&agent, &fixture.cwd, &fixture.store, false, None)
+            .await
+            .unwrap();
+        assert_eq!(existing.state, "ready");
+        fixture
+            .manager
+            .disconnect(agent_id, &fixture.cwd)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn startup_failure_spawn_is_classified_at_actual_spawn() {
     let fixture = Fixture::new();
     let mut candidate = fixture.row.clone();

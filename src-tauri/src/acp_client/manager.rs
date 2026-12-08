@@ -22,18 +22,20 @@ use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, ConnectionTo, Dispatch, Handled, UntypedMessage,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Manager as _};
+use tauri::{AppHandle, Manager as _, Window};
 use tokio::sync::{mpsc, oneshot};
 
 use super::handshake::Handshake;
 use super::initialization::{self, Failure as InitializeFailure};
 pub use super::lifecycle::CloseReason;
-use super::lifecycle::{CLOSING, ConnectionLife};
+use super::lifecycle::{CLOSING, ConnectionLife, PreparationView};
 pub(crate) use super::operations::Operation as AuthenticationOperation;
 #[path = "account_scope.rs"]
 mod account_scope;
+mod launch_environment;
 use super::process::{ProcessControl, ProcessTransport};
 use super::startup_diagnostics::{Diagnostics, Outcome};
+use super::vibe_auth::{self, ConfirmPublicSignIn};
 use crate::acp_client::pump::{
     self, PendingElicitations, PendingPermissions, SessionMap, SessionOps,
 };
@@ -41,6 +43,12 @@ use crate::logging;
 use crate::meta_store::{AgentRow, MetaStore};
 use account_scope::AccountAdmission;
 pub(crate) use account_scope::{AccountScope, LaunchIdentity};
+
+/// This method has a local confirmation between the official wire requests.
+/// The live connection separately verifies the advertised capability.
+pub(crate) fn auth_requires_browser_confirmation(method_id: &str) -> bool {
+    method_id == vibe_auth::METHOD
+}
 
 impl AcpManager {
     pub(crate) fn workspace_access_configuration_scope(
@@ -71,6 +79,7 @@ pub mod connection_retention;
 mod connection_control;
 #[path = "directory_maintenance.rs"]
 mod directory_maintenance;
+mod vibe_authentication;
 
 #[cfg(test)]
 #[path = "history_admission_manager_test_support.rs"]
@@ -85,6 +94,12 @@ pub enum ManagerCommand {
         key: Option<super::api_key_auth::ProtocolApiKey>,
         operation: AuthenticationOperation,
         on_unknown: std::sync::Arc<dyn Fn() + Send + Sync>,
+        result: oneshot::Sender<Result<(), String>>,
+    },
+    AuthenticateVibePublic {
+        operation: AuthenticationOperation,
+        on_unknown: Arc<dyn Fn() + Send + Sync>,
+        confirm: ConfirmPublicSignIn,
         result: oneshot::Sender<Result<(), String>>,
     },
     Logout {
@@ -138,6 +153,7 @@ impl std::fmt::Debug for ManagerCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Authenticate { .. } => "Authenticate",
+            Self::AuthenticateVibePublic { .. } => "AuthenticateVibePublic",
             Self::Logout { .. } => "Logout",
             Self::OpenSession { .. } => "OpenSession",
             Self::ListSessions { .. } => "ListSessions",
@@ -299,6 +315,9 @@ impl AcpManager {
         connection: &ManagedConnection,
     ) -> AgentConnectionStatus {
         let handshake = connection.handshake.get();
+        let program = handshake
+            .filter(|_| !connection.single_session_worker)
+            .and_then(|h| h.typed.agent_info.as_ref());
         AgentConnectionStatus {
             connection_id: connection.connection_id.clone(),
             purpose: if key.conversation_id.is_some() {
@@ -310,9 +329,8 @@ impl AcpManager {
             service_context: key.service.clone(),
             cwd: key.cwd.to_string_lossy().into_owned(),
             state: state_label(connection.state.load(Ordering::SeqCst)).to_string(),
-            agent_name: handshake.and_then(|h| h.typed.agent_info.as_ref().map(|i| i.name.clone())),
-            agent_version: handshake
-                .and_then(|h| h.typed.agent_info.as_ref().map(|i| i.version.clone())),
+            agent_name: program.map(|info| info.name.clone()),
+            agent_version: program.map(|info| info.version.clone()),
             auth_methods: handshake.map(|h| h.auth_ids()).unwrap_or_default(),
             account: handshake
                 .filter(|h| {
@@ -387,6 +405,18 @@ impl AcpManager {
         cancel: impl std::future::Future<Output = ()> + Send,
         diagnostics: Arc<Diagnostics>,
     ) -> Result<(), String> {
+        self.probe_launch_route(candidate, store, cancel, diagnostics, None)
+            .await
+    }
+
+    pub(super) async fn probe_launch_route(
+        &self,
+        candidate: &AgentRow,
+        store: &MetaStore,
+        cancel: impl std::future::Future<Output = ()> + Send,
+        diagnostics: Arc<Diagnostics>,
+        sdk: Option<super::pi_sdk::Launch>,
+    ) -> Result<(), String> {
         let cwd = &self.data_dir;
         let key = ConnectionKey {
             agent_id: candidate.id.clone(),
@@ -402,7 +432,7 @@ impl AcpManager {
         let result = tokio::select! {
             biased;
             _ = cancel => { diagnostics.outcome(Outcome::Cancelled); Err("检查已取消，原设置保持不变".into()) },
-            result = self.connect_launch_diagnosed(candidate, cwd, store, true, None, None, Some(diagnostics.clone())) => result.map(|_| ()),
+            result = self.connect_launch_owned(candidate, cwd, store, true, None, None, Some(diagnostics.clone()), None, None, sdk, None) => result.map(|_| ()),
         };
         let connection = self.lock()?.get(&key).cloned();
         if let Some(connection) = connection {
@@ -476,6 +506,9 @@ impl AcpManager {
             conversation_id,
             diagnostics,
             None,
+            None,
+            None,
+            None,
         )
         .await
     }
@@ -491,10 +524,83 @@ impl AcpManager {
         conversation_id: Option<String>,
         diagnostics: Option<Arc<Diagnostics>>,
         history: Option<super::history_admission::Permit>,
+        preparation_view: Option<PreparationView>,
+        sdk: Option<super::pi_sdk::Launch>,
+        copilot: Option<(
+            super::service_connection::ServiceContext,
+            super::copilot_sdk::launch::Launch,
+        )>,
+    ) -> Result<AgentConnectionStatus, String> {
+        self.connect_process(
+            agent,
+            cwd,
+            store,
+            candidate,
+            prepared,
+            conversation_id,
+            diagnostics,
+            history,
+            preparation_view,
+            sdk,
+            copilot,
+            None,
+        )
+        .await
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) async fn connect_codex_work(
+        &self,
+        agent: &AgentRow,
+        cwd: &Path,
+        store: &MetaStore,
+        conversation_id: String,
+        history: Option<super::history_admission::Permit>,
+        launch: super::codex_work::Launch,
+    ) -> Result<AgentConnectionStatus, String> {
+        self.connect_process(
+            agent,
+            cwd,
+            store,
+            false,
+            None,
+            Some(conversation_id),
+            None,
+            history,
+            None,
+            None,
+            None,
+            Some(launch),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn connect_process(
+        &self,
+        agent: &AgentRow,
+        cwd: &Path,
+        store: &MetaStore,
+        candidate: bool,
+        prepared: Option<super::service_connection::PreparedService>,
+        conversation_id: Option<String>,
+        diagnostics: Option<Arc<Diagnostics>>,
+        history: Option<super::history_admission::Permit>,
+        preparation_view: Option<PreparationView>,
+        sdk: Option<super::pi_sdk::Launch>,
+        mut copilot: Option<(
+            super::service_connection::ServiceContext,
+            super::copilot_sdk::launch::Launch,
+        )>,
+        mut work: Option<super::codex_work::Launch>,
     ) -> Result<AgentConnectionStatus, String> {
         let admission = crate::managed_update::activity()?;
         let launch_identity = LaunchIdentity::from_launch(&agent.command, &agent.args);
-        let service = prepared.as_ref().map(|p| p.context.clone());
+        let managed_copilot = copilot.is_some();
+        let service = copilot
+            .as_ref()
+            .map(|(context, _)| context.clone())
+            .or_else(|| prepared.as_ref().map(|p| p.context.clone()));
         let key = ConnectionKey {
             agent_id: agent.id.clone(),
             cwd: cwd.to_path_buf(),
@@ -505,44 +611,24 @@ impl AcpManager {
         if let Some(connection) = self.lock()?.get(&key).cloned()
             && connection.state.load(Ordering::SeqCst) == STATE_READY
         {
+            connection
+                .life
+                .share_preparation(preparation_view.as_ref())?;
             return Ok(Self::status_of(&key, &connection));
         }
         let previous = self.lock()?.get(&key).cloned();
         if let Some(previous) = previous {
             previous.life.closed().await?;
         }
-        let mut environment_agent = agent.clone();
-        super::preparation::apply_dependency_env(&mut environment_agent);
-        let dependency_environment: Vec<_> = super::preparation::dependencies(&agent.id)
-            .iter()
-            .filter_map(|declaration| {
-                environment_agent
-                    .env
-                    .iter()
-                    .find(|(name, _)| name == declaration.program_env)
-                    .cloned()
-            })
-            .collect();
-        let (mut environment, service_delivery, service_relay) = match prepared {
-            Some(prepared) => (prepared.environment, prepared.delivery, prepared.relay),
-            None => {
-                let environment = store
-                    .run(move |store| {
-                        crate::credentials::environment_for_launch(store, &environment_agent)
-                    })
-                    .await?;
-                (environment, None, None)
-            }
+        let single_session_worker = work.is_some();
+        let (environment, service_delivery, service_relay) = if let Some(launch) = work.as_mut() {
+            (std::mem::take(&mut launch.environment), None, None)
+        } else if let Some((_, launch)) = copilot.as_mut() {
+            (std::mem::take(&mut launch.environment), None, None)
+        } else {
+            launch_environment::resolve(agent, cwd, store, prepared, sdk.is_some()).await?
         };
-        for (name, value) in dependency_environment {
-            let names = crate::shell_env::EnvNames::current();
-            if !names.contains(&environment, &name) {
-                names.insert(&mut environment, name, value);
-            }
-        }
-        // This is deliberately last: prepared service and explicit row values
-        // must not overwrite the selected program's process-local delivery.
-        super::dependency_environment::apply(agent, cwd, &mut environment)?;
+        let copilot_api_type = super::service_config::copilot::launched_api_type(&environment);
         // Reusing a READY entry above is not a new startup. Candidate callers
         // keep their observer through directory cleanup; ordinary connections
         // open one only after a new launch has actually been admitted.
@@ -550,7 +636,10 @@ impl AcpManager {
         let (command_tx, mut command_rx) =
             mpsc::unbounded_channel::<super::operations::QueuedCommand>();
         let (init_tx, init_rx) = oneshot::channel::<Result<Handshake, InitializeFailure>>();
-        let life = ConnectionLife::new();
+        let life = match preparation_view {
+            Some(view) => ConnectionLife::for_preparation(Some(view)),
+            None => ConnectionLife::new(),
+        };
         let selected_fast_agent = agent.source == "registry"
             && agent.id == "registry:fast-agent"
             && Path::new(&agent.command)
@@ -567,10 +656,19 @@ impl AcpManager {
         life.retain_startup(admission)?;
         life.retain_history_startup(history)?;
         let state = life.state.clone();
-        let browser_launch = super::browser_capability::reviewed_launch(agent);
+        let browser_launch = match sdk.as_ref() {
+            Some(launch) if launch.browser_mcp => {
+                Some(super::browser_capability::LaunchKind::MachPiSdk)
+            }
+            Some(_) => None,
+            None if managed_copilot || single_session_worker => None,
+            None => super::browser_capability::reviewed_launch(agent),
+        };
         let process = ProcessControl::new(diagnostics.clone())
             .with_prompt_admission(self.prompt_admission.clone())
             .review_mcp_launch(browser_launch);
+        #[cfg(target_os = "macos")]
+        let process = process.restrict_inherited_connections(single_session_worker);
         let sessions: SessionMap = SessionMap::default();
         let sessions_for_task = sessions.clone();
         let sessions_for_cleanup = sessions.clone();
@@ -582,7 +680,18 @@ impl AcpManager {
             life.clone(),
             connection_id.clone(),
         );
-        let account_query = super::account_launch::reviewed(agent);
+        let account_query = if managed_copilot || single_session_worker {
+            None
+        } else {
+            super::account_launch::reviewed(agent)
+        };
+        let cline = super::session_config::registered_cline(agent);
+        let cline_image_package = if sdk.is_none() && !managed_copilot {
+            super::handshake::cline_text_only_image_package(agent)
+        } else {
+            None
+        };
+        let minimax = super::session_config::Dialect::is_registered_minimax(agent);
         let codebuddy_conversation = !candidate
             && key.conversation_id.is_some()
             && account_query == Some(super::account_query::AccountQuery::CodeBuddy)
@@ -604,17 +713,51 @@ impl AcpManager {
         } else {
             None
         };
+        let vibe_public_auth = managed_vibe == Some(true)
+            && !candidate
+            && key.conversation_id.is_none()
+            && key.service.is_none();
         let workspace_access = super::workspace_access::Availability::new(account_query);
         let identity_read = super::identity_read::Availability::new(account_query);
         let session_tools = super::session_tools::Availability::new(agent);
         let live_status_enabled = super::recipes::goose_acp(agent);
+        let opencode_tool_outcomes =
+            super::live_status::ToolOutcomeSource::reviewed_opencode(agent);
+        let kilo_shell_exit = if agent.id == "registry:kilo" {
+            let row = agent.clone();
+            let data = self.data_dir.clone();
+            store
+                .run(move |store| Ok(super::auth_route::managed_kilo(&row, store, &data)))
+                .await
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        let devin_tool_outcomes = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && agent.id == "registry:devin"
+            && agent.source == "registry"
+            && agent.args == ["acp"]
+        {
+            let row = agent.clone();
+            let data = self.data_dir.clone();
+            store
+                .run(move |store| {
+                    super::preparation_actions::has_registry_installation(store, &row, &data)
+                })
+                .await
+                .unwrap_or(false)
+        } else {
+            false
+        };
         let receive_session_tools = session_tools.clone();
         let receive_workspace_access = workspace_access.clone();
         let receive_identity_read = identity_read.clone();
         let ops = SessionOps {
             session_tools: session_tools.clone(),
             configuration_dialect: Default::default(),
+            session_title_supported: false,
             live_status_enabled,
+            tool_outcome_source: Default::default(),
             tool_media_enabled: super::tool_media::enabled(agent),
             history_supplement_source: super::history_supplement::OpeningSource::capture(
                 agent,
@@ -622,7 +765,7 @@ impl AcpManager {
                 self.resource_dir.as_deref(),
             ),
             workspace_access: workspace_access.clone(),
-            async_tasks_supported: Arc::new(AtomicBool::new(false)),
+            async_task_protocol: Default::default(),
             opening: None,
             connection_id: connection_id.clone(),
             verify_identity: self.session_identity_check(&key, &life),
@@ -650,6 +793,9 @@ impl AcpManager {
             connections.insert(
                 key.clone(),
                 ManagedConnection {
+                    sdk_installation_id: sdk.as_ref().map(|launch| launch.installation_id.clone()),
+                    copilot_sdk_origin: copilot.as_ref().map(|(_, launch)| launch.origin.clone()),
+                    single_session_worker,
                     launch_identity,
                     connection_id,
                     account: account.clone(),
@@ -671,11 +817,35 @@ impl AcpManager {
             );
         }
 
-        let config = AcpAgentConfig::new(&agent.command)
-            .args(agent.args.iter().cloned())
+        let (command, args) = if let Some(launch) = &work {
+            (launch.command.as_str(), &launch.args)
+        } else if let Some((_, launch)) = &copilot {
+            (
+                launch.node.to_str().ok_or("无法确认所选程序的位置")?,
+                &launch.args,
+            )
+        } else if let Some(launch) = &sdk {
+            (
+                launch.node.to_str().ok_or("无法确认所选程序的位置")?,
+                &launch.args,
+            )
+        } else {
+            (agent.command.as_str(), &agent.args)
+        };
+        let config = AcpAgentConfig::new(command)
+            .args(args.iter().cloned())
             .envs(environment);
+        let (private_startup, service_relay, copilot_scratch) = match copilot {
+            Some((_, launch)) => (
+                Some(launch.private_startup),
+                Some(launch.relay),
+                Some(launch.scratch),
+            ),
+            None => (None, service_relay, None),
+        };
         let transport = ProcessTransport {
             agent: AcpAgent::new(config),
+            private_startup,
             control: process.clone(),
             life: life.clone(),
             data_dir: self.data_dir.clone(),
@@ -704,10 +874,19 @@ impl AcpManager {
         let published_observer = observer.clone();
         let receive_routes = life.routes.clone();
         let ingress_probe = life.ingress.clone();
+        let task_agent_id = agent.id.clone();
+        let closing_sessions = sessions.clone();
+        let closing_process = process.clone();
         runtime().spawn(async move {
             let result = ingress_probe.observe(Client
                 .builder()
                 .name("farfold")
+                .on_close(async move |_| {
+                    if !pump::flush_received_output(&closing_sessions).await {
+                        closing_process.mark_stdout_incomplete();
+                    }
+                    Ok(())
+                })
                 .on_receive_dispatch(
                     async move |dispatch: Dispatch<UntypedMessage, UntypedMessage>, _cx| {
                         receive_workspace_access.observe_decision(&dispatch);
@@ -748,6 +927,9 @@ impl AcpManager {
                                 .meta({
                                     let mut meta = Meta::new();
                                     meta.insert("terminal-auth".to_string(), true.into());
+                                    if vibe_public_auth {
+                                        meta.insert(vibe_auth::METHOD.to_string(), true.into());
+                                    }
                                     meta.insert(
                                         "jetbrains".to_string(),
                                         serde_json::json!({
@@ -755,13 +937,18 @@ impl AcpManager {
                                         }),
                                     );
                                     super::live_status::initialize_meta(&mut meta, live_status_enabled);
+                                    if codebuddy_conversation {
+                                        meta.insert("codebuddy.ai".into(), serde_json::json!({"terminalOutput": true}));
+                                    }
                                     meta
                                 }),
                         );
                     let init = UntypedMessage::new("initialize", &init)?;
                     let init_response = match cx.send_request(init)
                         .map(move |value| {
-                            let decoded = Handshake::decode(value);
+                            let decoded = Handshake::decode(value)
+                                .map(|handshake| handshake.with_vibe_public_auth(vibe_public_auth)
+                                    .with_reviewed_image_transport(cline_image_package));
                             if decoded.is_ok() { decode_diagnostics.accepted(); }
                             decoded
                         }).block_task().await {
@@ -772,12 +959,24 @@ impl AcpManager {
                         }
                     };
                     let mut ops = ops;
+                    ops.session_title_supported = init_response.session_title_supported;
+                    ops.tool_outcome_source = super::live_status::ToolOutcomeSource::from_initialize(
+                        kilo_shell_exit, opencode_tool_outcomes, devin_tool_outcomes, &init_response,
+                    );
                     ops.configuration_dialect = if codebuddy_conversation {
                         super::session_config::Dialect::CodeBuddy
+                    } else if cline {
+                        super::session_config::Dialect::Cline
+                    } else if minimax
+                        && super::session_config::Dialect::is_minimax_handshake(&init_response)
+                    {
+                        super::session_config::Dialect::MiniMax
                     } else {
                         super::session_config::Dialect::for_connection(managed_vibe, &init_response)
                     };
-                    ops.async_tasks_supported.store(super::async_tasks::supported(&init_response.public_json()), Ordering::SeqCst);
+                    ops.async_task_protocol = super::async_tasks::Protocol::from_initialize(
+                        &task_agent_id, &init_response.public_json(), codebuddy_conversation,
+                    );
                     // A configured service owns this fresh process. Do not
                     // publish ready or admit session work until the official
                     // route has been declared, applied and read back. Failure
@@ -818,6 +1017,9 @@ impl AcpManager {
             // No model request from a closed ACP transport can keep its own
             // upstream connection open while process/terminal cleanup waits.
             drop(service_relay);
+            if let Some(launch) = &work {
+                launch.close_network();
+            }
             let previous_state = life_for_task.state.load(Ordering::SeqCst);
             let requested = previous_state == CLOSING;
             let fallback_reason = if previous_state == super::lifecycle::CONNECTING {
@@ -830,7 +1032,7 @@ impl AcpManager {
             process.stop();
             let (process_result, terminal_result, transport_reported) = if life_for_task.tool_terminals.enabled.load(Ordering::SeqCst) {
                 pump::clear_connection_interactions(&pending_for_cleanup, &forms_for_cleanup, &life_for_task);
-                let ((agent, terminal), transport_reported) = pump::wait_for_connection_end(&sessions_for_cleanup, reason, async {
+                let ((agent, terminal), transport_reported) = pump::wait_for_connection_end(&sessions_for_cleanup, reason, process.stdout_incomplete(), async {
                     tokio::join!(process.closed(), life_for_task.tool_terminals.close())
                 }).await;
                 (agent, terminal, transport_reported)
@@ -839,7 +1041,14 @@ impl AcpManager {
                 pump::clear_connection_interactions(&pending_for_cleanup, &forms_for_cleanup, &life_for_task);
                 (process_result, Ok(()), false)
             };
-            pump::notify_connection_end(&sessions_for_cleanup, reason, terminal_result.is_ok(), transport_reported);
+            if process_result.is_err() && let Some(scratch) = copilot_scratch {
+                // Keep the exact process resources when termination could not be verified.
+                let _ = scratch.keep();
+            }
+            if process_result.is_err() && let Some(launch) = &mut work {
+                launch.keep_scratch();
+            }
+            pump::notify_connection_end(&sessions_for_cleanup, reason, terminal_result.is_ok(), transport_reported, process.stdout_incomplete());
             if terminal_result.is_err() {
                 // The original owner can no longer observe terminal exit. Keep
                 // the closing entry so replacement and account cleanup cannot
@@ -901,14 +1110,47 @@ impl AcpManager {
             }
         };
 
-        if service.is_some() && super::service_config::copilot::registered(agent) {
-            super::service_config::copilot::verify_runtime(&init_response)?;
+        if let Some(launch) = &sdk {
+            let actual = super::pi_sdk::history_root(&init_response);
+            if actual.is_none()
+                || launch
+                    .expected_root
+                    .as_ref()
+                    .is_some_and(|root| actual.as_ref() != Some(root))
+            {
+                return Err("无法核对原对话的位置，请检查所选程序".into());
+            }
         }
-        if service.is_some() && super::service_config::goose::registered(agent) {
-            super::service_config::goose::verify_runtime(&init_response)?;
+        use super::service_config::{copilot, goose};
+        let verified_text_worker = init_response
+            .typed
+            .agent_info
+            .as_ref()
+            .is_some_and(|worker| worker.name == "farfold-copilot-sdk-text")
+            && init_response.typed.agent_capabilities.load_session
+            && init_response.auth_ids().is_empty();
+        if (managed_copilot && !verified_text_worker)
+            || (!managed_copilot
+                && service.is_some()
+                && ((copilot::registered(agent)
+                    && copilot::verify_runtime(&init_response, copilot_api_type).is_err())
+                    || (goose::registered(agent)
+                        && goose::verify_runtime(&init_response).is_err())))
+        {
+            diagnostics.outcome(Outcome::ServiceRuntimeUnverified);
+            return Err("AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED".into());
+        }
+        if !managed_copilot
+            && service.is_some()
+            && copilot::registered(agent)
+            && let Some(check) = copilot::byok_outcome_check(&init_response, copilot_api_type)
+        {
+            startup_process
+                .prompt_escrow()
+                .check_copilot_byok_outcome(check);
         }
         let handshake_json = init_response.public_json();
-        if !candidate && service.is_none() {
+        if !candidate && service.is_none() && sdk.is_none() && !single_session_worker {
             let handshake_agent = agent.clone();
             store
                 .run(move |s| s.set_agent_handshake(&handshake_agent, &handshake_json))
@@ -1097,15 +1339,33 @@ pub(crate) fn validate_cwd(cwd: &str) -> Result<PathBuf, String> {
 #[tauri::command]
 pub async fn agent_connect(
     app: AppHandle,
+    window: Window,
     agent_id: String,
     cwd: String,
+    preparation_owner: Option<String>,
 ) -> Result<AgentConnectionStatus, String> {
     let row = require_agent_row(&app, &agent_id).await?;
     let cwd = validate_cwd_async(&cwd).await?;
     let manager = app.state::<AcpManager>();
     let store = app.state::<MetaStore>();
-    let status = manager.connect(&row, &cwd, &store).await?;
-    Ok(status)
+    if let Some(owner) = preparation_owner {
+        let view = connection_retention::preparation_view(window.label(), owner)?;
+        return manager
+            .connect_selected_owned(
+                &row,
+                &cwd,
+                &store,
+                None,
+                None,
+                false,
+                None,
+                None,
+                Some(view),
+            )
+            .await
+            .map(|(status, _)| status);
+    }
+    manager.connect(&row, &cwd, &store).await
 }
 
 /// With an ID, disconnect only that exact process. Without one, retain the
@@ -1139,238 +1399,4 @@ mod authentication_tests;
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod e2e_tests {
-    use super::*;
-    use crate::acp_client::pump::SessionSink;
-
-    fn opencode_row() -> AgentRow {
-        AgentRow {
-            id: "opencode".to_string(),
-            name: "OpenCode".to_string(),
-            source: "test".to_string(),
-            command: crate::agent_discovery::find_binary(
-                "opencode",
-                &crate::agent_discovery::candidate_dirs(),
-            )
-            .expect("This manual test requires an installed OpenCode executable")
-            .to_string_lossy()
-            .into_owned(),
-            args: vec!["acp".to_string()],
-            env: vec![],
-            version: None,
-            handshake: None,
-            created_at: 0,
-            updated_at: 0,
-        }
-    }
-
-    /// The app's own resume path end-to-end: connect → session/new →
-    /// session/load on the same native id, with pid registration +
-    /// supervised shutdown around it.
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires a real agent binary; run manually"]
-    async fn e2e_connect_new_and_resume_session() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let store = MetaStore::open(&dir.path().join("farfold.sqlite3")).expect("store");
-        let data_dir = dir.path().join("data");
-        std::fs::create_dir_all(&data_dir).expect("data dir");
-        let manager = AcpManager::new(dir.path().join("logs"), data_dir.clone());
-        let cwd = Path::new("/private/tmp");
-        let events: SessionSink = Arc::new(|_| {});
-        let row = opencode_row();
-        store.insert_agent(&row).unwrap();
-
-        let opened = manager
-            .open_session(&row, cwd, None, vec![], events.clone(), &store)
-            .await
-            .expect("session/new");
-
-        // Resume happens on a fresh connection (restart shape): drop the
-        // connection, then open by native id → session/load on a new
-        // agent process.
-        manager
-            .disconnect("opencode", cwd)
-            .await
-            .expect("disconnect");
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let resumed = manager
-            .open_session(
-                &row,
-                cwd,
-                Some(opened.session_id.clone()),
-                vec![],
-                events,
-                &store,
-            )
-            .await
-            .expect("session/load");
-        assert_eq!(resumed.session_id, opened.session_id);
-
-        // The spawned agent was registered in pids.json.
-        let pids = std::fs::read_to_string(data_dir.join("pids.json")).expect("pids.json");
-        assert!(pids.contains("\"pid\""), "{pids}");
-        manager.stop_for_shutdown();
-    }
-
-    /// Fidelity check: a real prompt that writes a file must surface
-    /// `tool_call` updates with `diff` content (the artifact pane's source
-    /// now that client fs/terminal capabilities are off), permissions are
-    /// auto-answered like the UI would, and `session/load` must replay
-    /// transcript updates on a fresh connection.
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires a real agent binary; run manually"]
-    async fn e2e_prompt_tool_diff_and_replay() {
-        use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let work = dir.path().join("work");
-        std::fs::create_dir_all(&work).expect("workdir");
-        // Edit an existing file: `write` (create) carries no oldString so
-        // agents emit no diff for it; `edit` does — that is what the
-        // artifact pane renders.
-        std::fs::write(work.join("e2e_probe.txt"), "old content").unwrap();
-        let store = MetaStore::open(&dir.path().join("farfold.sqlite3")).expect("store");
-        let manager = AcpManager::new(dir.path().join("logs"), dir.path().join("data"));
-        let seen = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        let seen_for_sink = seen.clone();
-        let events: SessionSink = Arc::new(move |value| seen_for_sink.lock().unwrap().push(value));
-        let row = opencode_row();
-        store.insert_agent(&row).unwrap();
-
-        let opened = manager
-            .open_session(&row, &work, None, vec![], events.clone(), &store)
-            .await
-            .expect("session/new");
-        manager
-            .session_prompt(
-                "opencode",
-                &work,
-                &opened.session_id,
-                vec![ContentBlock::Text(TextContent::new(
-                    "Use your file read and edit tools to replace old content in \
-                     e2e_probe.txt with exactly \"hello\". Do not use shell or terminal \
-                     tools. Do not modify other files. Then reply with just: done",
-                ))],
-            )
-            .await
-            .expect("prompt sent");
-
-        // Wait for turnEnd while auto-answering permission requests the
-        // way the approval UI would (first allow* option).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
-        let mut answered: std::collections::HashSet<String> = Default::default();
-        let mut turn_ended = false;
-        while std::time::Instant::now() < deadline && !turn_ended {
-            let pending: Vec<(String, String)> = seen
-                .lock()
-                .unwrap()
-                .iter()
-                .filter_map(|e| {
-                    if e.get("kind")?.as_str()? != "permissionRequest" {
-                        return None;
-                    }
-                    let request_id = e.get("requestId")?.as_str()?.to_string();
-                    let option = e
-                        .get("options")?
-                        .as_array()?
-                        .iter()
-                        .find(|o| {
-                            o.get("kind")
-                                .and_then(serde_json::Value::as_str)
-                                .is_some_and(|k| k.starts_with("allow"))
-                        })?
-                        .get("optionId")?
-                        .as_str()?
-                        .to_string();
-                    Some((request_id, option))
-                })
-                .collect();
-            for (request_id, option_id) in pending {
-                if answered.insert(request_id.clone()) {
-                    let _ = manager.permission_respond(&request_id, &option_id, &opened.session_id);
-                }
-            }
-            turn_ended = seen
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| e.get("kind").and_then(serde_json::Value::as_str) == Some("turnEnd"));
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        assert!(turn_ended, "no turnEnd within 180s");
-        assert!(
-            work.join("e2e_probe.txt").exists(),
-            "agent did not create the probe file"
-        );
-        assert_eq!(
-            std::fs::read_to_string(work.join("e2e_probe.txt"))
-                .unwrap()
-                .trim(),
-            "hello"
-        );
-        {
-            let updates = seen.lock().unwrap();
-            // The artifact pane renders file writes from `type:"diff"` content
-            // or, for agents that don't emit diff blocks, from an `edit`-kind
-            // call whose rawInput carries filePath + new content.
-            let saw_write_evidence = updates.iter().any(|e| {
-                let u = match e.get("update") {
-                    Some(u) => u,
-                    None => return false,
-                };
-                let diff_content = u
-                    .get("content")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|content| {
-                        content.iter().any(|c| {
-                            c.get("type").and_then(serde_json::Value::as_str) == Some("diff")
-                        })
-                    });
-                let edit_input = u.get("kind").and_then(serde_json::Value::as_str) == Some("edit")
-                    && u.pointer("/rawInput/filePath").is_some()
-                    && (u.pointer("/rawInput/content").is_some()
-                        || u.pointer("/rawInput/newString").is_some());
-                diff_content || edit_input
-            });
-            if !saw_write_evidence {
-                eprintln!(
-                    "event stream: {}",
-                    serde_json::to_string_pretty(&*updates).unwrap_or_default()
-                );
-            }
-            assert!(
-                saw_write_evidence,
-                "no diff content or edit rawInput in event stream"
-            );
-        }
-
-        // Resume on a fresh connection: session/load must replay updates.
-        manager
-            .disconnect("opencode", &work)
-            .await
-            .expect("disconnect");
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        seen.lock().unwrap().clear();
-        let resumed = manager
-            .open_session(
-                &row,
-                &work,
-                Some(opened.session_id.clone()),
-                vec![],
-                events,
-                &store,
-            )
-            .await
-            .expect("session/load");
-        assert_eq!(resumed.session_id, opened.session_id);
-        let replayed = seen.lock().unwrap().iter().any(|e| {
-            matches!(
-                e.pointer("/update/sessionUpdate")
-                    .and_then(serde_json::Value::as_str),
-                Some("user_message_chunk" | "agent_message_chunk" | "tool_call")
-            )
-        });
-        assert!(replayed, "session/load replayed no transcript updates");
-        manager.stop_for_shutdown();
-    }
-}
+mod e2e_tests;

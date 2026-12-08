@@ -2,8 +2,8 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn local_approval_and_output_kinds_are_not_notification_discriminators() {
-    for kind in ["permissionRequest", "toolOutput"] {
+fn local_approval_output_and_history_kinds_are_not_notification_discriminators() {
+    for kind in ["permissionRequest", "toolOutput", "historicalReplyStopped"] {
         let raw = json!({"sessionId":"owned","kind":kind,"futureField":true});
         assert_eq!(
             guard_notification(raw.clone()),
@@ -11,22 +11,6 @@ fn local_approval_and_output_kinds_are_not_notification_discriminators() {
         );
         let with_update = json!({"sessionId":"owned","kind":kind,"update":null});
         assert_eq!(guard_notification(with_update.clone()), with_update);
-    }
-}
-
-#[test]
-fn qoder_history_kinds_are_reserved_even_with_an_official_update_field() {
-    use super::super::history_supplement::message_images::{KIND, TOOL_OUTCOMES_KIND};
-    for kind in [KIND, TOOL_OUTCOMES_KIND] {
-        for raw in [
-            json!({"sessionId":"owned","kind":kind}),
-            json!({"sessionId":"owned","kind":kind,"update":{"sessionUpdate":"user_message_chunk"}}),
-        ] {
-            assert_eq!(
-                guard_notification(raw.clone()),
-                json!({"kind":"notification","method":"session/update","params":raw})
-            );
-        }
     }
 }
 

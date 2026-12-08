@@ -109,8 +109,17 @@ pub(super) fn guard_notification(value: Value) -> Value {
                 | super::history_supplement::message_images::TOOL_OUTCOMES_KIND
                 | super::tool_activity::OWNED_STOP_KIND
         )
-    ) || ((matches!(kind, Some("toolMedia" | "permissionRequest" | "toolOutput"))
-        || super::history_supplement::reserved_kind(&value))
+    ) || ((matches!(
+        kind,
+        Some(
+            "toolMedia"
+                | "permissionRequest"
+                | "toolOutput"
+                | "historicalReplyStopped"
+                | super::live_status::TOOL_RESULT_UNCONFIRMED
+                | super::live_status::TOOL_RESULT_INTERRUPTED
+        )
+    ) || super::history_supplement::reserved_kind(&value))
         && value.get("update").is_none())
     {
         json!({"kind":"notification","method":"session/update","params":value})

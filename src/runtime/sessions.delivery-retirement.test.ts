@@ -7,6 +7,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 import { threads } from "./sessions";
+import { draftPersistence } from "./drafts";
 import { emitOpeningHeader } from "./session_open_test_fixture";
 
 const queueId = "ab".repeat(16);
@@ -32,6 +33,14 @@ beforeEach(() => {
         permissionState: "ready",
       };
       emitOpeningHeader(args, result);
+      if (result.resumed) {
+        args.channel.onmessage({
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "Original user input" },
+          },
+        });
+      }
       args.channel.onmessage({
         update: {
           sessionUpdate: "agent_message_chunk",
@@ -66,6 +75,216 @@ function retired(open: any) {
       args.openToken === open.openToken,
   );
 }
+it.each(["admitted", "awaiting admission"] as const)(
+  "preserves the original %s request across saves while the exit tail is pending",
+  async (phase) => {
+    const state = await open(`saved-tail-${phase}`);
+    const wire = h.opens[0];
+    const fallback = h.invoke.getMockImplementation()!;
+    let release!: () => void;
+    const pendingPull = new Promise<null>((resolve) => {
+      release = () => resolve(null);
+    });
+    let finish!: () => void;
+    const pendingAdmission = new Promise<{ status: "unknown" }>((resolve) => {
+      finish = () => resolve({ status: "unknown" });
+    });
+    const settings = new Map<string, any>();
+    h.invoke.mockImplementation(async (command, args) => {
+      if (command === "settings_get") return settings.get(args.key) ?? null;
+      if (command === "settings_set")
+        settings.set(args.key, structuredClone(args.value));
+      if (command === "session_delivery_pull") return pendingPull;
+      if (command === "session_prompt") {
+        if (phase === "awaiting admission") return pendingAdmission;
+        args.admissionChannel.onmessage({ phase: "offered", receiptId: 41 });
+        return { status: "accepted" };
+      }
+      return fallback(command, args);
+    });
+    await draftPersistence.load();
+    const blocks = (text: string) => [{ type: "text" as const, text }];
+    const [a, b, c] = ["original A", "waiting B", "waiting C"].map(blocks);
+    const sending = threads.send(state.key, a);
+    try {
+      await vi.waitFor(() =>
+        expect(h.invoke).toHaveBeenCalledWith(
+          "session_prompt",
+          expect.anything(),
+        ),
+      );
+      if (phase === "admitted") await sending;
+      await threads.send(state.key, b);
+      await threads.send(state.key, c);
+      wire.channel.onmessage({
+        farfoldDeliveryWake: { openToken: wire.openToken, queueId },
+      });
+      wire.processEndedChannel.onmessage({
+        connectionId: state.connectionId,
+        closeReason: "unexpected",
+      });
+      const saved =
+        phase === "admitted"
+          ? { blocks: [b, c], uncertainIndex: null, outcomeUnknown: true }
+          : { blocks: [a, b, c], uncertainIndex: 0 };
+      for (const appendTail of [false, true]) {
+        if (appendTail)
+          wire.channel.onmessage({
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Last output" },
+            },
+          });
+        await draftPersistence.flush();
+        expect(settings.get("unsentWork.v1")?.queues[state.key]).toMatchObject(
+          saved,
+        );
+        expect(threads.canContinueQueue(state)).toBe(false);
+      }
+      expect(
+        h.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+      ).toHaveLength(1);
+    } finally {
+      release();
+      finish();
+      await sending;
+      await vi.waitFor(() =>
+        expect(state.processEndedConnectionId).toBe(state.connectionId),
+      );
+    }
+  },
+);
+it.each(["pull", "ack"] as const)(
+  "retires the original queue once when its last %s rejects",
+  async (failed) => {
+    const state = await open(`rejected-tail-${failed}`);
+    const wire = h.opens[0];
+    const fallback = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (command, args) => {
+      if (command === "session_delivery_" + failed)
+        throw new Error("delivery unavailable");
+      if (command === "session_delivery_pull")
+        return { sequence: "1", event: { kind: "notification" } };
+      return fallback(command, args);
+    });
+    wire.channel.onmessage({
+      farfoldDeliveryWake: { openToken: wire.openToken, queueId },
+    });
+    wire.processEndedChannel.onmessage({
+      connectionId: state.connectionId,
+      closeReason: "unexpected",
+    });
+    await vi.waitFor(() =>
+      expect(state.processEndedConnectionId).toBe(state.connectionId),
+    );
+    expect(state.incompleteOutputConnectionId).toBe(state.connectionId);
+    expect(retired(wire)).toHaveLength(1);
+  },
+);
+it("consumes a queued last reply and terminal reason when process exit reaches the UI first", async () => {
+  const state = await open("last-reply");
+  const wire = h.opens[0];
+  state.running = true;
+  const pending = [
+    {
+      sessionId: state.nativeSessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Owned final reply" },
+      },
+    },
+    {
+      kind: "notification",
+      method: "official-usage",
+      params: { sessionId: state.nativeSessionId },
+      presentation: {
+        kind: "sessionUsage",
+        connectionId: state.connectionId,
+        usage: {
+          used: 47,
+          contextLimit: 100,
+          accumulatedInputTokens: 10,
+          accumulatedOutputTokens: 37,
+          accumulatedCost: null,
+        },
+      },
+    },
+    { kind: "turnEnd", stopReason: "end_turn" },
+    { kind: "connectionLost", closeReason: "unexpected" },
+  ];
+  let ready!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  const fallback = h.invoke.getMockImplementation()!;
+  let sequence = 0;
+  h.invoke.mockImplementation(async (command, args) => {
+    if (command === "session_delivery_pull") {
+      await wait;
+      const event = pending.shift();
+      return event ? { sequence: String(++sequence), event } : null;
+    }
+    if (command === "session_delivery_ack") return true;
+    return fallback(command, args);
+  });
+  wire.channel.onmessage({
+    farfoldDeliveryWake: { openToken: wire.openToken, queueId },
+  });
+  wire.processEndedChannel.onmessage({
+    connectionId: state.connectionId,
+    closeReason: "unexpected",
+  });
+  expect(state.connectionLost).toBe(true);
+  expect(state.queuePaused).toBe("unavailable");
+  expect(state.processEndedConnectionId).toBeUndefined();
+  expect(retired(wire)).toHaveLength(0);
+  ready();
+  await vi.waitFor(() => {
+    expect(
+      state.items.some(
+        (item) =>
+          item.kind === "agent" && item.text.includes("Owned final reply"),
+      ),
+    ).toBe(true);
+    expect(state.processEndedConnectionId).toBe(state.connectionId);
+    expect(retired(wire)).toHaveLength(1);
+  });
+  expect(state.connectionLost).toBe(true);
+  expect(state.usage).toEqual({ used: 47, size: 100 });
+  expect(state.drainingProcessExitConnectionId).toBeUndefined();
+  expect(state.items.filter((item) => item.kind === "settled")).toMatchObject([
+    { status: "done" },
+  ]);
+  expect(
+    h.invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+  ).toHaveLength(0);
+});
+it("retains the original exit proof and discloses an unconfirmed tail after a stalled delivery", async () => {
+  const state = await open("stalled-final-delivery");
+  const wire = h.opens[0];
+  const fallback = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation((command, args) =>
+    command === "session_delivery_pull"
+      ? new Promise(() => {})
+      : fallback(command, args),
+  );
+  vi.useFakeTimers();
+  try {
+    wire.channel.onmessage({
+      farfoldDeliveryWake: { openToken: wire.openToken, queueId },
+    });
+    wire.processEndedChannel.onmessage({
+      connectionId: state.connectionId,
+      closeReason: "unexpected",
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(state.incompleteOutputConnectionId).toBe(state.connectionId);
+    expect(state.processEndedConnectionId).toBe(state.connectionId);
+    expect(retired(wire)).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 it("connectionLost releases original delivery while the independent process receipt remains usable", async () => {
   const state = await open("lost-delivery");
   const wire = h.opens[0];

@@ -609,9 +609,18 @@ fn catalog_entries(
         }
         let launch = registry_launch(entry);
         let source_url = source_url(entry);
+        let registered = registered.iter().find(|row| row.id == id);
+        let program_env = registered.map_or_else(
+            || crate::acp_client::preparation::program_env(&id),
+            |row| {
+                crate::acp_client::recipes::declared_for(row)
+                    .first()
+                    .map(|dependency| dependency.program_env)
+            },
+        );
         entries.push(CatalogEntry {
-            registered: registered.iter().find(|row| row.id == id).cloned(),
-            program_env: crate::acp_client::preparation::program_env(&id).map(str::to_string),
+            registered: registered.cloned(),
+            program_env: program_env.map(str::to_string),
             agent_id: id,
             display_name: entry.name.clone(),
             description: entry.description.clone(),
@@ -693,6 +702,50 @@ pub async fn catalog_list(app: AppHandle) -> Result<Vec<CatalogEntry>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_launch_controls_the_catalog_companion_choice() {
+        let registry = [RegistryAgent {
+            id: "autohand".into(),
+            ..Default::default()
+        }];
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("node_modules/@autohandai/autohand-acp");
+        std::fs::create_dir_all(package.join("dist")).unwrap();
+        let entry = package.join("dist/index.js");
+        std::fs::write(&entry, "").unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            br#"{"name":"@autohandai/autohand-acp","version":"0.2.1","bin":{"autohand-acp":"dist/index.js"}}"#,
+        )
+        .unwrap();
+        let mut row = AgentRow {
+            id: "registry:autohand".into(),
+            name: "Autohand".into(),
+            source: "registry".into(),
+            command: root.path().join("node").to_string_lossy().into_owned(),
+            args: vec![entry.to_string_lossy().into_owned()],
+            env: vec![("AUTOHAND_CMD".into(), "/saved/program".into())],
+            version: Some("0.2.1".into()),
+            handshake: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let entry_for = |row: &AgentRow| {
+            catalog_entries(std::slice::from_ref(row), &[], &registry)
+                .into_iter()
+                .find(|entry| entry.agent_id == row.id)
+                .unwrap()
+        };
+        assert_eq!(entry_for(&row).program_env.as_deref(), Some("AUTOHAND_CMD"));
+
+        row.command = root.path().join("autohand").to_string_lossy().into_owned();
+        row.args = vec!["--acp".into()];
+        row.version = Some("0.9.13".into());
+        let entry = entry_for(&row);
+        assert!(entry.program_env.is_none());
+        assert_eq!(entry.registered, Some(row));
+    }
 
     #[test]
     fn current_directory_filters_entries_without_changing_registered_data() {

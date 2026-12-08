@@ -80,3 +80,50 @@ it.each(["library", "conversation", "message"] as const)(
     expect(h.open).not.toHaveBeenCalled();
   },
 );
+
+it.each(["onExplore", "onAllAgents", "discover from draft"] as const)(
+  "protects the original draft when a global Agent entry starts another Agent via %s",
+  (entry) => {
+    const originalDraft = h.draft;
+    const originalChoice = structuredClone(h.choice);
+    if (entry === "discover from draft") call("EmptyState", "onGoSettings");
+    else call("Sidebar", entry);
+    expect(component("AgentHub").preparationContext).toBeUndefined();
+    call(
+      "AgentHub",
+      "onStart",
+      "B",
+      { service: null, config: { model: "new-model-B" } },
+      "new-conversation",
+    );
+    expect(component("AgentHub").active).toBe(true);
+    expect(component("WorkspaceDialog")).toBeDefined();
+    expect(h.draft).toBe(originalDraft);
+    expect(h.choice).toEqual(originalChoice);
+    expect(h.preserveDraft).not.toHaveBeenCalled();
+    expect(h.open).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps an explicit Agent chooser preparation inside its originating draft", () => {
+  const originalDraft = h.draft;
+  call("EmptyState", "onGoSettings", undefined, undefined, vi.fn());
+  expect(component("AgentHub").preparationContext).toMatchObject({
+    cwd: h.choice.cwd,
+    useDraftDirectory: true,
+  });
+  call(
+    "AgentHub",
+    "onStart",
+    "B",
+    { service: null, config: { model: "new-model-B" } },
+    "new-conversation",
+  );
+  expect(component("EmptyState")).toMatchObject({
+    active: true,
+    initialAgentId: "B",
+  });
+  expect(h.draft).toBe(originalDraft);
+  expect(h.preserveDraft).not.toHaveBeenCalled();
+  expect(h.open).not.toHaveBeenCalled();
+});

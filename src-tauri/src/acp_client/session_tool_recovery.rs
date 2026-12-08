@@ -259,6 +259,7 @@ impl AcpManager {
                 true,
                 None,
                 None,
+                None,
             )
             .await?;
         let inventory = self

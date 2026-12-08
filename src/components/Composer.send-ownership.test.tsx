@@ -85,6 +85,8 @@ import { composerDrafts, draftPersistence } from "../runtime/drafts";
 import { DRAFT_STRINGS } from "../runtime/draft_storage";
 import { DraftAttachmentCheckError } from "../runtime/draft_attachments";
 import { freshThreadState } from "../runtime/session_projection";
+import { COMPOSER_CONTROLS } from "../runtime/composer_strings";
+import { SENDING_STRINGS } from "../runtime/sending_strings";
 import { STRINGS } from "../runtime/strings";
 import { Composer } from "./Composer";
 
@@ -180,6 +182,253 @@ afterEach(() => {
   keys.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("reports an unavailable one-shot send in its original composer and never retries it", async () => {
+  const thread = conversation("blocked-request");
+  const key = `session:${thread.key}`;
+  composerDrafts.update(key, () => ({
+    text: "Original draft",
+    attachments: [],
+  }));
+  const input = composerDrafts.read(key);
+  const props = {
+    thread,
+    imageEnabled: true,
+    errorContextKey: "original source",
+    onGoSettings: () => {},
+    onSend: vi.fn().mockResolvedValue(undefined),
+    sendRequest: 0,
+  };
+  const view = mount(props);
+  const notes = () => view.render().map((node) => node.props.message);
+  view.render();
+
+  thread.configuring = true;
+  props.sendRequest++;
+  expect(notes()).toContain(SENDING_STRINGS.inputChanged);
+  expect(composerDrafts.read(key)).toBe(input);
+  expect(props.onSend).not.toHaveBeenCalled();
+
+  thread.configuring = false;
+  view.render();
+  await new Promise(setImmediate);
+  expect(props.onSend).not.toHaveBeenCalled();
+  expect(composerDrafts.read(key)).toBe(input);
+
+  props.errorContextKey = "replacement source";
+  expect(notes()).not.toContain(SENDING_STRINGS.inputChanged);
+});
+
+it("does not apply a one-shot send to a replacement composer owner", async () => {
+  const original = conversation("original-request-owner");
+  const replacement = conversation("replacement-request-owner");
+  const key = `session:${replacement.key}`;
+  composerDrafts.update(key, () => ({ text: "Other draft", attachments: [] }));
+  const props = {
+    thread: original,
+    imageEnabled: true,
+    onGoSettings: () => {},
+    onSend: vi.fn().mockResolvedValue(undefined),
+    sendRequest: 0,
+  };
+  const view = mount(props);
+  view.render();
+
+  props.thread = replacement;
+  props.sendRequest++;
+  expect(view.render().map((node) => node.props.message)).not.toContain(
+    SENDING_STRINGS.inputChanged,
+  );
+  await new Promise(setImmediate);
+  expect(props.onSend).not.toHaveBeenCalled();
+  expect(composerDrafts.read(key).text).toBe("Other draft");
+});
+
+it.each(["draft edit", "maintenance lock"] as const)(
+  "reports a direct send interrupted by a %s without sending automatically",
+  async (interruption) => {
+    const thread = conversation("interrupted-direct-send");
+    const key = `session:${thread.key}`;
+    composerDrafts.update(key, () => ({ text: "Original", attachments: [] }));
+    const saved = deferred<void>();
+    vi.mocked(draftPersistence.flush).mockReturnValueOnce(saved.promise);
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    const view = mount({
+      thread,
+      imageEnabled: true,
+      onGoSettings: () => {},
+      onSend,
+    });
+
+    view.send();
+    if (interruption === "draft edit") {
+      composerDrafts.update(key, (draft) => ({ ...draft, text: "Edited" }));
+    } else {
+      const release = draftPersistence.acquireInteractionLock();
+      release();
+    }
+    saved.resolve();
+    await new Promise(setImmediate);
+
+    expect(onSend).not.toHaveBeenCalled();
+    expect(composerDrafts.read(key).text).toBe(
+      interruption === "draft edit" ? "Edited" : "Original",
+    );
+    expect(view.render().map((node) => node.props.message)).toContain(
+      SENDING_STRINGS.inputChanged,
+    );
+    await new Promise(setImmediate);
+    expect(onSend).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps an interrupted send notice off a replacement draft in the same editor", async () => {
+  const thread = conversation("replaced-direct-send");
+  const key = `session:${thread.key}`;
+  composerDrafts.update(key, () => ({ text: "Original", attachments: [] }));
+  const saved = deferred<void>();
+  vi.mocked(draftPersistence.flush).mockReturnValueOnce(saved.promise);
+  const onSend = vi.fn().mockResolvedValue(undefined);
+  const view = mount({
+    thread,
+    imageEnabled: true,
+    onGoSettings: () => {},
+    onSend,
+  });
+
+  view.send();
+  composerDrafts.clear(key);
+  composerDrafts.update(key, () => ({ text: "Replacement", attachments: [] }));
+  view.render();
+  saved.resolve();
+  await new Promise(setImmediate);
+
+  expect(onSend).not.toHaveBeenCalled();
+  expect(composerDrafts.read(key).text).toBe("Replacement");
+  expect(view.render().map((node) => node.props.message)).not.toContain(
+    SENDING_STRINGS.inputChanged,
+  );
+});
+
+it("does not dispatch a preflight retired by returning to the editor", async () => {
+  const thread = conversation("review-before-dispatch");
+  const key = `session:${thread.key}`;
+  const originalSave = deferred<void>();
+  const newAdmission = deferred<boolean>();
+  let savingOriginal = false;
+  vi.mocked(draftPersistence.flush).mockImplementation(() => {
+    const draft = composerDrafts.read(key);
+    if (!draft.sendPending || draft.text !== "Original input")
+      return Promise.resolve();
+    savingOriginal = true;
+    return originalSave.promise;
+  });
+  const onSend = vi.fn(() => newAdmission.promise);
+  const props = {
+    thread,
+    imageEnabled: true,
+    onGoSettings: () => {},
+    onSend,
+  };
+  composerDrafts.update(key, () => ({
+    text: "Original input",
+    attachments: [],
+  }));
+
+  const original = mount(props);
+  original.send();
+  await vi.waitFor(() => expect(savingOriginal).toBe(true));
+  expect(onSend).not.toHaveBeenCalled();
+  original.unmount();
+
+  const current = mount(props);
+  const reviewed = current
+    .render()
+    .find((node) => node.props.children === DRAFT_STRINGS.reviewed)!;
+  (reviewed.props.onClick as () => void)();
+  composerDrafts.update(key, (draft) => ({
+    ...draft,
+    text: "Replacement input",
+  }));
+  current.send();
+  await vi.waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+
+  originalSave.resolve();
+  await new Promise(setImmediate);
+
+  expect(onSend).toHaveBeenCalledExactlyOnceWith(
+    [{ type: "text", text: "Replacement input" }],
+    expect.objectContaining({ text: "Replacement input", sendPending: true }),
+  );
+  expect(composerDrafts.read(key)).toMatchObject({
+    text: "Replacement input",
+    sendPending: true,
+  });
+  newAdmission.resolve(true);
+  await vi.waitFor(() => expect(composerDrafts.hasContent(key)).toBe(false));
+});
+
+it("only offers plain text entry and requires a person to submit a checked message", async () => {
+  const thread = conversation("checked-text");
+  thread.connectionId = "checked-connection";
+  thread.conversationAccess = {
+    kind: "zero-send",
+    receipt: {
+      accountVerified: true,
+      provider: "openai",
+      fileAccess: "read-only",
+      toolNetwork: false,
+      approval: "on-request",
+      model: "gpt-6-astra",
+      effort: "ultra",
+    },
+    shortText: { permit: "a".repeat(32) },
+  };
+  const key = `session:${thread.key}`;
+  const onSend = vi.fn().mockResolvedValue(undefined);
+  const props = {
+    thread,
+    imageEnabled: true,
+    onGoSettings: () => {},
+    onSend,
+    sendRequest: 0,
+  };
+  const view = mount(props);
+  const send = () =>
+    view
+      .render()
+      .find((node) => node.props["aria-label"] === STRINGS.composer.sendTitle)!;
+  composerDrafts.update(key, (draft) => ({
+    ...draft,
+    text: "/command",
+    attachments: [],
+  }));
+  expect(send().props.disabled).toBe(true);
+  composerDrafts.update(key, (draft) => ({
+    ...draft,
+    text: "Short question?",
+  }));
+  const labels = view.render().map((node) => node.props["aria-label"]);
+  expect(labels).not.toContain(STRINGS.composer.addTitle);
+  expect(labels).not.toContain(COMPOSER_CONTROLS.commandsTitle);
+  props.sendRequest++;
+  expect(send().props.disabled).toBe(false);
+  expect(onSend).not.toHaveBeenCalled();
+  view.send();
+  await vi.waitFor(() =>
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(
+      [{ type: "text", text: "Short question?" }],
+      expect.objectContaining({ text: "Short question?", attachments: [] }),
+    ),
+  );
+  delete thread.conversationAccess.shortText;
+  composerDrafts.update(key, (draft) => ({
+    ...draft,
+    text: "Another question?",
+  }));
+  expect(send().props.disabled).toBe(true);
+  expect(onSend).toHaveBeenCalledTimes(1);
 });
 
 it("an unmounted old attachment failure cannot release a remounted newer send or retain its already accepted text", async () => {

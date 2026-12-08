@@ -135,6 +135,48 @@ for (const entry of entries) {
   );
 }
 
+it.each([
+  [
+    "AGENT_INSTALL_STABLE_VERSION_MISMATCH:1.0.100:1.0.98",
+    "目录提供的版本是 1.0.100，官方稳定版是 1.0.98。原设置已保留，请等目录同步后再更新。",
+  ],
+  [
+    new Error("AGENT_INSTALL_STABLE_VERSION_MISMATCH:12.3.0:12.2.1"),
+    "目录提供的版本是 12.3.0，官方稳定版是 12.2.1。原设置已保留，请等目录同步后再更新。",
+  ],
+  [
+    "AGENT_INSTALL_STABLE_VERSION_MISMATCH:1.0.100:secret-canary",
+    STRINGS.install.failed,
+  ],
+  [
+    "检查结果：AGENT_INSTALL_STABLE_VERSION_MISMATCH:1.0.100:1.0.98 secret-canary",
+    STRINGS.install.failed,
+  ],
+  [
+    "AGENT_INSTALL_STABLE_VERSION_MISMATCH:1.0.100:1.0.98\n",
+    STRINGS.install.failed,
+  ],
+])(
+  "routes only the exact stable release error %s to program status",
+  async (reason, text) => {
+    const originalInvoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "agent_install") throw reason;
+      return originalInvoke(command, args);
+    });
+
+    expect(await render().install(card)).toBe(false);
+    expect(render().errors[card.id]).toBe(text);
+    expect(render().installProgress[card.id].stage).toBe("stopped");
+    expect(
+      h.invoke.mock.calls.filter(([name]) => name === "agent_install"),
+    ).toHaveLength(1);
+    expect(h.invoke.mock.calls.some(([name]) => name === "agent_connect")).toBe(
+      false,
+    );
+  },
+);
+
 it("keeps a failed first installation separate from connection and only retries on explicit action", async () => {
   const input = {
     declarationId: "fixture-model-v1",

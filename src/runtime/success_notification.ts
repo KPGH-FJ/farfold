@@ -89,6 +89,7 @@ export class SuccessNotifications {
         stopReason: typeof e.stopReason === "string" ? e.stopReason : undefined,
         error: typeof e.error === "string" ? e.error : undefined,
         failure: e.failure,
+        resultUnconfirmed: e.resultUnconfirmed === true,
       }).status !== "done"
     ) {
       this.candidates.delete(s);

@@ -13,6 +13,7 @@ export function PromptAdmissionStatus({
   if (
     !active ||
     !thread ||
+    thread.conversationAccess ||
     !thread.submitting ||
     thread.promptAdmission?.phase === "offered"
   )

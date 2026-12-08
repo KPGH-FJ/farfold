@@ -16,6 +16,7 @@ export interface OpenResult {
   configOptions: unknown;
   configOptionsModern?: boolean;
   legacyThoughtModeMirror?: string;
+  legacyReasoningEffortNoopModel?: string;
   modes?: unknown;
   models?: unknown;
   meta?: unknown;
@@ -23,6 +24,7 @@ export interface OpenResult {
   /** Current official empty-history fact verified by the owning backend open. */
   historyEmptyConfirmed?: boolean;
   conversationAccess?: import("./conversation_access").ZeroSendAccess;
+  workspaceWriteVerified?: boolean;
   warnings: string[];
   configCheck?: ConfigCheck;
   permissionConfigId?: string;

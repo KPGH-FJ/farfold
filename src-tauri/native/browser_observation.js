@@ -47,8 +47,16 @@ if (!s) {
   s.roots.add(document);
   globalThis[key] = s;
 }
-const flush = () => {
-  if (s.observer.takeRecords().length) {
+const flush = (nativeEditorRoot) => {
+  const records = s.observer.takeRecords();
+  if (
+    records.some(
+      (record) =>
+        !nativeEditorRoot ||
+        (record.type !== "childList" && record.type !== "characterData") ||
+        record.target.getRootNode() !== nativeEditorRoot,
+    )
+  ) {
     s.mutationVersion++;
     if (s.observation) s.invalidatedBy = "mutation";
     s.version++;
@@ -388,7 +396,10 @@ const rect = el.getBoundingClientRect(),
   hit = document.elementFromPoint(x, y);
 if (!hit || (hit !== el && !el.contains(hit)))
   return reject("操作目标被遮挡，请先查看页面");
-let inputValueAccessor, inputMutationVersion, inputManualVersion;
+let inputValueAccessor,
+  inputMutationVersion,
+  inputManualVersion,
+  nativeEditorRoot;
 if (kind === "input") {
   if (
     !actions(el).includes("input") ||
@@ -401,13 +412,30 @@ if (kind === "input") {
       ? HTMLTextAreaElement.prototype
       : HTMLInputElement.prototype;
   inputValueAccessor = Object.getOwnPropertyDescriptor(proto, "value");
+  // WebKit exposes the built-in editor's shadow tree in this content world.
+  // Drain only its synchronous value churn before dispatching page events.
+  const shadowRoot = el.shadowRoot;
+  nativeEditorRoot = shadowRoot?.mode === "user-agent" ? shadowRoot : null;
+} else if (kind !== "click" || !actions(el).includes("click")) {
+  return reject("此操作不受支持");
+}
+// Layout and target checks can leave mutation records queued before dispatch.
+flush();
+const now = Date.now();
+if (now > deadline) return stale("deadline");
+if (observation.url !== location.href) return stale("url");
+if (observation.version !== version()) return stale("version");
+if (now > observation.expires) return stale("expired");
+if (kind === "input") {
   inputMutationVersion = s.mutationVersion;
   inputManualVersion = s.manualVersion;
   inputValueAccessor.set.call(el, inputText);
+  flush(nativeEditorRoot);
   el.dispatchEvent(new Event("input", { bubbles: true }));
   el.dispatchEvent(new Event("change", { bubbles: true }));
-} else if (kind === "click" && actions(el).includes("click")) el.click();
-else return reject("此操作不受支持");
+} else {
+  el.click();
+}
 await Promise.resolve();
 flush();
 const protectionObserved = pageBlocked(inspectRoots());

@@ -104,12 +104,26 @@ impl ConnectionElicitations {
         send: impl FnOnce() -> SentRequest<T>,
         events: SessionSink,
     ) -> Result<T, agent_client_protocol::Error> {
+        self.request_if(operation, cx, || Some(send()), events)
+            .await?
+            .ok_or_else(agent_client_protocol::Error::internal_error)
+    }
+
+    pub(super) async fn request_if<T>(
+        &self,
+        operation: &Operation,
+        cx: &ConnectionTo<Agent>,
+        send: impl FnOnce() -> Option<SentRequest<T>>,
+        events: SessionSink,
+    ) -> Result<Option<T>, agent_client_protocol::Error> {
         let (sent, key) = {
             let mut requests = self
                 .requests
                 .lock()
                 .map_err(|_| agent_client_protocol::Error::internal_error())?;
-            let sent = send();
+            let Some(sent) = send() else {
+                return Ok(None);
+            };
             let key = serde_json::to_string(sent.id())
                 .map_err(|_| agent_client_protocol::Error::internal_error())?;
             requests.insert(
@@ -125,7 +139,7 @@ impl ConnectionElicitations {
             hub: self.clone(),
             key,
         };
-        operation.request(cx, sent).await
+        operation.request(cx, sent).await.map(Some)
     }
 
     pub(crate) fn dispatch(

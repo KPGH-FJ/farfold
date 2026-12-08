@@ -123,12 +123,14 @@ pub(crate) use super::elicitation::{PendingElicitations, cancel as cancel_elicit
 #[derive(Clone)]
 pub(crate) struct SessionOps {
     pub(crate) configuration_dialect: super::session_config::Dialect,
+    pub(crate) session_title_supported: bool,
     pub(crate) live_status_enabled: bool,
+    pub(super) tool_outcome_source: super::live_status::ToolOutcomeSource,
     pub(crate) tool_media_enabled: bool,
     pub(super) history_supplement_source: Option<super::history_supplement::OpeningSource>,
     pub(crate) session_tools: Arc<super::session_tools::Availability>,
     pub(crate) workspace_access: Arc<super::workspace_access::Availability>,
-    pub(crate) async_tasks_supported: Arc<AtomicBool>,
+    pub(super) async_task_protocol: super::async_tasks::Protocol,
     pub(crate) opening: Option<super::lifecycle::OpenReservation>,
     pub(crate) connection_id: String,
     pub(crate) verify_identity: super::manager::SessionIdentityCheck,
@@ -143,9 +145,10 @@ impl SessionOps {
         &self,
         session_id: &str,
         resumed: bool,
+        protect_native: bool,
         identity: &mut super::lifecycle::OpenIdentity,
     ) -> Result<(), String> {
-        if let Some(opening) = (self.verify_identity)(session_id, resumed)? {
+        if let Some(opening) = (self.verify_identity)(session_id, resumed, protect_native)? {
             identity.replace(opening);
         }
         Ok(())
@@ -159,6 +162,8 @@ pub(crate) type SessionMap = Arc<Mutex<HashMap<String, SessionEntry>>>;
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessEndedReceipt {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stdout_incomplete: bool,
     pub connection_id: String,
     pub close_reason: super::lifecycle::CloseReason,
 }
@@ -190,30 +195,12 @@ impl SessionEntry {
     pub(crate) fn connection_is(&self, id: &str) -> bool {
         self.connection_id == id
     }
-
-    /// Register under the same map lock used by notify_connection_lost/drain.
-    /// An existing read owner is never replaced by a second observer.
-    pub(crate) fn observe_process_end(
-        &mut self,
-        connection_id: &str,
-        sink: ProcessEndedSink,
-    ) -> Result<(), String> {
-        if self.connection_id != connection_id || self.process_ended_sink.is_some() {
-            return Err("Agent 连接已变化，请重新打开对话".into());
-        }
-        self.process_ended_sink = Some(sink);
-        Ok(())
-    }
-    pub(crate) fn abandon(self) {
-        let _ = self.control.send(SessionControl::Shutdown);
-        self._retention.retain_until_terminated();
-    }
 }
 
 mod control;
 pub(crate) use control::{SessionControl, clear_connection_interactions};
 mod closing;
-pub(crate) use closing::{notify_connection_end, wait_for_connection_end};
+pub(crate) use closing::{flush_received_output, notify_connection_end, wait_for_connection_end};
 mod failed_work_close;
 pub(crate) use failed_work_close::FailedWorkCloseReceipt;
 mod fork;
@@ -349,23 +336,33 @@ struct DispatchContext<'a> {
     terminals: Option<&'a tool_terminal::Session>,
 }
 
-/// Handle one session-scoped dispatch: forward notifications to the frontend
-/// and serve agent→client requests (permission, elicitation).
+/// Forward original notifications and serve session-scoped requests.
 fn handle_session_dispatch(dispatch: Dispatch, ctx: &mut DispatchContext<'_>) {
     ctx.ops.life.touch();
     match dispatch {
         Dispatch::Notification(message) => {
             if message.method() == "session/update" {
                 let (_, params) = message.into_parts();
+                // Observe the owner before a terminal update removes its tool.
+                let stopping_owned_tool = ctx.prompt_cancelling
+                    && params
+                        .pointer("/update/toolCallId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| ctx.tools.owns_executing_tool(id));
+                let task_activity = ctx.async_tasks.observe_update(&params, ctx.tools);
                 let activity = ctx.tools.observe(&params);
                 let compaction_activity = ctx.compactions.observe(&params);
-                let task_activity = ctx.async_tasks.observe(&params);
                 let terminal_output = super::terminal_output::output_event(&params);
                 let reported_output = super::reported_output::output_event(&params);
                 let file_input = super::reported_file_input::input_event(&params);
                 // Raw passthrough moves the owned envelope after passive reads.
                 // Unknown fields and `_meta` survive untouched.
-                super::live_status::forward_update(params, ctx.live_status, ctx.events);
+                super::live_status::forward_update(
+                    params,
+                    ctx.live_status,
+                    stopping_owned_tool,
+                    ctx.events,
+                );
                 if let Some(activity) = compaction_activity {
                     (ctx.events)(activity);
                 }
@@ -385,7 +382,11 @@ fn handle_session_dispatch(dispatch: Dispatch, ctx: &mut DispatchContext<'_>) {
                     (ctx.events)(input);
                 }
             } else {
+                let task = ctx.async_tasks.observe_grok(&message, ctx.tools);
                 (ctx.events)(super::live_status::notification(message, ctx.live_status));
+                if let Some(event) = task {
+                    (ctx.events)(event);
+                }
             }
         }
         Dispatch::Request(message, responder) => {
@@ -553,7 +554,6 @@ async fn session_pump(
         .then(|| tool_terminal::Session::new(&config_store.cwd));
     let mut held_turn = None;
     let load_notifications::State {
-        replayed_message: _,
         mut permission_ids,
         mut elicitation_ids,
         mut tools,
@@ -562,9 +562,10 @@ async fn session_pump(
         mut failures,
         expiry_tx,
         mut expiry_rx,
-        deferred: _,
+        ..
     } = received;
     let mut prompt_in_flight = false;
+    let mut service_revision_rejected = false;
     // A transport/error receipt cannot establish which context was committed.
     // This guard only gates the new fork action; it does not infer a stop.
     let mut fork_execution_known = true;
@@ -818,7 +819,7 @@ async fn session_pump(
                 if let Some(outcome) = outcome {
                     failed_prompt = outcome.matched_wire_error.then_some(outcome.receipt_id);
                     ops.life.touch();
-                    fork_execution_known = outcome.result.as_ref().is_ok_and(|reply|matches!(reply.get("stopReason").and_then(Value::as_str),Some("end_turn"|"max_tokens"|"max_turn_requests"|"refusal"|"cancelled")));
+                    fork_execution_known = !outcome.result_unconfirmed && outcome.result.as_ref().is_ok_and(|reply|matches!(reply.get("stopReason").and_then(Value::as_str),Some("end_turn"|"max_tokens"|"max_turn_requests"|"refusal"|"cancelled")));
                     if prompt_in_flight {
                         prompt_in_flight = false;
                         prompt_cancelling = false;
@@ -1022,6 +1023,10 @@ async fn session_pump(
                 }
             } => match command {
                 None => break,
+                Some(SessionControl::FlushReceived(done)) => {
+                    // The higher-priority inbox and ordered prompt results have been projected.
+                    let _ = done.send(());
+                }
                 Some(command) => {
                     if command.abandoned() {
                         command.reject_abandoned();
@@ -1062,6 +1067,7 @@ async fn session_pump(
                         }
                     }
                     match command {
+                SessionControl::FlushReceived(_) => unreachable!(),
                 SessionControl::Shutdown => break,
                 SessionControl::Fork { request,result,.. } => {
                     let blocked = if request.parent!=session_id || request.connection.connection_id!=ops.connection_id || !fork_execution_known {Some("unavailable")}
@@ -1143,6 +1149,7 @@ async fn session_pump(
                         inbox: &mut inbox, configuration: &mut configuration, models: &mut models,
                         opening: &mut opening, mutation: &mut mutation, mcp: mcp_requests.as_ref(),
                         turn: &turn_tx, in_flight: prompt_in_flight, unresolved,
+                        service_revision_rejected: &mut service_revision_rejected,
                     }, blocks, *grant, &result).await {
                         Ok(started) => {
                             failed_prompt = None;
@@ -1152,6 +1159,14 @@ async fn session_pump(
                         }
                         Err(error) => { let _ = result.send(super::active_prompt::DispatchResult::Rejected(error)); }
                     }
+                }
+                SessionControl::RetireChangedService { result, .. } => {
+                    if service_revision_rejected {
+                        restore_config::drain(&mut inbox, &mut ctx, &mut configuration, &mut models, &mut model_guard, &mut permission_guard, &mut opening, &mut mutation);
+                    }
+                    control::retire_changed_service(result, &ctx, service_revision_rejected,
+                        prompt_in_flight || prompt_cancelling || mutation.is_some()
+                        || prompt_owner.as_ref().is_some_and(prompt::Active::unresolved));
                 }
                 SessionControl::CancelPrompt { request, .. } => {
                     prompt::cancel(&cx, &mut ctx, prompt_owner.as_ref(), request, mcp_requests.as_ref());

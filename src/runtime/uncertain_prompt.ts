@@ -1,6 +1,10 @@
 import type { ComposerDraft, DraftAttachment } from "./drafts";
-import type { PromptBlock } from "./session_types";
+import { composerDrafts } from "./drafts";
+import type { PromptBlock, ThreadState } from "./session_types";
 import { resourceDraftAttachment, audioDraftAttachment } from "./prompt_blocks";
+import { pauseQueue, removeQueued } from "./queue";
+import { nextItemId } from "./session_projection";
+import { STRINGS } from "./strings";
 
 /** Preserve the submitted input as editable user-owned input, not a retry.
  * This conversion never reads a file, calls an Agent, or replaces later typing. */
@@ -35,4 +39,33 @@ export function keepPromptAsDraft(
     text: [draft.text, text.join("\n")].filter(Boolean).join("\n\n"),
     attachments: [...draft.attachments, ...attachments],
   };
+}
+
+export function removeUncertainInput(
+  thread: ThreadState | undefined,
+  original: PromptBlock[],
+  keep: boolean,
+): void {
+  if (
+    !thread ||
+    thread.submitting ||
+    thread.uncertainPrompt !== original ||
+    !thread.queued.includes(original)
+  )
+    throw new Error(STRINGS.repair.uncertainChanged);
+  if (keep)
+    composerDrafts.update(`session:${thread.key}`, (draft) =>
+      keepPromptAsDraft(draft, original),
+    );
+  removeQueued(thread, original);
+  thread.uncertainPrompt = null;
+  pauseQueue(thread, thread.connectionOutcomeUnknown ? "uncertain" : "stopped");
+  thread.items.push({
+    kind: "notice",
+    id: nextItemId(),
+    time: Date.now(),
+    message: keep
+      ? STRINGS.repair.uncertainKept
+      : STRINGS.repair.uncertainAbandoned,
+  });
 }
