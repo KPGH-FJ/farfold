@@ -395,8 +395,9 @@ export class AuthActivity {
   async endConnection(id = this.value?.attemptId) {
     if (
       !this.endOperation ||
+      !authActive(this.value) ||
       this.value?.attemptId !== id ||
-      (this.value?.phase !== "unknown" && this.value?.phase !== "cancelling")
+      this.value?.phase === "checking"
     )
       return;
     this.startCancelled = true;
