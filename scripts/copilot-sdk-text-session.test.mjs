@@ -62,6 +62,7 @@ it("rejects malformed UTF-8 in the private startup frame without an ACP response
   expect(valid.status).toBe(0);
   expect(JSON.parse(valid.stdout).result.protocolVersion).toBe(1);
   expect(valid.stdout).not.toContain("CANARY");
+  expect(valid.stderr).not.toContain("CANARY");
   const malformed = Buffer.from(configuration);
   malformed[malformed.indexOf("CANARY")] = 0xff;
   const rejected = run(malformed);
