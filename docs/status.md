@@ -322,6 +322,8 @@ Kilo 7.8.1 受控同进程用全量 `/config/providers` 读出合成自定义服
 
 Gemini CLI 与 Antigravity 按用户要求暂缓。Nova 已移出首发，当时的认证要求仍保留。各已核官方方式的失败、拒绝、取消、换号及方法级密钥边界仍按逐家证据验收。[第 10 周期](evidence/2026-11-15-cycle10-macos/README.md) · [第 11 周期](evidence/2026-11-15-cycle11-macos/README.md) · [当前验收表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)
 
+**新对话页账号变更。** 收到当前 Agent 的账号变化后，原模型读取和原打开操作立即失效。受控检查覆盖只读核对和可写工作两种打开方式：旧账号回来的同型号、同强度结果不能带走新草稿；新账号重新打开仍可使用相同选择。此项未进行真实登录或发送。[普通新对话入口](../src/components/useNewConversationCheck.tsx) · [交接受控回归](../src/components/useNewConversationCheck.test.tsx)
+
 <!-- /task-current -->
 
 <!-- task-current: ARCH-44 -->
