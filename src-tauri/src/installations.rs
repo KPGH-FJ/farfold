@@ -636,11 +636,18 @@ pub async fn agent_installation_uninstall(
 ) -> Result<(), String> {
     let activity = crate::managed_update::activity()?;
     let _guard = crate::install_job::configuration_guard(&agent_id).await;
+    let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
+    let (agent_id, installation_id, data) = app
+        .state::<MetaStore>()
+        .run(move |store| {
+            removable_root(store, &data, &agent_id, &installation_id, &read(store)?)?;
+            Ok((agent_id, installation_id, data))
+        })
+        .await?;
     crate::agent_install::release_connections(&app, &agent_id).await?;
     uninstall_owned(activity, move || {
         let _guard = _guard;
         let store = app.state::<MetaStore>();
-        let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
         remove_installed(&store, &data, &agent_id, &installation_id)
     })
     .await
@@ -672,16 +679,13 @@ pub(crate) fn remove_installed(
         &crate::auth::keychain_lookup,
     )
 }
-fn remove_installed_with_lookup(
+fn removable_root(
     store: &MetaStore,
     data: &Path,
     agent_id: &str,
     installation_id: &str,
-    lookup: &dyn Fn(&str) -> Option<String>,
-) -> Result<(), String> {
-    let _lock = MUTATION.lock().map_err(|_| "程序清单暂时不可用")?;
-    store.require_mcp_agent_ready(agent_id)?;
-    let mut items = read(store)?;
+    items: &[Installation],
+) -> Result<PathBuf, String> {
     let item = items
         .iter()
         .find(|i| i.id == installation_id && i.agent_id == agent_id)
@@ -695,7 +699,20 @@ fn remove_installed_with_lookup(
     {
         return Err("此程序仍用于新对话或已保存的对话".into());
     }
-    let root = owned_root(item, data)?;
+    owned_root(item, data)
+}
+
+fn remove_installed_with_lookup(
+    store: &MetaStore,
+    data: &Path,
+    agent_id: &str,
+    installation_id: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    let _lock = MUTATION.lock().map_err(|_| "程序清单暂时不可用")?;
+    store.require_mcp_agent_ready(agent_id)?;
+    let mut items = read(store)?;
+    let root = removable_root(store, data, agent_id, installation_id, &items)?;
     let affected: Vec<_> = items
         .iter()
         .filter(|other| {
@@ -1217,11 +1234,18 @@ mod tests {
         };
         record(&store, &row, &first).unwrap();
         store.insert_agent(&row).unwrap();
-        let id = read(&store).unwrap()[0].id.clone();
+        let listed = read(&store).unwrap();
+        let id = listed[0].id.clone();
+        assert!(removable_root(&store, &data, "opencode", &id, &listed).is_err());
         assert!(remove_installed(&store, &data, "opencode", &id).is_err());
         row.command = second.join("agent").display().to_string();
         record(&store, &row, &second).unwrap();
         store.replace_agent_launch(&row).unwrap();
+        assert_eq!(
+            removable_root(&store, &data, "opencode", &id, &read(&store).unwrap()).unwrap(),
+            first
+        );
+        assert!(first.join("agent").exists());
         remove_installed(&store, &data, "opencode", &id).unwrap();
         assert!(!first.exists());
         assert!(second.join("agent").exists());
