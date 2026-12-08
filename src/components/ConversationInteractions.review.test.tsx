@@ -58,6 +58,7 @@ vi.mock("../runtime/file_delivery", () => ({
   fileDelivery: { exportText: h.write },
 }));
 import { ConversationFind } from "./ConversationFind";
+import type { DeliveryReceipt } from "../runtime/file_delivery";
 import { ConversationExportDialog } from "./ConversationExportDialog";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
@@ -440,11 +441,21 @@ it.each(["saved", "failed"] as const)(
   async (outcome) => {
     let finish: () => void = () => {};
     h.pick.mockResolvedValue("/output/conversation.md");
+    const receipt: DeliveryReceipt = {
+      kind: "textSnapshot",
+      destination: "/resolved-output/conversation.md",
+      size: 13,
+      sha256:
+        "a40e286e82820fd370aaf625438bec0f93676e3ed0b9ce4ed3ff52592c157df2",
+      sourceVersion: null,
+    };
     h.write.mockImplementation(
       () =>
-        new Promise<void>((resolve, reject) => {
+        new Promise<DeliveryReceipt>((resolve, reject) => {
           finish = () =>
-            outcome === "saved" ? resolve() : reject(new Error("write failed"));
+            outcome === "saved"
+              ? resolve(receipt)
+              : reject(new Error("write failed"));
         }),
     );
     const close = vi.fn();
@@ -493,6 +504,14 @@ it.each(["saved", "failed"] as const)(
           : node.props.role === "alert",
       ),
     ).toBe(true);
+    if (outcome === "saved") {
+      expect(
+        view.some((node) => node.props.children === receipt.destination),
+      ).toBe(true);
+      expect(
+        view.some((node) => node.props.children === "/output/conversation.md"),
+      ).toBe(false);
+    }
   },
 );
 
