@@ -744,6 +744,7 @@ export const STRINGS = {
     },
     errors: {
       connectFailed: "连接失败",
+      refreshFailed: "未能刷新 Agent 列表，请重试",
       installFailed: "安装失败",
       scanFailed: "扫描失败",
       keptInstallations: (items: string[] | string) =>
