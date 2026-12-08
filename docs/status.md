@@ -1168,6 +1168,9 @@ Goose实验SQLite打开失败、Kilo实验临时子进程判定属于夹具调�
 
 - **本轮具体外部条件。** NEW-24受影响的Codex等新发送继续暂停；Mistral 已获后续真实验收授权，前台停止和冷续答分项有证。Claude 独立测试已获小米 Messages 实答，旧官方组件的托管对话在凭据交接时失败。官方 0.109.1 的受控双实例模型列表已核凭据隔离，真实 Messages 仍未到达，托管选择保持关闭。[新版受控回执](evidence/2026-11-22-cycle12-official-return/README.md#claude-官方-messages-凭据交接)。所核Goose手动整理路径缺专用活动身份/终态；不通过重复文字样本或自建摘要补足。Windows额度、Kilo跨版本授权及未知系统原因按原项保留，只阻塞对应路径。[本批证据](evidence/2026-11-17-cycle12-models-and-sigit/README.md)
 
+
+- **H05 诊断复核。** 2026-12-09 应用版本相同的候选可在诊断预览中通过系统平台及当前可读应用文件的摘要区分。受控回归将导出 ZIP 的摘要与同一程序文件独立比较，并核对私有路径与原内容排除。沿用用户预览和本地保存，正式应用待复验。[诊断测试](../src-tauri/src/diagnostics.rs)
+
 - **本机开发环境**：11/4在macOS27.0、Apple M6、16GiB机器上按锁文件恢复依赖及编译缓存，环境恢复当次完整七项均自然0：前端704文件9450项、Rust2335通过/6既有忽略。8ac6dcb09批次七项为721文件9,639前端项、Rust2,403通过/7忽略，当前工程见页首。额外arm64开发程序构建及Vite页面/入口HTTP200通过并关闭。2260份所列源码与锁文件、Windows冻结候选、六份原始清理回执和正式程序摘要保持；该环境恢复步骤未替换正式应用、启动真实Agent或执行Windows；后续安装与Windows实测另记在本页开头。[恢复与检查证据](evidence/2026-11-04-development-environment-restoration/README.md)。这不改写安装版或Windows的原验证范围；11/3首次依赖缺失原因仍未知，11/4迁移清理另有明确记录。
 - **认证与服务续验。** Autohand 和 Grok Build 沿原服务已有实答及冷续答。Amp 官方账号与 MiMo 已实测，显式模型续答及未映射旧线程带入依赖官方。MiniMax 小米服务已实答，旧 M2.7 仍待原账号和原服务额度。Gemini CLI 与 Antigravity 按用户要求暂缓，Nova 和 DimCode 已移出首发。旧认证负例按原对象保留。[认证最新结论](#arch-08) · [旧配置读取](evidence/2026-10-24-agent-acceptance/existing-config-results-summary.json) · [Amp 旧未知请求](evidence/2026-10-24-agent-acceptance/amp-formal-c876-ack-summary.json)
 - **旧失败与未知**：siGit、Droid、MiniMax、Kimchi/Amp等未知，以及Kimi/Goose回答、Kilo文件缺LF、Qoder冷开失败等原记录保持；新安装、进程存活或正常退出都不补终态。已核错误只按证据归因，额度文字、握手超时、默认OpenCode初始化及历史自动重开请求者仍有未知。

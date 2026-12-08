@@ -328,6 +328,15 @@ struct PreviewStore {
 #[derive(Default)]
 pub struct DiagnosticsState(Mutex<PreviewStore>);
 
+/// Report only the on-disk application file observed at preview time. Do not
+/// include its location or infer which revision an older process is running.
+fn installed_executable_sha256() -> Option<String> {
+    let executable = std::env::current_exe().ok()?;
+    crate::file_delivery::inspect(executable.parent()?, &executable)
+        .ok()
+        .map(|file| file.sha256)
+}
+
 fn diagnostic_entries(
     store: &MetaStore,
     log_dir: &Path,
@@ -367,6 +376,8 @@ fn diagnostic_entries(
     let generated_at = timestamp_name();
     let manifest = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "generatedAt": generated_at,
+        "platform": {"os": std::env::consts::OS, "architecture": std::env::consts::ARCH},
+        "installedExecutableSha256": installed_executable_sha256(),
         "agentCount": agent_rows.len(), "sessionCount": sessions.len(),
         "logFiles": entries.iter().filter(|e| e.name.starts_with("logs/")).count(),
         "limitedLogs": true, "includesUserNote": !note.trim().is_empty(),
@@ -446,19 +457,23 @@ impl DiagnosticsState {
 }
 
 #[tauri::command]
-pub fn diagnostics_preview(
+pub async fn diagnostics_preview(
     app: AppHandle,
     note: String,
     notification: Option<NotificationInput>,
 ) -> Result<DiagnosticPreview, String> {
     let notification = notification.map(|input| input.entry(&app)).transpose()?;
-    let store = app.state::<MetaStore>();
-    app.state::<DiagnosticsState>().preview(
-        &store,
-        &logging::default_log_dir(),
-        &note,
-        notification,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<MetaStore>();
+        app.state::<DiagnosticsState>().preview(
+            &store,
+            &logging::default_log_dir(),
+            &note,
+            notification,
+        )
+    })
+    .await
+    .map_err(|_| "暂时无法准备诊断预览，请重试")?
 }
 
 /// Only the currently reviewed snapshot can be written. Never recollect on export.
@@ -670,6 +685,18 @@ mod tests {
             .expect("unzip manifest");
         let manifest: Value = serde_json::from_slice(&manifest.stdout).expect("manifest parses");
         assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+        let current = std::env::current_exe().unwrap();
+        let bytes = std::fs::read(&current).unwrap();
+        assert_eq!(manifest["platform"]["os"], std::env::consts::OS);
+        assert_eq!(manifest["platform"]["architecture"], std::env::consts::ARCH);
+        use sha2::{Digest, Sha256};
+        let expected: String = Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(manifest["installedExecutableSha256"], expected);
+        // Only the digest and platform are shared; the process's path is private.
+        assert!(!manifest.to_string().contains(current.to_str().unwrap()));
         assert!(manifest["sessionCount"].is_number());
     }
 }
