@@ -22,15 +22,17 @@ fn ops() -> SessionOps {
     let forms = Default::default();
     SessionOps {
         configuration_dialect: Default::default(),
+        session_title_supported: false,
         live_status_enabled: true,
+        tool_outcome_source: Default::default(),
         tool_media_enabled: true,
         history_supplement_source: None,
         session_tools: crate::acp_client::session_tools::Availability::unavailable(),
         workspace_access: crate::acp_client::workspace_access::Availability::new(None),
-        async_tasks_supported: Arc::new(AtomicBool::new(false)),
+        async_task_protocol: Default::default(),
         opening: None,
         connection_id: "preview-connection".into(),
-        verify_identity: Arc::new(|_, _| Ok(None)),
+        verify_identity: Arc::new(|_, _, _| Ok(None)),
         elicitations: forms,
         inquiries: ConnectionElicitations::new(
             Default::default(),
@@ -83,7 +85,7 @@ fn preview_media_loading_both_purposes_preserve_raw_then_adjacent_media_without_
         let captured = events.clone();
         let sink: super::super::super::pump::SessionSink =
             Arc::new(move |value| captured.lock().unwrap().push(value));
-        forward_update(raw(), &owner, &sink);
+        forward_update(raw(), &owner, false, &sink);
         let values = events.lock().unwrap();
         assert_eq!(values[0], raw());
         assert_eq!(values.len(), 2, "{purpose:?} lost the media supplement");
@@ -148,7 +150,7 @@ fn preview_media_raw_callback_abandonment_prevents_the_adjacent_supplement() {
             recorded.lock().unwrap().push(value);
             operation.abandon();
         });
-        forward_update(raw(), &owner, &sink);
+        forward_update(raw(), &owner, false, &sink);
         assert_eq!(*values.lock().unwrap(), vec![raw()]);
     }
 }
@@ -218,7 +220,7 @@ async fn preview_media_registered_owner_keeps_exact_purpose_token_channel_and_re
             recorded.lock().unwrap().push(value);
             routes.lock().unwrap().get_mut(NATIVE).unwrap().control = replacement.clone();
         });
-        forward_update(raw(), &owner, &sink);
+        forward_update(raw(), &owner, false, &sink);
         assert_eq!(*values.lock().unwrap(), vec![raw()]);
         c.sessions.lock().unwrap().get_mut(NATIVE).unwrap().control = original_control;
     }

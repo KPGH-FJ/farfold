@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import type { ThreadState } from "../runtime/session_types";
+import type { AuthActivitySnapshot } from "../runtime/auth_activity";
 
 const h = vi.hoisted(() => ({
   cursor: 0,
@@ -13,6 +14,7 @@ const h = vi.hoisted(() => ({
   begin: vi.fn(),
   invalidate: vi.fn(),
   recheck: vi.fn(async () => {}),
+  job: null as AuthActivitySnapshot | null,
   info: {
     methods: [{ id: "declared-login", kind: "agent", name: "Own login" }] as {
       id: string;
@@ -42,8 +44,8 @@ vi.mock("../runtime/auth_actions", () => ({
   recheckAuthentication: h.recheck,
 }));
 vi.mock("../runtime/authentication", () => ({
-  useAuthenticationActivity: () => null,
-  authenticationActivity: () => ({ getSnapshot: () => null }),
+  useAuthenticationActivity: () => h.job,
+  authenticationActivity: () => ({ getSnapshot: () => h.job }),
   invalidateAuthentication: h.invalidate,
 }));
 vi.mock("../runtime/sessions", () => ({
@@ -142,8 +144,54 @@ function running(agentId = "agent-a") {
 }
 beforeEach(() => {
   h.threads.clear();
+  h.job = null;
   vi.clearAllMocks();
   h.info.methods = [{ id: "declared-login", kind: "agent", name: "Own login" }];
+});
+
+it("keeps undeclared manual login results visible only for their own connection", () => {
+  h.info.methods = [];
+  const manual = render().find((node) => node.type === ManualAuthSection)!;
+  (manual.props.onRun as () => void)();
+  expect(h.begin).toHaveBeenCalledOnce();
+  const reason = "此 Agent 还有操作待确认。请等待操作结束，再继续账号设置。";
+  h.job = {
+    attemptId: "manual-attempt",
+    target: { agentId: "agent-a", cwd: "/work" },
+    operation: {
+      kind: "authentication",
+      methodId: "manual",
+      title: "手动登录",
+      completion: "exit_code",
+    },
+    phase: "failed",
+    error: reason,
+    terminal: null,
+    terminalOutcome: null,
+    operationConfirmed: false,
+    checked: false,
+    finishRequested: false,
+  };
+  const notice = (nodes: Element[], text: string) =>
+    nodes.find(
+      (node) => node.props.role === "status" && node.props.children === text,
+    );
+  expect(notice(render(), reason)).toBeDefined();
+  expect(notice(render("another-service"), reason)).toBeUndefined();
+
+  h.job = { ...h.job, phase: "cancelled", error: null };
+  expect(notice(render(), S.cancelled)).toBeDefined();
+
+  h.job = {
+    ...h.job,
+    phase: "completed",
+    checked: true,
+    operationConfirmed: true,
+    terminalOutcome: { kind: "ended", code: 0, cancelled: false },
+  };
+  const checked = STRINGS.agents.auth.connectionChecked;
+  expect(notice(render(), checked)).toBeDefined();
+  expect(notice(render("another-service"), checked)).toBeUndefined();
 });
 
 it("keeps an unavailable method listed but blocks its automatic login entry", async () => {

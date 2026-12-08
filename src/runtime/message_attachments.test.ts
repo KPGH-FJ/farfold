@@ -79,10 +79,14 @@ describe("declared message attachments", () => {
   ])(
     "retains an attachment-only user or Agent replay as actual message content: $type",
     (content) => {
-      for (const role of ["user", "agent"]) {
+      for (const role of ["user", "agent"] as const) {
         const state = freshThreadState("k", "a", "/work", "id");
         applyUpdate(state, { sessionUpdate: `${role}_message_chunk`, content });
         expect(hasReadableMessages(state.items)).toBe(true);
+        expect(hasReadableMessages(state.items, role)).toBe(true);
+        expect(
+          hasReadableMessages(state.items, role === "user" ? "agent" : "user"),
+        ).toBe(false);
         expect(state.items[0]).toMatchObject({
           kind: role,
           text: "",
@@ -164,4 +168,43 @@ describe("declared message attachments", () => {
     });
     expect(state.items).toHaveLength(2);
   });
+});
+
+it("keeps an explicitly inline command reference between the original user text chunks", () => {
+  const before = "请运行 bash .";
+  const after = ".sh，仅一次。";
+  const inline = {
+    type: "resource_link",
+    uri: "command://hold-timeout",
+    name: "/hold-timeout",
+    _meta: {
+      displayAsPhrase: true,
+      displayText: "/hold-timeout",
+      mentionType: "command",
+      type: "command",
+      commandName: "hold-timeout",
+    },
+  };
+  for (const trusted of [true, false]) {
+    const s = freshThreadState("test", "any", "/work", "original");
+    for (const content of [
+      { type: "text", text: before },
+      trusted ? inline : { ...inline, uri: "file:///hold-timeout" },
+      { type: "text", text: after },
+    ])
+      applyUpdate(s, {
+        sessionUpdate: "user_message_chunk",
+        messageId: "user-1",
+        content,
+      });
+    expect(s.items).toMatchObject([
+      {
+        kind: "user",
+        text: before + (trusted ? "/hold-timeout" : "") + after,
+        attachments: trusted
+          ? []
+          : [{ kind: "resource_link", uri: "file:///hold-timeout" }],
+      },
+    ]);
+  }
 });

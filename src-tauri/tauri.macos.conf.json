@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "pnpm build && node scripts/stage-qoder-history-sdk.mjs"
+  },
+  "bundle": {
+    "resources": {
+      "resources/qoder-history-sdk/": "qoder-history-sdk/"
+    }
+  }
+}

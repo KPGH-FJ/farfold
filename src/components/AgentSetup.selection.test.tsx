@@ -3,7 +3,6 @@ import {
   Children,
   isValidElement,
   type ComponentProps,
-  type ReactElement,
   type ReactNode,
 } from "react";
 const h = vi.hoisted(() => ({
@@ -22,6 +21,7 @@ const h = vi.hoisted(() => ({
   authJob: null as unknown,
   refresh: vi.fn(async () => {}),
   close: vi.fn(),
+  abandonPreparation: vi.fn(async () => {}),
   getCapabilities: vi.fn(),
   listCredentials: vi.fn(),
 }));
@@ -64,6 +64,10 @@ vi.mock("react", async (original) => ({
 vi.mock("react-dom", async (original) => ({
   ...(await original<typeof import("react-dom")>()),
   createPortal: (node: ReactNode) => node,
+}));
+vi.mock("../runtime/connection_hold", async (original) => ({
+  ...(await original<typeof import("../runtime/connection_hold")>()),
+  abandonPreparationConnection: h.abandonPreparation,
 }));
 vi.mock("../runtime/agent_preparation", async (original) => {
   const actual =
@@ -129,40 +133,19 @@ import { ACCESS_STRINGS } from "../runtime/access_strings";
 import { STRINGS } from "../runtime/strings";
 import { AGENT_SETUP_STRINGS as M } from "../runtime/agent_setup_strings";
 import type { Credential, ServiceCapability } from "../runtime/credentials";
-import type { AgentCardModel, AgentsState } from "../runtime/agents";
-const card: AgentCardModel = {
-  id: "selection-owner",
-  name: "Example",
-  description: "",
-  status: "connected",
-  version: null,
-  authMethods: [],
-  discoveredPath: null,
-  registryVersion: null,
-  source: null,
-  installable: false,
-  registerable: false,
-  custom: true,
-  handshake: null,
-};
+import type { AgentsState } from "../runtime/agents";
+import {
+  collectAgentSetupSelectionNodes,
+  selectionCard as card,
+  type AgentSetupSelectionElement as Element,
+} from "./AgentSetup.selection.test-support";
 let progress: AgentSetupProgress;
 const changed = vi.fn((next: AgentSetupProgress) => {
   progress = next;
 });
-type Element = ReactElement<Record<string, unknown>>;
 function render(active = true, draftReview = false) {
   h.cursor = 0;
-  const nodes: Element[] = [];
-  const visit = (node: ReactNode) =>
-    Children.forEach(node, (child) => {
-      if (!isValidElement<Record<string, unknown>>(child)) return;
-      nodes.push(child);
-      visit(child.props.children as ReactNode);
-      const connection = child.props.connection as
-        { apiContent?: ReactNode } | undefined;
-      if (connection) visit(connection.apiContent);
-    });
-  visit(
+  const nodes = collectAgentSetupSelectionNodes(
     AgentSetup({
       card,
       agents: {
@@ -244,6 +227,7 @@ beforeEach(() => {
   h.authJob = null;
   h.refresh.mockClear();
   h.close.mockClear();
+  h.abandonPreparation.mockClear();
   h.getCapabilities.mockReset().mockResolvedValue({
     apiTypes: [],
     validatedApiTypes: [],
@@ -1448,6 +1432,12 @@ it.each(["keep", "discard"])(
       ] as () => void
     )();
     expect(h.close).toHaveBeenCalledOnce();
+    if (decision === "discard") {
+      expect(h.abandonPreparation).toHaveBeenCalledExactlyOnceWith(
+        card.id,
+        expect.any(String),
+      );
+    } else expect(h.abandonPreparation).not.toHaveBeenCalled();
     expect(progress.selection?.config).toEqual({
       model: decision === "keep" ? "C" : "A",
     });

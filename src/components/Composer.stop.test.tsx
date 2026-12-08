@@ -44,6 +44,7 @@ import { DraftSaveError } from "../runtime/draft_storage";
 import { COMPOSER_CONTROLS as C } from "../runtime/composer_strings";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
 import { STRINGS } from "../runtime/strings";
+import { STOPPED_WORK_CLOSE } from "../runtime/stopped_work_close";
 import { emitOpeningHeader } from "../runtime/session_open_test_fixture";
 
 function renderComposer(props: ComponentProps<typeof Composer>) {
@@ -81,6 +82,33 @@ afterEach(() => {
   vi.useRealTimers();
   h.invoke.mockReset().mockResolvedValue(null);
   h.workEnabled = true;
+});
+
+it("disables Continue while a conversation copy owns the same paused thread", () => {
+  const key = "queue-continue-during-copy";
+  const thread = threads.markOpenFailed(key, "a", "/work", key, "fixture");
+  thread.openError = null;
+  thread.queued = [[{ type: "text", text: "Paused input" }]];
+  thread.queuePaused = "stopped";
+  thread.forkOperation = {
+    operationId: "copy",
+    connectionId: "connection",
+    parentSessionId: key,
+    status: "pending",
+    sourceReleased: false,
+    indexed: false,
+  };
+  const continueButton = new RegExp(
+    `<button[^>]*>${STRINGS.repair.continueQueue}</button>`,
+  );
+
+  expect(render(thread).html.match(continueButton)?.[0]).toContain(
+    'disabled=""',
+  );
+  thread.forkOperation = undefined;
+  const ready = render(thread).html.match(continueButton)?.[0];
+  expect(ready).toBeDefined();
+  expect(ready).not.toContain('disabled=""');
 });
 
 it.each(["stopped", "work_disabled", "no_result"] as const)(
@@ -144,6 +172,46 @@ it.each(["stopped", "work_disabled", "no_result"] as const)(
     expect(view.button(C.addQueued)).toBeUndefined();
   },
 );
+
+it("distinguishes an available new send from an unresolved past request", () => {
+  const thread = freshThreadState("cold-unknown", "a", "/fixture", "cold");
+  thread.identity = "established";
+  thread.historicalOutcomeUnknown = true;
+  const key = `session:${thread.key}`;
+  composerDrafts.update(key, () => ({ text: "New draft", attachments: [] }));
+  try {
+    const ready = render(thread);
+    expect(ready.button(STRINGS.composer.sendTitle)?.props.disabled).toBe(
+      false,
+    );
+    expect(ready.html).toContain(C.newSendAfterHistoricalUnknown);
+
+    thread.connectionOutcomeUnknown = true;
+    const blocked = render(thread);
+    expect(blocked.button(STRINGS.composer.sendTitle)?.props.disabled).toBe(
+      true,
+    );
+    expect(blocked.html).not.toContain(C.newSendAfterHistoricalUnknown);
+
+    const waiting = [
+      { type: "text" as const, text: "Previously queued input" },
+    ];
+    thread.connectionOutcomeUnknown = false;
+    thread.queued = [waiting];
+    thread.queuePaused = "stopped";
+    const queued = render(thread);
+    expect(queued.button(C.addQueued)).toBeDefined();
+    expect(queued.html).not.toContain(C.newSendAfterHistoricalUnknown);
+    expect(thread.historicalOutcomeUnknown).toBe(true);
+    expect(thread.queued).toEqual([waiting]);
+    expect(composerDrafts.read(key).text).toBe("New draft");
+    expect(
+      h.invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+    ).toEqual([]);
+  } finally {
+    composerDrafts.clear(key);
+  }
+});
 
 it.each(["queued", "running", "permission"] as const)(
   "preserves the pause and queue label while %s still blocks new input",
@@ -396,6 +464,12 @@ it("keeps a held submission in the draft when the reconnect button installs a re
         service: null,
       };
       emitOpeningHeader(wire, result);
+      wire.channel.onmessage({
+        update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "Owned original request" },
+        },
+      });
       wire.channel.onmessage({
         update: {
           sessionUpdate: "agent_message_chunk",
@@ -1195,6 +1269,47 @@ it("moves unknown stop recovery out of the scrollable transcript and into the co
     true,
   );
 });
+
+it.each([false, true])(
+  "offers the exact failed connection check near the composer without repeat stop (%s)",
+  (stopUnconfirmed) => {
+    const thread = freshThreadState("a:/p:failed", "a", "/p", "failed");
+    thread.identity = "established";
+    thread.connectionId = "failed-connection";
+    applyTurnEnd(thread, {
+      error: "AUTH_REQUIRED",
+      failedWorkCloseAvailable: true,
+    });
+    thread.connectionOutcomeUnknown = true;
+    thread.stopUnconfirmed = stopUnconfirmed;
+    thread.queuePaused = "uncertain";
+
+    const { button } = render(thread);
+    expect(button(STRINGS.composer.stopTitle)).toBeUndefined();
+    expect(button(STRINGS.repair.retryStop)).toBeUndefined();
+    expect(button(C.addQueued)?.props.disabled).toBe(true);
+
+    const html = renderToStaticMarkup(
+      <ThreadView
+        thread={thread}
+        active
+        agents={[]}
+        onGoSettings={() => {}}
+        onOpened={() => {}}
+      />,
+    );
+    expect(html.split(STOPPED_WORK_CLOSE.check)).toHaveLength(2);
+    expect(html.indexOf(STOPPED_WORK_CLOSE.check)).toBeGreaterThan(
+      html.indexOf('class="composer-wrap"'),
+    );
+    expect(html).not.toContain(`>${STOPPED_WORK_CLOSE.confirm}</button>`);
+    expect(
+      h.invoke.mock.calls.filter(
+        ([command]) => command !== "host_performance_origin",
+      ),
+    ).toEqual([]);
+  },
+);
 
 it("keeps stop available while work or permission settings pause sending and preserves the queue on confirmation", async () => {
   vi.useFakeTimers();

@@ -45,9 +45,13 @@ import {
 function effects() {
   for (const effect of h.effects.splice(0)) effect();
 }
-function render(cwd: string | null, commitEffects = true) {
+function render(
+  cwd: string | null,
+  commitEffects = true,
+  openedConnectionId?: string,
+) {
   h.cursor = 0;
-  const value = useWorkPolicy(cwd);
+  const value = useWorkPolicy(cwd, openedConnectionId);
   if (commitEffects) effects();
   return value;
 }
@@ -321,4 +325,60 @@ it("invalidates a previous read synchronously on retry and ignores a captured re
   previous.retry();
   unavailable(render(null), true);
   expect(h.invoke).toHaveBeenCalledTimes(2);
+});
+
+it("rechecks a failed policy once when the original folder reconnects", async () => {
+  const read = deferred<WorkSnapshot>();
+  h.invoke
+    .mockRejectedValueOnce("AGENT_WORK_DIRECTORY_UNAVAILABLE")
+    .mockReturnValueOnce(read.promise);
+  render("/restored");
+  await settle();
+  expect(render("/restored").error).toContain("工作文件夹不存在");
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+
+  unavailable(render("/restored", false, "reopened"));
+  effects();
+  unavailable(render("/restored", true, "reopened"));
+  expect(h.invoke.mock.calls).toEqual([
+    ["agent_work_get", { cwd: "/restored" }],
+    ["agent_work_get", { cwd: "/restored" }],
+  ]);
+  read.resolve({ cwd: "/restored", enabled: { a: true } });
+  await settle();
+  expect(render("/restored", true, "reopened").enabled("a")).toBe(true);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+});
+
+it("ignores the pending old read and retains the restored folder's actual denied policy", async () => {
+  const before = deferred<WorkSnapshot>();
+  const after = deferred<WorkSnapshot>();
+  h.invoke
+    .mockReturnValueOnce(before.promise)
+    .mockReturnValueOnce(after.promise);
+  render("/same-folder");
+  unavailable(render("/same-folder", false, "reopened"));
+  before.resolve({ cwd: "/same-folder", enabled: { a: true } });
+  await settle();
+  expect(h.updateWork).not.toHaveBeenCalled();
+  effects();
+  after.resolve({ cwd: "/same-folder", enabled: { a: false } });
+  await settle();
+  const recovered = render("/same-folder", true, "reopened");
+  expect(recovered.ready).toBe(true);
+  expect(recovered.enabled("a")).toBe(false);
+  expect(h.updateWork.mock.calls).toEqual([
+    ["/same-folder", { a: false }, undefined],
+  ]);
+});
+
+it("retains a known policy across a same-folder reconnect", async () => {
+  h.invoke.mockResolvedValue({ cwd: "/known", enabled: { a: false } });
+  render("/known", true, "first");
+  await settle();
+  expect(render("/known").ready).toBe(true);
+  const recovered = render("/known", true, "next");
+  expect(recovered.ready).toBe(true);
+  expect(recovered.enabled("a")).toBe(false);
+  expect(h.invoke).toHaveBeenCalledTimes(1);
 });

@@ -95,6 +95,8 @@ import {
 } from "./FileDeliveryActions";
 import { TEXT_BLOCK_STRINGS as T } from "../runtime/text_block_strings";
 import { FILE_DELIVERY_STRINGS as S } from "../runtime/file_delivery_strings";
+import { FILE_COPY_STRINGS as C } from "../runtime/file_copy_strings";
+import { COPY_DESTINATION_BUSY } from "../runtime/file_copy_types";
 import type { FileArtifact } from "../runtime/artifact_view";
 
 const card: FileArtifact = {
@@ -619,6 +621,17 @@ it("keeps an already submitted copy busy until it settles without claiming cance
   await vi.waitFor(() => expect(button(T.save)?.props.disabled).toBe(false));
   expect(text()).not.toContain(S.copied("/delivery/submitted.md"));
   expect(text()).not.toContain("取消");
+});
+
+it("explains a destination conflict without discarding the verified source", async () => {
+  await checkFile();
+  h.save.mockResolvedValue("/delivery/in-progress.md");
+  h.copy.mockRejectedValueOnce(COPY_DESTINATION_BUSY);
+  click(T.save);
+  await vi.waitFor(() => expect(text()).toContain(C.failures.destinationBusy));
+  expect(text()).not.toContain(C.failures.busy);
+  expect(button(T.save)?.props.disabled).toBe(false);
+  expect(h.inspect).toHaveBeenCalledOnce();
 });
 
 it("clears old verification and preview when a submitted copy fails while its page is inactive", async () => {

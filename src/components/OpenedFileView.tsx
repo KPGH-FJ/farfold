@@ -1,4 +1,3 @@
-import { fileBasename } from "../runtime/file_paths";
 import { MAX_IMAGE_BYTES } from "../runtime/image_bytes";
 import type { AttachmentPdfPreviewTarget } from "../runtime/attachment_search_source";
 import { ATTACHMENT_SEARCH_STRINGS } from "../runtime/attachment_search_strings";
@@ -9,7 +8,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -54,10 +52,8 @@ import {
   restoredTextBlock,
   sameReadingFile,
 } from "../runtime/preview_reading_position";
-import { FILE_COPY_STRINGS as C } from "../runtime/file_copy_strings";
-import { copyFailureCode } from "../runtime/file_copy_types";
-import { fileCopyJobs } from "../runtime/file_copy_jobs";
 import { FileCopyJobsStatus } from "./FileCopyJobsStatus";
+import { renderOpenedFileHeader } from "./OpenedFileHeader";
 import { VisualFilePreview } from "./VisualFilePreview";
 import {
   stageVisualReplacement,
@@ -916,7 +912,6 @@ export function OpenedFileView({
     shown.phase === "loading" ||
     Boolean(shown.block && blockStatus?.readInFlight) ||
     blockReadFlight.current?.identity === identity;
-  const name = file?.name || fileBasename(path);
   const markdown = file && /^(md|markdown)$/i.test(extension(file.name));
   const sourceVisible = !markdown || sourceMode === identity;
   const sourceVisibleRef = useRef(sourceVisible);
@@ -1132,181 +1127,60 @@ export function OpenedFileView({
   }, [shown.text]);
   return (
     <section className="file-artifact-view" aria-label={S.title}>
-      <div className="a-head">
-        <span className="a-title artifact-file-name" title={path}>
-          {name}
-        </span>
-        <div className="ac-actions">
-          {onBack && (
-            <button type="button" className="btn btn-text" onClick={onBack}>
-              {S.back}
-            </button>
-          )}
-          {headerActions}
-        </div>
-      </div>
-      <div className="artifact-provenance">
-        <details>
-          <summary>{S.location}</summary>
-          <p style={{ overflowWrap: "anywhere" }}>
-            {file?.resolvedPath ?? path}
-          </p>
-        </details>
-        <div className="ac-actions" style={{ flexWrap: "wrap" }}>
-          {file && (
-            <>
-              {isHtml(file) && (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  disabled={disabled}
-                  onClick={() => void load()}
-                >
-                  {S.openHtml}
-                </button>
-              )}
-              {(supportsTextFilePreview(file.name) ||
-                shown.text !== undefined ||
-                shown.block ||
-                visualFileKind(file.name) ||
-                isOfficePreview(file)) && (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  disabled={
-                    disabled ||
-                    Boolean(officeRefreshing()) ||
-                    officeReadBusy(file, officeStatus)
-                  }
-                  onClick={() =>
-                    void load(
-                      undefined,
-                      Boolean(shown.block) ||
-                        isPresentation(file) ||
-                        (latestReadiness.current?.source === shown.visual &&
-                          Boolean(latestReadiness.current?.location)) ||
-                        (isOfficePreview(file) && officeReady()),
-                    )
-                  }
-                >
-                  {S.refresh}
-                </button>
-              )}
-              {supportsFeedback && (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-text"
-                    disabled={disabled || !canEditFeedback()}
-                    aria-expanded={feedbackOpen}
-                    onClick={() => {
-                      if (canEditFeedback()) setFeedbackOpen(!feedbackOpen);
-                    }}
-                  >
-                    {S.feedback}
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                className="btn btn-text"
-                disabled={disabled}
-                onClick={() =>
-                  void act(async (value) => {
-                    await fileDelivery.open(value);
-                    return S.opened;
-                  })
-                }
-              >
-                {S.open}
-              </button>
-              <button
-                type="button"
-                className="btn btn-text"
-                disabled={disabled}
-                onClick={() =>
-                  void act(async (value) => {
-                    await fileDelivery.reveal(value);
-                    return S.revealed;
-                  })
-                }
-              >
-                {S.reveal}
-              </button>
-              <button
-                type="button"
-                className="btn btn-text"
-                disabled={disabled}
-                onClick={() =>
-                  void act(async (value, valid) => {
-                    const destination = await save({
-                      title: T.saveTitle,
-                      defaultPath: value.name,
-                    });
-                    if (!valid() || !destination) return null;
-                    try {
-                      await fileCopyJobs.begin(value, destination);
-                    } catch (error) {
-                      return C.failures[
-                        copyFailureCode(error) ?? "unavailable"
-                      ];
-                    }
-                    return null;
-                  })
-                }
-              >
-                {T.save}
-              </button>
-            </>
-          )}
-          {locationActions && (
-            <>
-              <button
-                type="button"
-                className="btn btn-text"
-                disabled={disabled}
-                onClick={() => void actOnLocation(false)}
-              >
-                {T.openLocation}
-              </button>
-              <button
-                type="button"
-                className="btn btn-text"
-                disabled={disabled}
-                onClick={() => void actOnLocation(true)}
-              >
-                {T.revealLocation}
-              </button>
-            </>
-          )}
-          {(shown.phase === "failed" || shown.phase === "paused") && (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={
-                !active || blockReadFlight.current?.identity === identity
+      {renderOpenedFileHeader({
+        path,
+        file,
+        phase: shown.phase,
+        pending: shown.pending,
+        note: previewNote,
+        disabled,
+        onBack,
+        headerActions,
+        openHtml: file && isHtml(file) ? () => void load() : undefined,
+        refresh:
+          file &&
+          (supportsTextFilePreview(file.name) ||
+            shown.text !== undefined ||
+            shown.block ||
+            visualFileKind(file.name) ||
+            isOfficePreview(file))
+            ? {
+                disabled:
+                  disabled ||
+                  Boolean(officeRefreshing()) ||
+                  officeReadBusy(file, officeStatus),
+                onClick: () =>
+                  void load(
+                    undefined,
+                    Boolean(shown.block) ||
+                      isPresentation(file) ||
+                      (latestReadiness.current?.source === shown.visual &&
+                        Boolean(latestReadiness.current?.location)) ||
+                      (isOfficePreview(file) && officeReady()),
+                  ),
               }
-              onClick={() => void load()}
-            >
-              {S.retry}
-            </button>
-          )}
-        </div>
-        {(shown.phase !== "ready" || previewNote || shown.pending) && (
-          <p role="status">
-            {shown.phase === "loading"
-              ? S.loading
-              : shown.pending
-                ? S.pending
-                : shown.phase === "paused"
-                  ? S.paused
-                  : previewNote}
-          </p>
-        )}
-      </div>
-      {locationActions && (
-        <p className="artifact-provenance">{T.locationScope}</p>
-      )}
+            : undefined,
+        feedback:
+          file && supportsFeedback
+            ? {
+                disabled: disabled || !canEditFeedback(),
+                open: feedbackOpen,
+                onClick: () => {
+                  if (canEditFeedback()) setFeedbackOpen(!feedbackOpen);
+                },
+              }
+            : undefined,
+        act,
+        actOnLocation: locationActions ? actOnLocation : undefined,
+        retry:
+          shown.phase === "failed" || shown.phase === "paused"
+            ? {
+                disabled:
+                  !active || blockReadFlight.current?.identity === identity,
+                onClick: () => void load(),
+              }
+            : undefined,
+      })}
       {revisionNotice && (
         <p className="artifact-provenance" role="status">
           {S.revisionNotices[revisionNotice]}

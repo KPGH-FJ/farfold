@@ -20,8 +20,16 @@ for line in sys.stdin:
  m=json.loads(line); method=m.get('method')
  with open(sys.argv[1]+'_methods','a') as trace: trace.write(str(method)+'\n')
  if method=='initialize': reply(m,{{'protocolVersion':1,'agentCapabilities':{capabilities},'authMethods':[{{'id':'login','name':'Fixture login'}}]}})
- elif method=='_kimchi.dev/auth_status': reply(m,{result})
+ elif method=='_kimchi.dev/auth_status':
+  reject=sys.argv[1]+'_reject_next_query'
+  if os.path.exists(reject):
+   with open(reject) as failure: response=failure.read()
+   os.unlink(reject)
+   if response!='no-response':
+    print(json.dumps(dict(jsonrpc='2.0',id=m['id'],error={{'code':int(response),'message':'fixture status error'}})),flush=True)
+  else: reply(m,{result})
  elif method=='authenticate': authenticated=True; reply(m,{{}})
+ elif method=='$/cancel_request': pass
  elif method=='session/new': reply(m,{{'sessionId':'query-'+str(os.getpid()),'configOptions':[]}})
  else: print(json.dumps(dict(jsonrpc='2.0',id=m.get('id'),error={{'code':-32601,'message':'fixture-unknown'}})),flush=True)
 "#)).unwrap();
@@ -93,11 +101,82 @@ async fn same_process_authentication_check_preserves_memory_and_keeps_new_child_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn undeclared_query_never_runs_and_malformed_query_never_becomes_login() {
-    for (declared, malformed) in [(false, false), (true, true)] {
+async fn failed_account_refresh_keeps_the_connection_for_a_read_only_retry() {
+    use crate::acp_client::{account_status::AccountKind, manager::AuthenticationOperation};
+    for failure in ["-32603", "no-response"] {
+        let f = Fixture::new();
+        peer(&f, true, false);
+        f.connect().await;
+        let before = f.manager.live_connection(&f.row.id, &f.cwd).unwrap();
+        until(|| {
+            before
+                .account
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|a| a.kind == AccountKind::MissingCredential)
+        })
+        .await;
+        let pid = before.child_pid.load(std::sync::atomic::Ordering::SeqCst);
+        f.manager
+            .authenticate(
+                &f.row.id,
+                &f.cwd,
+                "login",
+                AuthenticationOperation::new(),
+                Arc::new(|| {}),
+            )
+            .await
+            .unwrap();
+        std::fs::write(f.cwd.join("listed_reject_next_query"), failure).unwrap();
+        let error = f
+            .manager
+            .refresh_authentication(&f.row.id, &f.cwd)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "账号状态尚未确认", "case: {failure}");
+        assert!(before.account.lock().unwrap().is_none());
+        let refreshed = f
+            .manager
+            .refresh_authentication(&f.row.id, &f.cwd)
+            .await
+            .unwrap();
+        assert_eq!(refreshed.connection_id, before.connection_id);
+        assert_eq!(refreshed.account.unwrap().kind, AccountKind::Credential);
+        assert_eq!(
+            before.child_pid.load(std::sync::atomic::Ordering::SeqCst),
+            pid
+        );
+        let methods = std::fs::read_to_string(f.cwd.join("listed_methods")).unwrap();
+        let mut expected = vec![
+            "initialize",
+            "_kimchi.dev/auth_status",
+            "authenticate",
+            "_kimchi.dev/auth_status",
+        ];
+        if failure == "no-response" {
+            expected.push("$/cancel_request");
+        }
+        expected.push("_kimchi.dev/auth_status");
+        assert_eq!(methods.lines().collect::<Vec<_>>(), expected);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undeclared_unsupported_or_malformed_account_queries_never_become_login() {
+    for (declared, malformed, unsupported) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
         let f = Fixture::new();
         peer(&f, declared, malformed);
         f.connect().await;
+        if unsupported {
+            let connection = f.manager.live_connection(&f.row.id, &f.cwd).unwrap();
+            until(|| connection.account.lock().unwrap().is_some()).await;
+            std::fs::write(f.cwd.join("listed_reject_next_query"), "-32601").unwrap();
+        }
         // An explicit refresh is a bounded live read, not authenticate or restart.
         let status = f
             .manager

@@ -18,6 +18,7 @@ pub(crate) const HANGUP: i32 = libc::SIGHUP;
 
 /// Grace between SIGTERM and SIGKILL for leftover processes.
 const TERM_GRACE: Duration = Duration::from_secs(2);
+const PROC_PGRP_ONLY: u32 = 2;
 /// Serialize every `pids.json` read-modify-write.
 static PIDS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -56,17 +57,20 @@ fn pids_path(data_dir: &Path) -> PathBuf {
     data_dir.join("pids.json")
 }
 
-fn read_pids(data_dir: &Path) -> Vec<PidEntry> {
-    std::fs::read_to_string(pids_path(data_dir))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+fn read_pids(data_dir: &Path) -> std::io::Result<Vec<PidEntry>> {
+    match std::fs::read(pids_path(data_dir)) {
+        Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
-fn write_pids(data_dir: &Path, entries: &[PidEntry]) {
-    if let Ok(raw) = serde_json::to_string_pretty(entries) {
-        let _ = std::fs::write(pids_path(data_dir), raw);
-    }
+fn write_pids(data_dir: &Path, entries: &[PidEntry]) -> std::io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(data_dir)?;
+    serde_json::to_writer(file.as_file_mut(), entries)?;
+    file.as_file().sync_all()?;
+    file.persist(pids_path(data_dir))?;
+    Ok(())
 }
 
 /// Register a spawned agent process. Called once per successful connect.
@@ -79,7 +83,7 @@ pub(crate) fn register_pid(
 ) -> Result<PidEntry, String> {
     let identity = process_identity(pid).ok_or("无法确认连接进程的身份")?;
     let _guard = PIDS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = read_pids(data_dir);
+    let mut entries = read_pids(data_dir).map_err(|_| "无法读取已有连接进程记录")?;
     entries.retain(|entry| entry.pid != pid);
     let entry = PidEntry {
         pid,
@@ -91,22 +95,37 @@ pub(crate) fn register_pid(
     };
     entries.push(entry.clone());
     std::fs::create_dir_all(data_dir).map_err(|_| "无法保存连接进程")?;
-    let raw = serde_json::to_vec(&entries).map_err(|_| "无法保存连接进程")?;
-    std::fs::write(pids_path(data_dir), raw).map_err(|_| "无法保存连接进程")?;
+    write_pids(data_dir, &entries).map_err(|_| "无法保存连接进程")?;
     Ok(entry)
 }
 
 /// Remove a process registration (connection dead/disconnected).
 pub(crate) fn unregister_pid(data_dir: &Path, owned: &PidEntry) {
     let _guard = PIDS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let entries: Vec<PidEntry> = read_pids(data_dir)
+    let Ok(entries) = read_pids(data_dir) else {
+        logging::warn(
+            "supervisor",
+            format_args!("retained unreadable process records"),
+        );
+        return;
+    };
+    let entries: Vec<PidEntry> = entries
         .into_iter()
         .filter(|entry| entry.pid != owned.pid || entry.identity != owned.identity)
         .collect();
-    write_pids(data_dir, &entries);
+    if write_pids(data_dir, &entries).is_err() {
+        logging::warn(
+            "supervisor",
+            format_args!("could not update process records"),
+        );
+    }
 }
 
 fn process_identity(pid: u32) -> Option<ProcessIdentity> {
+    process_identity_and_group(pid).map(|(identity, _)| identity)
+}
+
+fn process_identity_and_group(pid: u32) -> Option<(ProcessIdentity, u32)> {
     unsafe {
         let mut info: libc::proc_bsdinfo = std::mem::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
@@ -120,12 +139,15 @@ fn process_identity(pid: u32) -> Option<ProcessIdentity> {
         if written != size {
             return None;
         }
-        Some(ProcessIdentity {
-            started_sec: info.pbi_start_tvsec,
-            started_usec: info.pbi_start_tvusec,
-            executable: pid_exe_path(pid)?,
-            uid: info.pbi_uid,
-        })
+        Some((
+            ProcessIdentity {
+                started_sec: info.pbi_start_tvsec,
+                started_usec: info.pbi_start_tvusec,
+                executable: pid_exe_path(pid)?,
+                uid: info.pbi_uid,
+            },
+            info.pbi_pgid,
+        ))
     }
 }
 
@@ -205,25 +227,124 @@ pub(crate) fn owned_group_alive(pid: u32) -> bool {
     unsafe { libc::kill(-(pid as i32), 0) == 0 || *libc::__error() == libc::EPERM }
 }
 
+/// Observe the exact Child without permitting reuse of its PID.
+pub(crate) fn unreaped_child_status(pid: u32) -> std::io::Result<Option<std::process::ExitStatus>> {
+    use std::os::unix::process::ExitStatusExt;
+
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let observed = unsafe { info.si_pid() };
+    if observed == 0 {
+        return Ok(None);
+    }
+    if observed != pid as libc::pid_t {
+        return Err(std::io::Error::other("unexpected child identity"));
+    }
+    let status = unsafe { info.si_status() };
+    let raw = match info.si_code {
+        libc::CLD_EXITED => status << 8,
+        libc::CLD_KILLED => status,
+        libc::CLD_DUMPED => status | 0x80,
+        _ => return Err(std::io::Error::other("unexpected child wait status")),
+    };
+    Ok(Some(std::process::ExitStatus::from_raw(raw)))
+}
+
+/// Used only while holding the unreaped group leader. A partial or unavailable
+/// observation cannot prove that the leader is the last member.
+pub(crate) fn only_owned_group_leader(pid: u32) -> bool {
+    let mut members = [0 as libc::pid_t; 2];
+    let written = unsafe {
+        libc::proc_listpids(
+            PROC_PGRP_ONLY,
+            pid,
+            members.as_mut_ptr().cast(),
+            std::mem::size_of_val(&members) as libc::c_int,
+        )
+    };
+    written as usize == std::mem::size_of::<libc::pid_t>() && members[0] == pid as libc::pid_t
+}
+
+fn group_members(group: u32) -> Vec<(u32, ProcessIdentity)> {
+    // Query only this group while its recorded leader still anchors it.
+    let capacity = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group, std::ptr::null_mut(), 0) };
+    if capacity <= 0 {
+        return Vec::new();
+    }
+    let slot_size = std::mem::size_of::<libc::pid_t>();
+    let mut pids = vec![0 as libc::pid_t; capacity as usize / slot_size];
+    let buffer_size = std::mem::size_of_val(pids.as_slice()) as libc::c_int;
+    let written = unsafe {
+        libc::proc_listpids(PROC_PGRP_ONLY, group, pids.as_mut_ptr().cast(), buffer_size)
+    };
+    if written <= 0 {
+        return Vec::new();
+    }
+    pids.truncate(written as usize / slot_size);
+    pids.into_iter()
+        .filter(|&pid| pid > 0 && pid as u32 != group)
+        .filter_map(|pid| {
+            let pid = pid as u32;
+            let (identity, pgid) = process_identity_and_group(pid)?;
+            (pgid == group).then_some((pid, identity))
+        })
+        .collect()
+}
+
 /// Recovery signals are authorized by the saved full identity, never a name.
 fn terminate(entry: &PidEntry, group: bool, grace: Duration) {
-    if !identity_matches(entry) {
+    let leader_matches = || {
+        process_identity_and_group(entry.pid).is_some_and(|(identity, pgid)| {
+            entry.identity.as_ref() == Some(&identity) && (!group || pgid == entry.pid)
+        })
+    };
+    if !leader_matches() {
         return;
     }
+    let members = if group {
+        let members = group_members(entry.pid);
+        if !leader_matches() {
+            return;
+        }
+        members
+    } else {
+        Vec::new()
+    };
     signal_target(entry.pid, libc::SIGTERM, group);
     let started = std::time::Instant::now();
+    let member_matches = |pid, expected: &ProcessIdentity| {
+        process_identity_and_group(pid)
+            .is_some_and(|(identity, pgid)| &identity == expected && pgid == entry.pid)
+    };
     let alive = || {
-        if group {
-            owned_group_alive(entry.pid)
-        } else {
-            identity_matches(entry)
-        }
+        leader_matches()
+            || members
+                .iter()
+                .any(|(pid, identity)| member_matches(*pid, identity))
     };
     while alive() && started.elapsed() < grace {
         std::thread::sleep(Duration::from_millis(25));
     }
-    if alive() {
+    if leader_matches() {
         signal_target(entry.pid, libc::SIGKILL, group);
+    } else {
+        // The old numeric group alone cannot authorize another group signal.
+        // Retire only still-identical members observed under the original leader.
+        for (pid, identity) in &members {
+            if member_matches(*pid, identity) {
+                signal_target(*pid, libc::SIGKILL, false);
+            }
+        }
     }
     while alive() && started.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(25));
@@ -242,7 +363,13 @@ fn is_leftover(entry: &PidEntry, own_pid: u32) -> Option<bool> {
 /// Startup sweep only removes dead records. Unverifiable live records remain untouched.
 pub(crate) fn startup_cleanup(data_dir: &Path) {
     let own_pid = std::process::id();
-    let entries = read_pids(data_dir);
+    let Ok(entries) = read_pids(data_dir) else {
+        logging::warn(
+            "supervisor",
+            format_args!("skipped unreadable process records"),
+        );
+        return;
+    };
     for entry in &entries {
         if is_leftover(entry, own_pid) == Some(true) {
             let (_, pgid) = pid_info(entry.pid).unwrap_or((0, 0));
@@ -257,11 +384,24 @@ pub(crate) fn startup_cleanup(data_dir: &Path) {
         }
     }
     // Keep unverifiable live records as evidence; never promote legacy data to authority.
-    let remaining: Vec<_> = entries
+    let dead: Vec<_> = entries
         .into_iter()
-        .filter(|entry| pid_alive(entry.pid) || owned_group_alive(entry.pid))
+        .filter(|entry| !pid_alive(entry.pid) && !owned_group_alive(entry.pid))
         .collect();
-    write_pids(data_dir, &remaining);
+    if dead.is_empty() {
+        return;
+    }
+    let _guard = PIDS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(mut current) = read_pids(data_dir) else {
+        return;
+    };
+    current.retain(|entry| !dead.contains(entry));
+    if write_pids(data_dir, &current).is_err() {
+        logging::warn(
+            "supervisor",
+            format_args!("could not update process records"),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -269,19 +409,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unreadable_records_survive_startup_registration_and_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let entry = register_pid(dir.path(), "fixture", "/tmp", "/unused", pid).unwrap();
+        let path = pids_path(dir.path());
+        let partial = b"[{\"pid\":";
+        std::fs::write(&path, partial).unwrap();
+        startup_cleanup(dir.path());
+        assert_eq!(std::fs::read(&path).unwrap(), partial);
+        assert!(register_pid(dir.path(), "fixture", "/tmp", "/unused", pid).is_err());
+        unregister_pid(dir.path(), &entry);
+        assert_eq!(std::fs::read(path).unwrap(), partial);
+    }
+
+    #[test]
     fn register_and_unregister_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let pid = std::process::id();
         let owned = register_pid(dir.path(), "fixture", "/tmp", "/unused/launcher", pid).unwrap();
         assert!(identity_matches(&owned));
-        assert_eq!(read_pids(dir.path()).len(), 1);
+        assert_eq!(read_pids(dir.path()).unwrap().len(), 1);
         let mut wrong = owned.clone();
         wrong.identity.as_mut().unwrap().started_usec += 1;
         assert!(!identity_matches(&wrong));
         unregister_pid(dir.path(), &wrong);
-        assert_eq!(read_pids(dir.path()).len(), 1);
+        assert_eq!(read_pids(dir.path()).unwrap().len(), 1);
         unregister_pid(dir.path(), &owned);
-        assert!(read_pids(dir.path()).is_empty());
+        assert!(read_pids(dir.path()).unwrap().is_empty());
     }
 
     #[test]
@@ -331,24 +486,78 @@ mod tests {
         let pid = std::process::id();
         let mut stale = register_pid(dir.path(), "fixture", "/tmp", "fixture", pid).unwrap();
         stale.identity.as_mut().unwrap().started_usec += 1;
-        write_pids(dir.path(), &[stale.clone()]);
+        write_pids(dir.path(), std::slice::from_ref(&stale)).unwrap();
         startup_cleanup(dir.path());
         assert!(pid_alive(pid));
-        assert_eq!(read_pids(dir.path()), vec![stale.clone()]);
+        assert_eq!(read_pids(dir.path()).unwrap(), vec![stale.clone()]);
         stale.identity = None;
-        write_pids(dir.path(), &[stale.clone()]);
+        write_pids(dir.path(), std::slice::from_ref(&stale)).unwrap();
         startup_cleanup(dir.path());
-        assert_eq!(read_pids(dir.path()), vec![stale]);
+        assert_eq!(read_pids(dir.path()).unwrap(), vec![stale]);
+    }
+
+    #[test]
+    fn recovery_skips_force_after_group_leader_identity_changes() {
+        use std::os::unix::process::CommandExt;
+
+        struct Fixture(std::process::Child);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut fixture = Fixture(
+            std::process::Command::new("/usr/bin/python3")
+                .args([
+                    "-c",
+                    "import os, signal, sys, time\ndef replace(*_):\n os.execv('/bin/sleep', ['sleep', '60'])\nsignal.signal(signal.SIGTERM, replace)\nopen(sys.argv[1], 'w').close()\ntime.sleep(60)",
+                ])
+                .arg(&ready)
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !ready.exists() {
+            assert!(std::time::Instant::now() < deadline, "fixture not ready");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pid = fixture.0.id();
+        let entry = register_pid(dir.path(), "fixture", "/tmp", "/usr/bin/python3", pid).unwrap();
+
+        terminate(&entry, true, Duration::from_millis(500));
+
+        assert!(
+            fixture.0.try_wait().unwrap().is_none(),
+            "forced cleanup terminated a process after its saved identity changed"
+        );
+        assert_eq!(pid_info(pid).map(|(_, pgid)| pgid), Some(pid));
+        assert_eq!(pid_exe_path(pid).as_deref(), Some(Path::new("/bin/sleep")));
+        assert!(!identity_matches(&entry));
     }
 
     #[test]
     fn recovery_reaps_descendant_after_leader_exits_on_term() {
-        use std::os::unix::process::CommandExt;
-        struct Group(std::process::Child);
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        struct Group {
+            leader: std::process::Child,
+            member: Option<(u32, ProcessIdentity)>,
+        }
         impl Drop for Group {
             fn drop(&mut self) {
-                signal_owned_group(self.0.id(), libc::SIGKILL);
-                let _ = self.0.wait();
+                if let Some((pid, identity)) = &self.member
+                    && process_identity(*pid).as_ref() == Some(identity)
+                {
+                    signal_target(*pid, libc::SIGKILL, false);
+                }
+                if matches!(self.leader.try_wait(), Ok(None)) {
+                    signal_owned_group(self.leader.id(), libc::SIGKILL);
+                }
+                let _ = self.leader.wait();
             }
         }
         let dir = tempfile::tempdir().unwrap();
@@ -356,11 +565,14 @@ mod tests {
         let mut command = std::process::Command::new("/usr/bin/python3");
         command.args(["-c", "import os,sys,time,signal\npid=os.fork()\nif pid==0:\n signal.signal(signal.SIGTERM,signal.SIG_IGN)\n open(sys.argv[1],'w').write(str(os.getpid()))\ntime.sleep(60)"])
             .arg(&child_file).process_group(0);
-        let group = Group(command.spawn().unwrap());
+        let mut group = Group {
+            leader: command.spawn().unwrap(),
+            member: None,
+        };
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        let child: i32 = loop {
+        let child = loop {
             if let Ok(raw) = std::fs::read_to_string(&child_file)
-                && let Ok(pid) = raw.parse::<i32>()
+                && let Ok(pid) = raw.parse::<u32>()
                 && pid > 0
             {
                 break pid;
@@ -371,18 +583,28 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         };
-        let entry = register_pid(
-            dir.path(),
-            "fixture",
-            "/tmp",
-            "/usr/bin/python3",
-            group.0.id(),
-        )
-        .unwrap();
-        terminate(&entry, true, TERM_GRACE);
-        assert_ne!(
-            unsafe { libc::kill(child, 0) },
-            0,
+        let leader = group.leader.id();
+        let (identity, pgid) = process_identity_and_group(child).unwrap();
+        assert_eq!(pgid, leader);
+        group.member = Some((child, identity));
+        let entry =
+            register_pid(dir.path(), "fixture", "/tmp", "/usr/bin/python3", leader).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| terminate(&entry, true, TERM_GRACE));
+            let deadline = std::time::Instant::now() + TERM_GRACE;
+            loop {
+                if let Some(status) = group.leader.try_wait().unwrap() {
+                    assert_eq!(status.signal(), Some(libc::SIGTERM));
+                    assert!(pid_info(leader).is_none(), "leader was reaped");
+                    assert!(pid_alive(child), "original child outlived the leader");
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "leader did not exit");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        assert!(
+            !pid_alive(child),
             "leader exit does not end descendant ownership"
         );
     }

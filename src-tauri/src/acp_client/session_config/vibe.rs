@@ -35,7 +35,7 @@ impl Dialect {
     /// client view only; the original request and notification stay intact.
     /// A malformed or conflicting Vibe declaration uses the existing invalid
     /// full-configuration path, instead of quietly dropping one selector.
-    pub(super) fn options(self, mut options: Value) -> Value {
+    pub(super) fn vibe_options(self, mut options: Value) -> Value {
         if !self.is_vibe_family() {
             return options;
         }

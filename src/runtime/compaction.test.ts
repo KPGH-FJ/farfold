@@ -162,6 +162,16 @@ it.each([
   },
 );
 
+it("does not display completion for IDs that cannot own compaction activity", () => {
+  const s = state();
+  const reports = ["", "with\0nul", "字".repeat(1366)].map((id) =>
+    update(id, "completed"),
+  );
+  for (const report of reports) applyUpdate(s, report);
+  expect(views(s)).toHaveLength(0);
+  expect(s.items.map((item) => item.kind)).toEqual(["raw", "raw", "raw"]);
+});
+
 it("preserves unknown block data but refuses late chunks and contradictory terminal transitions", () => {
   const s = state();
   applyUpdate(s, update("c", "in_progress"));

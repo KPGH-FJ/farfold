@@ -50,6 +50,10 @@ vi.mock("../runtime/work_policy", () => ({
   useWorkPolicy: (cwd: string) => ({ cwd, ready: true, enabled: () => true }),
 }));
 vi.mock("../runtime/connection_hold", () => ({ useConnectionHold: () => {} }));
+vi.mock("../runtime/preparation", async (original) => ({
+  ...(await original<typeof import("../runtime/preparation")>()),
+  getAgentPreparation: async () => ({ dependencies: [], links: [] }),
+}));
 vi.mock("../runtime/setup_storage", () => ({
   useSetupStorage: () => ({}),
   setupStorage: {
@@ -192,6 +196,16 @@ async function prepare() {
   expect(guard.claim(h.live!, operationId)).toBe(true);
   return { guard, operationId, owner: h.live! };
 }
+
+it("uses image compatibility from the current prepared owner only", async () => {
+  h.live!.configOptions[0].imageInputBlocked = "settings_blocked";
+  expect(render().props.imageInputBlocked).toBeNull();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(render().props.imageInputBlocked).toBe("settings_blocked");
+  h.live!.cwd = "/unrelated-folder";
+  expect(render().props.imageInputBlocked).toBeNull();
+});
+
 it("hands the same prepared editor to its saved conversation after a confirmed tool change, without opening or sending again", async () => {
   const { guard, operationId, owner } = await prepare();
   const original = composerDrafts.read("new");

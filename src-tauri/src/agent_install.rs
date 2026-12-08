@@ -18,6 +18,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
+use crate::acp_client::registry_release;
 use crate::agent_catalog::{AgentDef, AgentLaunch, RegistryAgent, def_for};
 use crate::agent_discovery::{
     candidate_dirs, discover_def, probe_version, validate_executable_path,
@@ -508,7 +509,30 @@ pub async fn agent_install(
     let lease = crate::install_job::begin(&agent_id, progress)?;
     tauri::async_runtime::spawn(async move {
         let _guard = lease.job.configuration(&agent_id).await?;
-        release_connections(&app, &agent_id).await?;
+        let review_before_release = registry_release::requires_stable_review(&agent_id);
+        if !review_before_release {
+            release_connections(&app, &agent_id).await?;
+        }
+        let review_app = app.clone();
+        let review_id = agent_id.clone();
+        let review_job = lease.job.clone();
+        let reviewed = tauri::async_runtime::spawn_blocking(move || {
+            let store = review_app.state::<MetaStore>();
+            let catalog = review_app.state::<crate::agent_catalog::AgentCatalog>();
+            review_job.report("prepare", None, None);
+            review_job.check()?;
+            let reviewed =
+                review_installation(&catalog, &store, &review_id, installation_input.as_ref())?;
+            registry_release::verify(&review_id, &reviewed.entry, &reviewed.launch)?;
+            review_job.check()?;
+            Ok::<_, String>(reviewed)
+        })
+        .await
+        .map_err(|_| "安装准备未完成，请重试")??;
+        if review_before_release {
+            lease.job.check()?;
+            release_connections(&app, &agent_id).await?;
+        }
         let prepare_app = app.clone();
         let prepare_job = lease.job.clone();
         let prepared = tauri::async_runtime::spawn_blocking(move || {
@@ -516,12 +540,7 @@ pub async fn agent_install(
                 .path()
                 .app_data_dir()
                 .map_err(|_| "无法读取安装目录")?;
-            let store = prepare_app.state::<MetaStore>();
-            let catalog = prepare_app.state::<crate::agent_catalog::AgentCatalog>();
-            prepare_job.report("prepare", None, None);
             prepare_job.check()?;
-            let reviewed =
-                review_installation(&catalog, &store, &agent_id, installation_input.as_ref())?;
             let node = if matches!(reviewed.launch, AgentLaunch::Npx { .. }) {
                 Some(
                     prepare_app

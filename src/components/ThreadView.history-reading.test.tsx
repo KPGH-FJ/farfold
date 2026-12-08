@@ -191,6 +191,39 @@ it("opens an officially confirmed empty history without sending retained work or
   expect(recovered.configCheck?.status).toBe("blocked");
   expect(recovered.modelDrift).toBe(true);
   expect(view(recovered)).not.toContain("对话读取失败");
+  expect(view(recovered)).not.toContain(STRINGS.repair.historyReplyOnly);
+  harmlessCallsOnly();
+});
+
+it("shows the reply-only history observation separately from the message body", async () => {
+  const state = old("reply-only");
+  const queue = state.queued;
+  h.invoke.mockImplementation(async (command, args) => {
+    if (command !== "session_open") return [];
+    const result = loaded(args);
+    openingHeader(args, result);
+    args.channel.onmessage({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Read reply" },
+      },
+    });
+    boundary(args);
+    return result;
+  });
+
+  const recovered = await open(state);
+  expect(recovered.historyUnavailable).toBeNull();
+  expect(recovered.queued).toBe(queue);
+  expect(recovered.items).toEqual([
+    expect.objectContaining({ kind: "agent", text: "Read reply" }),
+  ]);
+  const html = view(recovered);
+  expect(html).toContain("Read reply");
+  expect(html).toContain(
+    `<div class="auth-note" role="status"><span>${STRINGS.repair.historyReplyOnly}</span>`,
+  );
+  expect(html).toContain(STRINGS.repair.retryHistory);
   harmlessCallsOnly();
 });
 

@@ -14,6 +14,30 @@ import {
   type CompactionActivityState,
 } from "./compaction_activity";
 
+/** The saved conversation index row. */
+export interface IndexRow {
+  id: string;
+  agentId: string;
+  cwd: string;
+  nativeSessionId: string | null;
+  title: string | null;
+  configOptions: unknown | null;
+  pinned: boolean;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** External conversation shape accepted by the sidebar grouping helper. */
+export interface AgentOnlyRow {
+  key: string;
+  agentId: string;
+  cwd: string;
+  nativeSessionId: string;
+  title: string | null;
+  updatedAt: number;
+}
+
 /** Content blocks accepted by `session_prompt`. */
 export type PromptBlock =
   | { type: "text"; text: string }
@@ -73,6 +97,10 @@ export interface ToolCallView extends ReportedDetailsOwner {
   kind: string;
   /** `pending|in_progress|completed|failed`. */
   status: string;
+  /** Exact official outcome evidence from a live stop or history. */
+  historyOutcome?: import("./history_tool_outcomes").HistoryToolOutcome;
+  /** A structured result conflicts with the reported command status. */
+  resultUnconfirmed?: true;
   locations: ToolLocation[];
   content: ToolContent[];
   /** Local observation time; 0 means the start was not observed (e.g. replay). */
@@ -147,6 +175,8 @@ export type ThreadItem = (
       id: string;
       label: string;
       allow: boolean | null;
+      /** Display fallback for a sparse tool update in the same round. */
+      toolTitle?: { toolCallId: string; title: string };
       time: number;
     }
   | {
@@ -181,6 +211,8 @@ export interface ConfigChoice {
   group?: string;
 }
 
+export type ImageInputBlock = "model_text_only" | "settings_blocked";
+
 export interface ConfigOptionView {
   id: string;
   name: string;
@@ -190,6 +222,7 @@ export interface ConfigOptionView {
   type: string;
   currentValue: unknown;
   options: ConfigChoice[];
+  imageInputBlocked?: ImageInputBlock;
 }
 
 export interface PermissionOption {
@@ -266,6 +299,8 @@ export interface ThreadState extends ReportedDetailsOwner {
   connectionId?: string;
   /** Separate local process-end channel only; never copied to a new route. */
   processEndedConnectionId?: string;
+  /** Original event delivery may finish after the process exit notice. */
+  drainingProcessExitConnectionId?: string;
   sessionOperations?: import("./session_fork_types").SessionOperations;
   workspaceAccess?:
     import("./workspace_access_types").WorkspaceAccessCapability | null;
@@ -277,6 +312,8 @@ export interface ThreadState extends ReportedDetailsOwner {
   forkOperation?: import("./session_fork_types").ForkOperation;
   sourceError?: boolean;
   draftGroup?: string;
+  /** Local preview only. An explicit program preference change retired this route. */
+  draftRouteChanged?: true;
   title: string | null;
   items: ThreadItem[];
   running: boolean;
@@ -329,6 +366,8 @@ export interface ThreadState extends ReportedDetailsOwner {
   permissionState: "ready" | "required" | "changing" | "unknown";
   permissionEffect?: import("./permission_effect").PermissionEffect;
   conversationAccess?: import("./conversation_access").ZeroSendAccess;
+  /** Write access confirmed for this official connection. */
+  workspaceWriteVerified?: true;
   usage: import("./session_usage").ReportedUsage | null;
   sessionTokens: import("./session_usage").ReportedTokens | null;
   availableCommands: AvailableCommand[];
@@ -338,21 +377,29 @@ export interface ThreadState extends ReportedDetailsOwner {
   modesSeparate: boolean;
   /** Current value of equivalent thinking declarations on this fresh connection. */
   legacyThoughtModeMirror?: string;
+  /** Exact model whose prior effort option did not affect requests. */
+  legacyReasoningEffortNoopModel?: string;
   /** Restored choices differ from the latest confirmed configuration. */
   /** Derived from the backend config check, including reasoning and unknown values. */
   modelDrift: boolean;
   configCheck: import("./config_check").ConfigCheck | null;
   recordedModel?: string;
   connectionLost: boolean;
+  incompleteOutputConnectionId?: string;
   connectionCloseReason?: import("./connection_close").ConnectionCloseReason;
   /** Unconfirmed execution/admission, independent of the user-owned retry copy.
    * An idle disconnect alone has no unknown result. */
   connectionOutcomeUnknown: boolean;
   /** A saved older request had no confirmed outcome; not current live work. */
   historicalOutcomeUnknown?: boolean;
+  /** The notice came from work saved before the current open. */
+  historicalOutcomeRestored?: boolean;
+  historicalOutcomeNoticeAcknowledged?: boolean;
   /** The Agent restored this existing session, rather than creating a draft. */
   resumed: boolean;
   openError: string | null;
+  /** The accepted history prefix contained readable replies but no readable user messages. */
+  historyReplyOnly?: boolean;
   /** App-owned replay admission failure; never inferred from remote text. */
   historyUnavailable: {
     reason: "empty" | "incomplete" | "unreadable";
@@ -365,8 +412,16 @@ export interface ThreadState extends ReportedDetailsOwner {
   unrecoverable: boolean;
   /** Latest agent-reported title needs to reach the index row once. */
   metaDirty: boolean;
+  /** App-set starting placeholder, scoped to this freshly opened draft. */
+  draftTitlePlaceholder?: string;
   /** In-memory current webpage decision; never serialized as Agent history. */
   browserReadRequestId?: string | null;
+}
+
+export function recordUnconfirmedHistoricalOutcome(state: ThreadState): void {
+  state.historicalOutcomeUnknown = true;
+  state.historicalOutcomeRestored = false;
+  state.historicalOutcomeNoticeAcknowledged = false;
 }
 
 export function hasPendingRequests(
@@ -448,7 +503,8 @@ export function toolActivityState(
   call: ToolCallView,
   stoppedToolCalls = unfinishedStoppedToolCallIds(state),
 ): "active" | "finished" | "unknown" {
-  if (stoppedToolCalls.has(call.toolCallId)) return "unknown";
+  if (call.resultUnconfirmed || stoppedToolCalls.has(call.toolCallId))
+    return "unknown";
   if (call.status === "completed" || call.status === "failed")
     return "finished";
   return !state.connectionLost &&

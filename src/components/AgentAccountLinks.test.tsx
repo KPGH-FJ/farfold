@@ -242,11 +242,12 @@ it("shows documentation links as a small notes entry that does not arm the retur
   (doc.props.onClick as () => void)();
   await opened();
   expect(h.open).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
+  for (const listener of h.blur) listener();
   for (const listener of h.focus) listener();
   expect(onReturn).not.toHaveBeenCalled();
 });
 
-it("runs the return check exactly once after a registration page was opened", async () => {
+it("runs the return check only after leaving and returning to the app", async () => {
   h.links = [
     { label: "Sign up", url: "https://example.com/signup", kind: "account" },
   ];
@@ -256,8 +257,14 @@ it("runs the return check exactly once after a registration page was opened", as
   expect(onReturn).not.toHaveBeenCalled();
   (buttonWith(nodes, G.register)!.props.onClick as () => void)();
   await opened();
+  for (const listener of h.windowFocus) listener({ payload: true });
   for (const listener of h.focus) listener();
+  for (const listener of h.visible) listener();
+  expect(onReturn).not.toHaveBeenCalled();
+
+  for (const listener of h.blur) listener();
   for (const listener of h.focus) listener();
+  for (const listener of h.windowFocus) listener({ payload: true });
   for (const listener of h.visible) listener();
   expect(onReturn).toHaveBeenCalledTimes(1);
 });
@@ -312,6 +319,7 @@ it.each(["method", "view"])(
       onReturn: changed,
     });
     await opened();
+    for (const listener of h.blur) listener();
     for (const listener of h.focus) listener();
     for (const listener of h.windowFocus) listener({ payload: true });
     expect(onReturn).not.toHaveBeenCalled();
@@ -332,6 +340,7 @@ it("an explicitly opened documentation page supersedes the previous registration
   (buttonWith(current, G.docs)!.props.onClick as () => void)();
   await opened();
   expect(h.open).toHaveBeenCalledTimes(2);
+  for (const listener of h.blur) listener();
   for (const listener of h.focus) listener();
   expect(onReturn).not.toHaveBeenCalled();
 });

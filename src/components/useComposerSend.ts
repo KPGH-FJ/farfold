@@ -1,0 +1,170 @@
+import { useEffect, useRef, type RefObject } from "react";
+import { beginComposerPendingSend } from "./composer_pending_send";
+import {
+  attachmentPromptBlocks,
+  prepareDraftAttachments,
+} from "../runtime/draft_attachments";
+import {
+  composerDrafts,
+  draftPersistence,
+  type ComposerDraft,
+} from "../runtime/drafts";
+import { SENDING_STRINGS } from "../runtime/sending_strings";
+import {
+  threads,
+  type PromptBlock,
+  type ThreadState,
+} from "../runtime/sessions";
+import { captureSubmissionStop } from "../runtime/stop_confirmation";
+import type { UiNotice } from "../runtime/ui_error";
+
+export function useComposerSend({
+  input,
+  draftKey,
+  errorContext,
+  thread,
+  busy,
+  canSend,
+  queueEditing,
+  embedContext,
+  sendRequest,
+  acceptSendRequest,
+  isCurrentDraft,
+  isCurrentSelection,
+  onBegin,
+  onSend,
+  onSettled,
+  setSendError,
+  setSendFailure,
+}: {
+  input: ComposerDraft;
+  draftKey: string;
+  errorContext: string;
+  thread: ThreadState | null;
+  busy: RefObject<boolean>;
+  canSend: boolean;
+  queueEditing: boolean;
+  embedContext: boolean;
+  sendRequest?: number;
+  acceptSendRequest: boolean;
+  isCurrentDraft: () => boolean;
+  isCurrentSelection: () => boolean;
+  onBegin: () => void;
+  onSend?: (
+    blocks: PromptBlock[],
+    submitted: ComposerDraft,
+  ) => void | boolean | Promise<void | boolean>;
+  onSettled: () => void;
+  setSendError: (notice: UiNotice | null) => void;
+  setSendFailure: (error: unknown) => void;
+}) {
+  const send = async () => {
+    if (!canSend || busy.current) return;
+    busy.current = true;
+    setSendError(null);
+    onBegin();
+    let submitted = input;
+    const generation = composerDrafts.generation(draftKey);
+    const submissionStopped = captureSubmissionStop(thread);
+    const interactionInterrupted =
+      draftPersistence.captureInteractionInterruption();
+    const submissionInterrupted = () =>
+      submissionStopped() ||
+      interactionInterrupted() ||
+      Boolean(
+        !onSend &&
+        thread &&
+        (thread.connectionLost || threads.thread(thread.key) !== thread),
+      );
+    const reportUnsent = () => {
+      if (
+        !submissionStopped() &&
+        isCurrentDraft() &&
+        isCurrentSelection() &&
+        composerDrafts.generation(draftKey) === generation
+      )
+        setSendError({ message: SENDING_STRINGS.inputChanged });
+    };
+    let releasePending = () => false;
+    try {
+      await draftPersistence.flush();
+      if (submissionInterrupted()) {
+        reportUnsent();
+        return;
+      }
+      const prepared = await prepareDraftAttachments(
+        submitted.attachments,
+        embedContext,
+      );
+      const payload = attachmentPromptBlocks(
+        input.text,
+        prepared,
+        embedContext,
+      );
+      if (
+        composerDrafts.read(draftKey) !== submitted ||
+        submissionInterrupted()
+      ) {
+        reportUnsent();
+        return;
+      }
+      if (!queueEditing) releasePending = beginComposerPendingSend(draftKey);
+      submitted = composerDrafts.read(draftKey);
+      await draftPersistence.flush();
+      if (
+        (!queueEditing && composerDrafts.read(draftKey) !== submitted) ||
+        submissionInterrupted()
+      ) {
+        const released = releasePending();
+        if (queueEditing || released) {
+          reportUnsent();
+          await draftPersistence.flush();
+        }
+        return;
+      }
+      let sent: void | boolean = true;
+      if (onSend) {
+        sent = await onSend(payload, submitted);
+      } else if (thread) {
+        await threads.send(thread.key, payload, {
+          key: draftKey,
+          value: submitted,
+        });
+      }
+      if (sent !== false) composerDrafts.clearIfUnchanged(draftKey, submitted);
+      const released = releasePending();
+      if (sent !== false || released) await draftPersistence.flush();
+      onSettled();
+    } catch (error) {
+      releasePending();
+      if (isCurrentDraft() && isCurrentSelection()) setSendFailure(error);
+    } finally {
+      if (isCurrentDraft()) busy.current = false;
+    }
+  };
+  const handledRequest = useRef({ sendRequest, draftKey, errorContext });
+  useEffect(() => {
+    const previous = handledRequest.current;
+    handledRequest.current = { sendRequest, draftKey, errorContext };
+    if (
+      sendRequest === undefined ||
+      sendRequest === previous.sendRequest ||
+      draftKey !== previous.draftKey ||
+      errorContext !== previous.errorContext ||
+      !acceptSendRequest
+    )
+      return;
+    if (canSend) {
+      void send();
+    } else if (
+      (input.text.trim() || input.attachments.length) &&
+      !busy.current &&
+      !input.sendPending &&
+      !input.pendingConversation &&
+      !thread?.submitting
+    ) {
+      setSendError({ message: SENDING_STRINGS.inputChanged });
+    }
+  }, [sendRequest, draftKey, errorContext, acceptSendRequest, canSend]);
+  return send;
+}

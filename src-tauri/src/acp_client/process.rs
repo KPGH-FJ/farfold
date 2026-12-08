@@ -140,12 +140,15 @@ pub(crate) struct ProcessControl {
     pub(crate) identity: Arc<OnceLock<super::browser_process::Identity>>,
     started: Arc<AtomicBool>,
     start_failed: Arc<AtomicBool>,
+    stdout_incomplete: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
     done: watch::Sender<Option<Result<(), String>>>,
     prompt_escrow: PromptEscrow,
     diagnostics: Arc<Diagnostics>,
     pub(crate) mcp_spawn_facts: Arc<OnceLock<McpSpawnFacts>>,
     capture_mcp_facts: Option<super::browser_capability::LaunchKind>,
+    #[cfg(target_os = "macos")]
+    restrict_inherited_connections: bool,
 }
 impl ProcessControl {
     pub fn new(diagnostics: Arc<Diagnostics>) -> Self {
@@ -153,10 +156,13 @@ impl ProcessControl {
             diagnostics,
             mcp_spawn_facts: Arc::new(OnceLock::new()),
             capture_mcp_facts: None,
+            #[cfg(target_os = "macos")]
+            restrict_inherited_connections: false,
             pid: Arc::new(AtomicU32::new(0)),
             identity: Arc::new(OnceLock::new()),
             started: Arc::new(AtomicBool::new(false)),
             start_failed: Arc::new(AtomicBool::new(false)),
+            stdout_incomplete: Arc::new(AtomicBool::new(false)),
             stop: watch::channel(false).0,
             done: watch::channel(None).0,
             prompt_escrow: PromptEscrow::default(),
@@ -183,12 +189,23 @@ impl ProcessControl {
     pub(super) fn prompt_escrow(&self) -> PromptEscrow {
         self.prompt_escrow.clone()
     }
+    #[cfg(target_os = "macos")]
+    pub(super) fn restrict_inherited_connections(mut self, restrict: bool) -> Self {
+        self.restrict_inherited_connections = restrict;
+        self
+    }
     fn complete_process(&self, reaped: ReapedProcess, outcome: Result<(), String>) {
         self.prompt_escrow.process_reaped(reaped);
         self.done.send_replace(Some(outcome));
     }
     pub fn stop(&self) {
         self.stop.send_replace(true);
+    }
+    pub(super) fn mark_stdout_incomplete(&self) {
+        self.stdout_incomplete.store(true, Ordering::SeqCst);
+    }
+    pub(super) fn stdout_incomplete(&self) -> bool {
+        self.stdout_incomplete.load(Ordering::SeqCst)
     }
     pub fn start_failed(&self) -> bool {
         self.start_failed.load(Ordering::SeqCst)
@@ -227,25 +244,93 @@ fn observe_exit(
     (status, unexpected)
 }
 
-struct KillOnDrop {
+struct OwnedProcess {
+    child: async_process::Child,
     _group: crate::process_platform::OwnedGroup,
     pid: u32,
     drain_stop: Arc<AtomicBool>,
     armed: bool,
     diagnostics: Arc<Diagnostics>,
 }
-impl Drop for KillOnDrop {
+impl OwnedProcess {
+    fn signal(&self, signal: i32) {
+        if !self.armed {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if supervisor::unreaped_child_status(self.pid).is_err() {
+            return;
+        }
+        supervisor::signal_owned_group(self.pid, signal);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn try_status(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        supervisor::unreaped_child_status(self.pid)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn try_status(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_status()
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn status(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        // async-process's status() reaps the leader. Retain it until the group
+        // has finished, checking less frequently while the connection is idle.
+        loop {
+            if let Some(status) = self.try_status()? {
+                return Ok(status);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    async fn status(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.child.status().await
+    }
+
+    #[cfg(target_os = "macos")]
+    fn reap_group(
+        &mut self,
+        exit: &Option<std::io::Result<std::process::ExitStatus>>,
+    ) -> Option<ReapedProcess> {
+        if self.armed {
+            if !exit.as_ref().is_some_and(Result::is_ok)
+                || !supervisor::only_owned_group_leader(self.pid)
+            {
+                return None;
+            }
+            // Once the leader is alone, no further group signal is necessary.
+            // Keep retrying the Child wait if its receipt is not available yet.
+            self.armed = false;
+        }
+        process_completion(&self.child.try_status().transpose(), false)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn reap_group(
+        &mut self,
+        exit: &Option<std::io::Result<std::process::ExitStatus>>,
+    ) -> Option<ReapedProcess> {
+        process_completion(exit, supervisor::owned_group_alive(self.pid))
+    }
+}
+
+impl Drop for OwnedProcess {
     fn drop(&mut self) {
         self.drain_stop.store(true, Ordering::SeqCst);
         if self.armed {
             self.diagnostics.signal_requested(true, false);
-            supervisor::signal_owned_group(self.pid, supervisor::KILL);
+            self.signal(supervisor::KILL);
         }
     }
 }
 
 pub(crate) struct ProcessTransport {
     pub agent: AcpAgent,
+    pub private_startup: Option<super::copilot_sdk::launch::PrivateInput>,
     pub control: ProcessControl,
     pub life: Arc<ConnectionLife>,
     pub data_dir: PathBuf,
@@ -276,12 +361,21 @@ fn spawn_process_in(
     agent: &AcpAgent,
     cwd: &Path,
     control: &ProcessControl,
+    has_private_startup: bool,
 ) -> Result<SpawnedProcess, agent_client_protocol::Error> {
     // Mirror the locked SDK's process construction, adding only this connection's
     // actual cwd. The SDK config has no cwd setter; ByteStreams and the existing
     // exact Child owner below still handle the protocol and process lifetime.
     let config = agent.config();
     let mut command = std::process::Command::new(config.command());
+    if has_private_startup {
+        super::copilot_sdk::launch::strip_inherited_environment(&mut command);
+    }
+    #[cfg(target_os = "macos")]
+    if control.restrict_inherited_connections {
+        super::official_preflight::offline::prevent_inherited_connections(&mut command)
+            .map_err(|_| agent_client_protocol::Error::internal_error())?;
+    }
     command
         .args(config.arguments())
         .envs(config.environment())
@@ -365,13 +459,18 @@ impl ConnectTo<Client> for ProcessTransport {
         self,
         client: impl ConnectTo<Agent>,
     ) -> Result<(), agent_client_protocol::Error> {
-        let (stdin, stdout, stderr, mut child, group) =
-            spawn_process_in(&self.agent, Path::new(&self.cwd), &self.control)?;
-        let (stdin, stdout, mut stderr) =
+        let (stdin, stdout, stderr, child, group) = spawn_process_in(
+            &self.agent,
+            Path::new(&self.cwd),
+            &self.control,
+            self.private_startup.is_some(),
+        )?;
+        let (mut stdin, stdout, mut stderr) =
             io::observe(stdin, stdout, stderr, self.diagnostics.clone());
         let pid = child.id();
         let drain_stop = Arc::new(AtomicBool::new(false));
-        let mut guard = KillOnDrop {
+        let mut guard = OwnedProcess {
+            child,
             _group: group,
             pid,
             drain_stop: drain_stop.clone(),
@@ -389,7 +488,7 @@ impl ConnectTo<Client> for ProcessTransport {
         let stderr_records = diagnostics.clone();
         // Async process pipes own any blocking Windows IO internally. The
         // observer checks stop independently; stderr content is never retained.
-        let drain = super::manager::runtime().spawn(async move {
+        let mut drain = super::manager::runtime().spawn(async move {
             use futures_lite::AsyncReadExt;
             let mut buffer = [0u8; 8192];
             while !drain_stop.load(Ordering::SeqCst) {
@@ -412,9 +511,9 @@ impl ConnectTo<Client> for ProcessTransport {
         let retirement_observer = self.life.retirement_observer.clone();
         super::manager::runtime().spawn(async move {
             #[cfg(all(test, windows))]
-            let observe_retirement = |point, original_child_pid, exit: &Option<std::io::Result<std::process::ExitStatus>>| {
+            let observe_retirement = |group: &crate::process_platform::OwnedGroup, point, original_child_pid, exit: &Option<std::io::Result<std::process::ExitStatus>>| {
                 if let Some(observer) = retirement_observer.get() {
-                    observer(guard._group.acp_retirement_observation_for_test(point, original_child_pid, exit));
+                    observer(group.acp_retirement_observation_for_test(point, original_child_pid, exit));
                 }
             };
             let registration_dir = data_dir.clone();
@@ -426,7 +525,7 @@ impl ConnectTo<Client> for ProcessTransport {
             let registration = if *stop.borrow() || *connection_stop.borrow() { None } else {
                 tokio::select! {
                     result = &mut registration_task => Some(result.map_err(|_| "无法保存连接进程".to_string()).and_then(|result| result)),
-                    value = child.status() => {
+                    value = guard.status() => {
                         let (status, unexpected) = observe_exit(value, &stop, &connection_stop);
                         exit = Some(status); unexpected_exit = unexpected; None
                     },
@@ -441,7 +540,7 @@ impl ConnectTo<Client> for ProcessTransport {
             });
             if registered_ok && !*stop.borrow() && !*connection_stop.borrow() {
                 tokio::select! {
-                    value = child.status() => {
+                    value = guard.status() => {
                         let (status, unexpected) = observe_exit(value, &stop, &connection_stop);
                         exit = Some(status); unexpected_exit = unexpected;
                     }
@@ -452,32 +551,31 @@ impl ConnectTo<Client> for ProcessTransport {
             if let Some(status) = &exit { owner_diagnostics.exit(status); }
             owner_diagnostics.phase(Phase::Cleanup);
             #[cfg(all(test, windows))]
-            observe_retirement("beforeInitialTermination", child.id(), &exit);
+            observe_retirement(&guard._group, "beforeInitialTermination", guard.child.id(), &exit);
             owner_diagnostics.signal_requested(false, exit.as_ref().is_some_and(Result::is_ok));
-            supervisor::signal_owned_group(pid, supervisor::TERM);
-            guard.drain_stop.store(true, Ordering::SeqCst);
-            // The drain performs only poll/read and bounded try_send. It owns
-            // stderr until this bounded join; diagnostic writes are independent.
-            let draining = drain;
+            guard.signal(supervisor::TERM);
+            // Keep draining stderr as the owned process shuts down. Closing
+            // the reader here can discard its final output or interrupt its
+            // own graceful exit with a broken pipe.
             let started = tokio::time::Instant::now();
             let mut killed = false;
             let reaped = loop {
                 if !exit.as_ref().is_some_and(Result::is_ok) {
                     let previous_error = exit.as_ref().is_some_and(Result::is_err);
-                    exit = child.try_status().transpose();
+                    exit = guard.try_status().transpose();
                     if let Some(status) = &exit
                         && (!previous_error || status.is_ok())
                     { owner_diagnostics.exit(status); }
                 }
-                if let Some(reaped) = process_completion(&exit, supervisor::owned_group_alive(pid)) {
+                if let Some(reaped) = guard.reap_group(&exit) {
                     owner_diagnostics.group_ended();
                     break reaped;
                 }
                 if !killed && started.elapsed() >= Duration::from_secs(2) {
                     #[cfg(all(test, windows))]
-                    observe_retirement("beforeEscalation", child.id(), &exit);
+                    observe_retirement(&guard._group, "beforeEscalation", guard.child.id(), &exit);
                     owner_diagnostics.signal_requested(true, false);
-                    supervisor::signal_owned_group(pid, supervisor::KILL);
+                    guard.signal(supervisor::KILL);
                     killed = true;
                 }
                 // The caller stops waiting after five seconds, while this exact
@@ -492,9 +590,17 @@ impl ConnectTo<Client> for ProcessTransport {
                 .await;
             };
             #[cfg(all(test, windows))]
-            observe_retirement("actualOwnerCompletion", child.id(), &exit);
+            observe_retirement(&guard._group, "actualOwnerCompletion", guard.child.id(), &exit);
             guard.armed = false;
-            let _ = tokio::time::timeout(Duration::from_millis(100), draining).await;
+            if tokio::time::timeout(Duration::from_millis(100), &mut drain)
+                .await
+                .is_err()
+            {
+                // An unowned writer can hold a pipe open past the owned
+                // group's exit. Retire our read task without claiming EOF.
+                drain.abort();
+                let _ = drain.await;
+            }
             let outcome = if unexpected_exit
                 && !exit
                     .as_ref()
@@ -521,6 +627,23 @@ impl ConnectTo<Client> for ProcessTransport {
             .await
             .map_err(|_| agent_client_protocol::util::internal_error("无法确认连接进程"))?
             .map_err(agent_client_protocol::util::internal_error)?;
+        if let Some(startup) = self.private_startup {
+            let mut stopping = process.stop.subscribe();
+            let mut closing = self.life.stop_receiver();
+            let error = || agent_client_protocol::util::internal_error("无法交付所选 API 配置");
+            if *stopping.borrow() || *closing.borrow() {
+                return Err(error());
+            }
+            tokio::select! {
+                biased;
+                _ = stopping.changed() => return Err(error()),
+                _ = closing.changed() => return Err(error()),
+                result = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    startup.deliver(stdin.private_startup_input()),
+                ) => result.map_err(|_| error())?.map_err(agent_client_protocol::util::internal_error)?,
+            }
+        }
         super::process_bridge::run(
             stdin,
             stdout,
@@ -545,3 +668,7 @@ mod startup_tests;
 #[cfg(all(test, unix))]
 #[path = "process_io_tests.rs"]
 mod io_tests;
+
+#[cfg(all(test, unix))]
+#[path = "process_tail_tests.rs"]
+mod tail_tests;

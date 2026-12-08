@@ -50,6 +50,7 @@ export class OpeningInquiryOwner {
     cwd: string,
     private publish: () => void,
     private permissionPolicy: "ask" | "cancel" = "ask",
+    private elicitationPolicy?: "cancel",
   ) {
     this.view = {
       id: crypto.randomUUID(),
@@ -161,7 +162,7 @@ export class OpeningInquiryOwner {
     if (event.kind === "elicitation") {
       const item = readElicitation(event);
       if (!item) return false;
-      if (!this.current()) {
+      if (!this.current() || this.elicitationPolicy === "cancel") {
         this.cancelReply(item);
         return true;
       }
@@ -325,6 +326,7 @@ class OpeningInquiries {
       inquiryCurrent?: () => boolean;
       inquirySignal?: AbortSignal;
       inquiryPermissions?: "ask" | "cancel";
+      inquiryElicitation?: "cancel";
     },
   ) {
     const owner = new OpeningInquiryOwner(
@@ -332,6 +334,7 @@ class OpeningInquiries {
       input.cwd,
       this.publish,
       input.inquiryPermissions,
+      input.inquiryElicitation,
     );
     owner.addInterest(input.inquiryCurrent, input.inquirySignal);
     this.owners.set(key, owner);

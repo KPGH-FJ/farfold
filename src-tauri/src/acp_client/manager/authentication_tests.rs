@@ -65,6 +65,9 @@ fn register_connection(
             service: service.map(str::to_string),
         },
         ManagedConnection {
+            sdk_installation_id: None,
+            copilot_sdk_origin: None,
+            single_session_worker: false,
             launch_identity: None,
             connection_id: "fixture-connection".into(),
             account: Default::default(),

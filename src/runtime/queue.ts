@@ -5,7 +5,12 @@ import {
   type ThreadState,
 } from "./session_types";
 import { queuedAttachmentsNeedReview } from "./recovered_attachments";
-import { forgetConfigurationPause } from "./configuration_pause";
+import { ERROR_STRINGS } from "./error_strings";
+import {
+  configurationPauseRevision,
+  forgetConfigurationPause,
+} from "./configuration_pause";
+import { hasUnresolvedAsyncTaskStop } from "./async_tasks";
 import { hasActiveCompaction } from "./compaction_activity";
 import { hasActiveFork } from "./session_fork_activity";
 export type QueuePause =
@@ -31,6 +36,9 @@ export interface PromptAdmission {
     | "config_confirmation_required"
     | "config_record_failed"
     | "service_unavailable"
+    | "image_transport_unsupported"
+    | "image_model_unsupported"
+    | "image_disabled_by_settings"
     | "audio_unknown"
     | "audio_unsupported"
     | "audio_limit"
@@ -45,11 +53,19 @@ export function pauseQueue(s: ThreadState, reason: QueuePause): void {
   forgetConfigurationPause(s);
   s.queuePaused = reason;
 }
-function canAdmit(s: ThreadState): boolean {
+export function historyBlocksContinuation(s: ThreadState): boolean {
+  return Boolean(
+    s.historyReplyOnly ||
+    s.historyUnavailable ||
+    s.openError === ERROR_STRINGS.historyContinuationUnsafe,
+  );
+}
+function canAdmit(s: ThreadState, checkedText = false): boolean {
   return (
     !s.running &&
     !s.submitting &&
     !s.reconnecting &&
+    !historyBlocksContinuation(s) &&
     !s.configuring &&
     !s.configError &&
     !s.stopping &&
@@ -57,22 +73,61 @@ function canAdmit(s: ThreadState): boolean {
     !s.connectionOutcomeUnknown &&
     !hasActiveCompaction(s) &&
     !hasActiveFork(s) &&
+    !hasUnresolvedAsyncTaskStop(s) &&
     !hasPendingRequests(s) &&
     (!s.permissionConfigId || s.permissionState === "ready") &&
     !s.stopUnconfirmed &&
-    !s.conversationAccess &&
+    (checkedText || !s.conversationAccess) &&
     !s.modelDrift &&
     !s.connectionLost &&
     !s.openError &&
     s.workEnabled
   );
 }
-export function canDrain(s: ThreadState): boolean {
+export function canSendConversationText(s: ThreadState): boolean {
   return (
-    canAdmit(s) &&
-    !s.queuePaused &&
-    !s.queued.some(queuedAttachmentsNeedReview) &&
-    s.queued.length > 0
+    s.identity === "established" &&
+    Boolean(
+      s.connectionId &&
+      s.conversationAccess?.receipt &&
+      s.conversationAccess.shortText,
+    ) &&
+    !s.queued.length &&
+    !s.items.length &&
+    !s.historicalOutcomeUnknown &&
+    (!s.queuePaused || s.queuePaused === "unavailable") &&
+    canAdmit(s, true)
+  );
+}
+function canAdmitQueuedInput(s: ThreadState): boolean {
+  return canAdmit(s) && !s.queued.some(queuedAttachmentsNeedReview);
+}
+export function canDrain(s: ThreadState): boolean {
+  return !s.queuePaused && s.queued.length > 0 && canAdmitQueuedInput(s);
+}
+export function canContinueQueue(s: ThreadState): boolean {
+  return Boolean(s.queuePaused) && !s.unrecoverable && canAdmitQueuedInput(s);
+}
+export function captureQueueContinuation(thread: ThreadState) {
+  return {
+    key: thread.key,
+    thread,
+    head: thread.queued.at(0),
+    pause: thread.queuePaused,
+    revision: configurationPauseRevision(thread),
+  };
+}
+export type QueueContinuation = ReturnType<typeof captureQueueContinuation>;
+export function ownsQueueContinuation(
+  s: ThreadState,
+  target: QueueContinuation,
+) {
+  return (
+    s.key === target.key &&
+    s === target.thread &&
+    s.queued[0] === target.head &&
+    s.queuePaused === target.pause &&
+    configurationPauseRevision(s) === target.revision
   );
 }
 /** An explicit new message can release an empty pause; existing input stays paused. */

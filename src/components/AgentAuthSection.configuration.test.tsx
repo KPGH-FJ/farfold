@@ -420,6 +420,59 @@ it("shows a completed protocol login at the controlled account step", async () =
   expect(nodes.some((node) => node.type === AgentConnectionPicker)).toBe(false);
 });
 
+it("keeps cancellation unconfirmed when the original authorization returns late", async () => {
+  const job = authenticationActivity(agentId);
+  const response = deferred<void>();
+  const check = deferred<void>();
+  const cancel = vi.fn(async () => {});
+  const authorize = vi.fn(() => response.promise);
+  job.begin({ agentId, cwd: "/original" }, login, "late-receipt");
+  const run = job.protocol({
+    run: authorize,
+    cancel,
+    reconnect: () => check.promise,
+  });
+  const nodes = await settled();
+  (button(nodes, STRINGS.access.cancel).props.onClick as () => void)();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(job.getSnapshot()).toMatchObject({
+    phase: "cancelling",
+    operationConfirmed: false,
+  });
+  response.resolve();
+  expect((await settled()).map((node) => node.props.children)).toContain(
+    A.loginReturnedAfterCancelChecking,
+  );
+  check.reject(new Error("check failed"));
+  await run;
+  const failed = await settled();
+  const failedLabels = failed.map((node) => node.props.children);
+  expect(failedLabels).toContain(A.loginReturnedAfterCancelCheckFailed);
+  expect(failedLabels).not.toContain(A.loginReturnedAfterCancel);
+  expect(failedLabels).not.toContain(A.loginConfirmedCheckFailed);
+  const retry = button(failed, A.check);
+  expect(retry.props.disabled).toBe(false);
+  (retry.props.onClick as () => void)();
+  (retry.props.onClick as () => void)();
+  expect(h.refresh).toHaveBeenCalledExactlyOnceWith(
+    { agentId, cwd: "/original" },
+    h.changed,
+  );
+  expect(h.recheck).not.toHaveBeenCalled();
+  expect(authorize).toHaveBeenCalledOnce();
+  expect(beginAuthentication).not.toHaveBeenCalled();
+  expect(cancel).toHaveBeenCalledOnce();
+  const labels = (await settled()).map((node) => node.props.children);
+  expect(job.getSnapshot()).toMatchObject({
+    phase: "completed",
+    operationConfirmed: true,
+    checked: true,
+  });
+  expect(labels).toContain(A.loginReturnedAfterCancel);
+  expect(labels).not.toContain(R.confirmed);
+  expect(labels).not.toContain(A.cancelled);
+});
+
 it("retains a confirmed login when the connection check fails and replaces only the check result on retry", async () => {
   const job = authenticationActivity(agentId);
   job.begin({ agentId, cwd: "/original" }, login, "receipt");
@@ -440,6 +493,11 @@ it("retains a confirmed login when the connection check fails and replaces only 
   ).toBe(true);
   await (button(nodes, R.connection).props.onClick as () => Promise<void>)();
   nodes = await settled();
+  expect(h.refresh).toHaveBeenCalledExactlyOnceWith(
+    { agentId, cwd: "/original" },
+    h.changed,
+  );
+  expect(h.recheck).not.toHaveBeenCalled();
   expect(nodes.some((node) => node.props.children === R.confirmed)).toBe(true);
 });
 

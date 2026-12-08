@@ -254,6 +254,17 @@ it.each(["thread", "session", "lost"])(
   },
 );
 
+it("accepts a definitive matching rejection after an earlier method timeout", () => {
+  const { thread, event } = setup();
+  event.tasks[0].stopRequest = "unknown";
+  expect(receiveAsyncTasks(thread, event)).toBe(true);
+  expect(canStopAsyncTask(thread, thread.asyncTasks!.tasks[0])).toBe(false);
+  event.tasks[0].stopRequest = "rejected";
+  expect(receiveAsyncTasks(thread, event)).toBe(true);
+  expect(thread.asyncTasks!.tasks[0].stopRequest).toBe("rejected");
+  expect(canStopAsyncTask(thread, thread.asyncTasks!.tasks[0])).toBe(true);
+});
+
 it("actual channel keeps cancelled reply/queued draft independent from task acknowledgements and terminal events", async () => {
   const { threads } = await import("./sessions");
   vi.mocked(invoke).mockResolvedValue([]);
@@ -311,4 +322,51 @@ it("actual channel keeps cancelled reply/queued draft independent from task ackn
   expect(
     thread.items.filter((i) => i.kind === "settled").map((i) => i.status),
   ).toEqual(["stopped"]);
+});
+
+it.each(["accepted", "rejected"])(
+  "keeps a backend stop timeout ahead of a delayed %s response",
+  async (status) => {
+    vi.useFakeTimers();
+    const { thread, event, task } = setup();
+    let resolve!: (v: unknown) => void;
+    vi.mocked(invoke).mockImplementation(
+      () =>
+        new Promise((r) => {
+          resolve = r;
+        }) as never,
+    );
+    const flight = stopAsyncTask(thread, task, () => thread, vi.fn());
+    await vi.advanceTimersByTimeAsync(30_000);
+    event.tasks[0].stopRequest = "unknown";
+    expect(receiveAsyncTasks(thread, event)).toBe(true);
+    resolve({
+      connectionId: "connection",
+      sessionId: "native",
+      asyncTaskId: "exact-task",
+      status,
+    });
+    await flight;
+    const original = thread.asyncTasks!.tasks[0]!;
+    expect(original.stopRequest).toBe("unknown");
+    expect(original.state).toBe("running");
+    expect(canStopAsyncTask(thread, original)).toBe(false);
+    expect(thread.queuePaused).toBe("stopped");
+
+    event.tasks[0].state = "stopped";
+    expect(receiveAsyncTasks(thread, event)).toBe(true);
+    expect(thread.asyncTasks!.tasks[0]!.state).toBe("stopped");
+    expect(thread.queuePaused).toBe("stopped");
+  },
+);
+
+it("accepts a definitive matching rejection after an earlier method timeout", () => {
+  const { thread, event } = setup();
+  event.tasks[0].stopRequest = "unknown";
+  expect(receiveAsyncTasks(thread, event)).toBe(true);
+  expect(canStopAsyncTask(thread, thread.asyncTasks!.tasks[0])).toBe(false);
+  event.tasks[0].stopRequest = "rejected";
+  expect(receiveAsyncTasks(thread, event)).toBe(true);
+  expect(thread.asyncTasks!.tasks[0].stopRequest).toBe("rejected");
+  expect(canStopAsyncTask(thread, thread.asyncTasks!.tasks[0])).toBe(true);
 });

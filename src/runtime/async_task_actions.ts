@@ -5,6 +5,7 @@ import {
   type StopRequest,
 } from "./async_tasks";
 import type { ThreadState } from "./session_types";
+import { pauseQueue } from "./queue";
 
 export async function stopAsyncTask(
   thread: ThreadState,
@@ -17,28 +18,52 @@ export async function stopAsyncTask(
   const taskId = task.asyncTaskId,
     agentId = thread.agentId,
     cwd = thread.cwd;
-  const owns = () =>
-    current() === thread &&
-    thread.asyncTasks === owner &&
-    !thread.connectionLost &&
-    !thread.reconnecting &&
-    !thread.openError &&
-    thread.connectionId === owner.connectionId &&
-    thread.nativeSessionId === owner.sessionId &&
-    thread.agentId === agentId &&
-    thread.cwd === cwd &&
-    task.asyncTaskId === taskId &&
-    owner.tasks.includes(task);
+  const action: NonNullable<AsyncTask["stopAction"]> = {};
+  const prior = task.stopRequest;
+  const ownedTask = () => {
+    const state = thread.asyncTasks;
+    if (
+      current() !== thread ||
+      thread.connectionLost ||
+      thread.reconnecting ||
+      thread.openError ||
+      thread.connectionId !== owner.connectionId ||
+      thread.nativeSessionId !== owner.sessionId ||
+      thread.agentId !== agentId ||
+      thread.cwd !== cwd ||
+      state?.connectionId !== owner.connectionId ||
+      state.sessionId !== owner.sessionId
+    )
+      return undefined;
+    return state.tasks.find(
+      (candidate) =>
+        candidate.asyncTaskId === taskId && candidate.stopAction === action,
+    );
+  };
+  task.stopAction = action;
   task.stopRequest = "requested";
+  pauseQueue(thread, thread.queuePaused ?? "stopped");
   emit();
-  if (!owns()) {
-    if (task.stopRequest === "requested") task.stopRequest = "idle";
+  if (!ownedTask()) {
+    delete task.stopAction;
+    if (task.stopRequest === "requested") task.stopRequest = prior;
     return;
   }
+  const complete = (status: StopRequest) => {
+    const currentTask = ownedTask();
+    if (!currentTask) return;
+    delete currentTask.stopAction;
+    // Once the task owner reports uncertainty, only subsequent snapshots can
+    // resolve it. An older request reply can arrive over a separate channel.
+    if (currentTask.stopRequest !== "accepted" && !action.ownerReportedUnknown)
+      currentTask.stopRequest = status;
+    emit();
+  };
   // An observation bound, never proof that the remote command ended.
   const timer = setTimeout(() => {
-    if (owns() && task.stopRequest === "requested") {
-      task.stopRequest = "unknown";
+    const currentTask = ownedTask();
+    if (currentTask?.stopRequest === "requested") {
+      currentTask.stopRequest = "unknown";
       emit();
     }
   }, 11_000);
@@ -50,21 +75,16 @@ export async function stopAsyncTask(
       connectionId: owner.connectionId,
       taskId,
     });
-    if (!owns()) return;
     const valid =
       reply &&
       reply.connectionId === owner.connectionId &&
       reply.sessionId === owner.sessionId &&
-      reply.asyncTaskId === task.asyncTaskId &&
+      reply.asyncTaskId === taskId &&
       typeof reply.status === "string" &&
       ["accepted", "rejected", "unknown"].includes(reply.status);
-    task.stopRequest = valid ? (reply.status as StopRequest) : "unknown";
-    emit();
+    complete(valid ? (reply.status as StopRequest) : "unknown");
   } catch {
-    if (owns()) {
-      task.stopRequest = "unknown";
-      emit();
-    }
+    complete("unknown");
   } finally {
     clearTimeout(timer);
   }

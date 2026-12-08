@@ -104,6 +104,12 @@ it("uses only modern thinking choices when a restored conversation also advertis
       emitOpeningHeader(args, result);
       channel.onmessage({
         update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "earlier request" },
+        },
+      });
+      channel.onmessage({
+        update: {
           sessionUpdate: "agent_message_chunk",
           content: { type: "text", text: "earlier reply" },
         },

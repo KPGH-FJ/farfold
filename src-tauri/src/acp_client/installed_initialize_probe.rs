@@ -55,6 +55,7 @@ async fn registered_opencode_initialize_through_real_transport() {
     let life = ConnectionLife::new();
     let ingress = life.ingress.clone();
     let transport = ProcessTransport {
+        private_startup: None,
         agent: AcpAgent::new(
             AcpAgentConfig::new(command)
                 .args(args)

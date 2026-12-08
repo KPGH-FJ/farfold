@@ -11,6 +11,7 @@ import {
 import { checkedCopyDestination } from "./file_copy_types";
 import { samePreviewFile } from "./preview_capture";
 import {
+  COPY_DESTINATION_BUSY,
   copyFailureCode,
   isCopyAbsence,
   copyTerminal,
@@ -280,7 +281,7 @@ export class FileCopyJobs {
           !copyTerminal(job.status.state)),
     );
     if (existing) {
-      if (!samePreviewFile(existing.file, file)) throw { code: "busy" };
+      if (!samePreviewFile(existing.file, file)) throw COPY_DESTINATION_BUSY;
       return;
     }
     if (this.items.length >= 64) throw { code: "busy" };

@@ -13,10 +13,13 @@ struct ControlState {
 }
 impl ControlState {
     fn new() -> Self {
+        Self::with_timeout(Duration::from_secs(3))
+    }
+    fn with_timeout(timeout: Duration) -> Self {
         Self {
             interested: AtomicBool::new(true),
             spawned: AtomicBool::new(false),
-            deadline: Instant::now() + Duration::from_secs(3),
+            deadline: Instant::now() + timeout,
         }
     }
 }
@@ -85,11 +88,12 @@ impl FixedExchange for InputFrame {
 
 #[test]
 fn fixed_input_preserves_large_frame_and_closes_only_after_last_byte() {
-    let state = ControlState::new();
     let mut exchange = InputFrame::new();
     let command = peer(
         "import sys;data=sys.stdin.buffer.read();sys.stdout.buffer.write(data);sys.stdout.buffer.flush();sys.stderr.write('private diagnostic')",
     );
+    // The 256 KiB round trip yields between chunks on a loaded runner.
+    let state = ControlState::with_timeout(Duration::from_secs(15));
     let output = run_owned(command, &state, Some(&mut exchange), 1048576).unwrap();
     assert_eq!(output, exchange.bytes);
     assert_eq!(exchange.sent, exchange.bytes.len());

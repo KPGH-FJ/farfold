@@ -5,6 +5,27 @@ import { SENDING_STRINGS as SEND } from "../runtime/sending_strings";
 import { ArchivedWorkLocationNotice } from "./ArchivedWorkLocationNotice";
 import { ErrorNotice } from "./ErrorNotice";
 import { ERROR_STRINGS } from "../runtime/error_strings";
+import type { ThreadState } from "../runtime/session_types";
+import { COMPOSER_CONTROLS as C } from "../runtime/composer_strings";
+
+export function composerPermissionNote(
+  thread: ThreadState | null | undefined,
+): string | null {
+  if (!thread?.permissionConfigId || thread.permissionState === "ready")
+    return null;
+  if (thread.permissionState === "changing") return C.permissionChanging;
+  if (thread.permissionState === "unknown") return C.permissionUnknownNote;
+  return C.permissionRequiredNote;
+}
+
+export function composerHistoricalRequestNote(
+  thread: ThreadState | null | undefined,
+  canSendNewDraft: boolean,
+): string | null {
+  return thread?.historicalOutcomeUnknown && canSendNewDraft
+    ? C.newSendAfterHistoricalUnknown
+    : null;
+}
 
 export function ComposerWorkNotice({
   message,

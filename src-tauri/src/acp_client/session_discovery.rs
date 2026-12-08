@@ -19,6 +19,10 @@ use super::open_purpose::OpenPurpose;
 use super::session_index::iso8601_millis;
 use crate::meta_store::{AgentRow, MetaStore, SessionRow};
 
+#[cfg(target_os = "macos")]
+#[path = "session_discovery_qoder.rs"]
+mod qoder_locations;
+
 static NEXT_PREVIEW: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Serialize)]
@@ -231,6 +235,7 @@ pub(super) async fn open_preview(
         purpose: opened.purpose.preview_name().ok_or("无法确认读取状态")?,
         session: super::session::SessionOpenResult {
             conversation_access: None,
+            workspace_write_verified: false,
             history_empty_confirmed: false,
             identity_read: None,
             session_tool_inventory: None,
@@ -245,6 +250,7 @@ pub(super) async fn open_preview(
             config_options: opened.config_options.unwrap_or(Value::Null),
             config_options_modern: opened.config_options_modern,
             legacy_thought_mode_mirror: None,
+            legacy_reasoning_effort_noop_model: None,
             config_check: opened.config_check,
             permission_config_id: opened.permission_config_id,
             permission_state: opened.permission_state,
@@ -361,11 +367,13 @@ pub struct DiscoveryPage {
     pub missing_location_count: usize,
 }
 
-fn decode_page(
-    response: Value,
-    can_load: bool,
-    cursor: Option<&str>,
-) -> Result<DiscoveryPage, String> {
+fn listed_cwd(row: &Value) -> Option<&str> {
+    row.get("cwd")
+        .and_then(Value::as_str)
+        .filter(|value| Path::new(value).is_absolute() && !value.contains('\0'))
+}
+
+fn decode_page(response: Value, can_load: bool) -> Result<DiscoveryPage, String> {
     let next_cursor = response
         .get("nextCursor")
         .filter(|value| !value.is_null())
@@ -377,12 +385,6 @@ fn decode_page(
         })
         .transpose()?
         .filter(|value| !value.is_empty());
-    if next_cursor
-        .as_deref()
-        .is_some_and(|next| Some(next) == cursor)
-    {
-        return Err("Agent 返回了重复的翻页结果，请重新查找".into());
-    }
     let rows = response
         .get("sessions")
         .and_then(Value::as_array)
@@ -396,11 +398,7 @@ fn decode_page(
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .ok_or("Agent 返回的对话信息不完整，请重新查找")?;
-        let Some(cwd) = row
-            .get("cwd")
-            .and_then(Value::as_str)
-            .filter(|value| Path::new(value).is_absolute() && !value.contains('\0'))
-        else {
+        let Some(cwd) = listed_cwd(row) else {
             missing_location_count += 1;
             continue;
         };
@@ -452,13 +450,23 @@ pub async fn session_discover(
     let manager = app.state::<AcpManager>();
     let store = app.state::<MetaStore>();
     manager.connect(&row, &connection_cwd, &store).await?;
+    #[cfg(target_os = "macos")]
+    let qoder_locations = qoder_locations::ScopedRead::capture(
+        &app,
+        &manager,
+        &row,
+        &connection_cwd,
+        filter.as_deref(),
+    )
+    .await;
+    let list_cwd = filter.as_deref();
+    #[cfg(target_os = "macos")]
+    let list_cwd = qoder_locations
+        .as_ref()
+        .and_then(qoder_locations::ScopedRead::list_cwd)
+        .or(list_cwd);
     let (response, can_load) = manager
-        .discover_session_page(
-            &agent_id,
-            &connection_cwd,
-            filter.as_deref(),
-            cursor.clone(),
-        )
+        .discover_session_page(&agent_id, &connection_cwd, list_cwd, cursor)
         .await?;
     let Some(response) = response else {
         return Ok(DiscoveryPage {
@@ -469,7 +477,15 @@ pub async fn session_discover(
             missing_location_count: 0,
         });
     };
-    let mut page = decode_page(response, can_load, cursor.as_deref())?;
+    #[cfg(target_os = "macos")]
+    let response = if let Some(read) = qoder_locations {
+        read.fill(&store, response).await
+    } else {
+        response
+    };
+    // The lookup view merges valid rows before checking the continuation cursor
+    // against the cursors it has already requested.
+    let mut page = decode_page(response, can_load)?;
     let list_agent = agent_id.clone();
     page = store
         .run(move |store| {
@@ -575,7 +591,7 @@ mod tests {
 
     #[test]
     fn discovery_retains_load_declaration_when_the_list_is_empty() {
-        let page = decode_page(json!({"sessions": []}), true, None).unwrap();
+        let page = decode_page(json!({"sessions": []}), true).unwrap();
         assert_eq!(serde_json::to_value(page).unwrap()["canLoad"], true);
     }
 
@@ -592,7 +608,6 @@ mod tests {
             {"sessionId":"one","cwd":another,"title":"Conflicting location"}
         ],"nextCursor":"opaque-next"}),
             true,
-            None,
         )
         .unwrap();
         assert_eq!(page.status, "supported");
@@ -620,7 +635,6 @@ mod tests {
                 {"sessionId":"relative","cwd":"relative"},
             ],"nextCursor":"next"}),
             true,
-            None,
         )
         .unwrap();
         assert_eq!(page.sessions.len(), 1);
@@ -640,7 +654,6 @@ mod tests {
                 {"sessionId":"null","cwd":null},
             ],"nextCursor":"next"}),
             true,
-            None,
         )
         .unwrap();
         assert!(page.sessions.is_empty());
@@ -653,19 +666,22 @@ mod tests {
     }
 
     #[test]
-    fn malformed_or_repeated_page_never_becomes_empty_success() {
+    fn distinguishes_malformed_pages_from_empty_and_continuing_pages() {
         for response in [
             json!({}),
             json!({"sessions":null}),
             json!({"sessions":[{"sessionId":"","cwd":""}]}),
             json!({"sessions":[{"cwd":""}]}),
             json!({"sessions":[],"nextCursor":1}),
-            json!({"sessions":[],"nextCursor":"same"}),
         ] {
-            assert!(decode_page(response, false, Some("same")).is_err());
+            assert!(decode_page(response, false).is_err());
         }
-        let empty = decode_page(json!({"sessions":[]}), false, None).unwrap();
+        let empty = decode_page(json!({"sessions":[]}), false).unwrap();
         assert_eq!(empty.status, "supported");
         assert!(empty.sessions.is_empty());
+        assert!(empty.next_cursor.is_none());
+        let continuing = decode_page(json!({"sessions":[],"nextCursor":"same"}), false).unwrap();
+        assert!(continuing.sessions.is_empty());
+        assert_eq!(continuing.next_cursor.as_deref(), Some("same"));
     }
 }

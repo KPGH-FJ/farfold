@@ -123,6 +123,9 @@ export function ManualAuthSection({
             {STRINGS.repair.executable}
             <input
               className="custom-input"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={command}
               placeholder={STRINGS.repair.executableRequired}
               onChange={(e) => setCommand(e.target.value)}
@@ -133,6 +136,9 @@ export function ManualAuthSection({
             {STRINGS.repair.arguments}
             <textarea
               className="custom-input"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={args}
               onChange={(e) => setArgs(e.target.value)}
               disabled={unavailable}

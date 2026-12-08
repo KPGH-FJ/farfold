@@ -105,6 +105,10 @@ pub(crate) enum SessionControl {
         deadline: tokio::time::Instant,
         result: oneshot::Sender<Result<(), String>>,
     },
+    RetireChangedService {
+        deadline: tokio::time::Instant,
+        result: oneshot::Sender<Result<bool, String>>,
+    },
     /// Close on the original route as the first step of deletion.
     DeleteClose {
         deadline: tokio::time::Instant,
@@ -168,6 +172,7 @@ pub(crate) enum SessionControl {
         deadline: tokio::time::Instant,
         result: oneshot::Sender<Result<crate::meta_store::SessionRow, String>>,
     },
+    FlushReceived(oneshot::Sender<()>),
     /// Local teardown without a protocol call (connection already dead).
     Shutdown,
 }
@@ -271,7 +276,7 @@ impl SessionControl {
             | Self::DeleteDetach { result, .. } => {
                 let _ = result.send(Err(error));
             }
-            Self::DeleteClose { result, .. } => {
+            Self::DeleteClose { result, .. } | Self::RetireChangedService { result, .. } => {
                 let _ = result.send(Err(error));
             }
             Self::Delete { result, .. } => {
@@ -307,7 +312,7 @@ impl SessionControl {
             Self::Fork { result, .. } => {
                 let _ = result.send(Err(error.into()));
             }
-            Self::Shutdown => {}
+            Self::FlushReceived(_) | Self::Shutdown => {}
         }
     }
     pub(super) fn abandoned(&self) -> bool {
@@ -343,7 +348,8 @@ impl SessionControl {
             }
             | Self::Detach { deadline, result }
             | Self::DeleteDetach { deadline, result } => (*deadline, result.is_closed()),
-            Self::DeleteClose { deadline, result } => (*deadline, result.is_closed()),
+            Self::DeleteClose { deadline, result }
+            | Self::RetireChangedService { deadline, result } => (*deadline, result.is_closed()),
             Self::Delete {
                 deadline, result, ..
             } => (*deadline, result.is_closed()),
@@ -376,7 +382,7 @@ impl SessionControl {
             Self::Archive {
                 deadline, result, ..
             } => (*deadline, result.is_closed()),
-            Self::Shutdown => return false,
+            Self::FlushReceived(_) | Self::Shutdown => return false,
         };
         closed || tokio::time::Instant::now() >= deadline
     }
@@ -385,6 +391,27 @@ impl SessionControl {
 pub(super) struct LocalDetach {
     reply: oneshot::Sender<Result<(), String>>,
     lease: super::super::lifecycle::OperationLease,
+}
+
+pub(super) fn retire_changed_service(
+    result: oneshot::Sender<Result<bool, String>>,
+    ctx: &DispatchContext<'_>,
+    revision_rejected: bool,
+    busy: bool,
+) {
+    let outcome = if !revision_rejected {
+        Ok(false)
+    } else if busy
+        || super::restore_config::deletion_busy(ctx)
+        || ctx
+            .terminals
+            .is_some_and(super::tool_terminal::Session::blocked)
+    {
+        Err(super::super::session::SERVICE_CONNECTION_BUSY.into())
+    } else {
+        ctx.ops.life.retire_changed_service().map(|()| true)
+    };
+    let _ = result.send(outcome);
 }
 
 impl LocalDetach {

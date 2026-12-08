@@ -38,9 +38,10 @@ function message(
   role: "user" | "agent",
   text: string,
   id: string | null = role,
+  sessionId = "sid",
 ) {
   return {
-    sessionId: "sid",
+    sessionId,
     update: {
       sessionUpdate: `${role}_message_chunk`,
       ...(id === null ? {} : { messageId: id }),
@@ -48,9 +49,9 @@ function message(
     },
   };
 }
-function begin(current = () => true) {
+function begin(current = () => true, sessionId = "sid") {
   const replay = new SessionOpenReplay(
-    { agentId: "fixture", cwd: "/owned", nativeSessionId: "sid" },
+    { agentId: "fixture", cwd: "/owned", nativeSessionId: sessionId },
     undefined,
     undefined,
     "token",
@@ -60,7 +61,7 @@ function begin(current = () => true) {
     kind: "sessionOpening",
     openToken: "token",
     cwd: "/owned",
-    sessionId: "sid",
+    sessionId,
     connectionId: "connection",
   });
   return replay;
@@ -71,7 +72,7 @@ function open(current = () => true) {
   replay.push(message("agent", "完成"));
   return replay;
 }
-function accept(replay: SessionOpenReplay): ThreadState {
+function accept(replay: SessionOpenReplay, sessionId = "sid"): ThreadState {
   replay.receiveMarker({
     kind: "session_history_complete",
     openToken: "token",
@@ -79,7 +80,7 @@ function accept(replay: SessionOpenReplay): ThreadState {
   return replay.accept(
     {
       cwd: "/owned",
-      nativeSessionId: "sid",
+      nativeSessionId: sessionId,
       connectionId: "connection",
       resumed: true,
       configOptions: [],
@@ -160,6 +161,131 @@ it("restores an interrupted historical tool between two coalesced user anchors",
   expect(state.activeToolCallIds).toEqual([]);
   expect(state.pendingPermissions).toEqual([]);
 });
+
+const continuedStopSession = "2612021508-suBt0U";
+const continuedStopTool = "call_2665e426fe7d4bb2a5fc3cefea0c9f00";
+const originalInput = "FF_C12_FAST_PAIR2_A_20261202";
+const interruptionReport = "**The user interrupted this tool call**";
+const subsequentInput = "FF_C12_FAST_PAIR2_QUEUE_20261202";
+const subsequentAnswer = "FAST QUEUE";
+
+function continuedStop() {
+  const source = stoppedPayload();
+  const args = { command: "/bin/sh", args: ["./isolated-task.sh"] };
+  source.sessionId = continuedStopSession;
+  source.anchors = [
+    { role: "user", text: originalInput },
+    { role: "user", text: interruptionReport },
+    { role: "user", text: subsequentInput },
+    { role: "assistant", text: subsequentAnswer },
+  ];
+  Object.assign(source.tools[0], {
+    toolCallId: continuedStopTool,
+    arguments: args,
+    content: [{ type: "text", text: interruptionReport }],
+    rawCall: {
+      type: "function_call",
+      call_id: continuedStopTool,
+      name: "execute",
+      arguments: JSON.stringify(args),
+    },
+    rawResult: {
+      type: "function_call_output",
+      call_id: continuedStopTool,
+      status: "error",
+      output: interruptionReport,
+    },
+  });
+  const replay = begin(undefined, continuedStopSession);
+  for (const text of [originalInput, interruptionReport, subsequentInput])
+    replay.push(message("user", text, null, continuedStopSession));
+  replay.push(message("agent", subsequentAnswer, null, continuedStopSession));
+  return { source, replay };
+}
+
+it("reopens the stopped tool before a separately sent next user message and its reply", () => {
+  const { source, replay } = continuedStop();
+  replay.push(source);
+  const state = accept(replay, continuedStopSession);
+  expect(state.nativeSessionId).toBe(continuedStopSession);
+  expect(state.items).toMatchObject([
+    { kind: "user", text: originalInput },
+    { kind: "tool", call: { toolCallId: continuedStopTool, status: "failed" } },
+    { kind: "user", text: interruptionReport },
+    { kind: "user", text: subsequentInput },
+    { kind: "agent", text: subsequentAnswer },
+    { kind: "notice", message: STRINGS.historySupplement.snapshot },
+  ]);
+  expect(tools(state)[0].call).not.toHaveProperty("historyOutcome");
+  expect(tools(state)[0].call.rawOutput).toEqual({
+    source: "officialHistoryExport",
+    call: source.tools[0].rawCall,
+    result: source.tools[0].rawResult,
+  });
+  expect(state.activeToolCallIds).toEqual([]);
+  expect(state.pendingPermissions).toEqual([]);
+});
+
+it.each([
+  [
+    "text without a tool result",
+    (p: any) => {
+      p.tools = [];
+    },
+  ],
+  [
+    "a different raw result owner",
+    (p: any) => {
+      p.tools[0].rawResult.call_id = "elsewhere";
+    },
+  ],
+  [
+    "a different raw result",
+    (p: any) => {
+      p.tools[0].rawResult.output += "!";
+    },
+  ],
+  [
+    "a tool ending after the next user message",
+    (p: any) => {
+      p.tools[0].resultAfterAnchor = 3;
+    },
+  ],
+  [
+    "an overlapping tool",
+    (p: any) => {
+      const other = structuredClone(p.tools[0]);
+      other.toolCallId = "other";
+      other.rawCall.call_id = "other";
+      other.rawResult.call_id = "other";
+      other.callAfterAnchor = 2;
+      other.resultAfterAnchor = 3;
+      p.tools.push(other);
+    },
+  ],
+  [
+    "a different next user message",
+    (p: any) => {
+      p.anchors[2].text += "!";
+    },
+  ],
+] as const)(
+  "does not split three coalesced messages using %s",
+  (_name, mutate) => {
+    const { source, replay } = continuedStop();
+    mutate(source);
+    replay.push(source);
+    const state = accept(replay, continuedStopSession);
+    expect(state.items).toMatchObject([
+      {
+        kind: "user",
+        text: originalInput + interruptionReport + subsequentInput,
+      },
+      { kind: "agent", text: subsequentAnswer },
+      { kind: "notice", message: STRINGS.historySupplement.partial },
+    ]);
+  },
+);
 
 it.each([
   [

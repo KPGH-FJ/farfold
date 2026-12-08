@@ -154,6 +154,88 @@ async fn same_agent_directory_and_source_isolate_processes_stop_and_preparation(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rejected_existing_settings_preparation_reaps_only_its_new_process() {
+    use crate::acp_client::session::SessionOpenIntent;
+
+    let f = Fixture::new();
+    f.connect().await;
+    let preparation = f.manager.live_connection(&f.row.id, &f.cwd).unwrap();
+    let open_with_intent = |intent| {
+        f.manager.open_session_admitted_with_mcp(
+            &f.row,
+            &f.cwd,
+            None,
+            vec![],
+            Arc::new(|_| {}),
+            &f.store,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            intent,
+        )
+    };
+    let existing_id = open_with_intent(SessionOpenIntent::Preparation)
+        .await
+        .unwrap()
+        .session_id;
+    let existing = f
+        .manager
+        .session_connection(&f.row.id, &f.cwd, &existing_id)
+        .unwrap();
+
+    let script = PEER.replace(
+        "elif method=='session/new': reply(m,{'sessionId':os.environ.get('FIXTURE_SESSION','fixture'),'configOptions':[]})",
+        "elif method=='session/new':\n  with open(sys.argv[1]+'_rejected_pid','w') as output: output.write(str(os.getpid()))\n  with open(sys.argv[1]+'_error_code') as value: code=int(value.read())\n  send({'id':m['id'],'error':{'code':code,'message':'AUTH_REQUIRED'}})",
+    );
+    std::fs::write(f.cwd.join("peer.py"), script).unwrap();
+
+    for (intent, code, expected_error, reaped) in [
+        (
+            SessionOpenIntent::Preparation,
+            -32000,
+            "AUTH_REQUIRED",
+            true,
+        ),
+        (SessionOpenIntent::Regular, -32000, "AUTH_REQUIRED", false),
+        (
+            SessionOpenIntent::Preparation,
+            -32603,
+            "会话未能打开，请重试",
+            false,
+        ),
+    ] {
+        std::fs::write(f.cwd.join("listed_error_code"), code.to_string()).unwrap();
+        let attempt = open_with_intent(intent).await;
+        assert_eq!(attempt.err().as_deref(), Some(expected_error));
+        let rejected_pid: i32 = std::fs::read_to_string(f.cwd.join("listed_rejected_pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            crate::platform_tests::process_check(rejected_pid) != 0,
+            reaped
+        );
+        assert_eq!(
+            f.manager.lock().unwrap().values().any(|connection| {
+                connection.child_pid.load(Ordering::SeqCst) as i32 == rejected_pid
+            }),
+            !reaped,
+        );
+    }
+
+    for connection in [preparation, existing] {
+        assert_eq!(
+            crate::platform_tests::process_check(connection.child_pid.load(Ordering::SeqCst) as i32),
+            0,
+        );
+    }
+    f.manager.disconnect(&f.row.id, &f.cwd).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn pending_new_retains_its_process_and_blocks_another_new_until_response() {
     let f = Fixture::new();
     distinct_sessions(&f);

@@ -1,10 +1,12 @@
 import { Channel } from "@tauri-apps/api/core";
 import type { ThreadState } from "./session_types";
 import type { ConnectionCloseReason } from "./connection_close";
+import { pauseQueue } from "./queue";
 
 export interface ProcessEndedReceipt {
   connectionId: string;
   closeReason: ConnectionCloseReason;
+  stdoutIncomplete?: true;
 }
 // Validate only the independent typed IPC channel, never a raw Agent event.
 export function processEndedReceipt(
@@ -13,7 +15,8 @@ export function processEndedReceipt(
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   if (
-    Object.keys(v).length !== 2 ||
+    Object.keys(v).length !== (Object.hasOwn(v, "stdoutIncomplete") ? 3 : 2) ||
+    (Object.hasOwn(v, "stdoutIncomplete") && v.stdoutIncomplete !== true) ||
     !Object.hasOwn(v, "connectionId") ||
     !Object.hasOwn(v, "closeReason") ||
     typeof v.connectionId !== "string" ||
@@ -50,6 +53,11 @@ export class ProcessEndedChannel extends Channel<unknown> {
   constructor(
     private current: (key: string) => ThreadState | undefined,
     private apply: (key: string, event: unknown) => void,
+    private delivery?: {
+      settle(): Promise<void> | undefined;
+      owns(key: string): boolean;
+      changed(key: string): void;
+    },
   ) {
     super();
     this.onmessage = (value) => {
@@ -78,16 +86,50 @@ export class ProcessEndedChannel extends Channel<unknown> {
     if (this.current(state.key) !== state) return;
     this.ended = null;
     this.onmessage = () => {};
+    const delivery = this.delivery;
+    const pending =
+      !state.connectionLost && delivery?.owns(state.key)
+        ? delivery.settle()
+        : undefined;
+    if (pending && delivery) {
+      // Both IPC channels belong to this connection. Prevent more work now,
+      // but let the ordered event queue deliver its final reply and terminal
+      // reason before connectionLost retires it.
+      state.drainingProcessExitConnectionId = ended.connectionId;
+      state.connectionLost = true;
+      pauseQueue(state, "unavailable");
+      delivery.changed(state.key);
+      void pending.then(
+        () => this.finish(state, ended),
+        () => this.finish(state, ended, delivery.owns(state.key)),
+      );
+    } else {
+      this.finish(state, ended);
+    }
+  }
+  private finish(
+    state: ThreadState,
+    ended: ProcessEndedReceipt,
+    incomplete = false,
+  ): void {
+    if (
+      this.current(state.key) !== state ||
+      state.connectionId !== ended.connectionId
+    )
+      return;
     // An explicit close can already have applied the same reaping receipt.
     if (
       state.connectionLost &&
-      state.processEndedConnectionId === ended.connectionId
+      state.processEndedConnectionId === ended.connectionId &&
+      (!(ended.stdoutIncomplete || incomplete) ||
+        state.incompleteOutputConnectionId === ended.connectionId)
     )
       return;
     state.processEndedConnectionId = ended.connectionId;
     this.apply(state.key, {
       kind: "connectionLost",
       closeReason: ended.closeReason,
+      stdoutIncomplete: incomplete || ended.stdoutIncomplete,
     });
   }
 }

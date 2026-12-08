@@ -138,6 +138,12 @@ export class InteractionActions {
               id: `decision-${requestId}`,
               label,
               allow,
+              ...(p.toolCallId && {
+                toolTitle: {
+                  toolCallId: p.toolCallId,
+                  title: p.title,
+                },
+              }),
               time: Date.now(),
             });
           },

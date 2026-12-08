@@ -55,12 +55,7 @@ export function useOfficialPageReturn(
     };
     const returned = () => {
       const opening = attempt.current;
-      if (
-        !watching ||
-        !opening ||
-        opening.owner !== owner ||
-        (!opening.opened && !opening.departed)
-      )
+      if (!watching || !opening || opening.owner !== owner || !opening.departed)
         return;
       opening.returned = true;
       checkReturn();

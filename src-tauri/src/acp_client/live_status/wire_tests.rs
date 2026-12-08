@@ -6,6 +6,51 @@ use crate::{
 };
 use std::{path::PathBuf, sync::mpsc, time::Duration};
 
+#[tokio::test(flavor = "multi_thread")]
+async fn devin_live_interruption_follows_the_raw_update_only_for_the_owned_stop() {
+    let session = "owned-devin-stop";
+    let (fixture, connection) = Fixture::open(session, true).await;
+    let mut owner = Owner::bind(
+        false,
+        &connection.connection_id,
+        connection.state.clone(),
+        session,
+        &connection.sessions,
+    );
+    owner.tool_outcome_source = ToolOutcomeSource::Devin;
+    let raw = json!({"sessionId":session,"update":{
+        "sessionUpdate":"tool_call_update","toolCallId":"owned-tool","status":"failed",
+        "_meta":{"cognition.ai/inferenceToolName":"exec","cognition.ai/canceled":true}
+    }});
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let received = captured.clone();
+    let sink: super::super::pump::SessionSink =
+        Arc::new(move |value| received.lock().unwrap().push(value));
+    forward_update(raw.clone(), &owner, false, &sink);
+    assert_eq!(*captured.lock().unwrap(), [raw.clone()]);
+    captured.lock().unwrap().clear();
+    forward_update(raw.clone(), &owner, true, &sink);
+    assert_eq!(
+        *captured.lock().unwrap(),
+        [
+            raw.clone(),
+            json!({"kind":TOOL_RESULT_INTERRUPTED,"connectionId":connection.connection_id,
+                "sessionId":session,"toolCallId":"owned-tool"})
+        ]
+    );
+    captured.lock().unwrap().clear();
+    let routes = connection.sessions.clone();
+    let received = captured.clone();
+    let (replacement, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let replaces_route: super::super::pump::SessionSink = Arc::new(move |value| {
+        received.lock().unwrap().push(value);
+        routes.lock().unwrap().get_mut(session).unwrap().control = replacement.clone();
+    });
+    forward_update(raw.clone(), &owner, true, &replaces_route);
+    assert_eq!(*captured.lock().unwrap(), [raw]);
+    fixture.manager.stop_for_shutdown();
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     cwd: PathBuf,

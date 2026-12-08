@@ -1,10 +1,41 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
-import { parseInstallationInput } from "./installation_input";
-import type {
-  AgentSetupProgress,
-  AgentSetupSelection,
-} from "../components/AgentSetup";
+import {
+  parseInstallationInput,
+  type InstallationInput,
+} from "./installation_input";
+import type { ServiceChoice } from "../components/ServicePicker";
+
+export interface AgentSetupSelection {
+  service: ServiceChoice | null;
+  config: Record<string, unknown>;
+}
+
+export interface AgentSetupProgress {
+  step: number;
+  choice: "existing" | "login" | "api";
+  accessStage?: "method" | "account" | "api";
+  selection?: AgentSetupSelection;
+  authMethodId?: string;
+  preparationActionId?: string;
+  installationInput?: InstallationInput;
+  /** A rejected persisted installation field must not become implicit omission. */
+  installationInputInvalid?: boolean;
+}
+
+export const initialAgentSetupProgress = (
+  selection?: AgentSetupSelection,
+  connected = false,
+): AgentSetupProgress => ({
+  step: !connected
+    ? 0
+    : selection?.service || Object.keys(selection?.config ?? {}).length
+      ? 2
+      : 1,
+  choice: selection?.service ? "api" : "existing",
+  accessStage: selection?.service ? "api" : "method",
+  selection,
+});
 
 export const SETUP_STORAGE_KEY = "agentSetup.v1";
 export const SETUP_STORAGE_STRINGS = {
@@ -248,16 +279,22 @@ export const setupStorage = {
         loading = null;
       }));
   },
-  remember(agentId: string, scope: string, value: AgentSetupProgress) {
+  remember(
+    agentId: string,
+    scope: string,
+    value: AgentSetupProgress,
+    { preservePending = false } = {},
+  ) {
     if (!state.ready) throw new Error(SETUP_STORAGE_STRINGS.loadFailed);
     const next = parseProgress(value);
     if (JSON.stringify(state.progress[scope]) === JSON.stringify(next)) return;
     revision++;
     publish({
       progress: { ...state.progress, [scope]: next },
-      pending: confirmed.has(agentId)
-        ? state.pending
-        : { ...state.pending, [agentId]: scope },
+      pending:
+        confirmed.has(agentId) || (preservePending && state.pending[agentId])
+          ? state.pending
+          : { ...state.pending, [agentId]: scope },
     });
     void this.flush().catch(() => undefined);
   },

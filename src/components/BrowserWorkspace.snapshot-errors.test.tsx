@@ -241,3 +241,68 @@ it.each(unrecognizedRejections)(
     expect(backend.snapshot).toHaveBeenCalledOnce();
   },
 );
+
+it.each([true, false])(
+  "keeps the original read control focusable and only follows a receipt when the reader still has focus (%s)",
+  async (keepFocus) => {
+    const backend = client();
+    const props = options(backend);
+    const document = { activeElement: null as unknown };
+    const opener = {
+      ownerDocument: document,
+      disabled: false,
+      focus: vi.fn(() => {
+        document.activeElement = opener;
+      }),
+    };
+    const heading = {
+      focus: vi.fn(() => {
+        document.activeElement = heading;
+      }),
+    };
+    let complete!: (
+      value: Awaited<ReturnType<BrowserWorkspaceClient["snapshot"]>>,
+    ) => void;
+    vi.mocked(backend.snapshot).mockReturnValueOnce(
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+    );
+    render(props);
+    await Promise.resolve();
+    const trigger = find(
+      render(props).tree,
+      (node) => node.props["aria-label"] === S.read,
+    );
+    trigger.props.ref.current = opener;
+    opener.focus();
+    trigger.props.onClick();
+    const reading = find(
+      render(props).tree,
+      (node) => node.props["aria-label"] === S.reading,
+    );
+    expect(reading.props.disabled).toBe(false);
+    expect(reading.props["aria-disabled"]).toBe(true);
+    reading.props.onClick();
+    expect(backend.snapshot).toHaveBeenCalledOnce();
+    if (!keepFocus) document.activeElement = {};
+    complete({
+      ...props.initialPage,
+      title: "Current page",
+      text: "Current page text",
+      observedAtMs: 10,
+    });
+    await vi.waitFor(() => {
+      const pending = render(props, false);
+      expect(pending.html).toContain("Current page text");
+      const title = find(
+        pending.tree,
+        (node) =>
+          node.type === "strong" && node.props.children === S.snapshotTitle,
+      );
+      title.props.ref.current = heading;
+      for (const effect of h.pending.splice(0)) effect();
+    });
+    expect(heading.focus).toHaveBeenCalledTimes(keepFocus ? 1 : 0);
+  },
+);

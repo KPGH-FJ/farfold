@@ -172,6 +172,7 @@ pub fn run() {
                 logging::default_log_dir(),
                 app_data_dir.clone(),
             )
+            .with_resource_dir(app.path().resource_dir().ok())
             .with_status_sink(std::sync::Arc::new(move |status| {
                 ui_transport::emit_event(&connection_events, "agent:status", status);
             }));
@@ -260,12 +261,15 @@ pub fn run() {
                 agent_install::agent_remove,
                 data_reset::farfold_data_clear,
                 installations::agent_installations,
+                acp_client::pi_sdk::agent_sdk_conversation_select,
+                acp_client::copilot_sdk::agent_sdk_program_check,
                 installations::agent_installation_select,
                 installations::agent_installation_uninstall,
                 acp_client::manager::agent_connect,
                 acp_client::manager::agent_disconnect,
                 acp_client::manager::agent_status,
                 acp_client::manager::connection_retention::agent_connection_hold,
+                acp_client::manager::connection_retention::agent_abandon_preparation,
                 acp_client::session_commands::session_open,
                 acp_client::draft_wait::session_cancel_waiting_draft,
                 acp_client::delivery_flow::session_delivery_pull,
@@ -278,6 +282,7 @@ pub fn run() {
                 acp_client::active_prompt_commands::session_prompt_cancel,
                 acp_client::session_fork::session_fork_current,
                 acp_client::session_commands::session_prompt,
+                acp_client::session_commands::session_codex_short_text,
                 acp_client::session_commands::session_cancel,
                 acp_client::session_commands::session_stop_task,
                 acp_client::identity_read::session_identity_read,
@@ -334,6 +339,7 @@ pub fn run() {
                 acp_client::auth_connection::auth_recheck,
                 acp_client::auth_connection::auth_refresh,
                 auth::auth_cancel,
+                auth::auth_confirm_browser,
                 auth::auth_end,
                 auth::agent_logout,
                 work_policy::agent_work_get,

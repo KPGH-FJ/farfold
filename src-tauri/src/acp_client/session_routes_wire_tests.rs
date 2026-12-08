@@ -223,3 +223,90 @@ async fn actual_sdk_current_batch_ready_id_wins_over_unclaimed_pressure_and_pres
 {
     prefix(512, false, true).await;
 }
+
+#[test]
+fn grok_new_session_progress_does_not_block_account_settings() {
+    let life = ConnectionLife::new();
+    life.ready().unwrap();
+    let progress = |session_id, phase| {
+        Dispatch::Notification(
+            UntypedMessage::new(
+                "_x.ai/session/setup",
+                json!({"method":"session/new","phase":phase,"sessionId":session_id}),
+            )
+            .unwrap(),
+        )
+    };
+    let opening = life.operation("open:new".into()).unwrap();
+    for notification in [
+        progress(Value::Null, "auth"),
+        progress(json!("unreturned-session"), "spawn_session_actor"),
+    ] {
+        let params = notification.message().unwrap().params().clone();
+        let Handled::No {
+            message,
+            retry: false,
+        } = life.routes.dispatch(notification).unwrap()
+        else {
+            panic!("setup progress must continue through normal notification dispatch");
+        };
+        assert_eq!(message.message().unwrap().params(), &params);
+    }
+    assert!(!life.routes.has_unclaimed());
+    assert!(life.operation("account_change".into()).is_err());
+    drop(opening);
+    assert!(life.operation("account_change".into()).is_ok());
+
+    let (sender, mut inbox) = life.routes.channel();
+    let _route = life
+        .routes
+        .register(
+            "known-session",
+            sender,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+    assert!(matches!(
+        life.routes
+            .dispatch(progress(json!("known-session"), "response_ready"))
+            .unwrap(),
+        Handled::Yes
+    ));
+    assert_eq!(
+        inbox.try_recv().unwrap().message().unwrap().params()["phase"],
+        "response_ready"
+    );
+
+    let actual_update = UntypedMessage::new(
+        "session/update",
+        json!({"sessionId":"unreturned-session","update":{"sessionUpdate":"future_kind"}}),
+    )
+    .unwrap();
+    assert!(matches!(
+        life.routes
+            .dispatch(Dispatch::Notification(actual_update))
+            .unwrap(),
+        Handled::Yes
+    ));
+    assert!(matches!(
+        life.routes
+            .dispatch(progress(json!("unreturned-session"), "future_phase"))
+            .unwrap(),
+        Handled::Yes
+    ));
+    let unexpected_shape = UntypedMessage::new(
+        "_x.ai/session/setup",
+        json!({"method":"session/new","phase":"auth","sessionId":null,"extra":true}),
+    )
+    .unwrap();
+    assert!(matches!(
+        life.routes
+            .dispatch(Dispatch::Notification(unexpected_shape))
+            .unwrap(),
+        Handled::Yes
+    ));
+    assert_eq!(life.routes.state.lock().unwrap().pending.len(), 3);
+    assert!(life.routes.has_unclaimed());
+    assert!(life.operation("account_change".into()).is_err());
+}

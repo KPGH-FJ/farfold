@@ -44,9 +44,11 @@ function nodes(tree: ReactNode): ReactElement<Record<string, unknown>>[] {
 function render(active = true) {
   h.cursor = 0;
   const tree = AsyncTasks({ thread, active, onShowTool: h.show });
+  const elements = nodes(tree);
   return {
     html: renderToStaticMarkup(tree),
-    buttons: nodes(tree).filter((e) => e.type === "button"),
+    buttons: elements.filter((e) => e.type === "button"),
+    rows: elements.filter((e) => e.type === "li"),
   };
 }
 const click = (node: ReactElement<Record<string, unknown>>) =>
@@ -91,6 +93,55 @@ it("shows generic exact task control, escapes reported name and dispatches only 
     thread.asyncTasks!.tasks[0],
   );
 });
+it("distinguishes an automatic follow-up from stopped and running shell tasks by its declared type", () => {
+  const owner = thread.asyncTasks!;
+  const task = owner.tasks[0];
+  const sharedName = "Reported activity";
+  expect(
+    receiveAsyncTasks(thread, {
+      ...owner,
+      kind: "asyncTasks",
+      stopMayResume: true,
+      tasks: [
+        { ...task, name: "Original shell", state: "stopped" },
+        {
+          ...task,
+          asyncTaskId: "follow-up",
+          name: sharedName,
+          taskType: "turn",
+        },
+        { ...task, asyncTaskId: "another-shell", name: sharedName },
+      ],
+    }),
+  ).toBe(true);
+
+  const { html, buttons, rows } = render();
+  expect(html).toContain("对话活动");
+  expect(html).toContain(T.stopMayResume);
+  const [stopped, followUp, otherShell] = rows.map((row) =>
+    renderToStaticMarkup(row),
+  );
+  expect(stopped).toContain("Original shell");
+  expect(stopped).toContain(T.stopped);
+  expect(stopped).not.toContain("<button");
+  expect(followUp).toContain("自动后续处理");
+  expect(followUp).toContain(T.running);
+  expect(otherShell).toContain(sharedName);
+  expect(otherShell).toContain(T.running);
+  expect(otherShell).not.toContain("自动后续处理");
+  expect(buttons.map((button) => button.props.children)).toEqual([
+    "停止后续处理",
+    T.stop,
+  ]);
+  expect(h.stop).not.toHaveBeenCalled();
+  for (const button of buttons) click(button);
+  expect(h.stop.mock.calls).toEqual([
+    [thread.key, thread.asyncTasks!.tasks[1]],
+    [thread.key, thread.asyncTasks!.tasks[2]],
+  ]);
+  thread.asyncTasks!.tasks[2].state = "completed";
+  expect(render().html).not.toContain(T.stopMayResume);
+});
 it.each(["hide", "replace", "unmount"])(
   "rejects old button after %s",
   (mode) => {
@@ -110,6 +161,11 @@ it("keeps accepted stop waiting and disables repeated click until actual termina
   const waiting = render();
   expect(waiting.html).toContain(T.accepted);
   expect(waiting.buttons[0].props.disabled).toBe(true);
+  thread.asyncTasks!.tasks[0].stopRequest = "unknown";
+  const unconfirmed = render();
+  expect(unconfirmed.html).toContain(T.unknown);
+  expect(unconfirmed.html).not.toContain(T.stopped);
+  expect(unconfirmed.buttons[0].props.disabled).toBe(true);
   thread.asyncTasks!.tasks[0].state = "completed";
   const done = render();
   expect(done.html).toContain(T.completed);
@@ -126,6 +182,23 @@ it("shows unavailable after connection loss without claiming stopped", () => {
 it("does not expose unsupported controls", () => {
   thread.asyncTasks!.supported = false;
   expect(render().html).toBe("");
+});
+it("discloses the possible continuation while the reported task can be stopped", () => {
+  expect(render().html).not.toContain(T.stopMayResume);
+  expect(
+    receiveAsyncTasks(thread, {
+      ...thread.asyncTasks,
+      kind: "asyncTasks",
+      stopMayResume: true,
+    }),
+  ).toBe(true);
+  const ready = render();
+  expect(ready.html).toContain(T.stopMayResume);
+  expect(h.stop).not.toHaveBeenCalled();
+  click(ready.buttons[0]);
+  expect(h.stop).toHaveBeenCalledTimes(1);
+  thread.connectionLost = true;
+  expect(render().html).not.toContain(T.stopMayResume);
 });
 it("does not automatically collapse the details when the requested task finishes", () => {
   thread.asyncTasks!.tasks[0].state = "completed";

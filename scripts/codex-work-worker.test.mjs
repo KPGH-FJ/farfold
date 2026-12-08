@@ -1,0 +1,618 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { setImmediate } from "node:timers/promises";
+import {
+  createCodexWork,
+  matchesSettings,
+} from "../src-tauri/src/acp_client/codex_work/worker.mjs";
+import { historyUpdates } from "../src-tauri/src/acp_client/codex_work/events.mjs";
+import { afterAll, it } from "vitest";
+
+const threadId = "fixture-thread";
+const turnId = "fixture-turn";
+const profile = await mkdtemp(
+  join(await realpath(tmpdir()), "farfold-worker-test-"),
+);
+const cwd = join(profile, "workspace");
+const historyRoot = join(profile, "sessions");
+const rollout = join(historyRoot, `rollout-fixture-${threadId}.jsonl`);
+await mkdir(cwd);
+await mkdir(historyRoot);
+await writeFile(rollout, "");
+afterAll(async () => rm(profile, { recursive: true }));
+const digest = createHash("sha256")
+  .update("Farfold Codex App Server ChatGPT account\0")
+  .update(Buffer.from("000000000000000d", "hex"))
+  .update("fixture-user1")
+  .update(Buffer.from("0000000000000011", "hex"))
+  .update("fixture-workspace")
+  .digest("hex");
+const target = {
+  cwd,
+  accountDigest: digest,
+  model: "fixture-model",
+  effort: "high",
+  historyRoot,
+};
+const environment = {
+  environmentId: "local",
+  cwd,
+  runtimeWorkspaceRoots: [cwd],
+};
+const settings = {
+  model: target.model,
+  modelProvider: "openai",
+  reasoningEffort: target.effort,
+  cwd,
+  approvalPolicy: "on-request",
+  approvalsReviewer: "user",
+  activePermissionProfile: { id: "farfold_work", extends: null },
+  sandbox: {
+    type: "workspaceWrite",
+    writableRoots: [],
+    networkAccess: false,
+    excludeTmpdirEnvVar: true,
+    excludeSlashTmp: true,
+  },
+};
+const thread = {
+  id: threadId,
+  sessionId: threadId,
+  cwd,
+  ephemeral: false,
+  turns: [],
+  status: { type: "idle" },
+};
+const account = {
+  activeSessionId: "fixture-login",
+  sessions: [
+    {
+      sessionId: "fixture-login",
+      isActive: true,
+      userId: "fixture-user1",
+      selectedWorkspaceAccountId: "fixture-workspace",
+      workspaces: [{ accountId: "fixture-workspace" }],
+    },
+  ],
+};
+const onlineAccount = {
+  account: { type: "chatgpt" },
+  userId: "fixture-user1",
+  workspaceRouting: {
+    chatgptAccountId: "fixture-workspace",
+    backendOrigin: "https://chatgpt.com",
+  },
+};
+const workConfig = {
+  config: {
+    default_permissions: "farfold_work",
+    permissions: {
+      farfold_work: {
+        filesystem: {
+          ":minimal": "read",
+          ":workspace_roots": {
+            ".": "write",
+            ".git": "read",
+            ".agents": "read",
+            ".codex": "read",
+            ".aws": "read",
+          },
+          [dirname(historyRoot)]: "deny",
+        },
+        network: { enabled: false },
+      },
+    },
+    projects: { [cwd]: { trust_level: "untrusted" } },
+    project_root_markers: [],
+    notify: [],
+    mcp_servers: {},
+    allow_login_shell: false,
+    shell_environment_policy: { inherit: "none" },
+    features: {
+      shell_tool: false,
+      unified_exec: false,
+      shell_snapshot: false,
+      shell_snapshot_v2: false,
+      skill_mcp_dependency_install: false,
+      hooks: false,
+      apps: false,
+      plugins: false,
+      browser_use: false,
+      multi_agent: false,
+      multi_agent_v2: false,
+      runtime_agent_instances: false,
+    },
+  },
+};
+const openParams = { cwd, mcpServers: [] };
+const promptParams = {
+  sessionId: threadId,
+  prompt: [{ type: "text", text: "Fixture input" }],
+};
+
+async function fixture(override = () => undefined, onHost = () => undefined) {
+  const calls = [];
+  const events = [];
+  const waiters = new Map();
+  let failed = 0;
+  const native = {
+    async request(method, params) {
+      calls.push([method, params]);
+      waiters.get(method)?.();
+      const alternate = override(method, calls);
+      if (alternate !== undefined) return alternate;
+      switch (method) {
+        case "initialize":
+          return { userAgent: "fixture" };
+        case "accountSession/list":
+          return account;
+        case "account/read":
+          return onlineAccount;
+        case "config/read":
+          return workConfig;
+        case "thread/start":
+          return { ...settings, thread };
+        case "thread/resume":
+          return { ...settings, thread: { ...thread, path: rollout } };
+        case "thread/name/set":
+          return {};
+        case "thread/read":
+          return { thread: { ...thread, name: "Farfold", path: rollout } };
+        case "thread/turns/list":
+          return { data: [], nextCursor: null };
+        case "turn/start":
+          return { turn: { id: turnId } };
+        case "turn/interrupt":
+          return {};
+        default:
+          throw new Error(`unexpected fixture method ${method}`);
+      }
+    },
+    notify(method, params) {
+      calls.push([method, params]);
+    },
+  };
+  const worker = createCodexWork(
+    target,
+    native,
+    (message) => {
+      events.push(message);
+      onHost(message);
+    },
+    () => {
+      failed += 1;
+      worker.close();
+    },
+  );
+  await worker.request("initialize", { protocolVersion: 1 });
+  return {
+    worker,
+    calls,
+    events,
+    failed: () => failed,
+    waitFor(method) {
+      if (calls.some(([name]) => name === method)) return Promise.resolve();
+      return new Promise((resolve) => waiters.set(method, resolve));
+    },
+  };
+}
+
+const methods = (fixture) => fixture.calls.map(([method]) => method);
+
+it("opens and starts exactly one native turn with the verified local workspace scope", async () => {
+  const f = await fixture();
+  const opened = await f.worker.request("session/new", openParams);
+  assert.equal(opened.sessionId, threadId);
+  assert.deepEqual(methods(f).slice(-6), [
+    "accountSession/list",
+    "account/read",
+    "thread/start",
+    "thread/name/set",
+    "thread/read",
+    "accountSession/list",
+  ]);
+  const result = f.worker.request("session/prompt", promptParams);
+  await f.waitFor("turn/start");
+  f.worker.notification("item/agentMessage/delta", {
+    threadId,
+    turnId,
+    itemId: "reply",
+    delta: "Received",
+  });
+  f.worker.notification("turn/completed", {
+    threadId,
+    turn: { id: "old-turn", status: "completed" },
+  });
+  f.worker.notification("turn/completed", {
+    threadId,
+    turn: { id: turnId, status: "completed" },
+  });
+  assert.deepEqual(await result, { stopReason: "end_turn" });
+  assert.equal(
+    methods(f).filter((method) => method === "accountSession/list").length,
+    3,
+  );
+  const starts = f.calls.filter(([method]) => method === "turn/start");
+  assert.equal(starts.length, 1);
+  assert.deepEqual(
+    f.calls.filter(([name]) => name === "account/read"),
+    [
+      ["account/read", { refreshToken: false }],
+      ["account/read", { refreshToken: false }],
+    ],
+  );
+  assert.deepEqual(methods(f).slice(-3), [
+    "accountSession/list",
+    "account/read",
+    "turn/start",
+  ]);
+  assert.equal(starts[0][1].threadId, threadId);
+  assert.deepEqual(starts[0][1].environments, [environment]);
+  assert.equal(starts[0][1].permissions, "farfold_work");
+  assert.equal(starts[0][1].sandboxPolicy, undefined);
+  assert.equal(f.events[0].params.update.content.text, "Received");
+  assert.equal(f.failed(), 0);
+});
+
+it("keeps an unknown notification in the original work turn without projecting an outcome", async () => {
+  const f = await fixture();
+  await f.worker.request("session/new", openParams);
+  const result = f.worker.request("session/prompt", promptParams);
+  await f.waitFor("turn/start");
+  const method = "item/future/update";
+  const params = { threadId, turnId, item: { id: "future", value: 13 } };
+  f.worker.notification(method, { ...params, turnId: "other-turn" });
+  f.worker.notification(method, params);
+  f.worker.notification("turn/completed", {
+    threadId,
+    turn: { id: turnId, status: "completed" },
+  });
+  assert.deepEqual(await result, { stopReason: "end_turn" });
+  assert.deepEqual(
+    f.events.map(({ params }) => params.update),
+    [{ sessionUpdate: "codex_native_event", notification: { method, params } }],
+  );
+});
+
+it("retains an unfamiliar history item with its original thread and turn", () => {
+  const item = { id: "future-history", type: "futureItem", detail: { a: 1 } };
+  const updates = historyUpdates(threadId, [{ id: turnId, items: [item] }]);
+  assert.deepEqual(updates, [
+    {
+      sessionUpdate: "codex_native_event",
+      history: { threadId, turnId, item },
+    },
+  ]);
+});
+
+it("never offers a turn before durable same-thread proof", async () => {
+  let finishRead;
+  const delayed = new Promise((finish) => {
+    finishRead = finish;
+  });
+  const f = await fixture((method) =>
+    method === "thread/read" ? delayed : undefined,
+  );
+  const opening = f.worker.request("session/new", openParams);
+  await f.waitFor("thread/read");
+  await assert.rejects(
+    f.worker.request("session/prompt", promptParams),
+    /verified scope/,
+  );
+  finishRead({
+    thread: {
+      ...thread,
+      name: "Farfold",
+      path: join(profile, `rollout-fixture-${threadId}.jsonl`),
+    },
+  });
+  await assert.rejects(opening, /could not be verified/);
+  assert.ok(!methods(f).includes("turn/start"));
+});
+
+it("refuses a changed workspace account before starting any provider turn", async () => {
+  const f = await fixture((method, calls) => {
+    if (
+      method === "accountSession/list" &&
+      calls.filter(([name]) => name === method).length === 3
+    ) {
+      const wrong = structuredClone(account);
+      wrong.sessions[0].selectedWorkspaceAccountId = "other-workspace";
+      wrong.sessions[0].workspaces = [];
+      return wrong;
+    }
+  });
+  await f.worker.request("session/new", openParams);
+  await assert.rejects(
+    f.worker.request("session/prompt", promptParams),
+    /account or workspace/,
+  );
+  assert.ok(!methods(f).includes("turn/start"));
+});
+
+it("refuses merged permissions that would make an unrelated directory writable", async () => {
+  const broadened = structuredClone(workConfig);
+  broadened.config.permissions.farfold_work.filesystem["/another-folder"] =
+    "write";
+  const f = await fixture((method) =>
+    method === "config/read" ? broadened : undefined,
+  );
+  await assert.rejects(
+    f.worker.request("session/new", openParams),
+    /could not be verified/,
+  );
+  assert.ok(!methods(f).includes("thread/start"));
+  assert.ok(!methods(f).includes("turn/start"));
+});
+
+it("rechecks for configured MCP processes before sending", async () => {
+  const broadened = structuredClone(workConfig);
+  broadened.config.mcp_servers.extra = { enabled: true };
+  const f = await fixture((method, calls) => {
+    if (
+      method === "config/read" &&
+      calls.filter(([name]) => name === method).length === 3
+    )
+      return broadened;
+  });
+  await f.worker.request("session/new", openParams);
+  await assert.rejects(
+    f.worker.request("session/prompt", promptParams),
+    /could not be verified/,
+  );
+  assert.ok(!methods(f).includes("turn/start"));
+});
+
+it.each([
+  { ...onlineAccount, account: { type: "apiKey" } },
+  { ...onlineAccount, userId: "another-user" },
+  { ...onlineAccount, workspaceRouting: null },
+  {
+    ...onlineAccount,
+    workspaceRouting: {
+      ...onlineAccount.workspaceRouting,
+      chatgptAccountId: "another-workspace",
+    },
+  },
+  {
+    ...onlineAccount,
+    workspaceRouting: {
+      ...onlineAccount.workspaceRouting,
+      backendOrigin: "https://chatgpt.com.example",
+    },
+  },
+])(
+  "requires online confirmation before opening a new conversation %#",
+  async (unverified) => {
+    const f = await fixture((method) =>
+      method === "account/read" ? unverified : undefined,
+    );
+    await assert.rejects(
+      f.worker.request("session/new", openParams),
+      /未能确认 Codex 官方账号当前可用/,
+    );
+    assert.deepEqual(methods(f).slice(-2), [
+      "accountSession/list",
+      "account/read",
+    ]);
+    assert.ok(!methods(f).includes("thread/start"));
+    assert.ok(!methods(f).includes("turn/start"));
+  },
+);
+
+it("never submits a pending prompt if the same process rejects online routing", async () => {
+  const f = await fixture((method, calls) => {
+    if (
+      method === "account/read" &&
+      calls.filter(([name]) => name === method).length === 2
+    ) {
+      return Promise.reject(
+        new Error(
+          "workspace routing unauthorized (401) with internal diagnostics",
+        ),
+      );
+    }
+  });
+  await f.worker.request("session/new", openParams);
+  await assert.rejects(f.worker.request("session/prompt", promptParams), {
+    code: -32603,
+    message: "未能确认 Codex 官方账号当前可用，请检查网络和登录状态",
+  });
+  assert.deepEqual(methods(f).slice(-2), [
+    "accountSession/list",
+    "account/read",
+  ]);
+  assert.equal(f.calls.filter(([name]) => name === "account/read").length, 2);
+  assert.ok(!methods(f).includes("turn/start"));
+  assert.equal(f.failed(), 0);
+});
+
+it("rejects a different source, a wider root and tool networking", () => {
+  assert.equal(matchesSettings(settings, target), true);
+  assert.equal(
+    matchesSettings({ ...settings, modelProvider: "other" }, target),
+    false,
+  );
+  assert.equal(
+    matchesSettings(
+      {
+        ...settings,
+        sandbox: { ...settings.sandbox, writableRoots: ["/other"] },
+      },
+      target,
+    ),
+    false,
+  );
+  assert.equal(
+    matchesSettings(
+      { ...settings, sandbox: { ...settings.sandbox, networkAccess: true } },
+      target,
+    ),
+    false,
+  );
+  assert.equal(
+    matchesSettings(
+      { ...settings, sandbox: { ...settings.sandbox, excludeSlashTmp: false } },
+      target,
+    ),
+    false,
+  );
+  assert.equal(
+    matchesSettings(
+      {
+        ...settings,
+        environments: [{ ...environment, environmentId: "remote" }],
+      },
+      target,
+    ),
+    false,
+  );
+});
+
+it("preserves the selected choices and blocks send after a confirmed source change", async () => {
+  const f = await fixture();
+  const opened = await f.worker.request("session/new", openParams);
+  const params = {
+    sessionId: threadId,
+    configId: "model",
+    value: target.model,
+  };
+  assert.deepEqual(
+    await f.worker.request("session/set_config_option", params),
+    { configOptions: opened.configOptions },
+  );
+  await assert.rejects(
+    f.worker.request("session/set_config_option", {
+      ...params,
+      value: "another-model",
+    }),
+    /verified scope/,
+  );
+  f.worker.notification("thread/settings/updated", {
+    threadId,
+    threadSettings: { ...settings, modelProvider: "other" },
+  });
+  await assert.rejects(
+    f.worker.request("session/prompt", promptParams),
+    /verified scope/,
+  );
+  assert.ok(!methods(f).includes("turn/start"));
+});
+
+it("relays a same-turn file approval once and closes on late permission drift without claiming the request failed", async () => {
+  let resolveApproval;
+  const approval = new Promise((resolve) => {
+    resolveApproval = resolve;
+  });
+  const f = await fixture(undefined, (msg) => {
+    if (msg.method === "session/request_permission") resolveApproval(msg);
+  });
+  await f.worker.request("session/new", openParams);
+  const result = f.worker.request("session/prompt", promptParams);
+  await f.waitFor("turn/start");
+  await setImmediate();
+  const itemId = "edit-item";
+  const path = join(cwd, "new-file");
+  f.worker.notification("item/started", {
+    threadId,
+    turnId,
+    item: {
+      id: itemId,
+      type: "fileChange",
+      status: "inProgress",
+      changes: [{ path, kind: { type: "add" } }],
+    },
+  });
+  const params = { threadId, turnId, itemId };
+  const decision = f.worker.reverse("item/fileChange/requestApproval", params);
+  const request = await approval;
+  assert.equal(request.params.sessionId, threadId);
+  assert.deepEqual(request.params.toolCall.locations, [{ path }]);
+  f.worker.hostResponse({
+    id: request.id,
+    result: { outcome: { outcome: "selected", optionId: "allow_once" } },
+  });
+  assert.deepEqual(await decision, { decision: "accept" });
+  assert.deepEqual(
+    await f.worker.reverse("item/fileChange/requestApproval", params),
+    { decision: "decline" },
+  );
+  f.worker.notification("thread/settings/updated", {
+    threadId,
+    threadSettings: {
+      ...settings,
+      sandbox: { ...settings.sandbox, networkAccess: true },
+    },
+  });
+  assert.equal(await result, undefined);
+  assert.equal(f.failed(), 1);
+});
+
+it("stops the acknowledged turn and waits for its original interruption receipt", async () => {
+  const f = await fixture();
+  await f.worker.request("session/new", openParams);
+  const result = f.worker.request("session/prompt", promptParams);
+  await f.waitFor("turn/start");
+  await setImmediate();
+  f.worker.hostNotification("session/cancel", {
+    sessionId: "different-thread",
+  });
+  f.worker.hostNotification("session/cancel", { sessionId: threadId });
+  f.worker.hostNotification("session/cancel", { sessionId: threadId });
+  assert.deepEqual(
+    f.calls.filter(([method]) => method === "turn/interrupt"),
+    [["turn/interrupt", { threadId, turnId }]],
+  );
+  f.worker.notification("turn/completed", {
+    threadId,
+    turn: { id: turnId, status: "interrupted" },
+  });
+  assert.deepEqual(await result, { stopReason: "cancelled" });
+});
+
+it("cold loads the same history without a new turn", async () => {
+  const f = await fixture((method) =>
+    method === "thread/turns/list"
+      ? {
+          nextCursor: null,
+          data: [
+            {
+              id: "old-turn",
+              items: [
+                { id: "old-reply", type: "agentMessage", text: "Saved answer" },
+              ],
+            },
+          ],
+        }
+      : undefined,
+  );
+  await f.worker.request("session/load", {
+    ...openParams,
+    sessionId: threadId,
+  });
+  assert.equal(f.events[0].params.sessionId, threadId);
+  assert.equal(f.events[0].params.update.content.text, "Saved answer");
+  assert.ok(!methods(f).includes("account/read"));
+  assert.ok(!methods(f).includes("turn/start"));
+});
+
+it("does not declare rejection or retry if native turn start loses its result", async () => {
+  const f = await fixture((method) =>
+    method === "turn/start"
+      ? Promise.reject(new Error("transport lost"))
+      : undefined,
+  );
+  await f.worker.request("session/new", openParams);
+  assert.equal(
+    await f.worker.request("session/prompt", promptParams),
+    undefined,
+  );
+  assert.equal(f.failed(), 1);
+  assert.equal(
+    methods(f).filter((method) => method === "turn/start").length,
+    1,
+  );
+});

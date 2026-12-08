@@ -669,7 +669,7 @@ it("routes direct Agent preparation back to its draft and restores its chooser f
   call("Sidebar", "onExplore");
   expect(component("AgentHub")).toMatchObject({
     initialAgentId: null,
-    returnToDraftOnClose: false,
+    returnToDraftOnClose: true,
   });
   call("AgentHub", "onReturn");
   render();

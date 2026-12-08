@@ -31,16 +31,28 @@ export function AsyncTasks({
   if (!owner?.supported || (!owner.tasks.length && !owner.overflow))
     return null;
   const locations = onShowTool ? asyncTaskToolLocations(thread) : null;
+  const hasFollowUp = owner.tasks.some((task) => task.taskType === "turn");
+  const title = hasFollowUp ? T.activityTitle : T.title;
   return (
-    <section className="async-tasks" aria-label={T.title}>
+    <section className="async-tasks" aria-label={title}>
       <details open>
         <summary>
-          {T.title} · {owner.tasks.length}
+          {title} · {owner.tasks.length}
         </summary>
-        <p>{T.description}</p>
+        {(!hasFollowUp ||
+          owner.tasks.some((task) => task.taskType !== "turn")) && (
+          <p>{T.description}</p>
+        )}
+        {active &&
+          owner.stopMayResume &&
+          owner.tasks.some(
+            (task) =>
+              task.taskType !== "turn" && canStopAsyncTask(thread, task),
+          ) && <p>{T.stopMayResume}</p>}
         {owner.overflow && <p role="status">{T.overflow}</p>}
         <ul>
           {owner.tasks.map((task) => {
+            const followUp = task.taskType === "turn";
             const source = task.toolCallId
               ? locations?.get(task.toolCallId)
               : undefined;
@@ -56,7 +68,9 @@ export function AsyncTasks({
                     : T[task.state as "running" | "unknown"];
             return (
               <li key={task.asyncTaskId}>
-                <span className="async-task-name">{task.name}</span>
+                <span className="async-task-name">
+                  {followUp ? T.followUp : task.name}
+                </span>
                 <span className="async-task-status" role="status">
                   {status}
                 </span>
@@ -103,7 +117,7 @@ export function AsyncTasks({
                         void threads.stopTask(thread.key, task);
                     }}
                   >
-                    {T.stop}
+                    {followUp ? T.stopFollowUp : T.stop}
                   </button>
                 )}
               </li>

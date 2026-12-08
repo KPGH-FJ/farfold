@@ -1,3 +1,4 @@
+import { canReceiveConnectionTail } from "./connection_close";
 import {
   receiveToolMedia,
   rememberToolMediaSource,
@@ -17,7 +18,7 @@ import { replacePermissionEffect } from "./permission_effect";
 import { retainReportedDetails } from "./reported_details";
 import { hasOwnUpdate, isHistoryMarkerShape } from "./session_open_replay";
 import { conversationReadState } from "./conversation_read_state";
-import { pauseQueue, removeQueued } from "./queue";
+import { historyBlocksContinuation, pauseQueue, removeQueued } from "./queue";
 import { STRINGS } from "./strings";
 import { forgetSessionIdentity } from "./session_identity_types";
 import { receiveSessionUsage } from "./session_usage_notification";
@@ -25,6 +26,7 @@ import type { ThreadState, ToolContent } from "./session_types";
 import type { PromptRequestOwner } from "./prompt_admission";
 import {
   applyUpdate,
+  nextItemId,
   applyTurnEnd,
   applyConnectionLost,
   applyPermissionRequest,
@@ -108,6 +110,33 @@ export function applySessionEvent(
   }
   const updateEnvelope = hasOwnUpdate(e);
   const kind = updateEnvelope ? undefined : e.kind;
+  if (kind === "toolResultUnconfirmed" || kind === "toolResultInterrupted") {
+    if (
+      (!live || !effects || effects.owns()) &&
+      (activityConnectionId === undefined ||
+        activityConnectionId === s.connectionId) &&
+      receiveReportedToolOutcome(s, e, kind)
+    )
+      effects?.emit();
+    return;
+  }
+  // The source event already traversed the session event channel. Its
+  // separate display update owns rendering and interaction state.
+  if (kind === "notification" && e.method === "_farfold/session/native_event")
+    return;
+  if (kind === "ownedToolStop") {
+    if (
+      live &&
+      effects?.owns() &&
+      (activityConnectionId === undefined ||
+        activityConnectionId === s.connectionId) &&
+      receiveOwnedToolStop(s, e)
+    ) {
+      effects.finishActivity();
+      effects.emit();
+    }
+    return;
+  }
   if (kind === "ownedTerminalExit") {
     if (Object.hasOwn(e, "sessionId")) {
       pushRaw(s, e);
@@ -129,8 +158,9 @@ export function applySessionEvent(
     ((kind === "turnEnd" || kind === "toolActivity") &&
       Object.hasOwn(e, "sessionId")) ||
     (kind === "turnEnd" &&
-      endingOwner &&
-      !endingOwner.ending(e.promptReceiptId))
+      (endingOwner
+        ? !endingOwner.ending(e.promptReceiptId)
+        : historyBlocksContinuation(s)))
   ) {
     pushRaw(s, e);
     effects?.emit();
@@ -194,6 +224,7 @@ export function applySessionEvent(
       error: typeof e.error === "string" ? e.error : undefined,
       failure: e.failure,
       usage: e.usage,
+      resultUnconfirmed: e.resultUnconfirmed === true,
       failedWorkCloseAvailable:
         live && owner && e.failedWorkCloseAvailable === true ? true : undefined,
     });
@@ -226,6 +257,7 @@ export function applySessionEvent(
       effects &&
       !e.error &&
       !e.failure &&
+      e.resultUnconfirmed !== true &&
       e.stopReason === "end_turn" &&
       (result === "reply" || result === "tool")
     )
@@ -255,6 +287,20 @@ export function applySessionEvent(
     replacePermissionEffect(s, undefined);
     effects?.clearStop();
     effects?.promptOwner()?.end();
+    if (
+      live &&
+      e.stdoutIncomplete === true &&
+      s.connectionId &&
+      s.incompleteOutputConnectionId !== s.connectionId
+    ) {
+      s.incompleteOutputConnectionId = s.connectionId;
+      s.items.push({
+        kind: "notice",
+        id: nextItemId(),
+        message: STRINGS.thread.incompleteOutput,
+        time: Date.now(),
+      });
+    }
     applyConnectionLost(s, e.closeReason);
     effects?.closeChannel();
     pauseQueue(s, s.uncertainPrompt ? "uncertain" : "unavailable");
@@ -325,7 +371,7 @@ export function applySessionEvent(
         live &&
         effects?.owns() &&
         e.sessionId === s.nativeSessionId &&
-        !s.connectionLost &&
+        canReceiveConnectionTail(s) &&
         (activityConnectionId === undefined ||
           activityConnectionId === s.connectionId)
       )
@@ -371,6 +417,98 @@ export function applySessionEvent(
   effects?.emit();
 }
 
+function receiveReportedToolOutcome(
+  thread: ThreadState,
+  event: Record<string, unknown>,
+  kind: "toolResultUnconfirmed" | "toolResultInterrupted",
+): boolean {
+  const { connectionId, sessionId, toolCallId } = event;
+  if (
+    Object.keys(event).length !== 4 ||
+    !thread.connectionId ||
+    connectionId !== thread.connectionId ||
+    sessionId !== thread.nativeSessionId ||
+    thread.connectionLost ||
+    thread.historyUnavailable ||
+    typeof toolCallId !== "string" ||
+    !toolCallId
+  )
+    return false;
+  const items = thread.items.filter(
+    (item) => item.kind === "tool" && item.call.toolCallId === toolCallId,
+  );
+  const item = items[0];
+  if (
+    items.length !== 1 ||
+    item?.kind !== "tool" ||
+    item.call.kind !== "execute"
+  )
+    return false;
+  if (kind === "toolResultUnconfirmed" && item.call.status === "completed") {
+    item.call.resultUnconfirmed = true;
+    return true;
+  }
+  if (
+    kind === "toolResultInterrupted" &&
+    item.call.status === "failed" &&
+    !item.call.historyOutcome
+  ) {
+    item.call.historyOutcome = "interrupted";
+    return true;
+  }
+  return false;
+}
+
+function receiveOwnedToolStop(
+  thread: ThreadState,
+  event: Record<string, unknown>,
+): boolean {
+  const stop = thread.ownedTerminalStop;
+  const { connectionId, sessionId, receiptId, toolCallId } = event;
+  if (
+    Object.keys(event).length !== 5 ||
+    thread.connectionLost ||
+    thread.historyUnavailable ||
+    !stop?.settledId ||
+    thread.connectionId !== stop.connectionId ||
+    connectionId !== stop.connectionId ||
+    sessionId !== thread.nativeSessionId ||
+    receiptId !== stop.promptReceiptId ||
+    typeof toolCallId !== "string" ||
+    !toolCallId
+  )
+    return false;
+
+  const settled = thread.items.find(({ id }) => id === stop.settledId);
+  if (
+    settled?.kind !== "settled" ||
+    settled.status !== "stopped" ||
+    settled.stopReason !== "cancelled" ||
+    settled.replyReceived === undefined
+  )
+    return false;
+
+  const [item, duplicate] = thread.items.filter(
+    (item) => item.kind === "tool" && item.call.toolCallId === toolCallId,
+  );
+  if (
+    item?.kind !== "tool" ||
+    duplicate ||
+    !settled.artifactToolItemIds?.includes(item.id) ||
+    item.call.historyOutcome ||
+    (item.call.status !== "pending" && item.call.status !== "in_progress")
+  )
+    return false;
+
+  // Confirm only this tool's display and activity. Its protocol update, the
+  // reply, and the paused queue retain their independent evidence.
+  item.call.historyOutcome = "interrupted";
+  thread.activeToolCallIds = thread.activeToolCallIds.filter(
+    (id) => id !== toolCallId,
+  );
+  return true;
+}
+
 function receiveOwnedTerminalExit(
   thread: ThreadState,
   event: Record<string, unknown>,
@@ -379,7 +517,7 @@ function receiveOwnedTerminalExit(
   const terminalId = event.terminalId;
   if (
     !stop ||
-    thread.connectionLost ||
+    !canReceiveConnectionTail(thread) ||
     thread.connectionId !== stop.connectionId ||
     event.promptReceiptId !== stop.promptReceiptId ||
     typeof terminalId !== "string" ||

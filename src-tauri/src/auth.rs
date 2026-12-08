@@ -14,7 +14,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 
 use crate::acp_client::auth_route::ManagedTerminalProof;
-use crate::acp_client::manager::AcpManager;
+use crate::acp_client::manager::{AcpManager, auth_requires_browser_confirmation};
 use crate::meta_store::{AgentRow, MetaStore};
 use crate::pty::{self, PtyManager};
 use crate::shell_env;
@@ -32,6 +32,18 @@ pub(crate) use windows_vault::{
 #[tauri::command]
 pub fn auth_cancel(agent_id: String, attempt_id: String) -> Result<(), String> {
     attempts::auth_cancel(agent_id, attempt_id)
+}
+
+#[tauri::command]
+pub fn auth_confirm_browser(
+    webview: tauri::Webview,
+    agent_id: String,
+    attempt_id: String,
+) -> Result<(), String> {
+    if !crate::browser_workspace::caller_allowed(&webview) {
+        return Err("此页面不能操作应用".into());
+    }
+    attempts::confirm_browser(&agent_id, &attempt_id)
 }
 
 #[tauri::command]
@@ -134,14 +146,19 @@ fn parse_auth_methods_with_proof(
                             }
                             Route::Agent => ("agent", None, None, None, None),
                         };
+                    let name = method
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&id);
+                    let name = if auth_requires_browser_confirmation(&id) {
+                        format!("{name}（公共账号，在此确认）")
+                    } else {
+                        name.to_string()
+                    };
                     Some(ParsedAuthMethod {
                         kind,
                         env_names,
-                        name: method
-                            .get("name")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or(&id)
-                            .to_string(),
+                        name,
                         description: invocation
                             .as_ref()
                             .and_then(|invocation| invocation.description.map(str::to_string))
@@ -651,6 +668,7 @@ pub(crate) fn terminal_output(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn auth_run(
+    webview: tauri::Webview,
     app: AppHandle,
     agent_id: String,
     method_id: String,
@@ -662,6 +680,11 @@ pub async fn auth_run(
     credential_revision: Option<String>,
     on_output: Channel<serde_json::Value>,
 ) -> Result<AuthRunResult, String> {
+    if auth_requires_browser_confirmation(&method_id)
+        && !crate::browser_workspace::caller_allowed(&webview)
+    {
+        return Err("此页面不能操作应用".into());
+    }
     attempts::require_existing_source(source.as_deref())?;
     let attempt = attempts::reserve(&agent_id, &attempt_id)?;
     let cwd = attempt
@@ -802,20 +825,52 @@ pub async fn auth_run(
     attempt.check()?;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let (_configuration, _scope) = (_configuration, scope);
+        let _configuration = _configuration;
+        let attempt = std::sync::Arc::new(attempt);
         let inquiry_output = on_output.clone();
         let operation = attempt
             .operation()
             .with_events(std::sync::Arc::new(move |event| {
                 let _ = inquiry_output.send(event);
             }));
-        let _attempt = attempt;
+        let browser_output = on_output.clone();
         let on_unknown = std::sync::Arc::new(move || {
             let _ = on_output.send(serde_json::json!({"authStatus":"unknown"}));
         });
         let manager = app.state::<AcpManager>();
-        match credential {
-            Some(credential) => {
+        match (credential, auth_requires_browser_confirmation(&method_id)) {
+            (None, true) => {
+                let browser_attempt = attempt.clone();
+                let confirm: crate::acp_client::vibe_auth::ConfirmPublicSignIn =
+                    Box::new(move |sign_in_url| {
+                        Box::pin(async move {
+                            browser_attempt
+                                .operation()
+                                .dispatch_while_interested(|| {
+                                    tauri_plugin_opener::open_url(
+                                        sign_in_url.as_str(),
+                                        None::<&str>,
+                                    )
+                                })
+                                .ok_or(())?
+                                .map_err(|_| ())?;
+                            let confirmation = browser_attempt
+                                .wait_for_browser_confirmation()
+                                .map_err(|_| ())?;
+                            browser_output
+                                .send(serde_json::json!({"authStage":"external-browser"}))
+                                .map_err(|_| ())?;
+                            confirmation.await.map_err(|_| ())?;
+                            Ok(true)
+                        })
+                    });
+                manager
+                    .authenticate_vibe_public(
+                        &agent_id, &cwd, &scope, operation, on_unknown, confirm,
+                    )
+                    .await?;
+            }
+            (Some(credential), _) => {
                 manager
                     .authenticate_with_key(
                         &agent_id,
@@ -827,7 +882,7 @@ pub async fn auth_run(
                     )
                     .await?
             }
-            None => {
+            (None, false) => {
                 manager
                     .authenticate(&agent_id, &cwd, &method_id, operation, on_unknown)
                     .await?

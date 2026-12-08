@@ -267,6 +267,9 @@ export function NewConversationModelDialog({
   existingOption,
   readingModels = false,
   readError = null,
+  existingModelsUnavailable,
+  existingSourceHint = S.existingHint,
+  onRetryExistingModels,
   onApply,
   onPrepare,
   onManageServices,
@@ -278,6 +281,9 @@ export function NewConversationModelDialog({
   existingOption: ConfigOptionView | null;
   readingModels?: boolean;
   readError?: UiNotice | null;
+  existingModelsUnavailable?: string;
+  existingSourceHint?: string;
+  onRetryExistingModels?: () => void;
   onApply: (choice: NewConversationModelChoice) => Promise<void>;
   onPrepare: () => void;
   onManageServices?: () => void;
@@ -322,7 +328,10 @@ export function NewConversationModelDialog({
     let current = true;
     setLoading(true);
     setLoadError(false);
-    void Promise.all([listCredentials(), getServiceCapabilities(agent.id)])
+    void Promise.all([
+      listCredentials(),
+      getServiceCapabilities(agent.id, true),
+    ])
       .then(([items, info]) => {
         if (!current) return;
         setRecords(items);
@@ -360,6 +369,7 @@ export function NewConversationModelDialog({
     .filter((item) => item.choices.length > 0);
   const showCurrent =
     options.length === 0 &&
+    !existingModelsUnavailable &&
     matches(S.currentModel, S.existingTitle(agent.name));
   useEffect(() => {
     if (!query.trim())
@@ -523,9 +533,27 @@ export function NewConversationModelDialog({
     >
       <div className="new-model-groups" ref={groups}>
         <h3>{S.existingTitle(agent.name)}</h3>
-        <p>{S.existingHint}</p>
+        <p>{existingSourceHint}</p>
         {readError && (
-          <ErrorNotice message={readError.message} detail={readError.detail} />
+          <>
+            <ErrorNotice
+              message={readError.message}
+              detail={readError.detail}
+            />
+            {onRetryExistingModels && (
+              <button
+                type="button"
+                className="btn btn-text"
+                disabled={applying || readingModels}
+                onClick={onRetryExistingModels}
+              >
+                {S.retry}
+              </button>
+            )}
+          </>
+        )}
+        {existingModelsUnavailable && !readingModels && !readError && (
+          <p role="status">{existingModelsUnavailable}</p>
         )}
         {options.length ? (
           visibleOptions.map((model) => (

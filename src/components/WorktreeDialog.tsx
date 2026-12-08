@@ -109,21 +109,27 @@ export function WorktreeDialog({
                       ? S.states.cancelling
                       : S.recycleRunning;
   const operationNote =
-    operation?.kind === "operation" && operation.action === "remove"
-      ? state.uncertain
-        ? S.removal.unknown
-        : S.removal.resultNote
-      : operation?.kind === "operation" && operation.action === "recover"
+    operation?.kind === "operation" &&
+    operation.state === "unknown" &&
+    operation.settled &&
+    !operation.maintenanceActive &&
+    !operation.reviewed
+      ? S.unknownRetained
+      : operation?.kind === "operation" && operation.action === "remove"
         ? state.uncertain
-          ? S.recovery.unknown
-          : S.recovery.note
-        : maintenanceAction
+          ? S.removal.unknown
+          : S.removal.resultNote
+        : operation?.kind === "operation" && operation.action === "recover"
           ? state.uncertain
-            ? S.recycleUnknown
-            : S.recycleResultNote
-          : state.uncertain
-            ? S.unknown
-            : S.delayed;
+            ? S.recovery.unknown
+            : S.recovery.note
+          : maintenanceAction
+            ? state.uncertain
+              ? S.recycleUnknown
+              : S.recycleResultNote
+            : state.uncertain
+              ? S.unknown
+              : S.delayed;
   const canBegin =
     state.ready &&
     !state.loading &&

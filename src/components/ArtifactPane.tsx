@@ -50,6 +50,7 @@ import {
 import { FileArtifactView } from "./FileArtifactView";
 import { threads, type PaneCard, type ThreadState } from "../runtime/sessions";
 import { STRINGS } from "../runtime/strings";
+import { THREAD_VIEW_STRINGS as T } from "../runtime/thread_view_strings";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { ARTIFACT_OUTPUT as O } from "../runtime/artifact_output_strings";
 import {
@@ -71,8 +72,9 @@ function CommandCard({
   const clipped = all.length > TERMINAL_LINE_CAP;
   const shown = clipped ? all.slice(-TERMINAL_LINE_CAP) : all;
   const truncated = clipped || card.outputTruncated;
-  const statusLabel =
-    card.status === "failed"
+  const statusLabel = card.historyOutcome
+    ? T.toolOutcome[card.historyOutcome]
+    : card.status === "failed"
       ? STRINGS.artifacts.failedLog
       : card.status === "pending"
         ? W.stepsPending

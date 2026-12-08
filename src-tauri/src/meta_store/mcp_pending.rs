@@ -133,14 +133,15 @@ fn read(connection: &Connection, row_id: &str) -> Result<Option<Pending>, String
 }
 
 pub(super) fn ensure_absent(connection: &Connection, row_id: &str) -> Result<(), String> {
-    if connection
-        .query_row("SELECT 1 FROM settings WHERE key=?1", [key(row_id)], |_| {
-            Ok(())
-        })
-        .optional()
-        .map_err(sqlite_receipt)?
-        .is_some()
-    {
+    let old = session_identity::legacy_candidate(row_id).map(|id| key(&id));
+    let exists: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1 OR key=?2)",
+            params![key(row_id), old],
+            |row| row.get(0),
+        )
+        .map_err(sqlite_receipt)?;
+    if exists {
         return Err(BLOCKED.into());
     }
     Ok(())

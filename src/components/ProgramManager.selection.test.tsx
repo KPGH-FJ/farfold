@@ -32,7 +32,10 @@ vi.mock("react", async (original) => ({
     ];
   },
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: h.invoke,
+  Channel: class {},
+}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: h.open }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 import {
@@ -247,6 +250,38 @@ it("shows the current program first and puts other installations behind one mana
   expect(choose("external")).toBeUndefined();
   expect(choose("component")).toBeUndefined();
   expect(select).not.toHaveBeenCalled();
+});
+
+it("shows the direct launch in the update confirmation instead of a retained companion", () => {
+  card = { ...card, programEnv: null, programPath: "/programs/direct" };
+  inventory.items = [
+    { ...record("external", "0.9.8", true), selected: true },
+    {
+      ...record("direct", "0.9.13", true),
+      selected: true,
+      programOnly: false,
+    },
+  ];
+  const props = { onInstall: vi.fn().mockResolvedValue(true) };
+
+  const current = render(props).find(
+    (node) => node.props.className === "program-current",
+  )!;
+  expect(
+    elements(current.props.children as ReactNode)
+      .filter((node) => node.props.className === "program-row")
+      .map((node) => node.key),
+  ).toEqual(["direct"]);
+  expect(row("external").props["data-selected"]).toBe(false);
+  expect(
+    elements(row("external").props.children as ReactNode).some(
+      (node) => node.props.className === "program-selected",
+    ),
+  ).toBe(false);
+  (button(STRINGS.install.update, props).props.onClick as () => void)();
+  expect(review(props).props.change).toMatchObject({
+    current: "0.9.13 · /programs/direct",
+  });
 });
 
 it("keeps version, external ownership, and location together in closed installation details", () => {
@@ -593,6 +628,75 @@ it("does not mislabel a confirmed connection when a prerequisite needs preparati
         node.props.children.includes("断开"),
     ),
   ).toBe(false);
+});
+
+it("checks only a declared SDK program and does not select it for conversations", async () => {
+  expect(button(R.sdkProgramCheck)).toBeUndefined();
+  const selected = {
+    ...record("managed-sdk", "1.0.112", true),
+    selected: true,
+    sdkProgramCheck: true,
+  };
+  inventory.items = [selected];
+  (inventory.refresh as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+  h.invoke.mockResolvedValue({ version: "1.0.116", protocolSupported: true });
+  (button(R.sdkProgramCheck).props.onClick as () => void)();
+  await settled();
+  expect(h.invoke).toHaveBeenCalledExactlyOnceWith("agent_sdk_program_check", {
+    agentId: card.id,
+    installationId: selected.id,
+  });
+  expect(button(R.sdkForNew)).toBeUndefined();
+  expect(button(R.sdkSavedApiForNew)).toBeUndefined();
+  const report = R.sdkProgramReady("1.0.116");
+  expect(
+    render().some(
+      (node) => node.props.role === "status" && node.props.children === report,
+    ),
+  ).toBe(true);
+  inventory.items = [{ ...selected, path: "/programs/other-sdk" }];
+  expect(render().some((node) => node.props.children === report)).toBe(false);
+});
+
+it("uses the same SDK selection command for new chats with a saved API", async () => {
+  const selected: Installation = {
+    ...record("managed-sdk", "1.0.112", true),
+    selected: true,
+    sdkConversationScope: "savedApi",
+  };
+  inventory.items = [selected, record("other", "1.0.112", true)];
+  (inventory.refresh as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+  h.invoke.mockResolvedValue(true);
+  expect(button(R.sdkForNew)).toBeUndefined();
+  expect(
+    render().some((node) => node.props.children === R.sdkSavedApiScope),
+  ).toBe(true);
+  (button(R.sdkSavedApiForNew).props.onClick as () => void)();
+  await settled();
+  expect(h.invoke).toHaveBeenCalledExactlyOnceWith(
+    "agent_sdk_conversation_select",
+    {
+      agentId: card.id,
+      installationId: selected.id,
+    },
+  );
+
+  const stale = {
+    ...selected,
+    sdkConversationScope: undefined,
+    sdkConversations: true,
+  };
+  inventory.items = [stale];
+  expect(button(R.sdkSavedApiForNew)).toBeUndefined();
+  expect(
+    render().some((node) => node.props.children === R.sdkSelectionNeedsCheck),
+  ).toBe(true);
+  (button(R.sdkDisable).props.onClick as () => void)();
+  await settled();
+  expect(h.invoke).toHaveBeenLastCalledWith("agent_sdk_conversation_select", {
+    agentId: card.id,
+    installationId: null,
+  });
 });
 
 it.each([true, false])(

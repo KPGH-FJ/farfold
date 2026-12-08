@@ -150,6 +150,7 @@ export class BrowserSharingController {
   private snapshot: BrowserSharingSnapshot = EMPTY;
   private readonly attentionOwner = {};
   private active = true;
+  private conversationSaved = false;
   private listeners = new Set<() => void>();
   private page: BrowserWorkspaceState | null = null;
   private unlisten: (() => void) | null = null;
@@ -185,6 +186,12 @@ export class BrowserSharingController {
   /** Inactive views keep observing cancellation/stop receipts but cannot act. */
   setActive(active: boolean) {
     this.active = active;
+  }
+  setConversationSaved(saved: boolean) {
+    if (this.conversationSaved === saved) return;
+    this.conversationSaved = saved;
+    // The initial lookup may have completed before this same conversation was saved.
+    if (saved && this.unlisten) void this.query();
   }
   private input(label = this.page?.label ?? ""): ScopeInput {
     return { ...this.scope, label };
@@ -524,6 +531,7 @@ export function useBrowserSharing(
   active: boolean,
   client: BrowserSharingClient,
   disconnected = false,
+  conversationSaved = false,
 ): BrowserSharingModel {
   const taskKey = scope?.taskKey;
   const agentId = scope?.target.agentId;
@@ -546,6 +554,9 @@ export function useBrowserSharing(
   useLayoutEffect(() => {
     controller?.setPage(page);
   }, [controller, page]);
+  useLayoutEffect(() => {
+    controller?.setConversationSaved(conversationSaved);
+  }, [controller, conversationSaved]);
   useLayoutEffect(() => () => controller?.dispose(), [controller]);
   useEffect(() => {
     void controller?.start();

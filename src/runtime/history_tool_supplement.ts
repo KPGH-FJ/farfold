@@ -2,7 +2,12 @@ import {
   attachmentMediaAdmission,
   normalizeMessageAttachment,
 } from "./message_attachments";
-import type { ThreadItem, ThreadState, ToolContent } from "./session_types";
+import type {
+  ThreadItem,
+  ThreadState,
+  ToolCallView,
+  ToolContent,
+} from "./session_types";
 import { STRINGS } from "./strings";
 
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -18,6 +23,7 @@ const identifier = (v: unknown): v is string =>
   typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(v);
 
 type HistoryAnchor = { role: "user" | "assistant"; text: string };
+type AnchorSplit = [string, string] | [string, string, string];
 type PreparedTool = {
   gap: number;
   resultGap: number;
@@ -25,7 +31,7 @@ type PreparedTool = {
 };
 type PreparedSupplement = {
   tools: PreparedTool[];
-  splits: Map<ThreadItem, [string, string]>;
+  splits: Map<ThreadItem, AnchorSplit>;
 };
 
 function isHistoryAnchor(value: unknown): value is HistoryAnchor {
@@ -166,25 +172,27 @@ export function applyHistoryToolSupplement(
   for (const item of original) {
     const split = splits.get(item);
     if (split && (item.kind === "user" || item.kind === "agent")) {
-      const [first, second] = split;
+      const [first, ...following] = split;
       merged.push({
         ...item,
         text: first,
         ...(item.kind === "agent" ? { contentOrder: textOrder(first) } : {}),
       });
-      anchors++;
-      insert();
-      const message = {
-        id: crypto.randomUUID(),
-        text: second,
-        streaming: false,
-        time: item.time,
-      };
-      merged.push(
-        item.kind === "agent"
-          ? { ...message, kind: "agent", contentOrder: textOrder(second) }
-          : { ...message, kind: "user", attachments: [] },
-      );
+      for (const text of following) {
+        anchors++;
+        insert();
+        const message = {
+          id: crypto.randomUUID(),
+          text,
+          streaming: false,
+          time: item.time,
+        };
+        merged.push(
+          item.kind === "agent"
+            ? { ...message, kind: "agent", contentOrder: textOrder(text) }
+            : { ...message, kind: "user", attachments: [] },
+        );
+      }
     } else {
       merged.push(item);
     }
@@ -312,7 +320,7 @@ function alignHistoryAnchors(
   anchors: HistoryAnchor[],
   tools: PreparedTool[],
 ) {
-  const splits = new Map<ThreadItem, [string, string]>();
+  const splits = new Map<ThreadItem, AnchorSplit>();
   let index = 0;
   for (const item of items) {
     if ((item.kind !== "user" && item.kind !== "agent") || !item.text) continue;
@@ -327,10 +335,19 @@ function alignHistoryAnchors(
       item.messageId !== undefined ||
       item.historyForkPoint ||
       item.attachments?.length ||
-      second?.role !== first.role ||
-      first.text + second.text !== item.text
+      second?.role !== first.role
     )
       return;
+    const pair = first.text + second.text;
+    const third = anchors[index + 2];
+    const followingUserText =
+      pair !== item.text &&
+      item.kind === "user" &&
+      third?.role === "user" &&
+      pair + third.text === item.text
+        ? third.text
+        : undefined;
+    if (pair !== item.text && followingUserText === undefined) return;
 
     const afterFirst = index + 1;
     const afterSecond = index + 2;
@@ -352,6 +369,22 @@ function alignHistoryAnchors(
         content[0].text !== second.text
       )
         return;
+      // A following user message can share the same replay item. The same
+      // exported call must finish before it and own this whole tool boundary.
+      if (
+        followingUserText !== undefined &&
+        (!hasMatchingTextToolExchange(tool.item.call, "error") ||
+          tools.some(
+            (candidate) =>
+              candidate !== tool &&
+              candidate.gap <= afterSecond &&
+              candidate.resultGap >= afterFirst,
+          ) ||
+          Object.keys(item.reportedDetails ?? {}).some((path) =>
+            path.startsWith("/update/"),
+          ))
+      )
+        return;
     } else {
       const order = item.contentOrder;
       if (
@@ -367,8 +400,12 @@ function alignHistoryAnchors(
         return;
     }
 
-    splits.set(item, [first.text, second.text]);
-    index += 2;
+    const split: AnchorSplit =
+      followingUserText === undefined
+        ? [first.text, second.text]
+        : [first.text, second.text, followingUserText];
+    splits.set(item, split);
+    index += split.length;
   }
   if (index === anchors.length) return splits;
 }
@@ -382,11 +419,20 @@ function singleSuccessfulToolAtBoundary(tools: PreparedTool[], gap: number) {
   if (crossing.length !== 1) return false;
   const [tool] = crossing;
   const { call } = tool.item;
+  return (
+    tool.gap === gap &&
+    tool.resultGap === gap &&
+    call.status === "completed" &&
+    hasMatchingTextToolExchange(call, "success")
+  );
+}
+
+function hasMatchingTextToolExchange(
+  call: ToolCallView,
+  status: "success" | "error",
+) {
   const { content, rawOutput } = call;
   if (
-    tool.gap !== gap ||
-    tool.resultGap !== gap ||
-    call.status !== "completed" ||
     content.length !== 1 ||
     content[0].type !== "text" ||
     !record(rawOutput) ||
@@ -404,7 +450,7 @@ function singleSuccessfulToolAtBoundary(tools: PreparedTool[], gap: number) {
     exact(result, ["type", "call_id", "status", "output"]) &&
     result.type === "function_call_output" &&
     result.call_id === call.toolCallId &&
-    result.status === "success" &&
+    result.status === status &&
     result.output === content[0].text
   );
 }

@@ -1,3 +1,4 @@
+import { canReceiveConnectionTail } from "./connection_close";
 import type { ThreadState } from "./session_types";
 
 export type TaskState =
@@ -12,12 +13,15 @@ export interface AsyncTask {
   canStop: boolean;
   state: TaskState;
   stopRequest: StopRequest;
+  /** In-memory owner of exactly one Stop action, never read from a wire event. */
+  stopAction?: { ownerReportedUnknown?: true };
 }
 export interface AsyncTasksState {
   connectionId: string;
   sessionId: string;
   supported: boolean;
   overflow: boolean;
+  stopMayResume?: true;
   tasks: AsyncTask[];
 }
 
@@ -33,6 +37,30 @@ function text(value: unknown, limit = 4096): value is string {
   );
 }
 
+function unfinished(task: Pick<AsyncTask, "state">): boolean {
+  return task.state === "running" || task.state === "unknown";
+}
+
+function ownedAsyncTasks(thread: ThreadState): AsyncTasksState | undefined {
+  const tasks = thread.asyncTasks;
+  return tasks?.supported &&
+    tasks.connectionId === thread.connectionId &&
+    tasks.sessionId === thread.nativeSessionId
+    ? tasks
+    : undefined;
+}
+
+export function hasUnresolvedAsyncTaskStop(thread: ThreadState): boolean {
+  return Boolean(
+    ownedAsyncTasks(thread)?.tasks.some(
+      (task) =>
+        unfinished(task) &&
+        (task.stopAction ||
+          (task.stopRequest !== "idle" && task.stopRequest !== "rejected")),
+    ),
+  );
+}
+
 /** Presentation classification only. This never publishes task state or grants
  * controls; those still require the separate backend-validated event below. */
 export function isKnownAsyncTaskUpdate(
@@ -43,7 +71,7 @@ export function isKnownAsyncTaskUpdate(
   const declared = thread.asyncTasks;
   if (
     !declared?.supported ||
-    thread.connectionLost ||
+    !canReceiveConnectionTail(thread) ||
     thread.reconnecting ||
     thread.openError ||
     !text(thread.connectionId) ||
@@ -91,7 +119,7 @@ export function receiveAsyncTasks(
   if (
     !record(value) ||
     value.kind !== "asyncTasks" ||
-    thread.connectionLost ||
+    !canReceiveConnectionTail(thread) ||
     value.connectionId !== thread.connectionId ||
     value.sessionId !== thread.nativeSessionId ||
     typeof value.supported !== "boolean" ||
@@ -102,6 +130,9 @@ export function receiveAsyncTasks(
     return false;
   const ids = new Set<string>();
   const tasks: AsyncTask[] = [];
+  const previous = new Map(
+    ownedAsyncTasks(thread)?.tasks.map((task) => [task.asyncTaskId, task]),
+  );
   for (const raw of value.tasks) {
     if (
       !record(raw) ||
@@ -122,7 +153,7 @@ export function receiveAsyncTasks(
     )
       return false;
     ids.add(raw.asyncTaskId);
-    tasks.push({
+    const next: AsyncTask = {
       asyncTaskId: raw.asyncTaskId,
       name: raw.name,
       taskType: raw.taskType,
@@ -130,7 +161,26 @@ export function receiveAsyncTasks(
       canStop: raw.canStop,
       state: raw.state as TaskState,
       stopRequest: raw.stopRequest as StopRequest,
-    });
+    };
+    const prior = previous.get(next.asyncTaskId);
+    if (prior && unfinished(next)) {
+      next.stopAction = prior.stopAction;
+      if (next.stopAction && next.stopRequest === "unknown")
+        next.stopAction.ownerReportedUnknown = true;
+      const acknowledged =
+        prior.stopRequest === "accepted" || prior.stopRequest === "unknown";
+      // Another task can publish a snapshot before our Stop reaches the Agent.
+      // An earlier idle or rejected snapshot cannot settle this local action.
+      if (
+        next.stopRequest === "idle" ||
+        (next.stopRequest === "rejected" &&
+          ((next.stopAction && !next.stopAction.ownerReportedUnknown) ||
+            prior.stopRequest === "accepted")) ||
+        (next.stopRequest === "requested" && acknowledged)
+      )
+        next.stopRequest = prior.stopRequest;
+    }
+    tasks.push(next);
   }
   if (!value.supported && (tasks.length > 0 || value.overflow)) return false;
   thread.asyncTasks = {
@@ -138,6 +188,9 @@ export function receiveAsyncTasks(
     sessionId: thread.nativeSessionId,
     supported: value.supported,
     overflow: value.overflow,
+    ...(value.supported && value.stopMayResume === true
+      ? { stopMayResume: true }
+      : {}),
     tasks,
   };
   return true;
@@ -147,10 +200,7 @@ export function hasAsyncTasks(thread: {
   asyncTasks?: AsyncTasksState;
 }): boolean {
   return Boolean(
-    thread.asyncTasks?.overflow ||
-    thread.asyncTasks?.tasks.some(
-      (t) => t.state === "running" || t.state === "unknown",
-    ),
+    thread.asyncTasks?.overflow || thread.asyncTasks?.tasks.some(unfinished),
   );
 }
 
@@ -158,17 +208,15 @@ export function canStopAsyncTask(
   thread: ThreadState,
   task: AsyncTask,
 ): boolean {
-  const owned = thread.asyncTasks;
+  const owned = ownedAsyncTasks(thread);
   return Boolean(
-    owned?.supported &&
-    owned.connectionId === thread.connectionId &&
-    owned.sessionId === thread.nativeSessionId &&
-    owned.tasks.includes(task) &&
+    owned?.tasks.includes(task) &&
     !thread.connectionLost &&
     !thread.reconnecting &&
     !thread.openError &&
     task.canStop &&
     task.state === "running" &&
+    !task.stopAction &&
     (task.stopRequest === "idle" || task.stopRequest === "rejected"),
   );
 }

@@ -89,6 +89,7 @@ import { ToolStep } from "./thread-items";
 import { freshThreadState } from "../runtime/session_projection";
 import { PNG_IMAGE_TEST_DATA } from "../runtime/image_fixtures.test-support";
 import { ImportConversations } from "./ImportConversations";
+import { KnownHistoryImport } from "./KnownHistoryImport";
 import { IMPORT_STRINGS as S } from "../runtime/import_strings";
 import type { AgentCardModel } from "../runtime/agents";
 import type { DiscoveredConversation } from "../runtime/history_import";
@@ -362,6 +363,44 @@ it("offers explicit known-ID reading after an unsupported list with a current lo
   ).toBe(true);
   expect(h.preview).not.toHaveBeenCalled();
   expect(h.commit).not.toHaveBeenCalled();
+});
+
+it("returns a known-ID duplicate for explicit opening without previewing or adding it", async () => {
+  const local = saved("joined", "Owned history", "/owned");
+  const otherAgent = { ...local, id: "other-agent-row", agentId: "b" };
+  h.index.push(otherAgent, local);
+  h.discover.mockResolvedValueOnce({
+    status: "unsupported",
+    canLoad: true,
+    sessions: [],
+    nextCursor: null,
+  });
+  click(button(S.search));
+  await idle();
+  const entry = render().find((node) => node.type === KnownHistoryImport)!;
+  const controls = entry.props as ComponentProps<typeof KnownHistoryImport>;
+  let alreadyAdded: IndexRow | void;
+  await controls.run(async () => {
+    await controls.release();
+    alreadyAdded = await controls.read(
+      local.nativeSessionId!,
+      "/other-folder",
+      () => true,
+    );
+  });
+  expect(alreadyAdded!).toBe(local);
+  expect(render().some((node) => node.props.role === "alert")).toBe(false);
+  expect(props.onOpen).not.toHaveBeenCalled();
+  expect(h.preview).not.toHaveBeenCalled();
+  expect(h.commit).not.toHaveBeenCalled();
+  expect(h.prompt).not.toHaveBeenCalled();
+  const staleRow = { ...local, cwd: "/changed-folder" };
+  h.index = [otherAgent, staleRow];
+  await controls.openExisting(local, () => true);
+  expect(props.onOpen).not.toHaveBeenCalled();
+  h.index = [otherAgent, local];
+  await controls.openExisting(local, () => true);
+  expect(props.onOpen).toHaveBeenCalledExactlyOnceWith(local);
 });
 
 it.each([undefined, false, 1])(

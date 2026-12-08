@@ -340,6 +340,7 @@ pub(crate) struct DependencyDeclaration {
     pub source_url: &'static str,
     pub distribution: DependencyDistribution,
     pub support: Option<SupportRequirement>,
+    pub public_sdk_import: bool,
 }
 
 pub(crate) struct Recipe {
@@ -377,6 +378,7 @@ pub(crate) const AMP_DEPENDENCIES: &[DependencyDeclaration] = &[DependencyDeclar
         }
     },
     support: None,
+    public_sdk_import: false,
 }];
 
 const PI_DEPENDENCIES: &[DependencyDeclaration] = &[DependencyDeclaration {
@@ -397,6 +399,9 @@ const PI_DEPENDENCIES: &[DependencyDeclaration] = &[DependencyDeclaration {
         range: ">=0.81.0",
         source_url: "https://raw.githubusercontent.com/svkozak/pi-acp/v0.0.34/README.md",
     }),
+    // The same official package publishes its SDK as an ES module root export.
+    // The package's current manifest, not the bridge version, supplies the path.
+    public_sdk_import: true,
 }];
 
 const AUTOHAND_DEPENDENCIES: &[DependencyDeclaration] = &[DependencyDeclaration {
@@ -418,6 +423,7 @@ const AUTOHAND_DEPENDENCIES: &[DependencyDeclaration] = &[DependencyDeclaration 
         bin: "autohand",
     },
     support: None,
+    public_sdk_import: false,
 }];
 
 const RECIPES: &[Recipe] = &[
@@ -528,6 +534,17 @@ pub(crate) fn declared_for(row: &AgentRow) -> &'static [DependencyDeclaration] {
     } else {
         &[]
     }
+}
+
+pub(crate) fn public_sdk_package(row: &AgentRow) -> Option<(&'static str, &'static str)> {
+    declared_for(row)
+        .iter()
+        .find_map(|declaration| match declaration.distribution {
+            DependencyDistribution::Npm { package, bin } if declaration.public_sdk_import => {
+                Some((package, bin))
+            }
+            _ => None,
+        })
 }
 
 /// Diagnostic-only data for an unverified component release cannot add a launch

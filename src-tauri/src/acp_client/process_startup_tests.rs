@@ -18,7 +18,7 @@ fn parent_spawn_failure(dir: &Path, target: &str, control: &ProcessControl) -> i
                 .expect_err("the Windows launch cwd must be a directory");
         (cwd, error.raw_os_error().unwrap())
     };
-    assert!(spawn_process_in(&agent, &cwd, control).is_err());
+    assert!(spawn_process_in(&agent, &cwd, control, false).is_err());
     assert!(control.start_failed());
     expected
 }

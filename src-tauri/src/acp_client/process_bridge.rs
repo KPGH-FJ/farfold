@@ -117,6 +117,7 @@ pub(super) async fn run(
         source.close_channel();
         Ok::<(), agent_client_protocol::Error>(())
     };
+    let (drained, stdout_drained) = tokio::sync::oneshot::channel();
     let incoming = async {
         let mut permission = PermissionObservation::default();
         while let Some(frame) = incoming.next().await {
@@ -148,16 +149,44 @@ pub(super) async fn run(
         }
         // The queue observer also holds a Sender. Explicit EOF is essential.
         destination.close_channel();
+        if !gate
+            .clean_wire_eof()
+            .map_err(agent_client_protocol::Error::into_internal_error)?
+        {
+            return Err(agent_client_protocol::Error::internal_error());
+        }
+        let _ = drained.send(());
         Ok::<(), agent_client_protocol::Error>(())
     };
-    tokio::select! {
-        outcome = async {
-            tokio::try_join!(wire_future, endpoint_future, outgoing, incoming)?;
-            if !gate.clean_wire_eof().map_err(agent_client_protocol::Error::into_internal_error)? {
-                return Err(agent_client_protocol::Error::internal_error());
+    let transport = async {
+        tokio::try_join!(wire_future, endpoint_future, outgoing, incoming)?;
+        Ok(())
+    };
+    tokio::pin!(transport);
+    let status = tokio::select! {
+        biased;
+        outcome = process.closed() => outcome,
+        outcome = &mut transport => {
+            if outcome.is_err() && !gate.clean_wire_eof().unwrap_or(false) {
+                process.mark_stdout_incomplete();
             }
-            Ok(())
-        } => outcome,
-        outcome = process.closed() => outcome.map_err(agent_client_protocol::util::internal_error),
+            return outcome;
+        }
+    };
+    // The writer may have exited with unread frames, or an unrelated writer
+    // may keep stdout open. Drive the same SDK parser and ingress gate until
+    // physical EOF and transfer, without waiting for the live outbound half.
+    let tail = tokio::select! {
+        biased;
+        outcome = transport => outcome,
+        result = stdout_drained => result.map_err(agent_client_protocol::Error::into_internal_error),
+        () = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+            Err(agent_client_protocol::util::internal_error("程序已退出，最后的输出可能不完整"))
+        }
+    };
+    if tail.is_err() && !gate.clean_wire_eof().unwrap_or(false) {
+        process.mark_stdout_incomplete();
     }
+    tail?;
+    status.map_err(agent_client_protocol::util::internal_error)
 }

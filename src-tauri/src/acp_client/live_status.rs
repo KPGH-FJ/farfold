@@ -1,4 +1,4 @@
-//! Passive presentation of reviewed official Goose notification shapes.
+//! Passive presentation of reviewed Agent notification shapes.
 //! Original notifications stay intact. Hints are never work ownership,
 //! compaction inference or an execution result.
 use super::{
@@ -14,8 +14,55 @@ use std::sync::{
 
 const METHOD: &str = "_goose/unstable/session/update";
 const MAX_MESSAGE: usize = 2048;
+pub(super) const TOOL_RESULT_UNCONFIRMED: &str = "toolResultUnconfirmed";
+pub(super) const TOOL_RESULT_INTERRUPTED: &str = "toolResultInterrupted";
 mod message_usage;
 pub(crate) mod session_usage;
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum ToolOutcomeSource {
+    #[default]
+    Unavailable,
+    Kilo,
+    OpenCode,
+    Devin,
+}
+
+impl ToolOutcomeSource {
+    pub(super) fn reviewed_opencode(agent: &crate::meta_store::AgentRow) -> bool {
+        let path = std::path::Path::new(&agent.command);
+        agent.id == "opencode"
+            && agent.source == "discovered"
+            && agent.args == ["acp"]
+            && path.is_absolute()
+            && path.file_name().is_some_and(|name| name == "opencode")
+    }
+
+    pub(super) fn from_initialize(
+        managed_kilo: bool,
+        reviewed_opencode: bool,
+        managed_devin: bool,
+        handshake: &super::handshake::Handshake,
+    ) -> Self {
+        let Some(info) = handshake.typed.agent_info.as_ref() else {
+            return Self::Unavailable;
+        };
+        // Scope interpretation of these receipts, never program admission.
+        match (info.name.as_str(), info.version.as_str()) {
+            ("Kilo", "7.8.1") if managed_kilo => Self::Kilo,
+            ("OpenCode", "2.4.3") if reviewed_opencode => Self::OpenCode,
+            ("affogato", "3000.16.11") if managed_devin => Self::Devin,
+            _ => Self::Unavailable,
+        }
+    }
+
+    fn for_update(self, replaying_history_or_stopping_tool: bool) -> Self {
+        match self {
+            Self::Devin if !replaying_history_or_stopping_tool => Self::Unavailable,
+            source => source,
+        }
+    }
+}
 
 pub(crate) fn initialize_meta(meta: &mut Meta, enabled: bool) {
     if enabled {
@@ -71,6 +118,7 @@ fn present(
 
 pub(crate) struct Owner {
     enabled: bool,
+    tool_outcome_source: ToolOutcomeSource,
     tool_media_enabled: bool,
     display_allowed: AtomicBool,
     session: String,
@@ -88,6 +136,7 @@ impl Owner {
     pub(crate) fn inactive(ops: &SessionOps, session: &str) -> Self {
         Self {
             enabled: ops.live_status_enabled,
+            tool_outcome_source: ops.tool_outcome_source,
             tool_media_enabled: ops.tool_media_enabled,
             display_allowed: AtomicBool::new(false),
             session: session.into(),
@@ -129,6 +178,7 @@ impl Owner {
             session,
             sessions,
         );
+        owner.tool_outcome_source = ops.tool_outcome_source;
         owner.tool_media_enabled = ops.tool_media_enabled;
         owner
     }
@@ -150,6 +200,7 @@ impl Owner {
         };
         Self {
             enabled,
+            tool_outcome_source: ToolOutcomeSource::Unavailable,
             tool_media_enabled: false,
             display_allowed: AtomicBool::new(false),
             session: session.into(),
@@ -270,10 +321,28 @@ pub(crate) fn tool_media(params: &Value, owner: &Owner) -> Option<Value> {
     )
 }
 
-pub(crate) fn forward_update(params: Value, owner: &Owner, events: &super::pump::SessionSink) {
+pub(crate) fn forward_update(
+    params: Value,
+    owner: &Owner,
+    stopping_owned_tool: bool,
+    events: &super::pump::SessionSink,
+) {
     let media = tool_media(&params, owner);
+    let result = reported_tool_outcome(
+        owner
+            .tool_outcome_source
+            .for_update(owner.opening.is_some() || stopping_owned_tool),
+        &params,
+        &owner.session,
+        &owner.connection,
+    );
     let params = super::tool_media::guard_notification(params);
     (events)(history_point(params, owner));
+    if let Some(result) = result
+        && owner.route_owner()
+    {
+        (events)(result);
+    }
     // The raw callback may synchronously retire its route. Recheck before the
     // adjacent local-only event; it is never an Agent-supplied presentation.
     if owner.media_owner()
@@ -281,6 +350,75 @@ pub(crate) fn forward_update(params: Value, owner: &Owner, events: &super::pump:
     {
         (events)(media);
     }
+}
+
+fn reported_tool_outcome(
+    source: ToolOutcomeSource,
+    params: &Value,
+    session: &str,
+    connection: &str,
+) -> Option<Value> {
+    if matches!(source, ToolOutcomeSource::Unavailable) {
+        return None;
+    }
+    let update = params.get("update")?;
+    if params.get("sessionId")?.as_str()? != session
+        || update.get("sessionUpdate")?.as_str()? != "tool_call_update"
+    {
+        return None;
+    }
+    let status = update.get("status")?.as_str()?;
+    let kind = match source {
+        // A null exit contradicts the success presentation without proving why
+        // the command ended. Never derive status from stdout.
+        // https://github.com/Kilo-Org/kilocode/blob/4089197545a01bbc9fa8041c1305b3fb0b0f8e66/packages/opencode/src/acp/tool.ts#L173-L220
+        ToolOutcomeSource::Kilo
+            if status == "completed" && update.pointer("/rawOutput/metadata/exit")?.is_null() =>
+        {
+            TOOL_RESULT_UNCONFIRMED
+        }
+        // The original Shell authors this flag on the user-stop path of a
+        // started command. The official live and replay updates retain it.
+        // https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/tool/plugin/shell.ts#L362-L379
+        // https://github.com/anomalyco/opencode/blob/v2.4.3/packages/cli/src/acp/replay.ts#L106-L121
+        ToolOutcomeSource::OpenCode
+            if status == "failed"
+                && update.get("kind")?.as_str()? == "execute"
+                && update.pointer("/rawOutput/metadata/interrupted")?.as_bool() == Some(true)
+                && update
+                    .pointer("/rawOutput/metadata/shellID")?
+                    .as_str()
+                    .is_some_and(|id| !id.trim().is_empty()) =>
+        {
+            TOOL_RESULT_INTERRUPTED
+        }
+        // Devin reports a structured cancellation on the original exec update.
+        // The projection also requires an existing execute call for that ID.
+        ToolOutcomeSource::Devin
+            if status == "failed"
+                && update
+                    .get("kind")
+                    .is_none_or(|kind| kind.as_str() == Some("execute"))
+                && update
+                    .pointer("/_meta/cognition.ai~1inferenceToolName")?
+                    .as_str()
+                    == Some("exec")
+                && update.pointer("/_meta/cognition.ai~1canceled")?.as_bool() == Some(true) =>
+        {
+            TOOL_RESULT_INTERRUPTED
+        }
+        _ => return None,
+    };
+    let tool = update.get("toolCallId")?.as_str()?;
+    if tool.trim().is_empty() || tool.len() > 1024 || tool.chars().any(char::is_control) {
+        return None;
+    }
+    Some(json!({
+        "kind": kind,
+        "connectionId": connection,
+        "sessionId": session,
+        "toolCallId": tool,
+    }))
 }
 
 pub(crate) fn history_point(params: Value, owner: &Owner) -> Value {

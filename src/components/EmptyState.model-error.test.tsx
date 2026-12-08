@@ -78,6 +78,10 @@ vi.mock("../runtime/credentials", async (original) => ({
   getServiceCapabilities: h.capabilities,
   subscribeCredentialChanges: () => () => {},
 }));
+vi.mock("../runtime/preparation", async (original) => ({
+  ...(await original<typeof import("../runtime/preparation")>()),
+  getAgentPreparation: async () => ({ dependencies: [], links: [] }),
+}));
 vi.mock("../runtime/setup_storage", () => ({
   useSetupStorage: () => ({}),
   setupStorage: {
@@ -857,6 +861,81 @@ it("restores the exact saved model and thinking from a verified duplicate legacy
     thought_level: "medium",
     mode: "medium",
   });
+});
+
+const legacyReasoningDraft = {
+  model: "original-model",
+  thinking_level: "normal",
+  reasoning_effort: "high",
+  auto_commit: "off",
+  context_compact: "on",
+};
+
+function legacyReasoningOptions() {
+  return [
+    {
+      ...configOption("model", "original-model", ["original-model"]),
+      category: "model",
+    },
+    configOption("thinking_level", "normal", ["normal", "extended"]),
+    configOption("auto_commit", "off", ["off", "on"]),
+    configOption("context_compact", "on", ["off", "on"]),
+  ];
+}
+
+it("ignores an audited inactive legacy effort and restores every other draft option", async () => {
+  const before = composerDrafts.read("new");
+  const choice = { ...legacyReasoningDraft };
+  startRestore(choice);
+  h.live!.service = undefined;
+  h.live!.legacyReasoningEffortNoopModel = "original-model";
+  h.live!.configOptions = legacyReasoningOptions();
+  await vi.advanceTimersByTimeAsync(300);
+  const ready = await settle();
+  expect(h.setConfig).not.toHaveBeenCalled();
+  expect(h.confirmRestored).toHaveBeenCalledExactlyOnceWith("prepared-a", {
+    model: "original-model",
+    thinking_level: "normal",
+    auto_commit: "off",
+    context_compact: "on",
+  });
+  expect(ready.composer.props.disabled).toBe(false);
+  expect(ready.composer.props.sendRequest).toBe(0);
+  expect(composerDrafts.read("new")).toBe(before);
+  expect(choice).toEqual(legacyReasoningDraft);
+});
+
+it.each(["different-model", undefined])(
+  "requires the same model in owned opening evidence (%s)",
+  async (proof) => {
+    const before = composerDrafts.read("new");
+    const choice = { ...legacyReasoningDraft };
+    startRestore(choice);
+    h.live!.service = undefined;
+    h.live!.legacyReasoningEffortNoopModel = proof;
+    h.live!.configOptions = legacyReasoningOptions();
+    await expectRestoreFailure(restoreCopy.missing, before, choice);
+    expect(h.confirmRestored).not.toHaveBeenCalled();
+  },
+);
+
+it("requires a fresh settings check if effort appears while restoring another option", async () => {
+  const before = composerDrafts.read("new");
+  const choice = { ...legacyReasoningDraft, auto_commit: "on" };
+  startRestore(choice);
+  h.live!.service = undefined;
+  h.live!.legacyReasoningEffortNoopModel = "original-model";
+  h.live!.configOptions = legacyReasoningOptions();
+  const restore = h.setConfig.getMockImplementation()!;
+  h.setConfig.mockImplementation(async (...args) => {
+    await restore(...args);
+    if (args[1] === "auto_commit")
+      h.live!.configOptions.push(
+        configOption("reasoning_effort", "medium", ["medium", "high"]),
+      );
+  });
+  await expectRestoreFailure(restoreCopy.readback, before, choice);
+  expect(h.confirmRestored).not.toHaveBeenCalled();
 });
 
 it("does not substitute the currently reported model when the original model is no longer selectable", async () => {

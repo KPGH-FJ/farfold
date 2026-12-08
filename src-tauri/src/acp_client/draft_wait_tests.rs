@@ -73,6 +73,7 @@ async fn superseded_draft_never_spawns_behind_an_existing_history_read() {
             None,
             None,
             Some(wait),
+            crate::acp_client::session::SessionOpenIntent::Regular,
         )
     };
     let mut stale = Box::pin(open(&old_dir, &stale_wait));

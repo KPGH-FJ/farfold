@@ -1,6 +1,6 @@
 //! Capture public authentication declarations before the SDK's v1 fallback
 //! can erase unknown types. Only this connection owns executable declarations.
-use agent_client_protocol::schema::v1::InitializeResponse;
+use agent_client_protocol::schema::v1::{ContentBlock, InitializeResponse};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -12,6 +12,49 @@ const MAX_METHODS: usize = 64;
 pub(crate) struct Handshake {
     pub(crate) typed: InitializeResponse,
     auth: Vec<Value>,
+    pub(super) session_title_supported: bool,
+    vibe_public_auth_offered: bool,
+    image_transport_unsupported: bool,
+}
+
+/// The reviewed official ACP entry points for these packages advertise image
+/// input but pass only text to the Cline session manager.
+/// https://github.com/cline/cline/blob/cli-v3.0.76/apps/cli/src/acp/acpAgent.ts
+pub(super) fn cline_text_only_image_package(
+    row: &crate::meta_store::AgentRow,
+) -> Option<&'static str> {
+    use std::path::Path;
+
+    if !super::session_config::registered_cline(row) {
+        return None;
+    }
+    let command = Path::new(&row.command);
+    let [loader, mode] = row.args.as_slice() else {
+        return None;
+    };
+    let loader = Path::new(loader);
+    if !command.is_absolute()
+        || crate::process_platform::program_name(command).as_deref() != Some("node")
+        || mode != "--acp"
+        || !loader.is_absolute()
+        || !loader.ends_with("node_modules/cline/bin/cline")
+        || !loader.is_file()
+        || loader.canonicalize().ok().as_deref() != Some(loader)
+    {
+        return None;
+    }
+    let package = loader.parent()?.parent()?;
+    let raw = super::account_launch::text(&package.join("package.json"), package)?;
+    let manifest: Value = serde_json::from_str(&raw).ok()?;
+    if manifest.get("name")?.as_str()? != "cline"
+        || manifest.pointer("/bin/cline")?.as_str()? != "./bin/cline"
+    {
+        return None;
+    }
+    let version = manifest.get("version")?.as_str()?;
+    ["3.0.74", "3.0.76"]
+        .into_iter()
+        .find(|known| *known == version)
 }
 
 fn text(value: Option<&Value>, max: usize) -> Option<&str> {
@@ -209,6 +252,9 @@ fn public_method(method: &Value) -> Value {
 
 impl Handshake {
     pub(crate) fn decode(mut raw: Value) -> Result<Self, agent_client_protocol::Error> {
+        let session_title_supported = raw
+            .pointer("/agentCapabilities/sessionCapabilities/title")
+            .is_some_and(Value::is_object);
         let methods = raw
             .as_object_mut()
             .ok_or_else(agent_client_protocol::Error::invalid_params)?
@@ -238,7 +284,36 @@ impl Handshake {
         // another consumer and silently undo classification.
         let typed = serde_json::from_value(raw)
             .map_err(|_| agent_client_protocol::Error::invalid_params())?;
-        Ok(Self { typed, auth })
+        Ok(Self {
+            typed,
+            auth,
+            session_title_supported,
+            vibe_public_auth_offered: false,
+            image_transport_unsupported: false,
+        })
+    }
+
+    pub(super) fn with_reviewed_image_transport(mut self, text_only_cline: Option<&str>) -> Self {
+        self.image_transport_unsupported = self.typed.agent_info.as_ref().is_some_and(|info| {
+            info.name == "cline" && text_only_cline == Some(info.version.as_str())
+        });
+        self
+    }
+
+    pub(super) fn rejects_image_blocks(&self, blocks: &[ContentBlock]) -> bool {
+        self.image_transport_unsupported
+            && blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Image(_)))
+    }
+
+    pub(super) fn with_vibe_public_auth(mut self, offered: bool) -> Self {
+        self.vibe_public_auth_offered = offered;
+        self
+    }
+
+    pub(super) fn vibe_public_auth(&self) -> bool {
+        self.vibe_public_auth_offered && self.protocol_method(super::vibe_auth::METHOD)
     }
 
     pub(crate) fn auth_ids(&self) -> Vec<String> {
@@ -271,6 +346,9 @@ impl Handshake {
 
     pub(crate) fn public_json(&self) -> Value {
         let mut value = self.json_with_auth(self.auth.iter().map(public_method).collect());
+        if self.image_transport_unsupported {
+            value["agentCapabilities"]["promptCapabilities"]["image"] = false.into();
+        }
         value[FORMAT] = 1.into();
         value
     }

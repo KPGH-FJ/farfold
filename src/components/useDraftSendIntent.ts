@@ -1,6 +1,7 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
 import type { ComposerDraft } from "../runtime/drafts";
 import type { PromptBlock } from "../runtime/sessions";
+import type { ThreadState } from "../runtime/session_types";
 import { folderSendSignature } from "./useDraftArchiveGuard";
 
 export interface DraftSendIntent {
@@ -16,6 +17,8 @@ export function useDraftSendIntent(view: {
   cwd: string | null;
   active: boolean;
   ready: boolean;
+  prepared?: Pick<ThreadState, "connectionId"> | null;
+  configurationCheckRequired?: boolean;
   error: boolean;
   draft: ComposerDraft;
   requireCurrent: () => void;
@@ -43,6 +46,7 @@ export function useDraftSendIntent(view: {
   } = view;
   const latest = useRef(view);
   latest.current = view;
+  const connectionId = view.prepared?.connectionId;
   const signature = folderSendSignature(draft);
   if (!active) pending.current = null;
   useEffect(() => {
@@ -81,6 +85,19 @@ export function useDraftSendIntent(view: {
     requireCurrent();
     const current = latest.current;
     current.requireCurrent();
+    if (
+      view.ready &&
+      (!current.ready ||
+        view.prepared !== current.prepared ||
+        connectionId !== current.prepared?.connectionId)
+    )
+      return false;
+    if (
+      current.error ||
+      view.configurationCheckRequired ||
+      current.configurationCheckRequired
+    )
+      return false;
     current.retireLocation();
     pending.current = null;
     if (current.cwd && current.ready)

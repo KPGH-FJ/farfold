@@ -22,7 +22,10 @@ import { hasAgentReply, roundResult, type RoundResult } from "./round_result";
 import { pauseQueue } from "./queue";
 import { retirePromptSubmission } from "./prompt_admission";
 import { forgetConfigurationPause } from "./configuration_pause";
-import { connectionCloseReason } from "./connection_close";
+import {
+  connectionCloseReason,
+  canReceiveConnectionTail,
+} from "./connection_close";
 import { STRINGS } from "./strings";
 import { forgetSessionIdentity } from "./session_identity_types";
 import { reportedTokens, reportedUsage } from "./session_usage";
@@ -39,6 +42,7 @@ import { selectablePermissionOption } from "./permission_options";
 import type {
   ConfigChoice,
   ConfigOptionView,
+  ImageInputBlock,
   PermissionOption,
   PlanEntry,
   TerminalCommandPermission,
@@ -144,14 +148,25 @@ function isPrePromptText(
   );
 }
 
-function textOf(content: unknown): string | null {
-  if (
-    content &&
-    typeof content === "object" &&
-    (content as { type?: unknown }).type === "text" &&
-    typeof (content as { text?: unknown }).text === "string"
-  ) {
-    return (content as { text: string }).text;
+function textOf(content: unknown, userMessage: boolean): string | null {
+  if (!content || typeof content !== "object") return null;
+  const block = content as Record<string, unknown>;
+  if (block.type === "text" && typeof block.text === "string")
+    return block.text;
+  // Preserve a declared inline slash token in its original position. A plain
+  // resource link, conflicting label or another URI remains an attachment.
+  if (userMessage && block.type === "resource_link") {
+    const meta = block._meta as Record<string, unknown> | null | undefined;
+    if (
+      meta?.displayAsPhrase === true &&
+      meta.mentionType === "command" &&
+      typeof meta.commandName === "string" &&
+      /^[\p{L}\p{N}_][\p{L}\p{N}_:-]*$/u.test(meta.commandName) &&
+      block.name === `/${meta.commandName}` &&
+      meta.displayText === block.name &&
+      block.uri === `command://${meta.commandName}`
+    )
+      return block.name as string;
   }
   return null;
 }
@@ -200,6 +215,48 @@ export function pushNotification(s: ThreadState, update: unknown): void {
   appendRaw(s, update, "notification", true);
 }
 
+/** Original history displays a stopped reply without settling any live work. */
+export function applyHistoricalReplyStopped(
+  s: ThreadState,
+  event: unknown,
+): boolean {
+  if (!event || typeof event !== "object" || Array.isArray(event)) return false;
+  const marker = event as Record<string, unknown>;
+  if (
+    Object.keys(marker).length !== 4 ||
+    marker.kind !== "historicalReplyStopped" ||
+    !s.nativeSessionId ||
+    !s.connectionId ||
+    marker.nativeSessionId !== s.nativeSessionId ||
+    marker.connectionId !== s.connectionId ||
+    typeof marker.userMessageId !== "string" ||
+    !marker.userMessageId
+  )
+    return false;
+  let userIndex = s.items.length - 1;
+  while (userIndex >= 0 && s.items[userIndex].kind !== "user") userIndex--;
+  const user = s.items[userIndex];
+  if (user?.kind !== "user" || user.messageId !== marker.userMessageId)
+    return false;
+  if (
+    s.items
+      .slice(userIndex + 1)
+      .some(
+        (item) =>
+          item.kind === "notice" && item.message === STRINGS.thread.stopped,
+      )
+  )
+    return true;
+  sealStreams(s);
+  s.items.push({
+    kind: "notice",
+    id: nextItemId(),
+    message: STRINGS.thread.stopped,
+    time: Date.now(),
+  });
+  return true;
+}
+
 function appendStreamText(
   s: ThreadState,
   kind: "user" | "agent" | "thought",
@@ -225,7 +282,7 @@ function appendStreamText(
     tail?.kind === kind &&
     (messageId === undefined || tail.messageId === messageId) &&
     (tail.streaming || (messageId !== undefined && !optimisticEcho));
-  const text = textOf(content);
+  const text = textOf(content, kind === "user");
   if (text === null) {
     const attachment =
       kind === "thought" ? null : normalizeMessageAttachment(content);
@@ -387,6 +444,18 @@ function findToolItem(s: ThreadState, toolCallId: string): number {
   );
 }
 
+function permissionToolTitle(s: ThreadState, toolCallId: string) {
+  for (let i = s.pendingPermissions.length - 1; i >= 0; i--) {
+    const permission = s.pendingPermissions[i];
+    if (permission.toolCallId === toolCallId) return permission.title;
+  }
+  for (let i = s.items.length - 1; i >= s.roundItemBase; i--) {
+    const item = s.items[i];
+    if (item.kind === "decision" && item.toolTitle?.toolCallId === toolCallId)
+      return item.toolTitle.title;
+  }
+}
+
 function typedToolUpdate(update: Record<string, unknown>): update is Record<
   string,
   unknown
@@ -431,12 +500,18 @@ function upsertToolCall(
   const { toolCallId, status } = update;
   sealStreams(s);
   const index = findToolItem(s, toolCallId);
+  // Keep the title for a sparse update that follows its approval. The
+  // tool update supplies execution state, category and results.
+  const permTitle =
+    index < 0 && update.sessionUpdate === "tool_call_update"
+      ? permissionToolTitle(s, toolCallId)
+      : undefined;
   const call: ToolCallView =
     index >= 0
       ? (s.items[index] as { kind: "tool"; call: ToolCallView }).call
       : {
           toolCallId,
-          title: "",
+          title: permTitle ?? "",
           kind: "other",
           status: "pending",
           locations: [],
@@ -446,11 +521,14 @@ function upsertToolCall(
               ? 0
               : Date.now(),
         };
-  if (
-    update.sessionUpdate === "tool_call" ||
-    (update.rawOutput !== undefined && update.rawOutput !== null)
-  )
-    clearToolMedia(call);
+  // A fresh tool or an actual status transition supersedes the display outcome.
+  const newCall = update.sessionUpdate === "tool_call";
+  const statusChanged = typeof status === "string" && status !== call.status;
+  if (newCall || statusChanged) delete call.historyOutcome;
+  const replacesOutput =
+    newCall || (update.rawOutput !== undefined && update.rawOutput !== null);
+  if (replacesOutput) clearToolMedia(call);
+  if (replacesOutput || statusChanged) delete call.resultUnconfirmed;
   if (update.title !== undefined && update.title !== null) {
     call.title = String(update.title);
   }
@@ -559,6 +637,21 @@ function knownConfigGroup(value: unknown): boolean {
   );
 }
 
+function declaredImageInputBlock(
+  option: Record<string, unknown>,
+): ImageInputBlock | undefined {
+  const meta = option._meta;
+  if (
+    option.category !== "model" ||
+    option.type !== "select" ||
+    !knownConfigFields(meta, ["farfoldImageInputBlocked"])
+  )
+    return;
+  const reason = meta.farfoldImageInputBlocked;
+  if (reason === "model_text_only" || reason === "settings_blocked")
+    return reason;
+}
+
 /** Recognition only: raw updates never confirm or save configuration choices. */
 export function isKnownConfigUpdate(update: unknown): boolean {
   if (
@@ -577,7 +670,9 @@ export function isKnownConfigUpdate(update: unknown): boolean {
         "type",
         "currentValue",
         "options",
+        "_meta",
       ]) ||
+      (Object.hasOwn(option, "_meta") && !declaredImageInputBlock(option)) ||
       typeof option.id !== "string" ||
       typeof option.name !== "string" ||
       !optionalConfigLabel(option.description) ||
@@ -604,16 +699,20 @@ export function normalizeConfigOptions(raw: unknown): ConfigOptionView[] {
   return raw
     .map((o) => o as Record<string, unknown>)
     .filter((o) => o && typeof o === "object" && o.id !== undefined)
-    .map((o) => ({
-      id: String(o.id),
-      name: String(o.name ?? o.id),
-      description:
-        typeof o.description === "string" ? o.description : undefined,
-      category: typeof o.category === "string" ? o.category : undefined,
-      type: typeof o.type === "string" ? o.type : "unknown",
-      currentValue: o.currentValue,
-      options: flattenChoices(o.options),
-    }));
+    .map((o) => {
+      const imageInputBlocked = declaredImageInputBlock(o);
+      return {
+        id: String(o.id),
+        name: String(o.name ?? o.id),
+        description:
+          typeof o.description === "string" ? o.description : undefined,
+        category: typeof o.category === "string" ? o.category : undefined,
+        type: typeof o.type === "string" ? o.type : "unknown",
+        currentValue: o.currentValue,
+        options: flattenChoices(o.options),
+        ...(imageInputBlocked ? { imageInputBlocked } : {}),
+      };
+    });
 }
 
 /** The config option that picks the model, when the agent exposes one. */
@@ -639,6 +738,34 @@ export function modelConfigOption(
       (o) => o.type === "select" && /model/i.test(`${o.id} ${o.name}`),
     ) ?? null
   );
+}
+
+/** A deny-only capability of the current model in the original conversation. */
+export function currentModelImageInputBlock(
+  thread: ThreadState | null,
+): ImageInputBlock | null {
+  if (
+    !thread ||
+    thread.openError ||
+    thread.connectionLost ||
+    thread.reconnecting ||
+    thread.configuring ||
+    thread.configError ||
+    thread.modelDrift ||
+    (thread.configCheck && thread.configCheck.status !== "ready")
+  )
+    return null;
+  const model = modelConfigOption(thread.configOptions);
+  if (
+    model?.category !== "model" ||
+    model.type !== "select" ||
+    typeof model.currentValue !== "string" ||
+    !model.options.some(({ value }) => value === model.currentValue)
+  )
+    return null;
+  const checkedModel = storedModelValue(thread.configCheck?.current, model.id);
+  if (checkedModel !== null && model.currentValue !== checkedModel) return null;
+  return model.imageInputBlocked ?? null;
 }
 
 /** Only a legacy-only declaration may produce the older mode control. */
@@ -878,7 +1005,12 @@ function applyUpdateContent(
       const title = u?.title;
       // Agent metadata may fill an unnamed conversation, but cannot replace
       // a Farfold title (including a user rename replayed after cold restore).
-      if (!s.title?.trim() && typeof title === "string" && title.trim()) {
+      if (
+        !s.title?.trim() &&
+        typeof title === "string" &&
+        title !== s.draftTitlePlaceholder &&
+        title.trim()
+      ) {
         s.title = title;
         s.metaDirty = true;
       }
@@ -923,11 +1055,12 @@ export function applyTurnEnd(
   s.stopping = false;
   s.stopUnconfirmed = false;
   s.connectionOutcomeUnknown = unconfirmedCompactionOutcome(s);
+  if (event.resultUnconfirmed) s.historicalOutcomeUnknown = true;
   clearPendingRequests(s);
   sealStreams(s);
   const { status, error } = completion(event);
   const round = s.items.slice(s.roundItemBase);
-  const replyReceived = hasAgentReply(round);
+  const replyReceived = !event.resultUnconfirmed && hasAgentReply(round);
   const compactions = round.flatMap((item) =>
     item.kind === "compaction" ? [item] : [],
   );
@@ -936,7 +1069,7 @@ export function applyTurnEnd(
     replyReceived,
     round.flatMap((item) => (item.kind === "tool" ? [item.call] : [])),
     s.activeToolCallIds,
-    !s.connectionLost,
+    canReceiveConnectionTail(s),
     compactions,
   );
   if (
@@ -993,6 +1126,7 @@ export function applyConnectionLost(s: ThreadState, reason?: unknown): void {
     s.pendingElicitations.length ||
     s.browserReadRequestId,
   );
+  delete s.drainingProcessExitConnectionId;
   s.connectionLost = true;
   s.browserReadRequestId = null;
   s.connectionCloseReason = connectionCloseReason(reason);
@@ -1079,9 +1213,8 @@ export function applyPermissionRequest(
     terminalCommand === undefined
       ? (event.toolCall as Record<string, unknown> | null)
       : null;
-  if (toolCall && typeof toolCall === "object") {
-    upsertToolCall(s, toolCall);
-  }
+  if (toolCall && typeof toolCall === "object" && typedToolUpdate(toolCall))
+    sealStreams(s);
   let options: PermissionOption[] = Array.isArray(event.options)
     ? (event.options as Record<string, unknown>[]).map((o) => ({
         optionId: typeof o?.optionId === "string" ? o.optionId : "",

@@ -12,14 +12,16 @@ const policy = vi.hoisted(() => ({
   saving: false,
   error: null as string | null,
   cwd: "",
+  openedConnectionId: undefined as string | undefined,
   locationEnabled: undefined as boolean | undefined,
   set: vi.fn(),
   setLocation: vi.fn(),
   retry: vi.fn(),
 }));
 vi.mock("../runtime/work_policy", () => ({
-  useWorkPolicy: (cwd: string | null) => {
+  useWorkPolicy: (cwd: string | null, openedConnectionId?: string) => {
     policy.cwd = cwd ?? "";
+    policy.openedConnectionId = openedConnectionId;
     return { ...policy, enabled: () => false };
   },
 }));
@@ -151,6 +153,32 @@ it("provides a retry when the work policy could not be read", () => {
   expect(html).toContain("Unable to read policy");
   expect(html).toContain("重试");
   expect(html).not.toContain("允许这个 Agent 工作");
+});
+
+it("rechecks only after original history reconnects without resending paused input", () => {
+  const thread = freshThreadState("owned", "fixture", "/owned", "original");
+  thread.identity = "established";
+  thread.connectionId = "new-connection";
+  thread.reconnecting = true;
+  thread.openError = "Folder is unavailable";
+  thread.queued = [[{ type: "text", text: "Keep paused" }]];
+  thread.queuePaused = "stopped";
+  const queued = thread.queued;
+  const send = vi.spyOn(threads, "send");
+  const capture = () =>
+    captureComposer({ thread, imageEnabled: false, onGoSettings() {} });
+
+  capture();
+  expect(policy.openedConnectionId).toBeUndefined();
+  thread.reconnecting = false;
+  capture();
+  expect(policy.openedConnectionId).toBeUndefined();
+  thread.openError = null;
+  capture();
+  expect(policy.openedConnectionId).toBe("new-connection");
+  expect(thread.queued).toBe(queued);
+  expect(thread.queuePaused).toBe("stopped");
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("offers recovery for an unknown first-message target without ordinary edit continuation", () => {
