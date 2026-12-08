@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   inspectLink: vi.fn(),
   checkRevision: vi.fn(),
   readText: vi.fn(),
+  readBlock: vi.fn(),
   readVisual: vi.fn(),
   open: vi.fn(),
   reveal: vi.fn(),
@@ -32,6 +33,15 @@ vi.mock("../runtime/file_delivery", () => ({
     reveal: h.reveal,
     copy: h.copy,
   },
+}));
+vi.mock("../runtime/text_block_preview", async (original) => ({
+  ...(await original<typeof import("../runtime/text_block_preview")>()),
+  readTextBlock: h.readBlock,
+}));
+vi.mock("./TextBlockPreview", () => ({
+  TextBlockPreview: ({ initial }: { initial: { text: string } }) => (
+    <div>{initial.text}</div>
+  ),
 }));
 vi.mock("./VisualFilePreview", () => ({
   VisualFilePreview: ({
@@ -101,6 +111,8 @@ vi.mock("react", async (original) => {
 import { OpenedFileView, type OpenedFileViewProps } from "./OpenedFileView";
 import { FILE_OPEN_STRINGS as S } from "../runtime/file_open_strings";
 import { FILE_DELIVERY_STRINGS as D } from "../runtime/file_delivery_strings";
+import { TEXT_BLOCK_STRINGS as T } from "../runtime/text_block_strings";
+import { fileCopyJobs } from "../runtime/file_copy_jobs";
 import { VISUAL_PREVIEW_STRINGS as V } from "../runtime/visual_preview";
 import type { PdfPreviewCandidate } from "./VisualFilePreview";
 import type { ImagePreviewCandidate } from "./visual_file_replacement";
@@ -108,6 +120,7 @@ import { MAX_IMAGE_BYTES } from "../runtime/image_bytes";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { composerDrafts, fileFeedbackDrafts } from "../runtime/drafts";
 import { FileFeedbackDrafts } from "./FileFeedbackDrafts";
+import type { PreviewContentStatus } from "../runtime/preview_capture";
 
 const receipt = {
   root: "/work",
@@ -158,7 +171,7 @@ function click(label: string) {
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
+  let reject!: (error: unknown) => void;
   const promise = new Promise<T>((yes, no) => {
     resolve = yes;
     reject = no;
@@ -184,6 +197,7 @@ beforeEach(() => {
     h.inspectLink,
     h.checkRevision,
     h.readText,
+    h.readBlock,
     h.readVisual,
     h.open,
     h.reveal,
@@ -206,8 +220,309 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const slot of h.slots) slot.cleanup?.();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it.each(["missing", "redirected", "notFile", "unreadable"])(
+  "withdraws the selected Markdown when its revision check reports %s",
+  async (code) => {
+    vi.useFakeTimers();
+    await ready();
+    h.checkRevision.mockRejectedValueOnce({ code });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(render().html).not.toContain("Real disk content");
+    expect(button(S.retry)).toBeDefined();
+
+    h.checkRevision.mockRejectedValueOnce({ code });
+    click(S.retry);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.checkRevision).toHaveBeenLastCalledWith(receipt, "content");
+    expect(h.inspectLink).toHaveBeenCalledOnce();
+    expect(h.readText).toHaveBeenCalledOnce();
+  },
+);
+
+it("manually rechecks the original Markdown before reading another version", async () => {
+  vi.useFakeTimers();
+  await ready();
+  h.checkRevision.mockRejectedValueOnce({ code: "redirected" });
+  click(S.refresh);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.checkRevision).toHaveBeenCalledWith(receipt, "content");
+  expect(h.inspectLink).toHaveBeenCalledOnce();
+  expect(h.readText).toHaveBeenCalledOnce();
+  expect(render().html).not.toContain("Real disk content");
+});
+
+it.each([null, "/picked/result.md"])(
+  "keeps a withdrawn preview closed after the save dialog returns %s",
+  async (destination) => {
+    vi.useFakeTimers();
+    await ready();
+    const check = deferred<unknown>();
+    const dialog = deferred<string | null>();
+    const copy = vi.spyOn(fileCopyJobs, "begin").mockResolvedValue(undefined);
+    h.checkRevision.mockReturnValueOnce(check.promise);
+    h.save.mockReturnValueOnce(dialog.promise);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.checkRevision).toHaveBeenCalledOnce();
+    click(T.save);
+    expect(render().html).toContain(S.pending);
+
+    check.reject({ code: "missing" });
+    await vi.advanceTimersByTimeAsync(0);
+    dialog.resolve(destination);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(copy).not.toHaveBeenCalled();
+    expect(render().html).not.toContain("Real disk content");
+    expect(render().html).toContain(S.withdrawn.missing);
+  },
+);
+
+it.each([
+  ["automatic", "文件或位置已变化，请重新检查"],
+  ["manual", "文件已无法读取，请检查位置和访问权限"],
+  ["hidden", "文件已无法读取，请检查位置和访问权限"],
+] as const)(
+  "keeps the original receipt after a late native text read failure (%s)",
+  async (route, failure) => {
+    vi.useFakeTimers();
+    await ready();
+    const next = { ...receipt, version: "review-v2", sha256: "review-sha2" };
+    const read = deferred<{ file: typeof receipt; text: string }>();
+    h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
+    h.readText.mockReturnValueOnce(read.promise);
+    if (route === "manual") click(S.refresh);
+    await vi.advanceTimersByTimeAsync(route === "manual" ? 0 : 5000);
+    expect(h.readText).toHaveBeenLastCalledWith(next);
+    if (route === "hidden") {
+      render();
+      render({ ...props, active: false });
+      render();
+      render({ ...props, active: true });
+    }
+    read.reject(failure);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(render().html).not.toContain("Real disk content");
+    h.checkRevision.mockRejectedValueOnce({ code: "redirected" });
+    click(S.retry);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.checkRevision).toHaveBeenLastCalledWith(receipt, "content");
+    expect(h.inspectLink).toHaveBeenCalledOnce();
+  },
+);
+
+it("waits for another explicit recheck after a manual check returns pending", async () => {
+  vi.useFakeTimers();
+  await ready();
+  const check = deferred<unknown>();
+  h.checkRevision.mockReturnValueOnce(check.promise);
+  click(S.refresh);
+  expect(render().html).toContain(S.loading);
+  check.reject({ code: "pending" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render().html).toContain("Real disk content");
+  expect(render().html).toContain(S.revisionNotices.pending);
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(h.checkRevision).toHaveBeenCalledOnce();
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: receipt });
+  click(S.refresh);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.checkRevision).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["automatic first", "missing", "pending"],
+  ["manual first", "redirected", "busy"],
+] as const)(
+  "withdraws inline text after identity loss during a concurrent manual refresh (%s)",
+  async (order, loss, wait) => {
+    vi.useFakeTimers();
+    await ready();
+    const automatic = deferred<unknown>();
+    const manual = deferred<unknown>();
+    h.checkRevision
+      .mockReturnValueOnce(automatic.promise)
+      .mockReturnValueOnce(manual.promise);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(receipt, "hint");
+
+    click(S.refresh);
+    expect(h.checkRevision).toHaveBeenNthCalledWith(2, receipt, "content");
+    const loading = render().html;
+    expect(loading).toContain(S.loading);
+    expect(loading).not.toContain("Real disk content");
+    expect(button(S.open)).toBeUndefined();
+    expect(button(T.save)).toBeUndefined();
+
+    if (order === "automatic first") {
+      automatic.reject({ code: loss });
+      await vi.advanceTimersByTimeAsync(0);
+      render();
+      manual.reject({ code: wait });
+    } else {
+      manual.reject({ code: wait });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(render().html).toContain(S.revisionNotices[wait]);
+      automatic.reject({ code: loss });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const result = render().html;
+    expect(result).not.toContain("Real disk content");
+    expect(result).toContain(S.withdrawn[loss]);
+    expect(button(S.open)).toBeUndefined();
+    expect(button(T.save)).toBeUndefined();
+    expect(button(S.feedback)).toBeUndefined();
+  },
+);
+
+it.each(["automatic first", "manual first"])(
+  "shows a freshly verified inline version after the old receipt loses access (%s)",
+  async (order) => {
+    vi.useFakeTimers();
+    await ready();
+    const automatic = deferred<unknown>();
+    const manual = deferred<unknown>();
+    const next = { ...receipt, version: "fresh-v2", sha256: "fresh-sha2" };
+    h.checkRevision
+      .mockReturnValueOnce(automatic.promise)
+      .mockReturnValueOnce(manual.promise);
+    h.readText.mockResolvedValueOnce({
+      file: { ...next },
+      text: "Fresh disk content",
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    click(S.refresh);
+    expect(render().html).not.toContain("Real disk content");
+
+    if (order === "automatic first") {
+      automatic.reject({ code: "missing" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(render().html).not.toContain("Real disk content");
+      manual.resolve({ kind: "verified", file: next });
+    } else {
+      manual.resolve({ kind: "verified", file: next });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(render().html).toContain("Fresh disk content");
+      automatic.reject({ code: "missing" });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const result = render().html;
+    expect(h.readText).toHaveBeenLastCalledWith(next);
+    expect(result).toContain("Fresh disk content");
+    expect(result).not.toContain(S.withdrawn.missing);
+    expect(result).not.toContain("Real disk content");
+    expect(button(S.open)).toBeDefined();
+  },
+);
+
+it.each(["manual", "automatic", "pagination", "busy pagination"])(
+  "preserves the verified scope of large-file text after %s failure",
+  async (route) => {
+    vi.useFakeTimers();
+    const file = { ...receipt, size: 2 * 1024 * 1024 };
+    const block = { file, text: "Previous disk fragment" };
+    h.inspectLink.mockResolvedValue(file);
+    h.readBlock.mockResolvedValue(block);
+    await ready();
+    const original = render();
+    expect(original.html).toContain(block.text);
+    const child = original.nodes.find((node) => node.props.initial === block);
+    const status = child!.props.onStatus as (
+      value: PreviewContentStatus,
+    ) => void;
+    status({ file, state: "ready" });
+    render();
+
+    if (route === "manual") {
+      h.checkRevision.mockRejectedValueOnce({ code: "redirected" });
+      click(S.refresh);
+      await vi.advanceTimersByTimeAsync(0);
+    } else if (route === "automatic") {
+      h.checkRevision.mockRejectedValueOnce({ code: "redirected" });
+      await vi.advanceTimersByTimeAsync(5000);
+    } else {
+      status({
+        file,
+        state: "failed",
+        code: route === "busy pagination" ? "busy" : "changed",
+      });
+    }
+
+    if (route === "busy pagination") {
+      expect(render().html).toContain(block.text);
+      expect(render().html).toContain(S.revisionNotices.refreshFailed);
+      return;
+    }
+
+    expect(render().html).not.toContain(block.text);
+    h.checkRevision.mockRejectedValueOnce({ code: "redirected" });
+    click(S.retry);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.checkRevision).toHaveBeenLastCalledWith(file, "content");
+    expect(h.inspectLink).toHaveBeenCalledOnce();
+    expect(h.readBlock).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps large-file content withdrawn when a concurrent manual refresh remains pending", async () => {
+  vi.useFakeTimers();
+  const file = { ...receipt, size: 2 * 1024 * 1024 };
+  const previous = "Previous disk fragment";
+  const automatic = deferred<unknown>();
+  const manual = deferred<unknown>();
+  h.inspectLink.mockResolvedValue(file);
+  h.readBlock.mockResolvedValue({ file: { ...file }, text: previous });
+  h.checkRevision
+    .mockReturnValueOnce(automatic.promise)
+    .mockReturnValueOnce(manual.promise);
+  await ready();
+  expect(render().html).toContain(previous);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "hint");
+
+  click(S.refresh);
+  expect(h.checkRevision).toHaveBeenNthCalledWith(2, file, "content");
+  automatic.reject({ code: "missing" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render().html).toContain(S.withdrawn.missing);
+  expect(render().html).not.toContain(previous);
+
+  manual.reject({ code: "pending" });
+  await vi.advanceTimersByTimeAsync(0);
+  const result = render().html;
+  expect(result).toContain(S.withdrawn.missing);
+  expect(result).not.toContain(previous);
+  expect(button(S.open)).toBeUndefined();
+  expect(button(T.save)).toBeUndefined();
+  expect(button(S.feedback)).toBeUndefined();
+});
+
+it("withdraws the large-file preview if its manual recheck reports removal while hidden", async () => {
+  vi.useFakeTimers();
+  const file = { ...receipt, size: 2 * 1024 * 1024 };
+  const previous = "Previous disk fragment";
+  const manual = deferred<unknown>();
+  h.inspectLink.mockResolvedValue(file);
+  h.readBlock.mockResolvedValue({ file: { ...file }, text: previous });
+  h.checkRevision.mockReturnValueOnce(manual.promise);
+  await ready();
+  expect(render().html).toContain(previous);
+
+  click(S.refresh);
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
+  render({ ...props, active: false });
+  render();
+  manual.reject({ code: "missing" });
+  await vi.advanceTimersByTimeAsync(0);
+  const result = render({ ...props, active: true }).html;
+  expect(result).toContain(S.withdrawn.missing);
+  expect(result).not.toContain(previous);
+  expect(button(S.open)).toBeUndefined();
+  expect(button(T.save)).toBeUndefined();
 });
 
 // Independent P20 review: exercise the actual parent and monitor during the
