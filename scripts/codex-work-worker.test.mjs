@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   mkdir,
@@ -10,7 +11,9 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { setImmediate } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import {
   createCodexWork,
   matchesSettings,
@@ -141,6 +144,154 @@ const promptParams = {
   sessionId: threadId,
   prompt: [{ type: "text", text: "Fixture input" }],
 };
+
+const stdioPeer = `
+import { createInterface } from "node:readline";
+const { replies, threadId, turnId, limit, oversize } = JSON.parse(process.argv[1]);
+let turns = 0;
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+const notification = (method, params) => ({jsonrpc:"2.0", method, params});
+for await (const line of createInterface({input: process.stdin})) {
+  const { method, id } = JSON.parse(line);
+  if (id === undefined) continue;
+  if (method !== "turn/start") {
+    if (!Object.hasOwn(replies, method)) process.exit(2);
+    send({jsonrpc:"2.0", id, result: replies[method]});
+    continue;
+  }
+  const nextTurn = turnId + "-" + ++turns;
+  send({jsonrpc:"2.0", id, result: {turn: {id: nextTurn}}});
+  if (turns === 1) {
+    const item = {
+      type: "fileChange",
+      id: "near-limit",
+      status: "completed",
+      changes: Array.from({length: 128}, (_, index) => ({
+        path: "part-" + index + ".html",
+        kind: {type:"update"},
+        diff: index ? "+" : "",
+      })),
+    };
+    const event = notification("item/completed", {threadId, turnId:nextTurn, item});
+    const overhead = Buffer.byteLength(JSON.stringify(event));
+    item.changes[0].diff = "x".repeat(limit - overhead + (oversize ? 1 : -24));
+    send(event);
+  }
+  send(notification("turn/completed", {threadId, turn: {id: nextTurn, status: "completed"}}));
+}
+`;
+
+async function stdioFixture(oversize) {
+  const original = { ...thread, name: "Farfold", path: rollout };
+  const limit = 8 * 1024 * 1024;
+  const replies = {
+    initialize: { userAgent: "fixture" },
+    "accountSession/list": account,
+    "account/read": onlineAccount,
+    "config/read": workConfig,
+    "thread/resume": { ...settings, thread: original },
+    "thread/read": { thread: original },
+    "thread/turns/list": { data: [], nextCursor: null },
+  };
+  const workerPath = fileURLToPath(
+    new URL(
+      "../src-tauri/src/acp_client/codex_work/worker.mjs",
+      import.meta.url,
+    ),
+  );
+  const child = spawn(
+    process.execPath,
+    [
+      workerPath,
+      cwd,
+      digest,
+      target.model,
+      target.effort,
+      process.execPath,
+      "--input-type=module",
+      "-e",
+      stdioPeer,
+      JSON.stringify({ replies, threadId, turnId, limit, oversize }),
+    ],
+    {
+      env: { ...process.env, CODEX_HOME: profile },
+      stdio: ["pipe", "pipe", "ignore"],
+    },
+  );
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const incoming = lines[Symbol.asyncIterator]();
+  const next = async () => {
+    const { value, done } = await incoming.next();
+    return done ? undefined : JSON.parse(value);
+  };
+  function send(id, method, params) {
+    child.stdin.write(
+      JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n",
+    );
+  }
+  const close = () => {
+    child.stdin.destroy();
+    child.kill();
+    lines.close();
+  };
+  try {
+    send(1, "initialize", { protocolVersion: 1 });
+    assert.equal((await next())?.result?.protocolVersion, 1);
+    send(2, "session/load", { ...openParams, sessionId: threadId });
+    assert.equal((await next())?.id, 2);
+    return { send, next, close, limit };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+it("forwards an owned near-limit stdio frame and its expanded edit before the prompt result", async () => {
+  const { send, next, close, limit } = await stdioFixture(false);
+  try {
+    send(3, "session/prompt", promptParams);
+    const source = await next();
+    assert.equal(source?.method, "_farfold/session/native_event");
+    assert.equal(
+      Buffer.byteLength(JSON.stringify(source.params.event)),
+      limit - 24,
+    );
+    assert.ok(Buffer.byteLength(JSON.stringify(source)) > limit);
+    const edit = await next();
+    assert.equal(edit?.method, "session/update");
+    assert.equal(edit.params.update.locations.length, 128);
+    assert.equal(edit.params.update.content.length, 128);
+    const sourceDiff = source.params.event.params.item.changes[0].diff;
+    const displayedDiff = edit.params.update.content[0].content.text;
+    assert.equal(
+      createHash("sha256").update(displayedDiff).digest("hex"),
+      createHash("sha256")
+        .update("part-0.html\n")
+        .update(sourceDiff)
+        .digest("hex"),
+    );
+    assert.ok(Buffer.byteLength(JSON.stringify(edit)) > limit);
+    const completion = await next();
+    assert.equal(completion?.id, 3);
+    assert.equal(completion.result?.stopReason, "end_turn");
+    send(4, "session/prompt", promptParams);
+    const following = await next();
+    assert.equal(following?.id, 4);
+    assert.equal(following.result?.stopReason, "end_turn");
+  } finally {
+    close();
+  }
+});
+
+it("rejects a stdio frame whose input itself exceeds the limit", async () => {
+  const { send, next, close } = await stdioFixture(true);
+  try {
+    send(3, "session/prompt", promptParams);
+    assert.equal(await next(), undefined);
+  } finally {
+    close();
+  }
+});
 
 async function fixture(override = () => undefined, onHost = () => undefined) {
   const calls = [];

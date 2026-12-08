@@ -20,6 +20,11 @@ import {
 } from "./events.mjs";
 
 const maxFrame = 8 * 1024 * 1024;
+// Re-encoding a native JSON message can expand compact numbers (1e20 uses
+// four bytes on input and 21 on output). Allow for that and bounded owner IDs
+// only when sending an event to the host.
+const maxHostEventFrame = 6 * maxFrame + 4096;
+const maxDisplayLocationBytes = 3 * maxFrame;
 const maxEarlyFrames = 128;
 const maxEarlyBytes = 1024 * 1024;
 const maxHistoryTurns = 1_000;
@@ -166,17 +171,27 @@ async function* messages(stream) {
 }
 
 function writer(stream) {
-  return (message, complete) => {
+  return (message, complete, limit = maxFrame) => {
     const line = `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`;
     const size = Buffer.byteLength(line);
     if (
-      size > maxFrame ||
-      stream.writableLength + size > maxFrame ||
+      size > limit ||
+      stream.writableLength + size > limit ||
       !stream.writable
     )
       throw unavailable();
     stream.write(line, complete);
   };
+}
+
+function displayLocationsFit(locations) {
+  let bytes = 2;
+  for (const { path } of locations) {
+    // The path string plus its object key, delimiters and separator.
+    bytes += Buffer.byteLength(JSON.stringify(path)) + 10;
+    if (bytes > maxDisplayLocationBytes) return false;
+  }
+  return true;
 }
 
 function errorResult(error) {
@@ -513,15 +528,21 @@ export function createCodexWork(target, native, host, fail) {
           });
         }
         let display = update;
-        if (
-          update.kind === "edit" &&
-          update.content &&
-          !(await canonicalPaths(
-            target.cwd,
-            update.locations.map(({ path }) => path),
-          ))
-        ) {
-          display = { ...update, content: [], locations: [] };
+        if (update.kind === "edit" && update.locations) {
+          if (
+            update.content &&
+            !(await canonicalPaths(
+              target.cwd,
+              update.locations.map(({ path }) => path),
+            ))
+          ) {
+            display = { ...update, content: [], locations: [] };
+          } else if (!displayLocationsFit(update.locations)) {
+            // Repeating the absolute workspace prefix can grow this derived
+            // list independently of the source size. The original event was
+            // sent separately and the displayed patch still contains its path.
+            display = { ...update, locations: [] };
+          }
         }
         if (current())
           return host({
@@ -948,15 +969,22 @@ async function run([cwd, accountDigest, model, effort, command, ...args]) {
   });
   const native = new NativeRpc(child);
   const writeHost = writer(process.stdout);
-  // A source frame and its display update each obey maxFrame. Wait for the
-  // pipe to finish each write so the pair cannot fill the stream's buffer.
+  // Wait for each write to finish so source and display frames do not share
+  // the stream's buffer. Replies and approval requests keep the original cap.
   let pendingHost = Promise.resolve();
   function host(message) {
     pendingHost = pendingHost
       .then(() => {
         if (failed) return;
         return new Promise((resolve, reject) => {
-          writeHost(message, (error) => (error ? reject(error) : resolve()));
+          const event =
+            message.method === "_farfold/session/native_event" ||
+            message.method === "session/update";
+          writeHost(
+            message,
+            (error) => (error ? reject(error) : resolve()),
+            event ? maxHostEventFrame : maxFrame,
+          );
         });
       })
       .catch(fail);
