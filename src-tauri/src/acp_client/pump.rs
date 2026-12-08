@@ -66,6 +66,8 @@ use config_change::{complete_choice_change, configuration_snapshot, save_confirm
 mod load_notifications;
 #[path = "pump/open.rs"]
 mod open;
+#[path = "pump/stop_readback.rs"]
+mod stop_readback;
 pub(crate) use open::open_session_on_connection;
 mod list;
 #[path = "pump/original_recovery.rs"]
@@ -571,10 +573,12 @@ async fn session_pump(
     let mut failed_prompt = None;
     let (task_tx, mut task_rx) = mpsc::unbounded_channel();
     let mut buffered_control = None;
+    let mut stop_check = None;
     loop {
         if *stopping.borrow() {
             break;
         }
+        stop_readback::discard_stale(&mut stop_check, &tools);
         let task_deadline = async_tasks.deadline();
         let stopped_close_ready = !prompt_in_flight
             && !prompt_cancelling
@@ -811,11 +815,10 @@ async fn session_pump(
                     None => turn_rx.recv().await,
                 }
             } => {
-                if let Some(prompt::Outcome { receipt_id, result: outcome, matched_wire_error }) = outcome {
-                    failed_prompt = matched_wire_error.then_some(receipt_id);
+                if let Some(outcome) = outcome {
+                    failed_prompt = outcome.matched_wire_error.then_some(outcome.receipt_id);
                     ops.life.touch();
-                    ctx.tools.finish_prompt(receipt_id, outcome.as_ref().is_ok_and(|reply| reply["stopReason"] == "cancelled"));
-                    fork_execution_known = outcome.as_ref().is_ok_and(|reply|matches!(reply.get("stopReason").and_then(Value::as_str),Some("end_turn"|"max_tokens"|"max_turn_requests"|"refusal"|"cancelled")));
+                    fork_execution_known = outcome.result.as_ref().is_ok_and(|reply|matches!(reply.get("stopReason").and_then(Value::as_str),Some("end_turn"|"max_tokens"|"max_turn_requests"|"refusal"|"cancelled")));
                     if prompt_in_flight {
                         prompt_in_flight = false;
                         prompt_cancelling = false;
@@ -823,15 +826,8 @@ async fn session_pump(
                             prompt_owner.take();
                         }
                     }
-                    cancel_permissions(&pending, &mut permission_ids);
-                    cancel_elicitations(&ops.elicitations, &mut elicitation_ids);
-                    if let Some(requests) = &mcp_requests { requests.set_prompt_active(false); }
-                    let failure = failures.finish(outcome.as_ref().ok());
-                    let mut event = prompt::turn_end_event(outcome);
-                    event["promptReceiptId"] = serde_json::json!(receipt_id);
-                    if matched_wire_error { event["failedWorkCloseAvailable"] = true.into(); }
-                    if let Some(failure) = failure { event["failure"] = failure; }
-                    events(event);
+                    stop_check = stop_readback::start(&ctx, &config_store, &outcome);
+                    prompt::publish_turn_end(&mut ctx, &mut failures, mcp_requests.as_ref(), outcome);
                 }
             }
             expired = expiry_rx.recv() => {
@@ -1473,7 +1469,8 @@ async fn session_pump(
                 }
                     }
                 }
-            }
+            },
+            confirmed = stop_readback::next(&mut stop_check) => stop_readback::publish(&mut stop_check, confirmed, &mut ctx),
         }
     }
     drop(prompt_owner); // Non-owning observer only; process escrow survives.

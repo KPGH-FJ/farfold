@@ -346,6 +346,13 @@ pub(super) fn cancel(
     if let Some(terminals) = ctx.terminals {
         terminals.stop_prompt(request.receipt_id, ctx.events, &ctx.ops.life);
     }
+    let readback_clock = (!ctx.prompt_cancelling
+        && active.is_some_and(Active::unresolved)
+        && matches!(
+            ctx.ops.history_supplement_source,
+            Some(super::super::history_supplement::OpeningSource::Qoder(_))
+        ))
+    .then(|| (tokio::time::Instant::now(), super::super::tap::now_millis()));
     let (sent, mut received) = oneshot::channel();
     send_cancel_notification(cx, ctx, sent, true, mcp);
     let sent = received
@@ -353,7 +360,47 @@ pub(super) fn cancel(
         .map_err(|_| "无法确认停止请求".to_owned())
         .and_then(|result| result)
         .map(|()| true);
+    if sent.is_ok()
+        && let Some((sent_at, sent_at_ms)) = readback_clock
+    {
+        ctx.tools
+            .note_owned_stop(request.receipt_id, sent_at, sent_at_ms);
+    }
     let _ = request.result.send(sent);
+}
+
+pub(super) fn publish_turn_end(
+    ctx: &mut DispatchContext<'_>,
+    failures: &mut super::super::failures::FailureTracker,
+    mcp: Option<&super::super::transient_mcp::SessionMcpRequests>,
+    outcome: Outcome,
+) {
+    let Outcome {
+        receipt_id,
+        result,
+        matched_wire_error,
+    } = outcome;
+    ctx.tools.finish_prompt(
+        receipt_id,
+        result
+            .as_ref()
+            .is_ok_and(|reply| reply["stopReason"] == "cancelled"),
+    );
+    cancel_permissions(ctx.pending, ctx.permission_ids);
+    cancel_elicitations(&ctx.ops.elicitations, ctx.elicitation_ids);
+    if let Some(requests) = mcp {
+        requests.set_prompt_active(false);
+    }
+    let failure = failures.finish(result.as_ref().ok());
+    let mut event = turn_end_event(result);
+    event["promptReceiptId"] = receipt_id.into();
+    if matched_wire_error {
+        event["failedWorkCloseAvailable"] = true.into();
+    }
+    if let Some(failure) = failure {
+        event["failure"] = failure;
+    }
+    (ctx.events)(event);
 }
 
 /// `{kind:"turnEnd"}` event for a finished prompt request.

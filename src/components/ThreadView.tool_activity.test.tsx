@@ -53,6 +53,38 @@ const render = (thread: ReturnType<typeof state>) =>
       onOpened={() => {}}
     />,
   );
+
+it("labels exact historical rejections and interruptions in steps and collapsed groups", () => {
+  const thread = freshThreadState("a:/p:tools", "a", "/p", "tools");
+  for (const [id, status] of [
+    ["rejected", "failed"],
+    ["interrupted", "cancelled"],
+    ["completed", "completed"],
+  ]) {
+    applyUpdate(thread, {
+      sessionUpdate: "tool_call",
+      toolCallId: id,
+      title: id,
+      kind: "execute",
+      status,
+    });
+  }
+  for (const item of thread.items) {
+    if (item.kind !== "tool") continue;
+    if (item.call.toolCallId === "rejected")
+      item.call.historyOutcome = "user-rejected";
+    if (item.call.toolCallId === "interrupted")
+      item.call.historyOutcome = "interrupted";
+  }
+  const html = render(thread);
+  expect(html).toContain("有步骤已拒绝");
+  expect(html).toContain("有步骤已中止");
+  expect(html).toContain("执行 · 已拒绝");
+  expect(html).toContain("执行 · 已中止");
+  expect(html).toContain("执行 · 步骤已结束");
+  expect(html).not.toContain("有步骤未成功");
+  expect(html).not.toContain("步骤结果未知");
+});
 it("distinguishes a stopped reply from still active official steps and clears the note only on terminal activity", () => {
   const thread = state();
   const html = render(thread);

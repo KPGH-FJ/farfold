@@ -16,6 +16,9 @@ const SDK_ENTRY: &str = "dist/index.js";
 const SDK_VERSION: &str = "1.0.61";
 const MAX_HISTORY: u64 = 32 * 1024 * 1024;
 
+#[path = "project_lookup.rs"]
+mod project_lookup;
+
 pub(super) fn fingerprint(row: &AgentRow) -> [u8; 32] {
     let mut bytes = serde_json::to_vec(&(&row.id, &row.source, &row.command, &row.args, &row.env))
         .unwrap_or_default();
@@ -83,8 +86,9 @@ pub(super) struct Paths {
     pub sdk: PathBuf,
     pub bundle: PathBuf,
     pub profile: PathBuf,
-    pub transcript: PathBuf,
     watched: Vec<Watched>,
+    transcripts: Vec<(String, Watched)>,
+    projects: Option<project_lookup::Projects>,
 }
 
 fn default_profile(row: &AgentRow) -> Option<PathBuf> {
@@ -160,7 +164,52 @@ impl Paths {
         cwd: &str,
         sid: &str,
     ) -> Result<Self, Reason> {
-        Self::verified(row, data, resource, items, cwd, sid).ok_or(Reason::Unavailable)
+        let paths = Self::resolve_locations(row, data, resource, items, cwd, [sid])?;
+        if paths.transcripts.is_empty() {
+            return Err(Reason::Unavailable);
+        }
+        Ok(paths)
+    }
+
+    pub fn resolve_locations<'a>(
+        row: &AgentRow,
+        data: &Path,
+        resource: &Path,
+        items: &[Installation],
+        cwd: &str,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, Reason> {
+        if Path::new(cwd).canonicalize().ok().as_deref() != Some(Path::new(cwd)) {
+            return Err(Reason::Unavailable);
+        }
+        let mut paths = Self::verified(row, data, resource, items).ok_or(Reason::Unavailable)?;
+        let bucket = paths.profile.join("projects").join(project_name(cwd));
+        let mut remaining = MAX_HISTORY;
+        for id in ids {
+            let Some(owned) = Watched::capture(bucket.join(format!("{id}.jsonl")), remaining)
+            else {
+                continue;
+            };
+            if owned.stamp.links == 1 {
+                remaining -= owned.stamp.size;
+                paths.transcripts.push((id.to_owned(), owned));
+            }
+        }
+        Ok(paths)
+    }
+
+    pub fn resolve_default_locations<'a>(
+        row: &AgentRow,
+        data: &Path,
+        resource: &Path,
+        items: &[Installation],
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, Reason> {
+        let mut paths = Self::verified(row, data, resource, items).ok_or(Reason::Unavailable)?;
+        let (projects, transcripts) = project_lookup::resolve(&paths.profile, ids)?;
+        paths.projects = Some(projects);
+        paths.transcripts = transcripts;
+        Ok(paths)
     }
 
     fn verified(
@@ -168,10 +217,8 @@ impl Paths {
         data: &Path,
         resource: &Path,
         items: &[Installation],
-        cwd: &str,
-        sid: &str,
     ) -> Option<Self> {
-        if !eligible(row) || Path::new(cwd).canonicalize().ok()? != Path::new(cwd) {
+        if !eligible(row) {
             return None;
         }
         let mut matching = items.iter().filter(|item| {
@@ -222,27 +269,39 @@ impl Paths {
         }
         let sdk = Watched::capture(sdk.join(SDK_ENTRY), 1024 * 1024)?;
         let profile = default_profile(row)?;
-        let transcript = Watched::capture(
-            profile
-                .join("projects")
-                .join(project_name(cwd))
-                .join(format!("{sid}.jsonl")),
-            MAX_HISTORY,
-        )?;
-        if transcript.stamp.links != 1 {
-            return None;
-        }
         Some(Self {
             node: node.path.clone(),
             sdk: sdk.path.clone(),
             bundle,
             profile,
-            transcript: transcript.path.clone(),
-            watched: vec![node, entry, cli_manifest, sdk, sdk_manifest, transcript],
+            watched: vec![node, entry, cli_manifest, sdk, sdk_manifest],
+            transcripts: Vec::new(),
+            projects: None,
         })
+    }
+
+    pub fn native_ids(&self) -> impl Iterator<Item = &str> {
+        self.transcripts.iter().map(|(id, _)| id.as_str())
+    }
+
+    pub fn transcript_files(&self) -> impl Iterator<Item = &Path> {
+        self.transcripts.iter().map(|(_, file)| file.path.as_path())
+    }
+
+    pub fn project_directory(&self) -> Option<&Path> {
+        self.projects.as_ref().map(project_lookup::Projects::root)
+    }
+
+    pub fn cwd_matches(&self, id: &str, cwd: &str) -> bool {
+        project_lookup::cwd_matches(&self.profile, &self.transcripts, id, cwd)
     }
 
     pub fn current(&self) -> bool {
         self.watched.iter().all(Watched::current)
+            && self.transcripts.iter().all(|(_, file)| file.current())
+            && self
+                .projects
+                .as_ref()
+                .is_none_or(project_lookup::Projects::current)
     }
 }

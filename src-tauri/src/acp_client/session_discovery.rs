@@ -19,6 +19,10 @@ use super::open_purpose::OpenPurpose;
 use super::session_index::iso8601_millis;
 use crate::meta_store::{AgentRow, MetaStore, SessionRow};
 
+#[cfg(target_os = "macos")]
+#[path = "session_discovery_qoder.rs"]
+mod qoder_locations;
+
 static NEXT_PREVIEW: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Serialize)]
@@ -361,6 +365,12 @@ pub struct DiscoveryPage {
     pub missing_location_count: usize,
 }
 
+fn listed_cwd(row: &Value) -> Option<&str> {
+    row.get("cwd")
+        .and_then(Value::as_str)
+        .filter(|value| Path::new(value).is_absolute() && !value.contains('\0'))
+}
+
 fn decode_page(
     response: Value,
     can_load: bool,
@@ -396,11 +406,7 @@ fn decode_page(
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .ok_or("Agent 返回的对话信息不完整，请重新查找")?;
-        let Some(cwd) = row
-            .get("cwd")
-            .and_then(Value::as_str)
-            .filter(|value| Path::new(value).is_absolute() && !value.contains('\0'))
-        else {
+        let Some(cwd) = listed_cwd(row) else {
             missing_location_count += 1;
             continue;
         };
@@ -452,13 +458,23 @@ pub async fn session_discover(
     let manager = app.state::<AcpManager>();
     let store = app.state::<MetaStore>();
     manager.connect(&row, &connection_cwd, &store).await?;
+    #[cfg(target_os = "macos")]
+    let qoder_locations = qoder_locations::ScopedRead::capture(
+        &app,
+        &manager,
+        &row,
+        &connection_cwd,
+        filter.as_deref(),
+    )
+    .await;
+    let list_cwd = filter.as_deref();
+    #[cfg(target_os = "macos")]
+    let list_cwd = qoder_locations
+        .as_ref()
+        .and_then(qoder_locations::ScopedRead::list_cwd)
+        .or(list_cwd);
     let (response, can_load) = manager
-        .discover_session_page(
-            &agent_id,
-            &connection_cwd,
-            filter.as_deref(),
-            cursor.clone(),
-        )
+        .discover_session_page(&agent_id, &connection_cwd, list_cwd, cursor.clone())
         .await?;
     let Some(response) = response else {
         return Ok(DiscoveryPage {
@@ -468,6 +484,12 @@ pub async fn session_discover(
             next_cursor: None,
             missing_location_count: 0,
         });
+    };
+    #[cfg(target_os = "macos")]
+    let response = if let Some(read) = qoder_locations {
+        read.fill(&store, response).await
+    } else {
+        response
     };
     let mut page = decode_page(response, can_load, cursor.as_deref())?;
     let list_agent = agent_id.clone();

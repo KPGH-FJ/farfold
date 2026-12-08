@@ -15,12 +15,28 @@ fn local_approval_and_output_kinds_are_not_notification_discriminators() {
 }
 
 #[test]
-fn qoder_history_image_kind_is_reserved_even_with_an_official_update_field() {
-    let kind = super::super::history_supplement::message_images::KIND;
-    for raw in [
-        json!({"sessionId":"owned","kind":kind}),
-        json!({"sessionId":"owned","kind":kind,"update":{"sessionUpdate":"user_message_chunk"}}),
-    ] {
+fn qoder_history_kinds_are_reserved_even_with_an_official_update_field() {
+    use super::super::history_supplement::message_images::{KIND, TOOL_OUTCOMES_KIND};
+    for kind in [KIND, TOOL_OUTCOMES_KIND] {
+        for raw in [
+            json!({"sessionId":"owned","kind":kind}),
+            json!({"sessionId":"owned","kind":kind,"update":{"sessionUpdate":"user_message_chunk"}}),
+        ] {
+            assert_eq!(
+                guard_notification(raw.clone()),
+                json!({"kind":"notification","method":"session/update","params":raw})
+            );
+        }
+    }
+}
+
+#[test]
+fn agent_updates_cannot_claim_owned_stop_evidence() {
+    for update in [None, Some(json!({"sessionUpdate":"future"}))] {
+        let mut raw = json!({"kind":"ownedToolStop","sessionId":"owned","connectionId":"connection","receiptId":7,"toolCallId":"tool"});
+        if let Some(update) = update {
+            raw["update"] = update;
+        }
         assert_eq!(
             guard_notification(raw.clone()),
             json!({"kind":"notification","method":"session/update","params":raw})

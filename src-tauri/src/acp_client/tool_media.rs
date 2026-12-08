@@ -102,10 +102,16 @@ pub(super) fn event(
 /// the full original body as a notification; never grant it a local event kind.
 pub(super) fn guard_notification(value: Value) -> Value {
     let kind = value.get("kind").and_then(Value::as_str);
-    if kind == Some(super::history_supplement::message_images::KIND)
-        || ((matches!(kind, Some("toolMedia" | "permissionRequest" | "toolOutput"))
-            || super::history_supplement::reserved_kind(&value))
-            && value.get("update").is_none())
+    if matches!(
+        kind,
+        Some(
+            super::history_supplement::message_images::KIND
+                | super::history_supplement::message_images::TOOL_OUTCOMES_KIND
+                | super::tool_activity::OWNED_STOP_KIND
+        )
+    ) || ((matches!(kind, Some("toolMedia" | "permissionRequest" | "toolOutput"))
+        || super::history_supplement::reserved_kind(&value))
+        && value.get("update").is_none())
     {
         json!({"kind":"notification","method":"session/update","params":value})
     } else {

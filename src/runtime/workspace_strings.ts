@@ -40,6 +40,8 @@ export const WORKSPACE_STRINGS = {
   stepsRunning: "正在处理",
   stepsPending: "等待处理",
   stepsFailed: "有步骤未成功",
+  stepsInterrupted: "有步骤已中止",
+  stepsUserRejected: "有步骤已拒绝",
   resizeContent: "调整内容宽度",
   contentWidthLoadFailed: "未能读取内容宽度，暂时使用默认宽度。",
   contentWidthSaveFailed: "未能保存内容宽度，已恢复之前的宽度。",

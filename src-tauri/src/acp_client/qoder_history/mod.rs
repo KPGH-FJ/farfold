@@ -1,4 +1,4 @@
-//! Optional, exact-user-message images from Qoder's official local history SDK.
+//! Optional images and tool outcomes from Qoder's official local history SDK.
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +21,31 @@ pub(super) struct HistoryImage {
     content: Content,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct HistorySupplement {
+    pub images: Vec<HistoryImage>,
+    pub tool_outcomes: Vec<HistoryToolOutcome>,
+}
+
+pub(super) struct ReadTargets<'a> {
+    pub message_ids: &'a [String],
+    pub tool_ids: &'a [String],
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct HistoryToolOutcome {
+    tool_call_id: String,
+    outcome: ToolOutcome,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum ToolOutcome {
+    Interrupted,
+    UserRejected,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 enum Content {
@@ -36,11 +61,11 @@ mod read;
 #[cfg(target_os = "macos")]
 mod source;
 #[cfg(target_os = "macos")]
-pub(super) use read::Source;
+pub(super) use read::{MAX_DEFAULT_LOCATIONS, MAX_LOCATIONS, Source, uuid};
 
 #[cfg(not(target_os = "macos"))]
 mod unsupported {
-    use super::{HistoryImage, Reason};
+    use super::{HistorySupplement, ReadTargets, Reason};
     use crate::{
         acp_client::{lifecycle::ConnectionLife, model_guard::ConfigStore, operations::Operation},
         meta_store::AgentRow,
@@ -60,10 +85,25 @@ mod unsupported {
             _: &ConfigStore,
             _: &Path,
             _: &str,
-            _: &[String],
+            targets: ReadTargets<'_>,
             _: &Operation,
             _: &Arc<ConnectionLife>,
-        ) -> Result<Vec<HistoryImage>, Reason> {
+        ) -> Result<HistorySupplement, Reason> {
+            let _ = (targets.message_ids, targets.tool_ids);
+            Err(Reason::Unavailable)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub(in crate::acp_client) async fn read_interruption(
+            &self,
+            _: &ConfigStore,
+            _: &Path,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: &Operation,
+            _: &Arc<ConnectionLife>,
+        ) -> Result<bool, Reason> {
             Err(Reason::Unavailable)
         }
     }

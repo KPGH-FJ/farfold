@@ -1,5 +1,5 @@
 use super::{
-    Content, HistoryImage, Reason,
+    Content, HistoryImage, HistorySupplement, HistoryToolOutcome, ReadTargets, Reason,
     source::{self, Paths},
 };
 use crate::{
@@ -14,11 +14,10 @@ use crate::{
         operations::Operation,
     },
     installations::Installation,
-    meta_store::AgentRow,
+    meta_store::{AgentRow, MetaStore},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     io::{self, Write},
@@ -29,12 +28,19 @@ use std::{
 };
 
 const WORKER: &str = include_str!("read.mjs");
-const MAX_MESSAGES: usize = 4096;
+const MAX_TARGETS: usize = 4096;
+const MAX_TOOL_ID_BYTES: usize = 128;
 const MAX_IMAGES: usize = 64;
 const MAX_ENCODED_IMAGES: usize = 8 * 1024 * 1024;
-const OUTPUT_LIMIT: usize = MAX_ENCODED_IMAGES + 16 * 1024;
+const OUTPUT_LIMIT: usize = MAX_ENCODED_IMAGES + 16 * 1024 + MAX_TARGETS * (MAX_TOOL_ID_BYTES + 64);
+const INTERRUPTION_OUTPUT_LIMIT: usize = 8 * 1024;
+const MAX_TIMESTAMP_MS: u64 = 8_640_000_000_000_000;
 // The shared process owner drains up to 8 KiB between 10 ms polls.
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[path = "locations.rs"]
+mod locations;
+pub(in crate::acp_client) use locations::{MAX_DEFAULT_LOCATIONS, MAX_LOCATIONS};
 
 #[derive(Clone)]
 pub(in crate::acp_client) struct Source {
@@ -63,26 +69,72 @@ impl Source {
         config: &ConfigStore,
         cwd: &Path,
         native_id: &str,
-        message_ids: &[String],
+        targets: ReadTargets<'_>,
         operation: &Operation,
         life: &Arc<ConnectionLife>,
-    ) -> Result<Vec<HistoryImage>, Reason> {
-        let cwd = cwd.to_str().ok_or(Reason::Invalid)?;
-        if config.agent_id != source::AGENT_ID
-            || config.cwd != cwd
-            || cwd.len() > 4096
-            || !uuid(native_id)
-            || message_ids.len() > MAX_MESSAGES
-        {
+    ) -> Result<HistorySupplement, Reason> {
+        let cwd = checked_scope(config, cwd, native_id)?;
+        if !valid_ids(targets.message_ids, uuid) || !valid_ids(targets.tool_ids, tool_id) {
             return Err(Reason::Invalid);
         }
-        let messages: HashSet<_> = message_ids.iter().map(String::as_str).collect();
-        if messages.len() != message_ids.len() || messages.iter().any(|id| !uuid(id)) {
+        if targets.message_ids.is_empty() && targets.tool_ids.is_empty() {
+            return Ok(HistorySupplement::default());
+        }
+        let request = ScopedRequest {
+            cwd: cwd.to_owned(),
+            session_id: native_id.to_owned(),
+            input: HistoryInput {
+                message_ids: targets.message_ids.to_vec(),
+                tool_ids: targets.tool_ids.to_vec(),
+            },
+        };
+        self.read_scoped(config, request, operation, life, OUTPUT_LIMIT, parse_output)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // The already owned live request supplies these separately.
+    pub(in crate::acp_client) async fn read_interruption(
+        &self,
+        config: &ConfigStore,
+        cwd: &Path,
+        native_id: &str,
+        target_id: &str,
+        not_before_ms: u64,
+        operation: &Operation,
+        life: &Arc<ConnectionLife>,
+    ) -> Result<bool, Reason> {
+        let cwd = checked_scope(config, cwd, native_id)?;
+        if !tool_id(target_id) || !(1..=MAX_TIMESTAMP_MS).contains(&not_before_ms) {
             return Err(Reason::Invalid);
         }
-        if messages.is_empty() {
-            return Ok(Vec::new());
-        }
+        let request = ScopedRequest {
+            cwd: cwd.to_owned(),
+            session_id: native_id.to_owned(),
+            input: InterruptionInput {
+                tool_id: target_id.to_owned(),
+                not_before_ms,
+            },
+        };
+        self.read_scoped(
+            config,
+            request,
+            operation,
+            life,
+            INTERRUPTION_OUTPUT_LIMIT,
+            parse_interruption,
+        )
+        .await
+    }
+
+    async fn read_scoped<T: Serialize + Send + 'static, U: Send + 'static>(
+        &self,
+        config: &ConfigStore,
+        request: ScopedRequest<T>,
+        operation: &Operation,
+        life: &Arc<ConnectionLife>,
+        output_limit: usize,
+        parse: fn(&[u8], &ScopedRequest<T>) -> Result<U, Reason>,
+    ) -> Result<U, Reason> {
         let control = ReadControl {
             operation: operation.clone(),
             life: life.clone(),
@@ -97,27 +149,10 @@ impl Source {
         control.ensure_interested()?;
         let source = self.clone();
         let store = config.store.clone();
-        let request = Request {
-            cwd: cwd.to_owned(),
-            session_id: native_id.to_owned(),
-            message_ids: message_ids.to_vec(),
-        };
-        // The actual process and Original Open guard outlive a dropped UI observer.
+        // The actual process and configuration guard outlive a dropped observer.
         tokio::task::spawn_blocking(move || {
             let _owners = (activity, guard);
-            let row = store
-                .get_agent(source::AGENT_ID)
-                .map_err(|_| Reason::Unavailable)?
-                .ok_or(Reason::Unavailable)?;
-            if source::fingerprint(&row) != source.fingerprint {
-                return Err(Reason::Changed);
-            }
-            let installations = store
-                .get_setting("installations.v1")
-                .map_err(|_| Reason::Unavailable)?
-                .ok_or(Reason::Unavailable)?;
-            let items: Vec<Installation> =
-                serde_json::from_value(installations).map_err(|_| Reason::Unavailable)?;
+            let (row, items) = source.selected(&store)?;
             let paths = Paths::resolve(
                 &row,
                 &source.data,
@@ -126,20 +161,61 @@ impl Source {
                 &request.cwd,
                 &request.session_id,
             )?;
-            let output = execute(&paths, &control, &request)?;
-            let current = store
-                .get_agent(source::AGENT_ID)
-                .map_err(|_| Reason::Changed)?
-                .ok_or(Reason::Changed)?;
-            if source::fingerprint(&current) != source.fingerprint || !paths.current() {
-                return Err(Reason::Changed);
-            }
+            let pending = serde_json::to_vec(&request).map_err(|_| Reason::Invalid)?;
+            let mut bytes = run_worker(&paths, &control, WORKER, pending, output_limit)?;
+            let output = parse(&bytes, &request);
+            bytes.fill(0);
+            source.verify_current(&store, &paths)?;
             control.ensure_interested()?;
-            Ok(output)
+            output
         })
         .await
         .map_err(|_| Reason::Unavailable)?
     }
+
+    fn selected(&self, store: &MetaStore) -> Result<(AgentRow, Vec<Installation>), Reason> {
+        let row = store
+            .get_agent(source::AGENT_ID)
+            .map_err(|_| Reason::Unavailable)?
+            .ok_or(Reason::Unavailable)?;
+        if source::fingerprint(&row) != self.fingerprint {
+            return Err(Reason::Changed);
+        }
+        let value = store
+            .get_setting("installations.v1")
+            .map_err(|_| Reason::Unavailable)?
+            .ok_or(Reason::Unavailable)?;
+        let items = serde_json::from_value(value).map_err(|_| Reason::Unavailable)?;
+        Ok((row, items))
+    }
+
+    fn verify_current(&self, store: &MetaStore, paths: &Paths) -> Result<(), Reason> {
+        let current = store
+            .get_agent(source::AGENT_ID)
+            .map_err(|_| Reason::Changed)?
+            .ok_or(Reason::Changed)?;
+        if source::fingerprint(&current) != self.fingerprint || !paths.current() {
+            return Err(Reason::Changed);
+        }
+        Ok(())
+    }
+}
+
+fn checked_scope<'a>(
+    config: &ConfigStore,
+    cwd: &'a Path,
+    native_id: &str,
+) -> Result<&'a str, Reason> {
+    let label = cwd.to_str().ok_or(Reason::Invalid)?;
+    if config.agent_id != source::AGENT_ID
+        || config.cwd != label
+        || !cwd.is_absolute()
+        || label.len() > 4096
+        || !uuid(native_id)
+    {
+        return Err(Reason::Invalid);
+    }
+    Ok(label)
 }
 
 struct ReadControl {
@@ -170,10 +246,29 @@ impl Control for ReadControl {
     fn pending_cleanup(&self) {} // run_owned keeps the child and permits until actual exit.
 }
 
-struct Request {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedRequest<T> {
     cwd: String,
     session_id: String,
+    #[serde(flatten)]
+    input: T,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryInput {
     message_ids: Vec<String>,
+    tool_ids: Vec<String>,
+}
+
+type Request = ScopedRequest<HistoryInput>;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InterruptionInput {
+    tool_id: String,
+    not_before_ms: u64,
 }
 
 struct Exchange {
@@ -235,29 +330,35 @@ impl FixedExchange for Exchange {
 
 fn policy(paths: &Paths) -> Result<String, Reason> {
     let quoted = |path: &Path| offline::quote(path).map_err(|_| Reason::Unavailable);
+    let files = paths
+        .transcript_files()
+        .map(|path| quoted(path).map(|path| format!(" (literal {path})")))
+        .collect::<Result<String, _>>()?;
+    let directory = paths
+        .project_directory()
+        .map(|path| quoted(path).map(|path| format!("\n(allow file-read-data (literal {path}))")))
+        .transpose()?
+        .unwrap_or_default();
     Ok(format!(
         "(version 1)\n(allow default)\n(deny network* file-read* file-write* process-exec process-fork mach-lookup appleevent-send user-preference-read user-preference-write)\n\
          (allow file-read-metadata)\n(allow file-read* (require-all (subpath \"/System\") (require-not (subpath \"/System/Volumes\"))) (subpath \"/usr/lib\") (subpath \"/usr/share\") (subpath \"/private/etc\") (subpath \"/private/var/db/timezone\") (literal \"/\") (literal \"/dev/null\") (literal \"/dev/urandom\") (literal \"/dev/random\"))\n\
-         (allow process-exec file-read* (literal {}))\n(allow file-read* (subpath {}) (literal {}))",
+         (allow process-exec file-read* (literal {}))\n(allow file-read* (subpath {}){files}){directory}",
         quoted(&paths.node)?,
-        quoted(&paths.bundle)?,
-        quoted(&paths.transcript)?
+        quoted(&paths.bundle)?
     ))
 }
 
-fn execute(
+fn run_worker(
     paths: &Paths,
     control: &ReadControl,
-    request: &Request,
-) -> Result<Vec<HistoryImage>, Reason> {
+    worker: &str,
+    mut pending: Vec<u8>,
+    output_limit: usize,
+) -> Result<Vec<u8>, Reason> {
     control.ensure_interested()?;
     if !paths.current() || !offline::available() {
         return Err(Reason::Unavailable);
     }
-    let mut pending = serde_json::to_vec(&json!({
-        "sessionId": request.session_id, "cwd": request.cwd, "messageIds": request.message_ids
-    }))
-    .map_err(|_| Reason::Invalid)?;
     pending.push(b'\n');
     let mut exchange = Exchange {
         pending,
@@ -274,7 +375,7 @@ fn execute(
             "--max-old-space-size=192",
             "--input-type=module",
             "--eval",
-            WORKER,
+            worker,
             "--",
         ])
         .arg(&paths.sdk)
@@ -293,20 +394,18 @@ fn execute(
     ] {
         command.env_remove(name);
     }
-    let mut bytes = process::run_owned(command, control, Some(&mut exchange), OUTPUT_LIMIT)
+    let mut bytes = process::run_owned(command, control, Some(&mut exchange), output_limit)
         .map_err(|error| match error.code {
             Code::OutputLimit => Reason::Limit,
             Code::Cancelled => Reason::Cancelled,
             Code::InvalidOutput => Reason::Invalid,
             _ => Reason::Unavailable,
         })?;
-    let parsed = if exchange.done && paths.current() {
-        parse_output(&bytes, request)
-    } else {
-        Err(Reason::Changed)
-    };
-    bytes.fill(0);
-    parsed
+    if !exchange.done || !paths.current() {
+        bytes.fill(0);
+        return Err(Reason::Changed);
+    }
+    Ok(bytes)
 }
 
 #[derive(Deserialize)]
@@ -315,17 +414,24 @@ struct Output {
     session_id: String,
     cwd: String,
     images: Vec<HistoryImage>,
+    tool_outcomes: Vec<HistoryToolOutcome>,
 }
 
-fn parse_output(bytes: &[u8], request: &Request) -> Result<Vec<HistoryImage>, Reason> {
+fn parse_output(bytes: &[u8], request: &Request) -> Result<HistorySupplement, Reason> {
     let output: Output = serde_json::from_slice(bytes).map_err(|_| Reason::Invalid)?;
     if output.session_id != request.session_id
         || output.cwd != request.cwd
         || output.images.len() > MAX_IMAGES
+        || output.tool_outcomes.len() > request.input.tool_ids.len()
     {
         return Err(Reason::Invalid);
     }
-    let allowed: HashSet<_> = request.message_ids.iter().map(String::as_str).collect();
+    let allowed: HashSet<_> = request
+        .input
+        .message_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
     let mut length = 0;
     for image in &output.images {
         let Content::Image { mime_type, data } = &image.content;
@@ -350,10 +456,76 @@ fn parse_output(bytes: &[u8], request: &Request) -> Result<Vec<HistoryImage>, Re
             return Err(Reason::Invalid);
         }
     }
-    Ok(output.images)
+    let mut remaining_tools: HashSet<_> =
+        request.input.tool_ids.iter().map(String::as_str).collect();
+    if output
+        .tool_outcomes
+        .iter()
+        .any(|tool| !remaining_tools.remove(tool.tool_call_id.as_str()))
+    {
+        return Err(Reason::Invalid);
+    }
+    Ok(HistorySupplement {
+        images: output.images,
+        tool_outcomes: output.tool_outcomes,
+    })
 }
 
-fn uuid(id: &str) -> bool {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InterruptionOutput {
+    session_id: String,
+    cwd: String,
+    tool_id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    proof: Option<InterruptionProof>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InterruptionProof {
+    message_id: String,
+    occurred_at_ms: u64,
+}
+
+fn parse_interruption(
+    bytes: &[u8],
+    request: &ScopedRequest<InterruptionInput>,
+) -> Result<bool, Reason> {
+    let output: InterruptionOutput = serde_json::from_slice(bytes).map_err(|_| Reason::Invalid)?;
+    if output.session_id != request.session_id
+        || output.cwd != request.cwd
+        || output.tool_id != request.input.tool_id
+    {
+        return Err(Reason::Invalid);
+    }
+    let Some(proof) = output.proof else {
+        return Ok(false);
+    };
+    if !uuid(&proof.message_id)
+        || !(request.input.not_before_ms..=MAX_TIMESTAMP_MS).contains(&proof.occurred_at_ms)
+    {
+        return Err(Reason::Invalid);
+    }
+    Ok(true)
+}
+
+fn valid_ids(ids: &[String], valid: fn(&str) -> bool) -> bool {
+    ids.len() <= MAX_TARGETS && {
+        let unique: HashSet<_> = ids.iter().map(String::as_str).collect();
+        unique.len() == ids.len() && unique.into_iter().all(valid)
+    }
+}
+
+fn tool_id(id: &str) -> bool {
+    id.len() <= MAX_TOOL_ID_BYTES
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+}
+
+pub(in crate::acp_client) fn uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(index, byte)| {
             if matches!(index, 8 | 13 | 18 | 23) {

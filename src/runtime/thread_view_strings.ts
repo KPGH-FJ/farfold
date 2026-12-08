@@ -29,4 +29,5 @@ export const THREAD_VIEW_STRINGS = {
   },
   unknownToolKind: (kind: string) => `其他操作（${kind}）`,
   toolEnded: "步骤已结束",
+  toolOutcome: { interrupted: "已中止", "user-rejected": "已拒绝" },
 } as const;

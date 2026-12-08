@@ -446,6 +446,12 @@ function upsertToolCall(
               ? 0
               : Date.now(),
         };
+  // A fresh tool or an actual status transition supersedes the display outcome.
+  if (
+    update.sessionUpdate === "tool_call" ||
+    (typeof status === "string" && status !== call.status)
+  )
+    delete call.historyOutcome;
   if (
     update.sessionUpdate === "tool_call" ||
     (update.rawOutput !== undefined && update.rawOutput !== null)

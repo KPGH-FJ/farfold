@@ -73,6 +73,8 @@ export interface ToolCallView extends ReportedDetailsOwner {
   kind: string;
   /** `pending|in_progress|completed|failed`. */
   status: string;
+  /** Exact official outcome evidence from a live stop or history. */
+  historyOutcome?: import("./history_tool_outcomes").HistoryToolOutcome;
   locations: ToolLocation[];
   content: ToolContent[];
   /** Local observation time; 0 means the start was not observed (e.g. replay). */

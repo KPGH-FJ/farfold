@@ -120,6 +120,7 @@ import {
   MessageCopyButton,
   PlanBlock,
   RawBlock,
+  ToolOutcomeChips,
   ToolStep,
   timeLabel,
 } from "./thread-items";
@@ -542,7 +543,9 @@ export function ThreadView({
       ? terminalStop.terminalIds.size
       : 0;
   const stepActivity = (call: ToolCallView) =>
-    toolActivityState(thread, call, stoppedToolCalls);
+    call.historyOutcome
+      ? "finished"
+      : toolActivityState(thread, call, stoppedToolCalls);
   const artifactCounts = reportedArtifactCounts(thread);
   const empty =
     thread.items.length === 0 &&
@@ -864,16 +867,7 @@ export function ThreadView({
                           item.kind === "tool" &&
                           stepActivity(item.call) === "unknown",
                       ) && <span>{STRINGS.thread.toolResultUnknown}</span>}
-                      {block.some(
-                        (item) =>
-                          item.kind === "tool" &&
-                          stepActivity(item.call) === "finished" &&
-                          item.call.status === "failed",
-                      ) && (
-                        <span className="workspace-step-failed">
-                          {W.stepsFailed}
-                        </span>
-                      )}
+                      <ToolOutcomeChips items={block} activity={stepActivity} />
                       <CaretRightIcon
                         className="workspace-step-caret"
                         size={13}

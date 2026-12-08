@@ -302,30 +302,40 @@ pub(crate) async fn open_session_on_connection(
                                 &ops.life,
                             )
                             .await;
-                            Some(history_supplement::event(
+                            Some(vec![history_supplement::event(
                                 result,
                                 token,
                                 &ops.connection_id,
                                 &session_id,
                                 &cwd_label,
-                            ))
+                            )])
                         }
                         OpeningSource::Qoder(source) => {
                             let ids = image_replay.as_ref()?.finish();
-                            if ids.is_empty() {
+                            if ids.message_ids.is_empty() && ids.tool_ids.is_empty() {
                                 return None;
                             }
-                            let images = source
-                                .read(&config_store, cwd, &session_id, &ids, &operation, &ops.life)
+                            let supplement = source
+                                .read(
+                                    &config_store,
+                                    cwd,
+                                    &session_id,
+                                    super::super::qoder_history::ReadTargets {
+                                        message_ids: &ids.message_ids,
+                                        tool_ids: &ids.tool_ids,
+                                    },
+                                    &operation,
+                                    &ops.life,
+                                )
                                 .await
                                 .ok()?;
-                            message_images::event(
-                                images,
+                            Some(message_images::events(
+                                supplement,
                                 token,
                                 &ops.connection_id,
                                 &session_id,
                                 &cwd_label,
-                            )
+                            ))
                         }
                     }
                 },
@@ -340,9 +350,11 @@ pub(crate) async fn open_session_on_connection(
         );
         if operation.interested()
             && ops.life.state.load(Ordering::SeqCst) == super::super::lifecycle::READY
-            && let Some(value) = supplement
+            && let Some(values) = supplement
         {
-            events(value);
+            for value in values {
+                events(value);
+            }
         }
     }
 

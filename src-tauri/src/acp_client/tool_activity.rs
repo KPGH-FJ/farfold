@@ -1,28 +1,43 @@
 //! Transient ownership of officially reported live tools, not an execution loop.
 use super::lifecycle::{ConnectionLife, WorkLease};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
+use tokio::time::Instant;
 
 mod permission_input;
 mod stopped_close;
 
+pub(super) const OWNED_STOP_KIND: &str = "ownedToolStop";
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct OwnedStop {
+    pub receipt_id: u64,
+    pub tool_call_id: String,
+    pub sent_at: Instant,
+    pub sent_at_ms: u64,
+}
+
 pub(super) struct ToolActivity {
     life: Arc<ConnectionLife>,
-    active: BTreeSet<String>,
+    active: BTreeMap<String, bool>,
     lease: Option<WorkLease>,
     live: bool,
+    prompt_owner: Option<u64>,
     permission_input: Option<permission_input::PermissionInput>,
     stopped_close: stopped_close::Proof,
+    owned_stop: Option<OwnedStop>,
 }
 impl ToolActivity {
     pub(super) fn new(life: Arc<ConnectionLife>) -> Self {
         Self {
             life,
-            active: BTreeSet::new(),
+            active: BTreeMap::new(),
             lease: None,
             live: false,
+            prompt_owner: None,
             permission_input: None,
             stopped_close: Default::default(),
+            owned_stop: None,
         }
     }
     /// Treat pre-prompt notifications, including replay delayed past open's
@@ -33,7 +48,9 @@ impl ToolActivity {
     }
     pub(super) fn start_prompt(&mut self, receipt: u64) {
         self.begin_live();
+        self.owned_stop = None;
         let clean = self.active.is_empty();
+        self.prompt_owner = clean.then_some(receipt);
         self.permission_input = clean.then(|| permission_input::PermissionInput::new(receipt));
         self.stopped_close.start(receipt, clean);
     }
@@ -76,6 +93,9 @@ impl ToolActivity {
         self.stopped_close.cancelled_permission(confirmed);
     }
     pub(super) fn finish_prompt(&mut self, receipt: u64, cancelled: bool) {
+        if self.prompt_owner == Some(receipt) {
+            self.prompt_owner = None;
+        }
         if self
             .permission_input
             .as_ref()
@@ -85,21 +105,54 @@ impl ToolActivity {
         }
         self.stopped_close.finish(receipt, cancelled);
     }
+    pub(super) fn note_owned_stop(&mut self, receipt_id: u64, sent_at: Instant, sent_at_ms: u64) {
+        if self.prompt_owner != Some(receipt_id)
+            || self.active.len() != 1
+            || self.owned_stop.is_some()
+            || sent_at_ms == 0
+        {
+            return;
+        }
+        if let Some((id, true)) = self.active.first_key_value() {
+            self.owned_stop = Some(OwnedStop {
+                receipt_id,
+                tool_call_id: id.clone(),
+                sent_at,
+                sent_at_ms,
+            });
+        }
+    }
+    pub(super) fn owned_stop(&self) -> Option<&OwnedStop> {
+        self.owned_stop.as_ref()
+    }
+    pub(super) fn conclude_owned_stop(&mut self, evidence: &OwnedStop) -> bool {
+        if self.owned_stop.as_ref() != Some(evidence)
+            || self.active.len() != 1
+            || self.active.get(&evidence.tool_call_id) != Some(&true)
+        {
+            return false;
+        }
+        self.owned_stop.take();
+        self.active.remove(&evidence.tool_call_id);
+        self.lease.take();
+        true
+    }
     pub(super) fn stopped_close(&self) -> Option<(&str, u64)> {
         let (id, receipt) = self.stopped_close.stopped()?;
-        (self.active.len() == 1 && self.active.contains(id)).then_some((id, receipt))
+        (self.active.len() == 1 && self.active.contains_key(id)).then_some((id, receipt))
     }
     pub(super) fn release_stopped_close(&mut self) {
         self.active.clear();
         self.lease.take();
         self.permission_input = None;
         self.stopped_close.invalidate();
+        self.owned_stop = None;
     }
     pub(super) fn busy(&self) -> bool {
         !self.active.is_empty()
     }
     pub(super) fn event(&self) -> Value {
-        json!({"kind":"toolActivity", "toolCallIds":self.active})
+        json!({"kind":"toolActivity", "toolCallIds":self.active.keys().collect::<Vec<_>>()})
     }
     pub(super) fn observe(&mut self, params: &Value) -> Option<Value> {
         if !self.live {
@@ -134,6 +187,14 @@ impl ToolActivity {
             None if kind == "tool_call" => Some("pending"),
             value => value.and_then(Value::as_str),
         };
+        if self.owned_stop.as_ref().is_some_and(|stop| {
+            kind == "tool_call"
+                || (id == stop.tool_call_id
+                    && matches!(status, Some("pending" | "completed" | "failed")))
+                || (id != stop.tool_call_id && matches!(status, Some("pending" | "in_progress")))
+        }) {
+            self.owned_stop = None;
+        }
         self.stopped_close.tool(kind, id, status, update);
         if let Some(proof) = &mut self.permission_input {
             proof.observe(kind, id, status, update);
@@ -145,9 +206,11 @@ impl ToolActivity {
                     // won the race, keep the reported IDs until actual teardown.
                     self.lease = self.life.work().ok();
                 }
-                self.active.insert(id.to_owned())
+                self.active
+                    .insert(id.to_owned(), status == Some("in_progress"))
+                    .is_none()
             }
-            Some("completed" | "failed") => self.active.remove(id),
+            Some("completed" | "failed") => self.active.remove(id).is_some(),
             // Partial and future updates do not prove an existing tool ended.
             _ => false,
         };
@@ -170,6 +233,65 @@ mod tests {
     use super::*;
     use agent_client_protocol::schema::v1::{SessionNotification, SessionUpdate, ToolCall};
     use std::sync::atomic::Ordering;
+
+    fn tool_update(kind: &str, id: &str, status: &str) -> Value {
+        json!({"update":{"sessionUpdate":kind,"toolCallId":id,"status":status}})
+    }
+
+    #[test]
+    fn owned_readback_requires_a_single_executing_tool_and_retires_only_it() {
+        let life = ConnectionLife::new();
+        life.ready().unwrap();
+        let mut tools = ToolActivity::new(life.clone());
+        let now = Instant::now();
+        tools.start_prompt(41);
+        tools.observe(&tool_update("tool_call", "original", "pending"));
+        tools.note_owned_stop(41, now, 111);
+        assert!(tools.owned_stop().is_none());
+        tools.observe(&tool_update("tool_call_update", "original", "in_progress"));
+        tools.note_owned_stop(42, now, 111);
+        assert!(tools.owned_stop().is_none());
+        tools.observe(&tool_update("tool_call", "other", "pending"));
+        tools.note_owned_stop(41, now, 111);
+        assert!(tools.owned_stop().is_none());
+        tools.observe(&tool_update("tool_call_update", "other", "failed"));
+        tools.note_owned_stop(41, now, 111);
+        let exact = tools.owned_stop().unwrap().clone();
+        tools.finish_prompt(41, true);
+        assert_eq!(tools.event()["toolCallIds"], json!(["original"]));
+        assert_eq!(life.work.load(Ordering::SeqCst), 1);
+        assert!(tools.conclude_owned_stop(&exact));
+        assert!(!tools.busy());
+        assert!(!tools.conclude_owned_stop(&exact));
+        assert_eq!(life.work.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn owned_readback_yields_to_real_terminal_replacement_or_new_prompt() {
+        for replacement in [
+            Some(tool_update("tool_call_update", "original", "completed")),
+            Some(tool_update("tool_call", "original", "in_progress")),
+            Some(tool_update("tool_call", "other", "pending")),
+            None,
+        ] {
+            let life = ConnectionLife::new();
+            life.ready().unwrap();
+            let mut tools = ToolActivity::new(life);
+            tools.start_prompt(41);
+            tools.observe(&tool_update("tool_call", "original", "in_progress"));
+            tools.note_owned_stop(41, Instant::now(), 111);
+            let exact = tools.owned_stop().unwrap().clone();
+            tools.finish_prompt(41, true);
+            if let Some(update) = replacement {
+                tools.observe(&update);
+            } else {
+                tools.start_prompt(42);
+            }
+            let state = tools.event();
+            assert!(!tools.conclude_owned_stop(&exact));
+            assert_eq!(tools.event(), state);
+        }
+    }
 
     #[test]
     fn reported_permission_input_stays_in_the_original_prompt_and_session() {

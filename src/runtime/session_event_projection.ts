@@ -108,6 +108,19 @@ export function applySessionEvent(
   }
   const updateEnvelope = hasOwnUpdate(e);
   const kind = updateEnvelope ? undefined : e.kind;
+  if (kind === "ownedToolStop") {
+    if (
+      live &&
+      effects?.owns() &&
+      (activityConnectionId === undefined ||
+        activityConnectionId === s.connectionId) &&
+      receiveOwnedToolStop(s, e)
+    ) {
+      effects.finishActivity();
+      effects.emit();
+    }
+    return;
+  }
   if (kind === "ownedTerminalExit") {
     if (Object.hasOwn(e, "sessionId")) {
       pushRaw(s, e);
@@ -369,6 +382,56 @@ export function applySessionEvent(
     if (effects) flushSessionMetadata(s, effects.refresh);
   }
   effects?.emit();
+}
+
+function receiveOwnedToolStop(
+  thread: ThreadState,
+  event: Record<string, unknown>,
+): boolean {
+  const stop = thread.ownedTerminalStop;
+  const { connectionId, sessionId, receiptId, toolCallId } = event;
+  if (
+    Object.keys(event).length !== 5 ||
+    thread.connectionLost ||
+    thread.historyUnavailable ||
+    !stop?.settledId ||
+    thread.connectionId !== stop.connectionId ||
+    connectionId !== stop.connectionId ||
+    sessionId !== thread.nativeSessionId ||
+    receiptId !== stop.promptReceiptId ||
+    typeof toolCallId !== "string" ||
+    !toolCallId
+  )
+    return false;
+
+  const settled = thread.items.find(({ id }) => id === stop.settledId);
+  if (
+    settled?.kind !== "settled" ||
+    settled.status !== "stopped" ||
+    settled.stopReason !== "cancelled" ||
+    settled.replyReceived === undefined
+  )
+    return false;
+
+  const [item, duplicate] = thread.items.filter(
+    (item) => item.kind === "tool" && item.call.toolCallId === toolCallId,
+  );
+  if (
+    item?.kind !== "tool" ||
+    duplicate ||
+    !settled.artifactToolItemIds?.includes(item.id) ||
+    item.call.historyOutcome ||
+    (item.call.status !== "pending" && item.call.status !== "in_progress")
+  )
+    return false;
+
+  // Confirm only this tool's display and activity. Its protocol update, the
+  // reply, and the paused queue retain their independent evidence.
+  item.call.historyOutcome = "interrupted";
+  thread.activeToolCallIds = thread.activeToolCallIds.filter(
+    (id) => id !== toolCallId,
+  );
+  return true;
 }
 
 function receiveOwnedTerminalExit(
