@@ -335,6 +335,86 @@ async function openEditor(item: Credential | null = null) {
   click(button(rootView(), item ? S.edit : S.add));
   return editorView();
 }
+it("preserves an ordinary editor draft when another entry has already saved that service", async () => {
+  await openEditor(saved);
+  input(labelInput(editorView()), "Unsaved change");
+  const target = { agentId: "A", id: saved.id, revision: saved.revision };
+  const back = vi.fn();
+  vi.mocked(getServiceCapabilities).mockResolvedValueOnce({
+    apiTypes: [saved.apiType],
+    validatedApiTypes: [],
+    selectionScope: "connection",
+    unavailableReason: null,
+  });
+  const directForm = () =>
+    child("direct-form", byComponent(selectedEditor(target, back), "Editor"));
+  selectedEditor(target, back);
+  flush();
+  await settle();
+  input(labelInput(directForm()), "New confirmed service");
+  input(
+    directForm().find(
+      (node) => node.props["aria-label"] === S.modelPlaceholder,
+    )!,
+    "new-model",
+  );
+  click(button(directForm(), S.addModel));
+  let current = saved;
+  h.save.mockImplementation(async (input) => {
+    const expected = input.expectedService;
+    if (
+      expected &&
+      (expected.revision !== current.revision ||
+        expected.label !== current.label ||
+        expected.provider !== current.provider)
+    ) {
+      throw E.selectedSaveConflict;
+    }
+    const next = {
+      ...current,
+      models: input.models,
+      label: input.label,
+      revision: "r2",
+    };
+    current = next;
+    h.items = [current];
+    return current;
+  });
+  click(button(directForm(), S.save));
+  await settle();
+  expect(back).toHaveBeenCalledOnce();
+  const replacement = {
+    ...saved,
+    label: "New confirmed service",
+    models: [...saved.models, "new-model"],
+    revision: "r2",
+  };
+  expect(h.items).toEqual([replacement]);
+  click(button(editorView(), S.save));
+  await settle();
+  expect(h.items).toEqual([replacement]);
+  expect(h.save).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      expectedService: {
+        revision: saved.revision,
+        label: saved.label,
+        provider: saved.provider,
+      },
+    }),
+  );
+  const stopped = editorView();
+  expect(labelInput(stopped).props.value).toBe("Unsaved change");
+  expect(button(stopped, S.save).props.disabled).toBe(true);
+  expect(
+    stopped.some((node) => node.props.children === E.librarySaveConflict),
+  ).toBe(true);
+  click(button(stopped, S.cancel));
+  click(button(editorView(), A.discardChanges));
+  await settle();
+  click(button(rootView(), S.edit));
+  expect(byComponent(rootView(), "Editor").props.item).toEqual(replacement);
+});
+
 async function newReadyEditor() {
   await openEditor();
   input(field(editorView(), S.label), "Own draft");

@@ -119,6 +119,7 @@ function Dialog({
 function Editor({
   item,
   expectedService,
+  refreshLibraryAfterConflict,
   onClose,
   onSaved,
   active,
@@ -128,11 +129,23 @@ function Editor({
   active: boolean;
   item: Credential | null;
   expectedService?: ExpectedService;
+  refreshLibraryAfterConflict?: () => void;
   onClose: () => void;
   onSaved: (value: Credential) => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   fallbackFocusRef?: RefObject<HTMLElement | null>;
 }) {
+  const [serviceAtOpen] = useState<ExpectedService | undefined>(
+    () =>
+      expectedService ??
+      (item
+        ? {
+            revision: item.revision,
+            label: item.label,
+            provider: item.provider,
+          }
+        : undefined),
+  );
   const [original] = useState(() => credentialDraft(item));
   const [draft, setDraft] = useState<CredentialInput>(() =>
     credentialDraft(item),
@@ -192,8 +205,11 @@ function Editor({
   const preservingLegacy =
     preservesLegacyService(item, draft) &&
     (!keySourceChanged || draft.key.trim() !== "");
+  const conflictMessage = refreshLibraryAfterConflict
+    ? E.librarySaveConflict
+    : E.selectedSaveConflict;
   const saveIssue = staleSelection
-    ? E.selectedSaveConflict
+    ? conflictMessage
     : credentialSaveIssue(draft, {
         retainingKey,
         preservingLegacy,
@@ -302,17 +318,18 @@ function Editor({
     try {
       onSaved(
         await saveCredential(
-          expectedService ? { ...input, expectedService } : input,
+          serviceAtOpen ? { ...input, expectedService: serviceAtOpen } : input,
         ),
       );
     } catch (reason) {
       savePending.current = false;
       if (
-        expectedService &&
+        serviceAtOpen &&
         uiError(reason, S.failed) === E.selectedSaveConflict
-      )
+      ) {
         setStaleSelection(true);
-      else setError(uiError(reason, S.failed));
+        refreshLibraryAfterConflict?.();
+      } else setError(uiError(reason, S.failed));
       setSaving(false);
     }
   };
@@ -1124,6 +1141,7 @@ export function CredentialSettings({
           item={editor.item}
           returnFocusRef={editorTrigger}
           fallbackFocusRef={addTrigger}
+          refreshLibraryAfterConflict={load}
           onClose={() => setEditor(null)}
           onSaved={(item) => {
             setItems((current) =>
