@@ -337,6 +337,7 @@ export function agentLogout(
   agentId: string,
   options: {
     cwd: string;
+    expectedConnectionId?: string;
     source?: string;
     attemptId: string;
     onOutput: Channel<PtyChunk>;

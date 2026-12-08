@@ -256,10 +256,8 @@ export function AgentSetup({
   const [prerequisitesBusy, setPrerequisitesBusy] = useState(false);
   const work = useWorkPolicy(cwd);
   const targetCwd = work.ready ? work.cwd : undefined;
-  const prepConnected = !!preparationConnection(
-    agents.statuses?.[card.id],
-    cwd,
-  );
+  const prepConnection = preparationConnection(agents.statuses?.[card.id], cwd);
+  const prepConnected = !!prepConnection;
   const program = preparationProgram(card);
   const testing = testInProgress(test.phase);
   const model = testThread ? modelConfigOption(testThread.configOptions) : null;
@@ -1448,6 +1446,7 @@ export function AgentSetup({
             inventory={inventory}
             cwd={cwd}
             canLogout={authInfo?.executionReady === true && authInfo.canLogout}
+            logoutConnectionId={prepConnection?.connectionId ?? null}
             blocked={
               busy ||
               authBusy ||
