@@ -23,6 +23,7 @@ export const FILE_OPEN_STRINGS = {
   opened: "已交给默认应用打开。",
   reveal: "在文件夹中显示",
   revealed: "已在文件夹中显示。",
+  revealUnavailable: "系统未能显示文件位置。可以重试，或另存完整文件。",
   save: "另存为…",
   saveTitle: "另存文件",
   saved: "副本已保存。",
