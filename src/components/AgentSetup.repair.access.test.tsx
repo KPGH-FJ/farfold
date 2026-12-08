@@ -804,11 +804,17 @@ it("lets the confirmed login open models for an explicit read while preserving t
   ]) {
     h.authJob = other;
     expect(account().props.canOpenModels).toBe(false);
-    expect(
-      render().find((node) => node.type === AgentSetupNavigation)?.props
-        .modelsAvailable,
-    ).toBe(false);
   }
+  // A terminal result still permits the existing manual recovery tab; it never
+  // supplies the protocol confirmation required by this login button.
+  h.authJob = {
+    ...verified,
+    terminalOutcome: { kind: "ended", code: 0, cancelled: false },
+  };
+  expect(
+    render().find((node) => node.type === AgentSetupNavigation)?.props
+      .modelsAvailable,
+  ).toBe(true);
   h.authJob = verified;
   const current = account();
   expect(current.props.canOpenModels).toBe(true);

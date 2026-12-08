@@ -471,7 +471,6 @@ export function AgentSetup({
     accountChecked && authJob.operationConfirmed && isProtocolLogin(authJob);
   const authBlocksModels =
     needsAuth && !(checkedLogin && authJob.target.cwd === targetCwd);
-  const modelStepAvailable = canContinueModel && !authBlocksModels;
   const nextBlocked =
     busy ||
     authBusy ||
@@ -865,7 +864,7 @@ export function AgentSetup({
           step={step}
           connected={connected}
           accountActive={!!authJob || authBusy}
-          modelsAvailable={!!conversation || step === 2 || modelStepAvailable}
+          modelsAvailable={!!conversation || step === 2 || canContinueModel}
           onStep={setStep}
         />
       )}
