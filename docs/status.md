@@ -1192,6 +1192,8 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 [C12 逐家验收表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json) · [本批断线与待发](evidence/2026-11-19-cycle12-disconnect-pair-queue/README.md) · [后台停止和冷回读](evidence/2026-11-19-cycle12-official-background-stop/README.md)
 
+**程序配置变更与多条连接。** 同一 Agent 的任一连接仍有工作、登录操作、未确认的打开结果或未归属消息时，整次变更返回，其他已打开的连接仍可继续。受控双进程样本四种阻塞均保留两边的后续回应，全部空闲时才结束本次选中的两条连接。其他 Agent 和候选检查连接在五个样本内均保留，真实 Agent 的组合按原范围另验。 [连接释放](../src-tauri/src/acp_client/connection_control.rs) · [并行工作回归](../src-tauri/src/acp_client/lifecycle.rs)
+
 ## 历史、原件与维护
 
 本次移出的历史进展与旧基线表已逐字保存在[2026-11-09对齐归档](archive/2026-11-09-progress-alignment/INDEX.md)。上次整理前155510字节状态原件及5082字节计划原件逐字保存在[2026-10-30对齐归档](archive/2026-10-30-progress-alignment/INDEX.md)，摘要与保护核对见[当次回执](evidence/2026-10-30-progress-alignment/verification.json)。累计日志、各次安装、原失败和超窗完整保留，快照无调度权；旧相对链接按原位置解析。
