@@ -642,7 +642,6 @@ pub async fn agent_select_program(
     let lease = crate::install_job::begin(&agent_id, tauri::ipc::Channel::new(|_| Ok(())))?;
     tauri::async_runtime::spawn(async move {
         let _guard = lease.job.configuration(&agent_id).await?;
-        release_connections(&app, &agent_id).await?;
         let store = app.state::<MetaStore>();
         let (row, expected) = store
             .run(move |store| {
@@ -663,6 +662,8 @@ pub async fn agent_select_program(
                 Ok((row, expected))
             })
             .await?;
+        lease.job.check()?;
+        release_connections(&app, &expected.id).await?;
         check_and_select(&app, row, Some(expected), None, lease.job.clone())
             .await
             .map(|_| ())
