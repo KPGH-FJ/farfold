@@ -1,5 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
-import type { ThreadState } from "./session_types";
+import { hasPendingRequests, type ThreadState } from "./session_types";
+import { clearPendingRequests } from "./session_projection";
 import type { ConnectionCloseReason } from "./connection_close";
 import { pauseQueue } from "./queue";
 
@@ -97,6 +98,11 @@ export class ProcessEndedChannel extends Channel<unknown> {
       // reason before connectionLost retires it.
       state.drainingProcessExitConnectionId = ended.connectionId;
       state.connectionLost = true;
+      if (hasPendingRequests(state)) {
+        state.connectionOutcomeUnknown = true;
+        clearPendingRequests(state);
+        state.browserReadRequestId = null;
+      }
       pauseQueue(state, "unavailable");
       delivery.changed(state.key);
       void pending.then(
