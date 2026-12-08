@@ -8,7 +8,6 @@ import {
   type XlsxInputRequest,
   type XlsxInputResult,
 } from "./xlsx_input_types";
-import { checkedXlsxInputResult } from "./xlsx_input_validation";
 import { invoke } from "@tauri-apps/api/core";
 import type { VerifiedFile } from "./file_delivery";
 import {
@@ -51,18 +50,11 @@ function checkedCapture(
 }
 /** Cancels only the frontend wait. The bounded backend read keeps its own slot
  * until the real OS operation ends; this does not claim to abort that OS call. */
-export async function readWorkbookCapture(
-  file: VerifiedFile,
-  signal: AbortSignal,
-): Promise<WorkbookCapture> {
-  if (signal.aborted) throw new XlsxError("cancelled");
-  const expected = { ...file };
+async function waitForWorkbook<T>(work: Promise<T>, signal: AbortSignal) {
   let abort: (() => void) | undefined;
   try {
     const value = await Promise.race([
-      invoke<WorkbookCapture>("file_delivery_read_workbook", {
-        file: expected,
-      }),
+      work,
       new Promise<never>((_, reject) => {
         abort = () => reject(new XlsxError("cancelled"));
         signal.addEventListener("abort", abort, { once: true });
@@ -70,6 +62,25 @@ export async function readWorkbookCapture(
       }),
     ]);
     if (signal.aborted) throw new XlsxError("cancelled");
+    return value;
+  } finally {
+    if (abort) signal.removeEventListener("abort", abort);
+  }
+}
+
+export async function readWorkbookCapture(
+  file: VerifiedFile,
+  signal: AbortSignal,
+): Promise<WorkbookCapture> {
+  if (signal.aborted) throw new XlsxError("cancelled");
+  const expected = { ...file };
+  try {
+    const value = await waitForWorkbook(
+      invoke<WorkbookCapture>("file_delivery_read_workbook", {
+        file: expected,
+      }),
+      signal,
+    );
     return checkedCapture(expected, value);
   } catch (error) {
     if (error instanceof XlsxError) throw error;
@@ -92,8 +103,6 @@ export async function readWorkbookCapture(
         ? (code as XlsxFailure)
         : "unreadable",
     );
-  } finally {
-    if (abort) signal.removeEventListener("abort", abort);
   }
 }
 function checkedResult(value: WorkbookPreview): WorkbookPreview {
@@ -175,8 +184,16 @@ export async function readWorkbookInput(
   signal: AbortSignal,
 ): Promise<XlsxInputResult> {
   if (signal.aborted) throw new XlsxError("cancelled");
-  checkedCapture(capture.file, capture);
+  const expected = { ...capture.file };
+  checkedCapture(expected, capture);
   const selected = checkedXlsxInputRequest(request);
+  const { checkedXlsxInputResult } = await waitForWorkbook(
+    import("./xlsx_input_validation").catch(() => {
+      throw new XlsxError("unreadable");
+    }),
+    signal,
+  );
+  checkedCapture(expected, capture);
   return readXlsxWorker(
     capture,
     {
