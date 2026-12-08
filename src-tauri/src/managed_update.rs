@@ -401,6 +401,38 @@ fn verify_update_metadata(app: &AppHandle, update: &UpdateRelease) -> Result<(),
     )
 }
 
+fn release_updater_builder<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    endpoint: Option<&str>,
+    public_key: Option<&str>,
+) -> Result<tauri_plugin_updater::UpdaterBuilder, String> {
+    let (endpoint, public_key) = endpoint
+        .zip(public_key)
+        .ok_or_else(|| "Managed updater is unavailable".to_string())?;
+    let platform = crate::update_platform::UpdatePlatform::for_os(std::env::consts::OS)
+        .ok_or_else(|| "Managed updater is unavailable".to_string())?;
+    let endpoint = crate::update_feed::endpoint_url(
+        endpoint,
+        &app.package_info().version.to_string(),
+        std::env::consts::ARCH,
+        platform,
+    )?;
+    app.updater_builder()
+        .endpoints(vec![endpoint])
+        .map(|builder| builder.pubkey(public_key))
+        .map_err(|_| "Managed updater is unavailable".to_string())
+}
+
+fn confirm_rechecked_candidate(
+    expected: &ManagedUpdateCandidate,
+    release: &UpdateRelease,
+) -> Result<(), String> {
+    if expected.version != release.version || expected.candidate_token != candidate_token(release) {
+        return Err("更新内容已经变化，请重新检查后再安装".to_string());
+    }
+    Ok(())
+}
+
 async fn check_configured_release(app: &AppHandle) -> Result<UpdateRelease, String> {
     if update_configuration() != ManagedUpdateConfiguration::Configured {
         return Err("Managed updates are not configured for this Farfold build".to_string());
@@ -494,20 +526,17 @@ pub async fn managed_update_install(
         .seal_maintenance(store.as_deref())?;
     let permit = admission().update()?;
 
-    let updater = app
-        .updater()
+    let updater = release_updater_builder(&app, UPDATE_ENDPOINT, UPDATE_PUBLIC_KEY)?
+        .build()
         .map_err(|_| "Managed updater is unavailable".to_string())?;
     let update = updater
         .check()
         .await
         .map_err(|_| "Managed update recheck failed".to_string())?
         .ok_or_else(|| "Managed update candidate is no longer available".to_string())?;
-    if update.version != expected.version {
-        return Err(format!(
-            "Managed update candidate changed since the check ({} -> {}) — recheck before installing",
-            expected.version, update.version
-        ));
-    }
+    let release = UpdateRelease::from(&update);
+    verify_update_metadata(&app, &release)?;
+    confirm_rechecked_candidate(&expected, &release)?;
     update
         .download_and_install(|_, _| {}, || {})
         .await
@@ -521,6 +550,54 @@ pub async fn managed_update_install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn install_recheck_builds_from_the_same_release_channel_as_the_initial_check() {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().plugins.0.insert(
+            "updater".into(),
+            serde_json::json!({ "endpoints": [], "pubkey": "" }),
+        );
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let endpoint = Some("https://updates.example.invalid/{{target}}/{{arch}}/{{bundle_type}}");
+        let key = Some("test-public-key");
+        assert!(
+            release_updater_builder(app.handle(), endpoint, key)
+                .unwrap()
+                .build()
+                .is_ok()
+        );
+        assert!(release_updater_builder(app.handle(), None, key).is_err());
+        assert!(release_updater_builder(app.handle(), endpoint, None).is_err());
+        assert!(
+            release_updater_builder(app.handle(), Some("http://example.invalid/feed"), key)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn install_recheck_keeps_the_approved_identity_even_when_the_version_matches() {
+        let mut release = UpdateRelease {
+            current_version: "1.0.0".into(),
+            version: "1.1.0".into(),
+            target: "darwin".into(),
+            download_url: "https://example.invalid/Farfold".parse().unwrap(),
+            signature: "first".into(),
+            body: None,
+            raw_json: serde_json::json!({ "farfoldMetadata": { "payload": "one" } }),
+        };
+        let expected = candidate_summary(&release).unwrap();
+        confirm_rechecked_candidate(&expected, &release).unwrap();
+        release.raw_json["farfoldMetadata"]["payload"] = "two".into();
+        assert!(confirm_rechecked_candidate(&expected, &release).is_err());
+        release.raw_json["farfoldMetadata"]["payload"] = "one".into();
+        release.signature = "second".into();
+        assert!(confirm_rechecked_candidate(&expected, &release).is_err());
+    }
 
     fn install(authority: &ManagedUpdateAuthority, token: char) -> InstallGuard<'_> {
         match authority
