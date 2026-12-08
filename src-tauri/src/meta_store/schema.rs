@@ -42,24 +42,37 @@ pub(crate) enum SchemaShape {
 }
 
 fn normalize(sql: String) -> String {
+    let mut normalized = String::with_capacity(sql.len());
     let mut quoted = None;
-    sql.chars()
-        .filter_map(|character| {
-            if let Some(quote) = quoted {
-                if character == quote {
-                    quoted = None;
-                }
-                Some(character)
-            } else if ['\'', '"', '`'].contains(&character) {
-                quoted = Some(character);
-                Some(character)
-            } else if character.is_whitespace() {
-                None
-            } else {
-                Some(character.to_ascii_lowercase())
+    let mut previous_word = false;
+    let mut separated = false;
+
+    for character in sql.chars() {
+        if let Some(quote) = quoted {
+            normalized.push(character);
+            if character == quote {
+                quoted = None;
             }
-        })
-        .collect()
+            continue;
+        }
+        if character.is_ascii_whitespace() {
+            separated = true;
+            continue;
+        }
+        let word = character.is_alphanumeric() || ['_', '$'].contains(&character);
+        if separated && previous_word && word {
+            // Removing all whitespace would make adjacent SQL tokens compare
+            // equal to one longer identifier, e.g. a column name and its type.
+            normalized.push(' ');
+        }
+        if ['\'', '"', '`'].contains(&character) {
+            quoted = Some(character);
+        }
+        normalized.push(character.to_ascii_lowercase());
+        previous_word = word;
+        separated = false;
+    }
+    normalized
 }
 
 type SchemaObject = (String, String, String, Option<String>);

@@ -1,6 +1,30 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn startup_rejects_schema_with_joined_column_and_type_tokens() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("meta.sqlite3");
+    {
+        let fixture = Connection::open(&path).unwrap();
+        let unsupported = schema::SCHEMA.replace("config_options    TEXT,", "config_optionstext,");
+        assert_ne!(unsupported, schema::SCHEMA);
+        fixture.execute_batch(&unsupported).unwrap();
+        fixture
+            .execute(
+                "INSERT INTO settings VALUES ('fixture.original', 'keep me')",
+                [],
+            )
+            .unwrap();
+    }
+    let original = std::fs::read(&path).unwrap();
+    let failure = MetaStore::open(&path)
+        .err()
+        .expect("a similarly spelled column must not qualify as the original schema");
+    assert!(failure.starts_with("FARFOLD_STORAGE:unsupported:"));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+
 fn saved_agent() -> AgentRow {
     AgentRow {
         id: "recovery-fixture".into(),
