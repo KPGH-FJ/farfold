@@ -116,8 +116,9 @@ it("cancelled requests retain actual pending work reservations until each return
   );
   const a = new AbortController(),
     b = new AbortController();
-  const first = prepareCompatibleAudio(source, a.signal),
-    second = prepareCompatibleAudio(source, b.signal);
+  const first = prepareCompatibleAudio(source, a.signal);
+  await vi.waitFor(() => expect(calls.invoke).toHaveBeenCalledOnce());
+  const second = prepareCompatibleAudio(source, b.signal);
   await vi.waitFor(() => expect(calls.invoke).toHaveBeenCalledTimes(2));
   a.abort();
   b.abort();
