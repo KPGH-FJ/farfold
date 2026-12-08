@@ -28,9 +28,11 @@ function publish() {
 async function confirmed(target: Target): Promise<boolean> {
   // The backend may already have indexed an accepted prompt, even if a title
   // update failed. A matching persisted identity makes the conversation reachable.
-  const rows = await invoke<IndexRow[]>("session_index_list");
+  type ListedRow = IndexRow & { configurationUnavailable?: true };
+  const rows = await invoke<ListedRow[]>("session_index_list");
   return rows.some(
     (row) =>
+      !row.configurationUnavailable &&
       row.id === target.key &&
       row.agentId === target.agentId &&
       row.cwd === target.cwd &&

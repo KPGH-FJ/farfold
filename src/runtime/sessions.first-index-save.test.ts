@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ThreadState, IndexRow } from "./session_types";
 
+type ListedRow = Partial<IndexRow> & { configurationUnavailable?: true };
+
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
@@ -17,7 +19,7 @@ async function openDraft(existingTitle = false) {
     nativeSessionId = "original";
   const data = new Map<string, unknown>();
   let writeFails = true;
-  let row: Partial<IndexRow> | null = null;
+  let row: ListedRow | null = null;
   let wire: { channel: { onmessage: (message: unknown) => void } };
   ipc.invoke.mockImplementation(async (command, args) => {
     if (command === "settings_get") return data.get(args.key) ?? null;
@@ -67,7 +69,7 @@ async function openDraft(existingTitle = false) {
     restoreWrites: () => {
       writeFails = false;
     },
-    list: (value: Partial<IndexRow>) => {
+    list: (value: ListedRow) => {
       row = value;
     },
     finish: () => {
@@ -141,6 +143,29 @@ it("confirms only the same saved identity after a failed automatic title write",
     nativeSessionId: thread.nativeSessionId,
     title: "User title",
   });
+  await saved.retry(thread.key);
+  expect(saved.hasPending()).toBe(false);
+  expect(
+    ipc.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+  ).toHaveLength(1);
+});
+
+it("keeps an accepted conversation protected when its own listed configuration cannot be read", async () => {
+  const h = await openDraft();
+  const { thread, threads, acceptedSessionIndex: saved } = h;
+  const row = {
+    id: thread.key,
+    agentId: thread.agentId,
+    cwd: thread.cwd,
+    nativeSessionId: thread.nativeSessionId,
+    title: "Original title",
+  };
+  h.list({ ...row, configurationUnavailable: true });
+  await threads.send(thread.key, [{ type: "text", text: "First message" }]);
+  await vi.waitFor(() => expect(saved.failed(thread.key)).toBe(true));
+  await expect(saved.flush()).rejects.toThrow("重试保存");
+  expect(thread.queued).toEqual([]);
+  h.list(row);
   await saved.retry(thread.key);
   expect(saved.hasPending()).toBe(false);
   expect(
