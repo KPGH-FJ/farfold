@@ -347,9 +347,13 @@ export class AuthActivity {
       this.update({ phase: "completed", checked: false, error });
     }
   }
-  async cancel(verify = false) {
-    if (!authActive(this.value) || this.value?.phase === "checking") return;
-    const id = this.value?.attemptId;
+  async cancel(verify = false, id = this.value?.attemptId) {
+    if (
+      !authActive(this.value) ||
+      this.value?.attemptId !== id ||
+      this.value?.phase === "checking"
+    )
+      return;
     this.startCancelled = true;
     this.finishIntent ||= verify;
     this.update({
@@ -388,9 +392,13 @@ export class AuthActivity {
     if (authActive(this.value)) return;
     await this.check(reconnect);
   }
-  async endConnection() {
-    if (!authActive(this.value) || !this.endOperation) return;
-    const id = this.value?.attemptId;
+  async endConnection(id = this.value?.attemptId) {
+    if (
+      !this.endOperation ||
+      this.value?.attemptId !== id ||
+      (this.value?.phase !== "unknown" && this.value?.phase !== "cancelling")
+    )
+      return;
     this.startCancelled = true;
     this.update({ phase: "cancelling", error: null });
     try {
