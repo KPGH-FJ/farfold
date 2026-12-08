@@ -11,11 +11,16 @@ import {
 } from "../runtime/update_impact";
 import { freshThreadState } from "../runtime/session_projection";
 
-function render(snapshot: ManagedUpdateSnapshot, error: string | null = null) {
+function render(
+  snapshot: ManagedUpdateSnapshot | null,
+  error: string | null = null,
+  initialReadFailed = false,
+) {
   return renderToStaticMarkup(
     <UpdateDialogContent
       snapshot={snapshot}
       pending={false}
+      initialReadFailed={initialReadFailed}
       error={error}
       onClose={() => {}}
       onCheck={() => {}}
@@ -24,6 +29,18 @@ function render(snapshot: ManagedUpdateSnapshot, error: string | null = null) {
     />,
   );
 }
+it("lets the user close a failed initial status read and keeps an unknown installation protected", () => {
+  const readFailure = render(null, STRINGS.update.snapshotFailed, true);
+  expect(readFailure).not.toContain('aria-busy="true"');
+  expect(readFailure).toContain(STRINGS.update.snapshotFailed);
+  expect(readFailure).toMatch(
+    /<button[^>]*disabled=""[^>]*>检查更新<\/button>/,
+  );
+  expect(render(null, STRINGS.update.stateUnconfirmed)).toContain(
+    'aria-busy="true"',
+  );
+});
+
 const snapshot: ManagedUpdateSnapshot = {
   configuration: "configured",
   checkStatus: "not_checked",
