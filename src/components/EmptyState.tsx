@@ -1229,7 +1229,7 @@ export function EmptyState({
             pendingInquiryAbort.current?.abort();
             locationOwner.current.retire();
             selectionEpoch.current++;
-            await onRestoreDraft(key);
+            if (!(await onRestoreDraft(key)) || !mounted.current) return;
             const restored = newConversationChoice;
             setFolder(restored.cwd);
             setAgentId(restored.agentId);
