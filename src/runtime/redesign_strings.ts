@@ -9,7 +9,7 @@ export const REDESIGN = {
   savedDrafts: (count: number) => `保留的草稿 · ${count}`,
   savedDraftHint: "恢复时会先保留当前未发内容，不覆盖它。",
   legacyUnsentWork: (count: number) => `归属待核对的未发内容 · ${count}`,
-  legacyUnsentHint: "这些内容来自旧版，可在这里查看，待发消息保持暂停。",
+  legacyUnsentHint: "可在这里查看原对话留下的内容，待发消息保持暂停。",
   legacyUnsentBlocked:
     "有旧版消息的发送结果未确认，已暂停发送。可在「新对话」查看保留的内容。",
   legacyUnsentLabels: {

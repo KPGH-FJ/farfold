@@ -48,7 +48,7 @@ const oldQueue = {
 
 type SavedCase =
   "uncertain-queue" | "unknown-outcome" | "pending-composer" | "plain-draft";
-async function setup(savedCase: SavedCase) {
+async function setup(savedCase: SavedCase, savedKey = oldKey) {
   const { composerDrafts, draftPersistence, draftQueues } =
     await import("../runtime/drafts");
   const { conversationKey } = await import("../runtime/conversation_key");
@@ -56,7 +56,7 @@ async function setup(savedCase: SavedCase) {
   let saved = {
     version: 1,
     composers: {
-      [`session:${oldKey}`]: {
+      [`session:${savedKey}`]: {
         ...draft,
         ...(savedCase === "pending-composer" ? { sendPending: true } : {}),
       },
@@ -67,7 +67,7 @@ async function setup(savedCase: SavedCase) {
       savedCase === "pending-composer"
         ? {}
         : {
-            [oldKey]: {
+            [savedKey]: {
               ...oldQueue,
               uncertainIndex: savedCase === "uncertain-queue" ? 0 : null,
               outcomeUnknown: savedCase === "unknown-outcome",
@@ -119,7 +119,7 @@ async function setup(savedCase: SavedCase) {
     composerDrafts,
     draftQueues,
     conversationKey,
-    originalQueue: saved.queues[oldKey],
+    originalQueue: saved.queues[savedKey],
     saved: () => saved,
   };
 }
@@ -228,29 +228,54 @@ it.each([
   },
 );
 
-it("shows unindexed legacy work only after the available conversations load", async () => {
-  const { composerDrafts, draftQueues, originalQueue } =
-    await setup("uncertain-queue");
-  const { PreservedDrafts } = await import("./PreservedDrafts");
-  const onRestore = vi.fn();
-  const render = (owners?: ReadonlySet<string>) =>
-    renderToStaticMarkup(
-      <PreservedDrafts
-        availableFeedbackOwners={owners}
-        onRestore={onRestore}
-      />,
+it.each([
+  ["legacy", null],
+  ["escaped directory", matches[0]],
+  ["escaped conversation ID", matches[1]],
+] as const)(
+  "shows unindexed %s work only after the available conversations load",
+  async (_, owner) => {
+    const { conversationKey } = await import("../runtime/conversation_key");
+    const key = owner
+      ? conversationKey(owner.agentId, owner.cwd, owner.nativeSessionId)
+      : oldKey;
+    const { composerDrafts, draftQueues, originalQueue } = await setup(
+      "uncertain-queue",
+      key,
     );
-  expect(render()).not.toContain("synthetic held draft");
-  const html = render(new Set());
-  expect(html).toContain("synthetic held draft");
-  expect(html).toContain("synthetic.txt");
-  expect(html).toContain("synthetic previous uncertain");
-  expect(html).toContain("synthetic paused after uncertain");
-  expect(html).not.toContain("<button");
-  expect(html).not.toContain("synthetic-only-private-location");
-  expect(render(new Set([oldKey]))).not.toContain("synthetic held draft");
-  expect(composerDrafts.read(`session:${oldKey}`)).toMatchObject(draft);
-  expect(draftQueues.read(oldKey)).toEqual(originalQueue);
+    const { PreservedDrafts } = await import("./PreservedDrafts");
+    const onRestore = vi.fn();
+    const render = (owners?: ReadonlySet<string>) =>
+      renderToStaticMarkup(
+        <PreservedDrafts
+          availableFeedbackOwners={owners}
+          onRestore={onRestore}
+        />,
+      );
+    expect(render()).not.toContain("synthetic held draft");
+    const html = render(new Set());
+    expect(html).toContain("synthetic held draft");
+    expect(html).toContain("synthetic.txt");
+    expect(html).not.toContain("来自旧版");
+    expect(html).toContain("synthetic previous uncertain");
+    expect(html).toContain("synthetic paused after uncertain");
+    expect(html).not.toContain("<button");
+    expect(html).not.toContain("synthetic-only-private-location");
+    expect(render(new Set([key]))).not.toContain("synthetic held draft");
+    expect(composerDrafts.read(`session:${key}`)).toMatchObject(draft);
+    expect(draftQueues.read(key)).toEqual(originalQueue);
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+      "settings_get",
+    ]);
+  },
+);
+
+it("does not offer undecodable input as a conversation", async () => {
+  const key = "v2.invalid|unrelated";
+  const { composerDrafts } = await setup("uncertain-queue", key);
+  const { retainedLegacyWork } = await import("../runtime/drafts");
+  expect(composerDrafts.read("session:" + key)).toMatchObject(draft);
+  expect(retainedLegacyWork(new Set())).toEqual([]);
   expect(invoke.mock.calls.map(([command]) => command)).toEqual([
     "settings_get",
   ]);

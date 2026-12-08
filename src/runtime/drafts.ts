@@ -622,7 +622,7 @@ export function hasUnconfirmedLegacyWork(currentKey: string): boolean {
   );
 }
 
-/** Show retained legacy work even when its original index row is missing. */
+/** Show saved input whose original conversation is absent from the index. */
 export function retainedLegacyWork(availableOwners: ReadonlySet<string>) {
   const savedKeys = new Set(queueValues.keys());
   for (const draftKey of values.keys()) {
@@ -630,9 +630,12 @@ export function retainedLegacyWork(availableOwners: ReadonlySet<string>) {
     if (key) savedKeys.add(key);
   }
   return [...savedKeys].flatMap((key) => {
-    // Legacy conversation keys always contain colons. Current escaped keys
-    // do not, and a still-indexed legacy key remains in its own conversation.
-    if (!key.includes(":") || availableOwners.has(key)) return [];
+    // Legacy keys contain colons; accept an escaped key only if it round-trips.
+    if (
+      availableOwners.has(key) ||
+      (!key.includes(":") && legacyConversationKey(key) === undefined)
+    )
+      return [];
     const composers = (["session", "queue-edit", "resend"] as const).flatMap(
       (kind) => {
         const draft = values.get(`${kind}:${key}`);
