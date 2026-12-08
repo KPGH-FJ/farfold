@@ -811,9 +811,21 @@ impl MetaStore {
     }
 
     pub fn list_settings(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
+        self.read_settings("SELECT key, value FROM settings ORDER BY key")
+    }
+
+    pub(crate) fn list_legacy_work_settings(
+        &self,
+    ) -> Result<Vec<(String, serde_json::Value)>, String> {
+        self.read_settings(
+            "SELECT key, value FROM settings WHERE key GLOB 'agent.*.work' ORDER BY key",
+        )
+    }
+
+    fn read_settings(&self, query: &str) -> Result<Vec<(String, serde_json::Value)>, String> {
         let connection = self.lock()?;
         let mut statement = connection
-            .prepare("SELECT key, value FROM settings ORDER BY key")
+            .prepare(query)
             .map_err(|error| format!("cannot list settings: {error}"))?;
         let rows = statement
             .query_map([], |row| {
