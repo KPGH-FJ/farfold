@@ -67,6 +67,10 @@ export class FileRevisionMonitor {
         valid: () => boolean,
       ) => Promise<RevisionApplyOutcome>;
       notice: (notice: RevisionNotice | null) => void;
+      onFailure?: (
+        target: RevisionTarget,
+        code: FileRevisionFailureCode,
+      ) => boolean;
     },
   ) {}
 
@@ -181,7 +185,9 @@ export class FileRevisionMonitor {
       // permission to spawn another check while the first may still hold a slot.
       if (ownsFile()) {
         this.halted = true;
-        this.services.notice(failureCode(error));
+        const code = failureCode(error);
+        if (!this.services.onFailure?.(target, code))
+          this.services.notice(code);
       }
     } finally {
       this.inFlight = false;

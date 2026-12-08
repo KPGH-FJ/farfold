@@ -13,13 +13,18 @@ const h = vi.hoisted(() => ({
   cursor: 0,
   effects: [] as (() => void)[],
   inspect: vi.fn(),
+  checkRevision: vi.fn(),
   read: vi.fn(),
   block: vi.fn(),
   monitor: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("../runtime/file_delivery", () => ({
-  fileDelivery: { inspectLink: h.inspect, readText: h.read },
+  fileDelivery: {
+    inspectLink: h.inspect,
+    checkRevision: h.checkRevision,
+    readText: h.read,
+  },
 }));
 vi.mock("../runtime/text_block_preview", async (original) => ({
   ...(await original<typeof import("../runtime/text_block_preview")>()),
@@ -287,7 +292,7 @@ it("retains historical range and text when same pathname is reread with a differ
     text: "旧版本意见",
   });
   const next = { ...file, version: "v2", sha256: "b".repeat(64), size: 1 };
-  h.inspect.mockResolvedValueOnce(next);
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
   h.read.mockResolvedValueOnce({ file: next, text: "x" });
   click(S.refresh);
   await vi.waitFor(() => expect(selection()?.source.file.version).toBe("v2"));

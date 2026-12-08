@@ -4,13 +4,19 @@ import {
   FileRevisionMonitor,
   type RevisionNotice,
   type RevisionApplyOutcome,
+  type RevisionTarget,
 } from "../runtime/file_revision_monitor";
+import type { FileRevisionFailureCode } from "../runtime/file_delivery";
 
 export function useFileRevisionMonitor(options: {
   identity: string;
   file?: VerifiedFile;
   active: boolean;
   blocked: boolean;
+  onFailure?: (
+    target: RevisionTarget,
+    code: FileRevisionFailureCode,
+  ) => boolean;
   apply: (
     file: VerifiedFile,
     valid: () => boolean,
@@ -25,6 +31,8 @@ export function useFileRevisionMonitor(options: {
       check: (file, mode) => fileDelivery.checkRevision(file, mode),
       apply: (file, valid) => latest.current.apply(file, valid),
       notice: setNotice,
+      onFailure: (target, code) =>
+        latest.current.onFailure?.(target, code) ?? false,
     });
   const monitor = instance.current;
   useLayoutEffect(() => {

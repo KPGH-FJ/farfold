@@ -324,7 +324,7 @@ it("keeps a deletion warning and does not automatically retry when the panel reo
   await ready();
   h.checkRevision.mockRejectedValueOnce({ code: "missing" });
   await vi.advanceTimersByTimeAsync(5000);
-  expect(render().html).toContain(S.revisionNotices.missing);
+  expect(render().html).toContain(S.withdrawn.missing);
   render({ ...props, active: false });
   render({ ...props, active: true });
   await vi.advanceTimersByTimeAsync(60000);
@@ -552,6 +552,7 @@ it("does not display arbitrary inspection errors as recovery guidance", async ()
 it("keeps verified file actions when a small text file cannot be decoded", async () => {
   const failure = "此文件无法作为文字预览，请另存或使用其他应用打开";
   await ready();
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: receipt });
   h.readText.mockRejectedValueOnce(failure);
   click(S.refresh);
   await vi.waitFor(() => expect(render().html).toContain(failure));
@@ -961,12 +962,13 @@ function submitFeedback(form = feedbackForm()) {
 it("explicitly rereads the disk file and replaces the displayed version without launching anything", async () => {
   await ready();
   const next = { ...receipt, version: "v2", sha256: "sha-b" };
-  h.inspectLink.mockResolvedValueOnce(next);
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
   h.readText.mockResolvedValueOnce({ file: next, text: "# New disk content" });
   click(S.refresh);
   expect(render().html).not.toContain("Real disk content");
   await vi.waitFor(() => expect(render().html).toContain("New disk content"));
-  expect(h.inspectLink).toHaveBeenCalledTimes(2);
+  expect(h.checkRevision).toHaveBeenCalledWith(receipt, "content");
+  expect(h.inspectLink).toHaveBeenCalledOnce();
   expect(h.readText).toHaveBeenLastCalledWith(next);
   expect(h.open).not.toHaveBeenCalled();
   expect(props.onOpenHtml).not.toHaveBeenCalled();
@@ -1022,7 +1024,7 @@ it("keeps the earlier version's opinion separate after a refresh and exposes the
   editFeedback("Opinion for version one");
   const first = Object.values(fileFeedbackDrafts.entries(props.threadKey))[0];
   const next = { ...receipt, version: "v2", sha256: "sha-b" };
-  h.inspectLink.mockResolvedValueOnce(next);
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
   h.readText.mockResolvedValueOnce({ file: next, text: "# Version two" });
   click(S.refresh);
   await vi.waitFor(() => expect(render().html).toContain("Version two"));
@@ -1058,6 +1060,7 @@ it("keeps the earlier version's opinion separate after a refresh and exposes the
 it("restores the same unsent opinion after rereading the unchanged version", async () => {
   await ready();
   editFeedback("Still editing");
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: receipt });
   click(S.refresh);
   await vi.waitFor(() => expect(h.readText).toHaveBeenCalledTimes(2));
   await vi.waitFor(() =>
@@ -1091,18 +1094,18 @@ it.each([
       render({ ...props, threadKey: "other-file-test" });
     if (mode === "unmounted") for (const slot of h.slots) slot.cleanup?.();
     if (mode === "refreshing") {
-      h.inspectLink.mockReturnValueOnce(deferred<typeof receipt>().promise);
+      h.checkRevision.mockReturnValueOnce(deferred<typeof receipt>().promise);
       click(S.refresh);
     }
     if (mode === "refresh failed") {
-      h.inspectLink.mockRejectedValueOnce(new Error("Changed file"));
+      h.checkRevision.mockRejectedValueOnce({ code: "redirected" });
       click(S.refresh);
       await vi.waitFor(() => expect(button(S.retry)).toBeDefined());
       expect(render().html).not.toContain("Real disk content");
     }
     if (mode === "new version") {
       const next = { ...receipt, version: "v2", sha256: "sha-b" };
-      h.inspectLink.mockResolvedValueOnce(next);
+      h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
       h.readText.mockResolvedValueOnce({ file: next, text: "New version" });
       click(S.refresh);
       await vi.waitFor(() => expect(render().html).toContain("New version"));
@@ -1439,7 +1442,7 @@ it("retains old large-file text until a complete replacement block succeeds, the
   };
   const next = largeBlock("v2", 4),
     pending = deferred<typeof next>();
-  h.inspectLink.mockResolvedValue(next.file);
+  h.checkRevision.mockResolvedValue({ kind: "verified", file: next.file });
   h.readBlock.mockReturnValue(pending.promise);
   click(S.refresh);
   await drain();
@@ -1463,7 +1466,7 @@ it("keeps file-level feedback and its original version when navigating and refre
   expect(old.selection).toBeNull();
   expect(old.anchor).toBeUndefined();
   const next = largeBlock("v2");
-  h.inspectLink.mockResolvedValue(next.file);
+  h.checkRevision.mockResolvedValue({ kind: "verified", file: next.file });
   h.readBlock.mockResolvedValue(next);
   click(S.refresh);
   await drain();

@@ -28,6 +28,14 @@ export const FILE_OPEN_STRINGS = {
   saved: "副本已保存。",
   pending: "正在处理…",
   location: "文件位置",
+  withdrawn: {
+    missing: "文件已移走或删除，预览已关闭。请重新选择文件。",
+    redirected: "文件位置已指向其他目标。请重新选择文件。",
+    notFile: "此位置已不是普通文件。请重新选择文件。",
+    unreadable: "无法确认文件仍可读取，预览已关闭。请检查位置和访问权限。",
+    changing: "文件或位置仍在变化，预览已关闭。请稍后重新读取。",
+    unavailable: "无法核实文件或读取权限，预览已关闭。请重新读取。",
+  },
   revisionNotices: {
     newVersion: "文件已变化。当前内容和意见保持不变，重新读取可查看新内容。",
     refreshFailed: "新内容未能读取，当前仍是之前的版本。请重新读取。",
@@ -42,3 +50,15 @@ export const FILE_OPEN_STRINGS = {
     unavailable: "文件检查未完成，当前内容可能已过期。请重新读取。",
   },
 } as const;
+
+export function withdrawnNotice(code: unknown) {
+  switch (code) {
+    case "missing":
+    case "redirected":
+    case "notFile":
+    case "unreadable":
+    case "changing":
+    case "unavailable":
+      return FILE_OPEN_STRINGS.withdrawn[code];
+  }
+}

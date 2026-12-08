@@ -91,7 +91,10 @@ import { fileFeedbackText } from "../runtime/feedback_strings";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { FileFeedbackEditor } from "./FileFeedbackEditor";
 import { FileFeedbackDrafts } from "./FileFeedbackDrafts";
-import { FILE_OPEN_STRINGS as S } from "../runtime/file_open_strings";
+import {
+  FILE_OPEN_STRINGS as S,
+  withdrawnNotice,
+} from "../runtime/file_open_strings";
 import { FILE_DELIVERY_STRINGS as D } from "../runtime/file_delivery_strings";
 import {
   validVisualFeedbackLocation,
@@ -122,6 +125,7 @@ type View = {
   identity: string;
   phase: "loading" | "ready" | "failed" | "paused";
   file?: VerifiedFile;
+  withdrawnFile?: VerifiedFile;
   text?: string;
   textSource?: TextFeedbackSource | null;
   block?: TextBlock;
@@ -135,12 +139,14 @@ type View = {
   workbookRecovery?: WorkbookRefreshRecovery;
   note?: string;
   pending?: boolean;
+  textCheckPaused?: boolean;
 };
 type Operation = {
   identity: string;
   kind?: "refresh";
   valid?: () => boolean;
   parser?: AbortController;
+  fileAction?: { file: VerifiedFile; revoked: boolean };
 };
 
 function extension(name: string) {
@@ -202,6 +208,23 @@ function openFailureNotice(error: unknown): string {
     : S.failed;
 }
 
+/** The inline native read returns fixed messages rather than revision codes. */
+function inlineReadFailureCode(message: unknown) {
+  switch (message) {
+    case "文件位置无效，请重新选择":
+    case "文件不在当前工作文件夹中":
+      return "redirected";
+    case "此位置不是普通文件":
+      return "notFile";
+    case "文件或位置已变化，请重新检查":
+      return "changing";
+    case "文件已无法读取，请检查位置和访问权限":
+      return "unreadable";
+    case "无法完成文件操作，请重试":
+      return "unavailable";
+  }
+}
+
 /** A transient disk-file view. Mount/selection follows an explicit user click. */
 export function OpenedFileView({
   threadKey,
@@ -245,6 +268,21 @@ export function OpenedFileView({
   const [view, setView] = useState<View>({ identity, phase: "loading" });
   const latestView = useRef(view);
   latestView.current = view;
+  const withdrawText = (source: View, note: string) => {
+    const { identity, file, block, withdrawnFile } = source;
+    const receipt = file ?? withdrawnFile;
+    if (!receipt) return;
+    const owner = operation.current;
+    if (owner?.identity === identity && owner.fileAction?.file === receipt)
+      owner.fileAction.revoked = true;
+    setView((latest) =>
+      latest.identity === identity &&
+      ((latest.file === receipt && latest.block === block) ||
+        latest.withdrawnFile === receipt)
+        ? { identity, phase: "failed", withdrawnFile: receipt, note }
+        : latest,
+    );
+  };
   const localReadingPosition = useRef<PreviewReadingPosition | null>(null);
   const readingPosition = retainedReadingPosition ?? localReadingPosition;
   const pendingPdfTarget = useRef({ identity, target: pdfSearchTarget });
@@ -282,14 +320,21 @@ export function OpenedFileView({
   );
   const latestBlockStatus = useRef(blockStatus);
   const reportBlockStatus = (status: PreviewContentStatus) => {
+    const source = latestView.current;
     if (
       mounted.current &&
       currentProps.current.identity === identity &&
-      latestView.current.file &&
-      sameFile(latestView.current.file, status.file)
+      source.block &&
+      source.block === view.block &&
+      source.file &&
+      sameFile(source.file, status.file)
     ) {
       latestBlockStatus.current = status;
-      setBlockStatus(status);
+      const note =
+        status.state === "failed" &&
+        withdrawnNotice(status.code === "changed" ? "changing" : status.code);
+      if (note) withdrawText(source, note);
+      else setBlockStatus(status);
     }
   };
   const latestReadiness = useRef(visualReadiness);
@@ -354,7 +399,11 @@ export function OpenedFileView({
                 pdfCandidate: undefined,
                 imageCandidate: undefined,
               }
-            : { identity, phase: "paused" }
+            : {
+                identity,
+                phase: "paused",
+                withdrawnFile: previous.withdrawnFile,
+              }
           : previous,
       );
     }
@@ -406,6 +455,7 @@ export function OpenedFileView({
     targets.clear();
     let applied = false;
     let blockAttempt = false;
+    let inlineRead = false;
     let inspected: VerifiedFile | undefined;
     let workbookRecovery: WorkbookRefreshRecovery | undefined;
     if (!preserve) {
@@ -413,6 +463,12 @@ export function OpenedFileView({
       setVisualReadiness(null);
     }
     const previous = latestView.current;
+    const textReceipt =
+      previous.identity === identity
+        ? (previous.withdrawnFile ??
+          previous.block?.file ??
+          (previous.text !== undefined ? previous.file : undefined))
+        : undefined;
     const oldVisual = preserve ? previous.visual : undefined;
     const oldDocument =
       preserve && previous.file && isDocument(previous.file)
@@ -427,24 +483,24 @@ export function OpenedFileView({
     setView(
       preserve
         ? { ...previous, pending: true }
-        : { identity, phase: "loading" },
+        : { identity, phase: "loading", withdrawnFile: textReceipt },
     );
     try {
       let file = verified;
-      if (!file && expectedFile) {
-        const check = await fileDelivery.checkRevision(expectedFile, "content");
+      const expected = textReceipt ?? expectedFile;
+      if (!file && expected) {
+        const check = await fileDelivery.checkRevision(expected, "content");
         if (check?.kind !== "verified" || !check.file)
-          throw new Error(S.failed);
+          throw { code: "unavailable" };
         file = check.file;
       }
       file ??= await fileDelivery.inspectLink(workingDirectory, path);
       if (!readCurrent()) return false;
       if (
-        expectedFile &&
-        (file.path !== expectedFile.path ||
-          !sameReadingFile(expectedFile, file))
+        expected &&
+        (file.path !== expected.path || !sameReadingFile(expected, file))
       )
-        throw new Error(S.revisionNotices.redirected);
+        throw { code: "redirected" };
       if (expectedFile && !supportsTextFilePreview(file.name))
         throw new Error(S.failed);
       inspected = file;
@@ -545,9 +601,10 @@ export function OpenedFileView({
         supportsTextFilePreview(file.name) &&
         file.size <= MAX_INLINE_TEXT_BYTES
       ) {
+        inlineRead = true;
         const preview = await fileDelivery.readText(file);
         if (!current(owner)) return false;
-        if (!sameFile(preview.file, file)) throw new Error("File changed");
+        if (!sameFile(preview.file, file)) throw { code: "changing" };
         setView({
           identity,
           phase: "ready",
@@ -572,21 +629,44 @@ export function OpenedFileView({
         setBlockStatus(latestBlockStatus.current);
         setView({ identity, phase: "ready", file, block });
       } else {
-        setView({
-          identity,
-          phase: "ready",
-          file,
-          note: S.other,
-        });
+        setView({ identity, phase: "ready", file, note: S.other });
       }
       applied = true;
       return true;
     } catch (error) {
+      const failureMessage = error instanceof Error ? error.message : error;
       const code =
         error && typeof error === "object" && "code" in error
           ? error.code
-          : undefined;
-      const failureMessage = error instanceof Error ? error.message : error;
+          : inlineRead
+            ? inlineReadFailureCode(failureMessage)
+            : undefined;
+      const readWait =
+        code === "pending" ||
+        code === "readPending" ||
+        failureMessage === D.checkWaitExpired
+          ? "pending"
+          : code === "busy" ||
+              code === "readBusy" ||
+              failureMessage === D.checkBusy
+            ? "busy"
+            : undefined;
+      const withdrawn =
+        textReceipt && withdrawnNotice(code === "changed" ? "changing" : code);
+      const shown = latestView.current;
+      if (
+        withdrawn &&
+        mounted.current &&
+        currentProps.current.identity === identity &&
+        shown.identity === identity &&
+        (shown.file === textReceipt || shown.withdrawnFile === textReceipt) &&
+        (!operation.current ||
+          operation.current === owner ||
+          operation.current.fileAction?.file === textReceipt)
+      ) {
+        withdrawText(shown, withdrawn);
+        return false;
+      }
       const retainedPreviewFailure =
         oldDocument && failureMessage !== S.revisionNotices.redirected
           ? documentFailure(error)
@@ -599,13 +679,7 @@ export function OpenedFileView({
         officeRefresh.current?.owner === owner &&
         mounted.current &&
         currentProps.current.identity === identity;
-      if (
-        ownsOfficeRefresh &&
-        (code === "readPending" ||
-          code === "readBusy" ||
-          failureMessage === D.checkWaitExpired ||
-          failureMessage === D.checkBusy)
-      )
+      if (ownsOfficeRefresh && readWait)
         officeRefresh.current!.uncertain = true;
       const ownsHiddenBlock =
         blockAttempt &&
@@ -617,6 +691,15 @@ export function OpenedFileView({
         ownsHiddenBlock ||
         (ownsOfficeRefresh && code !== "cancelled" && !operation.current)
       ) {
+        if (textReceipt && (withdrawn || previous.withdrawnFile)) {
+          setView({
+            identity,
+            phase: "failed",
+            withdrawnFile: textReceipt,
+            note: withdrawn || openFailureNotice(error),
+          });
+          return false;
+        }
         if (preserve && previous.block) {
           const status: PreviewContentStatus = {
             file: previous.block.file,
@@ -628,18 +711,17 @@ export function OpenedFileView({
           setBlockStatus(status);
         }
         setView(
-          preserve
+          preserve || (textReceipt && (readWait || code === "tooLarge"))
             ? {
                 ...previous,
                 pending: false,
+                textCheckPaused:
+                  previous.textCheckPaused || Boolean(textReceipt && readWait),
                 workbookRecovery:
                   workbookRecovery ??
                   (workbookSelection ? previous.workbookRecovery : undefined),
                 note: previous.block
-                  ? code === "redirected" ||
-                    failureMessage === S.revisionNotices.redirected
-                    ? S.revisionNotices.redirected
-                    : T.failures[textBlockFailure(error)]
+                  ? `${S.revisionNotices.refreshFailed} ${T.failures[textBlockFailure(error)]}`
                   : previous.file && isPresentation(previous.file)
                     ? pptxFailure(error)
                     : previous.file && isWorkbook(previous.file)
@@ -653,7 +735,12 @@ export function OpenedFileView({
                             ]
                               .filter(Boolean)
                               .join(" ")
-                        : previous.note,
+                        : textReceipt && !valid
+                          ? S.revisionNotices[
+                              readWait ??
+                                (code === "tooLarge" ? code : "refreshFailed")
+                            ]
+                          : previous.note,
               }
             : inspected &&
                 supportsTextFilePreview(inspected.name) &&
@@ -666,21 +753,15 @@ export function OpenedFileView({
                   file: inspected,
                   note: openFailureNotice(error),
                 }
-              : { identity, phase: "failed", note: openFailureNotice(error) },
+              : {
+                  identity,
+                  phase: "failed",
+                  withdrawnFile: textReceipt,
+                  note: openFailureNotice(error),
+                },
         );
       }
-      if (preserve && valid) {
-        const message = error instanceof Error ? error.message : error;
-        if (message === D.checkWaitExpired) throw { code: "pending" };
-        if (message === D.checkBusy) throw { code: "busy" };
-        const code =
-          error && typeof error === "object" && "code" in error
-            ? error.code
-            : undefined;
-        if (code === "readPending") throw { code: "pending" };
-        if (code === "readBusy") throw { code: "busy" };
-        if (code === "pending" || code === "busy") throw { code };
-      }
+      if (preserve && valid && readWait) throw { code: readWait };
       return false;
     } finally {
       if (officeRefresh.current?.owner === owner) {
@@ -731,28 +812,54 @@ export function OpenedFileView({
       valid: () => boolean,
     ) => Promise<string | null>,
   ) {
+    const source = latestView.current;
     if (
       !mounted.current ||
       !currentProps.current.active ||
       operation.current ||
       currentProps.current.identity !== identity ||
-      view.identity !== identity ||
-      view.phase !== "ready" ||
-      !view.file
+      source.identity !== identity ||
+      source.phase !== "ready" ||
+      !source.file
     )
       return;
-    const owner = { identity };
+    const file = source.file;
+    const fileAction = { file, revoked: false };
+    const owner = { identity, fileAction };
+    const showsFile = (latest: View) =>
+      latest.identity === identity &&
+      latest.phase === "ready" &&
+      latest.file === file;
+    const valid = () =>
+      !fileAction.revoked && current(owner) && showsFile(latestView.current);
     operation.current = owner;
-    const file = view.file;
-    setView({ ...view, pending: true, note: undefined });
+    setView((latest) =>
+      showsFile(latest)
+        ? { ...latest, pending: true, note: undefined }
+        : latest,
+    );
     try {
-      const note = await action(file, () => current(owner));
-      if (current(owner))
-        setView({ ...view, pending: false, note: note ?? view.note });
+      const note = await action(file, valid);
+      if (valid())
+        setView((latest) =>
+          showsFile(latest)
+            ? { ...latest, pending: false, note: note ?? source.note }
+            : latest,
+        );
     } catch {
       // A failed action invalidates every old receipt, including the displayed text.
-      if (current(owner))
-        setView({ identity, phase: "failed", note: S.actionFailed });
+      if (valid())
+        setView((latest) =>
+          showsFile(latest)
+            ? {
+                identity,
+                phase: "failed",
+                withdrawnFile:
+                  source.text !== undefined || source.block ? file : undefined,
+                note: S.actionFailed,
+              }
+            : latest,
+        );
     } finally {
       if (operation.current === owner) operation.current = null;
     }
@@ -793,6 +900,13 @@ export function OpenedFileView({
 
   const shown =
     view.identity === identity ? view : { identity, phase: "loading" as const };
+  const fragmentReadFailed =
+    shown.block &&
+    blockStatus?.state === "failed" &&
+    sameFile(shown.block.file, blockStatus.file);
+  const previewNote =
+    shown.note ??
+    (fragmentReadFailed ? S.revisionNotices.refreshFailed : undefined);
   const file = shown.file;
   const locationActions = shown.phase === "failed" && !file && !expectedFile;
   const workbookRecovery = shown.workbookRecovery;
@@ -982,10 +1096,24 @@ export function OpenedFileView({
         (officeStatus?.file === file && officeStatus.state === "ready")),
     blocked:
       Boolean(shown.pending) ||
+      Boolean(shown.textCheckPaused) ||
       Boolean(officeRefreshing() || officeRefreshUncertain()) ||
       Boolean(workbookRecovery) ||
       Boolean(shown.block && blockStatus?.readInFlight) ||
       blockReadFlight.current?.identity === identity,
+    onFailure: (target, code) => {
+      const notice = withdrawnNotice(code);
+      const current = latestView.current;
+      if (
+        !notice ||
+        current.identity !== target.identity ||
+        current.file !== target.file ||
+        (current.text === undefined && !current.block)
+      )
+        return false;
+      withdrawText(current, notice);
+      return true;
+    },
     apply: async (next, valid) => {
       if (
         !valid() ||
@@ -1164,7 +1292,7 @@ export function OpenedFileView({
             </button>
           )}
         </div>
-        {(shown.phase !== "ready" || shown.note || shown.pending) && (
+        {(shown.phase !== "ready" || previewNote || shown.pending) && (
           <p role="status">
             {shown.phase === "loading"
               ? S.loading
@@ -1172,7 +1300,7 @@ export function OpenedFileView({
                 ? S.pending
                 : shown.phase === "paused"
                   ? S.paused
-                  : shown.note}
+                  : previewNote}
           </p>
         )}
       </div>
