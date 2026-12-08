@@ -925,6 +925,8 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### P16
 
+2026-12-09 打包使用同一份 PDF 解析文件，每次预览或引用仍各创建自己的解析任务。受控 Chrome 用实际打包文件并行读回同一绿页像素和三页原文，损坏与加密样本维持拒绝。两套组合构建中的 PDF JavaScript 共减少 1,238,554 字节。正式应用待复验。[预览入口](../src/workers/pdf_render.worker.ts)
+
 2026-11-12核。**所选Office/PDF/图片的应用内预览和失败保留已有正式分项，P16完整条件仍开放。** 699b正式打开自有最小DOCX并提出段落意见；Agent改写后明确重读显示新日期。1244字节成品独立核合：只改变指定日期，标题加粗、斜体、表格、负责人及页设置结构保持，另外两个ZIP成员逐字节相同；不把最小文档扩大为完整Office排版保真。[本轮正式证据](evidence/2026-11-12-cycle5/formal-summary.json)。
 
 原正式坏首工作表→第二表42、坏的原选中表保留旧表→明确另选77，以及密码PDF、截断DOCX、坏PNG/PPTX重读失败保留旧画面、有效新版本才采用的分项保持。PPTX仍为部分预览，更多格式、复杂排版、超限和实际在途取消/超时组合未齐。[工作表首次失败](evidence/2026-11-08-live-status-workbook/README.md) · [工作表换版](evidence/2026-11-10-workbook-and-unread/README.md) · [PDF](evidence/2026-11-10-pdf-and-exit/README.md) · [DOCX](evidence/2026-11-10-document-tabs-delivery/README.md) · [坏图复验](evidence/2026-11-10-verified-delivery/README.md) · [PPTX反馈](evidence/2026-11-10-stage2-tenth-batch/README.md)。
