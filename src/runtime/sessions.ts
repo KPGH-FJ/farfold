@@ -1165,13 +1165,14 @@ class ThreadsStore {
       await owner.cancel();
       return;
     }
+    const retryUnconfirmed = thread?.stopUnconfirmed === true;
     return this.stopConfirmation.cancel(
       thread,
       () => this.threads.get(key),
       () => this.emit(),
       owner
         ? async () => {
-            if ((await owner.cancel()) === "unconfirmed")
+            if ((await owner.cancel(true, retryUnconfirmed)) === "unconfirmed")
               throw new Error("cancelUnconfirmed");
           }
         : undefined,

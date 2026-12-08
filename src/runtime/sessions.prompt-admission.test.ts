@@ -429,6 +429,153 @@ it("keeps a stop unconfirmed if the offer and stop acknowledgement arrive past i
   }
 });
 
+function holdStopReplies() {
+  const original = h.invoke.getMockImplementation()!;
+  const replies: ((value: { receiptId: number; outcome: string }) => void)[] =
+    [];
+  h.invoke.mockImplementation((command, args) =>
+    command === "session_prompt_cancel"
+      ? new Promise((resolve) => replies.push(resolve))
+      : original(command, args),
+  );
+  return replies;
+}
+
+it("reissues only an explicitly retried owned stop after the previous reply is lost", async () => {
+  const { request, args, resolve } = await send();
+  const replies = holdStopReplies();
+  vi.useFakeTimers();
+  try {
+    await threads.cancel(state.key);
+    await vi.advanceTimersByTimeAsync(28_000);
+    progress(args, "offered", 11);
+    await vi.advanceTimersByTimeAsync(0);
+    resolve({ status: "accepted" });
+    await request;
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(state.stopUnconfirmed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.stopUnconfirmed).toBe(true);
+    expect(replies).toHaveLength(1);
+    const retry = threads.cancel(state.key);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replies).toHaveLength(2);
+    await threads.cancel(state.key);
+    expect(replies).toHaveLength(2);
+    replies[0]({ receiptId: 11, outcome: "notFound" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.promptAdmission?.cancelling).toBe(true);
+    expect(state.stopping).toBe(true);
+    expect(state.stopUnconfirmed).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(state.stopUnconfirmed).toBe(true);
+    expect(replies).toHaveLength(2);
+    const third = threads.cancel(state.key);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replies).toHaveLength(3);
+    replies[1]({ receiptId: 11, outcome: "cancelRequested" });
+    await retry;
+    expect(state.promptAdmission?.cancelling).toBe(true);
+    event({ kind: "turnEnd", promptReceiptId: 999, stopReason: "cancelled" });
+    expect(state.running).toBe(true);
+    event({ kind: "turnEnd", promptReceiptId: 11, stopReason: "end_turn" });
+    replies[2]({ receiptId: 11, outcome: "notFound" });
+    await third;
+    expect(
+      state.items.filter((i) => i.kind === "settled").at(-1),
+    ).toMatchObject({ status: "done" });
+    expect(state.running).toBe(false);
+    expect(state.stopUnconfirmed).toBe(false);
+    const stops = calls("session_prompt_cancel").map(([, params]) => params);
+    expect(stops).toHaveLength(3);
+    expect(stops).toEqual(
+      Array(3).fill({
+        agentId: state.agentId,
+        cwd: state.cwd,
+        sessionId: "owned-session",
+        connectionId: "owned-connection",
+        promptToken: args.promptToken,
+        receiptId: 11,
+      }),
+    );
+    expect(calls("session_cancel")).toHaveLength(0);
+    expect(calls("session_prompt")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("retires an explicitly retried stop if its connection is lost before dispatch", async () => {
+  const { request, args, resolve } = await send();
+  const replies = holdStopReplies();
+  vi.useFakeTimers();
+  try {
+    await threads.cancel(state.key);
+    progress(args, "offered", 11);
+    await vi.advanceTimersByTimeAsync(0);
+    resolve({ status: "accepted" });
+    await request;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(state.stopUnconfirmed).toBe(true);
+    const retry = threads.cancel(state.key);
+    event({ kind: "connectionLost" });
+    replies[0]({ receiptId: 11, outcome: "cancelRequested" });
+    await retry;
+    expect(replies).toHaveLength(1);
+    expect(calls("session_cancel")).toHaveLength(0);
+    expect(state.connectionLost).toBe(true);
+    expect(state.promptAdmission).toBeNull();
+    expect(state.stopping).toBe(false);
+    expect(calls("session_prompt")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])(
+  "keeps a definitive same-owner pre-offer cancellation across a retry, newer result first: %s",
+  async (newerFirst) => {
+    const { request, args, resolve } = await send();
+    const replies = holdStopReplies();
+    vi.useFakeTimers();
+    try {
+      await threads.cancel(state.key);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await threads.cancel(state.key);
+      expect(replies).toHaveLength(0);
+      progress(args, "waiting", 11);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(replies).toHaveLength(1);
+      expect(state.promptAdmission?.cancelling).toBe(false);
+      const retry = threads.cancel(state.key);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(replies).toHaveLength(2);
+      if (newerFirst) {
+        replies[1]({ receiptId: 11, outcome: "notFound" });
+        await retry;
+      }
+      replies[0]({ receiptId: 11, outcome: "cancelledBeforeOffer" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.promptAdmission?.notice).toBe("已取消等待，原内容已保留。");
+      expect(state.promptAdmission?.cancelling).toBe(false);
+      if (!newerFirst) {
+        replies[1]({ receiptId: 11, outcome: "notFound" });
+        await retry;
+      }
+      await threads.cancel(state.key);
+      expect(state.promptAdmission?.notice).toBe("已取消等待，原内容已保留。");
+      expect(replies).toHaveLength(2);
+      resolve({ status: "rejected", reason: "send_wait_cancelled" });
+      await request;
+      expect(state.queued).toEqual([blocks]);
+      expect(calls("session_cancel")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("a cancellation click before the receipt is sent once with its eventual owner receipt", async () => {
   const { request, args, resolve } = await send();
   await threads.cancel(state.key);
