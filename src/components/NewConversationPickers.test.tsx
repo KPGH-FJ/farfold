@@ -832,6 +832,7 @@ it("filters a large real model list without changing its order, selection or dra
   await loaded();
   expect(render().find((node) => node.type === "input")!.props.value).toBe("");
   expect(button("Model 399").props["aria-pressed"]).toBe(true);
+  expect(button("Model 399").props.className).toContain("hi");
 });
 
 it("searches a saved service name and applies the clicked model", async () => {
@@ -888,7 +889,42 @@ it("reveals a late-loaded current model and reveals it again only after search i
   });
   render();
   expect(h.scroll).toHaveBeenLastCalledWith("late-model", { block: "nearest" });
+  expect(button("Current model").props.className).toContain("hi");
   expect(props.onApply).not.toHaveBeenCalled();
+  const currentSearch = render().find((node) => node.type === "input")!;
+  (currentSearch.props.onKeyDown as (event: unknown) => void)({
+    key: "Enter",
+    nativeEvent: { isComposing: false },
+    preventDefault: vi.fn(),
+  });
+  expect(props.onApply).toHaveBeenCalledExactlyOnceWith({
+    service: null,
+    modelValue: "late-model",
+  });
+});
+
+it("keeps the keyboard choice when a refreshed model list changes the row order", async () => {
+  await loaded();
+  const press = (key: string) => {
+    const search = render().find((node) => node.type === "input")!;
+    (search.props.onKeyDown as (event: unknown) => void)({
+      key,
+      nativeEvent: { isComposing: false },
+      preventDefault: vi.fn(),
+    });
+  };
+  press("ArrowDown");
+  expect(button("Other").props.className).toContain("hi");
+  const existing = props.existingOption!;
+  props.existingOption = {
+    ...existing,
+    options: [{ value: "new", name: "New model" }, ...existing.options],
+  };
+  press("Enter");
+  expect(props.onApply).toHaveBeenCalledExactlyOnceWith({
+    service: null,
+    modelValue: "other",
+  });
 });
 
 it("reveals the current API model only once its saved source has loaded", async () => {
@@ -900,6 +936,7 @@ it("reveals the current API model only once its saved source has loaded", async 
   expect(h.scroll).not.toHaveBeenCalled();
   await loaded();
   expect(h.scroll).toHaveBeenLastCalledWith("api-two", { block: "nearest" });
+  expect(button("api-two").props.className).toContain("hi");
   expect(button("api-two").props["aria-pressed"]).toBe(true);
   expect(props.onApply).not.toHaveBeenCalled();
 });
