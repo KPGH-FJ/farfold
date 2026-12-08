@@ -1412,18 +1412,19 @@ class ThreadsStore {
       this.drafts.delete(s.draftGroup);
   }
   private forgetDraft(s: ThreadState) {
-    if (this.threads.get(s.key) !== s) return;
+    if (this.threads.get(s.key) !== s) return false;
     this.removeThread(s.key);
     this.channels.delete(s.key);
     this.unlinkDraft(s);
     this.emit(s.key);
+    return true;
   }
-  /** Tombstone only a discarded unprompted draft. */
   discardDraft(key: string, strict = false): Promise<void> {
     return discardEmptyDraft(
       this.thread(key),
       (s) => this.forgetDraft(s),
       strict,
+      (s) => this.unlinkDraft(s),
     );
   }
 

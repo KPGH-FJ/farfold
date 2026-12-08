@@ -73,43 +73,58 @@ export async function retirePreparationRead(
     }).catch(() => undefined);
 }
 
-/** Account actions require a close acknowledgment before dropping their preview. */
+function discardableDraft(s: ThreadState) {
+  return (
+    emptyDraft(s) &&
+    !s.activeToolCallIds.length &&
+    !s.stopping &&
+    !s.stopUnconfirmed &&
+    !s.connectionOutcomeUnknown &&
+    !s.reconnecting &&
+    s.permissionState !== "unknown" &&
+    s.permissionState !== "changing"
+  );
+}
+
+const closingDrafts = new WeakMap<ThreadState, Promise<void>>();
+
+/** Keep the original channel until the close is confirmed and its work is rechecked. */
 export async function discardEmptyDraft(
   s: ThreadState | undefined,
-  forget: (state: ThreadState) => void,
+  forget: (state: ThreadState) => boolean | void,
   strict = false,
+  unlink?: (state: ThreadState) => void,
 ): Promise<void> {
   if (!s) return;
-  if (
-    !emptyDraft(s) ||
-    (strict &&
-      (s.stopping ||
-        s.stopUnconfirmed ||
-        s.connectionOutcomeUnknown ||
-        s.configuring ||
-        s.reconnecting ||
-        s.permissionState === "unknown"))
-  ) {
+  if (!discardableDraft(s)) {
     if (strict) throw new Error(S.workHint);
     return;
   }
-  if (!strict) forget(s);
-  try {
-    await invoke("session_close", {
+  // Automatic retirement must not offer the closing draft to a new opener.
+  if (!strict) unlink?.(s);
+  let close = closingDrafts.get(s);
+  if (!close) {
+    close = invoke<void>("session_close", {
       agentId: s.agentId,
       cwd: s.cwd,
       sessionId: s.nativeSessionId,
       ...(strict ? { allowAlreadyClosed: true } : {}),
     });
+    closingDrafts.set(s, close);
+  }
+  try {
+    await close;
   } catch {
     if (strict) throw new Error(S.preparationCloseFailed);
+    return;
+  } finally {
+    if (closingDrafts.get(s) === close) closingDrafts.delete(s);
   }
-  if (strict) {
-    // Never delete newly admitted content while an asynchronous close was pending.
-    if (!emptyDraft(s) || s.connectionOutcomeUnknown)
-      throw new Error(S.workHint);
-    forget(s);
+  if (!discardableDraft(s)) {
+    if (strict) throw new Error(S.workHint);
+    return;
   }
+  if (forget(s) === false) return;
   await invoke("session_dismiss", {
     agentId: s.agentId,
     cwd: s.cwd,
@@ -119,18 +134,7 @@ export async function discardEmptyDraft(
 
 /** Retire the exact idle draft process after a program preference change. */
 export async function closeStaleDraft(s: ThreadState, forget: () => void) {
-  if (
-    !s.connectionId ||
-    !emptyDraft(s) ||
-    s.activeToolCallIds.length ||
-    s.stopping ||
-    s.stopUnconfirmed ||
-    s.connectionOutcomeUnknown ||
-    s.reconnecting ||
-    s.permissionState === "unknown" ||
-    s.permissionState === "changing"
-  )
-    return;
+  if (!s.connectionId || !discardableDraft(s)) return;
   forget();
   await invoke("session_close", {
     agentId: s.agentId,
