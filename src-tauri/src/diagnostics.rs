@@ -139,6 +139,16 @@ fn redact_settings(settings: Vec<(String, Value)>) -> Map<String, Value> {
         .collect()
 }
 
+fn diagnostic_preferences(store: &MetaStore) -> Result<Map<String, Value>, String> {
+    let mut settings = Vec::new();
+    for key in ["theme", "autoArchiveDays"] {
+        if let Some(value) = store.get_setting(key)? {
+            settings.push((key.into(), value));
+        }
+    }
+    Ok(redact_settings(settings))
+}
+
 fn redact_agents(rows: &[crate::meta_store::AgentRow]) -> Value {
     Value::Array(rows.iter().enumerate().map(|(i, row)| serde_json::json!({
         "index": i, "source": match row.source.as_str() { "discovered" => "discovered", "registry" => "registry", _ => "custom" },
@@ -344,7 +354,7 @@ fn diagnostic_entries(
     }
     entries.push(ZipEntry {
         name: "settings.json".into(),
-        data: serde_json::to_vec_pretty(&Value::Object(redact_settings(store.list_settings()?)))
+        data: serde_json::to_vec_pretty(&Value::Object(diagnostic_preferences(store)?))
             .map_err(|e| e.to_string())?,
     });
     let agent_rows = store.list_agents()?;
@@ -609,6 +619,66 @@ mod tests {
         assert_eq!(out["theme"], Value::String("light".to_string()));
         assert!(!out.contains_key("codex.apiKey"));
         assert!(!out.contains_key("agent.token.env"));
+    }
+
+    #[test]
+    fn diagnostic_preview_reads_only_supported_preferences_and_keeps_original_private_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("diagnostics.sqlite");
+        let store = MetaStore::open(&path).unwrap();
+        store
+            .set_setting("theme", &Value::String("paper".into()))
+            .unwrap();
+        store
+            .set_setting("autoArchiveDays", &serde_json::json!(31))
+            .unwrap();
+        store
+            .set_setting(
+                "unsentWork.v1",
+                &serde_json::json!({ "text": "owned private draft" }),
+            )
+            .unwrap();
+
+        let fixture = rusqlite::Connection::open(&path).unwrap();
+        fixture
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                ["unrelated-unreadable-setting", "owned malformed original"],
+            )
+            .unwrap();
+
+        let (_, entries) = diagnostic_entries(&store, directory.path(), "", None).unwrap();
+        let settings = entries
+            .iter()
+            .find(|entry| entry.name == "settings.json")
+            .unwrap();
+        let archive_path = directory.path().join("owned-diagnostic.zip");
+        write_zip(&archive_path, &entries).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(archive_path).unwrap()).unwrap();
+        let mut archived_settings = Vec::new();
+        archive
+            .by_name("settings.json")
+            .unwrap()
+            .read_to_end(&mut archived_settings)
+            .unwrap();
+        assert_eq!(archived_settings, settings.data);
+        let settings: Value = serde_json::from_slice(&archived_settings).unwrap();
+        assert_eq!(
+            settings,
+            serde_json::json!({"theme":"paper","autoArchiveDays":31})
+        );
+        assert_eq!(
+            store.get_setting("unsentWork.v1").unwrap().unwrap()["text"],
+            "owned private draft"
+        );
+        let original: String = fixture
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'unrelated-unreadable-setting'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(original, "owned malformed original");
     }
 
     #[test]
