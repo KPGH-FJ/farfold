@@ -698,6 +698,8 @@ pub async fn agent_remove(
 ) -> Result<RemovalOutcome, String> {
     let activity = crate::managed_update::activity()?;
     let _guard = crate::install_job::configuration_guard(&agent_id).await;
+    let requested = uninstall_installations.unwrap_or_default();
+    crate::installations::check_launch_before_uninstall(&app, &agent_id, &requested).await?;
     release_connections(&app, &agent_id).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let _activity = activity;
@@ -705,7 +707,6 @@ pub async fn agent_remove(
         let store = app.state::<MetaStore>();
         let catalog = app.state::<crate::agent_catalog::AgentCatalog>();
         let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
-        let requested = uninstall_installations.unwrap_or_default();
         // Every requested id must be a recorded managed installation of this
         // Agent before anything changes; unknown input removes nothing.
         let inventory = crate::installations::inventory(&store, &catalog, &agent_id)?;

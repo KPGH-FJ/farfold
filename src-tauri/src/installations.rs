@@ -389,6 +389,56 @@ fn inventory_with_discovered(
     }
     Ok(items)
 }
+pub(crate) async fn check_launch_before_uninstall(
+    app: &AppHandle,
+    agent_id: &str,
+    requested: &[String],
+) -> Result<(), String> {
+    if requested.is_empty() {
+        return Ok(());
+    }
+    let agent_id = agent_id.to_owned();
+    let requested = requested.to_vec();
+    let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
+    app.state::<MetaStore>()
+        .run(move |store| {
+            require_unused_removal_roots(
+                store,
+                &data,
+                &agent_id,
+                &requested,
+                &crate::auth::keychain_lookup,
+            )
+        })
+        .await
+}
+
+fn require_unused_removal_roots(
+    store: &MetaStore,
+    data: &Path,
+    agent_id: &str,
+    requested: &[String],
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    let Some(row) = store.get_agent(agent_id)? else {
+        return Ok(());
+    };
+    let roots = read(store)?
+        .into_iter()
+        .filter(|item| {
+            item.agent_id == agent_id && requested.contains(&item.id) && !selected(item, Some(&row))
+        })
+        .map(|item| owned_root(&item, data))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !roots.is_empty() {
+        let _environment = crate::auth::agent_environment::read_guard()?;
+        if agent_uses_roots(&row, &roots, lookup)? {
+            return Err("当前接入仍会使用所选目录中的程序，请先更换程序或取消卸载".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn remember_before_remove(
     store: &MetaStore,
     catalog: &AgentCatalog,
@@ -517,8 +567,12 @@ pub async fn agent_installations(
                     && sdk_retention_applies(row.as_ref(), &item)
                     && crate::acp_client::pi_sdk::retains_installation(&store, &agent_id, &item.id)
                         .unwrap_or(true);
-                let can_uninstall =
-                    !selected && !sdk_in_history && owned_root(&item, &data).is_ok();
+                let can_uninstall = !selected
+                    && !sdk_in_history
+                    && owned_root(&item, &data).is_ok_and(|root| {
+                        row.as_ref()
+                            .is_none_or(|row| !launch_uses_root(row, &row.env, &root))
+                    });
                 let sdk_public_import = sdk_package
                     .and_then(|package| sdk_public_import(&item, &agent_id, package, &data));
                 let sdk_program_check = selected
@@ -636,6 +690,7 @@ pub async fn agent_installation_uninstall(
 ) -> Result<(), String> {
     let activity = crate::managed_update::activity()?;
     let _guard = crate::install_job::configuration_guard(&agent_id).await;
+    check_launch_before_uninstall(&app, &agent_id, std::slice::from_ref(&installation_id)).await?;
     crate::agent_install::release_connections(&app, &agent_id).await?;
     uninstall_owned(activity, move || {
         let _guard = _guard;
@@ -714,17 +769,7 @@ fn remove_installed_with_lookup(
     if root.symlink_metadata().is_ok() {
         let _environment = crate::auth::agent_environment::read_guard()?;
         for row in store.list_agents()? {
-            let environment = crate::auth::resolve_agent_env_with(&row.id, &row.env, lookup)
-                .map_err(
-                    |_| "无法核对安全环境变量中的程序路径，程序已保留，请检查系统凭据后重试",
-                )?;
-            if std::iter::once(row.command.as_str())
-                .chain(row.args.iter().map(String::as_str))
-                .any(|p| program_under_root(p, &root))
-                || environment
-                    .iter()
-                    .any(|(name, value)| environment_program_under_root(name, value, &root))
-            {
+            if agent_uses_roots(&row, std::slice::from_ref(&root), lookup)? {
                 return Err("另一个接入仍在使用此程序，请先更换其程序".into());
             }
         }
@@ -762,6 +807,41 @@ fn remove_installed_with_lookup(
     }
     items.retain(|item| !affected.iter().any(|(id, _)| id == &item.id));
     write(store, &items)
+}
+
+fn agent_uses_roots(
+    row: &AgentRow,
+    roots: &[PathBuf],
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<bool, String> {
+    if roots
+        .iter()
+        .any(|root| launch_uses_root(row, &row.env, root))
+    {
+        return Ok(true);
+    }
+    if !row
+        .env
+        .iter()
+        .any(|(_, value)| value == crate::auth::KEYCHAIN_MARKER)
+    {
+        return Ok(false);
+    }
+    let environment = crate::auth::resolve_agent_env_with(&row.id, &row.env, lookup)
+        .map_err(|_| "无法核对安全环境变量中的程序路径，程序已保留，请检查系统凭据后重试")?;
+    Ok(roots
+        .iter()
+        .any(|root| launch_uses_root(row, &environment, root)))
+}
+
+fn launch_uses_root(row: &AgentRow, environment: &[(String, String)], root: &Path) -> bool {
+    launch_under_root(
+        Some(&row.command),
+        row.args.iter().map(String::as_str),
+        root,
+    ) || environment
+        .iter()
+        .any(|(name, value)| environment_program_under_root(name, value, root))
 }
 
 fn launch_under_root<'a>(
