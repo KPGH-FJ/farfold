@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+
 const frontendInput =
   /^(?:src\/|public\/|assets\/|(?:package\.json|pnpm-lock\.yaml|index\.html)$|(?:tsconfig|vite|vitest)\.)/;
 const nativeInput = /^(?:src-tauri\/|rust-toolchain(?:\.toml)?$)/;
@@ -184,4 +186,38 @@ export function classifyDeliveryPaths(paths) {
     macProduct,
     windowsProduct,
   };
+}
+
+const appPlatforms = ["macos-arm64", "windows-x64", "windows-arm64"];
+
+export function isEvidencePlatform(platform) {
+  return appPlatforms.includes(platform);
+}
+
+export function assertEvidenceScope(scope) {
+  assert.ok(
+    typeof scope?.macProduct === "boolean" &&
+      typeof scope.windowsProduct === "boolean" &&
+      scope.product === (scope.macProduct || scope.windowsProduct),
+    "Platform-specific product scope is unavailable or inconsistent.",
+  );
+}
+
+export function assertInstalledEvidencePlatforms(scope, receipts) {
+  assertEvidenceScope(scope);
+  if (scope.macProduct) {
+    assert.ok(
+      receipts.some(({ platform }) => platform === "macos-arm64"),
+      "Applicable product changes require macOS arm64 installed evidence.",
+    );
+  }
+  if (scope.windowsProduct) {
+    assert.ok(
+      receipts.some(
+        ({ platform }) =>
+          platform === "windows-x64" || platform === "windows-arm64",
+      ),
+      "Applicable product changes require native Windows installed evidence.",
+    );
+  }
 }

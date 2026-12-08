@@ -49,6 +49,6 @@
 
 ## 核对交付结果
 
-在 PR 的 Checks 查看 `Farfold delivery check`。到该 PR 对应的 `Farfold final delivery` 运行核对 PR 编号、合并预览和工程运行编号。适用证据有变化时，按[研发交付](development-delivery.md)重新核验并取得当次结果。
+在 PR 的 Checks 核对当前合并预览的 `Farfold delivery check` 与实际执行的工程作业。按[研发交付](development-delivery.md)复核独立审查和适用实机证据，再由 `KPGH-FJ` 批准。合入以 GitHub 的 PR 和远端主线实际结果为准。
 
 PR 显示已合入后，可在[远端分支列表](https://github.com/KPGH-FJ/farfold/branches)核对本仓库的远端源分支是否已自动删除。
