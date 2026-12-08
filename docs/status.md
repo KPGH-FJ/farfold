@@ -556,6 +556,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 12 月 9 日历史查找只读取当前 Agent 的已存对话标识和工作目录。隔离 SQLite 中同一家和其他 Agent 的旧设置无法解码时，正常和未加入的原历史仍能返回，已加入身份准确，原坏值保留，直接读坏行继续拒绝。重复目录按原规则判定。待正式应用及真实 Agent 复验。 [历史查找回归](../src-tauri/src/acp_client/session_discovery.rs)
 
+12 月 9 日 Pi 和 GitHub Copilot 的旧对话打开前只查同一 Agent、同一对话标识在其他文件夹的原设置。受控 SQLite 与生产守卫均验证，无关坏值不再拦住本次，已知原对话属于另一位置仍拒绝，相关坏值仍拒绝，原数据保留。正式原账号复验待补。 [原历史范围](../src-tauri/src/meta_store/history_association.rs)
+
 <!-- /task-current -->
 
 <!-- task-current: ARCH-31 -->

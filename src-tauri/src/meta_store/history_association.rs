@@ -1,4 +1,4 @@
-use super::{MetaStore, SessionRow, sqlite_receipt};
+use super::{MetaStore, SessionRow, decode_saved_json, sqlite_receipt};
 
 pub(crate) struct HistoryAssociation {
     id: String,
@@ -27,6 +27,32 @@ impl MetaStore {
                     cwd: row.get(1)?,
                     native_session_id: row.get(2)?,
                 })
+            })
+            .map_err(sqlite_receipt)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(sqlite_receipt)
+    }
+
+    /// A restore guard only needs the settings of other folders that claim
+    /// this exact Agent conversation. Unreadable matching records still fail.
+    pub(crate) fn history_settings_in_other_folders(
+        &self,
+        agent_id: &str,
+        native_id: &str,
+        cwd: &str,
+    ) -> Result<Vec<Option<serde_json::Value>>, String> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT config_options FROM sessions
+                 WHERE agent_id = ?1 AND native_session_id = ?2 AND cwd != ?3",
+            )
+            .map_err(sqlite_receipt)?;
+        let rows = statement
+            .query_map([agent_id, native_id, cwd], |row| {
+                row.get::<_, Option<String>>(0)?
+                    .map(|raw| decode_saved_json(&raw, 0))
+                    .transpose()
             })
             .map_err(sqlite_receipt)?;
         rows.collect::<rusqlite::Result<_>>()
@@ -83,5 +109,41 @@ fn unique_history_owner<'a, T>(
     match (exact.next(), exact.next()) {
         (Some((_, row)), None) => Ok(Some(row)),
         _ => Err("有多个已加入的对话使用同一标识，请核对原文件夹。"),
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn restore_checks_only_other_folders_of_the_same_agent_and_native_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("owned.sqlite3");
+        let store = MetaStore::open(&path).unwrap();
+        let fixture = rusqlite::Connection::open(&path).unwrap();
+        fixture.execute_batch(
+            r#"INSERT INTO sessions (id, agent_id, cwd, native_session_id, config_options, created_at, updated_at)
+            VALUES ('selected', 'owner', '/owned/selected', 'same', 'invalid selected', 1, 1),
+                   ('other-agent', 'foreign', '/owned/alias', 'same', 'invalid foreign', 1, 1),
+                   ('other-native', 'owner', '/owned/alias', 'different', 'invalid unrelated', 1, 1),
+                   ('other-folder', 'owner', '/owned/alias', 'same', '{"source":"owned"}', 1, 1);"#,
+        ).unwrap();
+        assert_eq!(
+            store
+                .history_settings_in_other_folders("owner", "same", "/owned/selected")
+                .unwrap(),
+            vec![Some(serde_json::json!({"source":"owned"}))]
+        );
+        assert!(store.get_session("selected").is_err());
+        fixture.execute(
+            "UPDATE sessions SET config_options = 'invalid matching source' WHERE id = 'other-folder'",
+            [],
+        ).unwrap();
+        assert!(
+            store
+                .history_settings_in_other_folders("owner", "same", "/owned/selected")
+                .is_err()
+        );
     }
 }

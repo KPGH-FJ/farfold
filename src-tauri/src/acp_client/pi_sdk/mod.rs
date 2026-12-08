@@ -115,15 +115,11 @@ pub(super) fn guard_history_scope(
     cwd: &str,
     native_id: &str,
 ) -> Result<(), String> {
-    for row in store.list_sessions()?.into_iter().filter(|row| {
-        row.agent_id == agent_id && row.native_session_id.as_deref() == Some(native_id)
-    }) {
-        if row.cwd != cwd
-            && matches!(
-                super::service_connection::recorded_service(row.config_options.as_ref())?,
-                Some(super::service_connection::ServiceRecord::PiSdk { .. }),
-            )
-        {
+    for config in store.history_settings_in_other_folders(agent_id, native_id, cwd)? {
+        if matches!(
+            super::service_connection::recorded_service(config.as_ref())?,
+            Some(super::service_connection::ServiceRecord::PiSdk { .. }),
+        ) {
             return Err("对话属于其他工作文件夹，请从原处打开".into());
         }
     }
