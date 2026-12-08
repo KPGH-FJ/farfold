@@ -134,12 +134,17 @@ export async function discardEmptyDraft(
 
 /** Retire the exact idle draft process after a program preference change. */
 export async function closeStaleDraft(s: ThreadState, forget: () => void) {
-  if (!s.connectionId || !discardableDraft(s)) return;
-  forget();
-  await invoke("session_close", {
-    agentId: s.agentId,
-    cwd: s.cwd,
-    sessionId: s.nativeSessionId,
-    reconnectConnectionId: s.connectionId,
-  }).catch(() => undefined);
+  const connectionId = s.connectionId;
+  if (!connectionId || !discardableDraft(s)) return;
+  try {
+    await invoke("session_close", {
+      agentId: s.agentId,
+      cwd: s.cwd,
+      sessionId: s.nativeSessionId,
+      reconnectConnectionId: connectionId,
+    });
+  } catch {
+    return;
+  }
+  if (s.connectionId === connectionId && discardableDraft(s)) forget();
 }
