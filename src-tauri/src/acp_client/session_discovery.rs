@@ -17,7 +17,7 @@ use tauri::{AppHandle, Manager, Window};
 use super::manager::{AcpManager, require_agent_row, validate_cwd_async};
 use super::open_purpose::OpenPurpose;
 use super::session_index::iso8601_millis;
-use crate::meta_store::{AgentRow, MetaStore, SessionRow, saved_history_row};
+use crate::meta_store::{AgentRow, HistoryAssociation, MetaStore, SessionRow};
 
 #[cfg(target_os = "macos")]
 #[path = "session_discovery_qoder.rs"]
@@ -360,9 +360,9 @@ pub struct DiscoveredSession {
 }
 
 impl DiscoveredSession {
-    fn locate_saved(&mut self, index: &[SessionRow], agent_id: &str) {
-        match saved_history_row(index, agent_id, &self.native_session_id, &self.cwd) {
-            Ok(saved) => self.already_added_id = saved.map(|row| row.id.clone()),
+    fn locate_saved(&mut self, index: &[HistoryAssociation]) {
+        match HistoryAssociation::find(index, &self.native_session_id, &self.cwd) {
+            Ok(saved) => self.already_added_id = saved.map(str::to_owned),
             Err(_) => self.location_conflict = Some(true),
         }
     }
@@ -501,7 +501,7 @@ pub async fn session_discover(
     let list_agent = agent_id.clone();
     page = store
         .run(move |store| {
-            let existing = store.list_sessions()?;
+            let existing = store.list_history_associations(&list_agent)?;
             for entry in &mut page.sessions {
                 let path = Path::new(&entry.cwd);
                 entry.location_available = path.is_dir();
@@ -510,7 +510,7 @@ pub async fn session_discover(
                 {
                     entry.cwd = path.to_string_lossy().into_owned();
                 }
-                entry.locate_saved(&existing, &list_agent);
+                entry.locate_saved(&existing);
             }
             Ok(page)
         })
@@ -629,7 +629,8 @@ mod tests {
             ..later.clone()
         };
         store.upsert_session(&foreign).unwrap();
-        let index = store.list_sessions().unwrap();
+        let original_count = store.list_sessions().unwrap().len();
+        let index = store.list_history_associations("fixture").unwrap();
         let mut page = decode_page(
             json!({"sessions":[
                 {"sessionId":"shared","cwd":second}, {"sessionId":"shared","cwd":unknown},
@@ -641,7 +642,7 @@ mod tests {
         assert_eq!(page.missing_location_count, 1);
         assert_eq!(page.sessions.len(), 2);
         for row in &mut page.sessions {
-            row.locate_saved(&index, "fixture");
+            row.locate_saved(&index);
         }
         assert_eq!(
             page.sessions[0].already_added_id.as_deref(),
@@ -662,7 +663,86 @@ mod tests {
                 .import_session("fixture", unknown, "shared", None)
                 .is_err()
         );
-        assert_eq!(store.list_sessions().unwrap().len(), index.len());
+        assert_eq!(store.list_sessions().unwrap().len(), original_count);
+    }
+
+    #[test]
+    fn unreadable_settings_do_not_hide_associated_or_new_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("metadata.sqlite3");
+        let store = MetaStore::open(&path).unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        let fixture = rusqlite::Connection::open(&path).unwrap();
+        for (id, agent, native, config) in [
+            (
+                "owned-saved",
+                "fixture",
+                "saved",
+                Some(r#"{"model":"owned"}"#),
+            ),
+            (
+                "owned-corrupted",
+                "fixture",
+                "corrupted",
+                Some("owned malformed settings"),
+            ),
+            (
+                "foreign-new",
+                "other",
+                "new",
+                Some("owned malformed settings"),
+            ),
+        ] {
+            fixture
+                .execute(
+                    "INSERT INTO sessions (
+                    id, agent_id, cwd, native_session_id, config_options,
+                    pinned, archived, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 1, 1)",
+                    rusqlite::params![id, agent, cwd, native, config],
+                )
+                .unwrap();
+        }
+        assert!(store.list_sessions().is_err());
+        let index = store.list_history_associations("fixture").unwrap();
+        let mut page = decode_page(
+            json!({"sessions":[
+                {"sessionId":"saved","cwd":cwd},
+                {"sessionId":"corrupted","cwd":cwd},
+                {"sessionId":"new","cwd":cwd}
+            ]}),
+            true,
+        )
+        .unwrap();
+        for row in &mut page.sessions {
+            row.locate_saved(&index);
+        }
+        assert_eq!(
+            page.sessions[0].already_added_id.as_deref(),
+            Some("owned-saved")
+        );
+        assert_eq!(
+            page.sessions[1].already_added_id.as_deref(),
+            Some("owned-corrupted")
+        );
+        assert!(page.sessions[2].already_added_id.is_none());
+        assert!(store.get_session("owned-corrupted").is_err());
+        assert_eq!(
+            store
+                .get_session("owned-saved")
+                .unwrap()
+                .unwrap()
+                .config_options,
+            Some(json!({"model":"owned"}))
+        );
+        let original: String = fixture
+            .query_row(
+                "SELECT config_options FROM sessions WHERE id = ?1",
+                rusqlite::params!["foreign-new"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(original, "owned malformed settings");
     }
 
     #[test]

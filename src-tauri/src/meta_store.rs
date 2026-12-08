@@ -17,7 +17,7 @@ pub(crate) mod codex_app_server;
 mod custom_agent;
 mod fork;
 mod history_association;
-pub(crate) use history_association::saved_history_row;
+pub(crate) use history_association::{HistoryAssociation, saved_history_row};
 mod initial_config;
 pub(crate) use initial_config::InitialConfigError;
 pub(crate) mod mcp_pending;
