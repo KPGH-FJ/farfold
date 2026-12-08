@@ -58,6 +58,7 @@ export function historyPreviewAssociationKey(
         row.nativeSessionId,
         row.cwd,
         row.configOptions,
+        row.configurationUnavailable === true,
       ])
       .sort(([left], [right]) => String(left).localeCompare(String(right))),
   );

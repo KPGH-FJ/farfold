@@ -23,6 +23,8 @@ pub(crate) mod prompt_templates;
 pub(crate) mod remembered_pages;
 pub(crate) mod schema;
 pub(crate) mod session_identity;
+mod session_index;
+pub use session_index::SessionIndexRow;
 mod startup_restore;
 mod storage_recovery;
 #[cfg(test)]
@@ -604,6 +606,13 @@ impl MetaStore {
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionRow>, String> {
+        self.read_session_rows(row_to_session)
+    }
+
+    fn read_session_rows<T>(
+        &self,
+        decode: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, String> {
         let connection = self.lock()?;
         let mut statement = connection
             .prepare(
@@ -613,7 +622,7 @@ impl MetaStore {
             )
             .map_err(|error| format!("cannot list sessions: {error}"))?;
         let rows = statement
-            .query_map([], row_to_session)
+            .query_map([], decode)
             .map_err(|error| format!("cannot list sessions: {error}"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("cannot decode session rows: {error}"))
@@ -919,16 +928,27 @@ fn row_to_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRow> {
 }
 
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
-    let config_options_raw: Option<String> = row.get(5)?;
+    read_session_row(row, read_session_configuration(row)?)
+}
+
+fn read_session_configuration(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<Option<serde_json::Value>> {
+    let raw: Option<String> = row.get(5)?;
+    raw.map(|value| decode_saved_json(&value, 5)).transpose()
+}
+
+fn read_session_row(
+    row: &rusqlite::Row<'_>,
+    config_options: Option<serde_json::Value>,
+) -> rusqlite::Result<SessionRow> {
     Ok(SessionRow {
         id: row.get(0)?,
         agent_id: row.get(1)?,
         cwd: row.get(2)?,
         native_session_id: row.get(3)?,
         title: row.get(4)?,
-        config_options: config_options_raw
-            .map(|raw| decode_saved_json(&raw, 5))
-            .transpose()?,
+        config_options,
         pinned: row.get::<_, i64>(6)? != 0,
         archived: row.get::<_, i64>(7)? != 0,
         created_at: row.get(8)?,
