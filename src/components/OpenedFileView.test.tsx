@@ -849,6 +849,18 @@ it("never copies after the destination picker returns to a hidden view", async (
   expect(button(S.retry)).toBeDefined();
 });
 
+it.each([
+  "此文件请先定位到文件夹，再选择打开方式",
+  "打开未完成，请先定位到文件夹",
+])("retains file actions for %s", async (notice) => {
+  await ready();
+  h.open.mockRejectedValueOnce(notice);
+  click(S.open);
+  await vi.waitFor(() => expect(render().html).toContain(notice));
+  expect(button(S.reveal)).toBeDefined();
+  expect(button(T.save)).toBeDefined();
+});
+
 it("invalidates displayed text and file actions after a delivery failure", async () => {
   await ready();
   h.reveal.mockRejectedValueOnce(new Error("file changed"));
