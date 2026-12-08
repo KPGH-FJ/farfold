@@ -18,11 +18,16 @@ import {
   createCodexWork,
   matchesSettings,
 } from "../src-tauri/src/acp_client/codex_work/worker.mjs";
-import { historyUpdates } from "../src-tauri/src/acp_client/codex_work/events.mjs";
+import {
+  createTurnEvents,
+  historyUpdates,
+} from "../src-tauri/src/acp_client/codex_work/events.mjs";
 import { applySessionEvent } from "../src/runtime/session_event_projection";
 import { freshThreadState } from "../src/runtime/session_projection";
 import { afterAll, it } from "vitest";
 
+// Completing a real rollout check requires a POSIX file owner.
+const hasRolloutOwner = typeof process.geteuid === "function";
 const threadId = "fixture-thread";
 const turnId = "fixture-turn";
 const profile = await mkdtemp(
@@ -246,7 +251,10 @@ async function stdioFixture(oversize) {
   }
 }
 
-it("forwards an owned near-limit stdio frame and its expanded edit before the prompt result", async () => {
+it("forwards an owned near-limit stdio frame and its expanded edit before the prompt result", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const { send, next, close, limit } = await stdioFixture(false);
   try {
     send(3, "session/prompt", promptParams);
@@ -283,7 +291,10 @@ it("forwards an owned near-limit stdio frame and its expanded edit before the pr
   }
 });
 
-it("rejects a stdio frame whose input itself exceeds the limit", async () => {
+it("rejects a stdio frame whose input itself exceeds the limit", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const { send, next, close } = await stdioFixture(true);
   try {
     send(3, "session/prompt", promptParams);
@@ -375,7 +386,10 @@ function projectedTools(events, live) {
   return state.items.map(({ call }) => call);
 }
 
-it("opens and starts exactly one native turn with the verified local workspace scope", async () => {
+it("opens and starts exactly one native turn with the verified local workspace scope", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const f = await fixture();
   const opened = await f.worker.request("session/new", openParams);
   assert.equal(opened.sessionId, threadId);
@@ -430,7 +444,10 @@ it("opens and starts exactly one native turn with the verified local workspace s
   assert.equal(f.failed(), 0);
 });
 
-it("keeps an unknown notification in the original work turn without projecting an outcome", async () => {
+it("keeps an unknown notification in the original work turn without projecting an outcome", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const f = await fixture();
   await f.worker.request("session/new", openParams);
   const result = f.worker.request("session/prompt", promptParams);
@@ -452,6 +469,63 @@ it("keeps an unknown notification in the original work turn without projecting a
   ]);
 });
 
+it.runIf(!hasRolloutOwner)(
+  "declines to read a work history without a verifiable file owner",
+  async () => {
+    const f = await fixture();
+    await assert.rejects(
+      f.worker.request("session/load", { ...openParams, sessionId: threadId }),
+      /could not be verified/,
+    );
+    assert.equal(f.events.length, 0);
+    assert.ok(!methods(f).includes("thread/turns/list"));
+    assert.ok(!methods(f).includes("turn/start"));
+  },
+);
+
+it("keeps the same completed tool result in live and restored conversation events", () => {
+  const item = {
+    id: "portable-command",
+    type: "commandExecution",
+    command: "fixture",
+    status: "completed",
+    aggregatedOutput: "controlled output",
+    exitCode: 0,
+  };
+  const params = { threadId, turnId, item };
+  const method = "item/completed";
+  const envelope = { method, params };
+  const live = [];
+  const events = createTurnEvents({
+    threadId,
+    cwd,
+    emit: (update) => live.push(update),
+    requestPermission() {
+      throw new Error("a completed tool does not request approval");
+    },
+  });
+  events.setTurnId(turnId);
+  events.notify(method, { ...params, turnId: "another-turn" }, {});
+  assert.deepEqual(live, []);
+  events.notify(method, params, envelope);
+  const replayed = historyUpdates(
+    threadId,
+    [{ id: turnId, items: [item] }],
+    cwd,
+  );
+  assert.deepEqual(live[0], {
+    sessionUpdate: "codex_native_event",
+    notification: envelope,
+  });
+  assert.deepEqual(replayed[0], {
+    sessionUpdate: "codex_native_event",
+    history: { threadId, turnId, item },
+  });
+  assert.deepEqual(live[1], replayed[1]);
+  assert.equal(live[1].toolCallId, turnId + ":" + item.id);
+  assert.equal(live[1].content[0].content.text, item.aggregatedOutput);
+});
+
 it("retains an unfamiliar history item with its original thread and turn", () => {
   const item = { id: "future-history", type: "futureItem", detail: { a: 1 } };
   const updates = historyUpdates(threadId, [{ id: turnId, items: [item] }]);
@@ -463,7 +537,10 @@ it("retains an unfamiliar history item with its original thread and turn", () =>
   ]);
 });
 
-it("keeps owned live tool envelopes and projects their recorded completion", async () => {
+it("keeps owned live tool envelopes and projects their recorded completion", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const f = await fixture();
   await f.worker.request("session/new", openParams);
   const result = f.worker.request("session/prompt", promptParams);
@@ -557,7 +634,10 @@ it("keeps owned live tool envelopes and projects their recorded completion", asy
   });
 });
 
-it("replays original tool items without projecting a path outside the workspace", async () => {
+it("replays original tool items without projecting a path outside the workspace", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const items = [
     {
       id: "saved-command",
@@ -709,7 +789,10 @@ it("never offers a turn before durable same-thread proof", async () => {
   assert.ok(!methods(f).includes("turn/start"));
 });
 
-it("refuses a changed workspace account before starting any provider turn", async () => {
+it("refuses a changed workspace account before starting any provider turn", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const f = await fixture((method, calls) => {
     if (
       method === "accountSession/list" &&
@@ -744,7 +827,8 @@ it("refuses merged permissions that would make an unrelated directory writable",
   assert.ok(!methods(f).includes("turn/start"));
 });
 
-it("rechecks for configured MCP processes before sending", async () => {
+it("rechecks for configured MCP processes before sending", async ({ skip }) => {
+  skip(!hasRolloutOwner);
   const broadened = structuredClone(workConfig);
   broadened.config.mcp_servers.extra = { enabled: true };
   const f = await fixture((method, calls) => {
@@ -799,7 +883,10 @@ it.each([
   },
 );
 
-it("never submits a pending prompt if the same process rejects online routing", async () => {
+it("never submits a pending prompt if the same process rejects online routing", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const f = await fixture((method, calls) => {
     if (
       method === "account/read" &&
@@ -868,7 +955,10 @@ it("rejects a different source, a wider root and tool networking", () => {
   );
 });
 
-it("preserves the selected choices and blocks send after a confirmed source change", async () => {
+it("preserves the selected choices and blocks send after a confirmed source change", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const f = await fixture();
   const opened = await f.worker.request("session/new", openParams);
   const params = {
@@ -898,7 +988,10 @@ it("preserves the selected choices and blocks send after a confirmed source chan
   assert.ok(!methods(f).includes("turn/start"));
 });
 
-it("relays a same-turn file approval once and closes on late permission drift without claiming the request failed", async () => {
+it("relays a same-turn file approval once and closes on late permission drift without claiming the request failed", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   let resolveApproval;
   const approval = new Promise((resolve) => {
     resolveApproval = resolve;
@@ -947,7 +1040,10 @@ it("relays a same-turn file approval once and closes on late permission drift wi
   assert.equal(f.failed(), 1);
 });
 
-it("stops the acknowledged turn and waits for its original interruption receipt", async () => {
+it("stops the acknowledged turn and waits for its original interruption receipt", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const f = await fixture();
   await f.worker.request("session/new", openParams);
   const result = f.worker.request("session/prompt", promptParams);
@@ -969,7 +1065,8 @@ it("stops the acknowledged turn and waits for its original interruption receipt"
   assert.deepEqual(await result, { stopReason: "cancelled" });
 });
 
-it("cold loads the same history without a new turn", async () => {
+it("cold loads the same history without a new turn", async ({ skip }) => {
+  skip(!hasRolloutOwner);
   const f = await fixture((method) =>
     method === "thread/turns/list"
       ? {
@@ -995,7 +1092,10 @@ it("cold loads the same history without a new turn", async () => {
   assert.ok(!methods(f).includes("turn/start"));
 });
 
-it("does not declare rejection or retry if native turn start loses its result", async () => {
+it("does not declare rejection or retry if native turn start loses its result", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
   const f = await fixture((method) =>
     method === "turn/start"
       ? Promise.reject(new Error("transport lost"))
