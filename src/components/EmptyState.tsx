@@ -668,39 +668,34 @@ export function EmptyState({
   ]);
   const pickProject = async (): Promise<boolean> => {
     if (
+      !mounted.current ||
+      !activeRef.current ||
+      currentPair.current !== pair ||
       picking ||
       unsent.pendingConversation ||
       draft?.submitting ||
       draft?.running
     )
       return false;
-    locationOwner.current.retire();
-    const selection = pair;
+    const owner = locationOwner.current;
+    const token = owner.begin();
+    const isCurrent = () =>
+      mounted.current && activeRef.current && owner.owns(token);
     setPicking(true);
     try {
       const picked = await chooseDirectory(cwd ?? undefined);
-      if (
-        picked &&
-        mounted.current &&
-        activeRef.current &&
-        currentPair.current === selection
-      ) {
-        setDraftError(null);
-        failedPairRef.current = null;
-        setFolder(picked);
-        requestPreparation(picked === cwd && Boolean(work.error));
-        return true;
-      }
-      return false;
+      if (!picked || !isCurrent()) return false;
+      setDraftError(null);
+      failedPairRef.current = null;
+      setFolder(picked);
+      requestPreparation(picked === cwd && Boolean(work.error));
+      return true;
     } catch {
-      if (
-        mounted.current &&
-        activeRef.current &&
-        currentPair.current === selection
-      )
+      if (isCurrent())
         setDraftError({ message: STRINGS.repair.directoryFailed });
       return false;
     } finally {
+      if (owner.owns(token)) owner.retire();
       setPicking(false);
     }
   };

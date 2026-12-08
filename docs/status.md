@@ -855,6 +855,8 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 2026-11-11修复已随92e052a67安装。普通草稿保存、导航、冷开及保存失败的既有正式分项保留；审查另复现合法音频/文档草稿被备份恢复预览拒绝，非普通重启丢稿。本批恢复与正常读取共用格式解析，严格未知字段及发送前重新核对保持；生产序列化和prompt builder回归、关联25文件466项通过；真实WebKit/Chrome受控恢复预览与取消各83项检查包含此路径，未写生产库。正式备份恢复、真实外部附件重核及其他原条件仍待验证。[本批范围](evidence/2026-11-11-reviewed-reliability/README.md)；[原进度与历史证据](maintenance/2026-11-11-task-current-source/previous-progress.json)。
 
+2026-12-09 受控回归复现新对话离开再回来时，前一工作文件夹选择器的迟到回执覆盖原位置。选择器已沿发起时的草稿归属核对。原目录和文字在回归中保持，未打开 Agent 对话。正式应用待复验。[选择器测试](../src/components/EmptyState.selection.test.tsx)
+
 <!-- /task-current -->
 
 <!-- task-current: H02 -->

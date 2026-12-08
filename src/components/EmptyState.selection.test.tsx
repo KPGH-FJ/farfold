@@ -238,6 +238,29 @@ it("ignores a folder picker result after leaving the new-conversation page", asy
   expect(h.open).not.toHaveBeenCalled();
 });
 
+it("leaving and returning does not let a prior directory chooser change the draft", async () => {
+  let finish!: (path: string) => void;
+  h.chooseDirectory.mockImplementation(
+    () =>
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  (folderButton().props.onClick as Function)();
+  props.active = false;
+  composer();
+  props.active = true;
+  composer();
+
+  finish("/late-folder");
+  await Promise.resolve();
+  composer();
+
+  expect(newConversationChoice.cwd).toBe("/work");
+  expect(composerDrafts.read("new").text).toBe("Keep my draft");
+  expect(h.open).not.toHaveBeenCalled();
+});
+
 it.each(["saved-source-auth", "saved-source-read", "current-source-auth"])(
   "checks the current draft source independently from the selectable saved source (%s)",
   async (reason) => {
