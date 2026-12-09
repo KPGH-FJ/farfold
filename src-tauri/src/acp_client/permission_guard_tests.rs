@@ -52,7 +52,7 @@ options = [
  {'id':'model','name':'Model','category':'model','type':'select','currentValue':'Atria-Dawn','options':[{'value':'Atria-Dawn','name':'Atria-Dawn'}]},
  {'id':'mode','name':'Mode','category':'mode','type':'select','currentValue':'agent',
   'options':[{'value':v,'name':v} for v in ['read-only','agent','agent-full-access']]}]
-for line in sys.stdin:
+for line in sys.stdin.buffer:
  m=json.loads(line); p=m.get('params',{}); method=m['method']
  if 'id' not in m: continue
  with trace.open('a') as f: f.write(method+'\n')
@@ -196,7 +196,12 @@ async fn only_a_new_selected_codex_draft_gets_the_confirmed_placeholder() {
             })
             .unwrap();
         let outcome = receive.await.unwrap().unwrap().accept();
-        assert_eq!(outcome.is_ok(), succeeds, "{scenario}");
+        assert_eq!(
+            outcome.is_ok(),
+            succeeds,
+            "{scenario}: {:?}",
+            outcome.as_ref().err()
+        );
         if let Err(error) = outcome {
             let expected = match scenario {
                 "cross-directory-history" | "cross-directory-dismissed" => "已有历史记录",
