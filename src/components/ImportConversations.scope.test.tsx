@@ -175,7 +175,7 @@ async function idle() {
   );
 }
 function knownReadIsOffered() {
-  return render().some((node) => node.type === KnownHistoryImport);
+  return render().some((node) => node.props.canReadOfficial === true);
 }
 function readKnown(cwd: string, id = "typed-id") {
   const entry = render().find((node) => node.type === KnownHistoryImport);
@@ -368,9 +368,9 @@ it("leaves the first lookup in the Agent default range and keeps pagination acce
   (query.props.onChange as (event: unknown) => void)({
     target: { value: "not-on-this-page" },
   });
-  expect(render().some((node) => node.props.children === S.noMatches)).toBe(
-    true,
-  );
+  expect(
+    render().some((node) => node.props.children === S.noMatchesInPages),
+  ).toBe(true);
   click(S.more);
   await idle();
   expect(h.discover).toHaveBeenLastCalledWith("a", "old-page-2", null);
@@ -1401,16 +1401,11 @@ it("filters Agent names without changing the selected Agent or starting a lookup
   (search().props.onChange as (event: unknown) => void)({
     target: { value: "Agent B" },
   });
-  expect(
-    render().some(
-      (node) => node.type === "strong" && node.props.children === "Agent A",
-    ),
-  ).toBe(false);
-  expect(
-    render().some(
-      (node) => node.type === "strong" && node.props.children === "Agent B",
-    ),
-  ).toBe(true);
+  expect(agentChoice("a")).toBeUndefined();
+  expect(agentChoice("b")?.props["aria-pressed"]).toBe(false);
+  expect(button(S.search)?.props.disabled).toBe(true);
+  (button(S.search)!.props.onClick as () => void)();
+  await idle();
   expect(h.discover).not.toHaveBeenCalled();
   (search().props.onChange as (event: unknown) => void)({
     target: { value: "no-such-agent" },
@@ -1418,6 +1413,7 @@ it("filters Agent names without changing the selected Agent or starting a lookup
   expect(render().some((node) => node.props.children === R.noAgents)).toBe(
     true,
   );
+  expect(button(S.search)?.props.disabled).toBe(true);
   click(R.clearSearch);
   click(S.search);
   await idle();

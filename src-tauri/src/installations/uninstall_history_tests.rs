@@ -305,6 +305,10 @@ fn assert_whole_history_retry(failing_key: &str) {
     connection.execute_batch(&format!("CREATE TRIGGER removal_failure BEFORE UPDATE ON settings WHEN NEW.key = '{failing_key}' BEGIN SELECT RAISE(ABORT, 'fixture'); END;")).unwrap();
     assert!(remove_installed(&f.store, &f.data, &f.old.id, &f.old_item.id).is_err());
     assert!(!f.old_root.exists());
+    // End the simulated storage failure before reopening the supported schema.
+    connection
+        .execute_batch("DROP TRIGGER removal_failure;")
+        .unwrap();
     let cold = f.cold_store();
     assert!(
         read(&cold)
@@ -323,9 +327,6 @@ fn assert_whole_history_retry(failing_key: &str) {
         assert!(previous["command"].is_null() && previous["args"].is_null());
     }
     f.assert_current_kept(&cold);
-    connection
-        .execute_batch("DROP TRIGGER removal_failure;")
-        .unwrap();
     remove_installed(&cold, &f.data, &f.old.id, &f.old_item.id).unwrap();
     let final_store = f.cold_store();
     assert!(

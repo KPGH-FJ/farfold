@@ -66,7 +66,11 @@ export function configChangeBusyReason(
   if (thread.stopUnconfirmed) return "stopUnconfirmed";
   if (thread.connectionLost) return "connectionLost";
   if (thread.connectionOutcomeUnknown) return "connectionOutcomeUnknown";
-  if (thread.uncertainPrompt) return "uncertainPrompt";
+  if (
+    thread.uncertainPrompt ||
+    (thread.historicalOutcomeUnknown && thread.queued.length > 0)
+  )
+    return "uncertainPrompt";
   if (thread.openError) return "openError";
   if (thread.sourceError) return "sourceError";
   if (thread.unrecoverable) return "unrecoverable";

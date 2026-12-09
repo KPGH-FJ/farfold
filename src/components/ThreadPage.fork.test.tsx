@@ -4,6 +4,8 @@ import type { ThreadState } from "../runtime/session_types";
 import type { SessionForkControl } from "../runtime/session_fork_control";
 const h = vi.hoisted(() => ({
   cursor: 0,
+  globalRevision: 0,
+  localRevision: 0,
   slots: [] as { value: unknown }[],
   thread: null as ThreadState | null,
   control: null as SessionForkControl | null,
@@ -33,8 +35,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("../runtime/sessions", () => ({
   useThread: () => h.thread,
-  useThreadsSnapshot: () => ({ index: [], version: 0 }),
-  threads: { needsAttention: () => false },
+  useThreadsSnapshot: () => ({ index: [], version: h.globalRevision }),
+  threads: {
+    needsAttention: () => false,
+    threadVersion: (key: string) =>
+      key === h.thread?.key ? h.localRevision : -1,
+  },
   hasActiveWork: () => false,
   basename: (value: string) => value,
 }));
@@ -74,6 +80,7 @@ import { ThreadView } from "./ThreadView";
 import { SessionForkDialog } from "./SessionForkDialog";
 import { SESSION_FORK_STRINGS as S } from "../runtime/session_fork_strings";
 import { LIBRARY } from "../runtime/library_strings";
+import { ConversationFind } from "./ConversationFind";
 type Element = { type: unknown; props: Record<string, unknown> };
 let active: boolean;
 const opened = vi.fn();
@@ -122,6 +129,8 @@ function openReview() {
 }
 beforeEach(() => {
   h.slots = [];
+  h.globalRevision = 0;
+  h.localRevision = 0;
   active = true;
   opened.mockReset();
   h.thread = {
@@ -144,6 +153,22 @@ beforeEach(() => {
     isCurrent: () => true,
     start: vi.fn(),
   };
+});
+
+it("refreshes in-conversation find on this conversation's revision when another conversation also changes", () => {
+  const trigger = nodes(render()).find(
+    (node) =>
+      node.type === "button" && node.props["aria-label"] === LIBRARY.find,
+  )!;
+  (trigger.props.onClick as () => void)();
+  const revision = () =>
+    nodes(render()).find((node) => node.type === ConversationFind)!.props
+      .revision;
+  expect(revision()).toBe(0);
+  h.globalRevision++;
+  expect(revision()).toBe(0);
+  h.localRevision++;
+  expect(revision()).toBe(1);
 });
 
 it("has no copy entry without the current official capability descriptor", () => {
