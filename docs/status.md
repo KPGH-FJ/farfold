@@ -1231,6 +1231,8 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 [C12 逐家验收表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json) · [本批断线与待发](evidence/2026-11-19-cycle12-disconnect-pair-queue/README.md) · [后台停止和冷回读](evidence/2026-11-19-cycle12-official-background-stop/README.md)
 
+**H05 重复导出。** 原诊断 ZIP 移出后，在有效预览内重试会恢复同一已审阅内容。原位置已有其他文件时会要求重新准备预览，并保留替换件。本机临时目录读取 ZIP 原说明及比对同大小替换件，正式应用待复验。[诊断测试](../src-tauri/src/diagnostics.rs)
+
 ## 历史、原件与维护
 
 本次移出的历史进展与旧基线表已逐字保存在[2026-11-09对齐归档](archive/2026-11-09-progress-alignment/INDEX.md)。上次整理前155510字节状态原件及5082字节计划原件逐字保存在[2026-10-30对齐归档](archive/2026-10-30-progress-alignment/INDEX.md)，摘要与保护核对见[当次回执](evidence/2026-10-30-progress-alignment/verification.json)。累计日志、各次安装、原失败和超窗完整保留，快照无调度权；旧相对链接按原位置解析。
