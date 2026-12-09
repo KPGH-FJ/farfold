@@ -175,7 +175,7 @@ async function idle() {
   );
 }
 function knownReadIsOffered() {
-  return render().some((node) => node.type === KnownHistoryImport);
+  return render().some((node) => node.props.canReadOfficial === true);
 }
 function readKnown(cwd: string, id = "typed-id") {
   const entry = render().find((node) => node.type === KnownHistoryImport);
@@ -368,9 +368,9 @@ it("leaves the first lookup in the Agent default range and keeps pagination acce
   (query.props.onChange as (event: unknown) => void)({
     target: { value: "not-on-this-page" },
   });
-  expect(render().some((node) => node.props.children === S.noMatches)).toBe(
-    true,
-  );
+  expect(
+    render().some((node) => node.props.children === S.noMatchesInPages),
+  ).toBe(true);
   click(S.more);
   await idle();
   expect(h.discover).toHaveBeenLastCalledWith("a", "old-page-2", null);

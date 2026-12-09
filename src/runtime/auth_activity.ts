@@ -62,6 +62,15 @@ export interface AuthActivitySnapshot {
   /** The user chose to end this terminal and check, retained across close retries. */
   finishRequested: boolean;
 }
+export function isProtocolLogin(job: AuthActivitySnapshot | null) {
+  return (
+    job?.operation.kind === "authentication" &&
+    (job.operation.intent ?? "login") === "login" &&
+    !job.terminal &&
+    !job.terminalOutcome
+  );
+}
+
 export const authActive = (value: AuthActivitySnapshot | null) =>
   !!value && !["completed", "cancelled", "failed"].includes(value.phase);
 
