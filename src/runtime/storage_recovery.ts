@@ -6,6 +6,7 @@ export type StorageIssueKind =
   | "readOnly"
   | "full"
   | "corrupt"
+  | "unsupported"
   | "permission"
   | "missing"
   | "busy"
@@ -53,7 +54,7 @@ export function storageFailureMessage(
   const raw = error instanceof Error ? error.message : error;
   if (typeof raw !== "string") return fallback;
   const match =
-    /^FARFOLD_STORAGE:(readOnly|full|corrupt|permission|missing|busy):/.exec(
+    /^FARFOLD_STORAGE:(readOnly|full|corrupt|unsupported|permission|missing|busy):/.exec(
       raw,
     );
   return match ? storageIssueMessage(match[1] as StorageIssueKind) : fallback;

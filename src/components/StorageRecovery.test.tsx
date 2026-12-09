@@ -102,6 +102,24 @@ it("keeps editable children absent until the backend confirms readiness", async 
     "storage_recovery_retry",
   ]);
 });
+it("offers recovery when startup reports an incompatible storage format", async () => {
+  h.invoke.mockResolvedValue({
+    ready: false,
+    issue: { kind: "unsupported" },
+    dataDirectory: "/fixture",
+  });
+  renderStartup();
+  h.effects[0]();
+  await tick();
+  const blocked = renderStartup();
+  expect(isValidElement(blocked) && blocked.type).toBe(StorageRecovery);
+  expect(
+    isValidElement<{ message: string }>(blocked) && blocked.props.message,
+  ).toBe("这份资料与当前版本不兼容。请先保存恢复副本。");
+  expect(h.invoke.mock.calls.map(([command]) => command)).toEqual([
+    "storage_recovery_status",
+  ]);
+});
 it("does not mount an editable app after a lost startup receipt", async () => {
   h.invoke.mockRejectedValue(new Error("lost receipt"));
   renderStartup();
