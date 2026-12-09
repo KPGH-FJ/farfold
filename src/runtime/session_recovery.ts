@@ -283,6 +283,7 @@ export function recoveryOpenOwnership(
   const key = conversationKey(input.agentId, input.cwd, input.nativeSessionId);
   return {
     ...((input.preserveWorkLocation ||
+      previous?.connectionId ||
       previous?.resumed ||
       previous?.historyUnavailable ||
       hasSavedRecoveryWork(key)) && { expectedSessionKey: key }),
