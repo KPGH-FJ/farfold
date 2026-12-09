@@ -217,8 +217,26 @@ export function FileDeliveryControls({
     }
     const value = file;
     return run(S.readPending, async (token) => {
-      const next = await fileDelivery.readText(value);
-      if (!current(token)) return;
+      const next = await fileDelivery
+        .readText(value)
+        .catch((error: unknown) => {
+          // Decoding happens only after the complete file and version are verified.
+          if (
+            error === S.unsupportedText ||
+            (error &&
+              typeof error === "object" &&
+              "code" in error &&
+              error.code === "unsupportedInlineText")
+          ) {
+            if (current(token)) {
+              setPreview(null);
+              setError(S.unsupportedText);
+            }
+            return null;
+          }
+          throw error;
+        });
+      if (!next || !current(token)) return;
       // A read receipt must describe the exact version that the user confirmed.
       if (
         next.file.version !== value.version ||

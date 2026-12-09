@@ -340,6 +340,27 @@ it("a file-change error clears old authority and preview while retaining the ori
   expect(button(S.snapshot)).toBeDefined();
 });
 
+it.each([S.unsupportedText, { code: "unsupportedInlineText" }])(
+  "keeps the verified original available to copy on %j",
+  async (failure) => {
+    await checkFile();
+    h.readText.mockRejectedValueOnce(failure);
+    click(S.current);
+    await vi.waitFor(() => expect(text()).toContain(S.unsupportedText));
+    expect(button(S.open)).toBeDefined();
+    expect(button(S.reveal)).toBeDefined();
+    h.save.mockResolvedValueOnce("/another/result.md");
+    click(T.save);
+    await vi.waitFor(() =>
+      expect(h.copy).toHaveBeenCalledExactlyOnceWith(
+        verified,
+        "/another/result.md",
+      ),
+    );
+    expect(card.newText).toBe("AGENT FRAGMENT");
+  },
+);
+
 it("shows disk text independently and refuses a mismatched read receipt", async () => {
   await checkFile();
   h.readText.mockResolvedValue({ file: verified, text: "CURRENT FILE" });
