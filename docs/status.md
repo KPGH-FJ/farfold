@@ -284,6 +284,8 @@ Kilo 7.8.1 受控同进程用全量 `/config/providers` 读出合成自定义服
 
 ### ARCH-08
 
+2026-12-09 从 Agent 的准备页保存登录密钥后，返回已经打开过的 API 配置页可见新项目。离线浏览器样本中，保存前列表为空，保存一项后返回显示一项。另已核对保留未保存表单、搜索和列表读取失败后的重试。凭据存储使用受控替身，正式应用与实际登录待验证。 [列表刷新](../src/components/CredentialSettings.tsx) · [受控回归](../src/components/CredentialSettings.lifecycle.test.tsx)
+
 2026-11-22 从 Amp 官方 CLI 登录说明返回，正式版在 Farfold 窗口最小化并恢复后自动重新检查连接。未点手动检查、未发送，原草稿与目录保持。晚到的注册结果只可更新发起时的接入方式，已有受控测试。新登录、账号身份与其他浏览器返回方式仍待相应实测。 [正式返回复查](evidence/2026-11-22-cycle12-official-return/README.md#官方说明返回)
 
 2026-11-22 Claude 0.107.0 从同一独立草稿分别启动官方 Claude Subscription 与 Anthropic Console，实际等待后分别取消。原草稿、目录、MiMo Haiku 和发送入口恢复，零模型请求。两种实际登录成功、账号身份与权益仍待。本批用户确认两种登录暂时都不方便，独立继续其他路径。 [两条正式取消](evidence/2026-11-22-cycle12-official-return/README.md#claude-官方终端取消)

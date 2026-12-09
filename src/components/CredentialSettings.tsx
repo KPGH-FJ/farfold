@@ -12,6 +12,7 @@ import {
 import type { AgentCardModel } from "../runtime/agents";
 import {
   ApiRequestScope,
+  subscribeCredentialChanges,
   deleteCredential,
   fetchApiModels,
   getServiceCapabilities,
@@ -877,8 +878,10 @@ export function CredentialSettings({
       });
   };
   useEffect(() => {
+    const unsubscribe = subscribeCredentialChanges(load);
     load();
     return () => {
+      unsubscribe();
       lifetime.current += 1;
     };
   }, []);

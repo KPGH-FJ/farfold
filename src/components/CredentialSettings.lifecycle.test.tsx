@@ -85,7 +85,10 @@ import { API_EDITOR_STRINGS as E } from "../runtime/api_editor_strings";
 import { ACCOUNT_GUIDE_STRINGS as G } from "../runtime/account_guide_strings";
 import { ACCESS_STRINGS as A } from "../runtime/access_strings";
 import type { ApiResult, Credential } from "../runtime/credentials";
-import { getServiceCapabilities } from "../runtime/credentials";
+import {
+  getServiceCapabilities,
+  listCredentials,
+} from "../runtime/credentials";
 
 const S = STRINGS.credentials;
 type Element = ReactElement<Record<string, unknown>>;
@@ -443,6 +446,7 @@ beforeEach(() => {
     .mockImplementation(async (command) =>
       command === "session_index_list" ? [] : true,
     );
+  vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("document", {
     activeElement: null,
     querySelectorAll: () => [],
@@ -1270,6 +1274,55 @@ it("keeps the next model test cancellable after a click on an already-settled ch
   expect(h.test).toHaveBeenCalledTimes(2);
   expect(button(panelView(), S.cancelling)).toBeUndefined();
   expect(button(panelView(), S.cancelTest)?.props.disabled).toBe(false);
+});
+
+it("reads an added login key while the library is hidden and preserves its open service draft", async () => {
+  await loadSearchItems();
+  input(searchInput(rootView()), "GammaModel");
+  click(button(rootView(), S.add));
+  input(labelInput(editorView()), "Unsent service");
+  rootView(false);
+  h.items = [...h.items, loginKey];
+  window.dispatchEvent(new Event("credentials-changed"));
+  await settle();
+
+  expect(labelInput(editorView()).props.value).toBe("Unsent service");
+  expect(searchInput(rootView()).props.value).toBe("GammaModel");
+  expect(records(rootView())).toHaveLength(1);
+  input(searchInput(rootView()), "");
+  expect(records(rootView()).map((node) => node.key)).toContain(loginKey.id);
+  expect(h.save).not.toHaveBeenCalled();
+  expect(h.test).not.toHaveBeenCalled();
+});
+
+it("recovers a failed credential refresh and ignores its older late inventory", async () => {
+  await loadSearchItems();
+  let older!: (items: Credential[]) => void;
+  const read = vi.mocked(listCredentials);
+  read.mockImplementationOnce(
+    () => new Promise((resolve) => (older = resolve)),
+  );
+  window.dispatchEvent(new Event("credentials-changed"));
+  read.mockRejectedValueOnce(new Error("fixture read failed"));
+  window.dispatchEvent(new Event("credentials-changed"));
+  await settle();
+  expect(button(rootView(), S.retry)).toBeDefined();
+  h.items = [{ ...saved, label: "Current inventory" }];
+  click(button(rootView(), S.retry));
+  await settle();
+  older([{ ...saved, label: "Old inventory" }]);
+  await settle();
+  expect(records(rootView())).toHaveLength(1);
+  expect(
+    rootView().some((node) => node.props.children === "Current inventory"),
+  ).toBe(true);
+  expect(
+    rootView().some((node) => node.props.children === "Old inventory"),
+  ).toBe(false);
+  const beforeUnmount = read.mock.calls.length;
+  unmount("root");
+  window.dispatchEvent(new Event("credentials-changed"));
+  expect(read).toHaveBeenCalledTimes(beforeUnmount);
 });
 
 it("opens the API account subpage and returns to the exact unsaved form without saving or sending its key", async () => {
