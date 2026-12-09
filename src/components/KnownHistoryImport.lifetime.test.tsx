@@ -65,6 +65,9 @@ it("keeps the read focus anchor while busy without allowing another action", asy
       retire: vi.fn(),
     } as any,
     busy: true,
+    idDraft: { value: "" },
+    canReadOfficial: true,
+    findSaved: vi.fn(),
     initialCwd: "/owned",
     current: () => true,
     run,
@@ -110,6 +113,9 @@ it.each(["read-after-release", "directory-after-modal"])(
         reset: vi.fn(),
       } as any,
       busy: false,
+      idDraft: { value: "" },
+      canReadOfficial: true,
+      findSaved: vi.fn(),
       initialCwd: "/owned",
       current: () => true,
       run: async (action) => {
@@ -136,5 +142,82 @@ it.each(["read-after-release", "directory-after-modal"])(
     expect(read).not.toHaveBeenCalled();
     if (which === "directory-after-modal")
       expect(release).not.toHaveBeenCalled();
+  },
+);
+
+it.each([false, true])(
+  "looks up a saved ID from the visible control without a folder (official read %s)",
+  (canReadOfficial) => {
+    h.slots = [];
+    h.cleanup = [];
+    const idDraft = { value: "" };
+    const findSaved = vi.fn();
+    const run = vi.fn();
+    const read = vi.fn();
+    const release = vi.fn();
+    const openExisting = vi.fn();
+    const reader = {
+      state: {},
+      preview: null,
+      retire: vi.fn(),
+      reset: vi.fn(),
+    } as any;
+    const render = () => {
+      h.cursor = 0;
+      return nodes(
+        KnownHistoryImport({
+          reader,
+          idDraft,
+          canReadOfficial,
+          findSaved,
+          busy: false,
+          initialCwd: null,
+          current: () => true,
+          run,
+          release,
+          read,
+          openExisting,
+          add: vi.fn(),
+        }),
+      );
+    };
+    const find = () =>
+      render().find(
+        (n) => n.type === "button" && n.props.children === S.savedLookup,
+      );
+    expect(find().props.disabled).toBe(true);
+    render()
+      .find((n) => n.type === "input")
+      .props.onChange({ target: { value: "  owned-id  " } });
+    find().props.onClick();
+    expect(findSaved).toHaveBeenCalledExactlyOnceWith("owned-id");
+    expect(
+      render().some(
+        (n) =>
+          n.props.children ===
+          (canReadOfficial ? S.savedLookupNeedsFolder : S.savedLookupMiss),
+      ),
+    ).toBe(true);
+    expect(idDraft.value).toBe("  owned-id  ");
+    const row = { id: "owned", cwd: "/original", nativeSessionId: "owned-id" };
+    findSaved.mockReturnValueOnce(row);
+    find().props.onClick();
+    expect(
+      render().some(
+        (n) =>
+          Array.isArray(n.props.children) &&
+          n.props.children.includes("/original"),
+      ),
+    ).toBe(true);
+    expect(openExisting).not.toHaveBeenCalled();
+    render()
+      .find((n) => n.type === "button" && n.props.children === S.open)
+      .props.onClick();
+    expect(openExisting).toHaveBeenCalledExactlyOnceWith(
+      row,
+      expect.any(Function),
+    );
+    for (const action of [run, release, read])
+      expect(action).not.toHaveBeenCalled();
   },
 );

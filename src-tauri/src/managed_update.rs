@@ -17,7 +17,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt as _;
 
+use crate::file_copy_jobs::FileCopyJobs;
+use crate::meta_store::MetaStore;
 use crate::update_feed::UpdateRelease;
+use crate::worktrees::Worktrees;
 
 const UPDATE_ENDPOINT: Option<&str> = option_env!("FARFOLD_UPDATE_ENDPOINT");
 const UPDATE_PUBLIC_KEY: Option<&str> = option_env!("FARFOLD_UPDATE_PUBLIC_KEY");
@@ -478,6 +481,17 @@ pub async fn managed_update_check(
     snapshot(&authority)
 }
 
+fn admit_package_install(
+    gate: &UpdateAdmission,
+    copies: &FileCopyJobs,
+    worktrees: &Worktrees,
+    store: Option<&MetaStore>,
+) -> Result<(UpdatePermit, UpdatePermit, UpdatePermit), String> {
+    let copies = copies.seal_maintenance()?;
+    let worktrees = worktrees.seal_maintenance(store)?;
+    Ok((gate.update()?, copies, worktrees))
+}
+
 #[tauri::command]
 pub async fn managed_update_install(
     app: AppHandle,
@@ -488,11 +502,13 @@ pub async fn managed_update_install(
         InstallAction::Install(expected, guard) => (expected, guard),
         InstallAction::Restart => return crate::draft_exit::request_restart_after_save(&app),
     };
-    let store = app.try_state::<crate::meta_store::MetaStore>();
-    let _worktrees = app
-        .state::<crate::worktrees::Worktrees>()
-        .seal_maintenance(store.as_deref())?;
-    let permit = admission().update()?;
+    let store = app.try_state::<MetaStore>();
+    let (permit, copies, worktrees) = admit_package_install(
+        admission(),
+        &app.state::<FileCopyJobs>(),
+        &app.state::<Worktrees>(),
+        store.as_deref(),
+    )?;
 
     let updater = app
         .updater()
@@ -515,6 +531,9 @@ pub async fn managed_update_install(
     // Keep admission closed even when the renderer's last save fails. The
     // application bundle has changed; only saved-input recovery may proceed.
     guard.installed(permit)?;
+    // Exit takes its own file and worktree permits. The installed update's
+    // global permit still rejects new work after these checks are released.
+    drop((copies, worktrees));
     crate::draft_exit::request_restart_after_save(&app)
 }
 
@@ -619,6 +638,48 @@ mod tests {
         }
         assert!(!authority.is_installing());
         assert!(gate.activity().is_ok());
+    }
+
+    #[test]
+    fn package_install_preserves_an_existing_file_or_archive_reservation() {
+        use crate::file_archive::tests::sample;
+
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("original.txt");
+        std::fs::write(&source, b"original bytes").unwrap();
+        let file = crate::file_delivery::inspect(folder.path(), &source).unwrap();
+        let destination = folder.path().join("saved.txt");
+        let copies = FileCopyJobs::default();
+        let worktrees = Worktrees::default();
+        let gate = UpdateAdmission::default();
+        let pending = copies
+            .prepare(file.clone(), destination.to_str().unwrap().into())
+            .unwrap();
+        assert!(gate.update().is_ok());
+        assert!(admit_package_install(&gate, &copies, &worktrees, None).is_err());
+        assert!(!destination.exists());
+        assert!(copies.cancel(&pending.operation_id).is_ok());
+
+        let archive = folder.path().join("conversation.zip");
+        let input = sample(archive.to_str().unwrap().to_owned());
+        let key = input.key();
+        copies.archive_prepare(input).unwrap();
+        assert!(admit_package_install(&gate, &copies, &worktrees, None).is_err());
+        assert!(!archive.exists());
+        assert!(copies.archive_cancel(&key).is_ok());
+        let (update, copy_check, worktree_check) =
+            admit_package_install(&gate, &copies, &worktrees, None).unwrap();
+        assert!(
+            copies
+                .prepare(file, destination.to_str().unwrap().into())
+                .is_err()
+        );
+        drop((copy_check, worktree_check));
+        assert!(copies.seal_exit().is_ok());
+        assert!(gate.activity().is_err());
+        drop(update);
+        assert!(gate.activity().is_ok());
+        assert_eq!(std::fs::read(source).unwrap(), b"original bytes");
     }
 
     fn candidate(token: char) -> ManagedUpdateCandidate {
