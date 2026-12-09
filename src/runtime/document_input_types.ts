@@ -16,7 +16,7 @@ import {
 import {
   checkedXlsxInputScope,
   checkedXlsxInputWarnings,
-} from "./xlsx_input_validation";
+} from "./xlsx_input_metadata";
 import {
   PDF_INPUT_LIMITS,
   type PdfInputFailure,

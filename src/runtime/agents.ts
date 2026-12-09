@@ -175,18 +175,39 @@ export interface InstallProgress {
   bytes: number | null;
   total: number | null;
 }
+async function runProgramCommand<T>(
+  command: string,
+  args: Record<string, unknown>,
+  initialStage: "prepare" | "check",
+  onProgress: (progress: InstallProgress) => void,
+): Promise<T> {
+  const progress = new Channel<InstallProgress>();
+  progress.onmessage = onProgress;
+  onProgress({ stage: initialStage, bytes: null, total: null });
+  try {
+    const result = await invoke<T>(command, { ...args, progress });
+    onProgress({ stage: "ready", bytes: null, total: null });
+    return result;
+  } finally {
+    // The invocation has settled. A delayed message still belongs to its own attempt.
+    progress.onmessage = () => {};
+  }
+}
+
 export function agentInstall(
   agentId: string,
   onProgress: (p: InstallProgress) => void,
   installationInput?: InstallationInput,
 ): Promise<AgentRow> {
-  const progress = new Channel<InstallProgress>();
-  progress.onmessage = onProgress;
-  return invoke("agent_install", {
-    agentId,
-    progress,
-    ...(installationInput ? { installationInput } : {}),
-  });
+  return runProgramCommand(
+    "agent_install",
+    {
+      agentId,
+      ...(installationInput ? { installationInput } : {}),
+    },
+    "prepare",
+    onProgress,
+  );
 }
 
 export async function agentConnect(
@@ -1094,13 +1115,15 @@ export function useAgents(): AgentsState {
   ) => {
     setBusyFor(id, "install");
     setErrorFor(id, null);
-    setInstallProgress((prev) => ({
-      ...prev,
-      [id]: { stage: "check", bytes: null, total: null },
-    }));
     const finish = beginProgramAuthenticationChange(id);
     try {
-      await invoke(command, { agentId: id, ...args });
+      await runProgramCommand(
+        command,
+        { agentId: id, ...args },
+        "check",
+        (event) =>
+          setInstallProgress((previous) => ({ ...previous, [id]: event })),
+      );
       acceptProgram(id);
       return true;
     } catch (reason) {
