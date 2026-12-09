@@ -50,6 +50,7 @@ import {
 import { TEXT_BLOCK_STRINGS as T } from "../runtime/text_block_strings";
 import {
   restoredTextBlock,
+  sameFile,
   sameReadingFile,
 } from "../runtime/preview_reading_position";
 import { FileCopyJobsStatus } from "./FileCopyJobsStatus";
@@ -105,6 +106,7 @@ export interface OpenedFileViewProps {
   path: string;
   /** Verified target supplied by the delivery card's large-file handoff. */
   expectedFile?: VerifiedFile;
+  selectedFile?: VerifiedFile;
   workingDirectory: string;
   active: boolean;
   /** Changes for an explicit new selection, including the same path in another task. */
@@ -180,19 +182,6 @@ function officeReadBusy(
       (isWorkbook(file) && status.state === "loading"))
   );
 }
-function sameFile(left: VerifiedFile, right: VerifiedFile) {
-  return (
-    [
-      "root",
-      "path",
-      "resolvedPath",
-      "name",
-      "size",
-      "sha256",
-      "version",
-    ] as const
-  ).every((key) => left[key] === right[key]);
-}
 
 function openFailureNotice(error: unknown): string {
   // Only the fixed read-check notices are safe to show. Never expose a raw
@@ -205,6 +194,7 @@ function openFailureNotice(error: unknown): string {
   return message === D.checkWaitExpired ||
     message === D.checkBusy ||
     message === D.unsupportedText ||
+    message === S.selectedChanged ||
     message === S.revisionNotices.redirected
     ? message
     : S.failed;
@@ -232,6 +222,7 @@ export function OpenedFileView({
   threadKey,
   path,
   expectedFile,
+  selectedFile,
   workingDirectory,
   active,
   selectionKey,
@@ -249,6 +240,8 @@ export function OpenedFileView({
     path,
     expectedFile?.root,
     expectedFile?.resolvedPath,
+    selectedFile?.path,
+    selectedFile?.version,
   ]);
   const currentProps = useRef({ identity, active, onOpenHtml });
   currentProps.current = { identity, active, onOpenHtml };
@@ -490,7 +483,7 @@ export function OpenedFileView({
     );
     try {
       let file = verified;
-      const expected = textReceipt ?? expectedFile;
+      const expected = textReceipt ?? expectedFile ?? selectedFile;
       if (!file && expected) {
         const check = await fileDelivery.checkRevision(expected, "content");
         if (check?.kind !== "verified" || !check.file)
@@ -504,6 +497,13 @@ export function OpenedFileView({
         (file.path !== expected.path || !sameReadingFile(expected, file))
       )
         throw { code: "redirected" };
+      if (
+        selectedFile &&
+        !previous.file &&
+        !textReceipt &&
+        !sameFile(selectedFile, file)
+      )
+        throw new Error(S.selectedChanged);
       if (expectedFile && !supportsTextFilePreview(file.name))
         throw new Error(S.failed);
       inspected = file;
@@ -885,6 +885,7 @@ export function OpenedFileView({
       view.phase !== "failed" ||
       view.file ||
       expectedFile ||
+      selectedFile ||
       operation.current
     )
       return;
@@ -919,7 +920,8 @@ export function OpenedFileView({
     shown.note ??
     (fragmentReadFailed ? S.revisionNotices.refreshFailed : undefined);
   const file = shown.file;
-  const locationActions = shown.phase === "failed" && !file && !expectedFile;
+  const locationActions =
+    shown.phase === "failed" && !file && !expectedFile && !selectedFile;
   const workbookRecovery = shown.workbookRecovery;
   const disabled =
     !active ||
