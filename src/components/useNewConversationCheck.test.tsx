@@ -53,6 +53,7 @@ vi.mock("../runtime/agent_preparation", () => ({
 
 import { useNewConversationCheck } from "./useNewConversationCheck";
 import { ZERO_SEND_STRINGS as S } from "../runtime/conversation_access";
+import { ERROR_STRINGS } from "../runtime/error_strings";
 
 type Props = Parameters<typeof useNewConversationCheck>[0];
 const agent = {
@@ -140,6 +141,10 @@ it("keeps ordinary opening blocked when the official route query fails", async (
   expect(retrying.blocksOrdinary).toBe(true);
   expect(retrying.action).toBeNull();
   expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.invoke).toHaveBeenLastCalledWith("agent_preparation", {
+    agentId: agent.id,
+    refresh: true,
+  });
   expect(await retrying.allowsOrdinary()).toBe(true);
   expect(render().blocksOrdinary).toBe(false);
   expect(h.open).not.toHaveBeenCalled();
@@ -183,6 +188,25 @@ it("leaves a separately selected service outside the official route query", asyn
   expect(currentService.action).toBeNull();
   expect(currentService.notice).toBeNull();
   expect(h.invoke).toHaveBeenCalledTimes(1);
+});
+
+it("does not refresh a replacement program or agent when the old retry becomes obsolete", async () => {
+  h.invoke.mockRejectedValueOnce(new Error("program check failed"));
+  h.invoke.mockResolvedValue(noCheck);
+  expect(await render().allowsOrdinary()).toBe(false);
+  action(render()).onClick();
+  const other = render({ agent: otherAgent });
+  expect(await other.allowsOrdinary()).toBe(true);
+  expect(h.invoke).toHaveBeenLastCalledWith("agent_preparation", {
+    agentId: otherAgent.id,
+    refresh: false,
+  });
+  const original = render();
+  expect(await original.allowsOrdinary()).toBe(true);
+  expect(h.invoke).toHaveBeenLastCalledWith("agent_preparation", {
+    agentId: agent.id,
+    refresh: false,
+  });
 });
 
 it("lets the folder picker remain available before any conversation can open", async () => {
@@ -458,3 +482,34 @@ it("opens a work conversation only after exact model and write verification", as
     openPurpose: "codex-official-work",
   });
 });
+
+it.each([
+  ["AGENT_WORK_DIRECTORY_UNAVAILABLE", ERROR_STRINGS.workDirectoryUnavailable],
+  [new Error("AGENT_OPEN_TIMEOUT"), ERROR_STRINGS.agentOpenTimeout],
+  [
+    "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED",
+    ERROR_STRINGS.agentOpenServiceRuntimeUnverified,
+  ],
+  ["AGENT_OPEN_TIMEOUT: private detail", S.openWorkFailed],
+] as const)(
+  "explains a failed official work opening (%s)",
+  async (reason, message) => {
+    h.invoke.mockResolvedValue(checked);
+    h.open.mockRejectedValueOnce(reason);
+    const finish = vi.fn();
+    const options = { onOpenIntent: () => finish };
+    render(options);
+    await settle();
+    const ready = render(options);
+    expect(ready.workAction).not.toBeNull();
+    (ready.workAction!.props as { onClick: () => void }).onClick();
+    await settle();
+    const failed = render(options);
+    expect(failed.notice).toContain(message);
+    expect(failed.notice).not.toContain("private detail");
+    expect(failed.workAction!.props).toMatchObject({ disabled: false });
+    expect(failed.selectedModel).toBe("saved-model");
+    expect(finish).not.toHaveBeenCalled();
+    expect(h.open).toHaveBeenCalledOnce();
+  },
+);

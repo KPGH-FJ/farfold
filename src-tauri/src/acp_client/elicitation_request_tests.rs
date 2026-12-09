@@ -38,7 +38,7 @@ for line in sys.stdin:
    send({'id':auth['id'],'error':{'code':-32602,'message':'controlled authentication failed'}})
  elif method=='_x.ai/auth/cancel':
   assert p=={'request_seq':auth['params']['_meta']['request_seq']}
-  with Path('grok-cancel-received').open('a') as witness: witness.write('cancel\n')
+  with Path('grok-cancel-received').open('ab') as witness: witness.write(b'cancel\n')
   if Path('grok-cancel-unsupported').exists():
    send({'id':m['id'],'error':{'code':-32601,'message':'Method not found'}})
    continue
