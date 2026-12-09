@@ -369,10 +369,6 @@ export function NewConversationModelDialog({
     options.length === 0 &&
     !existingModelsUnavailable &&
     matches(S.currentModel, S.existingTitle(agent.name));
-  useEffect(() => {
-    if (!query.trim())
-      selectedItem.current?.scrollIntoView({ block: "nearest" });
-  }, [query, loading, readingModels, existingOption, selection]);
   /** W3-1：与 ModelPicker 同一交互——单击或 Enter 即提交，不再有单独确认步。 */
   const flat: { key: string; choice: NewConversationModelChoice }[] = [
     ...visibleOptions.map((model) => ({
@@ -404,8 +400,21 @@ export function NewConversationModelDialog({
     ),
   ];
   const flatIndex = new Map(flat.map((item, index) => [item.key, index]));
-  const [hi, setHi] = useState(0);
-  const hiIndex = Math.min(hi, Math.max(flat.length - 1, 0));
+  const [keyboardKey, setKeyboardKey] = useState<string | null>(null);
+  const keyboardIndex =
+    keyboardKey === null ? undefined : flatIndex.get(keyboardKey);
+  const selectedIndex = flat.findIndex(({ choice }) =>
+    choice.service
+      ? choice.service.id === selection.service?.id &&
+        choice.service.model === selection.service.model &&
+        choice.service.revision === selection.service.revision
+      : !selection.service && choice.modelValue === selection.modelValue,
+  );
+  const hiIndex = keyboardIndex ?? (term ? 0 : Math.max(selectedIndex, 0));
+  useEffect(() => {
+    if (!term && keyboardIndex === undefined)
+      selectedItem.current?.scrollIntoView({ block: "nearest" });
+  }, [term, keyboardIndex, loading, readingModels, existingOption, selection]);
   const groups = useRef<HTMLDivElement>(null);
   const issueFor = (choice: NewConversationModelChoice) =>
     choice.service
@@ -464,7 +473,7 @@ export function NewConversationModelDialog({
         Math.max(hiIndex + (event.key === "ArrowDown" ? 1 : -1), 0),
         flat.length - 1,
       );
-      setHi(next);
+      setKeyboardKey(flat[next]?.key ?? null);
       groups.current
         ?.querySelector(`[data-idx="${next}"]`)
         ?.scrollIntoView({ block: "nearest" });
@@ -493,7 +502,7 @@ export function NewConversationModelDialog({
             disabled={applying}
             onChange={(event) => {
               setQuery(event.target.value);
-              setHi(0);
+              setKeyboardKey(null);
             }}
             onKeyDown={onSearchKey}
           />
