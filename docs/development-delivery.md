@@ -47,6 +47,8 @@ corepack pnpm acceptance:check output/owned-run/receipt.json
 
 产品变更在干净的候选提交上运行 macOS arm64 构建记录命令。它将实际打包的可执行文件摘要、源码提交与源码树写入构建报告；按仓库安装约定替换唯一正式应用，再采集安装摘要。构建报告与安装回执的二进制摘要须一致，源码树须与 GitHub 候选一致。来源未核实的旧试点可以保留其原观察结论。
 
+GitHub Actions 的 [macOS arm64 package verification](../.github/workflows/macos-package.yml) 可以按指定分支运行同一打包命令，检查精确检出的提交、应用标识和本地签名，只保留构建报告。它提供托管 macOS 的打包证据。正式安装、原数据保护与用户操作继续取实际设备回执。
+
 `ui.json` 只包含 `startedAt`、`finishedAt` 和相同字段名的 `observations`，时间取实际读回窗口的 ISO UTC 毫秒值。原始观察私有保存，公开摘要只保留范围与结果。此工具记录 Agent 从界面读回的观察，并校验运行前后的输入身份；独审仍需查原始观察和因果边界。Codex 当前分项示例见[正式版试点](evidence/2026-11-24-development-delivery/README.md)。
 
 ### 何时补验
