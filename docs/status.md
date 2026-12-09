@@ -458,6 +458,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 ### P33
 
+12 月 9 日源码候选在「带入已有对话」新增本机按标识查找。选择 Agent 后可直接定位已加入的原对话并核对原文件夹。重复标识、原文件夹缺失及打开前身份变化会阻止打开。未命中时保留所填标识并提示原文件夹的查找入口。组件回归覆盖未选目录、无匹配、跨 Agent 同标识、重复及再次核对。此候选尚无正式应用实测。 [入口回归](../src/components/ImportConversations.tool-media.test.tsx) · [操作回归](../src/components/KnownHistoryImport.lifetime.test.tsx)
+
 2026-11-20 CodeBuddy 正式原目录 2.184.0，按原 Hy4 / On 同一原对话热重连和冷开，两次均未自动派发。两条待发顺序、原选择及独立草稿保持。冷开只点一次继续，两条依序每条一次并实际完成，原工作未重跑，保留原工具结果未知。 [正式复验](evidence/2026-11-20-cycle12-codebuddy-disconnect-queue/README.md)
 
 2026-11-20 正式 `72e971df5` 从「带入已有对话」指定 Kilo 原样本目录，官方和本机目录一致，准确显示原记录已加入且不能重复加入。独立空目录对照无记录。两次只查列表，未尝试加载原正文或加入。 [正式目录查找](evidence/2026-11-20-cycle12-amp-kilo-entry-followup/README.md#kilo-按工作目录找到已加入的原会话)
@@ -465,6 +467,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 2026-11-20 Mistral Vibe 正式从原对话热重连及正常退出冷开，原设置、两条待发次序和独立草稿均保持。两次 `session/load` 未读完且触发厂商续跑原轮，Farfold 未派发续问，用户继续待发尚未验。该中断样本等待官方安全读取及恢复。 [正式回执](evidence/2026-11-20-cycle12-mistral-queue-recovery/README.md)
 
 2026-11-20 正式 `72e971df5` 从「带入已有对话」按 Cursor 自有样本原文件夹查到准确的已加入对话，官方与本地原目录相符，不能重复加入。另一个自有空目录未找到对话。本次未加载历史正文、未加入、零模型发送。 [正式目录对照](evidence/2026-11-20-cycle12-draft-discovery-followup/README.md)
+
+12 月 9 日源码候选修正历史分页的空结果提示。首批为空或筛选尚未命中、Agent 仍提供下一页时，界面说明已加载范围并保留「加载更多」。没有后续页时才给出最终空结果。组件回归核对用户主动翻页、第二页出现目标、保留关键词以及最后一页的提示。此候选待正式应用验证。 [分页回归](../src/components/ImportConversations.saved-details.test.tsx)
 
 2026-11-20 正式 `87ac54ec2` 另验 GitHub Copilot 已完成的 B 原目录。原 B 准确显示已加入，官方和本地位置一致。默认首页显示 19 条，B 和原成品测试各出现一次，无「加载更多」。两次各一条官方列表请求，零加载正文、加入或发送，原 B 索引及 22 行官方历史保持。原停止 A 未打开、未操作。共用列表的受控翻页检查另有证据，Copilot 实际翻页仍待有效下一页游标。 [官方列表与翻页条件](evidence/2026-11-20-cycle12-copilot-additional-directory-pagination/README.md)
 
@@ -895,11 +899,15 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### P18
 
+12 月 8 日源码候选修正手选文件从检查到打开之间的位置和版本交接。若这段时间目标已更换，内容栏提示重新选择。组件回归核到常规 Markdown、工作簿和 HTML 各自的查看入口，使用替换目标及同路径版本变化反例；原位刷新和大文字按片查看沿原规则。此项安装版实测待补。 [选择器交接](../src/components/ArtifactPane.file-picker.test.tsx) · [文件打开回归](../src/components/OpenedFileView.selection.test.tsx)
+
 2026-11-20 Copilot 沿原 Auto 真实写入并从「本轮产物」打开 45 字节成品。冷开同一原对话后从原回复再次打开，零发送。原件、末尾换行和厂商同工具批准记录均可复核。 [正式回执与文件](evidence/2026-11-20-cycle12-native-entry/README.md#copilot-成品与冷开)
 
 2026-11-18 Claude 以原小米 MiMo 从正式入口单次批准官方 Write，独立目录的两行成品共 71 字节，末尾换行准确。正常退出后冷开同一原对话，点原 Write 工具行直接打开同一文件，字节、摘要和磁盘身份保持。原 Bash 回放直达仍需官方文件位置。[正式复验](evidence/2026-11-18-cycle12-claude-write/README.md)
 
 2026-11-18 Claude B 的原 Bash 记录只有命令和输出，无成品精确位置。沿原 MiMo 只用一次官方 Read 读取同一文件，冷开从 Read 历史步骤直接打开原 31 字节成品，摘要和修改时间保持。Bash 原步骤的直接入口仍需官方成品位置。[正式复验](evidence/2026-11-18-cycle12-claude-pair-stop/README.md#b-通过官方-read-冷开直达同一成品)
+
+2026-12-08 文件与输出入口的源码候选将该轮总数标为文件与输出的合计。仅有命令或日志输出、没有文件位置和文件差异时，内容栏显示「从工作文件夹选择文件…」，沿原目录打开单文件选择器。组件检查覆盖仅有输出、正式文件差异和选择归属；本次没有新增安装版或真实 Agent 回执。 [内容栏回归](../src/components/ArtifactPane.tool-activity.test.tsx)
 
 2026-11-18 Claude B 冷开恢复 Bash 步骤与 stdout 标记。「文件与输出」报告 0 个位置，手动在原目录选择成品后已从 Farfold 预览，原 31 字节摘要一致。直接关联原工具仍待适用的结构化文件位置。[冷开回执](evidence/2026-11-18-cycle12-claude-pair-stop/README.md#b-冷开取回结果)
 

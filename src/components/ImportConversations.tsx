@@ -21,7 +21,10 @@ import {
 } from "../runtime/history_import";
 import { SETTINGS_REDESIGN as R } from "../runtime/settings_redesign_strings";
 import "../settings-library-redesign.css";
-import { IMPORT_STRINGS as S } from "../runtime/import_strings";
+import {
+  historyEmptyMessage,
+  IMPORT_STRINGS as S,
+} from "../runtime/import_strings";
 import { LIBRARY } from "../runtime/library_strings";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { HistoryReadStatus } from "./HistoryReadStatus";
@@ -42,15 +45,16 @@ import {
 import { renderHistoryPreviewBody } from "./HistoryPreviewBody";
 import { KnownHistoryImport } from "./KnownHistoryImport";
 import { KnownHistoryReader } from "../runtime/known_history_import";
+import {
+  findSavedHistory,
+  resolveAddedConversation,
+  type AddedConversation,
+  type ListedConversation,
+} from "../runtime/history_saved_rows";
 import { agentOpenError } from "../runtime/ui_error";
 import { importConversationBatch } from "./ImportConversations.batch";
 
 export { importConversationBatch } from "./ImportConversations.batch";
-
-interface AddedConversation {
-  saved: IndexRow;
-  index: readonly IndexRow[];
-}
 
 interface PreviewInterest {
   agentId: string;
@@ -58,8 +62,6 @@ interface PreviewInterest {
   inquiryCurrent: () => boolean;
   retire: () => void;
 }
-
-type ListedConversation = DiscoveredConversation & { locationConflict?: true };
 
 interface LookupPagination {
   cursor: string | null;
@@ -91,30 +93,6 @@ interface LookupDraft {
   previewId: string | null;
   added: Record<string, AddedConversation>;
   failed: Set<string>;
-}
-
-function resolveAddedConversation(
-  row: ListedConversation,
-  agentId: string,
-  index: readonly IndexRow[],
-  byId: ReadonlyMap<string, IndexRow>,
-  added: Readonly<Record<string, AddedConversation>>,
-) {
-  if (row.locationConflict) return null;
-  const committed = added[row.nativeSessionId];
-  const id = row.alreadyAddedId ?? committed?.saved.id;
-  if (!id) return null;
-  // A save receipt bridges only the snapshot before its first index refresh.
-  // Later snapshots must never resurrect a row removed from the current index.
-  const saved =
-    byId.get(id) ??
-    (committed?.saved.id === id && committed.index === index
-      ? committed.saved
-      : null);
-  return saved?.agentId === agentId &&
-    saved.nativeSessionId === row.nativeSessionId
-    ? saved
-    : null;
 }
 
 export function ImportConversations({
@@ -862,6 +840,13 @@ export function ImportConversations({
     openRef.current &&
     currentLookup(knownRevision, knownContext) &&
     viewScope.current === knownScope;
+  const findSaved = (id: string, expected?: IndexRow) =>
+    findSavedHistory(threads.getSnapshot().index, agentId, id, expected);
+  const draftScope = JSON.stringify([agentId, requestedContext, open]);
+  const knownIdDraft = useRef({ scope: draftScope, value: "" });
+  if (knownIdDraft.current.scope !== draftScope)
+    knownIdDraft.current = { scope: draftScope, value: "" };
+  const canReadOfficial = !choosing && canReadKnown();
   const readKnown = async (
     id: string,
     cwd: string,
@@ -872,11 +857,9 @@ export function ImportConversations({
     if (!selectedAgent || !canReadKnown() || !knownCurrent() || !interested())
       return;
     const index = threads.getSnapshot().index;
-    const [saved, other] = index.filter(
-      (row) => row.agentId === agentId && row.nativeSessionId === id,
-    );
-    if (other) throw new Error(S.savedUnavailable);
+    const saved = findSavedHistory(index, agentId, id);
     if (saved) return saved;
+    if (!cwd) throw new Error(S.knownInvalid);
     const association = historyPreviewAssociationKey(index, agentId, id);
     const authentication = captureProgramAuthentication(agentId);
     await known.read(
@@ -979,6 +962,11 @@ export function ImportConversations({
     });
   };
   const step = listing ? 1 : choosing ? 0 : 2;
+  const emptyMessage = historyEmptyMessage(
+    unsupported,
+    !!query.trim(),
+    !!cursor,
+  );
   return open ? (
     <WorkspaceDialog
       title={S.title}
@@ -1125,12 +1113,17 @@ export function ImportConversations({
             )}
           </div>
         )}
-        {!choosing && !listing && canReadKnown() && (
+        {selectedAgent && !listing && (
           <details className="history-location history-hint">
-            <summary>{S.knownTitle}</summary>
+            <summary>
+              {canReadOfficial ? S.knownTitle : S.savedLookupTitle}
+            </summary>
             <KnownHistoryImport
               key={JSON.stringify([agentId, lookupCwd, requestRevision])}
               reader={known}
+              idDraft={knownIdDraft.current}
+              canReadOfficial={canReadOfficial}
+              findSaved={findSaved}
               busy={busy}
               initialCwd={lookupCwd}
               current={knownCurrent}
@@ -1139,17 +1132,8 @@ export function ImportConversations({
               read={readKnown}
               openExisting={(saved, interested) =>
                 openSaved(
-                  () =>
-                    threads
-                      .getSnapshot()
-                      .index.find(
-                        (row) =>
-                          row.id === saved.id &&
-                          row.agentId === agentId &&
-                          row.nativeSessionId === saved.nativeSessionId &&
-                          row.cwd === saved.cwd,
-                      ),
-                  () => knownCurrent() && canReadKnown() && interested(),
+                  () => findSaved(saved.nativeSessionId ?? "", saved),
+                  () => knownCurrent() && interested(),
                 )
               }
               add={() => known.add(() => threads.refreshIndex())}
@@ -1240,20 +1224,8 @@ export function ImportConversations({
           (outcome === "none" ? (
             <div className="history-empty">
               <ChatCircleTextIcon size={27} />
-              <strong>
-                {unsupported
-                  ? S.unsupportedTitle
-                  : query.trim()
-                    ? S.noMatches
-                    : S.empty}
-              </strong>
-              <p>
-                {unsupported
-                  ? S.unsupported
-                  : query.trim()
-                    ? S.queryHint
-                    : S.emptyHint}
-              </p>
+              <strong>{emptyMessage.title}</strong>
+              <p>{emptyMessage.hint}</p>
               {unsupported && onNew && newConversationAgentId && (
                 <button
                   type="button"
