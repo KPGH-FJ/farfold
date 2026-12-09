@@ -333,7 +333,11 @@ it.each(["draft", "queue", "outcome", "none", "warm-queue"] as const)(
           nativeSessionId: "other-visible-thread",
         });
       await rename(original, renamed);
-      await symlink(renamed, original, "dir");
+      await symlink(
+        renamed,
+        original,
+        process.platform === "win32" ? "junction" : "dir",
+      );
 
       if (savedWork === "none") {
         const thread = await threads.open(historyInput);
