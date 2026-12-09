@@ -164,6 +164,8 @@
 
 **Amp 小米原对话冷开并续答通过，显式 MiMo 等待官方。** 正式 Farfold 搜索重开同一原线程并恢复正文。按用户许可临时选 `Default`，沿用 Amp 保存在原线程的 MiMo，发送一次依赖上文的续问并准确复述标记。同一原线程官方记录核到新增一次助手推理走原小米连接，之后恢复显式 MiMo 和 `Auto`。显式续答等新版组件正确沿用已核原模型，或等可调用的旧线程模型设置接口。[正式复验与原失败](evidence/2026-11-16-cycle12-account-retest/README.md#amp-原对话冷开和续答) · [等待与复验条件](evidence/2026-11-16-cycle12-eight-check/README.md#等待官方的复验条件)
 
+2026-12-09 在服务编辑器分别测试单模型、读取模型列表期间，从准备页为同一服务换了密钥。返回后仍保留未保存的名称，旧密钥的成功提示和候选模型均已撤下。修改别的服务、或表单单独输入密钥时，原结果仍可查看。离线浏览器覆盖这六种情况；正式应用和真实服务未测。[编辑界面](../src/components/CredentialSettings.tsx) · [回归测试](../src/components/CredentialSettings.diagnostic-source.test.tsx)
+
 **接入账号与 API 续查。** OpenCode 选新保存的小米 `Chat Completions` 与 `mimo-v2.6-flash` 实答，并冷开同一原对话读回回复与来源，模型名称显示缺陷已在正式版修正。Autohand 0.9.11 与 Grok Build 1.0.46 分别沿原 `fantail` 与 `grok-4.7 / low` 冷开、读到原正文并准确续答。Claude 使用另存的小米 `Messages` 独立 API 测试成功，普通对话在 0.81.2 无正文，升级 0.107.0 后返回 `auth_required`。两版的合成控制均发现官方适配程序发出占位 Bearer，需确认原生 Claude 的已有设置路径或官方适配程序修复。Gemini CLI 和 Antigravity 按用户要求暂缓。[正式复验与官方限制](evidence/2026-11-15-cycle12-pre-send/README.md)
 
 **Cursor 双前台隔离通过。** 两条 Cursor 2026.11.13 对话沿用 Auto，同时在各自目录执行命令。点停止后 A 的 Shell 和子进程退出，B 继续并正常完成。A 的工具步骤仍显示结果未知，受监视的后台 Shell 仍缺官方精确停止。首次尝试中，Cline 内部错误保留了一个名额，第二条 Cursor 排队超时，未发出且草稿保留。正式退出结束 Cline 的归属进程组后，双前台复测成功。当时需退出整个应用才能回收。[双任务回执](evidence/2026-11-15-cycle12-followup/cursor-foreground-pair-2026-11-16.json)
