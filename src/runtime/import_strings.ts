@@ -1,11 +1,19 @@
 export const IMPORT_STRINGS = {
   title: "带入已有对话",
+  savedLookupTitle: "按标识查找已加入的对话",
+  savedLookup: "查找已加入的对话",
+  savedLookupHint:
+    "输入原对话标识，可在这台电脑上查找这个 Agent 已加入的对话。",
+  savedLookupMiss:
+    "未找到已加入的对话。可在「查找位置」选择原文件夹，再查找这个 Agent 的对话。",
+  savedLookupNeedsFolder:
+    "未找到已加入的对话。请选择原文件夹，再读取这条对话。",
   knownTitle: "按对话标识读取",
   knownHint:
-    "已知 Agent 提供的对话标识时，选择原文件夹并读取。先核对真实内容，再决定是否加入。",
+    "输入 Agent 提供的对话标识。读取尚未加入的对话需要选择原文件夹，核对内容后可决定是否加入。",
   knownId: "对话标识",
-  knownFolder: "原文件夹（必选）",
-  knownFolderMissing: "请选择这条对话原来的文件夹。",
+  knownFolder: "原文件夹",
+  knownFolderMissing: "尚未选择",
   knownRead: "读取这条对话",
   knownAdd: "加入这条对话",
   knownAdded: "这条对话已加入，可以从对话列表打开。",
