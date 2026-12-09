@@ -175,7 +175,7 @@ async function idle() {
   );
 }
 function knownReadIsOffered() {
-  return render().some((node) => node.type === KnownHistoryImport);
+  return render().some((node) => node.props.canReadOfficial === true);
 }
 function readKnown(cwd: string, id = "typed-id") {
   const entry = render().find((node) => node.type === KnownHistoryImport);

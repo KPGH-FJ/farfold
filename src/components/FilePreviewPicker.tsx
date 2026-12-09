@@ -51,11 +51,13 @@ function failureNotice(error: unknown): string {
 /** Explicit single-file selection only; no content, history or reusable grant. */
 export function FilePreviewPicker({
   workingDirectory,
+  outputWithoutFiles = false,
   active,
   isCurrent,
   onOpenFile,
 }: {
   workingDirectory: string;
+  outputWithoutFiles?: boolean;
   active: boolean;
   /** Captured navigation owner; returning to an earlier view cannot revive it. */
   isCurrent: () => boolean;
@@ -146,7 +148,9 @@ export function FilePreviewPicker({
           disabled={!active || phase !== null || !isCurrent()}
           onClick={() => void choose()}
         >
-          {S.open}
+          {outputWithoutFiles && workingDirectory.trim()
+            ? S.openFromWorkFolder
+            : S.open}
         </button>
         {phase && <span role="status">{S[phase]}</span>}
       </div>

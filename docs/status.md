@@ -458,6 +458,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 ### P33
 
+12 月 9 日源码候选在「带入已有对话」新增本机按标识查找。选择 Agent 后可直接定位已加入的原对话并核对原文件夹。重复标识、原文件夹缺失及打开前身份变化会阻止打开。未命中时保留所填标识并提示原文件夹的查找入口。组件回归覆盖未选目录、无匹配、跨 Agent 同标识、重复及再次核对。此候选尚无正式应用实测。 [入口回归](../src/components/ImportConversations.tool-media.test.tsx) · [操作回归](../src/components/KnownHistoryImport.lifetime.test.tsx)
+
 2026-11-20 CodeBuddy 正式原目录 2.184.0，按原 Hy4 / On 同一原对话热重连和冷开，两次均未自动派发。两条待发顺序、原选择及独立草稿保持。冷开只点一次继续，两条依序每条一次并实际完成，原工作未重跑，保留原工具结果未知。 [正式复验](evidence/2026-11-20-cycle12-codebuddy-disconnect-queue/README.md)
 
 2026-11-20 正式 `72e971df5` 从「带入已有对话」指定 Kilo 原样本目录，官方和本机目录一致，准确显示原记录已加入且不能重复加入。独立空目录对照无记录。两次只查列表，未尝试加载原正文或加入。 [正式目录查找](evidence/2026-11-20-cycle12-amp-kilo-entry-followup/README.md#kilo-按工作目录找到已加入的原会话)
@@ -902,6 +904,8 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 2026-11-18 Claude 以原小米 MiMo 从正式入口单次批准官方 Write，独立目录的两行成品共 71 字节，末尾换行准确。正常退出后冷开同一原对话，点原 Write 工具行直接打开同一文件，字节、摘要和磁盘身份保持。原 Bash 回放直达仍需官方文件位置。[正式复验](evidence/2026-11-18-cycle12-claude-write/README.md)
 
 2026-11-18 Claude B 的原 Bash 记录只有命令和输出，无成品精确位置。沿原 MiMo 只用一次官方 Read 读取同一文件，冷开从 Read 历史步骤直接打开原 31 字节成品，摘要和修改时间保持。Bash 原步骤的直接入口仍需官方成品位置。[正式复验](evidence/2026-11-18-cycle12-claude-pair-stop/README.md#b-通过官方-read-冷开直达同一成品)
+
+2026-12-08 文件与输出入口的源码候选将该轮总数标为文件与输出的合计。仅有命令或日志输出、没有文件位置和文件差异时，内容栏显示「从工作文件夹选择文件…」，沿原目录打开单文件选择器。组件检查覆盖仅有输出、正式文件差异和选择归属；本次没有新增安装版或真实 Agent 回执。 [内容栏回归](../src/components/ArtifactPane.tool-activity.test.tsx)
 
 2026-11-18 Claude B 冷开恢复 Bash 步骤与 stdout 标记。「文件与输出」报告 0 个位置，手动在原目录选择成品后已从 Farfold 预览，原 31 字节摘要一致。直接关联原工具仍待适用的结构化文件位置。[冷开回执](evidence/2026-11-18-cycle12-claude-pair-stop/README.md#b-冷开取回结果)
 
