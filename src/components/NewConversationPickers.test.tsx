@@ -187,6 +187,24 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it.each(["Enter", "ArrowDown"])(
+  "does not apply or navigate a draft model for an IME processing %s",
+  async (key) => {
+    const tree = await loaded();
+    const input = tree.find((node) => node.type === "input")!;
+    const event = {
+      key,
+      nativeEvent: { isComposing: false, keyCode: 229 },
+      preventDefault: vi.fn(),
+    };
+    (input.props.onKeyDown as (event: unknown) => void)(event);
+    await Promise.resolve();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(props.onApply).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
+  },
+);
+
 it.each([false, true])(
   "shows the preparation failure instead of reading or accepting an unknown current model (reading: %s)",
   async (readingModels) => {
