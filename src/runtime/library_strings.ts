@@ -13,6 +13,7 @@ export const LIBRARY = {
   groups: "分组",
   settings: "设置",
   attention: "等你回应",
+  reviewDraftApproval: "查看原审批",
   running: "进行中",
   viewOnly: "仅可查看",
   noResult: "未收到结果",
