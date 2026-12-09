@@ -140,11 +140,11 @@ function mount<P>(component: (props: P) => ReactNode, props: P) {
 }
 const call = (node: Element, name: string, event?: unknown) =>
   (node.props[name] as (event?: unknown) => void)(event);
-function keyboard(key: string, composing = false) {
+function keyboard(key: string, composing = false, keyCode = 0) {
   return {
     key,
     isComposing: composing,
-    nativeEvent: { isComposing: composing },
+    nativeEvent: { isComposing: composing, keyCode },
     defaultPrevented: false,
     propagationStopped: false,
     preventDefault() {
@@ -453,14 +453,25 @@ it("blocks both pointer and keyboard selection when the open picker becomes busy
   expect(options(tree)[0].props["aria-disabled"]).toBe(true);
 });
 
-it("leaves composition Enter and Escape to text input without choosing or closing", () => {
-  const view = picker();
-  for (const key of ["Enter", "Escape"]) {
-    call(search(view.render()), "onKeyDown", keyboard(key, true));
-    expect(view.props.onPick).not.toHaveBeenCalled();
-    expect(search(view.render())).toBeDefined();
-  }
-});
+it.each([
+  { composing: true, keyCode: 13 },
+  { composing: false, keyCode: 229 },
+])(
+  "leaves IME confirmation, dismissal and navigation to the search input (%o)",
+  ({ composing, keyCode }) => {
+    const view = picker();
+    const first = search(view.render()).props["aria-activedescendant"];
+    for (const key of ["Enter", "Escape", "ArrowDown", "ArrowUp"]) {
+      const event = keyboard(key, composing, keyCode);
+      call(search(view.render()), "onKeyDown", event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(view.props.onPick).not.toHaveBeenCalled();
+      expect(search(view.render()).props["aria-activedescendant"]).toBe(first);
+    }
+    call(search(view.render()), "onKeyDown", keyboard("Enter", false, 13));
+    expect(view.props.onPick).toHaveBeenCalledExactlyOnceWith("first");
+  },
+);
 
 it("keeps portalled child focus and scrolling inside its owner, then unregisters on close", () => {
   const unregister = vi.fn();

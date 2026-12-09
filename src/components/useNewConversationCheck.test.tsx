@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentCardModel } from "../runtime/agents";
+import { invalidateAuthentication } from "../runtime/authentication";
 
 const h = vi.hoisted(() => ({
   cursor: 0,
@@ -52,6 +53,7 @@ vi.mock("../runtime/agent_preparation", () => ({
 
 import { useNewConversationCheck } from "./useNewConversationCheck";
 import { ZERO_SEND_STRINGS as S } from "../runtime/conversation_access";
+import { ERROR_STRINGS } from "../runtime/error_strings";
 
 type Props = Parameters<typeof useNewConversationCheck>[0];
 const agent = {
@@ -139,6 +141,10 @@ it("keeps ordinary opening blocked when the official route query fails", async (
   expect(retrying.blocksOrdinary).toBe(true);
   expect(retrying.action).toBeNull();
   expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.invoke).toHaveBeenLastCalledWith("agent_preparation", {
+    agentId: agent.id,
+    refresh: true,
+  });
   expect(await retrying.allowsOrdinary()).toBe(true);
   expect(render().blocksOrdinary).toBe(false);
   expect(h.open).not.toHaveBeenCalled();
@@ -182,6 +188,25 @@ it("leaves a separately selected service outside the official route query", asyn
   expect(currentService.action).toBeNull();
   expect(currentService.notice).toBeNull();
   expect(h.invoke).toHaveBeenCalledTimes(1);
+});
+
+it("does not refresh a replacement program or agent when the old retry becomes obsolete", async () => {
+  h.invoke.mockRejectedValueOnce(new Error("program check failed"));
+  h.invoke.mockResolvedValue(noCheck);
+  expect(await render().allowsOrdinary()).toBe(false);
+  action(render()).onClick();
+  const other = render({ agent: otherAgent });
+  expect(await other.allowsOrdinary()).toBe(true);
+  expect(h.invoke).toHaveBeenLastCalledWith("agent_preparation", {
+    agentId: otherAgent.id,
+    refresh: false,
+  });
+  const original = render();
+  expect(await original.allowsOrdinary()).toBe(true);
+  expect(h.invoke).toHaveBeenLastCalledWith("agent_preparation", {
+    agentId: agent.id,
+    refresh: false,
+  });
 });
 
 it("lets the folder picker remain available before any conversation can open", async () => {
@@ -249,6 +274,79 @@ it("accepts just one explicit open, and ignores a result for a retired click own
   );
 });
 
+it.each(["check", "work"] as const)(
+  "retires an old account %s opening even if the matching model receipt wins the next render",
+  async (kind) => {
+    h.invoke.mockResolvedValue(checked);
+    const receipt =
+      kind === "check"
+        ? opened
+        : {
+            key: "work-key",
+            workspaceWriteVerified: true,
+            configCheck: { status: "ready" },
+            configOptions: [
+              { id: "model", currentValue: "saved-model" },
+              { id: "reasoning", currentValue: "high" },
+            ],
+          };
+    const first = deferred<typeof receipt>();
+    h.open.mockReturnValueOnce(first.value).mockResolvedValueOnce(receipt);
+    const { captureCheckedConversationOpen } =
+      await import("./usePreparedComposerOwner");
+    const { composerDrafts } = await import("../runtime/drafts");
+    const moveDraft = vi.fn(() => true);
+    const capture = vi
+      .spyOn(composerDrafts, "capturePreparedMove")
+      .mockReturnValue(moveDraft);
+    try {
+      const navigate = vi.fn((_key, _focus, ready) => ready());
+      const props = {
+        onOpenIntent: () =>
+          captureCheckedConversationOpen({ current: 0 }, () => true, navigate),
+      };
+      const click = (view: ReturnType<typeof render>) => {
+        if (kind === "check") action(view).onClick();
+        else (view.workAction!.props as { onClick: () => void }).onClick();
+      };
+      render(props);
+      await settle();
+      click(render(props));
+      expect(h.open).toHaveBeenCalledOnce();
+      invalidateAuthentication(agent.id);
+      first.resolve(receipt);
+      await settle();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(moveDraft).not.toHaveBeenCalled();
+      // The new account may offer the identical model and effort.
+      click(render(props));
+      await settle();
+      expect(moveDraft).toHaveBeenCalledExactlyOnceWith(receipt.key);
+    } finally {
+      capture.mockRestore();
+    }
+  },
+);
+
+it("protects a displayed open button between an account change and the next render", async () => {
+  h.invoke.mockResolvedValue(checked);
+  h.open.mockResolvedValue(opened);
+  const finish = vi.fn(() => true);
+  const props = { onOpenIntent: () => finish };
+  render(props);
+  await settle();
+  const oldButton = action(render(props));
+  invalidateAuthentication(agent.id);
+  oldButton.onClick();
+  expect(h.open).not.toHaveBeenCalled();
+  const currentButton = action(render(props));
+  invalidateAuthentication(otherAgent.id);
+  currentButton.onClick();
+  await settle();
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(finish).toHaveBeenCalledOnce();
+});
+
 const catalogDraft = {
   key: "catalog",
   identity: "draft",
@@ -263,6 +361,24 @@ const catalogDraft = {
     },
   ],
 };
+
+it("retires the old account model discovery before it can answer further requests", async () => {
+  h.invoke.mockResolvedValue(checked);
+  const pending = deferred<typeof catalogDraft>();
+  h.open.mockReturnValueOnce(pending.value);
+  render({ readModels: true });
+  await settle();
+  render({ readModels: true });
+  const current = h.open.mock.calls[0][0].inquiryCurrent;
+  expect(current()).toBe(true);
+  invalidateAuthentication(otherAgent.id);
+  expect(current()).toBe(true);
+  invalidateAuthentication(agent.id);
+  expect(current()).toBe(false);
+  pending.resolve(catalogDraft);
+  await settle();
+  expect(h.discard).toHaveBeenCalledExactlyOnceWith(catalogDraft.key);
+});
 
 it("discards a catalog read that finishes after the source changes", async () => {
   const oldRead = deferred<typeof catalogDraft>();
@@ -366,3 +482,34 @@ it("opens a work conversation only after exact model and write verification", as
     openPurpose: "codex-official-work",
   });
 });
+
+it.each([
+  ["AGENT_WORK_DIRECTORY_UNAVAILABLE", ERROR_STRINGS.workDirectoryUnavailable],
+  [new Error("AGENT_OPEN_TIMEOUT"), ERROR_STRINGS.agentOpenTimeout],
+  [
+    "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED",
+    ERROR_STRINGS.agentOpenServiceRuntimeUnverified,
+  ],
+  ["AGENT_OPEN_TIMEOUT: private detail", S.openWorkFailed],
+] as const)(
+  "explains a failed official work opening (%s)",
+  async (reason, message) => {
+    h.invoke.mockResolvedValue(checked);
+    h.open.mockRejectedValueOnce(reason);
+    const finish = vi.fn();
+    const options = { onOpenIntent: () => finish };
+    render(options);
+    await settle();
+    const ready = render(options);
+    expect(ready.workAction).not.toBeNull();
+    (ready.workAction!.props as { onClick: () => void }).onClick();
+    await settle();
+    const failed = render(options);
+    expect(failed.notice).toContain(message);
+    expect(failed.notice).not.toContain("private detail");
+    expect(failed.workAction!.props).toMatchObject({ disabled: false });
+    expect(failed.selectedModel).toBe("saved-model");
+    expect(finish).not.toHaveBeenCalled();
+    expect(h.open).toHaveBeenCalledOnce();
+  },
+);
