@@ -188,10 +188,24 @@ export function FileDeliveryControls({
       const destination = await save({
         title: S.snapshotTitle,
         defaultPath: S.snapshotName,
+      }).catch(() => {
+        if (current(token)) setError(S.snapshotDestinationFailed);
+        return null;
       });
       if (!current(token) || !destination) return;
-      const receipt = await fileDelivery.exportText(text, destination);
-      if (current(token)) setResult(S.exported(receipt.destination));
+      // A text export checks its destination without reading the verified source.
+      const receipt = await fileDelivery
+        .exportText(text, destination)
+        .catch((cause: unknown) => {
+          if (current(token))
+            setError(
+              typeof cause === "string" && cause.trim()
+                ? cause
+                : S.snapshotUnconfirmed,
+            );
+          return null;
+        });
+      if (receipt && current(token)) setResult(S.exported(receipt.destination));
     });
 
   const inline = file !== null && file.size <= MAX_INLINE_TEXT_BYTES;
