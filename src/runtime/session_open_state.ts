@@ -63,7 +63,11 @@ export function inheritOpeningWork(
     state.workEnabled = existing.workEnabled;
     state.forkOperation = existing.forkOperation;
   } else restoreQueue?.(state);
-  state.historicalOutcomeRestored = state.historicalOutcomeUnknown;
+  if (state.historicalOutcomeUnknown) {
+    state.historicalOutcomeRestored =
+      existing?.historicalOutcomeRestored ??
+      (state.queued.length ? "parked" : "idle");
+  }
 }
 
 /** Install only the opening baseline on the supplied view. Callers preparing
