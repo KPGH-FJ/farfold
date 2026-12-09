@@ -45,7 +45,10 @@ import {
 } from "./ReportedFilesList";
 import { applyUpdate, freshThreadState } from "../runtime/session_projection";
 import { REPORTED_ARTIFACT_STRINGS as S } from "../runtime/reported_artifact_strings";
-import { isReportedArtifactCurrent } from "../runtime/reported_artifacts";
+import {
+  isReportedArtifactCurrent,
+  reportedArtifactFiles,
+} from "../runtime/reported_artifacts";
 
 type El = ReactElement<Record<string, unknown>>;
 let props: ReportedFilesListProps;
@@ -223,6 +226,33 @@ it("has bounded file pages with exact navigation and no implicit open", () => {
   expect(fileButtons(result.nodes)).toHaveLength(1);
   expect(button(result.nodes, S.previous)).toBeUndefined();
 });
+it.each(["current", "other thread", "removed"] as const)(
+  "restores only the page for a still-current reported file (%s)",
+  (caseName) => {
+    for (let i = 2; i <= 62; i++) report(String(i));
+    const origin = reportedArtifactFiles(props.thread, null)!.at(-1)!;
+    if (caseName === "other thread") {
+      props.thread = freshThreadState("other", "a", "/work", "another");
+      for (let i = 1; i <= 62; i++) report(String(i));
+    } else if (caseName === "removed") {
+      props.thread.items.pop();
+    }
+    props.returnTo = { current: origin };
+    const rows = fileButtons(render().nodes);
+    expect(rows[0].props["aria-label"]).toBe(
+      S.openLabel(
+        caseName === "current"
+          ? "51.md"
+          : caseName === "other thread"
+            ? "1.md"
+            : "one.md",
+      ),
+    );
+    expect(props.returnTo.current).toBeNull();
+    expect(props.onOpenFile).not.toHaveBeenCalled();
+  },
+);
+
 it("resets pagination on scope/working-directory changes, without retaining old file handlers", () => {
   for (let i = 2; i <= 60; i++) report(String(i));
   click(button(render().nodes, S.next));
