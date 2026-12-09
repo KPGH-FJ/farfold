@@ -76,8 +76,8 @@ export function ConversationExportDialog({
       });
       if (!current()) return;
       if (destination) {
-        await fileDelivery.exportText(text, destination);
-        if (current()) setSaved(destination);
+        const receipt = await fileDelivery.exportText(text, destination);
+        if (current()) setSaved(receipt.destination);
       } else {
         setCancelled(true);
       }
