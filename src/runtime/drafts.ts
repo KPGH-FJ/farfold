@@ -9,6 +9,7 @@ import {
   type ApprovedDocumentText,
 } from "./document_input_types";
 import { draftPersistence } from "./draft_storage";
+import { legacyConversationKey } from "./conversation_key";
 import { REDESIGN } from "./redesign_strings";
 import { archiveActivity, parseArchiveActivity } from "./archive_activity";
 import {
@@ -611,6 +612,46 @@ export const draftQueues = {
     changed(key);
   },
 };
+
+export function hasUnconfirmedLegacyWork(currentKey: string): boolean {
+  const old = legacyConversationKey(currentKey);
+  if (!old) return false;
+  return (
+    draftQueues.hasUnconfirmedOutcome(old) ||
+    values.get(`session:${old}`)?.sendPending === true ||
+    values.get(`resend:${old}`)?.sendPending === true
+  );
+}
+
+/** Show saved input whose original conversation is absent from the index. */
+export function retainedLegacyWork(availableOwners: ReadonlySet<string>) {
+  const savedKeys = new Set(queueValues.keys());
+  for (const draftKey of values.keys()) {
+    const key = conversationKey(draftKey);
+    if (key) savedKeys.add(key);
+  }
+  return [...savedKeys].flatMap((key) => {
+    // Legacy keys contain colons; accept an escaped key only if it round-trips.
+    if (
+      availableOwners.has(key) ||
+      (!key.includes(":") && legacyConversationKey(key) === undefined)
+    )
+      return [];
+    const composers = (["session", "queue-edit", "resend"] as const).flatMap(
+      (kind) => {
+        const draft = values.get(`${kind}:${key}`);
+        return draft &&
+          (draft.text || draft.attachments.length || draft.sendPending)
+          ? [{ kind, draft }]
+          : [];
+      },
+    );
+    const queue = queueValues.get(key);
+    return composers.length || queue?.blocks.length || queue?.outcomeUnknown
+      ? [{ key, composers, queue }]
+      : [];
+  });
+}
 
 export function hasUnsentWork(threadKey: string) {
   return (
