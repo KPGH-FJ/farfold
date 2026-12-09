@@ -52,6 +52,7 @@ vi.mock("../runtime/agent_preparation", () => ({
 
 import { useNewConversationCheck } from "./useNewConversationCheck";
 import { ZERO_SEND_STRINGS as S } from "../runtime/conversation_access";
+import { ERROR_STRINGS } from "../runtime/error_strings";
 
 type Props = Parameters<typeof useNewConversationCheck>[0];
 const agent = {
@@ -389,3 +390,34 @@ it("opens a work conversation only after exact model and write verification", as
     openPurpose: "codex-official-work",
   });
 });
+
+it.each([
+  ["AGENT_WORK_DIRECTORY_UNAVAILABLE", ERROR_STRINGS.workDirectoryUnavailable],
+  [new Error("AGENT_OPEN_TIMEOUT"), ERROR_STRINGS.agentOpenTimeout],
+  [
+    "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED",
+    ERROR_STRINGS.agentOpenServiceRuntimeUnverified,
+  ],
+  ["AGENT_OPEN_TIMEOUT: private detail", S.openWorkFailed],
+] as const)(
+  "explains a failed official work opening (%s)",
+  async (reason, message) => {
+    h.invoke.mockResolvedValue(checked);
+    h.open.mockRejectedValueOnce(reason);
+    const finish = vi.fn();
+    const options = { onOpenIntent: () => finish };
+    render(options);
+    await settle();
+    const ready = render(options);
+    expect(ready.workAction).not.toBeNull();
+    (ready.workAction!.props as { onClick: () => void }).onClick();
+    await settle();
+    const failed = render(options);
+    expect(failed.notice).toContain(message);
+    expect(failed.notice).not.toContain("private detail");
+    expect(failed.workAction!.props).toMatchObject({ disabled: false });
+    expect(failed.selectedModel).toBe("saved-model");
+    expect(finish).not.toHaveBeenCalled();
+    expect(h.open).toHaveBeenCalledOnce();
+  },
+);
