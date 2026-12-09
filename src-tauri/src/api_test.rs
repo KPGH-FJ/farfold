@@ -195,24 +195,36 @@ fn parse_models(value: &Value) -> Result<Vec<String>, String> {
 }
 
 fn parse_text(value: &Value, api: &str, secret: &str) -> Result<String, String> {
-    let limited = match api {
-        "chat-completions" => {
-            value
-                .pointer("/choices/0/finish_reason")
-                .and_then(Value::as_str)
-                == Some("length")
-        }
-        "responses" => {
-            value
-                .pointer("/incomplete_details/reason")
-                .and_then(Value::as_str)
-                == Some("max_output_tokens")
-        }
-        "messages" => value.get("stop_reason").and_then(Value::as_str) == Some("max_tokens"),
-        _ => false,
-    };
+    let state = match api {
+        "chat-completions" => value.pointer("/choices/0/finish_reason"),
+        "responses" => value.get("status"),
+        "messages" => value.get("stop_reason"),
+        _ => None,
+    }
+    .and_then(Value::as_str);
+    let limited = matches!(
+        (api, state),
+        ("chat-completions", Some("length")) | ("messages", Some("max_tokens"))
+    ) || (api == "responses"
+        && value
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str)
+            == Some("max_output_tokens"));
     if limited {
         return Err("模型服务已响应，但本次简短测试达到输出上限，未验证完整回复。可以保存配置；完整回复与 Agent 兼容性仍需验证".into());
+    }
+    // Some compatible services return text without stopping metadata. When
+    // the service does report a state, use it before accepting partial text.
+    let unfinished = state.is_some_and(|state| {
+        !matches!(
+            (api, state),
+            ("chat-completions", "stop")
+                | ("responses", "completed")
+                | ("messages", "end_turn" | "stop_sequence")
+        )
+    });
+    if unfinished || value.get("error").is_some_and(|error| !error.is_null()) {
+        return Err("模型服务已响应，但这次测试没有取得完整回复。请核对服务和模型设置。".into());
     }
     let text = match api {
         "chat-completions" => value
