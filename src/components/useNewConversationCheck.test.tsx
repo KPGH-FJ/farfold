@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentCardModel } from "../runtime/agents";
+import { invalidateAuthentication } from "../runtime/authentication";
 
 const h = vi.hoisted(() => ({
   cursor: 0,
@@ -273,6 +274,79 @@ it("accepts just one explicit open, and ignores a result for a retired click own
   );
 });
 
+it.each(["check", "work"] as const)(
+  "retires an old account %s opening even if the matching model receipt wins the next render",
+  async (kind) => {
+    h.invoke.mockResolvedValue(checked);
+    const receipt =
+      kind === "check"
+        ? opened
+        : {
+            key: "work-key",
+            workspaceWriteVerified: true,
+            configCheck: { status: "ready" },
+            configOptions: [
+              { id: "model", currentValue: "saved-model" },
+              { id: "reasoning", currentValue: "high" },
+            ],
+          };
+    const first = deferred<typeof receipt>();
+    h.open.mockReturnValueOnce(first.value).mockResolvedValueOnce(receipt);
+    const { captureCheckedConversationOpen } =
+      await import("./usePreparedComposerOwner");
+    const { composerDrafts } = await import("../runtime/drafts");
+    const moveDraft = vi.fn(() => true);
+    const capture = vi
+      .spyOn(composerDrafts, "capturePreparedMove")
+      .mockReturnValue(moveDraft);
+    try {
+      const navigate = vi.fn((_key, _focus, ready) => ready());
+      const props = {
+        onOpenIntent: () =>
+          captureCheckedConversationOpen({ current: 0 }, () => true, navigate),
+      };
+      const click = (view: ReturnType<typeof render>) => {
+        if (kind === "check") action(view).onClick();
+        else (view.workAction!.props as { onClick: () => void }).onClick();
+      };
+      render(props);
+      await settle();
+      click(render(props));
+      expect(h.open).toHaveBeenCalledOnce();
+      invalidateAuthentication(agent.id);
+      first.resolve(receipt);
+      await settle();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(moveDraft).not.toHaveBeenCalled();
+      // The new account may offer the identical model and effort.
+      click(render(props));
+      await settle();
+      expect(moveDraft).toHaveBeenCalledExactlyOnceWith(receipt.key);
+    } finally {
+      capture.mockRestore();
+    }
+  },
+);
+
+it("protects a displayed open button between an account change and the next render", async () => {
+  h.invoke.mockResolvedValue(checked);
+  h.open.mockResolvedValue(opened);
+  const finish = vi.fn(() => true);
+  const props = { onOpenIntent: () => finish };
+  render(props);
+  await settle();
+  const oldButton = action(render(props));
+  invalidateAuthentication(agent.id);
+  oldButton.onClick();
+  expect(h.open).not.toHaveBeenCalled();
+  const currentButton = action(render(props));
+  invalidateAuthentication(otherAgent.id);
+  currentButton.onClick();
+  await settle();
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(finish).toHaveBeenCalledOnce();
+});
+
 const catalogDraft = {
   key: "catalog",
   identity: "draft",
@@ -287,6 +361,24 @@ const catalogDraft = {
     },
   ],
 };
+
+it("retires the old account model discovery before it can answer further requests", async () => {
+  h.invoke.mockResolvedValue(checked);
+  const pending = deferred<typeof catalogDraft>();
+  h.open.mockReturnValueOnce(pending.value);
+  render({ readModels: true });
+  await settle();
+  render({ readModels: true });
+  const current = h.open.mock.calls[0][0].inquiryCurrent;
+  expect(current()).toBe(true);
+  invalidateAuthentication(otherAgent.id);
+  expect(current()).toBe(true);
+  invalidateAuthentication(agent.id);
+  expect(current()).toBe(false);
+  pending.resolve(catalogDraft);
+  await settle();
+  expect(h.discard).toHaveBeenCalledExactlyOnceWith(catalogDraft.key);
+});
 
 it("discards a catalog read that finishes after the source changes", async () => {
   const oldRead = deferred<typeof catalogDraft>();
