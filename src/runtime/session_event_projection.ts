@@ -170,7 +170,10 @@ export function applySessionEvent(
     (kind === "turnEnd" &&
       (endingOwner
         ? !endingOwner.ending(e.promptReceiptId)
-        : historyBlocksContinuation(s)))
+        : historyBlocksContinuation(s) ||
+          s.uncertainPrompt ||
+          s.connectionOutcomeUnknown ||
+          s.stopUnconfirmed))
   ) {
     pushRaw(s, e);
     effects?.emit();
