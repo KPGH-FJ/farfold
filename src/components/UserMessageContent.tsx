@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useState } from "react";
 import { CaretDown, Paperclip } from "@phosphor-icons/react";
 import {
   textImageParts,
@@ -202,7 +202,7 @@ export function TextMessageImage({ image }: { image: TextImage }) {
 }
 
 /** Presentation of historical text only; its original message/copy is untouched. */
-export function UserMessageContent({
+export const UserMessageContent = memo(function UserMessageContent({
   text,
   historical,
 }: {
@@ -229,4 +229,4 @@ export function UserMessageContent({
       )}
     </div>
   );
-}
+});

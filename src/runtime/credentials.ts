@@ -110,7 +110,8 @@ export async function revokeCredential(
 }
 
 export type ApiSource =
-  { kind: "saved"; id: string } | { kind: "draft"; input: CredentialInput };
+  | { kind: "saved"; id: string; revision: string }
+  | { kind: "draft"; input: CredentialInput; revision?: string };
 export interface ApiInput {
   requestId: string;
   source: ApiSource;

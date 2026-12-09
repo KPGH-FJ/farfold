@@ -334,6 +334,15 @@ impl FileCopyJobs {
         jobs.entries.remove(id);
         Ok(true)
     }
+    pub(crate) fn seal_maintenance(&self) -> Result<UpdatePermit, String> {
+        self.seal_exit().map_err(|code| {
+            if code == "EXIT_CONFIRMATION_REQUIRED" {
+                "有结果未知的文件保存，请先查看并确认".into()
+            } else {
+                "文件保存仍未结束，请先核对保存状态".into()
+            }
+        })
+    }
     /// Held through the final native ExitRequested event. Even a confirmed
     /// Agent interruption cannot admit a new copy after saving was accepted.
     pub fn seal_exit(&self) -> Result<UpdatePermit, String> {

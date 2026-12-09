@@ -509,7 +509,7 @@ export const STRINGS = {
     unknown: "结果未知",
     historicalOutcomeUnknown: "此前请求结果未确认，未自动重发",
     acknowledgeHistoricalOutcome: "已知悉",
-    roundArtifacts: (count: number) => `本轮产物 ${count} ▸`,
+    roundArtifacts: (count: number) => `查看本轮文件与输出（${count} 项） ▸`,
     rawUpdate: "未识别的更新",
     rawNotification: "未识别的消息",
     connectionLost: "连接中断，结果未知",

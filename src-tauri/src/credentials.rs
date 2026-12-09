@@ -442,71 +442,8 @@ pub(crate) fn with_stable_mcp_source<T>(
     commit()
 }
 
-// Test requests may read a credential without selecting an Agent or granting it access.
-pub(crate) struct ApiConfiguration {
-    pub endpoint: String,
-    pub api_type: String,
-    pub secret: String,
-}
-
-fn api_configuration_with(
-    store: &MetaStore,
-    saved_id: Option<&str>,
-    draft: Option<&SaveInput>,
-    vault: &dyn Vault,
-) -> Result<ApiConfiguration, String> {
-    let pool = read(store)?;
-    let item = saved_id
-        .or_else(|| draft.and_then(|d| d.id.as_deref()))
-        .map(|id| {
-            pool.iter()
-                .find(|c| c.id == id && !c.deleting)
-                .ok_or("此 API 配置已移除")
-        })
-        .transpose()?;
-    let (endpoint, api_type, provided_key) = match draft {
-        Some(draft) => (
-            validate_endpoint(&draft.endpoint)?,
-            draft.api_type.clone(),
-            draft.key.as_str(),
-        ),
-        None => {
-            let item = item.ok_or("请选择 API 配置")?;
-            (
-                validate_endpoint(&item.endpoint)?,
-                item.api_type.clone(),
-                "",
-            )
-        }
-    };
-    validate_api_type(&api_type)?;
-    let secret = if provided_key.is_empty() {
-        let item = item.ok_or("请输入 API Key")?;
-        if validate_endpoint(&item.endpoint)? != endpoint || item.api_type != api_type {
-            return Err("服务地址或接口已改变，请重新输入 API Key".into());
-        }
-        vault
-            .get(&item.secret_ref)
-            .ok_or("无法读取 API Key，请检查系统钥匙串后重试")?
-    } else {
-        provided_key.to_string()
-    };
-    validate_secret(&secret)?;
-    Ok(ApiConfiguration {
-        endpoint,
-        api_type,
-        secret,
-    })
-}
-
-pub(crate) fn api_configuration(
-    store: &MetaStore,
-    saved_id: Option<&str>,
-    draft: Option<&SaveInput>,
-) -> Result<ApiConfiguration, String> {
-    let _lock = MUTATION.lock().map_err(|_| "API 配置暂时不可用")?;
-    api_configuration_with(store, saved_id, draft, &Keychain)
-}
+mod diagnostics;
+pub(crate) use diagnostics::{ApiConfiguration, ApiSource};
 
 // A method credential has no service address, models or environment grant.
 // Saving it never authorizes a request; the selected live method consumes an
@@ -1153,7 +1090,14 @@ mod tests {
         let mut changed = input(Some(saved.id.clone()), "");
         changed.endpoint = "https://other.test/v1".into();
         assert!(save(&store, &vault, changed.clone()).is_err());
-        assert!(api_configuration_with(&store, None, Some(&changed), &vault).is_err());
+        assert!(
+            ApiSource::Draft {
+                input: changed.clone(),
+                revision: Some(saved.revision.clone())
+            }
+            .configuration_with(&store, &vault)
+            .is_err()
+        );
         changed.key = "new-service-secret".into();
         let before = store.get_setting(SETTING).unwrap();
         assert!(
@@ -1234,6 +1178,9 @@ mod tests {
             view["fingerprint"]
         );
     }
+
+    #[path = "diagnostic_revision_tests.rs"]
+    mod diagnostic_revisions;
 
     #[test]
     fn rotation_changes_connection_revision_without_changing_service_identity() {
@@ -1400,7 +1347,14 @@ mod tests {
         assert_eq!(restored.secret_ref, before.secret_ref);
         assert_eq!(restored.grants, before.grants);
         assert!(restored.models.is_empty());
-        assert!(api_configuration_with(&store, Some(&saved.id), None, &vault).is_err());
+        assert!(
+            ApiSource::Saved {
+                id: saved.id.clone(),
+                revision: saved.revision.clone()
+            }
+            .configuration_with(&store, &vault)
+            .is_err()
+        );
         let mut env = HashMap::new();
         apply_with(&store, "a", &mut env, &vault).unwrap();
         assert_eq!(env["TOKEN"], "legacy-secret");
@@ -1423,7 +1377,14 @@ mod tests {
         edit.label = "description only".into();
         assert!(!save(&store, &vault, edit).unwrap().complete);
         assert_eq!(read(&store).unwrap()[0].secret_ref, reference);
-        assert!(api_configuration_with(&store, Some(&saved.id), None, &vault).is_err());
+        assert!(
+            ApiSource::Saved {
+                id: saved.id.clone(),
+                revision: saved.revision.clone()
+            }
+            .configuration_with(&store, &vault)
+            .is_err()
+        );
 
         // Completing a service is a source change, not a legacy-only edit.
         let repair = input(Some(saved.id.clone()), "verified-service-key");

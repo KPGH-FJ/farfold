@@ -19,6 +19,7 @@ import {
   preservesLegacyService,
   revokeCredential,
   saveCredential,
+  type ApiSource,
   type Credential,
   type CredentialInput,
   type ExpectedService,
@@ -119,6 +120,7 @@ function Dialog({
 function Editor({
   item,
   expectedService,
+  refreshLibraryAfterConflict,
   onClose,
   onSaved,
   active,
@@ -128,11 +130,23 @@ function Editor({
   active: boolean;
   item: Credential | null;
   expectedService?: ExpectedService;
+  refreshLibraryAfterConflict?: () => void;
   onClose: () => void;
   onSaved: (value: Credential) => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   fallbackFocusRef?: RefObject<HTMLElement | null>;
 }) {
+  const [serviceAtOpen] = useState<ExpectedService | undefined>(
+    () =>
+      expectedService ??
+      (item
+        ? {
+            revision: item.revision,
+            label: item.label,
+            provider: item.provider,
+          }
+        : undefined),
+  );
   const [original] = useState(() => credentialDraft(item));
   const [draft, setDraft] = useState<CredentialInput>(() =>
     credentialDraft(item),
@@ -150,6 +164,12 @@ function Editor({
   const [fetchedModels, setFetchedModels] = useState<string[] | null>(null);
   const [modelQuery, setModelQuery] = useState("");
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [reviewedRevision] = useState(item?.revision);
+  const diagnosticSource: ApiSource = {
+    kind: "draft",
+    input: draft,
+    revision: reviewedRevision,
+  };
   const [revision, setRevision] = useState(0);
   const [modelInput, setModelInput] = useState("");
   const [modelError, setModelError] = useState<string | null>(null);
@@ -192,8 +212,11 @@ function Editor({
   const preservingLegacy =
     preservesLegacyService(item, draft) &&
     (!keySourceChanged || draft.key.trim() !== "");
+  const conflictMessage = refreshLibraryAfterConflict
+    ? E.librarySaveConflict
+    : E.selectedSaveConflict;
   const saveIssue = staleSelection
-    ? E.selectedSaveConflict
+    ? conflictMessage
     : credentialSaveIssue(draft, {
         retainingKey,
         preservingLegacy,
@@ -251,7 +274,7 @@ function Editor({
       (requestId) =>
         fetchApiModels({
           requestId,
-          source: { kind: "draft", input: draft },
+          source: diagnosticSource,
           model: null,
         }),
       (result) => {
@@ -302,17 +325,18 @@ function Editor({
     try {
       onSaved(
         await saveCredential(
-          expectedService ? { ...input, expectedService } : input,
+          serviceAtOpen ? { ...input, expectedService: serviceAtOpen } : input,
         ),
       );
     } catch (reason) {
       savePending.current = false;
       if (
-        expectedService &&
+        serviceAtOpen &&
         uiError(reason, S.failed) === E.selectedSaveConflict
-      )
+      ) {
         setStaleSelection(true);
-      else setError(uiError(reason, S.failed));
+        refreshLibraryAfterConflict?.();
+      } else setError(uiError(reason, S.failed));
       setSaving(false);
     }
   };
@@ -675,7 +699,7 @@ function Editor({
             </section>
           </fieldset>
           <ApiTestPanel
-            source={{ kind: "draft", input: draft }}
+            source={diagnosticSource}
             models={draft.models}
             contextKey={String(revision)}
             disabled={!ready || saving}
@@ -1122,7 +1146,11 @@ export function CredentialSettings({
               <LegacyGrants item={item} cards={cards} onChanged={load} />
               {!authenticationKey && testId === item.id && (
                 <ApiTestPanel
-                  source={{ kind: "saved", id: item.id }}
+                  source={{
+                    kind: "saved",
+                    id: item.id,
+                    revision: item.revision,
+                  }}
                   models={item.models}
                   contextKey={item.revision}
                 />
@@ -1144,6 +1172,7 @@ export function CredentialSettings({
           item={editor.item}
           returnFocusRef={editorTrigger}
           fallbackFocusRef={addTrigger}
+          refreshLibraryAfterConflict={load}
           onClose={() => setEditor(null)}
           onSaved={(item) => {
             setItems((current) =>
