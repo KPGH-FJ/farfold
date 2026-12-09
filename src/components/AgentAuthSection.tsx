@@ -1231,7 +1231,7 @@ export function AgentAuthSection({
               <div className="auth-actions">
                 <button
                   className="btn btn-ghost"
-                  onClick={() => void activity.cancel()}
+                  onClick={() => void activity.cancel(false, job.attemptId)}
                 >
                   {job.phase === "cancelling" ||
                   (job.finishRequested && job.phase === "unknown")
@@ -1242,7 +1242,7 @@ export function AgentAuthSection({
                   (job.phase === "unknown" || job.phase === "cancelling") && (
                     <button
                       className="btn btn-text"
-                      onClick={() => void activity.endConnection()}
+                      onClick={() => void activity.endConnection(job.attemptId)}
                     >
                       {S.endConnection}
                     </button>
