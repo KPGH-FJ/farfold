@@ -142,6 +142,31 @@ it("distinguishes an automatic follow-up from stopped and running shell tasks by
   thread.asyncTasks!.tasks[2].state = "completed";
   expect(render().html).not.toContain(T.stopMayResume);
 });
+it("keeps the possible model follow-up visible after accepting a shell stop", () => {
+  const owner = thread.asyncTasks!;
+  const shell = owner.tasks[0];
+  receiveAsyncTasks(thread, {
+    ...owner,
+    kind: "asyncTasks",
+    stopMayResume: true,
+    tasks: [{ ...shell, stopRequest: "accepted" }],
+  });
+  const waiting = render();
+  expect(waiting.html).toContain(T.accepted);
+  expect(waiting.html).toContain(T.stopMayResume);
+  expect(waiting.buttons[0].props.disabled).toBe(true);
+  receiveAsyncTasks(thread, {
+    ...owner,
+    kind: "asyncTasks",
+    stopMayResume: true,
+    tasks: [{ ...shell, state: "stopped", stopRequest: "accepted" }],
+  });
+  const stopped = render();
+  expect(stopped.html).toContain(T.stopped);
+  expect(stopped.html).toContain(T.stopMayResume);
+  expect(stopped.buttons).toHaveLength(0);
+  expect(h.stop).not.toHaveBeenCalled();
+});
 it.each(["hide", "replace", "unmount"])(
   "rejects old button after %s",
   (mode) => {
