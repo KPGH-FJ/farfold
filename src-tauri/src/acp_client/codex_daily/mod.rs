@@ -6,6 +6,13 @@ mod short_text;
 #[cfg(target_os = "macos")]
 pub(super) mod transport;
 #[cfg(any(target_os = "macos", test))]
+#[cfg_attr(
+    windows,
+    expect(
+        dead_code,
+        reason = "Windows checks account reads and rejects paths for the macOS-only thread route"
+    )
+)]
 mod wire;
 
 use crate::meta_store::AgentRow;
