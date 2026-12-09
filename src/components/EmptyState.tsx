@@ -57,7 +57,6 @@ import {
   isAgentReadyForConversation,
 } from "../runtime/agent_directory";
 import { useConversationAgentReadiness } from "../runtime/agent_readiness";
-import { isMyAgent } from "../runtime/my_agents";
 import {
   allowAutomaticConnection,
   isAutomaticConnectionAllowed,
@@ -118,10 +117,14 @@ import {
   SlidersHorizontalIcon,
 } from "@phosphor-icons/react";
 const suggestionIcons = [AirplaneTiltIcon, PencilLineIcon, BookOpenIcon];
-const NO_HISTORY: ReadonlySet<string> = new Set();
+const welcomeAgentOrder = {
+  connected: 0,
+  installed: 0,
+  discovered: 1,
+  none: 2,
+};
 export function EmptyState({
   agents,
-  historyAgentIds,
   initialAgentId = null,
   initialAgentRevision = 0,
   initialSelection,
@@ -179,23 +182,19 @@ export function EmptyState({
     );
   const currentAgent = agents.find((agent) => agent.id === agentId);
   const candidateSelected = isCurrentCandidate(agentId);
-  const history = historyAgentIds ?? NO_HISTORY;
-  const hasMyAgent = agents.some((card) => isMyAgent(card, history));
-  // 尚未接入任何 Agent 时给出最多三条直接接入选项：先本机已发现的，
-  // 再按目录顺序补可安装条目。
-  const welcomeSuggestions = hasMyAgent
+  const hasReadyAgent = agents.some((card) => preparedForConversation(card.id));
+  const welcomeSuggestions = hasReadyAgent
     ? []
-    : [
-        ...agents.filter(
-          (card) => isAgentPresentable(card) && card.status === "discovered",
-        ),
-        ...agents.filter(
+    : agents
+        .filter(
           (card) =>
             isAgentPresentable(card) &&
-            card.status !== "discovered" &&
-            (card.installable || card.registerable),
-        ),
-      ].slice(0, 3);
+            (card.status !== "none" || card.installable || card.registerable),
+        )
+        .sort(
+          (a, b) => welcomeAgentOrder[a.status] - welcomeAgentOrder[b.status],
+        )
+        .slice(0, 3);
   const initialCandidatePresentable = isCurrentCandidate(initialAgentId);
   const [service, setService] = useState<ServiceChoice | null>(
     newConversationChoice.service,
@@ -1252,9 +1251,10 @@ export function EmptyState({
         <h1>{R.startTitle}</h1>
         <p>{R.startSubtitle}</p>
       </div>
-      {!hasMyAgent && (
+      {!hasReadyAgent && !composerTarget && (
         <NewConversationAgentSuggestions
           cards={welcomeSuggestions}
+          needsAuth={(id) => authenticationRequired(authentication, id, null)}
           onPrepare={onGoSettings}
         />
       )}
