@@ -21,6 +21,12 @@ export interface VerifiedFile {
   version: string;
 }
 
+/** A checked file opens normally; a large-text request stays in the text reader. */
+export type OpenFilePreview = (
+  path: string,
+  source?: { selectedFile: VerifiedFile } | { expectedFile: VerifiedFile },
+) => void;
+
 export interface TextPreview {
   file: VerifiedFile;
   text: string;

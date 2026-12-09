@@ -9,6 +9,7 @@ const controls = new Set([
   "AUDIO",
   "VIDEO",
 ]);
+const preservedWhitespace = new Set(["pre", "pre-wrap", "break-spaces"]);
 const blocks = new Set([
   "DIV",
   "SECTION",
@@ -33,9 +34,20 @@ export function readableTranscript(
   root: Element | null,
   title: string,
 ): string {
-  const read = (node: Node): string => {
-    if (node.nodeType === 3) return node.textContent ?? "";
-    if (node.nodeType !== 1) return "";
+  if (!root) return title;
+  const parts: { text: string; literal: boolean }[] = [];
+  const append = (text: string, literal: boolean) => {
+    if (!text) return;
+    const last = parts.at(-1);
+    if (last?.literal === literal) last.text += text;
+    else parts.push({ text, literal });
+  };
+  const read = (node: Node, inheritedLiteral: boolean): void => {
+    if (node.nodeType === 3) {
+      append(node.textContent ?? "", inheritedLiteral);
+      return;
+    }
+    if (node.nodeType !== 1) return;
     const element = node as HTMLElement;
     if (
       element.hidden ||
@@ -43,35 +55,49 @@ export function readableTranscript(
       element.hasAttribute("data-copy-exclude") ||
       controls.has(element.tagName)
     )
-      return "";
+      return;
     const style = element.ownerDocument.defaultView?.getComputedStyle(element);
     if (
       style?.display === "none" ||
       style?.visibility === "hidden" ||
       style?.visibility === "collapse"
     )
-      return "";
-    if (element.tagName === "BR") return "\n";
+      return;
+    if (element.tagName === "BR") {
+      append("\n", inheritedLiteral);
+      return;
+    }
+    const literal =
+      element.tagName === "PRE" ||
+      (style?.whiteSpace
+        ? preservedWhitespace.has(style.whiteSpace)
+        : inheritedLiteral);
+    const block = blocks.has(element.tagName);
+    if (block) append("\n", false);
     const children =
       element.tagName === "DETAILS" && !element.hasAttribute("open")
         ? Array.from(element.children).filter(
             (child) => child.tagName === "SUMMARY",
           )
-        : Array.from(element.childNodes);
-    const content = children.map(read).join("");
+        : element.childNodes;
+    for (const child of children) read(child, literal);
     if (element.tagName === "TD" || element.tagName === "TH")
-      return `${content}\t`;
-    return blocks.has(element.tagName) ? `\n${content}\n` : content;
+      append("\t", false);
+    else if (block) append("\n", false);
   };
-  return [
-    title,
-    root
-      ? read(root)
-          .replace(/[ \t]+\n/g, "\n")
-          .replace(/\n{3,}/g, "\n\n")
-          .replace(/^\n+|\n+$/g, "")
-      : "",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  read(root, false);
+  const body = parts
+    .map(({ text, literal }, index) => {
+      if (literal) return text;
+      let compact = text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
+      if (index === 0) compact = compact.replace(/^\n+/, "");
+      else if (parts[index - 1].text.endsWith("\n"))
+        compact = compact.replace(/^\n\n/, "\n");
+      if (index === parts.length - 1) compact = compact.replace(/\n+$/, "");
+      else if (parts[index + 1].text.startsWith("\n"))
+        compact = compact.replace(/\n\n$/, "\n");
+      return compact;
+    })
+    .join("");
+  return [title, body].filter(Boolean).join("\n\n");
 }
