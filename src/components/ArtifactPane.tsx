@@ -667,6 +667,12 @@ export function ArtifactPane({
       <div hidden={showingBrowser}>
         <FilePreviewPicker
           workingDirectory={thread.cwd}
+          outputWithoutFiles={
+            !currentFile &&
+            files.length === 0 &&
+            reportedFiles?.length === 0 &&
+            outputs.some((card) => card.output.length > 0)
+          }
           active={active && open && !showingBrowser}
           isCurrent={ownsPicker}
           onOpenFile={(file) => {
