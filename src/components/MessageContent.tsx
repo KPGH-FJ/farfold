@@ -3,7 +3,6 @@ import {
   createContext,
   memo,
   useContext,
-  useState,
   useId,
   useLayoutEffect,
   type ReactNode,
@@ -11,6 +10,7 @@ import {
 import { CaretDown, Check, Copy, Paperclip } from "@phosphor-icons/react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { useClipboardFeedback } from "./useClipboardFeedback";
 import { inlineFilePath, messageLink } from "../runtime/message-link";
 import type { Attachment } from "../runtime/session_types";
 import { useMessageMediaPreview } from "../runtime/use_message_media_budget";
@@ -356,18 +356,14 @@ function textFromNode(node: ReactNode): string {
 }
 
 function CodeBlock({ children }: { children?: ReactNode }) {
-  const [copied, setCopied] = useState(false);
   const text = textFromNode(children).replace(/\n$/, "");
+  const { copy, status } = useClipboardFeedback(text, 1_500);
+  const copied = status === "copied";
   return (
     <div className="code-block">
       <button
         type="button"
-        onClick={() => {
-          void navigator.clipboard.writeText(text).then(() => {
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1_500);
-          });
-        }}
+        onClick={() => void copy()}
         aria-label={
           copied ? THREAD_VIEW_STRINGS.copiedCode : THREAD_VIEW_STRINGS.copyCode
         }
@@ -378,6 +374,11 @@ function CodeBlock({ children }: { children?: ReactNode }) {
       <FileOpenContext.Provider value={null}>
         <pre>{children}</pre>
       </FileOpenContext.Provider>
+      {status === "failed" && (
+        <small className="code-copy-feedback" role="status" data-copy-exclude>
+          {THREAD_VIEW_STRINGS.copyFailed}
+        </small>
+      )}
     </div>
   );
 }
