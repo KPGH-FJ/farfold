@@ -38,6 +38,15 @@ export interface AgentOnlyRow {
   updatedAt: number;
 }
 
+export interface ThreadsSnapshot {
+  version: number;
+  threads: Map<string, ThreadState>;
+  index: IndexRow[];
+  indexReady: boolean;
+  /** `settings.autoArchiveDays` (0 = off). */
+  autoArchiveDays: number;
+}
+
 /** Content blocks accepted by `session_prompt`. */
 export type PromptBlock =
   | { type: "text"; text: string }
