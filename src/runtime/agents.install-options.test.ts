@@ -130,6 +130,7 @@ it("does not apply an installation draft to a registered connection or historica
   expect(h.invoke).toHaveBeenCalledWith("agent_installation_select", {
     agentId: card.id,
     installationId: "older-program",
+    progress: expect.objectContaining({ onmessage: expect.any(Function) }),
   });
 });
 
@@ -257,4 +258,68 @@ it("keeps the submitted model choice while cancellation settles and never retrie
     h.invoke.mock.calls.some(([command]) => command === "agent_connect"),
   ).toBe(false);
   expect(input.values.model).toBe("$system.chosen");
+});
+
+it("starts the next install with its own preparation stage, after a previous result", async () => {
+  let finish!: () => void;
+  let progress!: {
+    onmessage: (p: { stage: string; bytes: null; total: null }) => void;
+  };
+  h.invoke.mockImplementation(
+    async (command: string, args: { progress?: typeof progress }) => {
+      if (command === "agent_install") {
+        progress = args.progress!;
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      }
+      if (command === "catalog_list") return [];
+      if (command === "app_initial_snapshot") return { agents: [] };
+      return null;
+    },
+  );
+  let previous: typeof progress | undefined;
+  for (const entry of ["install", "connect"] as const) {
+    const agents = render();
+    const operation =
+      entry === "install"
+        ? agents.install(card)
+        : agents.connect(card, "/second-draft");
+    previous?.onmessage({ stage: "ready", bytes: null, total: null });
+    const before = render().installProgress[card.id]?.stage;
+    previous = progress;
+    progress.onmessage({ stage: "ready", bytes: null, total: null });
+    finish();
+    await operation;
+    expect(before).toBe("prepare");
+  }
+});
+
+it.each([
+  ["agent_select_program", "selectProgram"],
+  ["agent_installation_select", "selectInstallation"],
+] as const)("reads the actual save stage of %s", async (command, method) => {
+  let finish!: () => void;
+  let received:
+    | { onmessage: (p: { stage: string; bytes: null; total: null }) => void }
+    | undefined;
+  h.invoke.mockImplementation(
+    async (name: string, args: { progress?: typeof received }) => {
+      if (name === command) {
+        received = args.progress;
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      }
+      if (name === "catalog_list") return [];
+      if (name === "app_initial_snapshot") return { agents: [] };
+      return null;
+    },
+  );
+  const operation = render()[method](card.id, "reviewed-program");
+  received?.onmessage({ stage: "activate", bytes: null, total: null });
+  const phase = render().installProgress[card.id]?.stage;
+  finish();
+  await operation;
+  expect(phase).toBe("activate");
 });
