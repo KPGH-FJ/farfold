@@ -125,9 +125,19 @@ async fn local_response(
     status: &str,
     headers: &str,
 ) -> Result<(Vec<String>, Option<String>), String> {
+    local_diagnostic("responses", None, status, headers, "").await
+}
+
+async fn local_diagnostic(
+    api: &str,
+    model: Option<String>,
+    status: &str,
+    headers: &str,
+    body: &str,
+) -> Result<(Vec<String>, Option<String>), String> {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = server.local_addr().unwrap();
-    let response = format!("HTTP/1.1 {status}\r\n{headers}\r\nConnection: close\r\n\r\n");
+    let response = format!("HTTP/1.1 {status}\r\n{headers}\r\nConnection: close\r\n\r\n{body}");
     let worker = std::thread::spawn(move || {
         let (mut socket, _) = server.accept().unwrap();
         socket
@@ -137,12 +147,108 @@ async fn local_response(
         let _ = socket.read(&mut buffer);
         socket.write_all(response.as_bytes()).unwrap();
     });
-    let mut config = configuration("responses");
+    let mut config = configuration(api);
     // Only this test bypasses public HTTPS validation to exercise actual HTTP handling.
     config.endpoint = format!("http://{addr}");
-    let result = perform(config, None).await;
+    let result = perform(config, model).await;
     worker.join().unwrap();
     result
+}
+
+fn diagnostic_body(api: &str, state: &str) -> Value {
+    match api {
+        "chat-completions" => {
+            json!({"choices":[{"finish_reason":state,"message":{"role":"assistant","content":"OK"}}]})
+        }
+        "responses" => {
+            json!({"status":state,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]})
+        }
+        "messages" => json!({"stop_reason":state,"content":[{"type":"text","text":"OK"}]}),
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn partial_text_does_not_validate_a_filtered_failed_or_unfinished_diagnostic() {
+    let mut outcomes = Vec::new();
+    for (api, state) in [
+        ("chat-completions", "content_filter"),
+        ("chat-completions", "tool_calls"),
+        ("responses", "failed"),
+        ("responses", "incomplete"),
+        ("responses", "cancelled"),
+        ("responses", "in_progress"),
+        ("responses", "queued"),
+        ("messages", "pause_turn"),
+        ("messages", "refusal"),
+        ("messages", "tool_use"),
+        ("messages", "model_context_window_exceeded"),
+    ] {
+        let body = diagnostic_body(api, state).to_string();
+        let headers = format!(
+            "Content-Type: application/json\r\nContent-Length: {}",
+            body.len()
+        );
+        let result = run_operation(format!("test-reply-{api}-{state}"), true, |_| async {
+            local_diagnostic(api, Some("model-x".into()), "200 OK", &headers, &body).await
+        })
+        .await
+        .unwrap();
+        outcomes.push((state, result.status, result.response_text, result.message));
+    }
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, status, text, message)| *status == "failed"
+                && text.is_none()
+                && message.contains("没有取得完整回复")),
+        "{outcomes:?}"
+    );
+    let complete = diagnostic_body("responses", "completed").to_string();
+    let headers = format!(
+        "Content-Type: application/json\r\nContent-Length: {}",
+        complete.len()
+    );
+    let (_, text) = local_diagnostic(
+        "responses",
+        Some("model-x".into()),
+        "200 OK",
+        &headers,
+        &complete,
+    )
+    .await
+    .unwrap();
+    assert_eq!(text.as_deref(), Some("OK"));
+}
+
+#[test]
+fn completed_text_and_existing_compatible_response_shapes_remain_usable() {
+    for (api, state) in [
+        ("responses", "completed"),
+        ("messages", "end_turn"),
+        ("messages", "stop_sequence"),
+        ("chat-completions", "stop"),
+    ] {
+        assert_eq!(
+            parse_text(&diagnostic_body(api, state), api, "test-secret").unwrap(),
+            "OK"
+        );
+    }
+    let mut conflicting = diagnostic_body("responses", "completed");
+    conflicting["error"] = json!({"message":"test-secret"});
+    let error = parse_text(&conflicting, "responses", "test-secret").unwrap_err();
+    assert!(error.contains("没有取得完整回复"));
+    assert!(!error.contains("test-secret"));
+    // Compatibility providers may omit stopping metadata entirely.
+    assert_eq!(
+        parse_text(
+            &json!({"output":[{"content":[{"type":"output_text","text":"OK"}]}]}),
+            "responses",
+            "test-secret"
+        )
+        .unwrap(),
+        "OK"
+    );
 }
 
 #[tokio::test]

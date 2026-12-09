@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
   lock: vi.fn(),
   acquireLock: vi.fn(),
   active: false,
+  uncertainReply: false,
+  account: false,
   copying: false,
   unknownCopy: false,
   stateCursor: 0,
@@ -61,15 +63,17 @@ vi.mock("../runtime/draft_storage", () => ({
 vi.mock("../runtime/sessions", () => ({
   threads: {
     pauseQueuesForExit: vi.fn(),
-    getSnapshot: () => ({
-      threads: new Map(
-        h.active ? [["a", { running: true, title: "测试对话" }]] : [],
-      ),
-    }),
+    getSnapshot: () => {
+      const state = freshThreadState("a", "fixture", "/owner", "a");
+      state.title = "测试对话";
+      state.running = h.active;
+      state.connectionOutcomeUnknown = h.uncertainReply;
+      return { threads: new Map([[state.key, state]]) };
+    },
   },
 }));
 vi.mock("../runtime/authentication", () => ({
-  hasActiveAuthentication: () => false,
+  hasActiveAuthentication: () => h.account,
 }));
 vi.mock("../runtime/file_copy_jobs", () => ({
   hasUnsettledFileCopies: () => h.copying,
@@ -82,10 +86,6 @@ vi.mock("../runtime/file_copy_jobs", () => ({
   useFileCopyJobs: () => [],
 }));
 vi.mock("./FileCopyJobsStatus", () => ({ FileCopyJobsStatus: () => null }));
-vi.mock("../runtime/update_impact", () => ({
-  updateConversationBlocker: (thread: { running: boolean }) =>
-    thread.running ? "仍在执行" : null,
-}));
 vi.mock("./WorkspaceDialog", () => ({ WorkspaceDialog: () => null }));
 vi.mock("../runtime/setup_storage", () => ({
   setupStorage: {
@@ -106,6 +106,8 @@ vi.mock("../runtime/conversation_read_state", () => ({
 import { DraftStartup } from "./DraftStartup";
 import { WorktreeManagementHost } from "./WorktreeManagementHost";
 import { EXIT_IMPACT } from "../runtime/exit_impact";
+import { UPDATE_IMPACT } from "../runtime/update_impact";
+import { freshThreadState } from "../runtime/session_projection";
 
 function render() {
   h.stateCursor = 0;
@@ -160,6 +162,8 @@ beforeEach(async () => {
     return () => h.lock(false);
   });
   h.active = false;
+  h.uncertainReply = false;
+  h.account = false;
   h.copying = false;
   h.unknownCopy = false;
   render();
@@ -298,8 +302,57 @@ it("does not acknowledge normal quit while known work is still running", async (
     token: 50,
   });
   expect(h.flush).not.toHaveBeenCalled();
-  expect(nodes(render())).toContain("尝试退出时，「测试对话」仍在执行。");
+  expect(nodes(render())).toContain(
+    EXIT_IMPACT.conversationReview("测试对话", UPDATE_IMPACT.running),
+  );
 });
+
+it.each(["account", "running reply", "uncertain reply"] as const)(
+  "reviews a new %s before acknowledging an ordinary exit after draft saving",
+  async (kind) => {
+    const saving = deferred();
+    h.flush.mockReturnValueOnce(saving.promise);
+    h.listeners.get("app:save-before-exit")!({ payload: 94 });
+    expect(h.flush).toHaveBeenCalledOnce();
+    if (kind === "account") h.account = true;
+    else if (kind === "running reply") h.active = true;
+    else h.uncertainReply = true;
+    saving.resolve();
+    await vi.waitFor(() => expect(h.readFlush).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(h.invoke).not.toHaveBeenCalledWith(
+      "app_exit_after_save",
+      expect.anything(),
+    );
+    expect(nodes(render())).toContain(
+      kind === "account"
+        ? EXIT_IMPACT.accountReview
+        : EXIT_IMPACT.conversationReview(
+            "测试对话",
+            kind === "running reply"
+              ? UPDATE_IMPACT.running
+              : UPDATE_IMPACT.unknown,
+          ),
+    );
+    if (kind === "account") {
+      click(EXIT_IMPACT.stay);
+      await vi.waitFor(() => expect(h.lock).toHaveBeenCalledWith(false));
+      expect(h.invoke).toHaveBeenCalledWith("app_exit_cancel", { token: 94 });
+      expect(h.invoke).not.toHaveBeenCalledWith(
+        "app_exit_after_save",
+        expect.anything(),
+      );
+    } else {
+      click(EXIT_IMPACT.exit);
+      await vi.waitFor(() =>
+        expect(h.invoke).toHaveBeenCalledWith("app_exit_after_save", {
+          token: 94,
+          confirmActivity: true,
+        }),
+      );
+    }
+  },
+);
 
 it("requires review when backend activity starts after the renderer save began", async () => {
   h.invoke.mockImplementation((name) =>

@@ -40,11 +40,3 @@ export function installPdfInputDiagnostics(
     });
   });
 }
-// A parser URL alone supplies this own ephemeral owner; no product environment
-// flags or document-controlled names are consulted.
-if (typeof globalThis.location !== "undefined") {
-  const owner = new URL(globalThis.location.href).searchParams.get(
-    "pdfInputOwner",
-  );
-  if (owner) installPdfInputDiagnostics(globalThis, owner);
-}

@@ -1,0 +1,45 @@
+name: macOS arm64 package verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/macos-package.yml
+      - scripts/record-delivery-build.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build and check the macOS arm64 package
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.22.3
+      - name: Prepare pinned toolchains
+        run: |
+          test "$(uname -m)" = arm64
+          corepack enable
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup default 1.96.0
+      - name: Install locked JavaScript dependencies
+        run: corepack pnpm install --frozen-lockfile
+      - name: Verify the package from the actual checkout
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node scripts/record-delivery-build.mjs "$RUNNER_TEMP/farfold-macos-build.json"
+      - name: Keep the package verification record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: farfold-macos-package-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/farfold-macos-build.json
+          if-no-files-found: error
+          retention-days: 14

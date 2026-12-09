@@ -322,6 +322,16 @@ it("preserves a later explicit navigation focus after close and unmount", () => 
 
 it("keeps Escape restoring the trigger without a later focus task", () => {
   const menu = popup({ title: "Options", label: "Options", children: null });
+  const ime = {
+    key: "Escape",
+    keyCode: 229,
+    isComposing: false,
+    preventDefault: vi.fn(),
+  };
+  listeners.get("keydown")!(ime);
+  menu.render();
+  expect(ime.preventDefault).not.toHaveBeenCalled();
+  expect(menu.trigger.focus).not.toHaveBeenCalled();
   const event = { key: "Escape", preventDefault: vi.fn() };
   listeners.get("keydown")!(event);
   menu.render();
