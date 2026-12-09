@@ -21,7 +21,10 @@ import {
 } from "../runtime/history_import";
 import { SETTINGS_REDESIGN as R } from "../runtime/settings_redesign_strings";
 import "../settings-library-redesign.css";
-import { IMPORT_STRINGS as S } from "../runtime/import_strings";
+import {
+  historyEmptyMessage,
+  IMPORT_STRINGS as S,
+} from "../runtime/import_strings";
 import { LIBRARY } from "../runtime/library_strings";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { HistoryReadStatus } from "./HistoryReadStatus";
@@ -959,6 +962,11 @@ export function ImportConversations({
     });
   };
   const step = listing ? 1 : choosing ? 0 : 2;
+  const emptyMessage = historyEmptyMessage(
+    unsupported,
+    !!query.trim(),
+    !!cursor,
+  );
   return open ? (
     <WorkspaceDialog
       title={S.title}
@@ -1216,20 +1224,8 @@ export function ImportConversations({
           (outcome === "none" ? (
             <div className="history-empty">
               <ChatCircleTextIcon size={27} />
-              <strong>
-                {unsupported
-                  ? S.unsupportedTitle
-                  : query.trim()
-                    ? S.noMatches
-                    : S.empty}
-              </strong>
-              <p>
-                {unsupported
-                  ? S.unsupported
-                  : query.trim()
-                    ? S.queryHint
-                    : S.emptyHint}
-              </p>
+              <strong>{emptyMessage.title}</strong>
+              <p>{emptyMessage.hint}</p>
               {unsupported && onNew && newConversationAgentId && (
                 <button
                   type="button"
