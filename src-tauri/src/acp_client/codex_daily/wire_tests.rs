@@ -3,11 +3,14 @@ use super::*;
 const CWD: &str = "/sample/work";
 const STORE: &str = "/sample/codex-app-server/sessions";
 const THREAD_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+#[cfg(unix)]
 const OTHER_ID: &str = "11111111-2222-3333-4444-555555555555";
 const MODEL: &str = "gpt-6-astra";
 const EFFORT: &str = "ultra";
 const TITLE: &str = "New conversation";
+#[cfg(unix)]
 const TURN: &str = "99999999-aaaa-7bbb-8ccc-dddddddddddd";
+#[cfg(unix)]
 const PROMPT: &str = "Reply OK without tools.";
 
 fn identity() -> AccountIdentity {
@@ -17,10 +20,12 @@ fn identity() -> AccountIdentity {
     }
 }
 
+#[cfg(unix)]
 fn root() -> &'static Path {
     Path::new(STORE)
 }
 
+#[cfg(unix)]
 fn path() -> PathBuf {
     root().join(format!(
         "2026/11/22/rollout-2026-11-22T10-00-00-{THREAD_ID}.jsonl"
@@ -76,6 +81,7 @@ fn initialized(exchange: &mut Exchange) {
     );
 }
 
+#[cfg(unix)]
 fn open(exchange: &mut Exchange) -> Value {
     initialized(exchange);
     respond(
@@ -89,6 +95,7 @@ fn open(exchange: &mut Exchange) -> Value {
     messages.into_iter().next().unwrap()
 }
 
+#[cfg(unix)]
 fn thread(id: &str, rollout: Option<&Path>, title: Option<&str>) -> Value {
     json!({
         "id":id,"sessionId":id,"cwd":CWD,"ephemeral":false,"path":rollout,
@@ -96,6 +103,7 @@ fn thread(id: &str, rollout: Option<&Path>, title: Option<&str>) -> Value {
     })
 }
 
+#[cfg(unix)]
 fn official_open(thread: Value, reasoning_effort: Option<&str>) -> Value {
     json!({
         "thread":thread,"model":MODEL,"modelProvider":"openai","cwd":CWD,
@@ -105,6 +113,7 @@ fn official_open(thread: Value, reasoning_effort: Option<&str>) -> Value {
     })
 }
 
+#[cfg(unix)]
 fn verify_account(exchange: &mut Exchange, login: &str) {
     let messages = requests(exchange);
     assert_eq!(messages.len(), 1);
@@ -118,14 +127,17 @@ fn verify_account(exchange: &mut Exchange, login: &str) {
     assert!(exchange.done());
 }
 
+#[cfg(unix)]
 fn turn(id: &str, status: &str, items: Vec<Value>) -> Value {
     json!({"id":id,"rootTurnId":id,"status":status,"items":items,"itemsView":"full","error":null})
 }
 
+#[cfg(unix)]
 fn user_text() -> Value {
     json!({"type":"userMessage","id":"input-item","content":[{"type":"text","text":PROMPT,"text_elements":[]}]})
 }
 
+#[cfg(unix)]
 fn applied_text_settings() -> Value {
     json!({"method":"thread/settings/updated","params":{
         "threadId":THREAD_ID,
@@ -138,16 +150,19 @@ fn applied_text_settings() -> Value {
     }})
 }
 
+#[cfg(unix)]
 fn final_text() -> Value {
     json!({"type":"agentMessage","id":"output-item","phase":"final_answer","text":"OK"})
 }
 
+#[cfg(unix)]
 fn workspace_routing_ready() -> Value {
     json!({"method":"account/updated","params":{
         "authMode":"chatgpt","planType":null,"reason":"workspaceRoutingReady",
     }})
 }
 
+#[cfg(unix)]
 fn short(approval: impl FnOnce(&Receipt) -> Result<()> + Send + 'static) -> Exchange {
     Exchange::short_text(
         CWD,
@@ -162,6 +177,7 @@ fn short(approval: impl FnOnce(&Receipt) -> Result<()> + Send + 'static) -> Exch
     .unwrap()
 }
 
+#[cfg(unix)]
 fn request_history(exchange: &mut Exchange) {
     let loaded = open(exchange);
     assert_eq!(loaded["method"], "thread/resume");
@@ -181,6 +197,7 @@ fn request_history(exchange: &mut Exchange) {
     );
 }
 
+#[cfg(unix)]
 fn verify_before_dispatch(exchange: &mut Exchange) -> Result<()> {
     request_history(exchange);
     respond(
@@ -200,6 +217,7 @@ fn verify_before_dispatch(exchange: &mut Exchange) -> Result<()> {
     )
 }
 
+#[cfg(unix)]
 #[test]
 fn short_text_dispatches_once_only_after_owner_approval_and_repeats_the_account_check() {
     use std::sync::{
@@ -309,6 +327,7 @@ fn short_text_dispatches_once_only_after_owner_approval_and_repeats_the_account_
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn official_cold_start_prefix_reaches_the_exact_user_item() {
     let mut exchange = short(|_| Ok(()));
@@ -332,6 +351,7 @@ fn official_cold_start_prefix_reaches_the_exact_user_item() {
     assert!(requests(&mut exchange).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn applied_text_settings_cannot_change_the_verified_scope() {
     for (path, changed) in [
@@ -355,6 +375,7 @@ fn applied_text_settings_cannot_change_the_verified_scope() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn denial_or_preexisting_or_unseen_history_does_not_dispatch() {
     let mut denied = short(|_| Err(Code::InvalidRequest.into()));
@@ -375,6 +396,7 @@ fn denial_or_preexisting_or_unseen_history_does_not_dispatch() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn tool_requests_invalid_frames_and_process_exit_do_not_prove_completion() {
     let tool = json!({"type":"commandExecution","id":"shell"});
@@ -502,6 +524,7 @@ fn tool_requests_invalid_frames_and_process_exit_do_not_prove_completion() {
     assert!(exchange.finish_turn(&[]).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn short_text_error_diagnostics_expose_only_typed_same_turn_fields() {
     let mut exchange = short(|_| Ok(()));
@@ -560,6 +583,7 @@ fn short_text_error_diagnostics_expose_only_typed_same_turn_fields() {
     assert_eq!(exchange.process_termination_started_at(), Some(termination));
 }
 
+#[cfg(unix)]
 #[test]
 fn cold_reads_only_the_owned_completed_text_turn() {
     let make = || {
@@ -642,6 +666,25 @@ fn account_only_reads_stable_identity_without_opening_a_thread() {
     assert!(exchange.finish_account(b"").unwrap() == identity());
 }
 
+#[cfg(windows)]
+#[test]
+fn thread_operations_reject_windows_paths_for_the_mac_route() {
+    let account = identity();
+    let fingerprint = account.fingerprint();
+    for (cwd, store) in [
+        (CWD, STORE),
+        (r"C:\sample\work", r"C:\sample\codex-app-server\sessions"),
+    ] {
+        let root = Path::new(store);
+        let start = Exchange::start(cwd, MODEL, EFFORT, TITLE, &account, root);
+        let resume = Exchange::resume(cwd, MODEL, EFFORT, THREAD_ID, &fingerprint, root);
+        for result in [start, resume] {
+            assert_eq!(result.err().unwrap().code, Code::InvalidRequest);
+        }
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn start_rejects_other_workspaces_before_opening_a_thread() {
     let mut exchange = Exchange::start(CWD, MODEL, EFFORT, TITLE, &identity(), root()).unwrap();
@@ -659,6 +702,7 @@ fn start_rejects_other_workspaces_before_opening_a_thread() {
     assert!(requests(&mut exchange).is_empty());
 }
 
+#[cfg(unix)]
 fn named_start() -> Exchange {
     let mut exchange = Exchange::start(CWD, MODEL, EFFORT, TITLE, &identity(), root()).unwrap();
     let start = open(&mut exchange);
@@ -696,6 +740,7 @@ fn named_start() -> Exchange {
     exchange
 }
 
+#[cfg(unix)]
 #[test]
 fn new_title_only_persists_the_requested_owned_empty_thread() {
     let mut exchange = named_start();
@@ -719,6 +764,7 @@ fn new_title_only_persists_the_requested_owned_empty_thread() {
     assert_eq!(result.path, Some(path()));
 }
 
+#[cfg(unix)]
 #[test]
 fn persisted_path_must_be_inside_the_dedicated_history() {
     let invalid = [
@@ -738,6 +784,7 @@ fn persisted_path_must_be_inside_the_dedicated_history() {
     }
 }
 
+#[cfg(unix)]
 fn resume() -> Exchange {
     let mut exchange = Exchange::resume(
         CWD,
@@ -760,6 +807,7 @@ fn resume() -> Exchange {
     exchange
 }
 
+#[cfg(unix)]
 #[test]
 fn cold_open_requires_the_saved_effort_in_the_official_resume_response() {
     let mut exchange = resume();
@@ -790,6 +838,7 @@ fn cold_open_requires_the_saved_effort_in_the_official_resume_response() {
     assert!(receipt.replay.is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn cold_open_does_not_report_unproven_history_as_empty() {
     for page in [
@@ -823,6 +872,7 @@ fn cold_open_does_not_report_unproven_history_as_empty() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn cold_identity_model_and_permissions_fail_closed() {
     let valid = official_open(thread(THREAD_ID, Some(&path()), Some(TITLE)), Some(EFFORT));
@@ -849,6 +899,7 @@ fn cold_identity_model_and_permissions_fail_closed() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn tool_ready_and_official_callbacks_cannot_advance_zero_send() {
     for notification in [
@@ -859,5 +910,32 @@ fn tool_ready_and_official_callbacks_cannot_advance_zero_send() {
         let mut exchange = resume();
         assert!(inject(&mut exchange, notification).is_err());
         assert!(!exchange.done());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn text_operations_reject_unsupported_paths_before_requesting_approval() {
+    let fingerprint = identity().fingerprint();
+    for (cwd, store) in [
+        (CWD, STORE),
+        (r"C:\sample\work", r"C:\sample\codex-app-server\sessions"),
+    ] {
+        let root = Path::new(store);
+        let resume =
+            Exchange::resume_text(cwd, MODEL, EFFORT, THREAD_ID, &fingerprint, root, THREAD_ID);
+        let send = Exchange::short_text(
+            cwd,
+            MODEL,
+            EFFORT,
+            THREAD_ID,
+            &fingerprint,
+            root,
+            "hello",
+            |_| panic!("an unsupported path must be rejected before approval"),
+        );
+        for result in [resume, send] {
+            assert_eq!(result.err().unwrap().code, Code::InvalidRequest);
+        }
     }
 }
