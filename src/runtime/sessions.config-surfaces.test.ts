@@ -15,7 +15,10 @@ import {
   normalizeConfigOptions,
 } from "./session_projection";
 import { archiveActivity } from "./archive_activity";
-import { draftPersistence } from "./drafts";
+import { draftPersistence, draftQueues } from "./drafts";
+import { conversationKey } from "./conversation_key";
+import { configOptionChangeBlocked } from "./protected_config";
+import type { PromptBlock } from "./session_types";
 import { emitOpeningHeader } from "./session_open_test_fixture";
 
 const modes = {
@@ -404,3 +407,117 @@ it("keeps the modern mode when a previously dispatched legacy setter replies", a
     ),
   ).toBe(false);
 });
+
+it.each([true, false])(
+  "checks a restored outcome before changing model or thinking options (%s)",
+  async (outcomeUnknown) => {
+    const agentId = "config-surfaces-cold";
+    const cwd = "/config-surfaces";
+    const nativeSessionId = `cold-config-${outcomeUnknown}`;
+    const queue: PromptBlock[][] = [
+      [{ type: "text", text: "First parked input" }],
+      [{ type: "text", text: "Second parked input" }],
+    ];
+    const initialOptions = [
+      ...options(),
+      {
+        id: "model",
+        category: "model",
+        type: "select",
+        name: "Model",
+        currentValue: "primary",
+        options: [
+          { value: "primary", name: "Primary" },
+          { value: "secondary", name: "Secondary" },
+        ],
+      },
+    ];
+    const currentCheck = (selected: typeof initialOptions) => ({
+      status: "ready",
+      issues: [],
+      protectedIds: selected.map(({ id }) => id),
+      current: {
+        choices: selected.map(({ id, category, type, currentValue }) => ({
+          id,
+          category,
+          type,
+          value: currentValue,
+        })),
+      },
+    });
+    draftQueues.write(
+      conversationKey(agentId, cwd, nativeSessionId),
+      queue,
+      null,
+      outcomeUnknown,
+    );
+    let currentOptions = initialOptions;
+    h.invoke.mockImplementation(async (command, args) => {
+      if (command === "agent_work_get") return { cwd };
+      if (command === "session_open") {
+        const result = {
+          cwd,
+          nativeSessionId,
+          connectionId: `route-${nativeSessionId}`,
+          resumed: true,
+          configOptions: currentOptions,
+          configCheck: currentCheck(currentOptions),
+        };
+        emitOpeningHeader(args, result);
+        args.channel.onmessage({
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "An earlier request" },
+          },
+        });
+        args.channel.onmessage({
+          kind: "session_history_complete",
+          openToken: args.openToken,
+        });
+        return result;
+      }
+      if (command === "session_set_config") {
+        currentOptions = currentOptions.map((option) =>
+          option.id === args.configId
+            ? { ...option, currentValue: args.value }
+            : option,
+        );
+        return {
+          configOptions: currentOptions,
+          configCheck: currentCheck(currentOptions),
+          permissionConfigId: null,
+          permissionState: "ready",
+          service: null,
+        };
+      }
+      return [];
+    });
+    const state = await threads.open({ agentId, cwd, nativeSessionId });
+    expect(state.resumed).toBe(true);
+    expect(state.historicalOutcomeUnknown).toBe(outcomeUnknown);
+    expect(state.uncertainPrompt).toBeNull();
+    expect(state.queuePaused).toBe("stopped");
+    for (const [id, value] of [
+      ["thought_level", "off"],
+      ["model", "secondary"],
+    ]) {
+      expect.soft(configOptionChangeBlocked(state, id)).toBe(outcomeUnknown);
+      const [result] = await Promise.allSettled([
+        threads.setConfig(state.key, id, value),
+      ]);
+      expect
+        .soft(result.status)
+        .toBe(outcomeUnknown ? "rejected" : "fulfilled");
+    }
+    const commands = h.invoke.mock.calls.map(([command]) => command);
+    expect
+      .soft(commands.filter((command) => command === "session_set_config"))
+      .toHaveLength(outcomeUnknown ? 0 : 2);
+    expect(commands).not.toContain("session_prompt");
+    expect(state.queued).toEqual(queue);
+    expect(state.queuePaused).toBe("stopped");
+    expect(state.configOptions.map(({ currentValue }) => currentValue)).toEqual(
+      outcomeUnknown ? ["medium", "primary"] : ["off", "secondary"],
+    );
+  },
+);
