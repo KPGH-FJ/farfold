@@ -1,3 +1,4 @@
+import { conversationKey } from "./conversation_key";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -19,6 +20,7 @@ interface OpenArgs {
   agentId: string;
   cwd: string;
   nativeSessionId: string;
+  expectedSessionKey?: string;
   configOptions: unknown;
   service: unknown;
   openToken: string;
@@ -88,6 +90,15 @@ function previous(
   state.stopUnconfirmed = true;
   return state;
 }
+/** A raw directory alias can resolve normally when it has no local work. */
+function previousAtUnownedAlias(native: string, cwd: string, agentId?: string) {
+  const state = previous(native, cwd, agentId);
+  state.queued = [];
+  state.queuePaused = null;
+  state.uncertainPrompt = null;
+  state.stopUnconfirmed = false;
+  return state;
+}
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => (resolve = done));
@@ -128,6 +139,12 @@ function backend() {
       const args = value as OpenArgs;
       opens.push(args);
       const cwd = aliases.get(args.cwd) ?? args.cwd;
+      if (
+        args.expectedSessionKey &&
+        args.expectedSessionKey !==
+          conversationKey(args.agentId, cwd, args.nativeSessionId)
+      )
+        throw "AGENT_OPEN_SAVED_WORK_LOCATION_CHANGED";
       const key = target(args.agentId, cwd, args.nativeSessionId);
       // Matches pump::open_session_on_connection's check before session/load.
       if (routes.has(key)) throw new Error("fixture: session is already open");
@@ -303,7 +320,11 @@ it.each(["observed-loss", "no-loss"] as const)(
 it("reuses successful canonical history when the original raw index is opened again", async () => {
   const raw = "/tmp/successful-raw-index";
   const canonical = "/private/tmp/successful-raw-index";
-  const state = previous("successful-reentry", raw, "reentry-after-success");
+  const state = previousAtUnownedAlias(
+    "successful-reentry",
+    raw,
+    "reentry-after-success",
+  );
   const ipc = backend();
   ipc.alias(raw, canonical);
   await failedLoad(state);
@@ -330,7 +351,7 @@ it.each(["empty", "with-input"] as const)(
   async (kind) => {
     const raw = `/tmp/validated-after-success-${kind}`;
     const canonical = `/private/tmp/validated-after-success-${kind}`;
-    const state = previous(
+    const state = previousAtUnownedAlias(
       `validation-then-success-${kind}`,
       raw,
       `validation-after-success-${kind}`,
@@ -504,7 +525,7 @@ it("keeps the existing source-error close policy when moving preparation into th
 it("reopens a raw index path through the canonical failed target without applying work-policy values", async () => {
   const raw = "/tmp/alias-history";
   const canonical = "/private/tmp/alias-history";
-  const state = previous("raw-index-target", raw);
+  const state = previousAtUnownedAlias("raw-index-target", raw);
   const ipc = backend();
   ipc.alias(raw, canonical);
   await failedLoad(state);
@@ -539,7 +560,7 @@ it("reopens a raw index path through the canonical failed target without applyin
 it("deduplicates raw index and canonical retry admission before closing or loading", async () => {
   const raw = "/tmp/concurrent-alias-history";
   const canonical = "/private/tmp/concurrent-alias-history";
-  const state = previous("raw-canonical-overlap", raw);
+  const state = previousAtUnownedAlias("raw-canonical-overlap", raw);
   const ipc = backend();
   ipc.alias(raw, canonical);
   await failedLoad(state);
@@ -575,7 +596,7 @@ it.each(["rejected", "invalid-cwd"] as const)(
   async (kind) => {
     const raw = `/tmp/invalid-${kind}`;
     const canonical = `/private/tmp/invalid-${kind}`;
-    const state = previous(`canonical-${kind}`, raw);
+    const state = previousAtUnownedAlias(`canonical-${kind}`, raw);
     const ipc = backend();
     ipc.alias(raw, canonical);
     await failedLoad(state);
@@ -604,7 +625,7 @@ it.each(["body", "queue", "composer", "pending", "send-pending"] as const)(
   async (kind) => {
     const raw = `/tmp/protected-validation-${kind}`;
     const canonical = `/private/tmp/protected-validation-${kind}`;
-    const state = previous(`protected-validation-${kind}`, raw);
+    const state = previousAtUnownedAlias(`protected-validation-${kind}`, raw);
     const ipc = backend();
     ipc.alias(raw, canonical);
     await failedLoad(state);
@@ -688,7 +709,7 @@ it.each(["rejected", "invalid-cwd"] as const)(
   async (kind) => {
     const raw = `/tmp/recover-validation-${kind}`;
     const canonical = `/private/tmp/recover-validation-${kind}`;
-    const state = previous(`retry-validation-${kind}`, raw);
+    const state = previousAtUnownedAlias(`retry-validation-${kind}`, raw);
     const ipc = backend();
     ipc.alias(raw, canonical);
     await failedLoad(state);
