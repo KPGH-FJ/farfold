@@ -70,7 +70,6 @@ export function CommandPalette({
   const [scope, setScope] = useState<"metadata" | "body">("metadata");
   const [searchError, setSearchError] = useState<string | null>(null);
   const [sel, setSel] = useState(0);
-  const listRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listId = useId();
@@ -155,6 +154,7 @@ export function CommandPalette({
   }, [snapshot.index, agents, collections, query]);
 
   const count = scope === "body" ? hits.length : entries.length;
+  const activeOptionId = sel < count ? `${listId}-${sel}` : undefined;
   useEffect(() => {
     setSel(0);
     setSearchError(null);
@@ -164,18 +164,23 @@ export function CommandPalette({
     [count],
   );
   useEffect(() => {
-    listRef.current
-      ?.querySelector('[aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest" });
-  }, [sel, entries, hits]);
+    if (activeOptionId) {
+      dialogRef.current?.ownerDocument
+        .getElementById(activeOptionId)
+        ?.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeOptionId, query, scope]);
   const choose = (row: IndexRow) => {
     onClose();
     onSelect(row);
   };
   const onKey = (event: React.KeyboardEvent) => {
     // WebKit may clear isComposing before the confirming key reports 229.
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      // Escape can still cancel the native dialog after React leaves the key to the IME.
+      if (event.key === "Escape") event.preventDefault();
       return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       onClose();
@@ -245,7 +250,7 @@ export function CommandPalette({
           aria-expanded="true"
           aria-controls={listId}
           aria-autocomplete="list"
-          aria-activedescendant={sel < count ? `${listId}-${sel}` : undefined}
+          aria-activedescendant={activeOptionId}
           placeholder={scope === "body" ? S.query : STRINGS.palette.placeholder}
           maxLength={scope === "body" ? 512 : undefined}
           value={query}
@@ -254,12 +259,7 @@ export function CommandPalette({
         />
         {scope === "body" && <LoadedSearchSummary {...body} query={query} />}
         {searchError && <p role="alert">{searchError}</p>}
-        <div
-          className="conversation-search-results"
-          id={listId}
-          role="listbox"
-          ref={listRef}
-        >
+        <div className="conversation-search-results" id={listId} role="listbox">
           {scope === "body" ? (
             <LoadedSearchResults
               hits={hits}
