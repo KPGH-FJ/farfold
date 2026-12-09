@@ -237,3 +237,53 @@ fn mcp_pending_protects_owner_program_and_two_record_restore_keeps_guard() {
     store.restore_startup_values(&baseline, &selected).unwrap();
     assert_eq!(store.mcp_pending(&owner.id).unwrap(), Some(change));
 }
+
+#[test]
+fn legacy_receipt_blocks_both_possible_owners_without_attribution() {
+    let store = MetaStore::test_memory();
+    let old_key = key("agent:/fixture:copy:old");
+    let raw = " { ";
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO settings(key,value) VALUES (?1,?2)",
+            params![old_key, raw],
+        )
+        .unwrap();
+
+    for (cwd, native, service) in [
+        ("/fixture:copy", "old", "service-a"),
+        ("/fixture", "copy:old", "service-b"),
+    ] {
+        let id = session_identity::key("agent", cwd, native);
+        store
+            .upsert_session(&SessionRow {
+                cwd: cwd.into(),
+                native_session_id: Some(native.into()),
+                config_options: Some(json!({"_farfoldService": {
+                    "kind": "configured", "identity": {"id": service}
+                }})),
+                ..row(&id)
+            })
+            .unwrap();
+        assert_eq!(
+            store.require_mcp_service_ready(service).unwrap_err(),
+            BLOCKED
+        );
+        assert_eq!(store.mcp_pending(&id).unwrap_err(), INVALID);
+    }
+    assert_eq!(store.require_mcp_agent_ready("agent").unwrap_err(), BLOCKED);
+    store.require_mcp_agent_ready("other-agent").unwrap();
+    store.require_mcp_service_ready("other-service").unwrap();
+    let saved: String = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [&old_key],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, raw);
+}
