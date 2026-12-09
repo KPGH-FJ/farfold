@@ -25,7 +25,6 @@ import { NEW_CONVERSATION_PICKER_STRINGS as S } from "../runtime/new_conversatio
 import { STRINGS } from "../runtime/strings";
 import { emptyServiceGuidance } from "../runtime/service_capability";
 import { agentStatus } from "../runtime/agent_status";
-import { hasSavedAgentPreparation } from "../runtime/agent_readiness";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { ErrorNotice } from "./ErrorNotice";
 import { useModalDialog } from "./useModalDialog";
@@ -37,9 +36,11 @@ import "../new-conversation-pickers.css";
 
 export function NewConversationAgentSuggestions({
   cards,
+  needsAuth,
   onPrepare,
 }: {
   cards: AgentCardModel[];
+  needsAuth: (id: string) => boolean;
   onPrepare: (id?: string) => void;
 }) {
   return (
@@ -56,10 +57,7 @@ export function NewConversationAgentSuggestions({
           <AgentLogo card={card} />
           <span>{card.name}</span>
           <small>
-            {
-              agentStatus({ card, prepared: hasSavedAgentPreparation(card.id) })
-                .label
-            }
+            {agentStatus({ card, authRequired: needsAuth(card.id) }).label}
           </small>
           <strong>{W.welcomeConnect}</strong>
         </button>
