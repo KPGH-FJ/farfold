@@ -6,7 +6,7 @@ export async function readXlsxWorker<T>(
   _capture: WorkbookCapture,
   payload: unknown,
   kind: "ready" | "inputReady",
-  validate: (value: unknown) => T,
+  validate: (value: unknown) => T | Promise<T>,
   signal: AbortSignal,
   onDirectory?: (value: unknown) => void,
 ): Promise<T> {
@@ -33,6 +33,7 @@ export async function readXlsxWorker<T>(
     return await new Promise<T>((resolve, reject) => {
       let settled = false;
       let directoryReceived = false;
+      let resultReceived = false;
       const fail = (error: XlsxError | XlsxInputError) => {
         if (!settled) {
           settled = true;
@@ -54,8 +55,8 @@ export async function readXlsxWorker<T>(
       worker.addEventListener("messageerror", () =>
         fail(new XlsxError("invalid")),
       );
-      worker.addEventListener("message", (event) => {
-        if (settled) return;
+      worker.addEventListener("message", async (event) => {
+        if (settled || resultReceived) return;
         if (event.data?.kind === "error") {
           const code = event.data.code;
           if (code === "scopeEmpty" && kind === "inputReady")
@@ -94,7 +95,10 @@ export async function readXlsxWorker<T>(
             event.data.kind !== kind
           )
             throw new XlsxError("invalid");
-          const result = validate(event.data.workbook);
+          resultReceived = true;
+          const parsed = validate(event.data.workbook);
+          const result = parsed instanceof Promise ? await parsed : parsed;
+          if (settled) return;
           if (signal.aborted) {
             abort?.();
             return;

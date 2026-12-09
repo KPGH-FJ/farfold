@@ -27,7 +27,10 @@ async fn devin_live_interruption_follows_the_raw_update_only_for_the_owned_stop(
     let sink: super::super::pump::SessionSink =
         Arc::new(move |value| received.lock().unwrap().push(value));
     forward_update(raw.clone(), &owner, false, &sink);
-    assert_eq!(*captured.lock().unwrap(), [raw.clone()]);
+    assert_eq!(
+        captured.lock().unwrap().as_slice(),
+        std::slice::from_ref(&raw)
+    );
     captured.lock().unwrap().clear();
     forward_update(raw.clone(), &owner, true, &sink);
     assert_eq!(
