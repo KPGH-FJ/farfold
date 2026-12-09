@@ -200,6 +200,8 @@
 
 **发送前超时续查。** Qoder CLI 0.2.14 的旧正式失败卡在 `initialize`，同期 macOS 对归属于 Farfold 的 Git 子进程发起桌面文件夹访问提示，未记录答复。Devin 3000.11.3 的两次正式失败均在 `session/new` 等 120 秒，两个启动曾相隔约 2 秒，具体触发条件仍未知。固定非桌面目录后两家旧版均可从正式入口握手并创建对话，后续经官方更新至 Qoder 1.1.89、Devin 3000.12.57。新版已读可选配置，Qoder 当前仅报默认 Auto，Devin 当前仅报 SWE-2 Flash Medium，原模型保护保留。当时尚待用可用模型实答。[协议、厂商日志及实际界面](evidence/2026-11-15-cycle12-pre-send/README.md)
 
+12 月 9 日源码候选修复了等待发送已取消后又误报结果未知的问题。原请求已收到送出前取消的确认时，随后丢失发送应答仍保留取消结果、原输入及暂停的待发。Chrome 158 在普通对话页面验证同一编号的确认能保留该结果，其他编号维持未知；受控回归另核停止通知及断连。未发送真实 Agent 请求。
+
 **2026-11-16 两家设置短测。** 经用户批准各发送一次。Devin 3000.12.57 用 `SWE-2 Flash Medium` 准确实答并结束。Qoder 1.1.89 的 `auto` 请求成功送到官方程序，随后返回 `main model "auto" is unavailable`。该错误由官方程序解析禁用模型时本地抛出，当前未确认它把 Auto 标为禁用的原因。两家 Farfold 的原保存选择一致。该批 Devin 尚未冷开续答，Qoder 尚未找到可用模型，后续实测见下文。[单次测试回执](evidence/2026-11-15-cycle12-pre-send/approved-setup-smokes-2026-11-16.json)
 
 **2026-11-16 原对话与官方模型目录。** Devin 同一测试对话重启后可开，原模型、正文均读回，依赖原上下文的一次续问准确完成，按原目录的官方列表命中该原对象。Goose 的 `FF_C8_B_20261115` 同样完成列表查找、原对话冷开和一次准确续答。Qoder 同一登录的官方 `--list-models` 报无可用模型。厂商返回的模型目录有 16 条，Qoder 按厂商 `enable` 字段判定可用性，失败时 Auto 已被标为禁用。厂商禁用的上游条件仍未知，官方 Custom 路径待用户账号与密钥条件。[原对话](evidence/2026-11-15-cycle12-pre-send/history-continuations-2026-11-16.json) · [Qoder 诊断](evidence/2026-11-15-cycle12-pre-send/qoder-model-availability-2026-11-16.json)
