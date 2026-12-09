@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import {
   isReportedArtifactCurrent,
   reportedArtifactFiles,
@@ -15,6 +15,7 @@ export interface ReportedFilesListProps {
   thread: ThreadState;
   scopeId: string | null;
   active: boolean;
+  returnTo?: RefObject<ReportedArtifactFile | null>;
   onOpenFile: (entry: ReportedArtifactFile) => void;
   onOpenSource?: (
     entry: ReportedArtifactFile,
@@ -85,6 +86,7 @@ export function ReportedFilesList({
   active,
   onOpenFile,
   onOpenSource,
+  returnTo,
 }: ReportedFilesListProps) {
   const owner = useRef({ thread, key: thread.key, cwd: thread.cwd, scopeId });
   if (
@@ -104,12 +106,32 @@ export function ReportedFilesList({
     };
   }, []);
   const files = reportedArtifactFiles(thread, scopeId);
+  const returnButton = useRef<HTMLButtonElement>(null);
+  const origin = returnTo?.current;
+  // The old entry can identify a return destination, never a new file action.
+  const returnIndex =
+    active &&
+    origin &&
+    files &&
+    isReportedArtifactCurrent(thread, scopeId, origin)
+      ? files.findIndex((file) => file.path === origin.path)
+      : -1;
+  const returnPage =
+    returnIndex < 0 ? null : Math.floor(returnIndex / REPORTED_FILES_PAGE_SIZE);
+  useLayoutEffect(() => {
+    if (!active || !origin || returnTo?.current !== origin) return;
+    returnTo.current = null;
+    if (returnPage !== null) {
+      setLocation({ owner: context, page: returnPage });
+      returnButton.current?.focus();
+    }
+  }, [active, origin, returnTo, returnPage, context]);
   const pages = Math.max(
     1,
     Math.ceil((files?.length ?? 0) / REPORTED_FILES_PAGE_SIZE),
   );
   const page = Math.min(
-    location.owner === context ? location.page : 0,
+    returnPage ?? (location.owner === context ? location.page : 0),
     pages - 1,
   );
   const rendered = { context, page };
@@ -155,6 +177,11 @@ export function ReportedFilesList({
                       <button
                         type="button"
                         disabled={!active}
+                        ref={
+                          returnPage !== null && origin?.path === entry.path
+                            ? returnButton
+                            : undefined
+                        }
                         aria-label={S.openLabel(entry.path)}
                         onClick={() => {
                           if (allowed(entry)) onOpenFile(entry);
