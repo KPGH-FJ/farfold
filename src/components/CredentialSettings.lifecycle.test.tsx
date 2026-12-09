@@ -338,6 +338,86 @@ async function openEditor(item: Credential | null = null) {
   click(button(rootView(), item ? S.edit : S.add));
   return editorView();
 }
+it("preserves an ordinary editor draft when another entry has already saved that service", async () => {
+  await openEditor(saved);
+  input(labelInput(editorView()), "Unsaved change");
+  const target = { agentId: "A", id: saved.id, revision: saved.revision };
+  const back = vi.fn();
+  vi.mocked(getServiceCapabilities).mockResolvedValueOnce({
+    apiTypes: [saved.apiType],
+    validatedApiTypes: [],
+    selectionScope: "connection",
+    unavailableReason: null,
+  });
+  const directForm = () =>
+    child("direct-form", byComponent(selectedEditor(target, back), "Editor"));
+  selectedEditor(target, back);
+  flush();
+  await settle();
+  input(labelInput(directForm()), "New confirmed service");
+  input(
+    directForm().find(
+      (node) => node.props["aria-label"] === S.modelPlaceholder,
+    )!,
+    "new-model",
+  );
+  click(button(directForm(), S.addModel));
+  let current = saved;
+  h.save.mockImplementation(async (input) => {
+    const expected = input.expectedService;
+    if (
+      expected &&
+      (expected.revision !== current.revision ||
+        expected.label !== current.label ||
+        expected.provider !== current.provider)
+    ) {
+      throw E.selectedSaveConflict;
+    }
+    const next = {
+      ...current,
+      models: input.models,
+      label: input.label,
+      revision: "r2",
+    };
+    current = next;
+    h.items = [current];
+    return current;
+  });
+  click(button(directForm(), S.save));
+  await settle();
+  expect(back).toHaveBeenCalledOnce();
+  const replacement = {
+    ...saved,
+    label: "New confirmed service",
+    models: [...saved.models, "new-model"],
+    revision: "r2",
+  };
+  expect(h.items).toEqual([replacement]);
+  click(button(editorView(), S.save));
+  await settle();
+  expect(h.items).toEqual([replacement]);
+  expect(h.save).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      expectedService: {
+        revision: saved.revision,
+        label: saved.label,
+        provider: saved.provider,
+      },
+    }),
+  );
+  const stopped = editorView();
+  expect(labelInput(stopped).props.value).toBe("Unsaved change");
+  expect(button(stopped, S.save).props.disabled).toBe(true);
+  expect(
+    stopped.some((node) => node.props.children === E.librarySaveConflict),
+  ).toBe(true);
+  click(button(stopped, S.cancel));
+  click(button(editorView(), A.discardChanges));
+  await settle();
+  click(button(rootView(), S.edit));
+  expect(byComponent(rootView(), "Editor").props.item).toEqual(replacement);
+});
+
 async function newReadyEditor() {
   await openEditor();
   input(field(editorView(), S.label), "Own draft");
@@ -626,6 +706,7 @@ it("shows login keys as saved without service setup or service actions and prese
   expect(byComponent(rootView(), "ApiTestPanel").props.source).toEqual({
     kind: "saved",
     id: saved.id,
+    revision: saved.revision,
   });
   click(button(row(legacy.id), S.edit));
   expect(byComponent(rootView(), "Editor").props.item).toBe(legacy);
@@ -669,7 +750,11 @@ it.each([false, true])(
     expect(button(dialog, S.delete).props.disabled).toBe(false);
     click(button(dialog, S.delete));
     await settle();
-    expect(h.remove).toHaveBeenCalledExactlyOnceWith(loginKey.id);
+    expect(h.remove).toHaveBeenCalledExactlyOnceWith(loginKey.id, {
+      revision: loginKey.revision,
+      label: loginKey.label,
+      provider: loginKey.provider,
+    });
     expect(records(rootView())).toHaveLength(0);
     expect(h.save).not.toHaveBeenCalled();
     expect(h.fetchModels).not.toHaveBeenCalled();
@@ -725,7 +810,11 @@ it("keeps the query and clear exit after deleting its only match from three reco
   const dialog = child("delete-dialog", byComponent(rootView(), "Dialog"));
   click(button(dialog, S.delete));
   await settle();
-  expect(h.remove).toHaveBeenCalledExactlyOnceWith("beta");
+  expect(h.remove).toHaveBeenCalledExactlyOnceWith("beta", {
+    revision: saved.revision,
+    label: "Beta service",
+    provider: "OwnProvider",
+  });
   expect(searchInput(rootView()).props.value).toBe("BetaModel");
   expect(records(rootView())).toHaveLength(0);
   click(button(rootView(), "清除搜索"));
@@ -740,6 +829,56 @@ it("keeps saved configuration search when temporarily hidden", async () => {
   ).toBe(true);
   expect(searchInput(rootView()).props.value).toBe("GammaModel");
   expect(records(rootView())).toHaveLength(1);
+});
+
+it("keeps a replacement key safe when an earlier delete dialog is still open", async () => {
+  h.items = [saved];
+  rootView();
+  flush();
+  await settle();
+  click(button(rootView(), S.delete));
+  rootView();
+  flush();
+  await settle();
+  const replacement = {
+    ...saved,
+    revision: "r2",
+    label: "Replacement service",
+  };
+  h.items = [replacement];
+  h.remove.mockImplementation(async (_id, expected) => {
+    if (expected && expected.revision !== replacement.revision) {
+      throw new Error("CREDENTIAL_DELETE_CHANGED");
+    }
+    h.items = [];
+  });
+  const dialog = () =>
+    child("delete-dialog", byComponent(rootView(), "Dialog"));
+  click(button(dialog(), S.delete));
+  await settle();
+  expect(h.items).toEqual([replacement]);
+  expect(h.remove).toHaveBeenCalledExactlyOnceWith(saved.id, {
+    revision: saved.revision,
+    label: saved.label,
+    provider: saved.provider,
+  });
+  expect(button(dialog(), S.delete).props.disabled).toBe(true);
+  expect(dialog().some((n) => n.props.children === S.deleteChanged)).toBe(true);
+  click(button(dialog(), S.cancel));
+  click(button(rootView(), S.delete));
+  const current = dialog();
+  expect(current.some((n) => n.props.children === replacement.label)).toBe(
+    true,
+  );
+  expect(button(current, S.delete).props.disabled).toBe(false);
+  click(button(current, S.delete));
+  await settle();
+  expect(h.remove).toHaveBeenLastCalledWith(saved.id, {
+    revision: replacement.revision,
+    label: replacement.label,
+    provider: replacement.provider,
+  });
+  expect(h.items).toEqual([]);
 });
 
 it("shows affected saved conversations, including archived ones, before deletion and keeps cancel non-destructive", async () => {
@@ -935,6 +1074,36 @@ it("explains the save condition immediately and allows saving without any diagno
   expect(h.save).toHaveBeenCalledOnce();
   expect(h.save.mock.calls[0][0]).not.toHaveProperty("expectedService");
   expect(h.fetchModels).not.toHaveBeenCalled();
+  expect(h.test).not.toHaveBeenCalled();
+});
+
+it("uses the service revision originally shown in the editor for both diagnostics", async () => {
+  h.items = [saved];
+  rootView();
+  flush();
+  await settle();
+  click(button(rootView(), S.edit));
+  const editor = editorView();
+  const source = byComponent(editor, "ApiTestPanel").props.source;
+  expect(source).toMatchObject({
+    kind: "draft",
+    revision: saved.revision,
+    input: { id: saved.id, key: "" },
+  });
+  const result = {
+    status: "success",
+    message: "ok",
+    models: saved.models,
+  };
+  h.fetchModels.mockImplementation(async (input) => ({
+    ...result,
+    requestId: input.requestId,
+  }));
+  click(button(editor, S.fetchModels));
+  await settle();
+  expect(h.fetchModels).toHaveBeenCalledWith(
+    expect.objectContaining({ source }),
+  );
   expect(h.test).not.toHaveBeenCalled();
 });
 

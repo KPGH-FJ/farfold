@@ -20,6 +20,7 @@ import {
   preservesLegacyService,
   revokeCredential,
   saveCredential,
+  type ApiSource,
   type Credential,
   type CredentialInput,
   type ExpectedService,
@@ -120,6 +121,7 @@ function Dialog({
 function Editor({
   item,
   expectedService,
+  refreshLibraryAfterConflict,
   onClose,
   onSaved,
   active,
@@ -129,11 +131,23 @@ function Editor({
   active: boolean;
   item: Credential | null;
   expectedService?: ExpectedService;
+  refreshLibraryAfterConflict?: () => void;
   onClose: () => void;
   onSaved: (value: Credential) => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   fallbackFocusRef?: RefObject<HTMLElement | null>;
 }) {
+  const [serviceAtOpen] = useState<ExpectedService | undefined>(
+    () =>
+      expectedService ??
+      (item
+        ? {
+            revision: item.revision,
+            label: item.label,
+            provider: item.provider,
+          }
+        : undefined),
+  );
   const [original] = useState(() => credentialDraft(item));
   const [draft, setDraft] = useState<CredentialInput>(() =>
     credentialDraft(item),
@@ -151,6 +165,12 @@ function Editor({
   const [fetchedModels, setFetchedModels] = useState<string[] | null>(null);
   const [modelQuery, setModelQuery] = useState("");
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [reviewedRevision] = useState(item?.revision);
+  const diagnosticSource: ApiSource = {
+    kind: "draft",
+    input: draft,
+    revision: reviewedRevision,
+  };
   const [revision, setRevision] = useState(0);
   const [modelInput, setModelInput] = useState("");
   const [modelError, setModelError] = useState<string | null>(null);
@@ -193,8 +213,11 @@ function Editor({
   const preservingLegacy =
     preservesLegacyService(item, draft) &&
     (!keySourceChanged || draft.key.trim() !== "");
+  const conflictMessage = refreshLibraryAfterConflict
+    ? E.librarySaveConflict
+    : E.selectedSaveConflict;
   const saveIssue = staleSelection
-    ? E.selectedSaveConflict
+    ? conflictMessage
     : credentialSaveIssue(draft, {
         retainingKey,
         preservingLegacy,
@@ -252,7 +275,7 @@ function Editor({
       (requestId) =>
         fetchApiModels({
           requestId,
-          source: { kind: "draft", input: draft },
+          source: diagnosticSource,
           model: null,
         }),
       (result) => {
@@ -303,17 +326,18 @@ function Editor({
     try {
       onSaved(
         await saveCredential(
-          expectedService ? { ...input, expectedService } : input,
+          serviceAtOpen ? { ...input, expectedService: serviceAtOpen } : input,
         ),
       );
     } catch (reason) {
       savePending.current = false;
       if (
-        expectedService &&
+        serviceAtOpen &&
         uiError(reason, S.failed) === E.selectedSaveConflict
-      )
+      ) {
         setStaleSelection(true);
-      else setError(uiError(reason, S.failed));
+        refreshLibraryAfterConflict?.();
+      } else setError(uiError(reason, S.failed));
       setSaving(false);
     }
   };
@@ -676,7 +700,7 @@ function Editor({
             </section>
           </fieldset>
           <ApiTestPanel
-            source={{ kind: "draft", input: draft }}
+            source={diagnosticSource}
             models={draft.models}
             contextKey={String(revision)}
             disabled={!ready || saving}
@@ -829,7 +853,10 @@ export function CredentialSettings({
       ? credentialImpact(impactIndex.rows, deleting.id)
       : null;
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<{
+    message: string;
+    stale: boolean;
+  } | null>(null);
   const [testId, setTestId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [capabilities, setCapabilities] = useState<Capability[] | null>(null);
@@ -884,15 +911,32 @@ export function CredentialSettings({
     // Recheck when registrations change, not on every status update.
   }, [cardKey]);
   const remove = async () => {
-    if (!deleting || deleteBusy || !impact || impactIndex.error) return;
+    if (
+      !deleting ||
+      deleteBusy ||
+      deleteError?.stale ||
+      !impact ||
+      impactIndex.error
+    )
+      return;
     setDeleteBusy(true);
     setDeleteError(null);
     try {
-      await deleteCredential(deleting.id);
+      await deleteCredential(deleting.id, {
+        revision: deleting.revision,
+        label: deleting.label,
+        provider: deleting.provider,
+      });
       setItems((current) => current.filter((item) => item.id !== deleting.id));
       setDeleting(null);
     } catch (reason) {
-      setDeleteError(uiError(reason, S.failed));
+      const stale =
+        String(reason).replace(/^Error:\s*/, "") ===
+        "CREDENTIAL_DELETE_CHANGED";
+      setDeleteError({
+        message: stale ? S.deleteChanged : uiError(reason, S.failed),
+        stale,
+      });
       load();
     } finally {
       setDeleteBusy(false);
@@ -1105,7 +1149,11 @@ export function CredentialSettings({
               <LegacyGrants item={item} cards={cards} onChanged={load} />
               {!authenticationKey && testId === item.id && (
                 <ApiTestPanel
-                  source={{ kind: "saved", id: item.id }}
+                  source={{
+                    kind: "saved",
+                    id: item.id,
+                    revision: item.revision,
+                  }}
                   models={item.models}
                   contextKey={item.revision}
                 />
@@ -1127,6 +1175,7 @@ export function CredentialSettings({
           item={editor.item}
           returnFocusRef={editorTrigger}
           fallbackFocusRef={addTrigger}
+          refreshLibraryAfterConflict={load}
           onClose={() => setEditor(null)}
           onSaved={(item) => {
             setItems((current) =>
@@ -1192,7 +1241,7 @@ export function CredentialSettings({
             )}
             {deleteError && (
               <p role="alert" className="api-error">
-                {deleteError}
+                {deleteError.message}
               </p>
             )}
           </div>
@@ -1206,7 +1255,9 @@ export function CredentialSettings({
             </button>
             <button
               className="btn api-danger"
-              disabled={deleteBusy || !impact || impactIndex.error}
+              disabled={
+                deleteBusy || deleteError?.stale || !impact || impactIndex.error
+              }
               onClick={() => void remove()}
             >
               {deleteBusy ? S.deleting : S.delete}

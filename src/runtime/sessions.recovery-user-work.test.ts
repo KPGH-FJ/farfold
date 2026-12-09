@@ -302,7 +302,7 @@ it("abandoning the retry copy during recovery does not settle unconfirmed extern
   expect(restored!.uncertainPrompt).toBeNull();
 });
 
-it("a history turn end still removes only its unknown copy while newer drafts and queued attachments remain paused", async () => {
+it("an unowned history ending keeps the unknown copy and newer drafts and attachments paused", async () => {
   const state = seed();
   const unknown = text("uncertain original");
   state.queued.unshift(unknown);
@@ -333,9 +333,9 @@ it("a history turn end still removes only its unknown copy while newer drafts an
   invoke.release();
   const restored = await opening;
   expect(restored).toBeDefined();
-  expect(restored!.uncertainPrompt).toBeNull();
-  expect(restored!.queued).toEqual([edited]);
-  expect(restored!.queuePaused).toBe("stopped");
+  expect(restored!.uncertainPrompt).toBe(unknown);
+  expect(restored!.queued).toEqual([unknown, edited]);
+  expect(restored!.queuePaused).toBe("uncertain");
   expect(composerDrafts.read(`session:${state.key}`)).toEqual(changedDraft);
   noExecution();
 });
