@@ -1,5 +1,5 @@
 import { lstat, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 const imageTypes = new Set([
   "image/png",
@@ -117,14 +117,17 @@ function changedPaths(item, cwd) {
   return [...paths];
 }
 
-async function canonicalPaths(cwd, paths) {
+export async function canonicalPaths(cwd, paths) {
   if (!paths) return false;
-  // A new file may not exist. Every existing component from that path back to
-  // the workspace must still resolve to the exact location described to the user.
+  // Check each ancestor before probing a child so a symlink cannot redirect
+  // the probe outside the workspace. A new file or directory may not exist.
   try {
     if ((await realpath(cwd)) !== cwd) return false;
     for (const path of paths) {
-      for (let current = path; current !== cwd; current = dirname(current)) {
+      if (workspaceFile(cwd, path) !== path) return false;
+      let current = cwd;
+      for (const part of relative(cwd, path).split(sep)) {
+        current = resolve(current, part);
         try {
           const stat = await lstat(current);
           if (
@@ -136,6 +139,7 @@ async function canonicalPaths(cwd, paths) {
             return false;
         } catch (error) {
           if (error?.code !== "ENOENT") return false;
+          break;
         }
       }
     }
@@ -152,25 +156,43 @@ function toolStatus(item, complete) {
   return complete ? undefined : "in_progress";
 }
 
+function toolText(text) {
+  return { type: "content", content: { type: "text", text } };
+}
+
 function toolCall(item, key, cwd, complete) {
   const fileChange = item.type === "fileChange";
   const status = toolStatus(item, complete);
   const paths = fileChange && cwd ? changedPaths(item, cwd) : null;
-  const output =
-    item.type === "commandExecution" && Number.isInteger(item.exitCode)
-      ? [
-          {
-            type: "content",
-            content: { type: "text", text: `退出码 ${item.exitCode}` },
-          },
-        ]
-      : [];
+  const output = [];
+  if (fileChange) {
+    if (complete && paths) {
+      // An update carries patch hunks, not the complete before/after texts
+      // required by the common structured diff. Render the reported text as-is.
+      for (const change of item.changes) {
+        if (typeof change.diff === "string" && change.diff) {
+          const path = relative(cwd, resolve(cwd, change.path));
+          output.push(toolText(`${path}\n${change.diff}`));
+        }
+      }
+    }
+  } else {
+    if (typeof item.aggregatedOutput === "string" && item.aggregatedOutput)
+      output.push(toolText(item.aggregatedOutput));
+    if (Number.isInteger(item.exitCode))
+      output.push(toolText(`退出码 ${item.exitCode}`));
+  }
   return {
     toolCallId: key,
     title: fileChange ? "修改文件" : "运行命令",
     kind: fileChange ? "edit" : "execute",
     ...(status && { status }),
     ...(paths && { locations: paths.map((path) => ({ path })) }),
+    ...(!fileChange &&
+      typeof item.command === "string" &&
+      item.command && {
+        rawInput: { command: item.command },
+      }),
     ...(output.length && { content: output }),
   };
 }
@@ -210,10 +232,16 @@ export function historyUpdates(threadId, turns, cwd = null) {
         }
         case "fileChange":
         case "commandExecution":
-          updates.push({
-            sessionUpdate: "tool_call",
-            ...toolCall(item, key, cwd, true),
-          });
+          updates.push(
+            {
+              sessionUpdate: "codex_native_event",
+              history: { threadId, turnId: turn.id, item },
+            },
+            {
+              sessionUpdate: "tool_call",
+              ...toolCall(item, key, cwd, true),
+            },
+          );
           break;
         default:
           updates.push({
@@ -266,8 +294,13 @@ export function createTurnEvents({ threadId, cwd, emit, requestPermission }) {
       turnId = value;
     },
 
-    notify(method, params) {
+    notify(method, params, envelope) {
       if (!owns(params)) return;
+      const forward = () =>
+        emit({
+          sessionUpdate: "codex_native_event",
+          notification: envelope ?? { method, params },
+        });
       if (
         method === "item/agentMessage/delta" ||
         method === "item/reasoning/summaryTextDelta"
@@ -298,13 +331,13 @@ export function createTurnEvents({ threadId, cwd, emit, requestPermission }) {
         return;
       }
       if (method !== "item/started" && method !== "item/completed") {
-        emit({
-          sessionUpdate: "codex_native_event",
-          notification: { method, params },
-        });
+        forward();
         return;
       }
       const item = params.item;
+      const tool =
+        item?.type === "fileChange" || item?.type === "commandExecution";
+      if (tool) forward();
       if (!id(item?.id)) return;
       const previous = items.get(item.id);
       const complete = method === "item/completed";
@@ -320,7 +353,7 @@ export function createTurnEvents({ threadId, cwd, emit, requestPermission }) {
       }
       items.set(item.id, { item, complete });
       const key = `${turnId}:${item.id}`;
-      if (item.type === "fileChange" || item.type === "commandExecution") {
+      if (tool) {
         emit({
           sessionUpdate:
             complete && previous ? "tool_call_update" : "tool_call",
@@ -359,10 +392,7 @@ export function createTurnEvents({ threadId, cwd, emit, requestPermission }) {
       } else if (
         !["userMessage", "agentMessage", "reasoning"].includes(item.type)
       ) {
-        emit({
-          sessionUpdate: "codex_native_event",
-          notification: { method, params },
-        });
+        forward();
       }
       // The common composer already owns the submitted user message. Only
       // history replay sends it back to Farfold as a user_message_chunk.
