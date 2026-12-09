@@ -1,11 +1,18 @@
 import { beforeEach, expect, it, vi } from "vitest";
-const h = vi.hoisted(() => ({ invoke: vi.fn(), opens: [] as any[] }));
+const h = vi.hoisted(() => ({
+  invoke: vi.fn().mockResolvedValue(null),
+  opens: [] as any[],
+}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: h.invoke,
   Channel: class {
     onmessage = (_: unknown) => {};
   },
 }));
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ThreadView } from "../components/ThreadView";
+import { STRINGS } from "./strings";
 import { threads } from "./sessions";
 import { draftPersistence } from "./drafts";
 import { emitOpeningHeader } from "./session_open_test_fixture";
@@ -181,6 +188,105 @@ it.each(["pull", "ack"] as const)(
     expect(retired(wire)).toHaveLength(1);
   },
 );
+it("withdraws expired decisions immediately and cannot republish them while the original output drains", async () => {
+  const state = await open("expired-decisions");
+  const wire = h.opens[0];
+  const waiting = [[{ type: "text" as const, text: "Keep this queued" }]];
+  state.queued = waiting;
+  const permission = (id: string) => ({
+    kind: "permissionRequest",
+    requestId: id,
+    toolCall: { toolCallId: "fixture", title: "Old permission" },
+    options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+  });
+  const question = (id: string) => ({
+    kind: "elicitation",
+    requestId: id,
+    message: "Old question",
+  });
+  wire.channel.onmessage(permission("before-permission"));
+  wire.channel.onmessage(question("before-question"));
+  const view = () =>
+    renderToStaticMarkup(
+      createElement(ThreadView, {
+        thread: state,
+        active: true,
+        agents: [],
+        onOpened: () => {},
+        onGoSettings: () => {},
+      }),
+    );
+  const beforeExit = view();
+  expect(beforeExit).toContain("Old permission");
+  expect(beforeExit).toContain("Old question");
+  threads.decidePermission(
+    state.key,
+    "before-permission",
+    "once",
+    "Allow once",
+    true,
+  );
+  expect(state.pendingPermissions[0].decision?.optionId).toBe("once");
+
+  let finish!: () => void;
+  const release = new Promise<void>((done) => {
+    finish = done;
+  });
+  const fallback = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation(async (command, args) => {
+    if (command !== "session_delivery_pull") return fallback(command, args);
+    await release;
+    return null;
+  });
+  wire.channel.onmessage({
+    farfoldDeliveryWake: { openToken: wire.openToken, queueId },
+  });
+  try {
+    wire.processEndedChannel.onmessage({
+      connectionId: state.connectionId,
+      closeReason: "unexpected",
+    });
+    expect(state.connectionLost).toBe(true);
+    expect(state.processEndedConnectionId).toBeUndefined();
+    expect(state.pendingPermissions).toEqual([]);
+    expect(state.pendingElicitations).toEqual([]);
+    wire.channel.onmessage(permission("tail-permission"));
+    wire.channel.onmessage(question("tail-question"));
+    expect(state.pendingPermissions).toEqual([]);
+    expect(state.pendingElicitations).toEqual([]);
+    expect(state.queued).toEqual(waiting);
+    expect(state.queuePaused).toBe("unavailable");
+    const duringExit = view();
+    expect(duringExit).not.toContain("Old permission");
+    expect(duringExit).not.toContain("Old question");
+    expect(duringExit).toContain(STRINGS.thread.connectionLost);
+    expect(duringExit).toContain("Keep this queued");
+    await threads.respondElicitation(
+      state.key,
+      "before-question",
+      "accept",
+      {},
+    );
+    // Let the previous selection's scheduled submit run while the tail is still held.
+    await new Promise<void>((done) => setTimeout(done, 0));
+  } finally {
+    finish();
+    await vi.waitFor(() =>
+      expect(state.processEndedConnectionId).toBe(state.connectionId),
+    );
+  }
+  expect(state.connectionOutcomeUnknown).toBe(true);
+  expect(
+    h.invoke.mock.calls.some(([command]) =>
+      [
+        "session_prompt",
+        "session_permission_respond",
+        "session_elicitation_respond",
+      ].includes(command),
+    ),
+  ).toBe(false);
+});
+
 it("consumes a queued last reply and terminal reason when process exit reaches the UI first", async () => {
   const state = await open("last-reply");
   const wire = h.opens[0];
@@ -259,12 +365,95 @@ it("consumes a queued last reply and terminal reason when process exit reaches t
     h.invoke.mock.calls.filter(([command]) => command === "session_prompt"),
   ).toHaveLength(0);
 });
+it.each(["same view", "second requester", "left view"] as const)(
+  "consumes the last reply before replacing the old connection during explicit reconnect (%s)",
+  async (caseName) => {
+    const state = await open("reconnect-during-tail-" + caseName);
+    const wire = h.opens[0];
+    const oldConnection = state.connectionId;
+    state.running = true;
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pending = [
+      {
+        sessionId: state.nativeSessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          messageId: "late-final-message",
+          content: { type: "text", text: "Original final answer" },
+        },
+      },
+      { kind: "turnEnd", stopReason: "end_turn" },
+    ];
+    const fallback = h.invoke.getMockImplementation()!;
+    const oldReplyReceived = () =>
+      state.items.some(
+        (item) =>
+          item.kind === "agent" && item.text.includes("Original final answer"),
+      );
+    const beforeOpening: boolean[] = [];
+    let sequence = 0;
+    h.invoke.mockImplementation(async (command, args) => {
+      if (
+        command === "session_delivery_pull" &&
+        args.openToken === wire.openToken
+      ) {
+        await wait;
+        const event = pending.shift();
+        return event ? { sequence: String(++sequence), event } : null;
+      }
+      if (command === "session_delivery_ack") return true;
+      if (command === "session_open") beforeOpening.push(oldReplyReceived());
+      return fallback(command, args);
+    });
+    wire.channel.onmessage({
+      farfoldDeliveryWake: { openToken: wire.openToken, queueId },
+    });
+    wire.processEndedChannel.onmessage({
+      connectionId: oldConnection,
+      closeReason: "unexpected",
+    });
+    expect(state.connectionLost).toBe(true);
+    const interest = new AbortController();
+    const reconnect = threads.reconnect(state.key, {
+      inquirySignal: interest.signal,
+    });
+    const second =
+      caseName === "second requester"
+        ? threads.reconnect(state.key)
+        : undefined;
+    if (caseName === "left view") interest.abort();
+    try {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(h.opens).toHaveLength(1);
+      expect(retired(wire)).toHaveLength(0);
+    } finally {
+      release();
+      await Promise.all([reconnect, second]);
+    }
+    expect(
+      state.items.some(
+        (item) =>
+          item.kind === "agent" && item.text.includes("Original final answer"),
+      ),
+    ).toBe(true);
+    expect(beforeOpening).toEqual(caseName === "left view" ? [] : [true]);
+    expect(state.processEndedConnectionId).toBe(oldConnection);
+    expect(retired(wire)).toHaveLength(1);
+    expect(
+      h.invoke.mock.calls.some(([command]) => command === "session_prompt"),
+    ).toBe(false);
+  },
+);
+
 it("retains the original exit proof and discloses an unconfirmed tail after a stalled delivery", async () => {
   const state = await open("stalled-final-delivery");
   const wire = h.opens[0];
   const fallback = h.invoke.getMockImplementation()!;
   h.invoke.mockImplementation((command, args) =>
-    command === "session_delivery_pull"
+    command === "session_delivery_pull" && args.openToken === wire.openToken
       ? new Promise(() => {})
       : fallback(command, args),
   );
@@ -277,7 +466,12 @@ it("retains the original exit proof and discloses an unconfirmed tail after a st
       connectionId: state.connectionId,
       closeReason: "unexpected",
     });
-    await vi.advanceTimersByTimeAsync(5_000);
+    const reconnect = threads.reconnect(state.key);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(h.opens).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await reconnect;
+    expect(h.opens).toHaveLength(2);
     expect(state.incompleteOutputConnectionId).toBe(state.connectionId);
     expect(state.processEndedConnectionId).toBe(state.connectionId);
     expect(retired(wire)).toHaveLength(1);

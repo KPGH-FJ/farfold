@@ -28,3 +28,24 @@ export function conversationKey(
     part.replaceAll("%", "%25").replaceAll("|", "%7C").replaceAll(":", "%3A");
   return `v2.${[agentId, cwd, nativeSessionId].map(escape).join("|")}`;
 }
+
+/** A legacy key locates possibly related work, without proving its owner. */
+export function legacyConversationKey(current: string): string | undefined {
+  if (!current.startsWith("v2.")) return;
+  const parts = current
+    .slice(3)
+    .split("|")
+    .map((part) =>
+      part.replaceAll("%3A", ":").replaceAll("%7C", "|").replaceAll("%25", "%"),
+    );
+  const [agent, cwd, native] = parts;
+  if (
+    agent === undefined ||
+    cwd === undefined ||
+    native === undefined ||
+    parts.length !== 3
+  )
+    return;
+  if (conversationKey(agent, cwd, native) !== current) return;
+  return parts.join(":");
+}

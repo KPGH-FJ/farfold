@@ -317,3 +317,15 @@ it.each(["pending", "in_progress"] as const)(
     expect.soft(call).toEqual(original);
   },
 );
+
+it("directs users from command output without a reported file to the original work folder", () => {
+  const { thread } = seed("command", "completed");
+  const markup = renderToStaticMarkup(<ArtifactPane thread={thread} active />);
+  expect(markup).toContain("从工作文件夹选择文件…");
+  expect(markup).toContain("0 个文件位置");
+  expect(markup).not.toContain("查看文件 /synthetic/");
+  const reported = seed("diff", "completed").thread;
+  expect(
+    renderToStaticMarkup(<ArtifactPane thread={reported} active />),
+  ).not.toContain("从工作文件夹选择文件…");
+});

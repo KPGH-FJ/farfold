@@ -208,6 +208,7 @@ it("keeps the current same-model service available after an older selection's lo
       model: "model",
       revision: "current",
     };
+    return true;
   });
   const preserved = render().find((node) => node.type === PreservedDrafts)!;
   await (preserved.props.onRestore as (key: string) => Promise<void>)("other");
