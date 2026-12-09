@@ -275,13 +275,17 @@ function hasSavedRecoveryWork(key: string): boolean {
 }
 
 /** A local saved payload stays with its exact original conversation. */
-export function recoveryOpenOwnership(input: OpenInput) {
+export function recoveryOpenOwnership(
+  input: OpenInput,
+  previous?: ThreadState,
+) {
   if (!input.nativeSessionId) return {};
   const key = conversationKey(input.agentId, input.cwd, input.nativeSessionId);
   return {
-    ...((input.preserveWorkLocation || hasSavedRecoveryWork(key)) && {
-      expectedSessionKey: key,
-    }),
+    ...((input.preserveWorkLocation ||
+      previous?.resumed ||
+      previous?.historyUnavailable ||
+      hasSavedRecoveryWork(key)) && { expectedSessionKey: key }),
     ...(draftQueues.hasUnconfirmedOutcome(key) && { outcomeUnconfirmed: true }),
   };
 }

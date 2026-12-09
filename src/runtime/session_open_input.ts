@@ -63,6 +63,5 @@ export function sessionOpeningKey(input: OpenInput): string {
     draftGroup(input),
     input.nativeSessionId ?? null,
     input.nativeSessionId ? null : Boolean(input.fresh),
-    input.nativeSessionId ? Boolean(input.preserveWorkLocation) : null,
   ]);
 }

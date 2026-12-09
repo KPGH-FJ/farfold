@@ -642,7 +642,7 @@ class ThreadsStore {
         agentId: input.agentId,
         cwd: input.cwd,
         nativeSessionId: input.nativeSessionId ?? null,
-        ...recoveryOpenOwnership(input),
+        ...recoveryOpenOwnership(input, retryState),
         configOptions: input.configOptions ?? null,
         ...(draftConfigOptions && { draftConfigOptions }),
         ...(openPurpose && { openPurpose }),
