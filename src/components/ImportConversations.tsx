@@ -970,11 +970,10 @@ export function ImportConversations({
   return open ? (
     <WorkspaceDialog
       title={S.title}
-      busy={busy}
       onClose={close}
       returnFocusRef={returnFocusRef}
     >
-      <div className="history-import">
+      <div className="history-import" aria-busy={busy || undefined}>
         <HistoryReadStatus agentId={agentId} purpose="preview" active={open} />
         <ol className="history-steps" aria-label={S.stepsLabel}>
           {S.steps.map((label, index) => (
