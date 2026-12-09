@@ -8,7 +8,7 @@ import {
   type PdfInputFailure,
 } from "../runtime/pdf_input_types";
 import { checkedPdfInputRequest } from "../runtime/pdf_input_validation";
-import parserUrl from "./pdf_input_parser.worker?worker&url";
+import parserUrl from "./pdf_parser.worker?worker&url";
 
 let started = false,
   failed = false;

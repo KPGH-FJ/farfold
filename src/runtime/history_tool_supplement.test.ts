@@ -49,10 +49,14 @@ function message(
     },
   };
 }
-function begin(current = () => true, sessionId = "sid") {
+function begin(
+  current = () => true,
+  sessionId = "sid",
+  existing?: ThreadState,
+) {
   const replay = new SessionOpenReplay(
     { agentId: "fixture", cwd: "/owned", nativeSessionId: sessionId },
-    undefined,
+    () => existing,
     undefined,
     "token",
     current,
@@ -72,7 +76,11 @@ function open(current = () => true) {
   replay.push(message("agent", "完成"));
   return replay;
 }
-function accept(replay: SessionOpenReplay, sessionId = "sid"): ThreadState {
+function accept(
+  replay: SessionOpenReplay,
+  sessionId = "sid",
+  existing?: ThreadState,
+): ThreadState {
   replay.receiveMarker({
     kind: "session_history_complete",
     openToken: "token",
@@ -87,6 +95,7 @@ function accept(replay: SessionOpenReplay, sessionId = "sid"): ThreadState {
       warnings: [],
     },
     null,
+    existing,
   );
 }
 const tools = (s: ThreadState) => s.items.filter((i) => i.kind === "tool");
@@ -402,8 +411,11 @@ function successfulPayload() {
   return source;
 }
 
-function successfulReplay(messageId: string | null = null) {
-  const replay = begin();
+function successfulReplay(
+  messageId: string | null = null,
+  existing?: ThreadState,
+) {
+  const replay = begin(undefined, undefined, existing);
   replay.push(message("user", "请查看🙂"));
   replay.push({
     ...message("agent", successPreamble, messageId),
@@ -446,6 +458,72 @@ it("restores a successful historical tool between the coalesced preamble and fin
   });
   expect(state.activeToolCallIds).toEqual([]);
   expect(state.pendingPermissions).toEqual([]);
+});
+
+it.each(["without IDs", "with newly reported IDs"] as const)(
+  "reopens the full assistant text across an official tool boundary %s",
+  (identity) => {
+    const original = accept(successfulReplay());
+    expect(original.items).toMatchObject([
+      { kind: "user", text: "请查看🙂" },
+      { kind: "agent", text: successPreamble + successFinal },
+    ]);
+
+    const retry =
+      identity === "without IDs"
+        ? successfulReplay(null, original)
+        : begin(undefined, undefined, original);
+    if (identity === "with newly reported IDs") {
+      retry.push(message("user", "请查看🙂"));
+      retry.push(message("agent", successPreamble, "preamble"));
+      retry.push(message("agent", successFinal, "final"));
+    }
+    retry.push(successfulPayload());
+    expect(accept(retry, undefined, original).items).toMatchObject([
+      { kind: "user", text: "请查看🙂" },
+      { kind: "agent", text: successPreamble },
+      { kind: "tool", call: { toolCallId: "call", status: "completed" } },
+      { kind: "agent", text: successFinal },
+      { kind: "notice", message: STRINGS.historySupplement.snapshot },
+    ]);
+  },
+);
+
+it("reopens complete idless assistant text after a previously supplemented tool boundary", () => {
+  const first = successfulReplay();
+  first.push(successfulPayload());
+  const original = accept(first);
+  expect(tools(original)).toHaveLength(1);
+
+  const retry = successfulReplay(null, original);
+  expect(accept(retry, undefined, original).items).toMatchObject([
+    { kind: "user", text: "请查看🙂" },
+    { kind: "agent", text: successPreamble + successFinal },
+  ]);
+});
+
+it("keeps an established message ID when a tool replay reports other IDs", () => {
+  const original = accept(successfulReplay("original"));
+  const retry = begin(undefined, undefined, original);
+  retry.push(message("user", "请查看🙂"));
+  retry.push(message("agent", successPreamble, "original"));
+  retry.push(message("agent", successFinal, "final"));
+  retry.push(successfulPayload());
+  expect(() => accept(retry, undefined, original)).toThrow(
+    expect.objectContaining({ reason: "incomplete", failedKey: original.key }),
+  );
+});
+
+it("does not join reply fragments across unowned text", () => {
+  const original = accept(successfulReplay());
+  const retry = begin(undefined, undefined, original);
+  retry.push(message("user", "请查看🙂"));
+  retry.push(message("agent", successPreamble, "preamble"));
+  retry.push(message("agent", "Other owner", "other", "other-sid"));
+  retry.push(message("agent", successFinal, "final"));
+  expect(() => accept(retry, undefined, original)).toThrow(
+    expect.objectContaining({ reason: "incomplete", failedKey: original.key }),
+  );
 });
 
 it.each([

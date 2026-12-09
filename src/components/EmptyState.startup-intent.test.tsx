@@ -827,6 +827,43 @@ it("retains an already prepared draft and its browser owner while hidden without
   expect(composerDrafts.read("new")).toBe(original);
 });
 
+it("keeps the prepared editor if a retained draft disappears before the restore starts", async () => {
+  composerDrafts.clearPreservedNew(await composerDrafts.preserveNew());
+  const [[savedKey]] = composerDrafts.preserved();
+  composerDrafts.update("new", () => ({
+    text: "current prepared draft",
+    attachments: [],
+  }));
+  props.onRestoreDraft = vi.fn((key) => composerDrafts.restorePreserved(key));
+  try {
+    chooseSameAgent();
+    await vi.advanceTimersByTimeAsync(300);
+    render();
+    const state = h.threads.get("prepared");
+    const current = composerDrafts.read("new");
+    expect(props.onPreparedKey).toHaveBeenLastCalledWith("prepared");
+    let finishWrite!: () => void;
+    vi.mocked(draftPersistence.flush).mockReturnValueOnce(
+      new Promise<void>((resolve) => (finishWrite = resolve)),
+    );
+    const list = render().find((node) => node.type === PreservedDrafts)!;
+    const restore = list.props.onRestore as (key: string) => Promise<void>;
+    const restoring = restore(savedKey);
+    composerDrafts.clear(savedKey);
+    finishWrite();
+    await restoring;
+    render();
+    expect(props.onPreparedKey).toHaveBeenLastCalledWith("prepared");
+    expect(h.threads.get("prepared")).toBe(state);
+    expect(composerDrafts.read("new")).toBe(current);
+    expect(h.open).toHaveBeenCalledOnce();
+    expect(h.send).not.toHaveBeenCalled();
+  } finally {
+    delete props.onRestoreDraft;
+    composerDrafts.clear(savedKey);
+  }
+});
+
 it.each(["duplicate", "different source", "retry after failure"] as const)(
   "protects prepared work while restoring a retained draft (%s)",
   async (action) => {
@@ -845,9 +882,9 @@ it.each(["duplicate", "different source", "retry after failure"] as const)(
       text: "active input",
       attachments: [],
     }));
-    const restore = vi.fn(async (key: string) => {
-      await composerDrafts.restorePreserved(key);
-    });
+    const restore = vi.fn((key: string) =>
+      composerDrafts.restorePreserved(key),
+    );
     props.onRestoreDraft = restore;
     let releaseWrite!: () => void;
     let rejectWrite!: (reason: Error) => void;
@@ -920,6 +957,8 @@ it.each(["duplicate", "different source", "retry after failure"] as const)(
         await (restoreButton().props.onClick as () => Promise<void>)();
         await settle();
         expect(restore.mock.calls).toEqual([[savedKey], [savedKey]]);
+        render();
+        expect(props.onPreparedKey).toHaveBeenLastCalledWith("prepared");
         expect(composerDrafts.read("new").text).toBe(saved.text);
         expect(composerDrafts.preserved()).not.toContainEqual([
           savedKey,

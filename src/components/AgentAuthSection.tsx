@@ -21,7 +21,7 @@ import {
   recheckAuthentication,
   refreshAuthentication,
 } from "../runtime/auth_actions";
-import { authActive } from "../runtime/auth_activity";
+import { authActive, isProtocolLogin } from "../runtime/auth_activity";
 import {
   authenticationCheckBlockers,
   authenticationWorkBlockers,
@@ -641,11 +641,7 @@ export function AgentAuthSection({
     manualFallback &&
     job.operation.kind === "authentication" &&
     job.operation.methodId === "manual";
-  const protocolLogin =
-    job?.operation.kind === "authentication" &&
-    (job.operation.intent === undefined || job.operation.intent === "login") &&
-    !job.terminal &&
-    !job.terminalOutcome;
+  const protocolLogin = isProtocolLogin(job);
   const loginConfirmed =
     protocolLogin && !!job?.operationConfirmed && selectedJob;
   const lateLoginCheckFailed =
@@ -1235,7 +1231,7 @@ export function AgentAuthSection({
               <div className="auth-actions">
                 <button
                   className="btn btn-ghost"
-                  onClick={() => void activity.cancel()}
+                  onClick={() => void activity.cancel(false, job.attemptId)}
                 >
                   {job.phase === "cancelling" ||
                   (job.finishRequested && job.phase === "unknown")
@@ -1246,7 +1242,7 @@ export function AgentAuthSection({
                   (job.phase === "unknown" || job.phase === "cancelling") && (
                     <button
                       className="btn btn-text"
-                      onClick={() => void activity.endConnection()}
+                      onClick={() => void activity.endConnection(job.attemptId)}
                     >
                       {S.endConnection}
                     </button>
