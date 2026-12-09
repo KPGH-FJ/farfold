@@ -52,3 +52,13 @@ it("does not present an invalid received count or leftover sizes as a current me
   });
   expect(programProgress(null, leftover)).toBeNull();
 });
+
+it.each(["activate", "ready", "stopped", "cancelling"])(
+  "uses the observed %s stage without offering installation cancellation",
+  (stage) => {
+    expect(
+      programProgress("install", { stage, bytes: null, total: null })
+        ?.canCancelInstall,
+    ).toBe(false);
+  },
+);

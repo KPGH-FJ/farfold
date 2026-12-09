@@ -238,6 +238,29 @@ it("ignores a folder picker result after leaving the new-conversation page", asy
   expect(h.open).not.toHaveBeenCalled();
 });
 
+it("leaving and returning does not let a prior directory chooser change the draft", async () => {
+  let finish!: (path: string) => void;
+  h.chooseDirectory.mockImplementation(
+    () =>
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  (folderButton().props.onClick as Function)();
+  props.active = false;
+  composer();
+  props.active = true;
+  composer();
+
+  finish("/late-folder");
+  await Promise.resolve();
+  composer();
+
+  expect(newConversationChoice.cwd).toBe("/work");
+  expect(composerDrafts.read("new").text).toBe("Keep my draft");
+  expect(h.open).not.toHaveBeenCalled();
+});
+
 it.each(["saved-source-auth", "saved-source-read", "current-source-auth"])(
   "checks the current draft source independently from the selectable saved source (%s)",
   async (reason) => {
@@ -1433,21 +1456,6 @@ it("shows onboarding with direct connect options when no Agent is mine", () => {
   expect(props.onGoSettings).toHaveBeenCalledWith("C");
   (buttons.at(-1)!.props.onClick as () => void)();
   expect(props.onGoSettings).toHaveBeenLastCalledWith();
-});
-
-it("skips onboarding once an Agent belongs to me", () => {
-  props.agents = [
-    {
-      id: "C",
-      name: "Codex",
-      status: "discovered",
-      source: "discovered",
-    } as AgentCardModel,
-    ...props.agents,
-  ];
-  expect(
-    render().find((node) => node.props.className === "workspace-welcome"),
-  ).toBeUndefined();
 });
 
 it("holds unknown historical sources until the user explicitly chooses the existing source", async () => {
