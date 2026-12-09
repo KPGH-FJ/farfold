@@ -7,6 +7,8 @@
 //! install path delegates to `tauri-plugin-updater`, which performs its own
 //! signature-verified download before swapping the bundle and restarting.
 
+mod network;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use minisign_verify::{PublicKey, Signature};
 use serde::Serialize;
@@ -511,7 +513,10 @@ pub async fn managed_update_install(
     )?;
 
     let updater = app
-        .updater()
+        .updater_builder()
+        .timeout(UPDATE_REQUEST_TIMEOUT)
+        .configure_client(|client| network::with_progress_timeout(client, UPDATE_REQUEST_TIMEOUT))
+        .build()
         .map_err(|_| "Managed updater is unavailable".to_string())?;
     let update = updater
         .check()
