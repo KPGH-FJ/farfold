@@ -47,7 +47,12 @@ export function AsyncTasks({
           owner.stopMayResume &&
           owner.tasks.some(
             (task) =>
-              task.taskType !== "turn" && canStopAsyncTask(thread, task),
+              task.taskType !== "turn" &&
+              (canStopAsyncTask(thread, task) ||
+                task.stopAction ||
+                task.stopRequest === "requested" ||
+                task.stopRequest === "accepted" ||
+                task.stopRequest === "unknown"),
           ) && <p>{T.stopMayResume}</p>}
         {owner.overflow && <p role="status">{T.overflow}</p>}
         <ul>

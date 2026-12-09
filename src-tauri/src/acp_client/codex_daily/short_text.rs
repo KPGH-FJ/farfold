@@ -160,6 +160,10 @@ fn run_attempt(
     let Some(cwd) = scope.cwd.to_str() else {
         return rejected;
     };
+    let key = session_row_id(&scope.agent, cwd, &scope.session);
+    if store.legacy_work_may_have_sent(&key).ok() != Some(false) {
+        return rejected;
+    }
     let Ok(Some(previous)) = store.codex_app_server_owner_for(&scope.agent, &scope.session, cwd)
     else {
         return rejected;
