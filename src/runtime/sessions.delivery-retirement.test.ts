@@ -1,11 +1,18 @@
 import { beforeEach, expect, it, vi } from "vitest";
-const h = vi.hoisted(() => ({ invoke: vi.fn(), opens: [] as any[] }));
+const h = vi.hoisted(() => ({
+  invoke: vi.fn().mockResolvedValue(null),
+  opens: [] as any[],
+}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: h.invoke,
   Channel: class {
     onmessage = (_: unknown) => {};
   },
 }));
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ThreadView } from "../components/ThreadView";
+import { STRINGS } from "./strings";
 import { threads } from "./sessions";
 import { draftPersistence } from "./drafts";
 import { emitOpeningHeader } from "./session_open_test_fixture";
@@ -181,6 +188,105 @@ it.each(["pull", "ack"] as const)(
     expect(retired(wire)).toHaveLength(1);
   },
 );
+it("withdraws expired decisions immediately and cannot republish them while the original output drains", async () => {
+  const state = await open("expired-decisions");
+  const wire = h.opens[0];
+  const waiting = [[{ type: "text" as const, text: "Keep this queued" }]];
+  state.queued = waiting;
+  const permission = (id: string) => ({
+    kind: "permissionRequest",
+    requestId: id,
+    toolCall: { toolCallId: "fixture", title: "Old permission" },
+    options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+  });
+  const question = (id: string) => ({
+    kind: "elicitation",
+    requestId: id,
+    message: "Old question",
+  });
+  wire.channel.onmessage(permission("before-permission"));
+  wire.channel.onmessage(question("before-question"));
+  const view = () =>
+    renderToStaticMarkup(
+      createElement(ThreadView, {
+        thread: state,
+        active: true,
+        agents: [],
+        onOpened: () => {},
+        onGoSettings: () => {},
+      }),
+    );
+  const beforeExit = view();
+  expect(beforeExit).toContain("Old permission");
+  expect(beforeExit).toContain("Old question");
+  threads.decidePermission(
+    state.key,
+    "before-permission",
+    "once",
+    "Allow once",
+    true,
+  );
+  expect(state.pendingPermissions[0].decision?.optionId).toBe("once");
+
+  let finish!: () => void;
+  const release = new Promise<void>((done) => {
+    finish = done;
+  });
+  const fallback = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation(async (command, args) => {
+    if (command !== "session_delivery_pull") return fallback(command, args);
+    await release;
+    return null;
+  });
+  wire.channel.onmessage({
+    farfoldDeliveryWake: { openToken: wire.openToken, queueId },
+  });
+  try {
+    wire.processEndedChannel.onmessage({
+      connectionId: state.connectionId,
+      closeReason: "unexpected",
+    });
+    expect(state.connectionLost).toBe(true);
+    expect(state.processEndedConnectionId).toBeUndefined();
+    expect(state.pendingPermissions).toEqual([]);
+    expect(state.pendingElicitations).toEqual([]);
+    wire.channel.onmessage(permission("tail-permission"));
+    wire.channel.onmessage(question("tail-question"));
+    expect(state.pendingPermissions).toEqual([]);
+    expect(state.pendingElicitations).toEqual([]);
+    expect(state.queued).toEqual(waiting);
+    expect(state.queuePaused).toBe("unavailable");
+    const duringExit = view();
+    expect(duringExit).not.toContain("Old permission");
+    expect(duringExit).not.toContain("Old question");
+    expect(duringExit).toContain(STRINGS.thread.connectionLost);
+    expect(duringExit).toContain("Keep this queued");
+    await threads.respondElicitation(
+      state.key,
+      "before-question",
+      "accept",
+      {},
+    );
+    // Let the previous selection's scheduled submit run while the tail is still held.
+    await new Promise<void>((done) => setTimeout(done, 0));
+  } finally {
+    finish();
+    await vi.waitFor(() =>
+      expect(state.processEndedConnectionId).toBe(state.connectionId),
+    );
+  }
+  expect(state.connectionOutcomeUnknown).toBe(true);
+  expect(
+    h.invoke.mock.calls.some(([command]) =>
+      [
+        "session_prompt",
+        "session_permission_respond",
+        "session_elicitation_respond",
+      ].includes(command),
+    ),
+  ).toBe(false);
+});
+
 it("consumes a queued last reply and terminal reason when process exit reaches the UI first", async () => {
   const state = await open("last-reply");
   const wire = h.opens[0];

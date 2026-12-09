@@ -21,7 +21,7 @@ import {
   recheckAuthentication,
   refreshAuthentication,
 } from "../runtime/auth_actions";
-import { authActive } from "../runtime/auth_activity";
+import { authActive, isProtocolLogin } from "../runtime/auth_activity";
 import {
   authenticationCheckBlockers,
   authenticationWorkBlockers,
@@ -642,11 +642,7 @@ export function AgentAuthSection({
     manualFallback &&
     job.operation.kind === "authentication" &&
     job.operation.methodId === "manual";
-  const protocolLogin =
-    job?.operation.kind === "authentication" &&
-    (job.operation.intent === undefined || job.operation.intent === "login") &&
-    !job.terminal &&
-    !job.terminalOutcome;
+  const protocolLogin = isProtocolLogin(job);
   const loginConfirmed =
     protocolLogin && !!job?.operationConfirmed && selectedJob;
   const lateLoginCheckFailed =
