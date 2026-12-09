@@ -802,3 +802,22 @@ it("hides a program confirmation with its inactive Agent surface", () => {
   expect(review({ active: false })).toBeUndefined();
   expect(select).not.toHaveBeenCalled();
 });
+
+it("offers cancellation while downloading and withdraws it when the program is being saved", () => {
+  card.status = "installed";
+  agents.busy[card.id] = "install";
+  for (const stage of [
+    "download",
+    "activate",
+    "ready",
+    "stopped",
+    "cancelling",
+    "prepare",
+  ]) {
+    agents.installProgress[card.id] = { stage, bytes: null, total: null };
+    expect(render().some((node) => node.props.role === "status")).toBe(true);
+    expect(Boolean(button(S.cancelOperation))).toBe(
+      stage === "download" || stage === "prepare",
+    );
+  }
+});
