@@ -110,10 +110,19 @@ it("offers the common picker in an empty file pane without manufacturing an Agen
   publish();
   const selected = opened()!;
   expect(selected.props.path).toBe(file.resolvedPath);
+  expect(selected.props.selectedFile).toBe(file);
   expect(selected.props.threadKey).toBe(props.thread.key);
   expect(selected.props.active).toBe(true);
   expect(props.thread.items).toHaveLength(0);
 });
+it("passes the selected pathname and receipt even when the verified location differs", () => {
+  const selectedFile = { ...file, path: "/chosen/picked-name.pptx" };
+  (picker().props.onOpenFile as (value: VerifiedFile) => void)(selectedFile);
+  expect(opened()?.props.path).toBe(selectedFile.path);
+  expect(opened()?.props.selectedFile).toBe(selectedFile);
+  expect(opened()?.props.expectedFile).toBeUndefined();
+});
+
 it("keeps the current file until the picker explicitly publishes its checked replacement", () => {
   publish();
   const old = opened()!;
