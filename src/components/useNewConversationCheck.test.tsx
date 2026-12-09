@@ -140,6 +140,10 @@ it("keeps ordinary opening blocked when the official route query fails", async (
   expect(retrying.blocksOrdinary).toBe(true);
   expect(retrying.action).toBeNull();
   expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.invoke).toHaveBeenLastCalledWith("agent_preparation", {
+    agentId: agent.id,
+    refresh: true,
+  });
   expect(await retrying.allowsOrdinary()).toBe(true);
   expect(render().blocksOrdinary).toBe(false);
   expect(h.open).not.toHaveBeenCalled();
@@ -183,6 +187,25 @@ it("leaves a separately selected service outside the official route query", asyn
   expect(currentService.action).toBeNull();
   expect(currentService.notice).toBeNull();
   expect(h.invoke).toHaveBeenCalledTimes(1);
+});
+
+it("does not refresh a replacement program or agent when the old retry becomes obsolete", async () => {
+  h.invoke.mockRejectedValueOnce(new Error("program check failed"));
+  h.invoke.mockResolvedValue(noCheck);
+  expect(await render().allowsOrdinary()).toBe(false);
+  action(render()).onClick();
+  const other = render({ agent: otherAgent });
+  expect(await other.allowsOrdinary()).toBe(true);
+  expect(h.invoke).toHaveBeenLastCalledWith("agent_preparation", {
+    agentId: otherAgent.id,
+    refresh: false,
+  });
+  const original = render();
+  expect(await original.allowsOrdinary()).toBe(true);
+  expect(h.invoke).toHaveBeenLastCalledWith("agent_preparation", {
+    agentId: agent.id,
+    refresh: false,
+  });
 });
 
 it("lets the folder picker remain available before any conversation can open", async () => {
