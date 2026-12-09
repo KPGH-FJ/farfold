@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   applyTurnEnd,
   applyUpdate,
@@ -46,6 +46,24 @@ function one(s: ThreadState, scope: string | null) {
 }
 
 describe("independent actual protocol projection to reported-file scope", () => {
+  it("resolves the common round once when it reports many file locations", () => {
+    const s = state();
+    const locations = Array.from({ length: 240 }, (_, i) => ({
+      path: `/controlled/${i}/result.txt`,
+    }));
+    emit(s, "many", { kind: "edit", status: "completed", locations });
+    const round = settle(s);
+    const find = vi.spyOn(s.items, "find");
+    const files = reportedArtifactFiles(s, round.id)!;
+    const scans = find.mock.calls.length;
+    find.mockRestore();
+    expect(files.map((entry) => entry.path)).toEqual(
+      locations.map((entry) => entry.path),
+    );
+    expect(isReportedArtifactCurrent(s, round.id, files.at(-1)!)).toBe(true);
+    expect(scans).toBeLessThanOrEqual(2);
+  });
+
   it("keeps late completion and explicit withdrawal with their original settled round", () => {
     const s = state();
     s.running = true;

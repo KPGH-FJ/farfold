@@ -7,7 +7,14 @@ import { fileURLToPath } from "node:url";
 // Sign exact UTF-8 bytes: consumers verify the bytes, then compare the parsed
 // document with every externally visible metadata field. No JSON canonicalizer
 // or private signing key is needed by the application.
-export function signedPayload(metadata, bundleId, arch, expiresAt, now) {
+export function signedPayload(
+  metadata,
+  bundleId,
+  arch,
+  expiresAt,
+  now,
+  target = "darwin",
+) {
   if (
     !metadata ||
     typeof metadata !== "object" ||
@@ -24,6 +31,8 @@ export function signedPayload(metadata, bundleId, arch, expiresAt, now) {
     typeof bundleId !== "string" ||
     !/^[A-Za-z0-9.-]+$/.test(bundleId) ||
     !["aarch64", "x86_64"].includes(arch) ||
+    !["darwin", "windows"].includes(target) ||
+    (target === "windows" && arch !== "x86_64") ||
     !Number.isSafeInteger(expiresAt) ||
     expiresAt <= now ||
     expiresAt - now > 31 * 24 * 60 * 60
@@ -37,7 +46,7 @@ export function signedPayload(metadata, bundleId, arch, expiresAt, now) {
     farfold: {
       formatVersion: 1,
       bundleId,
-      target: "darwin",
+      target,
       arch,
       expiresAt,
     },
@@ -50,10 +59,11 @@ export function signedPayload(metadata, bundleId, arch, expiresAt, now) {
 }
 
 function main() {
-  const [input, output, bundleId, arch, expires] = process.argv.slice(2);
-  if (!input || !output || !bundleId || !arch || !expires) {
+  const [input, output, bundleId, arch, expires, target, ...extra] =
+    process.argv.slice(2);
+  if (!input || !output || !bundleId || !arch || !expires || extra.length) {
     throw new Error(
-      "Usage: node scripts/sign-update-metadata.mjs INPUT OUTPUT BUNDLE_ID ARCH EXPIRES_UNIX_SECONDS",
+      "Usage: node scripts/sign-update-metadata.mjs INPUT OUTPUT BUNDLE_ID ARCH EXPIRES_UNIX_SECONDS [darwin|windows]",
     );
   }
   if (
@@ -74,6 +84,7 @@ function main() {
     arch,
     Number(expires),
     Math.floor(Date.now() / 1000),
+    target,
   );
   const temporary = mkdtempSync(join(tmpdir(), "farfold-metadata-sign-"));
   try {

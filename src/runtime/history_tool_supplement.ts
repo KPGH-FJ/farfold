@@ -2,6 +2,7 @@ import {
   attachmentMediaAdmission,
   normalizeMessageAttachment,
 } from "./message_attachments";
+import { retainObservedMessage } from "./session_projection";
 import type {
   ThreadItem,
   ThreadState,
@@ -173,11 +174,13 @@ export function applyHistoryToolSupplement(
     const split = splits.get(item);
     if (split && (item.kind === "user" || item.kind === "agent")) {
       const [first, ...following] = split;
-      merged.push({
+      const firstMessage: ThreadItem = {
         ...item,
         text: first,
         ...(item.kind === "agent" ? { contentOrder: textOrder(first) } : {}),
-      });
+      };
+      retainObservedMessage(item, firstMessage);
+      merged.push(firstMessage);
       for (const text of following) {
         anchors++;
         insert();
@@ -187,11 +190,12 @@ export function applyHistoryToolSupplement(
           streaming: false,
           time: item.time,
         };
-        merged.push(
+        const followingMessage: ThreadItem =
           item.kind === "agent"
             ? { ...message, kind: "agent", contentOrder: textOrder(text) }
-            : { ...message, kind: "user", attachments: [] },
-        );
+            : { ...message, kind: "user", attachments: [] };
+        retainObservedMessage(item, followingMessage);
+        merged.push(followingMessage);
       }
     } else {
       merged.push(item);
