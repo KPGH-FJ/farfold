@@ -1,27 +1,6 @@
 import { sameConfigurationSnapshot } from "./config_check";
-/** meta_store session row (`<agentId>:<cwd>:<nativeSessionId>`). */
-export interface IndexRow {
-  id: string;
-  agentId: string;
-  cwd: string;
-  nativeSessionId: string | null;
-  title: string | null;
-  configOptions: unknown | null;
-  pinned: boolean;
-  archived: boolean;
-  createdAt: number;
-  updatedAt: number;
-}
-
-/** External conversation shape accepted by the sidebar grouping helper. */
-export interface AgentOnlyRow {
-  key: string;
-  agentId: string;
-  cwd: string;
-  nativeSessionId: string;
-  title: string | null;
-  updatedAt: number;
-}
+import type { IndexRow } from "./session_types";
+export type { AgentOnlyRow, IndexRow } from "./session_types";
 
 /** Reuse only the current row when every JSON field still agrees. No history
  * of removed or changed rows is retained, so returning values cannot revive

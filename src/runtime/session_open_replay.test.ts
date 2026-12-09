@@ -180,7 +180,7 @@ const originalQuestion = {
 const olderEnding = { kind: "turnEnd", stopReason: "cancelled" };
 
 it.each([false, true])(
-  "only allows the original ending to settle the old queue when readable history is complete (%s)",
+  "keeps the unknown input when history has no matching request receipt (complete: %s)",
   (complete) => {
     const first = [{ type: "text" as const, text: "Original unknown input" }];
     const later = [{ type: "text" as const, text: "Later input" }];
@@ -198,9 +198,9 @@ it.each([false, true])(
 
     expect(Boolean(state.historyReplyOnly)).toBe(!complete);
     expect(state.queued).toBe(queue);
-    expect(queue).toEqual(complete ? [later] : [first, later]);
-    expect(state.uncertainPrompt).toBe(complete ? null : first);
-    if (!complete) expect(state.queuePaused).toBe("uncertain");
+    expect(queue).toEqual([first, later]);
+    expect(state.uncertainPrompt).toBe(first);
+    expect(state.queuePaused).toBe("uncertain");
   },
 );
 
