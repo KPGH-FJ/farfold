@@ -1067,7 +1067,6 @@ export default function App() {
           ) : (
             <EmptyState
               agents={agents.cards}
-              historyAgentIds={historyAgents}
               initialAgentId={newAgent}
               initialAgentRevision={agentRequest}
               initialSelection={preparedSelection}

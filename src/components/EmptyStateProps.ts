@@ -17,8 +17,6 @@ export interface EmptyStateProps {
   header?: ReactNode;
   active?: boolean;
   agents: AgentCardModel[];
-  /** Conversation history membership for the shared "我的 Agent" rule. */
-  historyAgentIds?: ReadonlySet<string>;
   /** Explicit selection from Agent discovery. */
   initialAgentId?: string | null;
   initialAgentRevision?: number;
