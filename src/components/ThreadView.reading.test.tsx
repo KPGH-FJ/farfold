@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useClipboardFeedback } from "./useClipboardFeedback";
 import {
   Children,
   isValidElement,
@@ -437,6 +438,42 @@ it("ignores a late clipboard result after the displayed text has changed", async
   await Promise.resolve();
   expect(renderCopy("Later text").status).toBeUndefined();
   expect(writeText).toHaveBeenCalledExactlyOnceWith("Earlier text");
+});
+
+it("lets only the current clipboard attempt own the timed code-copy feedback", async () => {
+  vi.useFakeTimers();
+  const write = vi.fn<() => Promise<void>>();
+  vi.stubGlobal("navigator", { clipboard: { writeText: write } });
+  const renderFeedback = (text: string) => {
+    h.cursor = 0;
+    const result = useClipboardFeedback(text, 1500);
+    for (const effect of h.effects.splice(0)) effect();
+    return result;
+  };
+  try {
+    let rejectOld!: (error: Error) => void;
+    write.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectOld = reject;
+        }),
+    );
+    const old = renderFeedback("original code").copy();
+    write.mockResolvedValue(undefined);
+    await renderFeedback("original code").copy();
+    expect(renderFeedback("original code").status).toBe("copied");
+    rejectOld(new Error("earlier denied write"));
+    await old;
+    expect(renderFeedback("original code").status).toBe("copied");
+    vi.advanceTimersByTime(1000);
+    await renderFeedback("original code").copy();
+    vi.advanceTimersByTime(600);
+    expect(renderFeedback("original code").status).toBe("copied");
+    vi.advanceTimersByTime(900);
+    expect(renderFeedback("original code").status).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("follows a new webpage request only when already following the conversation", () => {
