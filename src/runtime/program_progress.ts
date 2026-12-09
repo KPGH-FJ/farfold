@@ -37,6 +37,18 @@ export function installProgressLabel(
   return `${stageLabel} ${size}`;
 }
 
+export function canCancelProgramInstall(progress?: InstallProgress) {
+  switch (progress?.stage) {
+    case "activate":
+    case "ready":
+    case "stopped":
+    case "cancelling":
+      return false;
+    default:
+      return true;
+  }
+}
+
 /** Shared presentation of the existing task, never a second task lifecycle. */
 export function programProgress(
   busy: AgentBusy | null | undefined,
@@ -46,13 +58,12 @@ export function programProgress(
     return { label: STRINGS.agents.connecting, canCancelInstall: false };
   if (busy !== "install") return null;
   const stage = progress?.stage;
-  // A completed attempt's stage can survive until the new first progress event.
   const label =
     stage && stage !== "stopped" && stage !== "ready"
       ? (STRINGS.install.stages[stage] ?? STRINGS.agents.installing)
       : STRINGS.agents.installing;
   return {
     label: installProgressLabel(progress, label),
-    canCancelInstall: true,
+    canCancelInstall: canCancelProgramInstall(progress),
   };
 }

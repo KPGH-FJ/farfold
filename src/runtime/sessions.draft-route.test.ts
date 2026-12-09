@@ -193,3 +193,51 @@ it("returns editor input when a session-scoped handoff crosses the preference co
     false,
   );
 });
+
+it.each(["close refused", "late approval"])(
+  "keeps the original SDK draft and its channel after %s while selecting the new program",
+  async (scenario) => {
+    const previous = h.invoke.getMockImplementation()!;
+    const release = deferred<void>();
+    const closeSeen = deferred<void>();
+    let owner: Wire | undefined;
+    h.invoke.mockImplementation(async (command: string, wire) => {
+      if (command === "session_open" && !owner) owner = wire;
+      if (command === "session_close") {
+        closeSeen.resolve();
+        await release.promise;
+        if (scenario === "close refused")
+          throw new Error("busy original owner");
+      }
+      return previous(command, wire);
+    });
+    const input = { agentId: `toggle-retain-${scenario}`, cwd: "/work" };
+    const original = await threads.open(input);
+    await threads.changeDraftRoute(input.agentId, async () => true);
+    await closeSeen.promise;
+    if (scenario === "late approval") {
+      owner!.channel.onmessage({
+        kind: "permissionRequest",
+        requestId: "old-program-choice",
+        toolCall: { toolCallId: "old-tool", title: "Owned tool" },
+        options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }],
+      });
+    }
+    release.resolve();
+    const replacement = await threads.open(input);
+    expect(replacement).not.toBe(original);
+    expect(threads.thread(original.key)).toBe(original);
+    if (scenario === "late approval") {
+      expect(
+        original.pendingPermissions.map((request) => request.requestId),
+      ).toEqual(["old-program-choice"]);
+      expect(replacement.pendingPermissions).toEqual([]);
+    }
+    expect(closedConnections()).toEqual([original.connectionId]);
+    expect(
+      h.invoke.mock.calls.some(
+        ([cmd]) => cmd === "session_dismiss" || cmd === "session_prompt",
+      ),
+    ).toBe(false);
+  },
+);

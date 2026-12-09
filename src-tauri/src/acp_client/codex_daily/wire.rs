@@ -18,8 +18,10 @@ const PROVIDER: &str = "openai";
 
 #[path = "wire_text.rs"]
 mod text;
+pub(super) use text::TextReplay;
 use text::TextTurn;
-pub(super) use text::{TextReplay, valid_text};
+#[cfg(target_os = "macos")]
+pub(super) use text::valid_text;
 
 #[derive(Deserialize)]
 struct Header<'a> {

@@ -112,7 +112,11 @@ mod tests {
     use serde_json::json;
 
     const INSTALLATION: &str = "managed-installation";
-    const CWD: &str = "/original/working-directory";
+    const CWD: &str = if cfg!(windows) {
+        r"C:\original\working-directory"
+    } else {
+        "/original/working-directory"
+    };
     const NATIVE_ID: &str = "original-native-session";
 
     fn route() -> TextRoute {
@@ -181,8 +185,9 @@ mod tests {
                 .confirm_history(&original, source, Path::new(CWD), NATIVE_ID, INSTALLATION)
                 .is_ok()
         );
+        let other = Path::new(CWD).with_file_name("another-directory");
         for (directory, native_id, installation) in [
-            ("/another-directory", NATIVE_ID, INSTALLATION),
+            (other.to_str().unwrap(), NATIVE_ID, INSTALLATION),
             (CWD, "another-id", INSTALLATION),
             (CWD, NATIVE_ID, "another-installation"),
             (CWD, NATIVE_ID, ""),
