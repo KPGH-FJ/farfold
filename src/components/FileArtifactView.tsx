@@ -41,7 +41,7 @@ import {
 } from "../runtime/feedback_strings";
 import { FileFeedbackDrafts } from "./FileFeedbackDrafts";
 import { FileDeliveryActions } from "./FileDeliveryActions";
-import type { VerifiedFile } from "../runtime/file_delivery";
+import type { OpenFilePreview, VerifiedFile } from "../runtime/file_delivery";
 import {
   isSelectedLine,
   parseFeedbackSelection,
@@ -355,7 +355,7 @@ export function FileArtifactView({
   fileSelector?: ReactNode;
   workingDirectory?: string;
   onOpenHtml?: (file: VerifiedFile) => void;
-  onOpenFile?: (path: string, expectedFile?: VerifiedFile) => void;
+  onOpenFile?: OpenFilePreview;
   active?: boolean;
 }) {
   const presentation = filePresentation(card);

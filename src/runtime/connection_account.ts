@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   mergeConnectionStatus,
   type AccountIdentity,
@@ -40,14 +40,13 @@ export function useConnectionAccount(
   active = true,
   connectionId?: string,
 ) {
-  const key = JSON.stringify([
-    agentId,
-    cwd,
-    source ?? null,
-    connectionId ?? null,
-  ]);
+  // Each return to a target needs its own live account report.
+  const key = JSON.stringify([agentId, cwd, source, active, connectionId]);
+  const latest = useRef({ key });
+  if (latest.current.key !== key) latest.current = { key };
+  const scope = latest.current;
   const [value, setValue] = useState<{
-    key: string;
+    scope: typeof scope;
     account: AccountIdentity | null;
   } | null>(null);
   useEffect(() => {
@@ -61,7 +60,7 @@ export function useConnectionAccount(
     const publish = () => {
       if (!disposed)
         setValue({
-          key,
+          scope,
           account: connectionAccount(current, { agentId, cwd, connectionId }),
         });
     };
@@ -87,12 +86,12 @@ export function useConnectionAccount(
         publish();
       })
       .catch(() => {
-        if (!disposed) setValue({ key, account: null });
+        if (!disposed) setValue({ scope, account: null });
       });
     return () => {
       disposed = true;
       off?.();
     };
-  }, [key, agentId, cwd, source, active, connectionId]);
-  return active && !source && value?.key === key ? value.account : null;
+  }, [scope, agentId, cwd, source, active, connectionId]);
+  return value?.scope === scope ? value.account : null;
 }
