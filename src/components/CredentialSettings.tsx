@@ -852,7 +852,10 @@ export function CredentialSettings({
       ? credentialImpact(impactIndex.rows, deleting.id)
       : null;
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<{
+    message: string;
+    stale: boolean;
+  } | null>(null);
   const [testId, setTestId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [capabilities, setCapabilities] = useState<Capability[] | null>(null);
@@ -905,15 +908,32 @@ export function CredentialSettings({
     // Recheck when registrations change, not on every status update.
   }, [cardKey]);
   const remove = async () => {
-    if (!deleting || deleteBusy || !impact || impactIndex.error) return;
+    if (
+      !deleting ||
+      deleteBusy ||
+      deleteError?.stale ||
+      !impact ||
+      impactIndex.error
+    )
+      return;
     setDeleteBusy(true);
     setDeleteError(null);
     try {
-      await deleteCredential(deleting.id);
+      await deleteCredential(deleting.id, {
+        revision: deleting.revision,
+        label: deleting.label,
+        provider: deleting.provider,
+      });
       setItems((current) => current.filter((item) => item.id !== deleting.id));
       setDeleting(null);
     } catch (reason) {
-      setDeleteError(uiError(reason, S.failed));
+      const stale =
+        String(reason).replace(/^Error:\s*/, "") ===
+        "CREDENTIAL_DELETE_CHANGED";
+      setDeleteError({
+        message: stale ? S.deleteChanged : uiError(reason, S.failed),
+        stale,
+      });
       load();
     } finally {
       setDeleteBusy(false);
@@ -1218,7 +1238,7 @@ export function CredentialSettings({
             )}
             {deleteError && (
               <p role="alert" className="api-error">
-                {deleteError}
+                {deleteError.message}
               </p>
             )}
           </div>
@@ -1232,7 +1252,9 @@ export function CredentialSettings({
             </button>
             <button
               className="btn api-danger"
-              disabled={deleteBusy || !impact || impactIndex.error}
+              disabled={
+                deleteBusy || deleteError?.stale || !impact || impactIndex.error
+              }
               onClick={() => void remove()}
             >
               {deleteBusy ? S.deleting : S.delete}

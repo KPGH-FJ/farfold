@@ -81,6 +81,13 @@ pub struct ExpectedService {
     label: String,
     provider: String,
 }
+impl ExpectedService {
+    fn matches(&self, item: &Credential) -> bool {
+        self.revision == credential_revision(item)
+            && self.label == item.label
+            && self.provider == item.provider
+    }
+}
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveInput {
@@ -550,10 +557,7 @@ fn save(store: &MetaStore, vault: &dyn Vault, mut input: SaveInput) -> Result<Vi
     let previous = index.map(|i| &pool[i]);
     if let Some(expected) = input.expected_service.as_ref() {
         let item = previous.ok_or(SERVICE_EDIT_CHANGED)?;
-        if credential_revision(item) != expected.revision
-            || item.label != expected.label
-            || item.provider != expected.provider
-        {
+        if !expected.matches(item) {
             return Err(SERVICE_EDIT_CHANGED.into());
         }
     } else if input.id.is_some() && previous.is_none() {
@@ -718,25 +722,10 @@ pub(crate) fn has_environment_grant(
         }))
 }
 
-fn remove(store: &MetaStore, vault: &dyn Vault, id: &str) -> Result<(), String> {
-    store.require_mcp_service_ready(id)?;
-    let mut pool = read(store)?;
-    let item = pool.iter_mut().find(|c| c.id == id).ok_or("此密钥已移除")?;
-    for grant in &item.grants {
-        store.require_mcp_agent_ready(&grant.agent_id)?;
-    }
-    item.grants.clear();
-    item.deleting = true;
-    let refs = std::iter::once(item.secret_ref.clone())
-        .chain(item.retired.clone())
-        .collect::<Vec<_>>();
-    write(store, &pool)?;
-    for reference in refs {
-        vault.delete(&reference)?;
-    }
-    pool.retain(|c| c.id != id);
-    write(store, &pool)
-}
+mod deletion;
+#[cfg(test)]
+use deletion::remove_current_for_test;
+
 #[tauri::command]
 pub async fn credential_list(app: AppHandle) -> Result<Vec<View>, String> {
     let store = app.state::<MetaStore>().inner().clone();
@@ -790,14 +779,18 @@ async fn revoke_grant(
         .await
 }
 #[tauri::command]
-pub async fn credential_delete(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn credential_delete(
+    app: AppHandle,
+    id: String,
+    expected: ExpectedService,
+) -> Result<(), String> {
     let activity = crate::managed_update::activity()?;
     let store = app.state::<MetaStore>().inner().clone();
     store
         .run(move |store| {
             let _activity = activity;
             let _lock = MUTATION.lock().map_err(|_| "密钥设置暂时不可用")?;
-            remove(store, &Keychain, &id)
+            deletion::remove(store, &Keychain, &id, &expected)
         })
         .await
 }
@@ -1019,12 +1012,15 @@ mod tests {
         let metadata = store.get_setting(SETTING).unwrap().unwrap().to_string();
         assert!(!metadata.contains("secret-a"));
         assert!(!metadata.contains("secret-b"));
-        remove(&store, &vault, &a.id).unwrap();
+        remove_current_for_test(&store, &vault, &a.id).unwrap();
         let mut restored = HashMap::from([("TOKEN".into(), "inherited".into())]);
         apply_with(&store, "a", &mut restored, &vault).unwrap();
         assert_eq!(restored["TOKEN"], "inherited");
         assert_eq!(store.get_agent("a").unwrap().unwrap().env[0].1, "existing");
     }
+    #[path = "deletion_revision_tests.rs"]
+    mod deletion_revisions;
+
     #[test]
     fn failed_rotation_keeps_working_secret_and_delete_failure_is_retryable() {
         let (_dir, store) = store();
@@ -1041,13 +1037,13 @@ mod tests {
         apply_with(&store, "a", &mut env, &vault).unwrap();
         assert_eq!(env["TOKEN"], "second");
         vault.delete_fail.set(true);
-        assert!(remove(&store, &vault, &a.id).is_err());
+        assert!(remove_current_for_test(&store, &vault, &a.id).is_err());
         assert!(read(&store).unwrap()[0].deleting);
         let mut untouched = HashMap::new();
         apply_with(&store, "a", &mut untouched, &vault).unwrap();
         assert!(untouched.is_empty());
         vault.delete_fail.set(false);
-        remove(&store, &vault, &a.id).unwrap();
+        remove_current_for_test(&store, &vault, &a.id).unwrap();
         assert!(read(&store).unwrap().is_empty());
     }
     #[test]
@@ -1292,7 +1288,7 @@ mod tests {
                 "key" => newer.key = "newer-secret".into(),
                 "label" => newer.label = "renamed".into(),
                 "provider" => newer.provider = "updated provider".into(),
-                "removed" => remove(&store, &vault, &saved.id).unwrap(),
+                "removed" => remove_current_for_test(&store, &vault, &saved.id).unwrap(),
                 "no ID" => stale.id = None,
                 _ => unreachable!(),
             }

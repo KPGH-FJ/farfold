@@ -188,6 +188,7 @@ export const STRINGS = {
     close: "关闭",
     delete: "删除",
     confirmDelete: "删除此 API 配置？",
+    deleteChanged: "这项配置已更新或移除。请关闭此窗口，核对当前项目后再删除。",
     deleteHint:
       "删除后无法再选择此配置，使用它的历史对话也可能无法继续。进行中的任务不会因此立即停止。此操作不会在提供方撤销密钥。",
     deletePending: "密钥清理尚未完成，请重试删除",
