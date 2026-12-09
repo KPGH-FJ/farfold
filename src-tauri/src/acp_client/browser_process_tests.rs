@@ -27,6 +27,8 @@ fn exact_owned_process_accepts_but_sibling_stale_birth_and_exited_owner_do_not()
             Err(e) => panic!("{e}"),
         }
     };
+    // macOS copies the listener's nonblocking mode to the accepted stream.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();

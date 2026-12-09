@@ -215,6 +215,10 @@ fn finished_unknown_requires_explicit_review_and_does_not_claim_success() {
     assert_eq!(status.state, CopyState::Unknown);
     assert!(status.settled && status.receipt.is_none());
     assert_eq!(jobs.seal_exit().unwrap_err(), "EXIT_CONFIRMATION_REQUIRED");
+    assert_eq!(
+        jobs.seal_maintenance().unwrap_err(),
+        "有结果未知的文件保存，请先查看并确认"
+    );
     assert!(jobs.seal_exit_with_confirmation(true).is_ok());
     assert!(jobs.release(&ready.operation_id).unwrap());
     assert!(jobs.seal_exit().is_ok());
