@@ -180,14 +180,42 @@ describe("selected result verification", () => {
     expect(selection.current).toBeNull();
   });
 
-  it("exports a reported text snapshot through its separate command", async () => {
-    vi.mocked(invoke).mockResolvedValue(undefined);
-    await fileDelivery.exportText("reported fragment", "/chosen/snapshot.txt");
+  const snapshotText = "文字片段";
+  const exported = {
+    kind: "textSnapshot",
+    destination: "/actual/snapshot.txt",
+    size: new TextEncoder().encode(snapshotText).byteLength,
+    sha256: "a0bd8bda5dac4afaee3ca8f8dc1206b81986f43e31d081b0b8b894e97898cec9",
+    sourceVersion: null,
+  };
+
+  it("returns the published text-snapshot receipt for the exact export call", async () => {
+    vi.mocked(invoke).mockResolvedValue(exported);
+    await expect(
+      fileDelivery.exportText(snapshotText, "/chosen/snapshot.txt"),
+    ).resolves.toEqual(exported);
     expect(invoke).toHaveBeenLastCalledWith("file_delivery_export_text", {
-      text: "reported fragment",
+      text: snapshotText,
       destination: "/chosen/snapshot.txt",
     });
   });
+
+  it.each([
+    null,
+    { ...exported, kind: "fileCopy" },
+    { ...exported, destination: "relative.txt" },
+    { ...exported, size: snapshotText.length },
+    { ...exported, sha256: "incomplete" },
+    { ...exported, sourceVersion: "another-source" },
+  ])(
+    "keeps an unconfirmed text export from reporting success for %j",
+    async (reply) => {
+      vi.mocked(invoke).mockResolvedValue(reply);
+      await expect(
+        fileDelivery.exportText(snapshotText, "/chosen/snapshot.txt"),
+      ).rejects.toBeTruthy();
+    },
+  );
 });
 
 it("inspects clicked exact absolute files separately from relative workspace links", async () => {

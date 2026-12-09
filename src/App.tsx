@@ -1052,7 +1052,7 @@ export default function App() {
             <main className="main">
               <div className="library-empty">{LIBRARY.loading}</div>
             </main>
-          ) : agents.loadError ? (
+          ) : agents.loadError && !preparedDraftKey ? (
             <AgentListStartupError
               message={agents.loadError}
               refresh={agents.refresh}
@@ -1060,7 +1060,6 @@ export default function App() {
           ) : (
             <EmptyState
               agents={agents.cards}
-              historyAgentIds={historyAgents}
               initialAgentId={newAgent}
               initialAgentRevision={agentRequest}
               initialSelection={preparedSelection}
@@ -1095,9 +1094,7 @@ export default function App() {
               }
               onManageServices={() => openSettings("keys")}
               availableFeedbackOwners={availableFeedbackOwners}
-              onRestoreDraft={async (key) => {
-                await composerDrafts.restorePreserved(key);
-              }}
+              onRestoreDraft={(key) => composerDrafts.restorePreserved(key)}
               onStarted={opened}
             />
           )}
