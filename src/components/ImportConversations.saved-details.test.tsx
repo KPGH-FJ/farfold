@@ -248,6 +248,48 @@ beforeEach(() => {
   };
 });
 
+it.each([false, true])(
+  "keeps unfinished history pages distinct from a final empty result (filtered %s)",
+  async (filtered) => {
+    const target = official("second-page", "Required title", "/required");
+    const first = official("first-page", "Other title", "/other");
+    h.discover.mockResolvedValueOnce({
+      status: "supported",
+      sessions: filtered ? [first] : [],
+      nextCursor: "next-page",
+    });
+    h.discover.mockResolvedValueOnce({
+      status: "supported",
+      sessions: [target],
+      nextCursor: null,
+    });
+    click(button(S.search));
+    await idle();
+    if (filtered) setQuery("Required");
+    expect(results()).toHaveLength(0);
+    const contains = (label: string) =>
+      render().some((node) => node.props.children === label);
+    expect(contains(filtered ? S.noMatches : S.empty)).toBe(false);
+    expect(contains(filtered ? S.noMatchesInPages : S.emptyPages)).toBe(true);
+    expect(contains(S.moreHistoryHint)).toBe(true);
+    expect(h.discover).toHaveBeenCalledTimes(1);
+    click(button(S.more));
+    await idle();
+    expect(h.discover.mock.calls).toEqual([
+      ["a", undefined, null],
+      ["a", "next-page", null],
+    ]);
+    expect(results()).toHaveLength(1);
+    expect(text(results()[0])).toContain(target.title);
+    expect(contains(S.moreHistoryHint)).toBe(false);
+    setQuery("no such result");
+    expect(contains(S.noMatches)).toBe(true);
+    expect(contains(S.queryHint)).toBe(true);
+    for (const operation of [h.preview, h.commit, h.prompt, h.choose])
+      expect(operation).not.toHaveBeenCalled();
+  },
+);
+
 it("keeps the official title and shows the exact joined conversation's retained title and saved location", async () => {
   const local = saved(
     "internal-original-id",
