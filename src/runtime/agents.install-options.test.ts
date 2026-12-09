@@ -39,7 +39,7 @@ vi.mock("react", async (original) => ({
   useRef: (current: unknown) => (h.refs[h.refCursor++] ??= { current }),
 }));
 vi.mock("./sessions", () => ({ threads: {} }));
-import { useAgents } from "./agents";
+import { preparationConnection, useAgents } from "./agents";
 
 const input = {
   declarationId: "fixture-model-v1",
@@ -130,6 +130,7 @@ it("does not apply an installation draft to a registered connection or historica
   expect(h.invoke).toHaveBeenCalledWith("agent_installation_select", {
     agentId: card.id,
     installationId: "older-program",
+    progress: expect.objectContaining({ onmessage: expect.any(Function) }),
   });
 });
 
@@ -177,6 +178,86 @@ it("checks existing settings again after selecting a different program and prese
   before.observe("/project", "AUTH_REQUIRED");
   expect(currentAuthenticationRequired(id, "/project")).toBe(false);
 });
+
+it.each([
+  "replacement",
+  "closed",
+  "older status failed",
+  "older catalog failed",
+])(
+  "retains the newer preparation account after a delayed refresh (%s)",
+  async (outcome) => {
+    const id = "custom-refresh-account";
+    const row = {
+      id,
+      name: "Fixture",
+      source: "custom",
+      command: "/fixture",
+      args: [],
+      env: [],
+      version: "1",
+      handshake: null,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const ready = (connectionId: string) => ({
+      agentId: id,
+      cwd: "/work",
+      purpose: "preparation",
+      state: "ready",
+      connectionId,
+      account: { state: "authenticated", displayName: connectionId },
+      agentName: "Fixture",
+      agentVersion: "1",
+      authMethods: [],
+    });
+    let reached!: () => void;
+    const started = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let finish!: (value: unknown) => void;
+    let fail!: (error: Error) => void;
+    const pending = new Promise<unknown>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+    const delayedCommand =
+      outcome === "older catalog failed" ? "catalog_list" : "agent_status";
+    let useOld = true;
+    h.invoke.mockImplementation(async (command: string) => {
+      if (command === delayedCommand && useOld) {
+        useOld = false;
+        reached();
+        return pending;
+      }
+      if (command === "app_initial_snapshot") return { agents: [row] };
+      if (command === "catalog_list") return [];
+      if (command === "agent_status")
+        return outcome === "closed" ? [] : [ready("current")];
+    });
+    const action = render();
+    const older = action.refresh();
+    await started;
+    await action.refresh();
+    if (outcome.includes("failed")) fail(new Error("old read failed"));
+    else finish([ready("old")]);
+    await expect(older).resolves.toBeUndefined();
+    const latest = render();
+    const original = preparationConnection(latest.statuses?.[id], "/work");
+    expect(original?.account?.displayName).toBe(
+      outcome === "closed" ? undefined : "current",
+    );
+    expect(latest.cards[0].status).toBe(
+      outcome === "closed" ? "installed" : "connected",
+    );
+    h.invoke.mockImplementation(async (command: string) => {
+      if (command === "app_initial_snapshot") return { agents: [row] };
+      if (command === "catalog_list") return [];
+      throw new Error("current read failed");
+    });
+    await expect(action.refresh()).rejects.toThrow("current read failed");
+  },
+);
 
 it("accepts a confirmed same-path selection before a delayed refresh and keeps new auth evidence if that refresh fails", async () => {
   const id = "registry:program-auth-delayed";
@@ -257,4 +338,68 @@ it("keeps the submitted model choice while cancellation settles and never retrie
     h.invoke.mock.calls.some(([command]) => command === "agent_connect"),
   ).toBe(false);
   expect(input.values.model).toBe("$system.chosen");
+});
+
+it("starts the next install with its own preparation stage, after a previous result", async () => {
+  let finish!: () => void;
+  let progress!: {
+    onmessage: (p: { stage: string; bytes: null; total: null }) => void;
+  };
+  h.invoke.mockImplementation(
+    async (command: string, args: { progress?: typeof progress }) => {
+      if (command === "agent_install") {
+        progress = args.progress!;
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      }
+      if (command === "catalog_list") return [];
+      if (command === "app_initial_snapshot") return { agents: [] };
+      return null;
+    },
+  );
+  let previous: typeof progress | undefined;
+  for (const entry of ["install", "connect"] as const) {
+    const agents = render();
+    const operation =
+      entry === "install"
+        ? agents.install(card)
+        : agents.connect(card, "/second-draft");
+    previous?.onmessage({ stage: "ready", bytes: null, total: null });
+    const before = render().installProgress[card.id]?.stage;
+    previous = progress;
+    progress.onmessage({ stage: "ready", bytes: null, total: null });
+    finish();
+    await operation;
+    expect(before).toBe("prepare");
+  }
+});
+
+it.each([
+  ["agent_select_program", "selectProgram"],
+  ["agent_installation_select", "selectInstallation"],
+] as const)("reads the actual save stage of %s", async (command, method) => {
+  let finish!: () => void;
+  let received:
+    | { onmessage: (p: { stage: string; bytes: null; total: null }) => void }
+    | undefined;
+  h.invoke.mockImplementation(
+    async (name: string, args: { progress?: typeof received }) => {
+      if (name === command) {
+        received = args.progress;
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      }
+      if (name === "catalog_list") return [];
+      if (name === "app_initial_snapshot") return { agents: [] };
+      return null;
+    },
+  );
+  const operation = render()[method](card.id, "reviewed-program");
+  received?.onmessage({ stage: "activate", bytes: null, total: null });
+  const phase = render().installProgress[card.id]?.stage;
+  finish();
+  await operation;
+  expect(phase).toBe("activate");
 });

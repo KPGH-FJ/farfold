@@ -760,48 +760,13 @@ async fn rotated_selected_api_rejects_next_prompt_on_the_old_process() {
     use super::{
         manager::ManagerCommand,
         model_guard::ConfigStore,
-        service_connection::{PreparedService, ServiceContext, ServiceRecord},
+        service_connection::{PreparedService, ServiceRecord},
     };
-    use crate::credentials::{ServiceIdentity, selected_service_revision};
-    use sha2::{Digest, Sha256};
     let f = Fixture::new();
-    let peer = PEER.replace(
-        "'fixture'),'configOptions':[]",
-        "'fixture'),'configOptions':[{'id':'model','name':'Model','category':'model','type':'select','currentValue':'model','options':[{'value':'model','name':'Model'}]}]",
-    );
-    assert_ne!(peer, PEER);
-    std::fs::write(f.cwd.join("peer.py"), peer).unwrap();
-    let digest = |value: Value| {
-        Sha256::digest(value.to_string())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
-    let endpoint = "https://fixture.test/v1";
-    let api = "responses";
-    let model = "model";
-    let identity = ServiceIdentity {
-        id: "owned-api".into(),
-        fingerprint: digest(json!([endpoint, api])),
-        model: model.into(),
-    };
-    let save = |reference: &str| {
-        f.store
-            .set_setting(
-                "credentials.v1",
-                &json!([{
-                    "id": identity.id, "label":"Owned", "provider":"fixture",
-                    "endpoint":endpoint, "apiType":api, "models":[model],
-                    "secretRef":reference, "retired":[], "grants":[], "deleting":false
-                }]),
-            )
-            .unwrap();
-        selected_service_revision(
-            &identity,
-            &digest(json!([endpoint, api, [model], reference])),
-        )
-    };
-    let launch_revision = save("original-fixture-ref");
+    std::fs::write(f.cwd.join("peer.py"), peer_with_fixture_model(PEER)).unwrap();
+    let context = save_fixture_api(&f.store, "owned-api", "original-fixture-ref");
+    let launch_revision = context.revision.clone();
+    let service_record = ServiceRecord::configured(context.identity.clone());
     f.manager
         .connect_launch_owned(
             &f.row,
@@ -810,11 +775,7 @@ async fn rotated_selected_api_rejects_next_prompt_on_the_old_process() {
             false,
             Some(PreparedService {
                 environment: crate::shell_env::command_env(),
-                context: ServiceContext {
-                    identity: identity.clone(),
-                    revision: launch_revision.clone(),
-                    model_id: model.into(),
-                },
+                context,
                 delivery: None,
                 relay: None,
             }),
@@ -843,8 +804,8 @@ async fn rotated_selected_api_rejects_next_prompt_on_the_old_process() {
                 store: f.store.clone(),
                 agent_id: f.row.id.clone(),
                 cwd: f.cwd.to_string_lossy().into(),
-                service_record: Some(ServiceRecord::configured(identity.clone())),
-                expected_model: Some(model.into()),
+                service_record: Some(service_record),
+                expected_model: Some(FIXTURE_API_MODEL.into()),
                 verified_permission_option: false,
             }),
             config_options: vec![],
@@ -869,7 +830,10 @@ async fn rotated_selected_api_rejects_next_prompt_on_the_old_process() {
     })
     .await;
 
-    assert_ne!(save("replacement-fixture-ref"), launch_revision);
+    assert_ne!(
+        save_fixture_api(&f.store, "owned-api", "replacement-fixture-ref").revision,
+        launch_revision,
+    );
     f.manager
         .session_cancel(&f.row.id, &f.cwd, &opened.session_id)
         .await
@@ -927,26 +891,24 @@ async fn rotated_selected_api_rejects_next_prompt_on_the_old_process() {
     assert_ne!(crate::platform_tests::process_check(pid as i32), 0);
 }
 
+#[path = "prompt_source_tests.rs"]
+mod prompt_source_tests;
+use prompt_source_tests::{FIXTURE_API_MODEL, peer_with_fixture_model, save_fixture_api};
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_service_connections_route_stop_and_interactions_to_their_own_session() {
     use super::{
         manager::ManagerCommand,
         model_guard::ConfigStore,
-        service_connection::{PreparedService, ServiceContext, ServiceRecord},
+        service_connection::{PreparedService, ServiceRecord},
     };
-    use crate::credentials::ServiceIdentity;
     let f = Fixture::new();
+    std::fs::write(f.cwd.join("peer.py"), peer_with_fixture_model(PEER)).unwrap();
     let mut opened = Vec::new();
     for name in ["source-a", "source-b"] {
-        let context = ServiceContext {
-            identity: ServiceIdentity {
-                id: name.into(),
-                fingerprint: "fixture".into(),
-                model: "model".into(),
-            },
-            revision: name.into(),
-            model_id: "model".into(),
-        };
+        let context = save_fixture_api(&f.store, name, "fixture-reference");
+        let revision = context.revision.clone();
+        let service_record = ServiceRecord::configured(context.identity.clone());
         let mut environment = crate::shell_env::command_env();
         environment.insert("FIXTURE_SESSION".into(), name.into());
         f.manager
@@ -969,7 +931,7 @@ async fn two_service_connections_route_stop_and_interactions_to_their_own_sessio
             .lock()
             .unwrap()
             .iter()
-            .find(|(key, _)| key.service.as_deref() == Some(name))
+            .find(|(key, _)| key.service.as_deref() == Some(revision.as_str()))
             .unwrap()
             .1
             .clone();
@@ -988,8 +950,8 @@ async fn two_service_connections_route_stop_and_interactions_to_their_own_sessio
                     store: f.store.clone(),
                     agent_id: f.row.id.clone(),
                     cwd: f.cwd.to_string_lossy().into(),
-                    service_record: Some(ServiceRecord::Existing),
-                    expected_model: None,
+                    service_record: Some(service_record),
+                    expected_model: Some(FIXTURE_API_MODEL.into()),
                     verified_permission_option: false,
                 }),
                 config_options: vec![],

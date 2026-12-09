@@ -8,6 +8,7 @@ import type { PreparationInfo } from "../runtime/preparation";
 import type { ConfigOptionView } from "../runtime/session_types";
 import { threads } from "../runtime/sessions";
 import { setupStorage } from "../runtime/setup_storage";
+import { agentOpenError, workDirectoryError } from "../runtime/ui_error";
 import { useConnectionPreparation } from "./useConnectionPreparation";
 
 function hasPreparationInfo(
@@ -56,12 +57,15 @@ export function useNewConversationCheck({
   const blocksOrdinaryPreparation = readFailed || Boolean(check);
   const selection = check && setupStorage.confirmedSelection(agentId);
   const savedConfig = selection && !selection.service ? selection.config : {};
+  const latestAuthentication = useRef(0);
   const [authenticationRevision, setAuthenticationRevision] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     return subscribeAuthenticationChanges((changedAgent) => {
-      if (agentId === changedAgent)
-        setAuthenticationRevision((value) => value + 1);
+      if (agentId !== changedAgent) return;
+      // Pending receipts and button callbacks can settle before React renders.
+      latestAuthentication.current++;
+      setAuthenticationRevision(latestAuthentication.current);
     });
   }, [agentId, enabled]);
   const catalogKey = JSON.stringify([
@@ -99,6 +103,7 @@ export function useNewConversationCheck({
     const abort = new AbortController();
     const current = () =>
       !abort.signal.aborted &&
+      latestAuthentication.current === authenticationRevision &&
       modelReadAllowed.current &&
       catalogOwner.current === catalogScope;
     // The setup connection advertises model choices. The official open still
@@ -183,7 +188,10 @@ export function useNewConversationCheck({
     scope: typeof scope;
     message: string;
   }>();
-  const current = () => mounted.current && live.current === scope;
+  const current = () =>
+    mounted.current &&
+    live.current === scope &&
+    latestAuthentication.current === authenticationRevision;
 
   const open = async (kind: "check" | "work") => {
     if (!target || !check || !allowed || running.current || !current()) return;
@@ -228,8 +236,13 @@ export function useNewConversationCheck({
       if (!verified) throw new Error(message);
       if (current() && !finish(opened.key, current))
         setFailure({ scope, message });
-    } catch {
-      if (current()) setFailure({ scope, message });
+    } catch (reason) {
+      if (current())
+        setFailure({
+          scope,
+          message:
+            workDirectoryError(reason) ?? agentOpenError(reason) ?? message,
+        });
     } finally {
       running.current = false;
       if (mounted.current) setOpening(null);
@@ -333,7 +346,7 @@ export function useNewConversationCheck({
         : check && cwd && !target
           ? `${S.openLimits} ${S.notReady}`
           : failure?.scope === scope
-            ? `${S.openLimits} ${failure.message}`
+            ? `${failure.message} ${S.openLimits}`
             : check && cwd
               ? pickedModel?.scope === catalogScope
                 ? `${S.openLimits} ${S.modelSelectionPending}`

@@ -144,6 +144,49 @@ it("keeps the Dirac reply, draft attachment and ordered queue across partial reo
   expect(fixture.prompts).toEqual([]);
 });
 
+it("keeps a cold unknown request with parked work when an older readable exchange exists", async () => {
+  const fixture = chatFixture(["complete"]);
+  const { threads } = await import("./sessions");
+  const { composerDrafts, draftPersistence, draftQueues } =
+    await import("./drafts");
+  await draftPersistence.load();
+  const queue = [blocks("Pending B"), blocks("Pending C")];
+  draftQueues.write(key, queue, null, true);
+  composerDrafts.update(draftKey, (draft) => ({
+    ...draft,
+    text: "Unsent draft",
+  }));
+  const originalDraft = composerDrafts.read(draftKey);
+  await draftPersistence.flush();
+
+  const original = await threads.open(input);
+  expect(original.historyReplyOnly).toBeFalsy();
+  expect(original.uncertainPrompt).toBeNull();
+  expect(original.items).toContainEqual(
+    expect.objectContaining({
+      text: "Original question",
+    }),
+  );
+  expect(threads.canContinueQueue(original)).toBe(false);
+  threads.acknowledgeHistoricalOutcome(original);
+  expect(original.historicalOutcomeNoticeAcknowledged).toBe(true);
+  expect(original.historicalOutcomeUnknown).toBe(true);
+  expect(await threads.send(key, blocks("Do not add or send this"))).toEqual({
+    status: "rejected",
+    reason: "unavailable",
+  });
+  await threads.continueQueue(key);
+  await draftPersistence.flush();
+
+  expect(fixture.prompts).toEqual([]);
+  expect(composerDrafts.read(draftKey)).toEqual(originalDraft);
+  expect(draftQueues.read(key)).toEqual({
+    blocks: queue,
+    uncertainIndex: null,
+    outcomeUnknown: true,
+  });
+});
+
 it("continues the saved queue only while the confirmed pause and first item still belong to the current view", async () => {
   const fixture = chatFixture(["complete"]);
   const { threads } = await import("./sessions");
