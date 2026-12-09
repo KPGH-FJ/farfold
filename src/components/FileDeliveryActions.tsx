@@ -7,6 +7,7 @@ import {
   type TextPreview,
   type VerifiedFile,
 } from "../runtime/file_delivery";
+import { revealFileInFolder } from "../runtime/reveal_file_in_folder";
 import { FILE_COPY_STRINGS as C } from "../runtime/file_copy_strings";
 import { copyStartFailureCode } from "../runtime/file_copy_types";
 import { fileCopyJobs } from "../runtime/file_copy_jobs";
@@ -151,14 +152,14 @@ export function FileDeliveryControls({
     });
 
   const actOnFile = (
-    action: (value: VerifiedFile) => Promise<unknown>,
+    action: (value: VerifiedFile) => Promise<string | void>,
     message: string,
   ) => {
     if (!file) return;
     const value = file;
     return run(S.deliveryPending, async (token) => {
-      await action(value);
-      if (current(token)) setResult(message);
+      const outcome = await action(value);
+      if (current(token)) setResult(outcome ?? message);
     });
   };
 
@@ -315,7 +316,7 @@ export function FileDeliveryControls({
               type="button"
               className="btn btn-text"
               disabled={disabled}
-              onClick={() => void actOnFile(fileDelivery.reveal, S.revealed)}
+              onClick={() => void actOnFile(revealFileInFolder, S.revealed)}
             >
               {S.reveal}
             </button>

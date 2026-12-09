@@ -218,6 +218,19 @@ it("only completed protocol diffs become automatic candidates; mounting does not
   expect(button(S.open)).toBeUndefined();
 });
 
+it("retains the verified file when only the file manager refuses to show its location", async () => {
+  await checkFile();
+  h.reveal.mockRejectedValueOnce("无法定位文件，请重新检查");
+  click(S.reveal);
+  await vi.waitFor(() => expect(text()).toContain("系统未能显示文件位置"));
+  expect(text()).toContain(S.verified(verified.name, verified.size));
+  expect(button(T.save)).toBeDefined();
+  h.reveal.mockRejectedValueOnce("文件内容或位置已变化");
+  click(S.reveal);
+  await vi.waitFor(() => expect(text()).toContain(S.failed));
+  expect(button(T.save)).toBeUndefined();
+});
+
 it("waits for a verified receipt and uses its exact version for open, reveal and copying", async () => {
   await checkFile();
   expect(h.inspect).toHaveBeenCalledWith("/work", "result.md");
