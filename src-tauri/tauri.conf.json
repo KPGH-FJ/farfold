@@ -39,6 +39,7 @@
       "resources/release-manifest.json": "release-manifest.json"
     },
     "macOS": {
+      "minimumSystemVersion": "11.0",
       "signingIdentity": "-"
     },
     "icon": [
