@@ -222,6 +222,86 @@ it.each([false, true])(
   },
 );
 
+it("keeps an automatically retired draft discoverable when closing is refused", async () => {
+  const state = await idleDraft();
+  h.refuseClose = true;
+  await threads.discardDraft(state.key);
+  expect(threads.thread(state.key)).toBe(state);
+  expect(
+    h.invoke.mock.calls.some(([command]) => command === "session_dismiss"),
+  ).toBe(false);
+  expect(store.permissionRevisions.has(state.key)).toBe(true);
+});
+
+it("keeps a late approval on the original draft while automatic cleanup awaits close", async () => {
+  const state = await idleDraft();
+  let finish!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  h.invoke.mockImplementationOnce((command) => {
+    expect(command).toBe("session_close");
+    return closed;
+  });
+  const retiring = threads.discardDraft(state.key);
+  store.applyChannelEvent(
+    state.key,
+    {
+      kind: "permissionRequest",
+      requestId: "late-owned-choice",
+      toolCall: { toolCallId: "late-tool", title: "Owned tool" },
+      options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }],
+    },
+    true,
+  );
+  finish();
+  await retiring;
+  expect(threads.thread(state.key)).toBe(state);
+  expect(state.pendingPermissions.map((request) => request.requestId)).toEqual([
+    "late-owned-choice",
+  ]);
+  expect(
+    h.invoke.mock.calls.some(([command]) => command === "session_dismiss"),
+  ).toBe(false);
+});
+
+it("shares overlapping automatic cleanup and retires the confirmed empty draft once", async () => {
+  const state = await idleDraft();
+  let finish!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  h.invoke.mockImplementationOnce((command) => {
+    expect(command).toBe("session_close");
+    return closed;
+  });
+  const first = threads.discardDraft(state.key);
+  const second = threads.discardDraft(state.key);
+  expect(threads.thread(state.key)).toBe(state);
+  finish();
+  await Promise.all([first, second]);
+  expect(threads.thread(state.key)).toBeUndefined();
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "session_close"),
+  ).toHaveLength(1);
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "session_dismiss"),
+  ).toHaveLength(1);
+});
+
+it("preserves an unresolved permission state when automatic cleanup is requested", async () => {
+  const state = await idleDraft();
+  permission(state.key, "unknown");
+  await threads.discardDraft(state.key);
+  expect(threads.thread(state.key)).toBe(state);
+  expect(state.permissionState).toBe("unknown");
+  expect(
+    h.invoke.mock.calls.some(([cmd]) =>
+      ["session_close", "session_dismiss"].includes(cmd),
+    ),
+  ).toBe(false);
+});
+
 it("retires an empty preparation's key after the owned close succeeds", async () => {
   const state = await idleDraft();
   await threads.retirePreparationDraft(state.key, () => true);

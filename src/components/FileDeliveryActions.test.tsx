@@ -242,7 +242,9 @@ it("opens a verified reported file in the existing file view using its resolved 
   h.onOpenFile = vi.fn();
   await checkFile();
   click(S.open);
-  expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith(verified.resolvedPath);
+  expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith(verified.resolvedPath, {
+    selectedFile: verified,
+  });
   expect(h.openFile).not.toHaveBeenCalled();
   expect(card.newText).toBe("AGENT FRAGMENT");
 });
@@ -253,9 +255,24 @@ it("opens a verified chosen file in the existing file view without using the rep
   click(S.choose);
   await vi.waitFor(() => expect(button(S.inspectAgain)).toBeDefined());
   click(S.open);
-  expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith("/outside/chosen.md");
+  expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith("/outside/chosen.md", {
+    selectedFile: await h.inspectSelected.mock.results[0].value,
+  });
   expect(h.openFile).not.toHaveBeenCalled();
   expect(h.inspect).not.toHaveBeenCalled();
+});
+
+it("retires the previous open action when another checked file replaces it", async () => {
+  h.onOpenFile = vi.fn();
+  await checkFile();
+  const first = button(S.open)!.props.onClick as () => void;
+  h.open.mockResolvedValue("/outside/chosen.md");
+  click(S.choose);
+  await vi.waitFor(() => expect(text()).toContain("chosen.md"));
+  first();
+  expect(h.onOpenFile).not.toHaveBeenCalled();
+  click(S.open);
+  expect(h.onOpenFile).toHaveBeenCalledOnce();
 });
 
 it("blocks a saved in-app open callback while rechecking, inactive or unmounted", async () => {
@@ -323,6 +340,27 @@ it("a file-change error clears old authority and preview while retaining the ori
   expect(button(S.snapshot)).toBeDefined();
 });
 
+it.each([S.unsupportedText, { code: "unsupportedInlineText" }])(
+  "keeps the verified original available to copy on %j",
+  async (failure) => {
+    await checkFile();
+    h.readText.mockRejectedValueOnce(failure);
+    click(S.current);
+    await vi.waitFor(() => expect(text()).toContain(S.unsupportedText));
+    expect(button(S.open)).toBeDefined();
+    expect(button(S.reveal)).toBeDefined();
+    h.save.mockResolvedValueOnce("/another/result.md");
+    click(T.save);
+    await vi.waitFor(() =>
+      expect(h.copy).toHaveBeenCalledExactlyOnceWith(
+        verified,
+        "/another/result.md",
+      ),
+    );
+    expect(card.newText).toBe("AGENT FRAGMENT");
+  },
+);
+
 it("shows disk text independently and refuses a mismatched read receipt", async () => {
   await checkFile();
   h.readText.mockResolvedValue({ file: verified, text: "CURRENT FILE" });
@@ -378,8 +416,7 @@ it.each([
     await checkFile(reported);
     click(S.current, reported);
     expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith(expected, {
-      ...large,
-      path: resolvedPath,
+      expectedFile: large,
     });
     expect(h.inspect).toHaveBeenCalledExactlyOnceWith(root, path);
     expect(h.inspectSelected).not.toHaveBeenCalled();
@@ -419,8 +456,7 @@ it("uses the verified target of the picked oversized path and discards the earli
   expect(h.onOpenFile).not.toHaveBeenCalled();
   click(S.current);
   expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith(selected.resolvedPath, {
-    ...selected,
-    path: selected.resolvedPath,
+    expectedFile: selected,
   });
   expect(h.inspectSelected).toHaveBeenCalledExactlyOnceWith(chosen);
   expect(h.readText).not.toHaveBeenCalled();
@@ -469,7 +505,9 @@ it.each(["site.html", "site.HTM", "picture.png", "attachment.bin"])(
       expect(h.onOpenHtml).toHaveBeenCalledExactlyOnceWith(file);
     } else {
       click(S.open, artifact);
-      expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith(file.resolvedPath);
+      expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith(file.resolvedPath, {
+        selectedFile: file,
+      });
     }
   },
 );
