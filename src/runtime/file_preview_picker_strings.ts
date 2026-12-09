@@ -1,6 +1,7 @@
 export const FILE_PREVIEW_PICKER_STRINGS = {
   label: "打开本地文件",
   open: "打开文件…",
+  openFromWorkFolder: "从工作文件夹选择文件…",
   title: "选择要打开的文件",
   choosing: "正在选择文件…",
   checking: "正在核实所选文件…",
