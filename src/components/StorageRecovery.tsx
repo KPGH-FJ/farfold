@@ -5,6 +5,7 @@ import { STRINGS } from "../runtime/strings";
 import {
   storageFailureMessage,
   storageExportFailure,
+  storageExportReceipt,
   storageIssueMessage,
   type StorageExportReceipt,
   type StorageRecoveryStatus,
@@ -61,11 +62,11 @@ export function StorageRecovery({
           title: S.chooseFolder,
         });
         if (typeof directory !== "string") return;
-        const saved = await invoke<StorageExportReceipt>(
-          "storage_recovery_export",
-          { directory },
+        const saved = storageExportReceipt(
+          await invoke<unknown>("storage_recovery_export", { directory }),
         );
-        setReceipt(saved);
+        if (saved) setReceipt(saved);
+        else setError(S.exportUnconfirmed);
       }
     } catch (reason) {
       if (action === "export") {
