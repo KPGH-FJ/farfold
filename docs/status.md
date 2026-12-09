@@ -300,6 +300,8 @@ Kilo 7.8.1 受控同进程用全量 `/config/providers` 读出合成自定义服
 
 2026-11-21 Cursor 独立草稿的一次打开晚于 120 秒，保留原未知状态，因此未发账号认证。正常保存重开后，由独立账号管理完成一次正式认证并读回 Auto。已细分超时后重新检查账号的提示，原保护保持。实际账号身份仍未提供。 [正式恢复与源码验证](evidence/2026-11-21-cycle12-s1-s2-restore/README.md#cursor-打开超时后的账号恢复)
 
+2026-12-09 移除接入并选择退出账号时，首次等待结束后仍保留接入。原退出请求随后确认才继续移除；退出结果未确认时保留登记，移除本身若需重试也不重复已确认的退出。真实浏览器配合受控账号回执、相关前端检查通过；未退出真实账号或移除正式登记。
+
 2026-11-21 Grok Build 1.0.90 与 fast-agent 0.10.1 分别用已有设置从独立新对话准确实答。厂商各确认原所选模型，保护中的两个原对话未打开。本轮累计 18 家。新增 fast-agent 官方登录终端已启动、取消、退出，并重读原设置恢复草稿。Mistral Vibe、Pi、Qoder、Kilo 在各自终端启动后取消并回草稿。Autohand 终端自行结束，重新读取后恢复原 Fantail 和草稿。账号身份、首次授权与其他来源仍按原条件。 [首答](evidence/2026-11-21-cycle12-s1-s2-restore/README.md#grok-build-与-fast-agent-首答) · [返回恢复](evidence/2026-11-21-cycle12-s1-s2-restore/README.md#官方终端返回及恢复)。OpenCode 和 Copilot 两条草稿分别取消换源后保留原 Atria 和未发内容。本机合成服务实际触发不可达、超时与取消，源地址变化保护原密钥。 [失败与取消](evidence/2026-11-21-cycle12-s1-s2-restore/README.md#换源取消与服务测试失败恢复)
 
 2026-11-21 OpenCode 与 Copilot 已复用同一份既有小米 Messages 实答，另从冷开读回同原服务与 MiMo，零自动发送。Goose 恢复原免费 Nemotron 与 Off 后冷开原草稿，仅手动发送一次，OpenRouter 原会话记录核合。Cline 官方授权复用已从接入页继续到原免费模型实答，首次浏览器授权仍待。Kilo 合成通过但未能确认管理覆盖后的实际地址；Dirac 合成密钥会被官方程序持久化，两项统一 API 仍开放。后续用新存 Atria Responses 从 OpenCode、Copilot 各实答一次。两条服务身份相同，厂商分别确认模型和 Responses 的实际接法。Amp 核过外部官方登录指引和设置复查，并在最新正式版一键恢复原 MiMo，回原草稿，零模型发送。Atria 两条原对话冷开也保持同服务及模型，零自动发送。Gemini CLI、Antigravity 实际授权继续暂缓。[本批续验](evidence/2026-11-21-cycle12-s1-s2-restore/README.md) Devin 沿用户确认的现有免费账号，从原默认不可用的草稿明确采用 SWE-2 Flash Medium 后仅发一次并实答，厂商模型吻合。本次仅用于独立草稿，原模型和思考档仍不可用，独立扣费明细未核。 [Devin 分项](evidence/2026-11-21-cycle12-s1-s2-restore/README.md#devin-免费账号可用模型首答)
