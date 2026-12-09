@@ -1321,6 +1321,7 @@ class ThreadsStore {
         agentId: s.agentId,
         cwd: s.cwd,
         nativeSessionId: s.nativeSessionId,
+        preserveWorkLocation: true,
         ...(s.historyReplyOnly && { retryHistory: true }),
       });
     } catch (error) {

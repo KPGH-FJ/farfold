@@ -389,3 +389,71 @@ it.each(["draft", "queue", "outcome", "none", "warm-queue"] as const)(
     }
   },
 );
+
+it("preserves an original draft typed after a warm reconnect starts", async () => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "farfold-visible-reconnect-location-")),
+  );
+  const cwd = join(root, "original");
+  const renamed = join(root, "renamed");
+  await mkdir(cwd);
+  const original = { ...input, cwd };
+  const originalKey = conversationKey(input.agentId, cwd, nativeSessionId);
+  const alternateKey = conversationKey(input.agentId, renamed, nativeSessionId);
+  let markDispatched!: () => void;
+  let releaseOpen!: () => void;
+  const dispatched = new Promise<void>((resolve) => {
+    markDispatched = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    releaseOpen = resolve;
+  });
+  let hold = false;
+  const fixture = chatFixture(["complete", "complete"], async (requested) => {
+    if (hold) {
+      hold = false;
+      markDispatched();
+      await released;
+    }
+    return realpath(requested);
+  });
+  const { threads } = await import("./sessions");
+  const { composerDrafts, draftPersistence } = await import("./drafts");
+  const { ERROR_STRINGS } = await import("./error_strings");
+  try {
+    await draftPersistence.load();
+    const visible = await threads.open(original);
+    expect(visible.key).toBe(originalKey);
+    fixture.receive({ kind: "connectionLost" });
+    expect(visible.connectionLost).toBe(true);
+    await rename(cwd, renamed);
+    await symlink(
+      renamed,
+      cwd,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    hold = true;
+    const reconnect = threads.reconnect(originalKey);
+    await dispatched;
+    composerDrafts.update(`session:${originalKey}`, (draft) => ({
+      ...draft,
+      text: "Typed only after warm reconnect dispatched",
+    }));
+    await draftPersistence.flush();
+    releaseOpen();
+    await reconnect;
+
+    expect(threads.thread(originalKey)?.openError).toBe(
+      ERROR_STRINGS.savedWorkLocationChanged,
+    );
+    expect(threads.thread(alternateKey)).toBeUndefined();
+    expect(composerDrafts.read(`session:${originalKey}`).text).toBe(
+      "Typed only after warm reconnect dispatched",
+    );
+    expect(fixture.loads).toEqual([nativeSessionId]);
+    expect(fixture.prompts).toEqual([]);
+  } finally {
+    releaseOpen();
+    await rm(root, { recursive: true, force: true });
+  }
+});

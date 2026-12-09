@@ -279,7 +279,9 @@ export function recoveryOpenOwnership(input: OpenInput) {
   if (!input.nativeSessionId) return {};
   const key = conversationKey(input.agentId, input.cwd, input.nativeSessionId);
   return {
-    ...(hasSavedRecoveryWork(key) && { expectedSessionKey: key }),
+    ...((input.preserveWorkLocation || hasSavedRecoveryWork(key)) && {
+      expectedSessionKey: key,
+    }),
     ...(draftQueues.hasUnconfirmedOutcome(key) && { outcomeUnconfirmed: true }),
   };
 }
@@ -356,11 +358,12 @@ export async function canonicalRecoveryOpen(
     throw new Error(STRINGS.repair.reconnectFailed);
   const placeholder = states.get(key);
   if (cwd !== input.cwd) {
-    const message = hasSavedRecoveryWork(key)
-      ? ERROR_STRINGS.savedWorkLocationChanged
-      : placeholder && !emptyFailedPlaceholder(placeholder)
-        ? STRINGS.repair.historyTargetHasContent
-        : null;
+    const message =
+      input.preserveWorkLocation || hasSavedRecoveryWork(key)
+        ? ERROR_STRINGS.savedWorkLocationChanged
+        : placeholder && !emptyFailedPlaceholder(placeholder)
+          ? STRINGS.repair.historyTargetHasContent
+          : null;
     if (message) {
       failed(key, input.agentId, input.cwd, native, message, false, true);
       throw new Error(message);
