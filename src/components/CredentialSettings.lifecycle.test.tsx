@@ -1,82 +1,22 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import {
-  Children,
-  isValidElement,
-  type ReactElement,
-  type ReactNode,
-} from "react";
-
-const h = vi.hoisted(() => ({
-  scope: "",
-  cursor: 0,
-  slots: new Map<string, unknown[]>(),
-  effects: new Map<string, { deps?: unknown[]; cleanup?: () => void }[]>(),
-  pending: [] as (() => void)[],
-  items: [] as unknown[],
-  fetchModels: vi.fn(),
-  save: vi.fn(),
-  test: vi.fn(),
-  remove: vi.fn(),
-}));
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => true),
-  Channel: class {},
-}));
-vi.mock("react", async (original) => ({
-  ...(await original<typeof import("react")>()),
-  useState: (initial: unknown) => {
-    const scope = h.scope,
-      index = h.cursor++;
-    const slots = h.slots.get(scope)!;
-    if (!(index in slots))
-      slots[index] = typeof initial === "function" ? initial() : initial;
-    return [
-      slots[index],
-      (value: unknown) => {
-        slots[index] =
-          typeof value === "function" ? value(slots[index]) : value;
-      },
-    ];
-  },
-  useRef: (initial: unknown) => {
-    const slots = h.slots.get(h.scope)!,
-      index = h.cursor++;
-    if (!(index in slots)) slots[index] = { current: initial };
-    return slots[index];
-  },
-  useId: () => `${h.scope}-${h.cursor++}`,
-  useEffect: (effect: () => (() => void) | void, deps?: unknown[]) => {
-    const index = h.cursor++,
-      effects = h.effects.get(h.scope)!;
-    const previous = effects[index];
-    if (
-      !previous ||
-      !deps ||
-      deps.some((item, i) => !Object.is(item, previous.deps?.[i]))
-    ) {
-      const next = { deps } as typeof previous;
-      effects[index] = next;
-      h.pending.push(() => {
-        previous?.cleanup?.();
-        next.cleanup = effect() || undefined;
-      });
-    }
-  },
-}));
-vi.mock("../runtime/credentials", async (original) => ({
-  ...(await original<typeof import("../runtime/credentials")>()),
-  listCredentials: vi.fn(async () => h.items),
-  fetchApiModels: h.fetchModels,
-  saveCredential: h.save,
-  testApi: h.test,
-  deleteCredential: h.remove,
-  getServiceCapabilities: vi.fn(async () => ({
-    apiTypes: [],
-    validatedApiTypes: [],
-    selectionScope: "draft",
-    unavailableReason: null,
-  })),
-}));
+  h,
+  render,
+  child,
+  byComponent,
+  button,
+  flush,
+  field,
+  labelInput,
+  click,
+  input,
+  rootView,
+  editorView,
+  settle,
+  elements,
+  type Element,
+} from "./CredentialSettings.test-harness";
+import { Children, type ReactNode } from "react";
 import { CredentialSettings } from "./CredentialSettings";
 import { STRINGS } from "../runtime/strings";
 import { invoke } from "@tauri-apps/api/core";
@@ -85,81 +25,12 @@ import { API_EDITOR_STRINGS as E } from "../runtime/api_editor_strings";
 import { ACCOUNT_GUIDE_STRINGS as G } from "../runtime/account_guide_strings";
 import { ACCESS_STRINGS as A } from "../runtime/access_strings";
 import type { ApiResult, Credential } from "../runtime/credentials";
-import { getServiceCapabilities } from "../runtime/credentials";
+import {
+  getServiceCapabilities,
+  listCredentials,
+} from "../runtime/credentials";
 
 const S = STRINGS.credentials;
-type Element = ReactElement<Record<string, unknown>>;
-function elements(tree: ReactNode) {
-  const result: Element[] = [];
-  const visit = (node: ReactNode) =>
-    Children.forEach(node, (child) => {
-      if (!isValidElement<Record<string, unknown>>(child)) return;
-      result.push(child);
-      visit(child.props.children as ReactNode);
-    });
-  visit(tree);
-  return result;
-}
-function render(scope: string, fn: () => ReactNode) {
-  h.scope = scope;
-  h.cursor = 0;
-  if (!h.slots.has(scope)) h.slots.set(scope, []);
-  if (!h.effects.has(scope)) h.effects.set(scope, []);
-  return elements(fn());
-}
-function child(scope: string, element: Element) {
-  return render(scope, () =>
-    (element.type as (props: Record<string, unknown>) => ReactNode)(
-      element.props,
-    ),
-  );
-}
-function byComponent(nodes: Element[], name: string) {
-  return nodes.find(
-    (node) => typeof node.type === "function" && node.type.name === name,
-  )!;
-}
-function button(nodes: Element[], label: string) {
-  return (
-    nodes.find(
-      (node) =>
-        node.type === "button" &&
-        elements(node.props.children as ReactNode).length === 0 &&
-        node.props.children === label,
-    ) ??
-    nodes.find(
-      (node) =>
-        node.type === "button" &&
-        Children.toArray(node.props.children as ReactNode).includes(label),
-    )!
-  );
-}
-const flush = () => {
-  for (const effect of h.pending.splice(0)) effect();
-};
-function field(nodes: Element[], name: string) {
-  const label = nodes.find(
-    (node) =>
-      node.type === "label" &&
-      elements(node.props.children as ReactNode).some(
-        (item) => item.type === "span" && item.props.children === name,
-      ),
-  )!;
-  return elements(label.props.children as ReactNode).find(
-    (node) => node.type === "input" || node.type === "select",
-  )!;
-}
-const labelInput = (nodes: Element[]) => field(nodes, S.label);
-const click = (node: Element, currentTarget: unknown = {}) =>
-  (node.props.onClick as (event: unknown) => void)({ currentTarget });
-const input = (node: Element, value: string) =>
-  (node.props.onChange as (event: unknown) => void)({ target: { value } });
-const rootView = (active = true) =>
-  render("root", () => CredentialSettings({ cards: [], active }));
-const editorView = () => child("editor", byComponent(rootView(), "Editor"));
-const settle = async () => {
-  for (let i = 0; i < 5; i++) await Promise.resolve();
-};
 function focusTarget() {
   return Object.assign(new HTMLElement(), {
     isConnected: true,
@@ -335,6 +206,86 @@ async function openEditor(item: Credential | null = null) {
   click(button(rootView(), item ? S.edit : S.add));
   return editorView();
 }
+it("preserves an ordinary editor draft when another entry has already saved that service", async () => {
+  await openEditor(saved);
+  input(labelInput(editorView()), "Unsaved change");
+  const target = { agentId: "A", id: saved.id, revision: saved.revision };
+  const back = vi.fn();
+  vi.mocked(getServiceCapabilities).mockResolvedValueOnce({
+    apiTypes: [saved.apiType],
+    validatedApiTypes: [],
+    selectionScope: "connection",
+    unavailableReason: null,
+  });
+  const directForm = () =>
+    child("direct-form", byComponent(selectedEditor(target, back), "Editor"));
+  selectedEditor(target, back);
+  flush();
+  await settle();
+  input(labelInput(directForm()), "New confirmed service");
+  input(
+    directForm().find(
+      (node) => node.props["aria-label"] === S.modelPlaceholder,
+    )!,
+    "new-model",
+  );
+  click(button(directForm(), S.addModel));
+  let current = saved;
+  h.save.mockImplementation(async (input) => {
+    const expected = input.expectedService;
+    if (
+      expected &&
+      (expected.revision !== current.revision ||
+        expected.label !== current.label ||
+        expected.provider !== current.provider)
+    ) {
+      throw E.selectedSaveConflict;
+    }
+    const next = {
+      ...current,
+      models: input.models,
+      label: input.label,
+      revision: "r2",
+    };
+    current = next;
+    h.items = [current];
+    return current;
+  });
+  click(button(directForm(), S.save));
+  await settle();
+  expect(back).toHaveBeenCalledOnce();
+  const replacement = {
+    ...saved,
+    label: "New confirmed service",
+    models: [...saved.models, "new-model"],
+    revision: "r2",
+  };
+  expect(h.items).toEqual([replacement]);
+  click(button(editorView(), S.save));
+  await settle();
+  expect(h.items).toEqual([replacement]);
+  expect(h.save).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      expectedService: {
+        revision: saved.revision,
+        label: saved.label,
+        provider: saved.provider,
+      },
+    }),
+  );
+  const stopped = editorView();
+  expect(labelInput(stopped).props.value).toBe("Unsaved change");
+  expect(button(stopped, S.save).props.disabled).toBe(true);
+  expect(
+    stopped.some((node) => node.props.children === E.librarySaveConflict),
+  ).toBe(true);
+  click(button(stopped, S.cancel));
+  click(button(editorView(), A.discardChanges));
+  await settle();
+  click(button(rootView(), S.edit));
+  expect(byComponent(rootView(), "Editor").props.item).toEqual(replacement);
+});
+
 async function newReadyEditor() {
   await openEditor();
   input(field(editorView(), S.label), "Own draft");
@@ -363,6 +314,7 @@ beforeEach(() => {
     .mockImplementation(async (command) =>
       command === "session_index_list" ? [] : true,
     );
+  vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("document", {
     activeElement: null,
     querySelectorAll: () => [],
@@ -622,6 +574,7 @@ it("shows login keys as saved without service setup or service actions and prese
   expect(byComponent(rootView(), "ApiTestPanel").props.source).toEqual({
     kind: "saved",
     id: saved.id,
+    revision: saved.revision,
   });
   click(button(row(legacy.id), S.edit));
   expect(byComponent(rootView(), "Editor").props.item).toBe(legacy);
@@ -665,7 +618,11 @@ it.each([false, true])(
     expect(button(dialog, S.delete).props.disabled).toBe(false);
     click(button(dialog, S.delete));
     await settle();
-    expect(h.remove).toHaveBeenCalledExactlyOnceWith(loginKey.id);
+    expect(h.remove).toHaveBeenCalledExactlyOnceWith(loginKey.id, {
+      revision: loginKey.revision,
+      label: loginKey.label,
+      provider: loginKey.provider,
+    });
     expect(records(rootView())).toHaveLength(0);
     expect(h.save).not.toHaveBeenCalled();
     expect(h.fetchModels).not.toHaveBeenCalled();
@@ -721,7 +678,11 @@ it("keeps the query and clear exit after deleting its only match from three reco
   const dialog = child("delete-dialog", byComponent(rootView(), "Dialog"));
   click(button(dialog, S.delete));
   await settle();
-  expect(h.remove).toHaveBeenCalledExactlyOnceWith("beta");
+  expect(h.remove).toHaveBeenCalledExactlyOnceWith("beta", {
+    revision: saved.revision,
+    label: "Beta service",
+    provider: "OwnProvider",
+  });
   expect(searchInput(rootView()).props.value).toBe("BetaModel");
   expect(records(rootView())).toHaveLength(0);
   click(button(rootView(), "清除搜索"));
@@ -736,6 +697,56 @@ it("keeps saved configuration search when temporarily hidden", async () => {
   ).toBe(true);
   expect(searchInput(rootView()).props.value).toBe("GammaModel");
   expect(records(rootView())).toHaveLength(1);
+});
+
+it("keeps a replacement key safe when an earlier delete dialog is still open", async () => {
+  h.items = [saved];
+  rootView();
+  flush();
+  await settle();
+  click(button(rootView(), S.delete));
+  rootView();
+  flush();
+  await settle();
+  const replacement = {
+    ...saved,
+    revision: "r2",
+    label: "Replacement service",
+  };
+  h.items = [replacement];
+  h.remove.mockImplementation(async (_id, expected) => {
+    if (expected && expected.revision !== replacement.revision) {
+      throw new Error("CREDENTIAL_DELETE_CHANGED");
+    }
+    h.items = [];
+  });
+  const dialog = () =>
+    child("delete-dialog", byComponent(rootView(), "Dialog"));
+  click(button(dialog(), S.delete));
+  await settle();
+  expect(h.items).toEqual([replacement]);
+  expect(h.remove).toHaveBeenCalledExactlyOnceWith(saved.id, {
+    revision: saved.revision,
+    label: saved.label,
+    provider: saved.provider,
+  });
+  expect(button(dialog(), S.delete).props.disabled).toBe(true);
+  expect(dialog().some((n) => n.props.children === S.deleteChanged)).toBe(true);
+  click(button(dialog(), S.cancel));
+  click(button(rootView(), S.delete));
+  const current = dialog();
+  expect(current.some((n) => n.props.children === replacement.label)).toBe(
+    true,
+  );
+  expect(button(current, S.delete).props.disabled).toBe(false);
+  click(button(current, S.delete));
+  await settle();
+  expect(h.remove).toHaveBeenLastCalledWith(saved.id, {
+    revision: replacement.revision,
+    label: replacement.label,
+    provider: replacement.provider,
+  });
+  expect(h.items).toEqual([]);
 });
 
 it("shows affected saved conversations, including archived ones, before deletion and keeps cancel non-destructive", async () => {
@@ -934,6 +945,36 @@ it("explains the save condition immediately and allows saving without any diagno
   expect(h.test).not.toHaveBeenCalled();
 });
 
+it("uses the service revision originally shown in the editor for both diagnostics", async () => {
+  h.items = [saved];
+  rootView();
+  flush();
+  await settle();
+  click(button(rootView(), S.edit));
+  const editor = editorView();
+  const source = byComponent(editor, "ApiTestPanel").props.source;
+  expect(source).toMatchObject({
+    kind: "draft",
+    revision: saved.revision,
+    input: { id: saved.id, key: "" },
+  });
+  const result = {
+    status: "success",
+    message: "ok",
+    models: saved.models,
+  };
+  h.fetchModels.mockImplementation(async (input) => ({
+    ...result,
+    requestId: input.requestId,
+  }));
+  click(button(editor, S.fetchModels));
+  await settle();
+  expect(h.fetchModels).toHaveBeenCalledWith(
+    expect.objectContaining({ source }),
+  );
+  expect(h.test).not.toHaveBeenCalled();
+});
+
 it("cancels a model read explicitly and ignores its late result without saving or testing", async () => {
   await newReadyEditor();
   let resolve!: (result: ApiResult) => void;
@@ -1101,6 +1142,55 @@ it("keeps the next model test cancellable after a click on an already-settled ch
   expect(h.test).toHaveBeenCalledTimes(2);
   expect(button(panelView(), S.cancelling)).toBeUndefined();
   expect(button(panelView(), S.cancelTest)?.props.disabled).toBe(false);
+});
+
+it("reads an added login key while the library is hidden and preserves its open service draft", async () => {
+  await loadSearchItems();
+  input(searchInput(rootView()), "GammaModel");
+  click(button(rootView(), S.add));
+  input(labelInput(editorView()), "Unsent service");
+  rootView(false);
+  h.items = [...h.items, loginKey];
+  window.dispatchEvent(new Event("credentials-changed"));
+  await settle();
+
+  expect(labelInput(editorView()).props.value).toBe("Unsent service");
+  expect(searchInput(rootView()).props.value).toBe("GammaModel");
+  expect(records(rootView())).toHaveLength(1);
+  input(searchInput(rootView()), "");
+  expect(records(rootView()).map((node) => node.key)).toContain(loginKey.id);
+  expect(h.save).not.toHaveBeenCalled();
+  expect(h.test).not.toHaveBeenCalled();
+});
+
+it("recovers a failed credential refresh and ignores its older late inventory", async () => {
+  await loadSearchItems();
+  let older!: (items: Credential[]) => void;
+  const read = vi.mocked(listCredentials);
+  read.mockImplementationOnce(
+    () => new Promise((resolve) => (older = resolve)),
+  );
+  window.dispatchEvent(new Event("credentials-changed"));
+  read.mockRejectedValueOnce(new Error("fixture read failed"));
+  window.dispatchEvent(new Event("credentials-changed"));
+  await settle();
+  expect(button(rootView(), S.retry)).toBeDefined();
+  h.items = [{ ...saved, label: "Current inventory" }];
+  click(button(rootView(), S.retry));
+  await settle();
+  older([{ ...saved, label: "Old inventory" }]);
+  await settle();
+  expect(records(rootView())).toHaveLength(1);
+  expect(
+    rootView().some((node) => node.props.children === "Current inventory"),
+  ).toBe(true);
+  expect(
+    rootView().some((node) => node.props.children === "Old inventory"),
+  ).toBe(false);
+  const beforeUnmount = read.mock.calls.length;
+  unmount("root");
+  window.dispatchEvent(new Event("credentials-changed"));
+  expect(read).toHaveBeenCalledTimes(beforeUnmount);
 });
 
 it("opens the API account subpage and returns to the exact unsaved form without saving or sending its key", async () => {

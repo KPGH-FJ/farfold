@@ -8,7 +8,6 @@ import {
   type XlsxInputRequest,
   type XlsxInputResult,
 } from "./xlsx_input_types";
-import { checkedXlsxInputResult } from "./xlsx_input_validation";
 import { invoke } from "@tauri-apps/api/core";
 import type { VerifiedFile } from "./file_delivery";
 import {
@@ -186,7 +185,10 @@ export async function readWorkbookInput(
       request: selected,
     },
     "inputReady",
-    (value) => checkedXlsxInputResult(value, capture, selected),
+    (value) =>
+      import("./xlsx_input_validation").then(({ checkedXlsxInputResult }) =>
+        checkedXlsxInputResult(value, capture, selected),
+      ),
     signal,
   );
 }

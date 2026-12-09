@@ -5,7 +5,10 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { AgentCardModel, AgentsState } from "../runtime/agents";
 import { STRINGS } from "../runtime/strings";
 import { uiError } from "../runtime/ui_error";
-import { installProgressLabel } from "../runtime/program_progress";
+import {
+  canCancelProgramInstall,
+  installProgressLabel,
+} from "../runtime/program_progress";
 import { threads } from "../runtime/sessions";
 import { R5_PROGRAM_STRINGS as R } from "../runtime/r5_program_strings";
 import { ProgramChangeReview, type ProgramChange } from "./ProgramChangeReview";
@@ -438,7 +441,8 @@ export function ProgramManager({
                 )}
           {busy !== "connect" &&
             busy !== "sdk" &&
-            agents.busy[card.id] === "install" && (
+            agents.busy[card.id] === "install" &&
+            canCancelProgramInstall(progress) && (
               <button
                 className="btn btn-text"
                 onClick={() => void agents.cancelInstall(card.id)}
