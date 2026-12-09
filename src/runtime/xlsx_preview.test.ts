@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readWorkbookCapture, readWorkbookPreview } from "./xlsx_preview";
+import {
+  readWorkbookCapture,
+  readWorkbookInput,
+  readWorkbookPreview,
+} from "./xlsx_preview";
+import { parseWorkbookInput } from "./xlsx_input_parse";
 import { parseWorkbook } from "./xlsx_parse";
 import { workbookFixture } from "./xlsx_fixture";
 import type { WorkbookCapture } from "./xlsx_types";
@@ -185,6 +190,59 @@ describe("XLSX captured version and worker ownership", () => {
     ControlledWorker.instances[1].ready();
     await next;
   });
+  it("releases only the original worker while on-demand validation is loading", async () => {
+    vi.stubGlobal("Worker", ControlledWorker);
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const loading = vi.fn();
+    vi.doMock("./xlsx_input_validation", async (load) => {
+      loading();
+      await wait;
+      return load();
+    });
+    try {
+      const request = { mode: "all-saved-cells" } as const;
+      const reply = (worker: ControlledWorker) =>
+        worker.dispatchEvent(
+          new MessageEvent("message", {
+            data: {
+              kind: "inputReady",
+              workbook: parseWorkbookInput(input, request),
+            },
+          }),
+        );
+      const controller = new AbortController();
+      const first = readWorkbookInput(capture, request, controller.signal);
+      const cancelled = expect(first).rejects.toMatchObject({
+        code: "cancelled",
+      });
+      const firstWorker = ControlledWorker.instances[0];
+      reply(firstWorker);
+      await vi.waitFor(() => expect(loading).toHaveBeenCalledOnce());
+      await expect(
+        readWorkbookPreview(capture, undefined, new AbortController().signal),
+      ).rejects.toMatchObject({ code: "busy" });
+      controller.abort();
+      await cancelled;
+      expect(firstWorker.terminate).toHaveBeenCalledOnce();
+      const next = readWorkbookInput(
+        capture,
+        request,
+        new AbortController().signal,
+      );
+      const nextWorker = ControlledWorker.instances[1];
+      reply(nextWorker);
+      release();
+      await expect(next).resolves.toHaveProperty("scope.mode", request.mode);
+      expect(nextWorker.terminate).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      vi.doUnmock("./xlsx_input_validation");
+    }
+  });
+
   it("rejects a reply belonging to a different selected sheet", async () => {
     vi.stubGlobal("Worker", ControlledWorker);
     const pending = readWorkbookPreview(

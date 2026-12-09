@@ -1,11 +1,19 @@
 export const IMPORT_STRINGS = {
   title: "带入已有对话",
+  savedLookupTitle: "按标识查找已加入的对话",
+  savedLookup: "查找已加入的对话",
+  savedLookupHint:
+    "输入原对话标识，可在这台电脑上查找这个 Agent 已加入的对话。",
+  savedLookupMiss:
+    "未找到已加入的对话。可在「查找位置」选择原文件夹，再查找这个 Agent 的对话。",
+  savedLookupNeedsFolder:
+    "未找到已加入的对话。请选择原文件夹，再读取这条对话。",
   knownTitle: "按对话标识读取",
   knownHint:
-    "已知 Agent 提供的对话标识时，选择原文件夹并读取。先核对真实内容，再决定是否加入。",
+    "输入 Agent 提供的对话标识。读取尚未加入的对话需要选择原文件夹，核对内容后可决定是否加入。",
   knownId: "对话标识",
-  knownFolder: "原文件夹（必选）",
-  knownFolderMissing: "请选择这条对话原来的文件夹。",
+  knownFolder: "原文件夹",
+  knownFolderMissing: "尚未选择",
   knownRead: "读取这条对话",
   knownAdd: "加入这条对话",
   knownAdded: "这条对话已加入，可以从对话列表打开。",
@@ -56,6 +64,9 @@ export const IMPORT_STRINGS = {
   newChat: "新开对话",
   preview: "正文预览",
   empty: "没有找到对话",
+  emptyPages: "已加载的页面中没有对话",
+  noMatchesInPages: "已加载的对话中没有匹配项",
+  moreHistoryHint: "还有后续页面，可以点「加载更多」继续查找。",
   noMatches: "当前搜索没有匹配的对话。",
   clearQuery: "清除搜索",
   unsupported: "这个 Agent 没有提供对话列表。已加入的对话仍可从列表打开。",
@@ -112,3 +123,20 @@ export const IMPORT_STRINGS = {
     "处理期间可以关闭窗口；再次打开会继续显示同一次操作，不会重复加入。",
   cleanupFailed: "预览尚未关闭，请重试关闭后再进行下一步。",
 } as const;
+
+export function historyEmptyMessage(
+  unsupported: boolean,
+  filtered: boolean,
+  hasMore: boolean,
+) {
+  const s = IMPORT_STRINGS;
+  if (unsupported) return { title: s.unsupportedTitle, hint: s.unsupported };
+  if (hasMore)
+    return {
+      title: filtered ? s.noMatchesInPages : s.emptyPages,
+      hint: s.moreHistoryHint,
+    };
+  return filtered
+    ? { title: s.noMatches, hint: s.queryHint }
+    : { title: s.empty, hint: s.emptyHint };
+}

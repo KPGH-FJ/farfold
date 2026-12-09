@@ -4,6 +4,19 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Map, Value};
 
 impl MetaStore {
+    /// An old joined key can protect an unresolved send without proving an owner.
+    /// The current key may contain the input just staged for a new submission.
+    pub(crate) fn legacy_work_may_have_sent(&self, current_id: &str) -> Result<bool, String> {
+        let Some(old) = super::session_identity::legacy_candidate(current_id) else {
+            return Ok(false);
+        };
+        let connection = self.lock()?;
+        let Some(saved) = read_saved_work(&connection)? else {
+            return Ok(false);
+        };
+        Ok(SavedWork::read(&saved)?.possible_send_for(&old)?)
+    }
+
     /// An explicit in-flight or unknown send can make an Agent's history
     /// request resume work. A plain draft or ordinary parked queue is harmless.
     pub(crate) fn history_has_possible_send(
@@ -328,6 +341,55 @@ fn has_unsent_work_for(work: &SavedWork<'_>, id: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_prompt_check_ignores_current_input_but_protects_both_possible_owners() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MetaStore::open(&dir.path().join("meta.db")).unwrap();
+        let agent = "fixture";
+        let old = super::super::session_identity::legacy_key(agent, "/work:copy", "a");
+        let first = MetaStore::dismissed_id(agent, "/work:copy", "a");
+        let second = MetaStore::dismissed_id(agent, "/work", "copy:a");
+        let unrelated = MetaStore::dismissed_id(agent, "/work:copy", "b");
+        let mut saved = json!({
+            "version": 1,
+            "composers": {
+                format!("session:{first}"): {"text":"new","attachments":[],"sendPending":true},
+                format!("session:{old}"): {"text":"old","attachments":[]},
+            },
+            "feedback": {},
+            "queues": {&old: {
+                "blocks": [[{"type":"text","text":"parked"}]],
+                "uncertainIndex": null,
+            }},
+        });
+        store.set_setting("unsentWork.v1", &saved).unwrap();
+        for key in [&first, &second, &unrelated] {
+            assert!(!store.legacy_work_may_have_sent(key).unwrap());
+        }
+
+        saved["queues"][&old]["uncertainIndex"] = json!(0);
+        store.set_setting("unsentWork.v1", &saved).unwrap();
+        assert!(store.legacy_work_may_have_sent(&first).unwrap());
+        assert!(store.legacy_work_may_have_sent(&second).unwrap());
+        assert!(!store.legacy_work_may_have_sent(&unrelated).unwrap());
+
+        saved["queues"][&old]["uncertainIndex"] = Value::Null;
+        saved["queues"][&old]["outcomeUnknown"] = json!(true);
+        store.set_setting("unsentWork.v1", &saved).unwrap();
+        assert!(store.legacy_work_may_have_sent(&first).unwrap());
+        assert!(store.legacy_work_may_have_sent(&second).unwrap());
+
+        saved["queues"][&old]["outcomeUnknown"] = json!(false);
+        saved["composers"][format!("session:{old}")]["sendPending"] = json!(true);
+        store.set_setting("unsentWork.v1", &saved).unwrap();
+        assert!(store.legacy_work_may_have_sent(&first).unwrap());
+        assert!(store.legacy_work_may_have_sent(&second).unwrap());
+        assert_eq!(
+            store.get_setting("unsentWork.v1").unwrap().as_ref(),
+            Some(&saved)
+        );
+    }
 
     #[test]
     fn history_possible_send_is_scoped_and_distinct_from_unsent_drafts() {

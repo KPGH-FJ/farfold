@@ -117,6 +117,25 @@ impl StorageRecoveryState {
         state.editable = true;
         Ok(())
     }
+    fn export_recovery<'a>(
+        &self,
+        current_store: impl FnOnce() -> Option<&'a MetaStore>,
+        destination: &Path,
+    ) -> Result<export::ExportReceipt, export::ExportFailure> {
+        let _change = self.begin_change().map_err(|_| {
+            export::ExportFailure::new("FARFOLD_STORAGE:busy:资料操作尚未结束", None)
+        })?;
+        // Copying can wait for SQLite or the destination. Keep recovery status
+        // readable during the copy while the exit and replacement guard stays held.
+        let path = self
+            .0
+            .lock()
+            .map_err(|_| export::ExportFailure::new("暂时无法保存恢复副本", None))?
+            .path
+            .clone();
+        export::export(&path, current_store(), destination)
+    }
+
     pub fn allows(&self, command: &str) -> bool {
         self.0
             .lock()
@@ -312,12 +331,10 @@ pub async fn storage_recovery_export(
 ) -> Result<export::ExportReceipt, export::ExportFailure> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<StorageRecoveryState>();
-        let recovery = state
-            .0
-            .lock()
-            .map_err(|_| export::ExportFailure::new("暂时无法保存恢复副本", None))?;
-        let store = app.try_state::<MetaStore>();
-        export::export(&recovery.path, store.as_deref(), Path::new(&directory))
+        state.export_recovery(
+            || app.try_state::<MetaStore>().map(|store| store.inner()),
+            Path::new(&directory),
+        )
     })
     .await
     .map_err(|_| export::ExportFailure::new("暂时无法保存恢复副本", None))?

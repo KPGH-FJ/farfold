@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, io::ErrorKind, num::NonZeroU16, path::Path};
 
 use crate::acp_client::{
     extension_inventory::{Code, Result},
-    official_preflight::offline::quote,
+    official_preflight::quote,
 };
 
 pub(super) struct Paths<'a> {
