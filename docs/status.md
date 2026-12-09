@@ -1189,6 +1189,8 @@ Goose实验SQLite打开失败、Kilo实验临时子进程判定属于夹具调�
 
 **第1阶段收口时的失败及缺项。** Goose用相同设置新开对话，官方新建及模型设置已成功，但Farfold最终确认失败，零新正文请求；2ce原因分类已正式复现一次，展开为“确认请求未成功完成”，排除本次前端忙碌/归属/回读比较等分支，调用参数/后端确切拒绝条件继续调查；此分类不能独自证明实际后端已拒绝。Kilo官方默认列表成功，打开已加入的旧自测记录时，原临时目录在系统中已不存在（errno 2），应用拒绝并保留原记录；未新建替代目录，不将此归为桌面授权失败。Kilo真实待授权终端的实际管理器组合已过，正式图形、账号授权及远端撤回另验。[目录分项](evidence/2026-11-07-stage1-formal-acceptance/kilo-original-directory-absent.json) · [终端组合](evidence/2026-11-07-stage1-formal-acceptance/kilo-pending-close-native.json)
 
+**程序安装和选择的提交阶段。** 下载和程序检查阶段可请求取消。进入保存、正在取消或收到完成阶段后，准备页和程序管理页撤下取消。重新安装从本次准备开始，上一项迟到的进度不影响新操作。普通安装、从路径选择和从登记中选择均已用受控浏览器复验，未执行正式安装。 [安装与重试](../src/runtime/agents.install-options.test.ts) · [页面回归](../src/components/ProgramManager.selection.test.tsx)
+
 ## 能力与验证范围
 
 **API 设置中的模型测试。** 已保存服务的测试、编辑原服务时沿用已存密钥的模型读取与测试，都会带上用户查看时的服务修订。临时资料库和模拟凭据库验证：在相同模型下轮换密钥或替换地址后，旧选择不会读取替换后的密钥；显式输入新密钥的草稿直接使用输入，不读取原密钥。本批没有请求真实服务。[凭据读取](../src-tauri/src/credentials/diagnostics.rs) · [受控回归](../src-tauri/src/credentials/tests/diagnostic_revision_tests.rs)
