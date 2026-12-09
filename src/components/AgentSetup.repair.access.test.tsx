@@ -19,6 +19,7 @@ import { AgentPrerequisites } from "./AgentPrerequisites";
 import { AgentInstallOptions } from "./AgentInstallOptions";
 import { ProgramManager } from "./ProgramManager";
 import { SETUP_PRESENTATION as P } from "../runtime/setup_presentation_strings";
+import { AGENT_SETUP_STRINGS as M } from "../runtime/agent_setup_strings";
 import { ACCESS_STRINGS as S } from "../runtime/access_strings";
 
 const preparationOwner = vi.hoisted(() => "fixture-preparation-owner");
@@ -760,4 +761,79 @@ it("keeps an unselected API page through an API settings round trip despite an a
     choice: "login",
     accessStage: "method",
   });
+});
+
+it("lets the confirmed login open models for an explicit read while preserving the earlier authentication requirement", () => {
+  props.intent = "use";
+  props.conversation = undefined;
+  h.required = true;
+  const prerequisites = render().find(
+    (node) => node.type === AgentPrerequisites,
+  )!;
+  (prerequisites.props.onChange as (ready: boolean) => void)(true);
+  props.progress = {
+    step: 1,
+    choice: "login",
+    accessStage: "account",
+    authMethodId: "official",
+  };
+  const verified = {
+    target: { agentId: card.id, cwd: props.cwd },
+    phase: "completed",
+    checked: true,
+    operationConfirmed: true,
+    operation: {
+      kind: "authentication",
+      intent: "login",
+      methodId: "official",
+    },
+    terminal: null,
+    terminalOutcome: null,
+  };
+  const account = () =>
+    render().find((node) => node.type === AgentAuthSection)!;
+  for (const other of [
+    { ...verified, checked: false },
+    { ...verified, operationConfirmed: false },
+    { ...verified, operation: { ...verified.operation, methodId: "other" } },
+    { ...verified, target: { ...verified.target, cwd: "/other" } },
+    {
+      ...verified,
+      terminalOutcome: { kind: "ended", code: 0, cancelled: false },
+    },
+  ]) {
+    h.authJob = other;
+    expect(account().props.canOpenModels).toBe(false);
+  }
+  // A terminal result still permits the existing manual recovery tab; it never
+  // supplies the protocol confirmation required by this login button.
+  h.authJob = {
+    ...verified,
+    terminalOutcome: { kind: "ended", code: 0, cancelled: false },
+  };
+  expect(
+    render().find((node) => node.type === AgentSetupNavigation)?.props
+      .modelsAvailable,
+  ).toBe(true);
+  h.authJob = verified;
+  const current = account();
+  expect(current.props.canOpenModels).toBe(true);
+  (current.props.onOpenModels as () => void)();
+  expect(props.progress.step).toBe(2);
+  expect(h.prepare).not.toHaveBeenCalled();
+  const read = render().find(
+    (node) => node.type === "button" && node.props.children === M.modelRead,
+  )!;
+  expect(read.props.disabled).toBe(false);
+  (read.props.onClick as () => void)();
+  expect(h.prepare).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      agentId: card.id,
+      cwd: props.cwd,
+      readOptionsOnly: true,
+    }),
+    true,
+  );
+  expect(h.required).toBe(true);
+  expect(props.onStart).not.toHaveBeenCalled();
 });
