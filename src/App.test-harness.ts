@@ -60,6 +60,7 @@ const h = vi.hoisted(() => ({
       config: Record<string, unknown>;
     }
   >(),
+  agentListError: null as string | null,
   cards: ["A", "B"].map((id) => ({ id, name: id, status: "connected" })),
   menuHandlers: new Map<
     string,
@@ -140,7 +141,12 @@ vi.mock("./runtime/notification_navigation", () => ({
   },
 }));
 vi.mock("./runtime/agents", () => ({
-  useAgents: () => ({ cards: h.cards, loading: false, refresh: vi.fn() }),
+  useAgents: () => ({
+    cards: h.cards,
+    loading: false,
+    loadError: h.agentListError,
+    refresh: vi.fn(),
+  }),
 }));
 vi.mock("./runtime/theme", () => ({
   useThemePreference: () => ["system", vi.fn(), "light"],
@@ -287,6 +293,7 @@ export async function resetHarness() {
   allowAutomaticConnection("B");
   h.prepared = new Set(["A", "B"]);
   h.selections.clear();
+  h.agentListError = null;
   h.cards = ["A", "B"].map((id) => ({ id, name: id, status: "connected" }));
   h.slots = [];
   h.effects = [];
