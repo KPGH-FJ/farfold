@@ -28,6 +28,8 @@ node scripts/delivery-check.mjs stable /tmp/farfold-stable.json
 
 Windows 工程检查先构建进程测试夹具，再运行精确选择的工作树用例。前置检查已有失败时，工作流保存具体失败和定向测试结果，本次直接拒绝。清除前置失败后，仍须完整 Windows 套件通过才能交付。
 
+macOS 和 Windows 桌面应用直接链接 Rust 库。打包生成桌面程序与平台所需资源，应用专用 Rust 库只输出桌面链接所需的形式。
+
 ## 正式应用回执
 
 只选已授权、归属明确的样本。先定义要观察的实际行为。Agent 用正常界面操作，在操作后读回结果。正式安装或 Agent 版本无法核对时先保留缺口。昼夜时间由工具记录 UTC，操作说明可用当地时间。
@@ -45,7 +47,7 @@ corepack pnpm acceptance:check output/owned-run/receipt.json
 
 案例用 `agentId`、`caseId`、`binarySha256`、`productCommit`、`conditions` 和 `observations`。`conditions` 的元素形如 `{ "id": "P01", "excerpt": "不自动发送" }`，其正文从原条件读取。`observations` 是命名布尔值，例如 `{ "send-disabled": true }`。`threadSha256` 可选。未指定时，从实际 Agent 取 `observedAgentVersion` 并填入案例。`productCommit` 填安装候选的来源，无法核清时如实标记。计划复用时显式设 `reviewBy`。
 
-产品变更在干净的候选提交上运行 macOS arm64 构建记录命令。它将实际打包的可执行文件摘要、源码提交与源码树写入构建报告；按仓库安装约定替换唯一正式应用，再采集安装摘要。构建报告与安装回执的二进制摘要须一致，源码树须与 GitHub 候选一致。来源未核实的旧试点可以保留其原观察结论。
+产品变更在干净的候选提交上运行 macOS arm64 构建记录命令。构建记录核对应用实际启动的可执行文件、arm64 架构、显示版本、构建版本及随包发布清单。报告包含可执行文件和发布清单的摘要、显示版本、源码提交与源码树。按仓库安装约定替换唯一正式应用，再采集安装摘要。构建报告与安装回执的二进制摘要须一致，源码树须与 GitHub 候选一致。来源未核实的旧试点可以保留其原观察结论。
 
 GitHub Actions 的 [macOS arm64 package verification](../.github/workflows/macos-package.yml) 可以按指定分支运行同一打包命令，检查精确检出的提交、应用标识和本地签名，只保留构建报告。它提供托管 macOS 的打包证据。正式安装、原数据保护与用户操作继续取实际设备回执。
 

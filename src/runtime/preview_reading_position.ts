@@ -161,6 +161,20 @@ export class DocumentReadingWindows {
       : { kind: "table", row: 0, column: 0 };
   }
 }
+export function sameFile(left: VerifiedFile, right: VerifiedFile) {
+  return (
+    [
+      "root",
+      "path",
+      "resolvedPath",
+      "name",
+      "size",
+      "sha256",
+      "version",
+    ] as const
+  ).every((key) => left[key] === right[key]);
+}
+
 export function sameReadingFile(
   position: FilePosition | null | undefined,
   file: VerifiedFile,
