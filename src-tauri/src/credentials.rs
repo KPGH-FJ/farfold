@@ -81,6 +81,13 @@ pub struct ExpectedService {
     label: String,
     provider: String,
 }
+impl ExpectedService {
+    fn matches(&self, item: &Credential) -> bool {
+        self.revision == credential_revision(item)
+            && self.label == item.label
+            && self.provider == item.provider
+    }
+}
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveInput {
@@ -435,71 +442,8 @@ pub(crate) fn with_stable_mcp_source<T>(
     commit()
 }
 
-// Test requests may read a credential without selecting an Agent or granting it access.
-pub(crate) struct ApiConfiguration {
-    pub endpoint: String,
-    pub api_type: String,
-    pub secret: String,
-}
-
-fn api_configuration_with(
-    store: &MetaStore,
-    saved_id: Option<&str>,
-    draft: Option<&SaveInput>,
-    vault: &dyn Vault,
-) -> Result<ApiConfiguration, String> {
-    let pool = read(store)?;
-    let item = saved_id
-        .or_else(|| draft.and_then(|d| d.id.as_deref()))
-        .map(|id| {
-            pool.iter()
-                .find(|c| c.id == id && !c.deleting)
-                .ok_or("此 API 配置已移除")
-        })
-        .transpose()?;
-    let (endpoint, api_type, provided_key) = match draft {
-        Some(draft) => (
-            validate_endpoint(&draft.endpoint)?,
-            draft.api_type.clone(),
-            draft.key.as_str(),
-        ),
-        None => {
-            let item = item.ok_or("请选择 API 配置")?;
-            (
-                validate_endpoint(&item.endpoint)?,
-                item.api_type.clone(),
-                "",
-            )
-        }
-    };
-    validate_api_type(&api_type)?;
-    let secret = if provided_key.is_empty() {
-        let item = item.ok_or("请输入 API Key")?;
-        if validate_endpoint(&item.endpoint)? != endpoint || item.api_type != api_type {
-            return Err("服务地址或接口已改变，请重新输入 API Key".into());
-        }
-        vault
-            .get(&item.secret_ref)
-            .ok_or("无法读取 API Key，请检查系统钥匙串后重试")?
-    } else {
-        provided_key.to_string()
-    };
-    validate_secret(&secret)?;
-    Ok(ApiConfiguration {
-        endpoint,
-        api_type,
-        secret,
-    })
-}
-
-pub(crate) fn api_configuration(
-    store: &MetaStore,
-    saved_id: Option<&str>,
-    draft: Option<&SaveInput>,
-) -> Result<ApiConfiguration, String> {
-    let _lock = MUTATION.lock().map_err(|_| "API 配置暂时不可用")?;
-    api_configuration_with(store, saved_id, draft, &Keychain)
-}
+mod diagnostics;
+pub(crate) use diagnostics::{ApiConfiguration, ApiSource};
 
 // A method credential has no service address, models or environment grant.
 // Saving it never authorizes a request; the selected live method consumes an
@@ -613,10 +557,7 @@ fn save(store: &MetaStore, vault: &dyn Vault, mut input: SaveInput) -> Result<Vi
     let previous = index.map(|i| &pool[i]);
     if let Some(expected) = input.expected_service.as_ref() {
         let item = previous.ok_or(SERVICE_EDIT_CHANGED)?;
-        if credential_revision(item) != expected.revision
-            || item.label != expected.label
-            || item.provider != expected.provider
-        {
+        if !expected.matches(item) {
             return Err(SERVICE_EDIT_CHANGED.into());
         }
     } else if input.id.is_some() && previous.is_none() {
@@ -781,25 +722,10 @@ pub(crate) fn has_environment_grant(
         }))
 }
 
-fn remove(store: &MetaStore, vault: &dyn Vault, id: &str) -> Result<(), String> {
-    store.require_mcp_service_ready(id)?;
-    let mut pool = read(store)?;
-    let item = pool.iter_mut().find(|c| c.id == id).ok_or("此密钥已移除")?;
-    for grant in &item.grants {
-        store.require_mcp_agent_ready(&grant.agent_id)?;
-    }
-    item.grants.clear();
-    item.deleting = true;
-    let refs = std::iter::once(item.secret_ref.clone())
-        .chain(item.retired.clone())
-        .collect::<Vec<_>>();
-    write(store, &pool)?;
-    for reference in refs {
-        vault.delete(&reference)?;
-    }
-    pool.retain(|c| c.id != id);
-    write(store, &pool)
-}
+mod deletion;
+#[cfg(test)]
+use deletion::remove_current_for_test;
+
 #[tauri::command]
 pub async fn credential_list(app: AppHandle) -> Result<Vec<View>, String> {
     let store = app.state::<MetaStore>().inner().clone();
@@ -853,14 +779,18 @@ async fn revoke_grant(
         .await
 }
 #[tauri::command]
-pub async fn credential_delete(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn credential_delete(
+    app: AppHandle,
+    id: String,
+    expected: ExpectedService,
+) -> Result<(), String> {
     let activity = crate::managed_update::activity()?;
     let store = app.state::<MetaStore>().inner().clone();
     store
         .run(move |store| {
             let _activity = activity;
             let _lock = MUTATION.lock().map_err(|_| "密钥设置暂时不可用")?;
-            remove(store, &Keychain, &id)
+            deletion::remove(store, &Keychain, &id, &expected)
         })
         .await
 }
@@ -1082,12 +1012,15 @@ mod tests {
         let metadata = store.get_setting(SETTING).unwrap().unwrap().to_string();
         assert!(!metadata.contains("secret-a"));
         assert!(!metadata.contains("secret-b"));
-        remove(&store, &vault, &a.id).unwrap();
+        remove_current_for_test(&store, &vault, &a.id).unwrap();
         let mut restored = HashMap::from([("TOKEN".into(), "inherited".into())]);
         apply_with(&store, "a", &mut restored, &vault).unwrap();
         assert_eq!(restored["TOKEN"], "inherited");
         assert_eq!(store.get_agent("a").unwrap().unwrap().env[0].1, "existing");
     }
+    #[path = "deletion_revision_tests.rs"]
+    mod deletion_revisions;
+
     #[test]
     fn failed_rotation_keeps_working_secret_and_delete_failure_is_retryable() {
         let (_dir, store) = store();
@@ -1104,13 +1037,13 @@ mod tests {
         apply_with(&store, "a", &mut env, &vault).unwrap();
         assert_eq!(env["TOKEN"], "second");
         vault.delete_fail.set(true);
-        assert!(remove(&store, &vault, &a.id).is_err());
+        assert!(remove_current_for_test(&store, &vault, &a.id).is_err());
         assert!(read(&store).unwrap()[0].deleting);
         let mut untouched = HashMap::new();
         apply_with(&store, "a", &mut untouched, &vault).unwrap();
         assert!(untouched.is_empty());
         vault.delete_fail.set(false);
-        remove(&store, &vault, &a.id).unwrap();
+        remove_current_for_test(&store, &vault, &a.id).unwrap();
         assert!(read(&store).unwrap().is_empty());
     }
     #[test]
@@ -1157,7 +1090,14 @@ mod tests {
         let mut changed = input(Some(saved.id.clone()), "");
         changed.endpoint = "https://other.test/v1".into();
         assert!(save(&store, &vault, changed.clone()).is_err());
-        assert!(api_configuration_with(&store, None, Some(&changed), &vault).is_err());
+        assert!(
+            ApiSource::Draft {
+                input: changed.clone(),
+                revision: Some(saved.revision.clone())
+            }
+            .configuration_with(&store, &vault)
+            .is_err()
+        );
         changed.key = "new-service-secret".into();
         let before = store.get_setting(SETTING).unwrap();
         assert!(
@@ -1238,6 +1178,9 @@ mod tests {
             view["fingerprint"]
         );
     }
+
+    #[path = "diagnostic_revision_tests.rs"]
+    mod diagnostic_revisions;
 
     #[test]
     fn rotation_changes_connection_revision_without_changing_service_identity() {
@@ -1345,7 +1288,7 @@ mod tests {
                 "key" => newer.key = "newer-secret".into(),
                 "label" => newer.label = "renamed".into(),
                 "provider" => newer.provider = "updated provider".into(),
-                "removed" => remove(&store, &vault, &saved.id).unwrap(),
+                "removed" => remove_current_for_test(&store, &vault, &saved.id).unwrap(),
                 "no ID" => stale.id = None,
                 _ => unreachable!(),
             }
@@ -1404,7 +1347,14 @@ mod tests {
         assert_eq!(restored.secret_ref, before.secret_ref);
         assert_eq!(restored.grants, before.grants);
         assert!(restored.models.is_empty());
-        assert!(api_configuration_with(&store, Some(&saved.id), None, &vault).is_err());
+        assert!(
+            ApiSource::Saved {
+                id: saved.id.clone(),
+                revision: saved.revision.clone()
+            }
+            .configuration_with(&store, &vault)
+            .is_err()
+        );
         let mut env = HashMap::new();
         apply_with(&store, "a", &mut env, &vault).unwrap();
         assert_eq!(env["TOKEN"], "legacy-secret");
@@ -1427,7 +1377,14 @@ mod tests {
         edit.label = "description only".into();
         assert!(!save(&store, &vault, edit).unwrap().complete);
         assert_eq!(read(&store).unwrap()[0].secret_ref, reference);
-        assert!(api_configuration_with(&store, Some(&saved.id), None, &vault).is_err());
+        assert!(
+            ApiSource::Saved {
+                id: saved.id.clone(),
+                revision: saved.revision.clone()
+            }
+            .configuration_with(&store, &vault)
+            .is_err()
+        );
 
         // Completing a service is a source change, not a legacy-only edit.
         let repair = input(Some(saved.id.clone()), "verified-service-key");

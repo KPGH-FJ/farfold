@@ -5,6 +5,9 @@ const h = vi.hoisted(() => ({
   listen: vi.fn(),
   publish: vi.fn(),
   effect: undefined as (() => void) | undefined,
+  deps: undefined as readonly unknown[] | undefined,
+  ref: undefined as { current: unknown } | undefined,
+  value: null as unknown,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: h.invoke,
@@ -13,8 +16,22 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: h.listen }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
-  useState: () => [null, h.publish],
-  useEffect: (run: () => () => void) => {
+  useState: () => [
+    h.value,
+    (next: unknown) => {
+      h.value = next;
+      h.publish(next);
+    },
+  ],
+  useRef: (initial: unknown) => (h.ref ??= { current: initial }),
+  useEffect: (
+    run: () => (() => void) | undefined,
+    deps: readonly unknown[],
+  ) => {
+    if (h.deps && deps.every((value, i) => Object.is(h.deps?.[i], value)))
+      return;
+    h.effect?.();
+    h.deps = deps;
     h.effect = run();
   },
 }));
@@ -41,6 +58,9 @@ const settle = async () => {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 };
 beforeEach(() => {
+  h.value = null;
+  h.deps = undefined;
+  h.ref = undefined;
   h.invoke.mockReset();
   h.listen.mockReset();
   h.publish.mockClear();
@@ -93,3 +113,41 @@ it("API services do not subscribe or query the Agent's unrelated subscription", 
   expect(h.listen).not.toHaveBeenCalled();
   expect(h.invoke).not.toHaveBeenCalled();
 });
+
+it.each(["hidden", "API service", "other directory"])(
+  "returning from %s waits for a fresh account before showing the original target",
+  async (away) => {
+    const original = status({ kind: "account", email: "old@example.test" });
+    const replacement = status({ kind: "account", email: "new@example.test" });
+    h.invoke.mockResolvedValueOnce([original]);
+    const account = (cwd = "/work", source?: string, active = true) =>
+      useConnectionAccount("fixture", cwd, source, active);
+    expect(account()).toBeNull();
+    await settle();
+    expect(account()).toEqual(original.account);
+
+    // A second location may still be reading when we go straight back.
+    if (away === "other directory")
+      h.invoke.mockReturnValueOnce(new Promise(() => {}));
+    const absent =
+      away === "hidden"
+        ? account("/work", undefined, false)
+        : away === "API service"
+          ? account("/work", "selected-api")
+          : account("/other");
+    expect(absent).toBeNull();
+    await settle();
+    let finish!: (items: AgentConnectionStatus[]) => void;
+    h.invoke.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    expect(account()).toBeNull();
+    await settle();
+    expect(account()).toBeNull();
+    finish([replacement]);
+    await settle();
+    expect(account()).toEqual(replacement.account);
+  },
+);

@@ -683,13 +683,7 @@ fn policy(
     Ok(lines.join("\n"))
 }
 
-pub(in crate::acp_client) fn quote(path: &Path) -> Result<String> {
-    let text = path
-        .to_str()
-        .filter(|text| !text.chars().any(char::is_control))
-        .ok_or(Code::InvalidExecutablePath)?;
-    serde_json::to_string(text).map_err(|_| Code::InvalidExecutablePath.into())
-}
+pub(in crate::acp_client) use super::quote;
 
 #[cfg(test)]
 mod tests {
