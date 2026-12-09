@@ -478,6 +478,13 @@ class ThreadsStore {
       if (this.deletions.has(key))
         return Promise.reject(new Error(LIBRARY.deleteReasons.unconfirmed));
       const existing = this.threads.get(key);
+      const afterExit = ProcessEndedChannel.deferOpen(
+        existing,
+        input,
+        () => this.thread(key),
+        () => this.openTarget(input, recheck),
+      );
+      if (afterExit) return afterExit;
       if (existing && hasActiveFork(existing))
         return Promise.reject(new Error(STRINGS.repair.reconnectFailed));
       if (
