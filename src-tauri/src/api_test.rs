@@ -1,5 +1,5 @@
 //! Bounded diagnostics for one explicitly chosen service; never a chat transport.
-use crate::credentials::{self, ApiConfiguration, SaveInput};
+use crate::credentials::{self, ApiConfiguration, ApiSource};
 use crate::meta_store::MetaStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,13 +11,6 @@ use tokio::sync::watch;
 
 const BODY_LIMIT: usize = 1024 * 1024;
 static JOBS: OnceLock<Mutex<HashMap<String, watch::Sender<bool>>>> = OnceLock::new();
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum ApiSource {
-    Saved { id: String },
-    Draft { input: SaveInput },
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -299,14 +292,7 @@ async fn execute(store: MetaStore, input: ApiInput, test: bool) -> Result<ApiRes
                 // Keychain is synchronous. A cancelled caller must not release
                 // the request slot while this worker still owns the operation.
                 let _job = job;
-                match input.source {
-                    ApiSource::Saved { id } => {
-                        credentials::api_configuration(store, Some(&id), None)
-                    }
-                    ApiSource::Draft { input } => {
-                        credentials::api_configuration(store, None, Some(&input))
-                    }
-                }
+                input.source.configuration(store)
             })
             .await?;
         perform(config, model).await
