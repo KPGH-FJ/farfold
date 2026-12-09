@@ -3,6 +3,7 @@ export const FILE_OPEN_STRINGS = {
   back: "返回文件与输出",
   loading: "正在打开文件…",
   failed: "未能打开文件，请检查位置后重试。",
+  selectedChanged: "文件在选取后已变化。请重新选择要打开的文件。",
   actionFailed: "文件操作未完成，请重新打开后再试。",
   paused: "此次打开已暂停。",
   retry: "重新打开",

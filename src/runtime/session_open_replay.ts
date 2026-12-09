@@ -100,6 +100,7 @@ export class SessionOpenReplay {
   ) {
     this.token = token;
     this.baseline = new OpeningBaseline(input, undefined, restoreQueue);
+    this.baseline.state.resumed = Boolean(input.nativeSessionId);
     this.projection = new HistoryReplayProjection(
       this.baseline.state,
       token,
@@ -115,7 +116,8 @@ export class SessionOpenReplay {
 
   receiveMarker(event: unknown): boolean {
     if (!isOwnerHistoryMarker(event, this.token)) return false;
-    if (!this.projection.mark(this.token)) return false;
+    if (!this.projection.mark(this.token, Boolean(this.input.nativeSessionId)))
+      return false;
     this.delivered?.();
     return true;
   }
@@ -182,12 +184,12 @@ export class SessionOpenReplay {
         throw new Error(STRINGS.repair.reconnectFailed);
       const replyOnly = result.resumed && this.projection.replyOnlyPrefix;
       if (
-        replyOnly &&
+        result.resumed &&
         existing &&
-        hasReadableMessages(existing.items, "user")
+        ((replyOnly && hasReadableMessages(existing.items, "user")) ||
+          !this.projection.includesPreviouslyReadMessages(existing.items))
       ) {
-        // The candidate omitted known user content from this exact conversation.
-        // Reject it before accepting its metadata or changing the original queue.
+        // Following events cannot complete a prefix missing previously read text.
         this.baseline.requireOwner(result, existing);
         throw new HistoryReadFailure("incomplete", this.baseline.state.key);
       }
