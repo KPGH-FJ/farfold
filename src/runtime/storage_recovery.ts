@@ -53,7 +53,9 @@ export function storageExportFailure(error: unknown): {
         ? S.exportFull
         : kind === "readOnly" || kind === "permission"
           ? S.exportReadOnly
-          : S.exportFailed;
+          : kind === "busy"
+            ? S.issues.busy
+            : S.exportFailed;
     const partialPath =
       "partialPath" in error &&
       typeof error.partialPath === "string" &&

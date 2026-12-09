@@ -8,7 +8,7 @@ import { uiError } from "../runtime/ui_error";
 
 type PreparationResult =
   { kind: "loaded"; info: PreparationInfo } | { kind: "failed"; error: string };
-type PreparationScope = { target: string; enabled: boolean };
+type PreparationScope = { target: string; enabled: boolean; refresh: boolean };
 
 export function useConnectionPreparation(
   agentId: string,
@@ -16,7 +16,7 @@ export function useConnectionPreparation(
   declarationsReady: boolean,
   enabled = true,
 ) {
-  const [revision, setRevision] = useState(0);
+  const [, renderRetry] = useState(0);
   const [result, setResult] = useState<{
     scope: PreparationScope;
     value: PreparationResult;
@@ -24,21 +24,16 @@ export function useConnectionPreparation(
   const pending = useRef<
     { scope: PreparationScope; value: Promise<PreparationResult> } | undefined
   >(undefined);
-  const target = JSON.stringify([
-    agentId,
-    program,
-    declarationsReady,
-    revision,
-  ]);
+  const target = JSON.stringify([agentId, program, declarationsReady]);
   const live = useRef<PreparationScope | undefined>(undefined);
   if (live.current?.target !== target || live.current.enabled !== enabled)
-    live.current = { target, enabled };
+    live.current = { target, enabled, refresh: false };
   const scope = live.current;
   useEffect(() => {
     if (!scope.enabled) return;
     const owner = {
       scope,
-      value: getAgentPreparation(agentId).then<
+      value: getAgentPreparation(agentId, scope.refresh).then<
         PreparationResult,
         PreparationResult
       >(
@@ -77,9 +72,9 @@ export function useConnectionPreparation(
         : { kind: "obsolete" };
     },
     retry: () => {
-      if (live.current !== scope) return;
-      live.current = undefined;
-      setRevision((current) => current + 1);
+      if (live.current !== scope || !scope.enabled) return;
+      live.current = { ...scope, refresh: true };
+      renderRetry((current) => current + 1);
     },
   };
 }
