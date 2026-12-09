@@ -1,3 +1,5 @@
+import { LiveDraftApproval } from "./LiveDraftApproval";
+import { liveDraftApprovals } from "../runtime/live_draft_approvals";
 import { SelectedAttachmentSearch } from "./SelectedAttachmentSearch";
 import type { SelectAttachmentSearch } from "../runtime/attachment_search_source";
 import { ATTACHMENT_SEARCH_STRINGS as ATTACHMENT_SEARCH } from "../runtime/attachment_search_strings";
@@ -330,7 +332,18 @@ export function ConversationLibrary({
   const archivedKeys = new Set(
     (archived ? allRows : otherRows).map((row) => row.key),
   );
+  const waitingDrafts =
+    searchScope === "metadata" &&
+    !query.trim() &&
+    !dimensions.favorites &&
+    (!dimensions.group || dimensions.group === "none")
+      ? liveDraftApprovals(snapshot).filter(
+          (thread) => !dimensions.agent || thread.agentId === dimensions.agent,
+        )
+      : [];
+  const visibleWaitingDrafts = tab === "need" ? waitingDrafts : [];
   const stateCounts = new Map(LIBRARY_TABS.map(([id]) => [id, 0]));
+  stateCounts.set("need", waitingDrafts.length);
   for (const row of [...allRows, ...otherRows]) {
     const matches =
       (!dimensions.favorites || row.pinned) &&
@@ -573,7 +586,7 @@ export function ConversationLibrary({
           <div>
             <h1>{heading}</h1>
             <p>
-              {LIBRARY.count(rows.length)}
+              {LIBRARY.count(rows.length + visibleWaitingDrafts.length)}
               {dimensions.group && ` · ${LIBRARY.groupScopeHint}`}
             </p>
           </div>
@@ -687,7 +700,10 @@ export function ConversationLibrary({
           <button
             type="button"
             className="btn btn-text library-organize"
-            disabled={searchScope !== "metadata"}
+            disabled={
+              searchScope !== "metadata" ||
+              (!organizing && !!visibleWaitingDrafts.length && !rows.length)
+            }
             aria-pressed={organizing}
             onClick={() => {
               setOrganizing(!organizing);
@@ -929,6 +945,17 @@ export function ConversationLibrary({
           role="tabpanel"
           aria-label={LIBRARY_TABS.find(([id]) => id === tab)?.[1]}
         >
+          {visibleWaitingDrafts.map((thread) => (
+            <LiveDraftApproval
+              key={JSON.stringify([thread.key, thread.connectionId])}
+              thread={thread}
+              active={active}
+              agentName={
+                agents.find((agent) => agent.id === thread.agentId)?.name ??
+                thread.agentId
+              }
+            />
+          ))}
           {searchScope === "attachments" ? (
             <SelectedAttachmentSearch
               active={active}
@@ -1094,7 +1121,7 @@ export function ConversationLibrary({
             })
           )}
         </div>
-        {rows.length === 0 && (
+        {rows.length === 0 && !visibleWaitingDrafts.length && (
           <div className="library-empty">
             <ChatCircleIcon size={32} />
             <h2>

@@ -722,10 +722,12 @@ export function ApprovalCard({
   options,
   onPick,
   disabled = false,
+  showShortcuts = true,
   statusLabel,
 }: {
   title: string;
   statusLabel?: string;
+  showShortcuts?: boolean;
   kind: string;
   locations: { path: string }[];
   rawInput?: unknown;
@@ -773,7 +775,7 @@ export function ApprovalCard({
       ) && <p role="status">{STRINGS.thread.permissionOptionsUnavailable}</p>}
       <div className="ap-actions">
         {ordered.map((option, index) => {
-          const kbd = optionKbd(option);
+          const kbd = showShortcuts ? optionKbd(option) : null;
           const label = optionLabel(option, isTerminalCommand);
           return (
             <button

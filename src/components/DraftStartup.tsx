@@ -113,16 +113,18 @@ export function DraftStartup({ children }: { children: ReactNode }) {
     threads.pauseQueuesForExit(confirmActivity);
     exitInteraction.current ??= draftPersistence.acquireInteractionLock();
     const checkActivity = !confirmActivity && restartingExit.current !== token;
-    const review = checkActivity ? exitReviewReason() : null;
-    const needsFileReview =
-      !checkActivity &&
-      (hasUnsettledFileCopies() ||
-        (!confirmActivity && hasUnknownFinishedFileCopies()));
-    if (review || needsFileReview) {
+    const needsReview = () => {
+      const review = checkActivity ? exitReviewReason() : null;
+      const needsFileReview =
+        !checkActivity &&
+        (hasUnsettledFileCopies() ||
+          (!confirmActivity && hasUnknownFinishedFileCopies()));
+      if (!review && !needsFileReview) return false;
       if (review?.kind === "activity") setActivityReview(review.detail);
       setExitReview(token);
-      return;
-    }
+      return true;
+    };
+    if (needsReview()) return;
     setExitReview(null);
     try {
       await Promise.all([draftPersistence.flush(), setupStorage.flush()]);
@@ -157,15 +159,9 @@ export function DraftStartup({ children }: { children: ReactNode }) {
         if (currentExit.current !== token || saveAttempt.current !== attempt)
           return;
       }
-      // A save may have started while metadata was flushing. The backend
-      // repeats admission atomically through the actual native quit.
-      if (
-        hasUnsettledFileCopies() ||
-        (!confirmActivity && hasUnknownFinishedFileCopies())
-      ) {
-        setExitReview(token);
-        return;
-      }
+      // Account, conversation and file activity can change while saving. Some
+      // outcomes are only known to this renderer when native quit is admitted.
+      if (needsReview()) return;
       await invoke("app_exit_after_save", {
         token,
         ...(confirmActivity ? { confirmActivity: true } : {}),

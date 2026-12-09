@@ -29,7 +29,7 @@ import {
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import type { AgentCardModel } from "../runtime/agents";
 import {
-  authenticationActivity,
+  hasActiveAuthentication,
   useAuthenticationActivity,
 } from "../runtime/authentication";
 import { SETTINGS_REDESIGN as R } from "../runtime/settings_redesign_strings";
@@ -44,7 +44,7 @@ interface UpdateDialogProps {
 }
 
 interface UpdateInstallPorts {
-  hasActiveWork: () => boolean;
+  workBlocker: () => string | null;
   lockInteraction: (value: boolean) => void;
   pauseQueues: () => void;
   flush: () => Promise<void>;
@@ -52,10 +52,14 @@ interface UpdateInstallPorts {
   readSnapshot: () => Promise<ManagedUpdateSnapshot>;
 }
 const installPorts: UpdateInstallPorts = {
-  hasActiveWork: () =>
-    [...threads.getSnapshot().threads.values()].some((thread) =>
+  workBlocker: () => {
+    if (hasActiveAuthentication()) return I.accounts;
+    return [...threads.getSnapshot().threads.values()].some((thread) =>
       Boolean(updateConversationBlocker(thread)),
-    ),
+    )
+      ? STRINGS.update.workBlocked
+      : null;
+  },
   lockInteraction: (value) => draftPersistence.lockInteraction(value),
   pauseQueues: () => threads.pauseQueuesForExit(),
   flush: async () => {
@@ -74,14 +78,19 @@ export async function requestUpdateInstall(
 ): Promise<{ snapshot: ManagedUpdateSnapshot | null; error: string | null }> {
   const token = snapshot.candidate?.candidateToken;
   if (!token) return { snapshot, error: STRINGS.update.snapshotFailed };
+  // Already-installed candidates only repeat the save/restart step.
+  const workBlocker = () =>
+    snapshot.restartPending ? null : ports.workBlocker();
+  let locked = false;
   try {
-    // Once this exact candidate is installed, backend admission remains closed.
-    // A stale renderer work snapshot must not block its save/restart retry.
-    if (!snapshot.restartPending && ports.hasActiveWork())
-      throw new Error(STRINGS.update.workBlocked);
+    const beforeSave = workBlocker();
+    if (beforeSave) throw new Error(beforeSave);
     ports.lockInteraction(true);
+    locked = true;
     ports.pauseQueues();
     await ports.flush();
+    const afterSave = workBlocker();
+    if (afterSave) throw new Error(afterSave);
     await ports.install(token);
     // This matching receipt means the candidate is installed and its save
     // event was requested. The restart itself still waits for DraftStartup.
@@ -90,7 +99,7 @@ export async function requestUpdateInstall(
       error: null,
     };
   } catch (reason) {
-    ports.lockInteraction(false);
+    if (locked) ports.lockInteraction(false);
     const current = await ports.readSnapshot().catch(() => null);
     return {
       snapshot: current,
@@ -252,18 +261,6 @@ export function UpdateDialog({
 
   const install = async () => {
     if (!snapshot?.candidate) return;
-    // Read the source again at the action boundary; the impact row's effect
-    // may not have published its first render yet. Backend admission still
-    // checks operations which this page cannot observe.
-    if (
-      !snapshot.restartPending &&
-      agents.some((agent) =>
-        authActive(authenticationActivity(agent.id).getSnapshot()),
-      )
-    ) {
-      setError(I.accounts);
-      return;
-    }
     await run(async () => {
       const result = await requestUpdateInstall(snapshot);
       setSnapshot(result.snapshot);

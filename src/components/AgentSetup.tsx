@@ -64,7 +64,7 @@ import {
   usePreparation,
 } from "../runtime/agent_preparation";
 import { useWorkPolicy } from "../runtime/work_policy";
-import { authActive } from "../runtime/auth_activity";
+import { authActive, isProtocolLogin } from "../runtime/auth_activity";
 import { authenticationWorkBlockers } from "../runtime/auth_blockers";
 import { SETUP_PRESENTATION as P } from "../runtime/setup_presentation_strings";
 import { R5_SETUP_STRINGS as R } from "../runtime/r5_setup_strings";
@@ -419,19 +419,15 @@ export function AgentSetup({
         ? "account"
         : "method");
   const accountChecked =
-    choice !== "api" &&
     accountStage === "account" &&
     authJob?.phase === "completed" &&
     authJob.checked &&
     authJob.target.agentId === card.id &&
     (authJob.target.cwd === cwd || authJob.target.cwd === targetCwd) &&
     (authJob.target.source ?? null) === (source ?? null) &&
-    (authJob.operation.kind !== "authentication" ||
-      !["logout", "switch_account"].includes(
-        authJob.operation.intent ?? "login",
-      )) &&
     ((choice === "login" &&
       authJob.operation.kind === "authentication" &&
+      (authJob.operation.intent ?? "login") === "login" &&
       authJob.operation.methodId === setupProgress.authMethodId) ||
       (choice === "existing" &&
         authJob.operation.kind === "preparation" &&
@@ -471,15 +467,18 @@ export function AgentSetup({
         !!testThread?.configuring));
   const nextStep =
     step === 0 || (!conversation && step === 1) ? step + 1 : null;
+  const checkedLogin =
+    accountChecked && authJob.operationConfirmed && isProtocolLogin(authJob);
+  const authBlocksModels =
+    needsAuth && !(checkedLogin && authJob.target.cwd === targetCwd);
   const nextBlocked =
     busy ||
     authBusy ||
     operationPending ||
     !connected ||
     !prerequisitesReady ||
-    (step === 1 && (!sourceValid || needsAuth));
-  const canOpenModels =
-    canContinueModel && !nextBlocked && !!cwd && sourceValid && !needsAuth;
+    (step === 1 && (!sourceValid || authBlocksModels));
+  const canOpenModels = step === 1 && canContinueModel && !nextBlocked && !!cwd;
   modelNavigation.current = canOpenModels && !savedCheck.open;
   /** Saved-settings reuse is verified in place, before the user reaches models. */
   const existingVerifyActive =

@@ -1052,7 +1052,6 @@ export default function App() {
           ) : (
             <EmptyState
               agents={agents.cards}
-              historyAgentIds={historyAgents}
               initialAgentId={newAgent}
               initialAgentRevision={agentRequest}
               initialSelection={preparedSelection}
@@ -1087,9 +1086,7 @@ export default function App() {
               }
               onManageServices={() => openSettings("keys")}
               availableFeedbackOwners={availableFeedbackOwners}
-              onRestoreDraft={async (key) => {
-                await composerDrafts.restorePreserved(key);
-              }}
+              onRestoreDraft={(key) => composerDrafts.restorePreserved(key)}
               onStarted={opened}
             />
           )}
