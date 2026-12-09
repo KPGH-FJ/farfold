@@ -1,12 +1,15 @@
 import { finishHistoryPrefix } from "./history_replay";
-import { hasReadableMessages } from "./message_attachments";
-import { pushRaw } from "./session_projection";
+import {
+  hasReadableMessages,
+  sameOfficialAttachment,
+} from "./message_attachments";
+import { pushRaw, wasObservedMessage } from "./session_projection";
 import {
   historyProjectionFailure,
   requireReadableProjectedHistory,
 } from "./session_recovery";
 import type { OpenResult } from "./session_open_types";
-import type { ThreadState } from "./session_types";
+import type { ThreadItem, ThreadState } from "./session_types";
 import { isProgramStatusNotification } from "./program_status";
 import { isMessageUsageNotification } from "./message_usage";
 import { STRINGS } from "./strings";
@@ -34,6 +37,74 @@ type Project = (
   phase: HistoryProjectionPhase,
 ) => void;
 
+type MessageItem = Extract<ThreadItem, { kind: "user" | "agent" }>;
+type ReadMessage = Pick<MessageItem, "kind" | "messageId" | "text"> & {
+  attachments: NonNullable<MessageItem["attachments"]>;
+  followsSameRole: boolean;
+};
+
+function isReadMessage(item: ThreadItem): item is MessageItem {
+  return (
+    (item.kind === "user" || item.kind === "agent") && wasObservedMessage(item)
+  );
+}
+
+function readMessagePrefix(items: readonly ThreadItem[]): ReadMessage[] {
+  const messages: ReadMessage[] = [];
+  let previous: ReadMessage | undefined;
+  for (const item of items) {
+    if (item.kind !== "user" && item.kind !== "agent") continue;
+    if (!isReadMessage(item)) {
+      previous = undefined;
+      continue;
+    }
+    const { kind, messageId, text, attachments = [] } = item;
+    if (previous?.kind === kind && previous.messageId === messageId) {
+      previous.text += text;
+      if (attachments.length)
+        previous.attachments = [...previous.attachments, ...attachments];
+    } else {
+      previous = {
+        kind,
+        messageId,
+        text,
+        attachments,
+        followsSameRole: previous?.kind === kind,
+      };
+      messages.push(previous);
+    }
+  }
+  return messages;
+}
+
+/** An older ID-less text row may have coalesced several messages. Match only
+ * contiguous text from the same role, starting in the current message. */
+function matchAcrossMessages(
+  messages: readonly ReadMessage[],
+  index: number,
+  offset: number,
+  text: string,
+): { index: number; offset: number } | undefined {
+  const first = messages[index]!.text;
+  if (offset === first.length || text.length < 2) return;
+  let following = "";
+  for (let next = index + 1; messages[next]?.followsSameRole; next++) {
+    const remaining = text.length - 1 - following.length;
+    following += messages[next]!.text.slice(0, remaining);
+    if (following.length === text.length - 1) break;
+  }
+  if (!following) return;
+  const start = (first + following).indexOf(
+    text,
+    Math.max(offset, first.length - text.length + 1),
+  );
+  if (start < 0 || start >= first.length) return;
+  let end = start + text.length;
+  while (end > messages[index]!.text.length)
+    end -= messages[index++]!.text.length;
+  return { index, offset: end };
+}
+
 /** One private view, projected as delivery arrives and transferred on success.
  * The caller supplies the existing reducer and an already known session owner;
  * this object neither guesses a child identity nor retains a raw replay list.
@@ -44,6 +115,7 @@ export class HistoryReplayProjection {
   private marked = false;
   private readable = false;
   private replyOnly = false;
+  private historyMessages: ReadMessage[] = [];
   private hasHistoryContent = false;
   private failed = false;
   private failure: unknown;
@@ -77,6 +149,66 @@ export class HistoryReplayProjection {
 
   get replyOnlyPrefix(): boolean {
     return this.replyOnly;
+  }
+
+  includesPreviouslyReadMessages(items: readonly ThreadItem[]): boolean {
+    const expected = items
+      .filter(isReadMessage)
+      .filter((item) => hasReadableMessages([item]));
+    if (!expected.length) return true;
+    let matched = 0;
+    for (let index = 0; index < this.historyMessages.length; index++) {
+      let candidate = this.historyMessages[index]!;
+      let textOffset = 0;
+      let attachmentOffset = 0;
+      while (matched < expected.length) {
+        const previous = expected[matched];
+        if (
+          candidate.kind !== previous.kind ||
+          (previous.messageId !== undefined &&
+            candidate.messageId !== previous.messageId)
+        )
+          break;
+        // Match each displayed row in order across replay fragments.
+        const textStart = candidate.text.indexOf(previous.text, textOffset);
+        if (textStart < 0) {
+          if (previous.messageId !== undefined || previous.attachments?.length)
+            break;
+          const end = matchAcrossMessages(
+            this.historyMessages,
+            index,
+            textOffset,
+            previous.text,
+          );
+          if (!end) break;
+          index = end.index;
+          candidate = this.historyMessages[index]!;
+          textOffset = end.offset;
+          attachmentOffset = 0;
+          matched++;
+          continue;
+        }
+        let nextAttachment = attachmentOffset;
+        for (const attachment of previous.attachments ?? []) {
+          const position = candidate.attachments.findIndex(
+            (item, index) =>
+              index >= nextAttachment &&
+              sameOfficialAttachment(attachment, item),
+          );
+          if (position < 0) {
+            nextAttachment = -1;
+            break;
+          }
+          nextAttachment = position + 1;
+        }
+        if (nextAttachment < 0) break;
+        textOffset = textStart + previous.text.length;
+        attachmentOffset = nextAttachment;
+        matched++;
+      }
+      if (matched === expected.length) return true;
+    }
+    return false;
   }
 
   get phase(): HistoryProjectionPhase {
@@ -147,7 +279,7 @@ export class HistoryReplayProjection {
 
   /** The entrypoint validates the control's exact shape and ownership first.
    * A repeated marker cannot admit following text or zero its observed time. */
-  mark(token: string): boolean {
+  mark(token: string, trackMessagePrefix = false): boolean {
     const state = this.owned;
     if (!state || !this.current() || token !== this.token) return false;
     if (!this.marked) {
@@ -169,6 +301,9 @@ export class HistoryReplayProjection {
         state.pendingElicitations.length,
       );
       finishHistoryPrefix(state);
+      // Following chunks can mutate the rendered row.
+      if (trackMessagePrefix && !this.failed)
+        this.historyMessages = readMessagePrefix(state.items);
       this.marked = true;
     }
     return true;
@@ -227,6 +362,7 @@ export class HistoryReplayProjection {
 
   clear(): void {
     this.owned = undefined;
+    this.historyMessages = [];
     this.supplementData = undefined;
     this.messageImages = undefined;
     this.toolOutcomes = undefined;
