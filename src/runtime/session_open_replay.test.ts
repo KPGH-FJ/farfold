@@ -24,6 +24,8 @@ import { threads } from "./sessions";
 import { STRINGS } from "./strings";
 import { composerDrafts, draftQueues } from "./drafts";
 import { SessionOpenReplay } from "./session_open_replay";
+import { applySessionEvent } from "./session_event_projection";
+import { normalizeMessageAttachment } from "./message_attachments";
 import type { ThreadState } from "./session_types";
 import { conversationKey } from "./conversation_key";
 
@@ -227,6 +229,302 @@ it("rejects a same-owner partial replacement before clearing old readable histor
   expect(original.queued).toBe(queue);
   expect(queue).toEqual([first, later]);
   expect(original.uncertainPrompt).toBe(first);
+});
+
+function ownedText(
+  role: "user" | "agent",
+  text: string,
+  messageId?: string,
+  sessionId = replayResult.nativeSessionId,
+) {
+  return {
+    sessionId,
+    update: {
+      sessionUpdate: `${role}_message_chunk`,
+      ...(messageId === undefined ? {} : { messageId }),
+      content: { type: "text", text },
+    },
+  };
+}
+
+const mixedQuestion = "The document is attached.";
+const mixedMessageId = "attached-question";
+const mixedLink = {
+  type: "resource_link",
+  name: "notes.md",
+  uri: "file:///replay/notes.md",
+};
+const mixedAttachment = normalizeMessageAttachment(mixedLink)!;
+const mixedEchoLink = {
+  sessionId: replayResult.nativeSessionId,
+  update: {
+    sessionUpdate: "user_message_chunk",
+    messageId: mixedMessageId,
+    content: mixedLink,
+  },
+};
+const secondMixedLink = {
+  ...mixedLink,
+  name: "appendix.md",
+  uri: "file:///replay/appendix.md",
+};
+const secondMixedAttachment = normalizeMessageAttachment(secondMixedLink)!;
+const secondMixedEcho = {
+  ...mixedEchoLink,
+  update: { ...mixedEchoLink.update, content: secondMixedLink },
+};
+
+function echoMixedQuestion(
+  parts: unknown[],
+  attachments = [mixedAttachment],
+  replayParts: unknown[] = [],
+) {
+  const earlier = startReplay();
+  earlier.push(ownedText("user", "Original question", "question"));
+  finishReplay(earlier);
+  const original = earlier.accept(replayResult, null);
+  original.items.push({
+    kind: "user",
+    id: "optimistic-mixed",
+    text: mixedQuestion,
+    attachments,
+    time: 0,
+    streaming: false,
+  });
+  original.running = true;
+  original.roundItemBase = original.items.length;
+  for (const part of parts) applySessionEvent(original, part, true);
+  original.running = false;
+  expect(original.items).toHaveLength(2);
+  expect(original.items[1]).toMatchObject({
+    id: "optimistic-mixed",
+    messageId: mixedMessageId,
+    text: mixedQuestion,
+    attachments,
+  });
+  const retry = startReplay(original);
+  retry.push(ownedText("user", "Original question", "question"));
+  for (const part of replayParts) retry.push(part);
+  finishReplay(retry);
+  return { original, retry };
+}
+
+it.each([
+  [ownedText("user", mixedQuestion, mixedMessageId), mixedEchoLink],
+  [
+    mixedEchoLink,
+    ownedText("user", "The document ", mixedMessageId),
+    ownedText("user", "is attached.", mixedMessageId),
+  ],
+] as const)(
+  "preserves a mixed user row after its complete owned echo",
+  (...parts) => {
+    const { original, retry } = echoMixedQuestion(parts);
+    expect(() => retry.accept(replayResult, null, original)).toThrow(
+      expect.objectContaining({
+        reason: "incomplete",
+        failedKey: original.key,
+      }),
+    );
+  },
+);
+
+it.each([
+  [ownedText("user", mixedQuestion, mixedMessageId)],
+  [mixedEchoLink, ownedText("user", "The document", mixedMessageId)],
+  [
+    ownedText("user", mixedQuestion, mixedMessageId),
+    { ...mixedEchoLink, sessionId: "another-owner" },
+  ],
+] as const)(
+  "does not require an unverified part of a mixed optimistic row",
+  (...parts) => {
+    const { original, retry } = echoMixedQuestion(parts);
+    expect(retry.accept(replayResult, null, original).items).toMatchObject([
+      { kind: "user", text: "Original question" },
+    ]);
+  },
+);
+
+it("accepts a complete replay with the attachment order reported by the Agent", () => {
+  const nativeParts = [
+    ownedText("user", mixedQuestion, mixedMessageId),
+    secondMixedEcho,
+    mixedEchoLink,
+  ];
+  const { original, retry } = echoMixedQuestion(
+    nativeParts,
+    [mixedAttachment, secondMixedAttachment],
+    nativeParts,
+  );
+  expect(retry.accept(replayResult, null, original).items.at(-1)).toMatchObject(
+    {
+      kind: "user",
+      messageId: mixedMessageId,
+      text: mixedQuestion,
+      attachments: [secondMixedAttachment, mixedAttachment],
+    },
+  );
+});
+
+it.each([
+  {
+    attachments: [mixedAttachment, secondMixedAttachment],
+    parts: [mixedEchoLink, secondMixedEcho],
+  },
+  {
+    attachments: [mixedAttachment, mixedAttachment],
+    parts: [mixedEchoLink, mixedEchoLink],
+  },
+])(
+  "preserves both attachments when their echoes follow the optimistic order",
+  ({ attachments, parts }) => {
+    const { original, retry } = echoMixedQuestion(
+      [ownedText("user", mixedQuestion, mixedMessageId), ...parts],
+      attachments,
+    );
+    expect(() => retry.accept(replayResult, null, original)).toThrow(
+      expect.objectContaining({
+        reason: "incomplete",
+        failedKey: original.key,
+      }),
+    );
+  },
+);
+
+it("requires one echo for each identical attachment", () => {
+  const { original, retry } = echoMixedQuestion(
+    [ownedText("user", mixedQuestion, mixedMessageId), mixedEchoLink],
+    [mixedAttachment, mixedAttachment],
+  );
+  expect(retry.accept(replayResult, null, original).items).toHaveLength(1);
+});
+
+it.each([undefined, "last-reply"])(
+  "preserves the previously observed reply when its text arrives after the retry marker (%s)",
+  (messageId) => {
+    const question = ownedText("user", "Original question", "question");
+    const earlier = startReplay();
+    earlier.push(question);
+    finishReplay(earlier);
+    earlier.push(ownedText("agent", "Previously read reply", messageId));
+    const original = earlier.accept(replayResult, null);
+    const items = original.items;
+
+    const retry = startReplay(original);
+    retry.push(question);
+    retry.push(ownedText("agent", "Previously read", messageId));
+    finishReplay(retry);
+    retry.push(ownedText("agent", " reply", messageId));
+
+    expect(() => retry.accept(replayResult, null, original)).toThrow(
+      expect.objectContaining({
+        reason: "incomplete",
+        failedKey: original.key,
+      }),
+    );
+    expect(original.items).toBe(items);
+    expect(original.items).toContainEqual(
+      expect.objectContaining({ kind: "agent", text: "Previously read reply" }),
+    );
+  },
+);
+
+it("preserves a previously observed question omitted from a readable retry", () => {
+  const question = ownedText("user", "Original question", "question");
+  const reply = ownedText("agent", "Previous reply", "reply");
+  const earlier = startReplay();
+  earlier.push(question);
+  earlier.push(reply);
+  earlier.push(ownedText("user", "Later observed question", "later"));
+  finishReplay(earlier);
+  const original = earlier.accept(replayResult, null);
+
+  const retry = startReplay(original);
+  retry.push(question);
+  retry.push(reply);
+  finishReplay(retry);
+  expect(() => retry.accept(replayResult, null, original)).toThrow(
+    expect.objectContaining({ reason: "incomplete", failedKey: original.key }),
+  );
+});
+
+it.each([
+  ownedText("agent", "Previous reply", "reply", "other-owner"),
+  ownedText("agent", "Previous reply", "another-reply"),
+])(
+  "requires the same session and message for previously observed reply text",
+  (otherReply) => {
+    const question = ownedText("user", "Original question", "question");
+    const earlier = startReplay();
+    earlier.push(question);
+    earlier.push(ownedText("agent", "Previous reply", "reply"));
+    finishReplay(earlier);
+    const original = earlier.accept(replayResult, null);
+
+    const retry = startReplay(original);
+    retry.push(question);
+    retry.push(otherReply);
+    finishReplay(retry);
+    expect(() => retry.accept(replayResult, null, original)).toThrow(
+      expect.objectContaining({
+        reason: "incomplete",
+        failedKey: original.key,
+      }),
+    );
+  },
+);
+
+it("accepts previously observed reply text split into different replay rows", () => {
+  const question = ownedText("user", "Original question", "question");
+  const earlier = startReplay();
+  earlier.push(question);
+  earlier.push(ownedText("agent", "Previously read reply", "reply"));
+  finishReplay(earlier);
+  const original = earlier.accept(replayResult, null);
+
+  const retry = startReplay(original);
+  retry.push(question);
+  retry.push(ownedText("agent", "Previously read ", "reply"));
+  retry.push({ update: { sessionUpdate: "future_history_metadata" } });
+  retry.push(ownedText("agent", "reply, extended", "reply"));
+  finishReplay(retry);
+  const recovered = retry.accept(replayResult, null, original);
+  expect(
+    recovered.items
+      .flatMap((item) => (item.kind === "agent" ? [item.text] : []))
+      .join(""),
+  ).toBe("Previously read reply, extended");
+});
+
+it("does not treat unowned or optimistic text as previously observed replay evidence", () => {
+  const question = ownedText("user", "Original question", "question");
+  const reply = ownedText("agent", "Previous reply", "reply");
+  const earlier = startReplay();
+  earlier.push(question);
+  earlier.push(reply);
+  earlier.push(
+    ownedText("agent", "Other session text", "other", "other-owner"),
+  );
+  finishReplay(earlier);
+  const original = earlier.accept(replayResult, null);
+  original.items.push({
+    kind: "user",
+    id: "optimistic",
+    text: "Local optimistic text",
+    time: 0,
+    streaming: false,
+    attachments: [],
+  });
+
+  const retry = startReplay(original);
+  retry.push(question);
+  retry.push(reply);
+  finishReplay(retry);
+  expect(retry.accept(replayResult, null, original).items).toMatchObject([
+    { kind: "user", text: "Original question" },
+    { kind: "agent", text: "Previous reply" },
+  ]);
 });
 
 it("restores only the acknowledged owner's saved queue for formerly colliding identities", () => {

@@ -107,11 +107,16 @@ fn validate_owner(connection: &Connection, expected: &SessionRow) -> Result<(), 
     Ok(())
 }
 
+fn legacy_pending_key(row_id: &str) -> Option<String> {
+    session_identity::legacy_candidate(row_id).map(|id| key(&id))
+}
+
 fn read(connection: &Connection, row_id: &str) -> Result<Option<Pending>, String> {
     let raw: Option<Option<String>> = connection
         .query_row(
-            "SELECT CASE WHEN length(CAST(value AS BLOB)) <= ?2 THEN value END FROM settings WHERE key=?1",
-            params![key(row_id), MAX_BYTES],
+            "SELECT CASE WHEN key=?1 THEN CASE WHEN length(CAST(value AS BLOB)) <= ?3 THEN value END END
+             FROM settings WHERE key IN (?1,?2) ORDER BY key=?1 DESC LIMIT 1",
+            params![key(row_id), legacy_pending_key(row_id), MAX_BYTES],
             |row| row.get(0),
         )
         .optional()
@@ -133,11 +138,10 @@ fn read(connection: &Connection, row_id: &str) -> Result<Option<Pending>, String
 }
 
 pub(super) fn ensure_absent(connection: &Connection, row_id: &str) -> Result<(), String> {
-    let old = session_identity::legacy_candidate(row_id).map(|id| key(&id));
     let exists: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1 OR key=?2)",
-            params![key(row_id), old],
+            params![key(row_id), legacy_pending_key(row_id)],
             |row| row.get(0),
         )
         .map_err(sqlite_receipt)?;
@@ -162,15 +166,36 @@ pub(super) fn ensure_none(db: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn ensure_agent_ready(db: &Connection, agent: &str) -> Result<(), String> {
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM settings p JOIN sessions s ON p.key=?1||s.id WHERE s.agent_id=?2)",
-        params![PREFIX, agent], |row| row.get(0),
-    ).map_err(sqlite_receipt)?;
-    if exists {
-        return Err(BLOCKED.into());
+fn check_pending_sessions(
+    db: &Connection,
+    agent: Option<&str>,
+    mut check: impl FnMut(&rusqlite::Row<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut query = db
+        .prepare(
+            "SELECT s.id,p.key,s.config_options FROM sessions s JOIN settings p
+             ON p.key=?1||s.id OR p.key=?1||s.agent_id||':'||s.cwd||':'||s.native_session_id
+             WHERE (?2 IS NULL OR s.agent_id=?2)",
+        )
+        .map_err(sqlite_receipt)?;
+    let mut rows = query
+        .query(params![PREFIX, agent])
+        .map_err(sqlite_receipt)?;
+    while let Some(row) = rows.next().map_err(sqlite_receipt)? {
+        let row_id: String = row.get(0).map_err(sqlite_receipt)?;
+        let pending_key: String = row.get(1).map_err(sqlite_receipt)?;
+        // A legacy key is a blocker for every plausible owner.
+        if pending_key == key(&row_id)
+            || legacy_pending_key(&row_id).as_deref() == Some(pending_key.as_str())
+        {
+            check(row)?;
+        }
     }
     Ok(())
+}
+
+pub(super) fn ensure_agent_ready(db: &Connection, agent: &str) -> Result<(), String> {
+    check_pending_sessions(db, Some(agent), |_| Err(BLOCKED.into()))
 }
 
 impl MetaStore {
@@ -180,14 +205,8 @@ impl MetaStore {
 
     pub(crate) fn require_mcp_service_ready(&self, service: &str) -> Result<(), String> {
         let db = self.lock()?;
-        let mut query = db
-            .prepare("SELECT s.config_options FROM settings p JOIN sessions s ON p.key=?1||s.id")
-            .map_err(sqlite_receipt)?;
-        let rows = query
-            .query_map([PREFIX], |row| row.get::<_, Option<String>>(0))
-            .map_err(sqlite_receipt)?;
-        for raw in rows {
-            if let Some(raw) = raw.map_err(sqlite_receipt)? {
+        check_pending_sessions(&db, None, |row| {
+            if let Some(raw) = row.get::<_, Option<String>>(2).map_err(sqlite_receipt)? {
                 let value: serde_json::Value = serde_json::from_str(&raw).map_err(|_| BLOCKED)?;
                 if value
                     .pointer("/_farfoldService/kind")
@@ -201,8 +220,8 @@ impl MetaStore {
                     return Err(BLOCKED.into());
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
     pub(crate) fn mcp_pending(&self, row_id: &str) -> Result<Option<Pending>, String> {
         read(&*self.lock()?, row_id)
