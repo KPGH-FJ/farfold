@@ -43,6 +43,7 @@ pub(crate) fn file_copy_prepare(
     destination: String,
 ) -> Result<CopyStatus, CopyFailure> {
     main(&webview)?;
+    let _activity = crate::managed_update::activity().map_err(|_| CopyFailure { code: "busy" })?;
     jobs.prepare(file, destination)
 }
 #[tauri::command]

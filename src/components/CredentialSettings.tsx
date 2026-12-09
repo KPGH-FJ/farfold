@@ -19,6 +19,7 @@ import {
   preservesLegacyService,
   revokeCredential,
   saveCredential,
+  type ApiSource,
   type Credential,
   type CredentialInput,
   type ExpectedService,
@@ -163,6 +164,12 @@ function Editor({
   const [fetchedModels, setFetchedModels] = useState<string[] | null>(null);
   const [modelQuery, setModelQuery] = useState("");
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [reviewedRevision] = useState(item?.revision);
+  const diagnosticSource: ApiSource = {
+    kind: "draft",
+    input: draft,
+    revision: reviewedRevision,
+  };
   const [revision, setRevision] = useState(0);
   const [modelInput, setModelInput] = useState("");
   const [modelError, setModelError] = useState<string | null>(null);
@@ -267,7 +274,7 @@ function Editor({
       (requestId) =>
         fetchApiModels({
           requestId,
-          source: { kind: "draft", input: draft },
+          source: diagnosticSource,
           model: null,
         }),
       (result) => {
@@ -692,7 +699,7 @@ function Editor({
             </section>
           </fieldset>
           <ApiTestPanel
-            source={{ kind: "draft", input: draft }}
+            source={diagnosticSource}
             models={draft.models}
             contextKey={String(revision)}
             disabled={!ready || saving}
@@ -1119,7 +1126,11 @@ export function CredentialSettings({
               <LegacyGrants item={item} cards={cards} onChanged={load} />
               {!authenticationKey && testId === item.id && (
                 <ApiTestPanel
-                  source={{ kind: "saved", id: item.id }}
+                  source={{
+                    kind: "saved",
+                    id: item.id,
+                    revision: item.revision,
+                  }}
                   models={item.models}
                   contextKey={item.revision}
                 />

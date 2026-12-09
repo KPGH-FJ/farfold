@@ -702,6 +702,7 @@ it("shows login keys as saved without service setup or service actions and prese
   expect(byComponent(rootView(), "ApiTestPanel").props.source).toEqual({
     kind: "saved",
     id: saved.id,
+    revision: saved.revision,
   });
   click(button(row(legacy.id), S.edit));
   expect(byComponent(rootView(), "Editor").props.item).toBe(legacy);
@@ -1011,6 +1012,36 @@ it("explains the save condition immediately and allows saving without any diagno
   expect(h.save).toHaveBeenCalledOnce();
   expect(h.save.mock.calls[0][0]).not.toHaveProperty("expectedService");
   expect(h.fetchModels).not.toHaveBeenCalled();
+  expect(h.test).not.toHaveBeenCalled();
+});
+
+it("uses the service revision originally shown in the editor for both diagnostics", async () => {
+  h.items = [saved];
+  rootView();
+  flush();
+  await settle();
+  click(button(rootView(), S.edit));
+  const editor = editorView();
+  const source = byComponent(editor, "ApiTestPanel").props.source;
+  expect(source).toMatchObject({
+    kind: "draft",
+    revision: saved.revision,
+    input: { id: saved.id, key: "" },
+  });
+  const result = {
+    status: "success",
+    message: "ok",
+    models: saved.models,
+  };
+  h.fetchModels.mockImplementation(async (input) => ({
+    ...result,
+    requestId: input.requestId,
+  }));
+  click(button(editor, S.fetchModels));
+  await settle();
+  expect(h.fetchModels).toHaveBeenCalledWith(
+    expect.objectContaining({ source }),
+  );
   expect(h.test).not.toHaveBeenCalled();
 });
 
