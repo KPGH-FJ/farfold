@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 import { Children, isValidElement, type ReactNode } from "react";
 const h = vi.hoisted(() => ({
@@ -43,6 +44,13 @@ import { WorkspaceDialog } from "./WorkspaceDialog";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
 const close = vi.fn();
 let text = "最初已载入的内容";
+const publication = (text: string, destination: string) => ({
+  kind: "textSnapshot",
+  destination,
+  size: new TextEncoder().encode(text).byteLength,
+  sha256: createHash("sha256").update(text).digest("hex"),
+  sourceVersion: null,
+});
 function render() {
   h.cursor = 0;
   h.ref = 0;
@@ -81,16 +89,29 @@ beforeEach(() => {
   h.states = [];
   h.refs = [];
   h.pick.mockReset();
-  h.write.mockReset();
+  h.write
+    .mockReset()
+    .mockImplementation(async (content: string, destination: string) =>
+      publication(content, destination),
+    );
   close.mockReset();
   text = "最初已载入的内容";
+});
+
+it("shows the published location from this export when the picker used an alias", async () => {
+  h.pick.mockResolvedValueOnce("/chosen-folder/dialog.md");
+  h.write.mockResolvedValueOnce(publication(text, "/actual-folder/dialog.md"));
+  save();
+  await flush();
+  expect(visible(R.exportSaved)).toBe(true);
+  expect(visible("/actual-folder/dialog.md")).toBe(true);
+  expect(visible("/chosen-folder/dialog.md")).toBe(false);
 });
 
 it.each(["pickerFailure", "writeFailure", "cancel"] as const)(
   "a second %s cannot leave the previous success presented as this attempt's receipt",
   async (outcome) => {
     h.pick.mockResolvedValueOnce("/first.md");
-    h.write.mockResolvedValueOnce(undefined);
     save();
     await flush();
     expect(visible(R.exportSaved)).toBe(true);
@@ -112,7 +133,6 @@ it.each(["pickerFailure", "writeFailure", "cancel"] as const)(
 );
 it("clears an old success as soon as the next location picker opens", async () => {
   h.pick.mockResolvedValueOnce("/first.md");
-  h.write.mockResolvedValueOnce(undefined);
   save();
   await flush();
   h.pick.mockReturnValueOnce(new Promise(() => {}));
@@ -130,8 +150,8 @@ it("keeps one in-flight write, blocks close and preserves the chosen snapshot wh
     }),
   );
   h.write.mockReturnValueOnce(
-    new Promise<void>((resolve) => {
-      resolveWrite = resolve;
+    new Promise((resolve) => {
+      resolveWrite = () => resolve(publication(text, "/snapshot.md"));
     }),
   );
   const first = nodes();
@@ -178,7 +198,6 @@ it("changed input retires the old picker, then permits a fresh explicit save", a
   await flush();
   expect(h.write).not.toHaveBeenCalled();
   h.pick.mockResolvedValueOnce("/new.md");
-  h.write.mockResolvedValueOnce(undefined);
   save();
   await flush();
   expect(h.write).toHaveBeenCalledExactlyOnceWith(text, "/new.md");
@@ -210,7 +229,6 @@ it("a new lifecycle setup remains usable after the previous setup was retired", 
     effect.close = effect.setup() || undefined;
   });
   h.pick.mockResolvedValueOnce("/fresh.md");
-  h.write.mockResolvedValueOnce(undefined);
   save();
   await flush();
   expect(h.write).toHaveBeenCalledExactlyOnceWith(text, "/fresh.md");
