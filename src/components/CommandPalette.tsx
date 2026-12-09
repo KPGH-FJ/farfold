@@ -176,8 +176,11 @@ export function CommandPalette({
   };
   const onKey = (event: React.KeyboardEvent) => {
     // WebKit may clear isComposing before the confirming key reports 229.
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      // Escape can still cancel the native dialog after React leaves the key to the IME.
+      if (event.key === "Escape") event.preventDefault();
       return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       onClose();
