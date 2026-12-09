@@ -27,6 +27,8 @@ export const STRINGS = {
       "资料副本已保存。无法读取的内容也会保留，这一步不会修复资料。",
     filesSaved: "原文件副本已保存，尚未验证是否可以恢复。",
     exportFailed: "恢复副本尚未保存，请检查保存位置和可用空间后重试。",
+    exportUnconfirmed:
+      "尚未确认恢复副本是否保存。请检查所选位置，再决定是否重新保存。",
     revealFailed: "无法打开资料位置，请检查目录是否可访问。",
     partialSaved: "未完成的副本保留在下列位置，尚不能作为完整恢复副本使用。",
     exportFull: "副本保存位置的空间不足，请换一个位置或腾出空间后重试。",
@@ -188,6 +190,7 @@ export const STRINGS = {
     close: "关闭",
     delete: "删除",
     confirmDelete: "删除此 API 配置？",
+    deleteChanged: "这项配置已更新或移除。请关闭此窗口，核对当前项目后再删除。",
     deleteHint:
       "删除后无法再选择此配置，使用它的历史对话也可能无法继续。进行中的任务不会因此立即停止。此操作不会在提供方撤销密钥。",
     deletePending: "密钥清理尚未完成，请重试删除",
@@ -508,7 +511,7 @@ export const STRINGS = {
     unknown: "结果未知",
     historicalOutcomeUnknown: "此前请求结果未确认，未自动重发",
     acknowledgeHistoricalOutcome: "已知悉",
-    roundArtifacts: (count: number) => `本轮产物 ${count} ▸`,
+    roundArtifacts: (count: number) => `查看本轮文件与输出（${count} 项） ▸`,
     rawUpdate: "未识别的更新",
     rawNotification: "未识别的消息",
     connectionLost: "连接中断，结果未知",

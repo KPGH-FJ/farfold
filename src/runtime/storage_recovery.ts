@@ -1,3 +1,4 @@
+import { isAbsoluteFilePath } from "./file_paths";
 import { STRINGS } from "./strings";
 import type { DatabaseStatus } from "./storage_database_restore";
 
@@ -20,6 +21,25 @@ export type StorageExportReceipt = {
   path: string;
   kind: "snapshot" | "unverifiedFiles";
 };
+/** Only a named copy at a concrete filesystem location confirms a save. */
+export function storageExportReceipt(
+  value: unknown,
+): StorageExportReceipt | null {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("kind" in value) ||
+    !("path" in value)
+  )
+    return null;
+  const { kind, path } = value;
+  return (kind === "snapshot" || kind === "unverifiedFiles") &&
+    typeof path === "string" &&
+    isAbsoluteFilePath(path)
+    ? { kind, path }
+    : null;
+}
+
 const S = STRINGS.storageRecovery;
 export function storageIssueMessage(kind: StorageIssueKind): string {
   return S.issues[kind] ?? S.issues.unknown;
@@ -52,7 +72,9 @@ export function storageExportFailure(error: unknown): {
         ? S.exportFull
         : kind === "readOnly" || kind === "permission"
           ? S.exportReadOnly
-          : S.exportFailed;
+          : kind === "busy"
+            ? S.issues.busy
+            : S.exportFailed;
     const partialPath =
       "partialPath" in error &&
       typeof error.partialPath === "string" &&

@@ -12,6 +12,43 @@ import { scrollTranscriptRange } from "../runtime/transcript_find_scroll";
 import { LIBRARY } from "../runtime/library_strings";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
 
+function paintHighlights(
+  name: string,
+  host: HTMLElement | null,
+  ranges: Range[],
+) {
+  const registry =
+    typeof CSS !== "undefined"
+      ? (CSS as typeof CSS & { highlights?: Map<string, unknown> }).highlights
+      : undefined;
+  const HighlightClass = (
+    globalThis as typeof globalThis & {
+      Highlight?: new () => { add: (range: Range) => unknown };
+    }
+  ).Highlight;
+  if (!registry || !HighlightClass) return;
+  const root = host?.querySelector<HTMLElement>(".transcript");
+  const highlight = new HighlightClass();
+  // Keep folded matches countable without asking WebKit to paint hidden text.
+  // Incremental add also avoids the argument limit for very common queries.
+  for (const range of ranges) {
+    const start = range.startContainer.parentElement;
+    const end = range.endContainer.parentElement;
+    if (
+      root &&
+      start &&
+      end &&
+      hasOpenSearchAncestors(start, root) &&
+      hasOpenSearchAncestors(end, root)
+    )
+      highlight.add(range);
+  }
+  registry.set(name, highlight);
+  return () => {
+    registry.delete(name);
+  };
+}
+
 const NO_RANGES: Range[] = [];
 
 /** Ranges leave the React transcript untouched; unsupported highlight engines
@@ -98,51 +135,24 @@ export function ConversationFind({
   useEffect(() => {
     scheduleRefresh.current?.();
   }, [revision]);
-  useEffect(() => {
-    const current = ranges[position];
-    const parent = current?.startContainer.parentElement;
-    parent?.classList.add("search-match");
-    // CSS Custom Highlight API does not alter message text or copying.
-    const registry =
-      typeof CSS !== "undefined"
-        ? (CSS as typeof CSS & { highlights?: Map<string, unknown> }).highlights
-        : undefined;
-    const HighlightClass = (
-      globalThis as typeof globalThis & {
-        Highlight?: new () => { add: (range: Range) => unknown };
-      }
-    ).Highlight;
-    if (registry && HighlightClass) {
-      // A one-character query can have hundreds of thousands of occurrences.
-      // Incremental add avoids the JavaScript function-argument count limit.
-      const root = host.current?.querySelector<HTMLElement>(".transcript");
-      // WebKit can paint a hidden range on unrelated visible text. Keep folded
-      // matches countable, but register their glyphs only after the DOM opens.
-      const canHighlight = (range: Range) => {
-        const start = range.startContainer.parentElement;
-        const end = range.endContainer.parentElement;
-        return !!(
-          root &&
-          start &&
-          end &&
-          hasOpenSearchAncestors(start, root) &&
-          hasOpenSearchAncestors(end, root)
-        );
-      };
-      const all = new HighlightClass();
-      for (const range of ranges) if (canHighlight(range)) all.add(range);
-      const active = new HighlightClass();
-      if (current && canHighlight(current)) active.add(current);
-      registry.set("conversation-find", all);
-      registry.set("conversation-find-current", active);
-    }
-    return () => {
-      parent?.classList.remove("search-match");
-      registry?.delete("conversation-find");
-      registry?.delete("conversation-find-current");
-    };
-  }, [host, ranges, position]);
+  useEffect(
+    () => paintHighlights("conversation-find", host.current, ranges),
+    [host, ranges],
+  );
   const current = ranges[position];
+  useEffect(() => {
+    const element = current?.startContainer.parentElement;
+    element?.classList.add("search-match");
+    const clear = paintHighlights(
+      "conversation-find-current",
+      host.current,
+      current ? [current] : [],
+    );
+    return () => {
+      element?.classList.remove("search-match");
+      clear?.();
+    };
+  }, [host, current]);
   useEffect(() => {
     const root = host.current?.querySelector<HTMLElement>(".transcript");
     const parent = current?.startContainer.parentElement;
@@ -203,7 +213,7 @@ export function ConversationFind({
           event.stopPropagation();
           onClose();
         }
-        if (event.key === "Enter") {
+        if (event.key === "Enter" && event.target === input.current) {
           event.preventDefault();
           event.stopPropagation();
           move(event.shiftKey ? -1 : 1);
