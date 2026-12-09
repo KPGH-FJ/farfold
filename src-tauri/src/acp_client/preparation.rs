@@ -2,7 +2,7 @@
 //! Sources checked 2026-09-26: ampcode.com/install.sh and the linked public docs.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
@@ -341,7 +341,8 @@ struct ProgramObservation {
     check_succeeded: bool,
     version: Option<String>,
 }
-type ProbeCache = HashMap<PathBuf, (FileStamp, ProgramObservation)>;
+type ProgramProbe = Mutex<Option<(FileStamp, ProgramObservation)>>;
+type ProbeCache = HashMap<PathBuf, Arc<ProgramProbe>>;
 
 /// No version allowlist and no executable digest. Only rerun after the file changes.
 pub(crate) fn check_program(
@@ -364,6 +365,28 @@ fn observe_program(
     check: impl Fn() -> Result<(), String>,
 ) -> Result<ProgramObservation, String> {
     check()?;
+    static CACHE: OnceLock<Mutex<ProbeCache>> = OnceLock::new();
+    let probe = {
+        let mut cache = CACHE
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| "程序检查暂时不可用")?;
+        if cache.len() >= 128 && !cache.contains_key(path) {
+            // Never evict a path with an active or waiting probe.
+            cache.retain(|_, probe| Arc::strong_count(probe) > 1);
+        }
+        Arc::clone(cache.entry(path.to_owned()).or_default())
+    };
+    let mut cached = loop {
+        check()?;
+        match probe.try_lock() {
+            Ok(cached) => break cached,
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err("程序检查暂时不可用".into()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+        }
+    };
     if !executable(path) {
         return Ok(ProgramObservation {
             executable: false,
@@ -378,19 +401,8 @@ fn observe_program(
         modified: metadata.modified().ok(),
         mode: crate::process_platform::permissions_stamp(&metadata),
     };
-    static CACHE: OnceLock<Mutex<ProbeCache>> = OnceLock::new();
-    let mut cache = loop {
-        check()?;
-        match CACHE.get_or_init(Default::default).try_lock() {
-            Ok(cache) => break cache,
-            Err(std::sync::TryLockError::Poisoned(_)) => return Err("程序检查暂时不可用".into()),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-        }
-    };
     if !refresh
-        && let Some((previous, observation)) = cache.get(path)
+        && let Some((previous, observation)) = cached.as_ref()
         && previous == &stamp
     {
         return Ok(observation.clone());
@@ -410,10 +422,7 @@ fn observe_program(
         );
     }
     check()?;
-    if cache.len() >= 128 {
-        cache.clear();
-    }
-    cache.insert(path.into(), (stamp, observation.clone()));
+    *cached = Some((stamp, observation.clone()));
     Ok(observation)
 }
 
@@ -1013,4 +1022,58 @@ mod tests {
             Some("1.0.1")
         );
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_slow_program_does_not_block_another_program_or_repeat_cached_probes() {
+    let directory = tempfile::tempdir().unwrap();
+    let slow = directory.path().join("slow");
+    let fast = directory.path().join("fast");
+    let marker = directory.path().join("slow.started");
+    let release = directory.path().join("slow.release");
+    std::fs::write(
+        &slow,
+        r#"#!/bin/sh
+printf 'probe\n' >> "$0.started"
+while [ ! -f "$0.release" ]; do sleep 0.02; done
+printf 'test-cli 1.2.3\n'
+"#,
+    )
+    .unwrap();
+    std::fs::write(&fast, "#!/bin/sh\nprintf 'test-cli 2.3.4\\n'\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for program in [&slow, &fast] {
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| observe_program(&slow, false, || Ok(())));
+        let waiting = std::time::Instant::now();
+        while !marker.exists() && waiting.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(marker.exists(), "the first program must be running");
+        let second = scope.spawn(|| observe_program(&slow, false, || Ok(())));
+        let (send, receive) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _ = send.send(fresh_program_version(&fast, || Ok(())));
+        });
+        let independent = receive.recv_timeout(Duration::from_secs(2));
+        std::fs::write(&release, "").unwrap();
+
+        assert_eq!(
+            first.join().unwrap().unwrap().version.as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            second.join().unwrap().unwrap().version.as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            independent.expect("another program can finish while this probe waits"),
+            Ok(Some("2.3.4".to_owned()))
+        );
+    });
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "probe\n");
 }
