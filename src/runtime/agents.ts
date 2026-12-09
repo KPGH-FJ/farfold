@@ -175,18 +175,39 @@ export interface InstallProgress {
   bytes: number | null;
   total: number | null;
 }
+async function runProgramCommand<T>(
+  command: string,
+  args: Record<string, unknown>,
+  initialStage: "prepare" | "check",
+  onProgress: (progress: InstallProgress) => void,
+): Promise<T> {
+  const progress = new Channel<InstallProgress>();
+  progress.onmessage = onProgress;
+  onProgress({ stage: initialStage, bytes: null, total: null });
+  try {
+    const result = await invoke<T>(command, { ...args, progress });
+    onProgress({ stage: "ready", bytes: null, total: null });
+    return result;
+  } finally {
+    // The invocation has settled. A delayed message still belongs to its own attempt.
+    progress.onmessage = () => {};
+  }
+}
+
 export function agentInstall(
   agentId: string,
   onProgress: (p: InstallProgress) => void,
   installationInput?: InstallationInput,
 ): Promise<AgentRow> {
-  const progress = new Channel<InstallProgress>();
-  progress.onmessage = onProgress;
-  return invoke("agent_install", {
-    agentId,
-    progress,
-    ...(installationInput ? { installationInput } : {}),
-  });
+  return runProgramCommand(
+    "agent_install",
+    {
+      agentId,
+      ...(installationInput ? { installationInput } : {}),
+    },
+    "prepare",
+    onProgress,
+  );
 }
 
 export async function agentConnect(
@@ -764,12 +785,17 @@ export function useAgents(): AgentsState {
 
   const refresh = useCallback(async () => {
     const version = ++programRead.current.started;
-    const [snapshot, catalog] = await Promise.all([
+    const programs = programRead.current;
+    const isObsolete = () => version < programs.applied;
+    const discardObsoleteFailure = (reason: unknown) => {
+      if (!isObsolete()) throw reason;
+    };
+    const loaded = await Promise.all([
       appInitialSnapshot(),
       catalogList(),
-    ]);
-    const programs = programRead.current;
-    if (version < programs.applied) return;
+    ]).catch(discardObsoleteFailure);
+    if (!loaded || isObsolete()) return;
+    const [snapshot, catalog] = loaded;
     programs.applied = version;
     const previous = programs.selections;
     const companionKeys = new Map(
@@ -805,7 +831,8 @@ export function useAgents(): AgentsState {
     const before = new Map(statusRevisions.current);
     const statusPairs = await Promise.all(
       uniqueIds.map(async (id) => [id, await agentStatus(id)] as const),
-    );
+    ).catch(discardObsoleteFailure);
+    if (!statusPairs || isObsolete()) return;
     setStatuses((current) =>
       mergeConnectionSnapshots(
         current,
@@ -844,7 +871,10 @@ export function useAgents(): AgentsState {
   useEffect(() => {
     let cancelled = false;
     const unlistenCatalog = listen("catalog:updated", () => {
-      void refresh();
+      void refresh().catch((reason) => {
+        if (!cancelled)
+          setLoadError(uiError(reason, STRINGS.repair.requestFailed));
+      });
     });
     const unlisten = listen<AgentConnectionStatus>("agent:status", (event) => {
       const status = event.payload;
@@ -1085,13 +1115,15 @@ export function useAgents(): AgentsState {
   ) => {
     setBusyFor(id, "install");
     setErrorFor(id, null);
-    setInstallProgress((prev) => ({
-      ...prev,
-      [id]: { stage: "check", bytes: null, total: null },
-    }));
     const finish = beginProgramAuthenticationChange(id);
     try {
-      await invoke(command, { agentId: id, ...args });
+      await runProgramCommand(
+        command,
+        { agentId: id, ...args },
+        "check",
+        (event) =>
+          setInstallProgress((previous) => ({ ...previous, [id]: event })),
+      );
       acceptProgram(id);
       return true;
     } catch (reason) {

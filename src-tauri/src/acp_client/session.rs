@@ -590,7 +590,7 @@ impl AcpManager {
         draft_wait: Option<&super::draft_wait::DraftWait>,
         intent: SessionOpenIntent,
     ) -> Result<OpenedSession, String> {
-        use super::service_connection::recorded_service;
+        use super::service_connection::{ServiceRecord, recorded_service};
         let workspace_write = intent == SessionOpenIntent::WorkspaceWrite;
         let service_reconnect = intent == SessionOpenIntent::ServiceReconnect;
         let existing_settings_preparation = intent == SessionOpenIntent::Preparation
@@ -663,7 +663,9 @@ impl AcpManager {
         };
         let recorded = recorded_service(recorded_config.as_ref())?;
         let (command_tx, working_owner) = if workspace_write {
-            if selection.is_some() || recorded.is_some() {
+            if selection.is_some()
+                || !matches!(recorded.as_ref(), None | Some(ServiceRecord::Existing))
+            {
                 return Err("无法确认这段对话的账号来源".into());
             }
             if let Some(wait) = draft_wait {

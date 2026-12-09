@@ -1,7 +1,12 @@
 import { useState, useSyncExternalStore } from "react";
-import { composerDrafts, fileFeedbackDrafts } from "../runtime/drafts";
+import {
+  composerDrafts,
+  fileFeedbackDrafts,
+  retainedLegacyWork,
+} from "../runtime/drafts";
 import { REDESIGN as R } from "../runtime/redesign_strings";
 import { UnavailableOwnerFileFeedback } from "./FileFeedbackDrafts";
+import { RetainedLegacyWork } from "./RetainedLegacyWork";
 
 export function PreservedDrafts({
   onRestore,
@@ -24,8 +29,10 @@ export function PreservedDrafts({
   const feedback = retained.length ? (
     <UnavailableOwnerFileFeedback entries={retained} />
   ) : null;
-  if (!saved.length) return feedback;
-  const input = (
+  const legacy = availableFeedbackOwners
+    ? retainedLegacyWork(availableFeedbackOwners)
+    : [];
+  const input = saved.length ? (
     <details className="preserved-drafts">
       <summary>{R.savedDrafts(saved.length)}</summary>
       <p>{R.savedDraftHint}</p>
@@ -66,11 +73,12 @@ export function PreservedDrafts({
         </article>
       ))}
     </details>
-  );
+  ) : null;
   return (
     <>
       {input}
       {feedback}
+      <RetainedLegacyWork entries={legacy} />
     </>
   );
 }

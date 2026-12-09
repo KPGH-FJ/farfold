@@ -111,7 +111,7 @@ it("server-renders the workbench, discovery and unknown capabilities without rew
         onGoSettings={noop}
         onProjectChange={noop}
         onStarted={noop}
-        onRestoreDraft={async () => {}}
+        onRestoreDraft={async () => false}
       />,
     ),
   );

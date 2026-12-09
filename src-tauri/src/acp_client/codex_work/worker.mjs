@@ -12,6 +12,7 @@ import {
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  canonicalPaths,
   createTurnEvents,
   declineNative,
   historyUpdates,
@@ -19,6 +20,11 @@ import {
 } from "./events.mjs";
 
 const maxFrame = 8 * 1024 * 1024;
+// Re-encoding a native JSON message can expand compact numbers (1e20 uses
+// four bytes on input and 21 on output). Allow for that and bounded owner IDs
+// only when sending an event to the host.
+const maxHostEventFrame = 6 * maxFrame + 4096;
+const maxDisplayLocationBytes = 3 * maxFrame;
 const maxEarlyFrames = 128;
 const maxEarlyBytes = 1024 * 1024;
 const maxHistoryTurns = 1_000;
@@ -165,17 +171,27 @@ async function* messages(stream) {
 }
 
 function writer(stream) {
-  return (message) => {
+  return (message, complete, limit = maxFrame) => {
     const line = `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`;
     const size = Buffer.byteLength(line);
     if (
-      size > maxFrame ||
-      stream.writableLength + size > maxFrame ||
+      size > limit ||
+      stream.writableLength + size > limit ||
       !stream.writable
     )
       throw unavailable();
-    stream.write(line);
+    stream.write(line, complete);
   };
+}
+
+function displayLocationsFit(locations) {
+  let bytes = 2;
+  for (const { path } of locations) {
+    // The path string plus its object key, delimiters and separator.
+    bytes += Buffer.byteLength(JSON.stringify(path)) + 10;
+    if (bytes > maxDisplayLocationBytes) return false;
+  }
+  return true;
 }
 
 function errorResult(error) {
@@ -203,7 +219,7 @@ class NativeRpc {
           throw invalid();
         if (typeof message.method === "string") {
           if (message.id === undefined) {
-            notification(message.method, message.params);
+            await notification(message.method, message.params, message);
             continue;
           }
           if (!wireId(message.id)) throw invalid();
@@ -455,6 +471,7 @@ export function createCodexWork(target, native, host, fail) {
   let accountEpoch = 0;
   let owner;
   let active;
+  let pendingUpdates = Promise.resolve();
   const approvals = new Map();
   let approvalId = 0;
   const options = configOptions(target);
@@ -498,7 +515,43 @@ export function createCodexWork(target, native, host, fail) {
   }
 
   function emit(update) {
-    host({ method: "session/update", params: { sessionId: owner.id, update } });
+    const source = owner;
+    const current = () => owner === source && source.valid;
+    pendingUpdates = pendingUpdates
+      .then(async () => {
+        if (!current()) return;
+        const sessionId = source.id;
+        if (update.sessionUpdate === "codex_native_event") {
+          return host({
+            method: "_farfold/session/native_event",
+            params: { sessionId, event: update.notification ?? update.history },
+          });
+        }
+        let display = update;
+        if (update.kind === "edit" && update.locations) {
+          if (
+            update.content &&
+            !(await canonicalPaths(
+              target.cwd,
+              update.locations.map(({ path }) => path),
+            ))
+          ) {
+            display = { ...update, content: [], locations: [] };
+          } else if (!displayLocationsFit(update.locations)) {
+            // Repeating the absolute workspace prefix can grow this derived
+            // list independently of the source size. The original event was
+            // sent separately and the displayed patch still contains its path.
+            display = { ...update, locations: [] };
+          }
+        }
+        if (current())
+          return host({
+            method: "session/update",
+            params: { sessionId, update: display },
+          });
+      })
+      .catch(fail);
+    return pendingUpdates;
   }
 
   function finishApprovals() {
@@ -585,7 +638,10 @@ export function createCodexWork(target, native, host, fail) {
     const updates = resumed ? await replay() : [];
     await verifyAccount();
     if (!owner.valid || epoch !== accountEpoch) throw unavailable();
-    for (const update of updates) emit(update);
+    for (const update of updates) {
+      await emit(update);
+      if (!owner.valid || epoch !== accountEpoch) throw unavailable();
+    }
     owner.ready = true;
     return resumed
       ? { configOptions: options }
@@ -681,12 +737,13 @@ export function createCodexWork(target, native, host, fail) {
     if (run.id) return;
     run.id = id;
     run.events.setTurnId(id);
-    for (const [method, params] of run.early) observeTurn(run, method, params);
+    for (const [method, params, envelope] of run.early)
+      observeTurn(run, method, params, envelope);
     run.early.length = 0;
     if (run.cancelled) interrupt(run);
   }
 
-  function observeTurn(run, method, params) {
+  function observeTurn(run, method, params, envelope) {
     if (run.terminal) return;
     if (method === "turn/completed") {
       if (params.turn?.id !== run.id) return;
@@ -694,10 +751,10 @@ export function createCodexWork(target, native, host, fail) {
       run.done.resolve(params.turn);
       return;
     }
-    run.events.notify(method, params);
+    run.events.notify(method, params, envelope);
   }
 
-  function notification(method, params) {
+  function notification(method, params, envelope) {
     try {
       if (
         method === "account/updated" &&
@@ -727,19 +784,22 @@ export function createCodexWork(target, native, host, fail) {
         )
           throw unavailable();
         run.startedId = id;
-      } else if (run.id) observeTurn(run, method, params);
+      } else if (run.id) observeTurn(run, method, params, envelope);
       else {
-        run.earlyBytes += Buffer.byteLength(JSON.stringify([method, params]));
+        run.earlyBytes += Buffer.byteLength(
+          JSON.stringify(envelope ?? { method, params }),
+        );
         if (
           run.early.length >= maxEarlyFrames ||
           run.earlyBytes > maxEarlyBytes
         )
           fail();
-        else run.early.push([method, params]);
+        else run.early.push([method, params, envelope]);
       }
     } catch {
       fail();
     }
+    return pendingUpdates;
   }
 
   async function reverse(method, params) {
@@ -796,6 +856,7 @@ export function createCodexWork(target, native, host, fail) {
       const terminal = await run.done.promise;
       if (!terminal) return;
       await run.events.finish();
+      await pendingUpdates;
       if (terminal.status === "interrupted") return { stopReason: "cancelled" };
       if (terminal.status === "completed") return { stopReason: "end_turn" };
       if (terminal.status === "failed")
@@ -907,7 +968,28 @@ async function run([cwd, accountDigest, model, effort, command, ...args]) {
     shell: false,
   });
   const native = new NativeRpc(child);
-  const host = writer(process.stdout);
+  const writeHost = writer(process.stdout);
+  // Wait for each write to finish so source and display frames do not share
+  // the stream's buffer. Replies and approval requests keep the original cap.
+  let pendingHost = Promise.resolve();
+  function host(message) {
+    pendingHost = pendingHost
+      .then(() => {
+        if (failed) return;
+        return new Promise((resolve, reject) => {
+          const event =
+            message.method === "_farfold/session/native_event" ||
+            message.method === "session/update";
+          writeHost(
+            message,
+            (error) => (error ? reject(error) : resolve()),
+            event ? maxHostEventFrame : maxFrame,
+          );
+        });
+      })
+      .catch(fail);
+    return pendingHost;
+  }
   const stopped = deferred();
   let failed = false;
   function fail() {
@@ -940,7 +1022,7 @@ async function run([cwd, accountDigest, model, effort, command, ...args]) {
     } catch (error) {
       reply = errorResult(error);
     }
-    if (!failed) host({ id: message.id, ...reply });
+    if (!failed) await host({ id: message.id, ...reply });
   }
   async function readHost() {
     for await (const message of messages(process.stdin)) {

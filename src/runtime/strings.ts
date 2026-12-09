@@ -190,6 +190,7 @@ export const STRINGS = {
     close: "关闭",
     delete: "删除",
     confirmDelete: "删除此 API 配置？",
+    deleteChanged: "这项配置已更新或移除。请关闭此窗口，核对当前项目后再删除。",
     deleteHint:
       "删除后无法再选择此配置，使用它的历史对话也可能无法继续。进行中的任务不会因此立即停止。此操作不会在提供方撤销密钥。",
     deletePending: "密钥清理尚未完成，请重试删除",
@@ -510,7 +511,7 @@ export const STRINGS = {
     unknown: "结果未知",
     historicalOutcomeUnknown: "此前请求结果未确认，未自动重发",
     acknowledgeHistoricalOutcome: "已知悉",
-    roundArtifacts: (count: number) => `本轮产物 ${count} ▸`,
+    roundArtifacts: (count: number) => `查看本轮文件与输出（${count} 项） ▸`,
     rawUpdate: "未识别的更新",
     rawNotification: "未识别的消息",
     connectionLost: "连接中断，结果未知",
