@@ -424,3 +424,68 @@ it.each([undefined, false, 1])(
     expect(h.preview).not.toHaveBeenCalled();
   },
 );
+
+it("finds only a unique complete saved identity before any Agent lookup or folder selection", async () => {
+  const local = saved("joined", "Owned", "/original");
+  const foreign = { ...local, agentId: "b", id: "foreign" };
+  h.index.push(foreign, local);
+  const entry = render().find((node) => node.type === KnownHistoryImport);
+  expect(entry).toBeDefined();
+  const controls = entry!.props as ComponentProps<typeof KnownHistoryImport>;
+  expect(controls.initialCwd).toBeNull();
+  expect(controls.canReadOfficial).toBe(false);
+  expect(controls.findSaved(local.nativeSessionId!)).toBe(local);
+  expect(controls.findSaved("absent")).toBeUndefined();
+  h.index.push({ ...local, id: "collision", cwd: "/other" });
+  expect(() => controls.findSaved(local.nativeSessionId!)).toThrow(
+    S.savedUnavailable,
+  );
+  await controls.openExisting(local, () => true);
+  expect(props.onOpen).not.toHaveBeenCalled();
+  for (const broken of [
+    { ...local, id: "" },
+    { ...local, cwd: "relative" },
+    { ...local, cwd: "" },
+  ]) {
+    h.index = [foreign, broken];
+    expect(() => controls.findSaved(local.nativeSessionId!)).toThrow(
+      S.savedUnavailable,
+    );
+  }
+  h.index = [foreign, local];
+  await controls.openExisting(local, () => true);
+  expect(props.onOpen).toHaveBeenCalledExactlyOnceWith(local);
+  for (const effect of [h.choose, h.discover, h.preview, h.commit, h.prompt]) {
+    expect(effect).not.toHaveBeenCalled();
+  }
+});
+
+it("retains the entered identifier through folder selection and requires the actual folder for an unindexed Agent read", async () => {
+  const controls = () =>
+    render().find((node) => node.type === KnownHistoryImport)!
+      .props as ComponentProps<typeof KnownHistoryImport>;
+  const draft = controls().idDraft;
+  draft.value = "missing-id";
+  h.choose.mockResolvedValueOnce("/owned");
+  click(button(S.chooseLocation));
+  await idle();
+  expect(controls().idDraft).toBe(draft);
+  expect(controls().initialCwd).toBe("/owned");
+  expect(h.discover).not.toHaveBeenCalled();
+  h.discover.mockResolvedValueOnce({
+    status: "supported",
+    sessions: [],
+    canLoad: true,
+    nextCursor: null,
+  });
+  click(button(S.search));
+  await idle();
+  expect(controls().canReadOfficial).toBe(true);
+  expect(controls().idDraft.value).toBe("missing-id");
+  await expect(controls().read("missing-id", "", () => true)).rejects.toThrow(
+    S.knownInvalid,
+  );
+  expect(h.preview).not.toHaveBeenCalled();
+  expect(h.commit).not.toHaveBeenCalled();
+  expect(h.prompt).not.toHaveBeenCalled();
+});

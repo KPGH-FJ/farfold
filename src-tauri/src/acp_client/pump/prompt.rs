@@ -1,8 +1,26 @@
 //! One granted request, using the original pump guards and SDK actor.
 use super::super::active_prompt::{CancelRequest, DispatchResult, Granted, Phase, Progress};
-use super::super::service_connection::ServiceRecord;
+use super::super::service_connection::{ServiceContext, ServiceRecord};
 use super::*;
 use agent_client_protocol::schema::v1::{ContentBlock, ErrorCode, PromptRequest};
+
+fn confirmed_service<'a>(
+    launch: Option<&'a ServiceContext>,
+    record: Option<&ServiceRecord>,
+) -> Result<Option<&'a ServiceContext>, &'static str> {
+    match (launch, record) {
+        (Some(launch), Some(ServiceRecord::Configured { identity, .. }))
+            if launch.identity.id == identity.id
+                && launch.identity.fingerprint == identity.fingerprint =>
+        {
+            Ok(Some(launch))
+        }
+        (Some(_), _) | (None, Some(ServiceRecord::Configured { .. })) => {
+            Err("无法确认此对话的服务来源，请重新连接后再发送。原内容已保留。")
+        }
+        (None, _) => Ok(None),
+    }
+}
 
 fn copilot_text_preparation_error(
     verified_copilot_sdk: bool,
@@ -156,6 +174,14 @@ pub(super) async fn send(
     if permission_guard.blocks_prompt(&blocks) {
         return Err("PROMPT_PERMISSION_SCOPE_UNVERIFIED".into());
     }
+    let service = confirmed_service(
+        grant.launched_service.as_ref(),
+        config_store.service_record.as_ref(),
+    )
+    .map_err(|error| {
+        (ctx.events)(serde_json::json!({"kind":"serviceUnavailable","message":error}));
+        "SERVICE_UNAVAILABLE"
+    })?;
     config_store.validate_goose_provider(configuration.modern_options())?;
     let source_model_ok = config_store
         .expected_model
@@ -255,11 +281,8 @@ pub(super) async fn send(
             .prompt_escrow
             .commit(ctx.session_id, &grant.permit, lease, grant.deadline)
     };
-    let checked = match (&grant.launched_service, &config_store.service_record) {
-        (Some(launch), Some(ServiceRecord::Configured { identity, .. }))
-            if launch.identity.id == identity.id
-                && launch.identity.fingerprint == identity.fingerprint =>
-        {
+    let checked = match service {
+        Some(launch) => {
             match crate::credentials::with_current_service_connection(
                 &config_store.store,
                 &launch.identity,
@@ -274,10 +297,7 @@ pub(super) async fn send(
                 Err(error) => Err(error),
             }
         }
-        (Some(_), Some(ServiceRecord::Configured { .. })) => {
-            Err("无法确认此对话的服务来源，请重新连接后再发送。原内容已保留。".into())
-        }
-        _ => Ok(commit()),
+        None => Ok(commit()),
     };
     let observation = checked
         .map_err(|error| {
@@ -520,6 +540,51 @@ pub(super) fn turn_end_event(outcome: Result<Value, String>, result_unconfirmed:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn configured_prompts_require_both_source_receipts() {
+        let identity = crate::credentials::ServiceIdentity {
+            id: "chosen-service".into(),
+            fingerprint: "chosen-endpoint".into(),
+            model: "first-model".into(),
+        };
+        let launch = super::ServiceContext {
+            identity: identity.clone(),
+            revision: "current".into(),
+            model_id: "first-model".into(),
+        };
+        use super::{ServiceRecord, confirmed_service};
+        let chosen = ServiceRecord::configured(identity.clone());
+        let changed_model = ServiceRecord::configured(crate::credentials::ServiceIdentity {
+            model: "other-confirmed-model".into(),
+            ..identity.clone()
+        });
+        let different_source = ServiceRecord::configured(crate::credentials::ServiceIdentity {
+            fingerprint: "different-endpoint".into(),
+            ..identity
+        });
+
+        assert!(
+            confirmed_service(Some(&launch), Some(&chosen))
+                .unwrap()
+                .is_some()
+        );
+        // The model is checked by the prompt's model guard. This is only the source check.
+        assert!(
+            confirmed_service(Some(&launch), Some(&changed_model))
+                .unwrap()
+                .is_some()
+        );
+        assert!(confirmed_service(Some(&launch), Some(&different_source)).is_err());
+        assert!(confirmed_service(Some(&launch), Some(&ServiceRecord::Existing)).is_err());
+        assert!(confirmed_service(Some(&launch), None).is_err());
+        assert!(confirmed_service(None, Some(&chosen)).is_err());
+        assert!(
+            confirmed_service(None, Some(&ServiceRecord::Existing))
+                .unwrap()
+                .is_none()
+        );
+    }
+
     use super::*;
 
     #[test]

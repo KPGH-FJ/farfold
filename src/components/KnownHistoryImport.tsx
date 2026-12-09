@@ -7,6 +7,9 @@ import { renderHistoryPreviewBody } from "./HistoryPreviewBody";
 
 export function KnownHistoryImport({
   reader,
+  idDraft,
+  canReadOfficial,
+  findSaved,
   busy,
   initialCwd,
   current,
@@ -17,6 +20,9 @@ export function KnownHistoryImport({
   add,
 }: {
   reader: KnownHistoryReader;
+  idDraft: { value: string };
+  canReadOfficial: boolean;
+  findSaved: (id: string) => IndexRow | undefined;
   busy: boolean;
   initialCwd: string | null;
   current: () => boolean;
@@ -30,10 +36,11 @@ export function KnownHistoryImport({
   openExisting: (row: IndexRow, interested: () => boolean) => Promise<void>;
   add: () => Promise<void>;
 }) {
-  const [id, setId] = useState("");
+  const [id, setId] = useState(idDraft.value);
   // Only an explicitly chosen lookup folder is reused, never the app default.
   const [cwd, setCwd] = useState(initialCwd);
   const [existing, setExisting] = useState<IndexRow | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const lifetime = useRef({ alive: false });
   useLayoutEffect(() => {
     const owner = { alive: true };
@@ -48,9 +55,10 @@ export function KnownHistoryImport({
     return () => owner.alive && current();
   };
   const preview = reader.preview;
+  const localOnly = !canReadOfficial || !cwd;
   return (
     <div>
-      <p>{S.knownHint}</p>
+      <p>{canReadOfficial ? S.knownHint : S.savedLookupHint}</p>
       <label className="history-search">
         {S.knownId}
         <input
@@ -61,40 +69,47 @@ export function KnownHistoryImport({
           onChange={(event) => {
             reader.reset();
             setExisting(null);
+            setNotice(null);
+            idDraft.value = event.target.value;
             setId(event.target.value);
           }}
         />
       </label>
-      <p>
-        {S.knownFolder}：{cwd ?? S.knownFolderMissing}
-      </p>
+      {canReadOfficial && (
+        <p>
+          {S.knownFolder}：{cwd ?? S.knownFolderMissing}
+        </p>
+      )}
       <div className="history-search">
-        <button
-          type="button"
-          className="btn btn-ghost"
-          disabled={busy}
-          onClick={() => {
-            const interested = interest();
-            void run(async () => {
-              if (!interested()) return;
-              const next = await chooseDirectory(cwd ?? undefined);
-              if (!next || !interested()) return;
-              await release();
-              if (interested()) {
-                setExisting(null);
-                setCwd(next);
-              }
-            });
-          }}
-        >
-          {S.chooseLocation}
-        </button>
+        {canReadOfficial && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={busy}
+            onClick={() => {
+              const interested = interest();
+              void run(async () => {
+                if (!interested()) return;
+                const next = await chooseDirectory(cwd ?? undefined);
+                if (!next || !interested()) return;
+                await release();
+                if (interested()) {
+                  setExisting(null);
+                  setNotice(null);
+                  setCwd(next);
+                }
+              });
+            }}
+          >
+            {S.chooseLocation}
+          </button>
+        )}
         <button
           type="button"
           className="btn btn-ghost"
           // Native disabling drops the initiating keyboard focus in WebKit.
           // Retain this anchor while busy; the action remains guarded below.
-          disabled={!id.trim() || !cwd}
+          disabled={!id.trim()}
           aria-disabled={busy || undefined}
           style={busy ? { opacity: 0.55, cursor: "default" } : undefined}
           onMouseDown={(event) => {
@@ -103,21 +118,40 @@ export function KnownHistoryImport({
           onClick={() => {
             if (busy) return;
             const interested = interest();
-            if (cwd)
-              void run(async () => {
-                if (!interested()) return;
+            if (!interested()) return;
+            if (localOnly) {
+              try {
+                const saved = findSaved(id.trim());
+                setExisting(saved ?? null);
+                setNotice(
+                  saved
+                    ? null
+                    : canReadOfficial
+                      ? S.savedLookupNeedsFolder
+                      : S.savedLookupMiss,
+                );
+              } catch {
                 setExisting(null);
-                await release();
-                if (!interested()) return;
-                reader.reset();
-                const saved = await read(id.trim(), cwd, interested);
-                if (saved && interested()) setExisting(saved);
-              });
+                setNotice(S.savedUnavailable);
+              }
+              return;
+            }
+            void run(async () => {
+              if (!interested()) return;
+              setExisting(null);
+              setNotice(null);
+              await release();
+              if (!interested()) return;
+              reader.reset();
+              const saved = await read(id.trim(), cwd, interested);
+              if (saved && interested()) setExisting(saved);
+            });
           }}
         >
-          {S.knownRead}
+          {localOnly ? S.savedLookup : S.knownRead}
         </button>
       </div>
+      {notice && <p role="status">{notice}</p>}
       {reader.state.error && <p role="alert">{reader.state.error}</p>}
       {reader.state.saved?.nativeSessionId === id.trim() && (
         <p role="status">{S.knownAdded}</p>
