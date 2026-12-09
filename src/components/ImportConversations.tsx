@@ -243,8 +243,10 @@ export function ImportConversations({
     mounted.current &&
     lookupRevision.current === revision &&
     requestedContextRef.current === context;
-  const selectedAgent = available.find((card) => card.id === agentId);
-  const selectedAgentId = selectedAgent?.id;
+  const selectedAgentId = available.find((card) => card.id === agentId)?.id;
+  const selectedAgent = (choosing ? visibleAgents : available).find(
+    (card) => card.id === selectedAgentId,
+  );
   const selectedAgentKey = historyPreviewAgentKey(selectedAgent);
   const canReadKnown = () =>
     !!knownReadSupport &&
@@ -880,8 +882,6 @@ export function ImportConversations({
     );
   };
   const previewRow = visible.find((r) => r.nativeSessionId === previewId);
-  // Exactly three user-visible results: joined, nothing to join, or an
-  // incomplete/uncertain outcome whose technical detail stays collapsed.
   const failedRows = rows.filter((r) => failed.has(r.nativeSessionId));
   const omittedAllLocations = rows.length === 0 && missingLocationCount > 0;
   const outcome =
