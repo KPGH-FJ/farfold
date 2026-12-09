@@ -24,6 +24,7 @@ vi.mock("./thread-items", async (original) => {
 import { threads, type ThreadState } from "../runtime/sessions";
 import { OpeningInquiryOwner } from "../runtime/opening_inquiries";
 import { ThreadView } from "./ThreadView";
+import { LiveDraftApproval } from "./LiveDraftApproval";
 import { DecisionLine } from "./PermissionDecisionLine";
 import { STRINGS } from "../runtime/strings";
 
@@ -240,5 +241,70 @@ it.each(["future_choice", "allow_future", "reject_future"])(
         <DecisionLine decision={decision} onUndo={() => {}} />,
       ),
     ).not.toMatch(/class="(?:ok|no)"|✓|✗/);
+  },
+);
+
+async function waitingDraft() {
+  h.invoke.mockImplementation(async (name: string) => {
+    if (name === "session_index_list") return [];
+    if (name === "settings_get") return null;
+    return { status: "submitted" };
+  });
+  await threads.refreshIndex();
+  const seeded = seed("reject_once");
+  seeded.state.identity = "draft";
+  seeded.state.connectionId = "original-" + seeded.pending.requestId;
+  seeded.state.connectionLost = false;
+  seeded.state.unrecoverable = false;
+  seeded.state.running = false;
+  h.invoke.mockClear();
+  renderToStaticMarkup(
+    <LiveDraftApproval
+      active
+      thread={seeded.state}
+      agentName="Original program"
+    />,
+  );
+  return seeded;
+}
+
+it("answers exactly the original approval from the temporary waiting entry without opening or saving a conversation", async () => {
+  const { state, pending } = await waitingDraft();
+  expect(h.pick).toBeTypeOf("function");
+  expect(h.invoke).not.toHaveBeenCalled();
+  h.pick!(pending.options[0]);
+  await vi.runAllTimersAsync();
+  expect(h.invoke.mock.calls).toEqual([
+    [
+      "session_permission_respond",
+      {
+        sessionId: state.nativeSessionId,
+        requestId: pending.requestId,
+        optionId: pending.options[0].optionId,
+      },
+    ],
+  ]);
+});
+
+it.each(["connection", "request", "cold", "unknown", "reconnect", "inactive"])(
+  "ignores the captured original approval after its %s changes",
+  async (reason) => {
+    const { state, pending } = await waitingDraft();
+    if (reason === "connection") state.connectionId = "replacement";
+    if (reason === "request") state.pendingPermissions = [{ ...pending }];
+    if (reason === "cold") state.connectionLost = true;
+    if (reason === "unknown") state.connectionOutcomeUnknown = true;
+    if (reason === "reconnect") state.reconnecting = true;
+    if (reason === "inactive")
+      renderToStaticMarkup(
+        <LiveDraftApproval
+          active={false}
+          thread={state}
+          agentName="Original program"
+        />,
+      );
+    h.pick!(pending.options[0]);
+    await vi.runAllTimersAsync();
+    expect(h.invoke).not.toHaveBeenCalled();
   },
 );

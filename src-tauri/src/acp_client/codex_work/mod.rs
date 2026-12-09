@@ -66,7 +66,7 @@ pub(super) async fn connect(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (manager, row, cwd, store, native_id, config, history);
-        return Err("当前系统还不能打开这个工作对话".into());
+        Err("当前系统还不能打开这个工作对话".into())
     }
     #[cfg(target_os = "macos")]
     {
@@ -230,7 +230,7 @@ pub(super) fn save_owner(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (store, row, cwd, opened, owner);
-        return Err(UNCONFIRMED.into());
+        Err(UNCONFIRMED.into())
     }
     #[cfg(target_os = "macos")]
     {

@@ -101,7 +101,7 @@ fn mcp_pending_commit_serializes_after_service_deletion_and_never_records_a_miss
     });
     beginning.recv().unwrap();
     assert!(result.recv_timeout(Duration::from_millis(50)).is_err());
-    remove(&store, &vault, "selected").unwrap();
+    remove_current_for_test(&store, &vault, "selected").unwrap();
     drop(guard);
     assert!(
         result
@@ -165,7 +165,7 @@ fn mcp_pending_selected_service_cannot_change_after_commit_but_unrelated_service
     let capture = vault.clone();
     std::thread::spawn(move || {
         let _guard = MUTATION.lock().unwrap();
-        assert!(remove(&cloned, &*capture, "selected").is_err());
+        assert!(remove_current_for_test(&cloned, &*capture, "selected").is_err());
         assert!(
             save(
                 &cloned,
@@ -183,7 +183,7 @@ fn mcp_pending_selected_service_cannot_change_after_commit_but_unrelated_service
             )
             .is_err()
         );
-        remove(&cloned, &*capture, "unrelated").unwrap();
+        remove_current_for_test(&cloned, &*capture, "unrelated").unwrap();
     })
     .join()
     .unwrap();
