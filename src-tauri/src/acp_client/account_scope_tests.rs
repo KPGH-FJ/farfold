@@ -4,7 +4,7 @@ use crate::acp_client::{
     manager::{AuthenticationOperation, ManagerCommand},
     model_guard::ConfigStore,
     operations::QueuedCommand,
-    service_connection::{PreparedService, ServiceContext, ServiceRecord},
+    service_connection::{PreparedService, ServiceRecord},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,17 +18,11 @@ fn alias(f: &Fixture, id: &str) -> AgentRow {
 #[tokio::test(flavor = "multi_thread")]
 async fn aliases_share_account_admission_and_busy_api_work_blocks_changes() {
     let f = Fixture::new();
+    std::fs::write(f.cwd.join("peer.py"), peer_with_fixture_model(PEER)).unwrap();
     f.connect().await;
     let other = alias(&f, "second-name");
-    let context = ServiceContext {
-        identity: crate::credentials::ServiceIdentity {
-            id: "api-source".into(),
-            fingerprint: "fixture".into(),
-            model: "fixture".into(),
-        },
-        revision: "api-source".into(),
-        model_id: "fixture".into(),
-    };
+    let context = save_fixture_api(&f.store, "api-source", "fixture-reference");
+    let service_record = ServiceRecord::configured(context.identity.clone());
     f.manager
         .connect_launch(
             &other,
@@ -67,8 +61,8 @@ async fn aliases_share_account_admission_and_busy_api_work_blocks_changes() {
             store: f.store.clone(),
             agent_id: other.id.clone(),
             cwd: f.cwd.to_string_lossy().into(),
-            service_record: Some(ServiceRecord::Existing),
-            expected_model: None,
+            service_record: Some(service_record),
+            expected_model: Some(FIXTURE_API_MODEL.into()),
             verified_permission_option: false,
         }),
         config_options: vec![],
