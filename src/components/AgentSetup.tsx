@@ -256,7 +256,8 @@ export function AgentSetup({
   const [prerequisitesBusy, setPrerequisitesBusy] = useState(false);
   const work = useWorkPolicy(cwd);
   const targetCwd = work.ready ? work.cwd : undefined;
-  const prepConnection = preparationConnection(agents.statuses?.[card.id], cwd);
+  const statuses = agents.statuses?.[card.id];
+  const prepConnection = preparationConnection(statuses, targetCwd);
   const prepConnected = !!prepConnection;
   const program = preparationProgram(card);
   const testing = testInProgress(test.phase);
@@ -694,7 +695,7 @@ export function AgentSetup({
       busy ||
       authBusy ||
       operationPending ||
-      !cwd ||
+      !targetCwd ||
       !agents.statuses ||
       // Borrowed/cached declarations display without a connection; only a
       // first-time Agent with no declaration at all is connected up front.
@@ -705,7 +706,7 @@ export function AgentSetup({
       !isAutomaticConnectionAllowed(card.id)
     )
       return;
-    const key = JSON.stringify([card.id, cwd]);
+    const key = JSON.stringify([card.id, targetCwd]);
     if (autoConnectKey.current === key) return;
     autoConnectKey.current = key;
     void connect().catch(() => undefined);
@@ -719,7 +720,7 @@ export function AgentSetup({
     busy,
     authBusy,
     operationPending,
-    cwd,
+    targetCwd,
     card.id,
     connect,
     authInfo,
