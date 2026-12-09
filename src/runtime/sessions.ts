@@ -19,7 +19,6 @@ import {
   createSessionIndexReader,
   type IndexRow,
 } from "./session_index_refresh";
-export type { AgentOnlyRow, IndexRow } from "./session_index_refresh";
 import { requestSessionDeletion, SessionDeletions } from "./session_deletion";
 import type { SessionDeletionInput } from "./session_deletion";
 import {
@@ -128,7 +127,12 @@ export type { OpenResult } from "./session_open_types";
 
 /** View-model types live in `session_types.ts` (file-size cap); re-export
  *  so `../runtime/sessions` imports keep working. */
-import type { PromptBlock, ThreadItem, ThreadState } from "./session_types";
+import type {
+  PromptBlock,
+  ThreadItem,
+  ThreadState,
+  ThreadsSnapshot,
+} from "./session_types";
 export * from "./session_types";
 export {
   freshThreadState,
@@ -148,15 +152,6 @@ export {
 import { freshThreadState, applyConnectionLost } from "./session_projection";
 import { ThreadNotifications } from "./thread_notifications";
 import { observeBrowserRequests } from "./session_browser_attention";
-
-export interface ThreadsSnapshot {
-  version: number;
-  threads: Map<string, ThreadState>;
-  index: IndexRow[];
-  indexReady: boolean;
-  /** `settings.autoArchiveDays` (0 = off). */
-  autoArchiveDays: number;
-}
 
 /** Default auto-archive window when the setting is unset (days). */
 export const DEFAULT_AUTO_ARCHIVE_DAYS = 30;
@@ -478,6 +473,13 @@ class ThreadsStore {
       if (this.deletions.has(key))
         return Promise.reject(new Error(LIBRARY.deleteReasons.unconfirmed));
       const existing = this.threads.get(key);
+      const afterExit = ProcessEndedChannel.deferOpen(
+        existing,
+        input,
+        () => this.thread(key),
+        () => this.openTarget(input, recheck),
+      );
+      if (afterExit) return afterExit;
       if (existing && hasActiveFork(existing))
         return Promise.reject(new Error(STRINGS.repair.reconnectFailed));
       if (
@@ -1165,13 +1167,14 @@ class ThreadsStore {
       await owner.cancel();
       return;
     }
+    const retryUnconfirmed = thread?.stopUnconfirmed === true;
     return this.stopConfirmation.cancel(
       thread,
       () => this.threads.get(key),
       () => this.emit(),
       owner
         ? async () => {
-            if ((await owner.cancel()) === "unconfirmed")
+            if ((await owner.cancel(true, retryUnconfirmed)) === "unconfirmed")
               throw new Error("cancelUnconfirmed");
           }
         : undefined,
@@ -1412,18 +1415,19 @@ class ThreadsStore {
       this.drafts.delete(s.draftGroup);
   }
   private forgetDraft(s: ThreadState) {
-    if (this.threads.get(s.key) !== s) return;
+    if (this.threads.get(s.key) !== s) return false;
     this.removeThread(s.key);
     this.channels.delete(s.key);
     this.unlinkDraft(s);
     this.emit(s.key);
+    return true;
   }
-  /** Tombstone only a discarded unprompted draft. */
   discardDraft(key: string, strict = false): Promise<void> {
     return discardEmptyDraft(
       this.thread(key),
       (s) => this.forgetDraft(s),
       strict,
+      (s) => this.unlinkDraft(s),
     );
   }
 

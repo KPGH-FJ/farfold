@@ -249,8 +249,7 @@ async function presentWarmDraft() {
     h.thread = state;
     return state;
   });
-  // Execute the production empty-draft guard and its synchronous retirement,
-  // not just a discard spy. The bridge is controlled; no Agent is launched.
+  // The real guard retires this owner after the controlled bridge confirms close.
   h.discard.mockImplementation(async (key: string) => {
     await discardEmptyDraft(
       h.thread?.key === key ? h.thread : undefined,
@@ -285,6 +284,9 @@ it.each(["explicit-discard", "archive-cleanup"])(
     if (retirement === "archive-cleanup") {
       h.catalogue.archives = [archived];
       render();
+      expect(h.discard).toHaveBeenCalledWith(state.key);
+      expect(h.thread).toBe(state);
+      await h.discard.mock.results.at(-1)!.value;
     } else await h.discard(state.key);
     render();
     expect(h.thread).toBeNull();

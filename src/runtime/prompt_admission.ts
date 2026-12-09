@@ -4,6 +4,7 @@ import type { ThreadState } from "./session_types";
 import { composerDrafts } from "./drafts";
 import type { PendingAttempt } from "./pending_conversation";
 import { pauseQueue, removeQueued } from "./queue";
+import { STOP_CONFIRMATION_TIMEOUT_MS } from "./stop_confirmation";
 import { PROMPT_ADMISSION as S } from "./prompt_admission_strings";
 
 export interface PromptAdmissionView {
@@ -135,6 +136,7 @@ export class PromptRequestOwner {
   private cancelledBeforeOffer = false;
   private cancelRequested = false;
   private earlyCancel = false;
+  private earlyStopTimer: ReturnType<typeof setTimeout> | undefined;
   private unconfirmedWaitingStop = false;
   private cancelling: Promise<CancelDispatch> | null = null;
   constructor(
@@ -143,7 +145,6 @@ export class PromptRequestOwner {
     private emit: () => void,
     private onOffer: () => void,
     private onEnd: () => void,
-    private onEarlyStopAcknowledged: () => void,
     readonly confirmDelivery: () => void,
   ) {
     this.connectionId = thread.connectionId;
@@ -194,6 +195,28 @@ export class PromptRequestOwner {
       pauseQueue(this.thread, "uncertain");
     }
   }
+  private observeEarlyStop(): void {
+    if (this.earlyStopTimer !== undefined) return;
+    this.earlyStopTimer = setTimeout(() => {
+      this.earlyStopTimer = undefined;
+      const admission = this.thread.promptAdmission;
+      if (this.ended || this.endingObserved || !this.current() || !admission)
+        return;
+      if (this.thread.stopping) {
+        this.thread.stopping = false;
+        this.thread.stopUnconfirmed = true;
+        pauseQueue(this.thread, "uncertain");
+      }
+      admission.notice = S.unconfirmed;
+      if (this.receipt !== null) admission.cancelling = false;
+      this.preserveUnconfirmedWaitingStop();
+      this.emit();
+    }, STOP_CONFIRMATION_TIMEOUT_MS);
+  }
+  private clearEarlyStopTimer(): void {
+    clearTimeout(this.earlyStopTimer);
+    this.earlyStopTimer = undefined;
+  }
   ending(receipt: unknown): boolean {
     if (
       this.ended ||
@@ -206,6 +229,7 @@ export class PromptRequestOwner {
     this.receipt = Number(receipt);
     this.accepted();
     this.endingObserved = true;
+    this.clearEarlyStopTimer();
     // An ending can be the first receipt, before any progress message.
     if (this.cancelRequested && !this.cancelling) void this.cancel(false);
     return true;
@@ -213,33 +237,52 @@ export class PromptRequestOwner {
   isOffered(): boolean {
     return this.offered;
   }
-  async cancel(explicit = true): Promise<CancelDispatch> {
-    if (this.ended || !this.current()) return "inactive";
-    if (this.cancelling) return this.cancelling;
+  async cancel(
+    explicit = true,
+    retryUnconfirmed = false,
+  ): Promise<CancelDispatch> {
+    if (this.ended || this.cancelledBeforeOffer || !this.current())
+      return "inactive";
+    const retry =
+      explicit &&
+      this.receipt !== null &&
+      (this.offered ? retryUnconfirmed : this.unconfirmedWaitingStop);
+    if (this.cancelling && !retry) return this.cancelling;
     if (explicit && !this.offered && this.thread.stopping) return "inactive";
     // A click before the receipt arrives remains an explicit cancellation;
     // it is sent once upon receipt, not turned into a bare session cancel.
     if (!explicit && !this.cancelRequested) return "inactive";
-    if (explicit && !this.offered) this.earlyCancel = true;
+    if (retry) {
+      this.unconfirmedWaitingStop = false;
+      if (this.thread.promptAdmission)
+        delete this.thread.promptAdmission.notice;
+    }
+    if (explicit && !this.offered) {
+      this.earlyCancel = true;
+      if (!this.cancelRequested) this.observeEarlyStop();
+    }
     this.cancelRequested = true;
     if (!this.thread.stopUnconfirmed) pauseQueue(this.thread, "stopped");
     if (this.thread.promptAdmission)
-      this.thread.promptAdmission.cancelling = true;
+      this.thread.promptAdmission.cancelling =
+        !this.unconfirmedWaitingStop || this.receipt === null;
     this.emit();
     if (this.receipt === null) return "pendingReceipt";
     const receipt = this.receipt;
     const early = this.earlyCancel;
     this.earlyCancel = false;
     this.cancelRequested = false;
-    this.cancelling = Promise.resolve().then(
+    const attempt: Promise<CancelDispatch> = Promise.resolve().then(
       async (): Promise<CancelDispatch> => {
         try {
-          if (this.ended || !this.current()) return "inactive";
-          const connectionId = this.thread.connectionId;
+          if (this.ended || !this.current() || this.cancelling !== attempt)
+            return "inactive";
+          const connectionId = this.connectionId;
+          if (this.thread.connectionId !== connectionId)
+            throw new Error("connection");
           const ownedStop = this.thread.ownedTerminalStop;
           if (
             connectionId &&
-            connectionId === this.connectionId &&
             (ownedStop?.connectionId !== connectionId ||
               ownedStop.promptReceiptId !== receipt)
           )
@@ -256,24 +299,39 @@ export class PromptRequestOwner {
             promptToken: this.token,
             receiptId: receipt,
           });
-          if (this.ended || !this.current()) return "inactive";
+          if (
+            this.ended ||
+            this.cancelledBeforeOffer ||
+            !this.current() ||
+            (this.cancelling !== attempt &&
+              reply.outcome !== "cancelledBeforeOffer")
+          )
+            return "inactive";
           if (reply.receiptId !== receipt) throw new Error("receipt");
           if (reply.outcome === "cancelledBeforeOffer") {
             // Keep queued blocks and attachments. drainPrompt removes only its
             // tentative display after the matching rejected admission returns.
             if (this.offered) throw new Error("late cancellation");
+            this.clearEarlyStopTimer();
             this.cancelledBeforeOffer = true;
             this.unconfirmedWaitingStop = false;
-            if (this.thread.promptAdmission)
+            this.cancelling = null;
+            if (this.thread.promptAdmission) {
               this.thread.promptAdmission.notice = S.cancelled;
+              this.thread.promptAdmission.cancelling = false;
+            }
+            this.emit();
           } else if (reply.outcome !== "cancelRequested") {
             throw new Error("unconfirmed");
-          } else if (early && !this.endingObserved) {
+          } else if (early && this.earlyStopTimer !== undefined) {
             this.unconfirmedWaitingStop = false;
-            this.onEarlyStopAcknowledged();
+            this.thread.stopping = true;
+            this.thread.stopUnconfirmed = false;
           }
           return "acknowledged";
         } catch {
+          if (this.cancelling !== attempt) return "inactive";
+          if (early) this.clearEarlyStopTimer();
           if (!this.ended && this.current() && this.thread.promptAdmission) {
             this.thread.promptAdmission.notice = S.unconfirmed;
             if (early && !this.endingObserved)
@@ -281,19 +339,23 @@ export class PromptRequestOwner {
           }
           return "unconfirmed";
         } finally {
-          this.cancelling = null;
-          if (!this.ended && this.current() && this.thread.promptAdmission) {
-            this.thread.promptAdmission.cancelling = false;
-            this.emit();
+          if (this.cancelling === attempt) {
+            this.cancelling = null;
+            if (!this.ended && this.current() && this.thread.promptAdmission) {
+              this.thread.promptAdmission.cancelling = false;
+              this.emit();
+            }
           }
         }
       },
     );
-    return this.cancelling;
+    this.cancelling = attempt;
+    return attempt;
   }
   end(): void {
     if (this.ended) return;
     this.ended = true;
+    this.clearEarlyStopTimer();
     this.cancelRequested = false;
     this.channel.onmessage = () => {};
     if (this.current()) this.thread.promptAdmission = null;
