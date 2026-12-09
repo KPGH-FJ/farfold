@@ -25,6 +25,7 @@ pub(crate) fn file_archive_prepare(
     request: Request<'_>,
 ) -> Result<Status, Failure> {
     main(&webview)?;
+    let _activity = crate::managed_update::activity().map_err(|_| fail("busy"))?;
     jobs.archive_prepare(parse(request.body())?)
 }
 #[tauri::command]

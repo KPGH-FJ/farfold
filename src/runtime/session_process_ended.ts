@@ -1,7 +1,10 @@
 import { Channel } from "@tauri-apps/api/core";
-import type { ThreadState } from "./session_types";
+import { hasPendingRequests, type ThreadState } from "./session_types";
+import { clearPendingRequests } from "./session_projection";
 import type { ConnectionCloseReason } from "./connection_close";
 import { pauseQueue } from "./queue";
+import type { OpenInput } from "./session_open_input";
+import { STRINGS } from "./strings";
 
 export interface ProcessEndedReceipt {
   connectionId: string;
@@ -48,6 +51,30 @@ export function connectionWorkEnded(thread: ThreadState): boolean {
 /** A process receipt outlives raw delivery retirement. It applies only to
  * its captured state and connection, including a receipt received before bind. */
 export class ProcessEndedChannel extends Channel<unknown> {
+  private static readonly completing = new WeakMap<
+    ThreadState,
+    Promise<void>
+  >();
+
+  static deferOpen(
+    state: ThreadState | undefined,
+    input: Pick<OpenInput, "inquiryCurrent" | "inquirySignal">,
+    current: () => ThreadState | undefined,
+    open: () => Promise<ThreadState>,
+  ): Promise<ThreadState> | undefined {
+    const pending = state && this.completing.get(state);
+    if (!pending) return;
+    return pending.then(() => {
+      if (
+        current() !== state ||
+        input.inquirySignal?.aborted ||
+        input.inquiryCurrent?.() === false
+      )
+        throw new Error(STRINGS.repair.reconnectFailed);
+      return open();
+    });
+  }
+
   private ended: ProcessEndedReceipt | null = null;
   private state?: ThreadState;
   constructor(
@@ -97,12 +124,20 @@ export class ProcessEndedChannel extends Channel<unknown> {
       // reason before connectionLost retires it.
       state.drainingProcessExitConnectionId = ended.connectionId;
       state.connectionLost = true;
+      if (hasPendingRequests(state)) {
+        state.connectionOutcomeUnknown = true;
+        clearPendingRequests(state);
+        state.browserReadRequestId = null;
+      }
       pauseQueue(state, "unavailable");
+      const finished = pending
+        .then(
+          () => this.finish(state, ended),
+          () => this.finish(state, ended, delivery.owns(state.key)),
+        )
+        .finally(() => ProcessEndedChannel.completing.delete(state));
+      ProcessEndedChannel.completing.set(state, finished);
       delivery.changed(state.key);
-      void pending.then(
-        () => this.finish(state, ended),
-        () => this.finish(state, ended, delivery.owns(state.key)),
-      );
     } else {
       this.finish(state, ended);
     }

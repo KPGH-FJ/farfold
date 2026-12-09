@@ -372,6 +372,7 @@ export const composerDrafts = {
       !next.text &&
       next.attachments.length === 0 &&
       !next.queueEdit &&
+      !next.sendPending &&
       !next.pendingConversation
     )
       values.delete(key);
@@ -655,6 +656,7 @@ export function retainedLegacyWork(availableOwners: ReadonlySet<string>) {
 export function hasUnsentWork(threadKey: string) {
   return (
     composerDrafts.hasContent(`session:${threadKey}`) ||
+    Boolean(composerDrafts.read(`session:${threadKey}`).sendPending) ||
     composerDrafts.hasContent(`resend:${threadKey}`) ||
     Boolean(composerDrafts.read(`resend:${threadKey}`).sendPending) ||
     Boolean(composerDrafts.read(`queue-edit:${threadKey}`).queueEdit) ||

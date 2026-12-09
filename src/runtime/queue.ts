@@ -56,6 +56,7 @@ export function pauseQueue(s: ThreadState, reason: QueuePause): void {
 }
 export function historyBlocksContinuation(s: ThreadState): boolean {
   return Boolean(
+    (s.historicalOutcomeUnknown && s.historicalOutcomeRestored === "parked") ||
     s.historyReplyOnly ||
     s.historyUnavailable ||
     hasUnconfirmedLegacyWork(s.key) ||

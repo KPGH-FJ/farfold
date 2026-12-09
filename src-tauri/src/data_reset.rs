@@ -149,13 +149,7 @@ fn admit_clear(
     ),
     String,
 > {
-    let copy_permit = copies.seal_exit().map_err(|code| {
-        if code == "EXIT_CONFIRMATION_REQUIRED" {
-            "有结果未知的文件保存，请先查看并确认".to_owned()
-        } else {
-            "文件保存仍未结束，请先核对保存状态".to_owned()
-        }
-    })?;
+    let copy_permit = copies.seal_maintenance()?;
     let worktree_permit = worktrees.seal_maintenance(store)?;
     Ok((
         crate::managed_update::exclusive()?,

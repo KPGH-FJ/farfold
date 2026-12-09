@@ -555,8 +555,15 @@ pub async fn agent_installation_select(
     app: AppHandle,
     agent_id: String,
     installation_id: String,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<(), String> {
-    let lease = crate::install_job::begin(&agent_id, tauri::ipc::Channel::new(|_| Ok(())))?;
+    let lease = crate::install_job::begin(
+        &agent_id,
+        progress
+            .map(|id| id.channel_on(webview))
+            .unwrap_or_else(|| tauri::ipc::Channel::new(|_| Ok(()))),
+    )?;
     tauri::async_runtime::spawn(async move {
         let _guard = lease.job.configuration(&agent_id).await?;
         crate::agent_install::release_connections(&app, &agent_id).await?;
