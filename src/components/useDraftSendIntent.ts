@@ -2,12 +2,18 @@ import { useEffect, useRef, type MutableRefObject } from "react";
 import type { ComposerDraft } from "../runtime/drafts";
 import type { PromptBlock } from "../runtime/sessions";
 import type { ThreadState } from "../runtime/session_types";
-import { folderSendSignature } from "./useDraftArchiveGuard";
+type DraftInput = Pick<ComposerDraft, "text" | "attachments">;
+
+function sameDraftInput(first: DraftInput, second: DraftInput): boolean {
+  // The composer replaces its attachment array when content changes. An
+  // unrelated save flag may replace the draft while retaining its input.
+  return first.text === second.text && first.attachments === second.attachments;
+}
 
 export interface DraftSendIntent {
   from: string;
   to: string | null;
-  content: string;
+  input: DraftInput;
 }
 
 /** A first send waits for the same draft's explicit preparation exactly once. */
@@ -47,7 +53,7 @@ export function useDraftSendIntent(view: {
   const latest = useRef(view);
   latest.current = view;
   const connectionId = view.prepared?.connectionId;
-  const signature = folderSendSignature(draft);
+  const { text, attachments } = draft;
   if (!active) pending.current = null;
   useEffect(() => {
     const armed = pending.current;
@@ -61,15 +67,15 @@ export function useDraftSendIntent(view: {
     if (armed.to !== pair) pending.current = null;
   }, [pending, pair, cwd]);
   useEffect(() => {
-    if (pending.current && pending.current.content !== signature)
+    if (pending.current && !sameDraftInput(pending.current.input, draft))
       pending.current = null;
-  }, [pending, signature]);
+  }, [pending, text, attachments]);
   useEffect(() => {
     if (error) pending.current = null;
   }, [pending, error]);
   useEffect(() => {
     folderCancelled(false);
-  }, [pair, signature]);
+  }, [pair, text, attachments]);
   useEffect(() => {
     const armed = pending.current;
     if (!active || !armed?.to || armed.to !== pair || !ready) return;
@@ -94,6 +100,7 @@ export function useDraftSendIntent(view: {
       return false;
     if (
       current.error ||
+      !sameDraftInput(submitted, current.draft) ||
       view.configurationCheckRequired ||
       current.configurationCheckRequired
     )
@@ -105,7 +112,7 @@ export function useDraftSendIntent(view: {
     const armed = {
       from: pair,
       to: current.cwd ? pair : null,
-      content: folderSendSignature(current.draft),
+      input: { text: submitted.text, attachments: submitted.attachments },
     };
     pending.current = armed;
     current.prepare();

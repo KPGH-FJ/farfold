@@ -172,11 +172,14 @@ describe("command palette composition confirmation", () => {
     "leaves composing=%s keyCode=%s to the input method",
     (composing, code) => {
       const view = searchInput();
-      for (const key of ["Enter", "Escape", "ArrowDown", "ArrowUp"]) {
+      for (const key of ["Enter", "ArrowDown", "ArrowUp"]) {
         const event = keyboard(key, composing as boolean, code as number);
         view.input.onKeyDown!(event);
         expect(event.preventDefault).not.toHaveBeenCalled();
       }
+      const escape = keyboard("Escape", composing as boolean, code as number);
+      view.input.onKeyDown!(escape);
+      expect(escape.preventDefault).toHaveBeenCalledOnce();
       for (const callback of [view.onClose, view.onSelect])
         expect(callback).not.toHaveBeenCalled();
     },
