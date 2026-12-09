@@ -18,6 +18,16 @@ import { verifyPackagedIdentity } from "./record-delivery-build.mjs";
 const sdkName = "@qoder-ai/qoder-agent-sdk";
 const sdkPath = join("qoder-history-sdk", "node_modules", sdkName);
 const sdkEntry = Buffer.from("export const read = () => [];\n");
+const mcpModule = join(
+  "qoder-history-sdk",
+  "node_modules",
+  "@modelcontextprotocol",
+  "sdk",
+  "dist",
+  "esm",
+  "server",
+  "mcp.js",
+);
 
 function writeQoderFixture(checkout, packagedResources) {
   const specification = join(checkout, "scripts", "qoder-history-sdk");
@@ -43,6 +53,9 @@ function writeQoderFixture(checkout, packagedResources) {
     }
     writeFileSync(join(pkg, "package.json"), JSON.stringify(manifest));
   }
+  const module = join(checkout, "src-tauri", "resources", mcpModule);
+  mkdirSync(join(module, ".."), { recursive: true });
+  writeFileSync(module, "export const marker = 1;");
   cpSync(staged, join(packagedResources, "qoder-history-sdk"), {
     recursive: true,
   });
@@ -130,6 +143,7 @@ describe.skipIf(process.platform !== "darwin")(
         minimumSystemVersion: "11.0",
         executableMinimumSystemVersion: "11.0",
         qoderHistorySdkVersion: "1.0.61",
+        qoderHistoryResourceFiles: 5,
         qoderHistoryEntrySha256: createHash("sha256")
           .update(sdkEntry)
           .digest("hex"),
@@ -217,6 +231,32 @@ describe.skipIf(process.platform !== "darwin")(
         "missing direct dependency",
         (pkg) => rmSync(join(pkg, "..", "..", "zod", "package.json")),
         /zod/,
+      ],
+      [
+        "missing module imported by the Qoder SDK",
+        (pkg) => rmSync(join(pkg, "..", "..", "..", "..", mcpModule)),
+        /mcp\.js/,
+      ],
+      [
+        "same-length replacement of an imported dependency",
+        (pkg) =>
+          writeFileSync(
+            join(pkg, "..", "..", "..", "..", mcpModule),
+            "export const marker = 2;",
+          ),
+        /mcp\.js/,
+      ],
+      [
+        "linked imported dependency",
+        (pkg) => {
+          const file = join(pkg, "..", "..", "..", "..", mcpModule);
+          rmSync(file);
+          symlinkSync(
+            join(checkout, "src-tauri", "resources", mcpModule),
+            file,
+          );
+        },
+        /mcp\.js/,
       ],
     ])("rejects a package with %s", (_reason, change, message) => {
       writeInfo();
@@ -431,6 +471,7 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
         minimumSystemVersion: "11.1",
         executableMinimumSystemVersion: "11.0",
         qoderHistorySdkVersion: "1.0.61",
+        qoderHistoryResourceFiles: 5,
         qoderHistoryEntrySha256: createHash("sha256")
           .update(sdkEntry)
           .digest("hex"),

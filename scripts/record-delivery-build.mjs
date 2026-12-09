@@ -5,6 +5,7 @@ import {
   createReadStream,
   existsSync,
   lstatSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   writeFileSync,
@@ -43,6 +44,56 @@ function resourceFile(root, relative, maxSize) {
     `Invalid Qoder resource: ${relative}.`,
   );
   return readFileSync(file);
+}
+
+function verifyResourceTree(staged, packaged, relative) {
+  const expectedDir = join(staged, relative);
+  const packagedDir = join(packaged, relative);
+  assert.equal(
+    realpathSync(expectedDir),
+    expectedDir,
+    `Linked Qoder directory: ${relative}.`,
+  );
+  assert.equal(
+    realpathSync(packagedDir),
+    packagedDir,
+    `Linked Qoder directory: ${relative}.`,
+  );
+  const expected = readdirSync(expectedDir, { withFileTypes: true });
+  const actual = new Map(
+    readdirSync(packagedDir, { withFileTypes: true }).map((entry) => [
+      entry.name,
+      entry,
+    ]),
+  );
+  let files = 0;
+  for (const item of expected) {
+    const entry = actual.get(item.name);
+    const path = join(relative, item.name);
+    assert.ok(entry, `Missing packaged Qoder resource: ${path}.`);
+    if (item.isDirectory() && entry.isDirectory()) {
+      files += verifyResourceTree(staged, packaged, path);
+    } else {
+      assert.ok(
+        item.isFile() && entry.isFile(),
+        `Invalid Qoder resource: ${path}.`,
+      );
+      const originalFile = join(staged, path);
+      const actualFile = join(packaged, path);
+      assert.ok(
+        lstatSync(originalFile).size === lstatSync(actualFile).size &&
+          readFileSync(originalFile).equals(readFileSync(actualFile)),
+        `Packaged Qoder resource differs from staging: ${path}.`,
+      );
+      files += 1;
+    }
+  }
+  assert.equal(
+    actual.size,
+    expected.length,
+    `Unexpected packaged Qoder resources in ${relative}.`,
+  );
+  return files;
 }
 
 function verifyPackagedQoder(bundle, checkout) {
@@ -104,6 +155,11 @@ function verifyPackagedQoder(bundle, checkout) {
   );
   return {
     qoderHistorySdkVersion: sdkVersion,
+    qoderHistoryResourceFiles: verifyResourceTree(
+      staged,
+      packaged,
+      join("qoder-history-sdk", "node_modules"),
+    ),
     qoderHistoryEntrySha256: createHash("sha256").update(entry).digest("hex"),
   };
 }
