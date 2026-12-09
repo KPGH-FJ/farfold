@@ -14,7 +14,8 @@ import {
   DotsThreeIcon,
 } from "@phosphor-icons/react";
 import type { AgentCardModel } from "../runtime/agents";
-import type { SidebarRow } from "../runtime/sessions";
+import { useThreadsSnapshot, type SidebarRow } from "../runtime/sessions";
+import { liveDraftApprovals } from "../runtime/live_draft_approvals";
 import {
   CollectionActionScope,
   collections,
@@ -73,7 +74,9 @@ export function Sidebar({
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const attentionCount = rows.filter((row) => row.status === "need").length;
+  const pendingDrafts = liveDraftApprovals(useThreadsSnapshot());
+  const attentionCount =
+    rows.filter((row) => row.status === "need").length + pendingDrafts.length;
   const unknownCount = rows.filter(
     (row) => row.status === "need" && row.toolTailUnconfirmed,
   ).length;

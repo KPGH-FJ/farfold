@@ -5,9 +5,11 @@ import {
   createReadStream,
   existsSync,
   lstatSync,
+  readFileSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const runner = ["corepack", "pnpm", "tauri", "build", "--ci"];
 const target = "aarch64-apple-darwin";
@@ -31,6 +33,53 @@ function sourceIdentity() {
   };
 }
 
+export function verifyPackagedIdentity(bundle, executable, versions, manifest) {
+  const info = join(bundle, "Contents", "Info.plist");
+  const plist = (key) =>
+    execFileSync("/usr/libexec/PlistBuddy", ["-c", `Print ${key}`, info], {
+      encoding: "utf8",
+    }).trim();
+  assert.equal(
+    plist("CFBundleIdentifier"),
+    "ai.farfold.desktop",
+    "Unexpected Farfold bundle identity.",
+  );
+  assert.equal(
+    plist("CFBundleExecutable"),
+    "farfold",
+    "The package launches a different executable.",
+  );
+  const bundleVersion = plist("CFBundleShortVersionString");
+  assert.equal(
+    bundleVersion,
+    versions.marketing,
+    "Packaged Farfold version differs from the source configuration.",
+  );
+  assert.equal(
+    plist("CFBundleVersion"),
+    versions.build,
+    "The package build version differs from the source configuration.",
+  );
+  const architecture = execFileSync("/usr/bin/lipo", ["-archs", executable], {
+    encoding: "utf8",
+  }).trim();
+  assert.equal(architecture, "arm64", "The packaged executable is not arm64.");
+
+  const packagedManifest = readFileSync(
+    join(bundle, "Contents", "Resources", "release-manifest.json"),
+  );
+  assert.ok(
+    packagedManifest.equals(manifest),
+    "The packaged release manifest differs from the source file.",
+  );
+  return {
+    bundleVersion,
+    releaseManifestSha256: createHash("sha256")
+      .update(packagedManifest)
+      .digest("hex"),
+  };
+}
+
 async function main([output, ...extra]) {
   assert.ok(
     output && !extra.length,
@@ -43,6 +92,17 @@ async function main([output, ...extra]) {
   const report = resolve(output);
   assert.ok(!existsSync(report), "Build report already exists.");
   const source = sourceIdentity();
+  const config = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
+  const versions = {
+    marketing: config.version,
+    build: config.bundle?.macOS?.bundleVersion ?? config.version,
+  };
+  const manifest = readFileSync("src-tauri/resources/release-manifest.json");
+  assert.equal(
+    JSON.parse(manifest).version,
+    versions.marketing,
+    "The release manifest and package configuration declare different versions.",
+  );
   const metadata = JSON.parse(
     execFileSync(
       "cargo",
@@ -83,15 +143,11 @@ async function main([output, ...extra]) {
     previous,
     "Build did not refresh the expected packaged executable.",
   );
-  const bundleId = execFileSync(
-    "/usr/libexec/PlistBuddy",
-    ["-c", "Print CFBundleIdentifier", join(bundle, "Contents", "Info.plist")],
-    { encoding: "utf8" },
-  ).trim();
-  assert.equal(
-    bundleId,
-    "ai.farfold.desktop",
-    "Unexpected Farfold bundle identity.",
+  const identity = verifyPackagedIdentity(
+    bundle,
+    executable,
+    versions,
+    manifest,
   );
   execFileSync(
     "/usr/bin/codesign",
@@ -113,6 +169,7 @@ async function main([output, ...extra]) {
   const result = {
     schemaVersion: 1,
     ...source,
+    ...identity,
     binarySha256: hash.digest("hex"),
     platform: "macos-arm64",
     builtAt: new Date().toISOString(),
@@ -124,9 +181,14 @@ async function main([output, ...extra]) {
   console.log(JSON.stringify({ executable, report, ...result }, null, 2));
 }
 
-try {
-  await main(process.argv.slice(2));
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  try {
+    await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
