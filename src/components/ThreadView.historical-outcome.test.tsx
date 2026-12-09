@@ -89,7 +89,7 @@ it("shows the shared historical notice and its real synchronous acknowledgement 
   thread.resumed = true;
   thread.connectionId = "loaded";
   thread.historicalOutcomeUnknown = true;
-  thread.historicalOutcomeRestored = true;
+  thread.historicalOutcomeRestored = "idle";
   thread.connectionOutcomeUnknown = true;
   thread.stopUnconfirmed = true;
   vi.spyOn(threads, "thread").mockReturnValue(thread);
