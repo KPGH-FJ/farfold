@@ -14,6 +14,7 @@ export function useContentOwner(
     cwd: string | null;
     enabled: boolean;
     scope: string | null | undefined;
+    owns: () => boolean;
   } | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -29,22 +30,24 @@ export function useContentOwner(
     latest.current.cwd !== (thread?.cwd ?? null) ||
     latest.current.enabled !== enabled ||
     latest.current.scope !== scope
-  )
-    latest.current = {
+  ) {
+    const owner = {
       thread,
       key: thread?.key ?? null,
       cwd: thread?.cwd ?? null,
       enabled,
       scope,
+      owns: (): boolean =>
+        thread !== null &&
+        mounted.current &&
+        latest.current === owner &&
+        owner.enabled &&
+        thread.key === owner.key &&
+        thread.cwd === owner.cwd &&
+        (scope === undefined ||
+          (thread.artifactPaneTarget?.roundId ?? null) === scope),
     };
-  const owner = latest.current;
-  return () =>
-    thread !== null &&
-    mounted.current &&
-    latest.current === owner &&
-    owner.enabled &&
-    thread.key === owner.key &&
-    thread.cwd === owner.cwd &&
-    (scope === undefined ||
-      (thread.artifactPaneTarget?.roundId ?? null) === scope);
+    latest.current = owner;
+  }
+  return latest.current.owns;
 }

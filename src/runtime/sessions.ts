@@ -478,6 +478,13 @@ class ThreadsStore {
       if (this.deletions.has(key))
         return Promise.reject(new Error(LIBRARY.deleteReasons.unconfirmed));
       const existing = this.threads.get(key);
+      const afterExit = ProcessEndedChannel.deferOpen(
+        existing,
+        input,
+        () => this.thread(key),
+        () => this.openTarget(input, recheck),
+      );
+      if (afterExit) return afterExit;
       if (existing && hasActiveFork(existing))
         return Promise.reject(new Error(STRINGS.repair.reconnectFailed));
       if (
@@ -1413,18 +1420,19 @@ class ThreadsStore {
       this.drafts.delete(s.draftGroup);
   }
   private forgetDraft(s: ThreadState) {
-    if (this.threads.get(s.key) !== s) return;
+    if (this.threads.get(s.key) !== s) return false;
     this.removeThread(s.key);
     this.channels.delete(s.key);
     this.unlinkDraft(s);
     this.emit(s.key);
+    return true;
   }
-  /** Tombstone only a discarded unprompted draft. */
   discardDraft(key: string, strict = false): Promise<void> {
     return discardEmptyDraft(
       this.thread(key),
       (s) => this.forgetDraft(s),
       strict,
+      (s) => this.unlinkDraft(s),
     );
   }
 
