@@ -91,3 +91,105 @@ for line in sys.stdin:
     );
     assert!(store.list_sessions().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn saved_codex_work_source_enters_original_account_check_without_starting_a_peer() {
+    use crate::meta_store::codex_app_server::Owner as WorkOwner;
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let store = MetaStore::open(&cwd.join("meta.db")).unwrap();
+    let agent = AgentRow {
+        id: "work-restore-fixture".into(),
+        name: "Fixture".into(),
+        source: "custom".into(),
+        command: cwd.join("must-not-start").to_string_lossy().into_owned(),
+        args: vec![],
+        env: vec![],
+        version: None,
+        handshake: None,
+        created_at: 0,
+        updated_at: 0,
+    };
+    store.insert_agent(&agent).unwrap();
+    let manager = AcpManager::new(cwd.join("logs"), cwd.clone());
+    let owner = WorkOwner {
+        model: "fixture-model".into(),
+        effort: "high".into(),
+        account_digest: "synthetic".into(),
+        workspace_write: true,
+        first_text: None,
+    };
+    let work_account_error = if cfg!(target_os = "macos") {
+        "未能确认与原设置使用同一账号和工作区"
+    } else {
+        "当前系统还不能打开这个工作对话"
+    };
+    let existing = json!({"_farfoldService":{"kind":"existing"}});
+    let configured = json!({"_farfoldService":{
+        "kind":"configured",
+        "identity":{"id":"fixture-source","fingerprint":"fixture","model":"fixture-model"}
+    }});
+    let selection = crate::credentials::ServiceSelection {
+        id: "alternate-source".into(),
+        model: "fixture-model".into(),
+        revision: None,
+    };
+    for (native, saved, chosen, error) in [
+        ("existing", Some(existing.clone()), None, work_account_error),
+        ("legacy", None, None, work_account_error),
+        (
+            "other",
+            Some(configured),
+            None,
+            "无法确认这段对话的账号来源",
+        ),
+        (
+            "override",
+            Some(existing),
+            Some(selection),
+            "无法确认这段对话的账号来源",
+        ),
+    ] {
+        let row = crate::meta_store::SessionRow {
+            id: crate::acp_client::session_index::session_row_id(
+                &agent.id,
+                &cwd.to_string_lossy(),
+                native,
+            ),
+            agent_id: agent.id.clone(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            native_session_id: Some(native.into()),
+            title: None,
+            config_options: saved,
+            pinned: false,
+            archived: false,
+            created_at: 0,
+            updated_at: 0,
+        };
+        store.insert_codex_app_server_session(&row, &owner).unwrap();
+        let result = manager
+            .open_session_owned_with_mcp(
+                &agent,
+                &cwd,
+                Some(native.into()),
+                vec![],
+                Arc::new(|_| {}),
+                &store,
+                chosen,
+                None,
+                OpenPurpose::Conversation,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                SessionOpenIntent::WorkspaceWrite,
+            )
+            .await;
+        assert_eq!(result.err().as_deref(), Some(error), "{native}");
+        assert!(manager.lock().unwrap().is_empty());
+    }
+}

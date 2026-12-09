@@ -73,6 +73,10 @@ export function reportedArtifactFiles(
       paths.set(report.path, origins);
     }
   }
+  const scope =
+    scopeId === null || paths.size === 0
+      ? null
+      : (thread.items.find((item) => item.id === scopeId) ?? null);
   return Object.freeze(
     [...paths].map(([path, origins]) => {
       const entry = Object.freeze({
@@ -85,10 +89,7 @@ export function reportedArtifactFiles(
         threadKey: thread.key,
         cwd: thread.cwd,
         scopeId,
-        scope:
-          scopeId === null
-            ? null
-            : (thread.items.find((item) => item.id === scopeId) ?? null),
+        scope,
         origins,
       });
       return entry;

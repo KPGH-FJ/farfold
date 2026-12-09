@@ -62,6 +62,15 @@ export interface AuthActivitySnapshot {
   /** The user chose to end this terminal and check, retained across close retries. */
   finishRequested: boolean;
 }
+export function isProtocolLogin(job: AuthActivitySnapshot | null) {
+  return (
+    job?.operation.kind === "authentication" &&
+    (job.operation.intent ?? "login") === "login" &&
+    !job.terminal &&
+    !job.terminalOutcome
+  );
+}
+
 export const authActive = (value: AuthActivitySnapshot | null) =>
   !!value && !["completed", "cancelled", "failed"].includes(value.phase);
 
@@ -347,9 +356,13 @@ export class AuthActivity {
       this.update({ phase: "completed", checked: false, error });
     }
   }
-  async cancel(verify = false) {
-    if (!authActive(this.value) || this.value?.phase === "checking") return;
-    const id = this.value?.attemptId;
+  async cancel(verify = false, id = this.value?.attemptId) {
+    if (
+      !authActive(this.value) ||
+      this.value?.attemptId !== id ||
+      this.value?.phase === "checking"
+    )
+      return;
     this.startCancelled = true;
     this.finishIntent ||= verify;
     this.update({
@@ -388,9 +401,14 @@ export class AuthActivity {
     if (authActive(this.value)) return;
     await this.check(reconnect);
   }
-  async endConnection() {
-    if (!authActive(this.value) || !this.endOperation) return;
-    const id = this.value?.attemptId;
+  async endConnection(id = this.value?.attemptId) {
+    if (
+      !this.endOperation ||
+      !authActive(this.value) ||
+      this.value?.attemptId !== id ||
+      this.value?.phase === "checking"
+    )
+      return;
     this.startCancelled = true;
     this.update({ phase: "cancelling", error: null });
     try {

@@ -8,7 +8,11 @@ import type { ThreadState, ThreadsSnapshot } from "./sessions";
  * re-exported from `./sessions`, so existing imports keep working.
  */
 export function useThreadsSnapshot(): ThreadsSnapshot {
-  return useSyncExternalStore(threads.subscribe, threads.getSnapshot);
+  return useSyncExternalStore(
+    threads.subscribe,
+    threads.getSnapshot,
+    threads.getSnapshot,
+  );
 }
 
 export function useThread(key: string | null | undefined): ThreadState | null {
