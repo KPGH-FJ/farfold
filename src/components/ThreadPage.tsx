@@ -365,7 +365,7 @@ export function ThreadPage({
         <ConversationFind
           key={viewKey}
           host={host}
-          revision={snapshot.version}
+          revision={threads.threadVersion(viewKey)}
           onClose={() => {
             setFinding(false);
             findTrigger.current?.focus();

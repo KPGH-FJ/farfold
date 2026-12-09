@@ -1,7 +1,19 @@
 import { expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { requestUpdateInstall, UpdateDialogContent } from "./UpdateDialog";
-import type { ManagedUpdateSnapshot } from "../runtime/managed-update";
+import {
+  managedUpdateInstall,
+  managedUpdateSnapshot,
+  type ManagedUpdateSnapshot,
+} from "../runtime/managed-update";
+import { authenticationActivity } from "../runtime/authentication";
+import { draftPersistence } from "../runtime/drafts";
+import { threads } from "../runtime/sessions";
+vi.mock("../runtime/managed-update", async (original) => ({
+  ...(await original<typeof import("../runtime/managed-update")>()),
+  managedUpdateInstall: vi.fn(),
+  managedUpdateSnapshot: vi.fn(),
+}));
 import { uiError } from "../runtime/ui_error";
 import { STRINGS } from "../runtime/strings";
 import { Children, isValidElement, type ReactNode } from "react";
@@ -67,7 +79,7 @@ function ports() {
   const calls: string[] = [];
   return {
     calls,
-    hasActiveWork: vi.fn(() => true),
+    workBlocker: vi.fn((): string | null => STRINGS.update.workBlocked),
     lockInteraction: vi.fn((locked: boolean) => {
       calls.push(`lock:${locked}`);
     }),
@@ -88,7 +100,7 @@ it("retries the same installed candidate despite stale busy work, preserving loc
   const p = ports();
   const result = await requestUpdateInstall(restart, p);
   expect(result.error).toBeNull();
-  expect(p.hasActiveWork).not.toHaveBeenCalled();
+  expect(p.workBlocker).not.toHaveBeenCalled();
   expect(p.calls).toEqual(["lock:true", "pause", "flush", "request"]);
   expect(p.install).toHaveBeenCalledExactlyOnceWith(candidate.candidateToken);
   expect(result.snapshot).toMatchObject({
@@ -108,6 +120,107 @@ it("still rejects first installation when actual work is active", async () => {
   expect(result.error).toBe(STRINGS.update.workBlocked);
   expect(p.flush).not.toHaveBeenCalled();
   expect(p.install).not.toHaveBeenCalled();
+});
+
+it.each(["before", "during"] as const)(
+  "protects an account action absent from the catalog that starts %s draft saving",
+  async (when) => {
+    const fresh = { ...restart, restartPending: false };
+    vi.mocked(managedUpdateInstall).mockClear();
+    vi.mocked(managedUpdateSnapshot).mockResolvedValue(fresh);
+    const lock = vi
+      .spyOn(draftPersistence, "lockInteraction")
+      .mockImplementation(() => {});
+    vi.spyOn(threads, "pauseQueuesForExit").mockImplementation(() => {});
+    let save!: () => void;
+    const flush = vi.spyOn(draftPersistence, "flush").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          save = resolve;
+        }),
+    );
+    const activity = authenticationActivity("unlisted-update-fixture");
+    let finish!: () => void;
+    const start = () => {
+      activity.begin(
+        { agentId: "unlisted-update-fixture", cwd: "/fixture" },
+        {
+          kind: "authentication",
+          methodId: "fixture",
+          title: "Fixture",
+          completion: "exit_code",
+        },
+        "owned-login",
+      );
+      return activity.protocol({
+        run: () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+        cancel: async () => {},
+        reconnect: async () => {},
+      });
+    };
+    let login: Promise<void> | undefined;
+    try {
+      if (when === "before") login = start();
+      const install = requestUpdateInstall(fresh);
+      if (when === "during") login = start();
+      save?.();
+      const result = await install;
+      expect(result.error).toBe(I.accounts);
+      expect(result.snapshot?.candidate).toEqual(candidate);
+      expect(managedUpdateInstall).not.toHaveBeenCalled();
+      if (when === "before") {
+        expect(flush).not.toHaveBeenCalled();
+        expect(lock).not.toHaveBeenCalled();
+      } else {
+        expect(lock).toHaveBeenLastCalledWith(false);
+      }
+    } finally {
+      finish?.();
+      await login;
+      vi.restoreAllMocks();
+    }
+  },
+);
+
+it("keeps a newly uncertain conversation away from the first install after saving", async () => {
+  const fresh = { ...restart, restartPending: false };
+  const p = ports();
+  const thread = freshThreadState("original", "fixture", "/owned", "original");
+  p.workBlocker.mockImplementation(() =>
+    updateConversationBlocker(thread) ? STRINGS.update.workBlocked : null,
+  );
+  p.readSnapshot.mockResolvedValue(fresh);
+  let saved!: () => void;
+  p.flush.mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        saved = resolve;
+      }),
+  );
+  const request = requestUpdateInstall(fresh, p);
+  thread.connectionOutcomeUnknown = true;
+  saved();
+  const result = await request;
+  expect(result.error).toBe(STRINGS.update.workBlocked);
+  expect(p.install).not.toHaveBeenCalled();
+  expect(p.lockInteraction).toHaveBeenLastCalledWith(false);
+  expect(result.snapshot?.candidate).toEqual(fresh.candidate);
+});
+
+it("admits first installation once work is clear before and after saving", async () => {
+  const p = ports();
+  p.workBlocker.mockReturnValue(null);
+  const result = await requestUpdateInstall(
+    { ...restart, restartPending: false },
+    p,
+  );
+  expect(result.error).toBeNull();
+  expect(p.workBlocker).toHaveBeenCalledTimes(2);
+  expect(p.calls).toEqual(["lock:true", "pause", "flush", "request"]);
+  expect(p.install).toHaveBeenCalledExactlyOnceWith(candidate.candidateToken);
 });
 
 it("does not request restart before the latest draft save completes", async () => {
@@ -263,8 +376,8 @@ it("blocks a stopped reply with a still-active official tool, using the same pre
   thread.running = false;
   thread.activeToolCallIds = ["pending-tool"];
   const p = ports();
-  p.hasActiveWork.mockImplementation(() =>
-    Boolean(updateConversationBlocker(thread)),
+  p.workBlocker.mockImplementation(() =>
+    updateConversationBlocker(thread) ? STRINGS.update.workBlocked : null,
   );
   p.readSnapshot.mockResolvedValue({ ...restart, restartPending: false });
   expect(updateConversationBlocker(thread)).toBe(I.tools);

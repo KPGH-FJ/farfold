@@ -3,6 +3,9 @@ import {
   showHistoricalOutcomeNotice,
 } from "../runtime/session_recovery";
 import { threads, type ThreadState } from "../runtime/sessions";
+import { useSyncExternalStore } from "react";
+import { composerDrafts, hasUnconfirmedLegacyWork } from "../runtime/drafts";
+import { REDESIGN } from "../runtime/redesign_strings";
 import { STRINGS } from "../runtime/strings";
 
 export function ThreadHistoryNotice({
@@ -14,8 +17,18 @@ export function ThreadHistoryNotice({
   reading: boolean;
   onRetry: () => void;
 }) {
+  const blockedByLegacyWork = useSyncExternalStore(
+    composerDrafts.subscribe,
+    () => hasUnconfirmedLegacyWork(thread.key),
+    () => hasUnconfirmedLegacyWork(thread.key),
+  );
   return (
     <>
+      {blockedByLegacyWork && (
+        <div className="banner" role="status">
+          {REDESIGN.legacyUnsentBlocked}
+        </div>
+      )}
       {showHistoricalOutcomeNotice(thread) && (
         <div className="banner" role="status">
           <span>{STRINGS.thread.historicalOutcomeUnknown}</span>
