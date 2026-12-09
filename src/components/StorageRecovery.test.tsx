@@ -198,6 +198,20 @@ it("shows a failed export without a success receipt and permits explicit retry",
   await tick();
   expect(text(panel())).toContain(S.snapshotSaved);
 });
+it("reports a busy recovery copy before writing any partial files", async () => {
+  h.open.mockResolvedValue("/chosen");
+  h.invoke.mockRejectedValue({
+    issue: { kind: "busy" },
+    partialPath: null,
+  });
+  click(panel(), S.export);
+  await tick();
+  const rendered = text(panel());
+  expect(rendered).toContain(S.issues.busy);
+  expect(rendered).not.toContain(S.partialSaved);
+  expect(rendered).not.toContain(S.snapshotSaved);
+});
+
 it("blocks repeated actions while an export receipt is pending", async () => {
   h.open.mockResolvedValue("/chosen");
   let complete!: (value: unknown) => void;
