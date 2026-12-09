@@ -160,15 +160,23 @@ export function verifyPackagedIdentity(
       encoding: "utf8",
     },
   );
-  const executableMinimumSystemVersion = build.match(
-    /^[ \t]*minos[ \t]+([\d.]+)[ \t]*$/m,
-  )?.[1];
-  assert.ok(
-    /^[ \t]*platform[ \t]+MACOS[ \t]*$/m.test(build) &&
-      executableMinimumSystemVersion,
-    "The packaged executable has no macOS deployment version.",
+  const macOSBuilds = [
+    ...build.matchAll(
+      /^[ \t]*platform[ \t]+MACOS[ \t]*\r?\n[ \t]*minos[ \t]+([\d.]+)[ \t]*$/gm,
+    ),
+  ];
+  assert.equal(
+    macOSBuilds.length,
+    1,
+    "The packaged executable must have exactly one macOS deployment version.",
   );
+  const executableMinimumSystemVersion = macOSBuilds[0][1];
   const declared = macOSVersionParts(minimumSystemVersion);
+  assert.deepEqual(
+    declared,
+    macOSVersionParts(versions.minimum),
+    "The package minimum macOS version differs from the source configuration.",
+  );
   const linked = macOSVersionParts(executableMinimumSystemVersion);
   const difference = declared
     .map((part, index) => part - linked[index])
@@ -209,9 +217,20 @@ async function main([output, ...extra]) {
   assert.ok(!existsSync(report), "Build report already exists.");
   const source = sourceIdentity();
   const config = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
+  const platformConfigPath = "src-tauri/tauri.macos.conf.json";
+  const platformConfig = existsSync(platformConfigPath)
+    ? JSON.parse(readFileSync(platformConfigPath, "utf8"))
+    : {};
+  const macOSConfig = {
+    ...config.bundle?.macOS,
+    ...platformConfig.bundle?.macOS,
+  };
   const versions = {
     marketing: config.version,
     build: config.bundle?.macOS?.bundleVersion ?? config.version,
+    minimum: Object.hasOwn(macOSConfig, "minimumSystemVersion")
+      ? macOSConfig.minimumSystemVersion
+      : "10.13",
   };
   const manifest = readFileSync("src-tauri/resources/release-manifest.json");
   assert.equal(

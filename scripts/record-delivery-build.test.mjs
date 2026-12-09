@@ -59,8 +59,14 @@ describe.skipIf(process.platform !== "darwin")(
     let executable;
     let resource;
 
-    const verify = () =>
-      verifyPackagedIdentity(bundle, executable, versions, manifest, checkout);
+    const verify = (minimum = "11.0", binary = executable) =>
+      verifyPackagedIdentity(
+        bundle,
+        binary,
+        { ...versions, minimum },
+        manifest,
+        checkout,
+      );
     function changeDeclaration(dir, fields) {
       const path = join(dir, "package.json");
       const data = JSON.parse(readFileSync(path, "utf8"));
@@ -140,7 +146,7 @@ describe.skipIf(process.platform !== "darwin")(
       [{ minimum: "10.13" }, /declares macOS 10\.13 but.*requires 11\.0/],
     ])("rejects a conflicting Info.plist value %j", (change, message) => {
       writeInfo(change);
-      expect(() => verify()).toThrow(message);
+      expect(() => verify(change.minimum)).toThrow(message);
     });
 
     it.each([
@@ -232,10 +238,59 @@ describe.skipIf(process.platform !== "darwin")(
     it("accepts a deliberately higher declared system minimum", () => {
       writeInfo({ minimum: "11.1" });
       writeFileSync(resource, manifest);
-      expect(verify()).toMatchObject({
+      expect(verify("11.1")).toMatchObject({
         minimumSystemVersion: "11.1",
         executableMinimumSystemVersion: "11.0",
       });
+    });
+
+    it("rejects a higher package minimum that the source does not declare", () => {
+      writeInfo({ minimum: "19.0" });
+      writeFileSync(resource, manifest);
+      expect(() => verify()).toThrow(
+        /package minimum macOS version differs from the source configuration/,
+      );
+    });
+
+    it("uses the macOS minimum from the macOS load command", () => {
+      writeInfo();
+      writeFileSync(resource, manifest);
+      const input = join(bundle, "single-platform-probe");
+      const output = join(bundle, "multi-platform-probe");
+      execFileSync(
+        "/usr/bin/xcrun",
+        [
+          "clang",
+          "-arch",
+          "arm64",
+          "-mmacosx-version-min=11.0",
+          "-Wl,-headerpad,512",
+          "-x",
+          "c",
+          "-",
+          "-o",
+          input,
+        ],
+        { input: "int main(void) { return 0; }" },
+      );
+      execFileSync("/usr/bin/xcrun", [
+        "vtool",
+        "-set-build-version",
+        "maccatalyst",
+        "11.0",
+        "15.0",
+        "-set-build-version",
+        "macos",
+        "14.0",
+        "15.0",
+        "-replace",
+        "-output",
+        output,
+        input,
+      ]);
+      expect(() => verify("11.0", output)).toThrow(
+        /declares macOS 11\.0 but the executable requires 14\.0/,
+      );
     });
 
     it("rejects changed manifest bytes even though the version still agrees", () => {
@@ -281,8 +336,14 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
         join(checkout, "src-tauri", "tauri.conf.json"),
         JSON.stringify({
           version: "0.1.7",
-          bundle: { macOS: { bundleVersion: "42" } },
+          bundle: {
+            macOS: { bundleVersion: "42", minimumSystemVersion: "10.13" },
+          },
         }),
+      );
+      writeFileSync(
+        join(checkout, "src-tauri", "tauri.macos.conf.json"),
+        JSON.stringify({ bundle: { macOS: { minimumSystemVersion: "11.1" } } }),
       );
       writeFileSync(
         join(bundle, "Contents", "Info.plist"),
@@ -292,7 +353,7 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
 <key>CFBundleExecutable</key><string>farfold</string>
 <key>CFBundleShortVersionString</key><string>0.1.7</string>
 <key>CFBundleVersion</key><string>42</string>
-<key>LSMinimumSystemVersion</key><string>11.0</string>
+<key>LSMinimumSystemVersion</key><string>11.1</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>`,
       );
@@ -367,7 +428,7 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
         sourceCommit: runGit("rev-parse", "HEAD"),
         sourceTree: runGit("rev-parse", "HEAD^{tree}"),
         bundleVersion: "0.1.7",
-        minimumSystemVersion: "11.0",
+        minimumSystemVersion: "11.1",
         executableMinimumSystemVersion: "11.0",
         qoderHistorySdkVersion: "1.0.61",
         qoderHistoryEntrySha256: createHash("sha256")
