@@ -5,6 +5,12 @@ use serde_json::{Value, json};
 const PI: &str = "registry:pi-acp";
 const PACKAGE: &str = "@earendil-works/pi-coding-agent";
 const IMPORT: &str = "./dist/index.js";
+// The managed SDK import diagnostic is currently offered only on macOS.
+const OFFERED_IMPORT: Option<&str> = if cfg!(target_os = "macos") {
+    Some(IMPORT)
+} else {
+    None
+};
 
 struct Fixture {
     data: tempfile::TempDir,
@@ -95,7 +101,7 @@ fn reports_public_import_for_the_exact_official_candidate_with_selection_unchang
     let fixture = Fixture::new();
     let before = fixture.store.get_setting(KEY).unwrap();
     assert!(!selected(&fixture.item, Some(&fixture.row)));
-    assert_eq!(fixture.import(&fixture.item).as_deref(), Some(IMPORT));
+    assert_eq!(fixture.import(&fixture.item).as_deref(), OFFERED_IMPORT);
     assert_eq!(fixture.store.get_setting(KEY).unwrap(), before);
     assert_eq!(
         fixture.store.get_agent(PI).unwrap(),
@@ -143,7 +149,7 @@ fn refresh_withholds_changed_or_unowned_exports_and_does_not_fall_back_to_main()
     fixture.write_manifest(&manifest);
     assert_eq!(fixture.import(&fixture.item), None);
     fixture.write_manifest(&fixture.manifest);
-    assert_eq!(fixture.import(&fixture.item).as_deref(), Some(IMPORT));
+    assert_eq!(fixture.import(&fixture.item).as_deref(), OFFERED_IMPORT);
     std::fs::write(&fixture.item.path, "modified launcher").unwrap();
     assert_eq!(fixture.import(&fixture.item), None);
 }

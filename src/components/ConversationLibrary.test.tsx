@@ -10,6 +10,7 @@ import { STRINGS } from "../runtime/strings";
 import { ConversationLibrary } from "./ConversationLibrary";
 import { Sidebar } from "./Sidebar";
 import {
+  applyPermissionRequest,
   applyTurnEnd,
   applyUpdate,
   freshThreadState,
@@ -35,7 +36,11 @@ vi.mock("../runtime/collections", async (importOriginal) => ({
 vi.mock("../runtime/sessions", async () => ({
   ...(await import("../runtime/sidebar")),
   threads: { archiveBlockReason: () => null },
-  useThreadsSnapshot: () => ({ index: rows, threads: liveThreads }),
+  useThreadsSnapshot: () => ({
+    index: rows.map((row) => ({ ...row, id: row.key })),
+    indexReady: true,
+    threads: liveThreads,
+  }),
 }));
 
 const agent: AgentCardModel = {
@@ -632,4 +637,72 @@ it("explains how to collect favorites in the empty state", () => {
   const html = renderLibrary({ kind: "favorites" });
   expect(html).toContain("还没有收藏对话");
   expect(html).toContain("点击对话右侧的星标收藏");
+});
+
+it("offers an unindexed live draft only in attention, without history or organization actions", () => {
+  rows = [];
+  const state = freshThreadState(
+    "waiting-original",
+    agent.id,
+    "/original-work",
+    "native-original",
+  );
+  state.connectionId = "original-connection";
+  applyPermissionRequest(state, {
+    requestId: "one-decision",
+    toolCall: {
+      toolCallId: "tool",
+      title: "Original request",
+      kind: "execute",
+    },
+    options: [{ optionId: "one", name: "Allow", kind: "allow_once" }],
+  });
+  liveThreads.set(state.key, state);
+  expect(renderSidebar()).toMatch(/1 等你回应/);
+  const pending = renderLibrary({ kind: "attention" });
+  expect(pending).toContain(LIBRARY.reviewDraftApproval);
+  expect(pending).toContain("/original-work");
+  expect(pending).toContain("Original request");
+  const detail = pending.match(
+    /<details class="library-live-approval".*?<\/details>/s,
+  )?.[0];
+  expect(detail).toBeDefined();
+  expect(detail).not.toContain("<kbd");
+  expect(pending).toMatch(/class="btn btn-text library-organize" disabled=""/);
+  expect(detail).not.toMatch(
+    /library-row-menu|type="checkbox"|aria-haspopup="menu"/,
+  );
+  expect(renderLibrary({ kind: "all" })).not.toContain(
+    LIBRARY.reviewDraftApproval,
+  );
+  expect(
+    renderLibrary({
+      kind: "selection",
+      state: "archived",
+      agent: "",
+      group: "",
+      favorites: false,
+      query: "",
+    }),
+  ).not.toContain(LIBRARY.reviewDraftApproval);
+  expect(
+    renderLibrary({
+      kind: "selection",
+      state: "need",
+      agent: "",
+      group: "",
+      favorites: false,
+      query: "original-work",
+    }),
+  ).not.toContain(LIBRARY.reviewDraftApproval);
+  expect(renderSidebar()).not.toContain("/original-work");
+  rows = [row(state.key, "need")];
+  expect(renderLibrary({ kind: "attention" })).not.toContain(
+    LIBRARY.reviewDraftApproval,
+  );
+  rows = [];
+  state.connectionLost = true;
+  expect(renderLibrary({ kind: "attention" })).not.toContain(
+    LIBRARY.reviewDraftApproval,
+  );
 });

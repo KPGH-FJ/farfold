@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { inputZipFixture } from "./xlsx_input_fixture.test-support";
 import { parseWorkbookInput } from "./xlsx_input_parse";
+import { checkedXlsxInputResult } from "./xlsx_input_validation";
 import {
-  checkedXlsxInputResult,
   checkedXlsxInputScope,
   checkedXlsxInputWarnings,
-} from "./xlsx_input_validation";
+} from "./xlsx_input_metadata";
 import type { XlsxInputResult } from "./xlsx_input_types";
 describe("XLSX complete-input closed Worker results and preserved source scope", () => {
   const capture = inputZipFixture("01-values-scope"),
