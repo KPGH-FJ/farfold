@@ -138,7 +138,8 @@ export function WorkspacePopover({
         setOpen(false);
     };
     const key = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229)
+        return;
       if (event.key === "Escape") {
         event.preventDefault();
         setOpen(false);
