@@ -51,6 +51,11 @@
   padding: 2px 7px;
   cursor: pointer;
 }
+.code-copy-feedback {
+  display: block;
+  padding: 0 14px 8px;
+  color: var(--ink-2);
+}
 .thinking-block {
   font-size: 12.5px;
   color: var(--ink-3);

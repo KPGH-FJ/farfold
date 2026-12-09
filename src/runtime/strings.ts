@@ -27,6 +27,8 @@ export const STRINGS = {
       "资料副本已保存。无法读取的内容也会保留，这一步不会修复资料。",
     filesSaved: "原文件副本已保存，尚未验证是否可以恢复。",
     exportFailed: "恢复副本尚未保存，请检查保存位置和可用空间后重试。",
+    exportUnconfirmed:
+      "尚未确认恢复副本是否保存。请检查所选位置，再决定是否重新保存。",
     revealFailed: "无法打开资料位置，请检查目录是否可访问。",
     partialSaved: "未完成的副本保留在下列位置，尚不能作为完整恢复副本使用。",
     exportFull: "副本保存位置的空间不足，请换一个位置或腾出空间后重试。",
@@ -36,6 +38,7 @@ export const STRINGS = {
       readOnly: "资料位置处于只读状态，请恢复写入权限后重试。",
       full: "存储空间不足，请在资料所在磁盘腾出空间后重试。",
       corrupt: "资料文件无法读取，可能已损坏。请先保存恢复副本。",
+      unsupported: "这份资料与当前版本不兼容。请先保存恢复副本。",
       permission: "没有访问资料位置的权限，请检查目录权限后重试。",
       missing: "之前的资料文件不在原位置。请找回原文件后重试。",
       busy: "资料正在被其他操作使用，请等待操作结束后重试。",
@@ -745,6 +748,7 @@ export const STRINGS = {
     },
     errors: {
       connectFailed: "连接失败",
+      refreshFailed: "未能刷新 Agent 列表，请重试",
       installFailed: "安装失败",
       scanFailed: "扫描失败",
       keptInstallations: (items: string[] | string) =>

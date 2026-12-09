@@ -7,7 +7,6 @@ import { worktrees } from "../runtime/worktrees";
 import { ARCHIVED_WORK_LOCATION as S } from "../runtime/archived_work_location_strings";
 import { WORKTREE_STRINGS as W } from "../runtime/worktree_strings";
 import { ArchivedWorkLocationNotice } from "./ArchivedWorkLocationNotice";
-import type { ComposerDraft } from "../runtime/drafts";
 import { ErrorNotice } from "./ErrorNotice";
 
 export class DraftArchiveBlockedError extends Error {}
@@ -108,18 +107,4 @@ export function useDraftArchiveGuard(
         </ErrorNotice>
       ),
   };
-}
-
-/** The folderless-send arm is valid only while this original content is unchanged. */
-export function folderSendSignature(draft: ComposerDraft) {
-  return JSON.stringify([
-    draft.text,
-    draft.attachments.map((item) => [
-      item.kind,
-      item.name,
-      item.uri ?? "",
-      item.deliveryMode ?? "",
-      item.data?.length ?? 0,
-    ]),
-  ]);
 }
