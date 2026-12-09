@@ -1,3 +1,4 @@
+import { ThreadApproval } from "./ThreadApproval";
 import { DecisionLine } from "./PermissionDecisionLine";
 import { permissionDecision } from "../runtime/permission_options";
 import { audioCapability } from "../runtime/audio_input";
@@ -120,7 +121,6 @@ import { THREAD_VIEW_STRINGS as T } from "../runtime/thread_view_strings";
 import { ElicitationCard } from "./ElicitationCard";
 import { MessageAttachments, MessageContent } from "./MessageContent";
 import {
-  ApprovalCard,
   MessageCopyButton,
   PlanBlock,
   RawBlock,
@@ -273,62 +273,71 @@ export function ThreadView({
       threads.openArtifactPane(thread.key, roundId);
     });
   };
-  const openFile = (path: string, opener: HTMLElement) => {
-    if (!ownsContent()) return;
-    const taskKey = thread.key;
-    const request = attachmentSearchRequest;
-    const matchesSearch = () =>
-      !!request &&
-      searchRequest.current === request &&
-      request.source.threadKey === thread.key &&
-      request.source.path === path &&
-      opener.closest<HTMLElement>("[data-loaded-message]")?.dataset
-        .loadedMessage === request.source.itemId &&
-      opener.closest<HTMLElement>("[data-loaded-attachment]")?.dataset
-        .loadedAttachment === String(request.source.attachmentIndex) &&
-      attachmentSearchSourceCurrent(
-        request.source,
-        threads.getSnapshot().threads,
-        undefined,
-        threads.getSnapshot().index,
-      );
-    const pdfPreview = matchesSearch() ? request?.pdfPreview : undefined;
-    browserSurfaceGuard.runLatest(() => {
-      if (
-        !ownsContent() ||
-        !mounted.current ||
-        !activeRef.current ||
-        recoveryKey.current !== taskKey
-      )
-        return;
-      artifactReturnFocus.current = opener;
-      onContentModeChange?.("files");
+  const openFile = useMemo(
+    () => (path: string, opener: HTMLElement) => {
       if (!ownsContent()) return;
-      setFileRequest({
-        taskKey,
-        cwd: thread.cwd,
-        path,
-        selection: ++fileRequestId.current,
-        pdfSearchTarget:
-          pdfPreview && matchesSearch()
-            ? {
-                ...pdfPreview,
-                // Hand off to this explicit content owner, not the retired search UI.
-                current: () =>
-                  ownsContent() &&
-                  searchRequest.current === request &&
-                  attachmentSearchSourceCurrent(
-                    request!.source,
-                    threads.getSnapshot().threads,
-                    undefined,
-                    threads.getSnapshot().index,
-                  ),
-              }
-            : undefined,
+      const taskKey = thread.key;
+      const request = attachmentSearchRequest;
+      const matchesSearch = () =>
+        !!request &&
+        searchRequest.current === request &&
+        request.source.threadKey === thread.key &&
+        request.source.path === path &&
+        opener.closest<HTMLElement>("[data-loaded-message]")?.dataset
+          .loadedMessage === request.source.itemId &&
+        opener.closest<HTMLElement>("[data-loaded-attachment]")?.dataset
+          .loadedAttachment === String(request.source.attachmentIndex) &&
+        attachmentSearchSourceCurrent(
+          request.source,
+          threads.getSnapshot().threads,
+          undefined,
+          threads.getSnapshot().index,
+        );
+      const pdfPreview = matchesSearch() ? request?.pdfPreview : undefined;
+      browserSurfaceGuard.runLatest(() => {
+        if (
+          !ownsContent() ||
+          !mounted.current ||
+          !activeRef.current ||
+          recoveryKey.current !== taskKey
+        )
+          return;
+        artifactReturnFocus.current = opener;
+        onContentModeChange?.("files");
+        if (!ownsContent()) return;
+        setFileRequest({
+          taskKey,
+          cwd: thread.cwd,
+          path,
+          selection: ++fileRequestId.current,
+          pdfSearchTarget:
+            pdfPreview && matchesSearch()
+              ? {
+                  ...pdfPreview,
+                  // Hand off to this explicit content owner, not the retired search UI.
+                  current: () =>
+                    ownsContent() &&
+                    searchRequest.current === request &&
+                    attachmentSearchSourceCurrent(
+                      request!.source,
+                      threads.getSnapshot().threads,
+                      undefined,
+                      threads.getSnapshot().index,
+                    ),
+                }
+              : undefined,
+        });
+        threads.openArtifactPane(taskKey);
       });
-      threads.openArtifactPane(taskKey);
-    });
-  };
+    },
+    [
+      ownsContent,
+      thread,
+      attachmentSearchRequest,
+      artifactReturnFocus,
+      onContentModeChange,
+    ],
+  );
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const requestsRef = useRef<HTMLDivElement | null>(null);
   const viewRequests = () => {
@@ -1096,52 +1105,19 @@ export function ThreadView({
                   onFocus={() => setFocusedPermission(permission.requestId)}
                   onClick={() => setFocusedPermission(permission.requestId)}
                 >
-                  {permission.error && (
-                    <div role="alert" className="auth-note">
-                      {permission.error}
-                    </div>
-                  )}
-                  {permission.decision ? (
-                    <DecisionLine
-                      decision={permission.decision}
-                      submitting={
-                        permission.status === "submitting" ||
-                        (permission.status === "pending" &&
-                          !permission.decision.undoable)
-                      }
-                      onUndo={() =>
-                        threads.undoPermissionDecision(
-                          thread.key,
-                          permission.requestId,
-                        )
-                      }
-                    />
-                  ) : (
-                    <ApprovalCard
-                      disabled={thread.stopping || thread.stopUnconfirmed}
-                      statusLabel={
-                        thread.stopping
-                          ? R.stopWaiting
-                          : thread.stopUnconfirmed
-                            ? R.stopUnknown
-                            : undefined
-                      }
-                      title={permission.title}
-                      kind={permission.kind}
-                      locations={permission.locations}
-                      rawInput={permission.toolCallSnapshot?.rawInput}
-                      reportedToolInput={permission.reportedToolInput}
-                      terminalCommand={permission.terminalCommand}
-                      options={
-                        permission.status === "pending"
-                          ? permission.options
-                          : []
-                      }
-                      onPick={(option) =>
-                        decidePermissionOption(permission.requestId, option)
-                      }
-                    />
-                  )}
+                  <ThreadApproval
+                    thread={thread}
+                    permission={permission}
+                    onPick={(option) =>
+                      decidePermissionOption(permission.requestId, option)
+                    }
+                    onUndo={() =>
+                      threads.undoPermissionDecision(
+                        thread.key,
+                        permission.requestId,
+                      )
+                    }
+                  />
                 </div>
               ))}
               {thread.pendingElicitations.map((request) => (

@@ -1,4 +1,5 @@
 import { renderPdfPixels } from "../runtime/pdf_render_core";
+import parserUrl from "./pdf_parser.worker?worker&url";
 let failed = false,
   started = false;
 const failure = (code = "incomplete") => {
@@ -19,9 +20,9 @@ globalThis.onmessage = async (event: MessageEvent) => {
       throw new Error("unsupported");
     const { data, pageNumber, displayWidth, restorePage } = event.data;
     if (!(data instanceof Uint8Array)) throw new Error("invalid");
-    parser = new Worker(new URL("./pdf_preview.worker.ts", import.meta.url), {
-      type: "module",
-    });
+    const url = new URL(parserUrl, import.meta.url);
+    url.searchParams.set("pdfPreview", "1");
+    parser = new Worker(url, { type: "module" });
     parser.addEventListener("error", () => failure());
     parser.addEventListener("messageerror", () => failure());
     parser.addEventListener("message", (message) => {

@@ -7,6 +7,7 @@ import {
   type PtyChunk,
 } from "../runtime/agents";
 import { STRINGS } from "../runtime/strings";
+import { AUTH_ACTIVITY_STRINGS } from "../runtime/auth_strings";
 import { uiError } from "../runtime/ui_error";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import type { ProgramInventory } from "./ProgramManager";
@@ -56,6 +57,7 @@ export function AgentRemoveDialog({
     connectionId: string;
   } | null>(null);
   const [working, setWorking] = useState(false);
+  const [waitingForSignOut, setWaitingForSignOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canChooseSignOut = !!(canLogout && cwd && logoutConnectionId);
   const signOutChanged =
@@ -73,18 +75,26 @@ export function AgentRemoveDialog({
       if (signOut) {
         // The live connection is still needed for the exit request, so the
         // account step always runs before access removal ends connections.
-        let unknown = false;
         const onOutput = new Channel<PtyChunk>();
         onOutput.onmessage = (chunk) => {
-          if (chunk.authStatus === "unknown") unknown = true;
+          if (chunk.authStatus === "unknown") setWaitingForSignOut(true);
         };
-        await agentLogout(card.id, {
-          cwd: signOut.cwd,
-          expectedConnectionId: signOut.connectionId,
-          attemptId: crypto.randomUUID(),
-          onOutput,
-        });
-        if (unknown) throw new Error(STRINGS.access.removeSignOutUnknown);
+        try {
+          await agentLogout(card.id, {
+            cwd: signOut.cwd,
+            expectedConnectionId: signOut.connectionId,
+            attemptId: crypto.randomUUID(),
+            onOutput,
+          });
+          // A confirmed exit remains done even if the subsequent removal fails.
+          setSignOut(null);
+        } catch (reason) {
+          setError(uiError(reason, STRINGS.access.removeSignOutUnknown));
+          return;
+        } finally {
+          onOutput.onmessage = () => {};
+          setWaitingForSignOut(false);
+        }
       }
       const outcome = await agents.remove(card.id, {
         uninstall: [...uninstall],
@@ -167,6 +177,11 @@ export function AgentRemoveDialog({
           </p>
         )}
         {blocked && <p className="auth-note">{STRINGS.access.removeBusy}</p>}
+        {waitingForSignOut && (
+          <p role="status" className="auth-note">
+            {AUTH_ACTIVITY_STRINGS.logoutWaiting}
+          </p>
+        )}
         {error && (
           <p role="alert" className="workspace-error">
             {error}
