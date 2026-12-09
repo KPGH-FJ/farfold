@@ -3,7 +3,7 @@ use super::*;
 use crate::acp_client::{
     manager::ManagedConnection,
     model_guard::ConfigStore,
-    service_connection::{PreparedService, ServiceContext, ServiceRecord},
+    service_connection::{PreparedService, ServiceRecord},
 };
 
 // A credential is read once at process startup. Removing the shared synthetic
@@ -97,7 +97,7 @@ fn assert_reaped(connection: &ManagedConnection) {
 #[tokio::test(flavor = "multi_thread")]
 async fn review_regression_logout_reaps_idle_account_copies_and_preserves_api_and_history() {
     let f = fixture();
-    crate::platform_tests::python_peer(&f.cwd, "vibe-acp", MEMORY_PEER);
+    crate::platform_tests::python_peer(&f.cwd, "vibe-acp", &peer_with_fixture_model(MEMORY_PEER));
     ready(&f).await;
     let (original, original_events) = open_account_copy(&f, &f.row).await;
     let original_owner = f
@@ -117,15 +117,8 @@ async fn review_regression_logout_reaps_idle_account_copies_and_preserves_api_an
         .unwrap();
 
     // This same program also has an explicitly selected independent API source.
-    let context = ServiceContext {
-        identity: crate::credentials::ServiceIdentity {
-            id: "independent-api".into(),
-            fingerprint: "synthetic-service".into(),
-            model: "fixture".into(),
-        },
-        revision: "synthetic-api-revision".into(),
-        model_id: "fixture".into(),
-    };
+    let context = save_fixture_api(&f.store, "independent-api", "fixture-reference");
+    let service_record = ServiceRecord::configured(context.identity.clone());
     f.manager
         .connect_launch(
             &f.row,
@@ -161,10 +154,8 @@ async fn review_regression_logout_reaps_idle_account_copies_and_preserves_api_an
             store: f.store.clone(),
             agent_id: f.row.id.clone(),
             cwd: f.cwd.to_string_lossy().into(),
-            // Synthetic launch ownership is enough for this lifecycle check;
-            // no credential or configured service is created in the store.
-            service_record: Some(ServiceRecord::Existing),
-            expected_model: None,
+            service_record: Some(service_record),
+            expected_model: Some(FIXTURE_API_MODEL.into()),
             verified_permission_option: false,
         }),
         config_options: vec![],
