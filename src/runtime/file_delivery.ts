@@ -1,3 +1,4 @@
+import { EXPORT_STRINGS } from "./export_strings";
 import { invoke } from "@tauri-apps/api/core";
 import { isAbsoluteFilePath, localFileUriPath } from "./file_paths";
 import type { ToolCallView } from "./session_types";
@@ -138,8 +139,23 @@ export const fileDelivery = {
     invoke<TextPreview>("file_delivery_read_text", { file }),
   readVisual: (file: VerifiedFile) =>
     invoke<VisualPreview>("file_delivery_read_visual", { file }),
-  exportText: (text: string, destination: string) =>
-    invoke<DeliveryReceipt>("file_delivery_export_text", { text, destination }),
+  exportText: async (text: string, destination: string) => {
+    const receipt = await invoke<DeliveryReceipt | null>(
+      "file_delivery_export_text",
+      { text, destination },
+    );
+    if (
+      receipt?.kind !== "textSnapshot" ||
+      typeof receipt.destination !== "string" ||
+      !isAbsoluteFilePath(receipt.destination) ||
+      receipt.sourceVersion !== null ||
+      receipt.size !== new TextEncoder().encode(text).byteLength ||
+      typeof receipt.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/.test(receipt.sha256)
+    )
+      throw EXPORT_STRINGS.failed;
+    return receipt;
+  },
   open: (file: VerifiedFile) => invoke<void>("file_delivery_open", { file }),
   reveal: (file: VerifiedFile) =>
     invoke<void>("file_delivery_reveal", { file }),
