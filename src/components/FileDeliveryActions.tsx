@@ -3,6 +3,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type { FileArtifact } from "../runtime/artifact_view";
 import {
   fileDelivery,
+  type OpenFilePreview,
   type TextPreview,
   type VerifiedFile,
 } from "../runtime/file_delivery";
@@ -28,7 +29,7 @@ export interface FileDeliveryActionsProps {
   /** Changes with the original thread, reported revision, path and status. */
   identity: string;
   onOpenHtml?: (file: VerifiedFile) => void;
-  onOpenFile?: (path: string, expectedFile?: VerifiedFile) => void;
+  onOpenFile?: OpenFilePreview;
 }
 
 /** Arguments to write/edit tools are not evidence of a reported output file. */
@@ -211,7 +212,7 @@ export function FileDeliveryControls({
         activeRef.current &&
         busy.current === null
       )
-        onOpenFile?.(panePath, { ...file, path: file.resolvedPath });
+        onOpenFile?.(panePath, { expectedFile: file });
       return;
     }
     const value = file;
@@ -278,13 +279,15 @@ export function FileDeliveryControls({
               disabled={disabled}
               onClick={() => {
                 if (
+                  currentFile.current !== file ||
                   !mounted.current ||
                   !activeRef.current ||
                   busy.current !== null
                 )
                   return;
                 if (htmlFile && onOpenHtml) onOpenHtml(file);
-                else if (onOpenFile) onOpenFile(file.resolvedPath);
+                else if (onOpenFile)
+                  onOpenFile(file.resolvedPath, { selectedFile: file });
                 else void actOnFile(fileDelivery.open, S.opened);
               }}
             >
