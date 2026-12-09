@@ -76,6 +76,7 @@ it.each(["ready", "error", "messageerror"] as const)(
     expect(ParserPeer.instances).toHaveLength(1);
     expect(render).toHaveBeenCalledOnce();
     const parser = ParserPeer.instances[0];
+    expect(parser.url.searchParams.get("pdfPreview")).toBe("1");
     expect(render.mock.calls[0].slice(0, 4)).toEqual([bytes, 1, 800, parser]);
     const failed = render.mock.calls[0][4] as () => boolean;
     expect(failed()).toBe(false);

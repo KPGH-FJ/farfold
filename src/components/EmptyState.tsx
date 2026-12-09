@@ -57,7 +57,6 @@ import {
   isAgentReadyForConversation,
 } from "../runtime/agent_directory";
 import { useConversationAgentReadiness } from "../runtime/agent_readiness";
-import { isMyAgent } from "../runtime/my_agents";
 import {
   allowAutomaticConnection,
   isAutomaticConnectionAllowed,
@@ -118,10 +117,14 @@ import {
   SlidersHorizontalIcon,
 } from "@phosphor-icons/react";
 const suggestionIcons = [AirplaneTiltIcon, PencilLineIcon, BookOpenIcon];
-const NO_HISTORY: ReadonlySet<string> = new Set();
+const welcomeAgentOrder = {
+  connected: 0,
+  installed: 0,
+  discovered: 1,
+  none: 2,
+};
 export function EmptyState({
   agents,
-  historyAgentIds,
   initialAgentId = null,
   initialAgentRevision = 0,
   initialSelection,
@@ -179,23 +182,19 @@ export function EmptyState({
     );
   const currentAgent = agents.find((agent) => agent.id === agentId);
   const candidateSelected = isCurrentCandidate(agentId);
-  const history = historyAgentIds ?? NO_HISTORY;
-  const hasMyAgent = agents.some((card) => isMyAgent(card, history));
-  // 尚未接入任何 Agent 时给出最多三条直接接入选项：先本机已发现的，
-  // 再按目录顺序补可安装条目。
-  const welcomeSuggestions = hasMyAgent
+  const hasReadyAgent = agents.some((card) => preparedForConversation(card.id));
+  const welcomeSuggestions = hasReadyAgent
     ? []
-    : [
-        ...agents.filter(
-          (card) => isAgentPresentable(card) && card.status === "discovered",
-        ),
-        ...agents.filter(
+    : agents
+        .filter(
           (card) =>
             isAgentPresentable(card) &&
-            card.status !== "discovered" &&
-            (card.installable || card.registerable),
-        ),
-      ].slice(0, 3);
+            (card.status !== "none" || card.installable || card.registerable),
+        )
+        .sort(
+          (a, b) => welcomeAgentOrder[a.status] - welcomeAgentOrder[b.status],
+        )
+        .slice(0, 3);
   const initialCandidatePresentable = isCurrentCandidate(initialAgentId);
   const [service, setService] = useState<ServiceChoice | null>(
     newConversationChoice.service,
@@ -668,39 +667,34 @@ export function EmptyState({
   ]);
   const pickProject = async (): Promise<boolean> => {
     if (
+      !mounted.current ||
+      !activeRef.current ||
+      currentPair.current !== pair ||
       picking ||
       unsent.pendingConversation ||
       draft?.submitting ||
       draft?.running
     )
       return false;
-    locationOwner.current.retire();
-    const selection = pair;
+    const owner = locationOwner.current;
+    const token = owner.begin();
+    const isCurrent = () =>
+      mounted.current && activeRef.current && owner.owns(token);
     setPicking(true);
     try {
       const picked = await chooseDirectory(cwd ?? undefined);
-      if (
-        picked &&
-        mounted.current &&
-        activeRef.current &&
-        currentPair.current === selection
-      ) {
-        setDraftError(null);
-        failedPairRef.current = null;
-        setFolder(picked);
-        requestPreparation(picked === cwd && Boolean(work.error));
-        return true;
-      }
-      return false;
+      if (!picked || !isCurrent()) return false;
+      setDraftError(null);
+      failedPairRef.current = null;
+      setFolder(picked);
+      requestPreparation(picked === cwd && Boolean(work.error));
+      return true;
     } catch {
-      if (
-        mounted.current &&
-        activeRef.current &&
-        currentPair.current === selection
-      )
+      if (isCurrent())
         setDraftError({ message: STRINGS.repair.directoryFailed });
       return false;
     } finally {
+      if (owner.owns(token)) owner.retire();
       setPicking(false);
     }
   };
@@ -1229,7 +1223,15 @@ export function EmptyState({
             pendingInquiryAbort.current?.abort();
             locationOwner.current.retire();
             selectionEpoch.current++;
-            await onRestoreDraft(key);
+            const originalInput = composerDrafts.read("new");
+            const originalChoice = JSON.stringify(newConversationChoice);
+            if (!(await onRestoreDraft(key)) || !mounted.current) return;
+            // Retrying only the previous save does not replace the editor.
+            if (
+              composerDrafts.read("new") === originalInput &&
+              JSON.stringify(newConversationChoice) === originalChoice
+            )
+              return;
             const restored = newConversationChoice;
             setFolder(restored.cwd);
             setAgentId(restored.agentId);
@@ -1252,9 +1254,10 @@ export function EmptyState({
         <h1>{R.startTitle}</h1>
         <p>{R.startSubtitle}</p>
       </div>
-      {!hasMyAgent && (
+      {!hasReadyAgent && !composerTarget && (
         <NewConversationAgentSuggestions
           cards={welcomeSuggestions}
+          needsAuth={(id) => authenticationRequired(authentication, id, null)}
           onPrepare={onGoSettings}
         />
       )}

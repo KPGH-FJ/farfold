@@ -35,7 +35,7 @@ async fn missing_selected_program_is_reported_by_the_owned_windows_helper() {
         dir.path().join(canary),
     ));
     let (_, _, mut stderr, mut child, group) =
-        spawn_process_in(&agent, dir.path(), &control).unwrap();
+        spawn_process_in(&agent, dir.path(), &control, false).unwrap();
     let status = tokio::time::timeout(Duration::from_secs(5), child.status())
         .await
         .unwrap()
