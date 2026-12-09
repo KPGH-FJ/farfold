@@ -28,8 +28,8 @@ pub(super) fn verify_saved_work_location(
     native_session_id: Option<&str>,
 ) -> Result<(), String> {
     if let Some(expected) = expected_key
-        && !native_session_id
-            .is_some_and(|id| session_row_id(agent_id, &cwd.to_string_lossy(), id) == expected)
+        && native_session_id
+            .is_none_or(|id| session_row_id(agent_id, &cwd.to_string_lossy(), id) != expected)
     {
         return Err("AGENT_OPEN_SAVED_WORK_LOCATION_CHANGED".into());
     }
