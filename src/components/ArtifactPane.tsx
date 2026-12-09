@@ -149,6 +149,7 @@ export function ArtifactPane({
     (OpenedFileRequest & { scope: string | null }) | null
   >(null);
   const fileSelection = useRef(0);
+  const reportedReturn = useRef<ReportedArtifactFile | null>(null);
   const [htmlRequest, setHtmlRequest] = useState<{
     taskKey: string;
     file: VerifiedFile;
@@ -218,12 +219,14 @@ export function ArtifactPane({
       !open
     )
       return;
+    reportedReturn.current = null;
     setOpenedFile({ ...fileRequest, cwd: thread.cwd, scope: roundId });
     chooseContent("files");
   }, [fileRequest, thread.key]);
   const openFile: OpenFilePreview = (path, source) => {
     if (!ownsContent()) return;
     retirePicker();
+    reportedReturn.current = null;
     setOpenedFile({
       taskKey: thread.key,
       cwd: thread.cwd,
@@ -238,6 +241,7 @@ export function ArtifactPane({
     if (!ownsContent() || !isReportedArtifactCurrent(thread, roundId, entry))
       return;
     openFile(entry.path);
+    reportedReturn.current = entry;
   };
   const openReportedSource = (
     entry: ReportedArtifactFile,
@@ -545,6 +549,7 @@ export function ArtifactPane({
         thread={thread}
         scopeId={roundId}
         active={active && open && !showingBrowser}
+        returnTo={reportedReturn}
         onOpenFile={openReportedFile}
         onOpenSource={openReportedSource}
       />
