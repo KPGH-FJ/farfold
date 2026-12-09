@@ -1,3 +1,14 @@
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  unlink,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { conversationKey } from "./conversation_key";
 import { emitOpeningHeader } from "./session_open_test_fixture";
@@ -26,10 +37,14 @@ beforeEach(() => {
   h.invoke.mockReset();
 });
 
-function chatFixture(history: ("partial" | "complete")[]) {
+function chatFixture(
+  history: ("partial" | "complete")[],
+  resolveCwd: (cwd: string) => Promise<string> = async (cwd) => cwd,
+) {
   const settings = new Map<string, unknown>();
   const prompts: unknown[] = [];
   const loads: string[] = [];
+  const openingArgs: { cwd: string; expectedSessionKey?: string }[] = [];
   let receive: (event: unknown) => void = () => {};
   h.invoke.mockImplementation(async (command, args) => {
     switch (command) {
@@ -39,11 +54,22 @@ function chatFixture(history: ("partial" | "complete")[]) {
         settings.set(args.key, structuredClone(args.value));
         return;
       case "agent_work_get":
-        return { cwd: args.cwd };
+        return { cwd: await resolveCwd(args.cwd) };
       case "session_open": {
+        const resolved = await resolveCwd(args.cwd);
+        openingArgs.push({
+          cwd: resolved,
+          expectedSessionKey: args.expectedSessionKey,
+        });
+        if (
+          args.expectedSessionKey &&
+          args.expectedSessionKey !==
+            conversationKey(args.agentId, resolved, args.nativeSessionId)
+        )
+          throw "AGENT_OPEN_SAVED_WORK_LOCATION_CHANGED";
         const mode = history[loads.length];
         const result = {
-          cwd: args.cwd,
+          cwd: resolved,
           nativeSessionId: args.nativeSessionId,
           connectionId: `fixture-${loads.length}`,
           resumed: true,
@@ -79,7 +105,12 @@ function chatFixture(history: ("partial" | "complete")[]) {
         return null;
     }
   });
-  return { loads, prompts, receive: (event: unknown) => receive(event) };
+  return {
+    loads,
+    openingArgs,
+    prompts,
+    receive: (event: unknown) => receive(event),
+  };
 }
 
 it("keeps the Dirac reply, draft attachment and ordered queue across partial reopen and completed retry", async () => {
@@ -249,3 +280,108 @@ it("keeps separate views and drafts when two original conversations used to shar
   expect(fixture.loads).toEqual(["b", "a:b"]);
   expect(fixture.prompts).toEqual([]);
 });
+
+it.each(["draft", "queue", "outcome", "none", "warm-queue"] as const)(
+  "keeps %s at its original key when a renamed directory is reachable through the old name",
+  async (savedWork) => {
+    const parent = await realpath(
+      await mkdtemp(join(tmpdir(), "farfold-history-location-")),
+    );
+    const original = join(parent, "original");
+    const renamed = join(parent, "renamed");
+    await mkdir(original);
+    const historyInput = { ...input, cwd: original };
+    const originalKey = conversationKey(
+      input.agentId,
+      original,
+      nativeSessionId,
+    );
+    const alternateKey = conversationKey(
+      input.agentId,
+      renamed,
+      nativeSessionId,
+    );
+    const fixture = chatFixture(["complete", "complete"], realpath);
+    const { threads } = await import("./sessions");
+    const { composerDrafts, draftPersistence, draftQueues } =
+      await import("./drafts");
+    const { ERROR_STRINGS } = await import("./error_strings");
+    const queue = [blocks("Unknown old request"), blocks("Second in order")];
+    try {
+      await draftPersistence.load();
+      if (savedWork === "draft")
+        composerDrafts.update(`session:${originalKey}`, (draft) => ({
+          ...draft,
+          text: "Original unsent text",
+          attachments: [
+            {
+              id: "note",
+              kind: "file",
+              name: "note.txt",
+              uri: "file:///owned-history/note.txt",
+            },
+          ],
+        }));
+      if (savedWork === "queue" || savedWork === "warm-queue")
+        draftQueues.write(originalKey, queue, 0, true);
+      if (savedWork === "outcome")
+        draftQueues.write(originalKey, [], null, true);
+      await draftPersistence.flush();
+      if (savedWork === "warm-queue")
+        await threads.open({
+          ...historyInput,
+          nativeSessionId: "other-visible-thread",
+        });
+      await rename(original, renamed);
+      await symlink(renamed, original, "dir");
+
+      if (savedWork === "none") {
+        const thread = await threads.open(historyInput);
+        expect(thread.key).toBe(alternateKey);
+        expect(thread.items).toContainEqual(
+          expect.objectContaining({ text: "Original answer" }),
+        );
+        expect(fixture.openingArgs).toEqual([
+          { cwd: renamed, expectedSessionKey: undefined },
+        ]);
+      } else {
+        await expect(threads.open(historyInput)).rejects.toBeTruthy();
+        const held = threads.thread(originalKey);
+        expect(held?.openError).toBe(ERROR_STRINGS.savedWorkLocationChanged);
+        expect(threads.thread(alternateKey)).toBeUndefined();
+        expect(fixture.loads).toEqual(
+          savedWork === "warm-queue" ? ["other-visible-thread"] : [],
+        );
+        if (savedWork === "draft") {
+          expect(composerDrafts.read(`session:${held?.key}`)).toMatchObject({
+            text: "Original unsent text",
+            attachments: [expect.objectContaining({ id: "note" })],
+          });
+        }
+        if (savedWork === "queue" || savedWork === "warm-queue") {
+          expect(held?.queued).toEqual(queue);
+          expect(held?.uncertainPrompt).toBe(held?.queued[0]);
+          expect(held?.queuePaused).toBe("uncertain");
+        }
+        if (savedWork === "outcome")
+          expect(held?.historicalOutcomeUnknown).toBe(true);
+
+        await unlink(original);
+        await rename(renamed, original);
+        const restored = await threads.reconnect(originalKey);
+        expect(restored?.key).toBe(originalKey);
+        expect(restored?.items).toContainEqual(
+          expect.objectContaining({ text: "Original answer" }),
+        );
+        expect(fixture.openingArgs.at(-1)).toEqual({
+          cwd: original,
+          expectedSessionKey: originalKey,
+        });
+        expect(threads.thread(alternateKey)).toBeUndefined();
+      }
+      expect(fixture.prompts).toEqual([]);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  },
+);

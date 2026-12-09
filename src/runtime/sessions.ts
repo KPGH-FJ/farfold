@@ -95,6 +95,7 @@ import {
   isHistoryReadFailure,
   historyFailureKey,
   recoveryTarget,
+  recoveryOpenOwnership,
   retainRecoveryFailure,
   recoveryDraftInput,
   closeRecoveryRoute,
@@ -641,10 +642,7 @@ class ThreadsStore {
         agentId: input.agentId,
         cwd: input.cwd,
         nativeSessionId: input.nativeSessionId ?? null,
-        ...(input.nativeSessionId &&
-          draftQueues.hasUnconfirmedOutcome(
-            conversationKey(input.agentId, input.cwd, input.nativeSessionId),
-          ) && { outcomeUnconfirmed: true }),
+        ...recoveryOpenOwnership(input),
         configOptions: input.configOptions ?? null,
         ...(draftConfigOptions && { draftConfigOptions }),
         ...(openPurpose && { openPurpose }),

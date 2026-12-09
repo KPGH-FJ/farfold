@@ -6,7 +6,7 @@ import type { ServiceIdentity } from "./credentials";
 import type { ThreadState } from "./session_types";
 import { freshThreadState } from "./session_projection";
 import { STRINGS } from "./strings";
-import { composerDrafts, hasUnsentWork, type draftQueues } from "./drafts";
+import { composerDrafts, draftQueues, hasUnsentWork } from "./drafts";
 import { ERROR_STRINGS } from "./error_strings";
 import { markRestoredQueueAttachments } from "./recovered_attachments";
 import {
@@ -261,6 +261,29 @@ export function needsCanonicalRecovery(
   );
 }
 
+function hasSavedRecoveryWork(key: string): boolean {
+  return (
+    hasUnsentWork(key) ||
+    draftQueues.hasUnconfirmedOutcome(key) ||
+    [`session:${key}`, `queue-edit:${key}`, `resend:${key}`].some(
+      (draftKey) => {
+        const draft = composerDrafts.read(draftKey);
+        return draft.sendPending || draft.pendingConversation;
+      },
+    )
+  );
+}
+
+/** A local saved payload stays with its exact original conversation. */
+export function recoveryOpenOwnership(input: OpenInput) {
+  if (!input.nativeSessionId) return {};
+  const key = conversationKey(input.agentId, input.cwd, input.nativeSessionId);
+  return {
+    ...(hasSavedRecoveryWork(key) && { expectedSessionKey: key }),
+    ...(draftQueues.hasUnconfirmedOutcome(key) && { outcomeUnconfirmed: true }),
+  };
+}
+
 /** Only a default failed placeholder is disposable; input lives in separate stores too. */
 function emptyFailedPlaceholder(state: ThreadState): boolean {
   const baseline = freshThreadState(
@@ -281,18 +304,7 @@ function emptyFailedPlaceholder(state: ThreadState): boolean {
         !initial.length)
     );
   });
-  return (
-    unchanged &&
-    !hasUnsentWork(state.key) &&
-    [
-      `session:${state.key}`,
-      `queue-edit:${state.key}`,
-      `resend:${state.key}`,
-    ].every((key) => {
-      const draft = composerDrafts.read(key);
-      return !draft.sendPending && !draft.pendingConversation;
-    })
-  );
+  return unchanged && !hasSavedRecoveryWork(state.key);
 }
 
 /** Read only the existing command's validated cwd, without applying its work policy. */
@@ -343,13 +355,17 @@ export async function canonicalRecoveryOpen(
   if (original && states.get(key) !== original)
     throw new Error(STRINGS.repair.reconnectFailed);
   const placeholder = states.get(key);
-  if (cwd !== input.cwd && placeholder) {
-    if (!emptyFailedPlaceholder(placeholder)) {
-      const message = STRINGS.repair.historyTargetHasContent;
+  if (cwd !== input.cwd) {
+    const message = hasSavedRecoveryWork(key)
+      ? ERROR_STRINGS.savedWorkLocationChanged
+      : placeholder && !emptyFailedPlaceholder(placeholder)
+        ? STRINGS.repair.historyTargetHasContent
+        : null;
+    if (message) {
       failed(key, input.agentId, input.cwd, native, message, false, true);
       throw new Error(message);
     }
-    states.delete(key);
+    if (placeholder) states.delete(key);
   }
   return open({ ...input, cwd });
 }
