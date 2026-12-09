@@ -785,12 +785,17 @@ export function useAgents(): AgentsState {
 
   const refresh = useCallback(async () => {
     const version = ++programRead.current.started;
-    const [snapshot, catalog] = await Promise.all([
+    const programs = programRead.current;
+    const isObsolete = () => version < programs.applied;
+    const discardObsoleteFailure = (reason: unknown) => {
+      if (!isObsolete()) throw reason;
+    };
+    const loaded = await Promise.all([
       appInitialSnapshot(),
       catalogList(),
-    ]);
-    const programs = programRead.current;
-    if (version < programs.applied) return;
+    ]).catch(discardObsoleteFailure);
+    if (!loaded || isObsolete()) return;
+    const [snapshot, catalog] = loaded;
     programs.applied = version;
     const previous = programs.selections;
     const companionKeys = new Map(
@@ -826,7 +831,8 @@ export function useAgents(): AgentsState {
     const before = new Map(statusRevisions.current);
     const statusPairs = await Promise.all(
       uniqueIds.map(async (id) => [id, await agentStatus(id)] as const),
-    );
+    ).catch(discardObsoleteFailure);
+    if (!statusPairs || isObsolete()) return;
     setStatuses((current) =>
       mergeConnectionSnapshots(
         current,
@@ -865,7 +871,10 @@ export function useAgents(): AgentsState {
   useEffect(() => {
     let cancelled = false;
     const unlistenCatalog = listen("catalog:updated", () => {
-      void refresh();
+      void refresh().catch((reason) => {
+        if (!cancelled)
+          setLoadError(uiError(reason, STRINGS.repair.requestFailed));
+      });
     });
     const unlisten = listen<AgentConnectionStatus>("agent:status", (event) => {
       const status = event.payload;
