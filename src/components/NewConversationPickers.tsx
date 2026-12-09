@@ -112,7 +112,10 @@ function PickerDialog({
       onCancel={onCancel}
       onClick={onClick}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && event.nativeEvent.isComposing) {
+        if (
+          event.key === "Escape" &&
+          (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+        ) {
           event.preventDefault();
           event.stopPropagation();
         }
