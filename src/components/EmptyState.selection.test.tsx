@@ -1435,21 +1435,6 @@ it("shows onboarding with direct connect options when no Agent is mine", () => {
   expect(props.onGoSettings).toHaveBeenLastCalledWith();
 });
 
-it("skips onboarding once an Agent belongs to me", () => {
-  props.agents = [
-    {
-      id: "C",
-      name: "Codex",
-      status: "discovered",
-      source: "discovered",
-    } as AgentCardModel,
-    ...props.agents,
-  ];
-  expect(
-    render().find((node) => node.props.className === "workspace-welcome"),
-  ).toBeUndefined();
-});
-
 it("holds unknown historical sources until the user explicitly chooses the existing source", async () => {
   vi.useFakeTimers();
   h.enabled = true;

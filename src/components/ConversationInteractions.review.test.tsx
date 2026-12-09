@@ -496,6 +496,38 @@ it.each(["saved", "failed"] as const)(
   },
 );
 
+it("reserves Enter navigation for the find input and lets focused buttons activate normally", () => {
+  const fixture = transcript();
+  const view = render(() =>
+    ConversationFind({ host: fixture.host, revision: 1, onClose: vi.fn() }),
+  );
+  const inputRef = view.find((node) => node.type === "input")!.props.ref as {
+    current: object;
+  };
+  inputRef.current = {};
+  const keyDown = view.find((node) => node.props.className === "thread-find")!
+    .props.onKeyDown as (event: unknown) => void;
+  const enter = (target: object) => {
+    const event = {
+      key: "Enter",
+      target,
+      nativeEvent: { isComposing: false, keyCode: 13 },
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    };
+    keyDown(event);
+    return event;
+  };
+  for (const button of view.filter((node) => node.type === "button")) {
+    const event = enter(button);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(event.stopPropagation).not.toHaveBeenCalled();
+  }
+  const event = enter(inputRef.current);
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(event.stopPropagation).toHaveBeenCalledOnce();
+});
+
 it.each([
   { key: "Enter", nativeEvent: { isComposing: true, keyCode: 13 } },
   { key: "Enter", nativeEvent: { isComposing: false, keyCode: 229 } },

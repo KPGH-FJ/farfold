@@ -213,7 +213,7 @@ export function ConversationFind({
           event.stopPropagation();
           onClose();
         }
-        if (event.key === "Enter") {
+        if (event.key === "Enter" && event.target === input.current) {
           event.preventDefault();
           event.stopPropagation();
           move(event.shiftKey ? -1 : 1);
