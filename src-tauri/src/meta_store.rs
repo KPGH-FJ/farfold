@@ -907,6 +907,19 @@ mod tests {
         let store = MetaStore::open(&directory.path().join("meta.db")).unwrap();
         let old = agent("opencode");
         store.insert_agent(&old).unwrap();
+        let session = SessionRow {
+            id: "existing".into(),
+            agent_id: old.id.clone(),
+            cwd: "/fixture/work".into(),
+            native_session_id: Some("existing-native".into()),
+            title: Some("keep original conversation".into()),
+            config_options: Some(serde_json::json!({"service": "saved-api", "model": "selected"})),
+            pinned: true,
+            archived: false,
+            created_at: 10,
+            updated_at: 10,
+        };
+        store.upsert_session(&session).unwrap();
         store
             .set_setting(
                 "installPrevious.opencode",
@@ -937,6 +950,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.get_agent("opencode").unwrap(), Some(old));
+        assert_eq!(store.get_session(&session.id).unwrap(), Some(session));
         assert_eq!(
             store.get_setting("installPrevious.opencode").unwrap(),
             Some(serde_json::json!({"command":"kept"}))

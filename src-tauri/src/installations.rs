@@ -639,10 +639,8 @@ pub async fn agent_installation_select(
     )?;
     tauri::async_runtime::spawn(async move {
         let _guard = lease.job.configuration(&agent_id).await?;
-        crate::agent_install::release_connections(&app, &agent_id).await?;
         let prepare_app = app.clone();
-        let prepare_job = lease.job.clone();
-        let (row, expected) = tauri::async_runtime::spawn_blocking(move || {
+        let (item, expected, data) = tauri::async_runtime::spawn_blocking(move || {
             let store = prepare_app.state::<MetaStore>();
             let item = inventory(&store, &prepare_app.state::<AgentCatalog>(), &agent_id)?
                 .into_iter()
@@ -653,6 +651,15 @@ pub async fn agent_installation_select(
                 .path()
                 .app_data_dir()
                 .map_err(|_| "无法读取安装目录")?;
+            validate_selection_paths(&item, &expected)?;
+            Ok::<_, String>((item, expected, data))
+        })
+        .await
+        .map_err(|_| "无法读取程序选择")??;
+        lease.job.check()?;
+        crate::agent_install::release_connections(&app, &expected.id).await?;
+        let prepare_job = lease.job.clone();
+        let (row, expected) = tauri::async_runtime::spawn_blocking(move || {
             let row = selection_candidate(&item, &expected, &data, || prepare_job.check())?;
             Ok::<_, String>((row, expected))
         })
@@ -666,6 +673,17 @@ pub async fn agent_installation_select(
     .map_err(|_| "程序选择未保存".to_string())?
 }
 
+fn validate_selection_paths(item: &Installation, expected: &AgentRow) -> Result<(), String> {
+    if item.program_only {
+        // This program will use the current component, not the one in the old receipt.
+        crate::agent_discovery::validate_executable_path(&expected.command)?;
+        crate::agent_discovery::validate_executable_path(&item.path)?;
+    } else {
+        crate::agent_discovery::validate_executable_path(&item.command)?;
+    }
+    Ok(())
+}
+
 fn selection_candidate(
     item: &Installation,
     expected: &AgentRow,
@@ -673,13 +691,10 @@ fn selection_candidate(
     check: impl Fn() -> Result<(), String>,
 ) -> Result<AgentRow, String> {
     check()?;
+    // Files can change while waiting for the former connections to end.
+    validate_selection_paths(item, expected)?;
     let mut row = expected.clone();
     if item.program_only {
-        // Component selection may have changed since this program was installed.
-        // Validate its current component and the actual program, never a receipt's
-        // obsolete component command.
-        crate::agent_discovery::validate_executable_path(&expected.command)?;
-        crate::agent_discovery::validate_executable_path(&item.path)?;
         if let Some(launch) = &item.node_launch {
             let release = item
                 .release
@@ -693,7 +708,6 @@ fn selection_candidate(
         row.env.retain(|(key, _)| key != name);
         row.env.push((name.into(), item.path.clone()));
     } else {
-        crate::agent_discovery::validate_executable_path(&item.command)?;
         row.command = item.command.clone();
         row.args = item.args.clone();
         row.version = item.version.clone();
@@ -1090,6 +1104,12 @@ mod tests {
         record_unselected_program(&store, &row, &root, &receipt).unwrap();
         let mut item = read(&store).unwrap().remove(0);
         item.command = "/removed/old-component".into();
+        validate_selection_paths(&item, &row).unwrap();
+        let mut missing = item.clone();
+        missing.path = data.path().join("removed-program").display().to_string();
+        assert!(validate_selection_paths(&missing, &row).is_err());
+        assert!(selection_candidate(&missing, &row, data.path(), || Ok(())).is_err());
+        assert_eq!(store.get_agent(&row.id).unwrap().unwrap(), row);
         let candidate = selection_candidate(&item, &row, data.path(), || Ok(())).unwrap();
         assert_eq!(candidate.command, row.command);
         assert_eq!(candidate.args, row.args);

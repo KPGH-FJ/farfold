@@ -244,6 +244,8 @@
 
 [搜索与历史原件](evidence/2026-11-13-cycle67-closure/README.md) · [正式图片及栏宽](evidence/2026-11-15-cycle7-final-validation/README.md) · [真实提醒实听](evidence/2026-11-15-cycle7-p47-hearing/README.md)
 
+**选择程序前核实路径。** 从本地选择程序或点选已登记版本时，路径或登记已失效会直接返回，保留原先打开的连接。有活动工作时仍会拒绝切换，连接空闲后可重新选择。已在受控命令路径覆盖三种选择和缺登记，另在临时 SQLite 中拒绝最后的清单写入，原程序、设置及原对话标识和选择保持。正式升级与原对话续答按对应分项另验。 [程序选择](../src-tauri/src/installations.rs) · [原对话回滚](../src-tauri/src/meta_store.rs)
+
 ## 按任务维护的最新结论
 
 2026-12-09 首次打开时若 Agent 清单读取失败，手动重试期间显示正在读取，重复点击只调用一次。再次失败保留原提示与重试入口，服务恢复后可打开新对话。生产前端在系统 Chrome 用连续失败和随后成功的受控目录复验，正式版待测。[启动入口回归](../src/components/AgentListStartupError.test.tsx)
