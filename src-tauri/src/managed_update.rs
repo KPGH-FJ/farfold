@@ -425,6 +425,28 @@ fn verify_update_metadata(app: &AppHandle, update: &UpdateRelease) -> Result<(),
     )
 }
 
+fn release_updater_builder<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    endpoint: Option<&str>,
+    public_key: Option<&str>,
+) -> Result<tauri_plugin_updater::UpdaterBuilder, String> {
+    let (endpoint, public_key) = endpoint
+        .zip(public_key)
+        .ok_or_else(|| "Managed updater is unavailable".to_string())?;
+    let platform = crate::update_platform::UpdatePlatform::for_os(std::env::consts::OS)
+        .ok_or_else(|| "Managed updater is unavailable".to_string())?;
+    let endpoint = crate::update_feed::endpoint_url(
+        endpoint,
+        &app.package_info().version.to_string(),
+        std::env::consts::ARCH,
+        platform,
+    )?;
+    app.updater_builder()
+        .endpoints(vec![endpoint])
+        .map(|builder| builder.pubkey(public_key))
+        .map_err(|_| "Managed updater is unavailable".to_string())
+}
+
 async fn check_configured_release(app: &AppHandle) -> Result<UpdateRelease, String> {
     if update_configuration() != ManagedUpdateConfiguration::Configured {
         return Err("Managed updates are not configured for this Farfold build".to_string());
@@ -531,33 +553,27 @@ pub async fn managed_update_install(
         store.as_deref(),
     )?;
 
-    let updater = app
-        .updater_builder()
+    let updater = release_updater_builder(&app, UPDATE_ENDPOINT, UPDATE_PUBLIC_KEY)?
         .timeout(UPDATE_REQUEST_TIMEOUT)
         .configure_client(|client| network::with_progress_timeout(client, UPDATE_REQUEST_TIMEOUT))
         .build()
         .map_err(|_| "Managed updater is unavailable".to_string())?;
-    let Some(update) = updater
+    let Some(mut update) = updater
         .check()
         .await
         .map_err(|_| "Managed update recheck failed".to_string())?
     else {
         return guard.require_recheck();
     };
-    let rechecked = UpdateRelease {
-        current_version: update.current_version.clone(),
-        version: update.version.clone(),
-        target: update.target.clone(),
-        download_url: update.download_url.clone(),
-        signature: update.signature.clone(),
-        body: update.body.clone(),
-        raw_json: update.raw_json.clone(),
-    };
+    let rechecked = UpdateRelease::from(&update);
     if !validate_install_candidate(&expected, &rechecked, |release| {
         verify_update_metadata(&app, release)
     }) {
         return guard.require_recheck();
     }
+    // The metadata check uses a total deadline. A progressing package download
+    // instead keeps the connection and read timeouts configured above.
+    update.timeout = None;
     update
         .download_and_install(|_, _| {}, || {})
         .await
@@ -574,6 +590,34 @@ pub async fn managed_update_install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn install_recheck_builds_from_the_same_release_channel_as_the_initial_check() {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().plugins.0.insert(
+            "updater".into(),
+            serde_json::json!({ "endpoints": [], "pubkey": "" }),
+        );
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let endpoint = Some("https://updates.example.invalid/{{target}}/{{arch}}/{{bundle_type}}");
+        let key = Some("test-public-key");
+        assert!(
+            release_updater_builder(app.handle(), endpoint, key)
+                .unwrap()
+                .build()
+                .is_ok()
+        );
+        assert!(release_updater_builder(app.handle(), None, key).is_err());
+        assert!(release_updater_builder(app.handle(), endpoint, None).is_err());
+        assert!(
+            release_updater_builder(app.handle(), Some("http://example.invalid/feed"), key)
+                .is_err()
+        );
+    }
 
     fn install(authority: &ManagedUpdateAuthority, token: char) -> InstallGuard<'_> {
         match authority
