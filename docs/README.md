@@ -39,6 +39,8 @@
 
 ## 按任务读取
 
+对话恢复的验收场景见[找回原对话](specs/conversation-continuity.md)和[恢复草稿、附件和待发](specs/request-control.md)。实际验证结果见[当前状态](status.md)。
+
 首次了解产品范围和契约后，日常续接读取[当前状态](status.md)与[短执行计划](../plans/agent-access.md)，再查询本批ID。例如 `corepack pnpm docs:task P39 P41 P45` 读取要求参考中的指定任务、所属包及共用依据。已归并条目的要求参考只保存指向 `docs/status.md` 的链接，命令直接读取该页的 `task-current` 段落；缺段、重复段或参考表仍有第二份正文时会失败。尚未归并的条目标明为参考进度，不自动认定为最新结论。输出中的相对证据链接以要求参考所在的 `docs/` 为起点。NEW条目须显式指定相关包，例如 `corepack pnpm docs:task NEW-24 --package B,C,K`。错误ID或NEW缺少包会失败。
 
 逐家查看可运行 `corepack pnpm acceptance:index --agent goose`，也可加 `--standard S3` 或 `--requirement P41`。该入口读取原第1阶段29家台账并保留出处、原版本及范围；历史余项和当时0/29不冒称今天的全量结论，当前事实仍看状态页。默认另读[第2阶段分项资料](evidence/2026-11-11-mcp-lifecycle/stage2-evidence.json)，包含两条文件样本及一条官方MCP生命周期观察，按明确的Agent、标准和任务关联筛选；原成功事实与局限一并保留，结果固定为未分类，不生成标准回执或通过数。查询时核对公开证据摘要，本机原件核查保留当时记录及边界。显式标准分项、未分配资料与显式传入的回执覆盖分别显示；`not-indexed`表示未收录，不能当作未测或失败。台账自由文字不自动变成成功/失败或整家通过。按任务查询复用状态页已归并结论，未归并参考进度仍保留来源标记。

@@ -1206,11 +1206,15 @@ impl AcpManager {
         &self,
         agent_id: &str,
         cwd: &Path,
+        expected_connection_id: Option<&str>,
         scope: &AccountScope,
         operation: AuthenticationOperation,
         on_unknown: std::sync::Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
         let selected = self.live_connection(agent_id, cwd)?;
+        if expected_connection_id.is_some_and(|id| id != selected.connection_id) {
+            return Err("原登录连接已变化，请重新核对账号".into());
+        }
         if !scope.protects(&selected) {
             return Err("账号操作保护已变化，请重新操作".into());
         }

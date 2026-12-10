@@ -109,7 +109,7 @@ mod tests {
 
     // Test-only public key and signature generated with the repository publisher.
     // No private signing material is stored in the repository.
-    const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNFMkI5MzlCQTY5Mjk1QzgKUldUSWxaS21tNU1yUGgvM0gyZXZoc1VrRzdiM0pjdStRM1lqUzFudUNvWUo4QXlINXhjQkljQzEK";
+    const KEY: &str = include_str!("../testdata/update-test-public-key.txt").trim_ascii();
     const NOW: u64 = 1_789_299_940;
 
     fn fixture() -> Value {
