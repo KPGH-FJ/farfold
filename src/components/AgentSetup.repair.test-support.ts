@@ -30,6 +30,7 @@ const h = vi.hoisted(() => ({
   authJob: null as unknown,
   defaultCwd: "/app-conversations",
   canonical: null as string | null,
+  workPolicyReady: true,
   preparation: null as unknown,
   preparationInfo: null as PreparationInfo | null,
   thread: null as unknown,
@@ -119,8 +120,8 @@ vi.mock("../runtime/authentication", () => ({
 
 vi.mock("../runtime/work_policy", () => ({
   useWorkPolicy: (cwd: string) => ({
-    cwd: h.canonical ?? cwd,
-    ready: true,
+    cwd: h.workPolicyReady ? (h.canonical ?? cwd) : undefined,
+    ready: h.workPolicyReady,
     enabled: () => true,
   }),
 }));
@@ -232,6 +233,7 @@ beforeEach(() => {
   h.authJob = null;
   h.defaultCwd = "/app-conversations";
   h.canonical = null;
+  h.workPolicyReady = true;
   h.preparation = null;
   h.preparationInfo = null;
   h.thread = null;
@@ -308,7 +310,7 @@ const conversationOnly = () =>
         authMethods: [],
       },
     ],
-  }) as AgentsState["statuses"];
+  }) as NonNullable<AgentsState["statuses"]>;
 
 export {
   h,

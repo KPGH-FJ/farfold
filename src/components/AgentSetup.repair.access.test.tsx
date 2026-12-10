@@ -315,6 +315,38 @@ it("exposes shared account management without changing the existing source", () 
   expect(h.prepare).not.toHaveBeenCalled();
 });
 
+it.each([true, false])(
+  "only offers an exact preparation connection for a confirmed directory (%s)",
+  (ready) => {
+    props.conversation = undefined;
+    props.progress = { step: 1, choice: "existing" };
+    h.canonical = "/real-workspace";
+    h.workPolicyReady = ready;
+    const statuses = conversationOnly();
+    const [conversation] = statuses[card.id]!;
+    statuses[card.id] = [
+      { ...conversation!, cwd: h.canonical },
+      {
+        ...conversation!,
+        connectionId: "displayed-path",
+        purpose: "preparation",
+      },
+      {
+        ...conversation!,
+        connectionId: "reviewed-preparation",
+        purpose: "preparation",
+        cwd: h.canonical,
+      },
+    ];
+    props.agents.statuses = statuses;
+
+    const account = render().find((node) => node.type === AgentAuthSection)!;
+    expect(account.props.logoutConnectionId).toBe(
+      ready ? "reviewed-preparation" : undefined,
+    );
+  },
+);
+
 it.each(["login", "api"] as const)(
   "restores old %s preparation inside the shared account control",
   (choice) => {
@@ -582,10 +614,11 @@ it.each([
   },
 );
 
-it("establishes one preparation connection at the account step when only a conversation connection exists", async () => {
+it("waits for the confirmed directory before connecting when only the conversation connection exists", async () => {
   props.intent = "use";
   props.conversation = undefined;
   props.progress = { step: 1, choice: "existing" };
+  h.workPolicyReady = false;
   const connect = vi.fn(async () => true);
   props.agents = {
     ...props.agents,
@@ -602,6 +635,10 @@ it("establishes one preparation connection at the account step when only a conve
     canLogout: false,
     executionReady: false,
   });
+  render();
+  await Promise.resolve();
+  expect(connect).not.toHaveBeenCalled();
+  h.workPolicyReady = true;
   render();
   await Promise.resolve();
   expect(connect).toHaveBeenCalledExactlyOnceWith(
