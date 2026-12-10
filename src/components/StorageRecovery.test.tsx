@@ -102,6 +102,24 @@ it("keeps editable children absent until the backend confirms readiness", async 
     "storage_recovery_retry",
   ]);
 });
+it("offers recovery when startup reports an incompatible storage format", async () => {
+  h.invoke.mockResolvedValue({
+    ready: false,
+    issue: { kind: "unsupported" },
+    dataDirectory: "/fixture",
+  });
+  renderStartup();
+  h.effects[0]();
+  await tick();
+  const blocked = renderStartup();
+  expect(isValidElement(blocked) && blocked.type).toBe(StorageRecovery);
+  expect(
+    isValidElement<{ message: string }>(blocked) && blocked.props.message,
+  ).toBe("这份资料与当前版本不兼容。请先保存恢复副本。");
+  expect(h.invoke.mock.calls.map(([command]) => command)).toEqual([
+    "storage_recovery_status",
+  ]);
+});
 it("does not mount an editable app after a lost startup receipt", async () => {
   h.invoke.mockRejectedValue(new Error("lost receipt"));
   renderStartup();
@@ -110,6 +128,61 @@ it("does not mount an editable app after a lost startup receipt", async () => {
   expect(isValidElement(renderStartup())).toBe(true);
   expect(renderStartup()).not.toBe("editable application");
 });
+it.each([
+  null,
+  {},
+  { ready: "true", dataDirectory: "/fixture" },
+  { ready: true },
+])(
+  "keeps recovery available without a valid startup status (%j)",
+  async (status) => {
+    h.invoke.mockResolvedValue(status);
+    renderStartup();
+    h.effects[0]();
+    await tick();
+
+    const view = renderStartup();
+    expect(isValidElement(view) && view.type).toBe(StorageRecovery);
+    expect(
+      isValidElement<{ message: string }>(view) && view.props.message,
+    ).toBe(S.issues.unknown);
+  },
+);
+
+it("retains the known storage problem across an incomplete retry and opens only after a ready status", async () => {
+  h.invoke.mockResolvedValueOnce({
+    ready: false,
+    issue: { kind: "corrupt" },
+    dataDirectory: "/fixture",
+  });
+  renderStartup();
+  h.effects[0]();
+  await tick();
+  const view = renderStartup();
+  if (!isValidElement<{ onRetry: () => Promise<void>; message: string }>(view))
+    throw new Error("expected the recovery page");
+  expect(view.type).toBe(StorageRecovery);
+  expect(view.props.message).toBe(S.issues.corrupt);
+  h.invoke.mockResolvedValueOnce(null);
+  await expect(view.props.onRetry()).rejects.toThrow(S.issues.unknown);
+  const stillBlocked = renderStartup();
+  expect(isValidElement(stillBlocked) && stillBlocked.type).toBe(
+    StorageRecovery,
+  );
+  expect(
+    isValidElement<{ message: string }>(stillBlocked) &&
+      stillBlocked.props.message,
+  ).toBe(S.issues.corrupt);
+
+  h.invoke.mockResolvedValueOnce({
+    ready: true,
+    issue: null,
+    dataDirectory: "/fixture",
+  });
+  await view.props.onRetry();
+  expect(renderStartup()).toBe("editable application");
+});
+
 it("canceling the destination picker never exports or resets anything", async () => {
   h.open.mockResolvedValue(null);
   click(panel(), S.export);
@@ -131,6 +204,35 @@ it("acknowledges an unverified file copy distinctly and never invokes a write-to
   expect(text(panel())).toContain(S.filesSaved);
   expect(text(panel())).not.toContain(S.snapshotSaved);
 });
+it.each([
+  null,
+  {},
+  { kind: "unverifiedFiles" },
+  { kind: "snapshot", path: "relative/copy" },
+  { kind: "unverifiedFiles", path: "" },
+  { kind: "other", path: "/chosen/copy" },
+])(
+  "does not confirm a recovery copy without a valid published receipt (%j)",
+  async (receipt) => {
+    h.open.mockResolvedValue("/chosen");
+    h.invoke.mockResolvedValue(receipt);
+    click(panel(), S.export);
+    await tick();
+    const rendered = text(panel());
+    expect(rendered).not.toContain(S.snapshotSaved);
+    expect(rendered).not.toContain(S.filesSaved);
+    expect(rendered).toContain(
+      "尚未确认恢复副本是否保存。请检查所选位置，再决定是否重新保存。",
+    );
+    expect(h.invoke).toHaveBeenCalledExactlyOnceWith(
+      "storage_recovery_export",
+      {
+        directory: "/chosen",
+      },
+    );
+  },
+);
+
 it("shows a failed export without a success receipt and permits explicit retry", async () => {
   h.open.mockResolvedValue("/chosen");
   h.invoke.mockRejectedValue("FARFOLD_STORAGE:full:fixture");

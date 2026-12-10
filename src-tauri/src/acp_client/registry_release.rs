@@ -11,10 +11,6 @@ const MAX_STABLE_RESPONSE: usize = 64;
 const UNAVAILABLE: &str = "暂时无法核对 Grok Build 官方稳定版，请稍后重试。";
 const INVALID_DISTRIBUTION: &str = "无法核对目录中的 Grok Build 安装方式，请查看官方说明。";
 
-pub(crate) fn requires_stable_review(agent_id: &str) -> bool {
-    agent_id == GROK_REGISTRATION
-}
-
 pub(crate) fn verify(
     agent_id: &str,
     entry: &RegistryAgent,
@@ -37,7 +33,7 @@ fn verify_with(
     launch: &AgentLaunch,
     fetch_stable: impl FnOnce() -> Result<Vec<u8>, ()>,
 ) -> Result<(), String> {
-    if !requires_stable_review(agent_id) {
+    if agent_id != GROK_REGISTRATION {
         return Ok(());
     }
     let candidate = parse_stable_version(entry.version.as_bytes()).ok_or(INVALID_DISTRIBUTION)?;

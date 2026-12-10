@@ -904,6 +904,7 @@ pub async fn agent_logout(
     app: AppHandle,
     agent_id: String,
     cwd: String,
+    expected_connection_id: Option<String>,
     source: Option<String>,
     attempt_id: String,
     on_output: Channel<serde_json::Value>,
@@ -958,7 +959,14 @@ pub async fn agent_logout(
             let _ = on_output.send(serde_json::json!({"authStatus":"unknown"}));
         });
         app.state::<AcpManager>()
-            .logout(&agent_id, &cwd, &_scope, operation, on_unknown)
+            .logout(
+                &agent_id,
+                &cwd,
+                expected_connection_id.as_deref(),
+                &_scope,
+                operation,
+                on_unknown,
+            )
             .await
     })
     .await

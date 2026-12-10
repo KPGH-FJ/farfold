@@ -18,6 +18,20 @@ pub(crate) struct UpdateRelease {
     pub(crate) raw_json: Value,
 }
 
+impl From<&tauri_plugin_updater::Update> for UpdateRelease {
+    fn from(update: &tauri_plugin_updater::Update) -> Self {
+        Self {
+            current_version: update.current_version.clone(),
+            version: update.version.clone(),
+            target: update.target.clone(),
+            download_url: update.download_url.clone(),
+            signature: update.signature.clone(),
+            body: update.body.clone(),
+            raw_json: update.raw_json.clone(),
+        }
+    }
+}
+
 async fn read_metadata_response(mut response: Response) -> Result<Value, String> {
     if response.status() != reqwest::StatusCode::OK {
         return Err("Managed update endpoint did not return signed release metadata".to_string());
