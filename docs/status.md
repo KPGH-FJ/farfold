@@ -1321,6 +1321,8 @@ Goose实验SQLite打开失败、Kilo实验临时子进程判定属于夹具调�
 
 2026-12-09 现有安装路径在改变应用前检查文件保存及对话导出。已有的文件和导出准备、仍在写入或结果未确认都保持原状态，等待核对。安装已完成等待重启时仍拒绝新文件保存，同时允许退出接手自己的保存检查。受控 macOS 工程测试覆盖文件与导出预约、未知结果和原文件；正式更新未执行。[安装及文件检查](../src-tauri/src/managed_update.rs)
 
+**程序管理的取消操作。** 官方程序检查和新对话接法选择在等待期间显示进度，真正的程序安装仍可取消。迟到的普通安装取消保留独立依赖安装，依赖安装仍可从自己的入口取消。已用受控浏览器操作和生产任务状态逻辑复验，正式安装及各安装阶段的清理另验。 [页面回归](../src/components/ProgramManager.selection.test.tsx) · [安装任务回归](../src-tauri/src/install_job.rs)
+
 ## 第 12 周期待配合
 
 Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态、Claude 原 Bash 成品位置、Dirac 正文和撤回、Cline 精确目录列表及结构化产物与持久规则、OpenCode 精确后台停止、Pi 网页工具和回执、Qoder 默认历史位置与实时工具终态、MiniMax 冷续答结束延迟，以及 Amp 显式模型及未映射线程均列有[官方复验条件](evidence/2026-11-18-cycle12-copilot-grok/README.md#等待官方的条件)。CodeBuddy 的原目录验收及余项见下。 Autohand 0.9.12 的发布源码已核。仍缺原工具的明确中止回执及正式子进程回收。[新版复核](evidence/2026-11-22-cycle12-official-return/README.md#autohand-停止回执)
