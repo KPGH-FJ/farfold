@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -19,12 +18,9 @@ const target = {
 };
 
 it("rejects malformed UTF-8 in the private startup frame without an ACP response", () => {
-  const worker = readFileSync(
-    new URL(
-      "../src-tauri/src/acp_client/copilot_sdk/text_worker.mjs",
-      import.meta.url,
-    ),
-    "utf8",
+  const worker = new URL(
+    "../src-tauri/src/acp_client/copilot_sdk/text_worker.mjs",
+    import.meta.url,
   );
   const configuration = Buffer.from(
     JSON.stringify({
@@ -46,7 +42,7 @@ it("rejects malformed UTF-8 in the private startup frame without an ACP response
       [
         "--input-type=module",
         "--eval",
-        worker,
+        `await import(${JSON.stringify(worker.href)})`,
         "--",
         "--farfold-copilot-sdk-text",
         "/unused/candidate",
@@ -62,12 +58,15 @@ it("rejects malformed UTF-8 in the private startup frame without an ACP response
       },
     );
   const valid = run(configuration);
+  expect(valid.error).toBeUndefined();
   expect(valid.status).toBe(0);
   expect(JSON.parse(valid.stdout).result.protocolVersion).toBe(1);
   expect(valid.stdout).not.toContain("CANARY");
+  expect(valid.stderr).not.toContain("CANARY");
   const malformed = Buffer.from(configuration);
   malformed[malformed.indexOf("CANARY")] = 0xff;
   const rejected = run(malformed);
+  expect(rejected.error).toBeUndefined();
   expect(rejected.status).toBe(1);
   expect(rejected.stdout).toBe("");
   expect(rejected.stderr).toBe("");
