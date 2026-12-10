@@ -464,15 +464,15 @@ pub async fn agent_register(
     agent_id: String,
     path: String,
 ) -> Result<AgentRow, String> {
+    let activity = crate::managed_update::activity()?;
     let _guard = crate::install_job::configuration_guard(&agent_id).await;
     release_connections(&app, &agent_id).await?;
-    tauri::async_runtime::spawn_blocking(move || {
+    register_local_program(activity, move || {
         let _guard = _guard;
         let store = app.state::<MetaStore>();
         register_discovered(&agent_id, &path, &store)
     })
     .await
-    .map_err(|error| format!("agent_register failed: {error}"))?
 }
 
 /// Register a user-supplied `{command, args, env}` as a custom agent.
@@ -486,12 +486,23 @@ pub async fn agent_add_custom(
     secret_env: Option<std::collections::HashMap<String, String>>,
 ) -> Result<AgentRow, String> {
     let activity = crate::managed_update::activity()?;
-    tauri::async_runtime::spawn_blocking(move || {
+    register_local_program(activity, move || {
         let store = app.state::<MetaStore>();
-        let _activity = activity;
         let env: Vec<(String, String)> = env.into_iter().collect();
         let secrets: Vec<(String, String)> = secret_env.unwrap_or_default().into_iter().collect();
         register_custom(&name, &command, &args, &env, &secrets, &store)
+    })
+    .await
+}
+
+async fn register_local_program(
+    activity: crate::managed_update::ActivityPermit,
+    register: impl FnOnce() -> Result<AgentRow, String> + Send + 'static,
+) -> Result<AgentRow, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // The version probe and database write can outlive the caller.
+        let _activity = activity;
+        register()
     })
     .await
     .map_err(|_| "无法添加 Agent，请重试".to_string())?
@@ -949,6 +960,38 @@ mod tests {
         assert_eq!(row.args, vec!["--acp".to_string()]);
         assert_eq!(row.env, vec![("FOO".to_string(), "1".to_string())]);
         assert!(store.get_agent(&row.id).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn registration_worker_holds_admission_after_its_caller_leaves() {
+        let gate = crate::managed_update::UpdateAdmission::default();
+        let permit = gate.activity().unwrap();
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (finished, done) = tokio::sync::oneshot::channel();
+        let caller = tokio::spawn(register_local_program(permit, move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            finished.send(()).unwrap();
+            Err("temporary registration failed".into())
+        }));
+        tokio::time::timeout(Duration::from_secs(2), running)
+            .await
+            .unwrap()
+            .unwrap();
+        caller.abort();
+        let _ = caller.await;
+        let blocked = gate.update().is_err();
+        release.send(()).unwrap();
+        done.await.unwrap();
+        assert!(blocked);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while gate.update().is_err() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
