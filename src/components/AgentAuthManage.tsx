@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { AUTH_ACTIVITY_STRINGS as S } from "../runtime/auth_strings";
 import type { AuthenticationWorkBlocker } from "../runtime/auth_blockers";
 import type { AgentConnectionPresentation } from "./agent_auth_types";
@@ -7,6 +7,32 @@ import { STRINGS } from "../runtime/strings";
 import { CONNECTION_STRINGS as R } from "../runtime/r5_auth_strings";
 
 const A = STRINGS.agents.auth;
+
+/** Keep the click, asynchronous preparation and final request on the reviewed connection. */
+export function useAccountExitReview(connectionId?: string) {
+  type Review = { intent: "logout" | "switch"; connectionId: string };
+  const [selection, setSelection] = useState<Review | null>(null);
+  const current = useRef({ connectionId, selection });
+  current.current = { connectionId, selection };
+  return {
+    selection: selection?.connectionId === connectionId ? selection : null,
+    choose(intent: Review["intent"]) {
+      if (connectionId && current.current.connectionId === connectionId)
+        setSelection({ intent, connectionId });
+    },
+    isCurrent() {
+      return (
+        !!selection &&
+        current.current.selection === selection &&
+        current.current.connectionId === selection.connectionId
+      );
+    },
+    clear() {
+      current.current.selection = null;
+      setSelection(null);
+    },
+  };
+}
 
 /** The collapsed management utilities behind the method list. */
 export function AgentAuthManage({

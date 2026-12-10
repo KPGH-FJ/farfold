@@ -182,7 +182,7 @@ export async function drainPrompt(
     submission.dispatched = true;
     // Keep the existing pause until this explicit continuation can be offered.
     if (ownsContinuation) pauseQueue(s, null);
-    const result = await invoke<PromptAdmission>("session_prompt", {
+    const reported = await invoke<PromptAdmission>("session_prompt", {
       agentId: s.agentId,
       cwd: s.cwd,
       sessionId: s.nativeSessionId,
@@ -191,7 +191,11 @@ export async function drainPrompt(
       expectedCurrent: s.configCheck?.current ?? null,
       promptToken: owner.token,
       admissionChannel: owner.channel,
-    });
+    }).catch((): PromptAdmission => ({ status: "unknown" }));
+    const result: PromptAdmission =
+      reported.status === "unknown" && owner.hasCurrentWaitingCancellation()
+        ? { status: "rejected", reason: "send_wait_cancelled" }
+        : reported;
     if (hooks.thread(key) !== s) return result;
     if (
       result.status === "accepted" ||

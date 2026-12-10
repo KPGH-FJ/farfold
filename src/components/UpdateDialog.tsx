@@ -185,6 +185,7 @@ export function UpdateDialog({
   const [snapshot, setSnapshot] = useState<ManagedUpdateSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [initialReadFailed, setInitialReadFailed] = useState(false);
   const pendingRef = useRef(false);
   const [activeAccounts, setActiveAccounts] = useState<ReadonlySet<string>>(
     new Set(),
@@ -212,18 +213,23 @@ export function UpdateDialog({
     }
   }, []);
 
-  const refresh = useCallback(async () => {
-    await run(async () => {
-      try {
-        setSnapshot(await managedUpdateSnapshot());
-      } catch (reason) {
-        setError(uiError(reason, STRINGS.update.snapshotFailed));
-      }
-    });
-  }, [run]);
+  const refresh = useCallback(
+    async (opening = false) => {
+      await run(async () => {
+        try {
+          setSnapshot(await managedUpdateSnapshot());
+          setInitialReadFailed(false);
+        } catch (reason) {
+          if (opening) setInitialReadFailed(true);
+          setError(uiError(reason, STRINGS.update.snapshotFailed));
+        }
+      });
+    },
+    [run],
+  );
 
   useEffect(() => {
-    void refresh();
+    void refresh(true);
   }, [refresh]);
 
   const check = async () => {
@@ -268,6 +274,7 @@ export function UpdateDialog({
     <UpdateDialogContent
       snapshot={snapshot}
       pending={pending}
+      initialReadFailed={initialReadFailed}
       error={error}
       onClose={onClose}
       onCheck={() => void check()}
@@ -312,6 +319,7 @@ export function UpdateDialog({
 export function UpdateDialogContent({
   snapshot,
   pending,
+  initialReadFailed = false,
   error,
   onClose,
   onCheck,
@@ -328,6 +336,7 @@ export function UpdateDialogContent({
 }: {
   snapshot: ManagedUpdateSnapshot | null;
   pending: boolean;
+  initialReadFailed?: boolean;
   error: string | null;
   onClose: () => void;
   onCheck: () => void;
@@ -344,9 +353,9 @@ export function UpdateDialogContent({
 }) {
   const busy =
     pending ||
-    !snapshot ||
-    snapshot.checkStatus === "checking" ||
-    snapshot.installing;
+    (snapshot
+      ? snapshot.checkStatus === "checking" || snapshot.installing
+      : !initialReadFailed);
   const configured = snapshot?.configuration === "configured";
   const candidate =
     snapshot?.restartPending ||
