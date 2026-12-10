@@ -57,7 +57,7 @@ vi.mock("../runtime/drafts", () => ({
   },
 }));
 vi.mock("../runtime/draft_storage", () => ({
-  DRAFT_STRINGS: {},
+  DRAFT_STRINGS: { retry: "重试保存" },
   useDraftSaveStatus: () => ({ ready: true, error: null }),
 }));
 vi.mock("../runtime/sessions", () => ({
@@ -103,6 +103,10 @@ vi.mock("../runtime/conversation_read_state", () => ({
     snapshot: () => ({ error: "新回复状态尚未保存，请重试。" }),
   },
 }));
+import {
+  acceptedSessionIndex,
+  SESSION_INDEX_SAVE,
+} from "../runtime/accepted_session_index";
 import { DraftStartup } from "./DraftStartup";
 import { WorktreeManagementHost } from "./WorktreeManagementHost";
 import { EXIT_IMPACT } from "../runtime/exit_impact";
@@ -171,6 +175,44 @@ beforeEach(async () => {
   await vi.waitFor(() =>
     expect(h.listeners.has("app:exit-deferred")).toBe(true),
   );
+});
+
+it("holds the exact quit until the original accepted conversation can be indexed", async () => {
+  let failWrite = true;
+  h.invoke.mockImplementation(async (command) => {
+    if (command === "session_touch") {
+      if (failWrite) throw new Error("controlled index failure");
+      return { ...target, id: target.key };
+    }
+    if (command === "session_index_list") return [];
+  });
+  const target = {
+    key: "agent:/work:id",
+    agentId: "agent",
+    cwd: "/work",
+    nativeSessionId: "id",
+    title: "Accepted",
+  };
+  acceptedSessionIndex.save(target, async () => {});
+  await vi.waitFor(() =>
+    expect(acceptedSessionIndex.failed(target.key)).toBe(true),
+  );
+  h.listeners.get("app:save-before-exit")!({ payload: 79 });
+  await vi.waitFor(() => expect(h.states).toContain(SESSION_INDEX_SAVE.failed));
+  expect(
+    h.invoke.mock.calls.some(([cmd]) => cmd === "app_exit_after_save"),
+  ).toBe(false);
+  failWrite = false;
+  click("重试保存");
+  await vi.waitFor(() =>
+    expect(h.invoke).toHaveBeenCalledWith("app_exit_after_save", { token: 79 }),
+  );
+  expect(acceptedSessionIndex.hasPending()).toBe(false);
+  expect(
+    h.invoke.mock.calls.some(
+      ([cmd]) => cmd === "session_prompt" || cmd === "session_open",
+    ),
+  ).toBe(false);
 });
 
 it("keeps the worktree manager outside the locked editable subtree during quit", () => {

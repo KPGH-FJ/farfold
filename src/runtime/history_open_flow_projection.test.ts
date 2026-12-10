@@ -347,6 +347,7 @@ it.each([false, true])(
           agentId,
           cwd,
           sessionId: id,
+          expectedSessionKey: installed!.key,
           title: "Official history title",
           configOptions: null,
         },

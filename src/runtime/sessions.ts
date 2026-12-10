@@ -2,6 +2,7 @@ import {
   applySessionEvent,
   flushSessionMetadata,
 } from "./session_event_projection";
+import { acceptedSessionIndex } from "./accepted_session_index";
 import { SessionDeliveryObserver } from "./session_delivery_observer";
 import { OwnedSessionChannel, SessionChannels } from "./session_channels";
 import { openDeliveryConsumer } from "./session_open_delivery";
@@ -1472,6 +1473,7 @@ class ThreadsStore {
             }
           },
         );
+        acceptedSessionIndex.forget(key);
         if (this.threads.get(key) === s) {
           this.removeThread(key);
           if (s) this.unlinkDraft(s);

@@ -15,8 +15,10 @@ import {
 import { emitOpeningHeader } from "./session_open_test_fixture";
 
 let stored: IndexRow;
+let oldTitle: string | null;
 let channel: { onmessage: (event: unknown) => void };
 beforeEach(() => {
+  oldTitle = "Old Agent title";
   stored = {
     id: "title-agent:/notes:cold-title",
     agentId: "title-agent",
@@ -48,7 +50,7 @@ beforeEach(() => {
         channel.onmessage({
           update: {
             sessionUpdate: "session_info_update",
-            title: "Old Agent title",
+            title: oldTitle,
           },
         });
         channel.onmessage({
@@ -76,6 +78,33 @@ beforeEach(() => {
 afterEach(async () => {
   await threads.close(stored.id);
   invoke.mockReset();
+});
+
+it("updates an unnamed live conversation only under its already-opened identity", async () => {
+  stored = { ...stored, title: null };
+  oldTitle = null;
+  const state = await threads.open({
+    agentId: stored.agentId,
+    cwd: stored.cwd,
+    nativeSessionId: stored.nativeSessionId!,
+  });
+  expect(state.title).toBeNull();
+  invoke.mockClear();
+  channel.onmessage({
+    update: {
+      sessionUpdate: "session_info_update",
+      title: "Agent-provided title",
+    },
+  });
+  expect(state.title).toBe("Agent-provided title");
+  expect(invoke).toHaveBeenCalledWith("session_touch", {
+    agentId: stored.agentId,
+    cwd: stored.cwd,
+    sessionId: stored.nativeSessionId,
+    expectedSessionKey: stored.id,
+    title: "Agent-provided title",
+    configOptions: null,
+  });
 });
 
 it("loads the saved local title before replay and never persists an Agent replay over it", async () => {

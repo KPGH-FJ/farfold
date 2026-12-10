@@ -1,3 +1,4 @@
+import type { OpenRow, OpenRowIntent, View } from "./workspace_navigation";
 import {
   attachmentSearchSourceCurrent,
   type AttachmentSearchLocation,
@@ -46,10 +47,7 @@ import {
   type AgentPreparationContext,
 } from "./components/AgentHub";
 import type { ServiceChoice } from "./components/ServicePicker";
-import {
-  ConversationLibrary,
-  type LibraryReturnFocus,
-} from "./components/ConversationLibrary";
+import { ConversationLibrary } from "./components/ConversationLibrary";
 import { WorkspaceDialog } from "./components/WorkspaceDialog";
 import { ImportConversations } from "./components/ImportConversations";
 import { useAgents } from "./runtime/agents";
@@ -71,13 +69,7 @@ import { LIBRARY } from "./runtime/library_strings";
 import { IMPORT_STRINGS } from "./runtime/import_strings";
 import { ACCESS_STRINGS } from "./runtime/access_strings";
 import { traceAfterPaint } from "./runtime/performance-trace";
-import {
-  threads,
-  type Attachment,
-  type IndexRow,
-  type SidebarRow,
-  type ThreadState,
-} from "./runtime/sessions";
+import { threads, type Attachment, type ThreadState } from "./runtime/sessions";
 import { STRINGS } from "./runtime/strings";
 import { WORKSPACE_STRINGS as W } from "./runtime/workspace_strings";
 import {
@@ -103,22 +95,10 @@ import {
   type AgentRepairRequest,
 } from "./runtime/agent_repair";
 
-type View = (
-  | { kind: "start"; draftFocus?: () => void }
-  | { kind: "thread"; key: string }
-  | { kind: "library"; returnFocus?: LibraryReturnFocus }
-  | { kind: "agents"; entry?: AgentHubOrigin }
-  | { kind: "settings"; tab?: SettingsTab; editService?: ServiceEditRequest }
-) & { historyImport?: true };
 type PreparedSelection = {
   requiresReview?: boolean;
   service: ServiceChoice | null;
   config: Record<string, unknown>;
-};
-type OpenRow = IndexRow | SidebarRow;
-type OpenRowIntent = {
-  focusDestination?: boolean;
-  libraryReturn?: LibraryReturnFocus;
 };
 export default function App() {
   const [themeMode, setThemeMode, themeStatus] = useThemePreference();
@@ -572,9 +552,14 @@ export default function App() {
     },
   );
   const opened = afterBrowserClose(
-    (key: string, focusFromSearch = false, beforeNavigate?: () => boolean) => {
+    (
+      key: string,
+      focusFromSearch = false,
+      beforeNavigate?: () => boolean,
+      origin: "start" | "library" = "start",
+    ) => {
       if (beforeNavigate) {
-        if (currentView.current.kind !== "start" || !beforeNavigate()) return;
+        if (currentView.current.kind !== origin || !beforeNavigate()) return;
       }
       setThreadKey(key);
       setView({ kind: "thread", key }, focusFromSearch ? { key } : null);
@@ -1115,6 +1100,9 @@ export default function App() {
               )
             }
             returnFocus={view.kind === "library" ? view.returnFocus : undefined}
+            onShowLoaded={(key, current) =>
+              opened(key, true, current, "library")
+            }
             onSelectLoaded={openLoadedSearch}
             onSelectAttachment={openAttachmentSearch}
             onImport={(opener) => openImport(null, opener)}

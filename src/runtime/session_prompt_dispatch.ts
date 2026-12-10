@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beginSuccessDesktopNotification } from "./desktop_notifications";
+import { acceptedSessionIndex } from "./accepted_session_index";
 import { archiveActivity } from "./archive_activity";
 import { composerDrafts, draftPersistence } from "./drafts";
 import { validateQueuedAttachments } from "./draft_attachments";
@@ -118,23 +119,17 @@ export async function drainPrompt(
     if (interactionInterrupted() && !s.queuePaused) pauseQueue(s, "stopped");
     return { status: "rejected", reason: "unavailable" };
   };
+  let admitted = false;
   const admit = () => {
+    if (admitted) return;
+    admitted = true;
     if (s.promptSubmission === submission) removeQueued(s, blocks);
     if (s.uncertainPrompt === blocks) s.uncertainPrompt = null;
     s.identity = "established";
     hooks.retireDraft(s);
-    if (needsTitle && !s.title) {
-      s.title = titleFromBlocks(blocks);
-      void invoke("session_touch", {
-        agentId: s.agentId,
-        cwd: s.cwd,
-        sessionId: s.nativeSessionId,
-        title: s.title,
-        configOptions: null,
-      })
-        .then(() => hooks.refreshIndex())
-        .catch(() => undefined);
-    }
+    if (needsTitle && !s.title) s.title = titleFromBlocks(blocks);
+    if (firstPrompt || needsTitle)
+      acceptedSessionIndex.save(s, hooks.refreshIndex);
   };
   try {
     await validateQueuedAttachments(blocks, {
@@ -176,6 +171,8 @@ export async function drainPrompt(
       },
       () => {
         submission.deliveryConfirmed = true;
+        // A matching ending can follow an already-returned, unknown admission.
+        if (s.promptSubmission !== submission) admit();
       },
     );
     hooks.owners.set(s, owner);
