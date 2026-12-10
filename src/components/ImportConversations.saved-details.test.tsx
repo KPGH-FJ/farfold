@@ -793,3 +793,81 @@ it("rechecks an unindexed new save after releasing the preview yields to a diffe
   expect(h.choose).not.toHaveBeenCalled();
   expect(props.onPrepare).not.toHaveBeenCalled();
 });
+
+it("does not open the first saved folder when an indexed ID belongs to two original folders", async () => {
+  const first = saved("first", "First private conversation", "/fixture/first");
+  const second = {
+    ...saved("second", "Selected private conversation", "/fixture/second"),
+    nativeSessionId: first.nativeSessionId,
+  };
+  h.index.push(first, second);
+  const record = official(
+    first.nativeSessionId!,
+    "Requested conversation",
+    second.cwd,
+    first.id,
+  );
+  await lookup([record]);
+  const select = Children.toArray(
+    results()[0].props.children as ReactNode,
+  ).find(
+    (child): child is Element =>
+      isValidElement(child) && child.type === "button",
+  );
+  click(select);
+  await idle();
+  const open = button(S.open)!;
+  if (!open.props.disabled) click(open);
+  await idle();
+  expect(props.onOpen).not.toHaveBeenCalled();
+  expect(text(results()[0])).not.toContain(first.title);
+  expect(h.preview).not.toHaveBeenCalled();
+  expect(h.prompt).not.toHaveBeenCalled();
+});
+
+it("rechecks an earlier Open against new folder collisions and accepts a newly located exact row", async () => {
+  const first = saved("earlier", "Original first", "/fixture/first");
+  const second = {
+    ...saved("later", "Original second", "/fixture/second"),
+    nativeSessionId: first.nativeSessionId,
+  };
+  const foreign = { ...second, agentId: "another", id: "foreign" };
+  h.index.push(first, foreign);
+  const reported = official(
+    first.nativeSessionId!,
+    "Reported title",
+    second.cwd,
+    first.id,
+  );
+  await lookup([reported]);
+  const inspect = async () => {
+    const item = Children.toArray(
+      results()[0].props.children as ReactNode,
+    ).find(
+      (child): child is Element =>
+        isValidElement(child) && child.type === "button",
+    );
+    click(item);
+    await idle();
+  };
+  await inspect();
+  const capturedOpen = button(S.open)!;
+  h.index.push(second);
+  click(capturedOpen);
+  await idle();
+  expect(props.onOpen).not.toHaveBeenCalled();
+  h.discover.mockResolvedValueOnce({
+    status: "supported",
+    sessions: [{ ...reported, alreadyAddedId: second.id }],
+    nextCursor: null,
+  });
+  click(button(S.again));
+  await idle();
+  await inspect();
+  click(button(S.open));
+  await idle();
+  expect(props.onOpen).toHaveBeenCalledExactlyOnceWith(second);
+  expect(h.preview).not.toHaveBeenCalled();
+  expect(h.commit).not.toHaveBeenCalled();
+  expect(h.prompt).not.toHaveBeenCalled();
+});

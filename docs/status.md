@@ -516,6 +516,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 12 月 9 日源码候选在「带入已有对话」新增本机按标识查找。选择 Agent 后可直接定位已加入的原对话并核对原文件夹。重复标识、原文件夹缺失及打开前身份变化会阻止打开。未命中时保留所填标识并提示原文件夹的查找入口。组件回归覆盖未选目录、无匹配、跨 Agent 同标识、重复及再次核对。此候选尚无正式应用实测。 [入口回归](../src/components/ImportConversations.tool-media.test.tsx) · [操作回归](../src/components/KnownHistoryImport.lifetime.test.tsx)
 
+12 月 9 日源码候选修正普通历史列表及加入事务处理同一 Agent 同一标识的多个已存目录。旧候选在双目录回归中将第二个目录的打开动作和加入回执都交给了第一条。修复后使用厂商给出的原位置核对已存记录，无法唯一定位时阻止打开和加入。保留单一旧记录遇到厂商改报目录的行为。已用隔离 SQLite、项目 Rust 方法和前端入口分别核对，正式应用及真实厂商正文与续答待验。 [列表回归](../src/components/ImportConversations.saved-details.test.tsx) · [双目录与事务回归](../src-tauri/src/acp_client/session_discovery.rs)
+
 2026-11-20 CodeBuddy 正式原目录 2.184.0，按原 Hy4 / On 同一原对话热重连和冷开，两次均未自动派发。两条待发顺序、原选择及独立草稿保持。冷开只点一次继续，两条依序每条一次并实际完成，原工作未重跑，保留原工具结果未知。 [正式复验](evidence/2026-11-20-cycle12-codebuddy-disconnect-queue/README.md)
 
 12 月 9 日源码候选在历史查找期间支持 Escape、窗口右上角关闭和点击遮罩。隔离 Chrome 中三种方式均能返回原入口，改开另一个 Agent 后，迟到的原列表不会显示在新来源，原查询次数保持一次。保留底部关闭及进行中的操作提示。本项使用真实 React 对话框与受控列表，尚待正式应用验证。 [对话框回归](../src/components/ImportConversations.tool-media.test.tsx)
@@ -617,6 +619,10 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 2026-11-13：新增共用按已知标识读取：仅当前官方连接声明可读取时显示，明确原目录+标识，完整真实预览后才允许加入。9f正式Goose一次读取旧正文/工具，明确加入后12→13、正常打开保持；旧模型及思考设置未知时只读暂停发送，零新增用户发送、未改模型配置。CodeBuddy约120秒、Devin快速读取失败，未加入空记录、未重试，不能把握手或空列表当正文成功。逐家分页、其他预览及实际继续仍开放。 [本批实现、正式结果及限制](evidence/2026-11-13-cycle67-closure/README.md)；[迁移前进度与原证据](evidence/2026-11-13-cycle67-closure/previous-progress.json)。
 
 2026-12-09 受控冷开同一原对话，旧结果未知且还保留两条等待发送的消息时，统一设置入口拒绝改模型及推理，原选项和待发顺序保持。已知结果、同样暂停待发的对照仍可改选，只有历史提醒且无待发也沿原规则处理。两组均未发送消息。本候选尚待正式应用复验。[配置回归](../src/runtime/sessions.config-surfaces.test.ts) · [产品配置保护要求](../PRODUCT.md)
+
+12 月 9 日历史查找只读取当前 Agent 的已存对话标识和工作目录。隔离 SQLite 中同一家和其他 Agent 的旧设置无法解码时，正常和未加入的原历史仍能返回，已加入身份准确，原坏值保留，直接读坏行继续拒绝。重复目录按原规则判定。待正式应用及真实 Agent 复验。 [历史查找回归](../src-tauri/src/acp_client/session_discovery.rs)
+
+12 月 9 日 Pi 和 GitHub Copilot 的旧对话打开前只查同一 Agent、同一对话标识在其他文件夹的原设置。受控 SQLite 与生产守卫均验证，无关坏值不再拦住本次，已知原对话属于另一位置仍拒绝，相关坏值仍拒绝，原数据保留。正式原账号复验待补。 [原历史范围](../src-tauri/src/meta_store/history_association.rs)
 
 <!-- /task-current -->
 
