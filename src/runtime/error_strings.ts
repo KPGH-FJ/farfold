@@ -22,6 +22,8 @@ export const ERROR_STRINGS = {
     "打开对话尚未确认完成，未能取得结果。原内容已保留，请检查连接后重试。",
   agentOpenSendOutcomeUnknown:
     "上条消息结果尚未确认，草稿已保留。请暂时不要重发。",
+  savedWorkLocationChanged:
+    "原工作位置已变化。草稿和待发已保留，恢复原位置后可重新读取。",
   historyContinuationUnsafe:
     "读取可能让 Agent 继续上次未确认的任务。已暂停打开，草稿和待发消息已保留。",
   agentOpenProgramPreparationFailed:
