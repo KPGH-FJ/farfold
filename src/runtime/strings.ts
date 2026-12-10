@@ -38,6 +38,7 @@ export const STRINGS = {
       readOnly: "资料位置处于只读状态，请恢复写入权限后重试。",
       full: "存储空间不足，请在资料所在磁盘腾出空间后重试。",
       corrupt: "资料文件无法读取，可能已损坏。请先保存恢复副本。",
+      unsupported: "这份资料与当前版本不兼容。请先保存恢复副本。",
       permission: "没有访问资料位置的权限，请检查目录权限后重试。",
       missing: "之前的资料文件不在原位置。请找回原文件后重试。",
       busy: "资料正在被其他操作使用，请等待操作结束后重试。",
@@ -72,6 +73,8 @@ export const STRINGS = {
     removeUninstallNone: "没有可由 Farfold 删除的安装目录。",
     removeInstallKept: "保留",
     removeSignOut: "同时退出此 Agent 的账号登录",
+    removeSignOutChanged:
+      "原登录连接已变化，请取消勾选退出账号，再核对是否移除。",
     removeSignOutUnknown:
       "退出结果未确认，接入尚未移除。请检查 Agent 状态后重试，或取消勾选。",
     removeBusy:
@@ -747,6 +750,7 @@ export const STRINGS = {
     },
     errors: {
       connectFailed: "连接失败",
+      refreshFailed: "未能刷新 Agent 列表，请重试",
       installFailed: "安装失败",
       scanFailed: "扫描失败",
       keptInstallations: (items: string[] | string) =>

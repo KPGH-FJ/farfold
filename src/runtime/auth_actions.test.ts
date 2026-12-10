@@ -152,6 +152,7 @@ it("finishes account switching at confirmed logout and recheck without starting 
     target: { agentId: "account-switch-success", cwd: "/original" },
     method: { id: "logout", kind: "agent" },
     logout: true,
+    expectedConnectionId: "reviewed-preparation",
     switchAccount: true,
     onChanged,
   });
@@ -164,12 +165,31 @@ it("finishes account switching at confirmed logout and recheck without starting 
     operationConfirmed: true,
     checked: true,
   });
-  expect(ports.run).toHaveBeenCalledOnce();
+  expect(ports.run).toHaveBeenCalledExactlyOnceWith(
+    "account-switch-success",
+    expect.objectContaining({
+      cwd: "/original",
+      expectedConnectionId: "reviewed-preparation",
+    }),
+  );
   expect(ports.invoke).toHaveBeenCalledExactlyOnceWith("auth_recheck", {
     agentId: "account-switch-success",
     cwd: "/original",
   });
   expect(onChanged).toHaveBeenCalledOnce();
+});
+
+it("requires the reviewed connection before starting a sign-out", () => {
+  expect(() =>
+    beginAuthentication({
+      target: { agentId: "missing-original-preparation", cwd: "/original" },
+      method: { id: "logout", kind: "agent" },
+      logout: true,
+      onChanged: vi.fn(),
+    }),
+  ).toThrow("请重新核对当前账号");
+  expect(ports.run).not.toHaveBeenCalled();
+  expect(ports.invoke).not.toHaveBeenCalled();
 });
 
 it("preserves a failed exit and does not recheck or start a replacement login", async () => {
@@ -179,6 +199,7 @@ it("preserves a failed exit and does not recheck or start a replacement login", 
     target: { agentId: "account-switch-failure", cwd: "/original" },
     method: { id: "logout", kind: "agent" },
     logout: true,
+    expectedConnectionId: "reviewed-preparation",
     switchAccount: true,
     onChanged,
   });
