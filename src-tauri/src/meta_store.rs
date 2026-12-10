@@ -15,7 +15,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod archive;
 pub(crate) mod codex_app_server;
 mod custom_agent;
+mod diagnostics;
+pub(crate) use diagnostics::DiagnosticAgent;
 mod fork;
+mod history_association;
+pub(crate) use history_association::{HistoryAssociation, saved_history_row};
 mod initial_config;
 pub(crate) use initial_config::InitialConfigError;
 pub(crate) mod mcp_pending;
@@ -104,7 +108,7 @@ impl MetaStore {
             .await
             .map_err(|_| "无法读取或保存设置".to_string())?
     }
-    /// Open or create the store, normalizing ambiguous legacy index identities.
+    /// Open the current store, upgrade the original schema, or create a new one.
     pub fn open(path: &Path) -> Result<Self, String> {
         // Check an existing file before any schema or journal-mode mutation.
         // Zero-length/truncated databases are not treated as a fresh install.
@@ -119,9 +123,7 @@ impl MetaStore {
         {
             return Err("FARFOLD_STORAGE:readOnly:资料位置处于只读状态".into());
         }
-        connection
-            .execute_batch(schema::SCHEMA)
-            .map_err(sqlite_receipt)?;
+        storage_recovery::initialize_schema(&mut connection, existing)?;
         session_identity::migrate(&mut connection).map_err(sqlite_receipt)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -415,13 +417,18 @@ impl MetaStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "未能加入对话，请重试")?;
-        let existing = transaction.query_row(
-            "SELECT id, agent_id, cwd, native_session_id, title, config_options, pinned, archived, created_at, updated_at
-             FROM sessions WHERE agent_id = ?1 AND native_session_id = ?2 ORDER BY created_at LIMIT 1",
-            params![agent_id, native_session_id], row_to_session,
-        ).optional().map_err(|_| "无法核对已有对话，请重试")?;
-        let row = match existing {
-            Some(existing) => existing,
+        let existing = {
+            let mut statement = transaction.prepare(
+                "SELECT id, agent_id, cwd, native_session_id, title, config_options, pinned, archived, created_at, updated_at
+                 FROM sessions WHERE agent_id = ?1 AND native_session_id = ?2",
+            ).map_err(|_| "无法核对已有对话，请重试")?;
+            statement
+                .query_map(params![agent_id, native_session_id], row_to_session)
+                .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+                .map_err(|_| "无法核对已有对话，请重试")?
+        };
+        let row = match saved_history_row(&existing, agent_id, native_session_id, cwd)? {
+            Some(existing) => existing.clone(),
             None => {
                 let now = now_millis();
                 let row = SessionRow {

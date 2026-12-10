@@ -109,3 +109,39 @@ it.each(["start", "library"])(
     expect(h.clearDraft).not.toHaveBeenCalled();
   },
 );
+
+it("keeps the prepared editor and its original owner when the Agent list cannot be refreshed", () => {
+  const originalDraft = structuredClone(h.draft);
+  const originalChoice = structuredClone(h.choice);
+  const editorOwner = () => true;
+  call("EmptyState", "onPreparedKey", "prepared-A");
+  call("EmptyState", "onPreparedComposerOwner", editorOwner);
+
+  h.agentListError = "未能读取我的 Agent。";
+  expect(component("EmptyState")).toMatchObject({
+    active: true,
+    agents: h.cards,
+    availableFeedbackOwners: new Set(["prepared-A"]),
+  });
+  expect(component("ThreadPage")).toMatchObject({
+    active: true,
+    viewKey: "prepared-A",
+    preparedComposerIsCurrent: editorOwner,
+  });
+  expect(h.draft).toEqual(originalDraft);
+  expect(h.choice).toEqual(originalChoice);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.clearDraft).not.toHaveBeenCalled();
+});
+
+it("keeps the normal catalog error route until a conversation has been prepared", () => {
+  h.agentListError = "未能读取我的 Agent。";
+  const hasEditor = () =>
+    render().some(
+      ({ type }) => typeof type === "function" && type.name === "EmptyState",
+    );
+  expect(hasEditor()).toBe(false);
+  h.agentListError = null;
+  expect(hasEditor()).toBe(true);
+  expect(h.open).not.toHaveBeenCalled();
+});

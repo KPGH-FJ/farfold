@@ -520,10 +520,6 @@ pub async fn agent_install(
     let lease = crate::install_job::begin(&agent_id, progress)?;
     tauri::async_runtime::spawn(async move {
         let _guard = lease.job.configuration(&agent_id).await?;
-        let review_before_release = registry_release::requires_stable_review(&agent_id);
-        if !review_before_release {
-            release_connections(&app, &agent_id).await?;
-        }
         let review_app = app.clone();
         let review_id = agent_id.clone();
         let review_job = lease.job.clone();
@@ -540,10 +536,9 @@ pub async fn agent_install(
         })
         .await
         .map_err(|_| "安装准备未完成，请重试")??;
-        if review_before_release {
-            lease.job.check()?;
-            release_connections(&app, &agent_id).await?;
-        }
+        // Invalid or stale choices must leave the current connections intact.
+        lease.job.check()?;
+        release_connections(&app, &agent_id).await?;
         let prepare_app = app.clone();
         let prepare_job = lease.job.clone();
         let prepared = tauri::async_runtime::spawn_blocking(move || {

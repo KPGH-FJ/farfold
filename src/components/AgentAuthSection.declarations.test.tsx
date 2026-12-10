@@ -218,6 +218,7 @@ beforeEach(() => {
   h.preparation.mockReset().mockResolvedValue({ actions: [] });
   props = {
     agentId: "declaration-view",
+    logoutConnectionId: "original-preparation",
     cwd: "/original",
     onConfigureKey: h.configure,
     onChanged: h.changed,

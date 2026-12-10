@@ -41,6 +41,7 @@ import {
   historyPreviewAgentKey,
   historyPreviewAssociationKey,
   historyPreviewRowKey,
+  type PreviewInterest,
 } from "../runtime/history_preview_scope";
 import { renderHistoryPreviewBody } from "./HistoryPreviewBody";
 import { KnownHistoryImport } from "./KnownHistoryImport";
@@ -53,15 +54,9 @@ import {
 } from "../runtime/history_saved_rows";
 import { agentOpenError } from "../runtime/ui_error";
 import { importConversationBatch } from "./ImportConversations.batch";
+import { listedHistoryIndex } from "../runtime/listed_history_index";
 
 export { importConversationBatch } from "./ImportConversations.batch";
-
-interface PreviewInterest {
-  agentId: string;
-  inquirySignal: AbortSignal;
-  inquiryCurrent: () => boolean;
-  retire: () => void;
-}
 
 interface LookupPagination {
   cursor: string | null;
@@ -81,7 +76,7 @@ interface KnownReadSupport {
 }
 
 interface LookupDraft {
-  rows: ListedConversation[];
+  rows: DiscoveredConversation[];
   pagination: LookupPagination;
   missingLocationCount: number;
   searched: boolean;
@@ -144,7 +139,7 @@ export function ImportConversations({
   const requestedContext = `${requestRevision}\0${initialAgentId ?? ""}`;
   const requestedContextRef = useRef(requestedContext);
   requestedContextRef.current = requestedContext;
-  const [rows, setRows] = useState<ListedConversation[]>([]);
+  const [rows, setRows] = useState<DiscoveredConversation[]>([]);
   const [pagination, setPagination] = useState(EMPTY_PAGINATION);
   const { cursor } = pagination;
   const [missingLocationCount, setMissingLocationCount] = useState(0);
@@ -279,6 +274,11 @@ export function ImportConversations({
     return (
       !!current &&
       !current.locationConflict &&
+      (!!current.alreadyAddedId ||
+        listedHistoryIndex(threads.getSnapshot().index, agentId).accepts(
+          current,
+          added[current.nativeSessionId]?.saved.id,
+        )) &&
       historyPreviewRowKey(current) === rowKey
     );
   };
@@ -379,17 +379,27 @@ export function ImportConversations({
       if (p) void closeHistoryPreview(p).catch(() => undefined);
     };
   }, []);
-  const savedById = new Map(index.map((row) => [row.id, row]));
-  const joinedRow = (row: ListedConversation) =>
-    resolveAddedConversation(row, agentId, index, savedById, added);
+  const savedIndex = listedHistoryIndex(index, agentId);
+  const joinedRow = (
+    row: DiscoveredConversation,
+    snapshot = index,
+    lookup = savedIndex,
+  ) =>
+    lookup.accepts(
+      row,
+      row.alreadyAddedId ?? added[row.nativeSessionId]?.saved.id,
+    )
+      ? resolveAddedConversation(row, agentId, snapshot, lookup.byId, added)
+      : null;
   const visible = rows.filter((row) => {
     const saved = joinedRow(row);
     return `${row.title ?? ""} ${row.cwd} ${saved?.title ?? ""} ${saved?.cwd ?? ""}`
       .toLocaleLowerCase()
       .includes(query.trim().toLocaleLowerCase());
   });
-  const canAdd = (r: ListedConversation) =>
+  const canAdd = (r: DiscoveredConversation) =>
     !r.locationConflict &&
+    savedIndex.accepts(r, added[r.nativeSessionId]?.saved.id) &&
     r.canLoad &&
     r.locationAvailable &&
     !r.alreadyAddedId &&
@@ -594,7 +604,7 @@ export function ImportConversations({
       );
       const merged = more
         ? new Map(previousRows)
-        : new Map<string, ListedConversation>();
+        : new Map<string, DiscoveredConversation>();
       for (const row of page.sessions) {
         const existing = merged.get(row.nativeSessionId);
         if (existing?.locationConflict) continue;
@@ -648,7 +658,7 @@ export function ImportConversations({
           context: knownReadContext,
         });
     });
-  const view = (row: ListedConversation) =>
+  const view = (row: DiscoveredConversation) =>
     work(async () => {
       if (!selectedAgent || !currentListedRow(row)) return;
       const revision = lookupRevision.current;
@@ -813,20 +823,14 @@ export function ImportConversations({
       close();
       onOpen(found);
     });
-  const openExisting = (row: ListedConversation) => {
+  const openExisting = (row: DiscoveredConversation) => {
     const revision = lookupRevision.current;
     const context = requestedContextRef.current;
     const scope = viewScope.current;
     return openSaved(
       () => {
         const index = threads.getSnapshot().index;
-        return resolveAddedConversation(
-          row,
-          agentId,
-          index,
-          new Map(index.map((entry) => [entry.id, entry])),
-          added,
-        );
+        return joinedRow(row, index, listedHistoryIndex(index, agentId));
       },
       () =>
         openRef.current &&
