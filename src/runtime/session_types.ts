@@ -22,6 +22,7 @@ export interface IndexRow {
   nativeSessionId: string | null;
   title: string | null;
   configOptions: unknown | null;
+  configurationUnavailable?: true;
   pinned: boolean;
   archived: boolean;
   createdAt: number;
