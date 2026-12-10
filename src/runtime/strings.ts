@@ -73,6 +73,8 @@ export const STRINGS = {
     removeUninstallNone: "没有可由 Farfold 删除的安装目录。",
     removeInstallKept: "保留",
     removeSignOut: "同时退出此 Agent 的账号登录",
+    removeSignOutChanged:
+      "原登录连接已变化，请取消勾选退出账号，再核对是否移除。",
     removeSignOutUnknown:
       "退出结果未确认，接入尚未移除。请检查 Agent 状态后重试，或取消勾选。",
     removeBusy:

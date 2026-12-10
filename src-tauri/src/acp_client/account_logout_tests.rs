@@ -74,8 +74,54 @@ async fn ready(f: &Fixture) {
 async fn logout(f: &Fixture, operation: AuthenticationOperation) -> Result<(), String> {
     let _scope = f.manager.reserve_account_change(&f.row.id)?;
     f.manager
-        .logout(&f.row.id, &f.cwd, &_scope, operation, Arc::new(|| {}))
+        .logout(&f.row.id, &f.cwd, None, &_scope, operation, Arc::new(|| {}))
         .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_keeps_the_current_account_when_a_reviewed_connection_was_replaced() {
+    let f = fixture();
+    ready(&f).await;
+    let original = f.manager.live_connection(&f.row.id, &f.cwd).unwrap();
+    f.manager
+        .release_for_configuration(&f.row.id)
+        .await
+        .unwrap();
+    ready(&f).await;
+    let current = f.manager.live_connection(&f.row.id, &f.cwd).unwrap();
+    assert_ne!(original.connection_id, current.connection_id);
+    let scope = f.manager.reserve_account_change(&f.row.id).unwrap();
+    let result = f
+        .manager
+        .logout(
+            &f.row.id,
+            &f.cwd,
+            Some(&original.connection_id),
+            &scope,
+            AuthenticationOperation::new(),
+            Arc::new(|| {}),
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(!methods(&f).iter().any(|method| method == "_auth/signOut"));
+    f.manager
+        .logout(
+            &f.row.id,
+            &f.cwd,
+            Some(&current.connection_id),
+            &scope,
+            AuthenticationOperation::new(),
+            Arc::new(|| {}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        methods(&f)
+            .iter()
+            .filter(|method| *method == "_auth/signOut")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
