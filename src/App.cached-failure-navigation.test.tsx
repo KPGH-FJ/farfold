@@ -23,6 +23,9 @@ let drafts: typeof import("./runtime/drafts");
 let sequence = 0;
 beforeAll(async () => {
   vi.doUnmock("./runtime/drafts");
+  // App preloads recovery helpers with the harness draft mock. Load the
+  // production store and its helpers again with the actual draft module.
+  vi.resetModules();
   drafts = await vi.importActual("./runtime/drafts");
   actual = await vi.importActual("./runtime/sessions");
 });
@@ -217,6 +220,7 @@ it.each(["agentId", "cwd", "nativeSessionId"] as const)(
       cwd: changed.cwd,
       nativeSessionId: changed.nativeSessionId,
     });
+    expect(opens()[0][1]).not.toHaveProperty("expectedSessionKey");
   },
 );
 
@@ -258,6 +262,7 @@ it("the existing explicit recover callback still dispatches once and preserves u
   await settled();
   expect(h.reconnect).toHaveBeenCalledTimes(1);
   expect(opens()).toHaveLength(1);
+  expect(opens()[0][1]).toMatchObject({ expectedSessionKey: state.key });
   expectPreserved(state, saved);
 });
 

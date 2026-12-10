@@ -15,7 +15,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod archive;
 pub(crate) mod codex_app_server;
 mod custom_agent;
+mod diagnostics;
+pub(crate) use diagnostics::DiagnosticAgent;
 mod fork;
+mod history_association;
+pub(crate) use history_association::{HistoryAssociation, saved_history_row};
 mod initial_config;
 pub(crate) use initial_config::InitialConfigError;
 pub(crate) mod mcp_pending;
@@ -23,6 +27,9 @@ pub(crate) mod prompt_templates;
 pub(crate) mod remembered_pages;
 pub(crate) mod schema;
 pub(crate) mod session_identity;
+mod session_index;
+pub use session_index::SessionIndexRow;
+mod settings;
 mod startup_restore;
 mod storage_recovery;
 #[cfg(test)]
@@ -104,7 +111,7 @@ impl MetaStore {
             .await
             .map_err(|_| "无法读取或保存设置".to_string())?
     }
-    /// Open or create the store, normalizing ambiguous legacy index identities.
+    /// Open the current store, upgrade the original schema, or create a new one.
     pub fn open(path: &Path) -> Result<Self, String> {
         // Check an existing file before any schema or journal-mode mutation.
         // Zero-length/truncated databases are not treated as a fresh install.
@@ -119,9 +126,7 @@ impl MetaStore {
         {
             return Err("FARFOLD_STORAGE:readOnly:资料位置处于只读状态".into());
         }
-        connection
-            .execute_batch(schema::SCHEMA)
-            .map_err(sqlite_receipt)?;
+        storage_recovery::initialize_schema(&mut connection, existing)?;
         session_identity::migrate(&mut connection).map_err(sqlite_receipt)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -415,13 +420,18 @@ impl MetaStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "未能加入对话，请重试")?;
-        let existing = transaction.query_row(
-            "SELECT id, agent_id, cwd, native_session_id, title, config_options, pinned, archived, created_at, updated_at
-             FROM sessions WHERE agent_id = ?1 AND native_session_id = ?2 ORDER BY created_at LIMIT 1",
-            params![agent_id, native_session_id], row_to_session,
-        ).optional().map_err(|_| "无法核对已有对话，请重试")?;
-        let row = match existing {
-            Some(existing) => existing,
+        let existing = {
+            let mut statement = transaction.prepare(
+                "SELECT id, agent_id, cwd, native_session_id, title, config_options, pinned, archived, created_at, updated_at
+                 FROM sessions WHERE agent_id = ?1 AND native_session_id = ?2",
+            ).map_err(|_| "无法核对已有对话，请重试")?;
+            statement
+                .query_map(params![agent_id, native_session_id], row_to_session)
+                .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+                .map_err(|_| "无法核对已有对话，请重试")?
+        };
+        let row = match saved_history_row(&existing, agent_id, native_session_id, cwd)? {
+            Some(existing) => existing.clone(),
             None => {
                 let now = now_millis();
                 let row = SessionRow {
@@ -604,6 +614,13 @@ impl MetaStore {
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionRow>, String> {
+        self.read_session_rows(row_to_session)
+    }
+
+    fn read_session_rows<T>(
+        &self,
+        decode: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, String> {
         let connection = self.lock()?;
         let mut statement = connection
             .prepare(
@@ -613,7 +630,7 @@ impl MetaStore {
             )
             .map_err(|error| format!("cannot list sessions: {error}"))?;
         let rows = statement
-            .query_map([], row_to_session)
+            .query_map([], decode)
             .map_err(|error| format!("cannot list sessions: {error}"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("cannot decode session rows: {error}"))
@@ -762,73 +779,6 @@ impl MetaStore {
             .map_err(|error| format!("cannot undismiss session {id}: {error}"))?;
         Ok(removed > 0)
     }
-
-    // ------------------------------------------------------------------
-    // settings
-    // ------------------------------------------------------------------
-
-    pub fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>, String> {
-        self.with_setting(key, Ok)
-    }
-
-    /// Permit a short, synchronous decision against the exact visible setting.
-    pub(crate) fn with_setting<T>(
-        &self,
-        key: &str,
-        decide: impl FnOnce(Option<serde_json::Value>) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let connection = self.lock()?;
-        let mut statement = connection
-            .prepare("SELECT value FROM settings WHERE key = ?1")
-            .map_err(sqlite_receipt)?;
-        let mut rows = statement
-            .query_map(params![key], |row| row.get::<_, String>(0))
-            .map_err(sqlite_receipt)?;
-        let value = match rows.next() {
-            None => Ok(None),
-            Some(Err(error)) => Err(sqlite_receipt(error)),
-            Some(Ok(raw)) => serde_json::from_str(&raw)
-                .map(Some)
-                .map_err(|error| format!("setting {key} is not JSON: {error}")),
-        }?;
-        decide(value)
-    }
-
-    pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<(), String> {
-        if key.starts_with(mcp_pending::PREFIX) {
-            return Err("请通过工具变更核对入口更新此记录".into());
-        }
-        let connection = self.lock()?;
-        self.ensure_worktree_write_available()?;
-        connection
-            .execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value.to_string()],
-            )
-            .map_err(sqlite_receipt)?;
-        Ok(())
-    }
-
-    pub fn list_settings(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
-        let connection = self.lock()?;
-        let mut statement = connection
-            .prepare("SELECT key, value FROM settings ORDER BY key")
-            .map_err(|error| format!("cannot list settings: {error}"))?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|error| format!("cannot list settings: {error}"))?;
-        let mut settings = Vec::new();
-        for row in rows {
-            let (key, raw) = row.map_err(|error| format!("cannot list settings: {error}"))?;
-            let value = serde_json::from_str(&raw)
-                .map_err(|error| format!("setting {key} is not JSON: {error}"))?;
-            settings.push((key, value));
-        }
-        Ok(settings)
-    }
 }
 
 fn encoded_agent_env(env: &[(String, String)]) -> String {
@@ -919,16 +869,27 @@ fn row_to_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRow> {
 }
 
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
-    let config_options_raw: Option<String> = row.get(5)?;
+    read_session_row(row, read_session_configuration(row)?)
+}
+
+fn read_session_configuration(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<Option<serde_json::Value>> {
+    let raw: Option<String> = row.get(5)?;
+    raw.map(|value| decode_saved_json(&value, 5)).transpose()
+}
+
+fn read_session_row(
+    row: &rusqlite::Row<'_>,
+    config_options: Option<serde_json::Value>,
+) -> rusqlite::Result<SessionRow> {
     Ok(SessionRow {
         id: row.get(0)?,
         agent_id: row.get(1)?,
         cwd: row.get(2)?,
         native_session_id: row.get(3)?,
         title: row.get(4)?,
-        config_options: config_options_raw
-            .map(|raw| decode_saved_json(&raw, 5))
-            .transpose()?,
+        config_options,
         pinned: row.get::<_, i64>(6)? != 0,
         archived: row.get::<_, i64>(7)? != 0,
         created_at: row.get(8)?,

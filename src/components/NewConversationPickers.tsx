@@ -25,7 +25,6 @@ import { NEW_CONVERSATION_PICKER_STRINGS as S } from "../runtime/new_conversatio
 import { STRINGS } from "../runtime/strings";
 import { emptyServiceGuidance } from "../runtime/service_capability";
 import { agentStatus } from "../runtime/agent_status";
-import { hasSavedAgentPreparation } from "../runtime/agent_readiness";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { ErrorNotice } from "./ErrorNotice";
 import { useModalDialog } from "./useModalDialog";
@@ -37,9 +36,11 @@ import "../new-conversation-pickers.css";
 
 export function NewConversationAgentSuggestions({
   cards,
+  needsAuth,
   onPrepare,
 }: {
   cards: AgentCardModel[];
+  needsAuth: (id: string) => boolean;
   onPrepare: (id?: string) => void;
 }) {
   return (
@@ -56,10 +57,7 @@ export function NewConversationAgentSuggestions({
           <AgentLogo card={card} />
           <span>{card.name}</span>
           <small>
-            {
-              agentStatus({ card, prepared: hasSavedAgentPreparation(card.id) })
-                .label
-            }
+            {agentStatus({ card, authRequired: needsAuth(card.id) }).label}
           </small>
           <strong>{W.welcomeConnect}</strong>
         </button>
@@ -114,7 +112,10 @@ function PickerDialog({
       onCancel={onCancel}
       onClick={onClick}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && event.nativeEvent.isComposing) {
+        if (
+          event.key === "Escape" &&
+          (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+        ) {
           event.preventDefault();
           event.stopPropagation();
         }
@@ -371,10 +372,6 @@ export function NewConversationModelDialog({
     options.length === 0 &&
     !existingModelsUnavailable &&
     matches(S.currentModel, S.existingTitle(agent.name));
-  useEffect(() => {
-    if (!query.trim())
-      selectedItem.current?.scrollIntoView({ block: "nearest" });
-  }, [query, loading, readingModels, existingOption, selection]);
   /** W3-1：与 ModelPicker 同一交互——单击或 Enter 即提交，不再有单独确认步。 */
   const flat: { key: string; choice: NewConversationModelChoice }[] = [
     ...visibleOptions.map((model) => ({
@@ -406,8 +403,21 @@ export function NewConversationModelDialog({
     ),
   ];
   const flatIndex = new Map(flat.map((item, index) => [item.key, index]));
-  const [hi, setHi] = useState(0);
-  const hiIndex = Math.min(hi, Math.max(flat.length - 1, 0));
+  const [keyboardKey, setKeyboardKey] = useState<string | null>(null);
+  const keyboardIndex =
+    keyboardKey === null ? undefined : flatIndex.get(keyboardKey);
+  const selectedIndex = flat.findIndex(({ choice }) =>
+    choice.service
+      ? choice.service.id === selection.service?.id &&
+        choice.service.model === selection.service.model &&
+        choice.service.revision === selection.service.revision
+      : !selection.service && choice.modelValue === selection.modelValue,
+  );
+  const hiIndex = keyboardIndex ?? (term ? 0 : Math.max(selectedIndex, 0));
+  useEffect(() => {
+    if (!term && keyboardIndex === undefined)
+      selectedItem.current?.scrollIntoView({ block: "nearest" });
+  }, [term, keyboardIndex, loading, readingModels, existingOption, selection]);
   const groups = useRef<HTMLDivElement>(null);
   const issueFor = (choice: NewConversationModelChoice) =>
     choice.service
@@ -458,14 +468,15 @@ export function NewConversationModelDialog({
     void applyChoice(next);
   };
   const onSearchKey = (event: React.KeyboardEvent) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+      return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const next = Math.min(
         Math.max(hiIndex + (event.key === "ArrowDown" ? 1 : -1), 0),
         flat.length - 1,
       );
-      setHi(next);
+      setKeyboardKey(flat[next]?.key ?? null);
       groups.current
         ?.querySelector(`[data-idx="${next}"]`)
         ?.scrollIntoView({ block: "nearest" });
@@ -494,7 +505,7 @@ export function NewConversationModelDialog({
             disabled={applying}
             onChange={(event) => {
               setQuery(event.target.value);
-              setHi(0);
+              setKeyboardKey(null);
             }}
             onKeyDown={onSearchKey}
           />

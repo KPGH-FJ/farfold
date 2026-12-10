@@ -5,7 +5,10 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { AgentCardModel, AgentsState } from "../runtime/agents";
 import { STRINGS } from "../runtime/strings";
 import { uiError } from "../runtime/ui_error";
-import { installProgressLabel } from "../runtime/program_progress";
+import {
+  canCancelProgramInstall,
+  installProgressLabel,
+} from "../runtime/program_progress";
 import { threads } from "../runtime/sessions";
 import { R5_PROGRAM_STRINGS as R } from "../runtime/r5_program_strings";
 import { ProgramChangeReview, type ProgramChange } from "./ProgramChangeReview";
@@ -119,8 +122,12 @@ export function ProgramManager({
 }) {
   const S = STRINGS.access;
   const { items, refresh } = inventory;
-  const [busy, setBusy] = useState<"check" | "remove" | "connect" | null>(null);
+  const [busy, setBusy] = useState<
+    "check" | "sdk" | "remove" | "connect" | null
+  >(null);
+  const checking = busy === "check" || busy === "sdk";
   const [error, setError] = useState<string | null>(null);
+  const [catalogReadError, setCatalogReadError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [sdkCheck, setSdkCheck] = useState<{
     owner: string;
@@ -132,8 +139,17 @@ export function ProgramManager({
   // Program changes end safe idle connections themselves on the backend;
   // only in-flight operations, inventory state and explicit blockers lock.
   const locked = operationBusy || inventory.loading || !!inventory.error;
+  const listError = catalogReadError ?? agents.loadError;
+  const readAgentList = async () => {
+    try {
+      await agents.refresh();
+      setCatalogReadError(null);
+    } catch (reason) {
+      setCatalogReadError(uiError(reason, STRINGS.agents.errors.refreshFailed));
+    }
+  };
   const act = async (
-    kind: "check" | "remove" | "connect",
+    kind: "check" | "sdk" | "remove" | "connect",
     fn: () => Promise<unknown>,
   ) => {
     if (
@@ -148,9 +164,10 @@ export function ProgramManager({
     try {
       const result = await fn();
       if (result === false) return false;
-      await agents.refresh();
-      // Connection display follows the refreshed card, including failed checks.
-      if (kind !== "connect") setConfirm(null);
+      if (kind !== "connect") {
+        setConfirm(null);
+        await readAgentList();
+      }
       return true;
     } catch (e) {
       setError(uiError(e, S.failure));
@@ -332,7 +349,7 @@ export function ProgramManager({
               className="btn btn-ghost"
               disabled={locked}
               onClick={() => {
-                void act("check", async () => {
+                void act("sdk", async () => {
                   setSdkCheck(null);
                   const report = await invoke<SdkProgramReport>(
                     "agent_sdk_program_check",
@@ -350,7 +367,7 @@ export function ProgramManager({
               className="btn btn-ghost"
               disabled={locked}
               onClick={() => {
-                void act("check", () =>
+                void act("sdk", () =>
                   threads.changeDraftRoute(card.id, () =>
                     invoke<boolean | null>("agent_sdk_conversation_select", {
                       agentId: card.id,
@@ -410,37 +427,43 @@ export function ProgramManager({
         <button
           className="btn btn-text"
           disabled={!!busy || inventory.loading}
-          onClick={() => void refresh()}
+          onClick={() => {
+            void refresh();
+            if (listError) void readAgentList();
+          }}
         >
           {S.retry}
         </button>
       </div>
-      {(error || inventory.error || agents.errors[card.id]) && (
+      {(error || inventory.error || agents.errors[card.id] || listError) && (
         <div role="alert" className="ac-error">
-          {error ?? inventory.error ?? agents.errors[card.id]}
+          {error ?? inventory.error ?? agents.errors[card.id] ?? listError}
         </div>
       )}
       {(busy === "connect" ||
-        busy === "check" ||
+        checking ||
         agents.busy[card.id] === "install") && (
         <p role="status">
           {busy === "connect"
             ? STRINGS.agents.connecting
-            : busy === "check"
+            : checking
               ? S.checking
               : installProgressLabel(
                   progress,
                   STRINGS.install.stages[progress?.stage ?? "prepare"] ??
                     STRINGS.common.loading,
                 )}
-          {busy !== "connect" && (
-            <button
-              className="btn btn-text"
-              onClick={() => void agents.cancelInstall(card.id)}
-            >
-              {S.cancelOperation}
-            </button>
-          )}
+          {busy !== "connect" &&
+            busy !== "sdk" &&
+            agents.busy[card.id] === "install" &&
+            canCancelProgramInstall(progress) && (
+              <button
+                className="btn btn-text"
+                onClick={() => void agents.cancelInstall(card.id)}
+              >
+                {S.cancelOperation}
+              </button>
+            )}
         </p>
       )}
       {inventory.loading && (

@@ -165,6 +165,16 @@ impl AcpManager {
             request,
             store,
         } = input;
+        let cwd_text = cwd.to_str().ok_or("FAILED: SESSION_UNAVAILABLE")?;
+        let key = super::session_index::session_row_id(agent, cwd_text, session);
+        if key.starts_with("v2.") {
+            let prior = store
+                .run(move |store| store.legacy_work_may_have_sent(&key))
+                .await;
+            if prior.ok() != Some(false) {
+                return Err("FAILED: SESSION_UNAVAILABLE".into());
+            }
+        }
         let (connection, public_current, _) = self.prompt_snapshot(agent, cwd, session)?;
         // A valid Agent with no configOptions has {choices: []}; not null and
         // not a made-up model. The actual public empty snapshot is admissible.
@@ -182,11 +192,7 @@ impl AcpManager {
             &request.owner,
             &blocks,
             &request.expected_current,
-            [
-                cwd.to_str().ok_or("FAILED: SESSION_UNAVAILABLE")?,
-                session,
-                &connection,
-            ],
+            [cwd_text, session, &connection],
             std::mem::size_of::<(Request, Granted, RequestGuard, Waiting, Permit)>()
                 + super::process::PromptEscrow::coordination_bytes(),
             self.prompt_admission.policy().bytes,

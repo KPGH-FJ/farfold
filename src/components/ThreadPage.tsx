@@ -365,7 +365,7 @@ export function ThreadPage({
         <ConversationFind
           key={viewKey}
           host={host}
-          revision={snapshot.version}
+          revision={threads.threadVersion(viewKey)}
           onClose={() => {
             setFinding(false);
             findTrigger.current?.focus();
@@ -467,7 +467,11 @@ export function ThreadPage({
             <div className="library-empty">
               {onManualOpen ? (
                 <>
-                  <p>{NOTICES.coldConversation}</p>
+                  <p>
+                    {row?.configurationUnavailable
+                      ? NOTICES.unreadableConversationSettings
+                      : NOTICES.coldConversation}
+                  </p>
                   <button
                     type="button"
                     className="btn btn-primary"

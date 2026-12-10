@@ -636,16 +636,20 @@ mod tests {
                 if let Some(status) = group.leader.try_wait().unwrap() {
                     assert_eq!(status.signal(), Some(libc::SIGTERM));
                     assert!(pid_info(leader).is_none(), "leader was reaped");
-                    assert!(pid_alive(child), "original child outlived the leader");
+                    assert!(
+                        pid_info(child).is_some(),
+                        "original child outlived the leader"
+                    );
                     break;
                 }
                 assert!(std::time::Instant::now() < deadline, "leader did not exit");
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
+        // A terminated process can retain its PID until it is reaped.
         assert!(
-            !pid_alive(child),
-            "leader exit does not end descendant ownership"
+            pid_info(child).is_none(),
+            "owned descendant still running after recovery"
         );
     }
 

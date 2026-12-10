@@ -58,6 +58,7 @@ vi.mock("../runtime/file_delivery", () => ({
   fileDelivery: { exportText: h.write },
 }));
 import { ConversationFind } from "./ConversationFind";
+import type { DeliveryReceipt } from "../runtime/file_delivery";
 import { ConversationExportDialog } from "./ConversationExportDialog";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
@@ -440,11 +441,21 @@ it.each(["saved", "failed"] as const)(
   async (outcome) => {
     let finish: () => void = () => {};
     h.pick.mockResolvedValue("/output/conversation.md");
+    const receipt: DeliveryReceipt = {
+      kind: "textSnapshot",
+      destination: "/resolved-output/conversation.md",
+      size: 13,
+      sha256:
+        "a40e286e82820fd370aaf625438bec0f93676e3ed0b9ce4ed3ff52592c157df2",
+      sourceVersion: null,
+    };
     h.write.mockImplementation(
       () =>
-        new Promise<void>((resolve, reject) => {
+        new Promise<DeliveryReceipt>((resolve, reject) => {
           finish = () =>
-            outcome === "saved" ? resolve() : reject(new Error("write failed"));
+            outcome === "saved"
+              ? resolve(receipt)
+              : reject(new Error("write failed"));
         }),
     );
     const close = vi.fn();
@@ -493,8 +504,48 @@ it.each(["saved", "failed"] as const)(
           : node.props.role === "alert",
       ),
     ).toBe(true);
+    if (outcome === "saved") {
+      expect(
+        view.some((node) => node.props.children === receipt.destination),
+      ).toBe(true);
+      expect(
+        view.some((node) => node.props.children === "/output/conversation.md"),
+      ).toBe(false);
+    }
   },
 );
+
+it("reserves Enter navigation for the find input and lets focused buttons activate normally", () => {
+  const fixture = transcript();
+  const view = render(() =>
+    ConversationFind({ host: fixture.host, revision: 1, onClose: vi.fn() }),
+  );
+  const inputRef = view.find((node) => node.type === "input")!.props.ref as {
+    current: object;
+  };
+  inputRef.current = {};
+  const keyDown = view.find((node) => node.props.className === "thread-find")!
+    .props.onKeyDown as (event: unknown) => void;
+  const enter = (target: object) => {
+    const event = {
+      key: "Enter",
+      target,
+      nativeEvent: { isComposing: false, keyCode: 13 },
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    };
+    keyDown(event);
+    return event;
+  };
+  for (const button of view.filter((node) => node.type === "button")) {
+    const event = enter(button);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(event.stopPropagation).not.toHaveBeenCalled();
+  }
+  const event = enter(inputRef.current);
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(event.stopPropagation).toHaveBeenCalledOnce();
+});
 
 it.each([
   { key: "Enter", nativeEvent: { isComposing: true, keyCode: 13 } },
@@ -595,6 +646,41 @@ it("coalesces streamed revisions and DOM mutations into one pending frame", () =
   ).toBe(R.findPosition(1, 1));
   h.slots.forEach((slot) => slot.cleanup?.());
   expect(frames.size).toBe(0);
+});
+
+it("updates only the current highlight on navigation and refreshes every highlight when text changes", () => {
+  const fixture = transcript();
+  fixture.text.data = "正文、正文";
+  const highlights = mockHighlights();
+  const read = () =>
+    ConversationFind({ host: fixture.host, revision: 1, onClose: vi.fn() });
+  const input = render(read).find((node) => node.type === "input")!;
+  (input.props.onChange as (event: unknown) => void)({
+    target: { value: "正文" },
+  });
+  const view = render(read);
+  const all = highlights.get("conversation-find")!;
+  expect(all.ranges).toHaveLength(2);
+  expect(highlights.get("conversation-find-current")!.ranges).toEqual([
+    all.ranges[0],
+  ]);
+  (
+    view.find((node) => node.props["aria-label"] === R.findNext)!.props
+      .onClick as () => void
+  )();
+  render(read);
+  expect(highlights.get("conversation-find")).toBe(all);
+  expect(highlights.get("conversation-find-current")!.ranges).toEqual([
+    all.ranges[1],
+  ]);
+
+  fixture.text.data += "、正文";
+  fixture.mutate(false);
+  const refreshed = render(read);
+  expect(highlights.get("conversation-find")!.ranges).toHaveLength(3);
+  expect(
+    refreshed.find((node) => node.props.role === "status")!.props.children,
+  ).toBe(R.findPosition(2, 3));
 });
 
 it("adds highlights incrementally instead of passing every match as an argument", () => {

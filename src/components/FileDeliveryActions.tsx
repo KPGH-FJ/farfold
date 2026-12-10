@@ -3,9 +3,11 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type { FileArtifact } from "../runtime/artifact_view";
 import {
   fileDelivery,
+  type OpenFilePreview,
   type TextPreview,
   type VerifiedFile,
 } from "../runtime/file_delivery";
+import { revealFileInFolder } from "../runtime/reveal_file_in_folder";
 import { FILE_COPY_STRINGS as C } from "../runtime/file_copy_strings";
 import { copyStartFailureCode } from "../runtime/file_copy_types";
 import { fileCopyJobs } from "../runtime/file_copy_jobs";
@@ -28,7 +30,7 @@ export interface FileDeliveryActionsProps {
   /** Changes with the original thread, reported revision, path and status. */
   identity: string;
   onOpenHtml?: (file: VerifiedFile) => void;
-  onOpenFile?: (path: string, expectedFile?: VerifiedFile) => void;
+  onOpenFile?: OpenFilePreview;
 }
 
 /** Arguments to write/edit tools are not evidence of a reported output file. */
@@ -150,14 +152,14 @@ export function FileDeliveryControls({
     });
 
   const actOnFile = (
-    action: (value: VerifiedFile) => Promise<unknown>,
+    action: (value: VerifiedFile) => Promise<string | void>,
     message: string,
   ) => {
     if (!file) return;
     const value = file;
     return run(S.deliveryPending, async (token) => {
-      await action(value);
-      if (current(token)) setResult(message);
+      const outcome = await action(value);
+      if (current(token)) setResult(outcome ?? message);
     });
   };
 
@@ -186,10 +188,24 @@ export function FileDeliveryControls({
       const destination = await save({
         title: S.snapshotTitle,
         defaultPath: S.snapshotName,
+      }).catch(() => {
+        if (current(token)) setError(S.snapshotDestinationFailed);
+        return null;
       });
       if (!current(token) || !destination) return;
-      const receipt = await fileDelivery.exportText(text, destination);
-      if (current(token)) setResult(S.exported(receipt.destination));
+      // A text export checks its destination without reading the verified source.
+      const receipt = await fileDelivery
+        .exportText(text, destination)
+        .catch((cause: unknown) => {
+          if (current(token))
+            setError(
+              typeof cause === "string" && cause.trim()
+                ? cause
+                : S.snapshotUnconfirmed,
+            );
+          return null;
+        });
+      if (receipt && current(token)) setResult(S.exported(receipt.destination));
     });
 
   const inline = file !== null && file.size <= MAX_INLINE_TEXT_BYTES;
@@ -211,13 +227,31 @@ export function FileDeliveryControls({
         activeRef.current &&
         busy.current === null
       )
-        onOpenFile?.(panePath, { ...file, path: file.resolvedPath });
+        onOpenFile?.(panePath, { expectedFile: file });
       return;
     }
     const value = file;
     return run(S.readPending, async (token) => {
-      const next = await fileDelivery.readText(value);
-      if (!current(token)) return;
+      const next = await fileDelivery
+        .readText(value)
+        .catch((error: unknown) => {
+          // Decoding happens only after the complete file and version are verified.
+          if (
+            error === S.unsupportedText ||
+            (error &&
+              typeof error === "object" &&
+              "code" in error &&
+              error.code === "unsupportedInlineText")
+          ) {
+            if (current(token)) {
+              setPreview(null);
+              setError(S.unsupportedText);
+            }
+            return null;
+          }
+          throw error;
+        });
+      if (!next || !current(token)) return;
       // A read receipt must describe the exact version that the user confirmed.
       if (
         next.file.version !== value.version ||
@@ -278,13 +312,15 @@ export function FileDeliveryControls({
               disabled={disabled}
               onClick={() => {
                 if (
+                  currentFile.current !== file ||
                   !mounted.current ||
                   !activeRef.current ||
                   busy.current !== null
                 )
                   return;
                 if (htmlFile && onOpenHtml) onOpenHtml(file);
-                else if (onOpenFile) onOpenFile(file.resolvedPath);
+                else if (onOpenFile)
+                  onOpenFile(file.resolvedPath, { selectedFile: file });
                 else void actOnFile(fileDelivery.open, S.opened);
               }}
             >
@@ -294,7 +330,7 @@ export function FileDeliveryControls({
               type="button"
               className="btn btn-text"
               disabled={disabled}
-              onClick={() => void actOnFile(fileDelivery.reveal, S.revealed)}
+              onClick={() => void actOnFile(revealFileInFolder, S.revealed)}
             >
               {S.reveal}
             </button>

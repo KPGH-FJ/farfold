@@ -5,6 +5,7 @@ import { STRINGS } from "../runtime/strings";
 import {
   storageFailureMessage,
   storageExportFailure,
+  storageExportReceipt,
   storageIssueMessage,
   type StorageExportReceipt,
   type StorageRecoveryStatus,
@@ -61,11 +62,11 @@ export function StorageRecovery({
           title: S.chooseFolder,
         });
         if (typeof directory !== "string") return;
-        const saved = await invoke<StorageExportReceipt>(
-          "storage_recovery_export",
-          { directory },
+        const saved = storageExportReceipt(
+          await invoke<unknown>("storage_recovery_export", { directory }),
         );
-        setReceipt(saved);
+        if (saved) setReceipt(saved);
+        else setError(S.exportUnconfirmed);
       }
     } catch (reason) {
       if (action === "export") {
@@ -155,12 +156,25 @@ export function StorageRecovery({
   );
 }
 
+async function readRecoveryStatus(
+  command: "storage_recovery_status" | "storage_recovery_retry",
+): Promise<StorageRecoveryStatus> {
+  const status = await invoke<StorageRecoveryStatus | null>(command);
+  if (
+    !status ||
+    typeof status.ready !== "boolean" ||
+    typeof status.dataDirectory !== "string"
+  )
+    throw new Error(S.issues.unknown);
+  return status;
+}
+
 export function StorageStartup({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<StorageRecoveryStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    void invoke<StorageRecoveryStatus>("storage_recovery_status").then(
+    void readRecoveryStatus("storage_recovery_status").then(
       (value) => {
         if (active) setStatus(value);
       },
@@ -185,9 +199,7 @@ export function StorageStartup({ children }: { children: ReactNode }) {
       databaseRecovery={status?.databaseReplacementAvailable === true}
       databaseStatus={status?.databaseReplacement}
       onRetry={async () => {
-        const next = await invoke<StorageRecoveryStatus>(
-          "storage_recovery_retry",
-        );
+        const next = await readRecoveryStatus("storage_recovery_retry");
         setStatus(next);
         setError(null);
       }}

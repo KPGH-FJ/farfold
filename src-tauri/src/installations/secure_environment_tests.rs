@@ -185,3 +185,30 @@ fn unrelated_path_lists_do_not_block_the_explicit_owned_uninstall() {
         assert_eq!(f.store.get_agent(&consumer.id).unwrap(), before);
     }
 }
+
+#[test]
+fn removing_access_checks_its_own_launch_before_its_saved_values_disappear() {
+    for protected in [false, true] {
+        let f = Fixture::new(protected);
+        let mut current = f.consumer.clone();
+        current.id = "opencode".into();
+        f.store.insert_agent(&current).unwrap();
+        let requested = std::slice::from_ref(&f.installation);
+        let path = f.root.join("program").display().to_string();
+        let check = |lookup: &dyn Fn(&str) -> Option<String>| {
+            require_unused_removal_roots(&f.store, &f.data, "opencode", requested, lookup)
+        };
+        let error = check(&|_| {
+            assert!(protected);
+            Some(path.clone())
+        })
+        .unwrap_err();
+        assert!(!error.contains(&path));
+        assert!(f.root.join("program").is_file());
+        assert_eq!(f.store.get_agent("opencode").unwrap(), Some(current));
+        if protected {
+            assert!(check(&|_| None).is_err());
+            assert!(check(&|_| Some("unrelated-value".into())).is_ok());
+        }
+    }
+}
