@@ -136,6 +136,24 @@ it("focuses Agent search after native showModal, then Escape returns to the actu
   expect(page.activeElement?.name).toBe("search");
   expect(events).toEqual(["showModal", "close", "search"]);
   const preventDefault = vi.fn();
+  const keyDown = tree.props.onKeyDown as (event: unknown) => void;
+  const composingEscape = {
+    key: "Escape",
+    nativeEvent: { isComposing: false, keyCode: 229 },
+    preventDefault: vi.fn(),
+    stopPropagation: vi.fn(),
+  };
+  keyDown(composingEscape);
+  expect(composingEscape.preventDefault).toHaveBeenCalledOnce();
+  expect(composingEscape.stopPropagation).toHaveBeenCalledOnce();
+  const ordinaryEscape = {
+    ...composingEscape,
+    nativeEvent: { isComposing: false, keyCode: 27 },
+    preventDefault: vi.fn(),
+    stopPropagation: vi.fn(),
+  };
+  keyDown(ordinaryEscape);
+  expect(ordinaryEscape.preventDefault).not.toHaveBeenCalled();
   (tree.props.onCancel as (event: unknown) => void)({ preventDefault });
   expect(preventDefault).toHaveBeenCalledOnce();
   expect(onClose).toHaveBeenCalledOnce();

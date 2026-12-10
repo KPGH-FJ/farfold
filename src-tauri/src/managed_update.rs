@@ -197,6 +197,17 @@ enum InstallAction<'a> {
     Restart,
 }
 impl InstallGuard<'_> {
+    fn require_recheck(self) -> Result<(), String> {
+        let mut state = self
+            .authority
+            .state
+            .lock()
+            .map_err(|_| "暂时无法读取更新状态，请重新检查更新")?;
+        state.candidate = None;
+        state.check_status = ManagedUpdateCheckStatus::Failed;
+        Err("更新包有变化或已失效，请重新检查更新".into())
+    }
+
     fn installed(mut self, permit: UpdatePermit) -> Result<(), String> {
         let mut state = self
             .authority
@@ -340,6 +351,14 @@ fn candidate_token(update: &UpdateRelease) -> String {
         let _ = write!(encoded, "{byte:02x}");
     }
     encoded
+}
+
+fn validate_install_candidate(
+    expected: &ManagedUpdateCandidate,
+    release: &UpdateRelease,
+    verify_metadata: impl FnOnce(&UpdateRelease) -> Result<(), String>,
+) -> bool {
+    candidate_token(release) == expected.candidate_token && verify_metadata(release).is_ok()
 }
 
 fn bounded_notes(notes: Option<&str>) -> Option<String> {
@@ -518,16 +537,26 @@ pub async fn managed_update_install(
         .configure_client(|client| network::with_progress_timeout(client, UPDATE_REQUEST_TIMEOUT))
         .build()
         .map_err(|_| "Managed updater is unavailable".to_string())?;
-    let update = updater
+    let Some(update) = updater
         .check()
         .await
         .map_err(|_| "Managed update recheck failed".to_string())?
-        .ok_or_else(|| "Managed update candidate is no longer available".to_string())?;
-    if update.version != expected.version {
-        return Err(format!(
-            "Managed update candidate changed since the check ({} -> {}) — recheck before installing",
-            expected.version, update.version
-        ));
+    else {
+        return guard.require_recheck();
+    };
+    let rechecked = UpdateRelease {
+        current_version: update.current_version.clone(),
+        version: update.version.clone(),
+        target: update.target.clone(),
+        download_url: update.download_url.clone(),
+        signature: update.signature.clone(),
+        body: update.body.clone(),
+        raw_json: update.raw_json.clone(),
+    };
+    if !validate_install_candidate(&expected, &rechecked, |release| {
+        verify_update_metadata(&app, release)
+    }) {
+        return guard.require_recheck();
     }
     update
         .download_and_install(|_, _| {}, || {})
@@ -554,6 +583,75 @@ mod tests {
             InstallAction::Install(_, guard) => guard,
             InstallAction::Restart => panic!("candidate was already installed"),
         }
+    }
+
+    fn release_fixture() -> UpdateRelease {
+        let raw_json: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/signed-update-metadata.json")).unwrap();
+        UpdateRelease {
+            current_version: "0.1.2".into(),
+            version: raw_json["version"].as_str().unwrap().into(),
+            target: "darwin".into(),
+            download_url: raw_json["url"].as_str().unwrap().parse().unwrap(),
+            signature: raw_json["signature"].as_str().unwrap().into(),
+            body: None,
+            raw_json,
+        }
+    }
+
+    #[test]
+    fn installation_rechecks_the_reviewed_package_even_when_the_version_is_unchanged() {
+        let reviewed = release_fixture();
+        let candidate = candidate_summary(&reviewed).unwrap();
+        assert!(validate_install_candidate(
+            &candidate,
+            &reviewed,
+            |_| Ok(())
+        ));
+
+        let mut moved = reviewed.clone();
+        moved.download_url = "https://example.com/Farfold-replacement.app.tar.gz"
+            .parse()
+            .unwrap();
+        let mut resigned = reviewed.clone();
+        resigned.signature.push_str("-second-build");
+        let mut new_notes = reviewed.clone();
+        new_notes.raw_json["farfoldMetadata"]["payload"] = "new-reviewed-description".into();
+        for changed in [moved, resigned, new_notes] {
+            assert_eq!(changed.version, candidate.version);
+            assert!(!validate_install_candidate(
+                &candidate,
+                &changed,
+                |_| Ok(())
+            ));
+        }
+    }
+
+    #[test]
+    fn installation_requires_current_metadata_even_when_the_token_matches() {
+        let reviewed = release_fixture();
+        let candidate = candidate_summary(&reviewed).unwrap();
+        assert!(!validate_install_candidate(&candidate, &reviewed, |_| {
+            Err("signed metadata expired".into())
+        }));
+    }
+
+    #[test]
+    fn installation_recheck_discards_only_the_reviewed_candidate_and_reopens_checks() {
+        let authority = ManagedUpdateAuthority::default();
+        authority
+            .begin_check()
+            .unwrap()
+            .finish(Ok(Some(candidate('f'))))
+            .unwrap();
+        assert!(install(&authority, 'f').require_recheck().is_err());
+        let changed = snapshot(&authority).unwrap();
+        assert_eq!(changed.check_status, ManagedUpdateCheckStatus::Failed);
+        assert!(changed.candidate.is_none());
+        assert!(!changed.installing);
+        assert!(!changed.restart_pending);
+        assert!(authority.begin_install(&"f".repeat(64)).is_err());
+        assert!(authority.begin_check().is_ok());
     }
 
     #[test]
