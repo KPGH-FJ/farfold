@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod archive;
 pub(crate) mod codex_app_server;
 mod custom_agent;
+mod diagnostics;
+pub(crate) use diagnostics::DiagnosticAgent;
 mod fork;
 mod initial_config;
 pub(crate) use initial_config::InitialConfigError;
