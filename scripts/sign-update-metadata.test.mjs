@@ -28,6 +28,38 @@ describe("signed release metadata publication", () => {
     expect(document.notes).toBe(metadata.notes);
   });
 
+  it("binds the Windows installer to Windows x64 without changing the macOS default", () => {
+    const input = { ...metadata, url: "https://example.com/Farfold.nsis.zip" };
+    const { document, payload } = signedPayload(
+      input,
+      "ai.farfold.test",
+      "x86_64",
+      2000,
+      1000,
+      "windows",
+    );
+    expect(JSON.parse(payload.toString("utf8"))).toEqual(document);
+    expect(document.farfold).toEqual({
+      formatVersion: 1,
+      bundleId: "ai.farfold.test",
+      target: "windows",
+      arch: "x86_64",
+      expiresAt: 2000,
+    });
+    expect(document.url).toBe(input.url);
+  });
+
+  it("rejects an unsupported release target or Windows architecture", () => {
+    for (const [target, arch] of [
+      ["linux", "x86_64"],
+      ["windows", "aarch64"],
+    ]) {
+      expect(() =>
+        signedPayload(metadata, "ai.farfold.test", arch, 2000, 1000, target),
+      ).toThrow();
+    }
+  });
+
   it("rejects unsigned artifact metadata, transport drift, and invalid lifetime", () => {
     for (const changed of [
       { ...metadata, signature: "" },

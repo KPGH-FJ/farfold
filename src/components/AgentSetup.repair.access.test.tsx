@@ -19,6 +19,7 @@ import { AgentPrerequisites } from "./AgentPrerequisites";
 import { AgentInstallOptions } from "./AgentInstallOptions";
 import { ProgramManager } from "./ProgramManager";
 import { SETUP_PRESENTATION as P } from "../runtime/setup_presentation_strings";
+import { AGENT_SETUP_STRINGS as M } from "../runtime/agent_setup_strings";
 import { ACCESS_STRINGS as S } from "../runtime/access_strings";
 
 const preparationOwner = vi.hoisted(() => "fixture-preparation-owner");
@@ -314,6 +315,38 @@ it("exposes shared account management without changing the existing source", () 
   expect(h.prepare).not.toHaveBeenCalled();
 });
 
+it.each([true, false])(
+  "only offers an exact preparation connection for a confirmed directory (%s)",
+  (ready) => {
+    props.conversation = undefined;
+    props.progress = { step: 1, choice: "existing" };
+    h.canonical = "/real-workspace";
+    h.workPolicyReady = ready;
+    const statuses = conversationOnly();
+    const [conversation] = statuses[card.id]!;
+    statuses[card.id] = [
+      { ...conversation!, cwd: h.canonical },
+      {
+        ...conversation!,
+        connectionId: "displayed-path",
+        purpose: "preparation",
+      },
+      {
+        ...conversation!,
+        connectionId: "reviewed-preparation",
+        purpose: "preparation",
+        cwd: h.canonical,
+      },
+    ];
+    props.agents.statuses = statuses;
+
+    const account = render().find((node) => node.type === AgentAuthSection)!;
+    expect(account.props.logoutConnectionId).toBe(
+      ready ? "reviewed-preparation" : undefined,
+    );
+  },
+);
+
 it.each(["login", "api"] as const)(
   "restores old %s preparation inside the shared account control",
   (choice) => {
@@ -581,10 +614,11 @@ it.each([
   },
 );
 
-it("establishes one preparation connection at the account step when only a conversation connection exists", async () => {
+it("waits for the confirmed directory before connecting when only the conversation connection exists", async () => {
   props.intent = "use";
   props.conversation = undefined;
   props.progress = { step: 1, choice: "existing" };
+  h.workPolicyReady = false;
   const connect = vi.fn(async () => true);
   props.agents = {
     ...props.agents,
@@ -601,6 +635,10 @@ it("establishes one preparation connection at the account step when only a conve
     canLogout: false,
     executionReady: false,
   });
+  render();
+  await Promise.resolve();
+  expect(connect).not.toHaveBeenCalled();
+  h.workPolicyReady = true;
   render();
   await Promise.resolve();
   expect(connect).toHaveBeenCalledExactlyOnceWith(
@@ -760,4 +798,79 @@ it("keeps an unselected API page through an API settings round trip despite an a
     choice: "login",
     accessStage: "method",
   });
+});
+
+it("lets the confirmed login open models for an explicit read while preserving the earlier authentication requirement", () => {
+  props.intent = "use";
+  props.conversation = undefined;
+  h.required = true;
+  const prerequisites = render().find(
+    (node) => node.type === AgentPrerequisites,
+  )!;
+  (prerequisites.props.onChange as (ready: boolean) => void)(true);
+  props.progress = {
+    step: 1,
+    choice: "login",
+    accessStage: "account",
+    authMethodId: "official",
+  };
+  const verified = {
+    target: { agentId: card.id, cwd: props.cwd },
+    phase: "completed",
+    checked: true,
+    operationConfirmed: true,
+    operation: {
+      kind: "authentication",
+      intent: "login",
+      methodId: "official",
+    },
+    terminal: null,
+    terminalOutcome: null,
+  };
+  const account = () =>
+    render().find((node) => node.type === AgentAuthSection)!;
+  for (const other of [
+    { ...verified, checked: false },
+    { ...verified, operationConfirmed: false },
+    { ...verified, operation: { ...verified.operation, methodId: "other" } },
+    { ...verified, target: { ...verified.target, cwd: "/other" } },
+    {
+      ...verified,
+      terminalOutcome: { kind: "ended", code: 0, cancelled: false },
+    },
+  ]) {
+    h.authJob = other;
+    expect(account().props.canOpenModels).toBe(false);
+  }
+  // A terminal result still permits the existing manual recovery tab; it never
+  // supplies the protocol confirmation required by this login button.
+  h.authJob = {
+    ...verified,
+    terminalOutcome: { kind: "ended", code: 0, cancelled: false },
+  };
+  expect(
+    render().find((node) => node.type === AgentSetupNavigation)?.props
+      .modelsAvailable,
+  ).toBe(true);
+  h.authJob = verified;
+  const current = account();
+  expect(current.props.canOpenModels).toBe(true);
+  (current.props.onOpenModels as () => void)();
+  expect(props.progress.step).toBe(2);
+  expect(h.prepare).not.toHaveBeenCalled();
+  const read = render().find(
+    (node) => node.type === "button" && node.props.children === M.modelRead,
+  )!;
+  expect(read.props.disabled).toBe(false);
+  (read.props.onClick as () => void)();
+  expect(h.prepare).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      agentId: card.id,
+      cwd: props.cwd,
+      readOptionsOnly: true,
+    }),
+    true,
+  );
+  expect(h.required).toBe(true);
+  expect(props.onStart).not.toHaveBeenCalled();
 });

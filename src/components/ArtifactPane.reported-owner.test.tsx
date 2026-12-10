@@ -44,6 +44,7 @@ vi.mock("../runtime/sessions", () => ({
 }));
 import { threads } from "../runtime/sessions";
 import { ArtifactPane } from "./ArtifactPane";
+import type { OpenFilePreview } from "../runtime/file_delivery";
 import { OpenedFileView } from "./OpenedFileView";
 import {
   reportedArtifactFiles,
@@ -115,10 +116,9 @@ it("passes the verified target of a large-file handoff to the current project re
     sha256: "fixture-hash",
     version: "verified",
   };
-  (card.props.onOpenFile as (path: string, file: typeof expected) => void)(
-    "actual/report.md",
-    expected,
-  );
+  (card.props.onOpenFile as OpenFilePreview)("actual/report.md", {
+    expectedFile: expected,
+  });
   expect(opened().props).toMatchObject({
     path: "actual/report.md",
     expectedFile: expected,

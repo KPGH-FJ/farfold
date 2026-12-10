@@ -22,7 +22,17 @@ vi.mock("react", async (original) => ({
     (h.slots[h.cursor++] ??= { value: { current: initial } }).value,
   // Direct-call reading tests run outside the search provider.
   useContext: () => false,
-  useMemo: (read: () => unknown) => read(),
+  useMemo: (read: () => unknown, deps: unknown[]) => {
+    const slot = (h.slots[h.cursor++] ??= {});
+    if (
+      !slot.deps ||
+      deps.some((value, i) => !Object.is(value, slot.deps?.[i]))
+    ) {
+      slot.deps = deps;
+      slot.value = read();
+    }
+    return slot.value;
+  },
   useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
   useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
     const slot = (h.slots[h.cursor++] ??= {});
@@ -81,6 +91,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { browserSurfaceGuard } from "../runtime/browser_surface";
 import { ThreadView } from "./ThreadView";
+import { MessageContent } from "./MessageContent";
 import { ArtifactPane } from "./ArtifactPane";
 import { threads } from "../runtime/sessions";
 import { MessageCopyButton, RawBlock, ToolStep } from "./thread-items";
@@ -204,4 +215,29 @@ it("native surface wait does not dispatch a captured tool entry after its workin
   await Promise.resolve();
   registration.release();
   expect(navigate).not.toHaveBeenCalled();
+});
+
+it("reuses the assistant file opener across permission updates and retires it when returning to the thread", () => {
+  thread.items.push({
+    kind: "agent",
+    id: "answer",
+    text: "The report",
+    time: 0,
+    streaming: false,
+  });
+  const fileOpener = () =>
+    render().tree.find((node) => node.type === MessageContent)!.props
+      .onOpenFile as (path: string, opener: HTMLElement) => void;
+  const initial = fileOpener();
+  h.browserPending = true;
+  expect(fileOpener()).toBe(initial);
+  render(false);
+  const reopened = fileOpener();
+  expect(reopened).not.toBe(initial);
+
+  const navigate = vi.spyOn(threads, "openArtifactPane");
+  initial("report.pdf", {} as HTMLElement);
+  expect(navigate).not.toHaveBeenCalled();
+  reopened("report.pdf", {} as HTMLElement);
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(thread.key);
 });

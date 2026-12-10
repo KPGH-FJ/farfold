@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { fileDelivery, type VerifiedFile } from "../runtime/file_delivery";
+import { revealFileInFolder } from "../runtime/reveal_file_in_folder";
+import { openFileInDefaultApp } from "../runtime/open_file_in_default_app";
 import { fileBasename } from "../runtime/file_paths";
 import { FILE_COPY_STRINGS as C } from "../runtime/file_copy_strings";
 import { copyStartFailureCode } from "../runtime/file_copy_types";
@@ -108,12 +110,7 @@ export function renderOpenedFileHeader({
                 type="button"
                 className="btn btn-text"
                 disabled={disabled}
-                onClick={() =>
-                  void act(async (value) => {
-                    await fileDelivery.open(value);
-                    return S.opened;
-                  })
-                }
+                onClick={() => void act(openFileInDefaultApp)}
               >
                 {S.open}
               </button>
@@ -123,8 +120,7 @@ export function renderOpenedFileHeader({
                 disabled={disabled}
                 onClick={() =>
                   void act(async (value) => {
-                    await fileDelivery.reveal(value);
-                    return S.revealed;
+                    return (await revealFileInFolder(value)) ?? S.revealed;
                   })
                 }
               >

@@ -399,6 +399,79 @@ fn online_export_includes_committed_wal_and_preserves_invalid_draft_text() {
 }
 
 #[test]
+fn recovery_copy_waiting_for_sqlite_blocks_exit_without_holding_the_recovery_state() {
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+
+    let data = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let path = data.path().join("farfold.sqlite3");
+    let store = MetaStore::open(&path).unwrap();
+    store
+        .set_setting("ownedDraft", &json!("keep draft"))
+        .unwrap();
+    let state = StorageRecoveryState::new(path);
+    let store_for_hold = store.clone();
+    let (guarded, wait_guarded) = mpsc::sync_channel(1);
+    let (release, wait_release) = mpsc::sync_channel(1);
+
+    let (receipt, storage_available, exit_blocked) = std::thread::scope(|scope| {
+        let holding = scope.spawn(move || {
+            store_for_hold.with_setting("ownedDraft", |value| {
+                assert_eq!(value, Some(json!("keep draft")));
+                guarded.send(()).unwrap();
+                wait_release.recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok(())
+            })
+        });
+        wait_guarded.recv_timeout(Duration::from_secs(3)).unwrap();
+        let copying = scope.spawn(|| state.export_recovery(|| Some(&store), output.path()));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fs::read_dir(output.path()).unwrap().next().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "copy did not reach SQLite backup"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let storage_available = state.0.try_lock().is_ok();
+        let exit_blocked = state.admit_startup_exit(|| Ok(())).is_err();
+        release.send(()).unwrap();
+        holding.join().unwrap().unwrap();
+        (
+            copying.join().unwrap().unwrap(),
+            storage_available,
+            exit_blocked,
+        )
+    });
+    assert_eq!((storage_available, exit_blocked), (true, true));
+    let copy = MetaStore::open(&Path::new(&receipt.path).join("farfold.sqlite3")).unwrap();
+    assert_eq!(
+        copy.get_setting("ownedDraft").unwrap(),
+        Some(json!("keep draft"))
+    );
+    assert!(state.admit_startup_exit(|| Ok(())).is_ok());
+}
+
+#[test]
+fn recovery_copy_does_not_start_after_exit_has_been_admitted() {
+    let data = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let path = data.path().join("farfold.sqlite3");
+    fs::write(&path, b"unverified original data").unwrap();
+    let state = StorageRecoveryState::new(path.clone());
+    assert!(state.admit_startup_exit(|| Ok(())).is_ok());
+
+    let failure = state.export_recovery(|| None, output.path()).unwrap_err();
+    assert_eq!(failure.issue.kind, IssueKind::Busy);
+    assert!(failure.partial_path.is_none());
+    assert_eq!(fs::read_dir(output.path()).unwrap().count(), 0);
+    assert_eq!(fs::read(path).unwrap(), b"unverified original data");
+}
+
+#[test]
 fn failed_copy_never_acknowledges_a_complete_export_or_touches_the_source() {
     let dir = tempfile::tempdir().unwrap();
     let output = tempfile::tempdir().unwrap();

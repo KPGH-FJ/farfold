@@ -6,12 +6,13 @@
 //! Agent launch configuration, environment and conversation metadata are omitted.
 
 use std::io::{Read as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
 use crate::logging;
@@ -42,7 +43,7 @@ fn dos_datetime(secs: u64) -> (u16, u16) {
 
 /// Minimal ZIP writer (deflate entries + central directory). Avoids a
 /// new dependency; `flate2` is already pinned.
-fn write_zip(path: &Path, entries: &[ZipEntry]) -> Result<(), String> {
+fn write_zip(path: &Path, entries: &[ZipEntry]) -> Result<(u64, String), String> {
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -122,7 +123,11 @@ fn write_zip(path: &Path, entries: &[ZipEntry]) -> Result<(), String> {
     temporary
         .persist_noclobber(path)
         .map_err(|e| e.error.to_string())?;
-    Ok(())
+    let sha256 = Sha256::digest(&out)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok((out.len() as u64, sha256))
 }
 
 /// Only known, type-checked preferences enter diagnostics.
@@ -314,10 +319,15 @@ pub struct DiagnosticPreview {
     generated_at: String,
     entries: Vec<DiagnosticEntry>,
 }
+struct ExportedBundle {
+    path: PathBuf,
+    size: u64,
+    sha256: String,
+}
 struct PreparedBundle {
     preview: DiagnosticPreview,
     created: Instant,
-    exported: Option<String>,
+    exported: Option<ExportedBundle>,
 }
 #[derive(Default)]
 struct PreviewStore {
@@ -327,6 +337,15 @@ struct PreviewStore {
 /// One bounded, app-lifetime snapshot. No user logs or diagnostics are persisted here.
 #[derive(Default)]
 pub struct DiagnosticsState(Mutex<PreviewStore>);
+
+/// Report only the on-disk application file observed at preview time. Do not
+/// include its location or infer which revision an older process is running.
+fn installed_executable_sha256() -> Option<String> {
+    let executable = std::env::current_exe().ok()?;
+    crate::file_delivery::inspect(executable.parent()?, &executable)
+        .ok()
+        .map(|file| file.sha256)
+}
 
 fn diagnostic_entries(
     store: &MetaStore,
@@ -367,6 +386,8 @@ fn diagnostic_entries(
     let generated_at = timestamp_name();
     let manifest = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "generatedAt": generated_at,
+        "platform": {"os": std::env::consts::OS, "architecture": std::env::consts::ARCH},
+        "installedExecutableSha256": installed_executable_sha256(),
         "agentCount": agent_rows.len(), "sessionCount": sessions.len(),
         "logFiles": entries.iter().filter(|e| e.name.starts_with("logs/")).count(),
         "limitedLogs": true, "includesUserNote": !note.trim().is_empty(),
@@ -420,8 +441,23 @@ impl DiagnosticsState {
         if bundle.created.elapsed() > PREVIEW_LIFETIME {
             return Err("预览已过期，请重新预览后再导出".into());
         }
-        if let Some(path) = &bundle.exported {
-            return Ok(path.clone());
+        if let Some(exported) = &bundle.exported {
+            match exported.path.symlink_metadata() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                result => {
+                    if result
+                        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == exported.size)
+                    {
+                        let verified = exported.path.parent().and_then(|directory| {
+                            crate::file_delivery::inspect(directory, &exported.path).ok()
+                        });
+                        if verified.is_some_and(|file| file.sha256 == exported.sha256) {
+                            return Ok(exported.path.to_string_lossy().into_owned());
+                        }
+                    }
+                    return Err("无法核对原诊断文件，请重新准备预览后导出".into());
+                }
+            }
         }
         let entries: Vec<_> = bundle
             .preview
@@ -437,39 +473,54 @@ impl DiagnosticsState {
             "farfold-diagnostics-{}.zip",
             bundle.preview.preview_id
         ));
-        write_zip(&dest, &entries).map_err(|_| "诊断文件写入失败，请检查保存位置后重试")?;
+        let (size, sha256) =
+            write_zip(&dest, &entries).map_err(|_| "诊断文件写入失败，请检查保存位置后重试")?;
         let path = dest.to_string_lossy().into_owned();
-        bundle.exported = Some(path.clone());
+        bundle.exported = Some(ExportedBundle {
+            path: dest,
+            size,
+            sha256,
+        });
         logging::info("diagnostics", format_args!("exported reviewed diagnostics"));
         Ok(path)
     }
 }
 
 #[tauri::command]
-pub fn diagnostics_preview(
+pub async fn diagnostics_preview(
     app: AppHandle,
     note: String,
     notification: Option<NotificationInput>,
 ) -> Result<DiagnosticPreview, String> {
     let notification = notification.map(|input| input.entry(&app)).transpose()?;
-    let store = app.state::<MetaStore>();
-    app.state::<DiagnosticsState>().preview(
-        &store,
-        &logging::default_log_dir(),
-        &note,
-        notification,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<MetaStore>();
+        app.state::<DiagnosticsState>().preview(
+            &store,
+            &logging::default_log_dir(),
+            &note,
+            notification,
+        )
+    })
+    .await
+    .map_err(|_| "暂时无法准备诊断预览，请重试")?
 }
 
 /// Only the currently reviewed snapshot can be written. Never recollect on export.
 #[tauri::command]
-pub fn export_diagnostics(app: AppHandle, preview_id: String) -> Result<String, String> {
+pub async fn export_diagnostics(app: AppHandle, preview_id: String) -> Result<String, String> {
     let desktop = app
         .path()
         .desktop_dir()
         .map_err(|_| "无法找到诊断保存位置")?;
-    app.state::<DiagnosticsState>()
-        .export(&preview_id, &desktop)
+    let permit = crate::managed_update::activity()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        app.state::<DiagnosticsState>()
+            .export(&preview_id, &desktop)
+    })
+    .await
+    .map_err(|_| "暂时无法导出诊断，请重试")?
 }
 
 #[cfg(test)]
@@ -593,6 +644,55 @@ mod tests {
     }
 
     #[test]
+    fn repeats_export_if_the_original_diagnostic_file_was_moved() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = MetaStore::open(&directory.path().join("meta.sqlite3")).unwrap();
+        let state = DiagnosticsState::default();
+        let out = directory.path().join("out");
+        let preview = state
+            .preview(&store, directory.path(), "Original reviewed issue", None)
+            .unwrap();
+        let first = state.export(&preview.preview_id, &out).unwrap();
+        let moved = directory.path().join("moved.zip");
+        std::fs::rename(&first, &moved).unwrap();
+        let original = std::fs::read(&moved).unwrap();
+
+        let restored = state.export(&preview.preview_id, &out).unwrap();
+        assert_eq!(restored, first);
+        assert_eq!(std::fs::read(&moved).unwrap(), original);
+        let note = std::process::Command::new("unzip")
+            .args(["-p", &restored, "user-note.txt"])
+            .output()
+            .unwrap();
+        assert!(note.status.success());
+        assert_eq!(note.stdout, b"Original reviewed issue");
+    }
+
+    #[test]
+    fn repeated_export_does_not_acknowledge_an_unrelated_replacement_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = MetaStore::open(&directory.path().join("meta.sqlite3")).unwrap();
+        let state = DiagnosticsState::default();
+        let out = directory.path().join("out");
+        let preview = state
+            .preview(&store, directory.path(), "Issue", None)
+            .unwrap();
+        let first = state.export(&preview.preview_id, &out).unwrap();
+        let original = std::fs::read(&first).unwrap();
+        let replacement = vec![b'!'; original.len()];
+        std::fs::write(&first, &replacement).unwrap();
+
+        assert!(state.export(&preview.preview_id, &out).is_err());
+        assert_eq!(std::fs::read(&first).unwrap(), replacement);
+        let new_preview = state
+            .preview(&store, directory.path(), "Issue", None)
+            .unwrap();
+        let new = state.export(&new_preview.preview_id, &out).unwrap();
+        assert_ne!(new, first);
+        assert_eq!(std::fs::read(&first).unwrap(), replacement);
+    }
+
+    #[test]
     fn redaction_masks_secret_values() {
         let settings = vec![
             ("theme".to_string(), Value::String("light".to_string())),
@@ -670,6 +770,18 @@ mod tests {
             .expect("unzip manifest");
         let manifest: Value = serde_json::from_slice(&manifest.stdout).expect("manifest parses");
         assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+        let current = std::env::current_exe().unwrap();
+        let bytes = std::fs::read(&current).unwrap();
+        assert_eq!(manifest["platform"]["os"], std::env::consts::OS);
+        assert_eq!(manifest["platform"]["architecture"], std::env::consts::ARCH);
+        use sha2::{Digest, Sha256};
+        let expected: String = Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(manifest["installedExecutableSha256"], expected);
+        // Only the digest and platform are shared; the process's path is private.
+        assert!(!manifest.to_string().contains(current.to_str().unwrap()));
         assert!(manifest["sessionCount"].is_number());
     }
 }

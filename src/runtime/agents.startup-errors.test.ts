@@ -49,6 +49,42 @@ const render = () => {
   h.cursor = 0;
   return useAgents();
 };
+it.each(["connect", "reconnect"] as const)(
+  "preserves the confirmed %s result when the catalog refresh fails",
+  async (entry) => {
+    const original = h.invoke.getMockImplementation()!;
+    let catalogFails = true;
+    h.invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "agent_connect")
+        return { agentId: card.id, cwd: "/selected", state: "ready" };
+      if (command === "catalog_list" && catalogFails)
+        throw new Error("temporary catalog failure");
+      return original(command, args);
+    });
+    const action = render();
+    if (entry === "connect")
+      await expect(action.connect(card, "/selected")).resolves.toBe(true);
+    else
+      await expect(
+        action.reconnect(card, "/selected"),
+      ).resolves.toBeUndefined();
+    expect(render().errors[card.id]).toBeNull();
+    expect(render().loadError).toBe(STRINGS.agents.errors.refreshFailed);
+    expect(
+      h.invoke.mock.calls.filter(([name]) => name === "agent_connect"),
+    ).toHaveLength(1);
+    expect(
+      h.invoke.mock.calls.filter(([name]) => name === "catalog_list"),
+    ).toHaveLength(1);
+    catalogFails = false;
+    await action.refresh();
+    expect(render().loadError).toBeNull();
+    expect(
+      h.invoke.mock.calls.filter(([name]) => name === "agent_connect"),
+    ).toHaveLength(1);
+  },
+);
+
 const failures = [
   ["AGENT_INITIALIZE_FAILED", "连接检查未完成，请检查程序或启动设置后重试"],
   [
