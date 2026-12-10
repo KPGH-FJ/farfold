@@ -1,14 +1,26 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { setImmediate } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import {
   createCodexWork,
   matchesSettings,
 } from "../src-tauri/src/acp_client/codex_work/worker.mjs";
 import { historyUpdates } from "../src-tauri/src/acp_client/codex_work/events.mjs";
+import { applySessionEvent } from "../src/runtime/session_event_projection";
+import { freshThreadState } from "../src/runtime/session_projection";
 import { afterAll, it } from "vitest";
 
 const threadId = "fixture-thread";
@@ -133,6 +145,154 @@ const promptParams = {
   prompt: [{ type: "text", text: "Fixture input" }],
 };
 
+const stdioPeer = `
+import { createInterface } from "node:readline";
+const { replies, threadId, turnId, limit, oversize } = JSON.parse(process.argv[1]);
+let turns = 0;
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+const notification = (method, params) => ({jsonrpc:"2.0", method, params});
+for await (const line of createInterface({input: process.stdin})) {
+  const { method, id } = JSON.parse(line);
+  if (id === undefined) continue;
+  if (method !== "turn/start") {
+    if (!Object.hasOwn(replies, method)) process.exit(2);
+    send({jsonrpc:"2.0", id, result: replies[method]});
+    continue;
+  }
+  const nextTurn = turnId + "-" + ++turns;
+  send({jsonrpc:"2.0", id, result: {turn: {id: nextTurn}}});
+  if (turns === 1) {
+    const item = {
+      type: "fileChange",
+      id: "near-limit",
+      status: "completed",
+      changes: Array.from({length: 128}, (_, index) => ({
+        path: "part-" + index + ".html",
+        kind: {type:"update"},
+        diff: index ? "+" : "",
+      })),
+    };
+    const event = notification("item/completed", {threadId, turnId:nextTurn, item});
+    const overhead = Buffer.byteLength(JSON.stringify(event));
+    item.changes[0].diff = "x".repeat(limit - overhead + (oversize ? 1 : -24));
+    send(event);
+  }
+  send(notification("turn/completed", {threadId, turn: {id: nextTurn, status: "completed"}}));
+}
+`;
+
+async function stdioFixture(oversize) {
+  const original = { ...thread, name: "Farfold", path: rollout };
+  const limit = 8 * 1024 * 1024;
+  const replies = {
+    initialize: { userAgent: "fixture" },
+    "accountSession/list": account,
+    "account/read": onlineAccount,
+    "config/read": workConfig,
+    "thread/resume": { ...settings, thread: original },
+    "thread/read": { thread: original },
+    "thread/turns/list": { data: [], nextCursor: null },
+  };
+  const workerPath = fileURLToPath(
+    new URL(
+      "../src-tauri/src/acp_client/codex_work/worker.mjs",
+      import.meta.url,
+    ),
+  );
+  const child = spawn(
+    process.execPath,
+    [
+      workerPath,
+      cwd,
+      digest,
+      target.model,
+      target.effort,
+      process.execPath,
+      "--input-type=module",
+      "-e",
+      stdioPeer,
+      JSON.stringify({ replies, threadId, turnId, limit, oversize }),
+    ],
+    {
+      env: { ...process.env, CODEX_HOME: profile },
+      stdio: ["pipe", "pipe", "ignore"],
+    },
+  );
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const incoming = lines[Symbol.asyncIterator]();
+  const next = async () => {
+    const { value, done } = await incoming.next();
+    return done ? undefined : JSON.parse(value);
+  };
+  function send(id, method, params) {
+    child.stdin.write(
+      JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n",
+    );
+  }
+  const close = () => {
+    child.stdin.destroy();
+    child.kill();
+    lines.close();
+  };
+  try {
+    send(1, "initialize", { protocolVersion: 1 });
+    assert.equal((await next())?.result?.protocolVersion, 1);
+    send(2, "session/load", { ...openParams, sessionId: threadId });
+    assert.equal((await next())?.id, 2);
+    return { send, next, close, limit };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+it("forwards an owned near-limit stdio frame and its expanded edit before the prompt result", async () => {
+  const { send, next, close, limit } = await stdioFixture(false);
+  try {
+    send(3, "session/prompt", promptParams);
+    const source = await next();
+    assert.equal(source?.method, "_farfold/session/native_event");
+    assert.equal(
+      Buffer.byteLength(JSON.stringify(source.params.event)),
+      limit - 24,
+    );
+    assert.ok(Buffer.byteLength(JSON.stringify(source)) > limit);
+    const edit = await next();
+    assert.equal(edit?.method, "session/update");
+    assert.equal(edit.params.update.locations.length, 128);
+    assert.equal(edit.params.update.content.length, 128);
+    const sourceDiff = source.params.event.params.item.changes[0].diff;
+    const displayedDiff = edit.params.update.content[0].content.text;
+    assert.equal(
+      createHash("sha256").update(displayedDiff).digest("hex"),
+      createHash("sha256")
+        .update("part-0.html\n")
+        .update(sourceDiff)
+        .digest("hex"),
+    );
+    assert.ok(Buffer.byteLength(JSON.stringify(edit)) > limit);
+    const completion = await next();
+    assert.equal(completion?.id, 3);
+    assert.equal(completion.result?.stopReason, "end_turn");
+    send(4, "session/prompt", promptParams);
+    const following = await next();
+    assert.equal(following?.id, 4);
+    assert.equal(following.result?.stopReason, "end_turn");
+  } finally {
+    close();
+  }
+});
+
+it("rejects a stdio frame whose input itself exceeds the limit", async () => {
+  const { send, next, close } = await stdioFixture(true);
+  try {
+    send(3, "session/prompt", promptParams);
+    assert.equal(await next(), undefined);
+  } finally {
+    close();
+  }
+});
+
 async function fixture(override = () => undefined, onHost = () => undefined) {
   const calls = [];
   const events = [];
@@ -180,7 +340,7 @@ async function fixture(override = () => undefined, onHost = () => undefined) {
     native,
     (message) => {
       events.push(message);
-      onHost(message);
+      return onHost(message);
     },
     () => {
       failed += 1;
@@ -201,6 +361,19 @@ async function fixture(override = () => undefined, onHost = () => undefined) {
 }
 
 const methods = (fixture) => fixture.calls.map(([method]) => method);
+
+function projectedTools(events, live) {
+  const state = freshThreadState("fixture", "codex", cwd, threadId);
+  for (const { method, params } of events) {
+    const event =
+      method === "session/update"
+        ? { update: params.update }
+        : { kind: "notification", method, params };
+    applySessionEvent(state, event, live);
+  }
+  assert.ok(state.items.every(({ kind }) => kind === "tool"));
+  return state.items.map(({ call }) => call);
+}
 
 it("opens and starts exactly one native turn with the verified local workspace scope", async () => {
   const f = await fixture();
@@ -271,10 +444,12 @@ it("keeps an unknown notification in the original work turn without projecting a
     turn: { id: turnId, status: "completed" },
   });
   assert.deepEqual(await result, { stopReason: "end_turn" });
-  assert.deepEqual(
-    f.events.map(({ params }) => params.update),
-    [{ sessionUpdate: "codex_native_event", notification: { method, params } }],
-  );
+  assert.deepEqual(f.events, [
+    {
+      method: "_farfold/session/native_event",
+      params: { sessionId: threadId, event: { method, params } },
+    },
+  ]);
 });
 
 it("retains an unfamiliar history item with its original thread and turn", () => {
@@ -286,6 +461,227 @@ it("retains an unfamiliar history item with its original thread and turn", () =>
       history: { threadId, turnId, item },
     },
   ]);
+});
+
+it("keeps owned live tool envelopes and projects their recorded completion", async () => {
+  const f = await fixture();
+  await f.worker.request("session/new", openParams);
+  const result = f.worker.request("session/prompt", promptParams);
+  await f.waitFor("turn/start");
+
+  const command = {
+    id: "command-1",
+    type: "commandExecution",
+    command: "printf fixture",
+    status: "inProgress",
+    cwd,
+  };
+  const completed = {
+    ...command,
+    status: "completed",
+    aggregatedOutput: "fixture stdout\nfixture stderr\n",
+    exitCode: 0,
+    extraProviderData: ["keep"],
+  };
+  const change = {
+    id: "change-1",
+    type: "fileChange",
+    status: "completed",
+    changes: [
+      {
+        path: "fixture.txt",
+        kind: { type: "update", move_path: "renamed.txt" },
+        diff: "@@ -1 +1 @@\n-old text\n+new text\n",
+      },
+    ],
+  };
+  const frames = [
+    ["item/started", command],
+    ["item/completed", completed],
+    ["item/completed", change],
+  ].map(([method, item], index) => ({
+    jsonrpc: "2.0",
+    method,
+    params: { threadId, turnId, item },
+    sequenceNumber: index,
+  }));
+  for (const frame of frames) {
+    const foreign = { ...frame, params: { ...frame.params, turnId: "other" } };
+    f.worker.notification(foreign.method, foreign.params, foreign);
+    f.worker.notification(frame.method, frame.params, frame);
+  }
+  f.worker.notification("turn/completed", {
+    threadId,
+    turn: { id: turnId, status: "completed" },
+  });
+  assert.deepEqual(await result, { stopReason: "end_turn" });
+  assert.deepEqual(
+    f.events.filter(({ method }) => method === "_farfold/session/native_event"),
+    frames.map((event) => ({
+      method: "_farfold/session/native_event",
+      params: { sessionId: threadId, event },
+    })),
+  );
+  const tools = f.events
+    .filter(({ method }) => method === "session/update")
+    .map(({ params }) => params.update);
+  assert.deepEqual(
+    tools.map(({ sessionUpdate, toolCallId }) => [sessionUpdate, toolCallId]),
+    [
+      ["tool_call", `${turnId}:${command.id}`],
+      ["tool_call_update", `${turnId}:${command.id}`],
+      ["tool_call", `${turnId}:${change.id}`],
+    ],
+  );
+  assert.deepEqual(tools[1].rawInput, { command: command.command });
+  assert.deepEqual(
+    tools[1].content.map(({ content }) => content.text),
+    [completed.aggregatedOutput, "退出码 0"],
+  );
+  assert.deepEqual(tools[2].locations, [
+    { path: join(cwd, "fixture.txt") },
+    { path: join(cwd, "renamed.txt") },
+  ]);
+  assert.deepEqual(
+    tools[2].content.map(({ content }) => content.text),
+    [`fixture.txt\n${change.changes[0].diff}`],
+  );
+  const projected = projectedTools(f.events, true);
+  assert.deepEqual(
+    projected.map(({ toolCallId }) => toolCallId),
+    [`${turnId}:${command.id}`, `${turnId}:${change.id}`],
+  );
+  assert.deepEqual(projected[0].content[0], {
+    type: "text",
+    text: completed.aggregatedOutput,
+  });
+});
+
+it("replays original tool items without projecting a path outside the workspace", async () => {
+  const items = [
+    {
+      id: "saved-command",
+      type: "commandExecution",
+      command: "printf saved",
+      status: "failed",
+      aggregatedOutput: "saved failure output\n",
+      exitCode: 2,
+    },
+    {
+      id: "saved-edit",
+      type: "fileChange",
+      status: "completed",
+      changes: [
+        { path: "new.txt", kind: { type: "add" }, diff: "added body\n" },
+        { path: "gone.txt", kind: { type: "delete" }, diff: "removed body\n" },
+      ],
+    },
+    {
+      id: "out-of-scope-edit",
+      type: "fileChange",
+      status: "completed",
+      changes: [
+        {
+          path: "safe.txt",
+          kind: { type: "update", move_path: "../outside.txt" },
+          diff: "external contents",
+        },
+      ],
+    },
+  ];
+  items.push(
+    {
+      id: "protected-edit",
+      type: "fileChange",
+      status: "completed",
+      changes: [
+        {
+          path: ".git/config",
+          kind: { type: "update" },
+          diff: "protected input",
+        },
+      ],
+    },
+    {
+      id: "symlink-edit",
+      type: "fileChange",
+      status: "completed",
+      changes: [
+        {
+          path: "outside-link/fixture.txt",
+          kind: { type: "add" },
+          diff: "outside input",
+        },
+      ],
+    },
+  );
+  await symlink(historyRoot, join(cwd, "outside-link"), "dir");
+  let confirmFirstFrame;
+  let releaseFirstFrame;
+  const confirmed = new Promise((resolve) => {
+    confirmFirstFrame = resolve;
+  });
+  const drained = new Promise((resolve) => {
+    releaseFirstFrame = resolve;
+  });
+  const f = await fixture(
+    (method) =>
+      method === "thread/turns/list"
+        ? { nextCursor: null, data: [{ id: turnId, items }] }
+        : undefined,
+    (first) => {
+      if (first.params?.event?.item?.id !== "saved-command") return;
+      confirmFirstFrame();
+      return drained;
+    },
+  );
+  const loading = f.worker.request("session/load", {
+    ...openParams,
+    sessionId: threadId,
+  });
+  await confirmed;
+  assert.equal(f.events.length, 1);
+  releaseFirstFrame();
+  await loading;
+  assert.deepEqual(
+    f.events.filter(({ method }) => method === "_farfold/session/native_event"),
+    items.map((item) => ({
+      method: "_farfold/session/native_event",
+      params: { sessionId: threadId, event: { threadId, turnId, item } },
+    })),
+  );
+  const tools = f.events
+    .filter(({ method }) => method === "session/update")
+    .map(({ params }) => params.update);
+  assert.deepEqual(
+    tools.map(({ toolCallId }) => toolCallId),
+    items.map(({ id }) => `${turnId}:${id}`),
+  );
+  assert.deepEqual(tools[0].rawInput, { command: items[0].command });
+  assert.deepEqual(
+    tools[0].content.map(({ content }) => content.text),
+    [items[0].aggregatedOutput, "退出码 2"],
+  );
+  assert.deepEqual(
+    tools[1].content.map(({ content }) => content.text),
+    ["new.txt\nadded body\n", "gone.txt\nremoved body\n"],
+  );
+  assert.equal(tools[2].locations, undefined);
+  assert.equal(tools[2].content, undefined);
+  assert.equal(tools[3].locations, undefined);
+  assert.equal(tools[3].content, undefined);
+  assert.deepEqual(tools[4].locations, []);
+  assert.deepEqual(tools[4].content, []);
+  const projected = projectedTools(f.events, false);
+  assert.deepEqual(
+    projected.map(({ toolCallId }) => toolCallId),
+    tools.map(({ toolCallId }) => toolCallId),
+  );
+  assert.deepEqual(projected[1].content[0], {
+    type: "text",
+    text: "new.txt\nadded body\n",
+  });
+  assert.ok(!methods(f).includes("turn/start"));
 });
 
 it("never offers a turn before durable same-thread proof", async () => {

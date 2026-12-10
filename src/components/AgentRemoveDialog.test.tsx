@@ -41,6 +41,7 @@ import { AgentRemoveDialog } from "./AgentRemoveDialog";
 import type { Installation } from "./ProgramManager";
 import type { AgentCardModel, AgentsState } from "../runtime/agents";
 import { STRINGS } from "../runtime/strings";
+import { AUTH_ACTIVITY_STRINGS } from "../runtime/auth_strings";
 
 type Element = ReactElement<Record<string, unknown>>;
 const card: AgentCardModel = {
@@ -138,6 +139,7 @@ beforeEach(() => {
     } as never,
     cwd: "/work",
     canLogout: true,
+    logoutConnectionId: "original",
     blocked: false,
     onClose: vi.fn(),
     onRemoved: vi.fn(),
@@ -187,35 +189,88 @@ it("hides sign-out without a supported declaration or live directory", () => {
   expect(checkboxes()).toHaveLength(1);
 });
 
-it("signs out before removal and reports an unconfirmed exit instead of removing", async () => {
-  h.logout.mockImplementation(async (_id: string, options: unknown) => {
-    const { onOutput } = options as {
-      onOutput: { onmessage?: (chunk: unknown) => void };
-    };
-    onOutput.onmessage?.({ authStatus: "unknown" });
-  });
-  // The sign-out checkbox is the second one (after the managed install).
+function selectSignOut() {
   (checkboxes()[1].props.onChange as (e: unknown) => void)({
     target: { checked: true },
   });
-  const confirm = render().find(
+}
+
+function confirmRemoval() {
+  const button = render().find(
     (node) =>
-      node.type === "button" &&
-      node.props.children === STRINGS.access.confirmRemove,
+      node.type === "button" && node.props.className === "btn btn-danger",
   )!;
-  (confirm.props.onClick as () => void)();
-  await vi.waitFor(() => expect(h.logout).toHaveBeenCalledOnce());
+  (button.props.onClick as () => void)();
+}
+
+function visibleMessage(role: string, value: string) {
+  return render().some(
+    (node) => node.props.role === role && node.props.children === value,
+  );
+}
+
+it("keeps access while exit is unresolved and continues the original removal exactly once after confirmed late success", async () => {
+  let resolve!: () => void;
+  const original = new Promise<void>((yes) => {
+    resolve = yes;
+  });
+  h.logout.mockImplementation((_id, { onOutput }) => {
+    onOutput.onmessage({ authStatus: "unknown" });
+    return original;
+  });
+  selectSignOut();
+  confirmRemoval();
+  expect(visibleMessage("status", AUTH_ACTIVITY_STRINGS.logoutWaiting)).toBe(
+    true,
+  );
+  expect(agents.remove).not.toHaveBeenCalled();
+  confirmRemoval();
+  expect(h.logout).toHaveBeenCalledOnce();
+  resolve();
+  await vi.waitFor(() => expect(props.onRemoved).toHaveBeenCalledOnce());
+  expect(agents.remove).toHaveBeenCalledExactlyOnceWith("a", { uninstall: [] });
+  expect(h.logout).toHaveBeenCalledOnce();
+});
+
+it("keeps access when the final exit result after a wait is unconfirmed", async () => {
+  let reject!: (reason: unknown) => void;
+  const original = new Promise<void>((_, no) => {
+    reject = no;
+  });
+  h.logout.mockImplementation((_id, { onOutput }) => {
+    onOutput.onmessage({ authStatus: "unknown" });
+    return original;
+  });
+  selectSignOut();
+  confirmRemoval();
+  expect(agents.remove).not.toHaveBeenCalled();
+  reject(new Error("unconfirmed fixture"));
   await vi.waitFor(() =>
-    expect(
-      render().some(
-        (node) =>
-          node.props.role === "alert" &&
-          node.props.children === STRINGS.access.removeSignOutUnknown,
-      ),
-    ).toBe(true),
+    expect(visibleMessage("alert", STRINGS.access.removeSignOutUnknown)).toBe(
+      true,
+    ),
+  );
+  expect(visibleMessage("status", AUTH_ACTIVITY_STRINGS.logoutWaiting)).toBe(
+    false,
   );
   expect(agents.remove).not.toHaveBeenCalled();
   expect(props.onRemoved).not.toHaveBeenCalled();
+});
+
+it("retries removal without repeating an already-confirmed sign-out", async () => {
+  h.logout.mockResolvedValue(undefined);
+  agents.remove = vi
+    .fn()
+    .mockResolvedValueOnce({ removed: false, keptInstallations: [] })
+    .mockResolvedValueOnce({ removed: true, keptInstallations: [] });
+  selectSignOut();
+  confirmRemoval();
+  await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
+  expect.soft(checkboxes()[1].props.checked).toBe(false);
+  confirmRemoval();
+  await vi.waitFor(() => expect(props.onRemoved).toHaveBeenCalledOnce());
+  expect(h.logout).toHaveBeenCalledOnce();
+  expect(agents.remove).toHaveBeenCalledTimes(2);
 });
 
 it("locks every control while work is in flight", () => {
@@ -247,4 +302,62 @@ it("does not close on a partial backend outcome and lets the hub surface kept in
   (confirm.props.onClick as () => void)();
   await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
   expect(props.onRemoved).not.toHaveBeenCalled();
+});
+
+it.each(["permission", "directory", "process"] as const)(
+  "keeps access when the checked sign-out target loses its %s and allows explicit removal without sign-out",
+  async (change) => {
+    (checkboxes()[1].props.onChange as (event: unknown) => void)({
+      target: { checked: true },
+    });
+    props = {
+      ...props,
+      canLogout: change !== "permission",
+      cwd: change === "directory" ? "/another-project" : props.cwd,
+      logoutConnectionId:
+        change === "process" ? "replacement" : props.logoutConnectionId,
+    };
+    const confirm = () =>
+      render().find(
+        (node) =>
+          node.type === "button" &&
+          node.props.children === STRINGS.access.confirmRemove,
+      )!;
+    const blocked = confirm();
+    (blocked.props.onClick as () => void)();
+    await Promise.resolve();
+    expect(agents.remove).not.toHaveBeenCalled();
+    expect(h.logout).not.toHaveBeenCalled();
+    expect(blocked.props.disabled).toBe(true);
+    const signOut = checkboxes().at(-1)!;
+    expect(signOut.props.checked).toBe(true);
+    (signOut.props.onChange as (event: unknown) => void)({
+      target: { checked: false },
+    });
+    const cleared = confirm();
+    expect(cleared.props.disabled).toBe(false);
+    (cleared.props.onClick as () => void)();
+    await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
+    expect(h.logout).not.toHaveBeenCalled();
+  },
+);
+
+it("addresses the same reviewed preparation process when signing out", async () => {
+  (checkboxes()[1].props.onChange as (event: unknown) => void)({
+    target: { checked: true },
+  });
+  const confirm = render().find(
+    (node) =>
+      node.type === "button" &&
+      node.props.children === STRINGS.access.confirmRemove,
+  )!;
+  (confirm.props.onClick as () => void)();
+  await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
+  expect(h.logout).toHaveBeenCalledWith(
+    card.id,
+    expect.objectContaining({
+      cwd: "/work",
+      expectedConnectionId: "original",
+    }),
+  );
 });

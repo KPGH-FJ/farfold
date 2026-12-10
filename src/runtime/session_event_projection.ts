@@ -110,6 +110,16 @@ export function applySessionEvent(
   }
   const updateEnvelope = hasOwnUpdate(e);
   const kind = updateEnvelope ? undefined : e.kind;
+  // The ended process can still deliver its final output but cannot receive a decision.
+  if (
+    live &&
+    s.connectionLost &&
+    (kind === "permissionRequest" || kind === "elicitation")
+  ) {
+    s.connectionOutcomeUnknown = true;
+    effects?.emit();
+    return;
+  }
   if (kind === "toolResultUnconfirmed" || kind === "toolResultInterrupted") {
     if (
       (!live || !effects || effects.owns()) &&
@@ -160,7 +170,10 @@ export function applySessionEvent(
     (kind === "turnEnd" &&
       (endingOwner
         ? !endingOwner.ending(e.promptReceiptId)
-        : historyBlocksContinuation(s)))
+        : historyBlocksContinuation(s) ||
+          s.uncertainPrompt ||
+          s.connectionOutcomeUnknown ||
+          s.stopUnconfirmed))
   ) {
     pushRaw(s, e);
     effects?.emit();
