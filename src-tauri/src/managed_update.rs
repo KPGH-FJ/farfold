@@ -305,20 +305,33 @@ fn now_millis() -> u64 {
 fn classify_update_configuration(
     endpoint: Option<&str>,
     public_key: Option<&str>,
+    platform: Option<crate::update_platform::UpdatePlatform>,
 ) -> ManagedUpdateConfiguration {
-    match (endpoint, public_key) {
-        (Some(endpoint), Some(public_key))
-            if endpoint.starts_with("https://") && !public_key.trim().is_empty() =>
+    match (endpoint, public_key, platform) {
+        (Some(endpoint), Some(public_key), Some(platform))
+            if endpoint.starts_with("https://")
+                && crate::update_feed::endpoint_url(
+                    endpoint,
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::ARCH,
+                    platform,
+                )
+                .is_ok()
+                && decode_update_public_key(public_key).is_ok() =>
         {
             ManagedUpdateConfiguration::Configured
         }
-        (None, None) => ManagedUpdateConfiguration::Unconfigured,
+        (None, None, _) => ManagedUpdateConfiguration::Unconfigured,
         _ => ManagedUpdateConfiguration::Invalid,
     }
 }
 
 fn update_configuration() -> ManagedUpdateConfiguration {
-    classify_update_configuration(UPDATE_ENDPOINT, UPDATE_PUBLIC_KEY)
+    classify_update_configuration(
+        UPDATE_ENDPOINT,
+        UPDATE_PUBLIC_KEY,
+        crate::update_platform::UpdatePlatform::for_os(std::env::consts::OS),
+    )
 }
 
 fn update_transport_policy(app: &AppHandle) -> bool {
@@ -392,15 +405,18 @@ fn decode_tauri_minisign_document(value: &str, label: &str) -> Result<String, St
     String::from_utf8(decoded).map_err(|_| format!("Managed update {label} is not valid UTF-8"))
 }
 
+fn decode_update_public_key(encoded: &str) -> Result<PublicKey, String> {
+    let document = decode_tauri_minisign_document(encoded, "public key")?;
+    PublicKey::decode(&document).map_err(|_| "Managed update public key is invalid".to_string())
+}
+
 /// Minisign verification shared with the signed-metadata envelope check.
 pub(crate) fn verify_artifact_signature(
     artifact: &[u8],
     encoded_signature: &str,
     encoded_public_key: &str,
 ) -> Result<(), String> {
-    let public_key = decode_tauri_minisign_document(encoded_public_key, "public key")?;
-    let public_key = PublicKey::decode(&public_key)
-        .map_err(|_| "Managed update public key is invalid".to_string())?;
+    let public_key = decode_update_public_key(encoded_public_key)?;
     let signature = decode_tauri_minisign_document(encoded_signature, "signature")?;
     let signature = Signature::decode(&signature)
         .map_err(|_| "Managed update artifact signature is invalid".to_string())?;
@@ -737,6 +753,51 @@ mod tests {
                 .candidate_token,
             "e".repeat(64)
         );
+    }
+
+    #[test]
+    fn configuration_checks_the_signed_feed_endpoint_and_minisign_public_key() {
+        use ManagedUpdateConfiguration::{Configured, Invalid, Unconfigured};
+
+        let classify = |endpoint: Option<&str>, key: Option<&str>| {
+            classify_update_configuration(
+                endpoint,
+                key,
+                crate::update_platform::UpdatePlatform::for_os("windows"),
+            )
+        };
+        let key = include_str!("../testdata/update-test-public-key.txt").trim_ascii();
+        let endpoint = "https://updates.example.invalid/{{target}}/{{arch}}/{{current_version}}";
+        assert_eq!(classify(None, None), Unconfigured);
+        assert_eq!(classify(Some(endpoint), None), Invalid);
+        assert_eq!(classify(None, Some(key)), Invalid);
+        assert_eq!(classify(Some(endpoint), Some(key)), Configured);
+        assert_eq!(
+            classify_update_configuration(
+                Some(endpoint),
+                Some(key),
+                crate::update_platform::UpdatePlatform::for_os("macos")
+            ),
+            Configured,
+        );
+        for address in [
+            "https://",
+            "https://updates.example.invalid:bad/feed",
+            "https://updates.example.invalid/feed#section",
+            "http://updates.example.invalid",
+            "https://user@updates.example.invalid/feed",
+        ] {
+            assert_eq!(classify(Some(address), Some(key)), Invalid, "{address}");
+        }
+        for bad_key in [
+            String::new(),
+            "not base64".into(),
+            BASE64_STANDARD.encode([0xff]),
+            BASE64_STANDARD.encode("only a comment"),
+            BASE64_STANDARD.encode("untrusted comment: fixture\nAAAA"),
+        ] {
+            assert_eq!(classify(Some(endpoint), Some(&bad_key)), Invalid);
+        }
     }
 
     #[test]

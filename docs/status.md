@@ -969,6 +969,8 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 2026-11-11补Windows消息本地路径解析与点击链的受控修复，支持明确驱动路径和file URI，UNC/设备/网络目标不激活。另补普通/安全env及所选服务的Windows同名键覆盖算法检查；关联检查在Mac通过，不算Windows桌面实测。最后完整Windows CI仍为固定2e23056cc的41931045918；5598138f2原生30项/前端20项仍限原输入；安装修复5b9f1449a的41984263036因付款或额度未分配runner，安装卸载及当前完整平台验收未执行。[本批范围](evidence/2026-11-11-reviewed-reliability/README.md) · [既有平台原件](evidence/2026-11-05-management-install/README.md)；[原进度](maintenance/2026-11-11-task-current-source/previous-progress.json)。
 
+12 月 9 日更新设置的候选复用下载地址和签名公钥的解析。无主机、含片段的地址或无法解码的公钥会显示“当前版本的发布配置无效”，停止在本地。正常配置和未配置状态继续区分。用本地 Rust 回执及 Chrome 158 的更新窗口核对五种状态，未连接发布端、下载或安装更新。
+
 2026-11-15 用户将 Windows 实机后置。第 9 周期复核固定 Windows 原件，并在 Mac 上完成安装脚本受控检查和路径、凭据、终端相关定向检查。新的定向 CI 未获运行机器；Mac 上以 `x86_64-pc-windows-gnullvm` 对当前工作区的严格 Clippy 退出 101。日志记录 Windows 正式代码中未使用的 Mac 网页共享入口及关联写法，还有测试声明位置和枚举命名警告。续接先核当前源码与候选，仅复测仍受影响的项。[CI 原件](https://github.com/KPGH-FJ/farfold/actions/runs/43690997618) · [交叉检查与安装脚本回执](evidence/2026-11-15-cycle9-desktop/installer-and-cross-clippy.md)。
 
 H18 正式更新安装重查沿用首次检查的地址与签名公钥。macOS arm64 使用锁定的 Tauri 更新模块和仓库空插件设置时，旧入口在联网前即返回未设置地址。候选在本机 HTTPS 接收方重读签名发布样本，核对有效期、版本、平台和原候选，另用同一公钥只读下载并验过 254 字节的测试材料。正式渠道、系统安装、重启和 Windows 安装仍待相应条件。
