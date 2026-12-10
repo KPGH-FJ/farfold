@@ -1,6 +1,8 @@
 use super::*;
 use std::io::Read;
 
+const UNSUPPORTED: &str = "FARFOLD_STORAGE:unsupported:这份资料与当前版本不兼容";
+
 impl MetaStore {
     /// SQLite's backup includes committed WAL pages while serializing this
     /// process's writes. Raw settings strings (including invalid JSON) survive.
@@ -59,7 +61,13 @@ pub(super) fn check_existing(path: &Path) -> Result<bool, String> {
     if metadata.permissions().readonly() {
         return Err("FARFOLD_STORAGE:readOnly:资料位置处于只读状态".into());
     }
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = Connection::open_with_flags(
+        sqlite_path(path)?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(sqlite_receipt)?;
+    connection
+        .execute_batch("PRAGMA trusted_schema=OFF;")
         .map_err(sqlite_receipt)?;
     let result: String = connection
         .query_row("PRAGMA quick_check", [], |row| row.get(0))
@@ -67,13 +75,60 @@ pub(super) fn check_existing(path: &Path) -> Result<bool, String> {
     if result != "ok" {
         return Err("FARFOLD_STORAGE:corrupt:资料文件未通过完整性检查".into());
     }
+    if !matches!(
+        schema::detect(&connection).map_err(sqlite_receipt)?,
+        Some(schema::SchemaShape::Current | schema::SchemaShape::BeforeDismissedSessions)
+    ) {
+        return Err(UNSUPPORTED.into());
+    }
     Ok(true)
 }
 
 pub(super) fn open_connection(path: &Path, existing: bool) -> Result<Connection, String> {
-    let mut flags = rusqlite::OpenFlags::default();
+    let mut flags = rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
     if existing {
         flags.remove(rusqlite::OpenFlags::SQLITE_OPEN_CREATE);
     }
-    Connection::open_with_flags(path, flags).map_err(sqlite_receipt)
+    Connection::open_with_flags(sqlite_path(path)?, flags).map_err(sqlite_receipt)
+}
+
+fn sqlite_path(path: &Path) -> Result<PathBuf, String> {
+    let name = path.file_name().ok_or(UNSUPPORTED)?;
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // macOS frequently presents the same directory as /var and /private/var.
+    // Resolve that directory while keeping the database filename under NOFOLLOW.
+    Ok(directory.canonicalize().map_err(io_receipt)?.join(name))
+}
+
+pub(super) fn initialize_schema(connection: &mut Connection, existing: bool) -> Result<(), String> {
+    use schema::SchemaShape;
+
+    connection
+        .execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")
+        .map_err(sqlite_receipt)?;
+    // Check the same opened database under the write lock before changing it.
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sqlite_receipt)?;
+    match schema::detect(&transaction).map_err(sqlite_receipt)? {
+        Some(SchemaShape::Current) => {}
+        Some(SchemaShape::BeforeDismissedSessions) => {
+            transaction
+                .execute_batch(schema::SCHEMA)
+                .map_err(sqlite_receipt)?;
+        }
+        Some(SchemaShape::Empty) if !existing => {
+            transaction
+                .execute_batch(schema::SCHEMA)
+                .map_err(sqlite_receipt)?;
+        }
+        _ => return Err(UNSUPPORTED.into()),
+    }
+    transaction.commit().map_err(sqlite_receipt)?;
+    connection
+        .execute_batch("PRAGMA journal_mode=WAL;")
+        .map_err(sqlite_receipt)
 }

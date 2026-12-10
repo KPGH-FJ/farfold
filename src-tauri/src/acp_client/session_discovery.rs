@@ -17,7 +17,7 @@ use tauri::{AppHandle, Manager, Window};
 use super::manager::{AcpManager, require_agent_row, validate_cwd_async};
 use super::open_purpose::OpenPurpose;
 use super::session_index::iso8601_millis;
-use crate::meta_store::{AgentRow, MetaStore, SessionRow};
+use crate::meta_store::{AgentRow, HistoryAssociation, MetaStore, SessionRow};
 
 #[cfg(target_os = "macos")]
 #[path = "session_discovery_qoder.rs"]
@@ -354,7 +354,18 @@ pub struct DiscoveredSession {
     pub can_load: bool,
     pub location_available: bool,
     pub already_added_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location_conflict: Option<bool>,
     pub is_open: bool,
+}
+
+impl DiscoveredSession {
+    fn locate_saved(&mut self, index: &[HistoryAssociation]) {
+        match HistoryAssociation::find(index, &self.native_session_id, &self.cwd) {
+            Ok(saved) => self.already_added_id = saved.map(str::to_owned),
+            Err(_) => self.location_conflict = Some(true),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -417,6 +428,7 @@ fn decode_page(response: Value, can_load: bool) -> Result<DiscoveryPage, String>
             can_load,
             location_available: false,
             already_added_id: None,
+            location_conflict: None,
             is_open: false,
         });
     }
@@ -489,7 +501,7 @@ pub async fn session_discover(
     let list_agent = agent_id.clone();
     page = store
         .run(move |store| {
-            let existing = store.list_sessions()?;
+            let existing = store.list_history_associations(&list_agent)?;
             for entry in &mut page.sessions {
                 let path = Path::new(&entry.cwd);
                 entry.location_available = path.is_dir();
@@ -498,16 +510,7 @@ pub async fn session_discover(
                 {
                     entry.cwd = path.to_string_lossy().into_owned();
                 }
-                // Agent ids identify its own history, independently of the current
-                // directory, title or ordering reported by a later query.
-                entry.already_added_id = existing
-                    .iter()
-                    .find(|row| {
-                        row.agent_id == list_agent
-                            && row.native_session_id.as_deref()
-                                == Some(entry.native_session_id.as_str())
-                    })
-                    .map(|row| row.id.clone());
+                entry.locate_saved(&existing);
             }
             Ok(page)
         })
@@ -588,6 +591,159 @@ pub(super) async fn commit_preview(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn listed_and_imported_same_id_uses_its_exact_saved_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("one");
+        let second = root.path().join("two");
+        let unknown = root.path().join("unknown");
+        for dir in [&first, &second, &unknown] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let store = MetaStore::open(&root.path().join("meta.db")).unwrap();
+        let first = first.to_str().unwrap();
+        let second = second.to_str().unwrap();
+        let unknown = unknown.to_str().unwrap();
+        let earlier = store
+            .import_session("fixture", first, "shared", Some("Earlier"))
+            .unwrap();
+        // A unique saved identity still survives a later listing reporting a different cwd.
+        assert_eq!(
+            store
+                .import_session("fixture", second, "shared", None)
+                .unwrap()
+                .id,
+            earlier.id
+        );
+        let later = SessionRow {
+            id: MetaStore::dismissed_id("fixture", second, "shared"),
+            cwd: second.into(),
+            title: Some("Later".into()),
+            ..earlier.clone()
+        };
+        store.upsert_session(&later).unwrap();
+        let foreign = SessionRow {
+            id: MetaStore::dismissed_id("other", second, "shared"),
+            agent_id: "other".into(),
+            ..later.clone()
+        };
+        store.upsert_session(&foreign).unwrap();
+        let original_count = store.list_sessions().unwrap().len();
+        let index = store.list_history_associations("fixture").unwrap();
+        let mut page = decode_page(
+            json!({"sessions":[
+                {"sessionId":"shared","cwd":second}, {"sessionId":"shared","cwd":unknown},
+                {"sessionId":"shared"}
+            ]}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(page.missing_location_count, 1);
+        assert_eq!(page.sessions.len(), 2);
+        for row in &mut page.sessions {
+            row.locate_saved(&index);
+        }
+        assert_eq!(
+            page.sessions[0].already_added_id.as_deref(),
+            Some(later.id.as_str())
+        );
+        assert!(page.sessions[0].location_conflict.is_none());
+        assert!(page.sessions[1].already_added_id.is_none());
+        assert_eq!(page.sessions[1].location_conflict, Some(true));
+        assert_eq!(
+            store
+                .import_session("fixture", second, "shared", None)
+                .unwrap()
+                .id,
+            later.id
+        );
+        assert!(
+            store
+                .import_session("fixture", unknown, "shared", None)
+                .is_err()
+        );
+        assert_eq!(store.list_sessions().unwrap().len(), original_count);
+    }
+
+    #[test]
+    fn unreadable_settings_do_not_hide_associated_or_new_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("metadata.sqlite3");
+        let store = MetaStore::open(&path).unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        let fixture = rusqlite::Connection::open(&path).unwrap();
+        for (id, agent, native, config) in [
+            (
+                "owned-saved",
+                "fixture",
+                "saved",
+                Some(r#"{"model":"owned"}"#),
+            ),
+            (
+                "owned-corrupted",
+                "fixture",
+                "corrupted",
+                Some("owned malformed settings"),
+            ),
+            (
+                "foreign-new",
+                "other",
+                "new",
+                Some("owned malformed settings"),
+            ),
+        ] {
+            fixture
+                .execute(
+                    "INSERT INTO sessions (
+                    id, agent_id, cwd, native_session_id, config_options,
+                    pinned, archived, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 1, 1)",
+                    rusqlite::params![id, agent, cwd, native, config],
+                )
+                .unwrap();
+        }
+        assert!(store.list_sessions().is_err());
+        let index = store.list_history_associations("fixture").unwrap();
+        let mut page = decode_page(
+            json!({"sessions":[
+                {"sessionId":"saved","cwd":cwd},
+                {"sessionId":"corrupted","cwd":cwd},
+                {"sessionId":"new","cwd":cwd}
+            ]}),
+            true,
+        )
+        .unwrap();
+        for row in &mut page.sessions {
+            row.locate_saved(&index);
+        }
+        assert_eq!(
+            page.sessions[0].already_added_id.as_deref(),
+            Some("owned-saved")
+        );
+        assert_eq!(
+            page.sessions[1].already_added_id.as_deref(),
+            Some("owned-corrupted")
+        );
+        assert!(page.sessions[2].already_added_id.is_none());
+        assert!(store.get_session("owned-corrupted").is_err());
+        assert_eq!(
+            store
+                .get_session("owned-saved")
+                .unwrap()
+                .unwrap()
+                .config_options,
+            Some(json!({"model":"owned"}))
+        );
+        let original: String = fixture
+            .query_row(
+                "SELECT config_options FROM sessions WHERE id = ?1",
+                rusqlite::params!["foreign-new"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(original, "owned malformed settings");
+    }
 
     #[test]
     fn discovery_retains_load_declaration_when_the_list_is_empty() {

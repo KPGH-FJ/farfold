@@ -64,7 +64,7 @@ import {
   usePreparation,
 } from "../runtime/agent_preparation";
 import { useWorkPolicy } from "../runtime/work_policy";
-import { authActive } from "../runtime/auth_activity";
+import { authActive, isProtocolLogin } from "../runtime/auth_activity";
 import { authenticationWorkBlockers } from "../runtime/auth_blockers";
 import { SETUP_PRESENTATION as P } from "../runtime/setup_presentation_strings";
 import { R5_SETUP_STRINGS as R } from "../runtime/r5_setup_strings";
@@ -256,10 +256,9 @@ export function AgentSetup({
   const [prerequisitesBusy, setPrerequisitesBusy] = useState(false);
   const work = useWorkPolicy(cwd);
   const targetCwd = work.ready ? work.cwd : undefined;
-  const prepConnected = !!preparationConnection(
-    agents.statuses?.[card.id],
-    cwd,
-  );
+  const statuses = agents.statuses?.[card.id];
+  const prepConnection = preparationConnection(statuses, targetCwd);
+  const prepConnected = !!prepConnection;
   const program = preparationProgram(card);
   const testing = testInProgress(test.phase);
   const model = testThread ? modelConfigOption(testThread.configOptions) : null;
@@ -419,19 +418,15 @@ export function AgentSetup({
         ? "account"
         : "method");
   const accountChecked =
-    choice !== "api" &&
     accountStage === "account" &&
     authJob?.phase === "completed" &&
     authJob.checked &&
     authJob.target.agentId === card.id &&
     (authJob.target.cwd === cwd || authJob.target.cwd === targetCwd) &&
     (authJob.target.source ?? null) === (source ?? null) &&
-    (authJob.operation.kind !== "authentication" ||
-      !["logout", "switch_account"].includes(
-        authJob.operation.intent ?? "login",
-      )) &&
     ((choice === "login" &&
       authJob.operation.kind === "authentication" &&
+      (authJob.operation.intent ?? "login") === "login" &&
       authJob.operation.methodId === setupProgress.authMethodId) ||
       (choice === "existing" &&
         authJob.operation.kind === "preparation" &&
@@ -471,15 +466,18 @@ export function AgentSetup({
         !!testThread?.configuring));
   const nextStep =
     step === 0 || (!conversation && step === 1) ? step + 1 : null;
+  const checkedLogin =
+    accountChecked && authJob.operationConfirmed && isProtocolLogin(authJob);
+  const authBlocksModels =
+    needsAuth && !(checkedLogin && authJob.target.cwd === targetCwd);
   const nextBlocked =
     busy ||
     authBusy ||
     operationPending ||
     !connected ||
     !prerequisitesReady ||
-    (step === 1 && (!sourceValid || needsAuth));
-  const canOpenModels =
-    canContinueModel && !nextBlocked && !!cwd && sourceValid && !needsAuth;
+    (step === 1 && (!sourceValid || authBlocksModels));
+  const canOpenModels = step === 1 && canContinueModel && !nextBlocked && !!cwd;
   modelNavigation.current = canOpenModels && !savedCheck.open;
   /** Saved-settings reuse is verified in place, before the user reaches models. */
   const existingVerifyActive =
@@ -697,7 +695,7 @@ export function AgentSetup({
       busy ||
       authBusy ||
       operationPending ||
-      !cwd ||
+      !targetCwd ||
       !agents.statuses ||
       // Borrowed/cached declarations display without a connection; only a
       // first-time Agent with no declaration at all is connected up front.
@@ -708,7 +706,7 @@ export function AgentSetup({
       !isAutomaticConnectionAllowed(card.id)
     )
       return;
-    const key = JSON.stringify([card.id, cwd]);
+    const key = JSON.stringify([card.id, targetCwd]);
     if (autoConnectKey.current === key) return;
     autoConnectKey.current = key;
     void connect().catch(() => undefined);
@@ -722,7 +720,7 @@ export function AgentSetup({
     busy,
     authBusy,
     operationPending,
-    cwd,
+    targetCwd,
     card.id,
     connect,
     authInfo,
@@ -980,6 +978,7 @@ export function AgentSetup({
             )}
             {(conversation ? authJob || authBusy || connected : true) && (
               <AgentAuthSection
+                logoutConnectionId={prepConnection?.connectionId}
                 onConfirmedAuthCancel={() => onClose("confirmed-auth-cancel")}
                 connection={
                   conversation
@@ -1448,6 +1447,7 @@ export function AgentSetup({
             inventory={inventory}
             cwd={cwd}
             canLogout={authInfo?.executionReady === true && authInfo.canLogout}
+            logoutConnectionId={prepConnection?.connectionId ?? null}
             blocked={
               busy ||
               authBusy ||

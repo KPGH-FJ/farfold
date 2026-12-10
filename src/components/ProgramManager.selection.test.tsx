@@ -411,6 +411,55 @@ it("keeps the original selected until checking completes and supports explicit s
   expect(choose("candidate")?.props.disabled).toBe(false);
 });
 
+it("keeps an applied program selection when reading the Agent list fails and retries only the lists", async () => {
+  card.status = "installed";
+  const refresh = vi.mocked(agents.refresh);
+  refresh.mockRejectedValueOnce(new Error("catalog read fixture"));
+  (choose("candidate")!.props.onClick as () => void)();
+  confirmChange();
+  await settled();
+  expect(review()).toBeUndefined();
+  expect(selectedId).toBe("candidate");
+  expect(
+    render().some(
+      (node) =>
+        node.props.role === "alert" &&
+        node.props.children === STRINGS.agents.errors.refreshFailed,
+    ),
+  ).toBe(true);
+  (button(S.retry).props.onClick as () => void)();
+  await settled();
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(select).toHaveBeenCalledTimes(1);
+  expect(render().some((node) => node.props.role === "alert")).toBe(false);
+});
+
+it("shows the connection owner's list error in program settings and reloads it without reconnecting", async () => {
+  card.status = "installed";
+  const onConnect = vi.fn(async () => {
+    agents.loadError = STRINGS.agents.errors.refreshFailed;
+  });
+  const extra = { onConnect };
+  vi.mocked(agents.refresh).mockImplementation(async () => {
+    agents.loadError = null;
+  });
+  (button(U.programCheck, extra).props.onClick as () => void)();
+  await settled();
+  expect(agents.refresh).not.toHaveBeenCalled();
+  expect(
+    render(extra).some(
+      (node) =>
+        node.props.role === "alert" &&
+        node.props.children === STRINGS.agents.errors.refreshFailed,
+    ),
+  ).toBe(true);
+  (button(S.retry, extra).props.onClick as () => void)();
+  await settled();
+  expect(agents.refresh).toHaveBeenCalledOnce();
+  expect(onConnect).toHaveBeenCalledOnce();
+  expect(render(extra).some((node) => node.props.role === "alert")).toBe(false);
+});
+
 it("keeps both programs and the old selection when checking a candidate fails", async () => {
   card.status = "installed";
   select.mockRejectedValueOnce(new Error("候选程序检查未完成，原选择已保留"));
@@ -801,4 +850,23 @@ it("hides a program confirmation with its inactive Agent surface", () => {
   expect(review()).toBeDefined();
   expect(review({ active: false })).toBeUndefined();
   expect(select).not.toHaveBeenCalled();
+});
+
+it("offers cancellation while downloading and withdraws it when the program is being saved", () => {
+  card.status = "installed";
+  agents.busy[card.id] = "install";
+  for (const stage of [
+    "download",
+    "activate",
+    "ready",
+    "stopped",
+    "cancelling",
+    "prepare",
+  ]) {
+    agents.installProgress[card.id] = { stage, bytes: null, total: null };
+    expect(render().some((node) => node.props.role === "status")).toBe(true);
+    expect(Boolean(button(S.cancelOperation))).toBe(
+      stage === "download" || stage === "prepare",
+    );
+  }
 });
