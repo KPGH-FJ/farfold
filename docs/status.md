@@ -1245,6 +1245,8 @@ Goose实验SQLite打开失败、Kilo实验临时子进程判定属于夹具调�
 
 **程序安装和选择的提交阶段。** 下载和程序检查阶段可请求取消。进入保存、正在取消或收到完成阶段后，准备页和程序管理页撤下取消。重新安装从本次准备开始，上一项迟到的进度不影响新操作。普通安装、从路径选择和从登记中选择均已用受控浏览器复验，未执行正式安装。 [安装与重试](../src/runtime/agents.install-options.test.ts) · [页面回归](../src/components/ProgramManager.selection.test.tsx)
 
+**升级前核当前安装选择。** 用户查看后，目录在相同版本下更改了启动声明、选定值已不再可用或原条目已经撤下时，点击安装会保留原连接和设置。受控操作中，三种拒绝均未进入安装准备，原进程继续回应。有效选择仍可继续，原工作运行时仍拒绝切换，Grok 官方稳定版检查按原顺序生效。未运行线上升级。 [安装入口](../src-tauri/src/agent_install.rs) · [参数核验](../src-tauri/src/acp_client/installation_parameters.rs)
+
 ## 能力与验证范围
 
 **API 设置中的模型测试。** 已保存服务的测试、编辑原服务时沿用已存密钥的模型读取与测试，都会带上用户查看时的服务修订。临时资料库和模拟凭据库验证：在相同模型下轮换密钥或替换地址后，旧选择不会读取替换后的密钥；显式输入新密钥的草稿直接使用输入，不读取原密钥。本批没有请求真实服务。[凭据读取](../src-tauri/src/credentials/diagnostics.rs) · [受控回归](../src-tauri/src/credentials/tests/diagnostic_revision_tests.rs)
