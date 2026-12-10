@@ -188,10 +188,21 @@ async fn rejected_existing_settings_preparation_reaps_only_its_new_process() {
 
     let script = PEER.replace(
         "elif method=='session/new': reply(m,{'sessionId':os.environ.get('FIXTURE_SESSION','fixture'),'configOptions':[]})",
-        "elif method=='session/new':\n  with open(sys.argv[1]+'_rejected_pid','w') as output: output.write(str(os.getpid()))\n  with open(sys.argv[1]+'_error_code') as value: code=int(value.read())\n  send({'id':m['id'],'error':{'code':code,'message':'AUTH_REQUIRED'}})",
+        "elif method=='session/new':\n  with open(sys.argv[1]+'_rejected_pid','w') as output: output.write(str(os.getpid())+' '+str(os.getppid()))\n  with open(sys.argv[1]+'_error_code') as value: code=int(value.read())\n  send({'id':m['id'],'error':{'code':code,'message':'AUTH_REQUIRED'}})",
     );
     std::fs::write(f.cwd.join("peer.py"), script).unwrap();
 
+    let registered_roots = || {
+        let mut roots: Vec<i32> = f
+            .manager
+            .lock()
+            .unwrap()
+            .values()
+            .map(|connection| connection.child_pid.load(Ordering::SeqCst) as i32)
+            .collect();
+        roots.sort_unstable();
+        roots
+    };
     for (intent, code, expected_error, reaped) in [
         (
             SessionOpenIntent::Preparation,
@@ -207,23 +218,39 @@ async fn rejected_existing_settings_preparation_reaps_only_its_new_process() {
             false,
         ),
     ] {
+        let earlier_roots = registered_roots();
         std::fs::write(f.cwd.join("listed_error_code"), code.to_string()).unwrap();
         let attempt = open_with_intent(intent).await;
         assert_eq!(attempt.err().as_deref(), Some(expected_error));
-        let rejected_pid: i32 = std::fs::read_to_string(f.cwd.join("listed_rejected_pid"))
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert_eq!(
-            crate::platform_tests::process_check(rejected_pid) != 0,
-            reaped
+        let witness = std::fs::read_to_string(f.cwd.join("listed_rejected_pid")).unwrap();
+        let (pid, parent) = witness.split_once(' ').unwrap();
+        let rejected_pid: i32 = pid.parse().unwrap();
+        let peer_parent: i32 = parent.parse().unwrap();
+        let exited = crate::platform_tests::process_check(rejected_pid) != 0;
+        // A Windows Python redirector may be the process launched by the manager.
+        // A direct interpreter reports the test process as its parent.
+        let launch_root = if cfg!(windows) && peer_parent != std::process::id() as i32 {
+            peer_parent
+        } else {
+            rejected_pid
+        };
+        assert!(!earlier_roots.contains(&launch_root));
+        let root_exited = crate::platform_tests::process_check(launch_root) != 0;
+        let registered = registered_roots();
+        eprintln!(
+            "FARFOLD_RETURN_CASE {}",
+            serde_json::json!({
+                "intent": if intent == SessionOpenIntent::Preparation { "preparation" } else { "regular" },
+                "responseCode": code, "expectedError": expected_error, "expectedReaped": reaped,
+                "peerPid": rejected_pid, "peerParentPid": peer_parent,
+                "peerExited": exited, "launchRootPid": launch_root, "rootExited": root_exited,
+                "registeredRootPids": registered
+            })
         );
-        assert_eq!(
-            f.manager.lock().unwrap().values().any(|connection| {
-                connection.child_pid.load(Ordering::SeqCst) as i32 == rejected_pid
-            }),
-            !reaped,
-        );
+        assert_eq!(exited, reaped);
+        assert_eq!(root_exited, reaped);
+        assert_eq!(registered.contains(&launch_root), !reaped);
+        assert!(earlier_roots.iter().all(|pid| registered.contains(pid)));
     }
 
     for connection in [preparation, existing] {

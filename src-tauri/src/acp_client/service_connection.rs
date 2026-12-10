@@ -149,15 +149,11 @@ pub(super) fn guard_copilot_sdk_history_scope(
     native_id: &str,
 ) -> Result<(), String> {
     if agent_id == super::service_config::copilot::AGENT_ID
-        && store.list_sessions()?.into_iter().any(|row| {
-            row.agent_id == agent_id
-                && row.native_session_id.as_deref() == Some(native_id)
-                && row.cwd != cwd
-                && row
-                    .config_options
-                    .as_ref()
-                    .is_some_and(|config| config.pointer("/_farfoldService/copilotSdk").is_some())
-        })
+        && store
+            .history_settings_in_other_folders(agent_id, native_id, cwd)?
+            .iter()
+            .flatten()
+            .any(|config| config.pointer("/_farfoldService/copilotSdk").is_some())
     {
         return Err(COPILOT_SDK_WRONG_DIRECTORY.into());
     }

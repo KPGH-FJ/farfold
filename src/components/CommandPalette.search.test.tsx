@@ -125,13 +125,19 @@ it("focuses search after native modal opening and returns to the explicit mouse 
   }
   const trigger = new FocusTarget("search-trigger");
   props.returnFocusRef = { current: trigger as unknown as HTMLElement };
-  vi.stubGlobal("document", { activeElement: new FocusTarget("body") });
+  const selected = { scrollIntoView: vi.fn() };
+  const getElementById = vi.fn(() => selected);
+  vi.stubGlobal("document", {
+    activeElement: new FocusTarget("body"),
+    getElementById,
+  });
   vi.stubGlobal("HTMLElement", FocusTarget);
   try {
     const tree = render();
     const dialog = tree.find((node) => node.type === "dialog")!;
     const input = tree.find((node) => node.type === "input")!;
     (dialog.props.ref as { current: unknown }).current = {
+      ownerDocument: document,
       showModal: () => events.push("showModal", "close-button"),
       close: () => events.push("closeDialog"),
     };
@@ -141,6 +147,12 @@ it("focuses search after native modal opening and returns to the explicit mouse 
     // Search now owns cancellable work and a mounted guard as well as focus.
     const cleanups = h.effects.map((effect) => effect());
     expect(events).toEqual(["showModal", "close-button", "search-input"]);
+    expect(getElementById).toHaveBeenCalledExactlyOnceWith(
+      input.props["aria-activedescendant"],
+    );
+    expect(selected.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+      block: "nearest",
+    });
     expect(cleanups.some((cleanup) => typeof cleanup === "function")).toBe(
       true,
     );
