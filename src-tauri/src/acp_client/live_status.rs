@@ -29,15 +29,6 @@ pub(super) enum ToolOutcomeSource {
 }
 
 impl ToolOutcomeSource {
-    pub(super) fn reviewed_opencode(agent: &crate::meta_store::AgentRow) -> bool {
-        let path = std::path::Path::new(&agent.command);
-        agent.id == "opencode"
-            && agent.source == "discovered"
-            && agent.args == ["acp"]
-            && path.is_absolute()
-            && path.file_name().is_some_and(|name| name == "opencode")
-    }
-
     pub(super) fn from_initialize(
         managed_kilo: bool,
         reviewed_opencode: bool,

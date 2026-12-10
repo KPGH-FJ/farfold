@@ -130,7 +130,6 @@ export interface AgentConnectionStatus {
 
 export interface AppInitialSnapshot {
   agents: AgentRow[];
-  settings: Record<string, unknown>;
 }
 
 // ---------------------------------------------------------------------------
