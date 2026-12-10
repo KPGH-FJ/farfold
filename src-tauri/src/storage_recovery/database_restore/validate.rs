@@ -1,48 +1,10 @@
 use super::{Counts, Failure};
+use crate::meta_store::schema::{self, SchemaShape};
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 
 fn invalid(_: rusqlite::Error) -> Failure {
     Failure::new("unsupported")
-}
-fn normalize(sql: String) -> String {
-    let mut quoted = None;
-    sql.chars()
-        .filter_map(|character| {
-            if let Some(quote) = quoted {
-                if character == quote {
-                    quoted = None;
-                }
-                Some(character)
-            } else if ['\'', '"', '`'].contains(&character) {
-                quoted = Some(character);
-                Some(character)
-            } else if character.is_whitespace() {
-                None
-            } else {
-                Some(character.to_ascii_lowercase())
-            }
-        })
-        .collect()
-}
-type SchemaObject = (String, String, String, Option<String>);
-
-fn shape(connection: &Connection) -> Result<Vec<SchemaObject>, Failure> {
-    let mut statement = connection
-        .prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name")
-        .map_err(invalid)?;
-    statement
-        .query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get::<_, Option<String>>(3)?.map(normalize),
-            ))
-        })
-        .map_err(invalid)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(invalid)
 }
 pub(super) fn captured_database(path: &Path) -> Result<Counts, Failure> {
     let copy = tempfile::tempdir().map_err(super::files::storage)?;
@@ -63,22 +25,8 @@ pub(super) fn database(path: &Path) -> Result<Counts, Failure> {
     connection
         .execute_batch("PRAGMA trusted_schema=OFF;")
         .map_err(invalid)?;
-    let version: i64 = connection
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .map_err(invalid)?;
-    let app_id: i64 = connection
-        .pragma_query_value(None, "application_id", |r| r.get(0))
-        .map_err(invalid)?;
-    if version != 0 || app_id != 0 {
-        return Err(Failure::new("unsupported"));
-    }
-    // A matching column list alone misses CHECK/PK/UNIQUE and trigger changes.
-    // Compare every schema object with this build's trusted in-memory schema.
-    let reference = Connection::open_in_memory().map_err(invalid)?;
-    reference
-        .execute_batch(crate::meta_store::schema::SCHEMA)
-        .map_err(invalid)?;
-    if shape(&connection)? != shape(&reference)? {
+    // Exact schema objects matter as well as columns, including constraints and triggers.
+    if schema::detect(&connection).map_err(invalid)? != Some(SchemaShape::Current) {
         return Err(Failure::new("unsupported"));
     }
     let integrity: String = connection
