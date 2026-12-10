@@ -107,14 +107,21 @@ def inject_configuration():
             selected_model = "selected-b"
             with lock:
                 print(json.dumps({"jsonrpc":"2.0", "method":"session/update", "params":{"sessionId":"owned-change", "update":{"sessionUpdate":"config_option_update", "configOptions":options()}}}), flush=True)
+                # The connection must route the notification before answering this request.
+                print(json.dumps({"jsonrpc":"2.0", "id":900, "method":"fixture/inbox_fence", "params":{}}), flush=True)
             pathlib.Path("inject-configuration").unlink()
-            pathlib.Path("configuration-injected").write_text("yes")
         time.sleep(0.005)
 
 threading.Thread(target=inject_configuration, daemon=True).start()
 
 for line in sys.stdin:
     message = json.loads(line)
+    if message.get("method") is None and message.get("id") == 900:
+        assert message.get("error", {}).get("code") == -32601, message
+        ready = pathlib.Path("configuration-routed.tmp")
+        ready.write_text("prior-update-routed")
+        ready.replace("configuration-routed")
+        continue
     with open("trace.jsonl", "a") as trace:
         trace.write(json.dumps({"method": message.get("method"), "params": message.get("params")}) + "\n")
     if message.get("method", "").endswith("session/extensions/add"):

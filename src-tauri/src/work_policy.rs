@@ -50,7 +50,7 @@ fn load(store: &MetaStore) -> Result<Policy, String> {
         version: 1,
         ..Policy::default()
     };
-    for (key, value) in store.list_settings()? {
+    for (key, value) in store.list_legacy_work_settings()? {
         if let Some(id) = key
             .strip_prefix("agent.")
             .and_then(|k| k.strip_suffix(".work"))
@@ -254,6 +254,55 @@ mod tests {
             .set_setting("agent.a.work", &serde_json::json!(true))
             .unwrap();
         assert!(admit(&store, "a", &b, || Ok(1)).is_err());
+    }
+
+    #[test]
+    fn older_work_rules_are_recovered_without_reading_unrelated_preferences() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("work-policy.sqlite");
+        let store = MetaStore::open(&path).unwrap();
+        store
+            .set_setting("agent.older.tool.work", &serde_json::json!(false))
+            .unwrap();
+        let fixture = rusqlite::Connection::open(&path).unwrap();
+        fixture
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                ["unrelated-old-setting", "invalid stored value"],
+            )
+            .unwrap();
+
+        let policy = snapshot(&store, directory.path()).unwrap();
+        assert_eq!(policy.enabled.get("older.tool"), Some(&false));
+        assert_eq!(policy.location_enabled, None);
+        assert!(store.get_setting("unrelated-old-setting").is_err());
+        let saved = store.get_setting(KEY).unwrap().unwrap();
+        assert_eq!(saved["defaults"]["older.tool"], false);
+        let original: String = fixture
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'unrelated-old-setting'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(original, "invalid stored value");
+    }
+
+    #[test]
+    fn unreadable_legacy_work_policy_blocks_without_creating_permissive_defaults() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("policy.sqlite");
+        let store = MetaStore::open(&path).unwrap();
+        let fixture = rusqlite::Connection::open(&path).unwrap();
+        fixture
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                ["agent.owned.work", "unreadable"],
+            )
+            .unwrap();
+
+        assert!(snapshot(&store, directory.path()).is_err());
+        assert!(store.get_setting(KEY).unwrap().is_none());
     }
 
     #[test]

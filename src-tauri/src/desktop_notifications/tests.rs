@@ -124,6 +124,80 @@ fn opaque_target_only_resolves_an_existing_row_and_does_not_recreate_deleted_his
 }
 
 #[test]
+fn existing_notification_target_resolves_through_unreadable_unrelated_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("metadata.sqlite3");
+    let store = MetaStore::open(&path).unwrap();
+    let fixture = rusqlite::Connection::open(&path).unwrap();
+    let key = crate::meta_store::session_identity::key;
+    let chosen = key("owned", "/owned/chosen", "native-chosen");
+    let unreadable = key("owned", "/owned/other", "native-other");
+    let legacy = key("owned", "/owned/legacy", "native-legacy");
+    fixture
+        .execute_batch(
+            r#"INSERT INTO sessions (
+                 id, agent_id, cwd, native_session_id, title, config_options,
+                 pinned, archived, created_at, updated_at
+             ) VALUES (
+                 'chosen', 'owned', '/owned/chosen', 'native-chosen', 'Chosen',
+                 '{"model":"saved"}', 1, 0, 1, 2
+             ), (
+                 'unreadable', 'owned', '/owned/other', 'native-other', 'Original',
+                 'owned malformed settings', 0, 1, 1, 3
+             ), (
+                 'legacy', 'owned', '/owned/legacy', 'native-legacy', 'Legacy',
+                 NULL, 0, 0, 1, 1
+             );"#,
+        )
+        .unwrap();
+    for (fixture_id, canonical_id) in [
+        ("chosen", &chosen),
+        ("unreadable", &unreadable),
+        ("legacy", &legacy),
+    ] {
+        fixture
+            .execute(
+                "UPDATE sessions SET id = ?1 WHERE id = ?2",
+                rusqlite::params![canonical_id, fixture_id],
+            )
+            .unwrap();
+    }
+    assert!(store.list_sessions().is_err());
+    assert_eq!(
+        resolve_target(&store, &target_digest(&chosen)).as_deref(),
+        Some(chosen.as_str())
+    );
+    assert!(resolve_target(&store, &target_digest("absent")).is_none());
+    let index = serde_json::to_value(store.list_session_index().unwrap()).unwrap();
+    assert_eq!(
+        index
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [unreadable.as_str(), chosen.as_str(), legacy.as_str()]
+    );
+    assert_eq!(index[0]["title"], "Original");
+    assert_eq!(index[0]["configurationUnavailable"], true);
+    assert!(index[0]["configOptions"].is_null());
+    assert_eq!(index[1]["configOptions"]["model"], "saved");
+    assert_eq!(index[1]["pinned"], true);
+    assert!(index[1].get("configurationUnavailable").is_none());
+    assert!(index[2]["configOptions"].is_null());
+    assert!(index[2].get("configurationUnavailable").is_none());
+    assert!(store.get_session(&unreadable).is_err());
+    let original: String = fixture
+        .query_row(
+            "SELECT config_options FROM sessions WHERE id = ?1",
+            rusqlite::params![unreadable],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(original, "owned malformed settings");
+}
+
+#[test]
 fn pending_activation_keeps_the_latest_click_for_a_repeated_conversation() {
     let a = target_digest("conversation-a");
     let b = target_digest("conversation-b");

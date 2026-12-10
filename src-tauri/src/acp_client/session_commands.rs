@@ -29,7 +29,9 @@ use crate::acp_client::session_index::{
 };
 use crate::lifemodel;
 use crate::logging;
-use crate::meta_store::{AgentRow, LocalSessionDeleteError, MetaStore, SessionRow};
+use crate::meta_store::{
+    AgentRow, LocalSessionDeleteError, MetaStore, SessionIndexRow, SessionRow,
+};
 
 pub(super) struct SessionOpenTarget {
     pub(super) row: AgentRow,
@@ -151,6 +153,7 @@ pub async fn session_open(
     agent_id: String,
     cwd: String,
     native_session_id: Option<String>,
+    expected_session_key: Option<String>,
     outcome_unconfirmed: Option<bool>,
     config_options: Option<Value>,
     draft_config_options: Option<Value>,
@@ -201,6 +204,12 @@ pub async fn session_open(
         request.as_ref(),
     )
     .await?;
+    super::session_index::verify_saved_work_location(
+        expected_session_key.as_deref(),
+        &agent_id,
+        &cwd,
+        native_session_id.as_deref(),
+    )?;
     // The renderer can already know this outcome while its saved draft state
     // is on the way to SQLite. A missing hint never relaxes the durable guard.
     if resumed
@@ -1445,6 +1454,8 @@ pub fn session_dismiss(
 
 /// Every meta_store session row, newest first (sidebar session flow).
 #[tauri::command]
-pub fn session_index_list(app: AppHandle) -> Result<Vec<SessionRow>, String> {
-    app.state::<MetaStore>().list_sessions()
+pub async fn session_index_list(app: AppHandle) -> Result<Vec<SessionIndexRow>, String> {
+    app.state::<MetaStore>()
+        .run(MetaStore::list_session_index)
+        .await
 }

@@ -297,6 +297,7 @@ async fn authentication_rechecks_the_exact_connections_declaration() {
             .logout(
                 "example",
                 Path::new("/a"),
+                None,
                 &manager.reserve_account_change("example").unwrap(),
                 AuthenticationOperation::new(),
                 Arc::new(|| {})

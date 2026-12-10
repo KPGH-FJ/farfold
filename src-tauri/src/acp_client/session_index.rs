@@ -20,6 +20,22 @@ pub(crate) fn session_row_id(agent_id: &str, cwd: &str, native_session_id: &str)
     crate::meta_store::session_identity::key(agent_id, cwd, native_session_id)
 }
 
+/// An ordinary recovery must retain the identity of its saved local work.
+pub(super) fn verify_saved_work_location(
+    expected_key: Option<&str>,
+    agent_id: &str,
+    cwd: &Path,
+    native_session_id: Option<&str>,
+) -> Result<(), String> {
+    if let Some(expected) = expected_key
+        && native_session_id
+            .is_none_or(|id| session_row_id(agent_id, &cwd.to_string_lossy(), id) != expected)
+    {
+        return Err("AGENT_OPEN_SAVED_WORK_LOCATION_CHANGED".into());
+    }
+    Ok(())
+}
+
 /// Create or refresh the index atomically. Automatic titles only fill an
 /// empty title; explicit metadata rename remains authoritative. Supplied
 /// config updates preserve current pin/archive and absent config keeps it.
@@ -177,6 +193,36 @@ mod tests {
     fn store() -> MetaStore {
         let directory = tempfile::tempdir().expect("tempdir");
         MetaStore::open(&directory.path().join("farfold.sqlite3")).expect("open store")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_work_owner_rejects_a_renamed_directory_before_recovery() {
+        use crate::acp_client::manager::validate_cwd;
+        use std::{fs, os::unix::fs::symlink};
+
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().canonicalize().unwrap().join("original");
+        let renamed = original.with_file_name("renamed");
+        fs::create_dir(&original).unwrap();
+        let key = session_row_id("sample", &original.to_string_lossy(), "thread");
+        let verify = |expected| {
+            let cwd = validate_cwd(&original.to_string_lossy()).unwrap();
+            verify_saved_work_location(expected, "sample", &cwd, Some("thread"))
+        };
+        assert!(verify(Some(&key)).is_ok());
+
+        fs::rename(&original, &renamed).unwrap();
+        symlink(&renamed, &original).unwrap();
+        assert_eq!(
+            verify(Some(&key)).unwrap_err(),
+            "AGENT_OPEN_SAVED_WORK_LOCATION_CHANGED"
+        );
+        assert!(verify(None).is_ok());
+
+        fs::remove_file(&original).unwrap();
+        fs::rename(&renamed, &original).unwrap();
+        assert!(verify(Some(&key)).is_ok());
     }
 
     #[test]

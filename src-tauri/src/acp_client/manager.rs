@@ -721,8 +721,7 @@ impl AcpManager {
         let identity_read = super::identity_read::Availability::new(account_query);
         let session_tools = super::session_tools::Availability::new(agent);
         let live_status_enabled = super::recipes::goose_acp(agent);
-        let opencode_tool_outcomes =
-            super::live_status::ToolOutcomeSource::reviewed_opencode(agent);
+        let opencode_tool_outcomes = super::browser_capability::reviewed_opencode_launch(agent);
         let kilo_shell_exit = if agent.id == "registry:kilo" {
             let row = agent.clone();
             let data = self.data_dir.clone();
@@ -1206,11 +1205,15 @@ impl AcpManager {
         &self,
         agent_id: &str,
         cwd: &Path,
+        expected_connection_id: Option<&str>,
         scope: &AccountScope,
         operation: AuthenticationOperation,
         on_unknown: std::sync::Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
         let selected = self.live_connection(agent_id, cwd)?;
+        if expected_connection_id.is_some_and(|id| id != selected.connection_id) {
+            return Err("原登录连接已变化，请重新核对账号".into());
+        }
         if !scope.protects(&selected) {
             return Err("账号操作保护已变化，请重新操作".into());
         }

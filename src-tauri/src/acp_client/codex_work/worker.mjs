@@ -132,7 +132,12 @@ async function ownedRollout(root, path, threadId) {
   )
     throw unavailable();
   const info = await lstat(path);
-  if (!info.isFile() || info.nlink !== 1 || info.uid !== process.geteuid())
+  if (
+    !info.isFile() ||
+    info.nlink !== 1 ||
+    typeof process.geteuid !== "function" ||
+    info.uid !== process.geteuid()
+  )
     throw unavailable();
 }
 

@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   cursor: 0,
   slots: [] as { value?: unknown }[],
   logout: vi.fn(),
+  list: vi.fn(),
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
@@ -28,7 +29,7 @@ vi.mock("react", async (original) => ({
   },
 }));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(),
+  invoke: h.list,
   Channel: class {
     onmessage?: (chunk: unknown) => void;
   },
@@ -126,6 +127,7 @@ function checkboxes() {
 beforeEach(() => {
   h.slots = [];
   h.logout.mockReset();
+  h.list.mockReset();
   agents = {
     busy: {},
     errors: {},
@@ -139,6 +141,7 @@ beforeEach(() => {
     } as never,
     cwd: "/work",
     canLogout: true,
+    logoutConnectionId: "original",
     blocked: false,
     onClose: vi.fn(),
     onRemoved: vi.fn(),
@@ -301,4 +304,187 @@ it("does not close on a partial backend outcome and lets the hub surface kept in
   (confirm.props.onClick as () => void)();
   await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
   expect(props.onRemoved).not.toHaveBeenCalled();
+});
+
+it.each(["selected", "removed"] as const)(
+  "requires another review before sign-out or removal when a checked install is %s",
+  async (change) => {
+    (checkboxes()[0].props.onChange as () => void)();
+    (
+      checkboxes()[1].props.onChange as (event: {
+        target: { checked: boolean };
+      }) => void
+    )({ target: { checked: true } });
+    props = {
+      ...props,
+      inventory: {
+        ...props.inventory,
+        items:
+          change === "selected"
+            ? [{ ...managedInstall, selected: true, canUninstall: false }]
+            : [],
+      },
+    };
+    const nodes = render();
+    const confirm = nodes.find(
+      (node) =>
+        node.type === "button" &&
+        node.props.children === STRINGS.access.confirmRemove,
+    )!;
+    (confirm.props.onClick as () => void)();
+    await Promise.resolve();
+    expect(h.logout).not.toHaveBeenCalled();
+    expect(agents.remove).not.toHaveBeenCalled();
+    expect(confirm.props.disabled).toBe(true);
+    expect(
+      text(nodes.map((node) => node.props.children as ReactNode)),
+    ).toContain("请取消后重新核对要卸载的程序");
+    const cancel = nodes.find(
+      (node) =>
+        node.type === "button" && node.props.children === STRINGS.access.cancel,
+    )!;
+    (cancel.props.onClick as () => void)();
+    expect(props.onClose).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["missing", "unreadable", "current"] as const)(
+  "checks the chosen install again before optional account sign-out when the latest list is %s",
+  async (latest) => {
+    if (latest === "unreadable")
+      h.list.mockRejectedValue(new Error("清单读取失败"));
+    else h.list.mockResolvedValue(latest === "current" ? [managedInstall] : []);
+    (checkboxes()[0].props.onChange as () => void)();
+    (
+      checkboxes()[1].props.onChange as (event: {
+        target: { checked: boolean };
+      }) => void
+    )({ target: { checked: true } });
+    const confirm = render().find(
+      (node) =>
+        node.type === "button" &&
+        node.props.children === STRINGS.access.confirmRemove,
+    )!;
+    (confirm.props.onClick as () => void)();
+    await vi.waitFor(() =>
+      expect(h.list).toHaveBeenCalledWith("agent_installations", {
+        agentId: card.id,
+      }),
+    );
+    if (latest === "current") {
+      await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
+      expect(h.logout).toHaveBeenCalledExactlyOnceWith(
+        card.id,
+        expect.objectContaining({
+          cwd: "/work",
+          expectedConnectionId: "original",
+        }),
+      );
+      expect(agents.remove).toHaveBeenCalledExactlyOnceWith(card.id, {
+        uninstall: [managedInstall.id],
+      });
+      expect(h.list.mock.invocationCallOrder[0]).toBeLessThan(
+        h.logout.mock.invocationCallOrder[0],
+      );
+    } else {
+      await vi.waitFor(() =>
+        expect(render().some((node) => node.props.role === "alert")).toBe(true),
+      );
+      expect(h.logout).not.toHaveBeenCalled();
+      expect(agents.remove).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it("keeps the original sign-out target when the connection changes during the install review", async () => {
+  let finishList!: (items: Installation[]) => void;
+  h.list.mockImplementationOnce(
+    () =>
+      new Promise<Installation[]>((resolve) => {
+        finishList = resolve;
+      }),
+  );
+  h.logout.mockImplementation(async (_agentId, { expectedConnectionId }) => {
+    if (expectedConnectionId !== props.logoutConnectionId)
+      throw new Error("fixture: the reviewed connection has been replaced");
+  });
+  (checkboxes()[0].props.onChange as () => void)();
+  selectSignOut();
+  confirmRemoval();
+  expect(h.list).toHaveBeenCalledExactlyOnceWith("agent_installations", {
+    agentId: card.id,
+  });
+  expect(h.logout).not.toHaveBeenCalled();
+
+  props = { ...props, logoutConnectionId: "replacement" };
+  finishList([managedInstall]);
+  await vi.waitFor(() =>
+    expect(visibleMessage("alert", STRINGS.access.removeSignOutUnknown)).toBe(
+      true,
+    ),
+  );
+  expect(h.logout).toHaveBeenCalledExactlyOnceWith(
+    card.id,
+    expect.objectContaining({ cwd: "/work", expectedConnectionId: "original" }),
+  );
+  expect(agents.remove).not.toHaveBeenCalled();
+  expect(props.onRemoved).not.toHaveBeenCalled();
+});
+
+it.each(["permission", "directory", "process"] as const)(
+  "keeps access when the checked sign-out target loses its %s and allows explicit removal without sign-out",
+  async (change) => {
+    (checkboxes()[1].props.onChange as (event: unknown) => void)({
+      target: { checked: true },
+    });
+    props = {
+      ...props,
+      canLogout: change !== "permission",
+      cwd: change === "directory" ? "/another-project" : props.cwd,
+      logoutConnectionId:
+        change === "process" ? "replacement" : props.logoutConnectionId,
+    };
+    const confirm = () =>
+      render().find(
+        (node) =>
+          node.type === "button" &&
+          node.props.children === STRINGS.access.confirmRemove,
+      )!;
+    const blocked = confirm();
+    (blocked.props.onClick as () => void)();
+    await Promise.resolve();
+    expect(agents.remove).not.toHaveBeenCalled();
+    expect(h.logout).not.toHaveBeenCalled();
+    expect(blocked.props.disabled).toBe(true);
+    const signOut = checkboxes().at(-1)!;
+    expect(signOut.props.checked).toBe(true);
+    (signOut.props.onChange as (event: unknown) => void)({
+      target: { checked: false },
+    });
+    const cleared = confirm();
+    expect(cleared.props.disabled).toBe(false);
+    (cleared.props.onClick as () => void)();
+    await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
+    expect(h.logout).not.toHaveBeenCalled();
+  },
+);
+
+it("addresses the same reviewed preparation process when signing out", async () => {
+  (checkboxes()[1].props.onChange as (event: unknown) => void)({
+    target: { checked: true },
+  });
+  const confirm = render().find(
+    (node) =>
+      node.type === "button" &&
+      node.props.children === STRINGS.access.confirmRemove,
+  )!;
+  (confirm.props.onClick as () => void)();
+  await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
+  expect(h.logout).toHaveBeenCalledWith(
+    card.id,
+    expect.objectContaining({
+      cwd: "/work",
+      expectedConnectionId: "original",
+    }),
+  );
 });

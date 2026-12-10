@@ -19,6 +19,7 @@ import { BrowserSurfaceNotice } from "./components/BrowserSurfaceNotice";
 import { replacesDraftChoice } from "./runtime/draft_choice";
 import { startWorkEvents } from "./runtime/work_policy";
 import { startAutoArchive } from "./runtime/auto_archive";
+import { AgentListStartupError } from "./components/AgentListStartupError";
 import { notificationNavigation } from "./runtime/notification_navigation";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -1036,19 +1037,11 @@ export default function App() {
             <main className="main">
               <div className="library-empty">{LIBRARY.loading}</div>
             </main>
-          ) : agents.loadError ? (
-            <main className="main">
-              <div className="library-empty">
-                <p role="alert">{agents.loadError}</p>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => void agents.refresh()}
-                >
-                  {LIBRARY.retry}
-                </button>
-              </div>
-            </main>
+          ) : agents.loadError && !preparedDraftKey ? (
+            <AgentListStartupError
+              message={agents.loadError}
+              refresh={agents.refresh}
+            />
           ) : (
             <EmptyState
               agents={agents.cards}

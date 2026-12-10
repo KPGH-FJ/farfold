@@ -649,6 +649,68 @@ it("a fast typed ending before progress/IPC ack is not restarted by the late acc
   expect(calls("session_prompt")).toHaveLength(1);
 });
 
+it.each(["unknown", "lost"] as const)(
+  "retains a proven cancellation before delivery when the original send reply is %s",
+  async (reply) => {
+    if (reply === "lost") {
+      const invoke = h.invoke.getMockImplementation()!;
+      h.invoke.mockImplementation((command, args) => {
+        const result = invoke(command, args);
+        return command === "session_prompt"
+          ? result.then(() => {
+              throw new Error("lost admission reply");
+            })
+          : result;
+      });
+    }
+    const { request, args, resolve } = await send();
+    const draft = drafts.composerDrafts.read(`session:${state.key}`);
+    progress(args, "waiting");
+    await threads.cancel(state.key);
+    expect(state.promptAdmission?.notice).toBe("已取消等待，原内容已保留。");
+    resolve({ status: "unknown" });
+    await expect(request).resolves.toEqual({
+      status: "rejected",
+      reason: "send_wait_cancelled",
+    });
+    expect(state).toMatchObject({
+      submitting: false,
+      running: false,
+      connectionOutcomeUnknown: false,
+      uncertainPrompt: null,
+      promptAdmission: null,
+      queuePaused: "stopped",
+      queued: [blocks],
+    });
+    expect(drafts.composerDrafts.read(`session:${state.key}`)).toBe(draft);
+    expect(state.items.some((item) => item.kind === "user")).toBe(false);
+    expect(calls("session_prompt")).toHaveLength(1);
+    expect(calls("session_prompt_cancel")).toHaveLength(1);
+    expect(calls("session_cancel")).toHaveLength(0);
+  },
+);
+
+it.each([
+  { receiptId: 12, outcome: "cancelledBeforeOffer", disconnect: false },
+  { receiptId: 11, outcome: "cancelRequested", disconnect: false },
+  { receiptId: 11, outcome: "cancelledBeforeOffer", disconnect: true },
+])(
+  "keeps an uncertain send protected without a current matching cancellation: %o",
+  async ({ receiptId, outcome, disconnect }) => {
+    const { request, args, resolve } = await send();
+    h.cancel = { receiptId, outcome };
+    progress(args, "waiting");
+    await threads.cancel(state.key);
+    if (disconnect) event({ kind: "connectionLost" });
+    resolve({ status: "unknown" });
+    await expect(request).resolves.toEqual({ status: "unknown" });
+    expect(state.uncertainPrompt).toBe(blocks);
+    expect(state.queuePaused).toBe("uncertain");
+    expect(calls("session_prompt")).toHaveLength(1);
+    expect(calls("session_cancel")).toHaveLength(0);
+  },
+);
+
 it("a transport error stays unknown and never turns cancellation uncertainty into unsent proof", async () => {
   const { request, args, resolve } = await send();
   progress(args, "offered");

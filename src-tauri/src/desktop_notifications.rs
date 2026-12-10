@@ -307,15 +307,15 @@ fn resolve_target(store: &MetaStore, digest: &str) -> Option<String> {
         return None;
     }
     let mut matches = store
-        .list_sessions()
+        .list_session_ids()
         .ok()?
         .into_iter()
-        .filter(|row| target_digest(&row.id) == digest);
-    let row = matches.next()?;
+        .filter(|id| target_digest(id) == digest);
+    let id = matches.next()?;
     if matches.next().is_some() {
         return None;
     }
-    Some(row.id)
+    Some(id)
 }
 #[derive(Serialize)]
 #[serde(untagged)]

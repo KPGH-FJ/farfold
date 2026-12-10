@@ -255,14 +255,18 @@ fn devin_interruption_requires_the_exact_failed_exec_and_reviewed_scope() {
 
 #[test]
 fn tool_outcome_source_requires_the_reviewed_opencode_launch_and_initialize() {
-    use super::super::handshake::Handshake;
+    use super::super::{browser_capability::reviewed_opencode_launch, handshake::Handshake};
     use crate::meta_store::AgentRow;
 
     let row = AgentRow {
         id: "opencode".into(),
         name: "OpenCode".into(),
         source: "discovered".into(),
-        command: "/bin/opencode".into(),
+        command: std::env::temp_dir()
+            .join(format!("opencode{}", std::env::consts::EXE_SUFFIX))
+            .to_str()
+            .unwrap()
+            .into(),
         args: vec!["acp".into()],
         env: vec![],
         version: None,
@@ -270,7 +274,7 @@ fn tool_outcome_source_requires_the_reviewed_opencode_launch_and_initialize() {
         created_at: 1,
         updated_at: 1,
     };
-    assert!(ToolOutcomeSource::reviewed_opencode(&row));
+    assert!(reviewed_opencode_launch(&row));
     for other in [
         AgentRow {
             source: "custom".into(),
@@ -281,11 +285,19 @@ fn tool_outcome_source_requires_the_reviewed_opencode_launch_and_initialize() {
             ..row.clone()
         },
         AgentRow {
-            command: "opencode".into(),
+            command: format!("opencode{}", std::env::consts::EXE_SUFFIX),
+            ..row.clone()
+        },
+        AgentRow {
+            command: std::env::temp_dir()
+                .join("wrapper")
+                .to_str()
+                .unwrap()
+                .into(),
             ..row.clone()
         },
     ] {
-        assert!(!ToolOutcomeSource::reviewed_opencode(&other));
+        assert!(!reviewed_opencode_launch(&other));
     }
     let handshake = |name: &str, version: &str| {
         Handshake::decode(json!({
@@ -297,7 +309,7 @@ fn tool_outcome_source_requires_the_reviewed_opencode_launch_and_initialize() {
     let kilo = handshake("Kilo", "7.8.1");
     let devin = handshake("affogato", "3000.16.11");
     assert!(matches!(
-        ToolOutcomeSource::from_initialize(false, true, false, &opencode),
+        ToolOutcomeSource::from_initialize(false, reviewed_opencode_launch(&row), false, &opencode),
         ToolOutcomeSource::OpenCode
     ));
     for other in [
