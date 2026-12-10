@@ -130,7 +130,6 @@ export interface AgentConnectionStatus {
 
 export interface AppInitialSnapshot {
   agents: AgentRow[];
-  settings: Record<string, unknown>;
 }
 
 // ---------------------------------------------------------------------------
@@ -358,6 +357,7 @@ export function agentLogout(
   agentId: string,
   options: {
     cwd: string;
+    expectedConnectionId?: string;
     source?: string;
     attemptId: string;
     onOutput: Channel<PtyChunk>;
@@ -968,16 +968,17 @@ export function useAgents(): AgentsState {
           setBusyFor(card.id, "connect");
         }
         await agentConnect(card.id, target, preparationOwner);
-        await refresh();
         return true;
       } catch (reason) {
         setErrorFor(
           card.id,
           uiError(reason, STRINGS.agents.errors.connectFailed),
         );
-        await refresh().catch(() => undefined);
         return false;
       } finally {
+        await refresh().catch((reason) => {
+          setLoadError(uiError(reason, STRINGS.agents.errors.refreshFailed));
+        });
         setBusyFor(card.id, null);
       }
     },
@@ -1007,15 +1008,16 @@ export function useAgents(): AgentsState {
         const target = connectCwd(cwd);
         await agentDisconnect(card.id);
         await agentConnect(card.id, target);
-        await refresh();
       } catch (reason) {
         setErrorFor(
           card.id,
           uiError(reason, STRINGS.agents.errors.connectFailed),
         );
-        await refresh().catch(() => undefined);
         throw reason;
       } finally {
+        await refresh().catch((reason) => {
+          setLoadError(uiError(reason, STRINGS.agents.errors.refreshFailed));
+        });
         setBusyFor(card.id, null);
       }
     },

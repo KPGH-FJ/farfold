@@ -197,6 +197,17 @@ enum InstallAction<'a> {
     Restart,
 }
 impl InstallGuard<'_> {
+    fn require_recheck(self) -> Result<(), String> {
+        let mut state = self
+            .authority
+            .state
+            .lock()
+            .map_err(|_| "暂时无法读取更新状态，请重新检查更新")?;
+        state.candidate = None;
+        state.check_status = ManagedUpdateCheckStatus::Failed;
+        Err("更新包有变化或已失效，请重新检查更新".into())
+    }
+
     fn installed(mut self, permit: UpdatePermit) -> Result<(), String> {
         let mut state = self
             .authority
@@ -294,20 +305,33 @@ fn now_millis() -> u64 {
 fn classify_update_configuration(
     endpoint: Option<&str>,
     public_key: Option<&str>,
+    platform: Option<crate::update_platform::UpdatePlatform>,
 ) -> ManagedUpdateConfiguration {
-    match (endpoint, public_key) {
-        (Some(endpoint), Some(public_key))
-            if endpoint.starts_with("https://") && !public_key.trim().is_empty() =>
+    match (endpoint, public_key, platform) {
+        (Some(endpoint), Some(public_key), Some(platform))
+            if endpoint.starts_with("https://")
+                && crate::update_feed::endpoint_url(
+                    endpoint,
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::ARCH,
+                    platform,
+                )
+                .is_ok()
+                && decode_update_public_key(public_key).is_ok() =>
         {
             ManagedUpdateConfiguration::Configured
         }
-        (None, None) => ManagedUpdateConfiguration::Unconfigured,
+        (None, None, _) => ManagedUpdateConfiguration::Unconfigured,
         _ => ManagedUpdateConfiguration::Invalid,
     }
 }
 
 fn update_configuration() -> ManagedUpdateConfiguration {
-    classify_update_configuration(UPDATE_ENDPOINT, UPDATE_PUBLIC_KEY)
+    classify_update_configuration(
+        UPDATE_ENDPOINT,
+        UPDATE_PUBLIC_KEY,
+        crate::update_platform::UpdatePlatform::for_os(std::env::consts::OS),
+    )
 }
 
 fn update_transport_policy(app: &AppHandle) -> bool {
@@ -342,6 +366,14 @@ fn candidate_token(update: &UpdateRelease) -> String {
     encoded
 }
 
+fn validate_install_candidate(
+    expected: &ManagedUpdateCandidate,
+    release: &UpdateRelease,
+    verify_metadata: impl FnOnce(&UpdateRelease) -> Result<(), String>,
+) -> bool {
+    candidate_token(release) == expected.candidate_token && verify_metadata(release).is_ok()
+}
+
 fn bounded_notes(notes: Option<&str>) -> Option<String> {
     notes
         .map(str::trim)
@@ -373,15 +405,18 @@ fn decode_tauri_minisign_document(value: &str, label: &str) -> Result<String, St
     String::from_utf8(decoded).map_err(|_| format!("Managed update {label} is not valid UTF-8"))
 }
 
+fn decode_update_public_key(encoded: &str) -> Result<PublicKey, String> {
+    let document = decode_tauri_minisign_document(encoded, "public key")?;
+    PublicKey::decode(&document).map_err(|_| "Managed update public key is invalid".to_string())
+}
+
 /// Minisign verification shared with the signed-metadata envelope check.
 pub(crate) fn verify_artifact_signature(
     artifact: &[u8],
     encoded_signature: &str,
     encoded_public_key: &str,
 ) -> Result<(), String> {
-    let public_key = decode_tauri_minisign_document(encoded_public_key, "public key")?;
-    let public_key = PublicKey::decode(&public_key)
-        .map_err(|_| "Managed update public key is invalid".to_string())?;
+    let public_key = decode_update_public_key(encoded_public_key)?;
     let signature = decode_tauri_minisign_document(encoded_signature, "signature")?;
     let signature = Signature::decode(&signature)
         .map_err(|_| "Managed update artifact signature is invalid".to_string())?;
@@ -404,6 +439,28 @@ fn verify_update_metadata(app: &AppHandle, update: &UpdateRelease) -> Result<(),
         },
         now_millis() / 1000,
     )
+}
+
+fn release_updater_builder<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    endpoint: Option<&str>,
+    public_key: Option<&str>,
+) -> Result<tauri_plugin_updater::UpdaterBuilder, String> {
+    let (endpoint, public_key) = endpoint
+        .zip(public_key)
+        .ok_or_else(|| "Managed updater is unavailable".to_string())?;
+    let platform = crate::update_platform::UpdatePlatform::for_os(std::env::consts::OS)
+        .ok_or_else(|| "Managed updater is unavailable".to_string())?;
+    let endpoint = crate::update_feed::endpoint_url(
+        endpoint,
+        &app.package_info().version.to_string(),
+        std::env::consts::ARCH,
+        platform,
+    )?;
+    app.updater_builder()
+        .endpoints(vec![endpoint])
+        .map(|builder| builder.pubkey(public_key))
+        .map_err(|_| "Managed updater is unavailable".to_string())
 }
 
 async fn check_configured_release(app: &AppHandle) -> Result<UpdateRelease, String> {
@@ -512,23 +569,27 @@ pub async fn managed_update_install(
         store.as_deref(),
     )?;
 
-    let updater = app
-        .updater_builder()
+    let updater = release_updater_builder(&app, UPDATE_ENDPOINT, UPDATE_PUBLIC_KEY)?
         .timeout(UPDATE_REQUEST_TIMEOUT)
         .configure_client(|client| network::with_progress_timeout(client, UPDATE_REQUEST_TIMEOUT))
         .build()
         .map_err(|_| "Managed updater is unavailable".to_string())?;
-    let update = updater
+    let Some(mut update) = updater
         .check()
         .await
         .map_err(|_| "Managed update recheck failed".to_string())?
-        .ok_or_else(|| "Managed update candidate is no longer available".to_string())?;
-    if update.version != expected.version {
-        return Err(format!(
-            "Managed update candidate changed since the check ({} -> {}) — recheck before installing",
-            expected.version, update.version
-        ));
+    else {
+        return guard.require_recheck();
+    };
+    let rechecked = UpdateRelease::from(&update);
+    if !validate_install_candidate(&expected, &rechecked, |release| {
+        verify_update_metadata(&app, release)
+    }) {
+        return guard.require_recheck();
     }
+    // The metadata check uses a total deadline. A progressing package download
+    // instead keeps the connection and read timeouts configured above.
+    update.timeout = None;
     update
         .download_and_install(|_, _| {}, || {})
         .await
@@ -546,6 +607,34 @@ pub async fn managed_update_install(
 mod tests {
     use super::*;
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn install_recheck_builds_from_the_same_release_channel_as_the_initial_check() {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().plugins.0.insert(
+            "updater".into(),
+            serde_json::json!({ "endpoints": [], "pubkey": "" }),
+        );
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let endpoint = Some("https://updates.example.invalid/{{target}}/{{arch}}/{{bundle_type}}");
+        let key = Some("test-public-key");
+        assert!(
+            release_updater_builder(app.handle(), endpoint, key)
+                .unwrap()
+                .build()
+                .is_ok()
+        );
+        assert!(release_updater_builder(app.handle(), None, key).is_err());
+        assert!(release_updater_builder(app.handle(), endpoint, None).is_err());
+        assert!(
+            release_updater_builder(app.handle(), Some("http://example.invalid/feed"), key)
+                .is_err()
+        );
+    }
+
     fn install(authority: &ManagedUpdateAuthority, token: char) -> InstallGuard<'_> {
         match authority
             .begin_install(&token.to_string().repeat(64))
@@ -554,6 +643,75 @@ mod tests {
             InstallAction::Install(_, guard) => guard,
             InstallAction::Restart => panic!("candidate was already installed"),
         }
+    }
+
+    fn release_fixture() -> UpdateRelease {
+        let raw_json: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/signed-update-metadata.json")).unwrap();
+        UpdateRelease {
+            current_version: "0.1.2".into(),
+            version: raw_json["version"].as_str().unwrap().into(),
+            target: "darwin".into(),
+            download_url: raw_json["url"].as_str().unwrap().parse().unwrap(),
+            signature: raw_json["signature"].as_str().unwrap().into(),
+            body: None,
+            raw_json,
+        }
+    }
+
+    #[test]
+    fn installation_rechecks_the_reviewed_package_even_when_the_version_is_unchanged() {
+        let reviewed = release_fixture();
+        let candidate = candidate_summary(&reviewed).unwrap();
+        assert!(validate_install_candidate(
+            &candidate,
+            &reviewed,
+            |_| Ok(())
+        ));
+
+        let mut moved = reviewed.clone();
+        moved.download_url = "https://example.com/Farfold-replacement.app.tar.gz"
+            .parse()
+            .unwrap();
+        let mut resigned = reviewed.clone();
+        resigned.signature.push_str("-second-build");
+        let mut new_notes = reviewed.clone();
+        new_notes.raw_json["farfoldMetadata"]["payload"] = "new-reviewed-description".into();
+        for changed in [moved, resigned, new_notes] {
+            assert_eq!(changed.version, candidate.version);
+            assert!(!validate_install_candidate(
+                &candidate,
+                &changed,
+                |_| Ok(())
+            ));
+        }
+    }
+
+    #[test]
+    fn installation_requires_current_metadata_even_when_the_token_matches() {
+        let reviewed = release_fixture();
+        let candidate = candidate_summary(&reviewed).unwrap();
+        assert!(!validate_install_candidate(&candidate, &reviewed, |_| {
+            Err("signed metadata expired".into())
+        }));
+    }
+
+    #[test]
+    fn installation_recheck_discards_only_the_reviewed_candidate_and_reopens_checks() {
+        let authority = ManagedUpdateAuthority::default();
+        authority
+            .begin_check()
+            .unwrap()
+            .finish(Ok(Some(candidate('f'))))
+            .unwrap();
+        assert!(install(&authority, 'f').require_recheck().is_err());
+        let changed = snapshot(&authority).unwrap();
+        assert_eq!(changed.check_status, ManagedUpdateCheckStatus::Failed);
+        assert!(changed.candidate.is_none());
+        assert!(!changed.installing);
+        assert!(!changed.restart_pending);
+        assert!(authority.begin_install(&"f".repeat(64)).is_err());
+        assert!(authority.begin_check().is_ok());
     }
 
     #[test]
@@ -595,6 +753,51 @@ mod tests {
                 .candidate_token,
             "e".repeat(64)
         );
+    }
+
+    #[test]
+    fn configuration_checks_the_signed_feed_endpoint_and_minisign_public_key() {
+        use ManagedUpdateConfiguration::{Configured, Invalid, Unconfigured};
+
+        let classify = |endpoint: Option<&str>, key: Option<&str>| {
+            classify_update_configuration(
+                endpoint,
+                key,
+                crate::update_platform::UpdatePlatform::for_os("windows"),
+            )
+        };
+        let key = include_str!("../testdata/update-test-public-key.txt").trim_ascii();
+        let endpoint = "https://updates.example.invalid/{{target}}/{{arch}}/{{current_version}}";
+        assert_eq!(classify(None, None), Unconfigured);
+        assert_eq!(classify(Some(endpoint), None), Invalid);
+        assert_eq!(classify(None, Some(key)), Invalid);
+        assert_eq!(classify(Some(endpoint), Some(key)), Configured);
+        assert_eq!(
+            classify_update_configuration(
+                Some(endpoint),
+                Some(key),
+                crate::update_platform::UpdatePlatform::for_os("macos")
+            ),
+            Configured,
+        );
+        for address in [
+            "https://",
+            "https://updates.example.invalid:bad/feed",
+            "https://updates.example.invalid/feed#section",
+            "http://updates.example.invalid",
+            "https://user@updates.example.invalid/feed",
+        ] {
+            assert_eq!(classify(Some(address), Some(key)), Invalid, "{address}");
+        }
+        for bad_key in [
+            String::new(),
+            "not base64".into(),
+            BASE64_STANDARD.encode([0xff]),
+            BASE64_STANDARD.encode("only a comment"),
+            BASE64_STANDARD.encode("untrusted comment: fixture\nAAAA"),
+        ] {
+            assert_eq!(classify(Some(endpoint), Some(&bad_key)), Invalid);
+        }
     }
 
     #[test]

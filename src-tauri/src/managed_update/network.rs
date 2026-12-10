@@ -12,7 +12,7 @@ pub(super) fn with_progress_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
     const IDLE: Duration = Duration::from_millis(500);
@@ -28,7 +28,18 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut connection, _) = listener.accept().await.unwrap();
             connection.set_nodelay(true).unwrap();
-            connection.read_exact(&mut [0_u8; 1]).await.unwrap();
+            // Closing with unread request bytes can reset the socket on Windows.
+            let mut request = BufReader::new(&mut connection).lines();
+            loop {
+                let header = request
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .expect("request ended before the header terminator");
+                if header.is_empty() {
+                    break;
+                }
+            }
             tokio::time::sleep(first_byte_delay).await;
             if connection
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\na")

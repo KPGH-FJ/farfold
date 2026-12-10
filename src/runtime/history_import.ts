@@ -33,6 +33,7 @@ export interface DiscoveredConversation {
   canLoad: boolean;
   locationAvailable: boolean;
   alreadyAddedId: string | null;
+  locationConflict?: true;
   isOpen: boolean;
 }
 export type HistoryPreviewTarget = Pick<

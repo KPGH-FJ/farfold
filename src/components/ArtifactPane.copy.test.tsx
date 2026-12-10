@@ -161,6 +161,38 @@ it("does not show a late copy success on a replacement output", async () => {
   ).toBe(false);
 });
 
+it("keeps copy feedback through new conversation text and retires it when that tool's output changes", async () => {
+  output("shell", "execute", "first output");
+  let finish!: () => void;
+  write.mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = (copyButton().props.onClick as () => Promise<void>)();
+  applyUpdate(thread, {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "Unrelated answer" },
+  });
+  render();
+  finish();
+  await pending;
+  const copied = () =>
+    render().some(
+      (node) =>
+        node.props.role === "status" && node.props.children === W.copied,
+    );
+  expect(copied()).toBe(true);
+  applyUpdate(thread, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "shell",
+    rawOutput: "corrected output",
+  });
+  expect(copied()).toBe(false);
+  expect(write).toHaveBeenCalledWith("shell\nfirst output");
+});
+
 it("filters real output kinds and reported failures without treating error words as a failure", async () => {
   output("shell", "execute", "error is just text");
   output("failed-shell", "execute", "exit failure");

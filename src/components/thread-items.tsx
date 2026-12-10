@@ -12,14 +12,9 @@ import { presentedToolKind } from "../runtime/tool_file_input";
  * Transcript item renderers (F 稿 steps/approval/diff/settled/raw).
  * User-facing vocabulary only — see PRODUCT.md §5.
  */
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MouseEventHandler,
-} from "react";
+import { useMemo, useState, type MouseEventHandler } from "react";
 import { CopyIcon } from "@phosphor-icons/react";
+import { useClipboardFeedback } from "./useClipboardFeedback";
 import {
   MessageAttachments,
   MessageFileLink,
@@ -52,26 +47,7 @@ export function timeLabel(millis: number): string {
 }
 
 export function MessageCopyButton({ text }: { text: string }) {
-  const request = useRef(0);
-  const [feedback, setFeedback] = useState<{
-    text: string;
-    ok: boolean;
-  } | null>(null);
-  useEffect(() => {
-    setFeedback(null);
-    return () => {
-      request.current += 1;
-    };
-  }, [text]);
-  const copy = async () => {
-    const current = ++request.current;
-    try {
-      await navigator.clipboard.writeText(text);
-      if (current === request.current) setFeedback({ text, ok: true });
-    } catch {
-      if (current === request.current) setFeedback({ text, ok: false });
-    }
-  };
+  const { copy, status } = useClipboardFeedback(text);
   return (
     <span className="message-copy" data-copy-exclude>
       <button
@@ -82,8 +58,10 @@ export function MessageCopyButton({ text }: { text: string }) {
       >
         <CopyIcon size={13} aria-hidden="true" />
       </button>
-      {feedback?.text === text && (
-        <span role="status">{feedback.ok ? T.copied : T.copyFailed}</span>
+      {status && (
+        <span role="status">
+          {status === "copied" ? T.copied : T.copyFailed}
+        </span>
       )}
     </span>
   );

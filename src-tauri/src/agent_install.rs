@@ -464,15 +464,15 @@ pub async fn agent_register(
     agent_id: String,
     path: String,
 ) -> Result<AgentRow, String> {
+    let activity = crate::managed_update::activity()?;
     let _guard = crate::install_job::configuration_guard(&agent_id).await;
     release_connections(&app, &agent_id).await?;
-    tauri::async_runtime::spawn_blocking(move || {
+    register_local_program(activity, move || {
         let _guard = _guard;
         let store = app.state::<MetaStore>();
         register_discovered(&agent_id, &path, &store)
     })
     .await
-    .map_err(|error| format!("agent_register failed: {error}"))?
 }
 
 /// Register a user-supplied `{command, args, env}` as a custom agent.
@@ -486,12 +486,23 @@ pub async fn agent_add_custom(
     secret_env: Option<std::collections::HashMap<String, String>>,
 ) -> Result<AgentRow, String> {
     let activity = crate::managed_update::activity()?;
-    tauri::async_runtime::spawn_blocking(move || {
+    register_local_program(activity, move || {
         let store = app.state::<MetaStore>();
-        let _activity = activity;
         let env: Vec<(String, String)> = env.into_iter().collect();
         let secrets: Vec<(String, String)> = secret_env.unwrap_or_default().into_iter().collect();
         register_custom(&name, &command, &args, &env, &secrets, &store)
+    })
+    .await
+}
+
+async fn register_local_program(
+    activity: crate::managed_update::ActivityPermit,
+    register: impl FnOnce() -> Result<AgentRow, String> + Send + 'static,
+) -> Result<AgentRow, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // The version probe and database write can outlive the caller.
+        let _activity = activity;
+        register()
     })
     .await
     .map_err(|_| "无法添加 Agent，请重试".to_string())?
@@ -509,10 +520,6 @@ pub async fn agent_install(
     let lease = crate::install_job::begin(&agent_id, progress)?;
     tauri::async_runtime::spawn(async move {
         let _guard = lease.job.configuration(&agent_id).await?;
-        let review_before_release = registry_release::requires_stable_review(&agent_id);
-        if !review_before_release {
-            release_connections(&app, &agent_id).await?;
-        }
         let review_app = app.clone();
         let review_id = agent_id.clone();
         let review_job = lease.job.clone();
@@ -529,10 +536,9 @@ pub async fn agent_install(
         })
         .await
         .map_err(|_| "安装准备未完成，请重试")??;
-        if review_before_release {
-            lease.job.check()?;
-            release_connections(&app, &agent_id).await?;
-        }
+        // Invalid or stale choices must leave the current connections intact.
+        lease.job.check()?;
+        release_connections(&app, &agent_id).await?;
         let prepare_app = app.clone();
         let prepare_job = lease.job.clone();
         let prepared = tauri::async_runtime::spawn_blocking(move || {
@@ -705,6 +711,16 @@ pub async fn agent_remove(
 ) -> Result<RemovalOutcome, String> {
     let activity = crate::managed_update::activity()?;
     let _guard = crate::install_job::configuration_guard(&agent_id).await;
+    let requested = uninstall_installations.unwrap_or_default();
+    let managed = if requested.is_empty() {
+        Vec::new()
+    } else {
+        let inventory =
+            crate::installations::agent_installations(app.clone(), agent_id.clone()).await?;
+        let managed = crate::installations::reviewed_removals(&inventory, &requested)?;
+        crate::installations::check_launch_before_uninstall(&app, &agent_id, &requested).await?;
+        managed
+    };
     release_connections(&app, &agent_id).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let _activity = activity;
@@ -712,21 +728,6 @@ pub async fn agent_remove(
         let store = app.state::<MetaStore>();
         let catalog = app.state::<crate::agent_catalog::AgentCatalog>();
         let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
-        let requested = uninstall_installations.unwrap_or_default();
-        // Every requested id must be a recorded managed installation of this
-        // Agent before anything changes; unknown input removes nothing.
-        let inventory = crate::installations::inventory(&store, &catalog, &agent_id)?;
-        let mut managed = Vec::new();
-        for id in &requested {
-            let item = inventory
-                .iter()
-                .find(|item| &item.id == id)
-                .ok_or("此安装未由 Farfold 登记，接入保持不变")?;
-            if item.managed_root.is_none() {
-                return Err("此程序目录未由 Farfold 登记，接入保持不变".into());
-            }
-            managed.push(item);
-        }
         crate::installations::remember_before_remove(&store, &catalog, &agent_id)?;
         crate::credentials::revoke_agent(&store, &agent_id)?;
         let removed = crate::auth::agent_environment::remove_agent(&store, &agent_id)?;
@@ -959,6 +960,38 @@ mod tests {
         assert_eq!(row.args, vec!["--acp".to_string()]);
         assert_eq!(row.env, vec![("FOO".to_string(), "1".to_string())]);
         assert!(store.get_agent(&row.id).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn registration_worker_holds_admission_after_its_caller_leaves() {
+        let gate = crate::managed_update::UpdateAdmission::default();
+        let permit = gate.activity().unwrap();
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (finished, done) = tokio::sync::oneshot::channel();
+        let caller = tokio::spawn(register_local_program(permit, move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            finished.send(()).unwrap();
+            Err("temporary registration failed".into())
+        }));
+        tokio::time::timeout(Duration::from_secs(2), running)
+            .await
+            .unwrap()
+            .unwrap();
+        caller.abort();
+        let _ = caller.await;
+        let blocked = gate.update().is_err();
+        release.send(()).unwrap();
+        done.await.unwrap();
+        assert!(blocked);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while gate.update().is_err() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
