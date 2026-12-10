@@ -604,13 +604,39 @@ pub async fn agent_installations(
     .await
     .map_err(|_| "无法读取程序清单".to_string())?
 }
+pub(crate) fn reviewed_removals(
+    inventory: &[InstallationView],
+    requested: &[String],
+) -> Result<Vec<Installation>, String> {
+    requested
+        .iter()
+        .map(|id| {
+            let view = inventory
+                .iter()
+                .find(|view| &view.item.id == id)
+                .ok_or("此安装未由 Farfold 登记，接入保持不变")?;
+            if !view.can_uninstall {
+                return Err("此程序目前不能卸载，接入保持不变。请重新核对程序清单。".into());
+            }
+            Ok(view.item.clone())
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub async fn agent_installation_select(
     app: AppHandle,
     agent_id: String,
     installation_id: String,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<(), String> {
-    let lease = crate::install_job::begin(&agent_id, tauri::ipc::Channel::new(|_| Ok(())))?;
+    let lease = crate::install_job::begin(
+        &agent_id,
+        progress
+            .map(|id| id.channel_on(webview))
+            .unwrap_or_else(|| tauri::ipc::Channel::new(|_| Ok(()))),
+    )?;
     tauri::async_runtime::spawn(async move {
         let _guard = lease.job.configuration(&agent_id).await?;
         crate::agent_install::release_connections(&app, &agent_id).await?;
@@ -690,12 +716,19 @@ pub async fn agent_installation_uninstall(
 ) -> Result<(), String> {
     let activity = crate::managed_update::activity()?;
     let _guard = crate::install_job::configuration_guard(&agent_id).await;
+    let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
+    let (agent_id, installation_id, data) = app
+        .state::<MetaStore>()
+        .run(move |store| {
+            removable_root(store, &data, &agent_id, &installation_id, &read(store)?)?;
+            Ok((agent_id, installation_id, data))
+        })
+        .await?;
     check_launch_before_uninstall(&app, &agent_id, std::slice::from_ref(&installation_id)).await?;
     crate::agent_install::release_connections(&app, &agent_id).await?;
     uninstall_owned(activity, move || {
         let _guard = _guard;
         let store = app.state::<MetaStore>();
-        let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
         remove_installed(&store, &data, &agent_id, &installation_id)
     })
     .await
@@ -727,16 +760,13 @@ pub(crate) fn remove_installed(
         &crate::auth::keychain_lookup,
     )
 }
-fn remove_installed_with_lookup(
+fn removable_root(
     store: &MetaStore,
     data: &Path,
     agent_id: &str,
     installation_id: &str,
-    lookup: &dyn Fn(&str) -> Option<String>,
-) -> Result<(), String> {
-    let _lock = MUTATION.lock().map_err(|_| "程序清单暂时不可用")?;
-    store.require_mcp_agent_ready(agent_id)?;
-    let mut items = read(store)?;
+    items: &[Installation],
+) -> Result<PathBuf, String> {
     let item = items
         .iter()
         .find(|i| i.id == installation_id && i.agent_id == agent_id)
@@ -750,7 +780,20 @@ fn remove_installed_with_lookup(
     {
         return Err("此程序仍用于新对话或已保存的对话".into());
     }
-    let root = owned_root(item, data)?;
+    owned_root(item, data)
+}
+
+fn remove_installed_with_lookup(
+    store: &MetaStore,
+    data: &Path,
+    agent_id: &str,
+    installation_id: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    let _lock = MUTATION.lock().map_err(|_| "程序清单暂时不可用")?;
+    store.require_mcp_agent_ready(agent_id)?;
+    let mut items = read(store)?;
+    let root = removable_root(store, data, agent_id, installation_id, &items)?;
     let affected: Vec<_> = items
         .iter()
         .filter(|other| {
@@ -1272,6 +1315,31 @@ mod tests {
         assert_eq!(component.version.as_deref(), Some("1.12.0"));
     }
     #[test]
+    fn removing_access_requires_every_checked_program_to_remain_removable() {
+        let view = |id: &str, can_uninstall: bool| InstallationView {
+            item: serde_json::from_value(serde_json::json!({
+                "id": id, "agentId": "fixture", "path": id, "command": id,
+                "args": [], "source": "registry", "managedRoot": id, "programOnly": false
+            }))
+            .unwrap(),
+            selected: !can_uninstall,
+            in_use: false,
+            can_uninstall,
+            sdk_public_import: None,
+            sdk_conversation_scope: None,
+            sdk_conversations: false,
+            sdk_program_check: false,
+        };
+        let inventory = [view("unused", true), view("now-selected", false)];
+        for unavailable in ["now-selected", "no-longer-listed"] {
+            assert!(reviewed_removals(&inventory, &["unused".into(), unavailable.into()]).is_err());
+        }
+        let allowed = reviewed_removals(&inventory, &["unused".into()]).unwrap();
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0].id, "unused");
+    }
+
+    #[test]
     fn uninstall_refuses_selected_and_preserves_other_installs_and_history() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().canonicalize().unwrap();
@@ -1297,11 +1365,18 @@ mod tests {
         };
         record(&store, &row, &first).unwrap();
         store.insert_agent(&row).unwrap();
-        let id = read(&store).unwrap()[0].id.clone();
+        let listed = read(&store).unwrap();
+        let id = listed[0].id.clone();
+        assert!(removable_root(&store, &data, "opencode", &id, &listed).is_err());
         assert!(remove_installed(&store, &data, "opencode", &id).is_err());
         row.command = second.join("agent").display().to_string();
         record(&store, &row, &second).unwrap();
         store.replace_agent_launch(&row).unwrap();
+        assert_eq!(
+            removable_root(&store, &data, "opencode", &id, &read(&store).unwrap()).unwrap(),
+            first
+        );
+        assert!(first.join("agent").exists());
         remove_installed(&store, &data, "opencode", &id).unwrap();
         assert!(!first.exists());
         assert!(second.join("agent").exists());

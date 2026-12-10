@@ -102,6 +102,24 @@ it("keeps editable children absent until the backend confirms readiness", async 
     "storage_recovery_retry",
   ]);
 });
+it("offers recovery when startup reports an incompatible storage format", async () => {
+  h.invoke.mockResolvedValue({
+    ready: false,
+    issue: { kind: "unsupported" },
+    dataDirectory: "/fixture",
+  });
+  renderStartup();
+  h.effects[0]();
+  await tick();
+  const blocked = renderStartup();
+  expect(isValidElement(blocked) && blocked.type).toBe(StorageRecovery);
+  expect(
+    isValidElement<{ message: string }>(blocked) && blocked.props.message,
+  ).toBe("这份资料与当前版本不兼容。请先保存恢复副本。");
+  expect(h.invoke.mock.calls.map(([command]) => command)).toEqual([
+    "storage_recovery_status",
+  ]);
+});
 it("does not mount an editable app after a lost startup receipt", async () => {
   h.invoke.mockRejectedValue(new Error("lost receipt"));
   renderStartup();
@@ -131,6 +149,35 @@ it("acknowledges an unverified file copy distinctly and never invokes a write-to
   expect(text(panel())).toContain(S.filesSaved);
   expect(text(panel())).not.toContain(S.snapshotSaved);
 });
+it.each([
+  null,
+  {},
+  { kind: "unverifiedFiles" },
+  { kind: "snapshot", path: "relative/copy" },
+  { kind: "unverifiedFiles", path: "" },
+  { kind: "other", path: "/chosen/copy" },
+])(
+  "does not confirm a recovery copy without a valid published receipt (%j)",
+  async (receipt) => {
+    h.open.mockResolvedValue("/chosen");
+    h.invoke.mockResolvedValue(receipt);
+    click(panel(), S.export);
+    await tick();
+    const rendered = text(panel());
+    expect(rendered).not.toContain(S.snapshotSaved);
+    expect(rendered).not.toContain(S.filesSaved);
+    expect(rendered).toContain(
+      "尚未确认恢复副本是否保存。请检查所选位置，再决定是否重新保存。",
+    );
+    expect(h.invoke).toHaveBeenCalledExactlyOnceWith(
+      "storage_recovery_export",
+      {
+        directory: "/chosen",
+      },
+    );
+  },
+);
+
 it("shows a failed export without a success receipt and permits explicit retry", async () => {
   h.open.mockResolvedValue("/chosen");
   h.invoke.mockRejectedValue("FARFOLD_STORAGE:full:fixture");
@@ -143,6 +190,20 @@ it("shows a failed export without a success receipt and permits explicit retry",
   await tick();
   expect(text(panel())).toContain(S.snapshotSaved);
 });
+it("reports a busy recovery copy before writing any partial files", async () => {
+  h.open.mockResolvedValue("/chosen");
+  h.invoke.mockRejectedValue({
+    issue: { kind: "busy" },
+    partialPath: null,
+  });
+  click(panel(), S.export);
+  await tick();
+  const rendered = text(panel());
+  expect(rendered).toContain(S.issues.busy);
+  expect(rendered).not.toContain(S.partialSaved);
+  expect(rendered).not.toContain(S.snapshotSaved);
+});
+
 it("blocks repeated actions while an export receipt is pending", async () => {
   h.open.mockResolvedValue("/chosen");
   let complete!: (value: unknown) => void;

@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 import { threads, type OpenResult, type ThreadState } from "./sessions";
-import { draftPersistence } from "./drafts";
+import { composerDrafts, draftPersistence, draftQueues } from "./drafts";
 import { isHistoryReadFailure } from "./session_recovery";
 
 interface Wire {
@@ -60,8 +60,7 @@ function marker(wire: Wire) {
     openToken: wire.openToken,
   });
 }
-function opening(wire: Wire) {
-  const result = response(wire);
+function opening(wire: Wire, result = response(wire)) {
   wire.channel.onmessage({
     kind: "sessionOpening",
     openToken: wire.openToken,
@@ -101,6 +100,86 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   h.invoke.mockReset();
+});
+
+it("keeps the first observed exchange when reconnect replays only the second exchange", async () => {
+  const input = {
+    agentId: "owner",
+    cwd: "/history-owner",
+    nativeSessionId: "missing-first-exchange",
+  };
+  const history = [
+    { role: "user", messageId: "q1", text: "First question" },
+    { role: "agent", messageId: "a1", text: "First answer" },
+    { role: "user", messageId: "q2", text: "Second question" },
+    { role: "agent", messageId: "a2", text: "Second answer" },
+  ];
+  const wires: Wire[] = [];
+  h.invoke.mockImplementation(async (name, wire: Wire) => {
+    if (name !== "session_open") return [];
+    wires.push(wire);
+    const result = { ...response(wire), connectionId: wire.openToken };
+    opening(wire, result);
+    const replay = wires.length === 2 ? history.slice(2) : history;
+    for (const { role, messageId, text } of replay)
+      wire.channel.onmessage({
+        sessionId: wire.nativeSessionId,
+        update: {
+          sessionUpdate: `${role}_message_chunk`,
+          messageId,
+          content: { type: "text", text },
+        },
+      });
+    marker(wire);
+    return result;
+  });
+
+  const original = await threads.open(input);
+  const expected = history.map(({ role, messageId, text }) => ({
+    kind: role,
+    messageId,
+    text,
+  }));
+  const draftKey = `session:${original.key}`;
+  const draft = {
+    text: "Keep my draft",
+    attachments: [{ id: "notes", kind: "file" as const, name: "notes.txt" }],
+  };
+  const queue = ["First pending", "Second pending"].map((text) => [
+    { type: "text" as const, text },
+  ]);
+  try {
+    expect(original.items).toMatchObject(expected);
+    composerDrafts.update(draftKey, () => draft);
+    original.queued = queue;
+    wires[0].channel.onmessage({
+      kind: "connectionLost",
+      closeReason: "unexpected",
+    });
+
+    const partial = await threads.reconnect(original.key);
+    expect(partial?.historyUnavailable?.reason).toBe("incomplete");
+    expect(partial).toBe(original);
+    expect(partial?.items).toMatchObject(expected);
+    expect(partial?.queued).toEqual(queue);
+    expect(partial?.queuePaused).toBeTruthy();
+    expect(composerDrafts.read(draftKey)).toEqual(draft);
+
+    const full = await threads.reconnect(original.key);
+    expect(full?.historyUnavailable).toBeNull();
+    expect(full?.items).toMatchObject(expected);
+    expect(full?.queued).toEqual(queue);
+    expect(full?.queuePaused).toBeTruthy();
+    expect(composerDrafts.read(draftKey)).toEqual(draft);
+    expect(wires.map((wire) => wire.nativeSessionId)).toEqual(
+      Array(3).fill(input.nativeSessionId),
+    );
+    noRemoteMutation();
+  } finally {
+    await threads.close(original.key);
+    composerDrafts.clear(draftKey);
+    draftQueues.write(original.key, [], null);
+  }
 });
 
 it("keeps prior tool identities and exact old state when an acknowledged replay is locally empty", async () => {
