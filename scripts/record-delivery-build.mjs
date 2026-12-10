@@ -5,7 +5,9 @@ import {
   createReadStream,
   existsSync,
   lstatSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -33,7 +35,148 @@ function sourceIdentity() {
   };
 }
 
-export function verifyPackagedIdentity(bundle, executable, versions, manifest) {
+function resourceFile(root, relative, maxSize) {
+  const file = join(root, relative);
+  assert.equal(realpathSync(file), file, `Linked Qoder resource: ${relative}.`);
+  const stat = lstatSync(file);
+  assert.ok(
+    stat.isFile() && stat.size > 0 && stat.size <= maxSize,
+    `Invalid Qoder resource: ${relative}.`,
+  );
+  return readFileSync(file);
+}
+
+function verifyResourceTree(staged, packaged, relative) {
+  const expectedDir = join(staged, relative);
+  const packagedDir = join(packaged, relative);
+  assert.equal(
+    realpathSync(expectedDir),
+    expectedDir,
+    `Linked Qoder directory: ${relative}.`,
+  );
+  assert.equal(
+    realpathSync(packagedDir),
+    packagedDir,
+    `Linked Qoder directory: ${relative}.`,
+  );
+  const expected = readdirSync(expectedDir, { withFileTypes: true });
+  const actual = new Map(
+    readdirSync(packagedDir, { withFileTypes: true }).map((entry) => [
+      entry.name,
+      entry,
+    ]),
+  );
+  let files = 0;
+  for (const item of expected) {
+    const entry = actual.get(item.name);
+    const path = join(relative, item.name);
+    assert.ok(entry, `Missing packaged Qoder resource: ${path}.`);
+    if (item.isDirectory() && entry.isDirectory()) {
+      files += verifyResourceTree(staged, packaged, path);
+    } else {
+      assert.ok(
+        item.isFile() && entry.isFile(),
+        `Invalid Qoder resource: ${path}.`,
+      );
+      const originalFile = join(staged, path);
+      const actualFile = join(packaged, path);
+      assert.ok(
+        lstatSync(originalFile).size === lstatSync(actualFile).size &&
+          readFileSync(originalFile).equals(readFileSync(actualFile)),
+        `Packaged Qoder resource differs from staging: ${path}.`,
+      );
+      files += 1;
+    }
+  }
+  assert.equal(
+    actual.size,
+    expected.length,
+    `Unexpected packaged Qoder resources in ${relative}.`,
+  );
+  return files;
+}
+
+function verifyPackagedQoder(bundle, checkout) {
+  const sdkName = "@qoder-ai/qoder-agent-sdk";
+  const lock = JSON.parse(
+    readFileSync(
+      join(checkout, "scripts", "qoder-history-sdk", "package-lock.json"),
+      "utf8",
+    ),
+  );
+  const staged = join(realpathSync(checkout), "src-tauri", "resources");
+  const packaged = join(realpathSync(bundle), "Contents", "Resources");
+  const direct = lock.packages[""].dependencies;
+  const sdkVersion = direct[sdkName];
+  assert.ok(
+    sdkVersion,
+    "The Qoder history SDK is missing from the dependency lock.",
+  );
+  function matchingResource(relative, maxSize) {
+    const original = resourceFile(staged, relative, maxSize);
+    const actual = resourceFile(packaged, relative, maxSize);
+    assert.ok(
+      actual.equals(original),
+      `Packaged Qoder resource differs from staging: ${relative}.`,
+    );
+    return actual;
+  }
+  for (const [name, version] of Object.entries(direct)) {
+    const file = join(
+      "qoder-history-sdk",
+      "node_modules",
+      name,
+      "package.json",
+    );
+    const manifest = JSON.parse(matchingResource(file, 64 * 1024));
+    assert.equal(manifest.name, name, `Unexpected identity in ${file}.`);
+    assert.equal(manifest.version, version, `Unexpected version in ${file}.`);
+    assert.equal(
+      version,
+      lock.packages[`node_modules/${name}`].version,
+      `Unexpected locked version in ${file}.`,
+    );
+    if (name === sdkName) {
+      assert.equal(
+        manifest.type,
+        "module",
+        `Unexpected module type in ${file}.`,
+      );
+      assert.equal(
+        manifest.exports?.["."]?.default,
+        "./dist/index.js",
+        `Unexpected public entry in ${file}.`,
+      );
+    }
+  }
+  const entry = matchingResource(
+    join("qoder-history-sdk", "node_modules", sdkName, "dist", "index.js"),
+    1024 * 1024,
+  );
+  return {
+    qoderHistorySdkVersion: sdkVersion,
+    qoderHistoryResourceFiles: verifyResourceTree(
+      staged,
+      packaged,
+      join("qoder-history-sdk", "node_modules"),
+    ),
+    qoderHistoryEntrySha256: createHash("sha256").update(entry).digest("hex"),
+  };
+}
+
+function macOSVersionParts(version) {
+  const match = /^(\d{1,5})\.(\d{1,5})(?:\.(\d{1,5}))?$/.exec(version);
+  assert.ok(match, "Invalid macOS minimum system version in the package.");
+  return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
+}
+
+export function verifyPackagedIdentity(
+  bundle,
+  executable,
+  versions,
+  manifest,
+  checkout = process.cwd(),
+) {
   const info = join(bundle, "Contents", "Info.plist");
   const plist = (key) =>
     execFileSync("/usr/libexec/PlistBuddy", ["-c", `Print ${key}`, info], {
@@ -65,6 +208,40 @@ export function verifyPackagedIdentity(bundle, executable, versions, manifest) {
   }).trim();
   assert.equal(architecture, "arm64", "The packaged executable is not arm64.");
 
+  const minimumSystemVersion = plist("LSMinimumSystemVersion");
+  const build = execFileSync(
+    "/usr/bin/xcrun",
+    ["vtool", "-show-build", executable],
+    {
+      encoding: "utf8",
+    },
+  );
+  const macOSBuilds = [
+    ...build.matchAll(
+      /^[ \t]*platform[ \t]+MACOS[ \t]*\r?\n[ \t]*minos[ \t]+([\d.]+)[ \t]*$/gm,
+    ),
+  ];
+  assert.equal(
+    macOSBuilds.length,
+    1,
+    "The packaged executable must have exactly one macOS deployment version.",
+  );
+  const executableMinimumSystemVersion = macOSBuilds[0][1];
+  const declared = macOSVersionParts(minimumSystemVersion);
+  assert.deepEqual(
+    declared,
+    macOSVersionParts(versions.minimum),
+    "The package minimum macOS version differs from the source configuration.",
+  );
+  const linked = macOSVersionParts(executableMinimumSystemVersion);
+  const difference = declared
+    .map((part, index) => part - linked[index])
+    .find((part) => part !== 0);
+  assert.ok(
+    (difference ?? 0) >= 0,
+    `The bundle declares macOS ${minimumSystemVersion} but the executable requires ${executableMinimumSystemVersion}.`,
+  );
+
   const packagedManifest = readFileSync(
     join(bundle, "Contents", "Resources", "release-manifest.json"),
   );
@@ -73,7 +250,10 @@ export function verifyPackagedIdentity(bundle, executable, versions, manifest) {
     "The packaged release manifest differs from the source file.",
   );
   return {
+    ...verifyPackagedQoder(bundle, checkout),
     bundleVersion,
+    minimumSystemVersion,
+    executableMinimumSystemVersion,
     releaseManifestSha256: createHash("sha256")
       .update(packagedManifest)
       .digest("hex"),
@@ -93,9 +273,20 @@ async function main([output, ...extra]) {
   assert.ok(!existsSync(report), "Build report already exists.");
   const source = sourceIdentity();
   const config = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
+  const platformConfigPath = "src-tauri/tauri.macos.conf.json";
+  const platformConfig = existsSync(platformConfigPath)
+    ? JSON.parse(readFileSync(platformConfigPath, "utf8"))
+    : {};
+  const macOSConfig = {
+    ...config.bundle?.macOS,
+    ...platformConfig.bundle?.macOS,
+  };
   const versions = {
     marketing: config.version,
     build: config.bundle?.macOS?.bundleVersion ?? config.version,
+    minimum: Object.hasOwn(macOSConfig, "minimumSystemVersion")
+      ? macOSConfig.minimumSystemVersion
+      : "10.13",
   };
   const manifest = readFileSync("src-tauri/resources/release-manifest.json");
   assert.equal(
