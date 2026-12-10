@@ -139,6 +139,7 @@ beforeEach(() => {
     } as never,
     cwd: "/work",
     canLogout: true,
+    logoutConnectionId: "original",
     blocked: false,
     onClose: vi.fn(),
     onRemoved: vi.fn(),
@@ -301,4 +302,62 @@ it("does not close on a partial backend outcome and lets the hub surface kept in
   (confirm.props.onClick as () => void)();
   await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
   expect(props.onRemoved).not.toHaveBeenCalled();
+});
+
+it.each(["permission", "directory", "process"] as const)(
+  "keeps access when the checked sign-out target loses its %s and allows explicit removal without sign-out",
+  async (change) => {
+    (checkboxes()[1].props.onChange as (event: unknown) => void)({
+      target: { checked: true },
+    });
+    props = {
+      ...props,
+      canLogout: change !== "permission",
+      cwd: change === "directory" ? "/another-project" : props.cwd,
+      logoutConnectionId:
+        change === "process" ? "replacement" : props.logoutConnectionId,
+    };
+    const confirm = () =>
+      render().find(
+        (node) =>
+          node.type === "button" &&
+          node.props.children === STRINGS.access.confirmRemove,
+      )!;
+    const blocked = confirm();
+    (blocked.props.onClick as () => void)();
+    await Promise.resolve();
+    expect(agents.remove).not.toHaveBeenCalled();
+    expect(h.logout).not.toHaveBeenCalled();
+    expect(blocked.props.disabled).toBe(true);
+    const signOut = checkboxes().at(-1)!;
+    expect(signOut.props.checked).toBe(true);
+    (signOut.props.onChange as (event: unknown) => void)({
+      target: { checked: false },
+    });
+    const cleared = confirm();
+    expect(cleared.props.disabled).toBe(false);
+    (cleared.props.onClick as () => void)();
+    await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
+    expect(h.logout).not.toHaveBeenCalled();
+  },
+);
+
+it("addresses the same reviewed preparation process when signing out", async () => {
+  (checkboxes()[1].props.onChange as (event: unknown) => void)({
+    target: { checked: true },
+  });
+  const confirm = render().find(
+    (node) =>
+      node.type === "button" &&
+      node.props.children === STRINGS.access.confirmRemove,
+  )!;
+  (confirm.props.onClick as () => void)();
+  await vi.waitFor(() => expect(agents.remove).toHaveBeenCalledOnce());
+  expect(h.logout).toHaveBeenCalledWith(
+    card.id,
+    expect.objectContaining({
+      cwd: "/work",
+      expectedConnectionId: "original",
+    }),
+  );
 });
