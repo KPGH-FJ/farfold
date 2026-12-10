@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod archive;
 pub(crate) mod codex_app_server;
 mod custom_agent;
+mod diagnostics;
+pub(crate) use diagnostics::DiagnosticAgent;
 mod fork;
 mod initial_config;
 pub(crate) use initial_config::InitialConfigError;
@@ -43,12 +45,6 @@ fn now_millis() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or_default()
-}
-
-pub(crate) struct DiagnosticAgent {
-    pub(crate) source: String,
-    pub(crate) configured: bool,
-    pub(crate) has_handshake: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -392,27 +388,6 @@ impl MetaStore {
             .map_err(|error| format!("cannot decode agent rows: {error}"))
     }
 
-    pub(crate) fn diagnostic_agents(&self) -> Result<Vec<DiagnosticAgent>, String> {
-        let connection = self.lock()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT source, command != '', COALESCE(json_valid(handshake), 0)
-                 FROM agents ORDER BY name, id",
-            )
-            .map_err(sqlite_receipt)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok(DiagnosticAgent {
-                    source: row.get(0)?,
-                    configured: row.get(1)?,
-                    has_handshake: row.get(2)?,
-                })
-            })
-            .map_err(sqlite_receipt)?;
-        rows.collect::<rusqlite::Result<_>>()
-            .map_err(sqlite_receipt)
-    }
-
     pub fn remove_agent(&self, agent_id: &str) -> Result<bool, String> {
         let connection = self.lock()?;
         mcp_pending::ensure_agent_ready(&connection, agent_id)?;
@@ -626,16 +601,6 @@ impl MetaStore {
                 .map(Some)
                 .map_err(|error| format!("cannot decode session row for {session_id}: {error}")),
         }
-    }
-
-    pub(crate) fn diagnostic_session_counts(&self) -> Result<(i64, i64), String> {
-        self.lock()?
-            .query_row(
-                "SELECT COUNT(*), COUNT(CASE WHEN archived != 0 THEN 1 END) FROM sessions",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(sqlite_receipt)
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionRow>, String> {
