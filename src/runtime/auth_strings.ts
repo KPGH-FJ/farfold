@@ -1,4 +1,5 @@
 export const AUTH_ACTIVITY_STRINGS = {
+  reviewAccount: "请重新核对当前账号后再操作。",
   waiting: "请按提示完成账号设置，可暂时离开此页面",
   loginWaiting: "等待授权，请按 Agent 的提示完成登录",
   loginSucceeded: "Agent 已接受授权操作",

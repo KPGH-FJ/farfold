@@ -27,6 +27,7 @@ import { BROWSER_WORKSPACE_STRINGS as B } from "../runtime/browser_workspace_str
  */
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type RefObject,
@@ -68,10 +69,15 @@ function CommandCard({
 }: {
   card: Extract<PaneCard, { kind: "command" | "log" }>;
 }) {
-  const all = card.output ? card.output.split("\n") : [];
-  const clipped = all.length > TERMINAL_LINE_CAP;
-  const shown = clipped ? all.slice(-TERMINAL_LINE_CAP) : all;
-  const truncated = clipped || card.outputTruncated;
+  const tail = useMemo(() => {
+    const lines = card.output.split("\n");
+    const clipped = lines.length > TERMINAL_LINE_CAP;
+    return {
+      clipped,
+      text: clipped ? lines.slice(-TERMINAL_LINE_CAP).join("\n") : card.output,
+    };
+  }, [card.output]);
+  const truncated = tail.clipped || card.outputTruncated;
   const statusLabel = card.historyOutcome
     ? T.toolOutcome[card.historyOutcome]
     : card.status === "failed"
@@ -95,7 +101,7 @@ function CommandCard({
         <div className="a-note">{STRINGS.artifacts.terminalTruncated}</div>
       )}
       {card.outputIncomplete && <div className="a-note">{O.incomplete}</div>}
-      {all.length > 0 && <pre className="a-term">{shown.join("\n")}</pre>}
+      {card.output && <pre className="a-term">{tail.text}</pre>}
     </div>
   );
 }
@@ -428,14 +434,30 @@ export function ArtifactPane({
       card.kind === filter ||
       (filter === "failed" && card.failed),
   );
-  const outputText = visibleOutputs
-    .filter((card) => card.output)
-    .map((card) => [card.title, card.output].filter(Boolean).join("\n"))
-    .join("\n\n");
-  const copyKey = JSON.stringify([thread.key, roundId, filter, outputText]);
+  const outputRows = visibleOutputs.filter((card) => card.output);
+  // Preserve feedback for the same output without joining every log on each update.
+  const lastSelection = useRef({
+    scope: outputScope,
+    filter,
+    rows: outputRows,
+  });
+  const prior = lastSelection.current;
+  if (
+    prior.scope !== outputScope ||
+    prior.filter !== filter ||
+    prior.rows.length !== outputRows.length ||
+    outputRows.some(
+      (row, index) =>
+        row.title !== prior.rows[index].title ||
+        row.output !== prior.rows[index].output,
+    )
+  ) {
+    lastSelection.current = { scope: outputScope, filter, rows: outputRows };
+  }
+  const copyKey = lastSelection.current;
   const copyRequest = useRef(0);
   const [outputCopy, setOutputCopy] = useState<{
-    key: string;
+    key: typeof copyKey;
     ok: boolean;
   } | null>(null);
   useEffect(() => {
@@ -445,10 +467,15 @@ export function ArtifactPane({
     };
   }, [copyKey]);
   const copyOutput = async () => {
-    if (!outputText) return;
+    if (!copyKey.rows.length) return;
     const request = ++copyRequest.current;
+    const text = copyKey.rows
+      .map((card) =>
+        card.title ? card.title + "\n" + card.output : card.output,
+      )
+      .join("\n\n");
     try {
-      await navigator.clipboard.writeText(outputText);
+      await navigator.clipboard.writeText(text);
       if (request === copyRequest.current)
         setOutputCopy({ key: copyKey, ok: true });
     } catch {
@@ -512,7 +539,7 @@ export function ArtifactPane({
           className="a-expand"
           aria-label={W.copyOutput}
           title={W.copyOutput}
-          disabled={!outputText}
+          disabled={!copyKey.rows.length}
           onClick={copyOutput}
         >
           <CopyIcon size={17} />
