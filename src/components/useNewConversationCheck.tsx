@@ -57,12 +57,15 @@ export function useNewConversationCheck({
   const blocksOrdinaryPreparation = readFailed || Boolean(check);
   const selection = check && setupStorage.confirmedSelection(agentId);
   const savedConfig = selection && !selection.service ? selection.config : {};
+  const latestAuthentication = useRef(0);
   const [authenticationRevision, setAuthenticationRevision] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     return subscribeAuthenticationChanges((changedAgent) => {
-      if (agentId === changedAgent)
-        setAuthenticationRevision((value) => value + 1);
+      if (agentId !== changedAgent) return;
+      // Pending receipts and button callbacks can settle before React renders.
+      latestAuthentication.current++;
+      setAuthenticationRevision(latestAuthentication.current);
     });
   }, [agentId, enabled]);
   const catalogKey = JSON.stringify([
@@ -100,6 +103,7 @@ export function useNewConversationCheck({
     const abort = new AbortController();
     const current = () =>
       !abort.signal.aborted &&
+      latestAuthentication.current === authenticationRevision &&
       modelReadAllowed.current &&
       catalogOwner.current === catalogScope;
     // The setup connection advertises model choices. The official open still
@@ -184,7 +188,10 @@ export function useNewConversationCheck({
     scope: typeof scope;
     message: string;
   }>();
-  const current = () => mounted.current && live.current === scope;
+  const current = () =>
+    mounted.current &&
+    live.current === scope &&
+    latestAuthentication.current === authenticationRevision;
 
   const open = async (kind: "check" | "work") => {
     if (!target || !check || !allowed || running.current || !current()) return;

@@ -22,7 +22,10 @@ function element(
   tagName: string,
   children: Child[] = [],
   attrs: Record<string, string> = {},
-  style = { display: "block", visibility: "visible" },
+  style: { display: string; visibility: string; whiteSpace?: string } = {
+    display: "block",
+    visibility: "visible",
+  },
 ): FixtureNode {
   const childNodes = children.map((child) =>
     typeof child === "string" ? { nodeType: 3, textContent: child } : child,
@@ -113,4 +116,32 @@ it("excludes hidden content and preserves code whitespace and visible table colu
   expect(result).toContain("Name\tValue");
   expect(result).not.toMatch(/hidden|display none/);
   expect(readableTranscript(null, "Only title")).toBe("Only title");
+});
+
+it("copies the exact visible whitespace of code and pre-wrapped output without including controls", () => {
+  const first = "  alpha  \n\n \t \n\n\nbeta\t\n";
+  const last = "\n\n  gamma   \n\n\n";
+  const root = element("DIV", [
+    element("P", ["Introduction"]),
+    element("PRE", [
+      element("CODE", [
+        first.substring(0, 6),
+        element("SPAN", [first.substring(6)]),
+        element("BUTTON", ["not code"]),
+        element("SPAN", ["hidden text"], { hidden: "" }),
+      ]),
+    ]),
+    element("P", ["Between"]),
+    element(
+      "DIV",
+      [last],
+      {},
+      { display: "block", visibility: "visible", whiteSpace: "pre-wrap" },
+    ),
+  ]);
+  const result = copy(root);
+  expect(result).toContain(first + "\nBetween");
+  expect(result).toContain(last);
+  expect(result).not.toMatch(/not code|hidden text/);
+  expect(result).toContain("Between");
 });

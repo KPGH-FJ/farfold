@@ -1,3 +1,4 @@
+import { ThreadApproval } from "./ThreadApproval";
 import { DecisionLine } from "./PermissionDecisionLine";
 import { permissionDecision } from "../runtime/permission_options";
 import { audioCapability } from "../runtime/audio_input";
@@ -120,7 +121,6 @@ import { THREAD_VIEW_STRINGS as T } from "../runtime/thread_view_strings";
 import { ElicitationCard } from "./ElicitationCard";
 import { MessageAttachments, MessageContent } from "./MessageContent";
 import {
-  ApprovalCard,
   MessageCopyButton,
   PlanBlock,
   RawBlock,
@@ -1105,52 +1105,19 @@ export function ThreadView({
                   onFocus={() => setFocusedPermission(permission.requestId)}
                   onClick={() => setFocusedPermission(permission.requestId)}
                 >
-                  {permission.error && (
-                    <div role="alert" className="auth-note">
-                      {permission.error}
-                    </div>
-                  )}
-                  {permission.decision ? (
-                    <DecisionLine
-                      decision={permission.decision}
-                      submitting={
-                        permission.status === "submitting" ||
-                        (permission.status === "pending" &&
-                          !permission.decision.undoable)
-                      }
-                      onUndo={() =>
-                        threads.undoPermissionDecision(
-                          thread.key,
-                          permission.requestId,
-                        )
-                      }
-                    />
-                  ) : (
-                    <ApprovalCard
-                      disabled={thread.stopping || thread.stopUnconfirmed}
-                      statusLabel={
-                        thread.stopping
-                          ? R.stopWaiting
-                          : thread.stopUnconfirmed
-                            ? R.stopUnknown
-                            : undefined
-                      }
-                      title={permission.title}
-                      kind={permission.kind}
-                      locations={permission.locations}
-                      rawInput={permission.toolCallSnapshot?.rawInput}
-                      reportedToolInput={permission.reportedToolInput}
-                      terminalCommand={permission.terminalCommand}
-                      options={
-                        permission.status === "pending"
-                          ? permission.options
-                          : []
-                      }
-                      onPick={(option) =>
-                        decidePermissionOption(permission.requestId, option)
-                      }
-                    />
-                  )}
+                  <ThreadApproval
+                    thread={thread}
+                    permission={permission}
+                    onPick={(option) =>
+                      decidePermissionOption(permission.requestId, option)
+                    }
+                    onUndo={() =>
+                      threads.undoPermissionDecision(
+                        thread.key,
+                        permission.requestId,
+                      )
+                    }
+                  />
                 </div>
               ))}
               {thread.pendingElicitations.map((request) => (

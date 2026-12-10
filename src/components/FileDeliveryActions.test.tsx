@@ -218,6 +218,19 @@ it("only completed protocol diffs become automatic candidates; mounting does not
   expect(button(S.open)).toBeUndefined();
 });
 
+it("retains the verified file when only the file manager refuses to show its location", async () => {
+  await checkFile();
+  h.reveal.mockRejectedValueOnce("无法定位文件，请重新检查");
+  click(S.reveal);
+  await vi.waitFor(() => expect(text()).toContain("系统未能显示文件位置"));
+  expect(text()).toContain(S.verified(verified.name, verified.size));
+  expect(button(T.save)).toBeDefined();
+  h.reveal.mockRejectedValueOnce("文件内容或位置已变化");
+  click(S.reveal);
+  await vi.waitFor(() => expect(text()).toContain(S.failed));
+  expect(button(T.save)).toBeUndefined();
+});
+
 it("waits for a verified receipt and uses its exact version for open, reveal and copying", async () => {
   await checkFile();
   expect(h.inspect).toHaveBeenCalledWith("/work", "result.md");
@@ -339,6 +352,27 @@ it("a file-change error clears old authority and preview while retaining the ori
   expect(card.newText).toBe("AGENT FRAGMENT");
   expect(button(S.snapshot)).toBeDefined();
 });
+
+it.each([S.unsupportedText, { code: "unsupportedInlineText" }])(
+  "keeps the verified original available to copy on %j",
+  async (failure) => {
+    await checkFile();
+    h.readText.mockRejectedValueOnce(failure);
+    click(S.current);
+    await vi.waitFor(() => expect(text()).toContain(S.unsupportedText));
+    expect(button(S.open)).toBeDefined();
+    expect(button(S.reveal)).toBeDefined();
+    h.save.mockResolvedValueOnce("/another/result.md");
+    click(T.save);
+    await vi.waitFor(() =>
+      expect(h.copy).toHaveBeenCalledExactlyOnceWith(
+        verified,
+        "/another/result.md",
+      ),
+    );
+    expect(card.newText).toBe("AGENT FRAGMENT");
+  },
+);
 
 it("shows disk text independently and refuses a mismatched read receipt", async () => {
   await checkFile();
@@ -522,6 +556,71 @@ it("exports the explicit Agent text snapshot without inspecting or claiming the 
   );
   expect(h.inspect).not.toHaveBeenCalled();
   expect(button(S.open, input)).toBeUndefined();
+});
+
+it.each(["destination", "dialog", "unconfirmed"] as const)(
+  "keeps a verified source and its visible text when snapshot %s fails",
+  async (failure) => {
+    await checkFile();
+    h.readText.mockResolvedValue({ file: verified, text: "DISK ORIGINAL" });
+    click(S.current);
+    await vi.waitFor(() => expect(text()).toContain("DISK ORIGINAL"));
+    if (failure === "dialog") h.save.mockRejectedValueOnce(new Error("dialog"));
+    else {
+      h.save.mockResolvedValueOnce("/delivery/existing.txt");
+      h.exportText.mockRejectedValueOnce(
+        failure === "destination"
+          ? "目标位置已有同名文件，请使用其他名称"
+          : new Error("lost receipt"),
+      );
+    }
+    click(S.snapshot);
+    await vi.waitFor(() =>
+      expect(render().some((node) => node.props.role === "alert")).toBe(true),
+    );
+    expect(text()).toContain("DISK ORIGINAL");
+    expect(text()).toContain(
+      failure === "dialog"
+        ? S.snapshotDestinationFailed
+        : failure === "destination"
+          ? "目标位置已有同名文件，请使用其他名称"
+          : S.snapshotUnconfirmed,
+    );
+    expect(button(S.current)).toBeDefined();
+    h.save.mockResolvedValueOnce("/delivery/new.txt");
+    h.exportText.mockResolvedValueOnce({ destination: "/delivery/new.txt" });
+    click(S.snapshot);
+    await vi.waitFor(() =>
+      expect(text()).toContain(S.exported("/delivery/new.txt")),
+    );
+    expect(h.exportText).toHaveBeenLastCalledWith(
+      "AGENT FRAGMENT",
+      "/delivery/new.txt",
+    );
+    expect(h.inspect).toHaveBeenCalledTimes(1);
+    expect(h.readText).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("keeps the source when a hidden snapshot export later rejects", async () => {
+  await checkFile();
+  h.readText.mockResolvedValueOnce({ file: verified, text: "DISK ORIGINAL" });
+  click(S.current);
+  await vi.waitFor(() => expect(text()).toContain("DISK ORIGINAL"));
+  const exporting = deferred<unknown>();
+  h.save.mockResolvedValue("/delivery/snapshot.txt");
+  h.exportText.mockReturnValue(exporting.promise);
+  click(S.snapshot);
+  await vi.waitFor(() => expect(h.exportText).toHaveBeenCalledTimes(1));
+  h.active = false;
+  render();
+  exporting.reject(new Error("late destination failure"));
+  await Promise.resolve();
+  await Promise.resolve();
+  h.active = true;
+  await vi.waitFor(() => expect(button(S.current)?.props.disabled).toBe(false));
+  expect(text()).toContain("DISK ORIGINAL");
+  expect(render().some((node) => node.props.role === "alert")).toBe(false);
 });
 
 it("ignores a dialog result after the original revision leaves the view", async () => {

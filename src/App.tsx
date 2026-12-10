@@ -1051,7 +1051,7 @@ export default function App() {
             <main className="main">
               <div className="library-empty">{LIBRARY.loading}</div>
             </main>
-          ) : agents.loadError ? (
+          ) : agents.loadError && !preparedDraftKey ? (
             <main className="main">
               <div className="library-empty">
                 <p role="alert">{agents.loadError}</p>
@@ -1101,9 +1101,7 @@ export default function App() {
               }
               onManageServices={() => openSettings("keys")}
               availableFeedbackOwners={availableFeedbackOwners}
-              onRestoreDraft={async (key) => {
-                await composerDrafts.restorePreserved(key);
-              }}
+              onRestoreDraft={(key) => composerDrafts.restorePreserved(key)}
               onStarted={opened}
             />
           )}
