@@ -128,6 +128,61 @@ it("does not mount an editable app after a lost startup receipt", async () => {
   expect(isValidElement(renderStartup())).toBe(true);
   expect(renderStartup()).not.toBe("editable application");
 });
+it.each([
+  null,
+  {},
+  { ready: "true", dataDirectory: "/fixture" },
+  { ready: true },
+])(
+  "keeps recovery available without a valid startup status (%j)",
+  async (status) => {
+    h.invoke.mockResolvedValue(status);
+    renderStartup();
+    h.effects[0]();
+    await tick();
+
+    const view = renderStartup();
+    expect(isValidElement(view) && view.type).toBe(StorageRecovery);
+    expect(
+      isValidElement<{ message: string }>(view) && view.props.message,
+    ).toBe(S.issues.unknown);
+  },
+);
+
+it("retains the known storage problem across an incomplete retry and opens only after a ready status", async () => {
+  h.invoke.mockResolvedValueOnce({
+    ready: false,
+    issue: { kind: "corrupt" },
+    dataDirectory: "/fixture",
+  });
+  renderStartup();
+  h.effects[0]();
+  await tick();
+  const view = renderStartup();
+  if (!isValidElement<{ onRetry: () => Promise<void>; message: string }>(view))
+    throw new Error("expected the recovery page");
+  expect(view.type).toBe(StorageRecovery);
+  expect(view.props.message).toBe(S.issues.corrupt);
+  h.invoke.mockResolvedValueOnce(null);
+  await expect(view.props.onRetry()).rejects.toThrow(S.issues.unknown);
+  const stillBlocked = renderStartup();
+  expect(isValidElement(stillBlocked) && stillBlocked.type).toBe(
+    StorageRecovery,
+  );
+  expect(
+    isValidElement<{ message: string }>(stillBlocked) &&
+      stillBlocked.props.message,
+  ).toBe(S.issues.corrupt);
+
+  h.invoke.mockResolvedValueOnce({
+    ready: true,
+    issue: null,
+    dataDirectory: "/fixture",
+  });
+  await view.props.onRetry();
+  expect(renderStartup()).toBe("editable application");
+});
+
 it("canceling the destination picker never exports or resets anything", async () => {
   h.open.mockResolvedValue(null);
   click(panel(), S.export);

@@ -29,6 +29,13 @@ export function historyPreviewAgentKey(
   ]);
 }
 
+export interface PreviewInterest {
+  agentId: string;
+  inquirySignal: AbortSignal;
+  inquiryCurrent: () => boolean;
+  retire: () => void;
+}
+
 export function historyPreviewRowKey(row: DiscoveredConversation): string {
   return facts([
     row.nativeSessionId,
@@ -37,6 +44,7 @@ export function historyPreviewRowKey(row: DiscoveredConversation): string {
     row.locationAvailable,
     row.alreadyAddedId,
     row.isOpen,
+    row.locationConflict === true,
   ]);
 }
 

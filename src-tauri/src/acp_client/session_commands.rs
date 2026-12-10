@@ -153,6 +153,7 @@ pub async fn session_open(
     agent_id: String,
     cwd: String,
     native_session_id: Option<String>,
+    expected_session_key: Option<String>,
     outcome_unconfirmed: Option<bool>,
     config_options: Option<Value>,
     draft_config_options: Option<Value>,
@@ -203,6 +204,12 @@ pub async fn session_open(
         request.as_ref(),
     )
     .await?;
+    super::session_index::verify_saved_work_location(
+        expected_session_key.as_deref(),
+        &agent_id,
+        &cwd,
+        native_session_id.as_deref(),
+    )?;
     // The renderer can already know this outcome while its saved draft state
     // is on the way to SQLite. A missing hint never relaxes the durable guard.
     if resumed

@@ -1,5 +1,5 @@
 import { useState, type RefObject } from "react";
-import { Channel } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   agentLogout,
   type AgentCardModel,
@@ -59,6 +59,14 @@ export function AgentRemoveDialog({
   const [working, setWorking] = useState(false);
   const [waitingForSignOut, setWaitingForSignOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const requestedInstallations = [...uninstall];
+  const stillRemovable = (items: ProgramInventory["items"]) =>
+    requestedInstallations.every((id) =>
+      items.some(
+        (item) => item.id === id && item.managedRoot && item.canUninstall,
+      ),
+    );
+  const selectionChanged = !stillRemovable(inventory.items);
   const canChooseSignOut = !!(canLogout && cwd && logoutConnectionId);
   const signOutChanged =
     !!signOut &&
@@ -68,11 +76,19 @@ export function AgentRemoveDialog({
   const disabled = blocked || working || !!agents.busy[card.id];
 
   const confirm = async () => {
-    if (disabled || signOutChanged) return;
+    if (disabled || selectionChanged || signOutChanged) return;
     setWorking(true);
     setError(null);
     try {
       if (signOut) {
+        if (requestedInstallations.length > 0) {
+          const current = await invoke<ProgramInventory["items"]>(
+            "agent_installations",
+            { agentId: card.id },
+          );
+          if (!stillRemovable(current))
+            throw new Error(STRINGS.access.removeInstallChanged);
+        }
         // The live connection is still needed for the exit request, so the
         // account step always runs before access removal ends connections.
         const onOutput = new Channel<PtyChunk>();
@@ -97,7 +113,7 @@ export function AgentRemoveDialog({
         }
       }
       const outcome = await agents.remove(card.id, {
-        uninstall: [...uninstall],
+        uninstall: requestedInstallations,
       });
       if (outcome?.removed) onRemoved();
     } catch (reason) {
@@ -171,6 +187,11 @@ export function AgentRemoveDialog({
             <span>{STRINGS.access.removeSignOut}</span>
           </label>
         )}
+        {selectionChanged && (
+          <p role="alert" className="workspace-error">
+            {STRINGS.access.removeInstallChanged}
+          </p>
+        )}
         {signOutChanged && (
           <p role="alert" className="workspace-error">
             {STRINGS.access.removeSignOutChanged}
@@ -200,7 +221,7 @@ export function AgentRemoveDialog({
         <button
           type="button"
           className="btn btn-danger"
-          disabled={disabled || signOutChanged}
+          disabled={disabled || selectionChanged || signOutChanged}
           onClick={() => void confirm()}
         >
           {working ? STRINGS.common.loading : STRINGS.access.confirmRemove}
