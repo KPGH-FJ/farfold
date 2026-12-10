@@ -46,6 +46,7 @@ export function beginAuthentication(input: {
   manual?: boolean;
   logout?: boolean;
   switchAccount?: boolean;
+  expectedConnectionId?: string;
   credentialId?: string;
   credentialRevision?: string;
   onChanged: () => Promise<void>;
@@ -53,7 +54,9 @@ export function beginAuthentication(input: {
   const target = { ...input.target },
     method = { ...input.method },
     credentialId = input.credentialId,
-    credentialRevision = input.credentialRevision;
+    credentialRevision = input.credentialRevision,
+    expectedConnectionId = input.expectedConnectionId;
+  if (input.logout && !expectedConnectionId) throw new Error(A.reviewAccount);
   const unavailable = authMethodUnavailable(method);
   if (unavailable && !input.manual && !input.logout)
     throw new Error(unavailable);
@@ -147,7 +150,11 @@ export function beginAuthentication(input: {
               }
             : {}),
         };
-        if (input.logout) return agentLogout(target.agentId, options);
+        if (input.logout)
+          return agentLogout(target.agentId, {
+            ...options,
+            expectedConnectionId,
+          });
         const result = await authRun(target.agentId, method.id, options);
         // A terminal startup is not an authenticate success response. The
         // backend rejects route drift before launch; retain this reply check

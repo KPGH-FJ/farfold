@@ -54,9 +54,7 @@ impl AcpManager {
             .filter(|(key, _)| key.agent_id == agent_id && !key.candidate)
             .map(|(_, connection)| connection.life.clone())
             .collect();
-        for life in &connections {
-            life.release_for_configuration()?;
-        }
+        ConnectionLife::release_configuration_group(connections.iter().map(Arc::as_ref))?;
         for life in &connections {
             // A finished process is already reaped; a stale failure outcome
             // must not block changes. Only unconfirmed termination waits.

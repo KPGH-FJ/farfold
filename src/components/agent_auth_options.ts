@@ -10,6 +10,18 @@ import type { ApiConfigurationState } from "../runtime/service_capability";
 import type { AgentConnectionPresentation } from "./agent_auth_types";
 import type { ConnectionOption } from "./AgentConnectionPicker";
 
+export const methodSignature = (
+  method: Pick<AuthMethodInfo, "id" | "kind"> & Partial<AuthMethodInfo>,
+) =>
+  JSON.stringify([
+    method.id,
+    method.kind,
+    method.purpose ?? null,
+    method.completion ?? "exit_code",
+    method.apiKeyProvider ?? null,
+    method.unavailableReason ?? null,
+  ]);
+
 /** Official roles describe the route's purpose without changing its transport. */
 export function authMethodGroup(
   method: AuthMethodInfo,

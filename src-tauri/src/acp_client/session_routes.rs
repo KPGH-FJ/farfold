@@ -59,9 +59,11 @@ impl Routes {
         self.unclaimed.clone()
     }
     pub(super) fn has_unclaimed(&self) -> bool {
-        self.state
-            .lock()
-            .map_or(true, |state| !state.pending.is_empty())
+        self.guard_known_routes().is_none()
+    }
+    pub(super) fn guard_known_routes(&self) -> Option<impl Drop + '_> {
+        let state = self.state.lock().ok()?;
+        state.pending.is_empty().then_some(state)
     }
     pub(super) async fn unclaimed_pressure(&self) {
         let mut pressure = self.pressure.subscribe();

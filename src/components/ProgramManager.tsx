@@ -127,6 +127,7 @@ export function ProgramManager({
   >(null);
   const checking = busy === "check" || busy === "sdk";
   const [error, setError] = useState<string | null>(null);
+  const [catalogReadError, setCatalogReadError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [sdkCheck, setSdkCheck] = useState<{
     owner: string;
@@ -138,6 +139,15 @@ export function ProgramManager({
   // Program changes end safe idle connections themselves on the backend;
   // only in-flight operations, inventory state and explicit blockers lock.
   const locked = operationBusy || inventory.loading || !!inventory.error;
+  const listError = catalogReadError ?? agents.loadError;
+  const readAgentList = async () => {
+    try {
+      await agents.refresh();
+      setCatalogReadError(null);
+    } catch (reason) {
+      setCatalogReadError(uiError(reason, STRINGS.agents.errors.refreshFailed));
+    }
+  };
   const act = async (
     kind: "check" | "sdk" | "remove" | "connect",
     fn: () => Promise<unknown>,
@@ -154,9 +164,10 @@ export function ProgramManager({
     try {
       const result = await fn();
       if (result === false) return false;
-      await agents.refresh();
-      // Connection display follows the refreshed card, including failed checks.
-      if (kind !== "connect") setConfirm(null);
+      if (kind !== "connect") {
+        setConfirm(null);
+        await readAgentList();
+      }
       return true;
     } catch (e) {
       setError(uiError(e, S.failure));
@@ -416,14 +427,17 @@ export function ProgramManager({
         <button
           className="btn btn-text"
           disabled={!!busy || inventory.loading}
-          onClick={() => void refresh()}
+          onClick={() => {
+            void refresh();
+            if (listError) void readAgentList();
+          }}
         >
           {S.retry}
         </button>
       </div>
-      {(error || inventory.error || agents.errors[card.id]) && (
+      {(error || inventory.error || agents.errors[card.id] || listError) && (
         <div role="alert" className="ac-error">
-          {error ?? inventory.error ?? agents.errors[card.id]}
+          {error ?? inventory.error ?? agents.errors[card.id] ?? listError}
         </div>
       )}
       {(busy === "connect" ||
