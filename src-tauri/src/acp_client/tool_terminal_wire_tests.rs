@@ -93,6 +93,10 @@ async fn await_event(rx: &mut mpsc::UnboundedReceiver<Value>, kind: &str) -> Val
             if event["kind"] == kind {
                 return event;
             }
+            assert_ne!(
+                event["kind"], "connectionLost",
+                "waiting for {kind}: {event}"
+            );
             assert_ne!(event["kind"], "ownedTerminalExit", "unexpected {event}");
         }
     })
