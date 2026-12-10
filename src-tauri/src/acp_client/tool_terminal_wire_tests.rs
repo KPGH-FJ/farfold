@@ -25,7 +25,10 @@ import sys,json,os,threading,time
 prompts={}
 locations={}
 owners={}
-def send(v): print(json.dumps(dict(jsonrpc='2.0',**v)),flush=True)
+wire_lock=threading.Lock()
+def send(v):
+ with wire_lock:
+  print(json.dumps(dict(jsonrpc='2.0',**v)),flush=True)
 def reply(m,r): send({'id':m['id'],'result':r})
 def update(s,t): send({'method':'session/update','params':{'sessionId':s,'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':t}}}})
 def create(s,n):
@@ -53,7 +56,6 @@ for line in sys.stdin:
   create(s,{'a':101,'b':102,'denied':103}[s])
  elif method=='session/cancel':
   s=m['params']['sessionId']
-  threading.Thread(target=finish_cancelled_prompt,args=(s,prompts.pop(s)),daemon=True).start()
   create(s,104)
  elif method is None and n in (101,102):
   watch(owners[n], n+10, m['result']['terminalId'])
@@ -62,7 +64,10 @@ for line in sys.stdin:
   reply(prompts.pop('denied'),{'stopReason':'end_turn'})
  elif method is None and n==104:
   assert 'error' in m,m
-  update('a','late command refused')
+  s=owners[n]
+  update(s,'late command refused')
+  # A cancelled prompt can finish only after the late create was refused.
+  threading.Thread(target=finish_cancelled_prompt,args=(s,prompts.pop(s)),daemon=True).start()
  elif method is None and n==112:
   assert m['result']['exitCode']==0,m
   reply(prompts.pop('b'),{'stopReason':'end_turn'})
@@ -81,7 +86,10 @@ printf '%s\n' complete > "$1.done"
 async fn await_event(rx: &mut mpsc::UnboundedReceiver<Value>, kind: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(9), async {
         loop {
-            let event = rx.recv().await.expect("session channel still active");
+            let event = rx
+                .recv()
+                .await
+                .unwrap_or_else(|| panic!("session channel closed while waiting for {kind}"));
             if event["kind"] == kind {
                 return event;
             }
