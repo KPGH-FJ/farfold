@@ -24,6 +24,7 @@ export const NOTIFICATION_STRINGS = {
   runningNavigationHint:
     "仅在 Farfold 仍运行时支持点击提醒回到对话；退出后不会通过提醒重新打开应用。",
   coldConversation: "这段对话尚未打开。你可以继续查看，消息不会自动发送。",
+  unreadableConversationSettings: "原对话设置暂时无法读取，已保留原记录。",
   openConversation: "查看这段对话",
   soundHint: "仅在系统允许声音时播放；关闭后提醒保持安静。",
   systemSoundDisabled: "系统当前未允许通知声音。",

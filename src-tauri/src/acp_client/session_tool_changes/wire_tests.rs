@@ -435,7 +435,11 @@ async fn empty_conversation_saved_baseline_drift_keeps_saved_proof_and_never_dis
     let (f, c) = Fixture::open_with_index(false).await;
     let (configuration, receive) = queue_empty_change(&f, &c, "save-then-drift").await;
     f.flag("inject-configuration");
-    until(|| f.cwd.join("configuration-injected").exists()).await;
+    until(|| {
+        std::fs::read_to_string(f.cwd.join("configuration-routed"))
+            .is_ok_and(|value| value == "prior-update-routed")
+    })
+    .await;
     drop(configuration);
     let failure = receive.await.unwrap().unwrap_err();
     assert_eq!(failure.code, Code::Changed);

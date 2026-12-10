@@ -29,7 +29,9 @@ use crate::acp_client::session_index::{
 };
 use crate::lifemodel;
 use crate::logging;
-use crate::meta_store::{AgentRow, LocalSessionDeleteError, MetaStore, SessionRow};
+use crate::meta_store::{
+    AgentRow, LocalSessionDeleteError, MetaStore, SessionIndexRow, SessionRow,
+};
 
 pub(super) struct SessionOpenTarget {
     pub(super) row: AgentRow,
@@ -1460,6 +1462,8 @@ pub fn session_dismiss(
 
 /// Every meta_store session row, newest first (sidebar session flow).
 #[tauri::command]
-pub fn session_index_list(app: AppHandle) -> Result<Vec<SessionRow>, String> {
-    app.state::<MetaStore>().list_sessions()
+pub async fn session_index_list(app: AppHandle) -> Result<Vec<SessionIndexRow>, String> {
+    app.state::<MetaStore>()
+        .run(MetaStore::list_session_index)
+        .await
 }
