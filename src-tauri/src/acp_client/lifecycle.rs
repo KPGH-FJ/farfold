@@ -554,25 +554,39 @@ impl ConnectionLife {
     /// Retained views and registered conversations do not: their records are
     /// persisted already and reopen on the next launch target.
     pub(crate) fn release_for_configuration(&self) -> Result<bool, String> {
-        let mut activity = self.activity.lock().map_err(|_| "无法读取连接状态")?;
-        if self.state.load(Ordering::SeqCst) >= CLOSED {
-            return Ok(false);
+        Self::release_configuration_group([self]).map(|count| count != 0)
+    }
+
+    pub(super) fn release_configuration_group<'a>(
+        lives: impl IntoIterator<Item = &'a Self>,
+    ) -> Result<usize, String> {
+        let mut lives: Vec<_> = lives.into_iter().collect();
+        // An overlapping snapshot must acquire common activity locks in the same order.
+        lives.sort_unstable_by_key(|life| std::ptr::from_ref(*life));
+        lives.dedup_by(|left, right| std::ptr::eq(*left, *right));
+        let blocked = "此 Agent 仍有进行中的任务、待处理事项或未确认的操作，请先完成后再执行此操作";
+        let mut reserved = Vec::with_capacity(lives.len());
+        for life in lives {
+            let activity = life.activity.lock().map_err(|_| "无法读取连接状态")?;
+            if life.state.load(Ordering::SeqCst) >= CLOSED {
+                continue;
+            }
+            if life.work.load(Ordering::SeqCst) != 0
+                || !activity.operations.is_empty()
+                || !activity.closing_opens.is_empty()
+            {
+                return Err(blocked.into());
+            }
+            let routes = life.routes.guard_known_routes().ok_or(blocked)?;
+            reserved.push((life, activity, routes));
         }
-        if self.work.load(Ordering::SeqCst) != 0
-            || !activity.operations.is_empty()
-            || !activity.closing_opens.is_empty()
-            || self.routes.has_unclaimed()
-        {
-            return Err(
-                "此 Agent 仍有进行中的任务、待处理事项或未确认的操作，请先完成后再执行此操作"
-                    .into(),
-            );
+        for (life, activity, _) in &mut reserved {
+            activity.close_reason = Some(CloseReason::Configuration);
+            activity.last = Instant::now();
+            life.state.store(CLOSING, Ordering::SeqCst);
+            life.stop.send_replace(true);
         }
-        activity.close_reason = Some(CloseReason::Configuration);
-        activity.last = Instant::now();
-        self.state.store(CLOSING, Ordering::SeqCst);
-        self.stop.send_replace(true);
-        Ok(true)
+        Ok(reserved.len())
     }
 
     /// An explicit reconnect may retire only the process owning this one
@@ -764,6 +778,44 @@ impl Drop for OperationLease {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn configuration_change_rejects_the_whole_group_before_stopping_any_connection() {
+        let idle = ConnectionLife::new();
+        let busy = ConnectionLife::new();
+        idle.ready().unwrap();
+        busy.ready().unwrap();
+        let work = busy.work().unwrap();
+        let idle_stop = idle.stop_receiver();
+        let busy_stop = busy.stop_receiver();
+
+        for group in [
+            [idle.as_ref(), busy.as_ref()],
+            [busy.as_ref(), idle.as_ref()],
+        ] {
+            assert!(ConnectionLife::release_configuration_group(group).is_err());
+            assert_eq!(idle.state.load(Ordering::SeqCst), READY);
+            assert_eq!(busy.state.load(Ordering::SeqCst), READY);
+            assert!(!*idle_stop.borrow() && !*busy_stop.borrow());
+        }
+        let original = idle.work().unwrap();
+        drop((original, work));
+
+        assert_eq!(
+            ConnectionLife::release_configuration_group([
+                idle.as_ref(),
+                busy.as_ref(),
+                idle.as_ref()
+            ])
+            .unwrap(),
+            2
+        );
+        assert!(*idle_stop.borrow() && *busy_stop.borrow());
+        assert_eq!(
+            ConnectionLife::release_configuration_group([idle.as_ref(), busy.as_ref()]).unwrap(),
+            0
+        );
+    }
+
     #[test]
     fn tool_observer_exit_retains_work_and_update_until_process_completion() {
         let gate = crate::managed_update::UpdateAdmission::default();

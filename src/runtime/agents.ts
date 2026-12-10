@@ -130,7 +130,6 @@ export interface AgentConnectionStatus {
 
 export interface AppInitialSnapshot {
   agents: AgentRow[];
-  settings: Record<string, unknown>;
 }
 
 // ---------------------------------------------------------------------------
@@ -358,6 +357,7 @@ export function agentLogout(
   agentId: string,
   options: {
     cwd: string;
+    expectedConnectionId?: string;
     source?: string;
     attemptId: string;
     onOutput: Channel<PtyChunk>;

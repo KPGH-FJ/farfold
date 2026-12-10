@@ -14,6 +14,8 @@ export interface OpenInput {
   nativeSessionId?: string;
   /** Explicit reread of an existing incomplete conversation. Frontend only. */
   retryHistory?: true;
+  /** A visible reconnect keeps the editor on its existing work location. */
+  preserveWorkLocation?: true;
   openPurpose?:
     | "conversation"
     | "preparation"

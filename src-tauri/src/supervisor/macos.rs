@@ -5,6 +5,7 @@
 //! Legacy entries never authorize termination. Normal connections retain their
 //! actual Child through wait/reap; this file only covers interrupted app runs.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -18,6 +19,7 @@ pub(crate) const HANGUP: i32 = libc::SIGHUP;
 
 /// Grace between SIGTERM and SIGKILL for leftover processes.
 const TERM_GRACE: Duration = Duration::from_secs(2);
+const STARTUP_REAP_BATCH: usize = 4;
 const PROC_PGRP_ONLY: u32 = 2;
 /// Serialize every `pids.json` read-modify-write.
 static PIDS_LOCK: Mutex<()> = Mutex::new(());
@@ -360,6 +362,17 @@ fn is_leftover(entry: &PidEntry, own_pid: u32) -> Option<bool> {
     Some(ppid == 1 || pgid == entry.pid)
 }
 
+fn reap_leftover(entry: &PidEntry, group: bool) {
+    logging::warn(
+        "supervisor",
+        format_args!(
+            "reaping leftover agent process {} ({} {})",
+            entry.pid, entry.agent_id, entry.cwd
+        ),
+    );
+    terminate(entry, group, TERM_GRACE);
+}
+
 /// Startup sweep only removes dead records. Unverifiable live records remain untouched.
 pub(crate) fn startup_cleanup(data_dir: &Path) {
     let own_pid = std::process::id();
@@ -370,17 +383,44 @@ pub(crate) fn startup_cleanup(data_dir: &Path) {
         );
         return;
     };
+    let mut group_ids = HashSet::new();
+    let mut groups = Vec::new();
+    let mut individuals = Vec::new();
     for entry in &entries {
-        if is_leftover(entry, own_pid) == Some(true) {
-            let (_, pgid) = pid_info(entry.pid).unwrap_or((0, 0));
-            logging::warn(
-                "supervisor",
-                format_args!(
-                    "reaping leftover agent process {} ({} {})",
-                    entry.pid, entry.agent_id, entry.cwd
-                ),
-            );
-            terminate(entry, pgid == entry.pid, TERM_GRACE);
+        if is_leftover(entry, own_pid) != Some(true) {
+            continue;
+        }
+        if pid_info(entry.pid).is_some_and(|(_, pgid)| pgid == entry.pid) {
+            if group_ids.insert(entry.pid) {
+                groups.push(entry);
+            }
+        } else {
+            individuals.push(entry);
+        }
+    }
+    // Each concurrent job has a distinct, re-verified group leader. An
+    // individual may be a member of one of those groups; handle those later.
+    for batch in groups.chunks(STARTUP_REAP_BATCH) {
+        if let [entry] = batch {
+            reap_leftover(entry, true);
+            continue;
+        }
+        std::thread::scope(|scope| {
+            for &entry in batch {
+                if std::thread::Builder::new()
+                    .spawn_scoped(scope, move || reap_leftover(entry, true))
+                    .is_err()
+                {
+                    reap_leftover(entry, true);
+                }
+            }
+        });
+    }
+    for entry in individuals {
+        if is_leftover(entry, own_pid) == Some(true)
+            && let Some((_, pgid)) = pid_info(entry.pid)
+        {
+            reap_leftover(entry, pgid == entry.pid);
         }
     }
     // Keep unverifiable live records as evidence; never promote legacy data to authority.
@@ -611,6 +651,76 @@ mod tests {
             pid_info(child).is_none(),
             "owned descendant still running after recovery"
         );
+    }
+
+    #[test]
+    fn independent_startup_groups_get_a_graceful_signal_before_waiting() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
+
+        const FIXTURE: &str = r#"
+import pathlib, signal, subprocess, sys, time
+work = pathlib.Path(sys.argv[1])
+if len(sys.argv) > 2:
+    label = sys.argv[2]
+    def on_term(*_):
+        (work / ("stop-" + label)).touch()
+    signal.signal(signal.SIGTERM, on_term)
+    print("ready", flush=True)
+    deadline = time.monotonic() + 9
+    while time.monotonic() < deadline:
+        if (work / "stop-0").exists() and (work / "stop-1").exists():
+            sys.exit(0)
+        time.sleep(0.01)
+    sys.exit(9)
+children = [
+    subprocess.Popen([sys.executable, __file__, str(work), str(index)],
+        start_new_session=True, text=True, stdout=subprocess.PIPE)
+    for index in range(2)
+]
+for child in children:
+    assert child.stdout.readline().strip() == "ready"
+print(" ".join(str(child.pid) for child in children), flush=True)
+print(" ".join(str(child.wait()) for child in children), flush=True)
+"#;
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("leftover_fixture.py");
+        std::fs::write(&script, FIXTURE).unwrap();
+
+        struct FixtureParent(Child);
+        impl Drop for FixtureParent {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut fixture = FixtureParent(
+            Command::new("/usr/bin/env")
+                .arg("python3")
+                .arg(&script)
+                .arg(directory.path())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut stdout = BufReader::new(fixture.0.stdout.take().unwrap());
+        let mut recorded = String::new();
+        stdout.read_line(&mut recorded).unwrap();
+        let pids: Vec<u32> = recorded
+            .split_whitespace()
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 2);
+        for pid in pids {
+            register_pid(directory.path(), "fixture", "/tmp", "fixture", pid).unwrap();
+        }
+
+        startup_cleanup(directory.path());
+        let mut result = String::new();
+        stdout.read_line(&mut result).unwrap();
+        assert_eq!(result.trim(), "0 0");
+        assert!(read_pids(directory.path()).unwrap().is_empty());
+        assert!(fixture.0.wait().unwrap().success());
     }
 
     #[test]

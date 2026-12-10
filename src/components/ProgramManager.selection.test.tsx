@@ -679,6 +679,46 @@ it("does not mislabel a confirmed connection when a prerequisite needs preparati
   ).toBe(false);
 });
 
+it.each([
+  [R.sdkProgramCheck, "agent_sdk_program_check"],
+  [R.sdkSavedApiForNew, "agent_sdk_conversation_select"],
+])(
+  "keeps %s independent of an install cancellation",
+  async (label, command) => {
+    const selected = {
+      ...record("managed-sdk", "1.0.112", true),
+      selected: true,
+      sdkProgramCheck: true,
+      sdkConversationScope: "savedApi" as const,
+    };
+    inventory.items = [selected];
+    const completion = deferred();
+    h.invoke.mockImplementation(() =>
+      completion.promise.then(() =>
+        command === "agent_sdk_program_check"
+          ? { version: "1.0.112", protocolSupported: true }
+          : true,
+      ),
+    );
+    (button(label).props.onClick as () => void)();
+    await settled();
+    expect(h.invoke).toHaveBeenCalledWith(command, {
+      agentId: card.id,
+      installationId: selected.id,
+    });
+    expect(render().some((node) => node.props.role === "status")).toBe(true);
+    expect(button(S.cancelOperation)).toBeUndefined();
+    agents.busy[card.id] = "install";
+    expect(button(S.cancelOperation)).toBeUndefined();
+    completion.resolve();
+    await settled();
+    const cancel = vi.fn();
+    agents.cancelInstall = cancel;
+    (button(S.cancelOperation).props.onClick as () => void)();
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(card.id);
+  },
+);
+
 it("checks only a declared SDK program and does not select it for conversations", async () => {
   expect(button(R.sdkProgramCheck)).toBeUndefined();
   const selected = {
