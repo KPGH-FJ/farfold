@@ -39,7 +39,13 @@
 
 ## 按任务读取
 
-对话恢复的验收场景见[找回原对话](specs/conversation-continuity.md)和[恢复草稿、附件和待发](specs/request-control.md)。实际验证结果见[当前状态](status.md)。
+### 行为规格
+
+验收时从对应场景核对可操作步骤。找回原对话、完整读回及续问见[AC-CONTINUITY-01](specs/conversation-continuity.md#ac-continuity-01)，重启后的草稿、附件和暂停待发见[AC-REQUEST-02](specs/request-control.md#ac-request-02)，目录改名、断线重连和旧请求结果未知见[AC-REQUEST-04](specs/request-control.md#ac-request-04)。各场景标明对应的原要求、实现入口和当前验证结论。
+
+`docs:task` 接受原要求编号。调查上述恢复组合时可运行 `corepack pnpm docs:task ARCH-27 P03 ARCH-30` 和 `corepack pnpm docs:task ARCH-25 ARCH-28`。命令输出对应场景路径与锚点，可回到场景操作步骤和状态页证据。场景编号 `AC-*` 直接用文档链接导航。
+
+### 原要求与证据
 
 首次了解产品范围和契约后，日常续接读取[当前状态](status.md)与[短执行计划](../plans/agent-access.md)，再查询本批ID。例如 `corepack pnpm docs:task P39 P41 P45` 读取要求参考中的指定任务、所属包及共用依据。已归并条目的要求参考只保存指向 `docs/status.md` 的链接，命令直接读取该页的 `task-current` 段落；缺段、重复段或参考表仍有第二份正文时会失败。尚未归并的条目标明为参考进度，不自动认定为最新结论。输出中的相对证据链接以要求参考所在的 `docs/` 为起点。NEW条目须显式指定相关包，例如 `corepack pnpm docs:task NEW-24 --package B,C,K`。错误ID或NEW缺少包会失败。
 
