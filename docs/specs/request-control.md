@@ -40,10 +40,11 @@ corepack pnpm test src/runtime/sessions.history-queue-recovery.test.ts src/runti
 
 ## AC-REQUEST-06
 
-原要求编号：`P01`、`ARCH-27`。用户回到已准备的新对话时，能继续使用原工作文件夹和已选服务编辑未发草稿，并能核对附件是否仍可读。
+原要求编号：`P01`、`ARCH-27`。用户回到已准备的新对话时，能继续使用原工作文件夹和已选服务编辑未发草稿，并能核对可读性及需要保留的已确认内容。
 
 - 在正式安装版中用自有文字、工作文件夹和文件创建草稿，准备已授权的原服务。经过设置往返、保存并退出和冷开，核对原文、目录及具体服务与模型。若有「检查模型设置」，沿原选择核对后确认能继续编辑。保留未发送状态，核对对话数和相关发送记录。
 - 将自有附件暂移，或仅撤去该文件的读取权限，再按正常入口核对。界面应指出具体不可读文件。暂缓处理时保留原文和引用；恢复同一文件或权限，再明确核对后保留附件。准备、冷开、核对附件均不触发发送。
+- 对自有文件图片和已确认读取文字的文档，冷开前用有效的新文件替换原路径。核对时定位内容变化，文档仍可查看此前确认的文字。恢复原文件再明确核对。需要改用新内容时，通过产品提供的重新选择或重新读取确认操作。
 - 在新的隔离测试库中验证忙锁、容量不足、只读和结果未知，核对上次成功保存的内容、相邻记录和按归属重试。正式安装版的实际故障按各自样本验证；涉及正式资料和真实发送时先核对适用授权。
 
-参考[附件核对](../../src/runtime/attachment_review.ts)、[正式文件读取](../../src-tauri/src/draft_attachment.rs)、[SQLite 忙锁用例](../../src/runtime/new_conversation.sqlite.test.ts)和[正式操作及存储结果](../evidence/2026-12-11-p01-formal-prepared/README.md)。
+参考[附件核对](../../src/runtime/attachment_review.ts)、[正式文件读取](../../src-tauri/src/draft_attachment.rs)、[SQLite 忙锁用例](../../src/runtime/new_conversation.sqlite.test.ts)、[首轮正式操作](../evidence/2026-12-11-p01-formal-prepared/README.md)和[附件与存储续验](../evidence/2026-12-11-p01-followup/README.md)。

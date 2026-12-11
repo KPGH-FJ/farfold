@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "requirementIds": ["P01", "ARCH-27"],
+  "main": {
+    "mergeCommit": "193e9c0e94a8b7441160d8731f77c18170f284c3",
+    "testedPreview": "422a20e7eb94843a60d68a292729a3f176d622fa",
+    "sourceTree": "63316bd41de57cd0c7aa3447695353cfaf9debd7",
+    "deliveryWorkflowRunId": 48717571223
+  },
+  "installedAttachmentRechecks": {
+    "level": "installed",
+    "productCommit": "623dca8205a48934708d5eb477e7a1bfce857118",
+    "app": {
+      "bundleId": "ai.farfold.desktop",
+      "version": "0.1.7",
+      "binarySha256": "ff4613bd8b822e4b67ac1f396b6fa8573cb397d6b707d8c493647a7a246629a6",
+      "installedPath": "/Applications/Farfold.app"
+    },
+    "agentId": "opencode",
+    "agentVersion": "2.4.3",
+    "conversationCountBeforeAndAfter": 446,
+    "initiatedSend": false,
+    "cases": [
+      {
+        "case": "png-same-path-byte-change",
+        "result": "passed",
+        "processes": [66279, 73213],
+        "originalFileSha256": "eee8f494d5880f57ba38cc96795129ba3a82e62f7b46ad944da8836454a57396",
+        "replacementFileSha256": "074a7584b43b94f86ea2a04509e64629edd9ce1437238dabc91433becb44004f",
+        "sealedReceiptSha256": "dee1816a4c671f764a0111b206ef02dfad3dcab3a342bc1cadab863301e1c6cd",
+        "installationObservationStartedAt": "2026-12-11T05:05:19.293Z",
+        "installationObservationFinishedAt": "2026-12-11T05:05:21.698Z"
+      },
+      {
+        "case": "docx-approved-text-after-source-change",
+        "result": "passed",
+        "processes": [73213, 74043],
+        "originalFileSha256": "f9f74eb7f8288cf5b6fa5c13701b8023b3e65a876a1c387df204fadf541633be",
+        "replacementFileSha256": "6b503179e71d1df672049b2c4bc1c1744573a88e45adda8bbf85bde8020eb6b6",
+        "sealedReceiptSha256": "4ed25c3135dc8477461faf8d2b0ba2c3bee8bca933dc8a06454d3bef2f9e22dc",
+        "installationObservationStartedAt": "2026-12-11T05:10:14.198Z",
+        "installationObservationFinishedAt": "2026-12-11T05:10:37.747Z"
+      }
+    ]
+  },
+  "isolatedInterrupt": {
+    "level": "controlled-macos-tauri-worktree",
+    "candidateCommit": "c5e27d92548efdda180c64402b65ae0e5d5afc5b",
+    "candidateSha256": "478ac15fe45f35459570d4b779c8d1ba647d64bda58d200dba5646ba96169592",
+    "processes": [73590, 73705],
+    "firstExitSignal": "SIGKILL",
+    "secondExitCode": 0,
+    "observedAt": "2026-12-11T05:07:05.861696+00:00",
+    "previousDraftWasPersisted": true,
+    "unchangedSnapshotSha256": "317e388c02b0df7b65251cf48f9c6dd653125a458af614d812134ad1230faa84",
+    "coldEditableText": true,
+    "sendEnabled": false,
+    "conversations": 0
+  },
+  "isolatedStorage": {
+    "nativeRustTestsPassed": 6,
+    "frontendAndNativeBridgeTestsPassed": 2,
+    "bridgeFaults": [
+      {
+        "fault": "full",
+        "exchanges": 9,
+        "totalFrontendWrites": 4,
+        "explicitRetries": 1,
+        "automaticRetryWrites": 0,
+        "markedSavedBeforeRetry": false,
+        "markedSavedAfterRetry": true,
+        "diskAfterFault": "previous draft",
+        "siblingPreserved": true,
+        "coldDraftMatched": true,
+        "frontendMappedError": "存储空间不足，请在资料所在磁盘腾出空间后重试。",
+        "nativeFailure": "FARFOLD_STORAGE:full:无法读取或保存本机资料",
+        "sqlitePageLimit": {
+          "pageCount": 9,
+          "pageSize": 4096,
+          "freePages": 0,
+          "maxPageCount": 9
+        }
+      },
+      {
+        "fault": "commit-then-lost-receipt",
+        "exchanges": 9,
+        "totalFrontendWrites": 4,
+        "explicitRetries": 1,
+        "automaticRetryWrites": 0,
+        "markedSavedBeforeRetry": false,
+        "markedSavedAfterRetry": true,
+        "diskAfterFault": "new committed draft",
+        "siblingPreserved": true,
+        "coldDraftMatched": true,
+        "frontendMappedError": "未发送内容尚未保存，请重试后再关闭。",
+        "lossSimulated": true
+      }
+    ],
+    "formalDatabaseFaultInjection": "not-run"
+  },
+  "newFullS1ToS8Passes": 0,
+  "localPrivateEvidenceSha256": {
+    "formal-attachment-native-readbacks.tar.gz": "2955a31d76df40e2bd64a35c4b825d31dc7db42acb8e44ef35857da9e12f092f",
+    "isolated-desktop-crash-readbacks.tar.gz": "7c9aeb67a36f45f4a350ec4b81e552049cea30fb397093a419cc349f6870a5bd",
+    "p01-storage-native-rust.json": "f89e54b3a781c5abffbee0c69dd435ae3fda0bb9e888e22eac9537dd3a9f8b85",
+    "p01-storage-production-bridge.json": "6289c89ce958ac6f1bfb2038a5e938c425af1b434bda485514b5cda3e7a6e1c3",
+    "p01-storage-production-bridge.test.ts": "3ef54a03663148572a714fc463ec4c05c894e79d26ecdc369b5acd5f612044e7"
+  }
+}
