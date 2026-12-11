@@ -45,7 +45,7 @@
 
 ### 行为规格
 
-验收时从对应场景核对可操作步骤。找回原对话、完整读回及续问见[AC-CONTINUITY-01](specs/conversation-continuity.md#ac-continuity-01)，重启后的草稿、附件和暂停待发见[AC-REQUEST-02](specs/request-control.md#ac-request-02)，目录改名、断线重连和旧请求结果未知见[AC-REQUEST-04](specs/request-control.md#ac-request-04)，新对话未发纯文本冷恢复见[AC-REQUEST-05](specs/request-control.md#ac-request-05)。各场景标明对应的原要求、实现入口和当前验证结论。
+验收时从对应场景核对可操作步骤。找回原对话、完整读回及续问见[AC-CONTINUITY-01](specs/conversation-continuity.md#ac-continuity-01)，重启后的草稿、附件和暂停待发见[AC-REQUEST-02](specs/request-control.md#ac-request-02)，目录改名、断线重连和旧请求结果未知见[AC-REQUEST-04](specs/request-control.md#ac-request-04)，新对话未发纯文本冷恢复见[AC-REQUEST-05](specs/request-control.md#ac-request-05)，已准备原服务的未发草稿和附件重核见[AC-REQUEST-06](specs/request-control.md#ac-request-06)。各场景标明对应的原要求、实现入口和当前验证结论。
 
 `docs:task` 接受原要求编号。调查上述恢复组合时可运行 `corepack pnpm docs:task ARCH-27 P03 ARCH-30` 和 `corepack pnpm docs:task ARCH-25 ARCH-28`。命令输出对应场景路径与锚点，可回到场景操作步骤和状态页证据。场景编号 `AC-*` 直接用文档链接导航。
 

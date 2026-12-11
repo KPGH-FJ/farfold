@@ -37,3 +37,13 @@ corepack pnpm test src/runtime/sessions.history-queue-recovery.test.ts src/runti
 - 正常退出期间仍有未保存内容时，应完成持久保存或保留可重试状态。保存失败、容量不足、附件重新核对、未知状态和暂存恢复的证据按 P01 原条件与 [AC-REQUEST-02](#ac-request-02)追踪；单次纯文字冷恢复只覆盖本场景观察到的结果。
 
 实现入口是[新对话编辑界面](../../src/components/EmptyState.tsx)、[输入区](../../src/components/Composer.tsx)、[草稿归属](../../src/runtime/drafts.ts)、[草稿持久化](../../src/runtime/draft_storage.ts)和[退出保存](../../src-tauri/src/draft_exit.rs)。对照[存储失败回归](../../src/runtime/draft_storage.failure.test.ts)和[新草稿切换回归](../../src/components/EmptyState.startup-intent.test.tsx)。
+
+## AC-REQUEST-06
+
+原要求编号：`P01`、`ARCH-27`。用户回到已准备的新对话时，能继续使用原工作文件夹和已选服务编辑未发草稿，并能核对附件是否仍可读。
+
+- 在正式安装版中用自有文字、工作文件夹和文件创建草稿，准备已授权的原服务。经过设置往返、保存并退出和冷开，核对原文、目录及具体服务与模型。若有「检查模型设置」，沿原选择核对后确认能继续编辑。保留未发送状态，核对对话数和相关发送记录。
+- 将自有附件暂移，或仅撤去该文件的读取权限，再按正常入口核对。界面应指出具体不可读文件。暂缓处理时保留原文和引用；恢复同一文件或权限，再明确核对后保留附件。准备、冷开、核对附件均不触发发送。
+- 在新的隔离测试库中验证忙锁、容量不足、只读和结果未知，核对上次成功保存的内容、相邻记录和按归属重试。正式安装版的实际故障按各自样本验证；涉及正式资料和真实发送时先核对适用授权。
+
+参考[附件核对](../../src/runtime/attachment_review.ts)、[正式文件读取](../../src-tauri/src/draft_attachment.rs)、[SQLite 忙锁用例](../../src/runtime/new_conversation.sqlite.test.ts)和[正式操作及存储结果](../evidence/2026-12-11-p01-formal-prepared/README.md)。
