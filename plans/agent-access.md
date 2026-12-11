@@ -2,7 +2,7 @@
 
 ## 当前接续 · macOS 第12周期
 
-**用户结果。** 从正式入口沿原程序、账号、服务和模型返回草稿，完成首答，并在适用时安全恢复原对话。原项为 ARCH-08、ARCH-09、P01、ARCH-30；Codex 另核 NEW-24。
+**用户结果。** 从正式入口沿原程序、账号、服务和模型返回草稿，完成首答，并在适用时安全恢复原对话。原项为 ARCH-08、ARCH-09、P01、ARCH-30；Codex 另核 NEW-24。已选的共用草稿可靠性验证沿 [P01 当前执行位置](active/P01.md#当前执行位置)接续。
 
 1. **先做什么。** 运行 `corepack pnpm docs:task ARCH-08 ARCH-09 P01 ARCH-30`，对照[当前状态](../docs/status.md#第-12-周期现状)、[首轮停点](../docs/evidence/2026-11-20-cycle12-s1-s2-sweep/README.md#首轮逐家停点)与[后续复验](../docs/evidence/2026-11-21-cycle12-s1-s2-restore/README.md)，接首轮表中尚缺且条件已具备的一项，固定程序、已选服务和测试位置。11 月 20 日的 21 家 S1–S2 首轮已扫完。
 2. **补验什么。** 按[官方接法](../docs/evidence/2026-11-20-cycle12-s1-s2-sweep/official-inventory.md)核实际身份、返回原稿、首答归属和结束回执，以及适用的取消、失败及恢复。跨家同服务首答、OpenCode 逐条出队、Pi 冷开续答已有窄例。记录实际层级和剩余分支。
