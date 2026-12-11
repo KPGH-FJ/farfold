@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
+import { markdownContentLines } from "./task-scenarios.mjs";
 
 export const currentAcceptanceHeadings = {
   infrastructure: "共用基础设施",
@@ -158,7 +159,7 @@ function readAxis(axis, lines, agents, fileExists) {
 }
 
 export function readCurrentAcceptance(statusText, agents, fileExists) {
-  const lines = statusText.split(/\r?\n/);
+  const lines = [...markdownContentLines(statusText)];
   const start = lines.indexOf(heading);
   assert.ok(
     start !== -1 && start === lines.lastIndexOf(heading),

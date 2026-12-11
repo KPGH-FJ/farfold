@@ -46,6 +46,16 @@ const read = (table) =>
   );
 
 describe("current product acceptance", () => {
+  it.each([
+    ["an HTML comment", "<!--", "-->"],
+    ["a fenced example", "```markdown", "```"],
+  ])("reads only visible declarations with %s", (_scope, open, close) => {
+    const visible = source();
+    const concealed = [open, visible, close].join("\n");
+    expect(() => read(concealed)).toThrow("section missing");
+    expect(read(`${concealed}\n${visible}`)).toEqual(read(visible));
+  });
+
   it("keeps observed desktop results, missing official safety and authorized deferral separate", () => {
     const input = source({
       infrastructure: [
