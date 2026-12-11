@@ -68,12 +68,8 @@ fn spawn_failure_preview_and_zip_keep_numeric_facts_and_old_v2_records() {
     let bundle = state
         .export(&preview.preview_id, &dir.path().join("out"))
         .unwrap();
-    let output = std::process::Command::new("unzip")
-        .args(["-p", &bundle, &log.name])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), log.text);
+    let archived_log = test_zip::read_entry(&mut test_zip::open(bundle), &log.name);
+    assert_eq!(archived_log, log.text.as_bytes());
     std::fs::write(&path, line(&startup(1))).unwrap();
     assert_eq!(records(&safe_logs(dir.path())), vec![startup(1)]);
 }
@@ -236,12 +232,8 @@ fn startup_tail_changes_after_preview_do_not_enter_the_reviewed_zip() {
     let bundle = state
         .export(&preview.preview_id, &dir.path().join("out"))
         .unwrap();
-    let output = std::process::Command::new("unzip")
-        .args(["-p", &bundle, &log.name])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), log.text);
+    let archived_log = test_zip::read_entry(&mut test_zip::open(bundle), &log.name);
+    assert_eq!(archived_log, log.text.as_bytes());
     let refreshed = state.preview(&store, dir.path(), "", None).unwrap();
     let refreshed_log = refreshed
         .entries
@@ -326,10 +318,6 @@ fn protocol_errors_preview_and_zip_keep_safe_classification_and_old_versions() {
     let bundle = state
         .export(&preview.preview_id, &dir.path().join("out"))
         .unwrap();
-    let output = std::process::Command::new("unzip")
-        .args(["-p", &bundle, &log.name])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), log.text);
+    let archived_log = test_zip::read_entry(&mut test_zip::open(bundle), &log.name);
+    assert_eq!(archived_log, log.text.as_bytes());
 }

@@ -540,6 +540,26 @@ pub async fn export_diagnostics(app: AppHandle, preview_id: String) -> Result<St
 mod log_tests;
 
 #[cfg(test)]
+mod test_zip {
+    use std::{fs::File, io::Read as _, path::Path};
+    use zip::ZipArchive;
+
+    pub(super) fn open(path: impl AsRef<Path>) -> ZipArchive<File> {
+        ZipArchive::new(File::open(path).expect("open exported ZIP")).expect("read exported ZIP")
+    }
+
+    pub(super) fn read_entry(archive: &mut ZipArchive<File>, name: &str) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        archive
+            .by_name(name)
+            .unwrap_or_else(|error| panic!("Cannot open ZIP entry {name} ({error})"))
+            .read_to_end(&mut bytes)
+            .unwrap_or_else(|error| panic!("Cannot read ZIP entry {name} ({error})"));
+        bytes
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -585,22 +605,16 @@ mod tests {
             ],
         )
         .expect("write zip");
-        // `unzip -p` streams an entry; verifies headers end-to-end.
-        let output = std::process::Command::new("unzip")
-            .arg("-p")
-            .arg(&path)
-            .arg("a.txt")
-            .output()
-            .expect("unzip");
-        assert!(output.status.success());
-        assert_eq!(output.stdout, b"hello world");
-        let listing = std::process::Command::new("unzip")
-            .arg("-l")
-            .arg(&path)
-            .output()
-            .expect("unzip -l");
-        let text = String::from_utf8_lossy(&listing.stdout);
-        assert!(text.contains("logs/app.log"), "{text}");
+        let mut archive = test_zip::open(path);
+        assert_eq!(
+            archive.file_names().collect::<Vec<_>>(),
+            ["a.txt", "logs/app.log"]
+        );
+        assert_eq!(test_zip::read_entry(&mut archive, "a.txt"), b"hello world");
+        assert_eq!(
+            test_zip::read_entry(&mut archive, "logs/app.log"),
+            b"[ts] [INFO] [m] line\n"
+        );
     }
 
     #[test]
@@ -633,13 +647,12 @@ mod tests {
             .unwrap();
         let path = state.export(&preview.preview_id, &dest).unwrap();
         assert_eq!(state.export(&preview.preview_id, &dest).unwrap(), path);
+        let mut archive = test_zip::open(path);
         for entry in &preview.entries {
-            let output = std::process::Command::new("unzip")
-                .args(["-p", &path, &entry.name])
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            assert_eq!(String::from_utf8(output.stdout).unwrap(), entry.text);
+            assert_eq!(
+                test_zip::read_entry(&mut archive, &entry.name),
+                entry.text.as_bytes()
+            );
         }
         let newer = state
             .preview(&store, dir.path(), "Updated issue", None)
@@ -673,12 +686,8 @@ mod tests {
         let restored = state.export(&preview.preview_id, &out).unwrap();
         assert_eq!(restored, first);
         assert_eq!(std::fs::read(&moved).unwrap(), original);
-        let note = std::process::Command::new("unzip")
-            .args(["-p", &restored, "user-note.txt"])
-            .output()
-            .unwrap();
-        assert!(note.status.success());
-        assert_eq!(note.stdout, b"Original reviewed issue");
+        let note = test_zip::read_entry(&mut test_zip::open(restored), "user-note.txt");
+        assert_eq!(note, b"Original reviewed issue");
     }
 
     #[test]
@@ -906,37 +915,23 @@ mod tests {
         let zip = std::path::Path::new(&path);
         assert!(zip.exists());
 
-        let listing = std::process::Command::new("unzip")
-            .arg("-l")
-            .arg(zip)
-            .output()
-            .expect("unzip -l");
-        let text = String::from_utf8_lossy(&listing.stdout);
+        let mut archive = test_zip::open(zip);
+        let names = archive.file_names().collect::<Vec<_>>();
         for entry in [
             "manifest.json",
             "settings.json",
             "agents.json",
             "sessions.json",
         ] {
-            assert!(text.contains(entry), "missing {entry} in {text}");
+            assert!(names.contains(&entry), "missing {entry} in {names:?}");
         }
         // Secret values are redacted before they enter the archive.
-        let settings_json = std::process::Command::new("unzip")
-            .arg("-p")
-            .arg(zip)
-            .arg("settings.json")
-            .output()
-            .expect("unzip -p");
-        let body = String::from_utf8_lossy(&settings_json.stdout);
+        let settings_json = test_zip::read_entry(&mut archive, "settings.json");
+        let body = String::from_utf8(settings_json).expect("settings are UTF-8");
         assert!(!body.contains("sk-secret"), "{body}");
         assert!(!body.contains("codex.apiKey"), "{body}");
-        let manifest = std::process::Command::new("unzip")
-            .arg("-p")
-            .arg(zip)
-            .arg("manifest.json")
-            .output()
-            .expect("unzip manifest");
-        let manifest: Value = serde_json::from_slice(&manifest.stdout).expect("manifest parses");
+        let manifest = test_zip::read_entry(&mut archive, "manifest.json");
+        let manifest: Value = serde_json::from_slice(&manifest).expect("manifest parses");
         assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
         let current = std::env::current_exe().unwrap();
         let bytes = std::fs::read(&current).unwrap();
