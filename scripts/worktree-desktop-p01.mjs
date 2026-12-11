@@ -13,6 +13,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { farfoldIdentifier } from "./worktree-desktop.mjs";
 
 const runner = fileURLToPath(new URL("worktree-desktop.mjs", import.meta.url));
 const firstText = "Farfold P01 unsent 1211";
@@ -165,7 +166,7 @@ function assertNormalExit(root, processRecord) {
 async function productCase(root) {
   const candidate = read(path.join(root, "candidate.json"));
   assert.equal(candidate.environment, "controlled-macos-tauri-worktree");
-  assert.match(candidate.identifier, /^ai\.farfold\.harness\.[a-f0-9]{12}$/);
+  assert.equal(candidate.identifier, farfoldIdentifier);
   const database = path.join(
     root,
     "home/Library/Application Support",

@@ -986,7 +986,7 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### P01
 
-2026-12-11 在 `33dd5e08f` 的隔离 macOS arm64 工作树实际运行 Tauri 窗口。无 Agent 和工作目录的新对话中，设置往返、追加未发纯文字、正常退出及冷开后完整读回通过；发送禁用、对话数保持 0。覆盖 [AC-REQUEST-05](specs/request-control.md#ac-request-05) 的普通草稿分项。已准备原服务、附件、保存失败、容量不足、未知落盘及正式安装验证的原缺口继续保留。 [真实桌面回执](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复)
+2026-12-11 在以 `33dd5e08f` 为产品源码基线的隔离 macOS arm64 工作树运行真实 Tauri 窗口，最终以统一标识 `ai.farfold.desktop` 再次通过。无 Agent 和工作目录的新对话中，设置往返、追加未发纯文字、正常退出及冷开后完整读回通过，发送禁用、对话数保持 0。覆盖 [AC-REQUEST-05](specs/request-control.md#ac-request-05) 的普通草稿分项。已准备原服务、附件、保存失败、容量不足、未知落盘及正式安装验证的原缺口继续保留。 [真实桌面回执](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复)
 
 2026-12-09 受控回归复现恢复保留草稿时，原草稿在保存等待期间已不存在，页面仍撤下当前已准备的输入和工作入口。现只在实际恢复发生后切换准备状态；原稿已切换后的保存失败重试也保留已准备界面。同一原目录、准备连接和未发送文字均保持，零发送，正式应用待复验。[草稿恢复回归](../src/components/EmptyState.startup-intent.test.tsx)
 

@@ -33,6 +33,19 @@
     "result": "passed",
     "rawReceiptSha256": "504f38398651a5d979767795fdbb6642901a564dc96cc7dcc1e8941ac885bf6b"
   },
+  "canonicalIdentityRecheck": {
+    "identifier": "ai.farfold.desktop",
+    "commit": "c5e27d92548efdda180c64402b65ae0e5d5afc5b",
+    "binarySha256": "478ac15fe45f35459570d4b779c8d1ba647d64bda58d200dba5646ba96169592",
+    "sourceSha256": "147b4fa663bf794f2e50584b8d653171a38afe5a429d0f59470fe5b59b016f69",
+    "startedAt": "2026-12-11T03:40:44.886Z",
+    "finishedAt": "2026-12-11T03:40:53.743Z",
+    "pids": [47723, 47787],
+    "exitCodes": [0, 0],
+    "result": "passed",
+    "privateSqliteAndLogsObserved": true,
+    "rawReceiptSha256": "9c41706ecc8888472a80f63877640d683aeb5e7d369853c78123b87f7da33dd1"
+  },
   "notCovered": [
     "formal install",
     "third-party requests",

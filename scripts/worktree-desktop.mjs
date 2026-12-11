@@ -22,6 +22,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const scratchPrefix = "/private/tmp/farfold-worktree.";
+export const farfoldIdentifier = "ai.farfold.desktop";
 const sourceInputs = [
   "index.html",
   "package.json",
@@ -170,14 +171,14 @@ async function build() {
   const { commit, sourceSha256 } = await identifySource(worktree);
   const root = mkdtempSync(scratchPrefix);
   const worktreeId = hash(worktree + "\n").slice(0, 12);
-  const identifier = `ai.farfold.harness.${worktreeId}`;
   const title = `Farfold (${worktreeId})`;
   const config = readJson(path.join(worktree, "src-tauri/tauri.conf.json"));
+  if (config.identifier !== farfoldIdentifier)
+    throw new Error("The candidate must use the canonical Farfold identifier.");
   const window = config.app.windows.find(({ label }) => label === "main");
   if (!window) throw new Error("The candidate lacks the normal main window.");
   window.incognito = true;
   window.title = title;
-  config.identifier = identifier;
   config.bundle.active = false;
   const configPath = path.join(root, "tauri.json");
   writeJson(configPath, config);
@@ -242,7 +243,7 @@ async function build() {
       commit,
       sourceSha256,
       binarySha256,
-      identifier,
+      identifier: config.identifier,
       title,
       version: config.version,
     });
@@ -257,6 +258,8 @@ async function start(run) {
   const binary = relativeRunFile(root, "farfold");
   const profile = relativeRunFile(root, "candidate.sb");
   const manifest = readJson(relativeRunFile(root, "candidate.json"));
+  if (manifest.identifier !== farfoldIdentifier)
+    throw new Error("The recorded candidate uses a noncanonical identifier.");
   if (
     (await hashFile(binary)) !== manifest.binarySha256 ||
     readFileSync(profile, "utf8") !== sandboxProfile(root, binary)

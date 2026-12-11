@@ -138,11 +138,9 @@ function readSample(sample) {
     "invalid task ID",
   );
   const observed = time(sample.observedAt);
-  if (sample.updatedAt !== undefined)
-    assert.ok(
-      time(sample.updatedAt) >= observed,
-      "update predates original observation",
-    );
+  const latestEvidence =
+    sample.updatedAt === undefined ? observed : time(sample.updatedAt);
+  assert.ok(latestEvidence >= observed, "update predates original observation");
   if (sample.startedAt !== undefined)
     assert.ok(time(sample.startedAt) <= observed);
   if (sample.verification !== undefined) {
@@ -188,13 +186,18 @@ function readSample(sample) {
     for (const handoff of sample.handoffs) {
       requireKeys(
         handoff,
-        ["id", "passed"],
+        ["id", "passed", "at"],
         "invalid independently graded handoff",
       );
       assert.match(handoff.id, stableId, "invalid handoff ID");
       assert.ok(!ids.has(handoff.id), "duplicate handoff");
       ids.add(handoff.id);
       assert.equal(typeof handoff.passed, "boolean");
+      if (handoff.at !== undefined)
+        assert.ok(
+          time(handoff.at) <= latestEvidence,
+          "handoff postdates evidence",
+        );
     }
   }
   if (sample.process !== undefined) {
@@ -317,11 +320,9 @@ export function aggregate(samples, github, from, through) {
         !prior || prior.passed === handoff.passed,
         "conflicting results for same handoff",
       );
-      if (!prior || time(sample.observedAt) < time(prior.at))
-        handoffs.set(handoff.id, {
-          at: sample.observedAt,
-          passed: handoff.passed,
-        });
+      const at = handoff.at ?? sample.observedAt;
+      if (!prior || time(at) < time(prior.at))
+        handoffs.set(handoff.id, { at, passed: handoff.passed });
     }
   }
   const withHuman = cohort.filter((sample) => sample.human);

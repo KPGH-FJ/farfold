@@ -44,12 +44,12 @@ node scripts/harness-evaluation.mjs \
 }
 ```
 
-保存原执行起点 `startedAt` 和本次执行或独立接手的原始采样时点 `observedAt`。Token、人工投入与流程耗时归入执行开始日，无执行起点的样本沿用原始采样日。接手结果归入原始采样日，验收耗时归入通过那天。追加七天回访时，更新可选的 `updatedAt` 和该回访的 `checkedThrough`，保留原始时间。只在获得观察时补入以下字段。
+保存原执行起点 `startedAt` 和本次执行或独立接手的原始采样时点 `observedAt`。Token、人工投入与流程耗时归入执行开始日，无执行起点的样本沿用原始采样日。接手结果归入实际观察日，验收耗时归入通过那天。追加七天回访时，更新可选的 `updatedAt` 和该回访的 `checkedThrough`，保留原始时间。只在获得观察时补入以下字段。
 
 - `verification: { at, level }` 取完成读回时间。层级用 `controlled`、`desktop`、`installed` 或 `real-agent`。失败、受阻及未知继续在原回执中记录。
 - `tokens: { input, output, cachedInput?, coverage }` 分别为实际数字。任务内所有执行均有计数时填 `complete`，只取得部分运行时填 `partial`。
 - `human: { interventions, approvals, seconds? }` 记录确实覆盖的次数，所有者审批单独计。
-- `handoffs: [{ id, passed }]` 使用匿名且全局唯一的样本 ID，由独立复核者判定。复算跨日时带上已有任务证据，同一接手 ID 归最早观察日期，同一返工任务归最早有后续复核的验收日期。
+- `handoffs: [{ id, passed, at? }]` 使用匿名且全局唯一的样本 ID，由独立复核者判定。已有接手沿用原始 `observedAt`。在同一摘要追加入场日期不同的接手时，填写该条的实际 `at`，并更新摘要的 `updatedAt`。复算跨日时带上已有任务证据，同一接手 ID 归最早观察日期，同一返工任务归最早有后续复核的验收日期。
 - `process: { effortSeconds, overheadSeconds }` 记录同范围实测投入与流程耗时。
 - `rework: { reopened, checkedThrough }` 取首次已验收后至少七天的复核。
 - `postMerge: { commit, defect, checkedThrough }` 取实际合入至少七天的复核，与 GitHub 合入提交相交后计数。

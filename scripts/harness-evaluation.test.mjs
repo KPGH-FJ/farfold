@@ -266,6 +266,46 @@ describe("Harness evaluation", () => {
     });
   });
 
+  it("dates a newly appended handoff independently of the original observation", () => {
+    const previous = { id: "cold-p01", passed: true };
+    const appended = {
+      id: "cold-p01-follow-up",
+      passed: false,
+      at: "2026-12-11T16:00:00Z",
+    };
+    const revised = {
+      ...sample,
+      observedAt: "2026-12-11T15:59:59Z",
+      updatedAt: appended.at,
+      handoffs: [previous, appended],
+    };
+    const dayTwo = "2026-12-12";
+    expect(aggregate([revised], null, from, from).handoffs).toEqual({
+      matches: 1,
+      reviewed: 1,
+    });
+    expect(aggregate([revised], null, dayTwo, dayTwo).handoffs).toEqual({
+      matches: 0,
+      reviewed: 1,
+    });
+    expect(() =>
+      aggregate(
+        [{ ...revised, handoffs: [previous, { ...appended, at: "" }] }],
+        null,
+        from,
+        from,
+      ),
+    ).toThrow("timestamp must be UTC");
+    expect(() =>
+      aggregate(
+        [{ ...revised, updatedAt: revised.observedAt }],
+        null,
+        from,
+        from,
+      ),
+    ).toThrow("handoff postdates evidence");
+  });
+
   it("rejects content in the metrics payload and conflicting copies of the same run", () => {
     expect(() =>
       aggregate(
