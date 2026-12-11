@@ -5,6 +5,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { validProductScope } from "./acceptance-current.mjs";
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 export const EVIDENCE_LEVELS = Object.freeze([
@@ -85,6 +86,12 @@ function caseClaimScope(entry) {
     !uniqueIds(entry.requirementIds)
   )
     return null;
+  if (entry.productScope !== undefined) {
+    return entry.standardIds.length === 0 &&
+      validProductScope(entry.productScope, entry.agentId)
+      ? "current-product-scope"
+      : null;
+  }
   return entry.standardIds.length === 0
     ? "requirement-only"
     : "includes-standard-claim";
@@ -365,6 +372,7 @@ function validateManifest(manifest, runId, errors) {
         "agentId",
         "standardIds",
         "requirementIds",
+        "productScope",
         "level",
         "expectedOutcome",
         "safety",
@@ -378,6 +386,7 @@ function validateManifest(manifest, runId, errors) {
       !uniqueIds(entry.standardIds, { allowEmpty: true }) ||
       !entry.standardIds.every((id) => /^S[1-8]$/.test(id)) ||
       !uniqueIds(entry.requirementIds) ||
+      caseClaimScope(entry) === null ||
       !EVIDENCE_LEVELS.includes(entry.level) ||
       !["success", "rejection"].includes(entry.expectedOutcome) ||
       !["observation", "side-effect"].includes(entry.safety) ||
@@ -800,6 +809,9 @@ export async function validateReceipt(
       agentId: expected.agentId,
       standardIds: expected.standardIds,
       requirementIds: expected.requirementIds,
+      ...(expected.productScope === undefined
+        ? {}
+        : { productScope: expected.productScope }),
       level: expected.level,
       coveredConditions: expected.coveredConditions,
       caseDefinitionSha256: caseDefinitionSha256(expected, manifest),
@@ -945,7 +957,8 @@ export function planRevalidation(manifest, changeSet = {}) {
       ].every(
         (key) =>
           Object.hasOwn(prior[0], key) && equal(prior[0][key], expected[key]),
-      )
+      ) ||
+      !equal(prior[0].productScope, expected.productScope)
     ) {
       reasons.push("prior-scope-missing-or-changed");
     }
@@ -959,6 +972,9 @@ export function planRevalidation(manifest, changeSet = {}) {
     result.cases.push({
       caseId: expected.caseId,
       claimScope: caseClaimScope(expected),
+      ...(expected.productScope === undefined
+        ? {}
+        : { productAxis: expected.productScope.axis }),
       action: reasons.length ? "revalidate" : "reuse-candidate",
       reasons: [...new Set(reasons)],
     });
@@ -994,6 +1010,9 @@ export function publicReceiptSummary(report) {
     cases: (report.cases ?? []).map((entry, caseIndex) => ({
       caseIndex,
       claimScope: caseClaimScope(entry),
+      ...(caseClaimScope(entry) === "current-product-scope"
+        ? { productAxis: entry.productScope.axis }
+        : {}),
       level: enumValue(entry.level, EVIDENCE_LEVELS),
       result: enumValue(entry.result, [
         "passed",
@@ -1212,9 +1231,10 @@ async function main() {
         {
           ...planned,
           cases: planned.cases.map(
-            ({ action, reasons, claimScope }, caseIndex) => ({
+            ({ action, reasons, claimScope, productAxis }, caseIndex) => ({
               caseIndex,
               claimScope,
+              ...(productAxis === undefined ? {} : { productAxis }),
               action,
               reasons,
             }),

@@ -2,9 +2,9 @@
 
 ## 当前保留的 21 项
 
-下表 21 个目录身份与当前[源码允许名单](../src-tauri/src/acp_client/first_release.rs)逐项一致。已有登记、历史分项和整家八项通过分别核对，验收见[当前状态](status.md)及[第 12 周期逐家参考表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)。
+下表 21 个目录身份与当前[源码允许名单](../src-tauri/src/acp_client/first_release.rs)逐项一致。目录表示纳入探索与接入范围。每条拟正式可用的接入路径按实际工作环境、所选配置和基础操作单独验。
 
-按[产品契约八项标准](../PRODUCT.md#3-当前接入完成标准)逐家验收。当前范围及顺序分别以本页名单和[活动计划](../plans/agent-access.md)为准。
+正式可用、已承诺官方条件能力及差异化验收见[现行产品契约](../PRODUCT.md#3-当前接入完成标准)和[现行验收结果](status.md#现行产品验收)。S1–S8 及 168 格原状保留在[逐家历史参考表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)。
 
 | Agent / 目录 ID                       |
 | ------------------------------------- |
@@ -29,6 +29,12 @@
 | OpenCode / `opencode`                 |
 | Pi / `pi-acp`                         |
 | Qoder / `qoder`                       |
+
+## 接入路径与专属接法
+
+- **普通 ACP。** 使用同一接入与界面机制。OpenCode 有真实逐条派发与实答证据，Pi 有同 ID 冷开及续答证据，均限原候选、服务和样本，优先纳入基础可用复验。其余目录条目的认证、模型、回复、实际停止、历史及工具分项回到对应原回执。 [实际路径及缺口](status.md#接入路径)
+- **官方条件能力。** 历史发现、正文和原会话续接分别看证据；模型、权限、媒体、分支、Skills 和 MCP 按官方声明及已承诺范围分别测。官方缺项、厂商偏差、产品缺陷和缺少验证条件各有原因；影响基本安全的缺口阻断该路径的正式可用。 [条件能力实测](status.md#已承诺官方能力)
+- **官方专属接法。** Codex 新对话使用已批准的官方 App Server 及独立 Codex 目录；现行已核范围包括同连接的原账号、实际权限及零发送冷开，受影响新发送暂停。OpenCode 和 Pi 是标准接法验证重点，Claude 官方账号来源按用户登录与现行交接条件推进。现有端点由各自接入层维护，新增专属路径另按明确用户价值、实际能力和授权决定。 [Codex 当前条件](status.md#第-12-周期待配合) · [架构边界](../PRODUCT.md#8-架构边界开发者约束)
 
 ## 历次范围决定与旧清理
 
@@ -109,10 +115,10 @@
 
 上述事实首先定位于[41 项跨候选覆盖索引](evidence/2026-10-01-agent-access-directory-batch7/coverage.md)，并以之后的 [Copilot 登录验证](evidence/2026-10-01-agent-copilot-login/installed.md)、[Autohand 准备验证](evidence/2026-10-01-agent-access-companion-program/installed.md)、[多模型项验证](evidence/2026-10-01-agent-config-categories/README.md)及[历史恢复复验](evidence/2026-10-01-agent-history-retry/installed.md)补充。不同候选的成功不合成一次完整接入通过；公开方法可见不证明实际登录成功。
 
-原 29 项的账号、Key、服务额度或本地模型条件分别记录，真实登录和秘密输入交用户本人完成；缺账号不自动缩减保留范围。方法存在、连接成功与入口打开不代表账号或请求成功。当前完成标准以 [产品契约](../PRODUCT.md#3-当前接入完成标准) 的八项要求为准，代表结果只证明实际覆盖路径；实测顺序与授权以 [活动计划](../plans/agent-access.md) 为准。
+原 29 项的账号、Key、服务额度或本地模型条件分别记录，真实登录和秘密输入交用户本人完成；缺账号不自动缩减保留范围。方法存在、连接成功与入口打开不代表账号或请求成功。历史分项各限原候选和路径；现行标准见[产品契约](../PRODUCT.md#3-当前接入完成标准)，实测顺序和授权见[活动计划](../plans/agent-access.md)。
 
 ## 实现与再审核
 
 集中名单在 [first_release.rs](../src-tauri/src/acp_client/first_release.rs)，保留当前 21 项精确目录 ID。`catalog_list` 只给出当前目录条目，目录安装和准备入口也核对当前范围；完整远端缓存不因范围变化清除。客户端仍用通用卡片处理已有登记；目录外旧登记退出日常列表，历史访问与自定义接入沿共用规则保留，不删除外部程序或用户配置。
 
-安装版 `b751575` 曾观察到探索 33 项及已有 40 项管理入口，见[原安装记录](evidence/2026-10-02-agent-onboarding-consistency/installed.md)。先前 28 项另有正式验收原件。当前 21 项按本轮正式验收记录跟踪。每家认证与实测状态分别留证。
+安装版 `b751575` 曾观察到探索 33 项及已有 40 项管理入口，见[原安装记录](evidence/2026-10-02-agent-onboarding-consistency/installed.md)。先前 28 项另有正式验收原件。当前 21 项按现行目录与已核路径跟踪，每条路径实际认证与可用性分别留证。

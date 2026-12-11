@@ -1,0 +1,127 @@
+import { describe, expect, it } from "vitest";
+import {
+  currentAcceptanceHeadings,
+  readCurrentAcceptance,
+  validProductScope,
+} from "./acceptance-current.mjs";
+
+const tableHeader = [
+  "| ID | 对象 | 结果 | 原因 | 证据 |",
+  "| --- | --- | --- | --- | --- |",
+];
+const evidence = (level) => `[${level}](evidence/infra/summary.json)`;
+const infraRows = Array.from(
+  { length: 10 },
+  (_, index) =>
+    `| AC-INFRA-${String(index + 1).padStart(2, "0")} | 场景 | 未测 | — | — |`,
+);
+function source(overrides = {}) {
+  const rows = {
+    infrastructure: infraRows,
+    paths: [
+      "| agent-a/official-cli | 测试路径 | 受阻 | 外部能力缺失，无法确认停止 | — |",
+    ],
+    official: [
+      `| agent-a/official-cli/settings | 实际已核设置 | 通过 | — | ${evidence("installed")} |`,
+    ],
+    differentiated: ["| lifemodel | 实际注入 | 后置 | 已批准后置 | — |"],
+    ...overrides,
+  };
+  return [
+    "## 现行产品验收",
+    ...Object.entries(currentAcceptanceHeadings).flatMap(([axis, title]) => [
+      `### ${title}`,
+      ...tableHeader,
+      ...rows[axis],
+      "",
+    ]),
+  ].join("\r\n");
+}
+
+const read = (table) =>
+  readCurrentAcceptance(
+    table,
+    ["agent-a"],
+    (path) => path === "docs/evidence/infra/summary.json",
+  );
+
+describe("current product acceptance", () => {
+  it("keeps observed desktop results, missing official safety and authorized deferral separate", () => {
+    const input = source({
+      infrastructure: [
+        `| AC-INFRA-01 | 启动 | 通过 | — | ${evidence("desktop")} |`,
+        `| AC-INFRA-02 | 新建 | 待补证 | 缺少验证条件，等待真实准备 | ${evidence("desktop")} |`,
+        ...infraRows.slice(2),
+      ],
+    });
+    const current = read(input);
+    expect(current.infrastructure).toMatchObject({
+      total: 10,
+      results: { 通过: 1, 待补证: 1, 未测: 8 },
+    });
+    expect(current.paths.results).toMatchObject({ 受阻: 1, 通过: 0 });
+    expect(current.official.results.通过).toBe(1);
+    expect(current.differentiated.results.后置).toBe(1);
+  });
+
+  it("rejects protocol and isolated desktop receipts as proof of an entire Agent path", () => {
+    for (const level of ["protocol", "desktop", "installed"]) {
+      expect(() =>
+        read(
+          source({
+            paths: [
+              `| agent-a/official-cli | 测试路径 | 通过 | — | ${evidence(level)} |`,
+            ],
+          }),
+        ),
+      ).toThrow("applicable level");
+    }
+    expect(
+      read(
+        source({
+          paths: [
+            `| agent-a/official-cli | 测试路径 | 通过 | — | ${evidence("real-agent")} |`,
+          ],
+        }),
+      ).paths.results.通过,
+    ).toBe(1);
+  });
+
+  it("rejects missing scenarios, foreign paths, mixed evidence claims and references outside evidence", () => {
+    expect(() => read(source({ infrastructure: infraRows.slice(1) }))).toThrow(
+      "all ten",
+    );
+    expect(() => read(source({ paths: [] }))).toThrow(
+      "explicitly identified access path",
+    );
+    expect(() =>
+      read(
+        source({
+          paths: ["| wrong-agent/official-cli | 某路径 | 未测 | — | — |"],
+        }),
+      ),
+    ).toThrow("unknown catalog Agent");
+    expect(() =>
+      read(
+        source().replace(
+          "evidence/infra/summary.json",
+          "evidence/../src/main.ts",
+        ),
+      ),
+    ).toThrow("stay under docs/evidence");
+    expect(() =>
+      read(
+        source().replace(
+          "evidence/infra/summary.json",
+          "evidence/infra/missing.json",
+        ),
+      ),
+    ).toThrow("evidence file missing");
+    expect(
+      validProductScope(
+        { axis: "official", id: "wrong-agent/official-cli/settings" },
+        "agent-a",
+      ),
+    ).toBe(false);
+  });
+});

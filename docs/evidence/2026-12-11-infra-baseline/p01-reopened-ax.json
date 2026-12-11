@@ -1,0 +1,446 @@
+[
+  {
+    "AXFocused": false,
+    "AXRole": "AXWindow",
+    "AXTitle": "Farfold (16ac25fbc7df)",
+    "depth": 0
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "depth": 1
+  },
+  {
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "depth": 2
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXScrollArea",
+    "AXSelected": false,
+    "depth": 3
+  },
+  {
+    "AXDescription": "Farfold",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXWebArea",
+    "AXSelected": false,
+    "depth": 4
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "AXSelected": false,
+    "depth": 5
+  },
+  {
+    "AXDescription": "Farfold",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXImage",
+    "AXSelected": false,
+    "AXTitle": "Farfold",
+    "depth": 6
+  },
+  {
+    "AXDescription": "收起导航",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "收起导航",
+    "depth": 6
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "新对话 草稿 ⌘ N",
+    "depth": 6
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "搜索对话 ⌘ K",
+    "depth": 6
+  },
+  {
+    "AXDescription": "所有对话",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "AXSelected": false,
+    "AXTitle": "所有对话",
+    "depth": 6
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "所有对话 0",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "收藏 0",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "探索 Agent",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "我的 Agent",
+    "depth": 6
+  },
+  {
+    "AXDescription": "管理我的 Agent",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXHelp": "管理我的 Agent",
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "管理我的 Agent",
+    "depth": 6
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "分组",
+    "depth": 6
+  },
+  {
+    "AXDescription": "新建分组",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "新建分组",
+    "depth": 6
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "设置",
+    "depth": 6
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "属于你的 Agent，在一处相遇。",
+    "depth": 6
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "AXSelected": false,
+    "depth": 5
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "AXSelected": false,
+    "depth": 6
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "AXSelected": false,
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXHeading",
+    "AXSelected": false,
+    "AXTitle": "新对话",
+    "depth": 8
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "新对话",
+    "depth": 9
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "从一个想法开始",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXHeading",
+    "AXSelected": false,
+    "AXTitle": "今天，想完成什么？",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "今天，想完成什么？",
+    "depth": 8
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "AXSelected": false,
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "先写下目标，再和合适的 Agent 一起推进。",
+    "depth": 8
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXHeading",
+    "AXSelected": false,
+    "AXTitle": "先接入一个 Agent",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "先接入一个 Agent",
+    "depth": 8
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "AXSelected": false,
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "Farfold 使用你已有的 Agent 工作，账号和设置继续沿用。",
+    "depth": 8
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "浏览全部 Agent",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "AXSelected": false,
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "选择一个 Agent",
+    "depth": 8
+  },
+  {
+    "AXDescription": "对话内容",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXTextArea",
+    "AXSelected": false,
+    "AXTitle": "对话内容",
+    "AXValue": "Farfold P01 unsent 1211 edited after return",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "AXSelected": false,
+    "depth": 8
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "Farfold P01 unsent 1211 edited after return",
+    "depth": 9
+  },
+  {
+    "AXDescription": "添加文件或图片",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXHelp": "添加文件或图片",
+    "AXRole": "AXPopUpButton",
+    "AXSelected": false,
+    "AXTitle": "添加文件或图片",
+    "depth": 7
+  },
+  {
+    "AXDescription": "选择 Agent",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXPopUpButton",
+    "AXSelected": false,
+    "AXTitle": "选择 Agent",
+    "depth": 7
+  },
+  {
+    "AXDescription": "模型与来源",
+    "AXEnabled": false,
+    "AXFocused": false,
+    "AXRole": "AXPopUpButton",
+    "AXSelected": false,
+    "AXTitle": "模型与来源",
+    "depth": 7
+  },
+  {
+    "AXDescription": "发送",
+    "AXEnabled": false,
+    "AXFocused": false,
+    "AXHelp": "发送",
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "发送",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "Enter 发送 · Shift Enter 换行",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "工作文件夹",
+    "depth": 7
+  },
+  {
+    "AXDescription": "选择工作文件夹",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "选择工作文件夹",
+    "depth": 7
+  },
+  {
+    "AXDescription": "工作树",
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXPopUpButton",
+    "AXSelected": false,
+    "AXTitle": "工作树",
+    "depth": 7
+  },
+  {
+    "AXEnabled": false,
+    "AXFocused": false,
+    "AXRole": "AXPopUpButton",
+    "AXSelected": false,
+    "AXTitle": "准备环境…",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXSelected": false,
+    "AXValue": "同一文件夹里的对话共享文件。权限另行确认。",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "AXSelected": false,
+    "AXTitle": "发现更多 Agent",
+    "depth": 7
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "depth": 1
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXHelp": "this button also has an action to zoom the window",
+    "AXRole": "AXButton",
+    "depth": 1
+  },
+  {
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "depth": 2
+  },
+  {
+    "AXFocused": false,
+    "AXRole": "AXGroup",
+    "depth": 3
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXButton",
+    "depth": 1
+  },
+  {
+    "AXEnabled": true,
+    "AXFocused": false,
+    "AXRole": "AXStaticText",
+    "AXValue": "Farfold (16ac25fbc7df)",
+    "depth": 1
+  }
+]

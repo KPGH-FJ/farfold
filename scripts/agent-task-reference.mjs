@@ -9,6 +9,8 @@ export const referenceRole =
 const taskRow = /^\|\s*(ARCH-\d+|NEW-\d+|P\d+|H\d+)\s*\|/;
 const packageIds = "ABCDEFGHIJKLMNXZ";
 const commonPrefixes = ["每个条目的完成依据 =", "每次更新条目必须记录"];
+const applicabilityPattern =
+  /^(L1 共用基础设施|L2 官方能力|L3 差异化能力|安全与数据保护|范围决定) · (保留|按官方条件|调整口径|暂缓扩展|待范围决定|已批准后置(?:／排除)?)。\S/u;
 
 export function parseTaskReference(text) {
   text = text.replace(/\r\n/g, "\n");
@@ -42,14 +44,20 @@ export function parseTaskReference(text) {
       .slice(1, -1)
       .map((cell) => cell.trim());
     if (taskRow.test(line)) {
-      assert.ok([3, 4].includes(cells.length), "unexpected task row shape");
-      const [id, title] = cells;
+      const [id, title, progress, completion, applicability] = cells;
+      assert.equal(cells.length, 5, `unexpected task row shape: ${id}`);
+      assert.match(
+        applicability,
+        applicabilityPattern,
+        `missing or invalid current applicability: ${id}`,
+      );
       assert.ok(!tasks.has(id), `duplicate task ID: ${id}`);
       tasks.set(id, {
         id,
         title,
-        progress: cells.length === 4 ? cells[2] : null,
-        completion: cells.at(-1),
+        progress,
+        completion,
+        applicability,
         package: id.startsWith("NEW-") ? null : owner,
       });
     } else if (cells.length === 3 && /^[A-NXZ]$/.test(cells[0])) {
@@ -176,7 +184,7 @@ export function renderTaskRequirements(
   const lines = [
     "# 按ID读取的要求（只读参考，无调度权）",
     "",
-    "执行顺序只见 plans/agent-access.md；当前证据见 docs/status.md。首发名单与八项标准见 PRODUCT.md；本输出不改变范围或证明完成。",
+    "执行顺序只见 plans/agent-access.md；当前证据见 docs/status.md。现行交付出口见 PRODUCT.md §3，S1–S8 保留历史口径。适用性说明当前要求，验收结论由实际证据决定。",
     "",
     "已归并条目的最新结论直接读取 docs/status.md；要求参考只保留链接。其他条目明确标作参考进度，仍需核对原件。结论和参考进度中的相对证据链接以 docs/ 为起点；现行授权段中的 docs/ 路径以仓库根为起点。",
     "",
@@ -197,7 +205,8 @@ export function renderTaskRequirements(
       );
       lines.push(`结论来源：${task.progressSource ?? taskReferencePath}`, "");
     }
-    lines.push(`专项完成条件：${task.completion}`, "");
+    if (task.applicability) lines.push(`现行适用性：${task.applicability}`, "");
+    lines.push(`原专项完成条件（保留原文）：${task.completion}`, "");
     const targets = scenarios.get(task.id);
     if (targets?.length) lines.push(`验收场景：${targets.join("、")}`, "");
     if (task.supplements?.length)

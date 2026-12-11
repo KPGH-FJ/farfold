@@ -901,7 +901,12 @@ it("compares all 21 static identities with the authoritative plan and shared set
   const release = readFileSync(idsPath, "utf8");
   const catalog = readFileSync(catalogPath, "utf8");
   const hub = readFileSync(hubPath, "utf8");
-  const matrix = plan.slice(plan.indexOf("## 当前保留的 21 项"));
+  const matrix =
+    plan
+      .split(/(?=^#{1,2}[ \t]+)/m)
+      .find((section) =>
+        /^## 当前保留的 21 项[ \t]*(?:\r?\n|$)/.test(section),
+      ) ?? "";
   const declared = [
     ...matrix.matchAll(/^\|\s*([^|/]+?)\s*\/\s*`([a-z0-9-]+)`\s*\|/gm),
   ].map((row) => ({ name: row[1].trim(), registryId: row[2] }));

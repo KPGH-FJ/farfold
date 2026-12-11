@@ -29,7 +29,9 @@ node scripts/worktree-desktop.mjs ax "$case_dir" capture settings.png
 node scripts/worktree-desktop.mjs ax "$case_dir" quit
 ```
 
-`quit` 用应用菜单的正常退出快捷键。保存完成后看退出码和旧进程结束，再用同一目录 `start` 做冷态复查。关注 `candidate.json`、`process-*.json`、`exit-*.json`、`runtime-*.log`、`home/Library/Logs/Farfold` 及场景 AX 读回。`worktree-desktop-p01.mjs` 另写 `p01-evidence.json`，包含场景、执行时间、实际动作、逐次进程、证据文件及未覆盖范围。遇到异常按当时 AX、日志和退出记录判断，观察不足时继续补证或记录阻断。归档仅保留任务相关合成样本及必要的可公开摘要，私有原件随既有 Evidence 入口交独立复核。
+`quit` 用应用菜单的正常退出快捷键。保存完成后看退出码和旧进程结束，再用同一目录 `start` 做冷态复查。关注 `candidate.json`、`process-*.json`、`exit-*.json`、`runtime-*.log`、`home/Library/Logs/Farfold` 及场景 AX 读回。`worktree-desktop-p01.mjs` 另写 `p01-evidence.json`，包含场景、实际动作、逐次进程、证据文件及未覆盖范围。遇到异常按当时 AX、日志和退出记录判断，观察不足时继续补证或记录阻断。归档仅保留任务相关合成样本及必要的可公开摘要，私有原件随既有 Evidence 入口交独立复核。
+
+同一场景可以使用各自空白私有数据库重复采样。回执包含启动到可输入、逐字输入读回、设置往返、保存退出和恢复的单调时钟读数，以及已确认 Farfold 主进程的两次 CPU/RSS 点读数。耗时包含控制脚本和 AX 轮询，主进程读数的适用范围见回执。比较时使用相同脚本、样本和负载，另外记录第三方 Agent、模型和 WebKit 服务的实际读数。 [首批五轮基线](../evidence/2026-12-11-infra-baseline/README.md)
 
 ## 隔离与验收范围
 
