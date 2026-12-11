@@ -119,6 +119,7 @@ function readSample(sample) {
       "runId",
       "taskId",
       "observedAt",
+      "updatedAt",
       "startedAt",
       "verification",
       "tokens",
@@ -137,6 +138,11 @@ function readSample(sample) {
     "invalid task ID",
   );
   const observed = time(sample.observedAt);
+  if (sample.updatedAt !== undefined)
+    assert.ok(
+      time(sample.updatedAt) >= observed,
+      "update predates original observation",
+    );
   if (sample.startedAt !== undefined)
     assert.ok(time(sample.startedAt) <= observed);
   if (sample.verification !== undefined) {
@@ -262,7 +268,7 @@ export function aggregate(samples, github, from, through) {
   }
   const inRange = (stamp) => time(stamp) >= start && time(stamp) < end;
   const cohort = [...runs.values()].filter((sample) =>
-    inRange(sample.observedAt),
+    inRange(sample.startedAt ?? sample.observedAt),
   );
   const duration = [...runs.values()]
     .filter((sample) => sample.verification && inRange(sample.verification.at))

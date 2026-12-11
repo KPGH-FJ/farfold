@@ -44,7 +44,7 @@ node scripts/harness-evaluation.mjs \
 }
 ```
 
-`observedAt` 为本次执行的最后采样时点。七天回访补记 `checkedThrough`，保留执行时间，使后续复算仍归到实际执行日期。只在获得观察时补入以下字段。
+保存原执行起点 `startedAt` 和本次执行或独立接手的原始采样时点 `observedAt`。Token、人工投入与流程耗时归入执行开始日，无执行起点的样本沿用原始采样日。接手结果归入原始采样日，验收耗时归入通过那天。追加七天回访时，更新可选的 `updatedAt` 和该回访的 `checkedThrough`，保留原始时间。只在获得观察时补入以下字段。
 
 - `verification: { at, level }` 取完成读回时间。层级用 `controlled`、`desktop`、`installed` 或 `real-agent`。失败、受阻及未知继续在原回执中记录。
 - `tokens: { input, output, cachedInput?, coverage }` 分别为实际数字。任务内所有执行均有计数时填 `complete`，只取得部分运行时填 `partial`。

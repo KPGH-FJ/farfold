@@ -198,7 +198,7 @@ describe("Harness evaluation", () => {
 
     const reviewed = [first, second].map((item, index) => ({
       ...item,
-      observedAt: "2026-12-18T17:00:00Z",
+      updatedAt: "2026-12-18T17:00:00Z",
       rework: { reopened: index === 1, checkedThrough: "2026-12-18T16:30:00Z" },
     }));
     expect(aggregate(reviewed, null, from, from).rework).toEqual({
@@ -206,6 +206,64 @@ describe("Harness evaluation", () => {
       reviewed: 1,
     });
     expect(aggregate(reviewed, null, dayTwo, dayTwo).rework).toBeNull();
+  });
+
+  it("keeps execution and handoff metrics on their original dates after a seven-day evidence update", () => {
+    const followupDay = "2026-12-18";
+    const execution = {
+      ...sample,
+      tokens: { input: 300, output: 15, coverage: "complete" },
+      human: { interventions: 1, approvals: 0, seconds: 12 },
+      handoffs: [{ id: "cold-p01", passed: true }],
+      process: { effortSeconds: 100, overheadSeconds: 15 },
+    };
+    const handoff = {
+      runId: "NEW-24-COLD-INTAKE",
+      taskId: "NEW-24",
+      observedAt: sample.observedAt,
+      handoffs: [{ id: "cold-new-24", passed: true }],
+    };
+    const original = aggregate([execution, handoff], null, from, from);
+    const updatedAt = "2026-12-18T05:05:00Z";
+    const followup = [
+      {
+        ...execution,
+        updatedAt,
+        rework: { reopened: true, checkedThrough: updatedAt },
+      },
+      { ...handoff, updatedAt },
+    ];
+    expect(aggregate(followup, null, from, from)).toEqual({
+      ...original,
+      rework: { matches: 1, reviewed: 1 },
+    });
+    expect(aggregate(followup, null, followupDay, followupDay)).toEqual(
+      aggregate([], null, followupDay, followupDay),
+    );
+  });
+
+  it("attributes task effort to execution start and an independent handoff to its recorded event", () => {
+    const dayTwo = "2026-12-12";
+    const overnight = {
+      ...sample,
+      startedAt: "2026-12-11T15:55:00Z",
+      observedAt: "2026-12-11T16:10:00Z",
+      verification: { ...sample.verification, at: "2026-12-11T16:05:00Z" },
+      tokens: { input: 300, output: 15, coverage: "complete" },
+      handoffs: [{ id: "cold-p01", passed: true }],
+    };
+    expect(aggregate([overnight], null, from, from)).toMatchObject({
+      measuredTaskRuns: 1,
+      tokens: [{ input: 300, output: 15 }],
+      duration: [],
+      handoffs: null,
+    });
+    expect(aggregate([overnight], null, dayTwo, dayTwo)).toMatchObject({
+      measuredTaskRuns: 0,
+      tokens: [],
+      duration: [{ seconds: 600 }],
+      handoffs: { matches: 1, reviewed: 1 },
+    });
   });
 
   it("rejects content in the metrics payload and conflicting copies of the same run", () => {
