@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { posix, resolve } from "node:path";
-import { markdownContentLines } from "./task-scenarios.mjs";
+import { taskStatusPath } from "./agent-task-reference.mjs";
+import { markdownContentLines, markdownSection } from "./task-scenarios.mjs";
 
 const executionPlanDir = "plans/active";
 const executionPositionHeading = "## 当前执行位置";
@@ -116,18 +117,6 @@ const routes = {
   },
 };
 
-function sectionBody(lines, heading) {
-  const matches = lines.flatMap((line, index) =>
-    line.trimEnd() === heading ? [index] : [],
-  );
-  assert.equal(matches.length, 1, `expected one section: ${heading}`);
-  const first = matches[0] + 1;
-  const after = lines.findIndex(
-    (line, index) => index >= first && /^#{1,2}[ \t]/.test(line),
-  );
-  return lines.slice(first, after === -1 ? lines.length : after);
-}
-
 export function readExecutionPlans(root, knownTasks) {
   const dir = resolve(root, executionPlanDir);
   if (!existsSync(dir)) return [];
@@ -144,7 +133,19 @@ export function readExecutionPlans(root, knownTasks) {
     const markers = lines.filter((line) =>
       /^\s*<!--\s*execution-plan\b/.test(line),
     );
-    if (!markers.length) continue;
+    if (!markers.length) {
+      const isTaskFile = /^(?:ARCH-\d+|NEW-\d+|P\d+|H\d+)\.md$/i.test(
+        entry.name,
+      );
+      const hasPosition = lines.some((line) =>
+        /^#{1,6}[ \t]+当前执行位置(?:[ \t]+#+)?[ \t]*$/.test(line),
+      );
+      assert.ok(
+        !isTaskFile && !hasPosition,
+        `missing execution-plan declaration in ${path}`,
+      );
+      continue;
+    }
     assert.equal(
       markers.length,
       1,
@@ -170,46 +171,65 @@ export function readExecutionPlans(root, knownTasks) {
       );
       recordedIds.set(id, path);
     }
-    const position = sectionBody(lines, executionPositionHeading)
+    const position = markdownSection(lines, executionPositionHeading, path)
       .join("\n")
       .trim();
-    assert.ok(position, `missing execution position in ${path}`);
+    assert.ok(
+      position.replace(/<!--[\s\S]*?-->/g, "").trim(),
+      `missing execution position in ${path}`,
+    );
     plans.push({ path, ids, position });
   }
   return plans;
 }
 
-function new24Authorization(statusText) {
+export function new24Authorization(statusText) {
   const lines = [...markdownContentLines(statusText)];
-  const dependencies = sectionBody(lines, "## 第 12 周期待配合");
-  const codex = dependencies.filter((line) => line.startsWith("- **Codex**。"));
+  const dependencies = markdownSection(
+    lines,
+    "## 第 12 周期待配合",
+    taskStatusPath,
+  );
+  const codex = dependencies
+    .map((line) => line.trim())
+    .filter((line) => /^[-*+]\s+\*\*Codex\*\*/.test(line));
   assert.equal(
     codex.length,
     1,
-    "missing or duplicate current Codex dependency",
+    `missing or duplicate current Codex dependency in ${taskStatusPath}`,
   );
-  const coverage = sectionBody(lines, "## 能力与验证范围");
-  const permission = coverage.filter((line) =>
-    /^\|\s*NEW-24 \/ P08权限\s*\|/.test(line),
+  const codexBody = /^[-*+]\s+\*\*Codex\*\*。\s*(.+)$/.exec(codex[0])?.[1];
+  assert.ok(
+    codexBody?.split(/\[[^\]]*\]\(/, 1)[0].trim() &&
+      /\]\(#arch-08\)/.test(codexBody),
+    `invalid current Codex dependency in ${taskStatusPath}`,
   );
+  const coverage = markdownSection(lines, "## 能力与验证范围", taskStatusPath);
+  const permission = coverage
+    .map((line) => line.trim())
+    .filter((line) => /^\|\s*NEW-24\s*\/\s*P08权限/.test(line));
   assert.equal(
     permission.length,
     1,
-    "missing or duplicate NEW-24 requirement coverage",
+    `missing or duplicate NEW-24 requirement coverage in ${taskStatusPath}`,
   );
-  const cells = permission[0]
-    .split("|")
-    .slice(2, -1)
-    .map((cell) => cell.trim());
-  assert.equal(cells.length, 2, "invalid NEW-24 requirement coverage");
+  const cells = permission[0].split("|").map((cell) => cell.trim());
+  assert.ok(
+    cells.length === 5 &&
+      /^NEW-24\s*\/\s*P08权限$/.test(cells[1]) &&
+      cells[2] &&
+      cells[3] &&
+      !cells[4],
+    `invalid NEW-24 requirement coverage in ${taskStatusPath}`,
+  );
   const qualifyLinks = (line) =>
     line.replace(/\]\((#[^)]+|evidence\/[^)]+)\)/g, (_, link) =>
       link.startsWith("#") ? `](docs/status.md${link})` : `](docs/${link})`,
     );
   return [
     "现行授权与阻断（docs/status.md#能力与验证范围、docs/status.md#第-12-周期待配合）：",
-    `- 已有分项：${qualifyLinks(cells[0])}`,
-    `- 尚缺条件：${qualifyLinks(cells[1])}`,
+    `- 已有分项：${qualifyLinks(cells[2])}`,
+    `- 尚缺条件：${qualifyLinks(cells[3])}`,
     ...codex.map(qualifyLinks),
     "- 生效约束：AGENTS.md#当前有效的授权与限制。",
   ];

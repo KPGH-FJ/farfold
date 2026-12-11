@@ -46,7 +46,28 @@ describe("task intake from the repository", () => {
   it("discovers the documented P01 scenario and verification entry points", () => {
     const output = readTaskRequirements(["P01"]);
     expect(output).toContain("docs/specs/request-control.md#ac-request-05");
+    expect(output).toContain("docs/specs/request-control.md#ac-request-06");
+    expect(output).toContain("plans/active/P01.md#当前执行位置");
     expect(output).toContain("src/runtime/drafts.ts");
     expect(output).toContain("src/runtime/drafts.test.ts");
+  });
+
+  it("keeps navigation available without a dedicated source route", () => {
+    const output = readTaskRequirements(["ARCH-30"]);
+    expect(output).toContain(
+      "docs/specs/conversation-continuity.md#ac-continuity-01",
+    );
+    expect(output).toContain("docs/architecture.md#源码入口与职责");
+    expect(output).toContain(
+      "corepack pnpm acceptance:index --requirement <ID>",
+    );
+  });
+
+  it.each([
+    [["P999"], "未知任务ID"],
+    [["NEW-24"], "--package"],
+    [["AC-REQUEST-06"], "验收场景编号"],
+  ])("explains how to correct an invalid query %s", (args, error) => {
+    expect(() => readTaskRequirements(args)).toThrow(error);
   });
 });

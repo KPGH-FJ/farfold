@@ -17,73 +17,50 @@ Farfold 开发使用本 Git 仓库。需要隔离现有工作、并行实施或�
 
 ## 当前有效的授权与限制
 
-- 首发为[当前 21 家](docs/agent-first-release.md#当前保留的-21-项)，各按原八项。151 条原编号、原题、完成条件及 X/Z 边界保持。第 12 周期先完成 macOS 能力，Windows 第 9 周期后续接。签名、公证、公开分发与更新渠道待用户认可能力后开展。旧整组六条旅程门槛已撤销。
-- 可沿明确选定的 Agent、账号、服务、模型和推理做条件具备的有界实测。用户自行处理登录、秘密和新账号。不得静默换来源、模型或使用未授权的付费服务。Gemini CLI、Antigravity 实际授权及旁白实听暂缓，余项继续。NEW-24 受影响发送的具体边界以[当前结论](docs/status.md#arch-08)为准，历史单次许可不会续期。
-- CodeBuddy 的独立测试草稿获准使用 Hy4 / On，MiniMax 获准沿已有小米 MiMo 做新对话及同配置续答，Mistral Vibe 沿已选服务和模型继续有界验收，OpenCode 获准使用已配置的小米 MiMo v2.6 Flash。原会话来源及原配置按实际分项保护。
-- fast-agent 的已核官方工具终端按 [PRODUCT.md §11](PRODUCT.md#11-共享网页与真实文件交付2026-10-03-新授权) 逐命令审批，显示实际程序、参数和目录。获准使用同安装官方 export 为指定原对话补充只读历史，原记录保持。Codex 新对话获准经官方 App Server 使用独立 Codex 目录，同账号、同工作区，原目录保持。实际发送按现行授权核对。
-- 更新唯一正式应用前核实无活动工作、正常保存退出和数据保留。清理只按有效授权、具体清单及精确归属执行。旧批清理登记和证据不能用作新的删除批准。保护源码、现有工作、数据、外部 Agent 配置、凭据和证据。
-- 界面可借鉴已批准的通用工作台交互，继续使用 Farfold 的共用实现。公开网页读取确认、许可撤回、账号与数据边界按产品契约执行。
+### 范围、暂缓与撤销
+
+- 首发为[当前 21 家](docs/agent-first-release.md#当前保留的-21-项)，各按[原八项](PRODUCT.md#3-当前接入完成标准)。保留全部 151 条原编号、原题、完成条件、工作包共同条件及 X/Z 边界。按[活动计划](plans/agent-access.md)先完成第 12 周期 macOS 能力，随后续接 Windows 第 9 周期。签名、公证、公开分发与更新渠道待用户认可能力。
+- Gemini CLI 与 Antigravity 的实际登录、授权，以及旁白实听与准确播报暂缓，原要求保留。两家恢复实测时由用户本人完成官方登录。Claude 订阅与 Console 真实登录及托管 Messages 的交接按[现行分项](docs/status.md#第-12-周期待配合)核条件。独立工作继续。
+- 原整组六条旅程门槛已撤销，已有产品能力和数据保留。当前不要求另一台电脑安装验证。
+
+### 真实 Agent 与指定例外
+
+- 2026-10-09 的持续开发授权允许沿明确选定的 Agent、账号、服务、模型与推理做条件具备的有界实测。真实登录、新账号、密钥及二次验证由用户本人处理。不得静默换账号、服务、模型或推理，不得使用未经授权的付费服务。没有席位、额度、样本或系统条件时只停对应分支。
+- CodeBuddy 的独立测试草稿获准使用 Hy4 / On；MiniMax 可沿已有小米 MiMo 新建及以同配置续答；Mistral Vibe 可沿已选服务和模型继续有界验收；OpenCode 可用已配置的小米 MiMo v2.6 Flash。各项保持原对话的服务和已确认设置。未完成或结果未知的原工作保持保护。
+- fast-agent 的已核官方 ACP 工具终端按[产品契约 §11](PRODUCT.md#11-共享网页与真实文件交付2026-10-03-新授权)逐命令审批，显示实际程序、逐项参数和工作目录。使用现有原对话作样本时先核原 Agent、位置和服务。获准使用同一已选安装的官方 `fast-agent export` 为指定原对话补充只读历史，仅处理本次临时文件，保留原记录；命令及边界见[历史决定](#用户决定原文与历史适用范围)。两项许可限各自路径，其他终端或历史接法另核授权。
+- 按[产品契约 §8](PRODUCT.md#8-架构边界开发者约束)，**官方接法**批准的是 Codex 新对话使用官方 App Server 和独立 Codex 目录。沿同一账号、同一工作区，保留原 Codex 目录、历史及系统 HOME。
+- **零发送权限检查**可核对已有正式准备页的官方只读回执，以及正常新建和按原 ID 冷开时同一官方连接返回的文件范围、工具网络与审批。读回按实际连接区分，并核原账号、服务、模型与推理。证据入口用 `corepack pnpm docs:task NEW-24 --package B,C,K` 和[当前权限及回执](docs/status.md#第-12-周期待配合)。
+- **实际发送**须有当前授权，并核同一官方连接的真实权限及恢复条件。Codex NEW-24 受影响的新真实发送仍暂停，历史三次单项许可均已使用。失败尝试的厂商接纳及用量未知，既不补发也不把未知当作许可可用。 [ARCH-08 原件](docs/status.md#arch-08) · [NEW-24 / P08 现行限制](docs/status.md#能力与验证范围)
+- 公开网页的读取确认、许可撤回、账号和数据边界见[产品契约 §11](PRODUCT.md#11-共享网页与真实文件交付2026-10-03-新授权)。用户选定的敏感操作范围保持。
+
+### 应用、数据与候选
+
+- 研发阶段只保留 `/Applications/Farfold.app`，开发与打包统一标识 `ai.farfold.desktop`。不建 Dev/Test/QA 应用或应用备份。更新前核实无活动工作、正常保存退出和数据保留；更新后只移除明确归属的重复 `.app` 产物，保留源码和验收证据。可准确归属、无活动工作的自有测试进程可逐条正常退出；用户工作、未知外部结果和持久记录保持保护。
+- 隔离桌面验证沿[工作树桌面手册](docs/maintenance/worktree-desktop.md#隔离与验收范围)。为 Farfold 候选限定本轮私有应用数据目录、合成样本、进程和窗口，核对候选二进制摘要。该入口禁止启动外部 Agent。普通 `tauri dev` 可能使用正式应用的数据位置。隔离桌面验证须使用上面的工作树入口。正式应用的程序摘要和安装身份按[正式应用回执](docs/development-delivery.md#正式应用回执)核对；外部 Agent 程序、HOME 和配置的规则另见下节。
+- 清理按当前授权、精确清单及实际归属执行，禁止按前缀扫删。旧清理清单和证据不续期。保护现有源码与未提交工作、Git、正式应用、备份、用户数据、用户自管的 Agent 程序与配置、凭据和证据。`src-tauri/target/` 混有历史数据备份，不能整体清空。禁止伪造回执、手写生产数据或强制结束用户工作。
 
 ## Product Boundary
 
-- Farfold is an independent product: one desktop UI for multiple external Agents. It is not an
-  editor, not an Agent itself, and must not embed any Agent's own UI. Mature visual and interaction patterns may inform Farfold's own common UI.
-- Each Agent owns its Agent loop, auth, provider/model integration, tools, permissions, history,
-  compaction, steering, abort, resume, skills, and native config. Never implement a second Agent
-  loop in Farfold; never fork or patch an upstream Agent or adapter.
-- Farfold connects through official surfaces only: ACP (preferred), official SDK/CLI. It launches
-  the process, sends requests, renders events, and persists only Farfold-owned metadata.
-- A Session keeps one Agent, one native session, and its service source. Model and reasoning
-  choices may change between completed requests when the Agent actually exposes them. Busy or
-  uncertain work blocks changes; only confirmed and saved configuration becomes the next
-  request and restore baseline. Historical messages are retained.
-- LifeModel belongs to the user and Farfold, not to any Agent. Content may enter canonical
-  LifeModel only through source evidence, an atomic Proposal, and explicit user approval.
+[PRODUCT.md](PRODUCT.md) 是唯一产品契约。共用桌面、会话归属、模型与推理切换、Agent 自管能力及 LifeModel 审批边界见[§8](PRODUCT.md#8-架构边界开发者约束)。计划或实现有偏差，按契约修正；若怀疑契约需改，记录受影响的条文和证据，交用户决定。
 
 ## 通用接入纪律（对全部 Agent 生效，违反即打回）
 
-1. Agent = `{id, command, args, env}`。普通 ACP 接入以 `initialize` 握手核兼容性。PRODUCT.md 明定的官方接法按同一官方连接核能力与身份。**不得**校验二进制
-   SHA、不得 pin 版本（registry 条目自带的下载归档 sha256 除外）、不得 `env_clear`、
-   不得为 Agent 创建私有 HOME 或替它写配置文件。
-2. 一套 UI：Thread/Composer/审批/Settings 只有一份实现；Agent 差异只能由
-   `agentCapabilities`、`configOptions`、`authMethods` 及接入层验证过的官方服务配置能力驱动显隐。**禁止**新建 Agent 专属
-   Panel 或按 Agent 写死 UI 分支。Agent 专属协议、进程和能力解释留在 `acp_client`。PRODUCT.md §8 批准的 Codex App Server 例外中，[接入层](src-tauri/src/acp_client/codex_daily/mod.rs)负责官方连接，[元数据模块](src-tauri/src/meta_store/codex_app_server.rs)只保存原索引对应的来源、已确认设置与窄范围发送保护。Codex 官方目录、账号凭据、历史和系统 HOME 各归其主。新增专属存储或其他官方接法前须核对契约与明确授权。
-3. UI 用词以 `PRODUCT.md` §5 术语表为准；**禁用词**（Runtime、Host、ACP、原生、绑定、代次、
-   投影、占用、Working Copy、Session、Turn、构建、引用、对账、沉降、上游、sidecar、adapter）
-   不得出现在任何用户可见字符串。提交前
-   检查 `src/runtime/strings.ts`、组件文案及直接展示的后端错误；内部标识符与注释不是 UI 文案。
-   `corepack pnpm test` 包含集中字符串检查，但不能替代安装版错误路径检查。
-4. 认证走协议 `authMethods`：`agent` 型调 `authenticate`，`terminal` 型用内嵌 PTY。
-   Farfold 托管凭据存 Keychain，永不入库/日志；通过用户选定服务的官方环境或认证/配置接口交付。禁止将秘密放入会被外部启动诊断记录的配置对象。保存 API 不自动分发凭据，选择服务才授权本次使用；不得替 Agent 写用户配置文件。
-5. Farfold 存储仅限 meta_store：会话索引（agent_id、cwd、native_session_id、标题、置顶、
-   归档）、settings、LifeModel 数据。**禁止**重建 Turn/事件账本、会话绑定一致性表、
-   locator/generation 体系。
-6. 旧代码（阶段 1–5 的三个 adapter、runtime_registry、codex_installation、managed_provider、
-   interaction_registry、三个 Panel 及其 runtime/* 模块）一律**彻底删除**，不留兼容层、
-   fail-closed 占位或注释墓碑；删代码时一并删其专属测试。历史删除总账见 docs/archive/plans/2026-10-06-before-product-development.md。
-7. 不新增 `env`/`VITE_*` 开关，不新增 QA/shadow 环境变量；测试钩子在测试文件内完成。
-8. 单片文件 ≤1.5k 行；超出即拆模块。新增依赖须存在 ≥7 天，禁止 floating `latest`/`>=`。
-9. 当前出口 = PRODUCT.md §3 的首批八项高标准；不漏、不多、不空、布局与行为一致是共用呈现要求，不是完整接入证明。先核官方配置与共用机制，补强后对齐当前首发名单并自行复核UI/UX；真实逐家测试按当前授权和具体可用条件执行。代表与模拟结果仅证明实际覆盖路径，不冒称认证或全项通过。完成记录简记变更、提交、证据、未解决项和下一步。
-10. 计划与契约冲突时以 `PRODUCT.md` 为准；实现发现契约错误时先报告用户，不擅自改契约。
+1. 普通 ACP 用官方 Rust `agent-client-protocol`，通过 `initialize` 核兼容性。只执行 registry 条目或用户显式配置的命令，禁止从项目目录发现启动配置。外部 Agent 不校验程序二进制 SHA、不锁版本（registry 条目自带的下载归档 sha256 除外）、不 `env_clear`、不改 HOME、不代写 Agent 配置。
+2. Thread、Composer、审批与 Settings 共用一套实现；界面只由 `agentCapabilities`、`configOptions`、`authMethods` 及接入层已核的官方服务能力驱动，禁止 Agent 专属面板和写死分支。Agent 专属协议、进程和能力解释归 `acp_client`。已批准的 Codex 例外由[接入层](src-tauri/src/acp_client/codex_daily/mod.rs)处理官方连接；[元数据模块](src-tauri/src/meta_store/codex_app_server.rs)限原索引的来源、已确认设置和窄范围发送保护。为其他接法扩权或新增专属存储前，核对契约和明确授权。
+3. 按[产品契约 §5](PRODUCT.md#5-术语表ui-用词--工程词)的完整术语表及 UI 禁用词查 `src/runtime/strings.ts`、组件文案和直接展示的后端错误。集中字符串测试随 `corepack pnpm test` 执行，适用的安装版错误路径另验。
+4. 按 `authMethods` 认证，`agent` 型调用 `authenticate`，`terminal` 型使用内嵌 PTY。Farfold 托管密钥只存 Keychain，选择服务时经用户选定的官方环境或认证、配置接口交付。保存 API 不自动分发。禁止秘密进入数据库、启动诊断配置、日志或提交。
+5. 自有对话索引（`agent_id`、`cwd`、`native_session_id`、标题、置顶、归档）、设置和 LifeModel 数据归 `meta_store`。安装缓存和专用页面数据按契约范围处理。禁止重建请求或事件账本、会话绑定一致性表和 locator/generation 体系。原始协议事件及未知 envelope 原样进入事件总线，UI 只作归一化呈现。
+6. 阶段 1–5 的旧三个 adapter、`runtime_registry`、`codex_installation`、`managed_provider`、`interaction_registry`、三个专属 Panel 及其 `runtime/*` 模块和专属测试不得恢复。禁止兼容层、占位及注释墓碑。[历史删除总账](docs/archive/plans/2026-10-06-before-product-development.md)
+7. 不新增 `env`、`VITE_*` 或 QA/shadow 开关。测试钩子在测试文件内完成。单片文件最多 1,500 行，超出拆模块。新增依赖须存在至少 7 天，禁止 floating `latest` 或 `>=`。
 
 ## Development Rules
 
-- 沿唯一活动计划推进 macOS arm64 共用能力和 Windows 修复，平台顺序以计划当前接续为准；每次具体展开一组依赖闭合的用户结果，写明原条件、必要输入和剩余部分，不另建任务卡、审批或第二队列。旧阶段编号不作为续接指令。
-- 在已授权范围内连续调查、实现、验证和修复；小提交、单项通过和进度简报是检查点，不自动停止。缺条件仅阻塞对应项，输入未变不重复探测；到较大阶段集中审阅。
-- 小增量执行受影响检查，高风险官方接口、平台与性能假设及已知失败组合前移核验；功能批稳定后集中完整工程检查、独立复核和相应平台验证。确需更新且条件具备时更新唯一正式应用并实测该批；纯文档、测试及Windows专属变化不机械触发Mac重装，失败或相关变化仍按影响补测。
-- 逐家证据与资源观察随受影响能力补入，当前首发名单各八项仍逐项留证；不因每次改动机械横扫全名单或重跑无关长期负载。原条件和必要验证不减。
-- 主代理统一整合，独立调查、不同模块和复核按明确边界委派；避免共享文件冲突、重复调查与构建争用。完整检查前核齐输入，复用已核工具和仍适用证据；耗时与返工从已有回执汇总，不先宣称节省比例。
-- 保留 Agent 原生事件与未知 envelope：协议事件原样进事件总线，UI 只做归一化投影。
-- 使用官方 `agent-client-protocol` Rust crate；仅执行 registry 条目或用户显式配置的命令；
-  不从项目目录读取 Agent 启动配置。
-- GitHub 开发用 `flynvn`，推送和建 PR 前核对实际认证身份。规则变更由 `KPGH-FJ` 按用户授权执行。按[研发交付](docs/development-delivery.md#独立复核和合入)核对当前工程、独立审查和适用实机证据，由 `KPGH-FJ` 最终批准。满足生效门槛后按 GitHub 原生方式合入。
-- `plans/agent-access.md` 是唯一全局活动计划。`plans/active/` 中的任务级执行计划仅接续已选定任务的步骤、决定和证据。任务进展前移时更新原计划的执行位置，结束后按文档规则退出活动入口。
-- 研发阶段本机只保留 `/Applications/Farfold.app`，开发与打包统一标识 `ai.farfold.desktop`；不另建 Dev/Test/QA 应用或应用备份，更新直接替换这一份。安装验证后移除重复 `.app` 产物；源码与验收证据保留。
-- 文档对齐不等于功能修复或安装验收；契约与实现冲突写入 `docs/status.md`，不改低产品要求。
-- 新证据改变结论时，已归并条目只更新状态页中的唯一结论并核对所有受影响任务链接；未归并条目仍同批更新状态页及参考进度，写清最新结论、证据和剩余缺口；已修问题从当前待修项移出，原失败保留在原始证据中。执行顺序变化时再改唯一计划。提交前实际运行本批 `docs:task` 并对照状态页；`docs:check` 只做结构与原条件核对。
-- 目录规则见 `docs/README.md`。旧证据归档；清理只操作明确属于本项目的具体路径，禁止按名称前缀扫删。
-- `src-tauri/target/` 混有历史数据备份，不能整体清空；不要删除正式应用、Agent 配置或用户历史。
-- Never log or commit provider credentials or API keys.
+- 用[唯一活动计划](plans/agent-access.md)选一组依赖闭合的用户结果，写明原条件、需要的输入和缺口。复杂工作按[现有任务计划](docs/maintenance/spec-and-execution.md#任务级执行计划结构)接续，结束后退出活动入口。简单缺陷可用已有场景与 PR 记录。未知问题先列假设、判别证据和停止条件；单一疑点约 45 分钟没有新证据时单独记录，继续独立工作。
+- 小增量做受影响检查，高风险官方接口、平台和性能假设及已知失败组合前移核验。稳定功能批集中完整工程检查、独立复核和适用平台验证。确需更新且条件具备时更新唯一正式应用，纯文档、测试及 Windows 专属改动按实际影响核对 macOS 验证。输入未变且原件可核时复用证据，变化、失败或疑点按影响补验。[交付检查](docs/development-delivery.md#工程检查)
+- 先核官方配置与共用机制，再按[八项标准](PRODUCT.md#3-当前接入完成标准)和[当前名单](docs/agent-first-release.md#当前保留的-21-项)补缺并自行复核 UI/UX。逐家证据和资源观察随受影响能力补入。受控、代表样本和共用呈现各按其覆盖范围留证。避免重扫已证实的独立组合或无关长期负载。
+- 由主代理统一整合，按明确边界并行调查、实现和复核；避免文件冲突、重复调查和构建争用。耗时与返工从回执计算。小提交、单项验证和进度简报是检查点，依现行授权继续完成可验收的批次。
+- GitHub 开发使用 `flynvn`。推送与开 PR 前核对真实认证和推送身份。规则变更由 `KPGH-FJ` 按用户授权执行。核对当前候选的工程、独立审查与适用实机证据后交 `KPGH-FJ` 最终批准，满足生效门槛后依 GitHub 原生方式合入并读回主线。[独立复核和合入](docs/development-delivery.md#独立复核和合入)
+- [目录规则](docs/README.md)区分当前状态、原要求参考、计划及历史证据。已归并条目只更新对应 `task-current` 及受影响链接；未归并条目同批同步状态页和参考进度。写明候选、实际证据、剩余问题和下一动作；已解决项从当前待修中移出，原失败保留在原始证据中，旧证据按规则归档。实现与契约冲突记入状态页。提交前运行相关 `docs:task` 并对照状态与原件，`docs:check` 核结构与原条件。
 
 ## Checks
 
@@ -99,7 +76,11 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 
 ## 用户决定原文与历史适用范围
 
-以下日期段保留决定原文及当时的执行条件。当前顺序看[活动计划](plans/agent-access.md)，已有实测与具体限制看[状态页](docs/status.md)。仅沿仍生效的范围执行，已替代的家数、阶段顺序、一次性清理、发送和分支授权只用于追溯。
+以下日期段保留记录原文及当时的执行条件。[现行授权](#当前有效的授权与限制)列出可继续执行的边界，[活动计划](plans/agent-access.md)负责先后，[状态页](docs/status.md#当前结论)记录实际结果。
+
+- 2026-10-09 的持续开发和条件具备的有界实测仍适用，逐家例外沿明示的原对象与原配置。先前全面等待真实测试的要求已被替代。
+- 历史首发家数、旧周期“当前”、早先模型选择和一次性里程碑分支批准只用于追溯。移出目录决定的数据保留要求继续生效。
+- 旧批清理授权只适用当时清单与数据范围，历史单次发送只适用原尝试。原整组六条旅程门槛已撤销；暂缓项按现行授权判断恢复条件。
 
 2026-11-17 用户允许 CodeBuddy 在独立测试草稿用 `Hy4 / On`，并确认旧 MiniMax M2.7 无额度，使用已有小米 MiMo 做新对话及同配置续答。用户授权继续 Mistral Vibe 实际验收，沿用已选服务和模型，覆盖旧的两次请求次数限制。Claude 托管 Messages 的认证交接限制继续记录。
 

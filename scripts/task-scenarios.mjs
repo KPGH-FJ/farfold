@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
+import { relative, resolve, sep } from "node:path";
 
-export const taskSpecPaths = [
-  "docs/specs/conversation-continuity.md",
-  "docs/specs/request-control.md",
-];
+const taskSpecDir = "docs/specs";
 
 export function* markdownContentLines(text) {
   let fence;
@@ -27,10 +24,37 @@ export function* markdownContentLines(text) {
   }
 }
 
+export function markdownSection(lines, heading, path) {
+  const matches = lines.flatMap((line, index) =>
+    line.trimEnd() === heading ? [index] : [],
+  );
+  assert.equal(matches.length, 1, `expected one section ${heading} in ${path}`);
+  const first = matches[0] + 1;
+  const depth = heading.indexOf(" ");
+  const after = lines.findIndex((line, index) => {
+    if (index < first) return false;
+    const nextHeading = /^(#{1,6})[ \t]/.exec(line);
+    return nextHeading && nextHeading[1].length <= depth;
+  });
+  return lines.slice(first, after === -1 ? lines.length : after);
+}
+
 export function readTaskScenarios(root, tasks) {
+  const paths = readdirSync(resolve(root, taskSpecDir), {
+    recursive: true,
+    withFileTypes: true,
+  })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+    .map((entry) =>
+      relative(root, resolve(entry.parentPath, entry.name))
+        .split(sep)
+        .join("/"),
+    )
+    .sort();
+  assert.ok(paths.length, `no specification Markdown files in ${taskSpecDir}`);
   const byTask = new Map();
-  const seen = new Set();
-  for (const path of taskSpecPaths) {
+  const seen = new Map();
+  for (const path of paths) {
     const text = readFileSync(resolve(root, path), "utf8");
     const sections = [...markdownContentLines(text)]
       .join("\n")
@@ -45,15 +69,18 @@ export function readTaskScenarios(root, tasks) {
         /^AC-[A-Z]+-\d+$/,
         `invalid scenario heading in ${path}`,
       );
-      assert.ok(!seen.has(id), `duplicate acceptance scenario: ${id}`);
-      seen.add(id);
+      assert.ok(
+        !seen.has(id),
+        `duplicate acceptance scenario ${id}: ${seen.get(id)}, ${path}`,
+      );
+      seen.set(id, path);
       const declarations = [
         ...section.matchAll(/^原要求编号：([^。\r\n]+)。/gm),
       ];
       assert.equal(
         declarations.length,
         1,
-        `expected one original-ID list: ${id}`,
+        `expected one original-ID list for ${id} in ${path}`,
       );
       const originalIds = declarations[0][1].split("、");
       const target = `${path}#${id.toLowerCase()}`;
@@ -61,16 +88,16 @@ export function readTaskScenarios(root, tasks) {
         const original = /^`([A-Z0-9-]+)`$/.exec(item)?.[1];
         assert.ok(
           original && tasks.has(original),
-          `unknown original task in ${id}: ${item}`,
+          `unknown original task for ${id} in ${path}: ${item}`,
         );
         const targets = byTask.get(original) ?? [];
         assert.ok(
           !targets.includes(target),
-          `duplicate original task in ${id}: ${original}`,
+          `duplicate original task for ${id} in ${path}: ${original}`,
         );
         byTask.set(original, [...targets, target]);
       }
     }
   }
-  return byTask;
+  return { byTask, paths };
 }

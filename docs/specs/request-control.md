@@ -32,11 +32,11 @@ corepack pnpm test src/runtime/sessions.history-queue-recovery.test.ts src/runti
 
 原要求编号：`P01`。用户开始写未发送的内容，离开新对话或正常退出后，可以回到原处继续编辑。尚未选工作文件夹时也可写草稿。依据见 [PRODUCT.md §3、§4](../../PRODUCT.md)和[P01 当前结论](../status.md#p01)。
 
-- 在干净的测试应用中进入新对话，暂不选 Agent 或工作文件夹，输入一段可区分的自有文字。打开设置，再返回新对话，核对编辑框原文及其归属，确认仍可编辑。
+- 使用已核对身份、独立数据目录的[工作树桌面候选](../maintenance/worktree-desktop.md)，进入新对话。暂不选 Agent 或工作文件夹，输入一段可区分的自有文字。打开设置，再返回新对话，核对编辑框原文及其归属，确认仍可编辑。
 - 追加一段内容后正常退出。核对原进程已经退出。使用同一测试数据位置，从冷态重开，核对完整两段原文、仍处于未发送的新对话、没有替代对话或请求回执。
-- 正常退出期间仍有未保存内容时，应完成持久保存或保留可重试状态。保存失败、容量不足、附件重新核对、未知状态和暂存恢复的证据按 P01 原条件与 [AC-REQUEST-02](#ac-request-02)追踪；单次纯文字冷恢复只覆盖本场景观察到的结果。
+- 正常退出期间仍有未保存内容时，应完成持久保存或保留可重试状态。保存失败时核对退出是否被阻止、新输入能否重试、上次保存的快照是否保持。重开后读回上次成功保存的内容；仍在原窗口时解除障碍并显式重试。容量、附件和暂停待发另沿 [AC-REQUEST-06](#ac-request-06) 与 [AC-REQUEST-02](#ac-request-02) 验收。
 
-实现入口是[新对话编辑界面](../../src/components/EmptyState.tsx)、[输入区](../../src/components/Composer.tsx)、[草稿归属](../../src/runtime/drafts.ts)、[草稿持久化](../../src/runtime/draft_storage.ts)和[退出保存](../../src-tauri/src/draft_exit.rs)。对照[存储失败回归](../../src/runtime/draft_storage.failure.test.ts)和[新草稿切换回归](../../src/components/EmptyState.startup-intent.test.tsx)。
+实现入口是[新对话编辑界面](../../src/components/EmptyState.tsx)、[输入区](../../src/components/Composer.tsx)、[草稿归属](../../src/runtime/drafts.ts)、[草稿持久化](../../src/runtime/draft_storage.ts)和[退出保存](../../src-tauri/src/draft_exit.rs)。对照[存储失败回归](../../src/runtime/draft_storage.failure.test.ts)和[新草稿切换回归](../../src/components/EmptyState.startup-intent.test.tsx)。运行 `corepack pnpm docs:task P01` 读原条件和执行位置。从 [P01 执行计划](../../plans/active/P01.md#步骤与依赖)运行受控回归及隔离桌面步骤，回执保留候选、进程转换、编辑框、对话数和发送判断。 [隔离冷恢复原件](../evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复)
 
 ## AC-REQUEST-06
 
@@ -45,7 +45,9 @@ corepack pnpm test src/runtime/sessions.history-queue-recovery.test.ts src/runti
 - 在正式安装版中用自有文字、工作文件夹和文件创建草稿，准备已授权的原服务。经过设置往返、保存并退出和冷开，核对原文、目录及具体服务与模型。若有「检查模型设置」，沿原选择核对后确认能继续编辑。保留未发送状态，核对对话数和相关发送记录。
 - 将自有附件暂移，或仅撤去该文件的读取权限，再按正常入口核对。界面应指出具体不可读文件。暂缓处理时保留原文和引用；恢复同一文件或权限，再明确核对后保留附件。准备、冷开、核对附件均不触发发送。
 - 对自有文件图片和已确认读取文字的文档，冷开前用有效的新文件替换原路径。核对时定位内容变化，文档仍可查看此前确认的文字。恢复原文件再明确核对。需要改用新内容时，通过产品提供的重新选择或重新读取确认操作。
-- 在新的隔离测试库中验证忙锁、容量不足、只读和结果未知，核对上次成功保存的内容、相邻记录和按归属重试。正式安装版的实际故障按各自样本验证；涉及正式资料和真实发送时先核对适用授权。
-- 在原生隔离候选的私有库持有写锁时编辑和尝试正常退出。核对失败回执、新输入与旧快照；解除锁后明确保存，冷开读回。若验证保存中断，先取得候选写入正在等待的实际观测，再中断指定进程，重开核对最后保存的快照及继续编辑。
+- 在新的隔离测试库中验证忙锁、容量不足、只读和结果未知，核对上次成功保存的内容、相邻记录和按归属重试。恢复可写后显式重试，只更新目标草稿。正式保存故障需可核对安装身份、隔离自有资料及可逆条件。涉及真实发送时另核原 Agent、配置与当前授权。
+- 在原生隔离候选的私有库持有写锁时编辑和尝试正常退出。核对失败回执、新输入与旧快照；解除锁后明确保存，冷开读回。若验证保存中断，先取得候选写入正在等待的实际观测，再中断已核实归属的隔离进程，用同一私有数据位置冷开，核对上一次成功保存的快照、可继续编辑和零发送。记录写入所处阶段；要验证提交阶段中断，须先取得已进入提交的观测。
 
-参考[附件核对](../../src/runtime/attachment_review.ts)、[正式文件读取](../../src-tauri/src/draft_attachment.rs)、[SQLite 忙锁用例](../../src/runtime/new_conversation.sqlite.test.ts)、[首轮正式操作](../evidence/2026-12-11-p01-formal-prepared/README.md)和[附件与存储续验](../evidence/2026-12-11-p01-followup/README.md)。
+运行 `corepack pnpm docs:task P01 ARCH-27` 核对当前结论、专项条件和前置权限。从 [P01 计划](../../plans/active/P01.md#步骤与依赖)选择适用操作。分别记录应用及二进制身份、冷开前后进程、附件原件和替换件摘要、存储回执及有无出站请求。
+
+参考[附件核对](../../src/runtime/attachment_review.ts)、[正式文件读取](../../src-tauri/src/draft_attachment.rs)、[SQLite 忙锁用例](../../src/runtime/new_conversation.sqlite.test.ts)、[首轮正式操作](../evidence/2026-12-11-p01-formal-prepared/README.md)、[附件与存储续验](../evidence/2026-12-11-p01-followup/README.md)和[写锁与待发回执](../evidence/2026-12-11-p01-interrupted-save/README.md)。

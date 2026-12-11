@@ -37,7 +37,7 @@
 
 状态页只保留当前基线、验证层级和未解决问题；活动计划只保留当前顺序、依赖与本批出口；任务要求参考完整承载151条原始任务、工作包共同条件和对应进度；架构页说明当前代码结构。参考文档不能增加“下一步”队列、重排批次或恢复旧授权，不得演变成第二份计划。累计阶段日志完整移入归档，不继续复制到当前入口。2026-10-17 整理前的原件和解析原链接的方法见[归档索引](archive/2026-10-17-documentation-alignment/INDEX.md)，更早记录保留在各自历史目录。
 
-全局计划选定任务后，复杂任务在 `plans/active/` 维护本任务的执行位置、实现步骤和证据入口。`docs:task` 按原编号找到当前执行位置。接手者用当前提交、实际进程和证据核对手上工作；当前事实仍以 `status.md` 为入口。任务完成后从活动目录移出，在证据或原 PR 保存需长期保留的决定。旧交接用于追溯，已执行的脚本、回执和冻结输入保持原件。
+全局计划选定任务后，复杂任务在 `plans/active/` 维护本任务的执行位置、实现步骤和证据入口。`docs:task` 按原编号找到当前执行位置。接手者用当前提交、实际进程和证据核对手上工作；当前事实仍以 `status.md` 为入口。不同原 ID 可并行接续；同一原 ID 只在一个活动计划声明。任务完成后从活动目录移出，在证据或原 PR 保存需长期保留的决定。旧交接用于追溯，已执行的脚本、回执和冻结输入保持原件。
 
 151条记录的编号、原题和完成条件在单一参考中完整保留。原文中的29家对应当时核验范围，当前首发名单和八项标准以产品契约为准。当前进度按对应证据更新，不能用整行冻结把旧进度也固化。可执行 `corepack pnpm docs:check` 核对原条件、唯一计划和当前导航；该检查不证明产品功能或真实Agent验收。每次阶段收口更新现有入口，避免再增加一份“当前计划”。
 
@@ -45,7 +45,7 @@
 
 ### 行为规格
 
-验收时从对应场景核对可操作步骤。找回原对话、完整读回及续问见[AC-CONTINUITY-01](specs/conversation-continuity.md#ac-continuity-01)，重启后的草稿、附件和暂停待发见[AC-REQUEST-02](specs/request-control.md#ac-request-02)，目录改名、断线重连和旧请求结果未知见[AC-REQUEST-04](specs/request-control.md#ac-request-04)，新对话未发纯文本冷恢复见[AC-REQUEST-05](specs/request-control.md#ac-request-05)，已准备原服务的未发草稿和附件重核见[AC-REQUEST-06](specs/request-control.md#ac-request-06)。各场景标明对应的原要求、实现入口和当前验证结论。
+验收时从对应场景核对可操作步骤。找回原对话、完整读回及续问见[AC-CONTINUITY-01](specs/conversation-continuity.md#ac-continuity-01)，重启后的草稿、附件和暂停待发见[AC-REQUEST-02](specs/request-control.md#ac-request-02)，目录改名、断线重连和旧请求结果未知见[AC-REQUEST-04](specs/request-control.md#ac-request-04)，新对话未发纯文本冷恢复见[AC-REQUEST-05](specs/request-control.md#ac-request-05)，已准备原服务的未发草稿和附件重核见[AC-REQUEST-06](specs/request-control.md#ac-request-06)。各场景标明原要求、实现、测试与证据入口。验证结论以对应的状态页区块为准。新增主题时在这里链接规格或其中的场景，`docs:task` 自动发现规格，`docs:check` 核对导航。
 
 `docs:task` 接受原要求编号。调查上述恢复组合时可运行 `corepack pnpm docs:task ARCH-27 P03 ARCH-30` 和 `corepack pnpm docs:task ARCH-25 ARCH-28`。命令输出对应场景路径与锚点，可回到场景操作步骤和状态页证据。场景编号 `AC-*` 直接用文档链接导航。
 
