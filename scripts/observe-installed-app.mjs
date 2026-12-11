@@ -8,6 +8,10 @@ import { pathToFileURL } from "node:url";
 const app = "/Applications/Farfold.app";
 const executable = `${app}/Contents/MacOS/farfold`;
 const bundleId = "ai.farfold.desktop";
+const browserHelperModes = new Set([
+  "--farfold-browser-mcp-helper",
+  "--farfold-browser-mcp-channel",
+]);
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const statFields = ["dev", "ino", "size", "mtimeMs", "ctimeMs"];
 const sameFile = (left, right) =>
@@ -38,15 +42,31 @@ function text(program, args) {
   }).trim();
 }
 
-function processIdentity(inode) {
-  const rows = text("/bin/ps", ["-axo", "pid=,comm="]).split("\n");
+export function processIdentity(inode, read = text) {
+  const rows = read("/bin/ps", ["-axo", "pid=,comm="]).split("\n");
   const match = rows
     .map((row) => row.trim().match(/^(\d+)\s+(.+)$/))
-    .filter((row) => row?.[2] === executable);
+    .filter((row) => row?.[2] === executable)
+    .filter((row) => {
+      // The bundled browser helper exits before Tauri startup when its first
+      // argument selects a helper mode. Its parent can be the external Agent.
+      const [command, mode] = read("/bin/ps", [
+        "-ww",
+        "-p",
+        row[1],
+        "-o",
+        "args=",
+      ]).split(/\s+/, 2);
+      if (command !== executable)
+        throw new Error(
+          "Could not identify the launch mode of the installed Farfold process.",
+        );
+      return !browserHelperModes.has(mode);
+    });
   if (match.length !== 1)
     throw new Error("Expected one running formal Farfold process.");
   const pid = Number(match[0][1]);
-  const loaded = text("/usr/sbin/lsof", [
+  const loaded = read("/usr/sbin/lsof", [
     "-w",
     "-nP",
     "-a",
@@ -64,7 +84,7 @@ function processIdentity(inode) {
     throw new Error("Running Farfold does not match the installed executable.");
   return {
     pid,
-    started: text("/bin/ps", ["-p", String(pid), "-o", "lstart="]),
+    started: read("/bin/ps", ["-p", String(pid), "-o", "lstart="]),
   };
 }
 

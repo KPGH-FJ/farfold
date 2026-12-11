@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "requirementIds": ["P01", "ARCH-27"],
+  "level": "installed",
+  "productCommit": "623dca8205a48934708d5eb477e7a1bfce857118",
+  "testSourceBase": "03d8eb719494adfe95083eb5466c0fc2694454af",
+  "app": {
+    "bundleId": "ai.farfold.desktop",
+    "version": "0.1.7",
+    "binarySha256": "ff4613bd8b822e4b67ac1f396b6fa8573cb397d6b707d8c493647a7a246629a6",
+    "installedPath": "/Applications/Farfold.app",
+    "platform": "macos-arm64",
+    "kernel": "27.0.0"
+  },
+  "agent": {
+    "id": "opencode",
+    "programVersion": "2.4.3",
+    "service": "Xiaomi",
+    "model": "mimo-v2.6-flash"
+  },
+  "receipts": [
+    {
+      "case": "prepared-navigation",
+      "startedAt": "2026-12-11T04:16:16.639Z",
+      "finishedAt": "2026-12-11T04:16:19.794Z",
+      "receiptSha256": "edb7d450bcd57b9a9f726984d2fcf295697bdd3581487ecf58890eaaa1d0c487",
+      "mechanicalAndIndependentUiReadback": "passed"
+    },
+    {
+      "case": "prepared-cold-readback",
+      "startedAt": "2026-12-11T04:20:26.961Z",
+      "finishedAt": "2026-12-11T04:20:29.082Z",
+      "receiptSha256": "9757816399e1964defa20ee442f4497033bdddc3327b7784fb4e71864079efc3",
+      "mechanicalAndIndependentUiReadback": "passed"
+    },
+    {
+      "case": "missing-attachment-recheck",
+      "startedAt": "2026-12-11T04:23:49.987Z",
+      "finishedAt": "2026-12-11T04:29:39.065Z",
+      "receiptSha256": "c6a01162f375f837b1afa5e1f8f6ac71b1ed92ad52674a7d48e440ff5bac028e",
+      "mechanicalAndIndependentUiReadback": "passed"
+    },
+    {
+      "case": "file-permission-recheck",
+      "startedAt": "2026-12-11T04:32:23.055Z",
+      "finishedAt": "2026-12-11T04:32:25.059Z",
+      "receiptSha256": "24f7c0138608c1554758f1b828e2b459b42ac23750c1501ca0f759f21427ac80",
+      "mechanicalAndIndependentUiReadback": "passed"
+    }
+  ],
+  "normalQuitProcessTransitions": [
+    [63697, 65020],
+    [65020, 65501],
+    [65501, 66279]
+  ],
+  "conversationCountBeforeAndAfter": 446,
+  "localAttachment": {
+    "kind": "plain-text",
+    "originalSha256": "20fe259b8929d677106594f8f9894ba0027ab72068d8995286626c244796568e",
+    "missingAndRestored": "passed",
+    "readPermissionRemovedAndRestored": "passed"
+  },
+  "protocolWindow": {
+    "from": "2026-12-11T04:06:20.000Z",
+    "until": "2026-12-11T04:32:25.059Z",
+    "observedAt": "2026-12-11T04:33:03.493Z",
+    "protocolFiles": 4,
+    "parsedRows": 69,
+    "markers": {
+      "initialize": 4,
+      "session/new": 4,
+      "session/load": 0,
+      "session/prompt": 0
+    },
+    "unparsed": 0
+  },
+  "controlledStorage": {
+    "testFiles": 16,
+    "testsPassed": 191,
+    "tempSqliteErrorCodes": {
+      "busy": 5,
+      "full": 13,
+      "readonly": 8
+    },
+    "formalDatabaseFaultInjection": "not-run"
+  },
+  "s1ToS8NewPasses": 0,
+  "localPrivateEvidenceSha256": {
+    "permission-native-readbacks.tar.gz": "ab13f032e069e3e38529a09bb261a9c80fbd65eecf5d85b830fe080b42d8d185",
+    "private-native-readbacks.tar.gz": "f7b94695fbec49c93d1b8e3e04201e2814f2015e1743bee9367bcf07485b8f0a",
+    "sqlite-engine-probe.json": "1d840f4751c6163390db2ccd03a037819f6b8b26c4fdfa0f59d8ec2eccbf140e"
+  }
+}
