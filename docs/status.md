@@ -12,6 +12,7 @@
 
 ### 远端主线工程检查
 
+- 12 月 11 日 13:01（北京时间），`KPGH-FJ` 批准 `aa91e812e` 后，`flynvn` 通过 [#176](https://github.com/KPGH-FJ/farfold/pull/176) 合入 `193e9c0e`。合入树与受测合并预览 `422a20e7` 一致。[主线交付检查](https://github.com/KPGH-FJ/farfold/actions/runs/48717571223)通过，按范围跳过 macOS 和 Windows 产品工程作业。合入点上读回 P01、ARCH-27 和 151 条原条件，正式采证工具的 8 项进程识别回归通过。
 - 12 月 11 日 11:53（北京时间），`KPGH-FJ` 批准 `f97ff252` 后，`flynvn` 通过 [#174](https://github.com/KPGH-FJ/farfold/pull/174) 将 Harness 四项能力合入 `8c75d079`。合入树与实际受测合并预览 `ac7382b4` 一致，11:54 的[主线交付检查](https://github.com/KPGH-FJ/farfold/actions/runs/48709140193)通过。本次工程范围为研发工具、规则和证据，macOS 与 Windows 产品工程作业按范围跳过。实际 P01 桌面分项及未覆盖场景见[当前任务结论](#p01)。
 - #147 的合并预览 `ed69631d` 与合入提交 `623dca82` 的源码树相同。预览 Rust 通过，合入后 macOS Rust 套件 3,102 过、1 败、10 忽略。历史点测试应返回 `point_unavailable`，实际返回 `unavailable`。后续主线 `c9e47be1` 与 `871d9f66` 的交付检查通过，均跳过 Rust 工程作业。历史失败保留，源码修复和复验范围见 [P11](#p11)。[PR 预览](https://github.com/KPGH-FJ/farfold/actions/runs/48541253424) · [合入后失败](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129) · [交付工具检查](https://github.com/KPGH-FJ/farfold/actions/runs/48697326709)
 - 现行同候选检查、独立审查与合入后读回见[研发交付](development-delivery.md)。本地既有未跟踪材料和候选外的私有回执不进入候选。正式安装摘要与主线工程结果分别核对。
@@ -987,9 +988,13 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### P01
 
+2026-12-11 13:10，本机正式 0.1.7（`623dca82`）补验同路径 PNG 和 DOCX 内容变更。冷开后保留原文字及引用，分别提示图片内容不同与文档需重新读取。DOCX 在原路径指向替换稿时仍可查看此前确认的文字。恢复各自原文件并核对通过，正式对话数保持 446，无发送操作。[正式附件复验](evidence/2026-12-11-p01-followup/README.md#正式版附件内容变化)
+
+同日隔离 macOS 候选在草稿实际落盘后被精确终止，冷开读回同一 SQLite 快照和可编辑纯文字，发送禁用、对话数为 0。6 项生产 Rust 存储定向检查与 2 项隔离跨层验证通过。实际 SQLite 写满保留旧稿；真实写入后模拟回执丢失时保留本地待保存状态和已落盘新稿。两种情况均显式重试，冷读与预期一致。写入中的突然退出、当前正式库物理写满或只读、实际回执中断及实际请求仍待适用条件。[隔离桌面与存储回执](evidence/2026-12-11-p01-followup/README.md)
+
 2026-12-11 正式 macOS arm64 0.1.7（`623dca82`）通过 [AC-REQUEST-06](specs/request-control.md#ac-request-06) 的已准备草稿与本地文本附件分项。OpenCode 2.4.3 使用原 Xiaomi / mimo-v2.6-flash，设置往返及正常保存退出冷开均读回自有草稿和原目录。冷开后核对原模型，发送入口恢复可用。三次冷开期间对话数保持 446，协议记录零模型请求。自有附件缺失或文件撤去读取权限时均指明文件，草稿和引用保持。恢复同一文件或原权限后，显式核对通过。[正式回执](evidence/2026-12-11-p01-formal-prepared/README.md)
 
-同批 16 组定向回归 191 例通过。独立临时 SQLite 实测忙锁、写满及只读，冷读原保存和相邻记录，解除可写限制后按归属重试。未知回执与恢复选择另有受控结果。本次正式版未注入存储故障，待核实际写满、只读和未知落盘，旧正式保存失败分项保留原范围。突发退出、其他附件类型、暂停待发和真实发送继续按原条件核对。[存储边界](evidence/2026-12-11-p01-formal-prepared/README.md#存储验证)
+12:32 批次另有 16 组定向回归 191 例通过。独立临时 SQLite 实测忙锁、写满及只读，冷读原保存和相邻记录，解除可写限制后按归属重试。旧正式保存失败分项保留其原样本范围。[存储边界](evidence/2026-12-11-p01-formal-prepared/README.md#存储验证)
 
 同日以 `33dd5e08f` 为产品源码基线的隔离 macOS arm64 工作树另通过 [AC-REQUEST-05](specs/request-control.md#ac-request-05)。无 Agent 和工作目录的新对话中，设置往返、追加未发纯文字、正常退出和冷开均读回，发送禁用、对话数保持 0。[隔离桌面回执](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复)
 
