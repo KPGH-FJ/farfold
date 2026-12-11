@@ -1045,7 +1045,8 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 - `51dafc0de` 的[完整 Windows 检查](https://github.com/KPGH-FJ/farfold/actions/runs/48723521693)实际重现了 10 项证据摘要失败和 4 条 Rust Clippy 诊断，Clippy 另报 4 条诊断。前端类型检查通过，Rust 测试和完整流程的安装包构建未执行。
 - 同提交的[受控打包](https://github.com/KPGH-FJ/farfold/actions/runs/48724421144)生成了 NSIS 文件。打包工具把本次检出的 `Cargo.toml` 从 CRLF 改成 LF，构建前后摘要校验拒绝上传。该轮未运行安装卸载，也未留下可下载的新安装包。
-- `000eb3fab` 的[Windows 前端作业](https://github.com/KPGH-FJ/farfold/actions/runs/48729303091/job/149794443910)通过类型检查、11,825 项测试和生产构建。含受控验证脚本修复的 `1847d9e6a` [打包作业](https://github.com/KPGH-FJ/farfold/actions/runs/48730436105)通过输入摘要、NSIS 预处理及安装包上传，安装后主程序摘要与打包回执吻合。该次卸载前的模拟占用夹具未就绪，后续复验见 [#179](https://github.com/KPGH-FJ/farfold/pull/179)。
+- `000eb3fab` 的[完整工程复验](https://github.com/KPGH-FJ/farfold/actions/runs/48729303091)通过 Windows 前端类型检查、11,825 项测试、生产构建和 Rust 严格 Clippy。Rust 测试实际运行，2,943 项通过、15 项失败、76 项忽略。失败包括 10 项测试输入或断言的平台差异、1 项终端用例的 Unix 命令和 4 项工作树恢复超时。因此完整工程汇总没有通过。
+- `9cf91d702` 的[受控打包、安装及卸载](https://github.com/KPGH-FJ/farfold/actions/runs/48733165767)通过。打包输入摘要稳定，NSIS 预处理自然退出 0，未签名 x64 安装包上传并与回执核合。安装后核合主程序摘要，卸载保留预设合成数据，未启动 Farfold 或 Agent。此前夹具失败的[原件](https://github.com/KPGH-FJ/farfold/actions/runs/48730436105)保留。工程候选之间仅有受控验证脚本和状态文档变化，真实 Windows 桌面复验仍暂缓。候选与证据见 [#179](https://github.com/KPGH-FJ/farfold/pull/179)。
 
 第 9 周期用户曾在自己的 x64 电脑确认启动与退出，报告通知不可用，随后暂缓现场复验。该现场二进制精确摘要未在此记录核清。另有 `0c152d6c` 的[完整工程](https://github.com/KPGH-FJ/farfold/actions/runs/48001563002)，以及 `3e0dcf63` 的[受控合成 0.1.6 升级](https://github.com/KPGH-FJ/farfold/actions/runs/48003258964)。旧真实安装包及用户数据迁移未由后者验证。正式桌面链和实际使用按平台顺序续验。生产更新、签名、正式安装行为与合成升级各自留证。
 
