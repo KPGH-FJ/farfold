@@ -7,12 +7,33 @@ export const taskSpecPaths = [
   "docs/specs/request-control.md",
 ];
 
+export function* markdownContentLines(text) {
+  let fence;
+  for (const line of text.split(/\r?\n/)) {
+    const delimiter = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (
+        delimiter &&
+        delimiter[1][0] === fence[0] &&
+        delimiter[1].length >= fence.length &&
+        !delimiter[2].trim()
+      )
+        fence = undefined;
+    } else if (delimiter) {
+      fence = delimiter[1];
+    } else {
+      yield line;
+    }
+  }
+}
+
 export function readTaskScenarios(root, tasks) {
   const byTask = new Map();
   const seen = new Set();
   for (const path of taskSpecPaths) {
     const text = readFileSync(resolve(root, path), "utf8");
-    const sections = text
+    const sections = [...markdownContentLines(text)]
+      .join("\n")
       .split(/^#{1,6}[ \t]+/m)
       .slice(1)
       .filter((section) => section.startsWith("AC-"));

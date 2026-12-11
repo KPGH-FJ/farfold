@@ -10,7 +10,11 @@ import {
   taskStatusPath,
   resolveTaskProgress,
 } from "./agent-task-reference.mjs";
-import { readTaskScenarios, taskSpecPaths } from "./task-scenarios.mjs";
+import {
+  markdownContentLines,
+  readTaskScenarios,
+  taskSpecPaths,
+} from "./task-scenarios.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const baselinePath =
@@ -70,13 +74,8 @@ export function verifyPlan(text, baseline) {
 function headingIds(text) {
   const ids = new Set();
   const counts = new Map();
-  let fenced = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      continue;
-    }
-    const match = !fenced && /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+  for (const line of markdownContentLines(text)) {
+    const match = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
     if (!match) continue;
     const base = match[1]
       .replace(/<[^>]*>/g, "")
@@ -100,13 +99,7 @@ function headingIds(text) {
 export function verifyLinks(text, file, projectRoot = root) {
   let links = 0;
   let anchors = 0;
-  let fenced = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      continue;
-    }
-    if (fenced) continue;
+  for (const line of markdownContentLines(text)) {
     for (const match of line.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
       const target = match[1].replace(/^<|>$/g, "");
       if (/^[a-z][a-z\d+.-]*:/i.test(target)) continue;

@@ -50,6 +50,34 @@ describe("document scenario navigation", () => {
   });
 
   it.each([
+    ["````", "```"],
+    ["~~~~", "~~~"],
+  ])("ignores sample mappings and links inside %s fences", (fence, inner) => {
+    const fixture = [
+      `${fence}markdown`,
+      inner,
+      "## AC-REQUEST-99",
+      "原要求编号：`P03`。",
+      "[示例](missing.md)",
+      inner,
+      fence,
+      "## AC-REQUEST-02",
+      "原要求编号：`P03`。",
+    ].join("\n");
+    write(requests, fixture);
+    expect(readTaskScenarios(root, originalTasks).get("P03")).toEqual([
+      `${requests}#ac-request-02`,
+    ]);
+    expect(verifyLinks(fixture, requests, root)).toEqual({
+      links: 0,
+      anchors: 0,
+    });
+    expect(() =>
+      verifyLinks("[示例](request-control.md#ac-request-99)", continuity, root),
+    ).toThrow("missing heading");
+  });
+
+  it.each([
     ["原要求编号：`P999`。", "unknown original task"],
     ["原要求编号：`P03`、`P03`。", "duplicate original task"],
     ["原要求说明取消。", "expected one original-ID list"],
