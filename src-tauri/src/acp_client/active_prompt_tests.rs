@@ -135,7 +135,7 @@ for line in sys.stdin:
    reply(prompt,{'stopReason':'cancelled'}); prompt=None
  elif method=='session/close' and mode.startswith('override-close'):
   assert m['params']['sessionId']==sid
-  with fence.with_suffix('.close').open('a') as marker: marker.write(sid+'\n')
+  with fence.with_suffix('.close').open('ab') as marker: marker.write((sid+'\n').encode('utf-8'))
   if mode=='override-close-late-during': reply(prompt,{'stopReason':'cancelled'})
   reply(m,{'unexpected':True} if mode=='override-close-bad-reply' else {})
 "#;

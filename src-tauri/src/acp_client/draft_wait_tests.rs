@@ -18,7 +18,7 @@ async fn superseded_draft_never_spawns_behind_an_existing_history_read() {
     std::fs::create_dir(&new_dir).unwrap();
     let peer = PEER.replace(
         "prompt=None\nexpire=False",
-        "with open('starts', 'a') as marker: marker.write('start\\n')\n\
+        "with open('starts', 'ab') as marker: marker.write(b'start\\n')\n\
          prompt=None\nexpire=False",
     );
     let peer = peer.replace(
