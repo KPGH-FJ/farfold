@@ -9,6 +9,14 @@ const checkPolicy =
 const testOnly =
   /(?:\.(?:test|spec)(?:[.-]|$)|(?:^|\/)(?:tests|__tests__)\/|_tests\.rs$)/;
 
+// These modules are declared under cfg(windows) in desktop_notifications.rs
+// and lib.rs.
+const windowsPlatformSources = new Set([
+  "src-tauri/src/desktop_notifications/windows.rs",
+  "src-tauri/src/windows_pipe.rs",
+  "src-tauri/src/windows_process.rs",
+]);
+
 // The path lists follow the Rust module declarations under worktrees/mod.rs,
 // including cfg conditions inherited from parent modules.
 const worktrees = "src-tauri/src/worktrees/";
@@ -125,6 +133,10 @@ const sharedWorktreeTestModules = new Set(
   ["git_content_stream.rs", "tests.rs"].map((file) => worktrees + file),
 );
 
+function isWindowsSource(path) {
+  return windowsPlatformSources.has(path) || windowsWorktreeSources.has(path);
+}
+
 export function classifyDeliveryPaths(paths) {
   if (
     !Array.isArray(paths) ||
@@ -143,7 +155,7 @@ export function classifyDeliveryPaths(paths) {
   const frontend = implementationPaths.some((path) => frontendInput.test(path));
   const native = implementationPaths.some((path) => nativeInput.test(path));
   const isWindowsOnly = (path) =>
-    windowsWorktreeSources.has(path) || windowsWorktreeTests.has(path);
+    isWindowsSource(path) || windowsWorktreeTests.has(path);
   const macNative = implementationPaths.some(
     (path) => nativeInput.test(path) && !isWindowsOnly(path),
   );
@@ -168,8 +180,7 @@ export function classifyDeliveryPaths(paths) {
   );
   const windowsProduct = paths.some(
     (path) =>
-      windowsWorktreeSources.has(path) ||
-      windowsProductionWithSharedTests.has(path),
+      isWindowsSource(path) || windowsProductionWithSharedTests.has(path),
   );
   const product = macProduct || windowsProduct;
   const governance = paths.some(

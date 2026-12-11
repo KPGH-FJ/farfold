@@ -141,6 +141,23 @@ describe("delivery scope", () => {
   });
 
   it.each([
+    "src-tauri/src/desktop_notifications/windows.rs",
+    "src-tauri/src/windows_pipe.rs",
+    "src-tauri/src/windows_process.rs",
+  ])("requires Windows engineering and installed evidence for %s", (path) => {
+    expect(classifyDeliveryPaths([path])).toEqual({
+      frontend: false,
+      native: true,
+      product: true,
+      governance: false,
+      macNative: false,
+      windowsNative: true,
+      macProduct: false,
+      windowsProduct: true,
+    });
+  });
+
+  it.each([
     "create_windows_tests.rs",
     "git_source_checkout_null_attributes_windows_tests.rs",
     "material_directory_restore_owner_tests.rs",
@@ -211,7 +228,7 @@ describe("delivery scope", () => {
   it("retains both platform obligations when a Windows change includes common product assets", () => {
     expect(
       classifyDeliveryPaths([
-        "src-tauri/src/worktrees/create_windows.rs",
+        "src-tauri/src/desktop_notifications/windows.rs",
         "public/brand/wordmark.svg",
       ]),
     ).toMatchObject({
