@@ -31,7 +31,7 @@ node scripts/delivery-check.mjs affected /tmp/farfold-affected.json "$base_commi
 node scripts/delivery-check.mjs stable /tmp/farfold-stable.json
 ```
 
-`affected` 校验差异、变更文件格式和任务文档，执行配套工具测试。前端或原生代码有变化时运行相应套件。`stable` 运行 [AGENTS.md](../AGENTS.md) 约定的七项，适用于稳定功能批，记录提交、执行平台、每项退出状态与耗时。工作区有其他批次时直接运行本批受影响检查，通过 PR 的干净环境校验提交。等待适用平台、设备或外部条件时记录范围。
+`affected` 校验差异及其路径规则选中的格式和任务文档，执行配套工具测试。根目录的 `AGENTS.md`、`PRODUCT.md`、`README.md` 和 `INTERNAL-USE.md` 属于文档结构覆盖，当前不在 `affected` 的格式路径里。改到这些文件时可用 `corepack pnpm exec prettier --check AGENTS.md PRODUCT.md README.md INTERNAL-USE.md` 核对格式。前端或原生代码有变化时运行相应套件。`stable` 运行 [AGENTS.md](../AGENTS.md) 约定的七项，适用于稳定功能批，记录提交、执行平台、每项退出状态与耗时。工作区有其他批次时直接运行本批受影响检查，通过 PR 的干净环境校验提交。等待适用平台、设备或外部条件时记录范围。
 
 Windows x64 上使用 `node scripts/delivery-check.mjs affected-windows <未占用的回执路径> <基线完整SHA>`。工程检查先构建进程测试夹具，再运行精确选择的工作树用例。前置检查已有失败时，本次拒绝并记录失败与已跑的定向结果。清除前置失败后，仍须完整 Windows 套件通过才能交付。Windows 工程、安装程序生命周期与正式应用操作分别记录。
 

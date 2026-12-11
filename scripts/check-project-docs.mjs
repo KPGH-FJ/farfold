@@ -22,6 +22,7 @@ const entrypoints = [
   "PRODUCT.md",
   "README.md",
   "INTERNAL-USE.md",
+  ".github/pull_request_template.md",
   "docs/README.md",
   "docs/status.md",
   "docs/architecture.md",

@@ -12,7 +12,7 @@
 
 ### 远端主线工程检查
 
-- 2026-12-11 读回的远端 `main` 为 `623dca82`。#147 的合并预览 `ed69631d` 与合入提交源码树相同。预览 Rust 通过；主线推送的 macOS Rust 套件 3,102 过、1 败、10 忽略。失败为 `historical_point_official_supplement_uses_exact_cutoff_and_retains_original_operation`，应为 `point_unavailable`、实际 `unavailable`。Windows 作业跳过。尚无同提交主线通过结果，从该树抽取预留与重复分支请求做受控对照，已复现先回包、后释放预留时紧随其后的请求得到 `unavailable`。先释放的对照未触发。尚未确认原 CI 的调度时序，也没有把本次失败归因于 #147 的产品改动。下一次处理历史点重复请求，应以确定性回归核此交错，再跑同套主线检查。[PR 预览](https://github.com/KPGH-FJ/farfold/actions/runs/48541253424) · [实际主线](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129)
+- 2026-12-11 读回的远端 `main` 为 `623dca82`。#147 的合并预览 `ed69631d` 与合入提交源码树相同。预览 Rust 通过；主线推送的 macOS Rust 套件 3,102 过、1 败、10 忽略。失败为 `historical_point_official_supplement_uses_exact_cutoff_and_retains_original_operation`，应为 `point_unavailable`、实际 `unavailable`。Windows 作业跳过。尚无同提交主线通过结果，本机从该树抽取预留与[重复分支请求](../src-tauri/src/acp_client/pump/fork.rs)做受控对照，已复现先回包、后释放预留时紧随其后的请求得到 `unavailable`。先释放的对照未触发。尚未确认原 CI 的调度时序，也没有把本次失败归因于 #147 的产品改动。下一次处理历史点重复请求，应以确定性回归核此交错，再跑同套主线检查。[PR 预览](https://github.com/KPGH-FJ/farfold/actions/runs/48541253424) · [实际主线](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129) · [原回归入口](../src-tauri/src/acp_client/session_fork/point_wire_tests.rs)
 - 现行同候选检查、独立审查与合入后读回见[研发交付](development-delivery.md)。本地既有未跟踪材料和候选外的私有回执不进入候选。正式安装摘要与主线工程结果分别核对。
 
 ### 第 12 周期现状
@@ -1024,7 +1024,7 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 | [48203798608](https://github.com/KPGH-FJ/farfold/actions/runs/48203798608) · `9f81e80b` | 显式安装包绑定及受控安装生命周期成功。   | 受控运行时拒绝变更、安装卸载与合成数据保留。未启动 Farfold 或 Agent；前端、Rust 与汇总作业跳过。                               |
 | [48214214278](https://github.com/KPGH-FJ/farfold/actions/runs/48214214278) · `bc1c4561` | 前端和 Rust 失败，安装器跳过，汇总失败。 | 前端含 stage-two 回执摘要失配和 Unix API，Rust 含缺失导入和参数不符。限该源码，当前主线是否仍触发同类失败待相应 Windows 复核。 |
 
-第 9 周期用户曾在自己的 x64 电脑确认启动与退出，报告通知不可用，随后暂缓现场复验。该现场二进制精确摘要未在此记录核清。另有固定候选 `0c152d6c` 的[完整工程](https://github.com/KPGH-FJ/farfold/actions/runs/48001563002)与[受控合成升级](https://github.com/KPGH-FJ/farfold/actions/runs/48003258964)，均限对应作业覆盖。当前主线的 [GitHub 作业](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129) 跳过 Windows；Windows 新候选完整工程、正式桌面链和实际使用按平台顺序续验。生产更新、签名、正式安装行为与合成升级各自留证。
+第 9 周期用户曾在自己的 x64 电脑确认启动与退出，报告通知不可用，随后暂缓现场复验。该现场二进制精确摘要未在此记录核清。另有 `0c152d6c` 的[完整工程](https://github.com/KPGH-FJ/farfold/actions/runs/48001563002)，以及 `3e0dcf63` 的[受控合成 0.1.6 升级](https://github.com/KPGH-FJ/farfold/actions/runs/48003258964)。旧真实安装包及用户数据迁移未由后者验证。当前主线的 [GitHub 作业](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129) 跳过 Windows；Windows 新候选完整工程、正式桌面链和实际使用按平台顺序续验。生产更新、签名、正式安装行为与合成升级各自留证。
 
 2026-11-11补Windows消息本地路径解析与点击链的受控修复，支持明确驱动路径和file URI，UNC/设备/网络目标不激活。另补普通/安全env及所选服务的Windows同名键覆盖算法检查；关联检查在Mac通过，不算Windows桌面实测。当时完整Windows CI为固定2e23056cc的41931045918；5598138f2原生30项/前端20项仍限原输入；安装修复5b9f1449a的41984263036因付款或额度未分配runner，该候选的安装卸载及完整平台验收未执行。[本批范围](evidence/2026-11-11-reviewed-reliability/README.md) · [既有平台原件](evidence/2026-11-05-management-install/README.md)；[原进度](maintenance/2026-11-11-task-current-source/previous-progress.json)。
 
