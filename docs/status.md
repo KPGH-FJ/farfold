@@ -12,6 +12,7 @@
 
 ### 远端主线工程检查
 
+- 12 月 11 日 13:22（北京时间），`KPGH-FJ` 批准 `be608b86a` 后，`flynvn` 通过 [#177](https://github.com/KPGH-FJ/farfold/pull/177) 合入 `2546cc06`。合入树与受测合并预览 `3e9cba7a` 一致。[主线交付检查](https://github.com/KPGH-FJ/farfold/actions/runs/48720231197)通过，macOS 和 Windows 产品工程作业按范围跳过。合入点上 P01、ARCH-27、151 条原条件和采证工具 8 项回归重新核对通过。
 - 12 月 11 日 13:01（北京时间），`KPGH-FJ` 批准 `aa91e812e` 后，`flynvn` 通过 [#176](https://github.com/KPGH-FJ/farfold/pull/176) 合入 `193e9c0e`。合入树与受测合并预览 `422a20e7` 一致。[主线交付检查](https://github.com/KPGH-FJ/farfold/actions/runs/48717571223)通过，按范围跳过 macOS 和 Windows 产品工程作业。合入点上读回 P01、ARCH-27 和 151 条原条件，正式采证工具的 8 项进程识别回归通过。
 - 12 月 11 日 11:53（北京时间），`KPGH-FJ` 批准 `f97ff252` 后，`flynvn` 通过 [#174](https://github.com/KPGH-FJ/farfold/pull/174) 将 Harness 四项能力合入 `8c75d079`。合入树与实际受测合并预览 `ac7382b4` 一致，11:54 的[主线交付检查](https://github.com/KPGH-FJ/farfold/actions/runs/48709140193)通过。本次工程范围为研发工具、规则和证据，macOS 与 Windows 产品工程作业按范围跳过。实际 P01 桌面分项及未覆盖场景见[当前任务结论](#p01)。
 - #147 的合并预览 `ed69631d` 与合入提交 `623dca82` 的源码树相同。预览 Rust 通过，合入后 macOS Rust 套件 3,102 过、1 败、10 忽略。历史点测试应返回 `point_unavailable`，实际返回 `unavailable`。后续主线 `c9e47be1` 与 `871d9f66` 的交付检查通过，均跳过 Rust 工程作业。历史失败保留，源码修复和复验范围见 [P11](#p11)。[PR 预览](https://github.com/KPGH-FJ/farfold/actions/runs/48541253424) · [合入后失败](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129) · [交付工具检查](https://github.com/KPGH-FJ/farfold/actions/runs/48697326709)
@@ -988,9 +989,13 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### P01
 
+2026-12-11 13:28，隔离 macOS 原生候选补验真实写锁。保存失败时正常退出受阻，新稿留在窗口，旧快照保留。回滚锁后再次保存退出，冷开读回新稿。另一次在实际 `MetaStore` 写入等待 SQLite 写锁时精确终止候选，冷开读回上一份快照及可编辑正文，发送禁用、对话数 0，随后正常编辑保存通过。[桌面复验](evidence/2026-12-11-p01-interrupted-save/README.md#真实隔离桌面的保存与退出)
+
+同批受控只读用例通过。恢复原对话的两条待发及原附件引用，顺序保持且仍暂停。显式重试只更新独立的新对话草稿，未发生发送调用。等待写锁期间中断已验证，正式故障、SQLite 提交阶段中断和实际继续待发仍需相应隔离环境、样本及现行授权。[跨层复验](evidence/2026-12-11-p01-interrupted-save/README.md#受控的暂停待发与新草稿)
+
 2026-12-11 13:10，本机正式 0.1.7（`623dca82`）补验同路径 PNG 和 DOCX 内容变更。冷开后保留原文字及引用，分别提示图片内容不同与文档需重新读取。DOCX 在原路径指向替换稿时仍可查看此前确认的文字。恢复各自原文件并核对通过，正式对话数保持 446，无发送操作。[正式附件复验](evidence/2026-12-11-p01-followup/README.md#正式版附件内容变化)
 
-同日隔离 macOS 候选在草稿实际落盘后被精确终止，冷开读回同一 SQLite 快照和可编辑纯文字，发送禁用、对话数为 0。6 项生产 Rust 存储定向检查与 2 项隔离跨层验证通过。实际 SQLite 写满保留旧稿；真实写入后模拟回执丢失时保留本地待保存状态和已落盘新稿。两种情况均显式重试，冷读与预期一致。写入中的突然退出、当前正式库物理写满或只读、实际回执中断及实际请求仍待适用条件。[隔离桌面与存储回执](evidence/2026-12-11-p01-followup/README.md)
+同日早先的隔离 macOS 候选在草稿实际落盘后被精确终止，冷开读回同一 SQLite 快照和可编辑纯文字，发送禁用、对话数为 0。6 项生产 Rust 存储定向检查与 2 项隔离跨层验证通过。实际 SQLite 写满保留旧稿，真实写入后模拟回执丢失时保留本地待保存状态和已落盘新稿。两种情况均显式重试，冷读与预期一致。[隔离桌面与存储回执](evidence/2026-12-11-p01-followup/README.md)
 
 2026-12-11 正式 macOS arm64 0.1.7（`623dca82`）通过 [AC-REQUEST-06](specs/request-control.md#ac-request-06) 的已准备草稿与本地文本附件分项。OpenCode 2.4.3 使用原 Xiaomi / mimo-v2.6-flash，设置往返及正常保存退出冷开均读回自有草稿和原目录。冷开后核对原模型，发送入口恢复可用。三次冷开期间对话数保持 446，协议记录零模型请求。自有附件缺失或文件撤去读取权限时均指明文件，草稿和引用保持。恢复同一文件或原权限后，显式核对通过。[正式回执](evidence/2026-12-11-p01-formal-prepared/README.md)
 
