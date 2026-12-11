@@ -102,9 +102,8 @@ describe("existing per-Agent evidence in the normal acceptance entry", () => {
     expect(task.currentConclusion).toBe(true);
     expect(task.progressSource).toBe("docs/status.md#p39");
     expect(task.progress).not.toBe("[最新结论](status.md#p39)");
-    expect(readFileSync(resolve(root, "docs/status.md"), "utf8")).toContain(
-      task.progress,
-    );
+    const status = readFileSync(resolve(root, "docs/status.md"), "utf8");
+    expect(status.replace(/\r\n/g, "\n")).toContain(task.progress);
   });
 
   it("does not infer standards from unassigned historical prose or hide it in a standard query", () => {
