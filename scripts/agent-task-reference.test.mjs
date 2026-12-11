@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseTaskReference } from "./agent-task-reference.mjs";
+import { verifyPlan } from "./check-project-docs.mjs";
 
 const reference = readFileSync(
   fileURLToPath(
@@ -31,6 +32,40 @@ describe("task requirement text line endings", () => {
         text.replace("## 官方接口与范围约束", "## 无官方范围说明"),
       ),
     ).toThrow("official interface and scope constraints missing");
+  });
+});
+
+describe("current applicability and immutable original requirements", () => {
+  const baseline = JSON.parse(
+    readFileSync(
+      new URL(
+        "../docs/archive/2026-10-17-documentation-alignment/plan-conditions.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  const original = parseTaskReference(reference).tasks.get("ARCH-49");
+
+  it("requires a current disposition separate from the original completion", () => {
+    const missing = reference.replace(original.applicability, "");
+    expect(() => parseTaskReference(missing)).toThrow(
+      "missing or invalid current applicability: ARCH-49",
+    );
+  });
+
+  it("accepts a change to current applicability without allowing the original condition to change", () => {
+    const current = parseTaskReference(
+      reference.replace(
+        original.applicability,
+        "L1 共用基础设施 · 调整口径。按真实响应与资源观察。",
+      ),
+    );
+    expect(verifyPlan(current.tasks, baseline).originalConditions).toBe(151);
+    current.tasks.get("ARCH-49").completion = "修改历史证据";
+    expect(() => verifyPlan(current.tasks, baseline)).toThrow(
+      "original condition changed: ARCH-49",
+    );
   });
 });
 

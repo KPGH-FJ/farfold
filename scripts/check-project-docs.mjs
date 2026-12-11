@@ -46,34 +46,28 @@ const entrypoints = [
   ".design/2026-09-26-agent-access-redesign/workbench/README.md",
 ];
 
-// Progress is deliberately not part of an original completion condition.
-// Original titles/completions stay fixed; an optional middle progress column may change.
-export function verifyPlan(text, baseline) {
-  const rows = new Map();
-  for (const line of text.split(/\r?\n/)) {
-    if (!/^\|\s*(?:ARCH-\d+|NEW-\d+|P\d+|H\d+)\s*\|/.test(line)) continue;
-    const cells = line
-      .split("|")
-      .slice(1, -1)
-      .map((cell) => cell.trim());
-    assert.ok([3, 4].includes(cells.length), "unexpected plan row shape");
-    const id = cells[0];
-    assert.ok(!rows.has(id), `duplicate plan ID: ${id}`);
-    rows.set(id, { title: cells[1], completion: cells.at(-1) });
-  }
+// Original titles and completion conditions stay fixed. Progress and current
+// applicability are tracked separately in the same reference.
+export function verifyPlan(tasks, baseline) {
   assert.equal(Object.keys(baseline.rows).length, baseline.originalCount);
   assert.equal(
-    rows.size,
+    tasks.size,
     baseline.originalCount,
     "original task count changed",
   );
-  for (const [id, condition] of Object.entries(baseline.rows))
+  for (const [id, condition] of Object.entries(baseline.rows)) {
+    const row = tasks.get(id);
+    assert.ok(row, `original ID missing: ${id}`);
     assert.deepEqual(
-      rows.get(id),
+      { title: row.title, completion: row.completion },
       condition,
       `original condition changed: ${id}`,
     );
-  return { originalConditions: baseline.originalCount, currentRows: rows.size };
+  }
+  return {
+    originalConditions: baseline.originalCount,
+    currentRows: tasks.size,
+  };
 }
 
 function headingIds(text) {
@@ -196,12 +190,10 @@ export function checkProjectDocs() {
     referenceText.includes(referenceRole),
     "reference has no scheduling authority",
   );
-  const plan = verifyPlan(referenceText, JSON.parse(raw));
+  const currentReference = parseTaskReference(referenceText);
+  const plan = verifyPlan(currentReference.tasks, JSON.parse(raw));
   const statusText = readFileSync(resolve(root, taskStatusPath), "utf8");
-  const reference = resolveTaskProgress(
-    parseTaskReference(referenceText),
-    statusText,
-  );
+  const reference = resolveTaskProgress(currentReference, statusText);
   const { byTask: routedTasks, paths: specPaths } = readTaskScenarios(
     root,
     reference.tasks,
@@ -225,6 +217,7 @@ export function checkProjectDocs() {
   }
   return {
     ...plan,
+    currentApplicability: currentReference.tasks.size,
     activePlans: plans.length,
     taskExecutionPlans: planPaths.length,
     ...entrypoint,

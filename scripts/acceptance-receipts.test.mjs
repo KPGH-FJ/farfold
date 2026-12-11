@@ -288,6 +288,51 @@ describe("acceptance receipt integrity", () => {
     );
   });
 
+  it("bounds a current product observation without accepting its scenario or mixing historical claims", async () => {
+    const f = await fixture();
+    const expected = f.manifest.expectedCases[0];
+    expected.standardIds = [];
+    expected.productScope = { axis: "infrastructure", id: "AC-INFRA-08" };
+    await f.saveManifest();
+    const report = await validateReceipt(f.receipt, { rootDir: f.root });
+    expect(report.allExpectedOutcomesMatched).toBe(true);
+    expect(report.cases[0].productScope).toEqual(expected.productScope);
+    expect(publicReceiptSummary(report)).toMatchObject({
+      acceptanceVerified: false,
+      cases: [
+        { claimScope: "current-product-scope", productAxis: "infrastructure" },
+      ],
+    });
+    const changes = {
+      currentInputs: f.manifest.inputs,
+      now: f.manifest.preparedAt,
+      priorResults: report.cases,
+    };
+    expect(planRevalidation(f.manifest, changes).cases[0]).toMatchObject({
+      action: "reuse-candidate",
+      productAxis: "infrastructure",
+    });
+    expected.productScope.id = "AC-INFRA-01";
+    expect(planRevalidation(f.manifest, changes).cases[0]).toMatchObject({
+      action: "revalidate",
+      reasons: expect.arrayContaining([
+        "prior-scope-missing-or-changed",
+        "prior-definition-missing-or-changed",
+      ]),
+    });
+    expected.standardIds = ["S7"];
+    await f.saveManifest();
+    expect(
+      codes(await validateReceipt(f.receipt, { rootDir: f.root })),
+    ).toContain("invalid-expected-case");
+    expected.standardIds = [];
+    expected.productScope = { axis: "paths", id: "another-agent/official-cli" };
+    await f.saveManifest();
+    expect(
+      codes(await validateReceipt(f.receipt, { rootDir: f.root })),
+    ).toContain("invalid-expected-case");
+  });
+
   it("accepts an installed non-model observation without inventing a selected service or model", async () => {
     const f = await fixture("installed");
     f.manifest.expectedCases[0].standardIds = [];

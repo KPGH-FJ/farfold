@@ -1,0 +1,319 @@
+{
+  "scenario": "AC-REQUEST-05",
+  "relatedRequirements": ["P01"],
+  "outcome": "passed",
+  "scope": "Native macOS Tauri candidate, fresh isolated data, synthetic text, no Agent or work folder selected.",
+  "measurementScope": {
+    "timings": "Monotonic driver time through AX readback, including launch, polling and observation overhead.",
+    "resources": "Point samples of the verified Farfold process only. WebKit services and model/Agent processes are outside this measurement."
+  },
+  "uncovered": [
+    "formal installed application",
+    "third-party Agent calls",
+    "save failure",
+    "attachments",
+    "pending sends"
+  ],
+  "candidate": {
+    "environment": "controlled-macos-tauri-worktree",
+    "builtAt": "2026-12-11T03:40:33.819Z",
+    "kernel": "27.0.0",
+    "architecture": "arm64",
+    "commit": "c5e27d92548efdda180c64402b65ae0e5d5afc5b",
+    "sourceSha256": "147b4fa663bf794f2e50584b8d653171a38afe5a429d0f59470fe5b59b016f69",
+    "binarySha256": "478ac15fe45f35459570d4b779c8d1ba647d64bda58d200dba5646ba96169592",
+    "identifier": "ai.farfold.desktop",
+    "title": "Farfold (16ac25fbc7df)",
+    "version": "0.1.7"
+  },
+  "comparedProductSource": "38918f71bc8def2d2123428b4fa9f5d6d803f434",
+  "installedAppBinarySha256BeforeAndAfter": "ff4613bd8b822e4b67ac1f396b6fa8573cb397d6b707d8c493647a7a246629a6",
+  "samples": [
+    {
+      "sample": 1,
+      "outcome": "passed",
+      "startedAt": "2026-12-11T09:43:06.307Z",
+      "endedAt": "2026-12-11T09:43:15.620Z",
+      "rawReceiptSha256": "90b9f8150a4165ba13f158f9da47cca8a9a37e7f5f977c2298ee31d8897f1b1d",
+      "normallyExited": [
+        {
+          "code": 0,
+          "signal": null
+        },
+        {
+          "code": 0,
+          "signal": null
+        }
+      ],
+      "timingsMs": {
+        "editorReady": 2103.1,
+        "inputObserved": 1692.8,
+        "settingsOpened": 743.6,
+        "settingsReturned": 675.8,
+        "savedAndExited": 447.1,
+        "editorRestored": 1259.2
+      },
+      "resources": {
+        "freshEditor": {
+          "rssKiB": 122896,
+          "cpuPercent": 1.9
+        },
+        "restoredEditor": {
+          "rssKiB": 122912,
+          "cpuPercent": 1.5
+        }
+      }
+    },
+    {
+      "sample": 2,
+      "outcome": "passed",
+      "startedAt": "2026-12-11T09:43:15.721Z",
+      "endedAt": "2026-12-11T09:43:24.633Z",
+      "rawReceiptSha256": "7c2b4a7ff2d405bdd72a8047e564d2b37e93c5c8aa49c5edf7f189d407f792bd",
+      "normallyExited": [
+        {
+          "code": 0,
+          "signal": null
+        },
+        {
+          "code": 0,
+          "signal": null
+        }
+      ],
+      "timingsMs": {
+        "editorReady": 1789.9,
+        "inputObserved": 1639.3,
+        "settingsOpened": 753.7,
+        "settingsReturned": 720.3,
+        "savedAndExited": 371.9,
+        "editorRestored": 1226
+      },
+      "resources": {
+        "freshEditor": {
+          "rssKiB": 123376,
+          "cpuPercent": 1.2
+        },
+        "restoredEditor": {
+          "rssKiB": 123232,
+          "cpuPercent": 1.6
+        }
+      }
+    },
+    {
+      "sample": 3,
+      "outcome": "passed",
+      "startedAt": "2026-12-11T09:43:24.719Z",
+      "endedAt": "2026-12-11T09:43:33.450Z",
+      "rawReceiptSha256": "37dfbf0db6227b5349af52a2adbf115f856205b457125fe48d327d15ec9708e4",
+      "normallyExited": [
+        {
+          "code": 0,
+          "signal": null
+        },
+        {
+          "code": 0,
+          "signal": null
+        }
+      ],
+      "timingsMs": {
+        "editorReady": 1744.4,
+        "inputObserved": 1648.2,
+        "settingsOpened": 692.6,
+        "settingsReturned": 679.8,
+        "savedAndExited": 364.1,
+        "editorRestored": 1190.4
+      },
+      "resources": {
+        "freshEditor": {
+          "rssKiB": 124416,
+          "cpuPercent": 1.5
+        },
+        "restoredEditor": {
+          "rssKiB": 123696,
+          "cpuPercent": 1.8
+        }
+      }
+    },
+    {
+      "sample": 4,
+      "outcome": "passed",
+      "startedAt": "2026-12-11T09:43:33.534Z",
+      "endedAt": "2026-12-11T09:43:42.328Z",
+      "rawReceiptSha256": "d24f407903293678260e5fa779355ebbc2e5e23ddbf81c64db9467b8d39eb762",
+      "normallyExited": [
+        {
+          "code": 0,
+          "signal": null
+        },
+        {
+          "code": 0,
+          "signal": null
+        }
+      ],
+      "timingsMs": {
+        "editorReady": 1738.5,
+        "inputObserved": 1651.6,
+        "settingsOpened": 693.1,
+        "settingsReturned": 678.5,
+        "savedAndExited": 387.7,
+        "editorRestored": 1244.5
+      },
+      "resources": {
+        "freshEditor": {
+          "rssKiB": 123264,
+          "cpuPercent": 1.1
+        },
+        "restoredEditor": {
+          "rssKiB": 123648,
+          "cpuPercent": 1.8
+        }
+      }
+    },
+    {
+      "sample": 5,
+      "outcome": "passed",
+      "startedAt": "2026-12-11T09:43:42.425Z",
+      "endedAt": "2026-12-11T09:43:51.166Z",
+      "rawReceiptSha256": "565142b72d8009ee826e07b2f3a8a3ff5a51e7bd911391c8ffe0c09a202b5c2e",
+      "normallyExited": [
+        {
+          "code": 0,
+          "signal": null
+        },
+        {
+          "code": 0,
+          "signal": null
+        }
+      ],
+      "timingsMs": {
+        "editorReady": 1743.8,
+        "inputObserved": 1657.5,
+        "settingsOpened": 695.1,
+        "settingsReturned": 682.9,
+        "savedAndExited": 380.2,
+        "editorRestored": 1191.4
+      },
+      "resources": {
+        "freshEditor": {
+          "rssKiB": 120912,
+          "cpuPercent": 1.1
+        },
+        "restoredEditor": {
+          "rssKiB": 123536,
+          "cpuPercent": 1.4
+        }
+      }
+    }
+  ],
+  "publishedSample": {
+    "sample": 3,
+    "files": [
+      {
+        "name": "p01-opened-ax.json",
+        "sha256": "bcd1d80564c04ea17a0ea9bb3cefedf7105e92df2084f635854a19e135753ce5"
+      },
+      {
+        "name": "p01-typed-ax.json",
+        "sha256": "e3ecd2830e91f18dbc04ebbc16120ee2e38b891cf4a3f988bf0318c7c13eca82"
+      },
+      {
+        "name": "p01-returned-ax.json",
+        "sha256": "b5d1ebf19b8fe597d2e381dcbb4d94418044daa1dbf1dd8b15f7c5d298c0340d"
+      },
+      {
+        "name": "p01-reopened-ax.json",
+        "sha256": "e016261a50efe1790e3aaedfc0a1ae7a5bfe6144661ada2f11469f3157eb251d"
+      },
+      {
+        "name": "p01-reopened.png",
+        "sha256": "705be3e2e9d97e45a622adaedf062419abdf4d519643941e16d6fc9d4a1fc5f2"
+      }
+    ]
+  },
+  "harnessEvaluation": {
+    "runId": "P01-INFRA-BASELINE-20261211",
+    "taskId": "P01",
+    "startedAt": "2026-12-11T09:43:06.307Z",
+    "observedAt": "2026-12-11T09:43:51.166Z",
+    "verification": {
+      "at": "2026-12-11T09:43:51.166Z",
+      "level": "desktop"
+    },
+    "human": {
+      "interventions": 0,
+      "approvals": 0
+    },
+    "performance": [
+      {
+        "operation": "editor-ready",
+        "component": "desktop",
+        "scope": "isolated-empty-library",
+        "unit": "ms",
+        "samples": [2103.1, 1789.9, 1744.4, 1738.5, 1743.8]
+      },
+      {
+        "operation": "input-readback",
+        "component": "desktop",
+        "scope": "isolated-empty-library",
+        "unit": "ms",
+        "samples": [1692.8, 1639.3, 1648.2, 1651.6, 1657.5]
+      },
+      {
+        "operation": "settings-open",
+        "component": "desktop",
+        "scope": "isolated-draft",
+        "unit": "ms",
+        "samples": [743.6, 753.7, 692.6, 693.1, 695.1]
+      },
+      {
+        "operation": "settings-return",
+        "component": "desktop",
+        "scope": "isolated-draft",
+        "unit": "ms",
+        "samples": [675.8, 720.3, 679.8, 678.5, 682.9]
+      },
+      {
+        "operation": "save-and-exit",
+        "component": "desktop",
+        "scope": "isolated-draft",
+        "unit": "ms",
+        "samples": [447.1, 371.9, 364.1, 387.7, 380.2]
+      },
+      {
+        "operation": "editor-restored",
+        "component": "desktop",
+        "scope": "isolated-restarted-process",
+        "unit": "ms",
+        "samples": [1259.2, 1226, 1190.4, 1244.5, 1191.4]
+      },
+      {
+        "operation": "main-process-rss",
+        "component": "desktop",
+        "scope": "isolated-empty-library",
+        "unit": "mib",
+        "samples": [120.02, 120.48, 121.5, 120.38, 118.08]
+      },
+      {
+        "operation": "main-process-rss",
+        "component": "desktop",
+        "scope": "isolated-restarted-process",
+        "unit": "mib",
+        "samples": [120.03, 120.34, 120.8, 120.75, 120.64]
+      },
+      {
+        "operation": "main-process-cpu",
+        "component": "desktop",
+        "scope": "isolated-empty-library",
+        "unit": "percent",
+        "samples": [1.9, 1.2, 1.5, 1.1, 1.1]
+      },
+      {
+        "operation": "main-process-cpu",
+        "component": "desktop",
+        "scope": "isolated-restarted-process",
+        "unit": "percent",
+        "samples": [1.5, 1.6, 1.8, 1.8, 1.4]
+      }
+    ]
+  }
+}
