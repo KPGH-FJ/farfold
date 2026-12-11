@@ -152,7 +152,7 @@ export function resolveTaskProgress(reference, statusText) {
   return { ...reference, tasks };
 }
 
-export function renderTaskRequirements(selection) {
+export function renderTaskRequirements(selection, scenarios = new Map()) {
   const lines = [
     "# 按ID读取的要求（只读参考，无调度权）",
     "",
@@ -176,6 +176,8 @@ export function renderTaskRequirements(selection) {
       lines.push(`结论来源：${task.progressSource ?? taskReferencePath}`, "");
     }
     lines.push(`专项完成条件：${task.completion}`, "");
+    const targets = scenarios.get(task.id);
+    if (targets?.length) lines.push(`验收场景：${targets.join("、")}`, "");
     if (task.package) lines.push(`所属工作包：${task.package}`, "");
     else
       lines.push(
