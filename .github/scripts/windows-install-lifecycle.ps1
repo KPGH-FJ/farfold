@@ -268,7 +268,7 @@ function Assert-NoApp($Fixture = $null) {
       if ($null -eq $Fixture -or $process.Id -ne $Fixture.pid -or $process.StartTime.ToUniversalTime().ToFileTimeUtc() -ne $Fixture.creationTime -or $process.MainModule.FileName -ine $fixtureExe) { throw 'An existing App or unknown same-name process prevents this installation check' }
     } finally { $process.Dispose() }
   }
-  if ($Fixture -and $processes.Count -ne 1) { throw 'Owned console fixture is not the only same-name process' }
+  if ($Fixture -and $processes.Count -ne 1) { throw 'Owned managed fixture is not the only same-name process' }
 }
 function File-State([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return $null }
@@ -295,7 +295,7 @@ function Link-State([string]$Path) {
   }
 }
 
-$failure = $null; $fixtureProcess = $null; $sentinels = @(); $webBefore = $null
+$failure = $null; $fixtureProcess = $null; $fixtureReadinessMissing = $false; $sentinels = @(); $webBefore = $null
 $started = [DateTime]::UtcNow.ToString('o')
 try {
   Confirm-Selection
@@ -383,20 +383,26 @@ public static class FarfoldInstallerOwnedFixture {
   }
 }
 '@
-  $fixtureSource = Join-Path $raw 'owned-console-fixture.cs'
+  $fixtureSource = Join-Path $raw 'owned-managed-fixture.cs'
   [IO.File]::WriteAllText($fixtureSource, $fixtureCode, [Text.UTF8Encoding]::new($false))
   $csc = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
   if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'Existing framework compiler for the non-App fixture is unavailable' }
-  & $csc /nologo /target:exe /platform:x64 "/out:$fixtureExe" $fixtureSource 1> (Join-Path $raw 'fixture-build.stdout.log') 2> (Join-Path $raw 'fixture-build.stderr.log')
+  # The file-based fixture needs no console, which can introduce an extra Job member.
+  & $csc /nologo /target:winexe /platform:x64 "/out:$fixtureExe" $fixtureSource 1> (Join-Path $raw 'fixture-build.stdout.log') 2> (Join-Path $raw 'fixture-build.stderr.log')
   $fixtureBuildExit = [int]$LASTEXITCODE
-  if ($fixtureBuildExit -ne 0) { throw 'Owned console fixture did not compile' }
+  if ($fixtureBuildExit -ne 0) { throw 'Owned managed fixture did not compile' }
   $fixtureOutput = Join-Path $raw 'fixture-owner'
+  $fixtureResultPath = Join-Path $fixtureOutput 'result.json'
   $info = [Diagnostics.ProcessStartInfo]::new(); $info.FileName = $python; $info.UseShellExecute = $false
   foreach ($arg in @('-B', $controller, '--phase', 'fixture', '--executable', $fixtureExe, '--install-dir', $installDir, '--exe-sha256', (Hash $fixtureExe), '--shared-sha256', $selection.sharedApiSha256, '--timeout', '180', '--output', $fixtureOutput)) { $info.ArgumentList.Add([string]$arg) }
   $fixtureProcess = [Diagnostics.Process]::Start($info)
   $readyPath = Join-Path $fixtureDir 'ready.json'
   $deadline = [DateTime]::UtcNow.AddSeconds(20)
   while (-not (Test-Path -LiteralPath $readyPath) -and [DateTime]::UtcNow -lt $deadline -and -not $fixtureProcess.HasExited) { Start-Sleep -Milliseconds 25 }
+  if (-not (Test-Path -LiteralPath $readyPath -PathType Leaf)) {
+    $fixtureReadinessMissing = $true
+    throw 'Owned managed fixture did not report readiness. See fixture-owner/result.json.'
+  }
   $fixture = Get-Content -LiteralPath $readyPath -Raw | ConvertFrom-Json
   if ($fixture.kind -cne 'FARFOLD_OWNED_INSTALL_FIXTURE_V1') { throw 'Fixture identity was not published' }
   Write-Record 'fixture-selection.json' ([ordered]@{ compilerExit = $fixtureBuildExit; compiler = $csc; compilerSha256 = Hash $csc; sourceSha256 = Hash $fixtureSource; imageSha256 = Hash $fixtureExe; ready = $fixture })
@@ -410,8 +416,8 @@ public static class FarfoldInstallerOwnedFixture {
   }
   [IO.File]::WriteAllText((Join-Path $fixtureDir 'stop.signal'), 'owned fixture stop')
   if (-not $fixtureProcess.WaitForExit(30000) -or $fixtureProcess.ExitCode -ne 0) { throw 'Owned fixture did not finish naturally' }
-  $fixtureResult = Get-Content -LiteralPath (Join-Path $fixtureOutput 'result.json') -Raw | ConvertFrom-Json
-  if ($fixtureResult.passed -ne $true -or $fixtureResult.controlledConsoleFixture -ne $true -or $fixtureResult.naturalExitCode -ne 0) { throw 'Fixture ownership/exit proof failed' }
+  $fixtureResult = Get-Content -LiteralPath $fixtureResultPath -Raw | ConvertFrom-Json
+  if ($fixtureResult.passed -ne $true -or $fixtureResult.controlledManagedFixture -ne $true -or $fixtureResult.naturalExitCode -ne 0) { throw 'Fixture ownership/exit proof failed' }
   Assert-NoApp
   Invoke-Owned 'uninstall' 'uninstall' $uninstaller
   $controllerCleanup = [ordered]@{ usedNoSelfCopyOption = $true; uninstallerDeletedByController = $false; emptyInstallDirectoryDeletedByController = $false }
@@ -442,6 +448,13 @@ public static class FarfoldInstallerOwnedFixture {
       try { [IO.File]::WriteAllText((Join-Path $fixtureDir 'stop.signal'), 'owned fixture stop after failure'); [void]$fixtureProcess.WaitForExit(45000) } catch {}
     }
     if (-not $fixtureProcess.HasExited) { $failure = "$failure; owned fixture controller termination remains unknown" }
+    if ($fixtureReadinessMissing -and $fixtureProcess.HasExited -and (Test-Path -LiteralPath $fixtureResultPath -PathType Leaf)) {
+      try {
+        Plain-Path $fixtureResultPath
+        $controllerResult = Get-Content -LiteralPath $fixtureResultPath -Raw | ConvertFrom-Json
+        if ($controllerResult.failure) { $failure = "$failure Fixture controller reported $($controllerResult.failure)." }
+      } catch { $failure = "$failure Fixture controller receipt could not be read." }
+    }
     $fixtureProcess.Dispose()
   }
   Write-Record 'lifecycle.result.json' ([ordered]@{ sourceHead = $ExpectedHead; scope = 'InstallLifecycle'; startedAtUtc = $started; finishedAtUtc = [DateTime]::UtcNow.ToString('o'); failure = $failure; passed = $null -eq $failure; selectionSha256 = Hash $selectionPath; inputsAfterSha256 = $selection.inputsAfterSha256; AppOrAgentLaunchRequested = $false; AppLaunchObservation = $(if ($failure) { 'not-verified' } else { 'no-App-image-in-complete-owned-process-proofs' }); syntheticDataOnly = $true; ordinarySelfCopyUninstallTested = $false; noSelfCopyUninstallTested = $true; oldUnguardedUpgradeVerified = $false })
