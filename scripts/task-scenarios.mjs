@@ -4,7 +4,10 @@ import { relative, resolve, sep } from "node:path";
 
 const taskSpecDir = "docs/specs";
 
-export function* markdownContentLines(text, { keepComment } = {}) {
+export function* markdownContentLines(
+  text,
+  { keepComment, normalizeHeadings = true } = {},
+) {
   let fence;
   let inComment = false;
   for (const line of text.split(/\r?\n/)) {
@@ -42,7 +45,9 @@ export function* markdownContentLines(text, { keepComment } = {}) {
       }
     }
     if (!inComment) visible += line.slice(start);
-    const heading = /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(visible);
+    const heading = normalizeHeadings
+      ? /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(visible)
+      : null;
     yield heading
       ? heading[1] + " " + heading[2].replace(/[ \t]+#+[ \t]*$/, "").trimEnd()
       : visible;

@@ -101,10 +101,16 @@ function headingIds(text) {
   return ids;
 }
 
-function* markdownLinkTargets(lines) {
-  for (const line of lines)
-    for (const match of line.matchAll(/\[[^\]]*\]\(([^)]+)\)/g))
-      yield match[1].replace(/^<|>$/g, "");
+function* markdownLinkTargets(lines, { includeImages = true } = {}) {
+  const content = [...lines].join("\n");
+  // Consume escaped characters and code spans before checking for clickable links.
+  const token =
+    /\\[^\r\n]|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|!?\[[^\]\r\n]*\]\(([^)\r\n]+)\)/g;
+  for (const match of content.matchAll(token)) {
+    const target = match[2];
+    if (target && (includeImages || !match[0].startsWith("!")))
+      yield target.replace(/^<|>$/g, "");
+  }
 }
 
 export function verifyScenarioNavigation(text, specPaths) {
@@ -114,7 +120,7 @@ export function verifyScenarioNavigation(text, specPaths) {
     docsIndexPath,
   );
   const linkedFiles = new Set();
-  for (const target of markdownLinkTargets(section)) {
+  for (const target of markdownLinkTargets(section, { includeImages: false })) {
     const path = decodeURIComponent(target.split("#", 1)[0]);
     linkedFiles.add(posix.join(posix.dirname(docsIndexPath), path));
   }

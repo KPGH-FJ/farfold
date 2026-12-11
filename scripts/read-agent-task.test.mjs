@@ -49,6 +49,9 @@ describe("task intake from the repository", () => {
     expect(output).toContain("docs/specs/request-control.md#ac-request-06");
     expect(output).toContain("plans/active/P01.md#当前执行位置");
     expect(output).toContain("src/runtime/drafts.ts");
+    expect(output).toContain("src/runtime/draft_storage.ts");
+    expect(output).toContain("src/components/DraftStartup.tsx");
+    expect(output).toContain("src-tauri/src/draft_exit.rs");
     expect(output).toContain("src/runtime/drafts.test.ts");
   });
 

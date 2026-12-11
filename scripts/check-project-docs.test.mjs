@@ -70,6 +70,15 @@ describe("document scenario navigation", () => {
     expect(() => verifyScenarioNavigation(fencedLink, paths)).toThrow(third);
     const commentedLink = [index, "<!--", thirdLink, "-->"].join("\n");
     expect(() => verifyScenarioNavigation(commentedLink, paths)).toThrow(third);
+    for (const displayedText of [
+      "`" + thirdLink + "`",
+      "`` show this example\n" + thirdLink + "\n ``",
+      "!" + thirdLink,
+    ]) {
+      expect(() =>
+        verifyScenarioNavigation(index + "\n" + displayedText, paths),
+      ).toThrow(third);
+    }
     expect(() =>
       verifyScenarioNavigation(`${index}\n${thirdLink}`, paths),
     ).not.toThrow();
@@ -297,6 +306,8 @@ describe("NEW-24 authorization source", () => {
     const wrapped = [
       codex,
       "  Earlier approvals have been consumed.",
+      "",
+      "  ### Current limits",
       "",
       "  Vendor intake is unknown.",
       "- **Another provider**. Separate dependency.",

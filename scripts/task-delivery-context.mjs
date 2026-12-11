@@ -73,7 +73,10 @@ const routes = {
       ["src/components/EmptyState.tsx", "新对话的草稿入口"],
       ["src/components/Composer.tsx", "共用输入区"],
       ["src/components/ThreadView.tsx", "已有对话的草稿入口"],
-      ["src/runtime/drafts.ts", "草稿归属、持久化与读回"],
+      ["src/runtime/drafts.ts", "草稿归属与读回"],
+      ["src/runtime/draft_storage.ts", "草稿写入与保存回执"],
+      ["src/components/DraftStartup.tsx", "退出保存、留在应用与重试"],
+      ["src-tauri/src/draft_exit.rs", "原生退出前的保存保护"],
     ],
     tests: [
       "src/components/EmptyState.startup-intent.test.tsx",
@@ -182,7 +185,9 @@ export function readExecutionPlans(root, knownTasks) {
 }
 
 export function new24Authorization(statusText) {
-  const lines = [...markdownContentLines(statusText)];
+  const lines = [
+    ...markdownContentLines(statusText, { normalizeHeadings: false }),
+  ];
   const dependencies = markdownSection(
     lines,
     "## 第 12 周期待配合",
