@@ -9,6 +9,43 @@ const checkPolicy =
 const testOnly =
   /(?:\.(?:test|spec)(?:[.-]|$)|(?:^|\/)(?:tests|__tests__)\/|_tests\.rs$)/;
 
+// Windows-only module declarations and their children in dedicated directories.
+const windowsPlatformModules = new Set([
+  "src-tauri/src/browser_sharing/channel/windows.rs",
+  "src-tauri/src/browser_sharing/helper_io/windows.rs",
+  "src-tauri/src/browser_sharing/helper_io/windows_input.rs",
+  "src-tauri/src/desktop_notifications/windows.rs",
+  "src-tauri/src/file_access/windows.rs",
+  "src-tauri/src/supervisor/windows.rs",
+  "src-tauri/src/windows_pipe.rs",
+  "src-tauri/src/windows_process.rs",
+]);
+const windowsModuleDirectories = [
+  "src-tauri/src/file_access/windows/",
+  "src-tauri/src/windows_process/",
+];
+// Some test-only modules have no test suffix or sit outside those directories.
+const windowsPlatformTests = new Set([
+  "src-tauri/src/browser_sharing/helper_io/windows_input_tests.rs",
+  "src-tauri/src/windows_pipe_tests.rs",
+  ...[
+    "material_alias_topology.rs",
+    "material_directory_restore.rs",
+    "material_directory_tree.rs",
+    "material_fragment_consumer.rs",
+    "material_link_snapshot.rs",
+    "material_owned_directory_tree.rs",
+    "material_owned_link.rs",
+    "material_regular_shared_probe.rs",
+    "material_target_link_groups.rs",
+    "material_target_link_parent.rs",
+    "rename_publication_diagnostics.rs",
+  ].map((file) => `src-tauri/src/file_access/windows/${file}`),
+]);
+// directory.rs uses this module in production despite its filename.
+const windowsDirectoryBudget =
+  "src-tauri/src/file_access/windows/directory_budget_tests.rs";
+
 // The path lists follow the Rust module declarations under worktrees/mod.rs,
 // including cfg conditions inherited from parent modules.
 const worktrees = "src-tauri/src/worktrees/";
@@ -97,9 +134,10 @@ const windowsWorktreeTests = new Set(
   ].map((file) => worktrees + file),
 );
 // These modules have Windows production behavior and are also built for macOS tests.
-const windowsProductionWithSharedTests = new Set(
-  ["material_links.rs", "read_policy.rs"].map((file) => worktrees + file),
-);
+const windowsProductionWithSharedTests = new Set([
+  "src-tauri/src/desktop_notifications/windows_payload.rs",
+  ...["material_links.rs", "read_policy.rs"].map((file) => worktrees + file),
+]);
 // Shared parents of Windows modules and shared test entry points.
 const sharedWindowsWorktreePaths = new Set(
   [
@@ -125,6 +163,17 @@ const sharedWorktreeTestModules = new Set(
   ["git_content_stream.rs", "tests.rs"].map((file) => worktrees + file),
 );
 
+function isWindowsOnly(path) {
+  return (
+    windowsPlatformModules.has(path) ||
+    windowsPlatformTests.has(path) ||
+    windowsWorktreeSources.has(path) ||
+    windowsWorktreeTests.has(path) ||
+    (path.endsWith(".rs") &&
+      windowsModuleDirectories.some((directory) => path.startsWith(directory)))
+  );
+}
+
 export function classifyDeliveryPaths(paths) {
   if (
     !Array.isArray(paths) ||
@@ -142,8 +191,6 @@ export function classifyDeliveryPaths(paths) {
   );
   const frontend = implementationPaths.some((path) => frontendInput.test(path));
   const native = implementationPaths.some((path) => nativeInput.test(path));
-  const isWindowsOnly = (path) =>
-    windowsWorktreeSources.has(path) || windowsWorktreeTests.has(path);
   const macNative = implementationPaths.some(
     (path) => nativeInput.test(path) && !isWindowsOnly(path),
   );
@@ -154,9 +201,11 @@ export function classifyDeliveryPaths(paths) {
       sharedWindowsWorktreePaths.has(path),
   );
   const isTest = (path) =>
+    windowsPlatformTests.has(path) ||
     windowsWorktreeTests.has(path) ||
     sharedWorktreeTestModules.has(path) ||
-    ((path.startsWith("src/") || path.startsWith("src-tauri/")) &&
+    (path !== windowsDirectoryBudget &&
+      (path.startsWith("src/") || path.startsWith("src-tauri/")) &&
       testOnly.test(path));
   const macProduct = implementationPaths.some(
     (path) =>
@@ -168,7 +217,7 @@ export function classifyDeliveryPaths(paths) {
   );
   const windowsProduct = paths.some(
     (path) =>
-      windowsWorktreeSources.has(path) ||
+      (isWindowsOnly(path) && !isTest(path)) ||
       windowsProductionWithSharedTests.has(path),
   );
   const product = macProduct || windowsProduct;

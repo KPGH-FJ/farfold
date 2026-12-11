@@ -141,6 +141,55 @@ describe("delivery scope", () => {
   });
 
   it.each([
+    "src-tauri/src/browser_sharing/channel/windows.rs",
+    "src-tauri/src/browser_sharing/helper_io/windows.rs",
+    "src-tauri/src/browser_sharing/helper_io/windows_input.rs",
+    "src-tauri/src/desktop_notifications/windows.rs",
+    "src-tauri/src/file_access/windows.rs",
+    "src-tauri/src/file_access/windows/directory_budget_tests.rs",
+    "src-tauri/src/file_access/windows/material_persistent_target.rs",
+    "src-tauri/src/supervisor/windows.rs",
+    "src-tauri/src/windows_pipe.rs",
+    "src-tauri/src/windows_process.rs",
+    "src-tauri/src/windows_process/current_members.rs",
+    "src-tauri/src/windows_process/debug_certificate.rs",
+    "src-tauri/src/windows_process/stdout_handoff.rs",
+  ])("requires Windows engineering and installed evidence for %s", (path) => {
+    expect(classifyDeliveryPaths([path])).toEqual({
+      frontend: false,
+      native: true,
+      product: true,
+      governance: false,
+      macNative: false,
+      windowsNative: true,
+      macProduct: false,
+      windowsProduct: true,
+    });
+  });
+
+  it.each([
+    "src-tauri/src/browser_sharing/helper_io/windows_input_tests.rs",
+    "src-tauri/src/file_access/windows/ea_tests.rs",
+    "src-tauri/src/file_access/windows/material_directory_restore.rs",
+    "src-tauri/src/file_access/windows/material_link_snapshot.rs",
+    "src-tauri/src/file_access/windows/rename_publication_diagnostics.rs",
+    "src-tauri/src/windows_pipe_tests.rs",
+    "src-tauri/src/windows_process/behavior_tests.rs",
+    "src-tauri/src/windows_process/git_job_debug_tests.rs",
+  ])("runs Windows engineering without installed evidence for %s", (path) => {
+    expect(classifyDeliveryPaths([path])).toEqual({
+      frontend: false,
+      native: true,
+      product: false,
+      governance: true,
+      macNative: false,
+      windowsNative: true,
+      macProduct: false,
+      windowsProduct: false,
+    });
+  });
+
+  it.each([
     "create_windows_tests.rs",
     "git_source_checkout_null_attributes_windows_tests.rs",
     "material_directory_restore_owner_tests.rs",
@@ -183,12 +232,14 @@ describe("delivery scope", () => {
     });
   });
 
-  it.each(["material_links.rs", "read_policy.rs"])(
+  it.each([
+    "src-tauri/src/desktop_notifications/windows_payload.rs",
+    "src-tauri/src/worktrees/material_links.rs",
+    "src-tauri/src/worktrees/read_policy.rs",
+  ])(
     "requires Windows runtime evidence and shared engineering for %s",
-    (file) => {
-      expect(
-        classifyDeliveryPaths([`src-tauri/src/worktrees/${file}`]),
-      ).toMatchObject({
+    (path) => {
+      expect(classifyDeliveryPaths([path])).toMatchObject({
         macNative: true,
         windowsNative: true,
         macProduct: false,
@@ -211,7 +262,7 @@ describe("delivery scope", () => {
   it("retains both platform obligations when a Windows change includes common product assets", () => {
     expect(
       classifyDeliveryPaths([
-        "src-tauri/src/worktrees/create_windows.rs",
+        "src-tauri/src/desktop_notifications/windows.rs",
         "public/brand/wordmark.svg",
       ]),
     ).toMatchObject({
