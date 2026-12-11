@@ -25,7 +25,7 @@ corepack pnpm test src/runtime/attachment_review.test.ts src/runtime/docx_attach
 ```
 
 - [实际 SQLite 忙锁用例](../../../src/runtime/new_conversation.sqlite.test.ts)使用独立 WAL 库，获得错误码 5。失败后冷读原快照与相邻草稿，未知操作保持，明确重试只更新自有记录。
-- 另在系统临时目录中的 `0700` WAL 库实测 SQLite 3.51.3 写满和只读，分别取得错误码 13 和 8。两次失败后冷读原值和相邻记录保持，移除写入限制后重试只改目标行并冷读匹配。临时库已移除。安装资料目录未用于故障注入。
+- 另在系统临时目录中的 `0700` WAL 库实测 SQLite 3.51.3 写满和只读，分别取得错误码 13 和 8。写满后用新只读连接冷读，原值和相邻记录保持。只读写入失败后，同一连接再次读回两条原记录。恢复可写后，显式重试只改目标行，重新冷读匹配。临时库已移除。安装资料目录未用于故障注入。
 - [同源码相关 Rust 回归](https://github.com/KPGH-FJ/farfold/actions/runs/48703526614)覆盖容量不足、只读回执及附件再次核对。[旧正式保存失败回执](../2026-11-07-stage1-formal-acceptance/storage-failure-installed.json)保留该样本的已验证范围。本次未重现正式数据的实际容量耗尽、只读或故障后的未知落盘。
 
 ## 覆盖范围与证据
