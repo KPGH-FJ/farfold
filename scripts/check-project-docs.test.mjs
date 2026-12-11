@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { verifyLinks } from "./check-project-docs.mjs";
 import { readTaskScenarios, taskSpecPaths } from "./task-scenarios.mjs";
+import { readExecutionPlans } from "./task-delivery-context.mjs";
 
 describe("document scenario navigation", () => {
   const [continuity, requests] = taskSpecPaths;
@@ -84,5 +85,90 @@ describe("document scenario navigation", () => {
   ])("rejects an invalid mapping %s", (declaration, error) => {
     write(requests, `## AC-REQUEST-02\n\n${declaration}\n`);
     expect(() => readTaskScenarios(root, originalTasks)).toThrow(error);
+  });
+});
+
+describe("task-level execution plan discovery", () => {
+  const path = "plans/active/sample.md";
+  const tasks = new Map([
+    ["P01", {}],
+    ["ARCH-09", {}],
+  ]);
+  const plan = [
+    "<!-- execution-plan: P01, ARCH-09 -->",
+    "# Example",
+    "",
+    "## 当前执行位置",
+    "",
+    "Restore the draft in a worktree.",
+    "",
+    "## 后续",
+    "",
+    "Check the next stage.",
+  ].join("\r\n");
+  let root;
+
+  function writePlan(content) {
+    const destination = join(root, path);
+    mkdirSync(dirname(destination), { recursive: true });
+    writeFileSync(destination, content);
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "farfold-task-plans-"));
+  });
+
+  afterEach(() => rmSync(root, { force: true, recursive: true }));
+
+  it("finds a scoped plan and reads only its current position", () => {
+    expect(readExecutionPlans(root, tasks)).toEqual([]);
+    writePlan(plan);
+    writeFileSync(
+      join(root, "plans/active/DEV-01.md"),
+      "# Legacy plan\r\n\r\n```\r\n<!-- execution-plan: P01 -->\r\n```",
+    );
+    expect(readExecutionPlans(root, tasks)).toEqual([
+      {
+        path,
+        ids: ["P01", "ARCH-09"],
+        position: "Restore the draft in a worktree.",
+      },
+    ]);
+  });
+
+  it("rejects repeated live declarations", () => {
+    writePlan(`<!-- execution-plan: P01 -->\n${plan}`);
+    expect(() => readExecutionPlans(root, tasks)).toThrow(
+      "one execution-plan declaration",
+    );
+  });
+
+  it("rejects more than one live execution position for the same task", () => {
+    writePlan(plan);
+    writeFileSync(join(root, "plans/active/other.md"), plan);
+    expect(() => readExecutionPlans(root, tasks)).toThrow(
+      "task P01 has multiple execution plans",
+    );
+  });
+
+  it.each([
+    ["P01, P01", "duplicate original ID"],
+    ["P999", "unknown task P999"],
+    ["P01,ARCH-09", "invalid execution-plan declaration"],
+  ])("rejects invalid original IDs %s", (ids, message) => {
+    writePlan(plan.replace("P01, ARCH-09", ids));
+    expect(() => readExecutionPlans(root, tasks)).toThrow(message);
+  });
+
+  it("requires a substantive execution position outside examples", () => {
+    writePlan(
+      plan.replace(
+        "Restore the draft in a worktree.",
+        "```\r\nonly an example\r\n```",
+      ),
+    );
+    expect(() => readExecutionPlans(root, tasks)).toThrow(
+      "missing execution position",
+    );
   });
 });

@@ -27,3 +27,13 @@
 ```sh
 corepack pnpm test src/runtime/sessions.history-queue-recovery.test.ts src/runtime/sessions.history-retry.test.tsx src/runtime/sessions.prompt-admission.test.ts
 ```
+
+## AC-REQUEST-05
+
+原要求编号：`P01`。用户开始写未发送的内容，离开新对话或正常退出后，可以回到原处继续编辑。尚未选工作文件夹时也可写草稿。依据见 [PRODUCT.md §3、§4](../../PRODUCT.md)和[P01 当前结论](../status.md#p01)。
+
+- 在干净的测试应用中进入新对话，暂不选 Agent 或工作文件夹，输入一段可区分的自有文字。打开设置，再返回新对话，核对编辑框原文及其归属，确认仍可编辑。
+- 追加一段内容后正常退出。核对原进程已经退出。使用同一测试数据位置，从冷态重开，核对完整两段原文、仍处于未发送的新对话、没有替代对话或请求回执。
+- 正常退出期间仍有未保存内容时，应完成持久保存或保留可重试状态。保存失败、容量不足、附件重新核对、未知状态和暂存恢复的证据按 P01 原条件与 [AC-REQUEST-02](#ac-request-02)追踪；单次纯文字冷恢复只覆盖本场景观察到的结果。
+
+实现入口是[新对话编辑界面](../../src/components/EmptyState.tsx)、[输入区](../../src/components/Composer.tsx)、[草稿归属](../../src/runtime/drafts.ts)、[草稿持久化](../../src/runtime/draft_storage.ts)和[退出保存](../../src-tauri/src/draft_exit.rs)。对照[存储失败回归](../../src/runtime/draft_storage.failure.test.ts)和[新草稿切换回归](../../src/components/EmptyState.startup-intent.test.tsx)。

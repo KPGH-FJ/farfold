@@ -8,6 +8,7 @@ const checkPolicy =
   /^(?:\.github\/|\.agents\/skills\/|scripts\/|plans\/|PRODUCT\.md$|docs\/(?:specs\/|(?:development-delivery|agent-access-requirements)\.md$)|\.(?:gitattributes|gitignore|prettierignore|npmrc)$|(?:package\.json|pnpm-lock\.yaml)$|(?:tsconfig|vite|vitest)\.)/;
 const testOnly =
   /(?:\.(?:test|spec)(?:[.-]|$)|(?:^|\/)(?:tests|__tests__)\/|_tests\.rs$)/;
+const fileAccess = "src-tauri/src/file_access/";
 
 // Windows-only module declarations and their children in dedicated directories.
 const windowsPlatformModules = new Set([
@@ -27,6 +28,7 @@ const windowsModuleDirectories = [
 // Some test-only modules have no test suffix or sit outside those directories.
 const windowsPlatformTests = new Set([
   "src-tauri/src/browser_sharing/helper_io/windows_input_tests.rs",
+  fileAccess + "security_test_fixture.rs",
   "src-tauri/src/windows_pipe_tests.rs",
   ...[
     "material_alias_topology.rs",
@@ -136,8 +138,48 @@ const windowsWorktreeTests = new Set(
 // These modules have Windows production behavior and are also built for macOS tests.
 const windowsProductionWithSharedTests = new Set([
   "src-tauri/src/desktop_notifications/windows_payload.rs",
+  // Direct modules declared cfg(any(windows, test)) in file_access.rs.
+  ...[
+    "ads_records.rs",
+    "directory_page.rs",
+    "ea_records.rs",
+    "full_security_records.rs",
+    "integrity_records.rs",
+    "material_backup_io.rs",
+    "material_carrier_fragment.rs",
+    "material_carrier_records.rs",
+    "material_directory_budget.rs",
+    "material_directory_facet.rs",
+    "material_directory_records.rs",
+    "material_mixed_semantic.rs",
+    "material_mixed_tree_records.rs",
+    "material_ordinary_security_records.rs",
+    "material_raw_name.rs",
+    "security_records.rs",
+  ].map((file) => fileAccess + file),
   ...["material_links.rs", "read_policy.rs"].map((file) => worktrees + file),
 ]);
+// cfg(test) modules declared by file_access.rs or its shared children.
+const sharedFileAccessTests = new Set(
+  [
+    "ads_records_tests.rs",
+    "directory_page_tests.rs",
+    "ea_records_tests.rs",
+    "full_security_records_tests.rs",
+    "integrity_records_tests.rs",
+    "material_backup_io_tests.rs",
+    "material_carrier_fragment_tests.rs",
+    "material_carrier_records_tests.rs",
+    "material_directory_budget_tests.rs",
+    "material_directory_facet_tests.rs",
+    "material_directory_records_tests.rs",
+    "material_directory_tree_records.rs",
+    "material_directory_tree_records_tests.rs",
+    "material_mixed_tree_records_tests.rs",
+    "material_raw_name_tests.rs",
+    "security_records_tests.rs",
+  ].map((file) => fileAccess + file),
+);
 // Shared parents of Windows modules and shared test entry points.
 const sharedWindowsWorktreePaths = new Set(
   [
@@ -198,11 +240,13 @@ export function classifyDeliveryPaths(paths) {
     (path) =>
       isWindowsOnly(path) ||
       windowsProductionWithSharedTests.has(path) ||
+      sharedFileAccessTests.has(path) ||
       sharedWindowsWorktreePaths.has(path),
   );
   const isTest = (path) =>
     windowsPlatformTests.has(path) ||
     windowsWorktreeTests.has(path) ||
+    sharedFileAccessTests.has(path) ||
     sharedWorktreeTestModules.has(path) ||
     (path !== windowsDirectoryBudget &&
       (path.startsWith("src/") || path.startsWith("src-tauri/")) &&

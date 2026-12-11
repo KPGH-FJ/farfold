@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { markdownContentLines } from "./task-scenarios.mjs";
 
 export const taskReferencePath = "docs/agent-access-requirements.md";
 export const taskStatusPath = "docs/status.md";
@@ -17,14 +18,24 @@ export function parseTaskReference(text) {
   );
   const tasks = new Map();
   const packages = new Map();
+  const supplements = new Map();
   const common = [];
   let owner = null;
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of markdownContentLines(text)) {
     const heading = /^#{2,6}\s+([A-NXZ])(?:\s|[.:：])/.exec(line);
     if (heading) owner = heading[1];
     else if (/^#{1,2}\s/.test(line)) owner = null;
     if (commonPrefixes.some((prefix) => line.startsWith(prefix)))
       common.push(line);
+    const supplemental = /^(ARCH-\d+|NEW-\d+|P\d+|H\d+) 源码补验：(.+)$/u.exec(
+      line,
+    );
+    if (supplemental) {
+      const [, id, body] = supplemental;
+      const entries = supplements.get(id) ?? [];
+      entries.push(body);
+      supplements.set(id, entries);
+    }
     if (!line.startsWith("|")) continue;
     const cells = line
       .split("|")
@@ -53,6 +64,11 @@ export function parseTaskReference(text) {
   for (const task of tasks.values())
     if (!task.id.startsWith("NEW-"))
       assert.ok(packages.has(task.package), `missing package for ${task.id}`);
+  for (const [id, entries] of supplements) {
+    const task = tasks.get(id);
+    assert.ok(task, `unknown supplemental task: ${id}`);
+    task.supplements = entries;
+  }
   const scope = text
     .split("## 官方接口与范围约束\n")[1]
     ?.split(/\n## /)[0]
@@ -152,13 +168,17 @@ export function resolveTaskProgress(reference, statusText) {
   return { ...reference, tasks };
 }
 
-export function renderTaskRequirements(selection, scenarios = new Map()) {
+export function renderTaskRequirements(
+  selection,
+  scenarios = new Map(),
+  context = new Map(),
+) {
   const lines = [
     "# 按ID读取的要求（只读参考，无调度权）",
     "",
     "执行顺序只见 plans/agent-access.md；当前证据见 docs/status.md。首发名单与八项标准见 PRODUCT.md；本输出不改变范围或证明完成。",
     "",
-    "已归并条目的最新结论直接读取 docs/status.md；要求参考只保留链接。其他条目明确标作参考进度，仍需核对原件。所有相对证据链接以 docs/ 为起点。",
+    "已归并条目的最新结论直接读取 docs/status.md；要求参考只保留链接。其他条目明确标作参考进度，仍需核对原件。结论和参考进度中的相对证据链接以 docs/ 为起点；现行授权段中的 docs/ 路径以仓库根为起点。",
     "",
     ...selection.common.flatMap((line) => [line, ""]),
     "## 官方接口与范围约束",
@@ -168,6 +188,8 @@ export function renderTaskRequirements(selection, scenarios = new Map()) {
   ];
   for (const task of selection.tasks) {
     lines.push(`## ${task.id} ${task.title}`, "");
+    const details = context.get(task.id);
+    if (details?.authorization) lines.push(...details.authorization, "");
     if (task.progress !== null) {
       lines.push(
         `${task.currentConclusion ? "最新结论" : "参考进度（尚未归并）"}：${task.progress}`,
@@ -178,6 +200,13 @@ export function renderTaskRequirements(selection, scenarios = new Map()) {
     lines.push(`专项完成条件：${task.completion}`, "");
     const targets = scenarios.get(task.id);
     if (targets?.length) lines.push(`验收场景：${targets.join("、")}`, "");
+    if (task.supplements?.length)
+      lines.push(
+        `补验记录（要求参考；按记录注明的覆盖范围）：${taskReferencePath}#原始条目与专项完成条件`,
+        ...task.supplements.map((item) => `- ${item}`),
+        "",
+      );
+    if (details?.navigation) lines.push(...details.navigation, "");
     if (task.package) lines.push(`所属工作包：${task.package}`, "");
     else
       lines.push(

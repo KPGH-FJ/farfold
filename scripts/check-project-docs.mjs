@@ -15,6 +15,7 @@ import {
   readTaskScenarios,
   taskSpecPaths,
 } from "./task-scenarios.mjs";
+import { readTaskContext } from "./task-delivery-context.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const baselinePath =
@@ -165,14 +166,21 @@ export function checkProjectDocs() {
     "reference has no scheduling authority",
   );
   const plan = verifyPlan(referenceText, JSON.parse(raw));
+  const statusText = readFileSync(resolve(root, taskStatusPath), "utf8");
   const reference = resolveTaskProgress(
     parseTaskReference(referenceText),
-    readFileSync(resolve(root, taskStatusPath), "utf8"),
+    statusText,
   );
   const routedTasks = readTaskScenarios(root, reference.tasks);
+  const { planPaths } = readTaskContext(
+    root,
+    reference.tasks,
+    reference.tasks.values(),
+    statusText,
+  );
   let localLinks = 0;
   let localAnchors = 0;
-  for (const file of entrypoints) {
+  for (const file of [...entrypoints, ...planPaths]) {
     const result = verifyLinks(readFileSync(resolve(root, file), "utf8"), file);
     localLinks += result.links;
     localAnchors += result.anchors;
@@ -180,6 +188,7 @@ export function checkProjectDocs() {
   return {
     ...plan,
     activePlans: plans.length,
+    taskExecutionPlans: planPaths.length,
     ...entrypoint,
     taskReference: taskReferencePath,
     workPackages: reference.packages.size,

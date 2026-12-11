@@ -1,0 +1,17 @@
+{
+  "checked": [
+    "user goal",
+    "effective requirements",
+    "live authorization and consumed exceptions",
+    "current evidence levels",
+    "source and tests",
+    "authorized and pending work"
+  ],
+  "finding": "Qualify status-relative evidence links, summarize exhausted one-off approvals from the current owner, and expose legacy ACP permission guard alongside App Server.",
+  "harnessEvaluation": {
+    "runId": "NEW-24-cold-intake-20261211",
+    "taskId": "NEW-24",
+    "observedAt": "2026-12-11T03:19:18Z",
+    "handoffs": [{ "id": "cold-new-24", "passed": true }]
+  }
+}

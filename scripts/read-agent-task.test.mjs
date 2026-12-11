@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import { readTaskRequirements } from "./read-agent-task.mjs";
+
+describe("task intake from the repository", () => {
+  it("exposes currently applicable restrictions by original ID", () => {
+    const output = readTaskRequirements(["NEW-24", "--package", "B,C,K"]);
+    expect(output).toContain("现行授权与阻断");
+    expect(output).toContain("受影响的新真实发送继续暂停");
+    expect(output).toContain("未扩大单次授权");
+    expect(output).toContain("docs/status.md#第-12-周期待配合");
+    expect(output).toContain("PRODUCT.md §4、§8");
+    expect(output).toContain("已有三次单项许可均已用");
+    expect(output).toContain("[现行结论](docs/status.md#arch-08)");
+    expect(output).toContain("src-tauri/src/acp_client/permission_guard.rs");
+  });
+
+  it.each([
+    ["ARCH-04", ["清单刷新失败单独显示"]],
+    ["ARCH-06", ["安装选择已过期", "重核每份已选程序的可卸载状态"]],
+    ["ARCH-09", ["保留较新的账号和关闭状态"]],
+  ])("exposes all supplemental checks for %s", (id, facts) => {
+    const output = readTaskRequirements([id]);
+    for (const fact of facts) expect(output).toContain(fact);
+    expect(output).toContain("补验记录（要求参考；按记录注明的覆盖范围）");
+    expect(output).toContain(
+      "docs/agent-access-requirements.md#原始条目与专项完成条件",
+    );
+  });
+
+  it("does not include unrelated supplemental checks or authorization", () => {
+    const output = readTaskRequirements(["P01"]);
+    expect(output).not.toContain("重核每份已选程序的可卸载状态");
+    expect(output).not.toContain("现行授权与阻断");
+    expect(output).not.toContain("受影响的新真实发送继续暂停");
+  });
+
+  it("routes retained-program rollback and removal evidence for ARCH-06", () => {
+    const output = readTaskRequirements(["ARCH-06"]);
+    expect(output).toContain(
+      "src/components/ProgramManager.selection.test.tsx",
+    );
+    expect(output).toContain("--locked installations::");
+    expect(output).toContain("docs/status.md#h04");
+  });
+
+  it("discovers the documented P01 scenario and verification entry points", () => {
+    const output = readTaskRequirements(["P01"]);
+    expect(output).toContain("docs/specs/request-control.md#ac-request-05");
+    expect(output).toContain("src/runtime/drafts.ts");
+    expect(output).toContain("src/runtime/drafts.test.ts");
+  });
+});

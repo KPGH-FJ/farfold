@@ -11,6 +11,10 @@ corepack pnpm acceptance:index --agent codex-acp --requirement NEW-24
 
 当前 Codex 路径的源码入口随任务输出。其他路径按[架构说明](architecture.md)定位。打开链接核对原件。索引中的历史记录和未收录状态分别以当时材料、当前状态及正式回执解释。接手前查看 `git status`、当前提交和正式版本，核对已有工作归属。只交付本批路径。
 
+按[三类研发路径](maintenance/spec-and-execution.md#选择研发路径)决定记录深度。复杂任务的 PR 关联当前规格、任务级执行记录及场景证据。重新核对候选或完成交付时，在执行记录写接续位置，在状态页更新证据改变的产品结论。只有全局执行顺序或出口改变时才调整活动计划。
+
+在现有任务证据摘要中汇入可归属的[效能观察](maintenance/harness-evaluation.md)，由同一日报生成命令复算。正式验收、局部分项和工程检查仍各按实际范围留证。审批等待与用户实际协助时间分别记录。
+
 ## 工程检查
 
 用实际合并预览与其基线之间的差异确定交付范围。重命名同时考虑新旧路径；混合改动合并各路径的要求。先核对源码模块声明、平台编译条件与 [Actions 实际作业](../.github/workflows/delivery.yml)，有分歧时记录缺跑的检查和受影响场景，补齐相应证据后再送审。
@@ -36,6 +40,10 @@ node scripts/delivery-check.mjs stable /tmp/farfold-stable.json
 Windows x64 上使用 `node scripts/delivery-check.mjs affected-windows <未占用的回执路径> <基线完整SHA>`。工程检查先构建进程测试夹具，再运行精确选择的工作树用例。前置检查已有失败时，本次拒绝并记录失败与已跑的定向结果。清除前置失败后，仍须完整 Windows 套件通过才能交付。Windows 工程、安装程序生命周期与正式应用操作分别记录。
 
 macOS 和 Windows 桌面应用直接链接 Rust 库。打包生成桌面程序与平台所需资源，应用专用 Rust 库只输出桌面链接所需的形式。
+
+## 工作树桌面验证
+
+在 macOS arm64 上可从待测 Git 工作树构建无包候选，从正常产品入口验证适用的自有离线场景。用真实窗口的辅助功能读回、截图、退出结果和现有应用日志形成证据。在证据里写原任务、场景、源码与二进制身份、实际应用与数据边界。需要正式安装或真实第三方 Agent 的条件继续取得对应回执。 [运行及隔离说明](maintenance/worktree-desktop.md) · [P01 实例](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复)
 
 ## 正式应用回执
 
