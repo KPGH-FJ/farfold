@@ -169,6 +169,7 @@ describe("delivery scope", () => {
 
   it.each([
     "src-tauri/src/browser_sharing/helper_io/windows_input_tests.rs",
+    "src-tauri/src/file_access/security_test_fixture.rs",
     "src-tauri/src/file_access/windows/ea_tests.rs",
     "src-tauri/src/file_access/windows/material_directory_restore.rs",
     "src-tauri/src/file_access/windows/material_link_snapshot.rs",
@@ -234,6 +235,22 @@ describe("delivery scope", () => {
 
   it.each([
     "src-tauri/src/desktop_notifications/windows_payload.rs",
+    "src-tauri/src/file_access/ads_records.rs",
+    "src-tauri/src/file_access/directory_page.rs",
+    "src-tauri/src/file_access/ea_records.rs",
+    "src-tauri/src/file_access/full_security_records.rs",
+    "src-tauri/src/file_access/integrity_records.rs",
+    "src-tauri/src/file_access/material_backup_io.rs",
+    "src-tauri/src/file_access/material_carrier_fragment.rs",
+    "src-tauri/src/file_access/material_carrier_records.rs",
+    "src-tauri/src/file_access/material_directory_budget.rs",
+    "src-tauri/src/file_access/material_directory_facet.rs",
+    "src-tauri/src/file_access/material_directory_records.rs",
+    "src-tauri/src/file_access/material_mixed_semantic.rs",
+    "src-tauri/src/file_access/material_mixed_tree_records.rs",
+    "src-tauri/src/file_access/material_ordinary_security_records.rs",
+    "src-tauri/src/file_access/material_raw_name.rs",
+    "src-tauri/src/file_access/security_records.rs",
     "src-tauri/src/worktrees/material_links.rs",
     "src-tauri/src/worktrees/read_policy.rs",
   ])(
@@ -244,6 +261,38 @@ describe("delivery scope", () => {
         windowsNative: true,
         macProduct: false,
         windowsProduct: true,
+      });
+    },
+  );
+
+  it.each([
+    "ads_records_tests.rs",
+    "directory_page_tests.rs",
+    "ea_records_tests.rs",
+    "full_security_records_tests.rs",
+    "integrity_records_tests.rs",
+    "material_backup_io_tests.rs",
+    "material_carrier_fragment_tests.rs",
+    "material_carrier_records_tests.rs",
+    "material_directory_budget_tests.rs",
+    "material_directory_facet_tests.rs",
+    "material_directory_records_tests.rs",
+    "material_directory_tree_records.rs",
+    "material_directory_tree_records_tests.rs",
+    "material_mixed_tree_records_tests.rs",
+    "material_raw_name_tests.rs",
+    "security_records_tests.rs",
+  ])(
+    "runs both platforms for file access tests without installed evidence (%s)",
+    (file) => {
+      expect(
+        classifyDeliveryPaths([`src-tauri/src/file_access/${file}`]),
+      ).toMatchObject({
+        governance: true,
+        macNative: true,
+        windowsNative: true,
+        macProduct: false,
+        windowsProduct: false,
       });
     },
   );

@@ -1,0 +1,51 @@
+{
+  "scenario": "AC-REQUEST-05",
+  "result": "passed",
+  "level": "controlled-macos-tauri-worktree",
+  "commit": "33dd5e08fc45db9a2402c819add2229a53ad2f12",
+  "sourceSha256": "147b4fa663bf794f2e50584b8d653171a38afe5a429d0f59470fe5b59b016f69",
+  "binarySha256": "dbcf9fdb8c6f9b3ff9f2ad76864d3ce59bcea12796857c0c35680198232eb10a",
+  "formalAppBinarySha256BeforeAndAfter": "ff4613bd8b822e4b67ac1f396b6fa8573cb397d6b707d8c493647a7a246629a6",
+  "architecture": "arm64",
+  "kernel": "27.0.0",
+  "candidateId": "ai.farfold.harness.16ac25fbc7df",
+  "operationStartedAt": "2026-12-11T03:14:43.993Z",
+  "operationFinishedAt": "2026-12-11T03:14:54.077Z",
+  "checked": {
+    "draftPreservedAcrossSettings": true,
+    "draftRemainedEditableAfterColdLaunch": true,
+    "sendControlEnabledAfterColdLaunch": false,
+    "conversationsAfterColdLaunch": 0,
+    "selectedAgent": null,
+    "selectedWorkFolder": null,
+    "initialPid": 32909,
+    "coldPid": 33041,
+    "exitCodes": [0, 0]
+  },
+  "screenshot": "p01-reopened.png",
+  "screenshotSha256": "705be3e2e9d97e45a622adaedf062419abdf4d519643941e16d6fc9d4a1fc5f2",
+  "rawReceiptSha256": "450f684505580794a191c606f3e4b6fd83621fe84b30ba59c7d144ce967d1b82",
+  "ownershipRecheck": {
+    "startedAt": "2026-12-11T03:23:13.620Z",
+    "finishedAt": "2026-12-11T03:23:22.352Z",
+    "pids": [38867, 38932],
+    "exitCodes": [0, 0],
+    "result": "passed",
+    "rawReceiptSha256": "504f38398651a5d979767795fdbb6642901a564dc96cc7dcc1e8941ac885bf6b"
+  },
+  "notCovered": [
+    "formal install",
+    "third-party requests",
+    "attachments",
+    "queued sends",
+    "storage fault injection"
+  ],
+  "harnessEvaluation": {
+    "runId": "P01-AC-REQUEST-05-20261211",
+    "taskId": "P01",
+    "observedAt": "2026-12-11T03:14:54.077Z",
+    "startedAt": "2026-12-11T03:07:58Z",
+    "verification": { "at": "2026-12-11T03:14:54.077Z", "level": "desktop" },
+    "handoffs": [{ "id": "cold-p01", "passed": true }]
+  }
+}

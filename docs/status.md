@@ -14,6 +14,8 @@
 
 - #147 的合并预览 `ed69631d` 与合入提交 `623dca82` 的源码树相同。预览 Rust 通过，合入后 macOS Rust 套件 3,102 过、1 败、10 忽略。历史点测试应返回 `point_unavailable`，实际返回 `unavailable`。后续主线 `c9e47be1` 与 `871d9f66` 的交付检查通过，均跳过 Rust 工程作业。历史失败保留，源码修复和复验范围见 [P11](#p11)。[PR 预览](https://github.com/KPGH-FJ/farfold/actions/runs/48541253424) · [合入后失败](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129) · [交付工具检查](https://github.com/KPGH-FJ/farfold/actions/runs/48697326709)
 - 现行同候选检查、独立审查与合入后读回见[研发交付](development-delivery.md)。本地既有未跟踪材料和候选外的私有回执不进入候选。正式安装摘要与主线工程结果分别核对。
+- #173 已获 `KPGH-FJ` 对实际候选的批准并合入 `33dd5e08f`。合并预览通过含 Rust 的适用工程检查；合入后的同路径结果由[主线实际作业](https://github.com/KPGH-FJ/farfold/actions/runs/48703526614)记录。 [#173](https://github.com/KPGH-FJ/farfold/pull/173)
+- Windows 专属交付分类已由 #171 合入。随后查实 `file_access.rs` 下的 Windows 生产模块可在两平台编译测试，也需要 Windows 证据。此次补其精确模块、共享测试及 Windows 专用测试夹具的选择。 [#171](https://github.com/KPGH-FJ/farfold/pull/171) · [分类回归](../scripts/delivery-scope.test.mjs)
 
 ### 第 12 周期现状
 
@@ -984,6 +986,8 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### P01
 
+2026-12-11 在 `33dd5e08f` 的隔离 macOS arm64 工作树实际运行 Tauri 窗口。无 Agent 和工作目录的新对话中，设置往返、追加未发纯文字、正常退出及冷开后完整读回通过；发送禁用、对话数保持 0。覆盖 [AC-REQUEST-05](specs/request-control.md#ac-request-05) 的普通草稿分项。已准备原服务、附件、保存失败、容量不足、未知落盘及正式安装验证的原缺口继续保留。 [真实桌面回执](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复)
+
 2026-12-09 受控回归复现恢复保留草稿时，原草稿在保存等待期间已不存在，页面仍撤下当前已准备的输入和工作入口。现只在实际恢复发生后切换准备状态；原稿已切换后的保存失败重试也保留已准备界面。同一原目录、准备连接和未发送文字均保持，零发送，正式应用待复验。[草稿恢复回归](../src/components/EmptyState.startup-intent.test.tsx)
 
 2026-12-09 已准备的新对话遇到 Agent 列表刷新失败时，保留原编辑器、草稿和连接。首次读取失败仍可重试。系统 Chrome 在正常起始页受控复验同一工作目录、模型、输入焦点及继续编辑，零发送。正式应用待复验。 [起始页回归](../src/App.prepared-draft-retirement.test.tsx)
@@ -1392,7 +1396,7 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 - **Kilo**。当前正式 7.8.1 实时与冷开都未在原步骤摘要显示中止。现行目录 7.8.27 的工具映射仍把同类完成记录映射为 `completed`。等同一工具的可归属失败或中止信号，再复验两种界面呈现。 [正式实测](evidence/2026-11-18-cycle12-kilo-stop-display/README.md)
 
 - **Mistral Vibe**。原运行命令在连接丢失后继续，重开未结束对话会触发厂商再次推理。受影响样本保留草稿、待发和未知结果。等官方无副作用的原历史读取、或可先结束原工作再安全重连的入口，以及可核对的原工具终态。 [正式证据及复验条件](evidence/2026-11-20-cycle12-mistral-queue-recovery/README.md#官方入口与复验条件)
-- **Codex**。旧正式 1.13.1 可启动并有工作区可写的既有实答。新版官方 0.171.0 的独立只读实答和正式模型准备页零发送检查均有证。正常新建的 App Server 对话已零发送实证同原 ID 的实际文件范围、工具网络、审批和冷恢复。NEW-24 仍需该接法的普通发送、实际工作中的权限与恢复；未扩大单次授权。 [现行结论](#arch-08) · [2.9.0 源码核对](evidence/2026-11-22-cycle12-official-return/README.md#codex-官方只读预设复核) · [官方接口复核](evidence/2026-11-19-cycle12-official-route-recheck/README.md#codex-的-new-24-发送保护)
+- **Codex**。旧正式 1.13.1 可启动并有工作区可写的既有实答。新版官方 0.171.0 的独立只读实答和正式模型准备页零发送检查均有证。正常新建的 App Server 对话已零发送实证同原 ID 的实际文件范围、工具网络、审批和冷恢复。NEW-24 仍需该接法的普通发送、实际工作中的权限与恢复。已有三次单项许可均已用，包括 11 月 21 日旧正式入口、随后未收到实答的一次尝试及 11 月 22 日官方独立短测。失败尝试的厂商接纳和用量未知。未扩大单次授权，新的受影响真实发送继续暂停。 [现行结论](#arch-08) · [2.9.0 源码核对](evidence/2026-11-22-cycle12-official-return/README.md#codex-官方只读预设复核) · [官方接口复核](evidence/2026-11-19-cycle12-official-route-recheck/README.md#codex-的-new-24-发送保护)
 - **Claude Code**。Farfold 独立小米 Messages 测试已有实答。官方 0.109.1 的跟进只证明分开的合成凭据分别用于模型列表。实际 Messages 交接与服务隔离未验，统一 API 保持关闭。Claude 订阅与 Console 的正式终端启动、取消和回原草稿已验。两种真实登录及来源仍待用户在对应官方入口完成。 [正式复验](evidence/2026-11-22-cycle12-official-return/README.md#claude-官方终端取消)
 - **Gemini CLI 与 Antigravity**。保持暂缓，后续恢复该验收时由用户本人完成官方登录。
 

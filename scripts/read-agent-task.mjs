@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { renderDeliveryContext } from "./task-delivery-context.mjs";
+import {
+  readTaskContext,
+  renderDeliveryContext,
+} from "./task-delivery-context.mjs";
 import { readTaskScenarios } from "./task-scenarios.mjs";
 import {
   parseTaskReference,
@@ -37,16 +40,19 @@ export function parseTaskArguments(args) {
 export function readTaskRequirements(args) {
   const { ids, packages } = parseTaskArguments(args);
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const statusText = readFileSync(resolve(root, taskStatusPath), "utf8");
   const reference = resolveTaskProgress(
     parseTaskReference(readFileSync(resolve(root, taskReferencePath), "utf8")),
-    readFileSync(resolve(root, taskStatusPath), "utf8"),
+    statusText,
   );
   const selection = selectTaskRequirements(reference, ids, packages);
   return (
     renderTaskRequirements(
       selection,
       readTaskScenarios(root, reference.tasks),
-    ) + renderDeliveryContext(selection.tasks)
+      readTaskContext(root, reference.tasks, selection.tasks, statusText)
+        .byTask,
+    ) + renderDeliveryContext()
   );
 }
 

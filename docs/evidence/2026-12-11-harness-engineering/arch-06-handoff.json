@@ -1,0 +1,17 @@
+{
+  "checked": [
+    "user goal",
+    "effective requirements",
+    "current evidence levels",
+    "normal UI and native source",
+    "targeted test",
+    "remaining work"
+  ],
+  "finding": "Add direct current-state evidence links, ProgramManager re-selection, and the native installations regression to task output.",
+  "harnessEvaluation": {
+    "runId": "ARCH-06-cold-intake-20261211",
+    "taskId": "ARCH-06",
+    "observedAt": "2026-12-11T03:16:00.397Z",
+    "handoffs": [{ "id": "cold-arch-06", "passed": true }]
+  }
+}
