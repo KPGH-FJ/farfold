@@ -12,7 +12,7 @@
 
 ### 远端主线工程检查
 
-- 2026-12-11 读回的远端 `main` 为 `623dca82`。#147 的合并预览 `ed69631d` 与合入提交源码树相同。预览 Rust 通过；主线推送的 macOS Rust 套件 3,102 过、1 败、10 忽略。失败为 `historical_point_official_supplement_uses_exact_cutoff_and_retains_original_operation`，应为 `point_unavailable`、实际 `unavailable`。Windows 作业跳过。尚无同提交主线通过结果，本机从该树抽取预留与[重复分支请求](../src-tauri/src/acp_client/pump/fork.rs)做受控对照，已复现先回包、后释放预留时紧随其后的请求得到 `unavailable`。先释放的对照未触发。尚未确认原 CI 的调度时序，也没有把本次失败归因于 #147 的产品改动。下一次处理历史点重复请求，应以确定性回归核此交错，再跑同套主线检查。[PR 预览](https://github.com/KPGH-FJ/farfold/actions/runs/48541253424) · [实际主线](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129) · [原回归入口](../src-tauri/src/acp_client/session_fork/point_wire_tests.rs)
+- #147 的合并预览 `ed69631d` 与合入提交 `623dca82` 的源码树相同。预览 Rust 通过，合入后 macOS Rust 套件 3,102 过、1 败、10 忽略。历史点测试应返回 `point_unavailable`，实际返回 `unavailable`。后续主线 `c9e47be1` 与 `871d9f66` 的交付检查通过，均跳过 Rust 工程作业。历史失败保留，源码修复和复验范围见 [P11](#p11)。[PR 预览](https://github.com/KPGH-FJ/farfold/actions/runs/48541253424) · [合入后失败](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129) · [交付工具检查](https://github.com/KPGH-FJ/farfold/actions/runs/48697326709)
 - 现行同候选检查、独立审查与合入后读回见[研发交付](development-delivery.md)。本地既有未跟踪材料和候选外的私有回执不进入候选。正式安装摘要与主线工程结果分别核对。
 
 ### 第 12 周期现状
@@ -1167,6 +1167,8 @@ H18 更新窗口首次读取状态失败后可关闭，也可原处刷新重试�
 <!-- task-current: P11 -->
 
 ### P11
+
+2026-12-11 修复了再次取得历史点复制结果时的回执顺序。旧实现交付回执时，这次查询仍持有原对话的临时打开预留。本机用真实消息处理器与受控协议程序，在回执唤醒瞬间确定性观察到预留未释放。修复后先释放本次预留，再交付原操作结果。同一历史点读回同一子对话，改选历史点仍精确拒绝，官方复制调用仅一次。macOS 的 42 项复制定向回归通过。完整工程检查、合入后检查和正式应用仍按实际证据记录。[修复代码](../src-tauri/src/acp_client/pump/fork.rs) · [确定性回归](../src-tauri/src/acp_client/session_fork/point_wire_tests.rs)
 
 2026-11-12核。**699b正式版已取得所选Goose指定历史节点完整上下文分支的窄正例，P11整体仍开放。** 从自有20261109_3选择明确消息节点，官方分支得到20261112_2，保留切点前完整3条原记录（含1条用户不可见、Agent可见上下文），界面显示2条可见消息；原对话21条记录及六条未发文件意见保持。正常退出后，正式冷开分支仍只显示该前缀，原对话后续历史和意见亦读回。所选服务、Ultra免费模型/off未更换，父子保存选择核合，本样本13个工作文件哈希保持；分支不回滚工作文件。[正式分项](evidence/2026-11-12-cycle4/formal-summary.json)。
 
