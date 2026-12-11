@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "requirementIds": ["P01", "ARCH-27"],
+  "main": {
+    "mergeCommit": "2546cc064f322ddd913114ceb3bcd9f988b1cba3",
+    "testedPreview": "3e9cba7a07d51777068e126860e35fe05dedcf2c",
+    "sourceTree": "09199b01b3b37dff655898127e0262b55976cc2a",
+    "deliveryWorkflowRunId": 48720231197
+  },
+  "isolatedDesktop": {
+    "level": "controlled-macos-tauri-worktree",
+    "candidateCommit": "c5e27d92548efdda180c64402b65ae0e5d5afc5b",
+    "candidateBinarySha256": "478ac15fe45f35459570d4b779c8d1ba647d64bda58d200dba5646ba96169592",
+    "candidateIdentifier": "ai.farfold.desktop",
+    "processes": [78053, 78306, 78509],
+    "controlScope": "private-worktree-home",
+    "busyNormalQuit": {
+      "normalQuitCompletedWhileLocked": false,
+      "latestTextRetainedInEditor": true,
+      "onDiskSnapshotBeforeRetrySha256": "926489a4d224e1360172c4d16d1423eaeffc93972e13f136af3194c524cb03c4",
+      "newTextAbsentFromDiskWhileLocked": true,
+      "retryColdRead": {
+        "at": "2026-12-11T05:26:01.771779+00:00",
+        "savedNewText": true,
+        "snapshotSha256": "ed34f5fe17a860515696cf19d698cae560802a5cfbb3316b5b78d4ad0a0178d7"
+      }
+    },
+    "interruptDuringSQLiteWriteLockWait": {
+      "preCommitWaitStack": [
+        "MetaStore::set_setting",
+        "sqlite3_step",
+        "sqliteDefaultBusyCallback"
+      ],
+      "nativeSampleSha256": "2ad3bac4d81220d37642d74366c048c70f80b247a4736050cf7e2830ec36292f",
+      "signal": "SIGKILL",
+      "editToSignalMs": 2674,
+      "previousProcessExitedAt": "2026-12-11T05:27:54.769Z",
+      "lockerRolledBackAt": "2026-12-11T05:27:54.827639+00:00",
+      "coldRead": {
+        "at": "2026-12-11T05:28:29.633406+00:00",
+        "samePriorSnapshot": true,
+        "snapshotSha256": "348876d40edc15801d97e1d1e6a15ef95c4cad91c7d6579423504e20d264968c",
+        "inFlightEditAbsent": true
+      },
+      "coldEditorEnabled": true,
+      "coldSendEnabled": false,
+      "coldConversationCount": 0,
+      "resumedSave": {
+        "at": "2026-12-11T05:28:31.001884+00:00",
+        "savedNewEditAfterColdOpen": true,
+        "snapshotSha256": "1c689864bcce295de7678bb8c907681fc8289f3d552755b7b977b4bf36df329f"
+      }
+    }
+  },
+  "controlledReadOnlyQueue": {
+    "testsPassed": 1,
+    "case": {
+      "exchanges": 9,
+      "writes": 3,
+      "frontendStorageReads": 2,
+      "controlledHistoryOpens": 2,
+      "nativeReceipt": "FARFOLD_STORAGE:readOnly:无法读取或保存本机资料",
+      "frontendError": "资料位置处于只读状态，请恢复写入权限后重试。",
+      "dispatches": 0,
+      "orderlyQueueLength": 2,
+      "resumedQueuePause": "stopped",
+      "originalIdentityAndQueueOwnerMatched": true,
+      "unrelatedViewDidNotInheritDraftOrQueue": true,
+      "preparedDraftStayedSeparateWithSourceModelAndFolder": true,
+      "newDraftNeverSendPending": true,
+      "conversationAttachmentReferenceLoadedForRecheck": true,
+      "wholeLastSnapshotSurvivedReadOnly": true,
+      "newerUnsavedInputRetainedInMemory": true,
+      "writesAfterFaultBeforeRetry": 0,
+      "retryWrites": 1,
+      "retryChangedOnlyNewDraftText": true,
+      "coldReadbackMatched": true
+    },
+    "formalApplicationRun": false,
+    "agentDispatch": false
+  },
+  "newFullS1ToS8Passes": 0,
+  "localPrivateEvidenceSha256": {
+    "isolated-desktop-lock-readbacks.tar.gz": "7315e9a970b185fd4d0344c580d1cdce3244cb7d9c1a2ede91f062a07f990c52",
+    "p01-paused-queue-readonly.json": "f52c99717dd28462ffdf6e1c644c939f44e33fdb58ddafd5e6ef7e5c89e8560a",
+    "p01-paused-queue-readonly.test.ts": "b8c5b93e4087bea175646b6cca00a5834a79ee8f65f58d8f9bbd55f93dd506e0"
+  }
+}
