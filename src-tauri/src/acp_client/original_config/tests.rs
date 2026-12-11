@@ -81,7 +81,7 @@ async fn original_config_actor_verifies_exact_replay_and_saves_once_without_sett
             &agent.id,
             &cwd.to_string_lossy(),
             native,
-            Some("Original".into()),
+            Some("Original"),
             None,
         )
         .unwrap();

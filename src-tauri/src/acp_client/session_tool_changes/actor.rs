@@ -124,6 +124,7 @@ impl Execution {
                     let tools = self.tools(None).await?;
                     (Action::Add, descriptor, None, None, tools)
                 }
+                #[cfg(any(target_os = "macos", test))]
                 Change::AddLocalBrowser { descriptor } => {
                     let name = descriptor
                         .pointer("/server/name")

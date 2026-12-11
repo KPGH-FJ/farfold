@@ -10,6 +10,7 @@ pub enum Change {
     },
     // Only the internal browser owner constructs this exact local descriptor.
     // Deserializing user IPC cannot select an arbitrary filesystem socket.
+    #[cfg(any(target_os = "macos", test))]
     #[serde(skip)]
     AddLocalBrowser {
         descriptor: serde_json::Value,
@@ -28,7 +29,9 @@ impl Change {
     pub(super) fn kind(&self) -> &'static str {
         match self {
             Self::Inspect => "inspect",
-            Self::AddHttp { .. } | Self::AddLocalBrowser { .. } => "addHttp",
+            Self::AddHttp { .. } => "addHttp",
+            #[cfg(any(target_os = "macos", test))]
+            Self::AddLocalBrowser { .. } => "addHttp",
             Self::Remove { .. } | Self::RemoveLocalBrowser { .. } => "remove",
         }
     }
