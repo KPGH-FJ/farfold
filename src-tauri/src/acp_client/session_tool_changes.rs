@@ -193,7 +193,7 @@ impl AcpManager {
         if !(owner.current)() {
             return Err(ChangeError::from(Code::Changed).before_dispatch());
         }
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(target_os = "macos")]
         if matches!(change, Change::AddLocalBrowser { .. })
             && (browser_completion.is_none()
                 || row.as_ref().is_none_or(|r| r.config_options.is_none()))
