@@ -10,6 +10,11 @@ import {
   taskStatusPath,
   resolveTaskProgress,
 } from "./agent-task-reference.mjs";
+import {
+  markdownContentLines,
+  readTaskScenarios,
+  taskSpecPaths,
+} from "./task-scenarios.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const baselinePath =
@@ -21,10 +26,13 @@ const entrypoints = [
   "PRODUCT.md",
   "README.md",
   "INTERNAL-USE.md",
+  ".github/pull_request_template.md",
   "docs/README.md",
   "docs/status.md",
   "docs/architecture.md",
   "docs/development-delivery.md",
+  "docs/agent-first-release.md",
+  ...taskSpecPaths,
   "docs/archive/README.md",
   "docs/archive/2026-10-17-documentation-alignment/INDEX.md",
   "plans/agent-access.md",
@@ -49,6 +57,11 @@ export function verifyPlan(text, baseline) {
     rows.set(id, { title: cells[1], completion: cells.at(-1) });
   }
   assert.equal(Object.keys(baseline.rows).length, baseline.originalCount);
+  assert.equal(
+    rows.size,
+    baseline.originalCount,
+    "original task count changed",
+  );
   for (const [id, condition] of Object.entries(baseline.rows))
     assert.deepEqual(
       rows.get(id),
@@ -61,13 +74,8 @@ export function verifyPlan(text, baseline) {
 function headingIds(text) {
   const ids = new Set();
   const counts = new Map();
-  let fenced = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      continue;
-    }
-    const match = !fenced && /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+  for (const line of markdownContentLines(text)) {
+    const match = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
     if (!match) continue;
     const base = match[1]
       .replace(/<[^>]*>/g, "")
@@ -88,24 +96,18 @@ function headingIds(text) {
   return ids;
 }
 
-export function verifyLinks(text, file) {
+export function verifyLinks(text, file, projectRoot = root) {
   let links = 0;
   let anchors = 0;
-  let fenced = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      continue;
-    }
-    if (fenced) continue;
+  for (const line of markdownContentLines(text)) {
     for (const match of line.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
       const target = match[1].replace(/^<|>$/g, "");
       if (/^[a-z][a-z\d+.-]*:/i.test(target)) continue;
       const [rawPath, rawAnchor] = target.split("#", 2);
       const path = decodeURIComponent(rawPath);
       const destination = path
-        ? resolve(dirname(resolve(root, file)), path)
-        : resolve(root, file);
+        ? resolve(dirname(resolve(projectRoot, file)), path)
+        : resolve(projectRoot, file);
       assert.ok(
         existsSync(destination),
         `missing local link in ${file}: ${path}`,
@@ -167,6 +169,7 @@ export function checkProjectDocs() {
     parseTaskReference(referenceText),
     readFileSync(resolve(root, taskStatusPath), "utf8"),
   );
+  const routedTasks = readTaskScenarios(root, reference.tasks);
   let localLinks = 0;
   let localAnchors = 0;
   for (const file of entrypoints) {
@@ -180,6 +183,7 @@ export function checkProjectDocs() {
     ...entrypoint,
     taskReference: taskReferencePath,
     workPackages: reference.packages.size,
+    tasksWithScenarios: routedTasks.size,
     referenceSchedulingAuthority: false,
     entrypoints: entrypoints.length,
     localLinks,

@@ -1,6 +1,6 @@
 # Farfold 源码架构
 
-更新：2026-11-16。本页说明源码的职责与约束。产品要求见 [PRODUCT.md](../PRODUCT.md)，实际通过、失败、未测和接续安排分别见[当前状态](status.md)与[唯一活动计划](../plans/agent-access.md)。
+本页说明源码的职责与约束。产品要求见 [PRODUCT.md](../PRODUCT.md)，实际通过、失败、未测和接续安排分别见[当前状态](status.md)与[唯一活动计划](../plans/agent-access.md)。
 
 唯一正式应用为 /Applications/Farfold.app，标识 ai.farfold.desktop，内部版本0.1.7、macOS arm64；实际安装的功能源码、程序摘要与验证范围集中见[当前状态](status.md)。后续文档或测试整理提交不等于重新安装，受控样本与安装静态核验不构成真实 Agent 或P13整项验收。
 
@@ -45,7 +45,9 @@ Farfold 是独立的多 Agent 桌面产品。React工作台只有一套对话、
 
 [first_release.rs](../src-tauri/src/acp_client/first_release.rs) 是当前首发允许名单；目录缓存与实时目录都需过滤。少数内置发现入口只是发现已有程序的方式，不代表首发只覆盖这些程序。安装只执行官方目录或用户明确配置的命令；归档下载摘要用于校验下载，不把 Agent二进制摘要或固定版本当握手兼容性。
 
-通用接入对象保持 id、command、args、env；兼容性由 initialize握手确认。不得清空继承环境、建立私有HOME、替 Agent写用户配置，或从项目目录读取启动配置。Agent差异限于接入层核过的官方能力、认证方法和配置选项；组件不新增专属面板。旧阶段的三个适配器、注册表和专属面板不保留兼容实现，历史删除记录仅在归档中。
+通用接入对象保持 id、command、args、env；普通 ACP 以 initialize 握手确认兼容性。不得清空继承环境、建立私有HOME、替 Agent写用户配置，或从项目目录读取启动配置。Agent差异限于接入层核过的官方能力、认证方法和配置选项；组件不新增专属面板。旧阶段的三个适配器、注册表和专属面板不保留兼容实现，历史删除记录仅在归档中。
+
+Codex 新对话的官方 App Server 接法由 PRODUCT.md §8 授权，限定使用选定账号及独立 Codex 目录。协议、官方进程与权限检查在 [codex_daily](../src-tauri/src/acp_client/codex_daily/mod.rs)，已接入的工作区路径另见 [codex_work](../src-tauri/src/acp_client/codex_work/mod.rs)；对话索引的来源、已确认选项和首发保护存于 [meta_store/codex_app_server.rs](../src-tauri/src/meta_store/codex_app_server.rs) 的 settings 记录。官方凭据和历史仍由 Codex 管理，系统 HOME 保持，共用界面依据接入层结果呈现。发送授权与实际验证仍核 [NEW-24](status.md#arch-08)。
 
 认证由协议方法驱动：Agent认证调用 authenticate，终端认证使用内嵌PTY。终端退出、网页返回和安装成功不能替代认证回执。服务说明、模型ID及密钥引用属于元数据；密钥保存在系统凭据存储，不进入数据库、事件或日志。保存服务不自动分发，明确选择服务才授权本次使用，见 [service_delivery.rs](../src-tauri/src/acp_client/service_delivery.rs)。
 
@@ -58,6 +60,8 @@ Farfold 是独立的多 Agent 桌面产品。React工作台只有一套对话、
 服务交付与直接API测试是独立路径：测试支持某个接口，不证明所有 Agent能使用它。仅按已核官方配置方式交付，原来源失效不能静默换号、换模型或回退默认服务。配置对象与日志不携带密钥；启动诊断只记录受控事实。
 
 ## 对话、草稿和请求生命周期
+
+从[对话恢复](specs/conversation-continuity.md)和[请求控制](specs/request-control.md)找场景及原要求。目录改名和重连等待的前端保护在 [session_recovery.ts](../src/runtime/session_recovery.ts)，归属和实际工作位置在 [session_commands.rs](../src-tauri/src/acp_client/session_commands.rs) 及 [session_index.rs](../src-tauri/src/acp_client/session_index.rs) 核对。各层的实际结果见[目录改名、重连与待发保护](status.md#目录改名重连与待发保护)。
 
 无工作文件夹也可写草稿；选位置前不预开 Agent对话，不回退到应用默认目录。选择工作位置及准备完成的 Agent后，可在首发前准备同一草稿；这不等于发消息或登记已接纳历史。首条消息接纳后，一个对话保留一个 Agent、一个官方会话及其服务来源。
 

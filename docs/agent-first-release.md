@@ -85,7 +85,7 @@
 
 ## 当前保留的 21 项
 
-下表 21 个目录身份与当前[源码允许名单](../src-tauri/src/acp_client/first_release.rs)逐项一致。已有登记、历史分项和整家八项通过分别核对，验收见[当前状态](status.md)及[当前逐家验收记录](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)。
+下表 21 个目录身份与当前[源码允许名单](../src-tauri/src/acp_client/first_release.rs)逐项一致。已有登记、历史分项和整家八项通过分别核对，验收见[当前状态](status.md)及[第 12 周期逐家参考表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)。
 
 | Agent / 目录 ID                       |
 | ------------------------------------- |

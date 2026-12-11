@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { renderDeliveryContext } from "./task-delivery-context.mjs";
+import { readTaskScenarios } from "./task-scenarios.mjs";
 import {
   parseTaskReference,
   renderTaskRequirements,
@@ -22,6 +23,10 @@ export function parseTaskArguments(args) {
         throw new Error("--package 需要工作包ID，例如 B,C,K。");
       packages.push(...next.toUpperCase().split(","));
     } else if (/^(ARCH-\d+|NEW-\d+|P\d+|H\d+)$/.test(value)) ids.push(value);
+    else if (value.startsWith("AC-"))
+      throw new Error(
+        `${args[i]} 是验收场景编号；请在 docs/README.md 查场景并用原要求编号查询。`,
+      );
     else throw new Error(`无效参数：${args[i]}`);
   }
   if (!ids.length)
@@ -38,7 +43,10 @@ export function readTaskRequirements(args) {
   );
   const selection = selectTaskRequirements(reference, ids, packages);
   return (
-    renderTaskRequirements(selection) + renderDeliveryContext(selection.tasks)
+    renderTaskRequirements(
+      selection,
+      readTaskScenarios(root, reference.tasks),
+    ) + renderDeliveryContext(selection.tasks)
   );
 }
 
