@@ -12,9 +12,10 @@
 
 ### 远端主线工程检查
 
+- 12 月 11 日 11:53（北京时间），`KPGH-FJ` 批准 `f97ff252` 后，`flynvn` 通过 [#174](https://github.com/KPGH-FJ/farfold/pull/174) 将 Harness 四项能力合入 `8c75d079`。合入树与实际受测合并预览 `ac7382b4` 一致，11:54 的[主线交付检查](https://github.com/KPGH-FJ/farfold/actions/runs/48709140193)通过。本次工程范围为研发工具、规则和证据，macOS 与 Windows 产品工程作业按范围跳过。实际 P01 桌面分项及未覆盖场景见[当前任务结论](#p01)。
 - #147 的合并预览 `ed69631d` 与合入提交 `623dca82` 的源码树相同。预览 Rust 通过，合入后 macOS Rust 套件 3,102 过、1 败、10 忽略。历史点测试应返回 `point_unavailable`，实际返回 `unavailable`。后续主线 `c9e47be1` 与 `871d9f66` 的交付检查通过，均跳过 Rust 工程作业。历史失败保留，源码修复和复验范围见 [P11](#p11)。[PR 预览](https://github.com/KPGH-FJ/farfold/actions/runs/48541253424) · [合入后失败](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129) · [交付工具检查](https://github.com/KPGH-FJ/farfold/actions/runs/48697326709)
 - 现行同候选检查、独立审查与合入后读回见[研发交付](development-delivery.md)。本地既有未跟踪材料和候选外的私有回执不进入候选。正式安装摘要与主线工程结果分别核对。
-- #173 已获 `KPGH-FJ` 对实际候选的批准并合入 `33dd5e08f`。合并预览通过含 Rust 的适用工程检查；合入后的同路径结果由[主线实际作业](https://github.com/KPGH-FJ/farfold/actions/runs/48703526614)记录。 [#173](https://github.com/KPGH-FJ/farfold/pull/173)
+- #173 已获 `KPGH-FJ` 对实际候选的批准并合入 `33dd5e08f`。合并预览和合入后的 macOS Rust 检查均通过。主线库测试 3,103 项通过、零失败，另外 10 项集成测试通过，原失败的历史点用例通过。 [#173](https://github.com/KPGH-FJ/farfold/pull/173) · [主线实际作业](https://github.com/KPGH-FJ/farfold/actions/runs/48703526614)
 - Windows 专属交付分类已由 #171 合入。随后查实 `file_access.rs` 下的 Windows 生产模块可在两平台编译测试，也需要 Windows 证据。此次补其精确模块、共享测试及 Windows 专用测试夹具的选择。 [#171](https://github.com/KPGH-FJ/farfold/pull/171) · [分类回归](../scripts/delivery-scope.test.mjs)
 
 ### 第 12 周期现状
