@@ -47,6 +47,8 @@ pub(super) fn repeat(
                     "point_unavailable",
                 ))
             };
+            // Returning the existing result must leave the parent available to the caller.
+            drop(request);
             let _ = result.send(value);
             None
         } else {
