@@ -127,12 +127,13 @@ export function readExecutionPlans(root, knownTasks) {
   const recordedIds = new Map();
   for (const entry of entries) {
     const path = posix.join(executionPlanDir, entry.name);
+    const isDeclaration = (line) => /^\s*<!--\s*execution-plan\b/.test(line);
     const lines = [
-      ...markdownContentLines(readFileSync(resolve(root, path), "utf8")),
+      ...markdownContentLines(readFileSync(resolve(root, path), "utf8"), {
+        keepComment: isDeclaration,
+      }),
     ];
-    const markers = lines.filter((line) =>
-      /^\s*<!--\s*execution-plan\b/.test(line),
-    );
+    const markers = lines.filter(isDeclaration);
     if (!markers.length) {
       const isTaskFile = /^(?:ARCH-\d+|NEW-\d+|P\d+|H\d+)\.md$/i.test(
         entry.name,
@@ -174,10 +175,7 @@ export function readExecutionPlans(root, knownTasks) {
     const position = markdownSection(lines, executionPositionHeading, path)
       .join("\n")
       .trim();
-    assert.ok(
-      position.replace(/<!--[\s\S]*?-->/g, "").trim(),
-      `missing execution position in ${path}`,
-    );
+    assert.ok(position, "missing execution position in " + path);
     plans.push({ path, ids, position });
   }
   return plans;
@@ -190,19 +188,38 @@ export function new24Authorization(statusText) {
     "## 第 12 周期待配合",
     taskStatusPath,
   );
-  const codex = dependencies
-    .map((line) => line.trim())
-    .filter((line) => /^[-*+]\s+\*\*Codex\*\*/.test(line));
-  assert.equal(
-    codex.length,
-    1,
-    `missing or duplicate current Codex dependency in ${taskStatusPath}`,
+  const codexLines = dependencies.flatMap((line, index) =>
+    /^\s*[-*+]\s+\*\*Codex\*\*/.test(line) ? [index] : [],
   );
-  const codexBody = /^[-*+]\s+\*\*Codex\*\*。\s*(.+)$/.exec(codex[0])?.[1];
+  assert.equal(
+    codexLines.length,
+    1,
+    "missing or duplicate current Codex dependency in " + taskStatusPath,
+  );
+  const firstLine = dependencies[codexLines[0]];
+  const indent = firstLine.search(/\S/);
+  const itemLines = [firstLine.trim()];
+  let paragraphEnded = false;
+  for (const line of dependencies.slice(codexLines[0] + 1)) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      paragraphEnded = true;
+      continue;
+    }
+    if (
+      line.search(/\S/) <= indent &&
+      (paragraphEnded || /^(?:[-*+] |\d+[.)] |#{1,6} |[|>])/.test(trimmed))
+    )
+      break;
+    itemLines.push(trimmed);
+    paragraphEnded = false;
+  }
+  const codex = itemLines.join(" ");
+  const codexBody = /^[-*+]\s+\*\*Codex\*\*。\s*(.+)$/.exec(codex)?.[1];
   assert.ok(
     codexBody?.split(/\[[^\]]*\]\(/, 1)[0].trim() &&
       /\]\(#arch-08\)/.test(codexBody),
-    `invalid current Codex dependency in ${taskStatusPath}`,
+    "invalid current Codex dependency in " + taskStatusPath,
   );
   const coverage = markdownSection(lines, "## 能力与验证范围", taskStatusPath);
   const permission = coverage
@@ -230,7 +247,7 @@ export function new24Authorization(statusText) {
     "现行授权与阻断（docs/status.md#能力与验证范围、docs/status.md#第-12-周期待配合）：",
     `- 已有分项：${qualifyLinks(cells[2])}`,
     `- 尚缺条件：${qualifyLinks(cells[3])}`,
-    ...codex.map(qualifyLinks),
+    qualifyLinks(codex),
     "- 生效约束：AGENTS.md#当前有效的授权与限制。",
   ];
 }

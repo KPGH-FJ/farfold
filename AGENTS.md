@@ -45,7 +45,7 @@ Farfold 开发使用本 Git 仓库。需要隔离现有工作、并行实施或�
 
 ## 通用接入纪律（对全部 Agent 生效，违反即打回）
 
-1. 普通 ACP 用官方 Rust `agent-client-protocol`，通过 `initialize` 核兼容性。只执行 registry 条目或用户显式配置的命令，禁止从项目目录发现启动配置。外部 Agent 不校验程序二进制 SHA、不锁版本（registry 条目自带的下载归档 sha256 除外）、不 `env_clear`、不改 HOME、不代写 Agent 配置。
+1. 普通 ACP 用官方 Rust `agent-client-protocol`，通过 `initialize` 核兼容性。产品契约明定的官方接法按同一官方连接核对能力与身份。只执行 registry 条目或用户显式配置的命令，禁止从项目目录发现启动配置。外部 Agent 不校验程序二进制 SHA、不锁版本（registry 条目自带的下载归档 sha256 除外）、不 `env_clear`、不改 HOME、不代写 Agent 配置。
 2. Thread、Composer、审批与 Settings 共用一套实现；界面只由 `agentCapabilities`、`configOptions`、`authMethods` 及接入层已核的官方服务能力驱动，禁止 Agent 专属面板和写死分支。Agent 专属协议、进程和能力解释归 `acp_client`。已批准的 Codex 例外由[接入层](src-tauri/src/acp_client/codex_daily/mod.rs)处理官方连接；[元数据模块](src-tauri/src/meta_store/codex_app_server.rs)限原索引的来源、已确认设置和窄范围发送保护。为其他接法扩权或新增专属存储前，核对契约和明确授权。
 3. 按[产品契约 §5](PRODUCT.md#5-术语表ui-用词--工程词)的完整术语表及 UI 禁用词查 `src/runtime/strings.ts`、组件文案和直接展示的后端错误。集中字符串测试随 `corepack pnpm test` 执行，适用的安装版错误路径另验。
 4. 按 `authMethods` 认证，`agent` 型调用 `authenticate`，`terminal` 型使用内嵌 PTY。Farfold 托管密钥只存 Keychain，选择服务时经用户选定的官方环境或认证、配置接口交付。保存 API 不自动分发。禁止秘密进入数据库、启动诊断配置、日志或提交。

@@ -4,10 +4,11 @@ import { relative, resolve, sep } from "node:path";
 
 const taskSpecDir = "docs/specs";
 
-export function* markdownContentLines(text) {
+export function* markdownContentLines(text, { keepComment } = {}) {
   let fence;
+  let inComment = false;
   for (const line of text.split(/\r?\n/)) {
-    const delimiter = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    const delimiter = /^\s*([`]{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       if (
         delimiter &&
@@ -16,11 +17,35 @@ export function* markdownContentLines(text) {
         !delimiter[2].trim()
       )
         fence = undefined;
-    } else if (delimiter) {
-      fence = delimiter[1];
-    } else {
-      yield line;
+      continue;
     }
+    if (!inComment && delimiter) {
+      fence = delimiter[1];
+      continue;
+    }
+    if (!inComment && keepComment?.(line)) {
+      yield line;
+      continue;
+    }
+
+    let visible = "";
+    let start = 0;
+    for (const match of line.matchAll(/<!--|-->/g)) {
+      const [marker] = match;
+      const { index } = match;
+      if (!inComment && marker === "<!--") {
+        visible += line.slice(start, index);
+        inComment = true;
+      } else if (inComment && marker === "-->") {
+        start = index + marker.length;
+        inComment = false;
+      }
+    }
+    if (!inComment) visible += line.slice(start);
+    const heading = /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(visible);
+    yield heading
+      ? heading[1] + " " + heading[2].replace(/[ \t]+#+[ \t]*$/, "").trimEnd()
+      : visible;
   }
 }
 

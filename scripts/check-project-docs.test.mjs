@@ -68,6 +68,8 @@ describe("document scenario navigation", () => {
     );
     const fencedLink = [index, "```", thirdLink, "```"].join("\n");
     expect(() => verifyScenarioNavigation(fencedLink, paths)).toThrow(third);
+    const commentedLink = [index, "<!--", thirdLink, "-->"].join("\n");
+    expect(() => verifyScenarioNavigation(commentedLink, paths)).toThrow(third);
     expect(() =>
       verifyScenarioNavigation(`${index}\n${thirdLink}`, paths),
     ).not.toThrow();
@@ -102,6 +104,30 @@ describe("document scenario navigation", () => {
     write(requests, fixture);
     expect(readTaskScenarios(root, originalTasks).byTask.get("P03")).toEqual([
       `${requests}#ac-request-02`,
+    ]);
+    expect(verifyLinks(fixture, requests, root)).toEqual({
+      links: 0,
+      anchors: 0,
+    });
+    expect(() =>
+      verifyLinks("[示例](request-control.md#ac-request-99)", continuity, root),
+    ).toThrow("missing heading");
+  });
+
+  it("ignores commented historical mappings and their unavailable anchors", () => {
+    const fixture = [
+      "<!--",
+      "```markdown",
+      "## AC-REQUEST-99",
+      "原要求编号：`P03`。",
+      "[示例](missing.md)",
+      "-->",
+      "  ## AC-REQUEST-02 ##",
+      "原要求编号：`P03`。",
+    ].join("\n");
+    write(requests, fixture);
+    expect(readTaskScenarios(root, originalTasks).byTask.get("P03")).toEqual([
+      requests + "#ac-request-02",
     ]);
     expect(verifyLinks(fixture, requests, root)).toEqual({
       links: 0,
@@ -175,6 +201,7 @@ describe("task-level execution plan discovery", () => {
   it.each([
     ["P01.md", "# Active task P01"],
     ["named-batch.md", "# Active batch\n\n## 当前执行位置\n\nPending."],
+    ["indented.md", "# Active batch\n\n  ## 当前执行位置 ##\n\nPending."],
   ])("reports the path of a missing plan declaration in %s", (name, text) => {
     const directory = join(root, "plans/active");
     mkdirSync(directory, { recursive: true });
@@ -193,6 +220,20 @@ describe("task-level execution plan discovery", () => {
     expect(readExecutionPlans(root, tasks).map(({ ids }) => ids)).toEqual([
       ["P01"],
       ["ARCH-09"],
+    ]);
+  });
+
+  it("recognizes an indented position and ignores declarations in a comment example", () => {
+    writePlan(
+      "<!-- example\n<!-- execution-plan: P999 -->\n\n" +
+        plan.replace("## 当前执行位置", "  ## 当前执行位置 ##"),
+    );
+    expect(readExecutionPlans(root, tasks)).toEqual([
+      {
+        path,
+        ids: ["P01", "ARCH-09"],
+        position: "Restore the draft in a worktree.",
+      },
     ]);
   });
 
@@ -252,6 +293,22 @@ describe("NEW-24 authorization source", () => {
     );
   });
 
+  it("keeps a wrapped authorization item and its continuation paragraphs", () => {
+    const wrapped = [
+      codex,
+      "  Earlier approvals have been consumed.",
+      "",
+      "  Vendor intake is unknown.",
+      "- **Another provider**. Separate dependency.",
+    ].join("\n");
+    const [, , , dependency] = new24Authorization(
+      status.replace(codex, wrapped),
+    );
+    expect(dependency).toContain("Earlier approvals have been consumed.");
+    expect(dependency).toContain("Vendor intake is unknown.");
+    expect(dependency).not.toContain("Separate dependency.");
+  });
+
   it.each([
     ["## 第 12 周期待配合", "## 已改变的标题", "expected one section"],
     ["## 能力与验证范围", "## 已改变的标题", "expected one section"],
@@ -274,6 +331,11 @@ describe("NEW-24 authorization source", () => {
       "invalid NEW-24 requirement coverage",
     ],
     [coverage, coverage.slice(0, -1), "invalid NEW-24 requirement coverage"],
+    [
+      coverage,
+      coverage.replace("实际发送未获准", "<!-- 这里还缺现行限制 -->"),
+      "invalid NEW-24 requirement coverage",
+    ],
     [
       coverage,
       coverage.replace("P08权限", "P08权限损坏"),
