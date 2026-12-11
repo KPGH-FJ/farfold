@@ -49,7 +49,7 @@ export function readTaskRequirements(args) {
   return (
     renderTaskRequirements(
       selection,
-      readTaskScenarios(root, reference.tasks),
+      readTaskScenarios(root, reference.tasks).byTask,
       readTaskContext(root, reference.tasks, selection.tasks, statusText)
         .byTask,
     ) + renderDeliveryContext()

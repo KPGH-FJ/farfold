@@ -1,5 +1,39 @@
 # 首批 Agent 目录范围
 
+## 当前保留的 21 项
+
+下表 21 个目录身份与当前[源码允许名单](../src-tauri/src/acp_client/first_release.rs)逐项一致。已有登记、历史分项和整家八项通过分别核对，验收见[当前状态](status.md)及[第 12 周期逐家参考表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)。
+
+按[产品契约八项标准](../PRODUCT.md#3-当前接入完成标准)逐家验收。当前范围及顺序分别以本页名单和[活动计划](../plans/agent-access.md)为准。
+
+| Agent / 目录 ID                       |
+| ------------------------------------- |
+| Amp / `amp-acp`                       |
+| Antigravity / `antigravity-acp`       |
+| Autohand / `autohand`                 |
+| Claude / `claude-acp`                 |
+| Cline / `cline`                       |
+| CodeBuddy / `codebuddy-code`          |
+| Codex / `codex-acp`                   |
+| Cursor / `cursor`                     |
+| Devin / `devin`                       |
+| Dirac / `dirac`                       |
+| fast-agent / `fast-agent`             |
+| Gemini / `gemini`                     |
+| GitHub Copilot / `github-copilot-cli` |
+| Goose / `goose`                       |
+| Grok Build / `grok-build`             |
+| Kilo / `kilo`                         |
+| MiniMax / `minimax-code`              |
+| Mistral Vibe / `mistral-vibe`         |
+| OpenCode / `opencode`                 |
+| Pi / `pi-acp`                         |
+| Qoder / `qoder`                       |
+
+## 历次范围决定与旧清理
+
+以下范围和清理记录各限当时对象及条件。旧 29 家台账保留原证据，原清理批次仅供追溯。
+
 范围决定（2026-11-15 早期）：按用户要求，将已由厂商停止维护的 Kimi CLI Legacy（`kimi`）移出首发目录与整家验收，剩余 28 项。已有程序、登记、凭据、配置、历史与证据保留。新版 Kimi Code CLI 是不同登记（`kimi-code`），独立审核，保留用户选择的迁移边界。 [厂商停维公告](https://github.com/MoonshotAI/kimi-cli/issues/2661) · [官方迁移文档](https://www.kimi.com/en/help/kimi-code/cli-migration)
 
 范围决定（2026-11-15）：用户授权，官方现行版本无法满足接入时将 Nova（`nova`）移出当前首发。Nova 已保存设置并结束官方终端后，Farfold 仍要求登录。官方 1.1.65 对 ACP V1 发送旧权限请求，现有官方入口尚不能完成必需审批。当时剩余 27 家，Nova 既有登记、程序、凭据、配置和历史保留。 [官方版本](https://registry.npmjs.org/@compass-ai%2Fnova/1.1.65) · [ACP V1 权限](https://agentclientprotocol.com/protocol/v1/prompt-turn)
@@ -12,7 +46,7 @@
 
 范围决定（2026-11-16）：按用户要求将 Kimchi（`kimchi`）移出首发目录、新接入入口和整家验收，剩余 22 项。已有登记、程序、配置、凭据、历史与证据保留。 [移出前的 23 家验收记录](https://github.com/KPGH-FJ/farfold/blob/f2f9b7436e698e38c7325806b713cc7e1164b59c/docs/evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)
 
-当前范围决定（2026-11-17）：按用户授权，在原 Onde 模型和可用且已选的兼容服务均无法确认时，将 siGit Code（`sigit`）移出首发目录、新接入入口和整家验收，剩余 21 项。已有登记、程序、配置、凭据、历史与证据保留。 [本次复核](evidence/2026-11-17-cycle12-retire-sigit/README.md) · [移出前的 22 家验收记录](https://github.com/KPGH-FJ/farfold/blob/2d1e7326f77c27c15c8b60cad180a5dab13e389d/docs/evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)
+范围决定（2026-11-17）：按用户授权，在原 Onde 模型和可用且已选的兼容服务均无法确认时，将 siGit Code（`sigit`）移出首发目录、新接入入口和整家验收，剩余 21 项。已有登记、程序、配置、凭据、历史与证据保留。 [本次复核](evidence/2026-11-17-cycle12-retire-sigit/README.md) · [移出前的 22 家验收记录](https://github.com/KPGH-FJ/farfold/blob/2d1e7326f77c27c15c8b60cad180a5dab13e389d/docs/evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)
 
 历史范围决定（2026-10-07）：用户明确将 Corust Agent（`corust-agent`）、Junie（`junie`）、Stakpak（`stakpak`，用户消息拼作 starpak）和 Auggie CLI（`auggie`）移出首批，并删除相关专属内容。当时范围为 29 项，八项接入标准保持。未来增加须审核，没有自动重新纳入条件。
 
@@ -82,31 +116,3 @@
 集中名单在 [first_release.rs](../src-tauri/src/acp_client/first_release.rs)，保留当前 21 项精确目录 ID。`catalog_list` 只给出当前目录条目，目录安装和准备入口也核对当前范围；完整远端缓存不因范围变化清除。客户端仍用通用卡片处理已有登记；目录外旧登记退出日常列表，历史访问与自定义接入沿共用规则保留，不删除外部程序或用户配置。
 
 安装版 `b751575` 曾观察到探索 33 项及已有 40 项管理入口，见[原安装记录](evidence/2026-10-02-agent-onboarding-consistency/installed.md)。先前 28 项另有正式验收原件。当前 21 项按本轮正式验收记录跟踪。每家认证与实测状态分别留证。
-
-## 当前保留的 21 项
-
-下表 21 个目录身份与当前[源码允许名单](../src-tauri/src/acp_client/first_release.rs)逐项一致。已有登记、历史分项和整家八项通过分别核对，验收见[当前状态](status.md)及[第 12 周期逐家参考表](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)。
-
-| Agent / 目录 ID                       |
-| ------------------------------------- |
-| Amp / `amp-acp`                       |
-| Antigravity / `antigravity-acp`       |
-| Autohand / `autohand`                 |
-| Claude / `claude-acp`                 |
-| Cline / `cline`                       |
-| CodeBuddy / `codebuddy-code`          |
-| Codex / `codex-acp`                   |
-| Cursor / `cursor`                     |
-| Devin / `devin`                       |
-| Dirac / `dirac`                       |
-| fast-agent / `fast-agent`             |
-| Gemini / `gemini`                     |
-| GitHub Copilot / `github-copilot-cli` |
-| Goose / `goose`                       |
-| Grok Build / `grok-build`             |
-| Kilo / `kilo`                         |
-| MiniMax / `minimax-code`              |
-| Mistral Vibe / `mistral-vibe`         |
-| OpenCode / `opencode`                 |
-| Pi / `pi-acp`                         |
-| Qoder / `qoder`                       |

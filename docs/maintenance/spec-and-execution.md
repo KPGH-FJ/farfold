@@ -14,7 +14,7 @@
 
 ## 功能规格结构
 
-从 `docs/specs/` 的现有主题增加或更新场景，例如[未发送草稿恢复](../specs/request-control.md#ac-request-05)。用 `## AC-主题-序号` 定位一个可独立验证的用户结果，下一段以 `原要求编号：` 列出适用原 ID。新主题登记在 [taskSpecPaths](../../scripts/task-scenarios.mjs) 和[行为规格入口](../README.md#行为规格)。
+从 `docs/specs/` 的现有主题增加或更新场景，例如[未发送草稿恢复](../specs/request-control.md#ac-request-05)。用 `## AC-主题-序号` 定位一个可独立验证的用户结果，下一段以 `原要求编号：` 列出适用原 ID。`docs:task` 自动发现 `docs/specs/` 下的 Markdown 规格。每份规格至少在[行为规格入口](../README.md#行为规格)链接一处场景或主题，`docs:check` 核对导航与原 ID 映射。
 
 1. **用户目标和来源**。写入口、适用产品条款和原 ID，以及用户为何需要这一行为。
 2. **正常流程和状态变化**。写可观察的前置状态、动作和结果，包含操作前后的归属与可继续动作。
@@ -32,6 +32,6 @@
 4. **进展、证据与决定**。每个检查点记实际结果和直接原件；有意改动执行方式时短记原因。记录实机层级、未覆盖范围和已知失败。PR/候选变化时沿同一链更新。
 5. **收口**。写剩余验证、独审和 PR 位置。产品结论改变时更新状态页。任务结束后从 `plans/active/` 移出，在证据或原 PR 保留需要追溯的内容。
 
-任务级计划只展开已选定工作及它的内部依赖。其他任务的执行顺序由[全局活动计划](../../plans/agent-access.md)管理。实施例见 [P01 执行计划](../../plans/active/P01.md)。
+一个计划可以覆盖多个原 ID，不同原 ID 的计划可以并行；同一原 ID 只有一处有效的当前执行位置。任务级计划只展开已选定工作及它的内部依赖。其他任务的执行顺序由[全局活动计划](../../plans/agent-access.md)管理。实施例见 [P01 执行计划](../../plans/active/P01.md)。
 
 OpenAI ExecPlan 提供了可恢复的执行位置、决定、证据和复跑方式。GitHub Spec Kit 提供了可独立验证的用户场景、按依赖排序的步骤及实现前的一致性核对。Farfold 把这些结构接到原 ID、现有 Spec 和任务级计划，不使用 Spec Kit 的 CLI 和生成目录。 [OpenAI 完整 ExecPlan](https://developers.openai.com/cookbook/articles/codex_exec_plans) · [Spec Kit 规格模板](https://github.com/github/spec-kit/blob/b10918fb7769002c678cfdd1c0f18de8b5f4b26e/templates/spec-template.md) · [执行规则](https://github.com/github/spec-kit/blob/b10918fb7769002c678cfdd1c0f18de8b5f4b26e/docs/reference/agentic-sdd.md)
