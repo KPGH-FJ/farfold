@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
+import { captureDraftConfiguration } from "../runtime/config_check";
 import { beginComposerPendingSend } from "./composer_pending_send";
 import {
   attachmentPromptBlocks,
@@ -68,7 +69,12 @@ export function useComposerSend({
     const submissionStopped = captureSubmissionStop(thread);
     const interactionInterrupted =
       draftPersistence.captureInteractionInterruption();
+    const configurationCurrent =
+      onSend && draftKey === "new" && thread?.identity === "draft"
+        ? captureDraftConfiguration(thread)
+        : null;
     const submissionInterrupted = () =>
+      configurationCurrent?.() === false ||
       submissionStopped() ||
       interactionInterrupted() ||
       Boolean(

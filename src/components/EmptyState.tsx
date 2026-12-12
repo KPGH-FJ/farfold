@@ -1,3 +1,4 @@
+import { captureDraftConfiguration } from "../runtime/config_check";
 import { browserSurfaceGuard } from "../runtime/browser_surface";
 import { audioCapability } from "../runtime/audio_input";
 import {
@@ -217,6 +218,7 @@ export function EmptyState({
       : null,
   );
   const unsent = useComposerDraft("new");
+  const sendPending = !!unsent.sendPending || !!unsent.pendingConversation;
   useSetupStorage();
   usePreparationChanges();
   // The selected folder may alias the canonical request directory.
@@ -300,8 +302,7 @@ export function EmptyState({
       connectionAllowed &&
       !needsAuthentication &&
       !picking &&
-      !unsent.sendPending &&
-      !unsent.pendingConversation &&
+      !sendPending &&
       !unsent.attachments.some((item) => item.loading) &&
       !!agentId &&
       work.enabled(agentId),
@@ -654,7 +655,9 @@ export function EmptyState({
     draft?.configError,
     draftError,
   ]);
-  const pickProject = async (): Promise<boolean> => {
+  const selection = (path: string | null) =>
+    JSON.stringify([agentId, service, selectionEpoch.current, path]);
+  const pickProject = async (onPick?: (choice: string) => void) => {
     if (
       !mounted.current ||
       !activeRef.current ||
@@ -679,6 +682,7 @@ export function EmptyState({
     try {
       const picked = await chooseDirectory(cwd ?? undefined);
       if (!picked || !isCurrent()) return false;
+      onPick?.(selection(picked));
       setDraftError(null);
       failedPairRef.current = null;
       setFolder(picked);
@@ -731,7 +735,11 @@ export function EmptyState({
       );
     };
     requireSendSelection();
-    if (service) await requireCurrentService();
+    if (service) {
+      const unchanged = draft && captureDraftConfiguration(draft);
+      await requireCurrentService();
+      if (!unchanged?.()) throw new Error(STRINGS.repair.sendFailed);
+    }
     if (interrupted()) throw new Error(STRINGS.repair.sendFailed);
     archiveGuard.requireAvailable();
     if (
@@ -770,12 +778,7 @@ export function EmptyState({
       !sameSource
     )
       throw new Error(STRINGS.repair.sendFailed);
-    handedOffKeys.current.add(key);
-    let pending: PendingAttempt | undefined;
-    try {
-      archiveGuard.requireAvailable();
-      const target = threads.thread(key);
-      if (!target) throw new Error(STRINGS.repair.sendFailed);
+    const requireTarget = () => {
       if (
         !isCurrentCandidate(agentId) ||
         !isAutomaticConnectionAllowed(agentId) ||
@@ -785,6 +788,14 @@ export function EmptyState({
         throw new Error(STRINGS.repair.sendFailed);
       if (selectionReviewRef.current) throw new Error(R.selectionReview);
       if (readRequired()) throw new Error(C.readRequired);
+    };
+    handedOffKeys.current.add(key);
+    let pending: PendingAttempt | undefined;
+    try {
+      archiveGuard.requireAvailable();
+      const target = threads.thread(key);
+      if (!target) throw new Error(STRINGS.repair.sendFailed);
+      requireTarget();
       pending = await rememberPendingConversation(
         "new",
         submittedDraft,
@@ -793,15 +804,7 @@ export function EmptyState({
       if (service) await requireCurrentService();
       if (interrupted()) throw new Error(STRINGS.repair.sendFailed);
       archiveGuard.requireAvailable();
-      if (
-        !isCurrentCandidate(agentId) ||
-        !isAutomaticConnectionAllowed(agentId) ||
-        currentPair.current !== sentPair ||
-        authenticationBlocked(key)
-      )
-        throw new Error(STRINGS.repair.sendFailed);
-      if (selectionReviewRef.current) throw new Error(R.selectionReview);
-      if (readRequired()) throw new Error(C.readRequired);
+      requireTarget();
       await sendNewConversation(key, blocks, pending);
       finishPendingConversation(
         pending,
@@ -872,15 +875,24 @@ export function EmptyState({
     (!draft || draft.draftRouteChanged) &&
     Object.keys(newConversationChoice.config).length,
   );
+  const sendingPaused = Boolean(
+    cwd && agentId && work.ready && !work.enabled(agentId),
+  );
   const sendOrPickFolder = useDraftSendIntent({
     pending: sendAfterFolder,
     pair,
     cwd: requestCwd,
+    selection: selection(cwd),
+    policyReady: work.ready,
     active,
     ready,
     prepared: draft,
     configurationCheckRequired,
-    error: draftError !== null,
+    error:
+      draftError !== null ||
+      sendingPaused ||
+      Boolean(work.error) ||
+      officialOpen.blocksOrdinaryPreparation,
     draft: unsent,
     requireCurrent: requireSendSelection,
     retireLocation: () => locationOwner.current.retire(),
@@ -919,9 +931,6 @@ export function EmptyState({
     onPreparedComposerOwner?.(composerOwner);
   }, [onPreparedKey, onPreparedComposerOwner, workspaceKey, composerOwner]);
   useEffect(() => () => onPreparedKey?.(null), [onPreparedKey]);
-  const sendingPaused = Boolean(
-    cwd && agentId && work.ready && !work.enabled(agentId),
-  );
   const modelReadError =
     !archiveBlocked && draftError?.message !== unavailable
       ? newConversationPreparationError(draftError)
@@ -1125,6 +1134,7 @@ export function EmptyState({
   };
   const agentChoiceTrigger = useRef<HTMLButtonElement>(null);
   const modelChoiceTrigger = useRef<HTMLButtonElement>(null);
+  const canChoose = active && !sendPending;
   const controls = (
     <>
       <button
@@ -1133,7 +1143,7 @@ export function EmptyState({
         className="new-choice-trigger"
         aria-label={W.agentChoice}
         aria-haspopup="dialog"
-        disabled={!active || draft?.submitting || draft?.running}
+        disabled={!canChoose || draft?.submitting || draft?.running}
         onClick={() => setChoiceDialog("agent")}
       >
         <span className="workspace-agent-label">
@@ -1164,7 +1174,7 @@ export function EmptyState({
               setChoiceDialog("model");
             }}
             disabled={
-              !active ||
+              !canChoose ||
               needsPreparation ||
               draft?.submitting ||
               draft?.running ||
@@ -1196,12 +1206,12 @@ export function EmptyState({
       {candidateSelected && draft && (
         <ReasoningControl
           thread={draft}
-          inactive={!active}
+          inactive={!canChoose}
           onApply={applyDraftConfig}
         />
       )}
       {candidateSelected && draft && (
-        <PermissionControl thread={draft} inactive={!active} />
+        <PermissionControl thread={draft} inactive={!canChoose} />
       )}
       {draft && (
         <DraftConversationOptions
@@ -1210,7 +1220,7 @@ export function EmptyState({
           showDiagnostics={
             Boolean(composerTarget) && draft.identity === "draft"
           }
-          active={active}
+          active={canChoose}
           onApply={applyDraftConfig}
         />
       )}
@@ -1428,7 +1438,7 @@ export function EmptyState({
           }
         />
       )}
-      {active && choiceDialog === "agent" && (
+      {canChoose && choiceDialog === "agent" && (
         <NewConversationAgentDialog
           returnFocusRef={agentChoiceTrigger}
           cards={agents}
@@ -1440,7 +1450,7 @@ export function EmptyState({
           onClose={() => setChoiceDialog(null)}
         />
       )}
-      {active &&
+      {canChoose &&
         candidateSelected &&
         choiceDialog === "model" &&
         currentAgent && (

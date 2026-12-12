@@ -24,7 +24,11 @@ import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
 import type { ThreadState, ThreadItem } from "./session_types";
 import type { StopConfirmation } from "./stop_confirmation";
-import { PromptRequestOwner } from "./prompt_admission";
+import {
+  PromptRequestOwner,
+  returnFirstPromptDraft,
+  firstPromptConfigurationCurrent,
+} from "./prompt_admission";
 type SendAdmission = PromptAdmission | { status: "queued" };
 export interface PromptHooks {
   thread(key: string): ThreadState | undefined;
@@ -111,13 +115,25 @@ export async function drainPrompt(
     s.queued[0] === blocks &&
     !preparationRevoked() &&
     !interactionInterrupted();
+  const reject = (
+    reason: PromptAdmission["reason"],
+    retryable = false,
+  ): PromptAdmission => {
+    if (firstPrompt && hooks.thread(key) === s && s.identity === "draft")
+      returnFirstPromptDraft(
+        s,
+        submission,
+        retryable ? "retryable" : "rejected",
+      );
+    return { status: "rejected", reason };
+  };
   const rejectPreparation = (): SendAdmission => {
     s.running = false;
     s.items = s.items.filter((entry) => entry !== item);
     if (s.uncertainPrompt === blocks) s.uncertainPrompt = null;
     if (firstPrompt) s.identity = "draft";
     if (interactionInterrupted() && !s.queuePaused) pauseQueue(s, "stopped");
-    return { status: "rejected", reason: "unavailable" };
+    return reject("unavailable");
   };
   let admitted = false;
   const admit = () => {
@@ -155,6 +171,7 @@ export async function drainPrompt(
       !hooks.routeCurrent(s) ||
       !canPrepare() ||
       s.connectionId !== submission.connectionId ||
+      (firstPrompt && !firstPromptConfigurationCurrent(s, blocks)) ||
       composerDrafts.read(`queue-edit:${key}`).queueEdit ||
       !canDispatch({ ...s, running: false, submitting: false })
     )
@@ -231,6 +248,9 @@ export async function drainPrompt(
         }
         const notice = promptRejectionItem(result, nextItemId);
         if (notice) s.items.push(notice);
+        // An intervening inquiry or configuration change owns its own pause.
+        // Returning a rejected draft must not replace or release that pause.
+        if (firstPrompt && s.queuePaused) return reject(result.reason);
         pauseQueue(
           s,
           result.reason === "send_wait_cancelled"
@@ -240,6 +260,13 @@ export async function drainPrompt(
               : result.reason === "failed"
                 ? "failed"
                 : "unavailable",
+        );
+        return reject(
+          result.reason,
+          result.reason === "send_wait_limit" ||
+            result.reason === "send_wait_payload" ||
+            result.reason === "send_wait_timeout" ||
+            result.reason === "unavailable",
         );
       }
     }
@@ -256,7 +283,8 @@ export async function drainPrompt(
       s.items = s.items.filter((i) => i !== item);
       if (s.uncertainPrompt === blocks) s.uncertainPrompt = null;
       if (firstPrompt) s.identity = "draft";
-      if (!ownsContinuation) pauseQueue(s, "failed");
+      if (!ownsContinuation && !(firstPrompt && s.queuePaused))
+        pauseQueue(s, "failed");
       if (!firstPrompt)
         s.items.push({
           kind: "notice",
@@ -264,7 +292,7 @@ export async function drainPrompt(
           message: uiError(error, STRINGS.repair.sendFailed),
           time: Date.now(),
         });
-      return { status: "rejected", reason: "failed" };
+      return reject("failed");
     }
     // IPC failure may happen after dispatch: never automatically repeat it.
     s.running = false;

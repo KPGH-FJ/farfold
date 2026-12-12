@@ -91,7 +91,10 @@ it("requests exactly one send after the picked folder's draft becomes ready", as
   vi.useFakeTimers();
   h.enabled = true;
   newConversationChoice.cwd = null;
-  h.chooseDirectory.mockResolvedValue("/picked-project");
+  let pick!: (path: string) => void;
+  h.chooseDirectory.mockReturnValueOnce(
+    new Promise<string>((resolve) => (pick = resolve)),
+  );
   h.live = freshThreadState("picked", "A", "/picked-project", "native");
   h.live.configOptions = [
     configOption("model", "current-A", ["current-A", "other"]),
@@ -105,11 +108,16 @@ it("requests exactly one send after the picked folder's draft becomes ready", as
   try {
     const view = composer();
     expect(view.props.sendRequest).toBe(0);
-    await (view.props.onSend as Function)(
+    const attempt = (view.props.onSend as Function)(
       [{ type: "text", text: "test" }],
       composerDrafts.read("new"),
     );
     expect(h.chooseDirectory).toHaveBeenCalledTimes(1);
+    // React renders while the native folder picker waits for the user.
+    expect(composer().props.sendRequest).toBe(0);
+    expect(h.open).not.toHaveBeenCalled();
+    pick("/picked-project");
+    await attempt;
     composer();
     expect(newConversationChoice.cwd).toBe("/picked-project");
     await vi.advanceTimersByTimeAsync(300);

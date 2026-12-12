@@ -54,6 +54,7 @@ vi.mock("react", async (original) => ({
   },
   useRef: (current: unknown) =>
     (hooks.slots[hooks.cursor++] ??= { value: { current } }).value,
+  useLayoutEffect: () => {},
   useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
     const slot = (hooks.slots[hooks.cursor++] ??= {});
     if (
