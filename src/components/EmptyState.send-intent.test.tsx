@@ -76,3 +76,76 @@ it("keeps a newly selected equal-size image unsent when the first folder becomes
     dispatch.mockRestore();
   }
 });
+
+it.each([
+  "text",
+  "attachment",
+  "replacement",
+  "connection",
+  "model",
+  "reasoning",
+  "same readback",
+])(
+  "binds a prepared send through the render before Composer consumes it (%s)",
+  async (change) => {
+    vi.useFakeTimers();
+    h.enabled = true;
+    newConversationChoice.cwd = null;
+    h.chooseDirectory.mockResolvedValue("/picked-project");
+    h.live = freshThreadState("picked", "A", "/picked-project", "native");
+    h.live.configOptions = [
+      configOption("model", "current-A", ["current-A", "other"]),
+      configOption("reasoning", "ultra", ["low", "ultra"]),
+    ];
+    h.open.mockResolvedValue(h.live);
+    const sending = await import("../runtime/new_conversation");
+    const { draftPersistence } = await import("../runtime/drafts");
+    const flush = vi.spyOn(draftPersistence, "flush").mockResolvedValue();
+    const dispatch = vi
+      .spyOn(sending, "sendNewConversation")
+      .mockResolvedValue();
+    try {
+      const original = composerDrafts.read("new");
+      await (composer().props.onSend as Function)([], original);
+      composer();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(composer().props.sendRequest).toBe(1);
+      if (change === "connection") h.live.connectionId = "replacement";
+      else if (change === "same readback")
+        h.live.configOptions = structuredClone(h.live.configOptions);
+      else if (change === "model" || change === "reasoning")
+        h.live.configOptions.find(
+          (option) => option.id === change,
+        )!.currentValue = change === "model" ? "other" : "low";
+      else if (change === "attachment")
+        composerDrafts.update("new", (draft) => ({
+          ...draft,
+          attachments: [
+            {
+              kind: "file",
+              id: "next",
+              name: "next.txt",
+              content: "not submitted",
+            },
+          ],
+        }));
+      else {
+        if (change === "replacement") composerDrafts.clear("new");
+        composerDrafts.update("new", () => ({
+          ...original,
+          text: change === "text" ? "Next draft" : original.text,
+        }));
+      }
+      const current = composerDrafts.read("new");
+      const expected = change === "same readback" ? 1 : 0;
+      expect(composer().props.sendRequest).toBe(expected);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(composer().props.sendRequest).toBe(expected);
+      expect(composerDrafts.read("new")).toBe(current);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      flush.mockRestore();
+      dispatch.mockRestore();
+    }
+  },
+);

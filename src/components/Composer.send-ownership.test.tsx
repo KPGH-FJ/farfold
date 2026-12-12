@@ -120,10 +120,11 @@ function conversation(id: string) {
 // draft store, attachment preparation and Composer send callback remain real.
 function mount(props: ComponentProps<typeof Composer>) {
   const life: Lifetime = { slots: [], cursor: 0, effects: [] };
-  const render = () => {
+  const render = (beforeEffects?: () => void) => {
     h.current = life;
     life.cursor = 0;
     let tree = Composer(props);
+    beforeEffects?.();
     for (const effect of life.effects.splice(0)) {
       effect.slot.cleanup?.();
       const cleanup = effect.run();
@@ -219,6 +220,67 @@ it("reports an unavailable one-shot send in its original composer and never retr
 
   props.errorContextKey = "replacement source";
   expect(notes()).not.toContain(SENDING_STRINGS.inputChanged);
+});
+
+it.each(["connection", "model", "same"])(
+  "rechecks a prepared request when %s changes between render and its effect",
+  async (change) => {
+    const thread = conversation("prepared-effect");
+    thread.identity = "draft";
+    const choices = { model: "original" };
+    thread.configCheck = { status: "ready", issues: [], current: { choices } };
+    keys.add("new");
+    composerDrafts.update("new", () => ({ text: "Original", attachments: [] }));
+    const props = {
+      thread,
+      draftKey: "new",
+      imageEnabled: true,
+      onGoSettings: () => {},
+      onSend: vi.fn().mockResolvedValue(undefined),
+      sendRequest: 0,
+    };
+    const view = mount(props);
+    view.render();
+    props.sendRequest++;
+    view.render(() => {
+      if (change === "connection") thread.connectionId = "replacement";
+      else if (change === "model") choices.model = "changed";
+      else thread.configCheck = structuredClone(thread.configCheck);
+    });
+    await new Promise(setImmediate);
+    expect(props.onSend).toHaveBeenCalledTimes(change === "same" ? 1 : 0);
+    if (change !== "same")
+      expect(composerDrafts.read("new").text).toBe("Original");
+  },
+);
+
+it("withdrawing a one-shot request never sends the next edit", async () => {
+  const thread = conversation("withdrawn-request");
+  const key = `session:${thread.key}`;
+  composerDrafts.update(key, () => ({
+    text: "Original draft",
+    attachments: [],
+  }));
+  const props = {
+    thread,
+    imageEnabled: true,
+    onGoSettings: () => {},
+    onSend: vi.fn().mockResolvedValue(undefined),
+    sendRequest: 1,
+  };
+  const view = mount(props);
+  view.render();
+  composerDrafts.update(key, () => ({ text: "Next draft", attachments: [] }));
+  props.sendRequest = 0;
+  view.render();
+  await new Promise(setImmediate);
+  expect(props.onSend).not.toHaveBeenCalled();
+  expect(composerDrafts.read(key).text).toBe("Next draft");
+  view.send();
+  await vi.waitFor(() => expect(props.onSend).toHaveBeenCalledOnce());
+  expect(props.onSend.mock.calls[0][0]).toEqual([
+    { type: "text", text: "Next draft" },
+  ]);
 });
 
 it("does not apply a one-shot send to a replacement composer owner", async () => {

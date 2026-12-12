@@ -25,7 +25,7 @@ import {
   useDraftFolderRecheck,
   useDraftWorkLocation,
 } from "./useDraftWorkLocation";
-import { useDraftSendIntent, type DraftSendIntent } from "./useDraftSendIntent";
+import { usePreparedSend, type DraftSendIntent } from "./useDraftSendIntent";
 import {
   DraftArchiveBlockedError,
   useDraftArchiveGuard,
@@ -199,7 +199,6 @@ export function EmptyState({
   const [opening, setOpening] = useState(false);
   const [picking, setPicking] = useState(false);
   const [folderCancelled, setFolderCancelled] = useState(false);
-  const [sendRequest, setSendRequest] = useState(0);
   const [choiceDialog, setChoiceDialog] = useState<"agent" | "model" | null>(
     null,
   );
@@ -878,7 +877,7 @@ export function EmptyState({
   const sendingPaused = Boolean(
     cwd && agentId && work.ready && !work.enabled(agentId),
   );
-  const sendOrPickFolder = useDraftSendIntent({
+  const { sendRequest, sendOrPickFolder } = usePreparedSend({
     pending: sendAfterFolder,
     pair,
     cwd: requestCwd,
@@ -899,7 +898,6 @@ export function EmptyState({
     prepare: requestPreparation,
     send,
     pickProject,
-    requestSend: () => setSendRequest((value) => value + 1),
     folderCancelled: setFolderCancelled,
   });
   const { editorRoot, editorHome, captureReturnFocus } =
