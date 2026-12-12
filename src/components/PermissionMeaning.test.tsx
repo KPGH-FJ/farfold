@@ -239,8 +239,9 @@ it("counts from the original approval after remount and sends only at the origin
   ]);
 });
 
-function openingChoice(kind: string) {
-  const owner = new OpeningInquiryOwner("a", "/fixture", () => {});
+function openingChoice(kind: string, beforeChoice?: () => void) {
+  const notify = vi.fn();
+  const owner = new OpeningInquiryOwner("a", "/fixture", notify);
   owners.push(owner);
   owner.addInterest();
   owner.receive({
@@ -254,9 +255,31 @@ function openingChoice(kind: string) {
     toolCall: { toolCallId: "tool", title: "Opening choice", kind: "read" },
     options: [{ optionId: "original", name: "外部规则选项", kind }],
   });
+  if (beforeChoice) notify.mockImplementationOnce(beforeChoice);
   owner.decidePermission("opening-choice", "original");
   return owner;
 }
+
+it("keeps all five seconds after notifying slow opening approval subscribers", async () => {
+  const owner = openingChoice("allow_always", () =>
+    vi.advanceTimersByTime(1800),
+  );
+  const request = owner.snapshot().permissions[0];
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(replies()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(replies()).toEqual([
+    [
+      "session_permission_respond",
+      {
+        requestId: request.requestId,
+        requestOwner: request.owner,
+        sessionId: "native",
+        optionId: "original",
+      },
+    ],
+  ]);
+});
 
 it("preserves the opening approval countdown and restarts it only for a new choice", async () => {
   const owner = openingChoice("allow_always");

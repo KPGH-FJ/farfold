@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { permissionUndoMsLeft } from "../runtime/permission_options";
 import { STRINGS } from "../runtime/strings";
 
 export function DecisionLine({
@@ -44,30 +43,37 @@ export function DecisionLine({
       </span>
       {decision.undoable && (
         <button type="button" className="undo" onClick={onUndo}>
-          {STRINGS.thread.undo}{" "}
-          {decision.undoUntil !== undefined && (
-            <SecondsLeft key={decision.undoUntil} until={decision.undoUntil} />
-          )}
+          {STRINGS.thread.undo} <SecondsLeft decision={decision} />
         </button>
       )}
     </div>
   );
 }
 
-function SecondsLeft({ until }: { until: number }) {
-  const [ms, setMs] = useState(() => permissionUndoMsLeft(until));
+function SecondsLeft({ decision }: { decision: { undoUntil?: number } }) {
+  const [ms, setMs] = useState(() => remaining(decision));
   useEffect(() => {
     let timer: number;
     function update() {
-      const remaining = permissionUndoMsLeft(until);
-      setMs(remaining);
-      if (remaining > 0) {
+      const left = remaining(decision);
+      setMs(left);
+      if (left !== undefined && left > 0) {
         // Rejoin the original second boundaries after a remount or delayed tick.
-        timer = window.setTimeout(update, remaining % 1000 || 1000);
+        timer = window.setTimeout(update, left % 1000 || 1000);
       }
     }
-    update();
+    // A synchronous subscriber can mount before the reply timer is armed.
+    if (decision.undoUntil === undefined) timer = window.setTimeout(update, 0);
+    else update();
     return () => window.clearTimeout(timer);
-  }, [until]);
-  return STRINGS.thread.secondsLeft(Math.ceil(ms / 1000));
+  }, [decision]);
+  return ms === undefined
+    ? null
+    : STRINGS.thread.secondsLeft(Math.ceil(ms / 1000));
+}
+
+function remaining({ undoUntil }: { undoUntil?: number }) {
+  return undoUntil === undefined
+    ? undefined
+    : Math.max(0, Math.ceil(undoUntil - performance.now()));
 }

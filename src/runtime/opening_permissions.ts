@@ -5,8 +5,7 @@ import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
 import {
   permissionDecision,
-  permissionUndoDeadline,
-  permissionUndoMsLeft,
+  schedulePermissionReply,
   selectablePermissionOption,
 } from "./permission_options";
 
@@ -163,17 +162,12 @@ export class OpeningPermissions {
       p.decision
     )
       return;
-    const choice = permissionDecision(option);
-    const decision = {
-      ...choice,
-      label: option.name,
-      undoUntil: permissionUndoDeadline(choice.undoable),
-    };
+    const decision = { ...permissionDecision(option), label: option.name };
     p.decision = decision;
     const revision = this.revision();
     p.error = null;
     entry.ports.changed();
-    entry.timer = setTimeout(() => {
+    entry.timer = schedulePermissionReply(decision, () => {
       entry.timer = undefined;
       if (
         !entry.ports.current() ||
@@ -192,7 +186,7 @@ export class OpeningPermissions {
       }
       decision.undoable = false;
       void this.submit(entry);
-    }, permissionUndoMsLeft(decision.undoUntil));
+    });
   }
   undo(id: string) {
     const entry = this.entries.get(id);

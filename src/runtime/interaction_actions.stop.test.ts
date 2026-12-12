@@ -62,6 +62,33 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("keeps the full undo window even when publishing a remembered approval is slow", async () => {
+  vi.useFakeTimers();
+  const { state } = setup();
+  const request = state.pendingPermissions[0];
+  request.options = [
+    { optionId: "remember", name: "Remember", kind: "allow_always" },
+  ];
+  const actions = new InteractionActions(
+    () => state,
+    vi.fn().mockImplementationOnce(() => vi.advanceTimersByTime(1800)),
+  );
+  actions.decide(
+    state.key,
+    request.requestId,
+    "remember",
+    "Remember",
+    true,
+    true,
+  );
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(invoke).not.toHaveBeenCalled();
+  actions.undo(state.key, request.requestId);
+  await vi.runAllTimersAsync();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(request.decision).toBeNull();
+});
+
 it("blocks new decisions only while waiting for stop and preserves the original requests for unknown recovery", async () => {
   vi.useFakeTimers();
   const { state, actions } = setup();

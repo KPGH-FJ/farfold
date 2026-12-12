@@ -12,8 +12,7 @@ import {
 import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
 import {
-  permissionUndoDeadline,
-  permissionUndoMsLeft,
+  schedulePermissionReply,
   selectablePermissionOption,
 } from "./permission_options";
 import { draftPersistence } from "./draft_storage";
@@ -116,12 +115,11 @@ export class InteractionActions {
       label,
       allow,
       undoable: remember,
-      undoUntil: permissionUndoDeadline(remember),
     };
     p.decision = decision;
     p.error = null;
     this.publish(s);
-    setTimeout(() => {
+    schedulePermissionReply(decision, () => {
       if (
         !this.current(s, p) ||
         p.decision !== decision ||
@@ -151,7 +149,7 @@ export class InteractionActions {
           time: Date.now(),
         });
       });
-    }, permissionUndoMsLeft(decision.undoUntil));
+    });
   }
 
   undo(key: string, requestId: string): void {
