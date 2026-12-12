@@ -13,3 +13,6 @@ docs/evidence/2026-11-10-stage2-live-mistral/summary.json -text
 docs/evidence/2026-11-11-mcp-lifecycle/mcp-lifecycle-summary.json -text
 # Tauri writes this manifest with LF. Keep the installer input hash stable.
 src-tauri/Cargo.toml text eol=lf
+# Public hook identities are checked byte for byte on every checkout.
+scripts/public-hooks/* text eol=lf
+scripts/public-check.mjs text eol=lf

@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readJsonInput } from "./acceptance-receipts.mjs";
 import { readCodexReview } from "./delivery-pr-review.mjs";
 import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
@@ -18,13 +19,26 @@ function gh(...args) {
   );
 }
 
+function requirePublicCheck(args, input) {
+  const scanner = fileURLToPath(new URL("./public-check.mjs", import.meta.url));
+  const check = spawnSync(process.execPath, [scanner, ...args], {
+    input,
+    stdio: "pipe",
+  });
+  assert.equal(
+    check.status,
+    0,
+    "Publication verification failed. Check local hooks and review inputs.",
+  );
+}
+
 function readPullRequest(number) {
   return gh(
     "pr",
     "view",
     number,
     "--json",
-    "url,state,isDraft,baseRefName,baseRefOid,headRefOid,potentialMergeCommit,mergeable,reviewDecision,createdAt",
+    "url,state,isDraft,title,body,baseRefName,baseRefOid,headRefOid,potentialMergeCommit,mergeable,reviewDecision,createdAt",
   );
 }
 
@@ -162,6 +176,7 @@ async function main(args) {
     sha.test(base ?? "") && sha.test(head ?? ""),
     "A delivery record needs full base and head SHAs.",
   );
+  if (ownerRequest) requirePublicCheck(["status"]);
   const pr = readPullRequest(number);
   assert.ok(
     pr.state === "OPEN" && !pr.isDraft && pr.baseRefName === "main",
@@ -186,6 +201,15 @@ async function main(args) {
       reviewedMerge,
       "PR differs from the reviewed merge preview.",
     );
+  if (ownerRequest) {
+    assert.ok(
+      typeof pr.title === "string" &&
+        pr.title.trim() &&
+        typeof pr.body === "string" &&
+        pr.body.trim(),
+    );
+    requirePublicCheck(["review", base, head, "-"], pr.title + "\n" + pr.body);
+  }
   const review = ownerRequest ? automatedReview(number, head) : undefined;
   const integration = gh("api", `repos/{owner}/{repo}/git/commits/${merge}`);
   assert.deepEqual(
@@ -303,6 +327,8 @@ async function main(args) {
   const current = readPullRequest(number);
   assert.ok(
     current.state === "OPEN" &&
+      (!ownerRequest ||
+        (current.title === pr.title && current.body === pr.body)) &&
       !current.isDraft &&
       current.baseRefName === "main" &&
       current.baseRefOid === base &&
@@ -316,6 +342,7 @@ async function main(args) {
     Number.isSafeInteger(run.id) && Number.isSafeInteger(run.run_attempt),
   );
   if (review) {
+    requirePublicCheck(["status"]);
     assert.ok(
       typeof review.updatedAt === "string" &&
         /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(review.updatedAt),
@@ -375,6 +402,7 @@ try {
   // assertions can include source excerpts, absolute paths or entire diffs.
   const message = String(error.message).split("\n")[0];
   const category = [
+    "Publication verification failed. Check local hooks and review inputs.",
     "Could not fetch the exact delivery commits.",
     "Local merge object differs from the GitHub merge preview.",
     "Installed receipt has expired: review-horizon-reached.",

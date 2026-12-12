@@ -20,8 +20,9 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "privacy:install": "node scripts/public-check.mjs install",
+    "privacy:status": "node scripts/public-check.mjs status",
     "privacy:check": "node scripts/public-check.mjs staged",
-    "privacy:review": "node scripts/public-check.mjs range",
+    "privacy:review": "node scripts/public-check.mjs review",
     "task:closeout": "node scripts/task-closeout.mjs"
   },
   "dependencies": {

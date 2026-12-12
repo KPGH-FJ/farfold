@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -588,11 +589,27 @@ function runDeliveryCli({
   const hasMerge = () =>
     spawnSync("git", ["cat-file", "-e", `${merge}^{commit}`], { cwd })
       .status === 0;
+  if (ownerRequest) {
+    git(cwd, "update-ref", "--no-deref", "HEAD", head);
+    for (const name of ["public-check.mjs", "public-hooks"])
+      cpSync(
+        fileURLToPath(new URL("./" + name, import.meta.url)),
+        join(cwd, "scripts", name),
+        { recursive: true },
+      );
+    if (!ownerRequest.uninstalled)
+      execFileSync(process.execPath, ["scripts/public-check.mjs", "install"], {
+        cwd,
+        stdio: "pipe",
+      });
+  }
   const before = hasMerge();
   const refs = git(cwd, "for-each-ref");
   f.writeJson("output/record.json", f.record);
   const pr = {
     url: `${repoUrl}/pull/2`,
+    title: ownerRequest?.title ?? "Synthetic delivery",
+    body: ownerRequest?.body ?? "Synthetic PR description",
     state: "OPEN",
     createdAt: freshSince,
     isDraft: false,
@@ -716,6 +733,7 @@ if (method === "run" && path === "download") {
     after: hasMerge(),
     refsUnchanged: refs === git(cwd, "for-each-ref"),
     fetchHeadWritten: existsSync(join(cwd, ".git", "FETCH_HEAD")),
+    contacted: existsSync(join(cwd, "gh-pr-read")),
   };
 }
 
@@ -891,3 +909,36 @@ it.skipIf(process.platform === "win32").each([
   expect(result.stderr).toContain(message);
   expect(result.stdout).toBe("");
 });
+
+it.skipIf(process.platform === "win32")(
+  "stops before any GitHub call when a task has no active hooks",
+  () => {
+    const result = runDeliveryCli({ ownerRequest: { uninstalled: true } });
+    expect(result.status).toBe(1);
+    expect(result.contacted).toBe(false);
+    expect(result.stderr).toContain("Publication verification failed");
+  },
+);
+it.skipIf(process.platform === "win32").each(["title", "body"])(
+  "checks the current %s before owner handoff",
+  (field) => {
+    const marker = "DEMO" + "HIDDENFIELD";
+    const result = runDeliveryCli({
+      ownerRequest: { [field]: ["", "Users", marker].join("/") },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Publication verification failed");
+    expect(result.stdout + result.stderr).not.toContain(marker);
+  },
+);
+it.skipIf(process.platform === "win32")(
+  "holds approval if the reviewed description changes",
+  () => {
+    const result = runDeliveryCli({
+      ownerRequest: {},
+      currentPr: { body: "updated" },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("PR changed");
+  },
+);
