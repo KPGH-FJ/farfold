@@ -24,7 +24,7 @@ import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
 import type { ThreadState, ThreadItem } from "./session_types";
 import type { StopConfirmation } from "./stop_confirmation";
-import { PromptRequestOwner } from "./prompt_admission";
+import { PromptRequestOwner, returnFirstPromptDraft } from "./prompt_admission";
 type SendAdmission = PromptAdmission | { status: "queued" };
 export interface PromptHooks {
   thread(key: string): ThreadState | undefined;
@@ -111,13 +111,18 @@ export async function drainPrompt(
     s.queued[0] === blocks &&
     !preparationRevoked() &&
     !interactionInterrupted();
+  const reject = (reason: PromptAdmission["reason"]): PromptAdmission => {
+    if (firstPrompt && hooks.thread(key) === s && s.identity === "draft")
+      returnFirstPromptDraft(s, submission, "rejected");
+    return { status: "rejected", reason };
+  };
   const rejectPreparation = (): SendAdmission => {
     s.running = false;
     s.items = s.items.filter((entry) => entry !== item);
     if (s.uncertainPrompt === blocks) s.uncertainPrompt = null;
     if (firstPrompt) s.identity = "draft";
     if (interactionInterrupted() && !s.queuePaused) pauseQueue(s, "stopped");
-    return { status: "rejected", reason: "unavailable" };
+    return reject("unavailable");
   };
   let admitted = false;
   const admit = () => {
@@ -241,6 +246,7 @@ export async function drainPrompt(
                 ? "failed"
                 : "unavailable",
         );
+        return reject(result.reason);
       }
     }
     return result;
@@ -264,7 +270,7 @@ export async function drainPrompt(
           message: uiError(error, STRINGS.repair.sendFailed),
           time: Date.now(),
         });
-      return { status: "rejected", reason: "failed" };
+      return reject("failed");
     }
     // IPC failure may happen after dispatch: never automatically repeat it.
     s.running = false;

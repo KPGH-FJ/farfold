@@ -13,6 +13,7 @@ export interface PendingAttempt {
   snapshot: ComposerDraft;
   target: PendingConversation;
   clearOnAccepted: boolean;
+  retainRejectedInput?: () => void;
   state: ThreadState;
   connectionId?: string;
   returnedToEditor?: true;
@@ -47,6 +48,10 @@ export async function rememberPendingConversation(
     snapshot: composerDrafts.read(draftKey),
     target,
     clearOnAccepted,
+    retainRejectedInput:
+      draftKey === "new"
+        ? composerDrafts.captureRejectedNew(submitted)
+        : undefined,
     state,
     connectionId: state.connectionId,
   };
@@ -69,6 +74,14 @@ export function finishPendingConversation(
   if (outcome === "unknown") return;
   const current = composerDrafts.read(attempt.draftKey);
   if (current.pendingConversation !== attempt.target) return;
+  if (
+    outcome === "rejected" &&
+    attempt.state.identity === "draft" &&
+    attempt.state.connectionId === attempt.connectionId &&
+    !attempt.state.uncertainPrompt &&
+    !attempt.state.connectionOutcomeUnknown
+  )
+    attempt.retainRejectedInput?.();
   if (
     outcome === "accepted" &&
     attempt.clearOnAccepted &&

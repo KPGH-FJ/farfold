@@ -207,6 +207,15 @@ function canMovePreparedDraft(draft: ComposerDraft) {
   );
 }
 
+function storePreservedNew(
+  draft: ComposerDraft,
+  savedChoice: ConversationChoice,
+) {
+  const key = `saved-new:${crypto.randomUUID()}`;
+  values.set(key, structuredClone({ ...draft, savedChoice }));
+  return key;
+}
+
 function stagePreservedNew(ticket: PreservedNew): boolean {
   if (!composerDrafts.hasContent("new")) return false;
   let retained = retainedNewKeys.get(ticket.draft);
@@ -218,12 +227,7 @@ function stagePreservedNew(ticket: PreservedNew): boolean {
   const retainedKey = retained.get(identity);
   // A failed write keeps the staged copy for a retry of this exact input.
   if (retainedKey && values.has(retainedKey)) return false;
-  const key = `saved-new:${crypto.randomUUID()}`;
-  values.set(key, {
-    ...structuredClone(ticket.draft),
-    savedChoice: structuredClone(choice),
-  });
-  retained.set(identity, key);
+  retained.set(identity, storePreservedNew(ticket.draft, choice));
   return true;
 }
 
@@ -234,6 +238,16 @@ export const composerDrafts = {
     return [...values].filter(
       ([key, draft]) => key.startsWith("saved-new:") && !!draft.savedChoice,
     );
+  },
+  /** The editor can change independently while its first prompt is queued. */
+  captureRejectedNew(submitted: ComposerDraft) {
+    const selected = structuredClone(choice);
+    return () => {
+      if (sameDraftInput(this.read("new"), submitted)) return;
+      const { text, attachments } = submitted;
+      storePreservedNew({ text, attachments }, selected);
+      changed();
+    };
   },
   /** A displayed row may outlive its source or its pending restore. */
   canRestorePreserved(key: string, listed: ComposerDraft): boolean {

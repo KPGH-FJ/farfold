@@ -6,7 +6,13 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { threads, normalizeConfigOptions, type PromptBlock } from "./sessions";
 import { sendNewConversation } from "./new_conversation";
-import { composerDrafts, draftPersistence, parseDraftSnapshot } from "./drafts";
+import { applyConnectionLost } from "./session_projection";
+import {
+  composerDrafts,
+  draftPersistence,
+  newConversationChoice,
+  parseDraftSnapshot,
+} from "./drafts";
 import { DRAFT_STORAGE_KEY } from "./draft_storage";
 import { STRINGS } from "./strings";
 import { PROMPT_ADMISSION as P } from "./prompt_admission_strings";
@@ -384,6 +390,228 @@ it.each(["unrecognized_PRIVATE_MARKER", "constructor", "__proto__"])(
     expect(
       mock.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
     ).toHaveLength(1);
+  },
+);
+
+it.each([
+  "next draft",
+  "edited before target",
+  "attachment removed",
+  "save refused",
+  "undo edit",
+  "accepted",
+  "unknown",
+] as const)(
+  "keeps the submitted first message separate from later input (%s)",
+  async (scenario) => {
+    const state = permissionDraft(`first-edit-${scenario}`);
+    const selection = {
+      agentId: state.agentId,
+      cwd: "/selected-alias",
+      service: null,
+      config: { model: "original" },
+    };
+    Object.assign(newConversationChoice, selection);
+    const attachment = {
+      id: "first-file",
+      kind: "file" as const,
+      uri: "file:///controlled/first.txt",
+      name: "first.txt",
+      deliveryMode: "location" as const,
+    };
+    const first = { text: "First message", attachments: [attachment] };
+    const blocks: PromptBlock[] = [
+      { type: "text", text: first.text },
+      { type: "resource_link", name: attachment.name, uri: attachment.uri },
+    ];
+    composerDrafts.update("new", () => ({ ...first, sendPending: true }));
+    const submitted = composerDrafts.read("new");
+    const next = {
+      text: scenario === "attachment removed" ? first.text : "Next message",
+      attachments: [],
+    };
+    const edit = () =>
+      composerDrafts.update("new", (draft) => ({ ...draft, ...next }));
+    if (scenario === "edited before target") edit();
+    const attempt = await rememberPendingConversation("new", submitted, state);
+    let refuseSave = scenario === "save refused";
+    let editedAt = 0;
+    let exposedRejectedQueue = false;
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "draft_attachment_check") return null;
+      if (command === "session_prompt") {
+        if (scenario !== "edited before target") edit();
+        if (scenario === "undo edit")
+          composerDrafts.update("new", (draft) => ({ ...draft, ...first }));
+        else newConversationChoice.config = { model: "later" };
+        await draftPersistence.flush();
+        editedAt = mock.invoke.mock.calls.length;
+        if (scenario === "accepted" || scenario === "unknown")
+          return { status: scenario };
+        return {
+          status: "rejected",
+          reason:
+            scenario === "attachment removed"
+              ? "send_wait_cancelled"
+              : "send_wait_timeout",
+        };
+      }
+      if (
+        editedAt &&
+        command === "settings_set" &&
+        args.key === DRAFT_STORAGE_KEY &&
+        state.queued[0] === blocks &&
+        !state.submitting &&
+        !state.uncertainPrompt
+      )
+        exposedRejectedQueue = true;
+      if (
+        refuseSave &&
+        command === "settings_set" &&
+        args.key === DRAFT_STORAGE_KEY &&
+        Object.keys(args.value.composers).some((key) =>
+          key.startsWith("saved-new:"),
+        )
+      )
+        throw new Error("fixture write failed");
+      return localCommand(command, args);
+    });
+    try {
+      const sending = sendNewConversation(state.key, blocks, attempt);
+      if (scenario === "accepted" || scenario === "unknown") {
+        await sending;
+        finishPendingConversation(attempt, scenario);
+        expect(state.queued).toEqual(scenario === "unknown" ? [blocks] : []);
+        expect(composerDrafts.read("new")).toMatchObject({
+          ...next,
+          sendPending: scenario === "unknown",
+        });
+        expect(composerDrafts.preserved()).toEqual([]);
+        return;
+      }
+      await expect(sending).rejects.toThrow(
+        scenario === "attachment removed" ? P.cancelled : P.timeout,
+      );
+      finishPendingConversation(attempt, "rejected");
+      expect(state.queued).toEqual([]);
+      // Even a slow settings write must not expose the rejected queue item
+      // for a second send, removal or edit while it is becoming a draft.
+      expect(exposedRejectedQueue).toBe(false);
+      if (scenario === "undo edit") {
+        expect(composerDrafts.read("new")).toMatchObject(first);
+        expect(composerDrafts.preserved()).toEqual([]);
+        return;
+      }
+      if (refuseSave) {
+        await expect(draftPersistence.flush()).rejects.toThrow();
+        const previous = parseDraftSnapshot(settings.get(DRAFT_STORAGE_KEY))!;
+        expect(Object.fromEntries(previous.queues)[state.key].blocks).toEqual([
+          blocks,
+        ]);
+        refuseSave = false;
+      }
+      await draftPersistence.flush();
+      expect(composerDrafts.preserved()).toHaveLength(1);
+      const [[key]] = composerDrafts.preserved();
+      const cold = parseDraftSnapshot(settings.get(DRAFT_STORAGE_KEY))!;
+      const drafts = Object.fromEntries(cold.composers);
+      expect(drafts.new).toMatchObject({ ...next, sendPending: false });
+      expect(drafts[key]).toMatchObject({
+        ...first,
+        savedChoice: selection,
+        sendPending: false,
+        pendingConversation: undefined,
+        queueEdit: undefined,
+      });
+      expect(Object.fromEntries(cold.queues)[state.key]).toBeUndefined();
+      // No intermediate save may drop the queue before the original is retained.
+      expect(editedAt).toBeGreaterThan(0);
+      for (const [command, args] of mock.invoke.mock.calls.slice(editedAt)) {
+        if (command !== "settings_set" || args.key !== DRAFT_STORAGE_KEY)
+          continue;
+        if (!args.value.queues[state.key]?.blocks.length)
+          expect(args.value.composers[key]).toMatchObject(first);
+      }
+      expect(await composerDrafts.restorePreserved(key)).toBe(true);
+      await draftPersistence.flush();
+      expect(composerDrafts.read("new")).toMatchObject(first);
+      expect(composerDrafts.read("new").attachments[0].recovered).toBe(true);
+      expect(newConversationChoice).toMatchObject(selection);
+      expect(
+        composerDrafts.preserved().map(([, draft]) => draft),
+      ).toMatchObject([next]);
+    } finally {
+      refuseSave = false;
+      composerDrafts.clear("new");
+      for (const [key] of composerDrafts.preserved()) composerDrafts.clear(key);
+      expect(
+        mock.invoke.mock.calls.filter(
+          ([command]) => command === "session_prompt",
+        ),
+      ).toHaveLength(1);
+    }
+  },
+);
+
+it.each(["before", "before with edit", "after with edit"] as const)(
+  "keeps one copy across a connection loss relative to dispatch (%s)",
+  async (scenario) => {
+    const state = permissionDraft(`lost-${scenario}`);
+    state.connectionId = "original";
+    const blocks: PromptBlock[] = [{ type: "text", text: "Original" }];
+    composerDrafts.update("new", () => ({
+      text: "Original",
+      attachments: [],
+      sendPending: true,
+    }));
+    const attempt = await rememberPendingConversation(
+      "new",
+      composerDrafts.read("new"),
+      state,
+    );
+    const dispatched = scenario === "after with edit";
+    let dropped = false;
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (
+        !dropped &&
+        (dispatched
+          ? command === "session_prompt"
+          : command === "settings_set" &&
+            args.key === DRAFT_STORAGE_KEY &&
+            state.promptSubmission)
+      ) {
+        dropped = true;
+        if (scenario !== "before")
+          composerDrafts.update("new", (draft) => ({ ...draft, text: "Next" }));
+        applyConnectionLost(state);
+      }
+      return command === "session_prompt"
+        ? { status: "unknown" }
+        : localCommand(command, args);
+    });
+    try {
+      const sending = sendNewConversation(state.key, blocks, attempt);
+      if (dispatched) await sending;
+      else await expect(sending).rejects.toThrow();
+      finishPendingConversation(attempt, dispatched ? "unknown" : "rejected");
+      await draftPersistence.flush();
+      expect(dropped).toBe(true);
+      expect(composerDrafts.read("new").text).toBe(
+        scenario === "before" ? "Original" : "Next",
+      );
+      expect(composerDrafts.preserved().map(([, draft]) => draft.text)).toEqual(
+        scenario === "before with edit" ? ["Original"] : [],
+      );
+      expect(state.queued).toEqual(dispatched ? [blocks] : []);
+      expect(
+        mock.invoke.mock.calls.filter(
+          ([command]) => command === "session_prompt",
+        ),
+      ).toHaveLength(dispatched ? 1 : 0);
+    } finally {
+      composerDrafts.clear("new");
+      for (const [key] of composerDrafts.preserved()) composerDrafts.clear(key);
+    }
   },
 );
 
