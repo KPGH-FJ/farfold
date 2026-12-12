@@ -383,7 +383,18 @@ function launcher(mode) {
       'guard="$versions/$id.mjs"',
       'if [ -n "$id" ] && [ ! -L "$versions" ] && [ -f "$guard" ] && [ ! -L "$guard" ] &&',
       '   [ "$(git --no-replace-objects hash-object --no-filters "$guard" 2>/dev/null)" = "$id" ] && command -v node >/dev/null 2>&1; then',
-      '  exec node "$guard" ' + mode + ' "$@"',
+      // Require both a clean exit and a positive result. A module with a
+      // missing CLI footer (or an early exit) must not silently allow Git.
+      "  if verdict=$(node --input-type=module -e '",
+      '    import { pathToFileURL } from "node:url";',
+      "    try {",
+      "      process.argv[1] = pathToFileURL(process.argv[1]).href;",
+      "      const check = await import(process.argv[1]);",
+      '      if (check.runPublicCheck() === true) process.stdout.write("checked");',
+      "    } catch { process.exitCode = 1; }",
+      '  \' "$guard" ' +
+        mode +
+        ' "$@") && [ "$verdict" = checked ]; then exit 0; fi',
       "fi",
       'echo "Public check blocked (1): missing-check." >&2',
       "exit 1",
@@ -426,7 +437,7 @@ function bundle(staging = false) {
       (active.equals(trusted) || (staging && active.equals(data))),
     "scanner-mismatch",
   );
-  const target = resolve(common, "farfold-public-hooks");
+  const target = resolve(common, "farfold-public-hooks-v2");
   return { common, target, data: trusted, version: id + ".mjs" };
 }
 function checkLaunchers(dir, exact) {
@@ -504,7 +515,41 @@ function verifyOrigin(setting, common) {
     "existing-hooks",
   );
 }
-function verifyLegacy(dir, { common, data }) {
+function verifyLegacy(dir, { common, data }, perTree) {
+  // Never move another tree off its active launchers during a format change.
+  // The two preview programs are self-contained but used implicit CLI dispatch.
+  if (dir === resolve(common, "farfold-public-hooks")) {
+    const versions = resolve(dir, "versions");
+    const known = new Set([
+      "96770d50292e8f9315e91913459c0409001988855e287ee0d4b3cf146795f3f8",
+      "19166abd9af01727b5af41bfd8c87a9b8a5761bdadc961fa1fdf09ed9deff7f2",
+    ]);
+    requireCheck(
+      perTree &&
+        realpathSync(versions) === versions &&
+        readdirSync(dir).length === hooks.size + 1 &&
+        readdirSync(versions).length > 0 &&
+        hash(
+          Buffer.concat(
+            [...hooks.keys()].map((name) => readFile(resolve(dir, name), true)),
+          ),
+        ) ===
+          "9d6691d703a15ab1a57d41bc2f176a66d654e28969e5a3ada0267bc0a4fb10fb",
+      "existing-hooks",
+    );
+    for (const name of readdirSync(versions)) {
+      const bytes = readFile(resolve(versions, name));
+      const id = name.slice(0, -4);
+      requireCheck(
+        oid.test(id) &&
+          name === id + ".mjs" &&
+          id === blobId(bytes, id) &&
+          known.has(hash(bytes)),
+        "existing-hooks",
+      );
+    }
+    return;
+  }
   const oldHash =
     "d6c46b2e859740df0a071dd29568d920575b3784c170f3b09034233a8394fc5e";
   if (dir === resolve(common, "farfold-public-hooks-" + oldHash)) {
@@ -626,7 +671,7 @@ function install() {
       previous.scope === (perTree ? "worktree" : "local"),
       "existing-hooks",
     );
-    verifyLegacy(dir, plan);
+    verifyLegacy(dir, plan, perTree);
   } else {
     requireCheck(
       dir === resolve(common, "hooks") &&
@@ -657,7 +702,7 @@ function dispatch(mode, args) {
   const next = chain.get(mode);
   if (
     next &&
-    resolve(process.argv[1]) === fileURLToPath(import.meta.url) &&
+    process.argv[1] === import.meta.url &&
     fileURLToPath(import.meta.url) ===
       resolve(hookPath(), "versions", plan.version)
   ) {

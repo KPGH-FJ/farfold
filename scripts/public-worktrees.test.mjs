@@ -323,7 +323,7 @@ test.skipIf(process.platform === "win32")(
     const dir = hooks(main);
     ok(scan(main, "prepare-chain"));
     expect(hooks(main)).toBe(dir);
-    const managed = join(main, ".git", "farfold-public-hooks");
+    const managed = join(main, ".git", "farfold-public-hooks-v2");
     for (const name of [...names, "versions"])
       cpSync(join(managed, name), join(dir, name), { recursive: true });
     const other = join(dir, "pre-push.local");
@@ -475,7 +475,9 @@ test.skipIf(process.platform === "win32").each([
     expect(lstatSync(path).isSymbolicLink()).toBe(true);
     if (dangling) expect(existsSync(target)).toBe(false);
     else expect(readFileSync(target)).toEqual(data);
-    expect(existsSync(join(main, ".git", "farfold-public-hooks"))).toBe(false);
+    expect(existsSync(join(main, ".git", "farfold-public-hooks-v2"))).toBe(
+      false,
+    );
   },
 );
 test.each(["scanner", "task", "mode", "content"])(
@@ -627,3 +629,24 @@ test.each([checker, "scripts/public-task.mjs"])(
   },
   15000,
 );
+
+test("Git requires a positive check even when an upgrade loses its direct CLI call", () => {
+  install(main);
+  const contents = readFileSync(join(main, checker), "utf8");
+  const end = contents.lastIndexOf("\nif (\n  process.argv[1]");
+  expect(end).toBeGreaterThan(0);
+  stage(main, checker, contents.slice(0, end) + "\n");
+  ok(call(main, ["corepack", "pnpm", "--silent", "privacy:check"]));
+  git(main, "commit", "-qm", "upgrade");
+  ok(call(main, ["corepack", "pnpm", "--silent", "privacy:install"]));
+  ok(call(main, ["corepack", "pnpm", "--silent", "privacy:status"]));
+  tryCommit(main);
+  tryPush(main);
+  const before = head(main);
+  deny(call(main, ["git", "commit", "--allow-empty", "-qm", sensitive]));
+  expect(head(main)).toBe(before);
+  stage(main, "normal.txt", "synthetic");
+  git(main, "commit", "-qm", "clean");
+  git(main, "push", "-q", "peer", "main");
+  expect(refs()).toContain(head(main) + "\trefs/heads/main");
+}, 20000);

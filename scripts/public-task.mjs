@@ -42,6 +42,7 @@ export async function runTask() {
       ![
         resolve(common, "hooks"),
         resolve(common, "farfold-public-hooks"),
+        resolve(common, "farfold-public-hooks-v2"),
       ].includes(hooks)
     )
       throw new Error();
