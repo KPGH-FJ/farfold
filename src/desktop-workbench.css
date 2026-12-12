@@ -4,56 +4,55 @@
 }
 
 .product-app .product-sidebar {
-  padding: 0 10px 12px;
+  width: 224px;
+  padding: 0 14px 12px;
   background: var(--sidebar);
-  border-right-color: var(--line);
+  border-inline-end-color: var(--line);
 }
-
 .product-app .product-brand {
-  height: 56px;
-  padding: 0 5px;
+  height: 72px;
+  padding-inline: 7px 3px;
 }
-
 .product-app .product-brand-lockup {
-  width: 104px;
-  height: 54px;
+  width: 107px;
+  height: 32px;
 }
-
+.product-app .product-brand .icon-button {
+  width: 32px;
+  height: 32px;
+  color: var(--ink-3);
+}
 .product-app .product-new {
-  height: 36px;
-  padding: 0 10px;
-  border-color: transparent;
+  min-height: 39px;
+  height: 39px;
+  padding-inline: 11px;
+  border: 1px solid color-mix(in srgb, var(--ink-3) 34%, var(--sidebar));
   border-radius: 8px;
-  background: transparent;
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 600;
   box-shadow: none;
 }
-
 .product-app .product-new:hover {
-  border-color: transparent;
   background: var(--row-hover);
 }
-
 .product-app .product-new[aria-current="page"] {
-  border-color: transparent;
-  background: var(--row-active);
-  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--accent-soft));
+  background: var(--accent-soft);
+  color: var(--accent);
 }
-
 .product-app .product-search {
   min-height: 36px;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: 7px;
   color: var(--ink-2);
 }
-
 .product-app .product-search:hover {
   background: var(--row-hover);
 }
-
 .product-app .product-navigation {
   gap: 2px;
 }
-
 .product-app
   .product-sidebar
   :is(
@@ -62,38 +61,45 @@
     .product-recent,
     .product-settings
   ) {
-  height: 35px;
+  height: 36px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: 7px;
+  font-size: 13px;
 }
-
-.product-app .product-sidebar .active {
+.product-app .product-sidebar :is(.product-agent, .product-recent) {
+  height: 32px;
+  border-radius: 6px;
+  color: var(--ink);
+}
+.product-app
+  .product-sidebar
+  :is(
+    .product-agent,
+    .product-recent,
+    .product-settings,
+    .product-navigation > button
+  ):is(.active, [aria-current="page"]) {
   color: var(--ink);
   background: var(--row-active);
-  font-weight: 500;
+  font-weight: 650;
+  box-shadow: inset 3px 0 var(--accent);
 }
-
-.product-app .product-sidebar .active:hover {
-  background: var(--row-active);
+.product-app .product-sidebar button:focus-visible {
+  outline-offset: -2px;
 }
-
 .product-app .product-side-scroll {
-  padding-top: 12px;
+  padding-top: 14px;
 }
-
 .product-app .product-section {
-  margin: 10px 6px 5px;
+  margin: 9px 4px 4px;
 }
-
 .product-app .product-side-scroll section + section .product-section {
-  margin-top: 18px;
+  margin-top: 20px;
 }
-
 .product-app .product-side-bottom {
-  padding-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
 }
-
 .product-app .collapsed-nav {
   padding-top: 12px;
   background: var(--sidebar);
@@ -109,8 +115,9 @@
 }
 
 .product-app .workspace-thread .workspace-topbar h1 {
-  font-size: 14px;
-  font-weight: 550;
+  font-size: 15px;
+  font-weight: 630;
+  letter-spacing: -0.018em;
 }
 
 .product-app .workspace-thread .thread-title > span {
@@ -140,13 +147,16 @@
 }
 
 .product-app .conversation-workspace .transcript .col {
-  max-width: 784px;
-  padding: 30px 28px 24px;
+  max-width: 786px;
+  padding: 32px clamp(16px, 2.6vw, 34px) 24px;
 }
 
 .product-app .conversation-workspace .composer {
-  max-width: 784px;
+  max-width: 786px;
   padding: 8px 24px 14px;
+}
+.product-app .conversation-workspace .prepared-composer-host .composer.fit {
+  padding: 3px 0 2px;
 }
 
 .product-app .conversation-workspace .composer-wrap {
@@ -160,10 +170,10 @@
 .product-app .conversation-workspace .workspace-message-user .msg-user {
   max-width: 88%;
   padding: 11px 16px;
-  border-radius: 20px;
-  background: var(--card-dim);
-  font-size: 14px;
-  line-height: 1.8;
+  border-radius: 16px 16px 3px 16px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--card));
+  font-size: 15px;
+  line-height: 1.65;
 }
 
 .product-app .conversation-workspace .workspace-message-user .who {
@@ -175,6 +185,16 @@
   margin-bottom: 30px;
 }
 
+.product-app .conversation-workspace .workspace-message-agent .who {
+  color: var(--ink-2);
+  font-weight: 540;
+  margin-bottom: 7px;
+}
+.product-app .conversation-workspace .workspace-message-agent .markdown-body {
+  font-size: 15.5px;
+  line-height: 1.83;
+  color: var(--ink);
+}
 .product-app .conversation-workspace .workspace-message-agent .assistant {
   padding: 0;
   border: 0;
@@ -185,18 +205,18 @@
 
 .product-app :is(.workspace-start, .workspace-thread) .composer-box {
   padding: 13px 14px 11px;
-  border: 1px solid var(--line);
-  border-radius: 24px;
+  border: 1px solid color-mix(in srgb, var(--ink) 20%, var(--card));
+  border-radius: 16px;
   background: var(--card);
-  box-shadow: 0 2px 10px var(--desktop-shadow);
+  box-shadow: none;
 }
 
 .product-app :is(.workspace-start, .workspace-thread) .composer-box.focus,
 .product-app
-  :is(.workspace-start, .workspace-thread)
-  .composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--ink-3) 55%, var(--line));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ink) 5%, transparent);
+  .workspace-thread
+  .composer-box:focus-within:not([data-prepared-draft] *) {
+  border-color: var(--focus-ring);
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
 }
 
 .product-app :is(.workspace-start, .workspace-thread) .c-input {
@@ -371,11 +391,18 @@
   min-width: 0;
 }
 .browser-share-toggle > .browser-share-status {
+  display: grid;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.browser-share-toggle > .browser-share-status > span {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.browser-share-toggle > .browser-share-status > [aria-hidden="true"] {
+  visibility: hidden;
 }
 .browser-share-toggle > .btn {
   white-space: nowrap;
@@ -468,91 +495,99 @@
   overflow: visible;
 }
 
-/* Prototype 07: one shared vocabulary across the real product. */
-.product-app .product-sidebar {
-  width: 216px;
-  padding: 0 12px 14px;
-}
-.product-app .product-brand {
-  height: 72px;
-}
-.product-app .product-brand-lockup {
-  width: 124px;
-  height: 66px;
-}
-.product-app .product-new {
-  height: 40px;
-  border: 1px solid var(--line);
-  background: var(--card);
-  box-shadow: 0 1px 3px var(--shadow-sm);
-  border-radius: 9px;
-}
-.product-app .product-new[aria-current="page"] {
-  border-color: var(--line);
-  background: var(--card);
-}
-.product-app .product-search {
-  min-height: 40px;
-}
 .product-app .workspace-start .empty-wrap {
-  padding: clamp(38px, 8vh, 96px) 40px 48px;
+  padding: clamp(48px, 25vh, 236px) clamp(20px, 5vw, 64px) 44px;
+}
+.product-app
+  .workspace-start
+  .empty-wrap:has(
+    .conversation-attachments,
+    .attachment-recovery-notice,
+    .workspace-folder-bar[data-folder-recovery]
+  ) {
+  padding-block-start: clamp(28px, 10vh, 96px);
 }
 .product-app .workspace-start .empty-col {
-  width: 820px;
+  width: min(704px, 100%);
+  position: relative;
 }
-.product-app .workspace-start-intro {
-  text-align: left;
-  margin-bottom: 28px;
-}
-.product-app .workspace-start-intro h1 {
-  font-size: 34px;
-  line-height: 1.35;
-  font-weight: 600;
-  letter-spacing: -1.2px;
-  margin: 10px 0;
-}
-.product-app .workspace-start-intro p {
-  font-size: 14px;
-  color: var(--ink-2);
-}
-.workspace-start-kicker {
-  color: var(--ink-2);
-  font-size: 13px;
-}
-.product-app .workspace-start .composer-box {
-  border-radius: 18px;
-}
-.product-app .workspace-start .c-input {
-  min-height: 104px;
-}
-.product-app .workspace-start .workspace-folder-bar {
-  margin: 10px 0 0;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-.product-app .workspace-start .workspace-folder-label {
+.workspace-start-heading {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
+  white-space: nowrap;
 }
-.workspace-folder-hint {
+.product-app .workspace-start .composer-box {
+  border: 1px solid color-mix(in srgb, var(--ink) 20%, var(--card));
+  border-radius: 18px;
+  padding: clamp(16px, 2.3vw, 28px) clamp(14px, 2vw, 24px) 12px;
+  box-shadow: none;
+}
+.product-app .composer.fit .conversation-attachments {
+  padding: 0;
+}
+.product-app .composer.fit .conversation-attachments-heading:not(:has(button)) {
+  display: none;
+}
+.product-app .composer.fit .conversation-attachments .c-chips:not(.expanded) {
+  display: flex;
+}
+.product-app .composer.fit .conversation-attachments .c-chip {
+  border-color: transparent;
+}
+.product-app .workspace-start .c-input {
+  min-height: 94px;
+  font-size: 17px;
+  line-height: 1.65;
+}
+.product-app .workspace-start .c-input:placeholder-shown {
+  font-size: clamp(20px, 2.05vw, 30px);
+  line-height: 1.4;
+  font-weight: 520;
+  letter-spacing: -0.04em;
+}
+.product-app .workspace-start .c-input::placeholder {
   color: var(--ink-2);
-  font-size: 12px;
+  opacity: 1;
 }
-.product-app .workspace-start .workspace-folder-button {
-  max-width: 100%;
-  font-size: 13px;
+.product-app .workspace-start .new-choice-trigger {
+  border-radius: 7px;
+  background: var(--card-dim);
+  padding-inline: 10px;
+  color: var(--ink);
 }
-.product-app .workspace-start .workspace-suggestions {
-  margin-top: 24px;
+.product-app .workspace-start .new-choice-trigger:hover {
+  background: var(--row-hover);
+}
+.workspace-examples {
+  width: 100%;
+  margin-top: 12px;
+}
+.workspace-examples > summary {
+  width: fit-content;
+  min-height: 32px;
+  padding: 7px 2px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.product-app .workspace-examples .workspace-suggestions {
+  margin: 4px 0 0;
+  gap: 4px 18px;
   justify-content: flex-start;
 }
-.product-app
-  .workspace-start
-  .empty-wrap:has(.composer-attachments, .composer-chips) {
-  padding-top: 32px;
+.product-app .workspace-examples .workspace-suggestions button {
+  min-height: 36px;
+  border-radius: 6px;
+  border-color: transparent;
+  padding: 5px 3px;
+  color: var(--ink-2);
+  background: transparent;
+}
+.product-app .workspace-examples .workspace-suggestions button:hover {
+  background: var(--card-dim);
+  color: var(--ink);
 }
 .product-app :is(.btn, .workspace-control, .new-choice-trigger) {
   font-size: 13px;
@@ -564,44 +599,15 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
 }
-.product-app .composer-box:has(.c-input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 3px;
+.product-app
+  :is(.workspace-start, .workspace-thread)
+  .composer-box:has(.c-input:focus-visible):not(.file-drop-over) {
+  outline: none;
+  border-color: var(--focus-ring);
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
 }
 .product-app .composer-box .c-input:focus-visible {
   outline: none;
-}
-.preserved-drafts {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 12px 14px;
-  margin-bottom: 22px;
-  font-size: 13px;
-}
-.preserved-drafts summary {
-  min-height: 28px;
-  cursor: pointer;
-}
-.preserved-drafts > p {
-  color: var(--ink-2);
-  margin: 8px 0;
-}
-.preserved-drafts article {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  border-top: 1px solid var(--line);
-  padding: 12px 0;
-}
-.preserved-drafts article > div {
-  min-width: 0;
-  flex: 1;
-  overflow-wrap: anywhere;
-}
-.preserved-drafts small {
-  display: block;
-  color: var(--ink-2);
-  margin-top: 5px;
 }
 .new-draft-review section {
   padding: 14px;
@@ -637,46 +643,29 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-@media (max-width: 900px) {
+@media (max-width: 760px) {
   .product-app .workspace-start .empty-wrap {
-    padding: 36px 24px 36px;
+    padding: clamp(22px, 16vh, 96px) 16px 36px;
   }
-  .product-app .workspace-start-intro h1 {
-    font-size: 29px;
+  .product-app .workspace-start .composer-box {
+    padding: 19px 12px 9px;
   }
   .product-app .workspace-start .c-input {
-    min-height: 88px;
-  }
-}
-@media (max-width: 600px) {
-  .product-app .product-sidebar {
-    width: 190px;
-  }
-  .product-app .workspace-start .empty-wrap {
-    padding: 24px 16px;
-  }
-  .product-app .workspace-start-intro h1 {
-    font-size: 25px;
-  }
-  .workspace-folder-hint {
-    flex-basis: 100%;
-  }
-  .preserved-drafts article {
-    flex-wrap: wrap;
+    min-height: 82px;
   }
 }
 @media (max-height: 680px) {
-  .product-app .workspace-start .empty-wrap,
+  .product-app .workspace-start .empty-wrap {
+    padding-block-start: clamp(22px, 12vh, 74px);
+  }
+}
+@media (forced-colors: active) {
   .product-app
-    .workspace-start
-    .empty-wrap:has(.composer-attachments, .composer-chips) {
-    padding-top: 12px;
-  }
-  .product-app .workspace-start-intro {
-    margin-bottom: 12px;
-  }
-  .product-app .workspace-start-intro h1 {
-    margin-block: 4px;
+    :is(.workspace-start, .workspace-thread)
+    .composer-box:has(.c-input:focus-visible):not(.file-drop-over) {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: 0;
   }
 }
 
@@ -688,4 +677,76 @@
   margin: 0 0 8px;
   font-size: 12px;
   color: var(--ink);
+}
+
+.queued:has(.queue-message-preview[open]) {
+  align-items: start;
+}
+.queue-message-preview {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-2);
+}
+.queue-message-preview > summary {
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.65;
+}
+.queue-message-full {
+  max-height: 15em;
+  padding-block: 5px 8px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .product-app .body-row.navigation-only > .product-sidebar {
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+    padding: 0 max(20px, calc((100vw - 430px) / 2)) 10px;
+    border: 0;
+  }
+  .product-app .body-row.navigation-only > :is(.workspace-route, .main) {
+    display: none;
+  }
+  .product-app .product-brand {
+    height: 58px;
+  }
+  .product-app
+    .product-sidebar
+    :is(
+      .product-search,
+      .product-new,
+      .product-navigation > button,
+      .product-agent,
+      .product-recent,
+      .product-settings,
+      .product-brand .icon-button
+    ) {
+    min-height: 40px;
+  }
+  .product-app .body-row > .collapsed-nav {
+    position: absolute;
+    inset: 4px auto auto 9px;
+    z-index: 2;
+    width: 38px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .product-app
+    .body-row:has(> .collapsed-nav)
+    :is(.settings-topbar, .agent-directory-return-bar) {
+    min-height: 45px;
+    padding-inline-start: 56px;
+  }
+  .product-app .queued {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
 }

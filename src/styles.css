@@ -1,18 +1,18 @@
 /* Farfold · F 稿设计 token + 壳层样式（纸白为默认主题） */
 
 :root {
-  --bg: #fff;
+  --bg: #fdfcf9;
   --card: #fff;
-  --card-dim: #f8f9fa;
-  --sidebar: #f5f6f7;
-  --row-hover: #eceff2;
-  --row-active: #e9ecef;
-  --ink: #24272b;
-  --ink-2: #646b73;
-  --ink-3: #6b737c;
-  --line: #e3e6e9;
-  --accent: #292d33;
-  --accent-soft: #e9ecef;
+  --card-dim: #f5f4ef;
+  --sidebar: #f3f2ed;
+  --row-hover: #eaece5;
+  --row-active: #e5e9df;
+  --ink: #202824;
+  --ink-2: #46504a;
+  --ink-3: #59625b;
+  --line: #daddd5;
+  --accent: #24543f;
+  --accent-soft: #e4ede5;
   --on-accent: #fff;
   --id-0: #6655bd;
   --id-1: #15803d;
@@ -26,8 +26,8 @@
   --shadow-md: #1725351a;
   --shadow-lg: #17253533;
   --backdrop: #17253545;
-  --focus-ring: #3c7a9799;
-  --focus-ring-soft: #3c7a9714;
+  --focus-ring: #276548;
+  --focus-ring-soft: #27654820;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   --sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue",
@@ -37,24 +37,24 @@
   --desktop-shadow: var(--shadow-sm);
 }
 :root[data-theme="dark"] {
-  --bg: #202226;
-  --card: #25282d;
-  --card-dim: #23262a;
-  --sidebar: #1c1f23;
-  --row-hover: #30353c;
-  --row-active: #353b43;
-  --ink: #eef0f2;
-  --ink-2: #b4bac2;
-  --ink-3: #a6afba;
-  --line: #3c4148;
-  --accent: #e8ebef;
-  --accent-soft: #353b43;
-  --on-accent: #202226;
+  --bg: #1d211f;
+  --card: #262b28;
+  --card-dim: #222724;
+  --sidebar: #181c1a;
+  --row-hover: #2d352f;
+  --row-active: #303b32;
+  --ink: #edf0e9;
+  --ink-2: #c3cbc1;
+  --ink-3: #a8b4aa;
+  --line: #3a453e;
+  --accent: #a1d7b6;
+  --accent-soft: #2c4235;
+  --on-accent: #172a20;
   --green: #83c7ad;
   --amber: #e3b46e;
   --red: #ef9696;
-  --focus-ring: #8fbad4;
-  --focus-ring-soft: #8fbad422;
+  --focus-ring: #9cdbb0;
+  --focus-ring-soft: #9cdbb030;
 }
 
 * {

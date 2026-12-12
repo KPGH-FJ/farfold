@@ -5,6 +5,15 @@ const hasControlCharacter = (value: string) =>
   /[\u0000-\u001f\u007f-\u009f]/.test(value);
 const byteLength = (value: string) => new TextEncoder().encode(value).length;
 
+/** Preserve meaningful path spelling when comparing a draft's destination. */
+export function credentialEndpointIdentity(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, "");
+  const address = /^https:\/\/([a-z0-9.-]+)(:\d+)?(\/[^?#]*)?$/i.exec(trimmed);
+  if (!address) return trimmed;
+  const [, host, port = "", path = ""] = address;
+  return `https://${host.toLowerCase()}${port === ":443" ? "" : port}${path}`;
+}
+
 /** Match the existing service boundary; no request is needed to validate input. */
 export function credentialEndpointIssue(value: string): string | null {
   try {
@@ -47,6 +56,9 @@ export function credentialKeyIssue(
     : null;
 }
 
+type CredentialEditorField =
+  "label" | "provider" | "endpoint" | "apiType" | "key" | "models";
+
 export function credentialSaveIssue(
   draft: CredentialInput,
   {
@@ -58,30 +70,31 @@ export function credentialSaveIssue(
     preservingLegacy: boolean;
     pendingModel: string;
   },
-): string | null {
-  if (!draft.label.trim()) return S.labelRequired;
-  if (
-    [draft.label, draft.provider].some(
-      (value) => byteLength(value) > 300 || hasControlCharacter(value),
-    )
-  )
-    return S.metadataInvalid;
+): { field: CredentialEditorField; message: string } | null {
+  if (!draft.label.trim()) return { field: "label", message: S.labelRequired };
+  for (const field of ["label", "provider"] as const) {
+    const value = draft[field];
+    if (byteLength(value) > 300 || hasControlCharacter(value))
+      return { field, message: S.metadataInvalid };
+  }
   if (!preservingLegacy) {
     const endpointIssue = credentialEndpointIssue(draft.endpoint);
-    if (endpointIssue) return endpointIssue;
+    if (endpointIssue) return { field: "endpoint", message: endpointIssue };
     if (!["chat-completions", "responses", "messages"].includes(draft.apiType))
-      return S.formatRequired;
+      return { field: "apiType", message: S.formatRequired };
   }
   const keyIssue = credentialKeyIssue(draft.key, retainingKey);
-  if (keyIssue) return keyIssue;
+  if (keyIssue) return { field: "key", message: keyIssue };
   if (
     !preservingLegacy &&
     (!draft.models.length ||
       draft.models.length > 500 ||
       draft.models.some((model) => !validCredentialModel(model)))
   )
-    return S.modelsRequired;
-  return pendingModel.trim() ? S.pendingModel : null;
+    return { field: "models", message: S.modelsRequired };
+  return pendingModel.trim()
+    ? { field: "models", message: S.pendingModel }
+    : null;
 }
 
 export function credentialDraft(item: Credential | null): CredentialInput {

@@ -25,6 +25,7 @@ import {
 
 export interface FileDeliveryActionsProps {
   card: FileArtifact;
+  toolsOpen?: boolean;
   workingDirectory: string;
   active?: boolean;
   /** Changes with the original thread, reported revision, path and status. */
@@ -49,6 +50,7 @@ export function FileDeliveryActions(props: FileDeliveryActionsProps) {
 
 export function FileDeliveryControls({
   card,
+  toolsOpen = true,
   workingDirectory,
   active = true,
   onOpenHtml,
@@ -266,8 +268,11 @@ export function FileDeliveryControls({
   const htmlFile = file && /\.html?$/i.test(file.name);
   const disabled = !active || pending !== null;
   return (
-    <section className="artifact-provenance" aria-label={S.label}>
-      <span>
+    <section
+      className="artifact-provenance artifact-inline-delivery"
+      aria-label={S.label}
+    >
+      <span hidden={!toolsOpen}>
         {file
           ? S.verified(file.name, file.size)
           : selected
@@ -277,13 +282,19 @@ export function FileDeliveryControls({
               : S.noCandidate}
       </span>
       {file && (
-        <details>
+        <details hidden={!toolsOpen}>
           <summary>{S.location}</summary>
           <p style={{ overflowWrap: "anywhere" }}>{file.resolvedPath}</p>
           <p>{selected ? S.selectedOrigin : S.reportedOrigin}</p>
         </details>
       )}
-      <div className="ac-actions" style={{ flexWrap: "wrap" }}>
+      <div
+        className="ac-actions file-delivery-actions"
+        role="group"
+        aria-label="磁盘文件"
+        hidden={!toolsOpen}
+        style={{ flexWrap: "wrap" }}
+      >
         {candidate && !selected && onOpenFile && !file && (
           <button
             type="button"
@@ -326,32 +337,37 @@ export function FileDeliveryControls({
             >
               {htmlFile && onOpenHtml ? S.openHtml : S.open}
             </button>
-            <button
-              type="button"
-              className="btn btn-text"
-              disabled={disabled}
-              onClick={() => void actOnFile(revealFileInFolder, S.revealed)}
-            >
-              {S.reveal}
-            </button>
-            <button
-              type="button"
-              className="btn btn-text"
-              disabled={disabled}
-              onClick={() => void copy()}
-            >
-              {T.save}
-            </button>
-            {(inline || (panePath && onOpenFile)) && (
-              <button
-                type="button"
-                className="btn btn-text"
-                disabled={disabled}
-                onClick={() => void read()}
-              >
-                {S.current}
-              </button>
-            )}
+            <details className="file-delivery-more">
+              <summary>更多磁盘文件操作</summary>
+              <div className="ac-actions">
+                <button
+                  type="button"
+                  className="btn btn-text"
+                  disabled={disabled}
+                  onClick={() => void actOnFile(revealFileInFolder, S.revealed)}
+                >
+                  {S.reveal}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-text"
+                  disabled={disabled}
+                  onClick={() => void copy()}
+                >
+                  {T.save}
+                </button>
+                {(inline || (panePath && onOpenFile)) && (
+                  <button
+                    type="button"
+                    className="btn btn-text"
+                    disabled={disabled}
+                    onClick={() => void read()}
+                  >
+                    {S.current}
+                  </button>
+                )}
+              </div>
+            </details>
           </>
         )}
         <button
@@ -362,6 +378,13 @@ export function FileDeliveryControls({
         >
           {S.choose}
         </button>
+      </div>
+      <div
+        className="ac-actions file-delivery-actions"
+        role="group"
+        aria-label="Agent 报告"
+        hidden={!toolsOpen}
+      >
         <button
           type="button"
           className="btn btn-text"

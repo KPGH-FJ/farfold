@@ -127,6 +127,26 @@
   flex-wrap: wrap;
   min-width: 0;
 }
+.agent-commit-selection {
+  flex: 0 0 100%;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 10px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.agent-commit-selection dt {
+  color: var(--ink-2);
+}
+.agent-commit-selection dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 540;
+}
+.agent-setup-location p {
+  overflow-wrap: anywhere;
+}
 .agent-setup-dialog[data-agent-redesign] .agent-detail-body h4 {
   font-size: 14px;
   margin-bottom: 14px;
@@ -208,46 +228,18 @@
   padding: 16px;
   background: var(--card);
 }
-.agent-model-source {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 6px 14px;
-  padding: 14px 16px;
-  margin: 18px 0;
-  border-radius: 10px;
-  background: var(--card-dim);
-  font-size: 13px;
-}
-.agent-model-source > span,
-.agent-model-source > small {
-  color: var(--ink-2);
-  font-size: 12px;
-}
-.agent-model-source > strong {
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-.agent-model-source > small {
-  grid-column: 2;
-}
-.agent-model-source > details {
-  grid-column: 1 / -1;
-}
 .agent-selection-diff {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 14px;
-  margin: 18px 0;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin: 14px 0;
 }
-.agent-selection-diff h4 {
-  font-size: 13px;
-  margin: 0 0 12px;
-}
-.agent-selection-diff p {
+.agent-selection-diff summary {
   color: var(--ink-2);
+  cursor: pointer;
   font-size: 12px;
-  line-height: 1.65;
-  margin-bottom: 0;
+}
+.agent-selection-diff table {
+  margin-top: 10px;
 }
 .agent-setup-dialog[data-agent-redesign] .agent-setup-management {
   margin-top: 0;

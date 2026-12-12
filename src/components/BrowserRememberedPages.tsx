@@ -229,10 +229,16 @@ function RememberedPagesBody({
               </>
             ) : (
               <>
-                <p>{S.dormant}</p>
-                <p>{S.noPermission}</p>
+                {state.list.items.length > 0 && (
+                  <>
+                    <p>{S.dormant}</p>
+                    <p>{S.noPermission}</p>
+                  </>
+                )}
                 {state.busy === "load" && <p role="status">{S.loading}</p>}
-                {state.ready && !state.list.items.length && <p>{S.empty}</p>}
+                {state.ready && !state.list.items.length && (
+                  <p>{S.empty} 打开公开网页后，可用「记住此网页」保存网址。</p>
+                )}
                 <ol className="browser-remembered-list">
                   {state.list.items.map((item) => (
                     <li key={item.id}>

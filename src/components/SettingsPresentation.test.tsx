@@ -7,7 +7,8 @@ afterEach(() => vi.unstubAllGlobals());
 it("presents LifeModel as its current boundary without a future availability promise or live controls", () => {
   const html = renderToStaticMarkup(<LifeModelSettings />);
   expect(html).toContain("当前尚未启用");
-  expect(html).toContain("产品说明");
+  expect(html).toContain("<summary>未来启用的使用规则</summary>");
+  expect(html).toContain("Farfold 当前不会采集工作偏好");
   expect(html).toContain("未经批准的候选不能进入长期偏好");
   expect(html).not.toContain("即将推出");
   expect(html).not.toContain("button");

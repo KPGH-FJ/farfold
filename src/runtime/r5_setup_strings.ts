@@ -7,6 +7,5 @@ export const R5_SETUP_STRINGS = {
   chooseModel: "选择模型",
   chooseAccessFirst: "先选择接入方式",
   serviceModelHint: "从所选服务中，选择本次对话使用的模型。",
-  currentSelection: "查看当前选择",
   keepProgram: "保留当前程序",
 } as const;

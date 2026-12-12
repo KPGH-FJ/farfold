@@ -18,6 +18,7 @@ export function FileFeedbackEditor({
   pdfPage,
   isPdf,
   hasBlock,
+  onClose,
   onWholeFile,
   onPdfPage,
   onTextChange,
@@ -30,6 +31,7 @@ export function FileFeedbackEditor({
   pdfPage?: { page: number; pageCount: number };
   isPdf: boolean;
   hasBlock: boolean;
+  onClose: () => void;
   onWholeFile: () => void;
   onPdfPage: () => void;
   onTextChange: (text: string) => void;
@@ -64,6 +66,12 @@ export function FileFeedbackEditor({
   return (
     <form
       className="artifact-feedback"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (editable()) onSubmit();
@@ -119,10 +127,36 @@ export function FileFeedbackEditor({
       />
       <div>
         <span>{S.feedbackHint}</span>
+        <button type="button" className="btn btn-text" onClick={onClose}>
+          {W.feedbackClose}
+        </button>
         <button type="submit" disabled={!editable() || !feedback.text.trim()}>
           {W.feedbackAdd}
         </button>
       </div>
     </form>
+  );
+}
+
+export function fileFeedbackReceipt(
+  onReview?: () => void,
+  canReview = () => true,
+) {
+  return (
+    <div className="artifact-feedback-result">
+      <span role="status">{W.feedbackAdded}</span>
+      {onReview && (
+        <button
+          type="button"
+          className="btn btn-ghost"
+          disabled={!canReview()}
+          onClick={() => {
+            if (canReview()) onReview();
+          }}
+        >
+          回到对话输入框
+        </button>
+      )}
+    </div>
   );
 }

@@ -61,7 +61,6 @@ import { ProgramManager } from "./ProgramManager";
 import { preparationProgram } from "../runtime/agent_preparation";
 import { ACCESS_STRINGS as S } from "../runtime/access_strings";
 import { SETUP_PRESENTATION as P } from "../runtime/setup_presentation_strings";
-import { R5_SETUP_STRINGS as R } from "../runtime/r5_setup_strings";
 import type { AgentCardModel, AgentsState } from "../runtime/agents";
 const card: AgentCardModel = {
   id: "setup-contract",
@@ -152,7 +151,8 @@ it("keeps model tests optional after an unrelated earlier failure", () => {
     error: "AUTH_REQUIRED",
   };
   const view = render();
-  expect(view.html).toContain(S.untestedReturnHint);
+  expect(view.html).toContain(S.testNotRun);
+  expect(view.html).toContain(S.conversationTestHint);
   expect(view.html).not.toContain("AUTH_REQUIRED");
 });
 it("still refreshes the local candidate list when a catalog refresh fails", async () => {
@@ -184,12 +184,20 @@ it("completes management by closing without applying a choice or starting a conv
 
 it("keeps daily model controls direct while preserving the first-use review", () => {
   const managed = render({ intent: "manage" });
-  expect(managed.html).toContain(R.management);
-  expect(render({ intent: "use" }).html).toContain(R.step(2));
-  expect(managed.html).not.toContain('class="agent-setup-review"');
+  expect(managed.html).toContain('data-flow="sections"');
+  const firstUse = render({ intent: "use" });
+  expect(firstUse.html).toContain('data-flow="setup"');
+  expect(firstUse.html).toMatch(
+    /id="agent-setup-tab-2"[^>]*aria-selected="true"/,
+  );
+  expect(managed.html).not.toContain("<summary>工作位置</summary>");
   expect(managed.html).toContain("不改变已有对话");
-  expect(render({ intent: "use" }).html).toContain(
-    'class="agent-setup-review"',
+  expect(firstUse.html).toContain("<summary>工作位置</summary>");
+  expect(firstUse.html).toMatch(
+    /<footer[^>]*>.*<dd>chosen<\/dd>.*使用此 Agent.*<\/footer>/,
+  );
+  expect(managed.html).toMatch(
+    /<footer[^>]*>.*<dd>chosen<\/dd>.*保存为新对话默认.*<\/footer>/,
   );
 });
 
@@ -249,9 +257,10 @@ it("shows model-read failure and retry outside the optional message test", () =>
   expect(view.html).toContain("模型选项读取失败，原选择已保留");
   expect(view.html).toContain("重新读取模型");
   expect(view.html.indexOf("READ-OPTIONS-FAILED")).toBeLessThan(
-    view.html.indexOf("发送一条短消息测试（可选）"),
+    view.html.indexOf("<summary>连接测试"),
   );
-  expect(view.html).toContain(S.untestedReturnHint);
+  expect(view.html).toContain(S.testNotRun);
+  expect(view.html).toContain(S.conversationTestHint);
   expect(h.controller.start).not.toHaveBeenCalled();
 });
 

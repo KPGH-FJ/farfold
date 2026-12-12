@@ -386,8 +386,8 @@ it("offers explicit known-ID reading after an unsupported list with a current lo
   expect(
     render().some(
       (node) =>
-        node.type === "summary" &&
-        text(node.props.children as ReactNode) === "按对话标识读取",
+        node.type === "button" &&
+        text(node.props.children as ReactNode) === S.knownTitle,
     ),
   ).toBe(true);
   expect(h.preview).not.toHaveBeenCalled();
@@ -446,7 +446,7 @@ it.each([undefined, false, 1])(
     expect(
       render().some(
         (node) =>
-          node.type === "summary" &&
+          node.type === "button" &&
           text(node.props.children as ReactNode) === S.knownTitle,
       ),
     ).toBe(false);

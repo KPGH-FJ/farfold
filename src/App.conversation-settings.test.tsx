@@ -16,7 +16,7 @@ afterEach(() => {
   vi.mocked(invoke).mockImplementation(async () => "/ordinary");
 });
 
-it.each(["library", "conversation", "message"] as const)(
+it.each(["library", "conversation", "message", "another folder"] as const)(
   "keeps changed API settings unconfirmed when starting from %s",
   async (entry) => {
     const row = {
@@ -53,6 +53,13 @@ it.each(["library", "conversation", "message"] as const)(
     else {
       call("ConversationLibrary", "onOpen", row);
       if (entry === "conversation") call("ThreadPage", "onReopenSame", row);
+      else if (entry === "another folder")
+        call(
+          "ThreadPage",
+          "onReopenSame",
+          { ...row, cwd: "/alternative" },
+          () => true,
+        );
       else
         call("ThreadPage", "onNewFromMessage", h.threads.get("old-A"), {
           text: "Keep this message",
@@ -75,11 +82,51 @@ it.each(["library", "conversation", "message"] as const)(
         requiresReview: true,
       });
     });
-    expect(h.choice.cwd).toBe("/old-A");
+    expect(h.choice.cwd).toBe(
+      entry === "another folder" ? "/alternative" : "/old-A",
+    );
+    expect(h.index[0]?.cwd).toBe("/old-A");
     expect(h.draft.text).toBe(entry === "message" ? "Keep this message" : "");
     expect(h.open).not.toHaveBeenCalled();
   },
 );
+
+it("does not open another conversation's draft after the originating directory action retires", async () => {
+  const row = {
+    id: "old-A",
+    agentId: "A",
+    cwd: "/old-A",
+    nativeSessionId: "old-A",
+    configOptions: null,
+  };
+  h.index = [row];
+  const draft = h.draft;
+  const choice = structuredClone(h.choice);
+  call("ConversationLibrary", "onOpen", row);
+  let resolveCredentials!: (items: unknown[]) => void;
+  const credentials = new Promise<unknown[]>((resolve) => {
+    resolveCredentials = resolve;
+  });
+  vi.mocked(invoke).mockReturnValueOnce(credentials);
+  let current = true;
+  const isCurrent = () => current;
+  call(
+    "ThreadPage",
+    "onReopenSame",
+    { ...row, cwd: "/replacement" },
+    isCurrent,
+  );
+  current = false;
+  resolveCredentials([]);
+  await credentials;
+  await Promise.resolve();
+  expect(render().some((node) => node.props.title === R.newWithSettings)).toBe(
+    false,
+  );
+  expect(h.choice).toEqual(choice);
+  expect(h.draft).toBe(draft);
+  expect(h.preserveDraft).not.toHaveBeenCalled();
+});
 
 it.each(["onExplore", "onAllAgents", "discover from draft"] as const)(
   "protects the original draft when a global Agent entry starts another Agent via %s",

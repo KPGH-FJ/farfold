@@ -96,3 +96,226 @@
   justify-items: start;
   gap: 12px;
 }
+.worktree-locations {
+  max-height: none;
+  overflow: visible;
+}
+.worktree-locations > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+.worktree-locations .worktree-actions {
+  justify-content: flex-end;
+  align-items: flex-start;
+}
+.worktree-location-options > summary,
+.worktree-about > summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: 12px;
+  padding: 5px;
+}
+.worktree-location-menu {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  margin-block: 4px;
+}
+.worktree-forget-confirm {
+  grid-column: 1/-1;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.worktree-forget-confirm p {
+  flex: 1 1 200px;
+}
+.worktree-recycle-review {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+  min-width: 0;
+}
+.worktree-recycle-review h3 {
+  margin: 0;
+}
+.worktree-locations .worktree-recycle-review .worktree-actions {
+  justify-content: start;
+}
+.worktree-about {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+@media (max-width: 540px) {
+  .worktree-locations > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .worktree-locations .worktree-actions {
+    justify-content: start;
+  }
+}
+.worktree-create [hidden] {
+  display: none;
+}
+.worktree-inspection-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 14px;
+}
+.worktree-inspection-heading code {
+  font-size: 12px;
+  font-weight: 400;
+}
+.worktree-inspection-views {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.worktree-inspection-views button {
+  background: transparent;
+  color: var(--ink-2);
+  border: 0;
+  border-radius: 4px;
+  padding: 5px 7px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.worktree-inspection-views button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--line);
+  font-weight: 600;
+}
+
+.workspace-dialog:has(> .worktree-dialog-body) {
+  width: min(610px, calc(100vw - 28px));
+  max-width: calc(100vw - 28px);
+}
+.workspace-dialog[open]:has(> .worktree-dialog-body) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.workspace-dialog:has(> .worktree-dialog-body) > .workspace-dialog-title {
+  border-bottom: 0;
+  flex: none;
+}
+.worktree-dialog-body {
+  padding: 0 clamp(16px, 3vw, 26px) 22px;
+  gap: 14px;
+  overscroll-behavior: contain;
+  background: var(--card);
+}
+.worktree-current-location {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+}
+.worktree-current-location > span {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.worktree-current-location > code {
+  font: 13px/1.55 var(--mono);
+  overflow-wrap: anywhere;
+}
+.worktree-location-entry > .btn {
+  min-height: 32px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 5px;
+  box-shadow: none;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+}
+.worktree-location-entry > .btn:first-child {
+  padding-inline-start: 0;
+  background: transparent;
+  color: var(--ink-2);
+}
+.worktree-location-entry > .worktree-management-toggle {
+  margin-inline-start: auto;
+  background: transparent;
+  color: var(--ink-2);
+}
+.worktree-location-entry > .worktree-management-toggle:first-child {
+  margin-inline-start: 0;
+}
+.worktree-entry-notice {
+  flex-basis: 100%;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.worktree-list-heading {
+  margin-block: 6px -8px;
+}
+.worktree-list-heading > h3,
+.worktree-inspection-heading {
+  font-size: 15px;
+  font-weight: 650;
+}
+.worktree-list-heading > .btn,
+.worktree-location-menu > .btn {
+  min-height: 30px;
+  padding: 4px 7px;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  border-radius: 5px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.worktree-empty {
+  padding-block: 6px 9px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.worktree-locations > li:first-child {
+  border-block-start: 1px solid var(--line);
+}
+.worktree-operation {
+  padding: 9px 12px;
+  border: 0;
+  border-inline-start: 2px solid var(--line);
+  border-radius: 0;
+  background: var(--card-dim);
+}
+.worktree-operation-summary > p {
+  margin-top: 4px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+.worktree-operation-details > summary {
+  width: fit-content;
+  padding-block: 4px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.worktree-operation:has(> .worktree-operation-details) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+.worktree-operation-details {
+  grid-column: 1 / -1;
+}
+.worktree-operation-details[open] > :not(summary) {
+  margin-block-start: 8px;
+}
+@media (max-width: 460px) {
+  .worktree-operation:has(> .worktree-operation-details) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.worktree-inspection-heading {
+  display: grid;
+  gap: 3px;
+}
+.worktree-inspection-heading > code {
+  font: 13px/1.55 var(--mono);
+}

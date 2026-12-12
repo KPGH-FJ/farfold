@@ -51,9 +51,10 @@
     box-shadow 120ms ease;
 }
 :root .workspace-start .composer-box.focus,
-:root .workspace-start .composer-box:focus-within,
 :root .conversation-workspace .composer-box.focus,
-:root .conversation-workspace .composer-box:focus-within {
+:root
+  .conversation-workspace:not([data-prepared-draft])
+  .composer-box:focus-within {
   border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 8%, transparent);
 }
@@ -431,6 +432,8 @@
 }
 .workspace-control-panel {
   position: fixed;
+  box-sizing: border-box;
+  overscroll-behavior: contain;
   z-index: 80;
   width: min(344px, calc(100vw - 24px));
   max-height: min(360px, calc(100vh - 24px));
@@ -443,9 +446,16 @@
   color: var(--ink);
 }
 .workspace-control-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 12px;
   font-weight: 600;
   margin-bottom: 12px;
+}
+.workspace-popup-close {
+  flex-shrink: 0;
 }
 .workspace-control-panel .agent-pick {
   display: flex;
@@ -513,6 +523,17 @@
 .composer .plus-menu button.pm:hover {
   background: var(--row-hover);
 }
+.queue-summary {
+  margin: 0 0 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.composer-attachment-undo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .composer .queued button.q-x {
   border: none;
   background: transparent;
@@ -527,6 +548,21 @@
 .conversation-workspace .transcript .col {
   max-width: 850px;
   padding: 26px 25px 20px;
+}
+/* Use the start layout while the prepared transcript has no visible work. */
+.conversation-workspace[data-prepared-draft]
+  .thread-main:not(
+    :has(
+      > .workspace-request-alert,
+      > .transcript .col > :not(.workspace-requests),
+      > .transcript .workspace-requests > *
+    )
+  ) {
+  overflow-y: auto;
+  --draft-transcript-layout: 0 0 clamp(42px, 24vh, 220px);
+}
+.conversation-workspace[data-prepared-draft] .transcript {
+  flex: var(--draft-transcript-layout, 1);
 }
 .conversation-workspace .composer-wrap {
   border: none;

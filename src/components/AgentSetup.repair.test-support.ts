@@ -133,7 +133,7 @@ vi.mock("../runtime/credentials", () => ({
 }));
 
 vi.mock("./ProgramManager", () => ({
-  useProgramInventory: () => ({}),
+  useProgramInventory: () => ({ items: [] }),
   programSummary: () => "ready",
   ProgramManager: () => null,
 }));

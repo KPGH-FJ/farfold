@@ -455,7 +455,7 @@ it("retains a key for naming/model edits and unchanged normalized source", async
   await newReadyEditor();
   input(field(editorView(), S.label), "Renamed");
   input(field(editorView(), S.provider), "Other provider description");
-  input(field(editorView(), S.endpoint), ` ${saved.endpoint}/ `);
+  input(field(editorView(), S.endpoint), " https://A.EXAMPLE.COM:443/v1/ ");
   input(field(editorView(), S.apiType), saved.apiType);
   click(
     editorView().find(
@@ -464,6 +464,23 @@ it("retains a key for naming/model edits and unchanged normalized source", async
   );
   expect(field(editorView(), S.secret).props.value).toBe("test-only-a-key");
   expect(button(editorView(), S.fetchModels).props.disabled).toBe(false);
+});
+
+it("focuses the API Key field from the save problem after changing the destination", async () => {
+  await openEditor(saved);
+  input(field(editorView(), S.endpoint), "https://A.EXAMPLE.COM:443/v1/");
+  expect(field(editorView(), S.secret).props.placeholder).toBe(S.keepSecret);
+  input(field(editorView(), S.endpoint), "https://a.example.com/V1");
+  const editor = editorView();
+  const key = field(editor, S.secret);
+  const target = { focus: vi.fn(), scrollIntoView: vi.fn() };
+  (key.props.ref as { current: typeof target }).current = target;
+  expect(key.props["aria-invalid"]).toBe(true);
+  click(button(editor, E.keyRequired));
+  expect(target.focus).toHaveBeenCalledOnce();
+  expect(target.scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+  expect(h.save).not.toHaveBeenCalled();
+  expect(h.fetchModels).not.toHaveBeenCalled();
 });
 
 it("invalidates an in-flight model read and only sends a re-entered key on explicit retry", async () => {
@@ -1224,13 +1241,20 @@ it("keeps the API ownership explanation visible in an empty directory", async ()
   flush();
   await settle();
   const nodes = rootView();
-  expect(nodes.some((node) => node.props.children === G.apiEmpty)).toBe(true);
-  expect(nodes.some((node) => node.props.children === G.apiBoundary)).toBe(
-    true,
+  expect(
+    nodes.some((node) => node.type === "h2" && node.props.children === S.empty),
+  ).toBe(true);
+  const note = nodes.find((node) => node.props.className === "api-safety-note");
+  expect(Children.toArray(note?.props.children as ReactNode).join("")).toBe(
+    "密钥保存在系统安全存储。" + G.apiBoundaryHint,
   );
-  expect(nodes.some((node) => node.props.children === G.apiBoundaryHint)).toBe(
-    true,
-  );
+  expect(
+    nodes.filter(
+      (node) =>
+        node.type === "button" &&
+        Children.toArray(node.props.children as ReactNode).includes(S.add),
+    ),
+  ).toHaveLength(1);
 });
 
 it("cannot open or change the account guide during a pending save, including a stale click handler", async () => {

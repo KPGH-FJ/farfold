@@ -30,6 +30,8 @@ vi.mock("react", async (original) => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: h.open }));
 import { StorageRecovery, StorageStartup } from "./StorageRecovery";
+import { StorageRestore } from "./StorageRestore";
+import { StorageDatabaseRestore } from "./StorageDatabaseRestore";
 import { STRINGS } from "../runtime/strings";
 const S = STRINGS.storageRecovery;
 function renderStartup() {
@@ -338,4 +340,42 @@ it("pending whole database recovery blocks retry but keeps reveal available", as
   await tick();
   expect(h.invoke).toHaveBeenCalledExactlyOnceWith("storage_recovery_reveal");
   expect(retry).not.toHaveBeenCalled();
+});
+
+it("keeps the two recovery choices mutually exclusive until their own review closes", () => {
+  function render() {
+    h.cursor = 0;
+    h.refCursor = 0;
+    const nodes = elements(
+      StorageRecovery({
+        message: "fixture failure",
+        onRetry: async () => {},
+        restoreKeys: ["unsentWork.v1"],
+        databaseRecovery: true,
+      }),
+    );
+    const items = nodes.find((node) => node.type === StorageRestore)!.props;
+    const database = nodes.find(
+      (node) => node.type === StorageDatabaseRestore,
+    )!.props;
+    const retry = nodes.find((node) => node.props.children === S.retry)!.props;
+    return { items, database, retry };
+  }
+  for (const [owner, other] of [
+    ["items", "database"],
+    ["database", "items"],
+  ] as const) {
+    const choices = render();
+    expect(choices[owner].disabled).toBe(false);
+    (choices[owner].onBlockChange as (blocked: boolean) => void)(true);
+    const reviewing = render();
+    expect(reviewing[owner].disabled).toBe(false);
+    expect(reviewing[other].disabled).toBe(true);
+    expect(reviewing.retry.disabled).toBe(true);
+    (reviewing[other].onBlockChange as (blocked: boolean) => void)(false);
+    expect(render().retry.disabled).toBe(true);
+    (reviewing[owner].onBlockChange as (blocked: boolean) => void)(false);
+    expect(render().retry.disabled).toBe(false);
+  }
+  expect(h.invoke).not.toHaveBeenCalled();
 });

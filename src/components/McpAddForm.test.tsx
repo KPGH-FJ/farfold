@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useId: () => "http-fields-test",
   useRef: (value: unknown) =>
     (h.slots[h.cursor++] ??= { value: { current: value } }).value,
   useState: (value: unknown) => {

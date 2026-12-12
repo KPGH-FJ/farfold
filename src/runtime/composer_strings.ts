@@ -1,6 +1,7 @@
 export const COMPOSER_CONTROLS = {
   addQueued: "加入待发",
   queuedShort: "待发",
+  queuedFull: (summary: string) => `查看或收起待发全文：${summary}`,
   addTitle: "添加到这段对话",
   addFileHint: "附上文件位置；部分文档可另选“加入文字”",
   chooseFolderHint: "需要查看或修改本地内容时使用",
@@ -11,7 +12,6 @@ export const COMPOSER_CONTROLS = {
   /** W3-7：命令与模板统一入口的标题与分组名。 */
   commandsTitle: "命令与模板",
   templatesGroup: "快捷指令",
-  shortcutsHint: "快捷指令 · 填入后可编辑",
   shortcuts: [
     { label: "先给出计划", text: "先给出一个可讨论的计划，确认后再继续。" },
     { label: "整理为要点", text: "请把上面的内容整理成简洁要点。" },
@@ -54,8 +54,15 @@ export const COMPOSER_CONTROLS = {
   resumeQueuedEdit: "继续编辑待发消息",
   queueEditHint: "保存后仍保持暂停，不会自动发送。",
   queueEditStale:
-    "无法确认原待发消息，编辑内容仍保留。可将它加入输入框；待发队列继续暂停。",
-  keepAsDraft: "加入输入框",
+    "无法确认原待发消息。可以复制编辑内容到输入框，待发队列保持暂停。",
+  copyQueueEdit: "复制到输入框",
+  queueCopyNote: "原待发消息仍在队列中。",
+  queueCopyUnchanged: "复制会保留现有待发消息。",
+  queueCopyDone: "内容已复制到输入框，原有待发消息已保留。",
+  queueCopyAppend: "追加到草稿",
+  queueCopyAppendNote: "输入框已有草稿。复制的内容会追加到草稿末尾。",
+  queueCopyChanged: "输入内容有变化，请重新确认复制。",
+  queueCopyBack: "返回编辑",
   discardQueueEdit: "取消编辑",
   saveQueued: "保存待发消息",
   queueEditConflict: "请先处理输入框中的内容，再编辑待发消息。",

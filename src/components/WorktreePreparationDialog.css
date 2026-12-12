@@ -1,20 +1,69 @@
-.workspace-dialog:has(.worktree-preparation) {
-  width: min(640px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
-  overflow: auto;
+.workspace-dialog:has(> .worktree-preparation) {
+  width: min(600px, calc(100vw - 28px));
+  max-height: min(780px, calc(100dvh - 28px));
+  padding: 0;
+  overflow: hidden;
 }
-.worktree-preparation {
+.workspace-dialog[open]:has(> .worktree-preparation) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.workspace-dialog:has(> .worktree-preparation) > .workspace-dialog-title {
+  background: var(--card);
+  border-bottom: 0;
+  padding: 19px clamp(16px, 4vw, 24px) 6px;
+}
+.workspace-dialog:has(> .worktree-preparation) > .workspace-dialog-title h2 {
+  font-size: 20px;
+  font-weight: 640;
+  letter-spacing: -0.02em;
+}
+.workspace-dialog > .worktree-preparation {
   min-height: 0;
+  padding: 5px clamp(16px, 4vw, 24px) 12px;
+  gap: 15px;
+  overflow: auto;
+  overscroll-behavior: contain;
   overflow-wrap: anywhere;
+  background: var(--card);
 }
 .worktree-preparation p {
   margin: 0;
 }
+.worktree-preparation-path,
+.worktree-preparation-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.worktree-preparation-path {
+  gap: 3px;
+}
+.worktree-preparation-path > span {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.worktree-preparation-path > code {
+  font: 13px/1.55 var(--mono);
+}
+.worktree-preparation-summary {
+  display: grid;
+  gap: 5px;
+}
+.worktree-preparation-summary h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.worktree-preparation-summary > p {
+  white-space: pre-wrap;
+}
+.worktree-preparation-summary > small {
+  color: var(--ink-2);
+}
 .worktree-preparation textarea {
   width: 100%;
-  min-height: 90px;
+  min-height: 92px;
   resize: vertical;
-  box-sizing: border-box;
   padding: 10px 12px;
   background: var(--bg);
   color: var(--ink);
@@ -24,19 +73,73 @@
   line-height: 1.6;
 }
 .worktree-preparation .worktree-preparation-request {
-  min-height: 180px;
+  min-height: clamp(140px, 27vh, 260px);
   max-height: 280px;
+  padding: 13px 15px;
+  border: 0;
+  border-radius: 5px;
+  box-shadow: none;
+  background: var(--card-dim);
+  line-height: 1.75;
 }
 .worktree-preparation .worktree-preparation-check {
   flex-direction: row;
   align-items: center;
+}
+.workspace-dialog:has(> .worktree-preparation) > footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  padding: 9px clamp(16px, 4vw, 24px) 17px;
+  background: var(--card);
+  border: 0;
 }
 .worktree-preparation-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
+.worktree-preparation-boundary {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.worktree-preparation-boundary summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.worktree-preparation-boundary p {
+  margin-block-start: 6px;
+}
+.worktree-preparation-boundary > textarea {
+  margin-block-start: 8px;
+}
 .worktree-preparation details ul {
   max-height: 180px;
   overflow: auto;
+}
+
+.worktree-preparation input[aria-invalid="true"] {
+  border-color: var(--red);
+}
+.worktree-preparation .worktree-field-error {
+  color: var(--red);
+  font-size: 12px;
+}
+
+.worktree-preparation-options > summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.worktree-preparation-options > summary small {
+  margin-inline-start: 8px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.worktree-preparation-options > summary .worktree-field-error {
+  color: var(--red);
+}
+.worktree-preparation-options[open] > .worktree-preparation-fields {
+  padding-block-start: 10px;
 }

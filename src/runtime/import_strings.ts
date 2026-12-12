@@ -9,6 +9,7 @@ export const IMPORT_STRINGS = {
   savedLookupNeedsFolder:
     "未找到已加入的对话。请选择原文件夹，再读取这条对话。",
   knownTitle: "按对话标识读取",
+  directoryMode: "按目录查找",
   knownHint:
     "输入 Agent 提供的对话标识。读取尚未加入的对话需要选择原文件夹，核对内容后可决定是否加入。",
   knownId: "对话标识",

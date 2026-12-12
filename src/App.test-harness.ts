@@ -246,6 +246,10 @@ vi.mock("./components/AgentHub", () => ({
   },
 }));
 vi.mock("./components/ConversationLibrary", () => ({
+  captureLibraryReturn: (opener?: HTMLElement | null) => ({
+    kind: "library",
+    returnFocus: { opener: opener ?? undefined },
+  }),
   ConversationLibrary: function ConversationLibrary() {
     return null;
   },

@@ -17,7 +17,7 @@ it("renders unavailable values distinctly from reported zero and small exact cos
   expect(known).toContain("0 tokens");
   expect(known).toContain("1,000 tokens");
   expect(known).toContain("0.000001 USD");
-  expect(known).toContain("累计费用");
+  expect(known).toContain("<dt>费用</dt>");
   expect(known).toContain("实际计费以服务方账单为准");
 });
 
@@ -33,7 +33,7 @@ it("shows reported cumulative fields and labels disconnected data", () => {
   thread.connectionLost = true;
   const html = renderToStaticMarkup(<ThreadUsageDetails thread={thread} />);
   expect(html).toContain("连接已断开");
-  expect(html).toContain("300 tokens");
+  expect(html).toContain("<dt>总量</dt><dd>300</dd>");
   expect(html).not.toContain("本轮用量");
   const control = renderToStaticMarkup(<ThreadUsage thread={thread} />);
   expect(control).toContain('aria-haspopup="dialog"');
@@ -85,22 +85,54 @@ it("separates a nullable single-message report from context and totals without i
     },
   });
   const html = renderToStaticMarkup(<ThreadUsageDetails thread={thread} />);
-  expect(html).toContain("最近收到的单条消息报告");
-  expect(html).toContain("不计入上方累计值");
-  expect(html).toContain("999 tokens");
-  expect(html).toContain("0 tokens");
+  expect(html).toContain('<section class="thread-message-usage">');
+  expect(html).toContain("最近一条消息报告");
+  expect(html).toContain("上下文与对话累计尚未提供");
+  expect(html).toContain("<dt>报告总量</dt><dd>999<small> tokens</small></dd>");
+  expect(html).toContain("<dt>缓存写入</dt><dd>0</dd>");
   expect(html).toContain("0 ms");
   expect(html).toContain("尚未提供");
   expect(html).toContain("0.00001（币种未提供）");
   expect(html).toContain("估算");
   expect(html).toContain("未与对话中的具体消息关联");
-  expect(html).toContain("不代表整理已完成");
+  expect(html).toContain("整理标记表示调用类型");
   expect(html).not.toContain("USD");
   expect(html).not.toContain("opaque-id");
+  expect(html).not.toContain("<dt>输出</dt>");
+  expect(html).toMatch(/未提供：[^<]*输出/);
   expect(thread.usage).toBeNull();
   expect(thread.sessionTokens).toBeNull();
+  thread.usage = { used: 3, size: 16 };
+  const combined = renderToStaticMarkup(<ThreadUsageDetails thread={thread} />);
+  expect(combined).toContain('<details class="thread-message-usage"><summary>');
+  expect(combined.indexOf("当前上下文")).toBeLessThan(
+    combined.indexOf("最近一条消息报告"),
+  );
   thread.connectionLost = true;
   expect(
     renderToStaticMarkup(<ThreadUsageDetails thread={thread} />),
-  ).not.toContain("999 tokens");
+  ).not.toContain("最近一条消息报告");
+});
+
+it("shows a meter only with a usable capacity and limits its width without rounding the reported value", () => {
+  const thread = freshThreadState("one", "fixture", "/fixture", "one");
+  const view = () =>
+    renderToStaticMarkup(<ThreadUsageDetails thread={thread} />);
+  thread.usage = { used: 0, size: null };
+  expect(view()).toContain("已用 0 tokens");
+  expect(view()).toContain("容量未提供");
+  expect(view()).not.toContain("usage-meter");
+  thread.usage = { used: 10, size: 0 };
+  expect(view()).not.toContain("usage-meter");
+  thread.usage = { used: 150, size: 100 };
+  expect(view()).toContain("150%");
+  expect(view()).toContain('style="width:100%"');
+  thread.usage = { used: 0, size: 100 };
+  expect(view()).toContain('style="width:0%"');
+  thread.connectionId = "ended";
+  thread.processEndedConnectionId = "ended";
+  expect(view()).toContain("上次记录的上下文");
+  expect(renderToStaticMarkup(<ThreadUsage thread={thread} />)).not.toContain(
+    "0%",
+  );
 });

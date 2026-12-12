@@ -1,3 +1,5 @@
+import { STRINGS } from "./strings";
+
 export const ARCHIVE_SETTINGS = {
   custom: "自定义天数…",
   days: "归档等待天数",
@@ -5,5 +7,5 @@ export const ARCHIVE_SETTINGS = {
   invalid: "请输入 1–365 的整数天数。",
   save: "保存天数",
   current: (days: number) =>
-    days === 0 ? "当前规则：关闭自动归档" : `当前规则：结束后等待 ${days} 天`,
+    `当前规则 · ${days === 0 ? "关闭自动归档" : STRINGS.general.archiveAfter(days)}`,
 };

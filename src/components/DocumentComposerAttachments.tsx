@@ -95,6 +95,14 @@ export function DocumentComposerAttachments({
     capability: audioCapability,
     onSaved: onAudioSaved,
   });
+  const [removed, setRemoved] = useState<{
+    draftKey: string;
+    context: string;
+    generation: number;
+    attachment: DraftAttachment;
+    index: number;
+  } | null>(null);
+  const undoButton = useRef<HTMLButtonElement>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [result, setResult] = useState<Review | null>(null);
   const [partialSelected, setPartialSelected] = useState(false);
@@ -329,6 +337,59 @@ export function DocumentComposerAttachments({
       } else close();
     }
   };
+  const removable = enabled && !draftPersistence.snapshot().interactionLocked;
+  const canUndo =
+    removable &&
+    removed?.draftKey === draftKey &&
+    removed.context === context &&
+    removed.generation === composerDrafts.generation(draftKey) &&
+    !items.some((item) => item.id === removed.attachment.id);
+  useEffect(() => {
+    if (
+      canUndo &&
+      undoButton.current?.ownerDocument.activeElement ===
+        undoButton.current?.ownerDocument.body
+    )
+      undoButton.current?.focus();
+  }, [canUndo, removed]);
+  const remove = (id: string) => {
+    const from = composerDrafts.read(draftKey);
+    const index = from.attachments.findIndex((item) => item.id === id);
+    const attachment = from.attachments[index];
+    if (!attachment || (attachment.recovered && !removable)) return;
+    onRemove(id);
+    setRemoved(
+      attachment.recovered && !attachment.loading
+        ? {
+            draftKey,
+            context,
+            generation: composerDrafts.generation(draftKey),
+            index,
+            attachment,
+          }
+        : null,
+    );
+  };
+  const undo = () => {
+    const draft = composerDrafts.read(draftKey);
+    if (
+      !removed ||
+      !canUndo ||
+      !live.current.enabled ||
+      live.current.draftKey !== draftKey ||
+      live.current.context !== context ||
+      removed.generation !== composerDrafts.generation(draftKey) ||
+      draft.sendPending ||
+      draft.pendingConversation ||
+      draftPersistence.snapshot().interactionLocked ||
+      draft.attachments.some((item) => item.id === removed.attachment.id)
+    )
+      return;
+    const attachments = [...draft.attachments];
+    attachments.splice(removed.index, 0, removed.attachment);
+    composerDrafts.update(draftKey, () => ({ ...draft, attachments }));
+    setRemoved(null);
+  };
   const candidate = (item: DraftAttachment) =>
     item.kind === "file" &&
     !!item.uri &&
@@ -339,9 +400,22 @@ export function DocumentComposerAttachments({
       isSpreadsheet(item));
   return (
     <>
+      {canUndo && (
+        <div className="composer-attachment-undo">
+          <span role="status">已移除 {removed.attachment.name}</span>
+          <button
+            type="button"
+            ref={undoButton}
+            className="btn btn-text"
+            onClick={undo}
+          >
+            撤销移除
+          </button>
+        </div>
+      )}
       <ComposerAttachments
         items={items}
-        onRemove={onRemove}
+        onRemove={remove}
         action={(item) =>
           audio.action(item) ??
           (candidate(item) ? (

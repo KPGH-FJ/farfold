@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { chooseDirectory } from "../runtime/dialogs";
 import { worktrees, useWorktrees } from "../runtime/worktrees";
 import type {
@@ -41,6 +41,8 @@ export function WorktreeDialog({
 }) {
   const state = useWorktrees();
   const draftStatus = useDraftSaveStatus();
+  const [showManagement, setShowManagement] = useState(false);
+  const managing = !target || showManagement;
   const [recycle, setRecycle] = useState<WorktreeRecycleSelection | null>(null);
   const [removal, setRemoval] = useState<WorktreeArchive | null>(null);
   const [recovering, setRecovering] = useState<WorktreeRecovery | null>(null);
@@ -50,11 +52,19 @@ export function WorktreeDialog({
   currentRemoval.current = removal;
   const currentRecycle = useRef(recycle);
   currentRecycle.current = recycle;
+  const inspectionOrigin = useRef<HTMLButtonElement | null>(null);
   const [inspection, setInspection] = useState<WorktreeInspection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [forgetting, setForgetting] = useState<WorktreeLocation | null>(null);
-  const [reviewing, setReviewing] = useState<string | null>(null);
+  const operationDetailsSummary = useRef<HTMLElement | null>(null);
+  const operationHeading = useRef<HTMLElement>(null);
+  const submittedInspection = useRef<{
+    operationId: string;
+    inspectionId: string;
+  } | null>(null);
+  const recycleOrigin = useRef<HTMLButtonElement | null>(null);
+  const repositoryBlockId = useId();
   const mounted = useRef(true);
   const working = useRef(false);
   const currentTarget = useRef(target);
@@ -71,6 +81,38 @@ export function WorktreeDialog({
     currentTarget.current === target &&
     target.isCurrent();
   const operation = state.operation;
+  const unknownReceipt =
+    state.uncertain ||
+    operation?.kind === "unknownOperation" ||
+    (operation?.kind === "operation" && operation.state === "unknown");
+  const operationState =
+    operation?.kind === "operation" ? operation.state : undefined;
+  const resultLocation =
+    !unknownReceipt &&
+    operation?.kind === "operation" &&
+    operation.settled &&
+    operation.state === "ready" &&
+    (operation.action === "create" || operation.action === "adopt")
+      ? operation.location
+      : undefined;
+  const finishedLocation = resultLocation
+    ? state.locations.find(
+        (item) =>
+          item.id === resultLocation.id && item.path === resultLocation.path,
+      )
+    : undefined;
+  const settledUnknown =
+    operation?.kind === "operation" &&
+    operation.state === "unknown" &&
+    operation.settled &&
+    !operation.maintenanceActive
+      ? operation
+      : null;
+  const retiredInspection =
+    (resultLocation !== undefined || settledUnknown?.reviewed === true) &&
+    submittedInspection.current?.operationId === state.operationId &&
+    submittedInspection.current?.inspectionId === inspection?.inspectionId;
+  const reviewable = settledUnknown && !settledUnknown.reviewed;
   const maintenanceAction =
     operation?.kind === "operation" &&
     (operation.action === "archive" ||
@@ -79,32 +121,30 @@ export function WorktreeDialog({
   const operationLabel =
     operation?.kind !== "operation"
       ? S.unknownId
-      : operation.action === "recover"
-        ? S.recovery[
-            operation.state === "prepared" ? "preparing" : operation.state
-          ]
-        : operation.action === "remove"
-          ? operation.state === "ready"
-            ? S.removal.ready
-            : operation.state === "failed"
-              ? S.removal.failed
-              : operation.state === "cancelled"
-                ? S.removal.cancelled
-                : operation.state === "unknown"
-                  ? S.removal.unknown
-                  : S.removal.phases[operation.removalPhase]
-          : !maintenanceAction
-            ? S.states[operation.state]
-            : operation.state === "ready"
-              ? operation.action === "archive"
-                ? S.archiveReady
-                : S.restoreReady
+      : operation.state === "unknown"
+        ? S.states.unknown
+        : operation.action === "recover"
+          ? S.recovery[
+              operation.state === "prepared" ? "preparing" : operation.state
+            ]
+          : operation.action === "remove"
+            ? operation.state === "ready"
+              ? S.removal.ready
               : operation.state === "failed"
-                ? S.recycleFailed
+                ? S.removal.failed
                 : operation.state === "cancelled"
-                  ? S.recycleCancelled
-                  : operation.state === "unknown"
-                    ? S.states.unknown
+                  ? S.removal.cancelled
+                  : S.removal.phases[operation.removalPhase]
+            : !maintenanceAction
+              ? S.states[operation.state]
+              : operation.state === "ready"
+                ? operation.action === "archive"
+                  ? S.archiveReady
+                  : S.restoreReady
+                : operation.state === "failed"
+                  ? S.recycleFailed
+                  : operation.state === "cancelled"
+                    ? S.recycleCancelled
                     : operation.state === "cancelling"
                       ? S.states.cancelling
                       : S.recycleRunning;
@@ -141,6 +181,70 @@ export function WorktreeDialog({
       (operation?.kind === "operation" &&
         operation.settled &&
         (operation.state !== "unknown" || operation.reviewed)));
+  useEffect(() => {
+    const submission = submittedInspection.current;
+    const heading = operationHeading.current;
+    if (!submission || submission.operationId !== state.operationId || !heading)
+      return;
+    // Do not steal focus after the user has continued elsewhere in the dialog.
+    const doc = heading.ownerDocument;
+    const focus = doc.activeElement;
+    if (
+      focus === doc.body ||
+      focus === heading ||
+      focus?.closest(".worktree-create")
+    )
+      heading.focus();
+    if (retiredInspection)
+      setInspection((value) =>
+        value?.inspectionId === submission.inspectionId ? null : value,
+      );
+  }, [state.operationId, operationState, unknownReceipt, retiredInspection]);
+  const repositoryBlock =
+    target && !canBegin && unknownReceipt && !settledUnknown?.reviewed
+      ? reviewable
+        ? S.repositoryReviewBlocked
+        : S.repositoryCheckBlocked
+      : null;
+  const operationSummary = settledUnknown?.reviewed
+    ? settledUnknown.action === "remove"
+      ? S.removal.reviewed
+      : S.reviewed
+    : reviewable
+      ? S.unknownRetained
+      : operationNote;
+  const operationHasDetails =
+    operation?.kind === "operation" &&
+    (operation.code ||
+      operation.targetPath ||
+      (operation.originalPath && operation.retainedPath));
+  const operationDetails = operation?.kind === "operation" &&
+    operationHasDetails && (
+      <>
+        {operation.code && (
+          <p>
+            {operation.code === "cancelled" &&
+            (operation.state !== "cancelled" ||
+              maintenanceAction ||
+              operation.action === "recover")
+              ? S.cancelRequested
+              : worktreeErrorMessage(operation.code, operation.action)}
+          </p>
+        )}
+        {operation.targetPath &&
+          operation.targetPath !== resultLocation?.path && (
+            <p className="worktree-path">{operation.targetPath}</p>
+          )}
+        {operation.originalPath && operation.retainedPath && (
+          <dl className="worktree-paths">
+            <dt>{S.recycleOriginal}</dt>
+            <dd>{operation.originalPath}</dd>
+            <dt>{S.recycleRetained}</dt>
+            <dd>{operation.retainedPath}</dd>
+          </dl>
+        )}
+      </>
+    );
   const act = async (action: () => Promise<void>) => {
     if (!mounted.current || working.current) return;
     working.current = true;
@@ -162,7 +266,56 @@ export function WorktreeDialog({
     if (!(await target.apply(checked.path))) throw new Error(S.changed);
     if (mounted.current && currentTarget.current === target) onClose();
   };
+  const submitInspection = (action: () => Promise<void>) => {
+    if (!inspection || !current() || !canBegin || working.current) return;
+    const previous = worktrees.snapshot();
+    // The store publishes the operation synchronously before awaiting IPC.
+    if (
+      previous.working ||
+      previous.operationId !== state.operationId ||
+      previous.operation !== state.operation
+    )
+      return;
+    const pending = action();
+    const operationId = worktrees.snapshot().operationId;
+    if (operationId && operationId !== previous.operationId)
+      submittedInspection.current = {
+        operationId,
+        inspectionId: inspection.inspectionId,
+      };
+    void pending.catch(() => {
+      if (mounted.current) setError(S.pending);
+    });
+  };
   const locations = state.locations;
+  const needsCheck = (item: WorktreeLocation) =>
+    item.availability === "missing" || item.availability === "changed";
+  const forgettingRef = useRef(forgetting);
+  forgettingRef.current = forgetting;
+  const forgetOrigin = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const origin = forgetOrigin.current;
+    if (
+      forgetting &&
+      origin &&
+      origin.isConnected &&
+      origin.ownerDocument.activeElement === origin
+    ) {
+      origin
+        .closest("li")
+        ?.querySelector<HTMLButtonElement>(".worktree-forget-cancel")
+        ?.focus();
+    }
+  }, [forgetting]);
+  const cancelForget = (row: HTMLElement) => {
+    forgettingRef.current = null;
+    setForgetting(null);
+    const menu = row.querySelector("details");
+    if (menu) {
+      menu.open = false;
+      menu.querySelector("summary")?.focus({ preventScroll: true });
+    }
+  };
   const canManage = () => {
     const now = worktrees.snapshot(),
       op = now.operation;
@@ -179,6 +332,26 @@ export function WorktreeDialog({
           (op.state !== "unknown" || op.reviewed)))
     );
   };
+  const recycleReview = recycle && (
+    <WorktreeRecycleReview
+      key={`${recycle.action}:${recycle.record.id}:${recycle.record.revision}`}
+      selection={recycle}
+      focusOrigin={recycleOrigin.current}
+      current={() =>
+        mounted.current &&
+        currentRecycle.current === recycle &&
+        (recycle.action === "archive"
+          ? worktrees.snapshot().locations
+          : worktrees.snapshot().archives
+        ).some((item) => item === recycle.record)
+      }
+      onClose={() => {
+        if (currentRecycle.current !== recycle) return;
+        currentRecycle.current = null;
+        setRecycle(null);
+      }}
+    />
+  );
   return (
     <WorkspaceDialog
       title={S.title}
@@ -186,130 +359,57 @@ export function WorktreeDialog({
       returnFocusRef={returnFocusRef}
     >
       <div className="worktree-dialog-body">
-        <p>{S.note}</p>
+        {cwd && (
+          <div className="worktree-current-location">
+            <span>{S.location}</span>
+            <code>{cwd}</code>
+          </div>
+        )}
         {target && !state.maintenanceLocked && !current() && (
           <p role="status">{S.changed}</p>
         )}
-        <div className="worktree-actions">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={busy || !current()}
-            onClick={() =>
-              void act(async () => {
-                const path = await chooseDirectory(cwd ?? undefined);
-                if (!path) return;
-                if (!current() || !target || !(await target.apply(path)))
-                  throw new Error(S.changed);
-                if (mounted.current && currentTarget.current === target)
-                  onClose();
-              })
-            }
-          >
-            {S.ordinary}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={busy || !canBegin || !current()}
-            onClick={() =>
-              void act(async () => {
-                const path = await chooseDirectory(cwd ?? undefined);
-                if (!path || !current()) return;
-                const result = await worktrees.inspect(path);
-                if (current()) setInspection(result);
-              })
-            }
-          >
-            {S.inspect}
-          </button>
-        </div>
         {(error || state.error) && <p role="alert">{error ?? state.error}</p>}
         {state.operationId && (
-          <section className="worktree-operation" aria-live="polite">
-            <strong>
-              {operation?.kind === "operation"
-                ? operationLabel
-                : state.working
-                  ? state.maintenanceLocked
-                    ? S.recyclePreparing
-                    : S.states.preparing
-                  : S.unknownId}
-            </strong>
-            {operationNote !== operationLabel && <p>{operationNote}</p>}
-            {state.maintenanceLocked && (
-              <p role="status">{S.maintenanceHeld}</p>
+          <section className="worktree-operation">
+            <div role="status" className="worktree-operation-summary">
+              <strong ref={operationHeading} tabIndex={-1}>
+                {operation?.kind === "operation"
+                  ? operationLabel
+                  : state.working
+                    ? state.maintenanceLocked
+                      ? S.recyclePreparing
+                      : S.states.preparing
+                    : S.unknownId}
+              </strong>
+              <p>{operationSummary}</p>
+              {state.maintenanceLocked && <p>{S.maintenanceHeld}</p>}
+            </div>
+            {resultLocation && (
+              <code className="worktree-path">{resultLocation.path}</code>
             )}
-            {operation?.kind === "operation" && operation.code && (
-              <p>
-                {operation.code === "cancelled" &&
-                (operation.state !== "cancelled" ||
-                  maintenanceAction ||
-                  operation.action === "recover")
-                  ? S.cancelRequested
-                  : worktreeErrorMessage(operation.code, operation.action)}
-              </p>
-            )}
-            {operation?.kind === "operation" && operation.targetPath && (
-              <p className="worktree-path">{operation.targetPath}</p>
-            )}
-            {operation?.kind === "operation" &&
-              operation.originalPath &&
-              operation.retainedPath && (
-                <dl className="worktree-paths">
-                  <dt>{S.recycleOriginal}</dt>
-                  <dd>{operation.originalPath}</dd>
-                  <dt>{S.recycleRetained}</dt>
-                  <dd>{operation.retainedPath}</dd>
-                </dl>
-              )}
-            {operation?.kind === "operation" &&
-              operation.state === "unknown" &&
-              operation.settled &&
-              !operation.maintenanceActive &&
-              (operation.reviewed ? (
-                <p>
-                  {operation.action === "remove"
-                    ? S.removal.reviewed
-                    : S.reviewed}
-                </p>
-              ) : (
-                <div>
-                  {reviewing === operation.operationId ? (
-                    <>
-                      <p>
-                        {operation.action === "remove"
-                          ? S.removal.reviewNote
-                          : maintenanceAction
-                            ? S.recycleReviewNote
-                            : S.reviewNote}
-                      </p>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        disabled={busy || state.working}
-                        onClick={() =>
-                          void act(async () => {
-                            await worktrees.acknowledge(operation.operationId);
-                          })
-                        }
-                      >
-                        {S.confirmReview}
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      disabled={busy || state.working}
-                      onClick={() => setReviewing(operation.operationId)}
-                    >
-                      {S.review}
-                    </button>
-                  )}
-                </div>
-              ))}
+            {!unknownReceipt && operationDetails}
             <div className="worktree-actions">
+              {finishedLocation && !managing && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy || state.working || !current()}
+                  onClick={() =>
+                    void act(async () => {
+                      const latest = worktrees.snapshot();
+                      if (
+                        latest.operation !== operation ||
+                        latest.uncertain ||
+                        !latest.locations.includes(finishedLocation)
+                      )
+                        return;
+                      await use(finishedLocation);
+                    })
+                  }
+                >
+                  {S.use}
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-ghost"
@@ -352,9 +452,141 @@ export function WorktreeDialog({
                 </button>
               )}
             </div>
+            {unknownReceipt && (operationHasDetails || reviewable) && (
+              <details
+                key={state.operationId}
+                className="worktree-operation-details"
+              >
+                <summary ref={operationDetailsSummary}>
+                  {reviewable ? S.review : S.operationDetails}
+                </summary>
+                {operationDetails}
+                {reviewable && (
+                  <>
+                    <p>
+                      {settledUnknown.action === "remove"
+                        ? S.removal.reviewNote
+                        : maintenanceAction
+                          ? S.recycleReviewNote
+                          : S.reviewNote}
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={busy || state.working}
+                      onClick={() => {
+                        operationDetailsSummary.current?.focus();
+                        void act(async () => {
+                          await worktrees.acknowledge(
+                            settledUnknown.operationId,
+                          );
+                        });
+                      }}
+                    >
+                      {S.confirmReview}
+                    </button>
+                  </>
+                )}
+              </details>
+            )}
           </section>
         )}
-        <div className="worktree-actions">
+        {target && (
+          <div className="worktree-actions worktree-location-entry">
+            {!managing && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={busy || !current()}
+                  onClick={() =>
+                    void act(async () => {
+                      const path = await chooseDirectory(cwd ?? undefined);
+                      if (!path) return;
+                      if (!current() || !target || !(await target.apply(path)))
+                        throw new Error(S.changed);
+                      if (mounted.current && currentTarget.current === target)
+                        onClose();
+                    })
+                  }
+                >
+                  {S.ordinary}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={busy || !canBegin || !current()}
+                  aria-describedby={
+                    repositoryBlock ? repositoryBlockId : undefined
+                  }
+                  onClick={(event) => {
+                    const origin = event.currentTarget;
+                    void act(async () => {
+                      const path = await chooseDirectory(cwd ?? undefined);
+                      if (!path || !current()) return;
+                      const result = await worktrees.inspect(path);
+                      if (current()) {
+                        inspectionOrigin.current = origin;
+                        setInspection(result);
+                      }
+                    });
+                  }}
+                >
+                  {S.inspect}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="btn btn-text worktree-management-toggle"
+              onClick={() => {
+                if (managing) {
+                  currentRecycle.current = null;
+                  currentRemoval.current = null;
+                  currentRecovering.current = null;
+                  forgettingRef.current = null;
+                  setRecycle(null);
+                  setRemoval(null);
+                  setRecovering(null);
+                  setForgetting(null);
+                }
+                setShowManagement(!managing);
+              }}
+            >
+              {managing ? S.backToLocation : S.manageView}
+            </button>
+            {!managing && repositoryBlock && (
+              <p id={repositoryBlockId} className="worktree-entry-notice">
+                {repositoryBlock}
+              </p>
+            )}
+          </div>
+        )}
+        {inspection && !retiredInspection && (
+          <div hidden={managing}>
+            <WorktreeCreateForm
+              key={inspection.inspectionId}
+              inspection={inspection}
+              focusOrigin={inspectionOrigin.current}
+              branchVersion={
+                operation?.kind === "operation" && operation.settled
+                  ? operation.operationId + ":" + operation.state
+                  : undefined
+              }
+              disabled={busy || !canBegin || managing}
+              current={current}
+              onCreate={(input) =>
+                submitInspection(() => worktrees.create(input, current))
+              }
+              onAdopt={(path) =>
+                submitInspection(() =>
+                  worktrees.adopt(inspection.inspectionId, path, current),
+                )
+              }
+            />
+          </div>
+        )}
+        <div className="worktree-actions worktree-list-heading">
           <h3>{S.manage}</h3>
           <button
             type="button"
@@ -365,7 +597,7 @@ export function WorktreeDialog({
             {S.refresh}
           </button>
         </div>
-        {recovering && (
+        {managing && recovering && (
           <WorktreeRecoveryForm
             key={recovering.id + ":" + recovering.revision}
             recovery={recovering}
@@ -380,7 +612,7 @@ export function WorktreeDialog({
             }
           />
         )}
-        {removal && (
+        {managing && removal && (
           <WorktreeRemovalReview
             key={`remove:${removal.id}:${removal.revision}`}
             archive={removal}
@@ -392,91 +624,166 @@ export function WorktreeDialog({
             onClose={() => setRemoval((old) => (old === removal ? null : old))}
           />
         )}
-        {recycle && (
-          <WorktreeRecycleReview
-            key={`${recycle.action}:${recycle.record.id}:${recycle.record.revision}`}
-            selection={recycle}
-            current={() =>
-              mounted.current &&
-              currentRecycle.current === recycle &&
-              (recycle.action === "archive"
-                ? worktrees.snapshot().locations
-                : worktrees.snapshot().archives
-              ).some((item) => item === recycle.record)
-            }
-            onClose={() =>
-              setRecycle((value) => (value === recycle ? null : value))
-            }
-          />
-        )}
         {state.loading && <p role="status">{S.loading}</p>}
-        {state.ready && !locations.length && <p>{S.empty}</p>}
-        <ul className="worktree-list">
+        {state.ready && !locations.length && (
+          <p className="worktree-empty">{S.empty}</p>
+        )}
+        <ul className="worktree-list worktree-locations" aria-label={S.manage}>
           {locations.map((location) => (
-            <li key={location.id}>
+            <li
+              key={location.id}
+              onKeyDownCapture={(event) => {
+                if (
+                  event.key !== "Escape" ||
+                  event.nativeEvent.isComposing ||
+                  event.defaultPrevented ||
+                  forgettingRef.current !== location ||
+                  working.current
+                )
+                  return;
+                event.preventDefault();
+                event.stopPropagation();
+                cancelForget(event.currentTarget);
+              }}
+            >
               <span>
                 <strong>{location.branch ?? S.currentCommit}</strong>
                 <span className="worktree-path">{location.path}</span>
-                <small>
-                  {location.ownership === "created" ? S.created : S.existing} ·{" "}
-                  {location.availability === "missing"
-                    ? S.missing
-                    : location.availability === "changed"
-                      ? S.replaced
-                      : S.unverified}
-                </small>
+                {target && current() && cwd === location.path && (
+                  <small>当前草稿</small>
+                )}
+                {(managing || location.availability !== "verified") && (
+                  <small>
+                    {managing &&
+                      (location.ownership === "created"
+                        ? S.created
+                        : S.existing)}
+                    {managing && location.availability !== "verified" && " · "}
+                    {location.availability === "missing"
+                      ? S.missing
+                      : location.availability === "changed"
+                        ? S.replaced
+                        : location.availability === "unknown"
+                          ? S.unverified
+                          : null}
+                  </small>
+                )}
               </span>
               <div className="worktree-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={busy || state.working || !current()}
-                  onClick={() => void act(() => use(location))}
-                >
-                  {S.use}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  disabled={busy || state.working}
-                  onClick={() =>
-                    void act(async () => {
-                      await worktrees.check(location);
-                    })
-                  }
-                >
-                  {S.check}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  disabled={busy || state.working}
-                  onClick={() => setForgetting(location)}
-                >
-                  {S.forget}
-                </button>
-                {location.ownership === "created" && (
+                {!managing && (
                   <button
                     type="button"
-                    className="btn btn-ghost"
-                    disabled={busy || !canBegin}
-                    onClick={() => {
+                    className="btn btn-primary"
+                    disabled={busy || state.working || !current()}
+                    onClick={() =>
+                      void act(async () => {
+                        if (needsCheck(location)) {
+                          await worktrees.check(location);
+                          return;
+                        }
+                        await use(location);
+                      })
+                    }
+                  >
+                    {needsCheck(location) ? S.check : S.use}
+                  </button>
+                )}
+                {managing && (
+                  <details
+                    className="worktree-location-options"
+                    onKeyDown={(event) => {
                       if (
-                        canManage() &&
-                        worktrees.snapshot().locations.includes(location)
+                        event.key === "Escape" &&
+                        !event.nativeEvent.isComposing &&
+                        event.currentTarget.open
                       ) {
-                        setRecovering(null);
-                        setRemoval(null);
-                        setRecycle({ action: "archive", record: location });
+                        event.preventDefault();
+                        event.stopPropagation();
+                        event.currentTarget.open = false;
+                        event.currentTarget.querySelector("summary")?.focus();
+                      }
+                    }}
+                    onToggle={(event) => {
+                      if (
+                        !event.currentTarget.open &&
+                        forgettingRef.current === location
+                      ) {
+                        forgettingRef.current = null;
+                        setForgetting(null);
                       }
                     }}
                   >
-                    {S.archive}
-                  </button>
+                    <summary
+                      aria-label={`管理 ${location.branch ?? S.currentCommit} · ${location.path}`}
+                    >
+                      管理
+                    </summary>
+                    <div className="worktree-location-menu">
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={busy || state.working}
+                        onClick={() =>
+                          void act(async () => {
+                            await worktrees.check(location);
+                          })
+                        }
+                      >
+                        {S.check}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={busy || state.working}
+                        onClick={(event) => {
+                          if (
+                            !mounted.current ||
+                            working.current ||
+                            !worktrees.snapshot().locations.includes(location)
+                          )
+                            return;
+                          forgetOrigin.current = event.currentTarget;
+                          forgettingRef.current = location;
+                          setForgetting(location);
+                        }}
+                      >
+                        {S.forget}
+                      </button>
+                      {location.ownership === "created" && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          disabled={busy || !canBegin}
+                          onClick={(event) => {
+                            if (
+                              canManage() &&
+                              worktrees
+                                .snapshot()
+                                .locations.includes(location) &&
+                              currentRecycle.current?.record !== location
+                            ) {
+                              recycleOrigin.current = event.currentTarget;
+                              setRecovering(null);
+                              setRemoval(null);
+                              setRecycle({
+                                action: "archive",
+                                record: location,
+                              });
+                            }
+                          }}
+                        >
+                          {S.archive}
+                        </button>
+                      )}
+                    </div>
+                  </details>
                 )}
               </div>
+              {recycle?.action === "archive" &&
+                recycle.record.id === location.id &&
+                recycleReview}
               {forgetting === location && (
-                <div>
+                <div className="worktree-forget-confirm">
                   <p>{S.forgetNote}</p>
                   <button
                     type="button"
@@ -484,6 +791,11 @@ export function WorktreeDialog({
                     disabled={busy || state.working}
                     onClick={() =>
                       void act(async () => {
+                        if (
+                          forgettingRef.current !== location ||
+                          !worktrees.snapshot().locations.includes(location)
+                        )
+                          return;
                         await worktrees.forget(location);
                         if (mounted.current) setForgetting(null);
                       })
@@ -491,12 +803,24 @@ export function WorktreeDialog({
                   >
                     {S.forget}
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-text worktree-forget-cancel"
+                    disabled={busy || state.working}
+                    onClick={(event) => {
+                      const row = event.currentTarget.closest("li");
+                      if (row && forgettingRef.current === location)
+                        cancelForget(row);
+                    }}
+                  >
+                    取消
+                  </button>
                 </div>
               )}
             </li>
           ))}
         </ul>
-        {state.archives.length > 0 && (
+        {managing && state.archives.length > 0 && (
           <section>
             <h3>{S.archived}</h3>
             <p>{S.archivedNote}</p>
@@ -534,12 +858,14 @@ export function WorktreeDialog({
                       disabled={
                         busy || !canBegin || archive.availability !== "verified"
                       }
-                      onClick={() => {
+                      onClick={(event) => {
                         if (
                           canManage() &&
                           archive.availability === "verified" &&
-                          worktrees.snapshot().archives.includes(archive)
+                          worktrees.snapshot().archives.includes(archive) &&
+                          currentRecycle.current?.record !== archive
                         ) {
+                          recycleOrigin.current = event.currentTarget;
                           setRecovering(null);
                           setRemoval(null);
                           setRecycle({ action: "restore", record: archive });
@@ -570,28 +896,33 @@ export function WorktreeDialog({
                       {S.removal.open}
                     </button>
                   </div>
+                  {recycle?.action === "restore" &&
+                    recycle.record.id === archive.id &&
+                    recycleReview}
                 </li>
               ))}
             </ul>
           </section>
         )}
-        <WorktreeRecoveries
-          recoveries={state.recoveries}
-          disabled={busy || state.working || state.loading}
-          recoveryDisabled={!canBegin}
-          onRecover={(recovery) => {
-            if (
-              canManage() &&
-              recovery.availability === "verified" &&
-              worktrees.snapshot().recoveries.includes(recovery)
-            ) {
-              setRecycle(null);
-              setRemoval(null);
-              setRecovering(recovery);
-            }
-          }}
-          onCheck={(r) => void act(() => worktrees.checkRecovery(r))}
-        />
+        {managing && (
+          <WorktreeRecoveries
+            recoveries={state.recoveries}
+            disabled={busy || state.working || state.loading}
+            recoveryDisabled={!canBegin}
+            onRecover={(recovery) => {
+              if (
+                canManage() &&
+                recovery.availability === "verified" &&
+                worktrees.snapshot().recoveries.includes(recovery)
+              ) {
+                setRecycle(null);
+                setRemoval(null);
+                setRecovering(recovery);
+              }
+            }}
+            onCheck={(r) => void act(() => worktrees.checkRecovery(r))}
+          />
+        )}
         {state.materials.length > 0 && (
           <section>
             <h3>{S.materials}</h3>
@@ -617,7 +948,9 @@ export function WorktreeDialog({
                           )
                         )
                           throw new Error(S.changed);
+                        inspectionOrigin.current = null;
                         setInspection(result);
+                        setShowManagement(false);
                       })
                     }
                   >
@@ -628,28 +961,11 @@ export function WorktreeDialog({
             </ul>
           </section>
         )}
-        {inspection && (
-          <WorktreeCreateForm
-            key={inspection.inspectionId}
-            inspection={inspection}
-            disabled={busy || !canBegin}
-            current={current}
-            onCreate={(input) => {
-              if (!current() || !canBegin) return;
-              void worktrees.create(input, current).catch(() => {
-                if (mounted.current) setError(S.pending);
-              });
-            }}
-            onAdopt={(path) => {
-              if (!current() || !canBegin) return;
-              void worktrees
-                .adopt(inspection.inspectionId, path, current)
-                .catch(() => {
-                  if (mounted.current) setError(S.pending);
-                });
-            }}
-          />
-        )}
+
+        <details className="worktree-about">
+          <summary>关于工作树</summary>
+          <p>{S.note}</p>
+        </details>
       </div>
     </WorkspaceDialog>
   );

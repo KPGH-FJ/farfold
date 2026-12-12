@@ -96,7 +96,7 @@ vi.mock("../runtime/credentials", () => ({
   getServiceCapabilities: h.getCapabilities,
 }));
 vi.mock("./ProgramManager", () => ({
-  useProgramInventory: () => ({}),
+  useProgramInventory: () => ({ items: [] }),
   programSummary: () => "ready",
   ProgramManager: () => null,
 }));

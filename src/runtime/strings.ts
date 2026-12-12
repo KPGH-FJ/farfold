@@ -528,7 +528,6 @@ export const STRINGS = {
     reconnecting: "正在重连…",
     openFailed: "会话打开失败",
     notResumable: "该 Agent 不支持恢复历史",
-    draftHint: "第一条消息即开始会话",
     historyMessage: "历史消息",
     toolDurationUnknown: "耗时未知",
     toolsAfterStop: "回复已停止，仍有步骤未确认结束",

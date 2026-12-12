@@ -102,6 +102,18 @@ function buttonWith(nodes: Element[], label: string) {
       Children.toArray(node.props.children as ReactNode).includes(label),
   );
 }
+
+it("keeps official documentation while hiding registration when the current access does not need it", () => {
+  h.links = [
+    { kind: "account", label: "Register", url: "https://example.com/account" },
+    { kind: "documentation", label: "Docs", url: "https://example.com/docs" },
+  ];
+  const nodes = render("first", [], { showRegistration: false });
+  expect(buttonWith(nodes, G.docs)).toBeDefined();
+  expect(buttonWith(nodes, G.register)).toBeUndefined();
+  expect(h.open).not.toHaveBeenCalled();
+});
+
 async function opened() {
   await Promise.resolve();
   await Promise.resolve();

@@ -1,3 +1,4 @@
+import { useWorktreeReviewFocus } from "./useWorktreeReviewFocus";
 import { useEffect, useRef, useState } from "react";
 import { chooseDirectory } from "../runtime/dialogs";
 import { worktrees } from "../runtime/worktrees";
@@ -15,6 +16,7 @@ export function WorktreeRecoveryForm({
   current: () => boolean;
   onClose: () => void;
 }) {
+  const reviewPanel = useWorktreeReviewFocus();
   const [parent, setParent] = useState(""),
     [directory, setDirectory] = useState(""),
     [busy, setBusy] = useState(false),
@@ -85,10 +87,11 @@ export function WorktreeRecoveryForm({
   };
   return (
     <section
+      ref={reviewPanel}
       className="worktree-operation worktree-create"
       aria-label={S.recovery.title}
     >
-      <h3>{S.recovery.title}</h3>
+      <h3 tabIndex={-1}>{S.recovery.title}</h3>
       <p>{S.recovery.note}</p>
       <p>{S.recovery.independent}</p>
       <p className="worktree-path">{recovery.path}</p>

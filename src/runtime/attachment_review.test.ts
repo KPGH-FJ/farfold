@@ -15,8 +15,12 @@ import type { PromptBlock } from "./session_types";
 import {
   captureAttachmentReview,
   confirmAttachmentReview,
+  removeReviewedAttachment,
 } from "./attachment_review";
-import { queuedAttachmentsNeedReview } from "./recovered_attachments";
+import {
+  queuedAttachmentNeedsReview,
+  queuedAttachmentsNeedReview,
+} from "./recovered_attachments";
 import { canDrain } from "./queue";
 import { FILE_DELIVERY_STRINGS } from "./file_delivery_strings";
 import { startQueueEditor, queueEditorKey } from "./queue_edit";
@@ -122,6 +126,7 @@ it("checks kept files before applying draft and queue choices, preserving body, 
         recovered: false,
         loading: false,
       },
+      file("remove.md"),
       added,
     ],
   });
@@ -129,6 +134,7 @@ it("checks kept files before applying draft and queue choices, preserving body, 
   expect(state.queued[0]).toBe(first);
   expect(state.queued).toEqual([
     [text("first")],
+    [image()],
     [
       text("third"),
       {
@@ -141,7 +147,11 @@ it("checks kept files before applying draft and queue choices, preserving body, 
       },
     ],
   ]);
-  expect(state.queued.some(queuedAttachmentsNeedReview)).toBe(false);
+  expect(state.queued.map(queuedAttachmentsNeedReview)).toEqual([
+    false,
+    true,
+    false,
+  ]);
   expect(state.queuePaused).toBe("stopped");
   expect(canDrain(state)).toBe(false);
   expect(send).not.toHaveBeenCalled();
@@ -177,7 +187,8 @@ it("never publishes a partial confirmation when a later file is unreadable, and 
     false,
     () => true,
   );
-  expect(state.queued).toEqual([[text("queue")]]);
+  expect(state.queued[0]).toBe(review.queue[0]);
+  expect(queuedAttachmentsNeedReview(state.queued[0])).toBe(true);
   expect(h.invoke).toHaveBeenCalledExactlyOnceWith("draft_attachment_check", {
     uri: "file:///p/notes.md",
     embed: false,
@@ -438,11 +449,17 @@ it("keeps unconfirmed draft and queue attachments locked while allowing independ
     true,
     false,
   ]);
-  await confirmAttachmentReview(review, new Set(), false, () => true);
+  await confirmAttachmentReview(
+    review,
+    new Set(["queue:1:1"]),
+    false,
+    () => true,
+  );
   expect(composerDrafts.read(key)).toBe(review.draft);
   expect(state.uncertainPrompt).toBe(original);
   expect(state.queued[0]).toBe(original);
-  expect(state.queued[1]).toEqual([text("safe")]);
+  expect(state.queued[1]).toEqual([text("safe"), image()]);
+  expect(queuedAttachmentsNeedReview(state.queued[1])).toBe(false);
   expect(state.queuePaused).toBe("uncertain");
   expect(h.invoke).not.toHaveBeenCalled();
 });
@@ -472,4 +489,162 @@ it("carries restored-attachment review into queue editing without labeling ordin
       .read(queueEditorKey("fresh-review-editor"))
       .attachments.some((item) => item.recovered),
   ).toBe(false);
+});
+
+it("retains a skipped sibling of a verified attachment-only queued message, with its exact pause and file order", async () => {
+  const state = seed([
+    [resource("a.md"), resource("b.md")],
+    [resource("untouched.md")],
+  ]);
+  const key = `session:${state.key}`;
+  const first = captureAttachmentReview(key, state);
+  const untouched = state.queued[1];
+  state.queuePaused = "work_disabled";
+  expect(
+    await confirmAttachmentReview(first, new Set(), true, () => true),
+  ).toBe(false);
+  expect(state.queued[0]).toBe(first.queue[0]);
+  const send = vi.spyOn(threads, "send");
+  const resume = vi.spyOn(threads, "continueQueue");
+  const dequeue = vi.spyOn(threads, "dequeue");
+  await confirmAttachmentReview(
+    first,
+    new Set(["queue:0:1"]),
+    true,
+    () => true,
+  );
+  expect(state.queued[0]).toEqual([
+    resource("a.md"),
+    {
+      type: "resource",
+      resource: {
+        uri: "file:///p/b.md",
+        mimeType: "text/plain",
+        text: "current contents",
+      },
+    },
+  ]);
+  expect(state.queued[1]).toBe(untouched);
+  expect(state.queuePaused).toBe("work_disabled");
+  expect(canDrain(state)).toBe(false);
+  expect(queuedAttachmentNeedsReview(state.queued[0], 0)).toBe(true);
+  expect(queuedAttachmentNeedsReview(state.queued[0], 1)).toBe(false);
+  expect(
+    captureAttachmentReview(key, state).entries.map(({ id }) => id),
+  ).toEqual(["queue:0:0", "queue:1:0"]);
+  startQueueEditor(state.key, 0, state.queued[0]);
+  expect(
+    composerDrafts
+      .read(queueEditorKey(state.key))
+      .attachments.map((item) => item.recovered),
+  ).toEqual([true, false]);
+  expect(h.invoke).toHaveBeenCalledExactlyOnceWith("draft_attachment_check", {
+    uri: "file:///p/b.md",
+    embed: true,
+  });
+  expect(dequeue).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(resume).not.toHaveBeenCalled();
+});
+
+it("single explicit removal preserves the unknown owner, skips no queue slots and never removes an attachment-only message", async () => {
+  const state = seed(
+    [
+      [resource("unknown.md")],
+      [text(" "), resource("alone.md")],
+      [resource("a.md"), resource("remove.md"), resource("b.md")],
+      [text("keep")],
+    ],
+    0,
+  );
+  const key = `session:${state.key}`;
+  const review = captureAttachmentReview(key, state);
+  const unknown = state.uncertainPrompt;
+  const alone = state.queued[1];
+  expect(removeReviewedAttachment(review, "queue:0:0", () => true)).toBe(false);
+  expect(removeReviewedAttachment(review, "queue:1:1", () => true)).toBe(false);
+  expect(removeReviewedAttachment(review, "queue:2:1", () => true)).toBe(true);
+  expect(state.uncertainPrompt).toBe(unknown);
+  expect(state.queued[0]).toBe(unknown);
+  expect(state.queued[1]).toBe(alone);
+  expect(state.queued[2]).toEqual([resource("a.md"), resource("b.md")]);
+  expect(state.queued[3]).toBe(review.queue[3]);
+  expect(state.queuePaused).toBe("uncertain");
+  expect(queuedAttachmentNeedsReview(state.queued[2], 1)).toBe(true);
+  expect(() =>
+    removeReviewedAttachment(review, "queue:2:1", () => true),
+  ).toThrow("内容已变化");
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it("a slow check cannot touch a queued replacement when explicit removal won on the same original", async () => {
+  const state = seed([[text("keep"), resource("a.md"), resource("b.md")]]);
+  const key = `session:${state.key}`;
+  const review = captureAttachmentReview(key, state);
+  let resolve!: (value: string) => void;
+  h.invoke.mockImplementationOnce(
+    () =>
+      new Promise<string>((r) => {
+        resolve = r;
+      }),
+  );
+  const pending = confirmAttachmentReview(
+    review,
+    new Set(["queue:0:2"]),
+    true,
+    () => true,
+  );
+  expect(
+    removeReviewedAttachment(
+      captureAttachmentReview(key, state),
+      "queue:0:1",
+      () => true,
+    ),
+  ).toBe(true);
+  const after = state.queued[0];
+  resolve("late file content");
+  await expect(pending).rejects.toThrow("内容已变化");
+  expect(state.queued[0]).toBe(after);
+  expect(after).toEqual([text("keep"), resource("b.md")]);
+  expect(queuedAttachmentsNeedReview(after)).toBe(true);
+  expect(state.queuePaused).toBe("stopped");
+});
+
+it("partial verification never releases the last original-only queue or confirms its unreadable sibling", async () => {
+  const state = seed([
+    [resource("first.md"), resource("missing.md")],
+    [resource("only.md")],
+  ]);
+  const key = `session:${state.key}`;
+  const baseline = captureAttachmentReview(key, state);
+  h.invoke.mockImplementation(async (_command, { uri }) => {
+    if (uri.endsWith("missing.md")) throw new Error("missing");
+    return "ok";
+  });
+  await expect(
+    confirmAttachmentReview(
+      baseline,
+      new Set(["queue:0:0", "queue:0:1"]),
+      true,
+      () => true,
+    ),
+  ).rejects.toThrow("missing.md");
+  expect(state.queued[0]).toBe(baseline.queue[0]);
+  await confirmAttachmentReview(
+    baseline,
+    new Set(["queue:0:0"]),
+    true,
+    () => true,
+  );
+  const current = captureAttachmentReview(key, state);
+  expect(current.entries.map(({ label }) => label)).toEqual([
+    "missing.md",
+    "only.md",
+  ]);
+  expect(state.queued[1]).toBe(baseline.queue[1]);
+  expect(removeReviewedAttachment(current, "queue:1:0", () => true)).toBe(
+    false,
+  );
+  expect(state.queued[1]).toBe(baseline.queue[1]);
+  expect(canDrain({ ...state, queuePaused: null })).toBe(false);
 });

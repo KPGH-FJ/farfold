@@ -311,6 +311,7 @@ it("only explicit current confirmation changes a same-text block target, retaini
   announce(p, a);
   expect(saved().anchor).toBeUndefined();
   p.onOfficeTargetConfirm(a);
+  click("将当前意见移到此处");
   expect(saved()).toMatchObject({ text: " 保留原意见\n", anchor: a.anchor });
   const b = announce(child(), target(file, [0, 2]));
   expect(saved().anchor).toEqual(a.anchor);
@@ -320,11 +321,13 @@ it("only explicit current confirmation changes a same-text block target, retaini
   });
   expect(saved().anchor).toEqual(a.anchor);
   child().onOfficeTargetConfirm(b);
+  click("将当前意见移到此处");
   expect(saved().anchor).toEqual(b.anchor);
   p.onOfficeTargetAvailability({ source: a.source, available: true });
   p.onOfficeTargetConfirm(a);
   expect(saved().anchor).toEqual(b.anchor);
   click(V.wholeFile);
+  click("将当前意见移到此处");
   expect(saved().anchor).toBeUndefined();
   expect(saved().text).toBe(" 保留原意见\n");
 });
@@ -366,6 +369,7 @@ it("preserves old DOCX coordinates across replacement and joins new content once
   seed();
   const a = announce(p);
   p.onOfficeTargetConfirm(a);
+  click("将当前意见移到此处");
   const next = { ...file, version: "v2", sha256: "b".repeat(64) };
   expect(await monitor().apply(next, () => true)).toBe("deferred");
   h.inspect.mockResolvedValue(next);
@@ -418,6 +422,7 @@ it("keeps the ready DOCX and its opinion when the manually reread file is invali
   seed();
   const retained = announce(old);
   old.onOfficeTargetConfirm(retained);
+  click("将当前意见移到此处");
   const next = { ...file, version: "v2", sha256: "b".repeat(64) };
   h.inspect.mockResolvedValue(next);
   h.prepare.mockRejectedValueOnce(new DocxError("invalid"));

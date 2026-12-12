@@ -1,0 +1,302 @@
+.md-workspace-doc {
+  container: mdreader/inline-size;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink);
+}
+.md-reading-layout {
+  min-width: 0;
+  position: relative;
+}
+.md-reading-nav {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+  height: 34px;
+  padding: 2px clamp(12px, 3%, 30px) 0;
+  box-sizing: border-box;
+}
+.md-reading-nav details {
+  position: relative;
+  pointer-events: auto;
+  max-width: 100%;
+  align-self: start;
+}
+.md-reading-nav summary {
+  display: list-item;
+  list-style-position: inside;
+  width: max-content;
+  max-width: 100%;
+  margin-inline-start: auto;
+  border-radius: 5px;
+  padding: 4px 7px;
+  color: var(--ink-2);
+  background: var(--card);
+  cursor: pointer;
+  font: 500 12px/1.65 var(--sans);
+}
+.md-reading-nav summary::marker {
+  font-size: 0.78em;
+}
+.md-reading-nav summary:hover,
+.md-reading-nav li > button:hover {
+  background: var(--row-hover);
+  color: var(--ink);
+}
+.md-reading-nav ol {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 3px);
+  box-sizing: border-box;
+  width: min(260px, calc(100cqi - 28px));
+  list-style: none;
+  margin: 0;
+  padding: 5px;
+  max-height: min(46dvh, 320px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  color: var(--ink);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.md-reading-nav li {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.md-reading-nav li > button {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 27px;
+  border: 0;
+  border-radius: 4px;
+  padding: 5px 7px 5px calc(7px + var(--md-level) * 10px);
+  text-align: start;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font: normal 12px/1.5 var(--sans);
+  overflow-wrap: anywhere;
+}
+.md-reading-nav li > button small {
+  margin-inline-start: 6px;
+  font-size: 0.88em;
+  color: var(--ink-2);
+}
+.md-reading-nav :is(summary, button):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.md-workspace-doc .md-reading-prose {
+  max-width: 74ch;
+  min-width: 0;
+  margin-inline: auto;
+  padding: clamp(14px, 3cqi, 30px) clamp(14px, 4cqi, 36px) 38px;
+  box-sizing: border-box;
+  font: normal clamp(14px, 1.72cqi, 16px)/1.83 var(--sans);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.md-reading-nav + .md-reading-prose {
+  padding-top: 4px;
+}
+.md-workspace-doc .md-reading-prose :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.4;
+  letter-spacing: -0.015em;
+  scroll-margin-block-start: 46px;
+  text-wrap: pretty;
+}
+.md-workspace-doc .md-reading-prose h1 {
+  font-size: 1.78em;
+  font-weight: 660;
+  margin: 0 0 0.75em;
+}
+.md-workspace-doc .md-reading-prose h2 {
+  font-size: 1.38em;
+  font-weight: 630;
+  margin: 1.65em 0 0.55em;
+}
+.md-workspace-doc .md-reading-prose h3 {
+  font-size: 1.14em;
+  font-weight: 630;
+  margin: 1.25em 0 0.4em;
+}
+.md-workspace-doc .md-reading-prose :is(h4, h5, h6) {
+  font-size: 1em;
+  font-weight: 620;
+  margin: 1em 0 0.32em;
+}
+.md-workspace-doc .md-reading-prose :is(p, ul, ol, blockquote, pre, table) {
+  margin-block: 0.74em;
+}
+.md-workspace-doc .md-reading-prose > :first-child {
+  margin-top: 0;
+}
+.md-workspace-doc .md-reading-prose pre {
+  overflow-x: auto;
+  max-width: 100%;
+  font-size: 0.87em;
+  line-height: 1.6;
+  tab-size: 4;
+}
+.md-workspace-doc .md-reading-prose table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: 0.91em;
+  border-collapse: collapse;
+}
+.md-workspace-doc .md-reading-prose blockquote {
+  margin-inline: 0;
+  padding-inline-start: 1em;
+  border-inline-start: 2px solid var(--line);
+  color: var(--ink-2);
+}
+.md-workspace-doc .md-reading-prose [tabindex="-1"]:focus {
+  outline: none;
+}
+.md-workspace-doc .md-reading-prose [tabindex="-1"]:focus-visible {
+  text-decoration: underline;
+  text-decoration-color: var(--focus);
+  text-underline-offset: 0.18em;
+}
+.md-workspace-doc .md-reading-layout[data-notes] .md-reading-prose {
+  padding-inline-end: clamp(54px, 6cqi, 64px);
+}
+.md-note-paragraph {
+  position: relative;
+}
+.md-note-paragraph > .md-paragraph-note {
+  position: absolute;
+  inset-inline-start: calc(100% + 5px);
+  top: 0;
+  border: 0;
+  border-radius: 4px;
+  padding: 3px 4px;
+  font: 500 11px/1.6 var(--sans);
+  white-space: nowrap;
+  background: var(--card);
+  color: var(--ink-2);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+}
+.md-note-paragraph:hover > .md-paragraph-note,
+.md-note-paragraph:focus-within > .md-paragraph-note {
+  opacity: 1;
+  pointer-events: auto;
+}
+.md-paragraph-note:hover {
+  background: var(--row-hover);
+}
+.md-paragraph-note:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+@container mdreader (min-width:852px) {
+  .md-reading-layout:has(> .md-reading-nav[data-many]):has(
+      > .md-reading-nav details[open]
+    ) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 160px;
+    align-items: start;
+    gap: 10px;
+  }
+  .md-reading-layout:has(> .md-reading-nav[data-many]):has(
+      > .md-reading-nav details[open]
+    )
+    > .md-reading-prose {
+    grid-area: 1/1;
+    padding-top: 22px;
+  }
+  .md-reading-layout:has(> .md-reading-nav[data-many]):has(
+      > .md-reading-nav details[open]
+    )
+    > .md-reading-nav {
+    grid-area: 1/2;
+    height: auto;
+    min-width: 0;
+    top: 8px;
+    justify-content: stretch;
+    padding: 6px 9px 0 0;
+  }
+  .md-reading-layout:has(> .md-reading-nav[data-many])
+    > .md-reading-nav
+    details[open] {
+    width: 100%;
+  }
+  .md-reading-layout:has(> .md-reading-nav[data-many])
+    > .md-reading-nav
+    details[open]
+    summary {
+    margin-inline-start: 0;
+  }
+  .md-reading-layout:has(> .md-reading-nav[data-many])
+    > .md-reading-nav
+    details[open]
+    ol {
+    position: static;
+    width: 100%;
+    max-height: 50dvh;
+    padding: 3px 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
+.product-app .artifact-pane .md-workspace-doc {
+  --focus: var(--focus-ring);
+}
+.product-app .artifact-pane .md-workspace-doc .md-reading-prose {
+  font-size: clamp(15px, 2.45cqi, 17px);
+  line-height: 1.83;
+}
+.product-app .artifact-pane .md-workspace-doc .md-reading-prose h1 {
+  font-size: clamp(25px, 4.7cqi, 34px);
+  line-height: 1.28;
+  letter-spacing: -0.035em;
+}
+.product-app .artifact-pane .md-workspace-doc .md-reading-prose h2 {
+  margin-block: 1.55em 0.42em;
+  letter-spacing: -0.018em;
+}
+.product-app
+  .artifact-pane
+  .md-workspace-doc
+  .md-reading-prose
+  :not(pre)
+  > code {
+  color: var(--ink);
+  background: var(--card-dim);
+  border: 0;
+  padding: 0.08em 0.27em;
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 0.87em;
+}
+.product-app .artifact-pane .md-workspace-doc .md-reading-prose pre {
+  margin: 1.05em 0;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--card-dim);
+  color: var(--ink);
+  font: normal 13px/1.72 var(--mono);
+}
+.product-app .artifact-pane .md-workspace-doc .md-reading-prose pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  white-space: pre;
+}

@@ -10,8 +10,6 @@ import {
   DownloadSimpleIcon,
   KeyboardIcon,
   MonitorIcon,
-  MoonIcon,
-  SunIcon,
 } from "@phosphor-icons/react";
 import { uiError } from "../runtime/ui_error";
 import { STRINGS } from "../runtime/strings";
@@ -21,16 +19,16 @@ import { NotificationTestControl } from "./NotificationTestControl";
 import { UpdateDialog } from "./UpdateDialog";
 import { SendingSettings } from "./SendingSettings";
 import { DiagnosticsDialog } from "./DiagnosticsDialog";
-import { useDiagnosticsReview } from "../runtime/diagnostics";
+import {
+  DIAGNOSTIC_STRINGS,
+  useDiagnosticsReview,
+} from "../runtime/diagnostics";
 import type { AgentCardModel } from "../runtime/agents";
 import { AutoArchiveSettings } from "./AutoArchiveSettings";
 import "../general-settings.css";
 import "../settings-library-redesign.css";
 import { SETTINGS_REDESIGN as R } from "../runtime/settings_redesign_strings";
-import {
-  GeneralSettingsDialog,
-  generalShortcuts,
-} from "./GeneralSettingsDialog";
+import { GeneralSettingsDialog } from "./GeneralSettingsDialog";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { SETTINGS_PRESENTATION as P } from "../runtime/settings_presentation_strings";
 import { SENDING_STRINGS } from "../runtime/sending_strings";
@@ -77,6 +75,7 @@ export function GeneralSettings({
     "shortcuts" | "privacy" | "sending" | null
   >(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const diagnosticsTrigger = useRef<HTMLButtonElement | null>(null);
   const diagnostics = useDiagnosticsReview();
   const notifications = useDesktopNotifications();
   const notificationHeading = useRef<HTMLHeadingElement | null>(null);
@@ -122,57 +121,62 @@ export function GeneralSettings({
     <div className="general-page settings-redesign">
       <header className="general-heading">
         <h1>{STRINGS.general.heading}</h1>
-        <p>{STRINGS.general.sub}</p>
-      </header>
-      <nav className="settings-section-index" aria-label={R.pageIndex}>
-        {[
-          ["general-appearance", STRINGS.general.appearance],
-          ["general-organization", STRINGS.general.organization],
-          ["general-notifications", R.notifications],
-          ["general-shortcuts", STRINGS.general.shortcuts],
-          ["general-maintenance", STRINGS.general.maintenance],
-          ["general-privacy", R.privacy],
-        ].map(([id, label]) => (
-          <button
-            type="button"
-            key={id}
-            onClick={() => {
-              const target = document.getElementById(id);
-              target?.scrollIntoView({ block: "start" });
-              target?.focus({ preventScroll: true });
+        <nav className="general-section-jump" aria-label={R.pageIndex}>
+          <select
+            aria-label={R.pageIndex}
+            defaultValue=""
+            onChange={({ currentTarget }) => {
+              const target = currentTarget.ownerDocument.getElementById(
+                currentTarget.value,
+              );
+              currentTarget.value = "";
+              if (!target) return;
+              const details = target.closest("details");
+              if (details) details.open = true;
+              target.scrollIntoView({ block: "start" });
+              target.focus({ preventScroll: true });
             }}
           >
-            {label}
-          </button>
-        ))}
-      </nav>
+            <option value="">跳到设置项</option>
+            {[
+              ["general-appearance", STRINGS.general.appearance],
+              ["general-organization", STRINGS.general.organization],
+              ["general-notifications", R.notifications],
+              ["general-shortcuts", STRINGS.general.shortcuts],
+              ["general-maintenance", STRINGS.general.maintenance],
+              ["general-privacy", R.privacy],
+              ["general-sending", P.sending],
+            ].map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </nav>
+      </header>
       <section className="general-section" aria-labelledby="general-appearance">
         <div className="general-section-title">
           <h2 id="general-appearance" tabIndex={-1}>
             {STRINGS.general.appearance}
           </h2>
-          <span>{STRINGS.general.appearanceDesc}</span>
         </div>
-        <div className="general-appearance">
+        <div className="general-appearance" role="group" aria-label="外观主题">
           {(
             [
               {
                 mode: "light",
                 label: STRINGS.general.appearancePaper,
-                Icon: SunIcon,
               },
               {
                 mode: "dark",
                 label: STRINGS.general.appearanceDark,
-                Icon: MoonIcon,
               },
               {
                 mode: "system",
                 label: STRINGS.general.appearanceSystem,
-                Icon: MonitorIcon,
               },
             ] as const
-          ).map(({ mode, label, Icon }) => (
+          ).map(({ mode, label }) => (
             <button
               type="button"
               key={mode}
@@ -185,15 +189,14 @@ export function GeneralSettings({
               }}
             >
               <span
-                className={`general-theme-swatch ${mode}`}
+                className="theme-preview"
+                data-mode={mode}
                 aria-hidden="true"
-              >
-                <i />
-                <b />
-                <em />
-              </span>
+              />
               <span>
-                <Icon size={17} />
+                {mode === "system" && (
+                  <MonitorIcon aria-hidden="true" size={14} />
+                )}
                 {label}
                 {themeMode === mode && (
                   <CheckCircleIcon size={16} weight="fill" />
@@ -287,23 +290,45 @@ export function GeneralSettings({
                   : N.disabled}
           </button>
         </div>
-        <p id="desktop-notification-system" className="auth-note">
-          {notificationPermissionLabel(notifications)} {N.systemHint}
-        </p>
-        {(notifications.enabled || notifications.successEnabled) &&
-          notifications.systemAlert === false && (
-            <p className="auth-note">{N.alertsDisabled}</p>
-          )}
-        <button
-          type="button"
-          className="btn btn-text"
-          disabled={notifications.saving}
-          onClick={() => void notifications.retry()}
-        >
-          {N.retry}
-        </button>
+        <div className="general-setting-row">
+          <div>
+            <strong>{P.sound}</strong>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            role="switch"
+            aria-label={P.sound}
+            aria-checked={notifications.sound}
+            disabled={!notifications.ready || notifications.saving}
+            onClick={() => void notifications.setSound(!notifications.sound)}
+          >
+            {notifications.sound ? N.enabled : N.disabled}
+          </button>
+        </div>
+        {notifications.sound && notifications.systemSound === false && (
+          <p className="auth-note">{N.systemSoundDisabled}</p>
+        )}
+        <div className="notification-system-check">
+          <p id="desktop-notification-system" className="auth-note">
+            {notificationPermissionLabel(notifications)}
+          </p>
+          {(notifications.enabled || notifications.successEnabled) &&
+            notifications.systemAlert === false && (
+              <p className="auth-note">{N.alertsDisabled}</p>
+            )}
+          <button
+            type="button"
+            className="btn btn-text"
+            disabled={notifications.saving}
+            onClick={() => void notifications.retry()}
+          >
+            {N.retry}
+          </button>
+        </div>
         <details className="general-archive-rules">
           <summary>{R.notificationDetails}</summary>
+          <p>{N.systemHint}</p>
           <p className="auth-note">{N.navigationHint}</p>
           {notifications.clickRequiresRunning && (
             <p className="auth-note">{N.runningNavigationHint}</p>
@@ -322,26 +347,6 @@ export function GeneralSettings({
           <p className="ac-error" role="status">
             {notifications.submissionError}
           </p>
-        )}
-        <div className="general-setting-row">
-          <div>
-            <strong>{P.sound}</strong>
-            <p>{N.soundHint}</p>
-          </div>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            role="switch"
-            aria-label={P.sound}
-            aria-checked={notifications.sound}
-            disabled={!notifications.ready || notifications.saving}
-            onClick={() => void notifications.setSound(!notifications.sound)}
-          >
-            {notifications.sound ? N.enabled : N.disabled}
-          </button>
-        </div>
-        {notifications.sound && notifications.systemSound === false && (
-          <p className="auth-note">{N.systemSoundDisabled}</p>
         )}
         <NotificationTestControl
           ready={notifications.ready}
@@ -367,16 +372,6 @@ export function GeneralSettings({
             {P.shortcuts}
           </button>
         </div>
-        <dl className="general-shortcuts">
-          {generalShortcuts.slice(0, 3).map(([label, keys]) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd>
-                <kbd>{keys}</kbd>
-              </dd>
-            </div>
-          ))}
-        </dl>
       </section>
       <section
         className="general-section"
@@ -388,7 +383,6 @@ export function GeneralSettings({
         <div className="general-setting-row">
           <div>
             <strong>Farfold {version || "—"}</strong>
-            <p>{STRINGS.general.updateDesc}</p>
           </div>
           <button
             type="button"
@@ -417,12 +411,15 @@ export function GeneralSettings({
           <button
             type="button"
             className="btn btn-ghost"
+            ref={diagnosticsTrigger}
             onClick={() => setDiagnosticsOpen(true)}
           >
             <DownloadSimpleIcon size={16} />
             {diagnostics.phase === "exporting"
               ? STRINGS.general.exportingDiagnostics
-              : STRINGS.general.exportDiagnostics}
+              : diagnostics.phase === "done"
+                ? DIAGNOSTIC_STRINGS.viewResult
+                : STRINGS.general.exportDiagnostics}
           </button>
         </div>
       </section>
@@ -430,11 +427,10 @@ export function GeneralSettings({
         <h2 id="general-privacy" tabIndex={-1}>
           {R.privacy}
         </h2>
-        <p className="general-caption">{R.privacySummary}</p>
         <div className="general-setting-row">
           <div>
             <strong>{P.privacyTitle}</strong>
-            <p>{P.privacyHint}</p>
+            <p>{R.privacySummary}</p>
           </div>
           <button
             type="button"
@@ -451,7 +447,7 @@ export function GeneralSettings({
       </section>
       <section className="general-section general-advanced">
         <details>
-          <summary>{P.advanced}</summary>
+          <summary id="general-sending">{P.advanced}</summary>
           <div className="general-setting-row">
             <div>
               <strong>{P.sending}</strong>
@@ -499,7 +495,10 @@ export function GeneralSettings({
         />
       )}
       {diagnosticsOpen && (
-        <DiagnosticsDialog onClose={() => setDiagnosticsOpen(false)} />
+        <DiagnosticsDialog
+          onClose={() => setDiagnosticsOpen(false)}
+          returnFocusRef={diagnosticsTrigger}
+        />
       )}
     </div>
   );

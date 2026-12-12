@@ -1,3 +1,4 @@
+import type { ReviewedQueueUpdate } from "./recovered_attachments";
 import {
   applySessionEvent,
   flushSessionMetadata,
@@ -112,7 +113,9 @@ import {
   captureQueueContinuation,
   historyBlocksContinuation,
   ownsQueueContinuation,
+  editableQueuedBlocks,
   pauseQueue,
+  updateReviewedQueueAttachments,
   removeQueued,
   type PromptAdmission,
   type QueueContinuation,
@@ -1074,18 +1077,9 @@ class ThreadsStore {
     shown?: PromptBlock[],
   ): PromptBlock[] {
     const s = this.thread(key);
-    const blocks = s?.queued[index];
-    if (
-      !s ||
-      !blocks ||
-      (shown &&
-        (blocks !== shown ||
-          composerDrafts.read(`queue-edit:${key}`).queueEdit)) ||
-      this.pendingQueueHandoffs.has(blocks) ||
-      (s.submitting && index === 0) ||
-      blocks === s.uncertainPrompt
-    )
-      throw new Error(STRINGS.repair.queuedEditBlocked);
+    const blocks =
+      s && editableQueuedBlocks(s, index, this.pendingQueueHandoffs, shown);
+    if (!s || !blocks) throw new Error(STRINGS.repair.queuedEditBlocked);
     pauseQueue(s, s.uncertainPrompt ? "uncertain" : "stopped");
     this.emit(key);
     return blocks;
@@ -1100,11 +1094,8 @@ class ThreadsStore {
     const index = s?.queued.indexOf(original) ?? -1;
     if (
       !s ||
-      index < 0 ||
       !replacement.length ||
-      this.pendingQueueHandoffs.has(original) ||
-      (s.submitting && index === 0) ||
-      original === s.uncertainPrompt
+      !editableQueuedBlocks(s, index, this.pendingQueueHandoffs)
     )
       throw new Error(STRINGS.repair.queuedEditBlocked);
     s.queued[index] = structuredClone(replacement);
@@ -1112,19 +1103,19 @@ class ThreadsStore {
     this.emit(key);
   }
 
+  applyReviewedQueueAttachments(
+    state: ThreadState,
+    updates: ReviewedQueueUpdate[],
+  ): void {
+    if (this.thread(state.key) !== state)
+      throw new Error(STRINGS.repair.queuedEditBlocked);
+    updateReviewedQueueAttachments(state, updates, this.pendingQueueHandoffs);
+    this.emit(state.key);
+  }
+
   dequeue(key: string, index: number, shown?: PromptBlock[]): void {
     const s = this.thread(key);
-    const blocks = s?.queued[index];
-    if (
-      !s ||
-      !blocks ||
-      (shown &&
-        (blocks !== shown ||
-          composerDrafts.read(`queue-edit:${key}`).queueEdit)) ||
-      this.pendingQueueHandoffs.has(blocks) ||
-      (s.submitting && index === 0) ||
-      blocks === s.uncertainPrompt
-    )
+    if (!s || !editableQueuedBlocks(s, index, this.pendingQueueHandoffs, shown))
       return;
     s.queued.splice(index, 1);
     this.emit();

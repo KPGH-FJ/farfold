@@ -21,12 +21,13 @@ vi.mock("react", async (original) => ({
   },
   useState: (initial: unknown) => {
     const index = h.cursor++;
-    if (!(index in h.slots)) h.slots[index] = initial;
+    const slots = h.slots;
+    if (!(index in slots)) slots[index] = initial;
     return [
-      h.slots[index],
+      slots[index],
       (value: unknown) => {
-        h.slots[index] =
-          typeof value === "function" ? value(h.slots[index]) : value;
+        slots[index] =
+          typeof value === "function" ? value(slots[index]) : value;
       },
     ];
   },
@@ -59,6 +60,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(null),
   Channel: class {},
 }));
+vi.mock("../runtime/dialogs", () => ({ chooseDirectory: vi.fn() }));
 // These pre-existing error/retry scenarios have no associated worktree.
 // Keep the real notice renderer, without starting catalogue IPC from this hook fixture.
 vi.mock("../runtime/worktrees", () => {
@@ -78,6 +80,8 @@ vi.mock("../runtime/worktrees", () => {
   };
 });
 import { ThreadView } from "./ThreadView";
+import { ThreadDirectoryRecovery } from "./ThreadDirectoryRecovery";
+import { Composer } from "./Composer";
 import { ErrorNotice } from "./ErrorNotice";
 import { ArchivedWorkLocationNotice } from "./ArchivedWorkLocationNotice";
 import {
@@ -88,8 +92,28 @@ import {
 import { STRINGS } from "../runtime/strings";
 import { invoke } from "@tauri-apps/api/core";
 import { composerDrafts, draftPersistence } from "../runtime/drafts";
+import { chooseDirectory } from "../runtime/dialogs";
+import { ERROR_STRINGS } from "../runtime/error_strings";
+import { THREAD_VIEW_STRINGS as T } from "../runtime/thread_view_strings";
+import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
+import { browserSurfaceGuard } from "../runtime/browser_surface";
 
 let noticeSlots: typeof h.slots = [];
+let directorySlots: typeof h.slots = [];
+function renderDirectoryRecovery(
+  props: ComponentProps<typeof ThreadDirectoryRecovery>,
+) {
+  const parent = { slots: h.slots, cursor: h.cursor, effects: h.effects };
+  h.slots = directorySlots;
+  h.cursor = 0;
+  h.effects = [];
+  try {
+    return ThreadDirectoryRecovery(props);
+  } finally {
+    directorySlots = h.slots;
+    Object.assign(h, parent);
+  }
+}
 function renderArchivedNotice(
   props: ComponentProps<typeof ArchivedWorkLocationNotice>,
 ) {
@@ -117,7 +141,11 @@ function nodes(tree: ReactNode): Element[] {
           ? renderArchivedNotice(
               child.props as ComponentProps<typeof ArchivedWorkLocationNotice>,
             )
-          : (child.props.children as ReactNode),
+          : child.type === ThreadDirectoryRecovery
+            ? renderDirectoryRecovery(
+                child.props as ComponentProps<typeof ThreadDirectoryRecovery>,
+              )
+            : (child.props.children as ReactNode),
       ),
     );
   });
@@ -128,6 +156,7 @@ function render(
   active: boolean,
   opened: (key: string) => void,
   onRecover?: (key: string) => Promise<void>,
+  onStartInAnotherDirectory?: (cwd: string, isCurrent: () => boolean) => void,
 ) {
   h.cursor = 0;
   return nodes(
@@ -138,6 +167,7 @@ function render(
       onGoSettings() {},
       onOpened: opened,
       onRecover,
+      onStartInAnotherDirectory,
     }),
   );
 }
@@ -162,6 +192,7 @@ async function complete() {
 
 beforeEach(() => {
   noticeSlots = [];
+  directorySlots = [];
   h.cursor = 0;
   h.slots = [];
   h.effects = [];
@@ -169,6 +200,142 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.mocked(invoke).mockReset().mockResolvedValue(null);
+  vi.mocked(chooseDirectory).mockReset();
+});
+
+it("shows one recovery notice and keeps the original conversation while opening a new draft elsewhere", async () => {
+  const thread = state("missing-location", "connection");
+  thread.openError = ERROR_STRINGS.workDirectoryUnavailable;
+  thread.queuePaused = "stopped";
+  const queue = [[{ type: "text" as const, text: "Keep queued" }]];
+  thread.queued = queue;
+  const open = vi.fn();
+  const recheck = vi.fn().mockResolvedValue(undefined);
+  const start = vi.fn();
+  const originalDraft = composerDrafts.read(`session:${thread.key}`);
+  const view = render(thread, true, open, recheck, start);
+  const recovery = view.filter(
+    (node) => node.type === ArchivedWorkLocationNotice,
+  );
+  expect(recovery.map((node) => node.props.message)).toEqual([
+    W.folderUnavailable,
+  ]);
+  expect(
+    view.find((node) => node.type === Composer)?.props
+      .locationOwnsDirectoryError,
+  ).toBe(true);
+  expect(
+    view.some(
+      (node) => node.type === "bdi" && node.props.children === thread.cwd,
+    ),
+  ).toBe(true);
+
+  (
+    view.find((node) => node.props.children === T.recheckOriginalDirectory)
+      ?.props.onClick as () => void
+  )();
+  expect(recheck).toHaveBeenCalledExactlyOnceWith(thread.key);
+  await complete();
+  vi.mocked(chooseDirectory).mockResolvedValue("/another-place");
+  (
+    view.find((node) => node.props.children === T.startInAnotherDirectory)
+      ?.props.onClick as () => void
+  )();
+  await complete();
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    "/another-place",
+    expect.any(Function),
+  );
+  expect(thread.cwd).toBe("/tmp");
+  expect(thread.queued).toBe(queue);
+  expect(thread.queuePaused).toBe("stopped");
+  expect(composerDrafts.read(`session:${thread.key}`)).toBe(originalDraft);
+  expect(open).not.toHaveBeenCalled();
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.some(([command]) => command === "session_prompt"),
+  ).toBe(false);
+});
+
+it("ignores a folder choice returned after leaving the failed conversation", async () => {
+  const thread = state("directory-picker-late", "connection");
+  thread.openError = ERROR_STRINGS.workDirectoryUnavailable;
+  const opened = vi.fn();
+  const start = vi.fn();
+  const selection = pending<string>();
+  vi.mocked(chooseDirectory).mockReturnValue(selection.promise);
+  const view = render(thread, true, opened, undefined, start);
+  (
+    view.find((node) => node.props.children === T.startInAnotherDirectory)
+      ?.props.onClick as () => void
+  )();
+  expect(chooseDirectory).toHaveBeenCalledOnce();
+  render(thread, false, opened, undefined, start);
+  selection.resolve("/late");
+  await complete();
+  expect(start).not.toHaveBeenCalled();
+});
+
+it("keeps a newer navigation while the native browser is still hiding", async () => {
+  const thread = state("directory-picker-native-hide", "connection");
+  thread.openError = ERROR_STRINGS.workDirectoryUnavailable;
+  const selection = pending<string>();
+  const hide = pending<void>();
+  const navigation = vi.fn();
+  const delayedSelection = vi.fn();
+  const start = vi.fn(() => browserSurfaceGuard.runLatest(delayedSelection));
+  vi.mocked(chooseDirectory).mockReturnValue(selection.promise);
+  const native = browserSurfaceGuard.register(
+    async () => {},
+    () => hide.promise,
+  );
+  try {
+    const view = render(thread, true, vi.fn(), undefined, start);
+    (
+      view.find((node) => node.props.children === T.startInAnotherDirectory)
+        ?.props.onClick as () => void
+    )();
+    expect(chooseDirectory).toHaveBeenCalledOnce();
+    browserSurfaceGuard.runLatest(navigation);
+    expect(browserSurfaceGuard.hasPendingNavigation).toBe(true);
+    selection.resolve("/late");
+    await complete();
+    expect(start).not.toHaveBeenCalled();
+    hide.resolve();
+    await vi.waitFor(() => expect(navigation).toHaveBeenCalledOnce());
+    expect(delayedSelection).not.toHaveBeenCalled();
+  } finally {
+    hide.resolve();
+    native.release();
+    await vi.waitFor(() =>
+      expect(browserSurfaceGuard.hasPendingNavigation).toBe(false),
+    );
+  }
+});
+
+it("keeps only the latest explicit directory choice current while preparing the new draft", async () => {
+  const thread = state("directory-picker-replaced", "connection");
+  thread.openError = ERROR_STRINGS.workDirectoryUnavailable;
+  const start = vi.fn<(cwd: string, isCurrent: () => boolean) => void>();
+  const choose = (path: string) => {
+    vi.mocked(chooseDirectory).mockResolvedValueOnce(path);
+    const view = render(thread, true, vi.fn(), undefined, start);
+    (
+      view.find((node) => node.props.children === T.startInAnotherDirectory)
+        ?.props.onClick as () => void
+    )();
+    return complete();
+  };
+  await choose("/first");
+  const [first, firstCurrent] = start.mock.calls[0];
+  expect(first).toBe("/first");
+  expect(firstCurrent()).toBe(true);
+  await choose("/second");
+  const [second, secondCurrent] = start.mock.calls[1];
+  expect(second).toBe("/second");
+  expect(secondCurrent()).toBe(true);
+  expect(firstCurrent()).toBe(false);
 });
 
 it("retries a created but unsent draft's exact native target without a second action or automatic prompt", async () => {

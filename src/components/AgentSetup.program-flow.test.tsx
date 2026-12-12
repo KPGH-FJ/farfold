@@ -122,7 +122,7 @@ vi.mock("../runtime/preparation", () => ({
   getAgentPreparation: async () => ({ actions: [] }),
 }));
 vi.mock("./ProgramManager", () => ({
-  useProgramInventory: () => ({}),
+  useProgramInventory: () => ({ items: [] }),
   ProgramManager: () => null,
 }));
 vi.mock("./ManualAuthSection", () => ({ ManualAuthSection: () => null }));

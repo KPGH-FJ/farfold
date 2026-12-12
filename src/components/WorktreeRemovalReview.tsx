@@ -1,3 +1,4 @@
+import { useWorktreeReviewFocus } from "./useWorktreeReviewFocus";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { worktrees } from "../runtime/worktrees";
 import type {
@@ -21,6 +22,7 @@ export function WorktreeRemovalReview({
   current: () => boolean;
   onClose: () => void;
 }) {
+  const reviewPanel = useWorktreeReviewFocus();
   const state = useSyncExternalStore(
     worktrees.subscribe,
     worktrees.snapshot,
@@ -171,10 +173,11 @@ export function WorktreeRemovalReview({
       : undefined;
   return (
     <section
+      ref={reviewPanel}
       className="worktree-operation worktree-removal"
       aria-label={M.title}
     >
-      <h3>{M.title}</h3>
+      <h3 tabIndex={-1}>{M.title}</h3>
       {error && <p role="alert">{error}</p>}
       {!submitted ? (
         <>

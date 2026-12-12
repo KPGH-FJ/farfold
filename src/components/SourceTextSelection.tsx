@@ -1,4 +1,12 @@
-import { useLayoutEffect, useRef, useState, type Ref } from "react";
+import { highlightReader } from "./reader_highlights";
+import { SourceLineGutter } from "./SourceLineGutter";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Ref,
+  type CSSProperties,
+} from "react";
 import {
   textFeedbackLineOffsets,
   textFeedbackRange,
@@ -43,6 +51,15 @@ export function SourceTextSelection(props: SourceTextSelectionProps) {
   const [first, setFirst] = useState(String(props.source.startLine));
   const [last, setLast] = useState(String(props.source.startLine));
 
+  useLayoutEffect(() => {
+    const node = pre.current;
+    if (node && props.enabled)
+      return highlightReader(
+        node,
+        props.source.file.name.split(".").at(-1) ?? "",
+        props.source.text,
+      );
+  }, [props.source, props.enabled]);
   const publish = (next: Candidate | null, render = true) => {
     const previous = candidate.current;
     candidate.current = next;
@@ -170,9 +187,9 @@ export function SourceTextSelection(props: SourceTextSelectionProps) {
       }}
     >
       <div className="source-text-selection-controls">
-        <p>{S.hint}</p>
         <details>
           <summary>{S.keyboard}</summary>
+          <p>{S.hint}</p>
           <p>
             {props.source.text
               ? S.range(props.source.startLine, props.source.endLine)
@@ -257,6 +274,7 @@ export function SourceTextSelection(props: SourceTextSelectionProps) {
           ref={action}
           type="button"
           className="btn btn-text"
+          hidden={!available}
           disabled={!available}
           onPointerDown={(event) => {
             if (available) event.preventDefault();
@@ -279,21 +297,32 @@ export function SourceTextSelection(props: SourceTextSelectionProps) {
           {S.confirm}
         </button>
       </div>
-      <pre
-        ref={(node) => {
-          pre.current = node;
-          const ref = current.current.contentRef;
-          if (typeof ref === "function") ref(node);
-          else if (ref) ref.current = node;
-        }}
-        className={props.className ?? "a-term"}
-        aria-label={S.source}
-        tabIndex={0}
-        onPointerUp={capture}
-        onKeyUp={capture}
+      <div
+        className="reader-numbered-source"
+        style={
+          {
+            "--gutter-width": `max(30px, ${String(props.source.endLine).length + 1}ch)`,
+            paddingInlineStart: "calc(var(--gutter-width) + 5px)",
+          } as CSSProperties
+        }
       >
-        {props.source.text}
-      </pre>
+        <pre
+          ref={(node) => {
+            pre.current = node;
+            const ref = current.current.contentRef;
+            if (typeof ref === "function") ref(node);
+            else if (ref) ref.current = node;
+          }}
+          className={props.className ?? "a-term"}
+          aria-label={S.source}
+          tabIndex={0}
+          onPointerUp={capture}
+          onKeyUp={capture}
+        >
+          {props.source.text}
+        </pre>
+        <SourceLineGutter source={props.source} textRef={pre} />
+      </div>
     </div>
   );
 }

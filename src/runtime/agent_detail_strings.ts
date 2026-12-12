@@ -23,5 +23,8 @@ export const AGENT_DETAIL_STRINGS = {
     "以上是此 Agent 声明或已验证的能力；未列出的能力不代表不支持，以实际使用为准。",
   scope: "接入范围",
   close: "关闭",
+  previousDirectoryUnavailable: "上次准备时的文件夹不可用",
+  chooseDirectoryInConversation: "在新对话中选择可用的工作文件夹。",
+  checkDirectoryBeforeSetup: "检查该文件夹后，再继续接入。",
   noApi: "当前请沿用 Agent 已有设置，暂不能在这里选择 API 服务。",
 } as const;

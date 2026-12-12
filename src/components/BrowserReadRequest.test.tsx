@@ -163,3 +163,20 @@ it("keeps screenshot consent distinct from text reading", () => {
   expect(sharing.respond).toHaveBeenCalledWith("request-a", true);
   expect(sharing.allow).not.toHaveBeenCalled();
 });
+
+it("uses just the page's retry for a status failure while keeping pending consent in the conversation", () => {
+  const error = "未能确认本次操作，请重新检查读取请求。";
+  expect(
+    renderToStaticMarkup(
+      <BrowserReadRequest
+        sharing={model({ pendingRequest: null, error })}
+        errorShownInPage
+      />,
+    ),
+  ).toBe("");
+  const html = renderToStaticMarkup(
+    <BrowserReadRequest sharing={model({ error })} errorShownInPage />,
+  );
+  expect(html).toContain("重新检查");
+  expect(html).toContain("允许读取并继续");
+});

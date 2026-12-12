@@ -78,6 +78,7 @@ const row = (
 const renderLibrary = (
   filter: LibraryFilter = { kind: "all" },
   cards: AgentCardModel[] = [agent],
+  collapsedNavigation = false,
 ) =>
   renderToStaticMarkup(
     <ConversationLibrary
@@ -88,6 +89,7 @@ const renderLibrary = (
       onImport={vi.fn()}
       onNew={vi.fn()}
       defaultCwd="/ordinary"
+      header={collapsedNavigation ? <button>展开导航</button> : undefined}
     />,
   );
 const renderSidebar = () =>
@@ -390,10 +392,11 @@ it("shows view-only only when readable content and a real continuation block are
   expect(html).not.toContain(">已完成</span>");
 });
 
-it("starts in browsing mode with Agent artwork and explicit organize and new-conversation entries", () => {
+it("starts in browsing mode and offers a local new-conversation entry when the navigation is collapsed", () => {
   const html = renderLibrary();
   expect(html).toContain(`>${LIBRARY.organize}</button>`);
-  expect(html).toContain(LIBRARY.newChat);
+  expect(html).not.toContain(LIBRARY.newChat);
+  expect(renderLibrary(undefined, [agent], true)).toContain(LIBRARY.newChat);
   expect(html).toContain(LIBRARY.import);
   expect(html).toContain(`src="${agentBrand(agent)!.logo}"`);
   expect(html).not.toContain('type="checkbox"');
@@ -554,7 +557,7 @@ it("keeps the sidebar signature and hides empty live-activity shortcuts", () => 
     />,
   );
   expect(html).toContain('class="product-new" aria-current="page"');
-  expect(html).toContain(LIBRARY.tagline);
+  expect(html).not.toContain(LIBRARY.tagline);
   expect(html).not.toContain('class="activity-links"');
 });
 

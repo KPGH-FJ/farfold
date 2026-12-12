@@ -1,13 +1,8 @@
 import { useBrowserSurfaceBarrier } from "../runtime/browser_surface";
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useWorkspacePopupPosition } from "./useWorkspacePopupPosition";
+import { LIBRARY } from "../runtime/library_strings";
 
 const focusable =
   "button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href], [tabindex]";
@@ -44,53 +39,32 @@ export function WorkspaceActionMenu({
   activeAnchor.current = anchor;
   // A native modal makes body-level siblings inert, including other portals.
   const dialog = anchor?.closest<HTMLDialogElement>("dialog[open]");
-  const [position, setPosition] = useState<CSSProperties>({ top: 0, left: 0 });
+  const position = useWorkspacePopupPosition({
+    anchor,
+    panelRef: panel,
+    open: browserReady && visible(anchor),
+    align: "end",
+  });
+  const compact = position.width !== undefined;
   useLayoutEffect(() => {
     if (!browserReady) return;
     if (!visible(anchor)) {
       close.current();
       return;
     }
-    if (!panel.current) return;
     const element = panel.current;
-    const positionPanel = () => {
-      const rect = anchor.getBoundingClientRect();
-      const bounds = element.getBoundingClientRect();
-      const modal = dialog?.getBoundingClientRect();
-      const left = Math.max(0, modal?.left ?? 0) + 12;
-      const right =
-        Math.min(window.innerWidth, modal?.right ?? window.innerWidth) - 12;
-      const top = Math.max(0, modal?.top ?? 0) + 12;
-      const bottom =
-        Math.min(window.innerHeight, modal?.bottom ?? window.innerHeight) - 12;
-      const maxWidth = Math.max(0, right - left);
-      const maxHeight = Math.max(0, bottom - top);
-      const width = modal ? Math.min(bounds.width, maxWidth) : bounds.width;
-      const height = modal ? Math.min(bounds.height, maxHeight) : bounds.height;
-      setPosition({
-        left: Math.max(left, Math.min(rect.right - width, right - width)),
-        top: Math.max(
-          top,
-          Math.min(
-            bottom - height,
-            rect.bottom + 8 + height > bottom
-              ? rect.top - height - 8
-              : rect.bottom + 8,
-          ),
-        ),
-        ...(modal ? { maxWidth, maxHeight } : {}),
-      });
-    };
-    positionPanel();
-    (controls(element)[0] ?? element).focus({ preventScroll: Boolean(dialog) });
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(positionPanel);
-    observer?.observe(element);
-    if (dialog) observer?.observe(dialog);
-    return () => observer?.disconnect();
-  }, [anchor, browserReady, dialog]);
+    if (
+      element &&
+      position.visibility === "visible" &&
+      (document.activeElement === anchor ||
+        document.activeElement === document.body ||
+        element.contains(document.activeElement))
+    )
+      (
+        controls(element).find((control) => !control.dataset?.menuClose) ??
+        element
+      ).focus({ preventScroll: true });
+  }, [anchor, browserReady, position.visibility]);
   useEffect(() => {
     if (!browserReady) return;
     const current = panel.current;
@@ -132,12 +106,10 @@ export function WorkspaceActionMenu({
     };
     window.addEventListener("mousedown", outside);
     window.addEventListener("keydown", key, true);
-    window.addEventListener("resize", dismiss);
     window.addEventListener("scroll", scroll, true);
     return () => {
       window.removeEventListener("mousedown", outside);
       window.removeEventListener("keydown", key, true);
-      window.removeEventListener("resize", dismiss);
       window.removeEventListener("scroll", scroll, true);
       if (
         activeAnchor.current === anchor &&
@@ -145,7 +117,7 @@ export function WorkspaceActionMenu({
         (current?.contains(document.activeElement) ||
           document.activeElement === document.body)
       )
-        anchor.focus();
+        anchor.focus({ preventScroll: true });
     };
   }, [anchor, browserReady]);
   if (!browserReady) return null;
@@ -156,8 +128,23 @@ export function WorkspaceActionMenu({
       tabIndex={-1}
       aria-label={title}
       className="workspace-action-menu"
+      data-presentation={compact ? "sheet" : undefined}
       style={position}
     >
+      {compact && (
+        <div className="workspace-action-caption">
+          <strong>{title}</strong>
+          <button
+            type="button"
+            className="icon-button"
+            data-menu-close="true"
+            aria-label={LIBRARY.close}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
+      )}
       {children}
     </div>,
     dialog ?? document.body,

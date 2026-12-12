@@ -75,6 +75,24 @@ const restart: ManagedUpdateSnapshot = {
   candidate,
   restartPending: true,
 };
+
+it("presents an initial check in progress while waiting for its snapshot", () => {
+  const html = renderToStaticMarkup(
+    <UpdateDialogContent
+      snapshot={null}
+      pending
+      error={null}
+      onClose={() => {}}
+      onCheck={() => {}}
+      onInstall={() => {}}
+      onRefresh={() => {}}
+    />,
+  );
+  expect(html).toContain(STRINGS.update.checking);
+  expect(html).not.toContain(STRINGS.update.notChecked);
+  expect(html).not.toContain(STRINGS.update.installAndRestart);
+});
+
 function ports() {
   const calls: string[] = [];
   return {

@@ -61,6 +61,7 @@ export function HistorySearchPanel({
   agentOwners,
   rows,
   query,
+  initialAgentId = "",
   scopeKey = "",
   onOpen,
   controller = historySearch,
@@ -70,13 +71,25 @@ export function HistorySearchPanel({
   agentOwners?: ReadonlyMap<string, object>;
   rows: SidebarRow[];
   query: string;
+  initialAgentId?: string;
   scopeKey?: string;
-  onOpen(row: SidebarRow): void;
+  onOpen(row: SidebarRow, opener?: HTMLElement): void;
   controller?: HistorySearchController;
 }) {
   const snapshot = useThreadsSnapshot();
-  const [agentId, setAgentId] = useState("");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [agentId, setAgentId] = useState(initialAgentId);
+  const [selections, setSelections] = useState<Record<string, Set<string>>>({});
+  const selected = selections[agentId] ?? new Set<string>();
+  const setSelected = (
+    update: Set<string> | ((old: Set<string>) => Set<string>),
+  ) =>
+    setSelections((old) => ({
+      ...old,
+      [agentId]:
+        typeof update === "function"
+          ? update(old[agentId] ?? new Set())
+          : update,
+    }));
   const [preview, setPreview] = useState<HistorySearchDisplayHit | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sourceOwner, setSourceOwner] = useState<object>(() => ({}));
@@ -261,6 +274,9 @@ export function HistorySearchPanel({
     const indexed = snapshot.index.find((r) => r.id === row.key);
     return Boolean(indexed?.nativeSessionId && !snapshot.threads.has(row.key));
   };
+  const loadedCount = candidateRows.filter((row) =>
+    snapshot.threads.has(row.key),
+  ).length;
   const select = (id: string, checked: boolean) => {
     controller.retire(owner);
     setSelected((old) => {
@@ -273,7 +289,6 @@ export function HistorySearchPanel({
   const chooseAgent = (id: string) => {
     controller.retire(owner);
     setAgentId(id);
-    setSelected(new Set());
     setPreview(null);
   };
   const clearInvalidSelection = (event: {
@@ -390,8 +405,11 @@ export function HistorySearchPanel({
             {S.track(names.get(id) ?? id)}
           </button>
         ))}
-      <p>{S.officialStartup}</p>
-      <p>{S.limit}</p>
+      <details className="history-search-coverage">
+        <summary>{S.details}</summary>
+        <p>{S.boundary}</p>
+        <p>{S.limit}</p>
+      </details>
       <label className="history-search-agent">
         {S.chooseAgent}
         <select value={agentId} onChange={(e) => chooseAgent(e.target.value)}>
@@ -430,7 +448,7 @@ export function HistorySearchPanel({
                   <small>
                     {!canRead(row)
                       ? snapshot.threads.has(row.key)
-                        ? S.errors.alreadyOpen
+                        ? S.loaded
                         : S.errors.noNativeHistory
                       : row.cwd}
                   </small>
@@ -438,6 +456,7 @@ export function HistorySearchPanel({
               </label>
             ))}
           </div>
+          {loadedCount > 0 && <p>{S.alreadyLoaded(loadedCount)}</p>}
         </fieldset>
       )}
       {!flight && view.selection?.source === "officialSdk" && (
@@ -451,7 +470,7 @@ export function HistorySearchPanel({
       {!flight && (
         <div className="history-search-actions">
           <button
-            className="btn btn-ghost"
+            className="btn btn-primary"
             type="button"
             disabled={
               !active ||
@@ -492,39 +511,42 @@ export function HistorySearchPanel({
           >
             {S.readSelected}
           </button>
-          <button
-            className="btn btn-ghost"
-            type="button"
-            disabled={!active || !agentId || !selected.size || view.preparing}
-            onClick={() => {
-              if (
-                !mounted.current ||
-                activeOwner.current !== owner ||
-                !live.current.active
-              )
-                return;
-              if (!owner.current()) {
-                setError(S.stale);
-                return;
+          <details>
+            <summary>{S.savedRecords}</summary>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              disabled={!active || !agentId || !selected.size || view.preparing}
+              onClick={() => {
+                if (
+                  !mounted.current ||
+                  activeOwner.current !== owner ||
+                  !live.current.active
+                )
+                  return;
+                if (!owner.current()) {
+                  setError(S.stale);
+                  return;
+                }
+                setError(null);
+                void controller.prepare(owner, chosenIds);
+              }}
+            >
+              {view.preparing ? S.preparing : S.prepare}
+            </button>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              disabled={
+                !active ||
+                view.selection?.availability !== "available" ||
+                !validHistoryQuery(query)
               }
-              setError(null);
-              void controller.prepare(owner, chosenIds);
-            }}
-          >
-            {view.preparing ? S.preparing : S.prepare}
-          </button>
-          <button
-            className="btn btn-primary"
-            type="button"
-            disabled={
-              !active ||
-              view.selection?.availability !== "available" ||
-              !validHistoryQuery(query)
-            }
-            onClick={() => controller.start(owner, query)}
-          >
-            {S.start}
-          </button>
+              onClick={() => controller.start(owner, query)}
+            >
+              {S.start}
+            </button>
+          </details>
           {!selectionAvailable && (
             <button
               className="btn btn-ghost"
@@ -536,6 +558,7 @@ export function HistorySearchPanel({
             </button>
           )}
           {query && !validHistoryQuery(query) && <p>{S.queryInvalid}</p>}
+          <small>{S.officialStartup}</small>
         </div>
       )}
       {flight?.source === "officialSdk" && !visibleOperation && (

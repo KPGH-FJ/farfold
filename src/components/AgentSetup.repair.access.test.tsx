@@ -87,6 +87,7 @@ it("shares reviewed startup input between first install and program updates with
     installationInput,
     preparationOwner,
   );
+  props.card = { ...props.card, status: "installed" };
   nodes = render();
   const manager = nodes.find((node) => node.type === ProgramManager)!;
   await (manager.props.onInstall as () => Promise<unknown>)();

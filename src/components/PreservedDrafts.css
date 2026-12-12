@@ -1,0 +1,109 @@
+.draft-history {
+  min-width: 0;
+  margin-block: 0 8px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.draft-history > details > summary,
+.draft-history .file-feedback-drafts > summary {
+  width: fit-content;
+  max-width: 100%;
+  padding-block: 5px;
+  cursor: pointer;
+  color: var(--ink-2);
+  font-weight: 500;
+  line-height: 1.5;
+}
+.draft-history summary:hover {
+  color: var(--ink);
+}
+.draft-history > .draft-history-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  list-style: none;
+}
+.draft-history-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.draft-history-disclosure > summary > svg {
+  flex: none;
+}
+.draft-history-disclosure[open] > summary > svg {
+  transform: rotate(90deg);
+}
+.draft-history-disclosure > summary:hover {
+  background: var(--row-hover);
+}
+.draft-history-content {
+  max-height: min(40dvh, 340px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 6px 4px;
+}
+.draft-history .file-feedback-drafts {
+  width: auto;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+.draft-history > .file-feedback-drafts[open] {
+  max-height: min(40dvh, 340px);
+  overflow-y: auto;
+}
+.draft-history-content ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.draft-history-content li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.draft-history-content li > div {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.draft-history-content li > button {
+  flex: none;
+}
+.draft-history-content li strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 550;
+}
+.draft-history-content li small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+}
+.draft-history-note {
+  margin-block: 5px 8px;
+}
+.draft-history-content input[type="search"] {
+  width: 100%;
+  margin-block-end: 4px;
+}
+.draft-history-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.draft-history-result > button {
+  color: var(--accent);
+}
+.draft-history-content [role="alert"] {
+  margin-top: 4px;
+  color: var(--red);
+}

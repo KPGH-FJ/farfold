@@ -957,6 +957,7 @@ it("offers PDF feedback only from a rendered current page and preserves its chos
   reportPage(visual, { kind: "pdf", page: 1, pageCount: 3 });
   editFeedback("Keep this opinion");
   click("针对当前第 1 页");
+  click("将当前意见移到此处");
   let draft = Object.values(fileFeedbackDrafts.entries(props.threadKey))[0];
   expect(draft).toMatchObject({
     anchor: { kind: "pdf-page", page: 1, pageCount: 3 },
@@ -1018,6 +1019,7 @@ it("rejects a stale page-target button after navigation and preserves its existi
   expect(saved.text).toBe("keep opinion");
   expect(saved.anchor).toBeUndefined();
   click("针对当前第 2 页");
+  click("将当前意见移到此处");
   expect(
     Object.values(fileFeedbackDrafts.entries(props.threadKey))[0].anchor,
   ).toEqual({ kind: "pdf-page", page: 2, pageCount: 3 });

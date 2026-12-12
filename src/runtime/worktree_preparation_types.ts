@@ -66,21 +66,25 @@ function natural(value: unknown): number {
     throw new Error("Invalid preparation count");
   return value;
 }
-export function validPreparationSubdirectory(value: string): boolean {
-  if (value === "") return true;
+export function preparationSubdirectoryIssue(value: string) {
+  if (!value) return null;
+  if (new TextEncoder().encode(value).length > 1024) return "length";
   const parts = value.split("/");
-  return (
-    new TextEncoder().encode(value).length <= 1024 &&
-    parts.length <= 8 &&
-    parts.every(
-      (part) =>
-        part.length > 0 &&
-        part !== "." &&
-        part !== ".." &&
-        part.toLowerCase() !== ".git" &&
-        !/[\\\p{Cc}]/u.test(part),
+  if (parts.length > 8) return "depth";
+  if (value.startsWith("/")) return "absolute";
+  if (
+    parts.some(
+      (part) => part === "." || part === ".." || part.toLowerCase() === ".git",
     )
-  );
+  )
+    return "reserved";
+  if (parts.some((part) => !part.length || /[\\\p{Cc}]/u.test(part)))
+    return "segment";
+  return null;
+}
+
+export function validPreparationSubdirectory(value: string): boolean {
+  return preparationSubdirectoryIssue(value) === null;
 }
 export function preparationProjectPath(root: string, relative: string): string {
   return relative ? `${root === "/" ? "" : root}/${relative}` : root;

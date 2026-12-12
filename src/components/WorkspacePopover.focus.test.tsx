@@ -284,7 +284,7 @@ it("hands permission selection back to its trigger before the confirmation dialo
   menu.unmount();
 });
 
-it.each(["mousedown", "resize", "focusin"])(
+it.each(["mousedown", "focusin"])(
   "does not take focus from the current target on %s dismissal",
   (kind) => {
     const menu = popup({ title: "Options", label: "Options", children: null });
@@ -351,7 +351,7 @@ it("places a short panel directly above a low trigger using its actual height", 
     { title: "Options", label: "Options", children: null },
     { trigger: { top: 700, bottom: 734 }, panel: { height: 112 } },
   );
-  expect(position(menu)).toEqual({ top: 580, left: 100, maxHeight: 360 });
+  expect(position(menu)).toMatchObject({ top: 580, left: 100, maxHeight: 390 });
   menu.unmount();
 });
 
@@ -360,7 +360,7 @@ it("places a short panel below its trigger when it fits, including in the lower 
     { title: "Options", label: "Options", children: null },
     { trigger: { top: 460, bottom: 494 } },
   );
-  expect(position(menu)).toEqual({ top: 502, left: 100, maxHeight: 286 });
+  expect(position(menu)).toMatchObject({ top: 502, left: 100, maxHeight: 286 });
   menu.unmount();
 });
 
@@ -370,7 +370,7 @@ it("keeps tall content within a short viewport and clamps the right edge", () =>
     { title: "Options", label: "Options", children: null },
     { trigger: { top: 170, bottom: 204, left: 960 }, panel: { height: 600 } },
   );
-  expect(position(menu)).toEqual({ top: 12, left: 644, maxHeight: 150 });
+  expect(position(menu)).toMatchObject({ top: 12, left: 644, maxHeight: 150 });
   menu.unmount();
 });
 
@@ -421,4 +421,61 @@ it("keeps registered child menu events inside the parent until that child unregi
     false,
   );
   view.unmount();
+});
+
+it("repositions on resize without resetting focus, then keeps a narrow sheet above the bottom edge", () => {
+  const menu = popup({ title: "Options", label: "Options", children: null });
+  window.innerWidth = 430;
+  window.innerHeight = 700;
+  listeners.get("resize")!({});
+  expect(position(menu)).toMatchObject({ top: 568, left: 12, width: 406 });
+  expect(hostDocument.activeElement).toBe(menu.option);
+  menu.unmount();
+});
+
+it("ignores an asynchronous result from an earlier opening of the same panel", () => {
+  let finish = () => {};
+  const menu = popup({
+    title: "Options",
+    label: "Options",
+    children: (close) => {
+      finish = close;
+      return null;
+    },
+  });
+  const stale = finish;
+  click(menu.render().find((e) => e.props["aria-label"] === "Options")!);
+  click(menu.render().find((e) => e.props["aria-label"] === "Options")!);
+  menu.render();
+  stale();
+  expect(menu.render().some((e) => e.props.role === "dialog")).toBe(true);
+  menu.unmount();
+});
+
+it("keeps initial focus on a zoomed popup when its first option is clipped", () => {
+  const menu = popup({ title: "Options", label: "Options", children: null });
+  Object.assign(menu.panel, {
+    offsetHeight: 200,
+    offsetWidth: 300,
+    clientHeight: 198,
+    clientWidth: 298,
+    clientTop: 1,
+    clientLeft: 1,
+    rect: { top: 100, left: 100, width: 225, height: 150 },
+  });
+  Object.assign(menu.option, {
+    rect: {
+      top: 260,
+      bottom: 275,
+      left: 110,
+      right: 190,
+      width: 80,
+      height: 15,
+    },
+  });
+  hostDocument.activeElement = body;
+  const [placeFocus] = vi.mocked(requestAnimationFrame).mock.calls.at(-1)!;
+  placeFocus(0);
+  expect(hostDocument.activeElement).toBe(menu.panel);
+  menu.unmount();
 });

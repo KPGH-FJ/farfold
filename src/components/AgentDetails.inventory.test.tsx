@@ -40,9 +40,9 @@ it("places the shared inventory in Agent details and does not expose a query wit
     />,
   );
   expect(html).toContain(S.heading);
-  expect(html).toContain(S.errors.entryUnverified);
-  expect(html).toContain(S.unavailableLists);
-  expect(html).toContain(S.limits);
+  expect(html).toContain("核实程序后可查看清单");
+  expect(html).not.toContain(S.unavailableLists);
+  expect(html).not.toContain(S.limits);
   expect(html).not.toContain(S.query);
   expect(html).not.toContain(S.chooseDirectory);
 });

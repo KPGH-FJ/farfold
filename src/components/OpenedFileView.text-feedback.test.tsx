@@ -243,11 +243,13 @@ it("only an explicit current selection confirmation retargets existing text", as
     text.lastIndexOf("repeat"),
     text.lastIndexOf("repeat") + 6,
   );
+  click("将当前意见移到此处");
   expect(saved()).toMatchObject({ text: "保留意见", anchor });
   expect(render().html).toContain(S.textTarget(2, 2));
   announce(p, false);
   expect(saved().anchor).toEqual(anchor);
   click(V.wholeFile);
+  click("将当前意见移到此处");
   expect(saved().text).toBe("保留意见");
   expect(saved().anchor).toBeUndefined();
 });
@@ -394,4 +396,97 @@ it("does not offer coordinate selection for an inconsistent small-text receipt",
   click(S.markdownSource);
   expect(selection()).toBeUndefined();
   expect(render().html).toContain("wrong byte count");
+});
+
+it("keeps two locations separate and returns only to the original, still-owned input", async () => {
+  let current = true;
+  const review = vi.fn();
+  const draftKey = `session:${props.threadKey}`;
+  props.onReviewDraft = review;
+  props.feedbackDestination = {
+    threadKey: props.threadKey,
+    draftKey,
+    isCurrent: () => current,
+  };
+  composerDrafts.update(draftKey, (old) => ({ ...old, text: "原来的输入" }));
+  const first = await sourceReady();
+  announce(first);
+  const origin = confirm(first);
+  const edit = (text: string) =>
+    (
+      render().nodes.find((n) => n.type === "textarea")!.props.onChange as (
+        e: unknown,
+      ) => void
+    )({ target: { value: text } });
+  const submitButton = () =>
+    render().nodes.find((n) => n.type === "form")!.props.onSubmit as (
+      e: unknown,
+    ) => void;
+  edit("第一处意见");
+  const second = selection()!;
+  announce(second);
+  const start = text.lastIndexOf("repeat");
+  const next = confirm(second, start, start + 6);
+  expect(saved()).toMatchObject({ text: "第一处意见", anchor: origin });
+  expect(render().html).toContain("继续写当前意见");
+  click("继续写当前意见");
+  expect(saved().anchor).toEqual(origin);
+  expect(composerDrafts.read(draftKey).text).toBe("原来的输入");
+  const again = selection()!;
+  announce(again);
+  confirm(again, start, start + 6);
+  const firstSubmit = submitButton();
+  current = false;
+  firstSubmit({ preventDefault() {} });
+  expect(saved()).toMatchObject({ text: "第一处意见", anchor: origin });
+  expect(composerDrafts.read(draftKey).text).toBe("原来的输入");
+  expect(render().html).not.toContain("回到对话输入框");
+  current = true;
+  submitButton()({ preventDefault() {} });
+  expect(saved()).toMatchObject({ text: "", anchor: next });
+  expect(composerDrafts.read(draftKey).text).toMatch(
+    /原来的输入[\s\S]*第一处意见/,
+  );
+  const back = render().nodes.find(
+    (n) => n.type === "button" && n.props.children === "回到对话输入框",
+  )!;
+  expect(back.props.disabled).toBe(false);
+  expect(review).not.toHaveBeenCalled();
+  (back.props.onClick as () => void)();
+  expect(review).toHaveBeenCalledOnce();
+  current = false;
+  (back.props.onClick as () => void)();
+  expect(review).toHaveBeenCalledOnce();
+  current = true;
+  edit("第二处意见");
+  firstSubmit({ preventDefault() {} });
+  expect(saved()).toMatchObject({ text: "第二处意见", anchor: next });
+  submitButton()({ preventDefault() {} });
+  const final = composerDrafts.read(draftKey).text;
+  expect(final.match(/第一处意见/g)).toHaveLength(1);
+  expect(final.match(/第二处意见/g)).toHaveLength(1);
+  expect(final.indexOf("第一处意见")).toBeLessThan(final.indexOf("第二处意见"));
+});
+
+it("drops a pending location when another file is selected, even if a stale move is invoked", async () => {
+  const first = await sourceReady();
+  announce(first);
+  confirm(first);
+  (
+    render().nodes.find((n) => n.type === "textarea")!.props.onChange as (
+      e: unknown,
+    ) => void
+  )({ target: { value: "原位置" } });
+  const second = selection()!;
+  announce(second);
+  const start = text.lastIndexOf("repeat");
+  confirm(second, start, start + 6);
+  const savedBefore = saved(),
+    move = render().nodes.find(
+      (n) => n.type === "button" && n.props.children === "将当前意见移到此处",
+    )!;
+  render({ ...props, selectionKey: "other" });
+  (move.props.onClick as () => void)();
+  expect(saved()).toBe(savedBefore);
+  expect(render().html).not.toContain("继续写当前意见");
 });

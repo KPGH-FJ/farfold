@@ -21,6 +21,7 @@ import { WorkspaceDialog } from "./WorkspaceDialog";
 import { SessionToolManagement } from "./SessionToolManagement";
 import { SessionToolRecovery } from "./SessionToolRecovery";
 import "./SessionToolsDialog.css";
+import { useReportFilter } from "./useReportFilter";
 
 const CONFIGURATION_SCOPE = ":configuration";
 
@@ -85,50 +86,82 @@ export function SessionToolConfigurationView({
 /** A returned catalogue is a report, never a connection or invocation receipt. */
 export function SessionToolsReportView({
   report,
+  scope,
+  filterValue,
+  previous = false,
 }: {
   report: SessionToolsReport;
+  scope?: string;
+  filterValue?: { text: string; setText: (text: string) => void };
+  previous?: boolean;
 }) {
+  const filter = useReportFilter(
+    report,
+    report.items,
+    "筛选报告中的工具",
+    filterValue,
+  );
   return (
-    <section className="session-tools-report" aria-label={S.title}>
-      <p>
-        {S.count} {report.reportedItemCount} {S.countUnit}
-      </p>
-      <p className="session-tools-note">
-        {S.received}：
-        <time>{new Date(report.observedAtMs).toLocaleString()}</time>
-      </p>
+    <section className="session-tools-report" aria-label={scope ?? S.title}>
+      {scope && <h3>{scope}</h3>}
+      <header className="session-tools-report-summary">
+        <strong>
+          {previous ? `${S.previousReport} ·` : S.count}{" "}
+          {report.reportedItemCount} {S.countUnit}
+        </strong>
+        <span className="session-tools-note">
+          {S.received}：
+          <time>{new Date(report.observedAtMs).toLocaleString()}</time>
+        </span>
+      </header>
       <p className="session-tools-note">
         {S.incomplete} {S.limits}
       </p>
       {report.itemsTruncated && <p>{S.truncated}</p>}
+      {filter.controls}
       {report.items.length > 0 && (
         <ul className="session-tools-items">
-          {report.items.map((item, index) => (
-            <li key={index}>
-              <strong>{item.name}</strong>
-              {item.nameTruncated && <p>{S.nameTruncated}</p>}
-              <p>
-                {S.permission}：
-                {item.permission === null
-                  ? S.permissionUnknown
-                  : S.permissions[item.permission]}
-              </p>
-              {item.description !== null && (
-                <details>
-                  <summary>{S.description}</summary>
-                  <p className="session-tools-description">
-                    {item.description}
+          {report.items.map(
+            (item, index) =>
+              filter.matches(item) && (
+                <li key={index}>
+                  <strong>{item.name}</strong>
+                  {item.nameTruncated && <p>{S.nameTruncated}</p>}
+                  <p>
+                    {S.permission}：
+                    {item.permission === null
+                      ? S.permissionUnknown
+                      : S.permissions[item.permission]}
                   </p>
-                  {item.descriptionTruncated && <p>{S.descriptionTruncated}</p>}
-                </details>
-              )}
-            </li>
-          ))}
+                  {item.description !== null && (
+                    <details>
+                      <summary>{S.description}</summary>
+                      <p className="session-tools-description">
+                        {item.description}
+                      </p>
+                      {item.descriptionTruncated && (
+                        <p>{S.descriptionTruncated}</p>
+                      )}
+                    </details>
+                  )}
+                </li>
+              ),
+          )}
         </ul>
       )}
       <p className="session-tools-note">{S.permissionNotice}</p>
     </section>
   );
+}
+
+function startupSummary(report: SessionToolStartupReport) {
+  const { reportedCount, loadedCount, failedCount, unknownCount } = report;
+  const uncounted = reportedCount - loadedCount - failedCount - unknownCount;
+  const summary = ["打开对话时的扩展加载记录"];
+  if (failedCount > 0) summary.push(`${failedCount} 项加载失败`);
+  if (unknownCount > 0) summary.push(`${unknownCount} 项结果未知`);
+  if (uncounted > 0) summary.push(`${uncounted} 项未统计`);
+  return summary.join(" · ");
 }
 
 export function SessionToolStartupView({
@@ -217,6 +250,29 @@ export function SessionToolsDialog({
     if (mounted.current && latest.current.active) latest.current.onClose();
   };
   const report = controller.isCurrent() ? view.lastReport : null;
+  const [shownPreviousScope, showPreviousScope] = useState<string | null>(
+    () => null,
+  );
+  const [filters, setFilters] = useState(() => ({
+    controller,
+    byScope: new Map<string, string>(),
+  }));
+  const filterScope = report?.extensionName ?? "";
+  const filterValue = {
+    text:
+      filters.controller === controller
+        ? (filters.byScope.get(filterScope) ?? "")
+        : "",
+    setText: (text: string) => {
+      if (!owns()) return;
+      const byScope = new Map(
+        filters.controller === controller ? filters.byScope : undefined,
+      );
+      if (text) byScope.set(filterScope, text);
+      else byScope.delete(filterScope);
+      setFilters({ controller, byScope });
+    },
+  };
   const emptyExtension =
     controller.isCurrent() && view.operation?.report?.reportedItemCount === 0
       ? view.operation.extensionName
@@ -231,6 +287,18 @@ export function SessionToolsDialog({
     ? view.operation?.configurationReport
     : undefined;
   const selected = configuration || extensions?.includes(scope) ? scope : "";
+  const canChooseScope =
+    !configurationOnly && (hasConfiguration || !!extensions?.length);
+  const reportMatchesScope =
+    report &&
+    !configuration &&
+    report.extensionName === (selected || undefined);
+  const previousVisible = shownPreviousScope === selected;
+  const currentReport =
+    report &&
+    !configuration &&
+    view.operation?.report === report.value &&
+    report.extensionName === (selected || undefined);
   const announcement =
     active &&
     controller.isCurrent() &&
@@ -253,7 +321,7 @@ export function SessionToolsDialog({
       : null;
   return (
     <WorkspaceDialog
-      title={capability?.management ? S.managementTitle : S.title}
+      title={S.title}
       onClose={close}
       returnFocusRef={returnFocusRef}
       returnFocusWhen={() => active && controller.isCurrent()}
@@ -266,22 +334,15 @@ export function SessionToolsDialog({
         {announcement}
       </p>
       <div
-        className="workspace-dialog-body"
+        className="workspace-dialog-body session-tools-body"
         aria-busy={view.unresolved || undefined}
       >
         <p className="session-tools-context">{title}</p>
-        <p>{S.scope}</p>
+        <p className="session-tools-note">{S.scope}</p>
         {thread.sessionToolRecoveryRequired && (
           <SessionToolRecovery thread={thread} active={active} />
         )}
-        {capability?.management && (
-          <SessionToolManagement
-            thread={thread}
-            active={active}
-            readPending={view.unresolved}
-          />
-        )}
-        {!configurationOnly && (hasConfiguration || !!extensions?.length) && (
+        {canChooseScope && (
           <label className="session-tools-filter">
             <span>{S.filter}</span>
             <select
@@ -293,6 +354,7 @@ export function SessionToolsDialog({
                 if (owns()) {
                   setSelection({ controller, name: event.target.value });
                   setAnnouncedRequest(null);
+                  showPreviousScope(null);
                 }
               }}
             >
@@ -310,14 +372,18 @@ export function SessionToolsDialog({
             </select>
           </label>
         )}
-        {view.phase === "idle" && (
+        {(view.phase === "idle" ||
+          (!view.unresolved &&
+            !error &&
+            (configuration
+              ? !currentConfiguration && !view.lastConfiguration
+              : !reportMatchesScope))) && (
           <p>{configuration ? S.configuration.initial : S.initial}</p>
         )}
         {view.unresolved && (
           <p>{view.phase === "loading" ? S.loading : S.pending}</p>
         )}
         {error && <p>{S.errors[error]}</p>}
-        {startup && <SessionToolStartupView report={startup} />}
         {currentConfiguration && (
           <SessionToolConfigurationView report={currentConfiguration} />
         )}
@@ -334,21 +400,40 @@ export function SessionToolsDialog({
             <bdi>{emptyExtension}</bdi> · {S.emptyScopedReport}
           </p>
         )}
-        {report && (
-          <>
-            <p className="session-tools-note">
-              {view.operation?.report === report.value &&
-              report.extensionName === (selected || undefined)
-                ? S.filter
-                : S.previousReport}
-              ：<bdi>{report.extensionName ?? S.allTools}</bdi>
-            </p>
-            <SessionToolsReportView report={report.value} />
-          </>
+        {report && !reportMatchesScope && (
+          <button
+            type="button"
+            className="btn btn-text"
+            aria-expanded={previousVisible}
+            onClick={() => showPreviousScope(previousVisible ? null : selected)}
+          >
+            {S.previousReport} · <bdi>{report.extensionName ?? S.allTools}</bdi>
+          </button>
         )}
-        <p className="session-tools-note">
-          {capability?.management ? S.managementNotice : S.notice}
-        </p>
+        {report && (
+          <div hidden={!reportMatchesScope && !previousVisible}>
+            <SessionToolsReportView
+              report={report.value}
+              scope={report.extensionName ?? S.allTools}
+              filterValue={filterValue}
+              previous={!currentReport}
+            />
+          </div>
+        )}
+        {startup && (
+          <details className="session-tools-startup">
+            <summary>{startupSummary(startup)}</summary>
+            <SessionToolStartupView report={startup} />
+          </details>
+        )}
+        <p className="session-tools-note">{S.notice}</p>
+        {capability?.management && (
+          <SessionToolManagement
+            thread={thread}
+            active={active}
+            readPending={view.unresolved}
+          />
+        )}
       </div>
       <footer>
         <button type="button" className="btn btn-ghost" onClick={close}>

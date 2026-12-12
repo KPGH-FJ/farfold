@@ -3,18 +3,27 @@ import { DecisionLine } from "./PermissionDecisionLine";
 import { permissionDecision } from "../runtime/permission_options";
 import { audioCapability } from "../runtime/audio_input";
 import { SearchDisclosure, TranscriptSearchContext } from "./transcript-search";
-import { ConfigurationChangeReview } from "./ConfigurationChangeReview";
+import { ConfigurationOptionEditor } from "./ConfigurationChangeReview";
 import { SessionToolRecovery } from "./SessionToolRecovery";
 import { AsyncTasks } from "./AsyncTasks";
 import { showToolLocation } from "./showToolLocation";
-import { ASYNC_TASKS } from "../runtime/async_task_strings";
-import { MessageResendDialog } from "./MessageResendDialog";
+import {
+  MessageResendDialog,
+  useMessageResendEditor,
+} from "./MessageResendDialog";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
 import { ConnectionAccount } from "./ConnectionAccount";
 import { ErrorNotice } from "./ErrorNotice";
 import { AcceptedSessionIndexNotice } from "./AcceptedSessionIndexNotice";
 import { ThreadHistoryNotice } from "./ThreadHistoryNotice";
 import { ArchivedWorkLocationNotice } from "./ArchivedWorkLocationNotice";
+import {
+  ThreadDirectoryRecovery,
+  threadReconnectCopy,
+} from "./ThreadDirectoryRecovery";
+import { ERROR_STRINGS } from "../runtime/error_strings";
+import { useWorkPolicy } from "../runtime/work_policy";
+import { useDraftFolderRecheck } from "./useDraftWorkLocation";
 import { currentWorkLocationGuidance } from "../runtime/archived_work_location";
 import { BrowserReadRequest } from "./BrowserReadRequest";
 import { BrowserShareControls } from "./BrowserShareControls";
@@ -67,7 +76,7 @@ import {
   confirmingMissingModel,
 } from "../runtime/config_check";
 import { streamTailItem } from "../runtime/session_streams";
-import { ReportedDetails } from "./ReportedDetails";
+import { transcriptDiagnostics } from "./TranscriptDiagnostics";
 import { CompressionDescription } from "./CompressionDescription";
 import { ConfigCheckReview } from "./ConfigCheckReview";
 import { useOriginalSessionConfigRecovery } from "./OriginalSessionConfigRecovery";
@@ -78,8 +87,11 @@ import {
 } from "../runtime/queue";
 import { FailedToolQueueHint } from "./FailedToolQueueHint";
 import { StoppedWorkClose } from "./StoppedWorkClose";
-import { composerDrafts, useComposerDraft } from "../runtime/drafts";
-import { userMessageDraftAttachments } from "../runtime/message_actions";
+import {
+  composerDrafts,
+  useComposerDraft,
+  type SavedFileFeedback,
+} from "../runtime/drafts";
 import { UserMessageActions } from "./UserMessageActions";
 import {
   canInspectToolContent,
@@ -110,10 +122,10 @@ import { attachmentSearchSourceCurrent } from "../runtime/attachment_search_sour
 import { useFileFeedbackDestination } from "./useFileFeedbackDestination";
 import { Composer } from "./Composer";
 import { WorkspacePopover } from "./WorkspacePopover";
-import { ModelPicker } from "./ModelPicker";
-import { SessionOptionsList } from "./SessionOptionsMenu";
+import { REDESIGN } from "../runtime/redesign_strings";
+import { SlidersHorizontalIcon } from "@phosphor-icons/react";
+import { SessionOptionsList, sessionOptions } from "./SessionOptionsMenu";
 import { ReasoningControl } from "./ReasoningControl";
-import { configOptionChangeBlocked } from "../runtime/protected_config";
 import { useAuthenticationActivity } from "../runtime/authentication";
 import { PermissionControl } from "./PermissionControl";
 import { listCredentials } from "../runtime/credentials";
@@ -122,30 +134,13 @@ import { THREAD_VIEW_STRINGS as T } from "../runtime/thread_view_strings";
 import { ElicitationCard } from "./ElicitationCard";
 import { MessageAttachments, MessageContent } from "./MessageContent";
 import {
+  itemBlocks,
   MessageCopyButton,
   PlanBlock,
-  RawBlock,
   ToolOutcomeChips,
   ToolStep,
   timeLabel,
 } from "./thread-items";
-
-/* ── 分组渲染：连续工具步骤合成一个 steps 容器 ── */
-
-function itemBlocks(items: ThreadItem[]): ThreadItem[][] {
-  const out: ThreadItem[][] = [];
-  for (const item of items) {
-    const last = out[out.length - 1];
-    if (item.kind === "tool" && last && last[0]?.kind === "tool") {
-      last.push(item);
-    } else {
-      out.push([item]);
-    }
-  }
-  return out;
-}
-
-/* ── 主组件 ── */
 
 export function ThreadView({
   thread,
@@ -154,6 +149,7 @@ export function ThreadView({
   onGoSettings,
   onOpened,
   onRecover,
+  onStartInAnotherDirectory,
   onNew,
   onNewFromMessage,
   onForkFromMessage,
@@ -189,6 +185,7 @@ export function ThreadView({
   onGoSettings: () => void;
   onOpened: (key: string) => void;
   onRecover?: (key: string) => Promise<void>;
+  onStartInAnotherDirectory?: (cwd: string, isCurrent: () => boolean) => void;
   onNew?: () => void;
   onForkFromMessage?: (item: ThreadItem) => void;
   /** W3-6：从一条用户消息开新对话（宿主负责同上下文预填与草稿冲突）。 */
@@ -201,6 +198,11 @@ export function ThreadView({
     null,
   );
   const fileRequestId = useRef(0);
+  const locateFeedbackRef = useRef<
+    ((entry: SavedFileFeedback, opener: HTMLElement) => Promise<boolean>) | null
+  >(null);
+  const focusFeedbackDraftRef = useRef<(() => void) | null>(null);
+
   const searchRequest = useRef(attachmentSearchRequest);
   searchRequest.current = attachmentSearchRequest;
   const [browserPage, setBrowserPage] = useState<BrowserWorkspaceState | null>(
@@ -229,6 +231,13 @@ export function ThreadView({
     thread.connectionLost,
     conversationSaved,
   );
+  const browserErrorInPage =
+    active &&
+    thread.artifactPaneOpen &&
+    contentMode === "browser" &&
+    browserPage?.taskKey === thread.key &&
+    browserPage?.phase === "ready" &&
+    (!browserPage.localFileName || Boolean(browserPage.previewMode));
   const viewBrowser = () => {
     onContentModeChange?.("browser");
     threads.openArtifactPane(thread.key);
@@ -400,21 +409,9 @@ export function ThreadView({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  // W3-6 用户消息操作。写回草稿/发送都走既有的草稿与发送归属保护。
-  const [resendOpen, setResendOpen] = useState(false);
-  const [resendContinued, setResendContinued] = useState(false);
+  const resend = useMessageResendEditor(thread.key);
   const prepareResend = (item: { text: string; attachments: Attachment[] }) => {
-    if (!activeRef.current) return;
-    const key = `resend:${thread.key}`;
-    const existing = composerDrafts.read(key);
-    const continued = Boolean(existing.text || existing.attachments.length);
-    if (!continued)
-      composerDrafts.update(key, () => ({
-        text: item.text,
-        attachments: userMessageDraftAttachments(item.attachments),
-      }));
-    setResendContinued(continued);
-    setResendOpen(true);
+    if (activeRef.current) resend.prepare(item);
   };
   const newFromMessage = (item: {
     text: string;
@@ -565,24 +562,10 @@ export function ThreadView({
       ? "finished"
       : toolActivityState(thread, call, stoppedToolCalls);
   const artifactCounts = reportedArtifactCounts(thread);
-  const empty =
-    thread.items.length === 0 &&
-    permissions.length === 0 &&
-    !thread.connectionLost;
-
-  const [modelSelection, setModelSelection] = useState<{
-    id: string;
-    previous: unknown;
-    value: string;
-  } | null>(null);
+  const preparedDraft = Boolean(
+    draftComposerRef && thread.identity === "draft",
+  );
   const modelOption = modelConfigOption(thread.configOptions);
-  const selectedModel =
-    modelSelection &&
-    modelOption?.id === modelSelection.id &&
-    modelOption.currentValue === modelSelection.previous &&
-    modelOption.options.some((item) => item.value === modelSelection.value)
-      ? modelSelection
-      : null;
   const draftChoices = thread.identity === "draft" && !thread.resumed;
   const choicesUnchecked =
     thread.modelDrift ||
@@ -620,6 +603,17 @@ export function ThreadView({
     permissions.length +
     thread.pendingElicitations.length +
     (sharing.pendingRequest ? 1 : 0);
+  const workDirectory =
+    !draftComposerRef && thread.identity === "established" ? thread.cwd : null;
+  const work = useWorkPolicy(workDirectory, thread.connectionId);
+  const folderCheck = useDraftFolderRecheck(workDirectory, work);
+  const openingDirectoryError =
+    thread.openError === ERROR_STRINGS.workDirectoryUnavailable;
+  const directoryRecovery =
+    !!workDirectory &&
+    (openingDirectoryError ||
+      work.error === ERROR_STRINGS.workDirectoryUnavailable ||
+      folderCheck.rechecking);
   const recoveryNotice =
     !thread.unrecoverable &&
     !thread.historyUnavailable &&
@@ -634,7 +628,11 @@ export function ThreadView({
   );
 
   return (
-    <div className="thread-body conversation-workspace" ref={bodyRef}>
+    <div
+      className="thread-body conversation-workspace"
+      data-prepared-draft={preparedDraft || undefined}
+      ref={bodyRef}
+    >
       <div className="thread-main">
         {header}
         <div className="transcript" ref={scrollRef} onScroll={onScroll}>
@@ -839,9 +837,6 @@ export function ThreadView({
                 if (ownsContent()) showToolLocation(scrollRef.current, tool.id);
               }}
             />
-            {empty && !thread.openError && !thread.conversationAccess && (
-              <div className="who">{STRINGS.thread.draftHint}</div>
-            )}
             {blocks.map((block) => {
               const first = block[0]!;
               if (first.kind === "tool") {
@@ -934,7 +929,6 @@ export function ThreadView({
                             }
                             disabled={!active}
                             onEditResend={() => prepareResend(first)}
-                            onSendAgain={() => prepareResend(first)}
                             onNewFromMessage={
                               onNewFromMessage
                                 ? () => newFromMessage(first)
@@ -951,7 +945,6 @@ export function ThreadView({
                         attachments={first.attachments}
                         onOpenFile={openFile}
                       />
-                      <ReportedDetails details={first.reportedDetails} />
                     </div>
                   );
                 case "agent":
@@ -1005,7 +998,6 @@ export function ThreadView({
                           <span className="caret" />
                         )}
                       </div>
-                      <ReportedDetails details={first.reportedDetails} />
                     </div>
                   );
                 case "thought":
@@ -1016,21 +1008,18 @@ export function ThreadView({
                     >
                       <summary>{STRINGS.thread.thinking}</summary>
                       <p data-find-block>{first.text}</p>
-                      <ReportedDetails details={first.reportedDetails} />
                     </SearchDisclosure>
                   );
                 case "plan":
                   return (
                     <div key={first.id}>
                       <PlanBlock entries={first.entries} />
-                      <ReportedDetails details={first.reportedDetails} />
                     </div>
                   );
                 case "compaction":
                   return (
                     <div key={first.id}>
                       <CompactionCard item={first} onOpenFile={openFile} />
-                      <ReportedDetails details={first.reportedDetails} />
                     </div>
                   );
                 case "decision":
@@ -1055,22 +1044,6 @@ export function ThreadView({
                       }
                     />
                   );
-                case "raw":
-                  return (
-                    <div key={first.id}>
-                      <RawBlock
-                        update={first.update}
-                        label={
-                          first.label === "notification"
-                            ? STRINGS.thread.rawNotification
-                            : first.label === "asyncTaskUpdate"
-                              ? ASYNC_TASKS.update
-                              : undefined
-                        }
-                      />
-                      <ReportedDetails details={first.reportedDetails} />
-                    </div>
-                  );
                 case "notice":
                   return (
                     <div key={first.id} className="auth-note" role="status">
@@ -1086,7 +1059,8 @@ export function ThreadView({
                 {STRINGS.thread.ownedTerminalExit(liveTerminalExitCount)}
               </div>
             )}
-            <ReportedDetails details={thread.reportedDetails} />
+            {!preparedDraft &&
+              transcriptDiagnostics(thread.items, thread.reportedDetails)}
             <div
               ref={requestsRef}
               className="workspace-requests"
@@ -1099,7 +1073,11 @@ export function ThreadView({
                   });
               }}
             >
-              <BrowserReadRequest sharing={sharing} onViewPage={viewBrowser} />
+              <BrowserReadRequest
+                sharing={sharing}
+                onViewPage={viewBrowser}
+                errorShownInPage={browserErrorInPage}
+              />
               {permissions.map((permission) => (
                 <div
                   key={permission.requestId}
@@ -1192,51 +1170,60 @@ export function ThreadView({
             key={thread.key}
             threadKey={thread.key}
             feedbackDestination={feedbackDestination}
+            onLocate={async (entry, opener) =>
+              (await locateFeedbackRef.current?.(entry, opener)) ?? false
+            }
+            onAdded={() => focusFeedbackDraftRef.current?.()}
           />
-          {recoveryNotice && (
-            <ArchivedWorkLocationNotice
-              cwd={thread.cwd}
+          {recoveryNotice &&
+            !(
+              directoryRecovery &&
+              (openingDirectoryError || !thread.openError)
+            ) && (
+              <ArchivedWorkLocationNotice
+                cwd={thread.cwd}
+                active={active}
+                archiveDetails={recoveryDetails}
+                className="banner error-notice"
+                role="status"
+                {...threadReconnectCopy(thread, recoveryBusy)}
+              >
+                {recoveryDetails}
+                <span className="b-act">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={recoveryBusy || creating}
+                    onClick={recover}
+                  >
+                    {recoveryBusy
+                      ? STRINGS.thread.reconnecting
+                      : STRINGS.thread.reconnect}
+                  </button>
+                </span>
+              </ArchivedWorkLocationNotice>
+            )}
+          {directoryRecovery && (
+            <ThreadDirectoryRecovery
+              thread={thread}
               active={active}
-              archiveDetails={recoveryDetails}
-              className="banner error-notice"
-              role="status"
-              title={
-                recoveryBusy
-                  ? STRINGS.thread.reconnecting
-                  : thread.openError
-                    ? STRINGS.thread.openFailed
-                    : thread.connectionOutcomeUnknown || thread.sourceError
-                      ? STRINGS.thread.needYou
-                      : undefined
-              }
-              message={
-                recoveryBusy
-                  ? undefined
-                  : thread.openError
-                    ? thread.openError
-                    : thread.connectionOutcomeUnknown || thread.sourceError
-                      ? undefined
-                      : thread.connectionCloseReason === "idle"
-                        ? STRINGS.thread.connectionStandby
-                        : thread.connectionCloseReason === "user"
-                          ? STRINGS.thread.connectionDisconnected
-                          : STRINGS.thread.connectionIdle
-              }
-            >
-              {recoveryDetails}
-              <span className="b-act">
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  disabled={recoveryBusy || creating}
-                  onClick={recover}
-                >
-                  {recoveryBusy
-                    ? STRINGS.thread.reconnecting
-                    : STRINGS.thread.reconnect}
-                </button>
-              </span>
-            </ArchivedWorkLocationNotice>
+              rechecking={recoveryBusy || folderCheck.rechecking}
+              disabled={creating}
+              details={recoveryDetails}
+              onRecheck={openingDirectoryError ? recover : folderCheck.recheck}
+              onStart={onStartInAnotherDirectory}
+            />
+          )}
+          {active && resend.saved && !resend.open && (
+            <div className="auth-note">
+              <button
+                type="button"
+                className="btn btn-text"
+                onClick={resend.resume}
+              >
+                {R.resendResume}
+              </button>
+            </div>
           )}
           {draftComposerRef ? (
             <div className="prepared-composer-host" ref={draftComposerRef} />
@@ -1265,6 +1252,8 @@ export function ThreadView({
               editableWhenDisabled
               autofocus={active}
               draftKey={`session:${thread.key}`}
+              workPolicy={workDirectory ? work : undefined}
+              locationOwnsDirectoryError={directoryRecovery}
               imageEnabled={imageOk}
               audioEnabled={audioCapability(agent?.handshake)}
               embedContext={embedContext}
@@ -1325,101 +1314,102 @@ export function ThreadView({
                       </>
                     }
                   >
-                    <dl className="workspace-identity">
-                      <dt>{STRINGS.empty.agentLabel}</dt>
-                      <dd>{agent?.name ?? thread.agentId}</dd>
-                      <dt>{STRINGS.service.source}</dt>
-                      <dd>{thread.service ? sourceLabel : W.existingSource}</dd>
-                      <dt>
-                        {choicesUnchecked
-                          ? W.returnedModel
-                          : STRINGS.switcher.modelLabel}
-                      </dt>
-                      <dd>{modelLabel}</dd>
-                    </dl>
-                    {thread.connectionId && !thread.conversationAccess && (
-                      <ConnectionAccount
-                        thread={thread}
-                        agentId={thread.agentId}
-                        cwd={thread.cwd}
-                        connectionId={thread.connectionId}
-                        source={thread.service?.id}
-                        active={active && !thread.connectionLost}
-                      />
-                    )}
-                    {!draftReadRequired && !choicesUnchecked && modelOption && (
-                      <ModelPicker
-                        option={
-                          selectedModel
-                            ? {
-                                ...(displayedModelOption ?? modelOption),
-                                currentValue: selectedModel.value,
-                              }
-                            : displayedModelOption
-                        }
-                        readOnlyLabel={currentServiceModelLabel}
-                        disabled={configOptionChangeBlocked(
-                          thread,
-                          modelOption.id,
+                    {(close) => (
+                      <>
+                        {!draftReadRequired &&
+                        !choicesUnchecked &&
+                        modelOption ? (
+                          <ConfigurationOptionEditor
+                            key={modelOption.id}
+                            thread={thread}
+                            option={displayedModelOption ?? modelOption}
+                            label={STRINGS.switcher.modelLabel}
+                            readOnlyLabel={currentServiceModelLabel}
+                            onSaved={close}
+                          />
+                        ) : (
+                          <dl className="workspace-identity">
+                            <dt>
+                              {choicesUnchecked
+                                ? W.returnedModel
+                                : STRINGS.switcher.modelLabel}
+                            </dt>
+                            <dd>{modelLabel}</dd>
+                          </dl>
                         )}
-                        onPick={(value) => {
-                          if (
-                            thread.identity === "draft" &&
-                            pendingPreparationRead(thread)
-                          )
-                            return;
-                          if (configOptionChangeBlocked(thread, modelOption.id))
-                            return;
-                          setModelSelection(
-                            value === modelOption.currentValue
-                              ? null
-                              : {
-                                  id: modelOption.id,
-                                  previous: modelOption.currentValue,
-                                  value,
-                                },
-                          );
-                        }}
-                      />
-                    )}
-                    {!draftReadRequired &&
-                      !choicesUnchecked &&
-                      modelOption &&
-                      selectedModel && (
-                        <ConfigurationChangeReview
-                          thread={thread}
-                          option={displayedModelOption ?? modelOption}
-                          value={selectedModel.value}
-                          onCancel={() => setModelSelection(null)}
-                          onSaved={() => setModelSelection(null)}
-                        />
-                      )}
-                    {!draftReadRequired && (
-                      <SessionOptionsList thread={thread} composer />
-                    )}
-                    <p className="workspace-control-note">
-                      {choicesUnchecked
-                        ? (configCheckMessage(
-                            thread.configCheck,
-                            thread.configOptions,
-                          ) ?? W.settingsUnchecked)
-                        : draftChoices
-                          ? W.settingsDraft
-                          : W.settingsFixed}
-                    </p>
-                    {onNew && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        onClick={onNew}
-                      >
-                        {W.newWithOtherSettings}
-                      </button>
+                        {choicesUnchecked && (
+                          <p className="workspace-control-note" role="status">
+                            {configCheckMessage(
+                              thread.configCheck,
+                              thread.configOptions,
+                            ) ?? W.settingsUnchecked}
+                          </p>
+                        )}
+                        <details
+                          className="conversation-model-source"
+                          onToggle={(event) => {
+                            if (event.currentTarget.open)
+                              event.currentTarget.scrollIntoView({
+                                block: "nearest",
+                              });
+                          }}
+                        >
+                          <summary>
+                            来源与账号
+                            {thread.connectionId &&
+                              !thread.conversationAccess &&
+                              active &&
+                              !thread.connectionLost &&
+                              thread.sessionIdentityRead?.phase === "error" && (
+                                <small>账号读取失败</small>
+                              )}
+                          </summary>
+                          <dl className="workspace-identity">
+                            <dt>Agent</dt>
+                            <dd>{agent?.name ?? thread.agentId}</dd>
+                            <dt>服务来源</dt>
+                            <dd>
+                              {thread.service ? sourceLabel : W.existingSource}
+                            </dd>
+                          </dl>
+                          {thread.connectionId &&
+                            !thread.conversationAccess && (
+                              <ConnectionAccount
+                                thread={thread}
+                                agentId={thread.agentId}
+                                cwd={thread.cwd}
+                                connectionId={thread.connectionId}
+                                source={thread.service?.id}
+                                active={active && !thread.connectionLost}
+                              />
+                            )}
+                          {onNew && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              onClick={onNew}
+                            >
+                              {W.newWithOtherSettings}
+                            </button>
+                          )}
+                        </details>
+                      </>
                     )}
                   </WorkspacePopover>
                   {!draftReadRequired && (
                     <ReasoningControl thread={thread} inactive={!active} />
                   )}
+                  {!draftReadRequired &&
+                    sessionOptions(thread, true).length > 0 && (
+                      <WorkspacePopover
+                        title={REDESIGN.moreSettings}
+                        label={<SlidersHorizontalIcon size={15} />}
+                        iconOnly
+                        disabled={!active}
+                      >
+                        <SessionOptionsList thread={thread} composer />
+                      </WorkspacePopover>
+                    )}
                   {!draftReadRequired && (
                     <PermissionControl thread={thread} inactive={!active} />
                   )}
@@ -1429,14 +1419,14 @@ export function ThreadView({
           )}
         </div>
       </div>
-      {active && resendOpen && (
+      {active && resend.open && (
         <MessageResendDialog
           thread={thread}
           imageEnabled={imageOk}
           audioEnabled={audioCapability(agent?.handshake)}
           embedContext={embedContext}
-          continued={resendContinued}
-          onClose={() => setResendOpen(false)}
+          continued={resend.continued}
+          onClose={resend.close}
           onGoSettings={onGoSettings}
         />
       )}
@@ -1444,6 +1434,8 @@ export function ThreadView({
         <ArtifactPane
           thread={thread}
           feedbackDestination={feedbackDestination}
+          locateFeedbackRef={locateFeedbackRef}
+          focusFeedbackDraftRef={focusFeedbackDraftRef}
           rememberedBrowserOwner={rememberedBrowserOwner}
           active={active}
           open={thread.artifactPaneOpen}
@@ -1459,6 +1451,7 @@ export function ThreadView({
               sharing={sharing}
               page={browserPage}
               onViewRequest={viewRequests}
+              showGenericError={browserErrorInPage}
             />
           }
           returnFocusRef={artifactReturnFocus}

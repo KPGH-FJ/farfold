@@ -22,7 +22,13 @@ export const REDESIGN = {
   legacyUnknownOutcome: "此前有消息的发送结果未确认",
   legacyUncertainMessage: "本条发送结果未确认",
   restoreDraft: "恢复这份草稿",
+  restoreNamedDraft: (name: string) => `恢复草稿“${name}”`,
   restoringDraft: "正在恢复…",
+  searchSavedDrafts: "搜索草稿内容、附件或工作位置",
+  noMatchingDraft: "没有找到匹配的草稿",
+  draftRestored: "草稿已恢复",
+  viewPreviousDraft: "查看刚才的草稿",
+  viewPreservedDrafts: "查看保留的草稿",
   preserveDraft: "保留原草稿并继续",
   preservingDraft: "正在保存原草稿…",
   preserveHint:
@@ -48,4 +54,6 @@ export const REDESIGN = {
     "请先完成这份草稿所用 Agent 的准备，再恢复。原草稿仍保留。",
   saveFailed: "草稿尚未保存，原内容保留，请重试。",
   newDraftReady: "进入新对话",
+  newFolderAgentUnavailable:
+    "请先完成这个 Agent 的准备，再用所选文件夹开新对话。",
 } as const;

@@ -22,7 +22,12 @@ import {
   ready,
 } from "../runtime/session_tools.test-support";
 import { SESSION_TOOLS_STRINGS as S } from "../runtime/session_tools_strings";
-import type { SessionToolsReport } from "../runtime/session_tools_types";
+import { SessionToolManagement } from "./SessionToolManagement";
+import { SessionToolRecovery } from "./SessionToolRecovery";
+import type {
+  SessionToolsReport,
+  SessionToolStartupReport,
+} from "../runtime/session_tools_types";
 
 const getController = vi.hoisted(() => vi.fn());
 const hooks = vi.hoisted(() => ({ cursor: 0, values: [] as unknown[] }));
@@ -118,6 +123,53 @@ it("mounts an empty report announcement outside the busy content even with an ea
     1,
   );
   announcement(tree, "");
+});
+
+it("presents the requested report before HTTP management without starting a change", async () => {
+  const h = fixture();
+  h.owner.sessionToolInventory = { ...capability, management: true };
+  getController.mockReturnValue(h.controller);
+  activateRead(h);
+  await flush();
+  h.read.resolve(ready(h.request()));
+  await flush();
+
+  const tree = renderDialog(h);
+  expect(tree.props.title).toBe(S.title);
+  const content = descendants(tree.props.children as ReactNode);
+  const reportIndex = content.findIndex(
+    (node) => node.type === SessionToolsReportView,
+  );
+  const managementIndex = content.findIndex(
+    (node) => node.type === SessionToolManagement,
+  );
+  expect(reportIndex).toBeGreaterThan(-1);
+  expect(managementIndex).toBeGreaterThan(reportIndex);
+  expect(h.port.read).toHaveBeenCalledOnce();
+  expect(h.port.status).not.toHaveBeenCalled();
+});
+
+it("keeps an unconfirmed change check in front of the previously read report", async () => {
+  const h = fixture();
+  h.owner.sessionToolInventory = { ...capability, management: true };
+  getController.mockReturnValue(h.controller);
+  activateRead(h);
+  await flush();
+  h.read.resolve(ready(h.request()));
+  await flush();
+  h.owner.sessionToolRecoveryRequired = true;
+
+  const content = descendants(renderDialog(h).props.children as ReactNode);
+  const recoveryIndex = content.findIndex(
+    (node) => node.type === SessionToolRecovery,
+  );
+  const reportIndex = content.findIndex(
+    (node) => node.type === SessionToolsReportView,
+  );
+  expect(recoveryIndex).toBeGreaterThan(-1);
+  expect(reportIndex).toBeGreaterThan(recoveryIndex);
+  expect(h.port.read).toHaveBeenCalledOnce();
+  expect(h.port.status).not.toHaveBeenCalled();
 });
 
 it("keeps the keyboard action mounted and focusable during read, check, and receipt", async () => {
@@ -420,4 +472,76 @@ it("renders opening extension diagnostics separately from present connection or 
   expect(html).toContain("部分加载结果未统计");
   expect(html).not.toContain("已连接");
   expect(html).not.toContain("调用成功");
+});
+it("shows only actual startup problems on the closed disclosure", () => {
+  const h = fixture();
+  getController.mockReturnValue(h.controller);
+  const summary = (startup: SessionToolStartupReport) => {
+    h.owner.sessionToolInventory = { ...capability, startup };
+    const section = descendants(
+      renderDialog(h).props.children as ReactNode,
+    ).find(
+      (node) =>
+        node.type === "details" &&
+        node.props.className === "session-tools-startup",
+    )!;
+    const header = nodes(section.props.children).find(
+      (node) => node.type === "summary",
+    )!;
+    return renderToStaticMarkup(header);
+  };
+  const complete = summary({
+    reportedCount: 2,
+    loadedCount: 2,
+    failedCount: 0,
+    unknownCount: 0,
+  });
+  expect(complete).toBe("<summary>打开对话时的扩展加载记录</summary>");
+  const partial = summary({
+    reportedCount: 257,
+    loadedCount: 253,
+    failedCount: 1,
+    unknownCount: 2,
+  });
+  expect(partial).toContain("1 项加载失败");
+  expect(partial).toContain("2 项结果未知");
+  expect(partial).toContain("1 项未统计");
+});
+it("filters only the current report and keeps reported totals and duplicate rows intact", () => {
+  const receipt: SessionToolsReport = {
+    ...report,
+    reportedItemCount: 10,
+    itemsTruncated: true,
+    items: Array.from({ length: 6 }, (_, index) => ({
+      name: index < 2 ? "Index" : "Tool" + index,
+      description: index < 2 ? "READ" : "Write",
+      permission: null,
+      nameTruncated: false,
+      descriptionTruncated: false,
+    })),
+  };
+  const renderReport = (value: SessionToolsReport) => {
+    hooks.cursor = 0;
+    return SessionToolsReportView({ report: value });
+  };
+  const filter = (value: SessionToolsReport) =>
+    descendants(renderReport(value).props.children).find(
+      (node) => node.type === "input",
+    )!;
+  const change = filter(receipt).props.onChange as unknown as (event: {
+    currentTarget: { value: string };
+  }) => void;
+  change({ currentTarget: { value: "ｒｅａｄ" } });
+  const text = renderToStaticMarkup(renderReport(receipt));
+  expect(text).toContain("2 项匹配");
+  expect(text).toContain("10 项工具信息");
+  expect(text.match(/<strong>Index<\/strong>/g)).toHaveLength(2);
+  expect(text).not.toContain("<strong>Tool2");
+  const fresh = { ...receipt };
+  expect(renderToStaticMarkup(renderReport(fresh))).toContain("<strong>Tool2");
+  expect(
+    renderToStaticMarkup(
+      renderReport({ ...receipt, items: receipt.items.slice(0, 2) }),
+    ),
+  ).not.toContain('type="search"');
 });

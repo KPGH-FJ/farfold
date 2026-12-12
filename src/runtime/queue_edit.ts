@@ -4,7 +4,7 @@ import {
   type DraftAttachment,
 } from "./drafts";
 import type { PromptBlock } from "./session_types";
-import { queuedAttachmentsNeedReview } from "./recovered_attachments";
+import { queuedAttachmentNeedsReview } from "./recovered_attachments";
 import { resourceDraftAttachment, audioDraftAttachment } from "./prompt_blocks";
 
 const liveTargets = new WeakMap<
@@ -22,12 +22,12 @@ export function startQueueEditor(
 ) {
   const attachments: DraftAttachment[] = [];
   const text: string[] = [];
-  for (const block of blocks) {
+  for (const [blockIndex, block] of blocks.entries()) {
     if (block.type === "text") text.push(block.text);
     else if (block.type === "audio")
       attachments.push(
         audioDraftAttachment(block, {
-          recovered: queuedAttachmentsNeedReview(blocks),
+          recovered: queuedAttachmentNeedsReview(blocks, blockIndex),
         }),
       );
     else if (block.type === "image")
@@ -38,23 +38,24 @@ export function startQueueEditor(
         data: block.data,
         mimeType: block.mimeType,
         uri: block.uri,
-        recovered: queuedAttachmentsNeedReview(blocks),
+        recovered: queuedAttachmentNeedsReview(blocks, blockIndex),
       });
     else {
       attachments.push(
         resourceDraftAttachment(block, {
-          recovered: queuedAttachmentsNeedReview(blocks),
+          recovered: queuedAttachmentNeedsReview(blocks, blockIndex),
         }),
       );
     }
   }
   const editing = { index, original: structuredClone(blocks) };
   liveTargets.set(editing, blocks);
-  composerDrafts.update(queueEditorKey(threadKey), () => ({
+  const prefill = {
     text: text.join("\n"),
     attachments,
     queueEdit: editing,
-  }));
+  };
+  composerDrafts.prefillQueueEdit(queueEditorKey(threadKey), prefill);
 }
 
 /** Content equality cannot identify duplicate messages. A cold edit keeps its
@@ -71,17 +72,29 @@ export function queueEditorTarget(
     : null;
 }
 
-export function keepQueueEditAsDraft(threadKey: string) {
+export function closeQueueEditor(threadKey: string) {
   const key = queueEditorKey(threadKey);
-  const editing = composerDrafts.read(key);
-  // Clearing this key retires its importer. Keep unfinished bytes with their
-  // owner until they are ready, rather than moving an unfinishable placeholder.
-  if (editing.attachments.some((item) => item.loading)) return false;
-  composerDrafts.update(`session:${threadKey}`, (draft) => ({
-    ...draft,
-    text: [draft.text, editing.text].filter(Boolean).join("\n\n"),
-    attachments: [...draft.attachments, ...editing.attachments],
-  }));
-  composerDrafts.clear(key);
-  return true;
+  const draft = composerDrafts.read(key);
+  if (composerDrafts.unchangedQueueEdit(draft)) composerDrafts.clear(key);
+}
+
+export function copyQueueEditToDraft(
+  threadKey: string,
+  editing: ComposerDraft,
+  appendTo?: ComposerDraft,
+) {
+  const destinationKey = `session:${threadKey}`;
+  const destination = composerDrafts.read(destinationKey);
+  if (
+    appendTo !== undefined
+      ? destination !== appendTo
+      : Boolean(destination.text || destination.attachments.length)
+  )
+    return false;
+  return composerDrafts.transferQueueEdit(
+    queueEditorKey(threadKey),
+    editing,
+    destinationKey,
+    destination,
+  );
 }

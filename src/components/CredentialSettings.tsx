@@ -6,7 +6,6 @@ import {
   Key,
   MagnifyingGlass,
   Plus,
-  ShieldCheck,
   X,
 } from "@phosphor-icons/react";
 import type { AgentCardModel } from "../runtime/agents";
@@ -38,6 +37,7 @@ import {
   credentialDraft,
   credentialDraftForSave,
   credentialDraftChanged,
+  credentialEndpointIdentity,
   credentialEndpointIssue,
   credentialKeyIssue,
   credentialSaveIssue,
@@ -60,7 +60,6 @@ const formats = Object.entries(S.formats);
 const isFormat = (value: string) => formats.some(([id]) => id === value);
 const formatName = (value: string) =>
   formats.find(([id]) => id === value)?.[1] ?? value;
-const normalizedEndpoint = (value: string) => value.trim().replace(/\/+$/, "");
 type Capability = { card: AgentCardModel; capability: ServiceCapability };
 
 function Dialog({
@@ -196,12 +195,19 @@ function Editor({
   // Returning to an earlier source is not renewed consent to use its key.
   const [keySourceChanged, setKeySourceChanged] = useState(false);
   const [endpointTouched, setEndpointTouched] = useState(false);
+  const labelRef = useRef<HTMLInputElement>(null);
+  const providerRef = useRef<HTMLInputElement>(null);
+  const endpointRef = useRef<HTMLInputElement>(null);
+  const formatRef = useRef<HTMLSelectElement>(null);
+  const keyRef = useRef<HTMLInputElement>(null);
   const endpointHintId = useId();
   const endpointErrorId = useId();
+  const keyErrorId = useId();
   const saveHintId = useId();
   const sameSavedSource =
     item != null &&
-    normalizedEndpoint(draft.endpoint) === normalizedEndpoint(item.endpoint) &&
+    credentialEndpointIdentity(draft.endpoint) ===
+      credentialEndpointIdentity(item.endpoint) &&
     draft.apiType === item.apiType;
   const retainingKey = sameSavedSource && !keySourceChanged;
   const savedKeyChanged =
@@ -212,12 +218,19 @@ function Editor({
   const endpointIssue = credentialEndpointIssue(draft.endpoint);
   const showEndpointIssue =
     !!endpointIssue && (endpointTouched || !!draft.endpoint.length);
+  const keyIssue = credentialKeyIssue(draft.key, retainingKey);
+  const keyFieldError =
+    keySourceChanged && !draft.key.trim()
+      ? S.changedSource
+      : draft.key
+        ? keyIssue
+        : null;
   const ready =
     !staleSelection &&
     !savedKeyChanged &&
     !endpointIssue &&
     isFormat(draft.apiType) &&
-    !credentialKeyIssue(draft.key, retainingKey);
+    !keyIssue;
   const preservingLegacy =
     preservesLegacyService(item, draft) &&
     (!keySourceChanged || draft.key.trim() !== "");
@@ -225,12 +238,26 @@ function Editor({
     ? E.librarySaveConflict
     : E.selectedSaveConflict;
   const saveIssue = staleSelection
-    ? conflictMessage
+    ? { message: conflictMessage, field: null }
     : credentialSaveIssue(draft, {
         retainingKey,
         preservingLegacy,
         pendingModel: modelInput,
       });
+  const locateSaveIssue = () => {
+    if (!saveIssue?.field) return;
+    if (saveIssue.field === "endpoint") setEndpointTouched(true);
+    const control = {
+      label: labelRef,
+      provider: providerRef,
+      endpoint: endpointRef,
+      apiType: formatRef,
+      key: keyRef,
+      models: modelRef,
+    }[saveIssue.field].current;
+    control?.focus();
+    control?.scrollIntoView({ block: "center" });
+  };
   const affectsExisting =
     item != null &&
     (!sameSavedSource ||
@@ -241,8 +268,8 @@ function Editor({
   ) => {
     const sourceChanged =
       (key === "endpoint" &&
-        normalizedEndpoint(String(value)) !==
-          normalizedEndpoint(draft.endpoint)) ||
+        credentialEndpointIdentity(String(value)) !==
+          credentialEndpointIdentity(draft.endpoint)) ||
       (key === "apiType" && value !== draft.apiType);
     fetchScope.invalidate();
     fetchTicket.current++;
@@ -407,11 +434,10 @@ function Editor({
         onClose={requestClose}
       >
         <div className="api-dialog-body">
-          <p className="api-muted">{S.formHint}</p>
           <div className="api-account-help">
             <button
               ref={guideTrigger}
-              className="btn btn-ghost"
+              className="btn btn-text"
               disabled={saving || staleSelection}
               onClick={() => {
                 if (savePending.current) return;
@@ -459,6 +485,7 @@ function Editor({
               <label className="api-field">
                 <span>{S.label}</span>
                 <input
+                  ref={labelRef}
                   autoFocus
                   value={draft.label}
                   onChange={(event) => change("label", event.target.value)}
@@ -469,6 +496,7 @@ function Editor({
               <label className="api-field">
                 <span>{S.provider}</span>
                 <input
+                  ref={providerRef}
                   value={draft.provider}
                   onChange={(event) => change("provider", event.target.value)}
                   placeholder={S.providerPlaceholder}
@@ -478,6 +506,7 @@ function Editor({
               <label className="api-field api-field-wide">
                 <span>{S.endpoint}</span>
                 <input
+                  ref={endpointRef}
                   type="url"
                   value={draft.endpoint}
                   aria-invalid={showEndpointIssue || undefined}
@@ -507,6 +536,7 @@ function Editor({
                 <span>{S.apiType}</span>
                 <span className="api-select-wrap">
                   <select
+                    ref={formatRef}
                     value={draft.apiType}
                     onChange={(event) => change("apiType", event.target.value)}
                   >
@@ -527,8 +557,11 @@ function Editor({
                 <span>{S.secret}</span>
                 <div className="api-secret">
                   <input
+                    ref={keyRef}
                     type={showKey ? "text" : "password"}
                     value={draft.key}
+                    aria-invalid={!!keyFieldError || undefined}
+                    aria-describedby={keyFieldError ? keyErrorId : undefined}
                     onChange={(event) => change("key", event.target.value)}
                     placeholder={
                       retainingKey ? S.keepSecret : S.secretPlaceholder
@@ -546,8 +579,10 @@ function Editor({
                     {showKey ? <EyeSlash size={18} /> : <Eye size={18} />}
                   </button>
                 </div>
-                {keySourceChanged && !draft.key.trim() && (
-                  <small>{S.changedSource}</small>
+                {keyFieldError && (
+                  <small id={keyErrorId} className="api-field-error">
+                    {keyFieldError}
+                  </small>
                 )}
               </label>
             </div>
@@ -739,8 +774,18 @@ function Editor({
             className="api-save-feedback"
             aria-live="polite"
           >
-            {saveIssue && <span>{saveIssue}</span>}
-            <small>{E.noTestRequired}</small>
+            {saveIssue?.field ? (
+              <button
+                type="button"
+                className="api-save-issue"
+                aria-label={E.locateIssue(saveIssue.message)}
+                onClick={locateSaveIssue}
+              >
+                {saveIssue.message}
+              </button>
+            ) : (
+              <small>{saveIssue?.message ?? E.noTestRequired}</small>
+            )}
           </span>
           <button
             type="button"
@@ -985,7 +1030,6 @@ export function CredentialSettings({
       <div className="api-page-heading">
         <div>
           <h1>{S.heading}</h1>
-          <p>{S.description}</p>
         </div>
         <button
           ref={addTrigger}
@@ -999,14 +1043,9 @@ export function CredentialSettings({
           {S.add}
         </button>
       </div>
-      <div className="api-use-boundary">
-        <ol aria-label={R.apiStepsLabel}>
-          {R.apiSteps.map((step) => (
-            <li key={step}>{step}</li>
-          ))}
-        </ol>
-        <p>{R.apiStepsHint}</p>
-      </div>
+      <p className="api-safety-note">
+        密钥保存在系统安全存储。{G.apiBoundaryHint}
+      </p>
       {(items.length > 2 || query !== "") && (
         <div className="api-search">
           <MagnifyingGlass size={17} aria-hidden="true" />
@@ -1044,19 +1083,8 @@ export function CredentialSettings({
       )}
       {!loading && !error && !items.length && (
         <div className="api-empty">
-          <Key size={32} />
-          <h3>{G.apiEmpty}</h3>
+          <h2>{S.empty}</h2>
           <p>{G.apiEmptyHint}</p>
-          <button
-            className="btn btn-primary"
-            onClick={(event) => {
-              editorTrigger.current = event.currentTarget;
-              setEditor({ item: null });
-            }}
-          >
-            <Plus size={16} />
-            {G.apiAdd}
-          </button>
         </div>
       )}
       {!loading && !error && !!items.length && !filteredItems.length && (
@@ -1192,13 +1220,6 @@ export function CredentialSettings({
             </article>
           );
         })}
-      </div>
-      <div className="api-page-explainer">
-        <ShieldCheck size={20} aria-hidden="true" />
-        <div>
-          <strong>{G.apiBoundary}</strong>
-          <p>{G.apiBoundaryHint}</p>
-        </div>
       </div>
       {editor && (
         <Editor

@@ -16,7 +16,7 @@ import {
 
 export const ARCHIVE_STRINGS = {
   rules: "哪些对话会被自动归档？",
-  description: "将超过所选期限、已确认结束的对话移到已归档。归档结果会保存。",
+  description: "已确认结束的对话，从上次活动起满所选天数后会自动归档。",
   known: "只处理 Farfold 已记录活动时间和结束状态的对话；未知旧历史会保留。",
   protected: "收藏、进行中、等待回应及有未发送内容的对话不会自动归档。",
   restored: "手动移回的对话重新等待完整期限。浏览、改名和分组不重新计时。",
@@ -24,7 +24,7 @@ export const ARCHIVE_STRINGS = {
   failed: "自动归档未完成，对话保留原处。可以重试。",
   unconfirmed: (count: number) =>
     `有 ${count} 段对话的自动归档未能确认。可以重新检查。`,
-  retry: "重新检查",
+  retry: "重新检查归档条件",
   run: "归档符合条件的对话",
   view: "查看已归档",
   off: "自动归档已关闭，已归档的对话保持原位。",

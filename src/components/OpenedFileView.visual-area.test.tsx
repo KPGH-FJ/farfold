@@ -298,8 +298,10 @@ it.each(["pdf", "image"])(
     announce(p, a);
     expect(saved(f).anchor).toBeUndefined();
     p.onVisualTargetConfirm(a);
+    click("将当前意见移到此处");
     expect(saved(f)).toMatchObject({ text: " 保留原意见\n", anchor: a.anchor });
     click(F.wholeFile);
+    click("将当前意见移到此处");
     expect(saved(f).text).toBe(" 保留原意见\n");
     expect(saved(f).anchor).toBeUndefined();
   },
@@ -309,7 +311,9 @@ it("keeps the PDF page target path separate from a displayed region", async () =
   seed();
   const a = announce(p);
   p.onVisualTargetConfirm(a);
+  click("将当前意见移到此处");
   click(F.currentPage(2));
+  click("将当前意见移到此处");
   expect(saved().anchor).toEqual({ kind: "pdf-page", page: 2, pageCount: 4 });
   p.onReadiness({ source: p.preview, location: null });
   expect(button(F.currentPage(2))).toBeUndefined();
@@ -327,6 +331,7 @@ it("rejects a separately read preview even when all seven file fields match", as
   expect(saved().anchor).toBeUndefined();
   const actual = announce(p);
   p.onVisualTargetConfirm(actual);
+  click("将当前意见移到此处");
   expect(saved().anchor).toEqual(actual.anchor);
 });
 it("requires current successful frame readiness as well as a valid factory source", async () => {

@@ -8,7 +8,6 @@ import {
 import { threads, type ThreadState } from "../runtime/sessions";
 import { getSessionToolChangeController } from "../runtime/session_tool_change_controller";
 import { SESSION_TOOL_CHANGE_STRINGS as S } from "../runtime/session_tool_change_strings";
-import { MCP_HTTP_ADD_STRINGS as H } from "../runtime/mcp_add_strings";
 import type { McpHttpInput } from "../runtime/mcp_add_types";
 import {
   sessionToolHttpInputError,
@@ -97,20 +96,40 @@ export function SessionToolManagement({
   const heading = useRef<HTMLHeadingElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const checkButton = useRef<HTMLButtonElement>(null);
+  const withdrawOrigin = useRef<{
+    owner: typeof controller;
+    item: SessionManagedTool;
+    button: HTMLButtonElement;
+  } | null>(null);
   const wasEditing = useRef(false);
   useEffect(() => {
+    if (!active || !controller.isCurrent()) {
+      withdrawOrigin.current = null;
+      wasEditing.current = false;
+      return;
+    }
     if (input || selected) heading.current?.focus();
     else if (wasEditing.current) {
       if (view.unresolved) checkButton.current?.focus();
-      else addButton.current?.focus();
+      else {
+        const origin = withdrawOrigin.current;
+        if (
+          origin?.owner === controller &&
+          origin.button.isConnected &&
+          !origin.button.disabled &&
+          controller.getSnapshot().items.includes(origin.item)
+        )
+          origin.button.focus();
+        else addButton.current?.focus();
+      }
+      withdrawOrigin.current = null;
     }
     wasEditing.current = !!input || !!selected;
-  }, [!!input, !!selected, !!reviewing, view.unresolved]);
+  }, [!!input, !!selected, !!reviewing, view.unresolved, active, controller]);
   const abandon = () => {
     if (!own()) return;
     replaceDraft(null);
     replaceRemoving(null);
-    addButton.current?.focus();
   };
   const operation = view.operation;
   const inspection = view.kind === "inspect";
@@ -136,11 +155,16 @@ export function SessionToolManagement({
                   : S.removedSavedOnly
             : "";
   return (
-    <section
+    <details
       className="session-tool-management mcp-add-form"
       aria-label={S.title}
     >
-      <h3>{S.title}</h3>
+      <summary>
+        {S.title}
+        {view.unresolved && (
+          <span className="session-tools-note"> · {S.unconfirmed}</span>
+        )}
+      </summary>
       <p className="session-tools-note">{S.scope}</p>
       <p role="status" aria-atomic="true">
         {message}
@@ -283,6 +307,8 @@ export function SessionToolManagement({
               >
                 <McpHttpFields
                   input={input}
+                  problem={error}
+                  nameMessage={S.invalidName}
                   disabled={!enabled}
                   onChange={(value) => {
                     if (canEdit() && live.current.draft === draft)
@@ -293,11 +319,7 @@ export function SessionToolManagement({
                       });
                   }}
                 />
-                {error && (
-                  <p>
-                    {error === "invalidName" ? S.invalidName : H.errors[error]}
-                  </p>
-                )}
+
                 <button
                   type="submit"
                   className="btn btn-primary"
@@ -368,13 +390,19 @@ export function SessionToolManagement({
                     !!selected
                   }
                   aria-label={`${S.withdraw} ${item.name}`}
-                  onClick={() => {
+                  onClick={(event) => {
                     if (
                       canEdit() &&
                       item.canRemove &&
                       controller.getSnapshot().items.includes(item)
-                    )
+                    ) {
+                      withdrawOrigin.current = {
+                        owner: controller,
+                        item,
+                        button: event.currentTarget,
+                      };
                       replaceRemoving({ owner: controller, item });
+                    }
                   }}
                 >
                   {S.withdraw}
@@ -391,6 +419,6 @@ export function SessionToolManagement({
         <p className="session-tools-note">{S.empty}</p>
       )}
       {!view.unresolved && blocked && <p>{S.errors[blocked]}</p>}
-    </section>
+    </details>
   );
 }

@@ -16,6 +16,7 @@ vi.mock("../runtime/work_policy", () => ({
 }));
 import { Composer } from "./Composer";
 import { AttachmentRecovery } from "./AttachmentRecovery";
+import { QueueEditCopyAction } from "./QueueEditCopyAction";
 import {
   composerDrafts,
   draftPersistence,
@@ -219,9 +220,22 @@ it("cannot join an editor's unfinished attachment to the main input, even throug
   const source = composerDrafts.read(queueEditorKey(key));
   const main = composerDrafts.read(`session:${key}`);
   const view = capture({ thread, imageEnabled: true, onGoSettings() {} });
-  const join = view.elements.find(
-    (node) => node.props.children === COMPOSER_CONTROLS.keepAsDraft,
+  const action = view.elements.find(
+    (node) => node.type === QueueEditCopyAction,
   )!;
+  let join!: Element;
+  function CaptureCopy() {
+    const copy = QueueEditCopyAction(
+      action.props as ComponentProps<typeof QueueEditCopyAction>,
+    );
+    join = Children.toArray(copy.props.children).find(
+      (node) =>
+        isValidElement<Record<string, unknown>>(node) &&
+        node.props.children === COMPOSER_CONTROLS.copyQueueEdit,
+    ) as Element;
+    return copy;
+  }
+  renderToStaticMarkup(<CaptureCopy />);
   expect.soft(join.props.disabled).toBe(true);
   (join.props.onClick as () => void)();
   expect.soft(composerDrafts.read(queueEditorKey(key))).toBe(source);

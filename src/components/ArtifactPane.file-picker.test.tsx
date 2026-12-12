@@ -47,6 +47,7 @@ vi.mock("../runtime/sessions", () => ({
 import { ArtifactPane } from "./ArtifactPane";
 import { FilePreviewPicker } from "./FilePreviewPicker";
 import { OpenedFileView } from "./OpenedFileView";
+import { ReadingFileSwitch } from "./ReadingFileSwitch";
 import { freshThreadState } from "../runtime/session_projection";
 import type { VerifiedFile } from "../runtime/file_delivery";
 
@@ -136,6 +137,39 @@ it("keeps the current file until the picker explicitly publishes its checked rep
   });
   expect(opened()?.props.path).toBe("/chosen/second.docx");
   expect(opened()?.key).not.toBe(old.key);
+});
+it("returns to both explicitly opened files from the current conversation's content list", () => {
+  const other = {
+    ...file,
+    path: "/chosen/results.log",
+    resolvedPath: "/chosen/results.log",
+    name: "results.log",
+  };
+  publish();
+  const first = opened()!;
+  (picker().props.onOpenFile as (target: VerifiedFile) => void)(other);
+  const current = opened()!;
+  const switcher = current.props.fileNavigator as ReactElement<
+    Record<string, unknown>
+  >;
+  expect(switcher.type).toBe(ReadingFileSwitch);
+  expect(switcher.props.entries).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ path: file.resolvedPath }),
+      expect.objectContaining({ path: other.resolvedPath }),
+    ]),
+  );
+  (current.props.onBack as () => void)();
+  const list = render().find(
+    (node) => node.props["aria-label"] === "已打开的文件",
+  )!;
+  const button = nodes(list.props.children as ReactNode).find(
+    (node) => node.type === "button" && node.props.title === file.resolvedPath,
+  )!;
+  (button.props.onClick as () => void)();
+  expect(opened()?.props.path).toBe(file.resolvedPath);
+  expect(opened()?.props.readingPosition).toBe(first.props.readingPosition);
+  expect(props.thread.items).toHaveLength(0);
 });
 it.each([
   "hide",

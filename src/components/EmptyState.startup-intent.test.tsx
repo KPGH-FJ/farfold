@@ -721,25 +721,22 @@ it.each(["retry", "reselect"] as const)(
     const workNotice = () =>
       composerControls().find((node) => node.type === ComposerWorkNotice);
     expect(sendButton().props.disabled).toBe(true);
-    expect(workNotice()?.props.message).toBe(
+    expect(workNotice()?.props.message).not.toBe(
       ERROR_STRINGS.workDirectoryUnavailable,
     );
+    expect(
+      render().some(
+        (node) => node.props.children === WORKSPACE_STRINGS.folderUnavailable,
+      ),
+    ).toBe(true);
     if (action === "retry") {
-      const notice = workNotice()!;
-      const retry = nodes(
-        ComposerWorkNotice(
-          notice.props as ComponentProps<typeof ComposerWorkNotice>,
-        ),
-      ).find(
-        (node) =>
-          node.type === "button" &&
-          node.props.children === STRINGS.service.retry,
-      )!;
-      (retry.props.onClick as () => void)();
+      folderRecovery().onRecheck();
     } else {
       vi.mocked(chooseDirectory).mockResolvedValue("/project");
       const folder = render().find(
-        (node) => node.props["aria-label"] === WORKSPACE_STRINGS.changeFolder,
+        (node) =>
+          node.type === "button" &&
+          node.props.children === WORKSPACE_STRINGS.changeFolder,
       )!;
       (folder.props.onClick as () => void)();
       await settle();
@@ -763,6 +760,108 @@ it.each(["retry", "reselect"] as const)(
     expect({ ...newConversationChoice }).toEqual(choice);
   },
 );
+
+function folderRecovery() {
+  const bar = render().find(
+    (node) => node.type === NewConversationLocationBar,
+  )!;
+  return bar.props.folderRecovery as NonNullable<
+    ComponentProps<typeof NewConversationLocationBar>["folderRecovery"]
+  >;
+}
+
+it("keeps directory actions during a recheck and passes a replacement to the original draft", async () => {
+  const originalDraft = composerDrafts.read("new");
+  h.workReady = false;
+  h.workError = ERROR_STRINGS.workDirectoryUnavailable;
+  h.workRetry.mockImplementation(() => {
+    h.workError = null;
+  });
+  folderRecovery().onRecheck();
+  expect(folderRecovery()).toMatchObject({
+    folder: "/project",
+    rechecking: true,
+  });
+  expect(composer().props.prepareAction).toBeUndefined();
+  expect(h.open).not.toHaveBeenCalled();
+
+  const replace = () =>
+    render().find(
+      (node) =>
+        node.type === "button" &&
+        node.props.children === WORKSPACE_STRINGS.changeFolder,
+    )!;
+  vi.mocked(chooseDirectory)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce("/replacement");
+  (replace().props.onClick as () => void)();
+  await settle();
+  expect(folderRecovery().folder).toBe("/project");
+  (replace().props.onClick as () => void)();
+  await settle();
+  expect(folderRecovery()).toBeUndefined();
+  expect(newConversationChoice.cwd).toBe("/replacement");
+  expect(composerDrafts.read("new")).toBe(originalDraft);
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it("discards the folder picker result if another draft restores with the same Agent and folder", async () => {
+  const saved = composerDrafts.read("new");
+  const ticket = await composerDrafts.preserveNew();
+  const [[savedKey]] = composerDrafts.preserved();
+  composerDrafts.clearPreservedNew(ticket);
+  composerDrafts.update("new", () => ({
+    text: "other draft",
+    attachments: [],
+  }));
+  props.onRestoreDraft = async (key) => {
+    await composerDrafts.restorePreserved(key);
+    return true;
+  };
+  let allowRestore!: () => void;
+  const save = new Promise<void>((resolve) => {
+    allowRestore = resolve;
+  });
+  let pick!: (folder: string) => void;
+  const chooser = new Promise<string>((resolve) => {
+    pick = resolve;
+  });
+  vi.mocked(draftPersistence.flush).mockReturnValueOnce(save);
+  vi.mocked(chooseDirectory).mockReturnValueOnce(chooser);
+  h.workReady = false;
+  h.workError = ERROR_STRINGS.workDirectoryUnavailable;
+  try {
+    const retained = render().find((node) => node.type === PreservedDrafts)!;
+    const restoration = (
+      retained.props.onRestore as (key: string) => Promise<void>
+    )(savedKey);
+    const replace = render().find(
+      (node) =>
+        node.type === "button" &&
+        node.props.children === WORKSPACE_STRINGS.changeFolder,
+    )!;
+    (replace.props.onClick as () => void)();
+    expect(chooseDirectory).toHaveBeenCalledExactlyOnceWith("/project");
+    allowRestore();
+    await restoration;
+    expect(composerDrafts.read("new").text).toBe(saved.text);
+    pick("/stale-selection");
+    await settle();
+    expect(folderRecovery().folder).toBe("/project");
+    expect(newConversationChoice.cwd).toBe("/project");
+    expect(composerDrafts.read("new").attachments).toEqual(
+      saved.attachments.map((item) => ({
+        ...item,
+        recovered: true,
+        imageChecked: undefined,
+      })),
+    );
+    expect(h.open).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+  } finally {
+    delete props.onRestoreDraft;
+  }
+});
 
 it.each(["hidden-return", "remount", "ready-refresh"])(
   "%s does not turn the restored choice into a new preparation intent",
@@ -902,12 +1001,25 @@ it.each(["duplicate", "different source", "retry after failure"] as const)(
       h.slots = retainedSlots;
       h.cursor = 0;
       try {
-        const row = nodes(
-          PreservedDrafts(
-            retained.props as ComponentProps<typeof PreservedDrafts>,
-          ),
-        )
-          .filter((node) => node.type === "article")
+        const renderHistory = () => {
+          h.cursor = 0;
+          return nodes(
+            PreservedDrafts(
+              retained.props as ComponentProps<typeof PreservedDrafts>,
+            ),
+          );
+        };
+        const closed = renderHistory();
+        if (!closed.some((node) => node.type === "li")) {
+          const disclosure = closed.find((node) => node.type === "details")!;
+          const opened = { open: true };
+          (disclosure.props.onToggle as (event: unknown) => void)({
+            currentTarget: opened,
+            target: opened,
+          });
+        }
+        const row = renderHistory()
+          .filter((node) => node.type === "li")
           .find((node) =>
             nodes(node.props.children as ReactNode).some(
               (child) =>

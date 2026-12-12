@@ -501,6 +501,7 @@ it("does not retarget on viewing a cell and only accepts the exact current confi
   announce(p, a);
   expect(saved().anchor).toBeUndefined();
   confirm(p, a);
+  click("将当前意见移到此处");
   expect(saved()).toMatchObject({ text: " 保留原意见\n", anchor: first });
   expect(render().html).toContain(B.feedbackTarget(first));
   const b = announce(child(), source(file, 2));
@@ -509,12 +510,14 @@ it("does not retarget on viewing a cell and only accepts the exact current confi
   p.onOfficeTargetConfirm({ source: a, anchor: first });
   expect(saved().anchor).toEqual(first);
   const second = confirm(child(), b)!;
+  click("将当前意见移到此处");
   expect(saved().anchor).toEqual(second);
   expect(second.fromColumn).toBe(2);
   p.onOfficeTargetAvailability({ source: a, available: true });
   p.onOfficeTargetConfirm({ source: a, anchor: first });
   expect(saved().anchor).toEqual(second);
   click(V.wholeFile);
+  click("将当前意见移到此处");
   expect(saved().text).toBe(" 保留原意见\n");
   expect(saved().anchor).toBeUndefined();
 });
@@ -559,6 +562,7 @@ it.each(["loading", "failed", "paused"] as const)(
     seed();
     const a = announce(p);
     const anchor = confirm(p, a)!;
+    click("将当前意见移到此处");
     const next = announce(child(), source(file, 2));
     const other = workbookFeedbackTarget(next)!;
     p.onStatus({ file: p.file, state });
@@ -596,6 +600,7 @@ it("keeps old-version opinions across replacement and joins exact coordinates on
   seed();
   const a = announce(p);
   const anchor = confirm(p, a)!;
+  click("将当前意见移到此处");
   const next = { ...file, version: "v2", sha256: "b".repeat(64) };
   h.inspect.mockResolvedValue(next);
   click(S.refresh);

@@ -117,7 +117,7 @@ it("retains a pending clipboard import until it can explicitly join the input, i
   const main = d.composerDrafts.read(mainKey);
   expect(input.read).toHaveBeenCalledOnce();
   expect(source.attachments[0]?.loading).toBe(true);
-  const moved = editing.keepQueueEditAsDraft(threadKey);
+  const moved = editing.copyQueueEditToDraft(threadKey, source, main);
   let saved = false;
   const save = d.draftPersistence.flush().then(() => {
     saved = true;
@@ -144,7 +144,7 @@ it("retains a pending clipboard import until it can explicitly join the input, i
     data: PNG_IMAGE_TEST_DATA,
     loading: false,
   });
-  editing.keepQueueEditAsDraft(threadKey);
+  editing.copyQueueEditToDraft(threadKey, d.composerDrafts.read(editKey), main);
   await d.draftPersistence.flush();
   expect.soft(d.composerDrafts.read(mainKey).attachments[1]).toMatchObject({
     data: PNG_IMAGE_TEST_DATA,
@@ -193,7 +193,11 @@ it.each(["remove", "discard"] as const)(
     const ready = begin();
     await ready.input.finish();
     await ready.importing;
-    editing.keepQueueEditAsDraft(threadKey);
+    editing.copyQueueEditToDraft(
+      threadKey,
+      d.composerDrafts.read(editKey),
+      main,
+    );
     await d.draftPersistence.flush();
     expect(d.composerDrafts.read(mainKey).attachments[1]).toMatchObject({
       data: PNG_IMAGE_TEST_DATA,

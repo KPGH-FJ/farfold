@@ -45,6 +45,18 @@ export function modelReadStatus(
   return hasModel ? M.modelReady : M.modelUnprovided;
 }
 
+export function agentSetupModelReadAction(
+  enabled: boolean,
+  readAgain: boolean,
+  onRead: () => void,
+) {
+  return (
+    <button className="btn btn-ghost" disabled={!enabled} onClick={onRead}>
+      {readAgain ? M.modelRetry : M.modelRead}
+    </button>
+  );
+}
+
 export function agentSetupModelSourceNotice(
   message: string,
   action: string,
@@ -156,45 +168,14 @@ export function agentSetupModelReview({
   );
 }
 
-/** The current access choice recap shown while picking models. */
-export function agentSetupCurrentSelection({
-  name,
-  apiChoice,
-  serviceLabel,
-  displayLocation,
-  showLocation = true,
-}: {
-  name: string;
-  showLocation?: boolean;
-  apiChoice: boolean;
-  serviceLabel?: string;
-  displayLocation?: string | null;
-}) {
+export function agentSetupLocationReview(displayLocation: string | null) {
   return (
-    <div className="agent-model-source" aria-label={U.source}>
-      <span>{U.source}</span>
-      <strong>
-        {apiChoice ? (serviceLabel ?? S.chooseService) : U.existingSource}
-      </strong>
-      {!apiChoice && <small>{U.sourceUnknown}</small>}
-      {showLocation && (
-        <details className="journey-details">
-          <summary>{R.currentSelection}</summary>
-          <dl className="agent-setup-review">
-            <div>
-              <dt>{S.title}</dt>
-              <dd>{name}</dd>
-            </div>
-            <div>
-              <dt>{S.workFolder}</dt>
-              <dd title={displayLocation ?? ""}>
-                {displayLocation ?? S.defaultDirectoryError}
-              </dd>
-            </div>
-          </dl>
-        </details>
-      )}
-    </div>
+    <details className="journey-details agent-setup-location">
+      <summary>{U.workLocation}</summary>
+      <p title={displayLocation ?? ""}>
+        {displayLocation ?? S.defaultDirectoryError}
+      </p>
+    </details>
   );
 }
 
@@ -235,10 +216,19 @@ export function agentSetupTestNote({
   closeHint: boolean;
   openingHint: boolean;
 }) {
+  const showResult =
+    passed || !!error || !!reply || showStop || openingHint || closeHint;
   return (
     <details className="agent-setup-test-note" open={open ? true : undefined}>
-      <summary>{S.optionalTest}</summary>
-      <h4 role="status">{label}</h4>
+      <summary>
+        连接测试
+        {showResult && (
+          <span className="access-test-summary-state" role="status">
+            {label}
+          </span>
+        )}
+      </summary>
+      {!showResult && <p role="status">{label}</p>}
       <p>{S.conversationTestHint}</p>
       {prompt && (
         <details className="agent-test-message" open>
@@ -290,9 +280,7 @@ export function agentSetupTestNote({
       </div>
       {closeHint && <p className="agent-setup-note">{S.testCloseHint}</p>}
       {openingHint && <p className="agent-setup-note">{S.testModelLoading}</p>}
-      <p className="agent-setup-note">
-        {passed ? S.readyScope : S.untestedReturnHint}
-      </p>
+      {passed && <p className="agent-setup-note">{S.readyScope}</p>}
     </details>
   );
 }

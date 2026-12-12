@@ -33,6 +33,7 @@ vi.mock("../runtime/draft_storage", () => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useId: () => "worktree-repository-description",
   useRef: (current: unknown) =>
     (h.slots[h.cursor++] ??= { value: { current } }).value,
   useState: (initial: unknown) => {

@@ -53,6 +53,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 type Element = ReactElement<Record<string, unknown>>;
+let Details: typeof import("./AgentDetails").AgentDetails;
 let Hub: typeof import("./AgentHub").AgentHub;
 let Setup: typeof import("./AgentSetup").AgentSetup;
 let storage: typeof import("../runtime/setup_storage").setupStorage;
@@ -92,23 +93,28 @@ function setup() {
   return node!;
 }
 function clickEntry(id: string, manage = false) {
-  const card = render().find(
-    (node) => node.type === "article" && node.key === id,
-  )!;
+  const card = render().find((node) => node.type === "li" && node.key === id)!;
   const button = nodes(card).find(
     (node) =>
       node.type === "button" &&
-      (manage
-        ? String(node.props.className).includes("agent-hub-detail-button")
-        : String(node.props.className).includes("agent-hub-start")),
-  )!;
-  (
-    button.props.onClick as (event: {
-      currentTarget: HTMLButtonElement;
-    }) => void
-  )({
-    currentTarget: { focus: vi.fn() } as unknown as HTMLButtonElement,
+      String(node.props.className).includes(
+        manage ? "agent-hub-detail-button" : "agent-hub-start",
+      ),
+  );
+  const opener =
+    button ??
+    nodes(card).find(
+      (node) =>
+        node.type === "button" &&
+        String(node.props.className).includes("agent-directory-open"),
+    )!;
+  (opener.props.onClick as (event: unknown) => void)({
+    currentTarget: { focus: vi.fn() },
   });
+  if (manage && !button) {
+    const detail = render().find((node) => node.type === Details)!;
+    (detail.props.onManage as () => void)();
+  }
 }
 function closeSetup() {
   (setup().props.onClose as () => void)();
@@ -117,14 +123,12 @@ function closeSetup() {
 it("offers a saved offline Agent as standby and starts with the same confirmed choice", async () => {
   await storage.complete("A", progress.selection);
   props.agents.cards[0] = { ...props.agents.cards[0], status: "installed" };
-  const card = render().find(
-    (node) => node.type === "article" && node.key === "A",
-  )!;
+  const card = render().find((node) => node.type === "li" && node.key === "A")!;
   const text = nodes(card)
     .flatMap((node) => Children.toArray(node.props.children as ReactNode))
     .filter((child) => typeof child === "string")
     .join(" ");
-  expect(text).toContain("可以使用");
+  expect(card.props["data-ready"]).toBe(true);
   expect(text).toContain("开始新对话");
   expect(text).not.toContain("继续准备");
   expect(props.onStart).not.toHaveBeenCalled();
@@ -151,13 +155,14 @@ it.each(["manual", "failure"])(
     };
     if (reason === "manual") pauseAutomaticConnection("A");
     const card = render().find(
-      (node) => node.type === "article" && node.key === "A",
+      (node) => node.type === "li" && node.key === "A",
     )!;
     const text = nodes(card)
       .flatMap((node) => Children.toArray(node.props.children as ReactNode))
       .filter((child) => typeof child === "string")
       .join(" ");
-    expect(text).toContain(reason === "manual" ? "可以使用" : "出现问题");
+    expect(card.props["data-ready"]).toBe(true);
+    expect(text.includes("出现问题")).toBe(reason === "failure");
     expect(text).toContain("开始新对话");
     expect(text).not.toContain("待命");
     expect(text).not.toContain("继续准备");
@@ -194,13 +199,13 @@ it("keeps a retired registration out of daily lists after refresh without deleti
     remove: vi.fn(),
     install: vi.fn(),
   };
-  expect(
-    render().some((node) => node.type === "article" && node.key === "A"),
-  ).toBe(false);
+  expect(render().some((node) => node.type === "li" && node.key === "A")).toBe(
+    false,
+  );
   props.agents = { ...props.agents, cards: [{ ...hidden }] };
-  expect(
-    render().some((node) => node.type === "article" && node.key === "A"),
-  ).toBe(false);
+  expect(render().some((node) => node.type === "li" && node.key === "A")).toBe(
+    false,
+  );
   const mine = render().find(
     (node) =>
       node.type === "button" &&
@@ -209,9 +214,9 @@ it("keeps a retired registration out of daily lists after refresh without deleti
   expect(mine).toBeDefined();
   (mine!.props.onClick as () => void)();
   await storage.complete("A", progress.selection);
-  expect(
-    render().some((node) => node.type === "article" && node.key === "A"),
-  ).toBe(false);
+  expect(render().some((node) => node.type === "li" && node.key === "A")).toBe(
+    false,
+  );
   expect(storage.confirmedSelection("A")).toEqual(progress.selection);
   expect(props.agents.cards).toEqual([hidden]);
   expect(props.agents.remove).not.toHaveBeenCalled();
@@ -258,9 +263,7 @@ it("shows configuration progress and locates the same account tab without changi
     },
     "one-operation",
   );
-  const card = render().find(
-    (node) => node.type === "article" && node.key === "A",
-  )!;
+  const card = render().find((node) => node.type === "li" && node.key === "A")!;
   const text = nodes(card)
     .flatMap((node) =>
       Children.toArray(node.props.children as ReactNode).filter(
@@ -338,12 +341,12 @@ it.each(["discover", "added"] as const)(
     expect(props.onStateChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ selected: null, view, query: "A" }),
     );
-    expect(
-      list.some((node) => node.type === "article" && node.key === "A"),
-    ).toBe(true);
-    expect(
-      list.some((node) => node.type === "article" && node.key === "B"),
-    ).toBe(false);
+    expect(list.some((node) => node.type === "li" && node.key === "A")).toBe(
+      true,
+    );
+    expect(list.some((node) => node.type === "li" && node.key === "B")).toBe(
+      false,
+    );
     expect(props.onReturn).not.toHaveBeenCalled();
     expect(props.onStart).not.toHaveBeenCalled();
     clickEntry("A", true);
@@ -495,6 +498,7 @@ function setProgress(value = progress) {
 }
 async function loadModules() {
   ({ AgentHub: Hub } = await import("./AgentHub"));
+  ({ AgentDetails: Details } = await import("./AgentDetails"));
   ({ AgentSetup: Setup } = await import("./AgentSetup"));
   ({ setupStorage: storage } = await import("../runtime/setup_storage"));
   await storage.load();
@@ -639,9 +643,9 @@ it("preserves an open preparation when its entry leaves the catalog and does not
   await finishSetup();
   expect(props.onStart).not.toHaveBeenCalled();
   closeSetup();
-  expect(
-    render().some((node) => node.type === "article" && node.key === "A"),
-  ).toBe(false);
+  expect(render().some((node) => node.type === "li" && node.key === "A")).toBe(
+    false,
+  );
 });
 
 it("restores the ordinary-folder scope after restart instead of adopting a later draft's folder or source", async () => {
