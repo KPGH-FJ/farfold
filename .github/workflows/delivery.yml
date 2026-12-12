@@ -55,7 +55,10 @@ jobs:
           [[ "$base" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "${PR_HEAD:-$GITHUB_SHA}" =~ ^[0-9a-f]{40}$ ]]
           if ! (
             unset GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ENV GITHUB_STATE GITHUB_PATH
-            node scripts/public-check.mjs range "$base" "$GITHUB_SHA"
+            node --input-type=module -e '
+              import { runTask } from "./scripts/public-task.mjs";
+              if (await runTask() !== true) process.exitCode = 1;
+            ' guard range "$base" "$GITHUB_SHA"
           ) >/dev/null 2>&1; then
             echo 'Publication checks failed. Inspect the range locally.' >&2
             exit 1

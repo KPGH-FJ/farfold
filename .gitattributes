@@ -16,3 +16,4 @@ src-tauri/Cargo.toml text eol=lf
 # Public hook identities are checked byte for byte on every checkout.
 scripts/public-hooks/* text eol=lf
 scripts/public-check.mjs text eol=lf
+scripts/public-task.mjs text eol=lf

@@ -523,7 +523,7 @@ function createPreview({ adds, removes, diverged, ownerRequest }) {
     return git(remote, "rev-parse", "HEAD");
   }
   if (ownerRequest)
-    for (const name of ["public-check.mjs", "public-hooks"])
+    for (const name of ["public-check.mjs", "public-task.mjs", "public-hooks"])
       cpSync(
         fileURLToPath(new URL("./" + name, import.meta.url)),
         join(remote, "scripts", name),
@@ -606,6 +606,8 @@ function runDeliveryCli({
         stdio: "pipe",
       });
   }
+  if (ownerRequest?.inactive !== undefined)
+    writeFileSync(join(cwd, "scripts/public-check.mjs"), ownerRequest.inactive);
   const before = hasMerge();
   const refs = git(cwd, "for-each-ref");
   f.writeJson("output/record.json", f.record);
@@ -943,5 +945,17 @@ it.skipIf(process.platform === "win32")(
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("PR changed");
+  },
+);
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["", "// truncated", "export function runPublicCheck() {}"])(
+  "stops before GitHub with an inactive program (%#)",
+  (inactive) => {
+    const result = runDeliveryCli({ ownerRequest: { inactive } });
+    expect(result.status).toBe(1);
+    expect(result.contacted).toBe(false);
+    expect(result.stderr).toContain("Publication verification failed");
   },
 );

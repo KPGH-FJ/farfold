@@ -64,7 +64,7 @@ beforeEach(() => {
   ok(git("init", "-q", "--bare", dest));
   ok(git("remote", "add", "peer", dest));
   mkdirSync(join(repo, "scripts"));
-  for (const name of ["public-hooks", "public-check.mjs"])
+  for (const name of ["public-hooks", "public-task.mjs", "public-check.mjs"])
     cpSync(resolve("scripts", name), join(repo, "scripts", name), {
       recursive: true,
     });
@@ -92,6 +92,18 @@ test.each([
   ["observations.txt", fixture],
   ["home.txt", fixture.split("/").slice(0, 3).join("/")],
   ["space.txt", fixture.replace(marker, "two words")],
+  ["encoded-percent.txt", encodeURIComponent(encodeURIComponent(fixture))],
+  ["encoded-repeat.txt", fixture.replaceAll("/", "//")],
+  [
+    "encoded-mixed.txt",
+    "Synthetic and " + fixture.replace("U", "%55").replaceAll("/", "\\u002f"),
+  ],
+  ["encoded-letter.txt", fixture.replace("s", "\\u0073")],
+  [
+    "encoded-id.txt",
+    JSON.stringify({ nativeSessionId: "%41" + "%42".repeat(14) }),
+  ],
+  ["encoded-binary.txt", Buffer.from(encodeURIComponent(fixture), "utf16le")],
   ["key.conf", "API_" + "KEY=" + marker],
   [
     "private.json",

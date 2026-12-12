@@ -19,11 +19,12 @@
     "format:check": "prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
-    "privacy:install": "node -e \"import('./scripts/public-check.mjs').catch(()=>{console.error('Public check blocked (1): missing-check.');process.exitCode=1})\" guard install",
-    "privacy:prepare-chain": "node -e \"import('./scripts/public-check.mjs').catch(()=>{console.error('Public check blocked (1): missing-check.');process.exitCode=1})\" guard prepare-chain",
-    "privacy:status": "node -e \"import('./scripts/public-check.mjs').catch(()=>{console.error('Public check blocked (1): missing-check.');process.exitCode=1})\" guard status",
-    "privacy:check": "node -e \"import('./scripts/public-check.mjs').catch(()=>{console.error('Public check blocked (1): missing-check.');process.exitCode=1})\" guard staged",
-    "privacy:review": "node -e \"import('./scripts/public-check.mjs').catch(()=>{console.error('Public check blocked (1): missing-check.');process.exitCode=1})\" guard review",
+    "privacy:run": "node -e \"process.exitCode=1;import('./scripts/public-task.mjs').then(async m=>{const checked=await m.runTask();if(checked===true)process.exitCode=0;else if(checked!==false)throw new Error()}).catch(()=>console.error('Public check blocked (1): missing-check.'))\" guard",
+    "privacy:install": "corepack pnpm --silent privacy:run install",
+    "privacy:prepare-chain": "corepack pnpm --silent privacy:run prepare-chain",
+    "privacy:status": "corepack pnpm --silent privacy:run status",
+    "privacy:check": "corepack pnpm --silent privacy:run staged",
+    "privacy:review": "corepack pnpm --silent privacy:run review",
     "task:closeout": "node scripts/task-closeout.mjs"
   },
   "dependencies": {

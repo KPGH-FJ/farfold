@@ -127,7 +127,12 @@ beforeEach(() => {
   git(main, "commit", "--allow-empty", "-qm", "initial");
   initial = head(main);
   mkdirSync(join(main, "scripts"));
-  for (const file of [checker, "scripts/public-hooks", "package.json"])
+  for (const file of [
+    checker,
+    "scripts/public-task.mjs",
+    "scripts/public-hooks",
+    "package.json",
+  ])
     cpSync(resolve(file), join(main, file), { recursive: true });
   git(main, "add", "scripts", "package.json");
   git(main, "commit", "-qm", "tooling");
@@ -168,6 +173,18 @@ test.each([
     deny(call(child, ["git", "commit", "--allow-empty", "-qm", sensitive]));
     expect(head(child)).toBe(h);
     ok(scan(child, "review", base, h, join(root, "draft")));
+    if (separate && installFirst)
+      ok(
+        call(child, [
+          "corepack",
+          "pnpm",
+          "--silent",
+          "privacy:review",
+          base,
+          h,
+          join(root, "draft"),
+        ]),
+      );
     writeFileSync(join(root, "draft"), sensitive);
     deny(scan(child, "review", base, h, join(root, "draft")));
   },
@@ -382,6 +399,7 @@ test.each([true, false])(
     ok(scan(child, "status"));
     git(main, "add", checker);
     deny(scan(main, "install"));
+    ok(call(main, ["corepack", "pnpm", "--silent", "privacy:check"]));
     git(main, "commit", "-qm", "reviewed update");
     taskDenied(main);
     install(main);
@@ -460,12 +478,14 @@ test.skipIf(process.platform === "win32").each([
     expect(existsSync(join(main, ".git", "farfold-public-hooks"))).toBe(false);
   },
 );
-test.each(["scanner", "mode", "content"])(
+test.each(["scanner", "task", "mode", "content"])(
   "rejects index-only %s damage and invalid outbound tips",
   (kind) => {
     install(main);
     const path = "scripts/public-hooks/commit-msg";
     if (kind === "scanner") git(main, "rm", "-q", "--cached", checker);
+    if (kind === "task")
+      git(main, "rm", "-q", "--cached", "scripts/public-task.mjs");
     if (kind === "mode") git(main, "update-index", "--chmod=-x", path);
     if (kind === "content") {
       const id = ok(
@@ -510,6 +530,100 @@ test.skipIf(process.platform === "win32")(
     rmSync(join(main, checker));
     for (const mode of ["install", "status", "check", "review"])
       deny(call(main, ["corepack", "pnpm", "--silent", "privacy:" + mode]));
+  },
+  15000,
+);
+
+test
+  .skipIf(process.platform === "win32")
+  .each([
+    "",
+    "// truncated\n",
+    "export function runPublicCheck() {}\n",
+    "export function runPublicCheck() { return true; }\n",
+  ])(
+  "does not treat a loadable but inactive scanner as a successful task (%#)",
+  (contents) => {
+    install(main);
+    stage(main, "synthetic", sensitive);
+    writeFileSync(join(main, checker), contents);
+    const draft = join(root, "draft");
+    writeFileSync(draft, sensitive);
+    for (const mode of [
+      "install",
+      "status",
+      "check",
+      "prepare-chain",
+      "review",
+    ]) {
+      const args = mode === "review" ? [base, head(main), draft] : [];
+      deny(
+        call(main, [
+          "corepack",
+          "pnpm",
+          "--silent",
+          "privacy:" + mode,
+          ...args,
+        ]),
+      );
+    }
+    deny(
+      call(main, [
+        "sh",
+        "-c",
+        'corepack pnpm --silent privacy:review "$1" "$1" "$2" && touch sent',
+        "test",
+        base,
+        draft,
+      ]),
+    );
+    expect(existsSync(join(main, "sent"))).toBe(false);
+    deny(call(main, ["git", "commit", "-qm", "broken"]));
+    expect(head(main)).toBe(base);
+  },
+  20000,
+);
+test.skipIf(process.platform === "win32")(
+  "checks common configuration provenance again after a worktree installation",
+  () => {
+    startExtension();
+    install(main);
+    const path = join(main, ".git", "config");
+    const copy = join(root, "config-copy");
+    const original = readFileSync(path);
+    renameSync(path, copy);
+    symlinkSync(copy, path);
+    deny(scan(main, "install"));
+    taskDenied(main);
+    tryCommit(main);
+    tryPush(main);
+    expect(readFileSync(copy)).toEqual(original);
+  },
+);
+
+test.each([checker, "scripts/public-task.mjs"])(
+  "rejects truncation of %s even if it is staged for an update",
+  (path) => {
+    install(main);
+    for (const data of [
+      "",
+      "// truncated",
+      "export function runPublicCheck() {",
+    ]) {
+      stage(main, path, data);
+      deny(call(main, ["git", "commit", "-qm", "incomplete upgrade"]));
+      expect(head(main)).toBe(base);
+    }
+    git(main, "restore", "--source=HEAD", "--staged", "--worktree", path);
+    const valid =
+      readFileSync(join(main, path), "utf8") + "\n// reviewed update\n";
+    stage(main, path, valid);
+    deny(scan(main, "install"));
+    ok(call(main, ["corepack", "pnpm", "--silent", "privacy:check"]));
+    git(main, "commit", "-qm", "upgrade");
+    install(main);
+    ok(scan(main, "status"));
+    tryCommit(main);
   },
   15000,
 );

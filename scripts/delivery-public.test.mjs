@@ -50,9 +50,7 @@ it("uses only exact successful report paths and the complete publication range",
     workflow.match(/if: success\(\).*\n +uses: actions\/upload-artifact@/g),
   ).toHaveLength(3);
   expect(workflow).toContain("fetch-depth: 0");
-  expect(workflow).toContain(
-    'node scripts/public-check.mjs range "$base" "$GITHUB_SHA"',
-  );
+  expect(workflow).toContain('guard range "$base" "$GITHUB_SHA"');
   expect(workflow).toMatch(/public affected-windows .*\*> \$null/);
 });
 
@@ -104,6 +102,7 @@ it.skipIf(process.platform === "win32")(
       "delivery-check-environment",
       "delivery-scope",
       "public-check",
+      "public-task",
     ]) {
       const file = "scripts/" + name + ".mjs";
       copyFileSync(file, join(repo, file));
@@ -191,6 +190,20 @@ it.skipIf(process.platform === "win32")(
       step("Run task and receipt tooling checks"),
     ];
     check(run, true);
+    const scanner = join(repo, "scripts/public-check.mjs");
+    const saved = readFileSync(scanner);
+    for (const contents of [
+      "",
+      "// incomplete",
+      "export function runPublicCheck() {}",
+    ]) {
+      writeFileSync(scanner, contents);
+      check(
+        ["bash", "-e", "-c", step("Identify candidate and its changed paths")],
+        false,
+      );
+    }
+    writeFileSync(scanner, saved);
     const artifact = readFileSync(output, "utf8");
     expect(artifact).not.toContain(root);
     expect(artifact).not.toContain(marker);

@@ -20,16 +20,22 @@ function gh(...args) {
 }
 
 function requirePublicCheck(args, input) {
-  const scanner = fileURLToPath(new URL("./public-check.mjs", import.meta.url));
-  const check = spawnSync(process.execPath, [scanner, ...args], {
+  const source = new URL("./public-check.mjs", import.meta.url);
+  const message =
+    "Publication verification failed. Check local hooks and review inputs.";
+  assert.ok(
+    git("hash-object", "--no-filters", fileURLToPath(source)).equals(
+      git("rev-parse", "--verify", "HEAD:scripts/public-check.mjs"),
+    ),
+    message,
+  );
+  const run =
+    "process.exitCode=1;import(process.argv[1]).then(m=>{if(m.runPublicCheck()===true)process.exitCode=0})";
+  const check = spawnSync(process.execPath, ["-e", run, source.href, ...args], {
     input,
     stdio: "pipe",
   });
-  assert.equal(
-    check.status,
-    0,
-    "Publication verification failed. Check local hooks and review inputs.",
-  );
+  assert.equal(check.status, 0, message);
 }
 
 function readPullRequest(number) {

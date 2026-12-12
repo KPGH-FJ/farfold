@@ -43,12 +43,25 @@ function git(...args) {
 }
 function text(value) {
   requireCheck(!value.includes("\0"), "binary");
+  // Inspect the original as well as bounded, successively decoded forms.
+  // Mixed or repeated ASCII escapes can hide both separators and letters.
+  for (let depth = 0; depth <= 3; depth++) {
+    inspectText(value);
+    const next = value.replace(/(?:%|\\u00|\\x)([2-7][0-9a-f])/gi, (_, hex) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+    if (next === value) return;
+    value = next;
+  }
+  requireCheck(false, "nested-encoding");
+}
+function inspectText(value) {
   // Treat JSON-escaped separators the same way as ordinary file paths.
   const s = value
     .replace(/\\u00(?:2[fF]|5[cC])/g, "/")
     .replace(/\\\//g, "/")
     .replace(/\\+/g, "/");
-  requireCheck(!/\/(?:Users|home)\/[^/\r\n"'<> \t]/i.test(s), "home-path");
+  requireCheck(!/\/(?:Users|home)\/+[^/\r\n"'<> \t]/i.test(s), "home-path");
   requireCheck(
     !/(?:-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:sk-[\w-]{22,}|gh[pousr]_[\w]{30,}|github_pat_[\w]{32,}|AKIA[A-Z0-9]{16}|eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+)\b|(?:authorization["']?\s*[:=]\s*["']?bearer\s+|(?:api[_-]?key|password|access[_-]?token|client[_-]?secret)["']?\s*[:=]\s*["']?)[^\s"'{}$<>]{10,})/i.test(
       s,
@@ -158,9 +171,10 @@ function inspectRange(tips, bases) {
   // Every advertised tip must ship the same usable guard as this checkout.
   // Old base commits can legitimately predate the guard.
   for (const tip of tips) {
-    const id = policy(tip);
+    const { id, task } = policy(tip);
     requireCheck(
-      blobId(readFile(fileURLToPath(import.meta.url)), id) === id,
+      blobId(readFile(fileURLToPath(import.meta.url)), id) === id &&
+        blobId(readFile(resolve(taskPath)), task) === task,
       "scanner-mismatch",
     );
   }
@@ -267,6 +281,7 @@ const hooks = new Map([
 ]);
 const script = "public-check.mjs";
 const scannerPath = "scripts/" + script;
+const taskPath = "scripts/public-task.mjs";
 function hash(data) {
   return createHash("sha256").update(data).digest("hex");
 }
@@ -312,10 +327,11 @@ function policy(ref) {
     ...command,
     "--",
     scannerPath,
+    taskPath,
     "scripts/public-hooks",
   ]).split("\0");
   requireCheck(
-    entries.pop() === "" && entries.length === hooks.size + 1,
+    entries.pop() === "" && entries.length === hooks.size + 2,
     "invalid-policy",
   );
   const found = new Map();
@@ -340,7 +356,22 @@ function policy(ref) {
     );
   }
   requireCheck(found.get(scannerPath)?.mode === "100644", "invalid-policy");
-  return found.get(scannerPath).id;
+  const task = found.get(taskPath);
+  requireCheck(task?.mode === "100644", "invalid-policy");
+  return { id: found.get(scannerPath).id, task: task.id };
+}
+// A proposed update must retain the callable entry. Check syntax without
+// evaluating staged code, including any of its imports or top-level statements.
+function checkUpdate(data, declaration) {
+  const syntax = spawnSync(
+    process.execPath,
+    ["--input-type=module", "--check"],
+    { input: data, stdio: "pipe" },
+  );
+  requireCheck(
+    syntax.status === 0 && declaration.test(decoder.decode(data)),
+    "invalid-policy",
+  );
 }
 function launcher(mode) {
   return Buffer.from(
@@ -369,13 +400,22 @@ function bundle(staging = false) {
   const common = realpathSync(
     git("rev-parse", "--path-format=absolute", "--git-common-dir"),
   );
+  configFile(common, false);
+  configFile(common, true);
   const data = source(root);
-  const id = policy("HEAD");
-  const index = policy();
+  const taskFile = readFile(resolve(root, taskPath));
+  const { id, task } = policy("HEAD");
+  const { id: index, task: pending } = policy();
   requireCheck(
-    blobId(data, index) === index && (index === id || staging),
+    blobId(data, index) === index &&
+      blobId(taskFile, pending) === pending &&
+      ((index === id && pending === task) || staging),
     "scanner-mismatch",
   );
+  if (index !== id)
+    checkUpdate(data, /^export function runPublicCheck\(\) \{/m);
+  if (task !== pending)
+    checkUpdate(taskFile, /^export async function runTask\(\) \{/m);
   // Only the installed HEAD copy may authorize an update. A pending version
   // can be inspected as staged data, never installed or used by another tree.
   const trusted =
@@ -573,8 +613,6 @@ function install() {
   );
   requireCheck([0, 1].includes(separate.status), "shared-config");
   const perTree = separate.stdout.trim() === "true";
-  configFile(common, false);
-  configFile(common, perTree);
   if (previous) verifyOrigin(previous, common);
   if (dir === target) {
     requireCheck(previous, "missing-check");
@@ -619,6 +657,7 @@ function dispatch(mode, args) {
   const next = chain.get(mode);
   if (
     next &&
+    resolve(process.argv[1]) === fileURLToPath(import.meta.url) &&
     fileURLToPath(import.meta.url) ===
       resolve(hookPath(), "versions", plan.version)
   ) {
@@ -626,39 +665,55 @@ function dispatch(mode, args) {
     requireCheck(chained.status === 0, "chained-hook");
   }
 }
-try {
-  const [mode, ...args] = process.argv.slice(2);
-  const [a, b, file] = args;
-  if (mode === "install") install();
-  else if (mode === "prepare-chain") prepare(bundle());
-  else if (mode === "status") ready();
-  else if ([...hooks.values()].includes(mode)) dispatch(mode, args);
-  else if (mode === "range" || mode === "review") {
-    requireCheck(oid.test(a) && oid.test(b) && !zero.test(b));
-    if (mode === "review") {
-      ready();
-      requireCheck(
-        args.length === 3 && file && git("rev-parse", "HEAD") === b,
-        "review-input",
-      );
-      requireCheck(
-        !restricted(git("rev-parse", "--symbolic-full-name", "HEAD")),
-        "recovery",
-      );
-    }
-    inspectRange([peel(b)], zero.test(a) ? [] : [peel(a)]);
-    if (file) {
-      const description = decoder.decode(readFileSync(file === "-" ? 0 : file));
-      requireCheck(mode !== "review" || description.trim(), "review-input");
-      text(description);
-    }
-  } else requireCheck(false);
-} catch {
-  if (!reasons.size) reasons.add("unreadable");
-  console.error(
-    "Public check blocked (1): " +
-      [...reasons].join(", ") +
-      ". Review locally. Use an anonymized summary or a restricted handoff.",
-  );
-  process.exitCode = 1;
+// Task, CI and review callers require a positive result. Merely loading
+// an empty or truncated module must never authorize the following action.
+export function runPublicCheck() {
+  checked.clear();
+  held.clear();
+  reasons.clear();
+  try {
+    const [mode, ...args] = process.argv.slice(2);
+    const [a, b, file] = args;
+    if (mode === "install") install();
+    else if (mode === "prepare-chain") prepare(bundle());
+    else if (mode === "status") ready();
+    else if ([...hooks.values()].includes(mode)) dispatch(mode, args);
+    else if (mode === "range" || mode === "review") {
+      requireCheck(oid.test(a) && oid.test(b) && !zero.test(b));
+      if (mode === "review") {
+        ready();
+        requireCheck(
+          args.length === 3 && file && git("rev-parse", "HEAD") === b,
+          "review-input",
+        );
+        requireCheck(
+          !restricted(git("rev-parse", "--symbolic-full-name", "HEAD")),
+          "recovery",
+        );
+      }
+      inspectRange([peel(b)], zero.test(a) ? [] : [peel(a)]);
+      if (file) {
+        const description = decoder.decode(
+          readFileSync(file === "-" ? 0 : file),
+        );
+        requireCheck(mode !== "review" || description.trim(), "review-input");
+        text(description);
+      }
+    } else requireCheck(false);
+    return true;
+  } catch {
+    if (!reasons.size) reasons.add("unreadable");
+    console.error(
+      "Public check blocked (1): " +
+        [...reasons].join(", ") +
+        ". Review locally. Use an anonymized summary or a restricted handoff.",
+    );
+    return false;
+  }
 }
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url) &&
+  runPublicCheck() !== true
+)
+  process.exitCode = 1;
