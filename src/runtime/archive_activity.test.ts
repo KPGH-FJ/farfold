@@ -195,3 +195,21 @@ it("refuses corrupted activity without overwriting the old input or metadata", a
     h.invoke.mock.calls.every(([command]) => command === "settings_get"),
   ).toBe(true);
 });
+
+it.each(["uncertain input", "unknown outcome", "paused only"])(
+  "a cold %s only overrides an older ending for the matching unknown work",
+  async (kind) => {
+    disk.activity.b = { lastActivityAt: 1, ended: true };
+    disk.queues = {
+      a: {
+        blocks: [[{ type: "text", text: "Saved input" }]],
+        uncertainIndex: kind === "uncertain input" ? 0 : null,
+        outcomeUnknown: kind === "unknown outcome",
+      },
+    };
+    const scope = await load();
+    expect(scope.activity.get("b")?.ended).toBe(true);
+    expect(scope.activity.get("a")?.ended).toBe(kind === "paused only");
+    expect(scope.archiveEligible(h.rows[0], undefined, 7, now)).toBe(false);
+  },
+);

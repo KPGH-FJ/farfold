@@ -71,6 +71,7 @@ it.each([
     s.connectionId = "first";
     s.configCheck = { status: "ready", issues: [], current: { choices: [] } };
     if (route !== "unconfirmed") await archiveActivity.finish(row.id);
+    await archiveActivity.finish("other");
     const head = [
       { type: "text" as const, text: "Queued link" },
       {
@@ -84,6 +85,7 @@ it.each([
     const persist = h.invoke.getMockImplementation()!;
     let checks = 0;
     let changedDuringSave = false;
+    let interrupted: unknown;
     const { receiveAsyncTasks } = await import("./async_tasks");
     const { receiveCompactionActivity } = await import("./compaction_activity");
     h.invoke.mockImplementation(async (name, args) => {
@@ -98,6 +100,8 @@ it.each([
           changedDuringSave = true;
           throw new Error("fixture write failed");
         }
+        if (route === "tasks during save")
+          interrupted = structuredClone(args.value);
         const target = {
           connectionId: s.connectionId,
           sessionId: s.nativeSessionId,
@@ -165,5 +169,30 @@ it.each([
     expect(cold.archiveEligible(row, undefined, 7, now + 8 * day)).toBe(
       eligible,
     );
+    if (route === "tasks during save") {
+      // A restart may see the saved attempt before the late activity
+      // receipt has withdrawn the prior ending.
+      expect(interrupted).toMatchObject({
+        queues: { [row.id]: { uncertainIndex: 0 } },
+      });
+      disk = interrupted;
+      vi.resetModules();
+      const restarted = await load();
+      const state = restarted.threads.markOpenFailed(
+        row.id,
+        row.agentId,
+        row.cwd,
+        row.nativeSessionId,
+        "fixture",
+      );
+      expect(state.uncertainPrompt).toBe(state.queued[0]);
+      restarted.threads.abandonUncertainPrompt(row.id, state.queued[0], false);
+      await restarted.archiveActivity.flush();
+      expect(state.queued).toEqual([]);
+      expect(restarted.archiveActivity.get("other")?.ended).toBe(true);
+      expect(restarted.archiveEligible(row, undefined, 7, now + 8 * day)).toBe(
+        false,
+      );
+    }
   },
 );

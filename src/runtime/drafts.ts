@@ -1350,6 +1350,15 @@ draftPersistence.configure(
   (value) => {
     const parsed = parseDraftSnapshot(value);
     if (!parsed) return;
+    // A crash can leave a previous ending beside a newer unconfirmed input.
+    // Discarding the retry copy later cannot establish an outcome for it.
+    for (const [key, queue] of parsed.queues) {
+      if (
+        (queue.uncertainIndex !== null || queue.outcomeUnknown) &&
+        Object.hasOwn(parsed.activity, key)
+      )
+        parsed.activity[key].ended = false;
+    }
     archiveActivity.restore(parsed.activity);
     restoreTemplateEdit(parsed.templateEdits);
     for (const [key, draft] of parsed.composers) {
