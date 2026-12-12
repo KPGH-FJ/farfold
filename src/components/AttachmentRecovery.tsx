@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useComposerDraft } from "../runtime/drafts";
+import { composerDrafts, useComposerDraft } from "../runtime/drafts";
 import {
   attachmentReviewCount,
   captureAttachmentReview,
@@ -10,6 +10,8 @@ import {
 } from "../runtime/attachment_review";
 import { ATTACHMENT_REVIEW as S } from "../runtime/attachment_review_strings";
 import type { ThreadState } from "../runtime/session_types";
+import { configurationPauseRevision } from "../runtime/configuration_pause";
+import { queuedMessageKey } from "./QueuedMessagePreview";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { AudioInputDetails } from "./AudioInputDetails";
 import { DocumentTextDetails } from "./DocumentTextDetails";
@@ -60,8 +62,10 @@ export function AttachmentRecovery({
   thread,
   embed,
   active,
+  sendAttempt = 0,
 }: {
   draftKey: string;
+  sendAttempt?: number;
   thread: ThreadState | null;
   embed: boolean;
   active: boolean;
@@ -72,7 +76,34 @@ export function AttachmentRecovery({
   const [removing, setRemoving] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [receipt, setReceipt] = useState<string | null>(null);
+  const [lastReceipt, setReceipt] = useState<{
+    message: string;
+    generation: WeakMap<AttachmentReview["draft"], number>;
+    queue: number[];
+    lastItem?: string;
+    submitting?: boolean;
+    pauseRevision?: number;
+    sendAttempt: number;
+  } | null>(null);
+  // A fast failed continuation may only render its final notice. Compare
+  // identities, never the retained contents of files or previous drafts.
+  const receipt =
+    lastReceipt &&
+    lastReceipt.sendAttempt === sendAttempt &&
+    lastReceipt.generation.get(draft) === composerDrafts.generation(draftKey) &&
+    lastReceipt.submitting === thread?.submitting &&
+    (!thread ||
+      lastReceipt.pauseRevision === configurationPauseRevision(thread)) &&
+    lastReceipt.lastItem === thread?.items.at(-1)?.id &&
+    lastReceipt.queue.length === (thread?.queued.length ?? 0) &&
+    lastReceipt.queue.every(
+      (id, i) => thread && id === queuedMessageKey(thread.queued[i]),
+    )
+      ? lastReceipt.message
+      : null;
+  useEffect(() => {
+    if (lastReceipt && !receipt) setReceipt(null);
+  }, [lastReceipt, receipt]);
   const attempt = useRef(0);
   const completion = useRef<HTMLParagraphElement | null>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
@@ -159,7 +190,15 @@ export function AttachmentRecovery({
   const owns = () => sameSurface() && current.current.review === review;
   const refresh = (message: string, remaining: ReadonlySet<string>) => {
     const updated = captureAttachmentReview(draftKey, thread);
-    setReceipt(message);
+    setReceipt({
+      message,
+      generation: new WeakMap([[updated.draft, updated.generation]]),
+      queue: updated.queue.map(queuedMessageKey),
+      lastItem: thread?.items.at(-1)?.id,
+      submitting: thread?.submitting,
+      pauseRevision: thread ? configurationPauseRevision(thread) : undefined,
+      sendAttempt,
+    });
     if (updated.entries.length) show(updated, remaining);
     else close();
   };

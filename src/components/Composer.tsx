@@ -593,6 +593,7 @@ export function Composer({
     setPlusOpen(false);
     areaRef.current?.focus();
   };
+  const [sendAttempt, setSendAttempt] = useState(0);
   const doSend = useComposerSend({
     input,
     draftKey: storageKey,
@@ -607,6 +608,8 @@ export function Composer({
     isCurrentDraft: () => liveKey.current === storageKey,
     isCurrentSelection: () => liveErrorContext.current === errorContext,
     onBegin: () => {
+      // A failed file check can leave the draft and its queue unchanged.
+      if (input.attachments.length) setSendAttempt((value) => value + 1);
       setPlusOpen(false);
       setMentionAt(-1);
     },
@@ -1274,6 +1277,7 @@ export function Composer({
         />
         <AttachmentRecovery
           draftKey={storageKey}
+          sendAttempt={sendAttempt}
           thread={queueEditing ? null : thread}
           embed={embedContext}
           active={active}
