@@ -39,7 +39,7 @@ def command_line(executable, phase, install_dir):
     if phase == "fixture":
         root = PureWindowsPath(install_dir).parent / "fixture"
         if executable.casefold() != str(root / "farfold.exe").casefold():
-            raise ValueError("owned-console-fixture-location-required")
+            raise ValueError("owned-managed-fixture-location-required")
         return f'"{executable}" "{root / "ready.json"}" "{root / "stop.signal"}"'
     if PureWindowsPath(executable).name.casefold() == "farfold.exe":
         raise ValueError("app-launch-forbidden")
@@ -57,7 +57,7 @@ def command_line(executable, phase, install_dir):
 
 
 def managed_fixture(data):
-    """Distinguish the compiled, source-owned console fixture from the Rust App."""
+    """Distinguish the source-owned windowless fixture from the Rust App."""
     if len(data) < 512 or data[:2] != b"MZ":
         return False
     offset = int.from_bytes(data[60:64], "little")
@@ -69,7 +69,8 @@ def managed_fixture(data):
     if directory == optional or directory + 120 > len(data):
         return False
     clr = int.from_bytes(data[directory + 112:directory + 116], "little")
-    return (clr != 0 and b"FarfoldInstallerOwnedFixture" in data
+    subsystem = int.from_bytes(data[optional + 68:optional + 70], "little")
+    return (subsystem == 2 and clr != 0 and b"FarfoldInstallerOwnedFixture" in data
             and "FARFOLD_OWNED_INSTALL_FIXTURE_V1".encode("utf-16-le") in data)
 
 
@@ -309,7 +310,7 @@ def run(args):
         "failure": failure, "events": events,
         "passed": (natural and leader_exit == args.expected_exit and cleanup_proven
                    and handles_closed and not forced and failure is None),
-        "controlledConsoleFixture": args.phase == "fixture",
+        "controlledManagedFixture": args.phase == "fixture",
         "AppLaunchAllowed": False,
     }
     (output / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

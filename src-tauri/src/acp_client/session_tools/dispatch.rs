@@ -65,6 +65,7 @@ pub(super) async fn admit_change(
         if matches!(request.change, Change::Inspect) {
             return Ok(None);
         }
+        #[cfg(target_os = "macos")]
         if matches!(request.change, Change::AddLocalBrowser { .. }) && !guard.is_established() {
             return Err(Code::Changed.into());
         }

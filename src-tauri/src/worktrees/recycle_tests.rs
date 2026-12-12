@@ -1,5 +1,7 @@
 use super::tests::{OP, Repo, git, input, op, store};
 use super::*;
+#[cfg(windows)]
+use std::sync::{Condvar, Mutex};
 use std::{
     path::Path,
     sync::atomic::AtomicBool,
@@ -78,6 +80,33 @@ pub(super) fn prepare(
     )
     .unwrap())
 }
+#[cfg(windows)]
+static WINDOWS_MAINTENANCE_TESTS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+#[cfg(windows)]
+struct MaintenanceTestSlot;
+
+#[cfg(windows)]
+impl MaintenanceTestSlot {
+    fn acquire() -> Self {
+        let (active, available) = &WINDOWS_MAINTENANCE_TESTS;
+        let mut active = available
+            .wait_while(active.lock().unwrap(), |active| *active >= 2)
+            .unwrap();
+        *active += 1;
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MaintenanceTestSlot {
+    fn drop(&mut self) {
+        let (active, available) = &WINDOWS_MAINTENANCE_TESTS;
+        *active.lock().unwrap() -= 1;
+        available.notify_one();
+    }
+}
+
 // Production uses one global gate. Isolate only tests that take its write side;
 // never serialize or alter the actual application's gate for test convenience.
 pub(crate) fn isolated(name: &str, body: impl FnOnce()) {
@@ -91,6 +120,10 @@ pub(super) fn isolated_with_timeout(name: &str, timeout: Duration, body: impl Fn
         eprintln!("completed:{name}");
         return;
     }
+    // Other isolated Windows worktree tests compete for Git and filesystem
+    // resources. Queue the parent before starting the child and its deadline.
+    #[cfg(windows)]
+    let _slot = MaintenanceTestSlot::acquire();
     use std::io::{Read, Seek, SeekFrom};
     let mut stdout = tempfile::tempfile().unwrap();
     let mut stderr = tempfile::tempfile().unwrap();

@@ -149,6 +149,7 @@ impl ReviewedCommand {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn keeps_the_exact_executable_working_directory_and_arguments() {
         let root = tempfile::tempdir().unwrap();
@@ -162,6 +163,23 @@ mod tests {
         let command = cmd.into_process_command().unwrap();
         assert_eq!(command.get_args().last().unwrap(), "two words");
         assert_eq!(command.get_envs().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_refuses_commands_outside_the_reviewed_system_directories() {
+        let root = tempfile::tempdir().unwrap();
+        for program in [PathBuf::from("sh"), std::env::current_exe().unwrap()] {
+            let request = json!({
+                "sessionId": "s",
+                "command": program,
+                "args": ["two words"],
+                "cwd": root.path(),
+                "env": [],
+                "outputByteLimit": 17,
+            });
+            assert!(ReviewedCommand::from_request(request, "s", root.path()).is_none());
+        }
     }
 
     #[test]

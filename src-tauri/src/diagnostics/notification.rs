@@ -139,6 +139,7 @@ impl NotificationInput {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_zip;
     use super::*;
     use serde_json::{Value, json};
 
@@ -244,12 +245,8 @@ mod tests {
         let path = state
             .export(&preview.preview_id, &directory.path().join("out"))
             .unwrap();
-        let content = std::process::Command::new("unzip")
-            .args(["-p", &path, "notification.json"])
-            .output()
-            .unwrap();
-        assert!(content.status.success());
-        assert_eq!(content.stdout, reviewed.text.as_bytes());
+        let content = test_zip::read_entry(&mut test_zip::open(path), "notification.json");
+        assert_eq!(content, reviewed.text.as_bytes());
         let manifest: Value = serde_json::from_str(
             &preview
                 .entries

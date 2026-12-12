@@ -237,6 +237,7 @@ impl SessionMcpRequests {
             .and_then(|owner| owner.as_ref().and_then(Weak::upgrade))
             .map(|state| state.owner.clone())
     }
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn attach(&self, lease: &SessionMcpLease) -> Result<(), String> {
         let mut owner = self.0.lock().map_err(|_| safe_open_error())?;
         if owner.as_ref().and_then(Weak::upgrade).is_some() {
@@ -280,6 +281,7 @@ impl SessionMcpRequests {
 }
 
 impl SessionMcpLease {
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn bind(owner: Arc<dyn SessionMcpOwner>, session_id: &str) -> Result<Self, String> {
         owner.bind_session(session_id)?;
         Ok(Self {

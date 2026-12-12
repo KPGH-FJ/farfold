@@ -700,6 +700,28 @@ fn read_hello(channel: &mut Stream) -> Result<Value, ()> {
     }
 }
 #[cfg(test)]
+pub(super) fn control_state_fixture(page: SharedPage) -> (TransportHandle, Arc<AtomicBool>) {
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (controls, _) = mpsc::channel();
+    let (_, completed) = watch::channel(0);
+    (
+        TransportHandle(Arc::new(HandleInner {
+            page,
+            controls,
+            shutdown: shutdown.clone(),
+            completed,
+            #[cfg(target_os = "macos")]
+            initialized: Arc::new(AtomicBool::new(true)),
+            #[cfg(target_os = "macos")]
+            listed: Arc::new(AtomicBool::new(true)),
+            #[cfg(target_os = "macos")]
+            multi: None,
+        })),
+        shutdown,
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -1258,26 +1280,4 @@ mod tests {
                 .is_none()
         );
     }
-}
-
-#[cfg(test)]
-pub(super) fn control_state_fixture(page: SharedPage) -> (TransportHandle, Arc<AtomicBool>) {
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let (controls, _) = mpsc::channel();
-    let (_, completed) = watch::channel(0);
-    (
-        TransportHandle(Arc::new(HandleInner {
-            page,
-            controls,
-            shutdown: shutdown.clone(),
-            completed,
-            #[cfg(target_os = "macos")]
-            initialized: Arc::new(AtomicBool::new(true)),
-            #[cfg(target_os = "macos")]
-            listed: Arc::new(AtomicBool::new(true)),
-            #[cfg(target_os = "macos")]
-            multi: None,
-        })),
-        shutdown,
-    )
 }

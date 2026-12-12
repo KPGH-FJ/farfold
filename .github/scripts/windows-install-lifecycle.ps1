@@ -13,6 +13,7 @@ $ownHook = 'src-tauri/native/windows-installer-hooks.nsh'
 $controller = '.github/scripts/windows-install-owned.py'
 $sharedApi = '.github/scripts/windows-job-query-observer.py'
 $officialUtils = 'b27b407f886cca738e44e774f15e6b556b43ce52557a7c8891ee4eca7dd8013d'
+$officialNsisPlugin = '5ba143b5db4a87d32d6e7802e033330aae56cbceabe0d1e3ba41948385ad4709'
 
 function Write-Record([string]$Name, $Value) {
   $path = Join-Path $raw $Name
@@ -20,6 +21,17 @@ function Write-Record([string]$Name, $Value) {
   $Value | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $path -Encoding utf8
 }
 function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Bundled-MainHash([string]$Path) {
+  # Tauri 2.11.4 writes the NSIS marker to the packaged EXE and restores the
+  # build output afterward. Apply the same first substitution in memory.
+  $bytes = [IO.File]::ReadAllBytes($Path)
+  $originalMarker = '__TAURI_BUNDLE_TYPE_VAR_UNK'
+  $start = [Text.Encoding]::Latin1.GetString($bytes).IndexOf($originalMarker, [StringComparison]::Ordinal)
+  if ($start -lt 0) { throw 'The original executable has no Tauri bundle marker' }
+  $marker = [Text.Encoding]::ASCII.GetBytes('__TAURI_BUNDLE_TYPE_VAR_NSS')
+  [Array]::Copy($marker, 0, $bytes, $start, $marker.Length)
+  return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+}
 function Plain-Path([string]$Path) {
   $current = [IO.Path]::GetFullPath($Path)
   while ($current) {
@@ -113,7 +125,7 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 
 if ($Phase -ceq 'Build') {
   if (Test-Path -LiteralPath $raw) { throw 'Installation evidence directory already exists' }
   New-Item -ItemType Directory -Path $raw | Out-Null
-  $before = $null; $after = $null; $buildExit = $null; $failure = $null; $selection = $null
+  $before = $null; $after = $null; $buildExit = $null; $preprocessExit = $null; $failure = $null; $inputFailure = $null; $selection = $null
   $started = [DateTime]::UtcNow.ToString('o')
   try {
     $before = Source-Inputs
@@ -141,23 +153,47 @@ if ($Phase -ceq 'Build') {
     if (-not $hookMatch.Success -or [IO.Path]::GetFullPath($hookMatch.Groups[1].Value.Replace('\\', '\')) -cne [IO.Path]::GetFullPath($ownHook)) { throw 'Generated installer did not include the owned hook' }
     if ($nsiText -notmatch '(?s)Function \.onInstSuccess.*GetOptions.*"/R".*RunAsUser.*FunctionEnd') { throw 'Generated no-autostart guard is not recognized' }
     if ($env:NSISDIR -or $env:NSISCONFDIR) { throw 'Unreviewed NSIS directory/config overrides prevent safe preprocessing' }
-    $compiler = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'tauri/NSIS/makensis.exe'
+    $toolset = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'tauri/NSIS'
+    $compiler = Join-Path $toolset 'makensis.exe'
     if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Actual NSIS compiler unavailable for safe preprocessing' }
     Plain-Path $compiler
-    Push-Location $nsi.DirectoryName
-    try { & $compiler /SAFEPPO /NOCONFIG /INPUTCHARSET UTF8 /OUTPUTCHARSET UTF8 $nsi.FullName 1> (Join-Path $raw 'nsis-preprocessed.nsi') 2> (Join-Path $raw 'nsis-preprocess.stderr.log'); $preprocessExit = [int]$LASTEXITCODE } finally { Pop-Location }
-    if ($preprocessExit -ne 0 -or [IO.File]::ReadAllText((Join-Path $raw 'nsis-preprocessed.nsi')) -match '(?im)^\s*nsis_tauri_utils::KillProcess(?:CurrentUser)?\b') { throw 'Preprocessed installer retains a kill call or preprocessing failed' }
+    $pluginDirectory = Join-Path $toolset 'Plugins/x86-unicode/additional'
+    $pluginDeclaration = [regex]::Matches($nsiText, '(?m)^!addplugindir\s+"([^"\r\n]+)"\s*$')
+    if ($pluginDeclaration.Count -ne 1 -or $pluginDeclaration[0].Groups[1].Value -cne '${ADDITIONALPLUGINSPATH}' -or -not $defs.ADDITIONALPLUGINSPATH -or [IO.Path]::GetFullPath($defs.ADDITIONALPLUGINSPATH.Replace('\\', '\')) -ine [IO.Path]::GetFullPath($pluginDirectory)) { throw 'Generated NSIS plugin directory is outside the reviewed toolset' }
+    $pluginSource = Join-Path $pluginDirectory 'nsis_tauri_utils.dll'
+    $pluginCopy = Join-Path $toolset 'Plugins/x86-unicode/nsis_tauri_utils.dll'
+    Plain-Path $pluginSource; Plain-Path $pluginCopy
+    if (-not (Test-Path -LiteralPath $pluginSource -PathType Leaf)) { throw 'Reviewed NSIS plugin is unavailable for safe preprocessing' }
+    $nsisPluginHash = Hash $pluginSource
+    if ($nsisPluginHash -cne $officialNsisPlugin) { throw 'Actual NSIS plugin differs from the reviewed version' }
+    # SAFEPPO emits !addplugindir without executing it. Register the verified
+    # plugin in the default scan directory for this hosted job only.
+    [IO.File]::Copy($pluginSource, $pluginCopy, $false)
+    try {
+      Plain-Path $pluginCopy
+      if ((Hash $pluginCopy) -cne $nsisPluginHash) { throw 'Temporary NSIS plugin differs from the reviewed version' }
+      Push-Location $nsi.DirectoryName
+      try { & $compiler /SAFEPPO /NOCONFIG /INPUTCHARSET UTF8 /OUTPUTCHARSET UTF8 $nsi.FullName 1> (Join-Path $raw 'nsis-preprocessed.nsi') 2> (Join-Path $raw 'nsis-preprocess.stderr.log'); $preprocessExit = [int]$LASTEXITCODE } finally { Pop-Location }
+    } finally {
+      Plain-Path $pluginCopy
+      if ((Hash $pluginCopy) -cne $nsisPluginHash) { throw 'Temporary NSIS plugin changed during preprocessing' }
+      Remove-Item -LiteralPath $pluginCopy
+    }
+    if ($preprocessExit -ne 0) { throw "NSIS safe preprocessing failed with exit code $preprocessExit; see nsis-preprocess.stderr.log" }
+    if ([IO.File]::ReadAllText((Join-Path $raw 'nsis-preprocessed.nsi')) -match '(?im)^\s*nsis_tauri_utils::KillProcess(?:CurrentUser)?\b') { throw 'Preprocessed installer retains a kill call' }
     Copy-Item -LiteralPath $nsi.FullName -Destination (Join-Path $raw 'generated-installer.nsi')
     Copy-Item -LiteralPath $utils -Destination (Join-Path $raw 'generated-utils.nsh')
     $main = Join-Path $release 'farfold.exe'
     Plain-Path $main; Plain-Path $installers[0].FullName
-    $selection = [ordered]@{ sourceHead = $ExpectedHead; scope = 'InstallLifecycle'; identifier = $config.identifier; version = $config.version; installer = $installers[0].FullName; installerSha256 = Hash $installers[0].FullName; mainImage = $main; mainImageSha256 = Hash $main; generatedNsiSha256 = Hash $nsi.FullName; generatedUtilsSha256 = Hash $utils; canonicalOfficialUtilsSha256 = $canonicalUtilsHash; hookSha256 = Hash $ownHook; compilerSha256 = Hash $compiler; preprocessNaturalExitCode = $preprocessExit; preprocessedSha256 = Hash (Join-Path $raw 'nsis-preprocessed.nsi'); definitions = $defs }
+    if (-not $defs.MAINBINARYSRCPATH -or [IO.Path]::GetFullPath($defs.MAINBINARYSRCPATH) -ine [IO.Path]::GetFullPath($main)) { throw 'Generated installer uses a different main executable' }
+    $selection = [ordered]@{ sourceHead = $ExpectedHead; scope = 'InstallLifecycle'; identifier = $config.identifier; version = $config.version; installer = $installers[0].FullName; installerSha256 = Hash $installers[0].FullName; mainImage = $main; mainImageSha256 = Hash $main; bundledMainImageSha256 = Bundled-MainHash $main; generatedNsiSha256 = Hash $nsi.FullName; generatedUtilsSha256 = Hash $utils; canonicalOfficialUtilsSha256 = $canonicalUtilsHash; hookSha256 = Hash $ownHook; compilerSha256 = Hash $compiler; nsisPluginSha256 = $nsisPluginHash; preprocessNaturalExitCode = $preprocessExit; preprocessedSha256 = Hash (Join-Path $raw 'nsis-preprocessed.nsi'); definitions = $defs }
   } catch { $failure = $_.Exception.Message } finally {
-    try { $after = Source-Inputs -CaptureChanged; Write-Record 'inputs-after.json' $after } catch { $failure = $_.Exception.Message }
+    try { $after = Source-Inputs -CaptureChanged; Write-Record 'inputs-after.json' $after } catch { $inputFailure = $_.Exception.Message }
     $stable = Equal-Inputs $before $after
-    if (-not $stable) { $failure = 'Release inputs changed or could not be captured' }
+    if (-not $stable -and -not $inputFailure) { $inputFailure = 'Release inputs changed or could not be captured' }
+    if (-not $failure) { $failure = $inputFailure }
     if ($selection -and -not $failure) { $selection['inputsBeforeSha256'] = Hash (Join-Path $raw 'inputs-before.json'); $selection['inputsAfterSha256'] = Hash (Join-Path $raw 'inputs-after.json'); $selection['sharedApiSha256'] = $after[$sharedApi]; Write-Record 'build-selection.json' $selection }
-    Write-Record 'build.result.json' ([ordered]@{ sourceHead = $ExpectedHead; scope = 'InstallLifecycle'; command = @('corepack', 'pnpm', 'tauri', 'build', '--ci', '--no-sign', '--target', 'x86_64-pc-windows-msvc', '--bundles', 'nsis', '--', '--locked'); startedAtUtc = $started; finishedAtUtc = [DateTime]::UtcNow.ToString('o'); naturalBuildExitCode = $buildExit; sourceInputsStable = $stable; failure = $failure; passed = $null -eq $failure -and $buildExit -eq 0; AppLaunchRequested = $false })
+    Write-Record 'build.result.json' ([ordered]@{ sourceHead = $ExpectedHead; scope = 'InstallLifecycle'; command = @('corepack', 'pnpm', 'tauri', 'build', '--ci', '--no-sign', '--target', 'x86_64-pc-windows-msvc', '--bundles', 'nsis', '--', '--locked'); startedAtUtc = $started; finishedAtUtc = [DateTime]::UtcNow.ToString('o'); naturalBuildExitCode = $buildExit; preprocessNaturalExitCode = $preprocessExit; sourceInputsStable = $stable; sourceInputsError = $inputFailure; failure = $failure; passed = $null -eq $failure -and $buildExit -eq 0; AppLaunchRequested = $false })
     foreach ($name in @('build.stdout.log', 'build.stderr.log')) { $path = Join-Path $raw $name; if (Test-Path -LiteralPath $path) { Get-Content -LiteralPath $path } }
   }
   if ($failure) { throw $failure }
@@ -232,7 +268,7 @@ function Assert-NoApp($Fixture = $null) {
       if ($null -eq $Fixture -or $process.Id -ne $Fixture.pid -or $process.StartTime.ToUniversalTime().ToFileTimeUtc() -ne $Fixture.creationTime -or $process.MainModule.FileName -ine $fixtureExe) { throw 'An existing App or unknown same-name process prevents this installation check' }
     } finally { $process.Dispose() }
   }
-  if ($Fixture -and $processes.Count -ne 1) { throw 'Owned console fixture is not the only same-name process' }
+  if ($Fixture -and $processes.Count -ne 1) { throw 'Owned managed fixture is not the only same-name process' }
 }
 function File-State([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return $null }
@@ -259,7 +295,7 @@ function Link-State([string]$Path) {
   }
 }
 
-$failure = $null; $fixtureProcess = $null; $sentinels = @(); $webBefore = $null
+$failure = $null; $fixtureProcess = $null; $fixtureReadinessMissing = $false; $sentinels = @(); $webBefore = $null
 $started = [DateTime]::UtcNow.ToString('o')
 try {
   Confirm-Selection
@@ -294,9 +330,13 @@ try {
   }
   Invoke-Owned 'install' 'install' $selection.installer
   $main = Join-Path $installDir 'farfold.exe'; $uninstaller = Join-Path $installDir 'uninstall.exe'
-  if ((Hash $main) -cne $selection.mainImageSha256 -or -not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Installed image does not match the actual post-bundle image' }
+  $images = [ordered]@{ main = File-State $main; expectedBundledMainSha256 = $selection.bundledMainImageSha256; uninstaller = File-State $uninstaller }
+  Write-Record 'installed-images.json' $images
+  if (-not $images.main.sha256) { throw 'The main executable was not installed' }
+  if ($images.main.sha256 -cne $images.expectedBundledMainSha256) { throw 'The installed main executable differs from the bundled Tauri image' }
+  if (-not $images.uninstaller.sha256) { throw 'The uninstaller was not installed' }
   if ((Hash (Join-Path $installDir 'release-manifest.json')) -cne $expectedInputs['src-tauri/resources/release-manifest.json']) { throw 'Installed resource does not match the mapped package resource' }
-  $uninstallerHash = Hash $uninstaller
+  $uninstallerHash = $images.uninstaller.sha256
   $registration = Reg-State CurrentUser Registry64 $arp
   if ($registration.MainBinaryName -cne 'farfold.exe' -or $registration.DisplayVersion -cne $config.version -or $registration.InstallLocation -cne "`"$installDir`"" -or $registration.UninstallString -cne "`"$uninstaller`"") { throw 'Per-user registration points outside the owned installation' }
   foreach ($path in @($desktop, $startLink)) { $link = Link-State $path; if ($null -eq $link -or $link.target -ine $main -or $link.arguments -or $link.appUserModelId -cne $config.identifier) { throw 'Owned shortcut does not target only the installed image and identifier' } }
@@ -343,20 +383,26 @@ public static class FarfoldInstallerOwnedFixture {
   }
 }
 '@
-  $fixtureSource = Join-Path $raw 'owned-console-fixture.cs'
+  $fixtureSource = Join-Path $raw 'owned-managed-fixture.cs'
   [IO.File]::WriteAllText($fixtureSource, $fixtureCode, [Text.UTF8Encoding]::new($false))
   $csc = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
   if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'Existing framework compiler for the non-App fixture is unavailable' }
-  & $csc /nologo /target:exe /platform:x64 "/out:$fixtureExe" $fixtureSource 1> (Join-Path $raw 'fixture-build.stdout.log') 2> (Join-Path $raw 'fixture-build.stderr.log')
+  # The file-based fixture needs no console, which can introduce an extra Job member.
+  & $csc /nologo /target:winexe /platform:x64 "/out:$fixtureExe" $fixtureSource 1> (Join-Path $raw 'fixture-build.stdout.log') 2> (Join-Path $raw 'fixture-build.stderr.log')
   $fixtureBuildExit = [int]$LASTEXITCODE
-  if ($fixtureBuildExit -ne 0) { throw 'Owned console fixture did not compile' }
+  if ($fixtureBuildExit -ne 0) { throw 'Owned managed fixture did not compile' }
   $fixtureOutput = Join-Path $raw 'fixture-owner'
+  $fixtureResultPath = Join-Path $fixtureOutput 'result.json'
   $info = [Diagnostics.ProcessStartInfo]::new(); $info.FileName = $python; $info.UseShellExecute = $false
   foreach ($arg in @('-B', $controller, '--phase', 'fixture', '--executable', $fixtureExe, '--install-dir', $installDir, '--exe-sha256', (Hash $fixtureExe), '--shared-sha256', $selection.sharedApiSha256, '--timeout', '180', '--output', $fixtureOutput)) { $info.ArgumentList.Add([string]$arg) }
   $fixtureProcess = [Diagnostics.Process]::Start($info)
   $readyPath = Join-Path $fixtureDir 'ready.json'
   $deadline = [DateTime]::UtcNow.AddSeconds(20)
   while (-not (Test-Path -LiteralPath $readyPath) -and [DateTime]::UtcNow -lt $deadline -and -not $fixtureProcess.HasExited) { Start-Sleep -Milliseconds 25 }
+  if (-not (Test-Path -LiteralPath $readyPath -PathType Leaf)) {
+    $fixtureReadinessMissing = $true
+    throw 'Owned managed fixture did not report readiness. See fixture-owner/result.json.'
+  }
   $fixture = Get-Content -LiteralPath $readyPath -Raw | ConvertFrom-Json
   if ($fixture.kind -cne 'FARFOLD_OWNED_INSTALL_FIXTURE_V1') { throw 'Fixture identity was not published' }
   Write-Record 'fixture-selection.json' ([ordered]@{ compilerExit = $fixtureBuildExit; compiler = $csc; compilerSha256 = Hash $csc; sourceSha256 = Hash $fixtureSource; imageSha256 = Hash $fixtureExe; ready = $fixture })
@@ -370,8 +416,8 @@ public static class FarfoldInstallerOwnedFixture {
   }
   [IO.File]::WriteAllText((Join-Path $fixtureDir 'stop.signal'), 'owned fixture stop')
   if (-not $fixtureProcess.WaitForExit(30000) -or $fixtureProcess.ExitCode -ne 0) { throw 'Owned fixture did not finish naturally' }
-  $fixtureResult = Get-Content -LiteralPath (Join-Path $fixtureOutput 'result.json') -Raw | ConvertFrom-Json
-  if ($fixtureResult.passed -ne $true -or $fixtureResult.controlledConsoleFixture -ne $true -or $fixtureResult.naturalExitCode -ne 0) { throw 'Fixture ownership/exit proof failed' }
+  $fixtureResult = Get-Content -LiteralPath $fixtureResultPath -Raw | ConvertFrom-Json
+  if ($fixtureResult.passed -ne $true -or $fixtureResult.controlledManagedFixture -ne $true -or $fixtureResult.naturalExitCode -ne 0) { throw 'Fixture ownership/exit proof failed' }
   Assert-NoApp
   Invoke-Owned 'uninstall' 'uninstall' $uninstaller
   $controllerCleanup = [ordered]@{ usedNoSelfCopyOption = $true; uninstallerDeletedByController = $false; emptyInstallDirectoryDeletedByController = $false }
@@ -402,6 +448,13 @@ public static class FarfoldInstallerOwnedFixture {
       try { [IO.File]::WriteAllText((Join-Path $fixtureDir 'stop.signal'), 'owned fixture stop after failure'); [void]$fixtureProcess.WaitForExit(45000) } catch {}
     }
     if (-not $fixtureProcess.HasExited) { $failure = "$failure; owned fixture controller termination remains unknown" }
+    if ($fixtureReadinessMissing -and $fixtureProcess.HasExited -and (Test-Path -LiteralPath $fixtureResultPath -PathType Leaf)) {
+      try {
+        Plain-Path $fixtureResultPath
+        $controllerResult = Get-Content -LiteralPath $fixtureResultPath -Raw | ConvertFrom-Json
+        if ($controllerResult.failure) { $failure = "$failure Fixture controller reported $($controllerResult.failure)." }
+      } catch { $failure = "$failure Fixture controller receipt could not be read." }
+    }
     $fixtureProcess.Dispose()
   }
   Write-Record 'lifecycle.result.json' ([ordered]@{ sourceHead = $ExpectedHead; scope = 'InstallLifecycle'; startedAtUtc = $started; finishedAtUtc = [DateTime]::UtcNow.ToString('o'); failure = $failure; passed = $null -eq $failure; selectionSha256 = Hash $selectionPath; inputsAfterSha256 = $selection.inputsAfterSha256; AppOrAgentLaunchRequested = $false; AppLaunchObservation = $(if ($failure) { 'not-verified' } else { 'no-App-image-in-complete-owned-process-proofs' }); syntheticDataOnly = $true; ordinarySelfCopyUninstallTested = $false; noSelfCopyUninstallTested = $true; oldUnguardedUpgradeVerified = $false })

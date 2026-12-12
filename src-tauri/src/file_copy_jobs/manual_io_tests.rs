@@ -15,13 +15,13 @@ const DEADLINE: Duration = Duration::from_secs(60);
 #[derive(Debug, PartialEq, Eq)]
 enum Observation {
     PartialWrite,
-    CompletedBeforeObservation,
+    AlreadyCompleted,
     Unexpected,
 }
 
 fn classify_observation(state: CopyState, settled: bool, bytes: u64, total: u64) -> Observation {
     if state == CopyState::Completed && settled && bytes == total {
-        Observation::CompletedBeforeObservation
+        Observation::AlreadyCompleted
     } else if state == CopyState::Copying && !settled && bytes > 0 && bytes < total {
         Observation::PartialWrite
     } else {
@@ -39,7 +39,7 @@ fn manual_observation_classifier_never_calls_failure_a_missed_window() {
     }
     assert_eq!(
         classify_observation(CopyState::Completed, true, 1024, 1024),
-        Observation::CompletedBeforeObservation
+        Observation::AlreadyCompleted
     );
     assert_eq!(
         classify_observation(CopyState::Copying, false, 64, 1024),
@@ -205,7 +205,7 @@ fn manual_real_worker_cancel_after_partial_write_then_complete_new_operation() -
         size,
     ) {
         Observation::PartialWrite => {}
-        Observation::CompletedBeforeObservation => {
+        Observation::AlreadyCompleted => {
             await_worker_release(&jobs)?;
             record(
                 "conditionUnavailable",

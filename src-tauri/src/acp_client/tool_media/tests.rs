@@ -86,11 +86,20 @@ fn unowned_unrecognized_or_stringified_output_is_never_promoted() {
 
 #[test]
 fn reviewed_launch_is_source_and_shape_scoped_without_version_or_env_gate() {
+    let (command, relative_command, wrong_command) = if cfg!(windows) {
+        (
+            r"C:\owned\vibe-acp.exe",
+            "vibe-acp.exe",
+            r"C:\owned\other.exe",
+        )
+    } else {
+        ("/owned/vibe-acp", "vibe-acp", "/owned/other")
+    };
     let row = crate::meta_store::AgentRow {
         id: "registry:mistral-vibe".into(),
         name: "Any display name".into(),
         source: "registry".into(),
-        command: "/owned/vibe-acp".into(),
+        command: command.into(),
         args: vec![],
         env: vec![("PUBLIC_TEST".into(), "unchanged".into())],
         version: None,
@@ -105,8 +114,8 @@ fn reviewed_launch_is_source_and_shape_scoped_without_version_or_env_gate() {
     for (field, value) in [
         ("source", "custom"),
         ("id", "custom:mistral"),
-        ("command", "vibe-acp"),
-        ("command", "/owned/other"),
+        ("command", relative_command),
+        ("command", wrong_command),
     ] {
         let mut changed = row.clone();
         match field {

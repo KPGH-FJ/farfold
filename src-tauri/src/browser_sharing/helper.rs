@@ -32,10 +32,12 @@ pub fn run_if_requested() -> Option<i32> {
         // This route never reads/removes a bearer environment variable. On an
         // unsupported OS it exits as a failed private helper, not an app launch.
         #[cfg(target_os = "macos")]
-        let result = mach_args(&mut args).and_then(|(name, pid)| run_mach(&name, pid));
+        let status = mach_args(&mut args)
+            .and_then(|(name, pid)| run_mach(&name, pid))
+            .unwrap_or(1);
         #[cfg(not(target_os = "macos"))]
-        let result: Result<i32, ()> = Err(());
-        return Some(result.unwrap_or(1));
+        let status = 1;
+        return Some(status);
     }
     if mode.as_deref() != Some(OsStr::new(MODE)) {
         return None;
