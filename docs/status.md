@@ -6,7 +6,7 @@
 
 ### 正式应用与最近功能基线
 
-- 2026-12-12 正式 Mac arm64 0.1.7 对应 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37`，主程序 SHA-256 `1e89f2700c0043551e399d8237d64197744aa1b14286558d48dea386c1784a1a`。[冷开、入队与装机](evidence/2026-12-12-draft-recovery/README.md)覆盖普通冷开稿和受控存储故障。新建选目录后改稿有误发风险，见[复现及受控修复](evidence/2026-12-12-draft-switch/README.md#ds-10-选目录后准备刚完成时改稿)。此前 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 已合入 `432c32ded`，[主线通过](https://github.com/KPGH-FJ/farfold/actions/runs/48964297761)，见[原正式复验](evidence/2026-12-12-draft-switch/README.md#ds-09-同候选正式复验与合入)。独立暖切未合入。
+- 2026-12-12 正式 Mac arm64 0.1.7 对应 [#189](https://github.com/KPGH-FJ/farfold/pull/189) 的 `61e63ca48`，主程序 SHA-256 `431f0b219b4e76df217b38f5f0ce5d20f12a3ee07a5ccec42ee9321e4cb05edb`。[选目录后改稿](evidence/2026-12-12-draft-switch/README.md#ds-10-选目录后准备刚完成时改稿)受控误发 10/10 降至 0/10。[正式首发及冷开](evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)与[双待发重启及手动继续](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)各核一次。前一候选 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37` 见[入队、冷开与装机](evidence/2026-12-12-draft-recovery/README.md)。两批均已送批，交付状态按 PR 读回。此前 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 已合入 `432c32ded`，[主线通过](https://github.com/KPGH-FJ/farfold/actions/runs/48964297761)，见[原正式复验](evidence/2026-12-12-draft-switch/README.md#ds-09-同候选正式复验与合入)。独立暖切未合入。
 - 此前核对本机唯一正式应用 `/Applications/Farfold.app`，`ai.farfold.desktop`、macOS arm64、0.1.7、ad-hoc 签名。CDHash `e333ba82a3dabeb2a69a13c5727a13c1ad8436cb`，主程序 SHA-256 `cd63ddddbbab7424eea6bfa018ecb0f5f2e19d033fef645cf47b8c7beb2fbe3f`，对应 [#184 正式读位对照](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)的 `cd83411b5`，源码树 `ecbc50aaab950023843361d4491876d0ff31764b`。先前 `623dca820` 也是 0.1.7，按各项安装身份区分。
 - OpenCode 2.2.7 / Xiaomi MiMo v2.6 Flash / Build 在 11 月 18 日 macOS arm64 0.1.7 正式版（源码 `6ca11aa5a`）上实测暂停待发、冷开零发送和手动继续实答。 [历史真实续发](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)
 - OpenCode 2.4.3 / Big Pickle 在源码 `623dca820` 的 0.1.7 正式版上实测两条待发暂停时零发，手动继续一次后逐条接纳、出队并各实答一次。Pi 1.7.0 / pi-acp 0.0.35 在同一 Farfold 安装上沿原 OpenRouter / Ultra / Medium 与工作目录冷开同一对话，续问前官方记录字节保持，显式续问一次实答。 [#42 结案原件入口](https://github.com/KPGH-FJ/farfold/pull/42) · [#170 规格及夹具的合入](https://github.com/KPGH-FJ/farfold/pull/170)
@@ -17,7 +17,7 @@
 
 ### 远端主线工程检查
 
-- 2026-12-12 [#185](https://github.com/KPGH-FJ/farfold/pull/185) 合入 `53efd74ae`，[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/48940808577)通过。
+- 2026-12-12 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 合入 `432c32ded`，[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/48964297761)通过。同日 [#185](https://github.com/KPGH-FJ/farfold/pull/185) 合入 `53efd74ae`，[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/48940808577)通过。
 - 此前核对远端 `main` 为 [#184](https://github.com/KPGH-FJ/farfold/pull/184) 合入提交 `3d2ef2984465ca005537f24cd3b070d4ce2f54b2`，与装机源码同树。[预览](https://github.com/KPGH-FJ/farfold/actions/runs/48926372272)及[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/48928878251)通过，Windows 作业按范围跳过。
 - [#178](https://github.com/KPGH-FJ/farfold/pull/178) 的 `1e53de70c` 于北京时间 2026-12-11 13:36 合入 `51dafc0de`。当时源码树 `4edb6d13d5337e49db286676878135a355cbce1d` 与合并预览 `1bb1f6bc` 一致；该预览双亲为 `2546cc06` 和 `1e53de70c`。[该次主线交付](https://github.com/KPGH-FJ/farfold/actions/runs/48721995593)通过，受影响工程作业跳过。 [#178 预览作业](https://github.com/KPGH-FJ/farfold/actions/runs/48721389394)
 - [P01](#p01) 记录 #176 至 #178 的正式和隔离观察、证明范围及缺口。此前交付原件见[历史批次记录](#历史批次记录)，包括已另行修复并复验的 [P11 历史点失败](#p11)。同候选检查、独立复核和合入后读回按[研发交付](development-delivery.md)；本地非候选材料和私有原件各自留存。
@@ -46,18 +46,18 @@
 
 ### 共用基础设施
 
-| ID          | 对象                                                         | 结果   | 原因                                                                                   | 证据                                                                                    |
-| ----------- | ------------------------------------------------------------ | ------ | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| AC-INFRA-01 | macOS 原生隔离候选新库冷启动至窗口可操作、首次实际输入并读回 | 通过   | —                                                                                      | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                              |
-| AC-INFRA-02 | 新稿、Agent 准备及取消                                       | 待补证 | 缺少验证条件，隔离候选实测零发送新稿，真实准备和取消另验                               | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                              |
-| AC-INFRA-03 | 本地反馈、真实派发及流式呈现                                 | 待补证 | 缺少验证条件，OpenCode 已有原候选单条暂停待发的真实续发，缺现候选同一链路观测          | [real-agent](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)               |
-| AC-INFRA-04 | 切换原对话、未发输入及阅读位置                               | 待补证 | 缺少验证条件，#185 已验读位，编辑位置修复与真实流联合另核                              | [installed](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续) |
-| AC-INFRA-05 | 实际并发及跨请求隔离                                         | 待补证 | 缺少验证条件，既有双前台分项需在现候选选定负载复核                                     | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md)             |
-| AC-INFRA-06 | 审批、提问定位及实际结果                                     | 待补证 | 缺少验证条件，既有按路径的窄例，待同候选批准与拒绝对照                                 | [installed](evidence/2026-11-15-cycle7-p47-hearing/README.md)                           |
-| AC-INFRA-07 | 按目标停止及实际确认                                         | 待补证 | 缺少验证条件，既有双任务精确停止分项仅覆盖所测前台，按路径补验未知及实际范围           | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md)             |
-| AC-INFRA-08 | 重启、草稿、原会话和未知结果                                 | 待补证 | 缺少验证条件，原生纯文字正常退出冷恢复 5/5，原会话、已准备附件、待发与未知结果组合另验 | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                              |
-| AC-INFRA-09 | 从实际成果定位、打开、核验及导出                             | 待补证 | 缺少验证条件，已有真实返工分项，现候选同一用户流和文件反例待复验                       | [installed](evidence/2026-11-12-cycle5-closure/README.md)                               |
-| AC-INFRA-10 | 长历史、并行与长时资源观测                                   | 待补证 | 缺少验证条件，本轮取得冷启和草稿的短时基线，代表长负载和同机同行仍待                   | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                              |
+| ID          | 对象                                                         | 结果   | 原因                                                                         | 证据                                                                                 |
+| ----------- | ------------------------------------------------------------ | ------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| AC-INFRA-01 | macOS 原生隔离候选新库冷启动至窗口可操作、首次实际输入并读回 | 通过   | —                                                                            | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                           |
+| AC-INFRA-02 | 新稿、Agent 准备及取消                                       | 待补证 | 缺少验证条件，正式新建已核准备时零发送，准备取消另验                         | [installed](evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)         |
+| AC-INFRA-03 | 本地反馈、真实派发及流式呈现                                 | 待补证 | 缺少验证条件，正式首发已核原生成功，界面首块时刻缺测                         | [installed](evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)         |
+| AC-INFRA-04 | 切换原对话、未发输入及阅读位置                               | 待补证 | 缺少验证条件，#187 已核切回编辑，双流与长历史联合另验                        | [installed](evidence/2026-12-12-draft-switch/README.md#ds-09-同候选正式复验与合入)   |
+| AC-INFRA-05 | 实际并发及跨请求隔离                                         | 待补证 | 缺少验证条件，既有双前台分项需在现候选选定负载复核                           | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md)          |
+| AC-INFRA-06 | 审批、提问定位及实际结果                                     | 待补证 | 缺少验证条件，既有按路径的窄例，待同候选批准与拒绝对照                       | [installed](evidence/2026-11-15-cycle7-p47-hearing/README.md)                        |
+| AC-INFRA-07 | 按目标停止及实际确认                                         | 待补证 | 缺少验证条件，既有双任务精确停止分项仅覆盖所测前台，按路径补验未知及实际范围 | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md)          |
+| AC-INFRA-08 | 重启、草稿、原会话和未知结果                                 | 待补证 | 缺少验证条件，原会话双待发已核正常重启，附件与未知结果组合另验               | [installed](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续) |
+| AC-INFRA-09 | 从实际成果定位、打开、核验及导出                             | 待补证 | 缺少验证条件，已有真实返工分项，现候选同一用户流和文件反例待复验             | [installed](evidence/2026-11-12-cycle5-closure/README.md)                            |
+| AC-INFRA-10 | 长历史、并行与长时资源观测                                   | 待补证 | 缺少验证条件，本轮取得冷启和草稿的短时基线，代表长负载和同机同行仍待         | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                           |
 
 ### 接入路径
 
@@ -1056,14 +1056,14 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### P01
 
-[入队拒写与冷开编辑](evidence/2026-12-12-draft-recovery/README.md)见本批分项。[先写稿再选位置](evidence/2026-12-12-draft-switch/README.md)补受控首发、等待时的配置保护和拒绝后的双稿找回。**仍开放。** [AC-REQUEST-05](specs/request-control.md#ac-request-05) 覆盖未准备的新对话纯文字，[AC-REQUEST-06](specs/request-control.md#ac-request-06) 覆盖已准备的原服务、模型、位置与附件。[P01 活动计划](../plans/active/P01.md#当前执行位置)记录步骤和接续条件。
+[入队拒写与冷开编辑](evidence/2026-12-12-draft-recovery/README.md)见本批分项。原对话两条文字待发[重启后保持暂停](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)，一次主动继续后依次各实答一次，输入框另一稿不变。[先写稿再选位置](evidence/2026-12-12-draft-switch/README.md)补受控首发、等待时的配置保护和拒绝后的双稿找回。**仍开放。** [AC-REQUEST-05](specs/request-control.md#ac-request-05) 覆盖未准备的新对话纯文字，[AC-REQUEST-06](specs/request-control.md#ac-request-06) 覆盖已准备的原服务、模型、位置与附件。[P01 活动计划](../plans/active/P01.md#当前执行位置)记录步骤和接续条件。
 
 - **此前正式版的正常保存和附件。** 2026-12-11 macOS arm64 0.1.7（`623dca82`）用原 OpenCode 2.4.3 / Xiaomi / mimo-v2.6-flash 验证准备稿在设置往返、正常保存退出及冷开后可读可编辑。显式核对原模型后发送入口可用。自有文本附件缺失或读权限撤去时指明文件，保留草稿和引用，恢复原件或权限后显式核对成功。[#176 正式回执](evidence/2026-12-11-p01-formal-prepared/README.md#正式安装操作)
 - **同一正式版的同路径换版。** PNG 替换后提示内容不同；DOCX 替换后可看此前已确认的文字，并提示重新读取和确认。各自恢复原文件后再次核对通过。两个批次正式对话数保持 446，未操作发送，#176 准备连接另有零模型请求的协议读回。[#177 附件回执](evidence/2026-12-11-p01-followup/README.md#正式版附件内容变化)
 - **旧正式版的保存失败。** 2026-11-07 的 `ed50985a` 在 SQLite 写锁下提示未保存、界面保留新稿、数据库保留旧快照；解除后可保存并冷读。另一个自有样本显式重试后正常退出并冷开读回，点击和锁超时释放的精确先后未证。该样本无 Agent 和真实发送，证明范围限当时正式版本的写锁。[旧正式回执](evidence/2026-11-07-stage1-formal-acceptance/storage-failure-installed.json)
 - **隔离 macOS 桌面。** `33dd5e08f` 的纯文字新稿通过设置往返、正常退出和冷开，发送禁用且无对话。后续 `c5e27d925` 候选在实际落盘后中断可冷开读回；#178 续验用同二进制、与 `2546cc06` 一致的应用构建输入，实际写锁导致保存失败并阻止正常退出，界面留新稿、库留原快照。解除锁后显式重试、退出并冷开，读回新稿。另一轮在 `MetaStore` 等待 SQLite 写锁时中断，冷开只读回上一份快照，可继续编辑保存。该轮无新对话、发送禁用，中断发生于写锁等待阶段，提交阶段未验。[普通草稿](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复) · [落盘后中断](evidence/2026-12-11-p01-followup/README.md#隔离桌面异常退出) · [#178 隔离桌面回执](evidence/2026-12-11-p01-interrupted-save/README.md#真实隔离桌面的保存与退出)
 - **隔离存储及受控跨层。** `03d8eb719` 的 16 组定向回归共 191 例，另有临时 SQLite 忙锁、写满及只读。与 `193e9c0e` 存储源码一致的 6 项 Rust 及 2 项跨层复验，分别证明写满保留旧稿、实际提交后模拟丢回执保留待保存状态及落盘新稿，可显式重试。#178 另以独立库受控只读验证两条原待发按原序保持暂停、保留原附件引用。解除只读后显式重试只更新独立的新对话草稿，发送调用为零。[临时库与定向回归](evidence/2026-12-11-p01-formal-prepared/README.md#存储验证) · [容量与回执](evidence/2026-12-11-p01-followup/README.md#生产存储路径的隔离验证) · [受控只读与待发](evidence/2026-12-11-p01-interrupted-save/README.md#受控的暂停待发与新草稿)
-- **待验。** 需要可核实正式版身份的隔离资料及可逆条件，才能补正式容量耗尽、只读、设备 I/O 故障、实际保存回执中断及正式待发恢复组合。SQLite 提交阶段中断需可定位到提交过程的隔离观测。其他附件类型、正式待发附件转移与重核，以及实际继续发送分别留证。实际请求须匹配具体 Agent、服务、模型和现行授权。[接续条件](evidence/2026-12-11-p01-interrupted-save/README.md#接续条件)
+- **待验。** 需要可核实正式版身份的隔离资料及可逆条件，才能补正式容量耗尽、只读、设备 I/O 故障、实际保存回执中断及异常退出后的待发恢复组合。SQLite 提交阶段中断需可定位到提交过程的隔离观测。其他附件类型、正式待发附件转移、重核及带附件的继续发送仍待验。实际请求须匹配具体 Agent、服务、模型和现行授权。[接续条件](evidence/2026-12-11-p01-interrupted-save/README.md#接续条件)
 
 2026-12-09 受控回归复现恢复保留草稿时，原草稿在保存等待期间已不存在，页面仍撤下当前已准备的输入和工作入口。现只在实际恢复发生后切换准备状态；原稿已切换后的保存失败重试也保留已准备界面。同一原目录、准备连接和未发送文字均保持，零发送，正式应用待复验。[草稿恢复回归](../src/components/EmptyState.startup-intent.test.tsx)
 

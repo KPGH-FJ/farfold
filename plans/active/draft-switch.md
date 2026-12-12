@@ -8,7 +8,7 @@
 
 ## 当前执行位置
 
-从 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 冻结输入 `8e986fb37` 接续，分支 `codex/first-send-input-20261212`。本批执行者管理工作树、受控输入及本机原件，公开资料仅含脱敏结论。切换及首发修复随 #187 合入。已有对话[入队及冷开](../../docs/evidence/2026-12-12-draft-recovery/README.md)沿 #188 的原件与审批状态，不混入新改动。[首发改稿](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-10-选目录后准备刚完成时改稿)已复现并核受控回归。冻结后核同一提交的工程、独审与适用实机。
+[#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37` 与 [#189](https://github.com/KPGH-FJ/farfold/pull/189) 的 `61e63ca48` 分开冻结。工程、独审和适用实机已核，沿两份 PR 核实所有者批准及实际主线。最新候选已完成[正式首发](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)和[两条待发的重启与继续](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)。合入前按实际基线重核预览。后续仅在具备自有附件和恢复条件时核带附件组合，保留原结果未知的工作。执行者保管候选工作树和受限原件。
 
 ## 步骤与依赖
 
