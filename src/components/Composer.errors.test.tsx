@@ -78,6 +78,7 @@ vi.mock("../runtime/worktrees", () => {
   };
 });
 import { Composer } from "./Composer";
+import { AttachmentRecovery } from "./AttachmentRecovery";
 import { ComposerWorkNotice } from "./ComposerWorkNotice";
 import { ErrorNotice } from "./ErrorNotice";
 import { ArchivedWorkLocationNotice } from "./ArchivedWorkLocationNotice";
@@ -371,7 +372,8 @@ it.each([false, true])(
       onGoSettings() {},
       onSend,
     };
-    const send = render(props).find(
+    const before = render(props);
+    const send = before.find(
       (element) => element.props["aria-label"] === STRINGS.composer.sendTitle,
     )!;
     await (send.props.onClick as () => Promise<void>)();
@@ -382,6 +384,11 @@ it.each([false, true])(
     expect(onSend).not.toHaveBeenCalled();
     expect(composerDrafts.read("new")).toBe(original);
     expect(composerDrafts.read("new").sendPending).not.toBe(true);
+    const attempts = (elements: typeof before) =>
+      elements.find((element) => element.type === AttachmentRecovery)?.props
+        .sendAttempt;
+    expect(attempts(before)).toBe(0);
+    expect(attempts(render(props))).toBe(1);
   },
 );
 

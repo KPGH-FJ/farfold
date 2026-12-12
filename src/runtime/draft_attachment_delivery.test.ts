@@ -107,7 +107,8 @@ it.each([false, true])(
     const result = await prepareAndDispatch(embed);
     expect(result.result).toEqual({ status: "accepted" });
     expect(checks).toEqual(
-      [...paths, ...paths].map((path) => ({
+      // Composer, queue validation and the final post-save location check.
+      [...paths, ...paths, ...paths].map((path) => ({
         uri: `file://${path}`,
         embed: false,
       })),
@@ -133,6 +134,7 @@ it("does not silently turn an ordinary text-file pick into an embedded body", as
   const { result } = await prepareAndDispatch(true);
   expect(result.status).toBe("accepted");
   expect(checks).toEqual([
+    { uri: "file:///owned/plain.txt", embed: false },
     { uri: "file:///owned/plain.txt", embed: false },
     { uri: "file:///owned/plain.txt", embed: false },
   ]);

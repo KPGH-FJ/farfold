@@ -369,10 +369,17 @@ it.each([
       mock.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
     ).toHaveLength(1);
     expect(
-      mock.invoke.mock.calls.filter(
-        ([name]) => name === "draft_attachment_check",
-      ),
-    ).toHaveLength(1);
+      mock.invoke.mock.calls
+        .filter(
+          ([name]) =>
+            name === "draft_attachment_check" || name === "session_prompt",
+        )
+        .map(([name, args]) => (name === "session_prompt" ? name : args)),
+    ).toEqual([
+      { uri: attachment.uri, embed: false },
+      { uri: attachment.uri, embed: false },
+      "session_prompt",
+    ]);
   },
 );
 

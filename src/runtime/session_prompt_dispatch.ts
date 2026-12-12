@@ -23,7 +23,10 @@ import { forgetSessionIdentity } from "./session_identity_types";
 import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
 import type { ThreadState, ThreadItem } from "./session_types";
-import type { StopConfirmation } from "./stop_confirmation";
+import {
+  captureSubmissionStop,
+  type StopConfirmation,
+} from "./stop_confirmation";
 import {
   PromptRequestOwner,
   returnFirstPromptDraft,
@@ -69,6 +72,7 @@ export async function drainPrompt(
     return { status: "queued" };
   }
   const blocks = s.queued[0];
+  const stopped = captureSubmissionStop(s);
   const finishPreparation = hooks.stop.prepare(s);
   const submission = {
     blocks,
@@ -114,6 +118,7 @@ export async function drainPrompt(
     hooks.thread(key) === s &&
     s.queued[0] === blocks &&
     !preparationRevoked() &&
+    !stopped() &&
     !interactionInterrupted();
   const reject = (
     reason: PromptAdmission["reason"],
@@ -160,22 +165,38 @@ export async function drainPrompt(
     await draftPersistence.flush();
     if (!canPrepare()) return rejectPreparation();
     await archiveActivity.begin(key);
-    for (
-      let changing = hooks.pendingRouteChange(s);
-      changing;
-      changing = hooks.pendingRouteChange(s)
-    )
-      await changing;
-    if (
-      hooks.thread(key) !== s ||
-      !hooks.routeCurrent(s) ||
-      !canPrepare() ||
-      s.connectionId !== submission.connectionId ||
-      (firstPrompt && !firstPromptConfigurationCurrent(s, blocks)) ||
-      composerDrafts.read(`queue-edit:${key}`).queueEdit ||
-      !canDispatch({ ...s, running: false, submitting: false })
-    )
-      return rejectPreparation();
+    const localLinks = blocks.filter(
+      (block) =>
+        block.type === "resource_link" && block.uri.startsWith("file:"),
+    );
+    const canOffer = () =>
+      canPrepare() &&
+      hooks.routeCurrent(s) &&
+      s.connectionId === submission.connectionId &&
+      (!firstPrompt || firstPromptConfigurationCurrent(s, blocks)) &&
+      !composerDrafts.read(`queue-edit:${key}`).queueEdit &&
+      canDispatch({ ...s, running: false, submitting: false });
+    for (;;) {
+      const changing = hooks.pendingRouteChange(s);
+      if (changing) {
+        await changing;
+        continue;
+      }
+      if (!canOffer()) return rejectPreparation();
+      if (!localLinks.length) break;
+      // Saving or choosing a program can outlive the selected file. Check
+      // locations after those waits, without fetching or embedding contents.
+      try {
+        await validateQueuedAttachments(localLinks, {
+          canApplyUpdates: canOffer,
+        });
+      } catch (error) {
+        if (!canOffer()) return rejectPreparation();
+        throw error;
+      }
+      if (!canOffer()) return rejectPreparation();
+      if (!hooks.pendingRouteChange(s)) break;
+    }
     const content = wirePromptBlocks(blocks);
     let owner!: PromptRequestOwner;
     owner = new PromptRequestOwner(
