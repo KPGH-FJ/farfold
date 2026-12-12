@@ -1015,7 +1015,11 @@ it.each(["checked", "unreadable", "save failed"] as const)(
       localLink,
       {
         type: "resource",
-        resource: { uri: "file:///note.txt", text: "Saved" },
+        resource: {
+          uri: "file:///note.txt",
+          mimeType: "text/plain",
+          text: "Saved",
+        },
       },
     ];
     const before = structuredClone(head);

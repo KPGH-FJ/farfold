@@ -8,7 +8,7 @@
 
 ## 当前执行位置
 
-[#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37` 与 [#189](https://github.com/KPGH-FJ/farfold/pull/189) 的 `61e63ca48` 均已[合入并复验](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-12-同步主线后复验)。原提交已完成[正式首发](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)和[两条待发的重启与继续](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)。[附件六组](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-05-带附件的待发恢复)完成受控复验。实机待核原生校验和实际恢复，保留原结果未知的工作。执行者保管候选工作树和受限原件。
+[#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37` 与 [#189](https://github.com/KPGH-FJ/farfold/pull/189) 的 `61e63ca48` 均已[合入并复验](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-12-同步主线后复验)。原提交已完成[正式首发](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)和[两条待发的重启与继续](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)。[附件六组](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-05-带附件的待发恢复)完成受控复验。[保存期间失效](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-06-待发保存期间文件失效)在 `e6dbe3db0` 完成九组原生联测。按同一候选完成工程、独审与正式恢复，保留原结果未知的工作。执行者保管候选工作树和受限原件。
 
 ## 步骤与依赖
 
