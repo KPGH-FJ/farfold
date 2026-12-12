@@ -5,10 +5,13 @@ const h = vi.hoisted(() => ({
   effects: [] as (() => unknown)[],
   states: [] as unknown[],
   cursor: 0,
+  refs: [] as { current: unknown }[],
+  refCursor: 0,
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
-  useRef: (initial: unknown) => ({ current: initial }),
+  useRef: (initial: unknown) =>
+    (h.refs[h.refCursor++] ??= { current: initial }),
   useState: (initial: unknown) => {
     const slot = h.cursor++;
     if (!(slot in h.states)) h.states[slot] = initial;
@@ -52,6 +55,7 @@ import { freshThreadState } from "../runtime/session_projection";
 afterEach(() => {
   h.effects.length = 0;
   h.states.length = 0;
+  h.refs.length = 0;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -117,6 +121,7 @@ function setupShortcuts() {
     .mockImplementation(() => {});
   function render() {
     h.cursor = 0;
+    h.refCursor = 0;
     cards.clear();
     listeners.length = 0;
     visit(
@@ -245,5 +250,55 @@ it.each(["undo", "submitting", "uncertain"] as const)(
       true,
       false,
     );
+  },
+);
+
+it.each([
+  ["MacIntel", "Meta", "Enter", true],
+  ["MacIntel", "Meta", "Backspace", false],
+  ["Win32", "Control", "Enter", false],
+  ["Win32", "Control", "Backspace", true],
+] as const)(
+  "never transfers a held %s %s + %s shortcut when an approval expires",
+  (platform, primary, key, gap) => {
+    const { decide, listeners, thread, cards, render } = setupShortcuts();
+    vi.stubGlobal("navigator", { platform });
+    const a = thread.pendingPermissions[0];
+    const b = { ...a, requestId: "next", title: "Next command" };
+    const press = (name: string) => {
+      const preventDefault = vi.fn();
+      for (const listener of listeners)
+        listener({
+          key: name,
+          ctrlKey: primary === "Control",
+          metaKey: primary === "Meta",
+          target: { closest: () => null },
+          preventDefault,
+        } as unknown as KeyboardEvent);
+      return preventDefault;
+    };
+    if (!gap) thread.pendingPermissions = [a, b];
+    render();
+    if (gap || key === "Backspace") cards.get(a.requestId)!();
+    render();
+    press(primary);
+    if (gap) {
+      thread.pendingPermissions = [];
+      render();
+    }
+    thread.pendingPermissions = [b];
+    render();
+    expect(press(key)).not.toHaveBeenCalled();
+    expect(decide).not.toHaveBeenCalled();
+    cards.get(b.requestId)!();
+    render();
+    press(primary);
+    expect(press(key)).toHaveBeenCalledOnce();
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(decide.mock.calls[0].slice(0, 3)).toEqual([
+      thread.key,
+      b.requestId,
+      key === "Enter" ? "once" : "reject",
+    ]);
   },
 );

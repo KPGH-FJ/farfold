@@ -111,6 +111,7 @@ import { CompactionCard } from "./CompactionCard";
 import { FileFeedbackDrafts } from "./FileFeedbackDrafts";
 import { UserMessageContent } from "./UserMessageContent";
 import { permissionShortcut } from "../runtime/permission_shortcuts";
+import { usesMacShortcuts } from "../runtime/platform_shortcuts";
 import { STRINGS } from "../runtime/strings";
 import {
   pendingPreparationRead,
@@ -492,6 +493,11 @@ export function ThreadView({
     );
   };
 
+  // Keep the actual request across renders, including a gap with no cards.
+  // A replacement can reuse an id, but must never inherit a held shortcut.
+  const heldPermission = useRef<
+    ThreadState["pendingPermissions"][number] | null | undefined
+  >(undefined);
   // 审批快捷键（输入框未聚焦时）
   useEffect(() => {
     if (!active) return;
@@ -503,11 +509,29 @@ export function ThreadView({
       thread.pendingPermissions.find(
         (p) => !p.decision && p.status === "pending",
       );
-    if (!permission || permission.decision || permission.status !== "pending")
-      return;
+    if (!thread.pendingPermissions.length) return;
+    const primary = usesMacShortcuts() ? "Meta" : "Control";
+    const onRelease = (e: KeyboardEvent) => {
+      if (e.key === primary) heldPermission.current = undefined;
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (thread.stopping || thread.stopUnconfirmed) return;
-      if (scrollRef.current?.closest("[inert]")) return;
+      const eligible =
+        permission &&
+        !permission.decision &&
+        permission.status === "pending" &&
+        !thread.stopping &&
+        !thread.stopUnconfirmed &&
+        !scrollRef.current?.closest("[inert]");
+      if (e.key === primary) {
+        if (!e.repeat) heldPermission.current = eligible ? permission : null;
+        return;
+      }
+      if (
+        !eligible ||
+        (heldPermission.current !== undefined &&
+          heldPermission.current !== permission)
+      )
+        return;
       const option = permissionShortcut(
         e,
         activeRef.current,
@@ -522,7 +546,11 @@ export function ThreadView({
       decidePermissionOption(permission.requestId, option);
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keyup", onRelease);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onRelease);
+    };
   }, [
     active,
     thread.pendingPermissions,
