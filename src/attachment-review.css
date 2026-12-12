@@ -1,13 +1,15 @@
 .attachment-recovery-notice {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--ink-2);
+  font-size: 12px;
 }
-.attachment-recovery-notice p,
+.attachment-recovery-notice .btn {
+  padding-block: 2px;
+}
 .attachment-recovery-done {
   margin: 4px 0 0;
   color: var(--ink-2);
@@ -15,45 +17,47 @@
 }
 .attachment-review-list {
   display: grid;
-  gap: 8px;
-  margin: 16px 0;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
 }
-.workspace-dialog-body .attachment-review-list label {
+.attachment-review-list > li {
+  padding: 8px 0;
+}
+.attachment-review-list > li + li {
+  border-top: 1px solid var(--line);
+}
+.attachment-review-row,
+.attachment-review-actions {
   display: flex;
-  flex-direction: row;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
 }
-.attachment-review-list input {
+.workspace-dialog-body .attachment-review-row > label {
+  display: flex;
+  flex: 1 1 12em;
+  flex-direction: row;
+  align-items: baseline;
+  min-width: 0;
+  gap: 8px;
+}
+.attachment-review-row input {
   flex: 0 0 auto;
 }
-.attachment-review-list label span {
+.attachment-review-row label span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.attachment-review-list small {
+.attachment-review-row small {
   display: block;
-  margin-top: 4px;
+  margin-top: 2px;
   color: var(--ink-2);
 }
 .attachment-review-document {
-  margin: 8px 10px 0;
+  margin: 8px 0 0 24px;
 }
 .attachment-review-document > summary {
   cursor: pointer;
   margin-bottom: 8px;
-}
-.workspace-dialog-body .attachment-review-document label {
-  display: grid;
-  padding: 0;
-  border: 0;
-}
-@media (max-width: 600px) {
-  .attachment-recovery-notice {
-    align-items: stretch;
-    flex-direction: column;
-  }
 }

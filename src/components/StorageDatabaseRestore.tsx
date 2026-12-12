@@ -157,17 +157,21 @@ export function StorageDatabaseRestore({
       {preview && !status && (
         <>
           <h2>{S.title}</h2>
-          <p>{S.scope}</p>
-          <p>
+          <code>{preview.sourcePath}</code>
+          <p className="storage-restore-counts">
             {S.counts(
               preview.counts.agents,
               preview.counts.sessions,
               preview.counts.settings,
             )}
           </p>
-          <code>{preview.sourcePath}</code>
-          <p className="storage-recovery-note">{S.captured}</p>
-          <p className="storage-recovery-note">{S.boundary}</p>
+          <p className="storage-restore-boundary">
+            {S.scope} {S.boundary}
+          </p>
+          <details className="storage-restore-notes">
+            <summary>本次检查的副本</summary>
+            <p>{S.captured}</p>
+          </details>
           {!uncertain && (
             <label className="storage-restore-choice">
               <input

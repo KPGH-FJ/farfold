@@ -119,7 +119,7 @@ export function ThreadPage({
   onBack: () => void;
   onNew: () => void;
   /** W3-9：用相同 Agent 与设置再开一段对话。 */
-  onReopenSame?: (row: IndexRow) => void;
+  onReopenSame?: (row: IndexRow, isCurrent?: () => boolean) => void;
   /** W3-6：从一条用户消息开新对话，预填该对话的 Agent、位置与已存设置。 */
   onNewFromMessage?: (
     thread: ThreadState,
@@ -448,6 +448,11 @@ export function ThreadPage({
               });
             }}
             onRecover={onRecover}
+            onStartInAnotherDirectory={
+              row && onReopenSame
+                ? (cwd, isCurrent) => onReopenSame({ ...row, cwd }, isCurrent)
+                : undefined
+            }
             onNew={onNew}
             onNewFromMessage={
               onNewFromMessage

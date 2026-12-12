@@ -1,3 +1,4 @@
+import { useReportFilter } from "./useReportFilter";
 import { MCP_REMOVE_STRINGS as R } from "../runtime/mcp_remove_strings";
 import type { InventoryResult } from "../runtime/extension_inventory_controller";
 import { EXTENSION_INVENTORY_STRINGS as S } from "../runtime/extension_inventory_strings";
@@ -36,6 +37,7 @@ export function AgentExtensionInventoryResult({
   const extraRoots = result.request.extraSkillRoots ?? [];
   const discoveryOnly = extraRoots.length > 0;
   const allowedManagement = discoveryOnly ? undefined : management;
+  const filter = useReportFilter(result, snapshot.items, "筛选清单项目");
   const observed = new Date(snapshot.observedAtMs);
   return (
     <div className="agent-extension-result">
@@ -72,6 +74,7 @@ export function AgentExtensionInventoryResult({
       {snapshot.source === "officialCli" && allowedManagement && (
         <p>{C.applicability}</p>
       )}
+      {filter.controls}
       {snapshot.items.length === 0 ? (
         snapshot.complete && (
           <p>{snapshot.source === "officialCli" ? S.empty : S.skillEmpty}</p>
@@ -79,7 +82,7 @@ export function AgentExtensionInventoryResult({
       ) : (
         <ul className="agent-extension-items">
           {snapshot.source === "officialCli"
-            ? snapshot.items.map((item) => (
+            ? snapshot.items.filter(filter.matches).map((item) => (
                 <li key={item.id}>
                   <strong>{item.name ?? S.unnamed}</strong>
                   <span>{S.transport[item.transport]}</span>
@@ -130,7 +133,7 @@ export function AgentExtensionInventoryResult({
                     )}
                 </li>
               ))
-            : snapshot.items.map((item) => (
+            : snapshot.items.filter(filter.matches).map((item) => (
                 <li key={item.id}>
                   <strong>{item.name ?? S.unnamed}</strong>
                   <span>

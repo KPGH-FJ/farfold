@@ -7,6 +7,7 @@ import {
 } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SessionOptionsList } from "./SessionOptionsMenu";
+import { ConfigurationOptionEditor } from "./ConfigurationChangeReview";
 import { ModelPicker } from "./ModelPicker";
 import {
   freshThreadState,
@@ -19,6 +20,8 @@ import {
 // authentication snapshot without requiring a mounted React dispatcher here.
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useRef: (initial: unknown) => ({ current: initial }),
+  useLayoutEffect: () => {},
   useState: (initial: unknown) => [initial, () => {}],
   useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
 }));
@@ -63,6 +66,15 @@ function controls(node: ReactNode): Element[] {
   Children.forEach(node, (child) => {
     if (!isValidElement<Record<string, unknown>>(child)) return;
     if (child.type === ModelPicker) found.push(child);
+    if (child.type === ConfigurationOptionEditor) {
+      found.push(
+        ...controls(
+          ConfigurationOptionEditor(
+            child.props as Parameters<typeof ConfigurationOptionEditor>[0],
+          ),
+        ),
+      );
+    }
     found.push(...controls(child.props.children as ReactNode));
   });
   return found;

@@ -51,6 +51,72 @@ const saved = () => ({
   },
 });
 
+it("does not persist historical prefills or edits reverted to the original input", async () => {
+  mock.invoke.mockResolvedValue(null);
+  const d = await import("./drafts");
+  const key = "resend:historical";
+  const prefill = {
+    text: "original message",
+    attachments: [
+      {
+        id: "base",
+        name: "a.txt",
+        kind: "file" as const,
+        uri: "file:///a.txt",
+      },
+    ],
+  };
+  const editors = () =>
+    mock.invoke.mock.calls
+      .filter(([command]) => command === "settings_set")
+      .at(-1)?.[1].value.composers;
+  await d.draftPersistence.load();
+  d.composerDrafts.prefillResend(key, prefill);
+  d.composerDrafts.update("new", () => ({
+    text: "independent",
+    attachments: [],
+  }));
+  await d.draftPersistence.flush();
+  expect(d.hasUnsentWork("historical")).toBe(false);
+  expect(editors()[key]).toBeUndefined();
+
+  d.composerDrafts.update(key, (draft) => ({
+    ...draft,
+    text: "new wording",
+    attachments: [],
+  }));
+  await d.draftPersistence.flush();
+  expect(d.hasUnsentWork("historical")).toBe(true);
+  expect(editors()[key].text).toBe("new wording");
+
+  d.composerDrafts.update(key, () => ({
+    text: prefill.text,
+    attachments: [{ ...prefill.attachments[0], id: "new-attachment-id" }],
+  }));
+  await d.draftPersistence.flush();
+  expect(d.hasUnsentWork("historical")).toBe(false);
+  expect(editors()[key]).toBeUndefined();
+  expect(editors().new.text).toBe("independent");
+});
+
+it("retains legacy historical edits during hydration, including when a prefill was already displayed", async () => {
+  const disk = saved();
+  const key = "resend:legacy";
+  mock.invoke.mockResolvedValue({
+    ...disk,
+    composers: {
+      ...disk.composers,
+      [key]: { text: "existing resend draft", attachments: [] },
+    },
+  });
+  const d = await import("./drafts");
+  d.composerDrafts.prefillResend(key, { text: "original", attachments: [] });
+  expect(d.hasUnsentWork("legacy")).toBe(false);
+  await d.draftPersistence.load();
+  expect(d.hasUnsentWork("legacy")).toBe(true);
+  expect(d.composerDrafts.read(key).text).toBe("existing resend draft");
+});
+
 it("restores user drafts, choices, file feedback and paused queue without dispatching or trusting old attachment contents", async () => {
   mock.invoke.mockResolvedValue(saved());
   const d = await import("./drafts");
@@ -657,4 +723,50 @@ it("releases an empty editor when its original send receives a result", async ()
     .filter(([name]) => name === "settings_set")
     .at(-1)?.[1].value;
   expect(written.composers).not.toHaveProperty(editor);
+});
+
+it("uses disk storage for changed queue editors, and retires pristine or reverted prefills from it", async () => {
+  mock.invoke.mockResolvedValue(null);
+  const { composerDrafts, draftPersistence } = await import("./drafts");
+  const { startQueueEditor, queueEditorKey } = await import("./queue_edit");
+  const key = queueEditorKey("queue-prefill");
+  const savedEditors = () =>
+    mock.invoke.mock.calls
+      .filter(([command]) => command === "settings_set")
+      .at(-1)?.[1].value.composers;
+  await draftPersistence.load();
+  startQueueEditor("queue-prefill", 0, [{ type: "text", text: "queued" }]);
+  composerDrafts.update("new", () => ({ text: "preserve", attachments: [] }));
+  await draftPersistence.flush();
+  expect(savedEditors()[key]).toBeUndefined();
+
+  composerDrafts.update(key, (draft) => ({ ...draft, text: "edited" }));
+  await draftPersistence.flush();
+  expect(savedEditors()[key].text).toBe("edited");
+
+  composerDrafts.update(key, (draft) => ({ ...draft, text: "queued" }));
+  await draftPersistence.flush();
+  expect(savedEditors()[key]).toBeUndefined();
+  expect(savedEditors().new.text).toBe("preserve");
+});
+
+it("compares replacement embedded content even when the original URI and file name match", async () => {
+  const { sameDraftInput } = await import("./drafts");
+  const attachment = {
+    id: "a",
+    kind: "file" as const,
+    name: "a.txt",
+    uri: "file:///a.txt",
+    deliveryMode: "text" as const,
+    content: "old bytes",
+  };
+  expect(
+    sameDraftInput(
+      { text: "message", attachments: [attachment] },
+      {
+        text: "message",
+        attachments: [{ ...attachment, content: "new bytes" }],
+      },
+    ),
+  ).toBe(false);
 });

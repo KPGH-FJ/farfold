@@ -321,6 +321,18 @@
 .api-save-feedback small {
   font-size: 12px;
 }
+.api-save-issue {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
 .api-field-error {
   color: var(--red);
   font-size: 12px;

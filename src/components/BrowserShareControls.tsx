@@ -11,12 +11,14 @@ export interface BrowserShareControlsProps {
   sharing: BrowserSharingModel;
   page: BrowserWorkspaceState | null;
   onViewRequest?: () => void;
+  showGenericError?: boolean;
 }
 
 export function BrowserShareControls({
   sharing,
   page,
   onViewRequest,
+  showGenericError = true,
 }: BrowserShareControlsProps) {
   const [reviewedPage, setReviewedPage] = useState<string | null>(null);
   const pageKey = JSON.stringify([page?.taskKey, page?.label, page?.revision]);
@@ -134,8 +136,16 @@ export function BrowserShareControls({
                     ? S.stop
                     : S.permission}
         </button>
-        <span className="browser-share-status" role="status" title={status}>
-          {status}
+        <span className="browser-share-status" title={status}>
+          {/* The pending prompt must fit without moving the live webpage. */}
+          {onViewRequest && <span aria-hidden="true">{S.confirmInChat}</span>}
+          <span role="status">
+            {sharing.pendingRequest
+              ? S.confirmInChat
+              : sharing.error
+                ? ""
+                : status}
+          </span>
         </span>
         {canRecheckConnection && !sharing.error && (
           <button
@@ -190,7 +200,7 @@ export function BrowserShareControls({
           </div>
         </div>
       )}
-      {sharing.error && (
+      {sharing.error && !sharing.pendingRequest && showGenericError && (
         <div className="browser-share-error" role="alert">
           <span>{sharing.error}</span>
           <button

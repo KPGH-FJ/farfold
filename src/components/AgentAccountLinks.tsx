@@ -20,6 +20,7 @@ export function AgentAccountLinks({
   websiteUrl,
   owner,
   onReturn,
+  showRegistration = true,
   disabled = false,
   active = true,
 }: {
@@ -30,6 +31,7 @@ export function AgentAccountLinks({
   owner?: string;
   /** Fired once when the window is focused again after opening a page. */
   onReturn?: () => void;
+  showRegistration?: boolean;
   disabled?: boolean;
   active?: boolean;
 }) {
@@ -89,44 +91,46 @@ export function AgentAccountLinks({
       return url;
     }
   };
+  if (!showRegistration && !docs.length && !error) return null;
   return (
     <div className="agent-account-inline">
-      {accounts.length === 1 ? (
-        <button
-          className="btn btn-text"
-          disabled={!active || disabled || opening}
-          onClick={() => open(accounts[0].url, true)}
-        >
-          {G.register}
-          <ArrowSquareOut size={13} aria-hidden="true" />
-        </button>
-      ) : accounts.length > 1 ? (
-        <span className="agent-account-inline-list">
-          {G.registerChoose}
-          {accounts.map((link) => (
-            <button
-              key={link.url}
-              className="btn btn-text"
-              disabled={!active || disabled || opening}
-              onClick={() => open(link.url, true)}
-            >
-              {hostname(link.url)}
-              <ArrowSquareOut size={12} aria-hidden="true" />
-            </button>
-          ))}
-        </span>
-      ) : site ? (
-        <button
-          className="btn btn-text"
-          disabled={!active || disabled || opening}
-          onClick={() => open(site, true)}
-        >
-          {G.registerSite(agentName)}
-          <ArrowSquareOut size={13} aria-hidden="true" />
-        </button>
-      ) : (
-        <p className="auth-note">{G.registerChannels(agentName)}</p>
-      )}
+      {showRegistration &&
+        (accounts.length === 1 ? (
+          <button
+            className="btn btn-text"
+            disabled={!active || disabled || opening}
+            onClick={() => open(accounts[0].url, true)}
+          >
+            {G.register}
+            <ArrowSquareOut size={13} aria-hidden="true" />
+          </button>
+        ) : accounts.length > 1 ? (
+          <span className="agent-account-inline-list">
+            {G.registerChoose}
+            {accounts.map((link) => (
+              <button
+                key={link.url}
+                className="btn btn-text"
+                disabled={!active || disabled || opening}
+                onClick={() => open(link.url, true)}
+              >
+                {hostname(link.url)}
+                <ArrowSquareOut size={12} aria-hidden="true" />
+              </button>
+            ))}
+          </span>
+        ) : site ? (
+          <button
+            className="btn btn-text"
+            disabled={!active || disabled || opening}
+            onClick={() => open(site, true)}
+          >
+            {G.registerSite(agentName)}
+            <ArrowSquareOut size={13} aria-hidden="true" />
+          </button>
+        ) : (
+          <p className="auth-note">{G.registerChannels(agentName)}</p>
+        ))}
       {docs.map((link) => (
         <button
           key={link.url}

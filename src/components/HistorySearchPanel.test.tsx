@@ -275,7 +275,7 @@ it("explicitly reads only the selected indexed body without borrowing native sea
     read,
   ]) as HistorySearchController;
   choose();
-  click("读取所选正文");
+  click(S.readSelected);
   await flush();
   expect(read).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({

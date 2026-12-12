@@ -1,4 +1,6 @@
 import { useBrowserSurfaceBarrier } from "../runtime/browser_surface";
+import { LIBRARY } from "../runtime/library_strings";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import {
   useEffect,
   useLayoutEffect,
@@ -9,7 +11,10 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { WorkspacePopoverScope } from "./WorkspacePopoverScope";
-import { CaretDownIcon } from "@phosphor-icons/react";
+import {
+  useWorkspacePopupPosition,
+  workspacePopupScale,
+} from "./useWorkspacePopupPosition";
 
 /** Compact controls share one dismissable, keyboard-accessible popup. */
 export function WorkspacePopover({
@@ -27,19 +32,27 @@ export function WorkspacePopover({
   iconOnly?: boolean;
   className?: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const [instance, setInstance] = useState<object | null>(null);
+  const open = instance !== null;
+  const current = useRef<object | null>(null);
   const browserReady = useBrowserSurfaceBarrier(open);
-  const [position, setPosition] = useState({
-    top: 0,
-    left: 0,
-    maxHeight: 360,
-  });
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const childPanels = useRef(new Set<HTMLElement>());
+  const position = useWorkspacePopupPosition({
+    anchorRef: button,
+    panelRef: panel,
+    open: open && browserReady,
+    maximumHeight: 390,
+  });
+  const portalHost =
+    open && typeof document !== "undefined"
+      ? (button.current?.closest<HTMLDialogElement>("dialog[open]") ??
+        document.body)
+      : null;
   const scope = useMemo(
     () => ({
-      register: (element: HTMLElement) => {
+      register(element: HTMLElement) {
         childPanels.current.add(element);
         return () => {
           childPanels.current.delete(element);
@@ -52,52 +65,22 @@ export function WorkspacePopover({
     [...childPanels.current].some((element) =>
       element.contains(target as Node),
     );
-  useLayoutEffect(() => {
-    if (!open || !browserReady) return;
-    const anchor = button.current;
-    const element = panel.current;
-    if (!anchor || !element) return;
-    const positionPanel = () => {
-      const rect = anchor.getBoundingClientRect();
-      const bounds = element.getBoundingClientRect();
-      const height = Math.min(
-        360,
-        Math.max(bounds.height, element.scrollHeight),
-      );
-      const below = Math.max(0, window.innerHeight - rect.bottom - 20);
-      const above = Math.max(0, rect.top - 20);
-      const downward = below >= height || below >= above;
-      const maxHeight = Math.min(360, downward ? below : above);
-      const top = downward
-        ? rect.bottom + 8
-        : Math.max(12, rect.top - Math.min(height, maxHeight) - 8);
-      const left = Math.max(
-        12,
-        Math.min(rect.left, window.innerWidth - bounds.width - 12),
-      );
-      setPosition((previous) =>
-        previous.top === top &&
-        previous.left === left &&
-        previous.maxHeight === maxHeight
-          ? previous
-          : { top, left, maxHeight },
-      );
-    };
-    positionPanel();
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(positionPanel);
-    observer?.observe(element);
-    return () => observer?.disconnect();
-  }, [open, browserReady, children]);
+  const contains = (target: EventTarget | null) =>
+    Boolean(
+      panel.current?.contains(target as Node) ||
+      button.current?.contains(target as Node) ||
+      containsChild(target),
+    );
+  const dismiss = () => {
+    current.current = null;
+    setInstance(null);
+  };
+
   useLayoutEffect(() => {
     if (!open || !browserReady) return;
     const element = panel.current;
     if (!element) return;
     const activeWhenScheduled = document.activeElement;
-    // Position state commits before this frame; later content changes must not
-    // pull focus away from the user's current control.
     const frame = requestAnimationFrame(() => {
       if (
         panel.current !== element ||
@@ -106,68 +89,80 @@ export function WorkspacePopover({
       )
         return;
       const candidate = element.querySelector<HTMLElement>(
-        "button:not(:disabled), input:not(:disabled), select:not(:disabled), summary",
+        "button:not(:disabled):not(.workspace-popup-close), input:not(:disabled), select:not(:disabled), summary",
       );
       const bounds = element.getBoundingClientRect();
-      const top = bounds.top + element.clientTop;
-      const left = bounds.left + element.clientLeft;
+      const scaleX = workspacePopupScale(bounds.width, element.offsetWidth);
+      const scaleY = workspacePopupScale(bounds.height, element.offsetHeight);
+      const top = bounds.top + element.clientTop * scaleY;
+      const left = bounds.left + element.clientLeft * scaleX;
       const rect = candidate?.getBoundingClientRect();
       const visible =
         rect &&
         rect.width > 0 &&
         rect.height > 0 &&
         rect.top >= top &&
-        rect.bottom <= top + element.clientHeight &&
+        rect.bottom <= top + element.clientHeight * scaleY &&
         rect.left >= left &&
-        rect.right <= left + element.clientWidth;
+        rect.right <= left + element.clientWidth * scaleX;
       (visible ? candidate : element)?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [open, browserReady]);
   useEffect(() => {
-    if (disabled) setOpen(false);
+    if (disabled) dismiss();
   }, [disabled]);
   useEffect(() => {
     if (!open || !browserReady) return;
-    const close = (event: Event) => {
-      if (
-        !panel.current?.contains(event.target as Node) &&
-        !button.current?.contains(event.target as Node) &&
-        !containsChild(event.target)
-      )
-        setOpen(false);
+    const outside = (event: Event) => {
+      if (!contains(event.target)) dismiss();
     };
     const key = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229)
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.key !== "Escape" ||
+        !contains(document.activeElement)
+      )
         return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setOpen(false);
-        button.current?.focus();
-      }
+      event.preventDefault();
+      dismiss();
+      button.current?.focus({ preventScroll: true });
     };
-    const resize = () => setOpen(false);
     const scroll = (event: Event) => {
       if (
         !panel.current?.contains(event.target as Node) &&
         !containsChild(event.target)
       )
-        setOpen(false);
+        dismiss();
     };
-    window.addEventListener("resize", resize);
-    window.addEventListener("mousedown", close);
-    window.addEventListener("focusin", close);
+    window.addEventListener("mousedown", outside);
+    window.addEventListener("focusin", outside);
     window.addEventListener("scroll", scroll, true);
     window.addEventListener("keydown", key);
     return () => {
-      window.removeEventListener("resize", resize);
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("focusin", close);
+      window.removeEventListener("mousedown", outside);
+      window.removeEventListener("focusin", outside);
       window.removeEventListener("scroll", scroll, true);
       window.removeEventListener("keydown", key);
     };
   }, [open, browserReady]);
-  const toggle = () => setOpen(!open);
+  const toggle = () => {
+    if (open) dismiss();
+    else {
+      const next = {};
+      current.current = next;
+      setInstance(next);
+    }
+  };
+  const finish = () => {
+    if (!instance || current.current !== instance) return;
+    const active = document.activeElement;
+    if (contains(active) || active === document.body)
+      button.current?.focus({ preventScroll: true });
+    dismiss();
+  };
   return (
     <>
       <button
@@ -188,6 +183,7 @@ export function WorkspacePopover({
       </button>
       {open &&
         browserReady &&
+        portalHost &&
         createPortal(
           <div
             ref={panel}
@@ -197,21 +193,26 @@ export function WorkspacePopover({
             role="dialog"
             aria-label={title}
           >
-            <div className="workspace-control-title">{title}</div>
+            <div className="workspace-control-title">
+              {title}
+              {position.width !== undefined && (
+                <button
+                  type="button"
+                  className="workspace-popup-close icon-button"
+                  aria-label={LIBRARY.close}
+                  onClick={finish}
+                >
+                  ×
+                </button>
+              )}
+            </div>
             <WorkspacePopoverScope.Provider
-              value={{ ...scope, host: document.body }}
+              value={{ ...scope, host: portalHost }}
             >
-              {typeof children === "function"
-                ? children(() => {
-                    // Preserve a stable return target before this option unmounts
-                    // and a following dialog captures the active element.
-                    button.current?.focus();
-                    setOpen(false);
-                  })
-                : children}
+              {typeof children === "function" ? children(finish) : children}
             </WorkspacePopoverScope.Provider>
           </div>,
-          document.body,
+          portalHost,
         )}
     </>
   );

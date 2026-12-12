@@ -19,6 +19,10 @@ type OpenedFileHeaderProps = {
   pending?: boolean;
   note?: string;
   disabled: boolean;
+  toolsOpen: boolean;
+  hideActions: boolean;
+  onToggleTools: () => void;
+  fileNavigator?: ReactNode;
   headerActions?: ReactNode;
   onBack?: () => void;
   openHtml?: () => void;
@@ -41,6 +45,10 @@ export function renderOpenedFileHeader({
   pending,
   note,
   disabled,
+  toolsOpen,
+  hideActions,
+  onToggleTools,
+  fileNavigator,
   headerActions,
   onBack,
   openHtml,
@@ -53,26 +61,40 @@ export function renderOpenedFileHeader({
   return (
     <>
       <div className="a-head">
-        <span className="a-title artifact-file-name" title={path}>
-          {file?.name || fileBasename(path)}
-        </span>
+        {fileNavigator ?? (
+          <span className="a-title artifact-file-name" title={path}>
+            {file?.name || fileBasename(path)}
+          </span>
+        )}
         <div className="ac-actions">
           {onBack && (
             <button type="button" className="btn btn-text" onClick={onBack}>
               {S.back}
             </button>
           )}
+          <button
+            type="button"
+            className="reading-tools-toggle"
+            aria-expanded={toolsOpen}
+            onClick={onToggleTools}
+          >
+            {S.readerTools}
+          </button>
           {headerActions}
         </div>
       </div>
-      <div className="artifact-provenance">
-        <details>
+      <div className="artifact-provenance artifact-opened-controls">
+        <details hidden={!toolsOpen}>
           <summary>{S.location}</summary>
           <p style={{ overflowWrap: "anywhere" }}>
             {file?.resolvedPath ?? path}
           </p>
         </details>
-        <div className="ac-actions" style={{ flexWrap: "wrap" }}>
+        <div
+          className="ac-actions"
+          hidden={hideActions}
+          style={{ flexWrap: "wrap" }}
+        >
           {file && (
             <>
               {openHtml && (
@@ -184,7 +206,7 @@ export function renderOpenedFileHeader({
           )}
         </div>
         {(phase !== "ready" || note || pending) && (
-          <p role="status">
+          <p className="reader-action-result" role="status">
             {phase === "loading"
               ? S.loading
               : pending

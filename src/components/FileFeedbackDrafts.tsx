@@ -15,14 +15,42 @@ function renderEntries(
   entries: FileFeedbackDraftEntry[],
   setMessage: (value: string) => void,
   add?: (threadKey: string, key: string, entry: SavedFileFeedback) => boolean,
+  locate?: (entry: SavedFileFeedback, opener: HTMLElement) => Promise<boolean>,
 ) {
   return entries.map(([threadKey, key, entry], index) => (
     <section key={JSON.stringify([threadKey, key])}>
       <strong>
-        {entry.path} · {S.version(index)}
+        {entry.path} ·{" "}
+        {entry.contentId?.startsWith("disk:")
+          ? "本地文件"
+          : entry.contentId?.startsWith("reported-")
+            ? "Agent 报告"
+            : S.version(index)}
+        {entry.selection &&
+          ` · ${entry.selection.side === "before" ? "修改前" : "修改后"}第 ${entry.selection.line} 行`}
+        {entry.anchor?.kind === "text-range" &&
+          ` · 第 ${entry.anchor.startLine} 行`}
       </strong>
       <pre>{fileFeedbackText(entry)}</pre>
       <div className="ac-actions">
+        {locate && entry.contentId && (
+          <button
+            type="button"
+            className="btn btn-text"
+            onClick={async (event) => {
+              if (fileFeedbackDrafts.entries(threadKey)[key] !== entry) return;
+              if (!(await locate(entry, event.currentTarget)))
+                setMessage(
+                  "当前无法打开这份内容的原版本。意见已保留，可复制或加入输入框。",
+                );
+            }}
+          >
+            {entry.contentId.startsWith("disk:") &&
+            entry.anchor?.kind !== "text-range"
+              ? "打开原文件"
+              : "回到意见位置"}
+          </button>
+        )}
         {add && (
           <button
             type="button"
@@ -79,7 +107,14 @@ export function FileFeedbackDrafts({
   path,
   excludeContentId,
   feedbackDestination,
+  onLocate,
+  onAdded,
 }: {
+  onLocate?: (
+    entry: SavedFileFeedback,
+    opener: HTMLElement,
+  ) => Promise<boolean>;
+  onAdded?: () => void;
   feedbackDestination?: FileFeedbackDestination;
   threadKey: string;
   path?: string;
@@ -101,13 +136,20 @@ export function FileFeedbackDrafts({
     <details className="file-feedback-drafts">
       <summary>{path ? S.previous : S.saved(entries.length)}</summary>
       <p>{S.retained}</p>
-      {renderEntries(entries, setMessage, (owner, key, entry) =>
-        fileFeedbackDrafts.take(
-          owner,
-          key,
-          fileFeedbackText(entry),
-          feedbackDestination,
-        ),
+      {renderEntries(
+        entries,
+        setMessage,
+        (owner, key, entry) => {
+          const added = fileFeedbackDrafts.take(
+            owner,
+            key,
+            fileFeedbackText(entry),
+            feedbackDestination,
+          );
+          if (added) onAdded?.();
+          return added;
+        },
+        onLocate,
       )}
       {message && <p role="status">{message}</p>}
     </details>

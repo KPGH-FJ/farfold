@@ -33,6 +33,8 @@ import "/src/styles.css";
 import "/src/styles-settings.css";
 import "/src/styles-content.css";
 import "/src/styles-thread.css";
+import "/src/styles-model-picker.css";
+import "/src/styles-thread-controls.css";
 import "/src/styles-artifact.css";
 import "/src/product-shell.css";
 import "/src/conversation-workspace.css";

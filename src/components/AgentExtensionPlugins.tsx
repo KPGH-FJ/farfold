@@ -86,10 +86,10 @@ export function AgentExtensionPlugins({
     pluginManagement.isCurrentResult(owner, result);
   const stale =
     !!result && (!enabled || result.request.cwd !== cwd || !current());
-  const items = result?.catalog.items ?? [];
-  const selected = items.find(
-    (item) => item.id === itemId && item.marketplaceName === marketplace,
+  const scopedItems = (result?.catalog.items ?? []).filter(
+    (item) => item.marketplaceName === marketplace,
   );
+  const selected = scopedItems.find((item) => item.id === itemId);
   const permission =
     selected &&
     (selected.reportedInstalled ? selected.remove : selected.install);
@@ -220,8 +220,8 @@ export function AgentExtensionPlugins({
           </p>
           {stale && <p role="status">{S.stale}</p>}
           {!result.catalog.complete && <p>{S.partial}</p>}
-          {!items.length ? (
-            <p>{S.empty}</p>
+          {!scopedItems.length ? (
+            <p>{result.catalog.complete ? S.empty : S.partialEmpty}</p>
           ) : (
             <>
               <label className="agent-extension-kind">
@@ -233,10 +233,8 @@ export function AgentExtensionPlugins({
                   onChange={(event) => {
                     if (!current() || view.unresolved) return;
                     pluginManagement.retireInspection(owner);
-                    const item = items.find(
-                      (item) =>
-                        String(item.id) === event.currentTarget.value &&
-                        item.marketplaceName === marketplace,
+                    const item = scopedItems.find(
+                      (item) => String(item.id) === event.currentTarget.value,
                     );
                     setPackageSelection(
                       item ? { report: result, id: item.id } : null,
@@ -244,13 +242,11 @@ export function AgentExtensionPlugins({
                   }}
                 >
                   <option value="">{S.choosePackage}</option>
-                  {items
-                    .filter((item) => item.marketplaceName === marketplace)
-                    .map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name ?? S.unnamed}
-                      </option>
-                    ))}
+                  {scopedItems.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name ?? S.unnamed}
+                    </option>
+                  ))}
                 </select>
               </label>
               {selected && (

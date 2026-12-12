@@ -587,6 +587,14 @@ it("shows the joined result as the only outcome after a clean add", async () => 
     S.addedCount(1),
   );
   expect(text(blocks[0].props.children as ReactNode)).toContain(S.joinedHint);
+  const footer = render().find((node) => node.type === "footer")!;
+  const primary = Children.toArray(footer.props.children as ReactNode).find(
+    (node) =>
+      isValidElement<Record<string, unknown>>(node) &&
+      node.props.className === "btn btn-primary",
+  ) as Element;
+  expect(primary.props.children).toBe(S.open);
+  expect(primary.props.disabled).toBe(false);
   // No technical-details disclosure is part of a clean success.
   expect(
     render().some((node) => node.props.children === S.outcomeDetails),

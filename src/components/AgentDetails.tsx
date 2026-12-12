@@ -9,7 +9,9 @@ import {
 import { ACCESS_STRINGS as S } from "../runtime/access_strings";
 import { agentStatus, type AgentStatus } from "../runtime/agent_status";
 import { STRINGS } from "../runtime/strings";
+import { ERROR_STRINGS } from "../runtime/error_strings";
 import { uiError } from "../runtime/ui_error";
+import { EXTENSION_INVENTORY_STRINGS as E } from "../runtime/extension_inventory_strings";
 import { AgentExtensionInventory } from "./AgentExtensionInventory";
 import { AgentLogo } from "./AgentLogo";
 import { useModalDialog } from "./useModalDialog";
@@ -19,6 +21,7 @@ import {
 } from "../runtime/agent_directory";
 import { AGENT_REDESIGN as U } from "../runtime/agent_redesign_strings";
 import "../agent-redesign.css";
+import "../agent-directory-presentation.css";
 import { AGENT_DETAIL_STRINGS as D } from "../runtime/agent_detail_strings";
 
 /** Public capability snapshot shape (`Handshake::public_json`, camelCase). */
@@ -74,6 +77,9 @@ export function AgentDetails({
   source,
   onClose,
   onPrepare,
+  actionLabel,
+  disabled = false,
+  onManage,
   canStart = false,
   status,
   returnFocusRef,
@@ -84,12 +90,23 @@ export function AgentDetails({
   source: string;
   onClose: () => void;
   onPrepare: () => void;
+  actionLabel?: string;
+  disabled?: boolean;
+  onManage?: () => void;
   canStart?: boolean;
   status?: AgentStatus;
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [capability, setCapability] = useState<ServiceCapability | null>(null);
+  const [readCapability, setReadCapability] = useState<{
+    agentId: string;
+    status: AgentCardModel["status"];
+    value: ServiceCapability;
+  } | null>(null);
+  const capability =
+    readCapability?.agentId === card.id && readCapability.status === card.status
+      ? readCapability.value
+      : null;
   const [error, setError] = useState<string | null>(null);
   const officialUrl =
     card.presentation?.sourceUrl || card.sourceUrl || card.installGuide;
@@ -104,15 +121,19 @@ export function AgentDetails({
     let live = true;
     void getServiceCapabilities(card.id)
       .then((value) => {
-        if (live) setCapability(value);
+        if (live)
+          setReadCapability(
+            value ? { agentId: card.id, status: card.status, value } : null,
+          );
       })
       .catch(() => {
-        if (live) setCapability(null);
+        if (live) setReadCapability(null);
       });
     return () => {
       live = false;
     };
   }, [card.id, card.status]);
+  const verifiedProgram = agents.extensionOwners?.get(card.id);
   const connected = card.status === "connected";
   const badge = status ?? agentStatus({ card, prepared: canStart });
   const declared = declaredCapabilities(card);
@@ -121,6 +142,11 @@ export function AgentDetails({
     declared.prompt.audio && D.capabilityPromptAudio,
     declared.prompt.embeddedContext && D.capabilityPromptContext,
   ].flatMap((item) => (item ? [item] : []));
+  const directoryFailure =
+    agents.errors[card.id] === ERROR_STRINGS.workDirectoryUnavailable;
+  const failedDirectory = agents.failedWorkDirectories?.[card.id];
+  const actionError =
+    error ?? (directoryFailure ? null : agents.errors[card.id]);
   return (
     <dialog
       ref={dialog}
@@ -131,16 +157,17 @@ export function AgentDetails({
       onClick={onClick}
     >
       <header className="agent-setup-header">
-        <h2 id="agent-detail-title">{D.title(card.name)}</h2>
+        <h2 id="agent-detail-title">
+          <AgentLogo card={card} />
+          {D.title(card.name)}
+        </h2>
         <button className="icon-btn" aria-label={D.close} onClick={onClose}>
           <X size={19} />
         </button>
       </header>
       <div className="agent-setup-body agent-detail-body">
         <div className="agent-detail-identity">
-          <AgentLogo card={card} />
           <div>
-            <h3>{card.name}</h3>
             <p>{agentDirectorySource(card) ?? source}</p>
             {card.version && (
               <p>{STRINGS.agents.connectionVersion(card.version)}</p>
@@ -153,8 +180,8 @@ export function AgentDetails({
         <p className="agent-detail-description">
           {agentDirectoryDescription(card)}
         </p>
-        <section className="agent-detail-capabilities">
-          <h4>{U.capabilities}</h4>
+        <details className="agent-detail-capabilities">
+          <summary>{U.capabilities}</summary>
           <table className="agent-capability-table">
             <thead>
               <tr>
@@ -179,9 +206,11 @@ export function AgentDetails({
                 ],
                 [
                   D.capabilityContent,
-                  promptItems.length
-                    ? D.capabilityContentList(promptItems)
-                    : D.capabilityContentNone,
+                  !declared.known
+                    ? "连接后读取消息类型"
+                    : promptItems.length
+                      ? D.capabilityContentList(promptItems)
+                      : D.capabilityContentNone,
                   declared.known ? U.declaredEvidence : U.notRead,
                 ],
                 [
@@ -202,6 +231,9 @@ export function AgentDetails({
                     : D.capabilityApiUnknown,
                   capability ? U.apiEvidence : U.notRead,
                 ],
+                ...(!verifiedProgram
+                  ? [[E.heading, "核实程序后可查看清单", U.notRead]]
+                  : []),
               ].map(([label, value, evidence]) => (
                 <tr key={label}>
                   <th scope="row">{label}</th>
@@ -211,20 +243,19 @@ export function AgentDetails({
               ))}
             </tbody>
           </table>
-          <details className="agent-evidence-details">
-            <summary>{U.evidenceDetails}</summary>
-            <p className="auth-note">{D.capabilityHonesty}</p>
-          </details>
-        </section>
-        <AgentExtensionInventory
-          key={card.id}
-          agentId={card.id}
-          selection={agents.extensionOwners?.get(card.id) ?? null}
-          active={active}
-          blocked={
-            agents.loading || agents.scanning || !!agents.busy?.[card.id]
-          }
-        />
+          <p className="auth-note">{D.capabilityHonesty}</p>
+        </details>
+        {verifiedProgram && (
+          <AgentExtensionInventory
+            key={card.id}
+            agentId={card.id}
+            selection={verifiedProgram}
+            active={active}
+            blocked={
+              agents.loading || agents.scanning || !!agents.busy?.[card.id]
+            }
+          />
+        )}
         {officialUrl && (
           <div className="agent-detail-links">
             <button
@@ -240,22 +271,47 @@ export function AgentDetails({
             </button>
           </div>
         )}
-        {(error || agents.errors[card.id]) && (
+        {directoryFailure && (
+          <details className="agent-directory-attempt">
+            <summary>{D.previousDirectoryUnavailable}</summary>
+            {failedDirectory && (
+              <p>
+                <bdi>{failedDirectory}</bdi>
+              </p>
+            )}
+            <p>
+              {canStart
+                ? D.chooseDirectoryInConversation
+                : D.checkDirectoryBeforeSetup}
+            </p>
+          </details>
+        )}
+        {actionError && (
           <p role="alert" className="ac-error">
-            {error ?? agents.errors[card.id]}
+            {actionError}
           </p>
         )}
       </div>
-      <footer className="agent-setup-footer">
-        <span />
-        <div>
-          <button className="btn btn-ghost" onClick={onClose}>
-            {D.close}
+      <footer className="agent-setup-footer agent-detail-footer">
+        {onManage && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={disabled}
+            onClick={onManage}
+          >
+            {U.manage}
           </button>
-          <button className="btn btn-primary" onClick={onPrepare}>
-            {canStart ? S.start : connected ? S.continueSetup : S.prepare}
-          </button>
-        </div>
+        )}
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={disabled}
+          onClick={onPrepare}
+        >
+          {actionLabel ??
+            (canStart ? S.start : connected ? S.continueSetup : S.prepare)}
+        </button>
       </footer>
     </dialog>
   );

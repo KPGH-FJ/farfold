@@ -92,6 +92,36 @@ beforeEach(() => {
 });
 afterEach(unmount);
 
+it("discloses optional program fields for a retained draft and reveals invalid environment values on submit", () => {
+  const options = () =>
+    render().find(
+      (node) =>
+        node.type === "details" &&
+        node.props.className === "custom-program-options",
+    )!;
+  expect(options().props.open).toBe(false);
+  fill();
+  const env = render().find(
+    (node) =>
+      node.type === "textarea" && node.props.placeholder === "NAME=value",
+  )!;
+  (env.props.onChange as (event: unknown) => void)({
+    target: { value: "missing equals" },
+  });
+  submit();
+  expect(options().props.open).toBe(true);
+  expect(addCustom).not.toHaveBeenCalled();
+  unmount();
+  h.slots = [];
+  h.effects = [];
+  customAgentDraft.keep({
+    name: "Restored",
+    command: "program",
+    args: "--choice",
+    envText: "",
+  });
+  expect(options().props.open).toBe(true);
+});
 it("submits the user's explicit command and argument lines once, and blocks closing while saving", async () => {
   let finish!: (id: string) => void;
   addCustom.mockReturnValue(

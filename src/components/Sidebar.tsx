@@ -37,6 +37,7 @@ export function Sidebar({
   active,
   filter,
   currentKey,
+  narrow = false,
   onNew,
   onLibrary,
   onOpenRow,
@@ -51,6 +52,7 @@ export function Sidebar({
   filter: LibraryFilter;
   /** The currently shown conversation's key, or null outside a thread view. */
   currentKey: string | null;
+  narrow?: boolean;
   onNew: () => void;
   onLibrary: (filter: LibraryFilter) => void;
   onOpenRow: (row: SidebarRow) => void;
@@ -157,7 +159,25 @@ export function Sidebar({
     );
   };
   return (
-    <aside className="sidebar product-sidebar">
+    <aside
+      className="sidebar product-sidebar"
+      onKeyDown={
+        narrow
+          ? (event) => {
+              if (
+                event.key !== "Escape" ||
+                event.defaultPrevented ||
+                event.nativeEvent.isComposing ||
+                editing
+              )
+                return;
+              event.preventDefault();
+              event.stopPropagation();
+              onCollapse();
+            }
+          : undefined
+      }
+    >
       <div className="product-brand">
         <span className="product-brand-lockup" role="img" aria-label="Farfold">
           <img
@@ -175,6 +195,7 @@ export function Sidebar({
           type="button"
           className="icon-button"
           aria-label={LIBRARY.collapseNav}
+          aria-expanded={true}
           onClick={onCollapse}
         >
           <SidebarSimpleIcon size={18} />
@@ -455,7 +476,6 @@ export function Sidebar({
           <GearSixIcon size={18} />
           {LIBRARY.settings}
         </button>
-        <small className="product-signature">{LIBRARY.tagline}</small>
       </div>
       {editing && (
         <WorkspaceDialog

@@ -276,6 +276,7 @@ export function McpAddForm({
             {httpInput && (
               <McpHttpFields
                 input={httpInput}
+                problem={error}
                 disabled={!enabled}
                 onChange={edit}
               />
@@ -363,7 +364,11 @@ export function McpAddForm({
                 </fieldset>
               </>
             )}
-            {error && <p role="status">{H.errors[error]}</p>}
+            {error &&
+              (!httpInput ||
+                (error !== "invalidName" && error !== "invalidUrl")) && (
+                <p role="status">{H.errors[error]}</p>
+              )}
             {invalidated && <p role="status">{S.invalidated}</p>}
             <button
               type="submit"

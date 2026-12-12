@@ -100,17 +100,6 @@ export function ConversationExportDialog({
     >
       <div className="conversation-export-body">
         {formatControls?.(saving)}
-        <strong role="status">
-          {saving
-            ? R.exportSaving
-            : saved
-              ? R.exportSaved
-              : error
-                ? E.unconfirmed
-                : cancelled
-                  ? E.cancelled
-                  : R.exportReady}
-        </strong>
         <code>{saved ?? name}</code>
         <p>{E.dialogSummary}</p>
         <details>
@@ -130,6 +119,15 @@ export function ConversationExportDialog({
         </details>
         {error && <p role="alert">{error}</p>}
         <footer>
+          <span className="conversation-export-receipt" role="status">
+            {saving
+              ? R.exportSaving
+              : saved
+                ? R.exportSaved
+                : cancelled
+                  ? E.cancelled
+                  : null}
+          </span>
           <button
             type="button"
             className="btn btn-ghost"

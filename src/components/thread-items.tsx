@@ -36,6 +36,19 @@ import type {
   ToolContent,
 } from "../runtime/sessions";
 
+export function itemBlocks(items: ThreadItem[]): ThreadItem[][] {
+  const blocks: ThreadItem[][] = [];
+  for (const item of items) {
+    const previous = blocks.at(-1);
+    if (item.kind === "tool" && previous?.[0]?.kind === "tool") {
+      previous.push(item);
+    } else {
+      blocks.push([item]);
+    }
+  }
+  return blocks;
+}
+
 export function timeLabel(millis: number): string {
   if (!millis) return STRINGS.thread.historyMessage;
   const d = new Date(millis);

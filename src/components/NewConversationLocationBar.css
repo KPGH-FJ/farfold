@@ -1,0 +1,99 @@
+.product-app .workspace-folder-bar {
+  min-height: 36px;
+  margin: 0 0 10px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.workspace-location-selection,
+.workspace-location-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.workspace-location-selection {
+  flex: 1 1 138px;
+}
+.workspace-location-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+.workspace-folder-bar .workspace-location-selection > .workspace-folder-button {
+  max-width: 100%;
+  min-height: 34px;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  gap: 6px;
+  color: var(--ink-2);
+}
+.workspace-folder-bar
+  .workspace-location-selection
+  > .workspace-folder-button:not(.selected) {
+  color: var(--accent);
+}
+.workspace-folder-bar
+  .workspace-location-selection
+  > .workspace-folder-button:hover:enabled {
+  background: var(--row-hover);
+  color: var(--ink);
+}
+.workspace-folder-bar .workspace-folder-clear {
+  border-radius: 6px;
+}
+.product-app .workspace-location-actions > .btn {
+  min-height: 34px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 6px;
+  box-shadow: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+.product-app .workspace-location-actions > .btn:hover:enabled {
+  background: var(--row-hover);
+  color: var(--ink);
+}
+.workspace-folder-bar[data-folder-recovery] .workspace-location-selection {
+  flex-wrap: wrap;
+  flex-basis: auto;
+}
+.workspace-folder-recovery-status {
+  flex: 1 1 240px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding-block: 6px 2px;
+}
+.workspace-folder-recovery-status > svg {
+  flex: none;
+  align-self: flex-start;
+  margin-block-start: 2px;
+  color: var(--ink-2);
+}
+.workspace-folder-recovery-status > div {
+  min-width: 0;
+}
+.workspace-folder-recovery-status strong {
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.workspace-folder-recovery-status p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.workspace-folder-bar .workspace-folder-replace,
+.workspace-folder-bar .workspace-folder-recheck {
+  min-height: 32px;
+  padding: 4px 7px;
+}
+.workspace-folder-bar .workspace-folder-replace {
+  color: var(--accent);
+  font-weight: 600;
+}

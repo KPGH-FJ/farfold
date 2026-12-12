@@ -232,38 +232,60 @@ export function UpdateDialog({
     [run],
   );
 
-  useEffect(() => {
-    void refresh(true);
-  }, [refresh]);
+  const check = useCallback(
+    async (opening = false) => {
+      await run(async () => {
+        if (opening) {
+          let initial: ManagedUpdateSnapshot;
+          try {
+            initial = await managedUpdateSnapshot();
+            setInitialReadFailed(false);
+          } catch (reason) {
+            setInitialReadFailed(true);
+            setError(uiError(reason, STRINGS.update.snapshotFailed));
+            return;
+          }
+          setSnapshot(initial);
+          if (
+            initial.configuration !== "configured" ||
+            initial.installing ||
+            initial.restartPending ||
+            initial.checkStatus === "checking"
+          )
+            return;
+        }
+        setSnapshot((current) =>
+          current
+            ? { ...current, checkStatus: "checking", candidate: null }
+            : current,
+        );
+        try {
+          setSnapshot(await managedUpdateCheck());
+        } catch (reason) {
+          setError(uiError(reason, STRINGS.update.checkFailed));
+          const current = await managedUpdateSnapshot().catch(() => null);
+          setSnapshot((previous) => {
+            const latest = current ?? previous;
+            if (!latest) return null;
+            if (latest.restartPending) return latest;
+            // An IPC error can precede admission; do not re-show an older
+            // candidate as the result of this failed attempt.
+            return {
+              ...latest,
+              checkStatus:
+                latest.checkStatus === "checking" ? "checking" : "failed",
+              candidate: null,
+            };
+          });
+        }
+      });
+    },
+    [run],
+  );
 
-  const check = async () => {
-    await run(async () => {
-      setSnapshot((current) =>
-        current
-          ? { ...current, checkStatus: "checking", candidate: null }
-          : current,
-      );
-      try {
-        setSnapshot(await managedUpdateCheck());
-      } catch (reason) {
-        setError(uiError(reason, STRINGS.update.checkFailed));
-        const current = await managedUpdateSnapshot().catch(() => null);
-        setSnapshot((previous) => {
-          const latest = current ?? previous;
-          if (!latest) return null;
-          if (latest.restartPending) return latest;
-          // An IPC error can precede admission; do not re-show an older
-          // candidate as the result of this failed attempt.
-          return {
-            ...latest,
-            checkStatus:
-              latest.checkStatus === "checking" ? "checking" : "failed",
-            candidate: null,
-          };
-        });
-      }
-    });
-  };
+  useEffect(() => {
+    void check(true);
+  }, [check]);
 
   const install = async () => {
     if (!snapshot?.candidate) return;
@@ -478,7 +500,7 @@ export function UpdateDialogContent({
             disabled={busy || !configured || snapshot?.restartPending}
             onClick={onCheck}
           >
-            {snapshot?.checkStatus === "checking"
+            {snapshot?.checkStatus === "checking" || (pending && !snapshot)
               ? STRINGS.update.checking
               : STRINGS.update.check}
           </button>
@@ -491,7 +513,9 @@ export function UpdateDialogContent({
             {STRINGS.update.refresh}
           </button>
           {configured && snapshot?.checkStatus === "up_to_date" && (
-            <span className="update-uptodate">{STRINGS.update.upToDate}</span>
+            <span className="update-uptodate" role="status">
+              {STRINGS.update.upToDate}
+            </span>
           )}
           {configured && snapshot?.checkStatus === "not_checked" && (
             <span className="update-hint">{STRINGS.update.notChecked}</span>

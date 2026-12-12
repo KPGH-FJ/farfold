@@ -33,7 +33,8 @@ export function isAgentReadyForConversation(
 
 /** Only reviewed presentation metadata supplies localized descriptions and tags. */
 export function agentDirectoryDescription(card: AgentCardModel): string {
-  if (card.custom) return S.directoryCustomDescription;
+  if (card.custom || card.source === "custom")
+    return S.directoryCustomDescription;
   const brand = agentBrand(card);
   if (brand) return brand.description;
   if (card.presentation) return card.presentation.description;
@@ -46,7 +47,8 @@ export function agentDirectoryDescription(card: AgentCardModel): string {
 
 /** Prefer the reviewed publisher; unknown entries retain the actual source host. */
 export function agentDirectorySource(card: AgentCardModel): string | null {
-  if (!card.custom && card.presentation) return card.presentation.publisher;
+  if (!card.custom && card.source !== "custom" && card.presentation)
+    return card.presentation.publisher;
   try {
     const source = new URL(card.sourceUrl || card.installGuide || "");
     return source.protocol === "https:" || source.protocol === "http:"
@@ -58,7 +60,16 @@ export function agentDirectorySource(card: AgentCardModel): string | null {
 }
 
 export function agentDirectoryCategories(card: AgentCardModel) {
-  return card.custom ? [] : (card.presentation?.categories ?? []);
+  return card.custom || card.source === "custom"
+    ? []
+    : (card.presentation?.categories ?? []);
+}
+
+function searchText(value: string) {
+  return value
+    .normalize("NFKC")
+    .toLocaleLowerCase()
+    .replace(/[\s._·-]+/gu, "");
 }
 
 export function matchesAgentDirectory(
@@ -68,15 +79,25 @@ export function matchesAgentDirectory(
 ) {
   if (category !== "全部" && !agentDirectoryCategories(card).includes(category))
     return false;
-  const value = query.trim().toLocaleLowerCase();
-  return [
+  const terms = query
+    .normalize("NFKC")
+    .trim()
+    .split(/\s+/u)
+    .map(searchText)
+    .filter(Boolean);
+  if (!terms.length) return true;
+  const fields = [
     card.name,
     card.description,
     agentDirectoryDescription(card),
-    agentDirectorySource(card) ?? "",
     ...agentDirectoryCategories(card),
-  ]
-    .join(" ")
-    .toLocaleLowerCase()
-    .includes(value);
+  ];
+  if (!card.custom && card.source !== "custom") {
+    fields.push(
+      agentDirectorySource(card) ?? "",
+      ...(agentBrand(card)?.searchAliases ?? []),
+    );
+  }
+  const keys = fields.map(searchText);
+  return terms.every((term) => keys.some((key) => key.includes(term)));
 }

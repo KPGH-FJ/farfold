@@ -5,16 +5,18 @@ import { BROWSER_SHARING_STRINGS as S } from "../runtime/browser_sharing_strings
 export interface BrowserReadRequestProps {
   sharing: BrowserSharingModel;
   onViewPage?: () => void;
+  errorShownInPage?: boolean;
 }
 
 /** This card responds only to a real, still-pending tool call. */
 export function BrowserReadRequest({
   sharing,
   onViewPage,
+  errorShownInPage = false,
 }: BrowserReadRequestProps) {
   const request = sharing.pendingRequest;
   if (!request)
-    return sharing.error ? (
+    return sharing.error && !errorShownInPage ? (
       <div className="browser-share-error" role="alert">
         <p>{sharing.error}</p>
         <button

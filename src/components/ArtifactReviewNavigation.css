@@ -1,0 +1,55 @@
+.artifact-review-navigation,
+.artifact-review-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+  padding: 4px 16px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.artifact-review-navigation label {
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.artifact-review-navigation select {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink);
+  font: inherit;
+}
+.artifact-review-navigation button,
+.artifact-review-receipt button {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  padding: 4px;
+  min-height: 28px;
+  font: inherit;
+  cursor: pointer;
+}
+.artifact-review-navigation button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.artifact-review-navigation button[aria-pressed="true"] {
+  background: var(--row-active);
+  font-weight: 600;
+}
+.product-app .conversation-workspace .artifact-pane.reading-focus {
+  flex: 1;
+  max-width: 100%;
+  width: 100% !important;
+}
+.conversation-workspace:has(> .artifact-pane.reading-focus:not([hidden]))
+  > .thread-main,
+.product-app:has(
+    .workspace-route:not([hidden]) .artifact-pane.reading-focus:not([hidden])
+  )
+  .body-row
+  > :is(.product-sidebar, .collapsed-nav) {
+  display: none;
+}

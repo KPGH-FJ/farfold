@@ -7,6 +7,16 @@
 .loaded-search-summary p {
   margin: 4px 0;
 }
+.loaded-search-result {
+  font-weight: 650;
+}
+.loaded-search-coverage {
+  color: var(--ink-2);
+}
+.loaded-search-scope summary {
+  cursor: pointer;
+  width: fit-content;
+}
 .loaded-search-hit,
 .conversation-search-results > .loaded-search-hit {
   display: flex;

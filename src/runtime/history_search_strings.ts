@@ -6,8 +6,7 @@ export const HISTORY_SEARCH_STRINGS = {
   query: "搜索所选历史…",
   boundary:
     "仅读取你选择的对话，通过 Agent 提供的方式查找历史文字，不发送消息。只检索 Agent 返回的用户消息和回复文字，不单独搜索附件文件、工具结果或思考；保存文字可能包含 Agent 处理后的上下文，未返回的历史不在范围内。",
-  officialStartup:
-    "开始后会使用现有设置打开官方程序；程序可能维护自己的缓存或状态。",
+  officialStartup: "读取会打开 Agent 的官方程序，使用现有设置。",
   registeredScope:
     "仅检索所选对话的已保存记录所返回的文字。是否对应当前分支及后续继续对话仍未确认，结果仅代表部分范围。",
   registeredCheck: "已确认读取方式，尚未实际读取历史。开始后仅查询所选记录。",
@@ -16,12 +15,16 @@ export const HISTORY_SEARCH_STRINGS = {
   chooseAgent: "选择 Agent",
   chooseConversations: "选择要读取的对话",
   noCandidates: "当前范围没有可选择的历史对话。",
-  prepare: "检查读取方式",
+  prepare: "检查保存记录能否读取",
   preparing: "正在检查读取方式…",
   clearInvalidSelection: "移除失效的选择",
   unsupported: "当前 Agent 尚未提供可用的历史读取方式。",
-  start: "开始查找",
-  readSelected: "读取所选正文",
+  start: "在保存记录中查找",
+  readSelected: "读取所选历史并查找",
+  savedRecords: "使用 Agent 的保存记录",
+  alreadyLoaded: (count: number) =>
+    `${count} 段对话已加载，可在“已加载正文”中查找。`,
+  loaded: "已加载",
   readPrefixScope:
     "仅查找本次返回的用户消息和回复可见文字，不包含未返回的历史、附件文件、工具结果或思考。",
   readPreviewScope:

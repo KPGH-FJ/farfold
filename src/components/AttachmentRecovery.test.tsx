@@ -126,24 +126,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("offers checked recovered attachments, applies the selected subset after validation and never sends", async () => {
+it("verifies only checked attachments, keeps unselected attachments pending and never sends", async () => {
   const inputs = open().filter((node) => node.type === "input");
   expect(inputs).toHaveLength(2);
   expect(inputs.every((input) => input.props.checked === true)).toBe(true);
   (inputs[1].props.onChange as (event: unknown) => void)({
-    target: { checked: false },
+    currentTarget: { checked: false },
   });
   render();
   confirm();
   await vi.waitFor(() =>
-    expect(composerDrafts.read(props.draftKey).attachments).toHaveLength(1),
+    expect(composerDrafts.read(props.draftKey).attachments[0].recovered).toBe(
+      false,
+    ),
   );
   expect(composerDrafts.read(props.draftKey)).toMatchObject({
     text: "Preserve this body",
-    attachments: [{ name: "a.md", recovered: false, content: "read now" }],
+    attachments: [
+      { name: "a.md", recovered: false, content: "read now" },
+      { name: "b.md", recovered: true },
+    ],
   });
-  expect(render().some((node) => node.type === WorkspaceDialog)).toBe(false);
-  expect(render().some((node) => node.props.children === S.done)).toBe(true);
+  expect(render().some((node) => node.type === WorkspaceDialog)).toBe(true);
+  expect(render().some((node) => node.props.children === S.verified(1))).toBe(
+    true,
+  );
+  expect(button(S.confirm).props.disabled).toBe(true);
+  expect(h.invoke).toHaveBeenCalledOnce();
   expect(threads.send).not.toHaveBeenCalled();
   expect(threads.continueQueue).not.toHaveBeenCalled();
 });
@@ -159,13 +168,16 @@ it("keeps input untouched and exposes the file failure with checkboxes available
   expect(composerDrafts.read(props.draftKey)).toBe(original);
   expect(button(S.confirm).props.disabled).toBe(false);
   expect(
+    render().find((node) => node.props.role === "alert")?.props.children,
+  ).toContain(` ${S.batchNotUpdated}`);
+  expect(
     render()
       .filter((node) => node.type === "input")
       .every((node) => !node.props.disabled),
   ).toBe(true);
 });
 
-it.each(["close", "navigate", "hide"])(
+it.each(["close", "navigate", "hide", "capability"])(
   "discards late validation after %s without modifying either draft",
   async (action) => {
     const original = composerDrafts.read(props.draftKey);
@@ -188,7 +200,8 @@ it.each(["close", "navigate", "hide"])(
       (dialog.props.onClose as () => void)();
     } else if (action === "navigate")
       props = { ...props, draftKey: "attachment-review-other" };
-    else props = { ...props, active: false };
+    else if (action === "hide") props = { ...props, active: false };
+    else props = { ...props, embed: false };
     render();
     finish("late");
     await Promise.resolve();
@@ -267,6 +280,102 @@ it("lets recovered full workbook text be inspected with its original range witho
   expect(composerDrafts.read(props.draftKey)).toBe(before);
   expect(before.attachments[0].recovered).toBe(true);
   expect(h.invoke).not.toHaveBeenCalled();
+  expect(threads.send).not.toHaveBeenCalled();
+  expect(threads.continueQueue).not.toHaveBeenCalled();
+});
+
+it("requires an explicit single-file removal and preserves the neighbor's selection", () => {
+  const initial = composerDrafts.read(props.draftKey);
+  open();
+  function startRemoval() {
+    const trigger = render().find(
+      (node) => node.props["aria-label"] === S.removeName("a.md", S.draft),
+    )!;
+    (trigger.props.onClick as () => void)();
+    render();
+  }
+  startRemoval();
+  expect(button(S.confirm).props.disabled).toBe(true);
+  expect(composerDrafts.read(props.draftKey)).toBe(initial);
+  (button(S.cancel).props.onClick as () => void)();
+  expect(composerDrafts.read(props.draftKey)).toBe(initial);
+  startRemoval();
+  (button(S.confirmRemove).props.onClick as () => void)();
+  expect(composerDrafts.read(props.draftKey)).toMatchObject({
+    text: initial.text,
+    attachments: [initial.attachments[1]],
+  });
+  expect(
+    render().some((node) => node.props.children === S.removed("a.md")),
+  ).toBe(true);
+  expect(button(S.confirm).props.disabled).toBe(false);
+  expect(render().find((node) => node.type === "input")?.props.checked).toBe(
+    true,
+  );
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(threads.send).not.toHaveBeenCalled();
+  expect(threads.continueQueue).not.toHaveBeenCalled();
+});
+
+it("keeps the unselected attachment after escaping removal and postponing review", () => {
+  const initial = composerDrafts.read(props.draftKey);
+  const inputs = open().filter((node) => node.type === "input");
+  (inputs[1].props.onChange as (event: unknown) => void)({
+    currentTarget: { checked: false },
+  });
+  const removeButton = render().find(
+    (node) => node.props["aria-label"] === S.removeName("a.md", S.draft),
+  )!;
+  (removeButton.props.onClick as () => void)();
+  const dialog = render().find((node) => node.type === WorkspaceDialog)!;
+  (dialog.props.onClose as () => void)();
+  expect(render().some((node) => node.type === WorkspaceDialog)).toBe(true);
+  expect(button(S.confirmRemove)).toBeUndefined();
+  (button(S.later).props.onClick as () => void)();
+  expect(render().some((node) => node.type === WorkspaceDialog)).toBe(false);
+  expect(
+    open()
+      .filter((node) => node.type === "input")
+      .map((node) => node.props.checked),
+  ).toEqual([true, false]);
+  expect(composerDrafts.read(props.draftKey)).toBe(initial);
+});
+
+it("refuses a saved removal control when a different draft owns the view", () => {
+  open();
+  const removeButton = render().find(
+    (node) => node.props["aria-label"] === S.removeName("a.md", S.draft),
+  )!;
+  (removeButton.props.onClick as () => void)();
+  const apply = button(S.confirmRemove).props.onClick as () => void;
+  const original = composerDrafts.read(props.draftKey);
+  props = { ...props, draftKey: "attachment-review-other" };
+  render();
+  const other = composerDrafts.read(props.draftKey);
+  apply();
+  expect(composerDrafts.read("attachment-review-ui")).toBe(original);
+  expect(composerDrafts.read(props.draftKey)).toBe(other);
+});
+
+it("after a complete verification returns a single status for this input and offers no sending action", async () => {
+  open();
+  confirm();
+  await vi.waitFor(() =>
+    expect(
+      composerDrafts
+        .read(props.draftKey)
+        .attachments.every((item) => item.recovered === false),
+    ).toBe(true),
+  );
+  const tree = render();
+  expect(tree.some((node) => node.type === WorkspaceDialog)).toBe(false);
+  expect(
+    tree
+      .filter((node) => node.props.role === "status")
+      .map((node) => node.props.children),
+  ).toEqual([S.verified(2)]);
+  props = { ...props, draftKey: "attachment-review-other" };
+  expect(render().some((node) => node.props.role === "status")).toBe(false);
   expect(threads.send).not.toHaveBeenCalled();
   expect(threads.continueQueue).not.toHaveBeenCalled();
 });

@@ -34,7 +34,9 @@ export function StorageRecovery({
 }) {
   const [busy, setBusy] = useState<"retry" | "export" | "reveal" | null>(null);
   const actionPending = useRef(false);
-  const [restoring, setRestoring] = useState(false);
+  const [reviewingItems, setReviewingItems] = useState(false);
+  const [reviewingDatabase, setReviewingDatabase] = useState(false);
+  const restoring = reviewingItems || reviewingDatabase;
   const replacementPending =
     databaseStatus != null && databaseStatus.phase !== "released";
   const [partialPath, setPartialPath] = useState<string | null>(null);
@@ -91,7 +93,6 @@ export function StorageRecovery({
         className="storage-recovery-card"
         aria-labelledby="storage-recovery-title"
       >
-        <span className="storage-recovery-brand">Farfold</span>
         <h1 id="storage-recovery-title">{S.title}</h1>
         <p role="alert">{message}</p>
         <p className="storage-recovery-note">{S.preserved}</p>
@@ -121,20 +122,26 @@ export function StorageRecovery({
             {S.reveal}
           </button>
         </div>
-        <p className="storage-recovery-note">{S.privacy}</p>
-        {restoreKeys.length > 0 && (
-          <StorageRestore
-            keys={restoreKeys}
-            disabled={busy !== null}
-            onBlockChange={setRestoring}
-          />
-        )}
-        {databaseRecovery && (
-          <StorageDatabaseRestore
-            initialStatus={databaseStatus}
-            disabled={busy !== null}
-            onBlockChange={setRestoring}
-          />
+        <p className="storage-restore-boundary">{S.privacy}</p>
+        {(restoreKeys.length > 0 || databaseRecovery) && (
+          <div className="storage-recovery-options">
+            {restoreKeys.length > 0 && (
+              <StorageRestore
+                keys={restoreKeys}
+                disabled={
+                  busy !== null || reviewingDatabase || replacementPending
+                }
+                onBlockChange={setReviewingItems}
+              />
+            )}
+            {databaseRecovery && (
+              <StorageDatabaseRestore
+                initialStatus={databaseStatus}
+                disabled={busy !== null || reviewingItems}
+                onBlockChange={setReviewingDatabase}
+              />
+            )}
+          </div>
         )}
         {receipt && (
           <div className="storage-recovery-receipt" role="status">

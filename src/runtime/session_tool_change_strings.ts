@@ -2,6 +2,7 @@ import type { SessionToolChangeCode } from "./session_tool_change_types";
 
 export const SESSION_TOOL_CHANGE_STRINGS = {
   title: "管理当前对话的 HTTP MCP",
+  unconfirmed: "结果待确认",
   scope:
     "先核对当前对话的 HTTP MCP，再选择要撤回的项目。其他扩展仍可从报告查看。",
   add: "添加 HTTP MCP…",

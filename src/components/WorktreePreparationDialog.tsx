@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { worktrees } from "../runtime/worktrees";
 import { worktreeFailureMessage } from "../runtime/worktree_strings";
 import {
@@ -8,9 +8,13 @@ import {
 import {
   preparationRequestText,
   validPreparationRequest,
+  validPreparationPort,
   type PreparationRequest,
 } from "../runtime/worktree_preparation_request";
-import { type PreparationInspection } from "../runtime/worktree_preparation_types";
+import {
+  preparationSubdirectoryIssue,
+  type PreparationInspection,
+} from "../runtime/worktree_preparation_types";
 import {
   WORKTREE_PREPARATION_STRINGS as S,
   preparationFailureMessage,
@@ -26,6 +30,10 @@ type Review = Readonly<{
   text: string;
   inspection: PreparationInspection | null;
 }>;
+function focusReceiptAction(button: HTMLButtonElement | null) {
+  button?.focus({ preventScroll: true });
+}
+
 export function WorktreePreparationDialog({
   target,
   onClose,
@@ -47,6 +55,10 @@ export function WorktreePreparationDialog({
   const [result, setResult] = useState<
     PreparationAppendResult | "save-stale" | null
   >(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const fieldsId = useId();
+  const taskInput = useRef<HTMLTextAreaElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
   const live = useRef(true);
   const working = useRef(false);
   const current = useRef({ target, request, review });
@@ -60,6 +72,9 @@ export function WorktreePreparationDialog({
       });
     };
   }, [target]);
+  useEffect(() => {
+    if (review) reviewHeading.current?.focus();
+  }, [review]);
   const owns = () => live.current && current.current.target === target;
   const close = () => {
     live.current = false;
@@ -178,6 +193,21 @@ export function WorktreePreparationDialog({
     }
   };
   const valid = target.isCurrent();
+  const pathIssue = preparationSubdirectoryIssue(request.projectRelativePath);
+  const portInvalid = request.service && !validPreparationPort(request.port);
+  const problems = [
+    pathIssue && S.subdirectory,
+    portInvalid && S.portField,
+  ].filter(Boolean);
+  const optionsSummary = problems.length
+    ? S.needsCorrection(problems.join("、"))
+    : [
+        request.projectRelativePath,
+        request.service &&
+          (request.port ? S.portValue(request.port) : S.localService),
+      ]
+        .filter(Boolean)
+        .join(" · ");
   return (
     <WorkspaceDialog
       title={S.title}
@@ -188,80 +218,115 @@ export function WorktreePreparationDialog({
         className="worktree-preparation workspace-dialog-body"
         aria-busy={busy || undefined}
       >
-        <p className="worktree-preparation-path">
-          <strong>{S.path}</strong>
-          <br />
-          {target.cwd}
-        </p>
-        <p>{S.readBoundary}</p>
-        <label>
-          {S.relativePath}
-          <input
-            value={request.projectRelativePath}
-            maxLength={1024}
-            disabled={busy || !!result || !valid}
-            onChange={(event) =>
-              change({ ...request, projectRelativePath: event.target.value })
-            }
-          />
-        </label>
-        <label>
-          {S.task}
-          <textarea
-            value={request.task}
-            maxLength={4000}
-            placeholder={S.taskPlaceholder}
-            disabled={busy || !!result || !valid}
-            onChange={(event) =>
-              change({ ...request, task: event.target.value })
-            }
-          />
-        </label>
-        <label className="worktree-preparation-check">
-          <input
-            type="checkbox"
-            checked={request.service}
-            disabled={busy || !!result || !valid}
-            onChange={(event) =>
-              change({ ...request, service: event.target.checked, port: "" })
-            }
-          />
-          {S.service}
-        </label>
-        {request.service && (
+        <div className="worktree-preparation-path">
+          <span>{S.path}</span>
+          <code>{target.cwd}</code>
+        </div>
+        <section
+          className="worktree-preparation-fields"
+          hidden={!!review || !!result}
+        >
           <label>
-            {S.port}
-            <input
-              inputMode="numeric"
-              value={request.port}
-              maxLength={5}
+            {S.task}
+            <textarea
+              ref={taskInput}
+              value={request.task}
+              maxLength={4000}
+              placeholder={S.taskPlaceholder}
               disabled={busy || !!result || !valid}
               onChange={(event) =>
-                change({ ...request, port: event.target.value })
+                change({ ...request, task: event.target.value })
               }
             />
-            <span>{S.portNote}</span>
           </label>
-        )}
-        {!result && (
-          <div className="worktree-preparation-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy || !valid || !validPreparationRequest(request)}
-              onClick={() => void preview(true)}
-            >
-              {S.inspect}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={busy || !valid || !validPreparationRequest(request)}
-              onClick={() => void preview(false)}
-            >
-              {S.manual}
-            </button>
-          </div>
+          <details
+            className="worktree-preparation-options"
+            open={optionsOpen}
+            onToggle={(event) => setOptionsOpen(event.currentTarget.open)}
+          >
+            <summary>
+              {S.options}
+              {!optionsOpen && optionsSummary && (
+                <small
+                  className={
+                    problems.length ? "worktree-field-error" : undefined
+                  }
+                >
+                  {optionsSummary}
+                </small>
+              )}
+            </summary>
+            <div className="worktree-preparation-fields">
+              <label>
+                {S.relativePath}
+                <input
+                  value={request.projectRelativePath}
+                  aria-invalid={pathIssue ? true : undefined}
+                  aria-describedby={pathIssue ? `${fieldsId}-path` : undefined}
+                  maxLength={1024}
+                  disabled={busy || !!result || !valid}
+                  onChange={(event) =>
+                    change({
+                      ...request,
+                      projectRelativePath: event.target.value,
+                    })
+                  }
+                />
+                {pathIssue && (
+                  <span
+                    className="worktree-field-error"
+                    id={`${fieldsId}-path`}
+                  >
+                    {S.subdirectoryIssues[pathIssue]}
+                  </span>
+                )}
+              </label>
+              <label className="worktree-preparation-check">
+                <input
+                  type="checkbox"
+                  checked={request.service}
+                  disabled={busy || !!result || !valid}
+                  onChange={(event) =>
+                    change({
+                      ...request,
+                      service: event.target.checked,
+                      port: "",
+                    })
+                  }
+                />
+                {S.service}
+              </label>
+              {request.service && (
+                <label>
+                  {S.port}
+                  <input
+                    inputMode="numeric"
+                    value={request.port}
+                    aria-invalid={portInvalid || undefined}
+                    aria-describedby={`${fieldsId}-port`}
+                    maxLength={5}
+                    disabled={busy || !!result || !valid}
+                    onChange={(event) =>
+                      change({ ...request, port: event.target.value })
+                    }
+                  />
+                  <span
+                    id={`${fieldsId}-port`}
+                    className={portInvalid ? "worktree-field-error" : undefined}
+                  >
+                    {portInvalid ? S.portInvalid : S.portNote}
+                  </span>
+                </label>
+              )}
+            </div>
+          </details>
+        </section>
+        {!review && !result && (
+          <details className="worktree-preparation-boundary">
+            <summary>{S.boundary}</summary>
+            <p>{S.readBoundary}</p>
+            <p>{S.isolation}</p>
+          </details>
         )}
         {busy && (
           <p role="status">
@@ -274,10 +339,23 @@ export function WorktreePreparationDialog({
         )}
         {!valid && !result && <p role="status">{S.stale}</p>}
         {error && <p role="alert">{error}</p>}
-        {review && (
+        {review && !result && (
           <>
+            <section className="worktree-preparation-summary">
+              <h3 ref={reviewHeading} tabIndex={-1}>
+                {S.previewTask}
+              </h3>
+              <p>{request.task.trim()}</p>
+              <small>
+                {review.inspection
+                  ? review.inspection.coverage.complete
+                    ? S.complete
+                    : S.incomplete
+                  : S.noInspection}
+              </small>
+            </section>
             {review.inspection && (
-              <details>
+              <details className="worktree-preparation-boundary">
                 <summary>{S.facts}</summary>
                 <p>
                   {review.inspection.git.kind === "main"
@@ -292,25 +370,20 @@ export function WorktreePreparationDialog({
                     </li>
                   ))}
                 </ul>
-                <p>
-                  {review.inspection.coverage.complete
-                    ? S.complete
-                    : S.incomplete}
-                </p>
               </details>
             )}
-            <label>
-              {S.review}
+            <details className="worktree-preparation-boundary">
+              <summary>{S.viewRequest}</summary>
               <textarea
+                aria-label={S.review}
                 className="worktree-preparation-request"
                 readOnly
                 value={review.text}
               />
-            </label>
+            </details>
             <p>{S.reviewNote}</p>
           </>
         )}
-        <p>{S.isolation}</p>
         {result && (
           <p role="status">
             {result === "added-saved"
@@ -324,12 +397,51 @@ export function WorktreePreparationDialog({
         )}
       </div>
       <footer>
-        <button type="button" className="btn btn-ghost" onClick={close}>
-          {S.close}
-        </button>
+        {!result && !review ? (
+          <div className="worktree-preparation-actions">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy || !valid || !validPreparationRequest(request)}
+              onClick={() => void preview(false)}
+            >
+              {S.manual}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || !valid || !validPreparationRequest(request)}
+              onClick={() => void preview(true)}
+            >
+              {S.inspect}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            ref={
+              result && result !== "added-unsaved"
+                ? focusReceiptAction
+                : undefined
+            }
+            className="btn btn-ghost"
+            disabled={busy}
+            onClick={() => {
+              if (result) return close();
+              setReview(null);
+              setError(null);
+              taskInput.current?.ownerDocument.defaultView?.requestAnimationFrame(
+                () => taskInput.current?.focus({ preventScroll: true }),
+              );
+            }}
+          >
+            {result ? S.close : S.backToEdit}
+          </button>
+        )}
         {result === "added-unsaved" ? (
           <button
             type="button"
+            ref={focusReceiptAction}
             className="btn btn-primary"
             disabled={busy}
             onClick={() => void save()}
@@ -337,7 +449,8 @@ export function WorktreePreparationDialog({
             {S.retrySave}
           </button>
         ) : (
-          !result && (
+          !result &&
+          review && (
             <button
               type="button"
               className="btn btn-primary"

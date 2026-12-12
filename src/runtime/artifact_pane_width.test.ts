@@ -92,3 +92,22 @@ it("keeps the last confirmed width when a later write fails and restores a retri
   await restarted.load();
   expect(restarted.getSnapshot().width).toBe(606);
 });
+
+it("distinguishes an explicitly saved default width from a fresh workspace", async () => {
+  ipc.mockResolvedValue(null);
+  const fresh = new ArtifactPaneWidthPreference();
+  await fresh.load();
+  expect(fresh.hasPreference).toBe(false);
+  fresh.resize(510);
+  expect(fresh.hasPreference).toBe(true);
+  await vi.waitFor(() =>
+    expect(ipc).toHaveBeenCalledWith("settings_set", {
+      key: "artifactPaneWidth",
+      value: 510,
+    }),
+  );
+  ipc.mockResolvedValue(510);
+  const restored = new ArtifactPaneWidthPreference();
+  await restored.load();
+  expect(restored.hasPreference).toBe(true);
+});

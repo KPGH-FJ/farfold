@@ -1,0 +1,123 @@
+/* ── 模型选择器（可搜索）── */
+.mp {
+  position: relative;
+  min-width: 0;
+}
+.mp-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--card-dim);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  text-align: left;
+}
+.mp-btn:hover {
+  border-color: #dcdcd6;
+}
+.mp-btn .mp-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mp-btn .chev {
+  flex-shrink: 0;
+  color: var(--ink-3);
+  font-size: 9px;
+}
+.mp-panel {
+  position: fixed;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.12);
+  z-index: 90;
+  padding: 6px;
+}
+.mp-panel:not(.mp-in-flow) {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+.mp-panel:not(.mp-in-flow) .mp-list {
+  min-height: 0;
+}
+.mp-panel:not(.mp-in-flow) .mp-search {
+  flex: none;
+}
+.mp-search {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--card-dim);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 9px;
+  outline: none;
+  margin-bottom: 4px;
+}
+.mp-search:focus {
+  border-color: rgba(79, 70, 229, 0.45);
+}
+.mp-list {
+  max-height: 280px;
+  overflow-y: auto;
+}
+.mp-group {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-3);
+  letter-spacing: 0.05em;
+  padding: 7px 9px 3px;
+}
+.mp-opt {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.mp-opt.hi {
+  background: var(--row-hover);
+}
+.mp-opt.cur {
+  color: var(--ink);
+  font-weight: 500;
+}
+.mp-opt .mp-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mp-opt .mp-check {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.mp-empty {
+  font-size: 12px;
+  color: var(--ink-3);
+  padding: 10px;
+  text-align: center;
+}

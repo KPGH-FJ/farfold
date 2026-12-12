@@ -11,6 +11,7 @@ vi.mock("react", async (original) => ({
   useState: (initial: unknown) => [initial, () => {}],
   useMemo: (read: () => unknown) => read(),
   useEffect: () => {},
+  useLayoutEffect: () => {},
   useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
 }));
 const h = vi.hoisted(() => ({ invoke: vi.fn().mockResolvedValue(null) }));
@@ -44,6 +45,8 @@ import { Composer } from "./Composer";
 import { WorkspacePopover } from "./WorkspacePopover";
 import { ModelPicker } from "./ModelPicker";
 import { SessionOptionsList } from "./SessionOptionsMenu";
+import { ConfigurationOptionEditor } from "./ConfigurationChangeReview";
+import { REDESIGN } from "../runtime/redesign_strings";
 import { ReasoningControl } from "./ReasoningControl";
 import {
   threads,
@@ -58,8 +61,16 @@ type Element = ReactElement<Record<string, unknown>>;
 function nodes(tree: ReactNode): Element[] {
   const result: Element[] = [];
   Children.forEach(tree, (child) => {
-    if (isValidElement<Record<string, unknown>>(child))
-      result.push(child, ...nodes(child.props.children as ReactNode));
+    if (!isValidElement<Record<string, unknown>>(child)) return;
+    result.push(child);
+    if (child.type === ConfigurationOptionEditor) {
+      const editor = ConfigurationOptionEditor(
+        child.props as Parameters<typeof ConfigurationOptionEditor>[0],
+      );
+      result.push(...nodes(editor));
+    } else {
+      result.push(...nodes(child.props.children as ReactNode));
+    }
   });
   return result;
 }
@@ -87,7 +98,14 @@ function noActionRequests() {
     ),
   ).toBe(false);
 }
-function popup(thread: ThreadState) {
+function openPanel(control: Element | null | undefined): ReactNode {
+  if (control?.type !== WorkspacePopover) throw new Error("Missing popover");
+  const children = control.props.children;
+  return typeof children === "function"
+    ? children(vi.fn())
+    : (children as ReactNode);
+}
+function control(thread: ThreadState, title: string = W.modelChoice) {
   const rendered = nodes(
     ThreadView({
       thread,
@@ -100,8 +118,8 @@ function popup(thread: ThreadState) {
   );
   const composer = rendered.find((node) => node.type === Composer)!;
   return nodes(composer.props.controls as ReactNode).find(
-    (node) => node.type === WorkspacePopover,
-  )!;
+    (node) => node.type === WorkspacePopover && node.props.title === title,
+  );
 }
 function seed(status: ConfigCheck["status"] | null = "blocked") {
   const thread = freshThreadState(
@@ -186,7 +204,7 @@ it("labels restored values as current returns and shows original differences wit
   const update = vi.spyOn(threads, "setConfig");
   const confirm = vi.spyOn(threads, "confirmConfig");
   const send = vi.spyOn(threads, "send");
-  const content = popup(thread).props.children as ReactNode;
+  const content = openPanel(control(thread));
   expect(text(content)).toContain("Agent 当前返回的模型");
   expect(text(content)).toContain("Current Model");
   expect(text(content)).toContain("original-model");
@@ -218,14 +236,22 @@ it.each([false, true])(
         current: null,
       },
     ];
-    const content = popup(thread).props.children as ReactNode;
+    const content = openPanel(control(thread));
     expect(text(content)).toContain("Agent 当前返回的模型");
     expect(text(content)).toContain(STRINGS.repair.unknownModel);
     expect(text(content)).not.toContain(STRINGS.switcher.defaultModel);
+    const returnedModel = nodes(content).find(
+      (node) =>
+        node.type === "dl" &&
+        nodes(node.props.children as ReactNode).some(
+          (field) =>
+            field.type === "dt" && field.props.children === W.returnedModel,
+        ),
+    );
     expect(
-      nodes(content)
-        .filter((node) => node.type === "dd")
-        .at(-1)?.props.children,
+      nodes(returnedModel?.props.children as ReactNode).find(
+        (field) => field.type === "dd",
+      )?.props.children,
     ).toBe(STRINGS.repair.unknownModel);
     expect(text(content)).not.toContain("unverified-original-canary");
     expect(text(content)).not.toContain(W.settingsFixed);
@@ -236,7 +262,7 @@ it.each(["confirmation_required", "record_failed"] as const)(
   "uses the actual %s outcome rather than a restored-choice claim",
   (status) => {
     const thread = seed(status);
-    const content = popup(thread).props.children as ReactNode;
+    const content = openPanel(control(thread));
     expect(text(content)).toContain("Agent 当前返回的模型");
     expect(text(content)).not.toContain(W.settingsFixed);
     expect(text(content)).toContain(
@@ -250,7 +276,7 @@ it.each(["confirmation_required", "record_failed"] as const)(
 
 it("keeps unknown-check history read-only without guessing what was originally selected", () => {
   const thread = seed(null);
-  const content = popup(thread).props.children as ReactNode;
+  const content = openPanel(control(thread));
   expect(text(content)).toContain("Agent 当前返回的模型");
   expect(text(content)).not.toContain(W.settingsFixed);
   expect(text(content)).not.toContain("original-model");
@@ -282,7 +308,7 @@ it("keeps same-named changed choices distinguishable by their public IDs", () =>
       current: "current-speed",
     },
   ];
-  const content = popup(thread).props.children as ReactNode;
+  const content = openPanel(control(thread));
   expect(text(content)).toContain(
     "Model（model）：original-main → current-main",
   );
@@ -292,25 +318,36 @@ it("keeps same-named changed choices distinguishable by their public IDs", () =>
   expect(thread.configOptions.map((o) => o.id)).toEqual(["model", "speed"]);
 });
 
-it("keeps verified history and editable draft guidance distinct without changing their choices", () => {
+it("keeps the reported choice and source for both verified history and an editable draft, and separates extra settings", () => {
   const ready = seed("ready");
-  expect(text(popup(ready).props.children as ReactNode)).toContain(
-    W.settingsFixed,
-  );
-  const readyPicker = nodes(popup(ready).props.children as ReactNode).find(
-    (node) => node.type === ModelPicker,
-  )!;
-  expect(readyPicker.props.disabled).toBe(false);
   const draft = seed("ready");
   draft.identity = "draft";
   draft.resumed = false;
-  const content = popup(draft).props.children as ReactNode;
-  expect(text(content)).not.toContain(W.settingsFixed);
-  expect(text(content)).toContain("发送前可以选择模型与推理选项。");
-  expect(nodes(content).some((node) => node.type === ModelPicker)).toBe(true);
-  expect(nodes(content).some((node) => node.type === SessionOptionsList)).toBe(
-    true,
+  draft.configOptions.push({
+    id: "speed",
+    name: "Speed",
+    category: "custom",
+    type: "select",
+    currentValue: "normal",
+    options: [{ value: "normal", name: "Normal" }],
+  });
+  for (const thread of [ready, draft]) {
+    const content = openPanel(control(thread));
+    const picker = nodes(content).find((node) => node.type === ModelPicker)!;
+    expect(picker.props.disabled).toBe(false);
+    expect(picker.props.selectedValue).toBe("current-model");
+    const source = nodes(content).find((node) => node.type === "details")!;
+    expect(text(source.props.children as ReactNode)).toContain("来源与账号");
+    expect(text(source.props.children as ReactNode)).toContain(W.savedSource);
+    expect(
+      nodes(content).some((node) => node.type === SessionOptionsList),
+    ).toBe(false);
+  }
+  expect(control(ready, REDESIGN.moreSettings)).toBeUndefined();
+  const extras = nodes(openPanel(control(draft, REDESIGN.moreSettings))).find(
+    (node) => node.type === SessionOptionsList,
   );
+  expect(extras?.props.thread).toBe(draft);
   expect(draft.configOptions[0].currentValue).toBe("current-model");
   expect(draft.service).toEqual(ready.service);
   noActionRequests();
@@ -327,12 +364,12 @@ it("disables idle-looking model and reasoning controls while tools or unknown wo
     currentValue: "low",
     options: [{ value: "low", name: "Low" }],
   });
-  const model = nodes(popup(thread).props.children as ReactNode).find(
+  const model = nodes(openPanel(control(thread))).find(
     (node) => node.type === ModelPicker,
   )!;
   expect(model.props.disabled).toBe(true);
   // The reasoning control uses the same picker surface as the model control.
-  const reasoning = nodes(ReasoningControl({ thread })).find(
+  const reasoning = nodes(openPanel(ReasoningControl({ thread }))).find(
     (node) => node.type === ModelPicker,
   )!;
   expect(reasoning.props.disabled).toBe(true);
@@ -342,7 +379,7 @@ it("disables idle-looking model and reasoning controls while tools or unknown wo
   thread.activeToolCallIds = [];
   thread.connectionOutcomeUnknown = true;
   expect(
-    nodes(ReasoningControl({ thread })).find(
+    nodes(openPanel(ReasoningControl({ thread }))).find(
       (node) => node.type === ModelPicker,
     )!.props.disabled,
   ).toBe(true);

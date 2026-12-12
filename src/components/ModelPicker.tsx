@@ -2,7 +2,7 @@
  * 可搜索模型选择器（替代原生 <select>）：
  * 分组显示（option.group 优先，否则按 name 的 `provider/` 前缀分组），
  * 搜索框过滤 name/value/group，↑↓/Enter/Esc 键盘操作。
- * 面板按按钮矩形定位；共用工具栏内的子菜单移出滚动层，保留父层关闭归属。
+ * 表单的选项原位展开。独立菜单定位在触发按钮附近。
  */
 import {
   useContext,
@@ -34,6 +34,8 @@ export function ModelPicker({
   className,
   label,
   readOnlyLabel,
+  inline = false,
+  selectedValue,
   onPick,
 }: {
   option: ConfigOptionView | null;
@@ -41,23 +43,21 @@ export function ModelPicker({
   className?: string;
   label?: string;
   readOnlyLabel?: string;
+  inline?: boolean;
+  selectedValue?: unknown;
   onPick: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [hi, setHi] = useState(0);
-  const [pos, setPos] = useState<{ top: number; left: number; width: number }>({
-    top: 0,
-    left: 0,
-    width: 280,
-  });
+  const [position, setPosition] = useState<React.CSSProperties>();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const scope = useContext(WorkspacePopoverScope);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
+  const scope = useContext(WorkspacePopoverScope);
 
   const options = useMemo(
     () => modelChoiceView(["option", option?.id ?? ""], option?.options ?? []),
@@ -93,37 +93,30 @@ export function ModelPicker({
   }, [filtered]);
 
   useLayoutEffect(() => {
-    if (open && panelRef.current && scope)
+    if (open && !inline && panelRef.current && scope)
       return scope.register(panelRef.current);
-  }, [open, scope]);
+  }, [open, inline, scope]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || inline) return;
     const contains = (target: EventTarget | null) =>
       rootRef.current?.contains(target as Node) ||
       panelRef.current?.contains(target as Node);
-    const onDown = (e: MouseEvent) => {
-      if (!contains(e.target)) setOpen(false);
+    const dismissOutside = (event: Event) => {
+      if (!contains(event.target)) setOpen(false);
     };
-    // Same outside/focus/scroll dismissal the shared popover uses.
-    const onFocus = (e: FocusEvent) => {
-      if (!contains(e.target)) setOpen(false);
-    };
-    const onScroll = (e: Event) => {
-      if (!contains(e.target)) setOpen(false);
-    };
-    const onResize = () => setOpen(false);
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("focusin", onFocus);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onResize);
+    const dismissOnResize = () => setOpen(false);
+    window.addEventListener("mousedown", dismissOutside);
+    window.addEventListener("focusin", dismissOutside);
+    window.addEventListener("scroll", dismissOutside, true);
+    window.addEventListener("resize", dismissOnResize);
     return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("focusin", onFocus);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onResize);
+      window.removeEventListener("mousedown", dismissOutside);
+      window.removeEventListener("focusin", dismissOutside);
+      window.removeEventListener("scroll", dismissOutside, true);
+      window.removeEventListener("resize", dismissOnResize);
     };
-  }, [open]);
+  }, [open, inline]);
 
   useEffect(() => {
     if (open) inputRef.current?.focus({ preventScroll: true });
@@ -137,13 +130,22 @@ export function ModelPicker({
     if (disabled) return;
     const rect = rootRef.current?.getBoundingClientRect();
     if (rect) {
-      const width = Math.min(Math.max(rect.width, 260), 340);
-      const left = Math.min(rect.left, window.innerWidth - width - 12);
-      const top =
-        rect.bottom + 360 > window.innerHeight
-          ? Math.max(8, rect.top - 360 - 4)
-          : rect.bottom + 4;
-      setPos({ top, left, width });
+      const width = Math.min(
+        Math.max(rect.width, 260),
+        340,
+        window.innerWidth - 24,
+      );
+      const above = rect.top - 12;
+      const below = window.innerHeight - rect.bottom - 12;
+      const placeAbove = below < 360 && above > below;
+      const maxHeight = Math.max(0, Math.min(360, placeAbove ? above : below));
+      // Keep the pointer target in place when searching changes the list height.
+      setPosition({
+        top: placeAbove ? rect.top - maxHeight - 4 : rect.bottom + 4,
+        left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)),
+        width,
+        maxHeight,
+      });
     }
     setQuery("");
     setHi(0);
@@ -152,18 +154,20 @@ export function ModelPicker({
 
   const pick = (value: string) => {
     if (disabled) return;
-    setOpen(false);
-    buttonRef.current?.focus();
+    if (!inline) {
+      setOpen(false);
+      buttonRef.current?.focus({ preventScroll: true });
+    }
     onPick(value);
   };
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && !inline) {
       e.preventDefault();
       e.stopPropagation();
       setOpen(false);
-      buttonRef.current?.focus();
+      buttonRef.current?.focus({ preventScroll: true });
       return;
     }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -189,29 +193,35 @@ export function ModelPicker({
       : STRINGS.switcher.optionSearch;
   const accessibleLabel = label ?? option.name;
 
+  const selected = selectedValue === undefined ? current : selectedValue;
+  const searchable = !inline || options.length > 7;
   const menu = (
     <div
       ref={panelRef}
-      className={`mp-panel${scope ? " workspace-control-picker" : ""}`}
-      style={{ top: pos.top, left: pos.left, width: pos.width }}
+      className={`mp-panel${inline ? " mp-in-flow" : scope ? " workspace-control-picker" : ""}`}
+      style={inline ? undefined : position}
     >
-      <input
-        ref={inputRef}
-        className="mp-search"
-        role="combobox"
-        aria-label={searchLabel}
-        aria-autocomplete="list"
-        aria-expanded={open}
-        aria-controls={listId}
-        aria-activedescendant={flat[hi] ? `${listId}-option-${hi}` : undefined}
-        value={query}
-        placeholder={searchLabel}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setHi(0);
-        }}
-        onKeyDown={onKey}
-      />
+      {searchable && (
+        <input
+          ref={inputRef}
+          className="mp-search"
+          role="combobox"
+          aria-label={searchLabel}
+          aria-autocomplete="list"
+          aria-expanded={inline || open}
+          aria-controls={listId}
+          aria-activedescendant={
+            flat[hi] ? `${listId}-option-${hi}` : undefined
+          }
+          value={query}
+          placeholder={searchLabel}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setHi(0);
+          }}
+          onKeyDown={onKey}
+        />
+      )}
       <div
         className="mp-list"
         ref={listRef}
@@ -227,19 +237,50 @@ export function ModelPicker({
             {entry.first && entry.group && (
               <div className="mp-group">{entry.group}</div>
             )}
-            <div
+            <button
+              type="button"
               id={`${listId}-option-${idx}`}
               role="option"
               aria-label={[entry.choice.name, entry.choice.detail]
                 .filter(Boolean)
                 .join(" · ")}
-              aria-selected={entry.choice.value === current}
+              aria-selected={entry.choice.value === selected}
               aria-disabled={disabled === true}
+              disabled={disabled}
               data-idx={idx}
-              className={`mp-opt${idx === hi ? " hi" : ""}${entry.choice.value === current ? " cur" : ""}`}
-              onMouseEnter={() => setHi(idx)}
+              data-choice
+              data-current={entry.choice.value === current}
+              tabIndex={searchable ? -1 : idx === hi ? 0 : -1}
+              className={`mp-opt${searchable && idx === hi ? " hi" : ""}${entry.choice.value === selected ? " cur" : ""}`}
+              onMouseEnter={() => {
+                if (searchable) setHi(idx);
+              }}
               onMouseDown={(event) => {
-                if (event.button === 0) event.preventDefault();
+                if (searchable && event.button === 0) event.preventDefault();
+              }}
+              onKeyDown={(event) => {
+                if (
+                  searchable ||
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229
+                )
+                  return;
+                const next =
+                  event.key === "ArrowDown"
+                    ? Math.min(idx + 1, flat.length - 1)
+                    : event.key === "ArrowUp"
+                      ? Math.max(idx - 1, 0)
+                      : event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? flat.length - 1
+                          : null;
+                if (next === null) return;
+                event.preventDefault();
+                setHi(next);
+                listRef.current
+                  ?.querySelector<HTMLButtonElement>(`[data-idx="${next}"]`)
+                  ?.focus();
               }}
               onClick={() => pick(entry.choice.value)}
             >
@@ -252,16 +293,21 @@ export function ModelPicker({
                 {entry.choice.name}
                 {entry.choice.detail && <small> · {entry.choice.detail}</small>}
               </span>
-              {entry.choice.value === current && (
+              {entry.choice.value === current &&
+                entry.choice.value !== selected && (
+                  <small className="setting-current">当前</small>
+                )}
+              {entry.choice.value === selected && (
                 <span className="mp-check">✓</span>
               )}
-            </div>
+            </button>
           </div>
         ))}
       </div>
     </div>
   );
 
+  if (inline) return menu;
   return (
     <div className={`mp${className ? ` ${className}` : ""}`} ref={rootRef}>
       <button

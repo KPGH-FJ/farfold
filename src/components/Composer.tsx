@@ -24,11 +24,13 @@ import { WorkspaceDialog } from "./WorkspaceDialog";
 import { WorkspaceAccessControl } from "./WorkspaceAccessControl";
 import { DangerConfirmDialog } from "./DangerConfirm";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
+import { QueuedMessagePreview, queuedMessageKey } from "./QueuedMessagePreview";
+import { QueueEditCopyAction } from "./QueueEditCopyAction";
 import {
+  closeQueueEditor,
   queueEditorKey,
   queueEditorTarget,
   startQueueEditor,
-  keepQueueEditAsDraft,
 } from "../runtime/queue_edit";
 import { configCheckMessage } from "../runtime/config_check";
 import { toUiNotice, uiError, type UiNotice } from "../runtime/ui_error";
@@ -94,6 +96,7 @@ import {
 } from "../runtime/composer_attachment_import";
 import { IMAGE_INPUT_STRINGS } from "../runtime/draft_images";
 import { AttachmentRecovery } from "./AttachmentRecovery";
+import { ERROR_STRINGS } from "../runtime/error_strings";
 import {
   draftPersistence,
   DRAFT_STRINGS,
@@ -114,6 +117,7 @@ export function Composer({
   note,
   noteAction = false,
   suppressThreadOpenError = false,
+  locationOwnsDirectoryError = false,
   fit = false,
   draftKey,
   errorContextKey,
@@ -156,6 +160,7 @@ export function Composer({
   noteAction?: boolean;
   /** The parent already presents this thread's failed-open reason and action. */
   suppressThreadOpenError?: boolean;
+  locationOwnsDirectoryError?: boolean;
   fit?: boolean;
   draftKey?: string;
   /** User-selected context, independent from a replacement prepared thread. */
@@ -230,6 +235,7 @@ export function Composer({
     reportImport,
   } = useComposerSourceError(storageKey, errorContext, chips);
   const [recoveringPending, setRecoveringPending] = useState(false);
+  const [queueCopyReceipt, setQueueCopyReceipt] = useState<string | null>(null);
   const [abandonPending, setAbandonPending] =
     useState<PendingConversation | null>(null);
   const [uncertainReview, setUncertainReview] = useState<{
@@ -726,8 +732,13 @@ export function Composer({
     [firstSendBlocked && !stopPending ? C.stopSendingPaused : null, false],
     [composerHistoricalRequestNote(thread, canSendNewDraft), false],
   ];
-  const [openNote, showAction, openNoteDetail] = notes.find(([text]) =>
-    Boolean(text),
+  const [openNote, showAction, openNoteDetail] = notes.find(
+    ([text]) =>
+      text &&
+      !(
+        locationOwnsDirectoryError &&
+        text === ERROR_STRINGS.workDirectoryUnavailable
+      ),
   ) ?? [null, false];
   const uncertainCurrent =
     uncertainReview &&
@@ -795,12 +806,6 @@ export function Composer({
         }
       }}
     >
-      <AttachmentRecovery
-        draftKey={storageKey}
-        thread={queueEditing ? null : thread}
-        embed={embedContext}
-        active={active}
-      />
       {draftSave.error && (
         <ErrorNotice message={draftSave.error}>
           <button
@@ -878,9 +883,13 @@ export function Composer({
           <p>{DRAFT_STRINGS.abandonPendingNote}</p>
         </DangerConfirmDialog>
       )}
-      {thread && editingDraft.queueEdit && (
+      {thread && queueCopyReceipt === thread.key && !queueEditOpen && (
+        <p className="auth-note" role="status">
+          {C.queueCopyDone}
+        </p>
+      )}
+      {thread && editingDraft.queueEdit && !queueEditOpen && (
         <div className="auth-note">
-          <span>{C.queueEditHint}</span>
           <button
             type="button"
             className="btn btn-text"
@@ -893,7 +902,10 @@ export function Composer({
       {thread && queueEditOpen && editingDraft.queueEdit && (
         <WorkspaceDialog
           title={C.editQueued}
-          onClose={() => setQueueEditOpen(false)}
+          onClose={() => {
+            closeQueueEditor(thread.key);
+            setQueueEditOpen(false);
+          }}
         >
           <Composer
             thread={null}
@@ -931,36 +943,36 @@ export function Composer({
             >
               {C.discardQueueEdit}
             </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={editingDraft.attachments.some((item) => item.loading)}
-              onClick={() => {
-                if (keepQueueEditAsDraft(thread.key)) setQueueEditOpen(false);
+            <QueueEditCopyAction
+              threadKey={thread.key}
+              originalConfirmed={Boolean(
+                queueEditorTarget(editingDraft, queued),
+              )}
+              onCopied={() => {
+                setQueueCopyReceipt(thread.key);
+                setQueueEditOpen(false);
+                if (areaRef.current)
+                  requestAnimationFrame(() => {
+                    if (liveKey.current === storageKey)
+                      areaRef.current?.focus();
+                  });
               }}
-            >
-              {C.keepAsDraft}
-            </button>
+            />
           </div>
         </WorkspaceDialog>
       )}
+      {queued.length > 0 && (
+        <p className="queue-summary">
+          {STRINGS.composer.queued(queued.length)}
+        </p>
+      )}
       {queued.map((blocksOfOne, i) => {
-        const preview = blocksOfOne
-          .map((b) =>
-            b.type === "text"
-              ? b.text
-              : b.type === "audio"
-                ? AUDIO_INPUT.title
-                : b.type === "image"
-                  ? STRINGS.composer.imageChip
-                  : `[${b.type === "resource" ? basename(b.resource.uri) : b.name}]`,
-          )
-          .join(" ")
-          .slice(0, 60);
         return (
-          <div key={i} className="queued">
-            <span className="q-tag">{STRINGS.composer.queued(i + 1)}</span>
-            <span>{preview}</span>
+          <div key={queuedMessageKey(blocksOfOne)} className="queued">
+            <span className="q-tag" aria-label={`待发第 ${i + 1} 条`}>
+              {i + 1}
+            </span>
+            <QueuedMessagePreview blocks={blocksOfOne} />
             {thread && (
               <>
                 {blocksOfOne === thread.uncertainPrompt && (
@@ -995,6 +1007,7 @@ export function Composer({
                         blocksOfOne,
                       );
                       startQueueEditor(thread.key, i, original);
+                      setQueueCopyReceipt(null);
                       setQueueEditOpen(true);
                     } catch (reason) {
                       setSendError(
@@ -1247,11 +1260,18 @@ export function Composer({
             setChips((previous) => previous.filter((chip) => chip.id !== id))
           }
         />
+        <AttachmentRecovery
+          draftKey={storageKey}
+          thread={queueEditing ? null : thread}
+          embed={embedContext}
+          active={active}
+        />
         <textarea
           ref={areaRef}
           className="c-input"
           aria-label={W.inputLabel}
           aria-description={inputHint}
+          aria-keyshortcuts="Enter Shift+Enter"
           placeholder={
             placeholder ??
             (running
@@ -1382,7 +1402,11 @@ export function Composer({
               !searchedSavedTemplates.length && (
                 <p role="status">{R.commandEmpty}</p>
               )}
-            <span className="composer-shortcuts-title">{C.agentCommands}</span>
+            {searchedCommands.length > 0 && (
+              <span className="composer-shortcuts-title">
+                {C.agentCommands}
+              </span>
+            )}
             {searchedCommands.map((command) => (
               <button
                 key={command.name}
@@ -1395,7 +1419,7 @@ export function Composer({
                 {command.description && <small>{command.description}</small>}
               </button>
             ))}
-            {!commands.length && (
+            {!commandNeedle && !commands.length && (
               <p role="status" className="composer-shortcuts-empty">
                 {C.agentCommandsEmpty}
               </p>
@@ -1419,23 +1443,30 @@ export function Composer({
           onClose={() => setTemplateManager(false)}
         />
       )}
-      <div className="composer-footer">
-        {thread?.identity === "established" && (
-          <ThreadUsage key={thread.key} thread={thread} disabled={!active} />
-        )}
-        {caption && <span className="composer-caption">{caption}</span>}
-        <span className="c-hint">
-          {queueEditing
-            ? C.queueEditHint
-            : stopPending
-              ? C.stopSendingPaused
-              : running
-                ? STRINGS.composer.hintQueue
-                : sendActionLabel
-                  ? R.keyboardAction(sendActionLabel)
-                  : !prepareActionLabel && W.keyboardSend}
-        </span>
-      </div>
+      {(thread?.identity === "established" ||
+        caption ||
+        queueEditing ||
+        stopPending ||
+        running ||
+        sendActionLabel) && (
+        <div className="composer-footer">
+          {thread?.identity === "established" && (
+            <ThreadUsage key={thread.key} thread={thread} disabled={!active} />
+          )}
+          {caption && <span className="composer-caption">{caption}</span>}
+          <span className="c-hint">
+            {queueEditing
+              ? C.queueEditHint
+              : stopPending
+                ? C.stopSendingPaused
+                : running
+                  ? STRINGS.composer.hintQueue
+                  : sendActionLabel
+                    ? R.keyboardAction(sendActionLabel)
+                    : null}
+          </span>
+        </div>
+      )}
       {active && plusOpen && (
         <WorkspaceActionMenu
           key="add"

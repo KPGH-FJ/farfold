@@ -1,5 +1,8 @@
 export const FILE_OPEN_STRINGS = {
+  feedbackVersionChanged:
+    "当前文件版本与这条意见不同。原意见仍保留在对应的内容版本中。",
   title: "文件",
+  readerTools: "文件工具",
   back: "返回文件与输出",
   loading: "正在打开文件…",
   failed: "未能打开文件，请检查位置后重试。",

@@ -21,6 +21,11 @@ export class ArtifactPaneWidthPreference {
     ready: false,
     error: null,
   };
+  private explicit = false;
+  private savedExplicit = false;
+  get hasPreference() {
+    return this.explicit;
+  }
   private savedWidth = DEFAULT_ARTIFACT_WIDTH;
   private reading: Promise<void> | null = null;
   private writing = false;
@@ -46,6 +51,8 @@ export class ArtifactPaneWidthPreference {
     this.reading = Promise.resolve()
       .then(() => invoke<unknown>("settings_get", { key }))
       .then((value) => {
+        this.explicit = this.savedExplicit =
+          typeof value === "number" && Number.isFinite(value);
         this.savedWidth =
           typeof value === "number" && Number.isFinite(value)
             ? clampArtifactWidth(value)
@@ -62,7 +69,8 @@ export class ArtifactPaneWidthPreference {
   resize(next: number) {
     if (!this.state.ready || !Number.isFinite(next)) return;
     const width = clampArtifactWidth(next);
-    if (width === this.state.width) return;
+    if (width === this.state.width && this.explicit) return;
+    this.explicit = true;
     this.update({ width, error: null });
     if (!this.writing) void this.persist();
   }
@@ -72,12 +80,14 @@ export class ArtifactPaneWidthPreference {
     try {
       // Key repeats and successive drags may change the desired width during
       // a save. Finish in order and keep only the latest pending value.
-      while (this.savedWidth !== this.state.width) {
+      while (!this.savedExplicit || this.savedWidth !== this.state.width) {
         const value = this.state.width;
         await invoke("settings_set", { key, value });
         this.savedWidth = value;
+        this.savedExplicit = true;
       }
     } catch {
+      this.explicit = this.savedExplicit;
       this.update({ width: this.savedWidth, error: "save" });
     } finally {
       this.writing = false;

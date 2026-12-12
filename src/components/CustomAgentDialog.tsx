@@ -10,6 +10,7 @@ import {
   hasCustomAgentDraft,
 } from "../runtime/custom_agent_draft";
 import "../agent-redesign.css";
+import "../agent-directory-presentation.css";
 import { uiError } from "../runtime/ui_error";
 
 /** `NAME=value` per line; empty lines are ignored. Values may contain `=`. */
@@ -79,6 +80,13 @@ export function CustomAgentDialog({
   const [submitting, setSubmitting] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [programOptions, setProgramOptions] = useState(
+    Boolean(
+      retained?.args ||
+      retained?.envText ||
+      retained?.secretEntries?.some((entry) => entry.name || entry.value),
+    ),
+  );
   const pending = useRef(false);
   const alive = useRef(true);
   useEffect(() => {
@@ -167,7 +175,19 @@ export function CustomAgentDialog({
           onSubmit={(event) => {
             event.preventDefault();
             setAttempted(true);
-            if (!valid || pending.current || confirmExit) return;
+            if (pending.current || confirmExit) return;
+            if (!valid) {
+              if (parsed.error || protectedEnv.error) setProgramOptions(true);
+              const form = event.currentTarget;
+              if (form)
+                requestAnimationFrame(() => {
+                  if (form.isConnected)
+                    form
+                      .querySelector<HTMLElement>('[aria-invalid="true"]')
+                      ?.focus();
+                });
+              return;
+            }
             pending.current = true;
             setSubmitting(true);
             setError(null);
@@ -197,7 +217,6 @@ export function CustomAgentDialog({
           }}
         >
           <div className="workspace-dialog-body custom-agent-fields">
-            <p>{CUSTOM_AGENT.description}</p>
             {retained && (
               <p className="auth-note" role="status">
                 {U.customRestored}
@@ -209,11 +228,20 @@ export function CustomAgentDialog({
                 value={name}
                 disabled={submitting}
                 aria-invalid={attempted && !!nameError}
+                aria-describedby={
+                  attempted && nameError
+                    ? "custom-program-name-error"
+                    : undefined
+                }
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
             {attempted && nameError && (
-              <p role="alert" className="workspace-error">
+              <p
+                role="alert"
+                className="workspace-error"
+                id="custom-program-name-error"
+              >
                 {nameError}
               </p>
             )}
@@ -223,6 +251,11 @@ export function CustomAgentDialog({
                 value={command}
                 disabled={submitting}
                 aria-invalid={attempted && !!commandError}
+                aria-describedby={
+                  attempted && commandError
+                    ? "custom-program-command-error"
+                    : undefined
+                }
                 onChange={(e) => setCommand(e.target.value)}
                 placeholder="/path/to/agent"
               />
@@ -236,110 +269,128 @@ export function CustomAgentDialog({
               {CUSTOM_AGENT.chooseFile}
             </button>
             {attempted && commandError && (
-              <p role="alert" className="workspace-error">
+              <p
+                role="alert"
+                className="workspace-error"
+                id="custom-program-command-error"
+              >
                 {commandError}
               </p>
             )}
-            <label>
-              {CUSTOM_AGENT.args}
-              <textarea
-                rows={3}
-                value={args}
-                disabled={submitting}
-                onChange={(e) => setArgs(e.target.value)}
-              />
-            </label>
-            <p className="auth-note">{CUSTOM_AGENT.argsHint}</p>
-            <fieldset className="custom-agent-secrets" disabled={submitting}>
-              <legend>{CUSTOM_AGENT.secretEnv}</legend>
-              {secretEntries.map((entry, index) => (
-                <div key={index}>
-                  <label>
-                    {CUSTOM_AGENT.secretName}
-                    <input
-                      value={entry.name}
-                      aria-invalid={attempted && !!protectedEnv.error}
-                      autoComplete="off"
-                      spellCheck={false}
-                      onChange={(event) =>
-                        setSecretEntries(
-                          secretEntries.map((item, i) =>
-                            i === index
-                              ? { ...item, name: event.target.value }
-                              : item,
-                          ),
-                        )
-                      }
-                    />
-                  </label>
-                  <label>
-                    {CUSTOM_AGENT.secretValue}
-                    <input
-                      type="password"
-                      value={entry.value}
-                      aria-invalid={attempted && !!protectedEnv.error}
-                      autoComplete="new-password"
-                      spellCheck={false}
-                      onChange={(event) =>
-                        setSecretEntries(
-                          secretEntries.map((item, i) =>
-                            i === index
-                              ? { ...item, value: event.target.value }
-                              : item,
-                          ),
-                        )
-                      }
-                    />
-                  </label>
-                  {secretEntries.length > 1 && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={() =>
-                        setSecretEntries(
-                          secretEntries.filter((_, i) => i !== index),
-                        )
-                      }
-                    >
-                      {CUSTOM_AGENT.removeSecret}
-                    </button>
+            <details
+              className="custom-program-options"
+              open={programOptions}
+              onToggle={(event) => setProgramOptions(event.currentTarget.open)}
+            >
+              <summary>启动参数与环境变量</summary>
+              <div className="custom-program-option-fields">
+                <label>
+                  {CUSTOM_AGENT.args}
+                  <textarea
+                    rows={3}
+                    value={args}
+                    disabled={submitting}
+                    onChange={(e) => setArgs(e.target.value)}
+                  />
+                </label>
+                <fieldset
+                  className="custom-agent-secrets"
+                  disabled={submitting}
+                >
+                  <legend>{CUSTOM_AGENT.secretEnv}</legend>
+                  {secretEntries.map((entry, index) => (
+                    <div key={index}>
+                      <label>
+                        {CUSTOM_AGENT.secretName}
+                        <input
+                          value={entry.name}
+                          aria-invalid={attempted && !!protectedEnv.error}
+                          autoComplete="off"
+                          spellCheck={false}
+                          onChange={(event) =>
+                            setSecretEntries(
+                              secretEntries.map((item, i) =>
+                                i === index
+                                  ? { ...item, name: event.target.value }
+                                  : item,
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                      <label>
+                        {CUSTOM_AGENT.secretValue}
+                        <input
+                          type="password"
+                          value={entry.value}
+                          aria-invalid={attempted && !!protectedEnv.error}
+                          autoComplete="new-password"
+                          spellCheck={false}
+                          onChange={(event) =>
+                            setSecretEntries(
+                              secretEntries.map((item, i) =>
+                                i === index
+                                  ? { ...item, value: event.target.value }
+                                  : item,
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                      {secretEntries.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          onClick={() =>
+                            setSecretEntries(
+                              secretEntries.filter((_, i) => i !== index),
+                            )
+                          }
+                        >
+                          {CUSTOM_AGENT.removeSecret}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() =>
+                      setSecretEntries([
+                        ...secretEntries,
+                        { name: "", value: "" },
+                      ])
+                    }
+                  >
+                    {CUSTOM_AGENT.addSecret}
+                  </button>
+                  <p className="auth-note">{CUSTOM_AGENT.secretHint}</p>
+                  {attempted && protectedEnv.error && (
+                    <p role="alert" className="workspace-error">
+                      {protectedEnv.error}
+                    </p>
                   )}
-                </div>
-              ))}
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() =>
-                  setSecretEntries([...secretEntries, { name: "", value: "" }])
-                }
-              >
-                {CUSTOM_AGENT.addSecret}
-              </button>
-              <p className="auth-note">{CUSTOM_AGENT.secretHint}</p>
-              {attempted && protectedEnv.error && (
-                <p role="alert" className="workspace-error">
-                  {protectedEnv.error}
-                </p>
-              )}
-            </fieldset>
-            <label>
-              {CUSTOM_AGENT.env}
-              <textarea
-                rows={3}
-                value={envText}
-                disabled={submitting}
-                aria-invalid={attempted && !!parsed.error}
-                placeholder={"NAME=value"}
-                onChange={(e) => setEnvText(e.target.value)}
-              />
-            </label>
-            <p className="auth-note">{CUSTOM_AGENT.envHint}</p>
-            {attempted && parsed.error && (
-              <p role="alert" className="workspace-error">
-                {parsed.error}
-              </p>
-            )}
-            {attempted && (error || agents.errors.__custom) && (
+                </fieldset>
+                <label>
+                  {CUSTOM_AGENT.env}
+                  <textarea
+                    rows={3}
+                    value={envText}
+                    disabled={submitting}
+                    aria-invalid={attempted && !!parsed.error}
+                    placeholder={"NAME=value"}
+                    onChange={(e) => setEnvText(e.target.value)}
+                  />
+                </label>
+                <p className="auth-note">{CUSTOM_AGENT.envHint}</p>
+                {attempted && parsed.error && (
+                  <p role="alert" className="workspace-error">
+                    {parsed.error}
+                  </p>
+                )}
+              </div>
+            </details>
+            {(error || (attempted && agents.errors.__custom)) && (
               <p role="alert" className="workspace-error">
                 {error || agents.errors.__custom}
               </p>

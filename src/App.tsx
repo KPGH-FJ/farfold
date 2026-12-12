@@ -24,7 +24,7 @@ import { notificationNavigation } from "./runtime/notification_navigation";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { SidebarSimpleIcon } from "@phosphor-icons/react";
+import { useWorkspaceNavigation } from "./components/useWorkspaceNavigation";
 import { CommandPalette } from "./components/CommandPalette";
 import {
   loadedSearchHitIsCurrent,
@@ -47,7 +47,10 @@ import {
   type AgentPreparationContext,
 } from "./components/AgentHub";
 import type { ServiceChoice } from "./components/ServicePicker";
-import { ConversationLibrary } from "./components/ConversationLibrary";
+import {
+  ConversationLibrary,
+  captureLibraryReturn,
+} from "./components/ConversationLibrary";
 import { WorkspaceDialog } from "./components/WorkspaceDialog";
 import { ImportConversations } from "./components/ImportConversations";
 import { useAgents } from "./runtime/agents";
@@ -275,7 +278,7 @@ export default function App() {
   const searchReturnFocus = useRef<HTMLElement | null>(null);
   const importReturnFocus = useRef<HTMLElement | null>(null);
   const customReturnFocus = useRef<HTMLElement | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const navigation = useWorkspaceNavigation();
   const [defaultCwd, setDefaultCwd] = useState<string | null>(null);
   const [cwdError, setCwdError] = useState(false);
   const [newAgent, setNewAgent] = useState<string | null>(null);
@@ -359,6 +362,10 @@ export default function App() {
     routeHistory.current = [];
     setView({ kind: "start" });
   });
+  const libraryOrigins = (opener?: HTMLElement | null): View[] =>
+    currentView.current.kind === "library"
+      ? [captureLibraryReturn(opener)]
+      : [];
   const rememberOrigin = (historyImport = false, draftFocus?: () => void) => {
     const originView = currentView.current;
     const origin: View =
@@ -378,7 +385,7 @@ export default function App() {
             }
           : originView.kind === "start"
             ? { kind: "start", draftFocus }
-            : originView;
+            : (libraryOrigins()[0] ?? originView);
     routeHistory.current.push(
       historyImport ? { ...origin, historyImport: true } : origin,
     );
@@ -617,10 +624,7 @@ export default function App() {
   const openRow = afterBrowserClose((row: OpenRow, intent?: OpenRowIntent) => {
     setNotificationOnlyKey(null);
     const request = ++historyOpen.current;
-    routeHistory.current =
-      intent?.libraryReturn && currentView.current.kind === "library"
-        ? [{ kind: "library", returnFocus: intent.libraryReturn }]
-        : [];
+    routeHistory.current = libraryOrigins(intent?.libraryReturn?.opener);
     setPaletteOpen(false);
     const key = "key" in row ? row.key : row.id;
     const existing = threads.thread(key);
@@ -671,6 +675,15 @@ export default function App() {
         (error) => followRecovery(key, request, historyFailureKey(error)),
       );
   });
+  const openFromLibrary = (
+    row: OpenRow,
+    returnTo?: HTMLElement | null,
+    focusDestination = Boolean(returnTo),
+  ) =>
+    openRow(row, {
+      libraryReturn: captureLibraryReturn(returnTo).returnFocus,
+      focusDestination,
+    });
   const openLoadedSearch = afterBrowserClose(
     (hit: LoadedSearchHit, current: () => boolean) => {
       if (!current()) return;
@@ -686,8 +699,11 @@ export default function App() {
         !loadedSearchHitIsCurrent(hit, snapshot.threads)
       )
         return;
+      navigation.revealRoute();
       ++historyOpen.current;
-      routeHistory.current = [];
+      routeHistory.current = libraryOrigins(
+        paletteOpen ? searchReturnFocus.current : undefined,
+      );
       setPaletteOpen(false);
       setNotificationOnlyKey(null);
       // A search result selects its existing display only. It never admits a
@@ -717,8 +733,9 @@ export default function App() {
         !attachmentSearchSourceCurrent(source, snapshot.threads)
       )
         return;
+      navigation.revealRoute();
       ++historyOpen.current;
-      routeHistory.current = [];
+      routeHistory.current = libraryOrigins();
       setPaletteOpen(false);
       setNotificationOnlyKey(null);
       setLoadedSearchRequest(null);
@@ -729,12 +746,15 @@ export default function App() {
   );
   const notificationSelection = useRef<(key: string) => void>(() => {});
   const notificationSettings = useRef<() => void>(() => {});
-  notificationSettings.current = () => openSettings("general", true);
+  notificationSettings.current = navigation.select(() =>
+    openSettings("general", true),
+  );
   notificationSelection.current = (key) => {
     // A click is a navigation request, never permission to recover or send.
     if (!threads.getSnapshot().index.some((row) => row.id === key)) return;
     browserSurfaceGuard.runLatest(() => {
       if (!threads.getSnapshot().index.some((row) => row.id === key)) return;
+      navigation.revealRoute();
       ++historyOpen.current;
       routeHistory.current = [];
       setPaletteOpen(false);
@@ -796,10 +816,12 @@ export default function App() {
       goNew();
     },
   );
-  /** W3-9：用相同 Agent 与设置再开一段。服务与配置来自索引行里已保存的
-   *  记录，随后沿用既有的草稿/准备流程，不复制第二套设置入口。 */
+  /** W3-9：从索引读取已保存的服务与配置，再走现有的新草稿流程。 */
   const reopenSame = afterBrowserClose(
-    (row: { agentId: string; cwd: string; id?: string; key?: string }) => {
+    (
+      row: { agentId: string; cwd: string; id?: string; key?: string },
+      isCurrent?: () => boolean,
+    ) => {
       const rowId = row.id ?? row.key;
       const indexRow = threads
         .getSnapshot()
@@ -807,7 +829,9 @@ export default function App() {
       void listCredentials()
         .catch(() => [])
         .then((credentials) => {
-          if (unreadyCandidate(row.agentId)) return;
+          if (isCurrent?.() === false) return;
+          if (unreadyCandidate(row.agentId))
+            return isCurrent && setActionError(R.newFolderAgentUnavailable);
           const selection = {
             ...storedConversationSelection(
               indexRow?.configOptions ?? null,
@@ -818,7 +842,6 @@ export default function App() {
               credentials,
             ),
           };
-
           setDraftActionError(null);
           setPendingAgent({
             id: row.agentId,
@@ -909,18 +932,18 @@ export default function App() {
       browserSurfaceGuard.runLatest(() => setPaletteOpen((v) => !v));
     } else if (action === "settings") {
       setPaletteOpen(false);
-      openSettings();
+      navigation.select(openSettings)();
     } else if (action === "new") {
-      goNew();
+      navigation.select(goNew)();
     } else if (action === "toggleSidebar") {
-      browserSurfaceGuard.runLatest(() => setSidebarOpen((v) => !v));
+      navigation.toggleFromMenu();
     } else if (
       action === "checkUpdates" ||
       action === "shortcuts" ||
       action === "privacy"
     ) {
       setPaletteOpen(false);
-      openSettings("general");
+      navigation.select(openSettings)("general");
       requestGeneralPanel(action === "checkUpdates" ? "update" : action);
     }
   };
@@ -970,16 +993,6 @@ export default function App() {
       unlisten?.();
     };
   }, [paletteOpen, view.kind]);
-  const navToggle = !sidebarOpen ? (
-    <button
-      type="button"
-      className="icon-button"
-      aria-label={LIBRARY.expandNav}
-      onClick={() => browserSurfaceGuard.runLatest(() => setSidebarOpen(true))}
-    >
-      <SidebarSimpleIcon size={20} />
-    </button>
-  ) : null;
   return (
     <div className="app product-app">
       <BrowserSurfaceNotice />
@@ -987,8 +1000,11 @@ export default function App() {
         releaseOnly
         active={!paletteOpen && !importOpen && !customAgentOpen}
       />
-      <div className="body-row">
-        {sidebarOpen && (
+      <div
+        ref={navigation.root}
+        className={`body-row${navigation.only ? " navigation-only" : ""}`}
+      >
+        {navigation.open && (
           <Sidebar
             agents={agents.cards.filter((card) =>
               isMyAgent(card, historyAgents),
@@ -996,24 +1012,25 @@ export default function App() {
             active={view.kind}
             filter={filter}
             currentKey={view.kind === "thread" ? threadKey : null}
-            onNew={goNew}
-            onLibrary={showLibrary}
-            onOpenRow={openRow}
+            narrow={navigation.narrow}
+            onNew={navigation.select(goNew)}
+            onLibrary={navigation.select(showLibrary)}
+            onOpenRow={navigation.select(openRow)}
             onSearch={(opener) => {
               searchReturnFocus.current = opener;
               browserSurfaceGuard.runLatest(() => setPaletteOpen(true));
             }}
-            onSettings={() => openSettings()}
-            onExplore={() => openAgents()}
-            onAllAgents={() => openAgents(undefined, "manage")}
-            onCollapse={() =>
-              browserSurfaceGuard.runLatest(() => setSidebarOpen(false))
-            }
+            onSettings={navigation.select(() => openSettings())}
+            onExplore={navigation.select(() => openAgents())}
+            onAllAgents={navigation.select(() =>
+              openAgents(undefined, "manage"),
+            )}
+            onCollapse={navigation.collapse}
           />
         )}
-        {!sidebarOpen &&
+        {!navigation.open &&
           (view.kind === "agents" || view.kind === "settings") && (
-            <div className="collapsed-nav">{navToggle}</div>
+            <div className="collapsed-nav">{navigation.toggle}</div>
           )}
         <div
           className="workspace-route"
@@ -1021,7 +1038,7 @@ export default function App() {
         >
           {cwdError ? (
             <main className="main">
-              <header className="workspace-topbar">{navToggle}</header>
+              <header className="workspace-topbar">{navigation.toggle}</header>
               <div className="library-empty">
                 <p role="alert">{LIBRARY.defaultDirectoryError}</p>
                 <button
@@ -1067,12 +1084,7 @@ export default function App() {
                 return true;
               }}
               composerTarget={draftComposerTarget}
-              header={
-                <header className="workspace-topbar start-context">
-                  {navToggle}
-                  <h1>{LIBRARY.newChat}</h1>
-                </header>
-              }
+              header={navigation.startHeader}
               onProjectChange={() => undefined}
               onGoSettings={(agentId, repair, draftFocus) =>
                 openAgents(agentId, "use", repair, { restoreFocus: draftFocus })
@@ -1091,14 +1103,7 @@ export default function App() {
             agents={agents.cards}
             filter={filter}
             onFilter={setFilter}
-            onOpen={(row, opener) =>
-              openRow(
-                row,
-                opener
-                  ? { libraryReturn: { opener }, focusDestination: true }
-                  : undefined,
-              )
-            }
+            onOpen={openFromLibrary}
             returnFocus={view.kind === "library" ? view.returnFocus : undefined}
             onShowLoaded={(key, current) =>
               opened(key, true, current, "library")
@@ -1109,7 +1114,7 @@ export default function App() {
             onNew={goNew}
             onReopen={reopenSame}
             defaultCwd={defaultCwd}
-            header={navToggle}
+            header={navigation.toggle}
           />
         </div>
         {[
@@ -1127,7 +1132,9 @@ export default function App() {
             className="workspace-route"
             hidden={pageKey !== visiblePageKey}
           >
-            <MessageMediaVisibility visible={pageKey === visiblePageKey}>
+            <MessageMediaVisibility
+              visible={pageKey === visiblePageKey && !navigation.only}
+            >
               <ThreadPage
                 preparedComposerIsCurrent={
                   pageKey === preparedDraftKey ? preparedComposerOwner : null
@@ -1159,7 +1166,10 @@ export default function App() {
                     : undefined
                 }
                 active={
-                  pageKey === visiblePageKey && !paletteOpen && !importOpen
+                  pageKey === visiblePageKey &&
+                  !paletteOpen &&
+                  !importOpen &&
+                  !navigation.only
                 }
                 onBrowserOwnersChange={observeBrowserOwners}
                 draftComposerRef={
@@ -1199,7 +1209,7 @@ export default function App() {
                     ? returnToOrigin()
                     : showLibrary(filter)
                 }
-                navToggle={navToggle}
+                navToggle={navigation.toggle}
                 defaultCwd={defaultCwd}
               />
             </MessageMediaVisibility>
@@ -1309,7 +1319,9 @@ export default function App() {
           agents={agents.cards}
           returnFocusRef={searchReturnFocus}
           onClose={() => setPaletteOpen(false)}
-          onSelect={(row) => openRow(row, { focusDestination: true })}
+          onSelect={navigation.select((row) =>
+            openFromLibrary(row, searchReturnFocus.current, true),
+          )}
           onSelectLoaded={openLoadedSearch}
         />
       )}
@@ -1341,7 +1353,7 @@ export default function App() {
           }}
           onOpen={(row) => {
             setImportOpen(false);
-            openRow(row);
+            openFromLibrary(row, importReturnFocus.current);
           }}
         />
       )}

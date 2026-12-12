@@ -71,10 +71,30 @@ export interface PendingConversation {
 
 const empty: ComposerDraft = { text: "", attachments: [] };
 const values = new Map<string, ComposerDraft>();
+const resendPrefills = new Map<string, ComposerDraft>();
+const queueEditPrefills = new WeakMap<
+  NonNullable<ComposerDraft["queueEdit"]>,
+  ComposerDraft
+>();
 const queueHandoffDrafts = new WeakMap<ComposerDraft, string>();
 const listeners = new Set<() => void>();
 const generations = new Map<string, number>();
 let draftRevision = 0;
+
+export function sameDraftInput(a: ComposerDraft, b: ComposerDraft): boolean {
+  if (a.text !== b.text || a.attachments.length !== b.attachments.length)
+    return false;
+  const content = ({
+    id: _id,
+    recovered: _recovered,
+    imageChecked: _checked,
+    ...attachment
+  }: DraftAttachment) => JSON.stringify(attachment);
+  return a.attachments.every(
+    (item, i) =>
+      item === b.attachments[i] || content(item) === content(b.attachments[i]),
+  );
+}
 
 function conversationKey(key: string): string | undefined {
   if (key.startsWith("session:")) return key.slice("session:".length);
@@ -346,7 +366,64 @@ export const composerDrafts = {
     queueHandoffDrafts.set(draft, key);
     return () => queueHandoffDrafts.delete(draft);
   },
+  prefillQueueEdit(key: string, draft: ComposerDraft) {
+    if (!draft.queueEdit) return;
+    queueEditPrefills.set(draft.queueEdit, draft);
+    values.set(key, draft);
+    publishDrafts();
+  },
+  unchangedQueueEdit(draft: ComposerDraft) {
+    const prefill = draft.queueEdit && queueEditPrefills.get(draft.queueEdit);
+    return Boolean(
+      prefill && !draft.sendPending && sameDraftInput(prefill, draft),
+    );
+  },
+  prefillResend(key: string, draft: ComposerDraft) {
+    generations.set(key, this.generation(key) + 1);
+    resendPrefills.set(key, draft);
+    values.set(key, draft);
+    publishDrafts();
+  },
+  hasResendWork(key: string): boolean {
+    const draft = this.read(key);
+    const prefill = resendPrefills.get(key);
+    return (
+      Boolean(draft.sendPending) ||
+      (this.hasContent(key) && (!prefill || !sameDraftInput(draft, prefill)))
+    );
+  },
+  transferQueueEdit(
+    sourceKey: string,
+    source: ComposerDraft,
+    destinationKey: string,
+    destination: ComposerDraft,
+  ): boolean {
+    if (
+      this.read(sourceKey) !== source ||
+      this.read(destinationKey) !== destination ||
+      !source.queueEdit ||
+      source.sendPending ||
+      !(source.text.trim() || source.attachments.length) ||
+      source.attachments.some((item) => item.loading) ||
+      destination.sendPending ||
+      destination.pendingConversation ||
+      draftPersistence.snapshot().interactionLocked
+    )
+      return false;
+    values.set(destinationKey, {
+      ...destination,
+      text: [destination.text, source.text].filter(Boolean).join("\n\n"),
+      attachments: [...destination.attachments, ...source.attachments],
+    });
+    generations.set(sourceKey, this.generation(sourceKey) + 1);
+    values.delete(sourceKey);
+    changed(conversationKey(sourceKey));
+    return true;
+  },
   update(key: string, update: (draft: ComposerDraft) => ComposerDraft) {
+    const prefilled = resendPrefills.has(key);
+    const hadResendWork = prefilled && this.hasResendWork(key);
+    const pristineQueueEdit = this.unchangedQueueEdit(this.read(key));
     let next = update(this.read(key));
     const attachments = next.attachments.map((attachment) => {
       const checked = attachment.imageChecked;
@@ -377,16 +454,24 @@ export const composerDrafts = {
     )
       values.delete(key);
     else values.set(key, next);
-    changed(conversationKey(key));
+    if (
+      (prefilled && !hadResendWork && !this.hasResendWork(key)) ||
+      (pristineQueueEdit && this.unchangedQueueEdit(next))
+    )
+      publishDrafts();
+    else changed(conversationKey(key));
   },
   generation(key: string) {
     return generations.get(key) ?? 0;
   },
   clear(key: string) {
+    const persisted = !resendPrefills.has(key) || this.hasResendWork(key);
     generations.set(key, this.generation(key) + 1);
     const existed = values.has(key);
+    resendPrefills.delete(key);
     values.delete(key);
-    changed(existed ? conversationKey(key) : undefined);
+    if (existed && !persisted) publishDrafts();
+    else changed(existed ? conversationKey(key) : undefined);
   },
   /** A delayed admission must not erase input typed after the send started. */
   clearIfUnchanged(key: string, sent: ComposerDraft) {
@@ -657,8 +742,7 @@ export function hasUnsentWork(threadKey: string) {
   return (
     composerDrafts.hasContent(`session:${threadKey}`) ||
     Boolean(composerDrafts.read(`session:${threadKey}`).sendPending) ||
-    composerDrafts.hasContent(`resend:${threadKey}`) ||
-    Boolean(composerDrafts.read(`resend:${threadKey}`).sendPending) ||
+    composerDrafts.hasResendWork(`resend:${threadKey}`) ||
     Boolean(composerDrafts.read(`queue-edit:${threadKey}`).queueEdit) ||
     Object.values(feedbackValues.get(threadKey) ?? {}).some((v) =>
       v.text.trim(),
@@ -1197,7 +1281,9 @@ draftPersistence.configure(
           .filter(
             ([key, draft]) =>
               queueHandoffDrafts.get(draft) !== key &&
-              !isRestoredSource(key, draft),
+              !isRestoredSource(key, draft) &&
+              !composerDrafts.unchangedQueueEdit(draft) &&
+              (!resendPrefills.has(key) || composerDrafts.hasResendWork(key)),
           )
           .map(([key, value]) => [key, serializeComposer(value)]),
       ),
@@ -1214,8 +1300,17 @@ draftPersistence.configure(
     if (!parsed) return;
     archiveActivity.restore(parsed.activity);
     restoreTemplateEdit(parsed.templateEdits);
-    for (const [key, draft] of parsed.composers)
+    for (const [key, draft] of parsed.composers) {
       if (!values.has(key)) values.set(key, draft);
+      else if (
+        composerDrafts.unchangedQueueEdit(composerDrafts.read(key)) ||
+        (resendPrefills.has(key) && !composerDrafts.hasResendWork(key))
+      ) {
+        resendPrefills.delete(key);
+        generations.set(key, composerDrafts.generation(key) + 1);
+        values.set(key, draft);
+      }
+    }
     Object.assign(choice, parsed.selected);
     for (const [key, data] of parsed.feedback)
       if (!feedbackValues.has(key)) feedbackValues.set(key, data);

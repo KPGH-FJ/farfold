@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
-  ArrowRight,
-  CheckCircle,
+  ArrowLeft,
+  ArrowsClockwise,
   MagnifyingGlass,
   Plus,
   SlidersHorizontal,
@@ -11,8 +11,6 @@ import type { AgentCardModel, AgentsState } from "../runtime/agents";
 import type { ComposerDraft } from "../runtime/drafts";
 import {
   agentDirectoryDescription,
-  agentDirectorySource,
-  agentDirectoryCategories,
   matchesAgentDirectory,
   isAgentPresentable,
   presentableAgents,
@@ -35,6 +33,7 @@ import { agentStatus } from "../runtime/agent_status";
 import { isMyAgent } from "../runtime/my_agents";
 import { ACCESS_STRINGS as S } from "../runtime/access_strings";
 import { STRINGS } from "../runtime/strings";
+import { ERROR_STRINGS } from "../runtime/error_strings";
 import { programProgress } from "../runtime/program_progress";
 import { AgentDetails } from "./AgentDetails";
 import { AgentLogo } from "./AgentLogo";
@@ -47,6 +46,7 @@ import {
 } from "./AgentSetup";
 import "../agent-hub.css";
 import "../agent-redesign.css";
+import "../agent-directory-presentation.css";
 import { AGENT_REDESIGN as U } from "../runtime/agent_redesign_strings";
 import {
   preparationFor,
@@ -189,6 +189,18 @@ export function AgentHub({
   const [category, setCategory] = useState<DirectoryCategory>(
     restoredState?.category ?? "全部",
   );
+  const searchInput = useRef<HTMLInputElement>(null);
+  const scopeFilters = useRef<
+    Partial<Record<typeof view, { query: string; category: DirectoryCategory }>>
+  >({});
+  function switchScope(next: typeof view) {
+    if (next === view) return;
+    scopeFilters.current[view] = { query, category };
+    const saved = scopeFilters.current[next];
+    setView(next);
+    setQuery(saved?.query ?? "");
+    setCategory(saved?.category ?? "全部");
+  }
   const [detail, setDetail] = useState<string | null>(null);
   const detailReturnFocus = useRef<HTMLElement | null>(null);
   const preparationReturnFocus = useRef<HTMLElement | null>(null);
@@ -542,6 +554,7 @@ export function AgentHub({
     if (active && seenEntry.current !== entryKey) {
       navigationRevision.current++;
       seenEntry.current = entryKey;
+      scopeFilters.current = {};
       setDetail(restoredState?.detail ?? null);
       setIntent(restoredState?.intent ?? initialIntent);
       setSelected(
@@ -565,61 +578,87 @@ export function AgentHub({
       prepared: setupStorage.completed(card.id) && !!newSelection(card.id),
     });
 
+  function actionFor(card: AgentCardModel) {
+    if (programStatus(card)) return S.viewProgress;
+    if (accountInProgress(card))
+      return configuring(card) ? C.resume : S.resumeLogin;
+    if (canStart(card)) return S.start;
+    if (readRequired(card)) return "核对设置";
+    if (card.status === "discovered") return "接入本机程序";
+    if (added(card)) return "继续接入";
+    return card.installable || card.registerable ? "接入" : "查看接入方式";
+  }
+  function openPrimary(card: AgentCardModel, opener: HTMLElement | null) {
+    if (programStatus(card)) viewProgress(card, 0, opener);
+    else startOrPrepare(card, opener);
+  }
+
   return (
     <main
-      className="main agent-hub-main agent-redesign"
+      className="main agent-hub-main agent-redesign agent-directory"
       data-view={view}
       hidden={!active}
     >
-      <div className="topbar">
-        <div className="title">
-          {view === "added" ? S.myAgents : S.exploreTitle}
-        </div>
-        <ResumeDraftButton onClick={onResumeDraft} />
-        <button className="btn btn-text" onClick={onReturn}>
-          {returnLabel}
+      <div className="topbar agent-directory-return-bar">
+        <button
+          type="button"
+          className="btn btn-text agent-directory-return"
+          onClick={onReturn}
+        >
+          <ArrowLeft size={15} aria-hidden="true" />
+          {returnToDraftOnClose && returnLabel === S.returnConversation
+            ? "返回草稿"
+            : returnLabel}
         </button>
+        {!returnToDraftOnClose && <ResumeDraftButton onClick={onResumeDraft} />}
       </div>
       <div className="agent-hub-scroll">
         <section className="agent-hub-shell">
           <header className="agent-hub-heading">
-            <div>
-              <div className="agent-hub-eyebrow">
-                {view === "added" ? S.addedEyebrow : S.exploreTitle}
-              </div>
-              <h1>{view === "added" ? S.addedHeading : S.heading}</h1>
-              <p>{view === "added" ? S.addedDescription : S.description}</p>
-            </div>
-            {onCustom && (
+            <h1>{view === "added" ? S.myAgents : S.exploreTitle}</h1>
+            <div className="agent-directory-tools">
               <button
                 type="button"
-                className="btn btn-ghost"
-                onClick={(event) => onCustom(event.currentTarget)}
+                className="btn btn-text agent-hub-rescan"
+                disabled={agents.scanning}
+                onClick={() => void agents.rescan()}
+                title={agents.scanning ? STRINGS.agents.rescanning : "重新扫描"}
               >
-                <Plus size={16} />
-                {S.customAccess}
+                <ArrowsClockwise size={16} aria-hidden="true" />
+                <span className="directory-rescan-label">
+                  {agents.scanning ? STRINGS.agents.rescanning : "重新扫描"}
+                </span>
               </button>
-            )}
+              {onCustom && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={(event) => onCustom(event.currentTarget)}
+                >
+                  <Plus size={16} aria-hidden="true" />
+                  {S.customAccess}
+                </button>
+              )}
+            </div>
           </header>
           <div className="agent-hub-toolbar">
-            <div className="agent-hub-tabs" aria-label={S.title}>
+            <div className="agent-hub-tabs" role="group" aria-label="目录范围">
               {(["discover", "added"] as const).map((value) => (
                 <button
+                  type="button"
                   key={value}
                   aria-pressed={view === value}
                   className={view === value ? "active" : ""}
-                  onClick={() => setView(value)}
+                  onClick={() => switchScope(value)}
                 >
-                  {value === "added" ? S.myAgents : S.discover}
-                  {value === "added" && (
-                    <span>{directoryCards.filter(added).length}</span>
-                  )}
+                  {value === "added" ? S.myAgents : "目录"}
                 </button>
               ))}
             </div>
-            <label className="agent-hub-search">
-              <MagnifyingGlass size={17} />
+            <div className="agent-hub-search">
+              <MagnifyingGlass size={17} aria-hidden="true" />
               <input
+                ref={searchInput}
                 aria-label={S.search}
                 placeholder={S.searchPlaceholder}
                 value={query}
@@ -627,21 +666,18 @@ export function AgentHub({
               />
               {query && (
                 <button
+                  type="button"
                   className="icon-btn"
                   aria-label={S.clearSearch}
-                  onClick={() => setQuery("")}
+                  onClick={() => {
+                    setQuery("");
+                    searchInput.current?.focus();
+                  }}
                 >
-                  <X size={14} />
+                  <X size={14} aria-hidden="true" />
                 </button>
               )}
-            </label>
-            <button
-              className="btn btn-ghost agent-hub-rescan"
-              disabled={agents.scanning}
-              onClick={() => void agents.rescan()}
-            >
-              {agents.scanning ? STRINGS.agents.rescanning : S.refresh}
-            </button>
+            </div>
           </div>
           <div className="agent-hub-filter-row">
             <div
@@ -660,31 +696,38 @@ export function AgentHub({
                 </button>
               ))}
             </div>
-            <p className="agent-hub-results">{S.available(visible.length)}</p>
+            {(query.trim() || category !== "全部") && (
+              <p className="agent-hub-results" role="status">
+                {S.available(visible.length)}
+              </p>
+            )}
+            {directoryRefresh?.status === "cached" && (
+              <details className="agent-directory-cache">
+                <summary>使用已保存的目录</summary>
+                <p>
+                  {S.directoryCached}
+                  {directoryFetchedAt &&
+                    Number.isFinite(directoryFetchedAt.getTime()) && (
+                      <>
+                        {" "}
+                        ·{" "}
+                        <time dateTime={directoryFetchedAt.toISOString()}>
+                          {directoryFetchedAt.toLocaleString("zh-CN", {
+                            dateStyle: "medium",
+                            timeStyle: "short",
+                          })}
+                        </time>
+                      </>
+                    )}
+                </p>
+              </details>
+            )}
           </div>
-          {directoryRefresh?.status === "unavailable" ? (
+          {directoryRefresh?.status === "unavailable" && (
             <p className="ac-error" role="alert">
               {S.directoryUnavailable}
             </p>
-          ) : directoryRefresh ? (
-            <p className="agent-hub-directory-refresh" role="status">
-              {directoryRefresh.status === "updated"
-                ? S.directoryUpdated
-                : S.directoryCached}
-              {directoryFetchedAt &&
-                Number.isFinite(directoryFetchedAt.getTime()) && (
-                  <>
-                    {" · "}
-                    <time dateTime={directoryFetchedAt.toISOString()}>
-                      {directoryFetchedAt.toLocaleString("zh-CN", {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                      })}
-                    </time>
-                  </>
-                )}
-            </p>
-          ) : null}
+          )}
           {(agents.loadError ||
             agents.errors.__scan ||
             agents.errors.__remove) && (
@@ -708,100 +751,99 @@ export function AgentHub({
           {agents.loading ? (
             <p role="status">{STRINGS.common.loading}</p>
           ) : (
-            <div className="agent-hub-grid">
-              {visible.map((card) => (
-                <article className="agent-hub-card" key={card.id}>
-                  <div className="agent-hub-card-top">
+            <ul className="agent-directory-list" aria-label="Agent 列表">
+              {visible.map((card) => {
+                const ready = canStart(card);
+                const status = statusFor(card);
+                const error = agents.errors[card.id];
+                const actionLabel = actionFor(card);
+                const showStatus =
+                  status.tone === "error" ||
+                  status.tone === "progress" ||
+                  status.label === S.needLogin ||
+                  (card.status === "discovered" &&
+                    actionLabel !== "接入本机程序");
+                const descriptionId = `agent-directory-summary-${encodeURIComponent(card.id)}`;
+                return (
+                  <li
+                    className="agent-hub-card agent-directory-row"
+                    key={card.id}
+                    data-ready={ready}
+                  >
                     <button
-                      className="agent-hub-brand"
+                      type="button"
+                      className="agent-hub-brand agent-directory-open"
                       aria-label={`${S.details} · ${card.name}`}
+                      aria-describedby={descriptionId}
                       onClick={(event) => {
                         detailReturnFocus.current = event.currentTarget;
                         setDetail(card.id);
                       }}
                     >
                       <AgentLogo card={card} />
-                      <span>
+                      <span className="agent-directory-identity">
                         <strong>{card.name}</strong>
-                        {agentDirectorySource(card) && (
-                          <small>{agentDirectorySource(card)}</small>
-                        )}
+                        <span
+                          className="agent-directory-description"
+                          id={descriptionId}
+                        >
+                          {agentDirectoryDescription(card)}
+                        </span>
                       </span>
                     </button>
-                    {card.custom && (
-                      <span className="agent-hub-badge">{S.custom}</span>
-                    )}
-                  </div>
-                  <button
-                    className="agent-hub-card-description"
-                    onClick={(event) => {
-                      detailReturnFocus.current = event.currentTarget;
-                      setDetail(card.id);
-                    }}
-                  >
-                    {agentDirectoryDescription(card)}
-                  </button>
-                  <div className="agent-hub-card-tags">
-                    {agentDirectoryCategories(card).map((tag) => (
-                      <span key={tag}>{tag}</span>
-                    ))}
-                  </div>
-                  <div className="agent-hub-card-state">
-                    <span
-                      className={`agent-hub-state tone-${statusFor(card).tone}`}
-                      role={programStatus(card) ? "status" : undefined}
-                    >
-                      {canStart(card) ? (
-                        <CheckCircle size={13} />
-                      ) : (
-                        <span className="agent-hub-status-dot" />
+                    <div className="agent-directory-row-end">
+                      {showStatus && (
+                        <span
+                          className={`agent-hub-state tone-${status.tone}`}
+                          role={
+                            status.tone === "progress" ? "status" : undefined
+                          }
+                        >
+                          <span
+                            className="agent-hub-status-dot"
+                            aria-hidden="true"
+                          />
+                          {status.label}
+                        </span>
                       )}
-                      {statusFor(card).label}
-                    </span>
-                  </div>
-                  <div className="agent-hub-card-actions">
-                    <button
-                      className={`btn agent-hub-start ${canStart(card) && view !== "added" ? "btn-primary" : "btn-ghost"}`}
-                      disabled={!setup.ready}
-                      onClick={(event) =>
-                        programStatus(card)
-                          ? viewProgress(card, 0, event.currentTarget)
-                          : startOrPrepare(card, event.currentTarget)
-                      }
-                    >
-                      {programStatus(card)
-                        ? S.viewProgress
-                        : accountInProgress(card)
-                          ? configuring(card)
-                            ? C.resume
-                            : S.resumeLogin
-                          : canStart(card)
-                            ? S.start
-                            : added(card)
-                              ? S.continueSetup
-                              : S.prepare}
-                      <ArrowRight size={14} />
-                    </button>
-                    <button
-                      className={`btn agent-hub-detail-button ${view === "added" ? "btn-primary" : "btn-ghost"}`}
-                      aria-label={`${U.manage} · ${card.name}`}
-                      disabled={!setup.ready}
-                      onClick={(event) =>
-                        prepare(card.id, "manage", event.currentTarget)
-                      }
-                    >
-                      <SlidersHorizontal size={16} />
-                      {U.manage}
-                    </button>
-                  </div>
-                  {agents.errors[card.id] && (
-                    <p className="ac-error" role="alert">
-                      {agents.errors[card.id]}
-                    </p>
-                  )}
-                </article>
-              ))}
-            </div>
+                      <div className="agent-hub-card-actions">
+                        <button
+                          type="button"
+                          className={`btn agent-hub-start ${ready && view === "added" ? "btn-primary" : "btn-ghost"}`}
+                          aria-label={`${actionLabel} · ${card.name}`}
+                          disabled={!setup.ready}
+                          onClick={(event) =>
+                            openPrimary(card, event.currentTarget)
+                          }
+                        >
+                          {actionLabel}
+                        </button>
+                        {view === "added" && added(card) && (
+                          <button
+                            type="button"
+                            className="icon-btn agent-hub-detail-button"
+                            title={U.manage}
+                            aria-label={`${U.manage} · ${card.name}`}
+                            disabled={!setup.ready}
+                            onClick={(event) =>
+                              prepare(card.id, "manage", event.currentTarget)
+                            }
+                          >
+                            <SlidersHorizontal size={17} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {error &&
+                      error !== ERROR_STRINGS.workDirectoryUnavailable && (
+                        <p className="ac-error" role="alert">
+                          {error}
+                        </p>
+                      )}
+                  </li>
+                );
+              })}
+            </ul>
           )}
           {!agents.loading && visible.length === 0 && (
             <div className="agent-hub-empty">
@@ -818,9 +860,13 @@ export function AgentHub({
               <button
                 className="btn btn-ghost"
                 onClick={() => {
-                  setView("discover");
-                  setQuery("");
-                  setCategory("全部");
+                  if (view === "added" && !directoryCards.some(added))
+                    switchScope("discover");
+                  else {
+                    setQuery("");
+                    setCategory("全部");
+                    searchInput.current?.focus();
+                  }
                 }}
               >
                 {view === "added" && !directoryCards.some(added)
@@ -829,13 +875,11 @@ export function AgentHub({
               </button>
             </div>
           )}
-          <footer className="agent-hub-footer">
-            <span>{S.directoryFooter}</span>
-          </footer>
         </section>
       </div>
       {detailCard && (
         <AgentDetails
+          key={detailCard.id}
           card={{
             ...detailCard,
             description: agentDirectoryDescription(detailCard),
@@ -844,8 +888,14 @@ export function AgentHub({
           active={active}
           source={agentSourceLabel(detailCard)}
           onClose={() => setDetail(null)}
-          onPrepare={() =>
-            startOrPrepare(detailCard, detailReturnFocus.current)
+          onPrepare={() => openPrimary(detailCard, detailReturnFocus.current)}
+          disabled={!setup.ready}
+          actionLabel={actionFor(detailCard)}
+          onManage={
+            added(detailCard)
+              ? () =>
+                  prepare(detailCard.id, "manage", detailReturnFocus.current)
+              : undefined
           }
           canStart={canStart(detailCard)}
           status={statusFor(detailCard)}

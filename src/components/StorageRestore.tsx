@@ -138,10 +138,16 @@ export function StorageRestore({
       {preview && !receipt && (
         <>
           <h2>{S.title}</h2>
-          <p>{S.note}</p>
           <code>{preview.sourcePath}</code>
-          <p className="storage-recovery-note">{S.captured}</p>
-          <fieldset disabled={busy !== null || uncertain}>
+          <p className="storage-restore-boundary">{S.note}</p>
+          <details className="storage-restore-notes">
+            <summary>本次检查的副本</summary>
+            <p>{S.captured}</p>
+          </details>
+          <fieldset
+            aria-label="选择要恢复的内容"
+            disabled={busy !== null || uncertain}
+          >
             {entries.map((entry) => (
               <label key={entry.key} className="storage-restore-choice">
                 <input

@@ -159,8 +159,12 @@ export function SendingSettings({
           </>
         ) : (
           <>
-            <p>{P.detail}</p>
-            {result && <p role="status">{result}</p>}
+            <p className="settings-operation-scope">{P.detail}</p>
+            {result && (
+              <p role="status" className="settings-operation-result">
+                {result}
+              </p>
+            )}
             <div className="sending-location-list">
               {scopes.map((cwd) => (
                 <LocationRow

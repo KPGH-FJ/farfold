@@ -20,7 +20,9 @@ import { threads } from "./sessions";
 import type { PromptBlock, ThreadState } from "./session_types";
 import { ATTACHMENT_REVIEW as S } from "./attachment_review_strings";
 import {
-  forgetRestoredQueueAttachments,
+  queuedAttachmentNeedsReview,
+  pendingQueueAttachmentCount,
+  type ReviewedQueueUpdate,
   queuedAttachmentsNeedReview,
 } from "./recovered_attachments";
 import {
@@ -34,6 +36,7 @@ export interface AttachmentReviewEntry {
   label: string;
   group: string;
   locked?: string;
+  onlyQueuedContent?: boolean;
   /** Transient complete retained text/scope for explicit recovery inspection. */
   documentText?: ApprovedDocumentText;
   audio?: LocalAudio | null;
@@ -80,6 +83,20 @@ function safeAudio(value: unknown) {
   }
 }
 
+/** The compact composer only needs a count while typing, not copies of saved documents. */
+export function attachmentReviewCount(
+  draft: ComposerDraft,
+  thread: ThreadState | null,
+) {
+  return (
+    draft.attachments.reduce((sum, item) => sum + Number(!!item.recovered), 0) +
+    (thread?.queued.reduce(
+      (sum, blocks) => sum + pendingQueueAttachmentCount(blocks),
+      0,
+    ) ?? 0)
+  );
+}
+
 export function attachmentReviewEntries(
   draft: ComposerDraft,
   thread: ThreadState | null,
@@ -105,14 +122,21 @@ export function attachmentReviewEntries(
   );
   thread?.queued.forEach((blocks, index) => {
     if (!thread || !queuedAttachmentsNeedReview(blocks)) return;
+    const onlyContent =
+      blocks.filter((block) => block.type !== "text" || block.text.trim())
+        .length === 1;
     blocks.forEach((block, blockIndex) => {
-      if (block.type !== "text") {
+      if (
+        block.type !== "text" &&
+        queuedAttachmentNeedsReview(blocks, blockIndex)
+      ) {
         const documentText =
           block.type === "resource" ? resourceDocumentText(block) : undefined;
         entries.push({
           id: queueId(index, blockIndex),
           label: blockLabel(block),
           group: S.queue(index),
+          onlyQueuedContent: onlyContent,
           ...(block.type === "audio"
             ? { audio: safeAudio(block.localAudio) }
             : {}),
@@ -212,7 +236,7 @@ function requireSavedImage(
  * synchronously, after every check succeeds; never invoke send/continueQueue. */
 export async function confirmAttachmentReview(
   review: AttachmentReview,
-  kept: ReadonlySet<string>,
+  selected: ReadonlySet<string>,
   embed: boolean,
   isCurrent: () => boolean,
 ): Promise<boolean> {
@@ -220,7 +244,7 @@ export async function confirmAttachmentReview(
   assertCurrent(review);
   const editable = new Map(
     review.entries
-      .filter((item) => !item.locked)
+      .filter((item) => !item.locked && selected.has(item.id))
       .map((item) => [item.id, item]),
   );
   if (!editable.size) return false;
@@ -231,7 +255,6 @@ export async function confirmAttachmentReview(
       attachments.push(attachment);
       continue;
     }
-    if (!kept.has(entry.id)) continue;
     let checked: DraftAttachment;
     try {
       [checked] = await prepareDraftAttachments([attachment], embed, {
@@ -252,30 +275,31 @@ export async function confirmAttachmentReview(
     if (attachment.kind === "image") requireSavedImage(attachment, checked);
     attachments.push({ ...checked, recovered: false });
   }
-  attachments.reduce(
-    (total, item) =>
-      addAudioBytes(
-        total,
-        item.kind === "audio" ? (item.localAudio?.file.size ?? 0) : 0,
-      ),
-    0,
+  const checkedDraft = review.draft.attachments.some((_, i) =>
+    editable.has(draftId(i)),
   );
-  const replacements = new Map<number, PromptBlock[]>();
+  if (checkedDraft)
+    attachments.reduce(
+      (total, item) =>
+        addAudioBytes(
+          total,
+          item.kind === "audio" ? (item.localAudio?.file.size ?? 0) : 0,
+        ),
+      0,
+    );
+  const updates: ReviewedQueueUpdate[] = [];
   for (const [index, blocks] of review.queue.entries()) {
-    if (
-      !review.entries.some(
-        (entry) => !entry.locked && entry.id.startsWith(`queue:${index}:`),
-      )
-    )
-      continue;
+    if (!blocks.some((_, i) => editable.has(queueId(index, i)))) continue;
     const replacement: PromptBlock[] = [];
+    const pending: number[] = [];
     for (const [blockIndex, block] of blocks.entries()) {
       const entry = editable.get(queueId(index, blockIndex));
       if (!entry) {
-        replacement.push(structuredClone(block));
+        if (queuedAttachmentNeedsReview(blocks, blockIndex))
+          pending.push(blockIndex);
+        replacement.push(block);
         continue;
       }
-      if (!kept.has(entry.id)) continue;
       const checked = structuredClone(block);
       try {
         await validateQueuedAttachments([checked], { reparseDocuments: true });
@@ -303,29 +327,53 @@ export async function confirmAttachmentReview(
         ),
       0,
     );
-    replacements.set(index, replacement);
+    updates.push({ index, original: blocks, replacement, pending });
   }
   if (!isCurrent()) return false;
   assertCurrent(review);
   const state = review.thread;
-  if (state && replacements.size) {
-    // Pause once before any confirmations remove the review barrier.
-    threads.beginQueueEdit(state.key, replacements.keys().next().value!);
-    for (const [index, replacement] of [...replacements].reverse()) {
-      if (replacement.length)
-        threads.replaceQueued(state.key, review.queue[index], replacement);
-      else threads.dequeue(state.key, index);
-      forgetRestoredQueueAttachments(review.queue[index]);
-    }
-  }
-  if (
-    review.entries.some(
-      (entry) => !entry.locked && entry.id.startsWith("draft:"),
-    )
-  )
-    composerDrafts.update(review.draftKey, () => ({
-      ...review.draft,
-      attachments,
+  if (state && updates.length)
+    threads.applyReviewedQueueAttachments(state, updates);
+  if (checkedDraft)
+    composerDrafts.update(review.draftKey, (current) => {
+      if (current !== review.draft) throw new Error(S.changed);
+      return { ...current, attachments };
+    });
+  return true;
+}
+
+/** An explicit, single attachment action. Removing the sole content of a
+ * queued message belongs to its separate whole-message action in the composer. */
+export function removeReviewedAttachment(
+  review: AttachmentReview,
+  id: string,
+  isCurrent: () => boolean,
+): boolean {
+  if (!isCurrent()) return false;
+  assertCurrent(review);
+  const entry = review.entries.find((candidate) => candidate.id === id);
+  if (!entry || entry.locked || entry.onlyQueuedContent) return false;
+  const [kind, position, blockPosition] = id.split(":");
+  const index = Number(position);
+  if (kind === "draft") {
+    composerDrafts.update(review.draftKey, (draft) => ({
+      ...draft,
+      attachments: draft.attachments.filter((_, i) => i !== index),
     }));
+    return true;
+  }
+  if (!review.thread) return false;
+  const blocks = review.queue[index];
+  const replacement: PromptBlock[] = [];
+  const pending: number[] = [];
+  blocks.forEach((block, i) => {
+    if (i === Number(blockPosition)) return;
+    if (queuedAttachmentNeedsReview(blocks, i))
+      pending.push(replacement.length);
+    replacement.push(block);
+  });
+  threads.applyReviewedQueueAttachments(review.thread, [
+    { index, original: blocks, replacement, pending },
+  ]);
   return true;
 }

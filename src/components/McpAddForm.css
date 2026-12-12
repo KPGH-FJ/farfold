@@ -51,3 +51,10 @@
     flex-direction: column;
   }
 }
+.mcp-field-error {
+  color: var(--red);
+  font-size: 12px;
+}
+.mcp-add-form input[aria-invalid="true"] {
+  outline: 1px solid var(--red);
+}

@@ -1430,6 +1430,7 @@ export function AgentAuthSection({
               card?.installGuide
             }
             onReturn={registrationReturn}
+            showRegistration={existingAccount?.kind !== "not_required"}
             disabled={occupied || busy || workBlocked || !directory || !!source}
           />
           <details className="agent-account-more">
@@ -1441,9 +1442,7 @@ export function AgentAuthSection({
                 occupied || busy || workBlocked || !directory || !!source
               }
               onAcquire={acquireManual}
-              onInvalidate={() => {
-                invalidateAuthentication(agentId);
-              }}
+              onInvalidate={() => invalidateAuthentication(agentId)}
               onRun={() => start({ id: "manual", kind: "terminal" }, true)}
             />
           </details>

@@ -17,35 +17,42 @@ export function LoadedSearchSummary({
   query: string;
 }) {
   return (
-    <div className="loaded-search-summary" role="status">
-      <p>{S.boundary}</p>
-      {busy ? (
-        <p>{S.searching}</p>
-      ) : failed ? (
-        <p>{S.failed}</p>
-      ) : (
-        result && (
+    <div className="loaded-search-summary">
+      <div role="status">
+        {busy ? (
+          <p>{S.searching}</p>
+        ) : failed ? (
+          <p>{S.failed}</p>
+        ) : result ? (
           <>
-            <p>
-              {S.coverage(result.loaded)} · {S.unloaded(result.unloaded)} ·{" "}
-              {S.unavailable(result.unavailable)}
-            </p>
-            <p>
+            <p className="loaded-search-result">
               {!query.trim()
                 ? S.enter
                 : result.matches
                   ? S.matches(result.matches)
                   : S.empty}
             </p>
+            <p className="loaded-search-coverage">
+              {[
+                S.coverage(result.loaded),
+                result.unloaded > 0 && S.unloaded(result.unloaded),
+                result.unavailable > 0 && S.unavailable(result.unavailable),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
             {result.matches > result.hits.length && <p>{S.limited}</p>}
             {result.skippedFields > 0 && (
-              <p>
-                {S.skipped(result.skippedFields)} · {S.budget}
-              </p>
+              <p>{S.skipped(result.skippedFields)}</p>
             )}
           </>
-        )
-      )}
+        ) : null}
+      </div>
+      <details className="loaded-search-scope">
+        <summary>搜索范围说明</summary>
+        <p>{S.boundary}</p>
+        {!!result?.skippedFields && <p>{S.budget}</p>}
+      </details>
     </div>
   );
 }

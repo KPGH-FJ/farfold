@@ -793,7 +793,7 @@ it("exports real shared components with synthetic state and no external IO", asy
   for (const s of scenarios()) {
     cleanup();
     const markup = await settle(s);
-    expect(markup).toContain('class="agent-setup-dialog"');
+    expect(markup).toContain('class="agent-setup-dialog agent-setup-surface"');
     expect(markup.match(/role="tab"/g)).toHaveLength(3);
     if (s.id.startsWith("01-") || s.id.startsWith("02-"))
       expect(markup.match(/type="radio"/g)).toHaveLength(3);

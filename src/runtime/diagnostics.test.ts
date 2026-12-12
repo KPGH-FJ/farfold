@@ -48,6 +48,13 @@ describe("diagnostic review and export", () => {
     expect(ports.export).not.toHaveBeenCalled();
     await review.prepare();
     expect(ports.preview).toHaveBeenCalledWith("issue");
+    review.edit();
+    expect(review.getSnapshot()).toMatchObject({
+      phase: "edit",
+      note: "issue",
+      preview: null,
+    });
+    await review.prepare();
     await review.export();
     expect(ports.export).toHaveBeenCalledExactlyOnceWith("reviewed-1");
     expect(review.getSnapshot()).toMatchObject({
@@ -55,12 +62,21 @@ describe("diagnostic review and export", () => {
       note: "issue",
       path: "/Desktop/result.zip",
     });
-    review.showPreview();
     expect(review.getSnapshot().preview).toBe(preview);
     review.edit();
+    await review.prepare();
+    await review.export();
+    expect(review.getSnapshot()).toMatchObject({
+      phase: "done",
+      path: "/Desktop/result.zip",
+      preview,
+    });
+    review.beginNew();
     expect(review.getSnapshot()).toMatchObject({
       phase: "edit",
-      note: "issue",
+      note: "",
+      path: null,
+      preview: null,
     });
     await review.export();
     expect(ports.export).toHaveBeenCalledTimes(1);

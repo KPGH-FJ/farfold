@@ -38,6 +38,12 @@ function folderButton() {
   )!;
 }
 
+function modelSource() {
+  return nodes(composer().props.controls as ReactNode).find(
+    (node) => node.props.className === "workspace-model-source",
+  )?.props.children;
+}
+
 it("asks for a working folder at send time and keeps the draft when the choice is cancelled", async () => {
   vi.useFakeTimers();
   h.enabled = true;
@@ -429,14 +435,15 @@ it("identifies the selected API service even when two services use the same mode
   };
   composer();
   await Promise.resolve();
-  expect(composer().props.caption).toContain("Personal service");
+  expect(modelSource()).toBe("Personal service");
+  expect(composer().props.caption).toBeUndefined();
   await (modelPicker().props.onApply as (value: unknown) => Promise<void>)({
     service: { id: "two", model: "shared-model", revision: "r2" },
     modelValue: null,
   });
-  expect(composer().props.caption).not.toContain("Personal service");
+  expect(modelSource()).not.toBe("Personal service");
   await Promise.resolve();
-  expect(composer().props.caption).toContain("Work service");
+  expect(modelSource()).toBe("Work service");
   expect(composerDrafts.read("new").text).toBe("Keep my draft");
   expect(props.onStarted).not.toHaveBeenCalled();
 });
@@ -465,11 +472,11 @@ it("ignores a stale source-label response and refreshes the label after a rename
   await Promise.resolve();
   old([{ id: "one", label: "Wrong old service" }]);
   await Promise.resolve();
-  expect(composer().props.caption).toContain("Current service");
+  expect(modelSource()).toBe("Current service");
   h.credentials.mockResolvedValue([{ id: "two", label: "Renamed service" }]);
   h.credentialListeners.forEach((listener) => listener());
   await Promise.resolve();
-  expect(composer().props.caption).toContain("Renamed service");
+  expect(modelSource()).toBe("Renamed service");
   expect(newConversationChoice.service?.id).toBe("two");
 });
 

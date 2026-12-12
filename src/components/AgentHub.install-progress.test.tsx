@@ -105,7 +105,7 @@ function render() {
   throw new Error("Unexpected render loop");
 }
 function article(id = card.id) {
-  return render().find((node) => node.type === "article" && node.key === id)!;
+  return render().find((node) => node.type === "li" && node.key === id)!;
 }
 function primary(id = card.id) {
   return nodes(article(id)).find(
@@ -125,8 +125,8 @@ function clickCard(button: Element) {
 }
 function status(id = card.id) {
   return text(
-    nodes(article(id)).find(
-      (node) => node.props.className === "agent-hub-card-state",
+    nodes(article(id)).find((node) =>
+      String(node.props.className).includes("agent-hub-state tone-"),
     )?.props.children as ReactNode,
   );
 }
@@ -179,17 +179,17 @@ it("opens the requested directory view once and restores a prior directory befor
     text(
       render().find((node) => node.type === "h1")?.props.children as ReactNode,
     );
-  expect(heading()).toBe("管理已添加的 Agent");
-  expect(render().filter((node) => node.type === "article")).toHaveLength(1);
+  expect(heading()).toBe("我的 Agent");
+  expect(render().filter((node) => node.type === "li")).toHaveLength(1);
   const discover = render().find(
     (node) => node.type === "button" && node.key === "discover",
   )!;
   (discover.props.onClick as () => void)();
-  expect(heading()).toBe("找到适合这项工作的 Agent");
-  expect(render().filter((node) => node.type === "article")).toHaveLength(2);
+  expect(heading()).toBe("探索 Agent");
+  expect(render().filter((node) => node.type === "li")).toHaveLength(2);
 
   props.requestRevision = 1;
-  expect(heading()).toBe("管理已添加的 Agent");
+  expect(heading()).toBe("我的 Agent");
   props.restoredState = {
     selected: null,
     detail: null,
@@ -200,19 +200,65 @@ it("opens the requested directory view once and restores a prior directory befor
     availability: "unavailable",
   };
   props.requestRevision = 2;
-  expect(heading()).toBe("找到适合这项工作的 Agent");
+  expect(heading()).toBe("探索 Agent");
   expect(
     render()
-      .filter((node) => node.type === "article")
+      .filter((node) => node.type === "li")
       .map((node) => node.key),
   ).toEqual(["other-agent"]);
   expect(agents.connect).not.toHaveBeenCalled();
   expect(props.onStart).not.toHaveBeenCalled();
 });
 
-it("opens details from the card description and keeps rediscovery in the toolbar", () => {
-  const description = nodes(article()).find(
-    (node) => node.props.className === "agent-hub-card-description",
+it("retains the search and category of each directory scope and clears a miss where it happened", () => {
+  agents.cards[0].status = "installed";
+  agents.cards[0].presentation = {
+    publisher: "Example",
+    description: "",
+    categories: ["编程"],
+    sourceUrl: "https://example.test",
+  };
+  const scope = (key: string) =>
+    (
+      render().find((node) => node.key === key && node.type === "button")!.props
+        .onClick as () => void
+    )();
+  const search = () =>
+    render().find(
+      (node) => node.type === "input" && node.props["aria-label"] === S.search,
+    )!;
+  const enter = (value: string) =>
+    (search().props.onChange as (event: unknown) => void)({
+      target: { value },
+    });
+  enter("Other");
+  scope("研究");
+  scope("added");
+  expect(search().props.value).toBe("");
+  enter("no such Agent");
+  const reset = render().find(
+    (node) => node.type === "button" && node.props.children === S.resetSearch,
+  )!;
+  (reset.props.onClick as () => void)();
+  expect(
+    render().find((node) => node.key === "added")?.props["aria-pressed"],
+  ).toBe(true);
+  expect(search().props.value).toBe("");
+  scope("编程");
+  scope("discover");
+  expect(search().props.value).toBe("Other");
+  expect(
+    render().find((node) => node.key === "研究")?.props["aria-pressed"],
+  ).toBe(true);
+  scope("added");
+  expect(
+    render().find((node) => node.key === "编程")?.props["aria-pressed"],
+  ).toBe(true);
+  expect(agents.connect).not.toHaveBeenCalled();
+});
+it("opens the named Agent detail row and rescans from directory actions", () => {
+  const description = nodes(article()).find((node) =>
+    String(node.props.className).includes("agent-directory-open"),
   )!;
   const opener = { focus: vi.fn() } as unknown as HTMLButtonElement;
   (description.props.onClick as (event: unknown) => void)({
@@ -229,7 +275,7 @@ it("opens details from the card description and keeps rediscovery in the toolbar
   ).toBe(card.id);
   expect(render().some((node) => node.type === AgentSetup)).toBe(false);
   const toolbar = render().find(
-    (node) => node.props.className === "agent-hub-toolbar",
+    (node) => node.props.className === "agent-directory-tools",
   )!;
   const scan = nodes(toolbar).find((node) =>
     String(node.props.className).includes("agent-hub-rescan"),
@@ -280,6 +326,10 @@ it.each(["install", "connect"] as const)(
     };
     (setup.props.onProgress as (value: unknown) => void)(useProgress);
     (setup.props.onClose as () => void)();
+    const addedScope = render().find(
+      (node) => node.type === "button" && node.key === "added",
+    )!;
+    (addedScope.props.onClick as () => void)();
     const manage = nodes(article()).find(
       (node) => node.props["aria-label"] === `${U.manage} · ${card.name}`,
     )!;
@@ -386,11 +436,9 @@ it("shows the later connecting stage without mistaking connection for completed 
   expect(status()).not.toContain(STRINGS.install.stages.install);
   agents.busy[card.id] = null;
   agents.cards[0].status = "connected";
-  expect(status()).toContain(S.setupIncomplete);
+  expect(status()).toBe("");
   expect(status()).not.toContain(STRINGS.agents.connecting);
-  expect(text(primary().props.children as ReactNode)).toContain(
-    S.continueSetup,
-  );
+  expect(text(primary().props.children as ReactNode)).toContain("继续接入");
 });
 
 it("keeps a failed Agent's message visible after leaving, without leaking it or progress to another Agent", () => {
@@ -400,12 +448,14 @@ it("keeps a failed Agent's message visible after leaving, without leaking it or 
   expect(text(article().props.children as ReactNode)).toContain(
     STRINGS.install.failed,
   );
-  expect(status()).toContain(S.installedLocally);
-  expect(text(primary().props.children as ReactNode)).toContain(S.prepare);
+  expect(status()).toBe("");
+  expect(text(primary().props.children as ReactNode)).toContain("接入本机程序");
   expect(
     text(article("other-agent").props.children as ReactNode),
   ).not.toContain(STRINGS.install.failed);
-  expect(status("other-agent")).toContain(S.installedLocally);
+  expect(text(primary("other-agent").props.children as ReactNode)).toContain(
+    "接入本机程序",
+  );
   agents.busy[card.id] = "install";
   agents.installProgress[card.id].stage = "download";
   expect(status("other-agent")).not.toContain(STRINGS.install.stages.download);

@@ -1,5 +1,9 @@
 export const THREAD_VIEW_STRINGS = {
   latest: "回到最新",
+  recheckOriginalDirectory: "重试原文件夹",
+  checkingOriginalDirectory: "正在重试…",
+  startInAnotherDirectory: "另选文件夹开新对话",
+  chooseDifferentDirectory: "请选择另一个文件夹。",
   copyMessage: "复制消息",
   copied: "已复制",
   copyFailed: "复制失败，请重试",

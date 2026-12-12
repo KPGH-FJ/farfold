@@ -8,6 +8,7 @@ export function AgentSetupNavigation({
   accountActive = false,
   modelsAvailable = true,
   modelOnly = false,
+  management = false,
   onStep,
 }: {
   step: number;
@@ -15,10 +16,16 @@ export function AgentSetupNavigation({
   accountActive?: boolean;
   modelsAvailable?: boolean;
   modelOnly?: boolean;
+  management?: boolean;
   onStep: (step: number) => void;
 }) {
   return (
-    <div className="agent-setup-tabs" role="tablist" aria-label={P.tabs}>
+    <div
+      className="agent-setup-tabs"
+      data-flow={management || modelOnly ? "sections" : "setup"}
+      role="tablist"
+      aria-label={P.tabs}
+    >
       {[
         { step: 0, label: M.program },
         { step: 1, label: M.account },

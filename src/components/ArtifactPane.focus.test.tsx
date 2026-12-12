@@ -46,7 +46,13 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
 import { ArtifactPane } from "./ArtifactPane";
 import { invoke } from "@tauri-apps/api/core";
 import { threads } from "../runtime/sessions";
-import { freshThreadState } from "../runtime/session_projection";
+import { applyUpdate, freshThreadState } from "../runtime/session_projection";
+import {
+  composerDrafts,
+  type FileFeedbackDestination,
+} from "../runtime/drafts";
+import { FileArtifactView } from "./FileArtifactView";
+import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 
 type Element = ReactElement<Record<string, unknown>>;
 function elements(node: ReactNode): Element[] {
@@ -100,9 +106,12 @@ function render(
   active = true,
   returnFocusRef?: { current: HTMLElement | null },
   open = true,
+  feedbackDestination?: FileFeedbackDestination,
 ) {
   hooks.cursor = 0;
-  const tree = elements(ArtifactPane({ thread, active, returnFocusRef, open }));
+  const tree = elements(
+    ArtifactPane({ thread, active, returnFocusRef, open, feedbackDestination }),
+  );
   for (const node of tree) {
     const ref = node.props.ref as { current: Host | null } | undefined;
     if (ref && node.type === "aside") ref.current = pane;
@@ -333,3 +342,95 @@ it("does not dismiss content while Escape belongs to Chinese composition or a na
   keydown?.({ key: "Escape", target: close });
   expect(threads.closeArtifactPane).not.toHaveBeenCalled();
 });
+
+it.each(["wide", "narrow", "expanded"] as const)(
+  "returns a reported opinion to the original input under %s layout",
+  (layoutKind) => {
+    narrow = layoutKind === "narrow";
+    const oldItems = [...thread.items];
+    const draftKey = `session:${thread.key}`;
+    composerDrafts.update(draftKey, (current) => ({
+      ...current,
+      text: "reviewed opinion",
+    }));
+    let current = true;
+    const destination = {
+      threadKey: thread.key,
+      draftKey,
+      isCurrent: () => current,
+    };
+    applyUpdate(thread, {
+      sessionUpdate: "tool_call",
+      toolCallId: "focus-trace",
+      title: "edit",
+      kind: "edit",
+      status: "completed",
+      content: [
+        { type: "diff", path: "report", oldText: "old", newText: "new" },
+      ],
+    });
+    const input = new Host();
+    input.parent = main;
+    Object.assign(input, {
+      ownerDocument: doc,
+      getBoundingClientRect: () => ({
+        left: 80,
+        right: 190,
+        top: 70,
+        bottom: 100,
+      }),
+    });
+    Object.assign(pane, {
+      getBoundingClientRect: () => ({
+        left: 120,
+        right: 300,
+        top: 0,
+        bottom: 100,
+      }),
+    });
+    vi.spyOn(main, "querySelector").mockReturnValue(input);
+    let frame: undefined | (() => void);
+    Object.assign(doc, {
+      defaultView: {
+        getComputedStyle: () => ({
+          position: narrow ? "absolute" : "relative",
+        }),
+        requestAnimationFrame: (callback: () => void) => {
+          frame = callback;
+          return 1;
+        },
+      },
+    });
+    try {
+      let tree = render(true, undefined, true, destination);
+      if (layoutKind === "expanded") {
+        const action = tree.find(
+          (node) => node.props["aria-label"] === W.expandContent,
+        )!;
+        (action.props.onClick as () => void)();
+        tree = render(true, undefined, true, destination);
+      }
+      const file = tree.find((node) => node.type === FileArtifactView)!;
+      const back = file.props.onReviewDraft as () => void;
+      current = false;
+      back();
+      expect(input.focus).not.toHaveBeenCalled();
+      expect(threads.closeArtifactPane).not.toHaveBeenCalled();
+      current = true;
+      back();
+      expect(threads.closeArtifactPane).toHaveBeenCalledTimes(
+        layoutKind === "wide" ? 0 : 1,
+      );
+      if (layoutKind !== "wide") {
+        expect(input.focus).not.toHaveBeenCalled();
+        main.inert = false;
+        frame?.();
+      }
+      expect(input.focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(composerDrafts.read(draftKey).text).toBe("reviewed opinion");
+    } finally {
+      thread.items.splice(0, thread.items.length, ...oldItems);
+      composerDrafts.update(draftKey, (current) => ({ ...current, text: "" }));
+    }
+  },
+);

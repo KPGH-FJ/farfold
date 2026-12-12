@@ -62,7 +62,7 @@ it("labels the app-owned default location as an ordinary conversation and retain
   expect(
     nodes.some(
       (node) =>
-        node.type === "span" &&
+        node.type === "h2" &&
         node.props.title === WORKSPACE_STRINGS.normalConversation,
     ),
   ).toBe(true);
@@ -73,7 +73,7 @@ it("labels the app-owned default location as an ordinary conversation and retain
   nodes = render();
   expect(
     nodes.some(
-      (node) => node.type === "span" && node.props.title === "/my-project",
+      (node) => node.type === "h2" && node.props.title === "/my-project",
     ),
   ).toBe(true);
 });

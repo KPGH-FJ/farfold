@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useId: () => "preparation-test",
   useRef: (current: unknown) =>
     (h.slots[h.cursor++] ??= { value: { current } }).value,
   useState: (initial: unknown) => {
@@ -129,6 +130,110 @@ beforeEach(() => {
   };
 });
 afterEach(() => h.slots.forEach((s) => s.cleanup?.()));
+function prepOptions() {
+  return nodes(render()).find(
+    (node) =>
+      node.type === "details" &&
+      node.props.className === "worktree-preparation-options",
+  )!;
+}
+function toggleOptions(open: boolean) {
+  (prepOptions().props.onToggle as (e: unknown) => void)({
+    currentTarget: { open },
+  });
+}
+function optionsSummary() {
+  const summary = nodes(prepOptions().props.children as ReactNode).find(
+    (node) => node.type === "summary",
+  )!;
+  return nodes(summary.props.children as ReactNode).find(
+    (node) => node.type === "small",
+  )?.props.children;
+}
+it("keeps optional details out of the initial task and preserves corrections when closed", () => {
+  expect(prepOptions().props.open).toBe(false);
+  expect(optionsSummary()).toBeUndefined();
+  toggleOptions(true);
+  change(S.relativePath, "../here");
+  const service = nodes(render()).find(
+    (node) => node.type === "input" && node.props.type === "checkbox",
+  )!;
+  (service.props.onChange as (e: unknown) => void)({
+    target: { checked: true },
+  });
+  change(S.port, "65536");
+  toggleOptions(false);
+  expect(optionsSummary()).toBe(S.needsCorrection("子目录、端口"));
+  toggleOptions(true);
+  expect(field(S.relativePath).props.value).toBe("../here");
+  change(S.relativePath, "app");
+  change(S.port, "3000");
+  toggleOptions(false);
+  expect(optionsSummary()).toBe("app · 端口 3000");
+  expect(h.inspect).not.toHaveBeenCalled();
+});
+it.each(["added-saved", "added-unsaved"] as const)(
+  "focuses the correct receipt action for %s and moves to Close after retry",
+  async (result) => {
+    props.target = { ...props.target, appendOnce: vi.fn(async () => result) };
+    change(S.task, "准备项目", "textarea");
+    click(S.manual);
+    await settle();
+    click(S.add);
+    await settle();
+    const focus = vi.fn();
+    const close = button(S.close);
+    const action = result === "added-unsaved" ? button(S.retrySave) : close;
+    (action.props.ref as (button: unknown) => void)({ focus });
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    if (result === "added-unsaved") {
+      expect(close.props.ref).toBeUndefined();
+      click(S.retrySave);
+      await settle();
+      (button(S.close).props.ref as (button: unknown) => void)({ focus });
+      expect(focus).toHaveBeenCalledTimes(2);
+      expect(button(S.retrySave)).toBeUndefined();
+    }
+    expect(props.target.appendOnce).toHaveBeenCalledOnce();
+  },
+);
+it("identifies each invalid field and enables preview again only after both corrections", () => {
+  change(S.task, "本地检查", "textarea");
+  const service = nodes(render()).find(
+    (node) => node.type === "input" && node.props.type === "checkbox",
+  )!;
+  (service.props.onChange as (e: unknown) => void)({
+    target: { checked: true },
+  });
+  change(S.relativePath, "../outside");
+  change(S.port, "65536");
+  function description(label: string) {
+    const input = field(label);
+    return nodes(render()).find(
+      (node) =>
+        node.props.id && node.props.id === input.props["aria-describedby"],
+    )?.props.children;
+  }
+  expect(field(S.relativePath).props["aria-invalid"]).toBe(true);
+  expect(field(S.port).props["aria-invalid"]).toBe(true);
+  expect(description(S.relativePath)).toBe(S.subdirectoryIssues.reserved);
+  expect(description(S.port)).toBe(S.portInvalid);
+  expect(button(S.inspect).props.disabled).toBe(true);
+  expect(button(S.manual).props.disabled).toBe(true);
+  change(S.relativePath, "/absolute");
+  expect(description(S.relativePath)).toBe(S.subdirectoryIssues.absolute);
+  change(S.relativePath, "src/app");
+  expect(field(S.relativePath).props["aria-invalid"]).toBeUndefined();
+  expect(description(S.relativePath)).toBeUndefined();
+  expect(button(S.manual).props.disabled).toBe(true);
+  change(S.port, "65535");
+  expect(description(S.port)).toBe(S.portNote);
+  expect(field(S.port).props["aria-invalid"]).toBeUndefined();
+  expect(button(S.inspect).props.disabled).toBe(false);
+  expect(button(S.manual).props.disabled).toBe(false);
+  expect(h.inspect).not.toHaveBeenCalled();
+  expect(props.target.appendOnce).not.toHaveBeenCalled();
+});
 it("mount reads nothing; checking and reviewing cannot append until a separate explicit action", async () => {
   render();
   expect(h.load).not.toHaveBeenCalled();
@@ -177,14 +282,14 @@ it("a pending check has a working close control and its late result cannot appen
   change(S.task, "测试", "textarea");
   click(S.inspect);
   await settle();
-  expect(button(S.close).props.disabled).not.toBe(true);
-  click(S.close);
+  expect(render().props.busy).not.toBe(true);
+  render().props.onClose();
   resolve(parsePreparationInspection(preparationWire(), location, ""));
   await settle();
   expect(props.target.retire).toHaveBeenCalledOnce();
   expect(props.onClose).toHaveBeenCalledOnce();
   expect(props.target.appendOnce).not.toHaveBeenCalled();
-  expect(button(S.add).props.disabled).toBe(true);
+  expect(button(S.add)).toBeUndefined();
 });
 it("failed or expired validation preserves the draft and permits a new explicit inspection", async () => {
   change(S.task, "测试", "textarea");
@@ -204,6 +309,8 @@ it("failed or expired validation preserves the draft and permits a new explicit 
   expect(nodes(render()).some((n) => n.props.children === "private")).toBe(
     false,
   );
+  expect(button(S.inspect)).toBeUndefined();
+  click(S.backToEdit);
   expect(button(S.inspect).props.disabled).toBe(false);
   expect(h.inspect).toHaveBeenCalledOnce();
 });
@@ -212,8 +319,9 @@ it("edits invalidate the displayed request, and no form default Enter can skip r
   click(S.manual);
   await settle();
   expect(button(S.add).props.disabled).toBe(false);
+  click(S.backToEdit);
   change(S.task, "新的任务", "textarea");
-  expect(button(S.add).props.disabled).toBe(true);
+  expect(button(S.add)).toBeUndefined();
   expect(nodes(render()).filter((n) => n.type === "form")).toHaveLength(0);
   expect(
     nodes(render())

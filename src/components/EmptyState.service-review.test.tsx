@@ -116,6 +116,11 @@ function render(): Element[] {
 function composer(): Element {
   return render().find((node) => node.type === Composer)!;
 }
+function modelSource() {
+  return nodes(composer().props.controls as ReactNode).find(
+    (node) => node.props.className === "workspace-model-source",
+  )?.props.children;
+}
 function requestPreparation() {
   const trigger = nodes(composer().props.controls as ReactNode).find(
     (node) => node.props["aria-label"] === "模型与来源",
@@ -177,7 +182,7 @@ it("pauses a restored draft on first display when its selected service was remov
   await vi.advanceTimersByTimeAsync(0);
 
   const view = composer();
-  expect(view.props.caption).toBe("配置不可用");
+  expect(modelSource()).toBe("配置不可用");
   expect(view.props.disabled).toBe(true);
   expect(view.props.note).toBe("原来源或模型尚未确认，请重新选择后发送。");
   expect(view.props.editableWhenDisabled).toBe(true);
@@ -218,7 +223,7 @@ it("keeps the current same-model service available after an older selection's lo
 
   resolveOriginal([]);
   await vi.advanceTimersByTimeAsync(0);
-  expect(composer().props.caption).toBe(otherService.label);
+  expect(modelSource()).toBe(otherService.label);
   expect(composer().props.disabled).toBe(false);
   expect(newConversationChoice.reviewRequired).toBe(false);
   expect(h.send).not.toHaveBeenCalled();
@@ -243,7 +248,7 @@ it("pauses an open draft on a credential change and ignores an older in-flight r
   resolveEarlier([credential]);
   await vi.advanceTimersByTimeAsync(0);
 
-  expect(composer().props.caption).toBe("配置不可用");
+  expect(modelSource()).toBe("配置不可用");
   expect(composer().props.disabled).toBe(true);
   expect(newConversationChoice.reviewRequired).toBe(false);
   expect(h.open).not.toHaveBeenCalled();

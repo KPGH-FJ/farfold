@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { draftPersistence } from "../runtime/drafts";
 import { DraftLocationOwner } from "../runtime/draft_location_owner";
+import type { useWorkPolicy } from "../runtime/work_policy";
 import type { WorkLocationIntent } from "./WorktreeDialog";
 
 /** A transient choice belongs to one unchanged new-conversation draft. */
@@ -36,4 +37,27 @@ export function useDraftWorkLocation(options: {
     };
   };
   return { owner, begin };
+}
+
+/** Keep the failed folder's recovery controls in place while its policy is reread. */
+export function useDraftFolderRecheck(
+  folder: string | null,
+  work: Pick<ReturnType<typeof useWorkPolicy>, "ready" | "error" | "retry">,
+) {
+  const [checkingFolder, setCheckingFolder] = useState<string | null>(null);
+  const rechecking =
+    checkingFolder !== null &&
+    checkingFolder === folder &&
+    !work.ready &&
+    !work.error;
+  useEffect(() => {
+    if (checkingFolder && !rechecking) setCheckingFolder(null);
+  }, [checkingFolder, rechecking]);
+  return {
+    rechecking,
+    recheck: () => {
+      setCheckingFolder(folder);
+      work.retry();
+    },
+  };
 }

@@ -130,18 +130,7 @@ export function FilePreviewPicker({
 
   return (
     <section aria-label={S.label}>
-      <div
-        className="file-preview-picker-actions"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: 12,
-          minWidth: 0,
-          padding: "4px 14px 9px",
-          borderBottom: "1px solid var(--line)",
-        }}
-      >
+      <div className="file-preview-picker-actions">
         <button
           type="button"
           className="btn btn-ghost"

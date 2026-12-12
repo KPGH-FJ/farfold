@@ -21,6 +21,8 @@ import {
 } from "../runtime/sessions";
 import { ArtifactPane } from "./ArtifactPane";
 import { FileArtifactView } from "./FileArtifactView";
+import { ArtifactReviewNavigation } from "./ArtifactReviewNavigation";
+import type { ReportReview } from "../runtime/artifact_review";
 import { ThreadView } from "./ThreadView";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { STRINGS } from "../runtime/strings";
@@ -540,7 +542,7 @@ it.each(["file", "output"])(
     );
     roundClick(s, current)();
     const markup = html(s);
-    const heading = markup.indexOf('class="a-head"');
+    const heading = markup.indexOf('class="a-head reading-');
     const scope = markup.indexOf('class="artifact-round-scope"');
     const controls = markup.indexOf('class="artifact-view-toolbar"');
     expect(heading).toBeGreaterThanOrEqual(0);
@@ -825,4 +827,51 @@ it("invalidates old range references after a real open replaces the projection, 
   expect(html(restored)).toContain("RESTORED-CONTENT");
   expect(restored.running).toBe(false);
   expect(invoke).not.toHaveBeenCalledWith("session_prompt", expect.anything());
+});
+
+it("reaches the next reported file through the original round and review navigation buttons", async () => {
+  const thread = state(),
+    before = Array.from({ length: 16 }, (_, i) => "old " + i).join("\n");
+  for (const path of ["one.ts", "two.md", "three.css"])
+    applyUpdate(thread, {
+      sessionUpdate: "tool_call",
+      toolCallId: "review-" + path,
+      title: path,
+      kind: "edit",
+      status: "completed",
+      content: [
+        {
+          type: "diff",
+          path,
+          oldText: before,
+          newText: before
+            .replace("old 1\n", "new first\n")
+            .replace("old 10\n", "new tenth\n"),
+        },
+      ],
+    });
+  applyTurnEnd(thread, { stopReason: "end_turn" });
+  const round = thread.items.at(-1) as Settled;
+  roundClick(thread, round)();
+  function navigation() {
+    const node = pane(thread).find((el) => el.type === FileArtifactView)!;
+    const nav = capture(() =>
+      FileArtifactView(node.props as Parameters<typeof FileArtifactView>[0]),
+    ).find((el) => el.type === ArtifactReviewNavigation)!;
+    return nav.props.review as ReportReview;
+  }
+  const first = navigation();
+  await first.step(1);
+  const nav = navigation();
+  expect(nav.at).toBe(1);
+  await nav.step(1);
+  expect(thread.artifactPaneTarget).toEqual({
+    roundId: round.id,
+    selected: "file:two.md",
+  });
+  const dest = navigation();
+  expect(dest.at).toBe(0);
+  await dest.step(-1);
+  expect(thread.artifactPaneTarget?.selected).toBe("file:one.ts");
+  expect(navigation().at).toBe(1);
 });

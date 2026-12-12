@@ -35,7 +35,7 @@ export const NOTIFICATION_STRINGS = {
   saving: "正在保存…",
   enabled: "已开启",
   disabled: "已关闭",
-  retry: "重新检查",
+  retry: "重新检查系统通知",
 } as const;
 
 function preferenceSaveError(error: unknown): string {

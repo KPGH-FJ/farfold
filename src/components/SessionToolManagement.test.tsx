@@ -14,6 +14,7 @@ const hooks = vi.hoisted(() => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useId: () => "http-fields-test",
   useMemo: (compute: () => unknown) => compute(),
   useRef: (value: unknown) =>
     (hooks.values[hooks.cursor++] ??= { current: value }),
@@ -82,7 +83,9 @@ function button(label: string) {
   )!;
 }
 const click = (label: string) => {
-  (button(label).props.onClick as () => void)();
+  (button(label).props.onClick as (event: unknown) => void)({
+    currentTarget: {},
+  });
 };
 function edit(label: string, value: string) {
   const input = walk(render()).find(
@@ -174,6 +177,17 @@ it("unmounting an admitted change does not cancel it and reopening exposes the s
   hooks.values = [];
   hooks.cleanups = [];
   expect(h.owner.configuring).toBe(true);
+  const management = render();
+  expect(management.type).toBe("details");
+  expect(management.props.open).toBeUndefined();
+  const summary = walk(management).find((node) => node.type === "summary");
+  expect(
+    walk(summary).some((node) =>
+      Children.toArray(node.props.children as ReactNode).includes(
+        S.unconfirmed,
+      ),
+    ),
+  ).toBe(true);
   click(S.check);
   await flush();
   expect(h.port.status).toHaveBeenCalledExactlyOnceWith(h.request());
@@ -238,4 +252,40 @@ it("shows a read failure reason and status-only guidance when its dispatch is st
   await flush();
   expect(h.port.status).toHaveBeenCalledExactlyOnceWith(h.request());
   expect(h.port.start).toHaveBeenCalledOnce();
+});
+it("returns from withdrawal review to the same managed row without dispatching a change", async () => {
+  click(S.list);
+  await flush();
+  h.start.resolve(inspected(h.request(), [managedItem]));
+  await flush();
+  const origin = { isConnected: true, disabled: false, focus: vi.fn() };
+  (
+    button(`${S.withdraw} ${managedItem.name}`).props.onClick as (
+      event: unknown,
+    ) => void
+  )({ currentTarget: origin });
+  expect(button(S.confirmRemove)).toBeDefined();
+  click(S.cancelReview);
+  render();
+  expect(origin.focus).toHaveBeenCalledOnce();
+  expect(h.port.start).toHaveBeenCalledTimes(1);
+});
+
+it("associates the current conversation's name and URL errors with their own fields", () => {
+  click(S.add);
+  edit(S.name, "bad/name");
+  const input = (label: string) =>
+    walk(render()).find(
+      (node) => node.type === "input" && node.props["aria-label"] === label,
+    )!;
+  expect(input(S.name).props["aria-invalid"]).toBe(true);
+  expect(input(S.name).props["aria-describedby"]).toBe("http-fields-test-name");
+  expect(input(S.address).props["aria-invalid"]).toBeUndefined();
+  edit(S.name, "review");
+  edit(S.address, "broken");
+  expect(input(S.name).props["aria-invalid"]).toBeUndefined();
+  expect(input(S.address).props["aria-describedby"]).toBe(
+    "http-fields-test-url",
+  );
+  expect(h.port.start).not.toHaveBeenCalled();
 });

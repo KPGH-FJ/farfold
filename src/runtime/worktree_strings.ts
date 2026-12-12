@@ -71,6 +71,8 @@ export const WORKTREE_STRINGS = {
   reopen: "查看工作树操作",
   archive: "归档并保留文件",
   restore: "恢复原位置",
+  confirmArchive: "确认归档",
+  confirmRestore: "确认恢复原位置",
   archived: "已归档的工作树",
   checkArchive: "核对位置",
   archiveUnconfirmed: "位置尚未确认，请先核对。核对不会移动文件。",
@@ -115,6 +117,8 @@ export const WORKTREE_STRINGS = {
   inspect: "选择仓库文件夹",
   create: "创建工作树",
   manage: "已有工作树",
+  manageView: "管理与恢复",
+  backToLocation: "返回选择位置",
   use: "使用此位置",
   forget: "从清单移除",
   forgetNote: "只移除此清单记录，不删除文件、分支或对话。",
@@ -159,8 +163,12 @@ export const WORKTREE_STRINGS = {
   materials: "可能留下的位置",
   materialsNote:
     "这些位置来自未确认的操作；不表示文件存在或工作树已完成。核查后才能另行加入清单和使用。",
+  repositoryReviewBlocked:
+    "选择仓库前，请核查上一项操作，或查看详情并确认保留记录。",
+  repositoryCheckBlocked: "选择仓库前，请先核查上一项操作。",
   unknownRetained: "相关位置的记录已保留。",
-  review: "查看未知结果说明",
+  operationDetails: "查看位置与原因",
+  review: "查看位置与后续操作",
   reviewNote:
     "结果仍未知。将保留可能留下的位置，不会删除材料或重试；确认已查看后可继续其他操作。这不代表本次操作成功或此前操作已停止。",
   confirmReview: "已查看说明，保留位置并继续",

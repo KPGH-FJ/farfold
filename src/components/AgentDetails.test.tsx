@@ -12,6 +12,7 @@ import { AgentDetails, declaredCapabilities } from "./AgentDetails";
 import type { AgentCardModel, AgentsState } from "../runtime/agents";
 import { AGENT_REDESIGN as U } from "../runtime/agent_redesign_strings";
 import { AGENT_DETAIL_STRINGS as D } from "../runtime/agent_detail_strings";
+import { ERROR_STRINGS } from "../runtime/error_strings";
 
 const base: AgentCardModel = {
   id: "a",
@@ -111,5 +112,29 @@ it("falls back to unknown wording when no declaration exists", () => {
   const markup = html(base);
   expect(markup).toContain(D.capabilityAuthUnknown);
   expect(markup).toContain(U.historyUnread);
-  expect(markup).toContain(D.capabilityContentNone);
+  expect(markup).toContain("连接后读取消息类型");
+  expect(markup).not.toContain(D.capabilityContentNone);
+});
+
+it("scopes a previous folder failure to its location without changing the ready action", () => {
+  const markup = renderToStaticMarkup(
+    <AgentDetails
+      card={{ ...base, status: "connected" }}
+      agents={{
+        ...agents,
+        errors: { a: ERROR_STRINGS.workDirectoryUnavailable },
+        failedWorkDirectories: { a: "/previous-work" },
+      }}
+      canStart
+      active
+      source="目录"
+      onClose={() => {}}
+      onPrepare={() => {}}
+    />,
+  );
+  expect(markup).toContain(D.previousDirectoryUnavailable);
+  expect(markup).toContain("/previous-work");
+  expect(markup).toContain(D.chooseDirectoryInConversation);
+  expect(markup).toContain("开始新对话");
+  expect(markup).not.toContain(ERROR_STRINGS.workDirectoryUnavailable);
 });

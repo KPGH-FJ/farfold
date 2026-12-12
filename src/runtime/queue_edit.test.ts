@@ -2,7 +2,8 @@ import { expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 import { composerDrafts, draftPersistence, hasUnsentWork } from "./drafts";
 import {
-  keepQueueEditAsDraft,
+  closeQueueEditor,
+  copyQueueEditToDraft,
   queueEditorKey,
   queueEditorTarget,
   startQueueEditor,
@@ -51,13 +52,61 @@ it("edits an independent copy with all attachment kinds and cannot replace a shi
     queueEditorTarget(edit, [[], [{ type: "text", text: "changed" }]]),
   ).toBeNull();
   expect(hasUnsentWork(key)).toBe(true);
-  keepQueueEditAsDraft(key);
+  const main = composerDrafts.read(`session:${key}`);
+  expect(copyQueueEditToDraft(key, edit)).toBe(false);
+  expect(composerDrafts.read(`session:${key}`)).toBe(main);
+  expect(copyQueueEditToDraft(key, edit, main)).toBe(true);
   expect(composerDrafts.read(`session:${key}`)).toMatchObject({
     text: "keep main input\n\nquestion",
   });
   expect(composerDrafts.read(`session:${key}`).attachments).toHaveLength(2);
   expect(composerDrafts.read(queueEditorKey(key)).queueEdit).toBeUndefined();
   expect(original[0]).toEqual({ type: "text", text: "question" });
+});
+
+it("closes an unchanged editor, keeps an actual edit, and releases a reverted editor without changing its queue", () => {
+  const key = "reverted-queue-edit";
+  const original: PromptBlock[] = [{ type: "text", text: "message" }];
+  const editorKey = queueEditorKey(key);
+  startQueueEditor(key, 0, original);
+  closeQueueEditor(key);
+  expect(composerDrafts.read(editorKey).queueEdit).toBeUndefined();
+  startQueueEditor(key, 0, original);
+  composerDrafts.update(editorKey, (draft) => ({ ...draft, text: "edited" }));
+  closeQueueEditor(key);
+  expect(composerDrafts.read(editorKey).text).toBe("edited");
+  expect(queueEditorTarget(composerDrafts.read(editorKey), [original])).toBe(
+    original,
+  );
+  composerDrafts.update(editorKey, (draft) => ({ ...draft, text: "message" }));
+  closeQueueEditor(key);
+  expect(composerDrafts.read(editorKey).queueEdit).toBeUndefined();
+  expect(original).toEqual([{ type: "text", text: "message" }]);
+});
+
+it("requires a fresh explicit confirmation if either draft changes and never updates the queue original", () => {
+  const key = "queue-copy-confirmation";
+  const editKey = queueEditorKey(key);
+  const mainKey = `session:${key}`;
+  const original: PromptBlock[] = [{ type: "text", text: "queued" }];
+  composerDrafts.update(mainKey, () => ({ text: "main", attachments: [] }));
+  startQueueEditor(key, 0, original);
+  const earlierMain = composerDrafts.read(mainKey);
+  const earlierEdit = composerDrafts.read(editKey);
+  composerDrafts.update(mainKey, (draft) => ({ ...draft, text: "new main" }));
+  composerDrafts.update(editKey, (draft) => ({
+    ...draft,
+    text: "edited queue",
+  }));
+  const main = composerDrafts.read(mainKey);
+  const edit = composerDrafts.read(editKey);
+  expect(copyQueueEditToDraft(key, edit, earlierMain)).toBe(false);
+  expect(copyQueueEditToDraft(key, earlierEdit, main)).toBe(false);
+  expect(copyQueueEditToDraft(key, edit, main)).toBe(true);
+  expect(copyQueueEditToDraft(key, edit, main)).toBe(false);
+  expect(composerDrafts.read(mainKey).text).toBe("new main\n\nedited queue");
+  expect(composerDrafts.read(editKey).queueEdit).toBeUndefined();
+  expect(original).toEqual([{ type: "text", text: "queued" }]);
 });
 
 it("follows the same item when a preceding admission shifts identical queued messages, and never guesses a cold identity", () => {

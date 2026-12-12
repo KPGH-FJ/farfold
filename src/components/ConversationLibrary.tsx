@@ -1,4 +1,5 @@
 import { LiveDraftApproval } from "./LiveDraftApproval";
+import { libraryLoadedResult } from "./library_loaded_result";
 import { liveDraftApprovals } from "../runtime/live_draft_approvals";
 import { SelectedAttachmentSearch } from "./SelectedAttachmentSearch";
 import type { SelectAttachmentSearch } from "../runtime/attachment_search_source";
@@ -49,11 +50,8 @@ import {
   threads,
   useThreadsSnapshot,
   type SidebarRow,
-  type ThreadState,
 } from "../runtime/sessions";
 import { STRINGS } from "../runtime/strings";
-import { settledRoundResults } from "../runtime/round_result";
-import { maintenanceLabel } from "../runtime/compaction_strings";
 import { hasReadableMessages } from "../runtime/message_attachments";
 import { LibraryIndexSaveNotices } from "./AcceptedSessionIndexNotice";
 import { WorkspaceDialog } from "./WorkspaceDialog";
@@ -93,48 +91,21 @@ const LIBRARY_TABS = [
   ["archived", LIBRARY.archived],
 ] as const;
 type LibraryTab = (typeof LIBRARY_TABS)[number][0];
-export type LibraryReturnFocus = { opener: HTMLButtonElement };
+type SearchScope = "metadata" | "body" | "history" | "attachments";
+export type LibraryReturnFocus = { opener?: HTMLElement };
 
-/** Derive only from loaded events; an index timestamp is never an ending. */
-function loadedResult(state: ThreadState | undefined) {
-  if (
-    !state ||
-    state.submitting ||
-    state.reconnecting ||
-    state.configuring ||
-    state.stopping
-  )
-    return null;
-  for (let i = state.items.length - 1; i >= 0; i -= 1) {
-    const item = state.items[i];
-    // A newer message must not inherit an older round's result.
-    if (item.kind === "user") return null;
-    if (item.kind !== "settled") continue;
-    if (item.status !== "done")
-      return {
-        label: STRINGS.thread[item.status],
-        title: item.error,
-        attention: item.status !== "stopped",
-      };
-    const result = settledRoundResults(state).get(item.id);
-    return {
-      label:
-        maintenanceLabel(result) ??
-        (result === "reply"
-          ? STRINGS.thread.done
-          : result === "none"
-            ? LIBRARY.noResult
-            : result === "pending"
-              ? LIBRARY.running
-              : STRINGS.thread.ended),
-      title: result === "none" ? STRINGS.thread.noResult : undefined,
-      attention:
-        result === "none" ||
-        result === "maintenance_failed" ||
-        result === "maintenance_unknown",
-    };
-  }
-  return null;
+export function captureLibraryReturn(opener?: HTMLElement | null) {
+  const active = globalThis.document?.activeElement;
+  return {
+    kind: "library" as const,
+    returnFocus: {
+      opener:
+        opener ??
+        (typeof HTMLElement !== "undefined" && active instanceof HTMLElement
+          ? active
+          : undefined),
+    },
+  };
 }
 
 export function ConversationLibrary({
@@ -160,7 +131,7 @@ export function ConversationLibrary({
   agents: AgentCardModel[];
   filter: LibraryFilter;
   onFilter: (filter: LibraryFilter) => void;
-  onOpen: (row: SidebarRow, opener?: HTMLButtonElement) => void;
+  onOpen: (row: SidebarRow, opener?: HTMLElement) => void;
   returnFocus?: LibraryReturnFocus;
   onImport: (opener: HTMLButtonElement) => void;
   onNew: () => void;
@@ -174,7 +145,24 @@ export function ConversationLibrary({
   const data = useCollections();
   const readState = useConversationReadState();
   const selection = normalizeLibraryFilter(filter);
-  const { state: tab, query } = selection;
+  const { state: tab } = selection;
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [searchScope, setSearchScope] = useState<SearchScope>("metadata");
+  const [searchedScopes, setSearchedScopes] = useState(new Set<SearchScope>());
+  const [searchTerms, setSearchTerms] = useState<
+    Partial<Record<SearchScope, string>>
+  >({});
+  const [searchAgents, setSearchAgents] = useState<
+    Partial<Record<SearchScope, string>>
+  >({});
+  const query =
+    searchScope === "metadata"
+      ? selection.query
+      : (searchTerms[searchScope] ?? "");
+  const filteredAgent =
+    searchScope === "metadata"
+      ? selection.agent
+      : (searchAgents[searchScope] ?? selection.agent);
   const selectedTab = useRef<HTMLButtonElement>(null);
   const restoredFocus = useRef<LibraryReturnFocus | null>(null);
   useEffect(() => {
@@ -183,16 +171,33 @@ export function ConversationLibrary({
     restoredFocus.current = returnFocus;
     const { opener } = returnFocus;
     // Reading an unread conversation can remove its row from this filter.
-    (opener.isConnected && !opener.disabled
-      ? opener
-      : selectedTab.current
-    )?.focus();
+    if (
+      opener?.isConnected &&
+      !opener.closest("[hidden], [inert], :disabled")
+    ) {
+      opener.focus();
+      if (opener.ownerDocument.activeElement === opener) return;
+    }
+    (searchInput.current ?? selectedTab.current)?.focus();
   }, [active, returnFocus]);
   const changeFilter = (patch: Partial<LibrarySelection>) =>
     onFilter({ kind: "selection", ...selection, ...patch });
   const setTab = (state: LibraryTab) => changeFilter({ state });
-  const clearFilters = () =>
-    changeFilter({ agent: "", group: "", query: "", state: "all" });
+  const setQuery = (text: string) =>
+    searchScope === "metadata"
+      ? changeFilter({ query: text })
+      : setSearchTerms((old) => ({ ...old, [searchScope]: text }));
+  const setAgent = (id: string) =>
+    searchScope === "metadata"
+      ? changeFilter({ agent: id })
+      : setSearchAgents((old) => ({ ...old, [searchScope]: id }));
+  const clearFilters = () => {
+    if (searchScope !== "metadata") {
+      setQuery("");
+      setAgent("");
+      changeFilter({ group: "", state: "all" });
+    } else changeFilter({ agent: "", group: "", query: "", state: "all" });
+  };
   const archived = tab === "archived";
   const allRows = useLibraryRows(archived);
   // Keep tab counts aligned with the same protected archive projection.
@@ -213,14 +218,14 @@ export function ConversationLibrary({
     );
     for (const row of index)
       if (!names.has(row.agentId)) names.set(row.agentId, row.agentId);
-    if (selection.agent && !names.has(selection.agent))
-      names.set(selection.agent, selection.agent);
+    if (filteredAgent && !names.has(filteredAgent))
+      names.set(filteredAgent, filteredAgent);
     return [...names].sort(
       ([leftId, leftName], [rightId, rightName]) =>
         leftName.localeCompare(rightName, "zh-CN") ||
         leftId.localeCompare(rightId),
     );
-  }, [agents, index, selection.agent]);
+  }, [agents, index, selection.agent, filteredAgent]);
   const archiveReasons = useArchiveBlockReasons(allRows.map((row) => row.key));
   const draftKeys = useSyncExternalStore(
     composerDrafts.subscribe,
@@ -237,11 +242,15 @@ export function ConversationLibrary({
   );
   const rowsWithDraft = new Set(draftKeys.split("\n"));
   const [organizing, setOrganizing] = useState(false);
-  const [searchScope, setSearchScope] = useState<
-    "metadata" | "body" | "history" | "attachments"
-  >("metadata");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [archiveReceipt, setArchiveReceipt] = useState<{
+    count: number;
+    key: string;
+    archived: boolean;
+  } | null>(null);
+  const receiptAction = useRef<HTMLButtonElement>(null);
+  const presentedReceipt = useRef<typeof archiveReceipt>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<SidebarRow | null>(null);
   const [title, setTitle] = useState("");
@@ -289,7 +298,10 @@ export function ConversationLibrary({
     )
       changeFilter({ group: "" });
   }, [data.ready, data.groups, filter, onFilter]);
-  const dimensions = selection;
+  const dimensions = {
+    ...selection,
+    agent: searchScope === "history" ? "" : filteredAgent,
+  };
   const rows = useMemo(
     () =>
       allRows.filter(
@@ -372,6 +384,11 @@ export function ConversationLibrary({
   }
   const visibleSelected = selectedLibraryRows(rows, selected);
   const searchKeys = rows.map((row) => row.key);
+  const constraintKey = JSON.stringify([
+    tab,
+    selection.group,
+    selection.favorites,
+  ]);
   const bodySearch = useLoadedSearch(
     searchKeys,
     snapshot.threads,
@@ -448,13 +465,14 @@ export function ConversationLibrary({
     [dimensions.favorites ? LIBRARY.favorites : "", agentName, groupName]
       .filter(Boolean)
       .join(" · ") || LIBRARY.all;
-  const filtered = Boolean(
-    dimensions.favorites ||
-    dimensions.agent ||
-    dimensions.group ||
-    query.trim() ||
+  const filterCount = [
+    dimensions.favorites,
+    dimensions.agent,
+    dimensions.group,
+    query.trim(),
     tab !== "all",
-  );
+  ].filter(Boolean).length;
+  const filtered = filterCount > 0;
   const perform = <T,>(work: () => Promise<T>, success?: (result: T) => void) =>
     operation.current.run(work, {
       pending: (value) => {
@@ -472,8 +490,11 @@ export function ConversationLibrary({
     operation.current.invalidate();
     setEditing(null);
   };
-  const archiveRows = (targets: SidebarRow[]) =>
-    perform(
+  const archiveRows = (targets: SidebarRow[]) => {
+    // A confirmed archive or restore removes the row that owns the popup.
+    setActions(null);
+    setArchiveReceipt(null);
+    return perform(
       async () => {
         const results = await Promise.allSettled(
           targets.map((r) => threads.setArchived(r.key, !archived)),
@@ -485,6 +506,15 @@ export function ConversationLibrary({
         );
       },
       (failed) => {
+        const moved = targets.filter(
+          (row) => !failed.some((failure) => failure.row === row),
+        );
+        if (moved.length)
+          setArchiveReceipt({
+            count: moved.length,
+            key: moved[0].key,
+            archived: !archived,
+          });
         setSelected(new Set(failed.map(({ row }) => row.key)));
         if (failed.length)
           setError(
@@ -494,9 +524,21 @@ export function ConversationLibrary({
               ),
             ].join(" "),
           );
-        else setActions(null);
       },
     );
+  };
+  useEffect(() => {
+    if (
+      active &&
+      archiveReceipt &&
+      presentedReceipt.current !== archiveReceipt &&
+      !actions &&
+      !busy
+    ) {
+      presentedReceipt.current = archiveReceipt;
+      receiptAction.current?.focus();
+    }
+  }, [active, actions, archiveReceipt, busy]);
   // W3-9：删除（单个/批量/清空归档共用确认）、导出、位置显示、相同设置再开。
   const deleteRows = (targets: SidebarRow[]) =>
     perform(
@@ -576,19 +618,11 @@ export function ConversationLibrary({
     );
   return (
     <main className="main library-page">
-      <header className="library-contextbar">
-        {header}
-        <span>{LIBRARY.conversations}</span>
-        <ResumeDraftButton onClick={onNew} />
-      </header>
       <div className="library-scroll">
-        <div className="library-heading">
-          <div>
+        <header className="library-heading">
+          <div className="library-title">
+            {header}
             <h1>{heading}</h1>
-            <p>
-              {LIBRARY.count(rows.length + visibleWaitingDrafts.length)}
-              {dimensions.group && ` · ${LIBRARY.groupScopeHint}`}
-            </p>
           </div>
           <div className="library-heading-actions">
             <button
@@ -598,12 +632,15 @@ export function ConversationLibrary({
             >
               {LIBRARY.import}
             </button>
-            <button type="button" className="btn btn-ghost" onClick={onNew}>
-              <PlusIcon size={15} />
-              {LIBRARY.newChat}
-            </button>
+            {header && (
+              <button type="button" className="btn btn-ghost" onClick={onNew}>
+                <PlusIcon size={15} />
+                {LIBRARY.newChat}
+              </button>
+            )}
+            <ResumeDraftButton onClick={onNew} />
           </div>
-        </div>
+        </header>
         {active &&
           tab === "all" &&
           !selection.agent &&
@@ -613,76 +650,78 @@ export function ConversationLibrary({
           searchScope === "metadata" && (
             <LibraryIndexSaveNotices onShowLoaded={onShowLoaded} />
           )}
-        <p className="library-search-boundary">
-          {searchScope === "attachments"
-            ? ATTACHMENT_SEARCH.boundary
-            : searchScope === "history"
-              ? HISTORY.boundary
-              : searchScope === "body"
-                ? SEARCH.boundary
-                : R.searchBoundary}
-        </p>
         <div className="library-tools">
-          <select
-            aria-label={SEARCH.scope}
-            value={searchScope}
-            onChange={(event) => {
-              setSearchScope(
-                event.target.value === "attachments"
-                  ? "attachments"
-                  : event.target.value === "history"
-                    ? "history"
-                    : event.target.value === "body"
-                      ? "body"
-                      : "metadata",
-              );
-              setOrganizing(false);
-              changeSelection(() => new Set());
-            }}
-          >
-            <option value="metadata">{SEARCH.metadata}</option>
-            <option value="body">{SEARCH.body}</option>
-            <option value="history">{HISTORY.scope}</option>
-            <option value="attachments">{ATTACHMENT_SEARCH.scope}</option>
-          </select>
-          <label className="library-search">
-            <MagnifyingGlassIcon size={16} />
-            <input
-              aria-label={
-                searchScope === "attachments"
-                  ? ATTACHMENT_SEARCH.query
-                  : searchScope === "history"
-                    ? HISTORY.query
-                    : searchScope === "body"
-                      ? SEARCH.query
-                      : LIBRARY.query
-              }
-              placeholder={
-                searchScope === "attachments"
-                  ? ATTACHMENT_SEARCH.query
-                  : searchScope === "history"
-                    ? HISTORY.query
-                    : searchScope === "body"
-                      ? SEARCH.query
-                      : LIBRARY.query
-              }
-              maxLength={searchScope === "body" ? 512 : undefined}
-              value={query}
-              onChange={(e) => changeFilter({ query: e.target.value })}
-            />
-          </label>
-          <select
-            aria-label={LIBRARY.allAgents}
-            value={dimensions.agent}
-            onChange={(e) => changeFilter({ agent: e.target.value })}
-          >
-            <option value="">{LIBRARY.allAgents}</option>
-            {agentOptions.map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </select>
+          <div className="library-search-group">
+            <select
+              aria-label={SEARCH.scope}
+              value={searchScope}
+              onChange={(event) => {
+                const scope = event.target.value as SearchScope;
+                operation.current.invalidate();
+                setSearchScope(scope);
+                setSearchedScopes((previous) => new Set([...previous, scope]));
+              }}
+            >
+              <option value="metadata">{SEARCH.metadata}</option>
+              <option value="body">{SEARCH.body}</option>
+              <option value="history">{HISTORY.scope}</option>
+              <option value="attachments">{ATTACHMENT_SEARCH.scope}</option>
+            </select>
+            <label className="library-search">
+              <MagnifyingGlassIcon size={16} />
+              <input
+                ref={searchInput}
+                aria-label={
+                  searchScope === "attachments"
+                    ? ATTACHMENT_SEARCH.query
+                    : searchScope === "history"
+                      ? HISTORY.query
+                      : searchScope === "body"
+                        ? SEARCH.query
+                        : LIBRARY.query
+                }
+                placeholder={
+                  searchScope === "attachments"
+                    ? ATTACHMENT_SEARCH.query
+                    : searchScope === "history"
+                      ? HISTORY.query
+                      : searchScope === "body"
+                        ? SEARCH.query
+                        : LIBRARY.query
+                }
+                maxLength={searchScope === "body" ? 512 : undefined}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+            {query && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={R.clearSearch}
+                onClick={() => {
+                  setQuery("");
+                  searchInput.current?.focus();
+                }}
+              >
+                ×
+              </button>
+            )}
+          </div>
+          {searchScope !== "history" && (
+            <select
+              aria-label={LIBRARY.allAgents}
+              value={dimensions.agent}
+              onChange={(e) => setAgent(e.target.value)}
+            >
+              <option value="">{LIBRARY.allAgents}</option>
+              {agentOptions.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
           <select
             aria-label={LIBRARY.allGroups}
             value={dimensions.group}
@@ -700,9 +739,9 @@ export function ConversationLibrary({
           <button
             type="button"
             className="btn btn-text library-organize"
+            hidden={searchScope !== "metadata"}
             disabled={
-              searchScope !== "metadata" ||
-              (!organizing && !!visibleWaitingDrafts.length && !rows.length)
+              !organizing && visibleWaitingDrafts.length > 0 && !rows.length
             }
             aria-pressed={organizing}
             onClick={() => {
@@ -728,7 +767,17 @@ export function ConversationLibrary({
             </button>
           )}
         </div>
-        {filtered && (
+        {searchScope !== "metadata" && searchScope !== "history" && (
+          <p className="library-search-boundary">
+            {searchScope === "attachments"
+              ? ATTACHMENT_SEARCH.boundary
+              : SEARCH.boundary}
+          </p>
+        )}
+        {dimensions.group && (
+          <p className="library-search-boundary">{LIBRARY.groupScopeHint}</p>
+        )}
+        {(dimensions.favorites || filterCount > 1) && (
           <div
             className="library-active-filters"
             aria-label={LIBRARY.currentFilters}
@@ -742,40 +791,15 @@ export function ConversationLibrary({
                 {LIBRARY.favorites} ×
               </button>
             )}
-            {dimensions.agent && (
+            {filterCount > 1 && (
               <button
                 type="button"
-                className="btn btn-text"
-                onClick={() => changeFilter({ agent: "" })}
+                className="btn btn-ghost"
+                onClick={clearFilters}
               >
-                {agentName} ×
+                {LIBRARY.clearFilters}
               </button>
             )}
-            {dimensions.group && (
-              <button
-                type="button"
-                className="btn btn-text"
-                onClick={() => changeFilter({ group: "" })}
-              >
-                {groupName} ×
-              </button>
-            )}
-            {query.trim() && (
-              <button
-                type="button"
-                className="btn btn-text"
-                onClick={() => changeFilter({ query: "" })}
-              >
-                {query} ×
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={clearFilters}
-            >
-              {LIBRARY.clearFilters}
-            </button>
           </div>
         )}
         {readState.error && (
@@ -795,6 +819,7 @@ export function ConversationLibrary({
           className="library-tabs"
           role="tablist"
           aria-label={LIBRARY.allStates}
+          title={LIBRARY.filteredCount}
         >
           {LIBRARY_TABS.map(([id, label], index) => (
             <button
@@ -832,6 +857,41 @@ export function ConversationLibrary({
             </button>
           ))}
         </div>
+        {archiveReceipt && (
+          <div className="auth-note library-archive-receipt">
+            <span role="status">
+              {LIBRARY.archiveReceipt(
+                archiveReceipt.count,
+                archiveReceipt.archived,
+              )}
+            </span>
+            <button
+              type="button"
+              ref={receiptAction}
+              className="btn btn-text"
+              onClick={(event) => {
+                const row = [...allRows, ...otherRows].find(
+                  (item) =>
+                    item.key === archiveReceipt.key &&
+                    item.archived === archiveReceipt.archived,
+                );
+                if (
+                  !archiveReceipt.archived &&
+                  archiveReceipt.count === 1 &&
+                  row
+                )
+                  onOpen(row, event.currentTarget);
+                else setTab(archiveReceipt.archived ? "archived" : "all");
+              }}
+            >
+              {archiveReceipt.archived
+                ? LIBRARY.viewArchive
+                : archiveReceipt.count === 1
+                  ? LIBRARY.openRestored
+                  : LIBRARY.viewRestored}
+            </button>
+          </div>
+        )}
         {(error || data.error) && (
           <div className="auth-note" role="alert">
             {error ?? data.error}
@@ -956,35 +1016,35 @@ export function ConversationLibrary({
               }
             />
           ))}
-          {searchScope === "attachments" ? (
-            <SelectedAttachmentSearch
-              active={active}
-              rows={rows}
-              query={query}
-              scopeKey={JSON.stringify([
-                tab,
-                dimensions.agent,
-                dimensions.group,
-                dimensions.favorites,
-              ])}
-              onSelect={onSelectAttachment}
-            />
-          ) : searchScope === "history" ? (
-            <HistorySearchPanel
-              scopeKey={JSON.stringify([
-                tab,
-                dimensions.agent,
-                dimensions.group,
-                dimensions.favorites,
-              ])}
-              active={active}
-              agents={agents}
-              agentOwners={agentOwners}
-              rows={rows}
-              query={query}
-              onOpen={onOpen}
-            />
-          ) : searchScope === "body" ? (
+          {searchedScopes.has("attachments") && (
+            <div hidden={searchScope !== "attachments"}>
+              <SelectedAttachmentSearch
+                active={active && searchScope === "attachments"}
+                rows={rows}
+                query={searchTerms.attachments ?? ""}
+                scopeKey={JSON.stringify([
+                  constraintKey,
+                  searchAgents.attachments ?? selection.agent,
+                ])}
+                onSelect={onSelectAttachment}
+              />
+            </div>
+          )}
+          {searchedScopes.has("history") && (
+            <div hidden={searchScope !== "history"}>
+              <HistorySearchPanel
+                scopeKey={constraintKey}
+                active={active && searchScope === "history"}
+                agents={agents}
+                agentOwners={agentOwners}
+                rows={rows}
+                query={searchTerms.history ?? ""}
+                initialAgentId={selection.agent}
+                onOpen={onOpen}
+              />
+            </div>
+          )}
+          {searchScope === "body" ? (
             <>
               <LoadedSearchSummary {...bodySearch} query={query} />
               <LoadedSearchResults
@@ -997,11 +1057,12 @@ export function ConversationLibrary({
               />
             </>
           ) : (
+            searchScope === "metadata" &&
             rows.map((row) => {
               const agentCard = agents.find((a) => a.id === row.agentId);
               const loaded = snapshot.threads.get(row.key);
               const result =
-                row.status === "idle" ? loadedResult(loaded) : null;
+                row.status === "idle" ? libraryLoadedResult(loaded) : null;
               const viewOnly =
                 loaded &&
                 (loaded.modelDrift || loaded.sourceError) &&
@@ -1121,42 +1182,45 @@ export function ConversationLibrary({
             })
           )}
         </div>
-        {rows.length === 0 && !visibleWaitingDrafts.length && (
-          <div className="library-empty">
-            <ChatCircleIcon size={32} />
-            <h2>
-              {dimensions.favorites &&
-              !query &&
-              !dimensions.agent &&
-              !dimensions.group
-                ? R.favoritesEmpty
-                : filtered
-                  ? LIBRARY.noResults
-                  : LIBRARY.empty}
-            </h2>
-            <p>
-              {dimensions.favorites &&
-              !query &&
-              !dimensions.agent &&
-              !dimensions.group
-                ? R.favoritesHint
-                : tab === "archived"
-                  ? LIBRARY.archivedHint
+        {searchScope === "metadata" &&
+          rows.length === 0 &&
+          !visibleWaitingDrafts.length &&
+          !(archived && archiveReceipt && !archiveReceipt.archived) && (
+            <div className="library-empty">
+              <ChatCircleIcon size={32} />
+              <h2>
+                {dimensions.favorites &&
+                !query &&
+                !dimensions.agent &&
+                !dimensions.group
+                  ? R.favoritesEmpty
                   : filtered
-                    ? LIBRARY.filteredHint
-                    : LIBRARY.emptyHint}
-            </p>
-            {filtered && (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={clearFilters}
-              >
-                {LIBRARY.clearFilters}
-              </button>
-            )}
-          </div>
-        )}
+                    ? LIBRARY.noResults
+                    : LIBRARY.empty}
+              </h2>
+              <p>
+                {dimensions.favorites &&
+                !query &&
+                !dimensions.agent &&
+                !dimensions.group
+                  ? R.favoritesHint
+                  : tab === "archived"
+                    ? LIBRARY.archivedHint
+                    : filtered
+                      ? LIBRARY.filteredHint
+                      : LIBRARY.emptyHint}
+              </p>
+              {filtered && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={clearFilters}
+                >
+                  {LIBRARY.clearFilters}
+                </button>
+              )}
+            </div>
+          )}
       </div>
       {active && actions && (
         <WorkspaceActionMenu

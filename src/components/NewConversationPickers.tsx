@@ -8,6 +8,7 @@ import {
 import { createPortal } from "react-dom";
 import { Check, Plus, X } from "@phosphor-icons/react";
 import type { AgentCardModel } from "../runtime/agents";
+import { isAgentPresentable } from "../runtime/agent_directory";
 import type { ConfigOptionView } from "../runtime/session_types";
 import {
   getServiceCapabilities,
@@ -33,6 +34,24 @@ import { usableAgents } from "./AgentPick";
 import { availableServices, type ServiceChoice } from "./ServicePicker";
 import { modelChoiceView } from "../runtime/model_choice_view";
 import "../new-conversation-pickers.css";
+
+const welcomeAgentOrder = {
+  connected: 0,
+  installed: 0,
+  discovered: 1,
+  none: 2,
+};
+
+export function welcomeAgentSuggestions(cards: AgentCardModel[]) {
+  return cards
+    .filter(
+      (card) =>
+        isAgentPresentable(card) &&
+        (card.status !== "none" || card.installable || card.registerable),
+    )
+    .sort((a, b) => welcomeAgentOrder[a.status] - welcomeAgentOrder[b.status])
+    .slice(0, 3);
+}
 
 export function NewConversationAgentSuggestions({
   cards,
@@ -213,22 +232,24 @@ export function NewConversationAgentDialog({
             {card.id === picked && <Check size={16} />}
           </button>
         ))}
-        {!visible.length && !query.trim() && !usable.length && (
+        {!usable.length && (
+          <p className="new-choice-empty" role="status">
+            {S.agentNone}
+          </p>
+        )}
+        {!visible.length && usable.length > 0 && (
           <div className="new-choice-empty">
-            <strong>{S.agentNone}</strong>
+            <strong role="status">{S.agentEmpty}</strong>
             <button
               type="button"
-              className="btn btn-ghost"
-              onClick={() => onPrepare()}
+              className="btn btn-text"
+              onClick={() => {
+                setQuery("");
+                search.current?.focus();
+              }}
             >
-              {S.agentExplore}
+              {S.clearSearch}
             </button>
-          </div>
-        )}
-        {!visible.length && (query.trim() || usable.length > 0) && (
-          <div className="new-choice-empty">
-            <strong>{S.agentEmpty}</strong>
-            <p>{S.agentEmptyHint}</p>
           </div>
         )}
       </div>
@@ -238,7 +259,7 @@ export function NewConversationAgentDialog({
         onClick={() => onPrepare()}
       >
         <Plus size={16} />
-        {S.addAgent}
+        {usable.length ? S.addAgent : S.agentExplore}
       </button>
     </PickerDialog>
   );
