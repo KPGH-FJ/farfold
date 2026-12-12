@@ -1,9 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  linkSync,
+  renameSync,
+  symlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -399,6 +403,28 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
     ).rejects.toThrow("review-horizon-not-defined");
   });
 
+  it
+    .skipIf(process.platform === "win32")
+    .each(["symlink", "hardlink", "parent"])(
+    "refuses a reviewed receipt with identical bytes through a %s alias",
+    async (type) => {
+      const f = fixture();
+      const root = f.options.rootDir;
+      const file = join(root, f.entry.path);
+      if (type === "parent") {
+        symlinkSync(join(root, "output"), join(root, "alias"));
+        f.entry.path = "alias/receipt.json";
+      } else {
+        const outside = join(root, "preserved.json");
+        renameSync(file, outside);
+        (type === "hardlink" ? linkSync : symlinkSync)(outside, file);
+      }
+      await expect(
+        validateLocalDeliveryRecord(f.record, f.options),
+      ).rejects.toThrow("could not be read safely");
+    },
+  );
+
   it("rejects historical receipt when an original cannot be inspected", async () => {
     const f = fixture({ reviewBy: "2027-01-01T00:00:00Z", mode: "reuse" });
     rmSync(join(f.options.rootDir, f.originalPath));
@@ -479,7 +505,7 @@ function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
 
-function createPreview({ adds, removes, diverged }) {
+function createPreview({ adds, removes, diverged, ownerRequest }) {
   const remote = mkdtempSync(join(tmpdir(), "farfold-delivery-git-"));
   roots.push(remote);
   git(remote, "init", "--quiet");
@@ -496,6 +522,13 @@ function createPreview({ adds, removes, diverged }) {
     git(remote, "commit", "--quiet", "-m", message);
     return git(remote, "rev-parse", "HEAD");
   }
+  if (ownerRequest)
+    for (const name of ["public-check.mjs", "public-task.mjs", "public-hooks"])
+      cpSync(
+        fileURLToPath(new URL("./" + name, import.meta.url)),
+        join(remote, "scripts", name),
+        { recursive: true },
+      );
   write("docs/original.md");
   removes.forEach(write);
   const initial = commit("Initial base");
@@ -539,7 +572,7 @@ function runDeliveryCli({
   previewTree,
   reviewBy,
 } = {}) {
-  const candidate = createPreview({ adds, removes, diverged });
+  const candidate = createPreview({ adds, removes, diverged, ownerRequest });
   const { base, head, merge, headTree, mergeTree, remote } = candidate;
   const f = fixture({ reviewBy, candidate });
   if (!product)
@@ -563,11 +596,25 @@ function runDeliveryCli({
   const hasMerge = () =>
     spawnSync("git", ["cat-file", "-e", `${merge}^{commit}`], { cwd })
       .status === 0;
+  if (ownerRequest) {
+    git(cwd, "update-ref", "--no-deref", "HEAD", head);
+    git(cwd, "read-tree", head);
+    git(cwd, "checkout-index", "--all");
+    if (!ownerRequest.uninstalled)
+      execFileSync(process.execPath, ["scripts/public-check.mjs", "install"], {
+        cwd,
+        stdio: "pipe",
+      });
+  }
+  if (ownerRequest?.inactive !== undefined)
+    writeFileSync(join(cwd, "scripts/public-check.mjs"), ownerRequest.inactive);
   const before = hasMerge();
   const refs = git(cwd, "for-each-ref");
   f.writeJson("output/record.json", f.record);
   const pr = {
     url: `${repoUrl}/pull/2`,
+    title: ownerRequest?.title ?? "Synthetic delivery",
+    body: ownerRequest?.body ?? "Synthetic PR description",
     state: "OPEN",
     createdAt: freshSince,
     isDraft: false,
@@ -660,6 +707,7 @@ const { existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const results = JSON.parse(readFileSync("gh-results.json", "utf8"));
 const [method, path] = process.argv.slice(2);
+console.error("synthetic-private-delivery");
 if (method === "run" && path === "download") {
   const dir = process.argv[process.argv.indexOf("--dir") + 1];
   writeFileSync(join(dir, "delivery-checks.json"), JSON.stringify(results.report));
@@ -690,8 +738,39 @@ if (method === "run" && path === "download") {
     after: hasMerge(),
     refsUnchanged: refs === git(cwd, "for-each-ref"),
     fetchHeadWritten: existsSync(join(cwd, ".git", "FETCH_HEAD")),
+    contacted: existsSync(join(cwd, "gh-pr-read")),
   };
 }
+
+it("does not echo a malformed private delivery record or its location", () => {
+  const marker = "synthetic-private-delivery";
+  const root = mkdtempSync(join(tmpdir(), "farfold-private-input-"));
+  roots.push(root);
+  const file = join(root, marker + ".json");
+  writeFileSync(file, "{" + marker + "}");
+  const cli = fileURLToPath(new URL("./delivery-pr.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, "2", file], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).not.toContain(root);
+  expect(result.stderr).not.toContain(marker);
+});
+
+it.skipIf(process.platform === "win32")(
+  "keeps child diagnostics and unexpected review values private",
+  () => {
+    const marker = "synthetic-private-delivery";
+    const result = runDeliveryCli({
+      ownerRequest: { security: { status: marker } },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain(marker);
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "classifies all 302 changed paths from the exact merge, including a move out of product scope",
@@ -835,3 +914,48 @@ it.skipIf(process.platform === "win32").each([
   expect(result.stderr).toContain(message);
   expect(result.stdout).toBe("");
 });
+
+it.skipIf(process.platform === "win32")(
+  "stops before any GitHub call when a task has no active hooks",
+  () => {
+    const result = runDeliveryCli({ ownerRequest: { uninstalled: true } });
+    expect(result.status).toBe(1);
+    expect(result.contacted).toBe(false);
+    expect(result.stderr).toContain("Publication verification failed");
+  },
+);
+it.skipIf(process.platform === "win32").each(["title", "body"])(
+  "checks the current %s before owner handoff",
+  (field) => {
+    const marker = "DEMO" + "HIDDENFIELD";
+    const result = runDeliveryCli({
+      ownerRequest: { [field]: ["", "Users", marker].join("/") },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Publication verification failed");
+    expect(result.stdout + result.stderr).not.toContain(marker);
+  },
+);
+it.skipIf(process.platform === "win32")(
+  "holds approval if the reviewed description changes",
+  () => {
+    const result = runDeliveryCli({
+      ownerRequest: {},
+      currentPr: { body: "updated" },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("PR changed");
+  },
+);
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["", "// truncated", "export function runPublicCheck() {}"])(
+  "stops before GitHub with an inactive program (%#)",
+  (inactive) => {
+    const result = runDeliveryCli({ ownerRequest: { inactive } });
+    expect(result.status).toBe(1);
+    expect(result.contacted).toBe(false);
+    expect(result.stderr).toContain("Publication verification failed");
+  },
+);

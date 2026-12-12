@@ -18,7 +18,14 @@
     "acceptance:revalidate": "node scripts/acceptance-receipts.mjs revalidate",
     "format:check": "prettier --check .",
     "format": "prettier --write .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "privacy:run": "node -e \"process.exitCode=1;import('./scripts/public-task.mjs').then(async m=>{const checked=await m.runTask();if(checked===true)process.exitCode=0;else if(checked!==false)throw new Error()}).catch(()=>console.error('Public check blocked (1): missing-check.'))\" guard",
+    "privacy:install": "corepack pnpm --silent privacy:run install",
+    "privacy:prepare-chain": "corepack pnpm --silent privacy:run prepare-chain",
+    "privacy:status": "corepack pnpm --silent privacy:run status",
+    "privacy:check": "corepack pnpm --silent privacy:run staged",
+    "privacy:review": "corepack pnpm --silent privacy:run review",
+    "task:closeout": "node scripts/task-closeout.mjs"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

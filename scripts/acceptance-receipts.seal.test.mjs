@@ -23,6 +23,7 @@ const cli = fileURLToPath(
 const roots = [];
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const relative = "output/run/";
+const target = "output/private/run/receipt.json";
 
 afterEach(async () => {
   await Promise.all(
@@ -34,6 +35,10 @@ async function fixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "farfold-receipt-seal-"));
   roots.push(root);
   await mkdir(path.join(root, relative), { recursive: true });
+  await mkdir(path.join(root, path.dirname(target)), {
+    recursive: true,
+    mode: 0o700,
+  });
   const context = {
     agentId: "owned-sample",
     platform: "test",
@@ -127,11 +132,7 @@ async function fixture() {
   await save();
   const run = async (
     command = "seal",
-    args = [
-      `${relative}manifest.json`,
-      `${relative}actuals.json`,
-      `${relative}receipt.json`,
-    ],
+    args = [`${relative}manifest.json`, `${relative}actuals.json`, target],
   ) => {
     try {
       const result = await exec(process.execPath, [cli, command, ...args], {
@@ -149,7 +150,7 @@ async function fixture() {
     actuals,
     save,
     run,
-    output: path.join(root, `${relative}receipt.json`),
+    output: path.join(root, target),
   };
 }
 
@@ -330,25 +331,25 @@ describe("offline receipt seal", () => {
 
   it("refuses a symlink output without changing its target", async () => {
     const f = await fixture();
-    const target = path.join(f.root, relative, "preserved.txt");
-    await writeFile(target, "untouched");
-    await symlink(target, f.output);
+    const preserved = path.join(f.root, relative, "preserved.txt");
+    await writeFile(preserved, "untouched");
+    await symlink(preserved, f.output);
     expect((await f.run()).code).toBe(2);
-    expect(await readFile(target, "utf8")).toBe("untouched");
+    expect(await readFile(preserved, "utf8")).toBe("untouched");
   });
 
   it("refuses an output parent symlink", async () => {
     const f = await fixture();
     await symlink(
       path.join(f.root, relative),
-      path.join(f.root, "output/link"),
+      path.join(f.root, "output/private/link"),
     );
     expect(
       (
         await f.run("seal", [
           `${relative}manifest.json`,
           `${relative}actuals.json`,
-          "output/link/new.json",
+          "output/private/link/new.json",
         ])
       ).code,
     ).toBe(2);
@@ -361,14 +362,14 @@ describe("offline receipt seal", () => {
     const f = await fixture();
     await symlink(
       path.join(f.root, relative),
-      path.join(f.root, "output/link"),
+      path.join(f.root, "output/private/link"),
     );
     expect(
       (
         await f.run("seal", [
-          "output/link/manifest.json",
+          "output/private/link/manifest.json",
           `${relative}actuals.json`,
-          `${relative}receipt.json`,
+          target,
         ])
       ).code,
     ).toBe(2);
@@ -379,6 +380,8 @@ describe("offline receipt seal", () => {
     "receipt.json",
     "../outside-receipt.json",
     "output/run/../new.json",
+    "output/run/receipt.json",
+    "docs/evidence/run/receipt.json",
     "output/.git/receipt.json",
   ])("refuses unsafe output %s", async (output) => {
     const f = await fixture();
@@ -401,12 +404,12 @@ describe("offline receipt seal", () => {
         await f.run("seal", [
           `${relative}manifest.json`,
           `${relative}actuals.json`,
-          "output/missing/new.json",
+          "output/private/missing/new.json",
         ])
       ).code,
     ).toBe(2);
     await expect(
-      stat(path.join(f.root, "output/missing")),
+      stat(path.join(f.root, "output/private/missing")),
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
@@ -437,7 +440,7 @@ describe("offline receipt seal", () => {
       visibility: "private",
     };
     await writeFile(
-      f.output,
+      path.join(f.root, relative, "receipt.json"),
       JSON.stringify({
         schemaVersion: 1,
         runId: f.manifest.runId,

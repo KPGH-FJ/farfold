@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { planRevalidation, validateReceipt } from "./acceptance-receipts.mjs";
+import {
+  planRevalidation,
+  readJsonInput,
+  validateReceipt,
+} from "./acceptance-receipts.mjs";
 import { stableChecks } from "./delivery-check.mjs";
 import {
   assertEvidenceScope,
@@ -18,19 +20,27 @@ const dated = (value) =>
 const sha = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
 
-function reviewedJson(file, expectedDigest, rootDir) {
+async function reviewedJson(file, expectedDigest, rootDir) {
   assert.ok(
     typeof file === "string" && file && digest.test(expectedDigest),
     "A reviewed JSON file and its SHA-256 digest are required.",
   );
-  const bytes = readFileSync(resolve(rootDir, file));
-  const actual = createHash("sha256").update(bytes).digest("hex");
-  assert.equal(actual, expectedDigest, "Reviewed record bytes changed.");
-  return JSON.parse(bytes);
+  assert.ok(
+    !file.split(/[\\/]/).includes(".."),
+    "Unsafe reviewed record path.",
+  );
+  let loaded;
+  try {
+    loaded = await readJsonInput(resolve(rootDir, file), true, rootDir);
+  } catch {
+    throw new Error("Reviewed record could not be read safely.");
+  }
+  assert.ok(loaded.sha256 === expectedDigest, "Reviewed record bytes changed.");
+  return loaded.value;
 }
 
-function validateStableReport(stable, head, rootDir) {
-  const report = reviewedJson(stable.report, stable.sha256, rootDir);
+async function validateStableReport(stable, head, rootDir) {
+  const report = await reviewedJson(stable.report, stable.sha256, rootDir);
   assert.ok(
     report.mode === "stable" &&
       report.platform === "darwin-arm64" &&
@@ -47,7 +57,7 @@ function validateStableReport(stable, head, rootDir) {
   );
 }
 
-function verifyReuse({
+async function verifyReuse({
   entry,
   manifest,
   receipt,
@@ -61,7 +71,7 @@ function verifyReuse({
 }) {
   const ref = entry.revalidation;
   assert.ok(ref, "Historical evidence needs a current revalidation capture.");
-  const capture = reviewedJson(ref.path, ref.sha256, rootDir);
+  const capture = await reviewedJson(ref.path, ref.sha256, rootDir);
   assert.ok(
     capture?.base === base &&
       capture?.head === head &&
@@ -135,7 +145,7 @@ function verifyReuse({
   return { revalidationSha256: ref.sha256, revalidatedAt: capture.capturedAt };
 }
 
-function verifyInstalledBuild(
+async function verifyInstalledBuild(
   entry,
   { manifest, installedRequired, merge, sourceTrees, rootDir },
 ) {
@@ -145,7 +155,11 @@ function verifyInstalledBuild(
     entry.build,
     "Applicable installation evidence needs a digest-bound build record from the candidate checkout.",
   );
-  const build = reviewedJson(entry.build.path, entry.build.sha256, rootDir);
+  const build = await reviewedJson(
+    entry.build.path,
+    entry.build.sha256,
+    rootDir,
+  );
   assert.ok(
     build?.schemaVersion === 1 &&
       sha.test(build.sourceCommit) &&
@@ -184,7 +198,7 @@ async function verifyInstalledReceipt(
     rootDir,
   },
 ) {
-  const receipt = reviewedJson(entry?.path, entry?.sha256, rootDir);
+  const receipt = await reviewedJson(entry?.path, entry?.sha256, rootDir);
   const report = await validateReceipt(receipt, {
     rootDir,
     retainManifest: true,
@@ -248,7 +262,7 @@ async function verifyInstalledReceipt(
   }
   const revalidation =
     entry.mode === "reuse"
-      ? verifyReuse({
+      ? await verifyReuse({
           entry,
           manifest,
           receipt,
@@ -261,7 +275,7 @@ async function verifyInstalledReceipt(
           rootDir,
         })
       : { revalidationSha256: null, revalidatedAt: null };
-  const build = verifyInstalledBuild(entry, {
+  const build = await verifyInstalledBuild(entry, {
     manifest,
     installedRequired,
     merge,
@@ -331,7 +345,7 @@ export async function validateLocalDeliveryRecord(
       `Record why ${name} verification applies or does not apply.`,
     );
   }
-  if (scope.macProduct) validateStableReport(stable, head, rootDir);
+  if (scope.macProduct) await validateStableReport(stable, head, rootDir);
   assert.ok(
     Array.isArray(installed.receipts) && installed.receipts.length <= 20,
     "Record a finite list of installed verification receipt paths.",

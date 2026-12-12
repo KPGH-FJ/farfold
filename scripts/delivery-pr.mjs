@@ -3,6 +3,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readJsonInput } from "./acceptance-receipts.mjs";
 import { readCodexReview } from "./delivery-pr-review.mjs";
 import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
 import { classifyDeliveryPaths } from "./delivery-scope.mjs";
@@ -10,10 +12,30 @@ import { requiredAffectedCommands } from "./delivery-check.mjs";
 
 const checkName = "Farfold delivery check";
 const sha = /^[a-f0-9]{40}$/;
-const jsonFile = (file) => JSON.parse(readFileSync(file, "utf8"));
 
 function gh(...args) {
-  return JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
+  return JSON.parse(
+    execFileSync("gh", args, { encoding: "utf8", stdio: "pipe" }),
+  );
+}
+
+function requirePublicCheck(args, input) {
+  const source = new URL("./public-check.mjs", import.meta.url);
+  const message =
+    "Publication verification failed. Check local hooks and review inputs.";
+  assert.ok(
+    git("hash-object", "--no-filters", fileURLToPath(source)).equals(
+      git("rev-parse", "--verify", "HEAD:scripts/public-check.mjs"),
+    ),
+    message,
+  );
+  const run =
+    "process.exitCode=1;import(process.argv[1]).then(m=>{if(m.runPublicCheck()===true)process.exitCode=0})";
+  const check = spawnSync(process.execPath, ["-e", run, source.href, ...args], {
+    input,
+    stdio: "pipe",
+  });
+  assert.equal(check.status, 0, message);
 }
 
 function readPullRequest(number) {
@@ -22,12 +44,14 @@ function readPullRequest(number) {
     "view",
     number,
     "--json",
-    "url,state,isDraft,baseRefName,baseRefOid,headRefOid,potentialMergeCommit,mergeable,reviewDecision,createdAt",
+    "url,state,isDraft,title,body,baseRefName,baseRefOid,headRefOid,potentialMergeCommit,mergeable,reviewDecision,createdAt",
   );
 }
 
 function git(...args) {
-  return execFileSync("git", ["--no-replace-objects", ...args]);
+  return execFileSync("git", ["--no-replace-objects", ...args], {
+    stdio: "pipe",
+  });
 }
 
 function hasCommit(oid) {
@@ -150,7 +174,7 @@ async function main(args) {
         : inputs.length === 1 && inputs[0]),
     "Use delivery-pr.mjs --owner-request <PR> <base> <head> <tested merge> or delivery-pr.mjs <PR> <delivery-record.json>.",
   );
-  const record = ownerRequest ? null : jsonFile(inputs[0]);
+  const record = ownerRequest ? null : await readJsonInput(inputs[0]);
   const [base, head, reviewedMerge] = ownerRequest
     ? inputs
     : [record.base, record.head];
@@ -158,6 +182,7 @@ async function main(args) {
     sha.test(base ?? "") && sha.test(head ?? ""),
     "A delivery record needs full base and head SHAs.",
   );
+  if (ownerRequest) requirePublicCheck(["status"]);
   const pr = readPullRequest(number);
   assert.ok(
     pr.state === "OPEN" && !pr.isDraft && pr.baseRefName === "main",
@@ -182,6 +207,15 @@ async function main(args) {
       reviewedMerge,
       "PR differs from the reviewed merge preview.",
     );
+  if (ownerRequest) {
+    assert.ok(
+      typeof pr.title === "string" &&
+        pr.title.trim() &&
+        typeof pr.body === "string" &&
+        pr.body.trim(),
+    );
+    requirePublicCheck(["review", base, head, "-"], pr.title + "\n" + pr.body);
+  }
   const review = ownerRequest ? automatedReview(number, head) : undefined;
   const integration = gh("api", `repos/{owner}/{repo}/git/commits/${merge}`);
   assert.deepEqual(
@@ -249,16 +283,20 @@ async function main(args) {
   );
   const directory = mkdtempSync(join(tmpdir(), "farfold-delivery-"));
   try {
-    execFileSync("gh", [
-      "run",
-      "download",
-      String(run.id),
-      "--name",
-      `delivery-checks-${run.run_attempt}`,
-      "--dir",
-      directory,
-    ]);
-    const report = jsonFile(join(directory, "delivery-checks.json"));
+    execFileSync(
+      "gh",
+      [
+        "run",
+        "download",
+        String(run.id),
+        "--name",
+        `delivery-checks-${run.run_attempt}`,
+        "--dir",
+        directory,
+      ],
+      { stdio: "pipe" },
+    );
+    const report = await readJsonInput(join(directory, "delivery-checks.json"));
     assert.ok(
       report.mode === "affected" &&
         report.head === merge &&
@@ -295,6 +333,8 @@ async function main(args) {
   const current = readPullRequest(number);
   assert.ok(
     current.state === "OPEN" &&
+      (!ownerRequest ||
+        (current.title === pr.title && current.body === pr.body)) &&
       !current.isDraft &&
       current.baseRefName === "main" &&
       current.baseRefOid === base &&
@@ -304,20 +344,48 @@ async function main(args) {
       current.reviewDecision !== "CHANGES_REQUESTED",
     "GitHub PR changed while checking delivery evidence.",
   );
+  assert.ok(
+    Number.isSafeInteger(run.id) && Number.isSafeInteger(run.run_attempt),
+  );
+  if (review) {
+    requirePublicCheck(["status"]);
+    assert.ok(
+      typeof review.updatedAt === "string" &&
+        /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(review.updatedAt),
+    );
+    for (const check of [review.code_review, review.security_review])
+      assert.ok([true, false, null].includes(check.findings));
+  }
   console.log(
     JSON.stringify(
       {
-        pr: pr.url,
+        pr: Number(number),
         base,
         head,
         testedMerge: merge,
-        check: check.html_url,
-        branchProtected: branch.protected,
+        check: checkName,
+        branchProtected: branch.protected === true,
         engineeringRunId: run.id,
         engineeringRunAttempt: run.run_attempt,
-        evidence,
+        evidence: evidence && {
+          stable: evidence.stable,
+          installed: {
+            required: evidence.installed.required,
+            receipts: evidence.installed.receipts.map(
+              ({ platform, mode, receiptSha256 }) => ({
+                platform,
+                mode,
+                receiptSha256,
+              }),
+            ),
+          },
+        },
         scope,
-        automatedReview: review,
+        automatedReview: review && {
+          updatedAt: review.updatedAt,
+          code_review: review.code_review,
+          security_review: review.security_review,
+        },
         checkedAt: new Date().toISOString(),
         decision: ownerRequest
           ? "manual-verification-required"
@@ -336,6 +404,27 @@ async function main(args) {
 try {
   await main(process.argv.slice(2));
 } catch (error) {
-  console.error(error.message);
+  // Only known fixed categories may reach the terminal. Node errors and
+  // assertions can include source excerpts, absolute paths or entire diffs.
+  const message = String(error.message).split("\n")[0];
+  const category = [
+    "Publication verification failed. Check local hooks and review inputs.",
+    "Could not fetch the exact delivery commits.",
+    "Local merge object differs from the GitHub merge preview.",
+    "Installed receipt has expired: review-horizon-reached.",
+    "The installed applicability claim differs from the assessed candidate scope.",
+    "GitHub PR changed while checking delivery evidence.",
+    "Wait for an unambiguous Codex review summary. Check the bot comment on the PR.",
+    "PR differs from the reviewed merge preview.",
+    ...["code_review", "security_review"].flatMap((name) => [
+      `${name} is running. Wait for completion.`,
+      `${name} does not cover the current candidate.`,
+      `${name} has unresolved findings or an unknown findings format.`,
+    ]),
+  ].find((item) => item === message);
+  console.error(
+    category ??
+      "Delivery verification failed. Check the candidate and reviewed records locally.",
+  );
   process.exitCode = 1;
 }

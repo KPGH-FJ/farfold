@@ -46,6 +46,38 @@ ACP 优先使用脱敏的官方协议记录回放标准、未声明和声明不�
 
 日报先读共用场景、正式可用路径、已承诺官方能力和高频操作性能变化，再汇入每项交付可归属的时间、Token、返工与人工介入。对应数据未采集或无法归属时保留未知。
 
+## 公开前检查与任务收尾
+
+公开资料限于源码、工程说明、合成样例和审查过的结论。只给出测试对象和版本、方法、统计、真实结果、未覆盖项与匿名证据编号。受限索引在本机按编号关联原件、角色、原始摘要和公开副本摘要。不得以公开替代件核销旧摘要，真实原件缺失时保留验收缺口。合成样本明确标注来源。
+
+**每棵树都要验证。** 在已审查的仓库根目录执行下列入口。新克隆、增加工作树、切换分支、移动检出或更新检查程序后都要重新验证。用 `git config --show-origin --show-scope --get-all core.hooksPath` 和 `git rev-parse --git-path hooks` 在本机查看生效来源。配置存在不等于三个钩子都能运行。
+
+```sh
+corepack pnpm --silent privacy:install && corepack pnpm --silent privacy:status
+```
+
+安装器在 Git 公共目录的 `farfold-public-hooks-v2` 下保存三个固定入口，在 `versions` 下按已提交的程序对象分别保存核验副本。每次按当前工作树 HEAD 选取程序并比对内容，不从其他树加载，也不覆盖旧版。三个 Git 入口都直接调用检查函数，只有成功退出且明确返回通过才继续。启用 `extensions.worktreeConfig` 时只设置当前工作树的 `core.hooksPath`。默认共享配置下会设置本仓库的共享钩子，先确认同库工作树都适用。无权调整共享配置时停止并交仓库管理方处理。安装不改全局配置，不代开工作树配置扩展。Git 可能把既有配置复制给新树，安装器仅迁移能验证同库登记、路径、入口和程序内容的旧项目配置。找不到旧来源、配置文件是链接、存在多重配置或外部钩子时保留现场并停止。
+
+安装前先审查检出的任务入口、检查程序和三个可执行的钩子模板。任务入口核对已提交程序的对象标识，要求检查明确返回成功。安装和交付时核 HEAD、暂存区和实际文件。修改检查程序时，先按旧版规则完整暂存和提交，仍由已安装的旧程序检查。新提交须重新安装并验证后才可推送或送审。每个待推送的分支或标签目标都须携带当前已核验的版本。分开处理不同版本。只有受信任的本机检出和 Git 配置适用此流程。
+
+**任务必须按检查结果执行。** 人工、Agent 和自动 PR 流程都要检查退出状态。安装或核验失败、来源不明、入口不可执行、当前树或已安装程序缺失或不一致时，停止提交、推送和送审。先在本机恢复经核准的版本并复验。禁止忽略安装错误、跳过钩子或只跑远端范围检查。以下各步分别执行，带有示意变量的命令须先核实当前分支、目标和内容。
+
+1. 按任务范围暂存，运行 `corepack pnpm --silent privacy:check && git commit`。Git 分别检查暂存对象和提交说明。
+2. 用完整基线、当前 HEAD 和本机受限的拟公开标题及正文文件运行 `corepack pnpm --silent privacy:review "$base_sha" "$head_sha" "$draft_file"`。通过后才可执行 `corepack pnpm --silent privacy:status && git push origin "HEAD:refs/heads/$branch"`。推送钩子检查每个目标引用、首次外发的全部提交、改名前后内容、删除行和注释标签。恢复分支保留在本机。二进制、归档、链接和超过 4 MiB 的单文件先在受限端复核，只交付可核的公开替代件。
+3. 将同一条 `privacy:review` 与创建、更新 PR 或启动自动审查的动作通过 `&&` 串接，失败时不得执行后续动作。核对拟公开评论、失败输出及制品。送批前的 `delivery-pr.mjs --owner-request` 另核本地钩子、当前标题、正文和候选范围。Actions 使用独立的 `range` 检查，不能阻止此前的公开推送。网页、直接 API、其他机器、未安装的检出及绕过钩子的操作均不受本机钩子自动保护。Git 自身可能在错误中打印目标地址，原始命令输出留在本机。
+4. 旧材料整改只在受限端处理。独立保存原件、前后关系和索引，逐项核对可恢复。若删除差异仍会公开原文，停止公开交付。替换当前副本不会清除历史、缓存、旧克隆或制品。
+
+**已有钩子。** 不覆盖已有入口。由钩子管理方核准并完成串接。外部管理器可以保留原有独立检查，项目仅认可可逐字节核验的组合入口。用 `corepack pnpm --silent privacy:prepare-chain` 在 Git 公共目录准备 `farfold-public-hooks-v2`，不改配置。使用默认 Git 钩子目录时，管理方可在隔离库先验证以下组合，再按原授权配置。
+
+- 使用准备好的 `versions` 和三个同版启动文件，更新时保留原版本并补入核准的新版本。三个启动文件分别对应 `pre-commit`、`commit-msg`、`pre-push`。在同目录的 `farfold-chain` 中逐行列出需串接的钩子名。每个名称都要有对应的可执行 `<名称>.local`，由它调用既有检查。未知程序不自动迁移。用 `privacy:status` 核生效目录、内容、执行权限和清单。
+- 项目检查通过后才执行后续检查，任一检查失败即停止。两个推送检查收到相同的完整原始输入。后续程序如再分发，须将同一份完整输入分别交给各检查。先用合成本地裸库验证正常推送、各检查分别拒绝和多引用输入。无法确认兼容时保留原有设置并停止交付。
+
+**任务开始。** 在原任务记录注明负责人、任务、基线、管理方与预期退出条件。本机另记临时根、初始工作树数和磁盘余量。新的正式观察和签封写入本机受限目录 `output/private/<run>`，运行名只用英文字母、数字、下划线与短横线。拒绝不安全的现有目录与链接。旧回执仍按原路径验真。隔离桌面继续遵守原私有根规则。长期原件与恢复记录须先移交到独立于工作树和临时根的受限位置，验证恢复后再退出。合成实验与缓存用本次专属临时位置，保留既有工程输入。
+
+**合入复验后。** 责任人复核身份、并行会话、持有进程、锁、忽略项、旁侧原件、未推送提交、历史引用及恢复方式。只有已查实空闲和证据交接时，才以实际主线运行 `corepack pnpm task:closeout "$merged_main_sha" git verified --idle --handed-off`。工具只读，`retain` 列待处理类别，`review` 仍需核对人工事实和适用授权。Codex 托管树沿原生回收和恢复入口。普通 Git 工作树逐棵核对后用 Git 原生方式退出。记录新增数、退出数、遗留量、最低观察余量和每个保留项的接手人与复查时间。
+
+**取消、失败或中断。** 写明实际失败、最小复现、受保护原件、在用项和接续条件。运行收尾检查时用 `interrupted` 代替 `verified`，未核事实不传对应选项。接手时先读回当前状态，不重放删除、真实请求或归档操作。
+
 ## 工程检查
 
 用实际合并预览与其基线之间的差异确定交付范围。重命名同时考虑新旧路径；混合改动合并各路径的要求。先核对源码模块声明、平台编译条件与 [Actions 实际作业](../.github/workflows/delivery.yml)，有分歧时记录缺跑的检查和受影响场景，补齐相应证据后再送审。
@@ -86,10 +118,10 @@ macOS 和 Windows 桌面应用直接链接 Rust 库。打包生成桌面程序�
 ```sh
 node scripts/record-delivery-build.mjs /tmp/farfold-build.json
 node scripts/observe-installed-app.mjs [owned-Codex-thread-SHA256]
-node scripts/record-installed-case.mjs begin output/owned-run /path/to/case.json
+node scripts/record-installed-case.mjs begin output/private/owned-run /path/to/case.json
 # 通过真实界面操作并读回。将观察时间和已核对的布尔值写入 ui.json。
-node scripts/record-installed-case.mjs finish output/owned-run /path/to/ui.json
-corepack pnpm acceptance:check output/owned-run/receipt.json
+node scripts/record-installed-case.mjs finish output/private/owned-run /path/to/ui.json
+corepack pnpm acceptance:check output/private/owned-run/receipt.json
 ```
 
 案例用 `agentId`、`caseId`、`binarySha256`、`productCommit`、`conditions` 和 `observations`。`conditions` 的元素形如 `{ "id": "P01", "excerpt": "不自动发送" }`，其正文从原条件读取。`observations` 是命名布尔值，例如 `{ "send-disabled": true }`。`threadSha256` 可选。未指定时，从实际 Agent 取 `observedAgentVersion` 并填入案例。`productCommit` 填安装候选的来源，无法核清时如实标记。计划复用时显式设 `reviewBy`。
