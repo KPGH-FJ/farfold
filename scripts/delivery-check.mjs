@@ -39,7 +39,7 @@ export const windowsAffectedTests = [
 ];
 
 function git(...args) {
-  return execFileSync("git", args, { encoding: "utf8" });
+  return execFileSync("git", args, { encoding: "utf8", stdio: "pipe" });
 }
 
 function changeScope(base, head) {
@@ -134,8 +134,76 @@ function checksFor(mode, base, head) {
   return [whitespace, ...(formatting ? [formatting] : []), ...required];
 }
 
-export function runDeliveryChecks([mode, output, base, ...extra]) {
+// Public artifacts contain only fixed required commands. Prettier also runs
+// on the changed files, but its arguments are untrusted path names.
+export function publicDeliveryReport(
+  { mode, head, base, inputsStable, results, tests, platform },
+  scope,
+) {
+  const windows = mode === "affected-windows";
+  const required = windows
+    ? requiredWindowsAffectedCommands(base, head)
+    : requiredAffectedCommands(scope, base, head);
+  if (
+    (!windows && mode !== "affected") ||
+    ![head, base].every(
+      (id) => typeof id === "string" && /^[a-f0-9]{40}$/.test(id),
+    ) ||
+    inputsStable !== true ||
+    !results.every(
+      ({ exitCode, signal, error }) =>
+        exitCode === 0 && signal === null && error === null,
+    ) ||
+    (windows &&
+      (!scope.windowsNative ||
+        platform !== "win32-x64" ||
+        tests.length !== windowsAffectedTests.length ||
+        tests.some(
+          ({ name, passed, failed, ignored }, index) =>
+            name !== windowsAffectedTests[index] ||
+            passed !== 1 ||
+            failed !== 0 ||
+            ignored !== 0,
+        )))
+  )
+    throw new Error("incomplete-delivery-results");
+  const checks = required.map((expected) => {
+    const match = results.find(
+      ({ command }) => JSON.stringify(command) === JSON.stringify(expected),
+    );
+    if (!match) throw new Error("missing-delivery-command");
+    return { command: match.command, exitCode: match.exitCode };
+  });
+  return {
+    mode,
+    head,
+    base,
+    inputsStable,
+    results: checks,
+    ...(windows
+      ? {
+          platform,
+          tests: tests.map(({ name, passed, failed, ignored }) => ({
+            name,
+            passed,
+            failed,
+            ignored,
+          })),
+        }
+      : {}),
+  };
+}
+
+export function runDeliveryChecks(args) {
+  const publish = args[0] === "public";
+  const [mode, output, base, ...extra] = publish ? args.slice(1) : args;
   const head = git("rev-parse", "HEAD").trim();
+  if (
+    publish &&
+    (head !== process.env.GITHUB_SHA ||
+      !["scope", "affected", "affected-windows"].includes(mode))
+  )
+    throw new Error("invalid-public-candidate");
   if (mode === "scope" && base === undefined && !extra.length) {
     console.log(JSON.stringify(changeScope(output, head)));
     return;
@@ -153,13 +221,16 @@ export function runDeliveryChecks([mode, output, base, ...extra]) {
   );
   if (frontendBuild) checkBuildFixtures(".");
   const rust = checks.some(([program]) => program === "cargo")
-    ? execFileSync("rustc", ["--version"], { encoding: "utf8" }).trim()
+    ? execFileSync("rustc", ["--version"], {
+        encoding: "utf8",
+        stdio: "pipe",
+      }).trim()
     : null;
   const startedAt = new Date().toISOString();
   const windows = mode === "affected-windows";
   const space = () => (windows ? null : freeBytes("."));
   const availableBytesBefore = space();
-  if (!windows && (frontendBuild || rust))
+  if (!publish && !windows && (frontendBuild || rust))
     console.log(buildSpaceNotice(availableBytesBefore));
   const tests = [];
   const results = [];
@@ -177,6 +248,7 @@ export function runDeliveryChecks([mode, output, base, ...extra]) {
   };
   // Interrupted runs retain stage timings but cannot pass evidence validation.
   function save(progress, flag) {
+    if (publish) return;
     writeFileSync(
       output,
       JSON.stringify({ ...report, ...progress }, null, 2) + "\n",
@@ -211,7 +283,7 @@ export function runDeliveryChecks([mode, output, base, ...extra]) {
       },
       results.length ? "w" : "wx",
     );
-    console.log(`[delivery] ${[program, ...args].join(" ")}`);
+    if (!publish) console.log(`[delivery] ${[program, ...args].join(" ")}`);
     const start = performance.now();
     const testName =
       windows &&
@@ -226,15 +298,15 @@ export function runDeliveryChecks([mode, output, base, ...extra]) {
       env,
       ...(testName
         ? {
-            stdio: ["ignore", "pipe", "inherit"],
+            stdio: ["ignore", "pipe", publish ? "ignore" : "inherit"],
             encoding: "utf8",
             maxBuffer: 4 * 1024 * 1024,
           }
-        : { stdio: "inherit" }),
+        : { stdio: publish ? "ignore" : "inherit" }),
     });
     if (testName) {
       const stdout = result.stdout ?? "";
-      process.stdout.write(stdout);
+      if (!publish) process.stdout.write(stdout);
       const counts = parseWindowsTestResult(stdout);
       tests.push({
         name: testName,
@@ -269,6 +341,16 @@ export function runDeliveryChecks([mode, output, base, ...extra]) {
     tests.some(exactTestFailed)
   )
     process.exitCode = 1;
+  else if (publish) {
+    const summary = publicDeliveryReport(
+      { ...report, inputsStable },
+      changeScope(base, head),
+    );
+    writeFileSync(output, JSON.stringify(summary, null, 2) + "\n", {
+      flag: "wx",
+      mode: 0o600,
+    });
+  }
 }
 
 if (
@@ -278,7 +360,11 @@ if (
   try {
     runDeliveryChecks(process.argv.slice(2));
   } catch (error) {
-    console.error(error.message);
+    console.error(
+      process.argv[2] === "public"
+        ? "Delivery check failed. Recheck the candidate locally."
+        : error.message,
+    );
     process.exitCode = 2;
   }
 }

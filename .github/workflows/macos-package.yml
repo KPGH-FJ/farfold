@@ -29,17 +29,30 @@ jobs:
           node-version: 22.22.3
       - name: Prepare pinned toolchains
         run: |
-          test "$(uname -m)" = arm64
-          corepack enable
-          rustup toolchain install 1.96.0 --profile minimal
-          rustup default 1.96.0
+          if ! { test "$(uname -m)" = arm64 &&
+            corepack enable &&
+            rustup toolchain install 1.96.0 --profile minimal &&
+            rustup default 1.96.0; } >/dev/null 2>&1; then
+            echo 'Package toolchain setup failed. Check the pinned versions.' >&2
+            exit 1
+          fi
       - name: Install locked JavaScript dependencies
-        run: corepack pnpm install --frozen-lockfile
+        run: |
+          unset GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ENV GITHUB_STATE GITHUB_PATH
+          if ! corepack pnpm install --frozen-lockfile >/dev/null 2>&1; then
+            echo 'Dependency setup failed. Check the locked install locally.' >&2
+            exit 1
+          fi
       - name: Verify the package from the actual checkout
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          node scripts/record-delivery-build.mjs "$RUNNER_TEMP/farfold-macos-build.json"
+          unset GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ENV GITHUB_STATE GITHUB_PATH
+          test "$(git rev-parse HEAD 2>/dev/null)" = "$GITHUB_SHA"
+          if ! node scripts/record-delivery-build.mjs "$RUNNER_TEMP/farfold-macos-build.json" >/dev/null 2>&1; then
+            echo 'Package verification failed. Recheck the candidate locally.' >&2
+            exit 1
+          fi
       - name: Keep the package verification record
+        if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: farfold-macos-package-report-${{ github.run_attempt }}

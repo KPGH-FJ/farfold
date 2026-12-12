@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
+import { digest, receiptFixture } from "./acceptance-receipts.fixture.mjs";
 import {
   mkdtemp,
   mkdir,
@@ -24,7 +24,6 @@ import {
 
 const exec = promisify(execFile);
 const roots = [];
-const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const clone = (value) => structuredClone(value);
 
 afterEach(async () => {
@@ -37,136 +36,7 @@ async function fixture(level = "shared") {
   const root = await mkdtemp(path.join(os.tmpdir(), "farfold-receipts-"));
   roots.push(root);
   await mkdir(path.join(root, "output/run"), { recursive: true });
-  const context = {
-    agentId: "sample-agent",
-    platform: "darwin-arm64",
-    productCommit: "1234abcd",
-    ...(level === "installed" || level === "real-agent"
-      ? {
-          app: {
-            bundleId: "ai.farfold.desktop",
-            version: "0.1.7",
-            binarySha256: "a".repeat(64),
-            installedPath: "/Applications/Farfold.app",
-          },
-          observedAgentVersion: "observed-1.2.3",
-          selection: {
-            serviceId: "selected-service-reference",
-            modelId: "selected-model",
-            reasoningId: "selected-reasoning",
-          },
-        }
-      : {}),
-  };
-  const inputs = { product: "1234abcd", fixture: "stable-input-digest" };
-  const installed = level === "installed" || level === "real-agent";
-  const source = installed ? "installed-ui" : "test-runner";
-  const required = [
-    {
-      observationId: "file-content",
-      kind: "content-confirmed",
-      source,
-      expectedValue: "expected-content-digest",
-    },
-  ];
-  if (level === "real-agent") {
-    required.push({
-      observationId: "official-permission",
-      kind: "permission-readback",
-      source: "official-interface",
-      expectedValue: "restricted-confirmed",
-    });
-  }
-  const manifest = {
-    schemaVersion: 1,
-    runId: "run-01",
-    preparedAt: "2026-10-24T00:00:00Z",
-    reviewBy: "2026-10-25T00:00:00Z",
-    context,
-    inputs,
-    dependencies: [
-      { id: "source:diff", kind: "source", fingerprint: "source-revision" },
-      {
-        id: "official:permission",
-        kind: "official-contract",
-        fingerprint: "observed-contract-v1",
-      },
-    ],
-    expectedCases: [
-      {
-        caseId: "P18-file-content",
-        agentId: context.agentId,
-        standardIds: ["S5"],
-        requirementIds: ["P18"],
-        level,
-        expectedOutcome: "success",
-        safety: "observation",
-        coveredConditions: [
-          {
-            conditionId: "requirement:P18",
-            condition: "A complete requirement; selected observed branch.",
-            excerpt: "selected observed branch",
-          },
-        ],
-        requiredObservations: required,
-        dependencies: ["source:diff", "official:permission"],
-      },
-    ],
-  };
-  const evidence = [];
-  for (const [index, observation] of required.entries()) {
-    const bytes = Buffer.from(`Observed evidence ${index}; no session body.\n`);
-    const relative = `output/run/evidence-${index}.txt`;
-    await writeFile(path.join(root, relative), bytes);
-    evidence.push({
-      path: relative,
-      sha256: digest(bytes),
-      visibility: "private",
-      level,
-      source: observation.source,
-    });
-  }
-  const receipt = {
-    schemaVersion: 1,
-    runId: manifest.runId,
-    manifest: {},
-    attempts: [
-      {
-        attemptId: "attempt-01",
-        caseId: manifest.expectedCases[0].caseId,
-        startedAt: "2026-10-24T00:01:00Z",
-        finishedAt: "2026-10-24T00:02:00Z",
-        status: "completed",
-        outcome: "success",
-        level,
-        context: clone(context),
-        inputsBefore: clone(inputs),
-        inputsAfter: clone(inputs),
-        observations: required.map((item, index) => ({
-          observationId: item.observationId,
-          kind: item.kind,
-          source: item.source,
-          value: item.expectedValue,
-          evidenceIndexes: [index],
-        })),
-        evidence,
-      },
-    ],
-    inputsAfter: clone(inputs),
-    finishedAt: "2026-10-24T00:03:00Z",
-  };
-  async function saveManifest() {
-    const bytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
-    await writeFile(path.join(root, "output/run/manifest.json"), bytes);
-    receipt.manifest = {
-      path: "output/run/manifest.json",
-      sha256: digest(bytes),
-      visibility: "public",
-      privacyReviewed: true,
-    };
-  }
-  await saveManifest();
-  return { root, receipt, manifest, saveManifest };
+  return receiptFixture(root, level);
 }
 
 async function directChannelFixture(source) {
@@ -376,7 +246,7 @@ describe("acceptance receipt integrity", () => {
           [
             path.resolve("scripts/record-installed-case.mjs"),
             "begin",
-            "output/rejected",
+            "output/private/rejected",
             "begin-spec.json",
           ],
           { cwd: f.root },
@@ -437,16 +307,20 @@ describe("acceptance receipt integrity", () => {
         path.join(f.root, "output/run/actuals.json"),
         JSON.stringify({ attempts, inputsAfter, finishedAt }),
       );
+      await mkdir(path.join(f.root, "output/private/run"), {
+        recursive: true,
+        mode: 0o700,
+      });
       const sealed = await sealReceipt(
         "output/run/manifest.json",
         "output/run/actuals.json",
-        "output/run/refused.json",
+        "output/private/run/refused.json",
         { rootDir: f.root },
       );
       expect(sealed.mechanicallyValid).toBe(false);
       expect(codes(sealed)).toContain("invalid-expected-case");
       await expect(
-        lstat(path.join(f.root, "output/run/refused.json")),
+        lstat(path.join(f.root, "output/private/run/refused.json")),
       ).rejects.toMatchObject({ code: "ENOENT" });
 
       await writeFile(
@@ -463,7 +337,7 @@ describe("acceptance receipt integrity", () => {
           [
             path.resolve("scripts/record-installed-case.mjs"),
             "begin",
-            "output/rejected",
+            "output/private/rejected",
             "begin-spec.json",
           ],
           { cwd: f.root },
@@ -545,6 +419,15 @@ describe("acceptance receipt integrity", () => {
         (await validateReceipt(f.receipt, { rootDir: f.root }))
           .allExpectedOutcomesMatched,
       ).toBe(true);
+      expect(verify()).toBe("2026-10-24T00:02:00.000Z");
+      for (const ref of [f.receipt.manifest, attempt.evidence[0]]) {
+        ref.visibility = "private";
+        expect(verify()).toBeNull();
+        ref.visibility = "public";
+        delete ref.privacyReviewed;
+        expect(verify()).toBeNull();
+        ref.privacyReviewed = true;
+      }
       expect(verify()).toBe("2026-10-24T00:02:00.000Z");
       expect(
         verify(scope, level === "installed" ? "real-agent" : "installed"),

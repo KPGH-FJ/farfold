@@ -15,7 +15,8 @@ import { pathToFileURL } from "node:url";
 
 const runner = ["corepack", "pnpm", "tauri", "build", "--ci"];
 const target = "aarch64-apple-darwin";
-const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+const git = (...args) =>
+  execFileSync("git", args, { encoding: "utf8", stdio: "pipe" }).trim();
 const stamp = ({ dev, ino, size, mtimeMs, ctimeMs }) => [
   dev,
   ino,
@@ -181,6 +182,7 @@ export function verifyPackagedIdentity(
   const plist = (key) =>
     execFileSync("/usr/libexec/PlistBuddy", ["-c", `Print ${key}`, info], {
       encoding: "utf8",
+      stdio: "pipe",
     }).trim();
   assert.equal(
     plist("CFBundleIdentifier"),
@@ -205,6 +207,7 @@ export function verifyPackagedIdentity(
   );
   const architecture = execFileSync("/usr/bin/lipo", ["-archs", executable], {
     encoding: "utf8",
+    stdio: "pipe",
   }).trim();
   assert.equal(architecture, "arm64", "The packaged executable is not arm64.");
 
@@ -214,6 +217,7 @@ export function verifyPackagedIdentity(
     ["vtool", "-show-build", executable],
     {
       encoding: "utf8",
+      stdio: "pipe",
     },
   );
   const macOSBuilds = [
@@ -258,6 +262,46 @@ export function verifyPackagedIdentity(
       .update(packagedManifest)
       .digest("hex"),
   };
+}
+
+// Only typed package identity fields may leave the build runner. Do not
+// forward path names, tool diagnostics or extra metadata from manifests.
+export function publicBuildRecord(record) {
+  const fields = {};
+  for (const [keys, pattern] of [
+    [["sourceCommit", "sourceTree"], /^[0-9a-f]{40}$/],
+    [
+      ["binarySha256", "releaseManifestSha256", "qoderHistoryEntrySha256"],
+      /^[0-9a-f]{64}$/,
+    ],
+    [
+      [
+        "bundleVersion",
+        "minimumSystemVersion",
+        "executableMinimumSystemVersion",
+        "qoderHistorySdkVersion",
+      ],
+      /^\d{1,6}(?:\.\d{1,6}){1,3}$/,
+    ],
+    [["builtAt"], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/],
+  ]) {
+    for (const key of keys) {
+      assert.ok(
+        typeof record[key] === "string" && pattern.test(record[key]),
+        "Invalid package identity field.",
+      );
+      fields[key] = record[key];
+    }
+  }
+  const { schemaVersion, platform, qoderHistoryResourceFiles } = record;
+  assert.ok(
+    schemaVersion === 1 &&
+      platform === "macos-arm64" &&
+      Number.isSafeInteger(qoderHistoryResourceFiles) &&
+      qoderHistoryResourceFiles > 0,
+    "Invalid package record.",
+  );
+  return { schemaVersion, platform, qoderHistoryResourceFiles, ...fields };
 }
 
 async function main([output, ...extra]) {
@@ -305,7 +349,7 @@ async function main([output, ...extra]) {
         "--manifest-path",
         "src-tauri/Cargo.toml",
       ],
-      { encoding: "utf8" },
+      { encoding: "utf8", stdio: "pipe" },
     ),
   );
   const bundle = join(
@@ -322,7 +366,7 @@ async function main([output, ...extra]) {
   execFileSync(
     program,
     [...args, "--target", target, "--bundles", "app", "--", "--locked"],
-    { stdio: "inherit" },
+    { stdio: "ignore" },
   );
   const packaged = lstatSync(executable);
   assert.ok(
@@ -343,7 +387,7 @@ async function main([output, ...extra]) {
   execFileSync(
     "/usr/bin/codesign",
     ["--verify", "--strict", "--deep", bundle],
-    { stdio: "inherit" },
+    { stdio: "ignore" },
   );
   const hash = createHash("sha256");
   for await (const bytes of createReadStream(executable)) hash.update(bytes);
@@ -357,19 +401,19 @@ async function main([output, ...extra]) {
     source,
     "Committed source changed during the build.",
   );
-  const result = {
+  const result = publicBuildRecord({
     schemaVersion: 1,
     ...source,
     ...identity,
     binarySha256: hash.digest("hex"),
     platform: "macos-arm64",
     builtAt: new Date().toISOString(),
-  };
+  });
   writeFileSync(report, `${JSON.stringify(result, null, 2)}\n`, {
     flag: "wx",
     mode: 0o600,
   });
-  console.log(JSON.stringify({ executable, report, ...result }, null, 2));
+  console.log("Build evidence recorded.");
 }
 
 if (
@@ -378,8 +422,10 @@ if (
 ) {
   try {
     await main(process.argv.slice(2));
-  } catch (error) {
-    console.error(error.message);
+  } catch {
+    console.error(
+      "Build verification failed. Check the package and source locally.",
+    );
     process.exitCode = 1;
   }
 }

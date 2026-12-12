@@ -13,7 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { verifyPackagedIdentity } from "./record-delivery-build.mjs";
+import {
+  publicBuildRecord,
+  verifyPackagedIdentity,
+} from "./record-delivery-build.mjs";
 
 const sdkName = "@qoder-ai/qoder-agent-sdk";
 const sdkPath = join("qoder-history-sdk", "node_modules", sdkName);
@@ -412,7 +415,9 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
         ],
         { input: "int main(void) { return 0; }" },
       );
-      execFileSync("/usr/bin/codesign", ["--sign", "-", "--force", bundle]);
+      execFileSync("/usr/bin/codesign", ["--sign", "-", "--force", bundle], {
+        stdio: "pipe",
+      });
       const runGit = (...args) =>
         execFileSync(
           "git",
@@ -441,11 +446,11 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
       );
       writeFileSync(
         join(tools, "corepack"),
-        '#!/bin/sh\n[ "$*" = "pnpm tauri build --ci --target aarch64-apple-darwin --bundles app -- --locked" ] || exit 5\n/bin/cp -R "$FARFOLD_RECORD_FIXTURE_BUNDLE" "$FARFOLD_RECORD_FIXTURE_OUTPUT"\n',
+        '#!/bin/sh\n[ "$*" = "pnpm tauri build --ci --target aarch64-apple-darwin --bundles app -- --locked" ] || exit 5\necho "$PWD"\necho "$PWD" >&2\n/bin/cp -R "$FARFOLD_RECORD_FIXTURE_BUNDLE" "$FARFOLD_RECORD_FIXTURE_OUTPUT"\n',
         { mode: 0o700 },
       );
       const report = join(root, "build-report.json");
-      execFileSync(
+      const log = execFileSync(
         process.execPath,
         [
           fileURLToPath(
@@ -464,6 +469,8 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
           },
         },
       );
+      expect(log.toString().trim()).toBe("Build evidence recorded.");
+      expect(readFileSync(report, "utf8")).not.toContain(root);
       expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({
         sourceCommit: runGit("rev-parse", "HEAD"),
         sourceTree: runGit("rev-parse", "HEAD^{tree}"),
@@ -488,3 +495,35 @@ it.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
     }
   },
 );
+
+it("only projects typed package evidence and refuses embedded diagnostics in version fields", () => {
+  const marker = "synthetic-private-build";
+  const report = {
+    schemaVersion: 1,
+    sourceCommit: "a".repeat(40),
+    sourceTree: "b".repeat(40),
+    binarySha256: "c".repeat(64),
+    releaseManifestSha256: "d".repeat(64),
+    qoderHistoryEntrySha256: "e".repeat(64),
+    bundleVersion: "0.1.7",
+    minimumSystemVersion: "11.1",
+    executableMinimumSystemVersion: "11.0",
+    qoderHistorySdkVersion: "1.0.61",
+    qoderHistoryResourceFiles: 5,
+    platform: "macos-arm64",
+    builtAt: "2026-10-24T00:00:00.000Z",
+  };
+  expect(
+    publicBuildRecord({ ...report, executable: marker, report: marker }),
+  ).toEqual(report);
+  for (const key of [
+    "bundleVersion",
+    "qoderHistorySdkVersion",
+    "sourceTree",
+    "builtAt",
+  ]) {
+    expect(() => publicBuildRecord({ ...report, [key]: marker })).toThrow(
+      "Invalid package identity field",
+    );
+  }
+});

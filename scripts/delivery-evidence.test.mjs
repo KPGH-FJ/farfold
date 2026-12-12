@@ -4,6 +4,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  linkSync,
+  renameSync,
+  symlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -399,6 +402,28 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
     ).rejects.toThrow("review-horizon-not-defined");
   });
 
+  it
+    .skipIf(process.platform === "win32")
+    .each(["symlink", "hardlink", "parent"])(
+    "refuses a reviewed receipt with identical bytes through a %s alias",
+    async (type) => {
+      const f = fixture();
+      const root = f.options.rootDir;
+      const file = join(root, f.entry.path);
+      if (type === "parent") {
+        symlinkSync(join(root, "output"), join(root, "alias"));
+        f.entry.path = "alias/receipt.json";
+      } else {
+        const outside = join(root, "preserved.json");
+        renameSync(file, outside);
+        (type === "hardlink" ? linkSync : symlinkSync)(outside, file);
+      }
+      await expect(
+        validateLocalDeliveryRecord(f.record, f.options),
+      ).rejects.toThrow("could not be read safely");
+    },
+  );
+
   it("rejects historical receipt when an original cannot be inspected", async () => {
     const f = fixture({ reviewBy: "2027-01-01T00:00:00Z", mode: "reuse" });
     rmSync(join(f.options.rootDir, f.originalPath));
@@ -660,6 +685,7 @@ const { existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const results = JSON.parse(readFileSync("gh-results.json", "utf8"));
 const [method, path] = process.argv.slice(2);
+console.error("synthetic-private-delivery");
 if (method === "run" && path === "download") {
   const dir = process.argv[process.argv.indexOf("--dir") + 1];
   writeFileSync(join(dir, "delivery-checks.json"), JSON.stringify(results.report));
@@ -692,6 +718,36 @@ if (method === "run" && path === "download") {
     fetchHeadWritten: existsSync(join(cwd, ".git", "FETCH_HEAD")),
   };
 }
+
+it("does not echo a malformed private delivery record or its location", () => {
+  const marker = "synthetic-private-delivery";
+  const root = mkdtempSync(join(tmpdir(), "farfold-private-input-"));
+  roots.push(root);
+  const file = join(root, marker + ".json");
+  writeFileSync(file, "{" + marker + "}");
+  const cli = fileURLToPath(new URL("./delivery-pr.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, "2", file], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).not.toContain(root);
+  expect(result.stderr).not.toContain(marker);
+});
+
+it.skipIf(process.platform === "win32")(
+  "keeps child diagnostics and unexpected review values private",
+  () => {
+    const marker = "synthetic-private-delivery";
+    const result = runDeliveryCli({
+      ownerRequest: { security: { status: marker } },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain(marker);
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "classifies all 302 changed paths from the exact merge, including a move out of product scope",

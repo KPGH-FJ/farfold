@@ -5,6 +5,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkPrivatePath, privateEvidence } from "./private-evidence.mjs";
 import { validProductScope } from "./acceptance-current.mjs";
 
 export const RECEIPT_SCHEMA_VERSION = 1;
@@ -200,7 +201,8 @@ function safeRef(ref) {
     !text(ref.path) ||
     !HEX.test(ref.sha256 ?? "") ||
     !["public", "private"].includes(ref.visibility) ||
-    (ref.visibility === "public" && ref.privacyReviewed !== true) ||
+    (ref.visibility === "public" &&
+      (ref.privacyReviewed !== true || privateEvidence(ref.path))) ||
     !ALLOWED_PREFIXES.some((prefix) => ref.path.startsWith(prefix)) ||
     path.isAbsolute(ref.path) ||
     /[\\\x00-\x1f]/.test(ref.path) ||
@@ -232,6 +234,7 @@ async function inspectRef(ref, rootDir, parseManifest = false) {
   if (!inside(root, file)) return { error: "unsafe-evidence-reference" };
   let handle;
   try {
+    if (privateEvidence(ref.path)) await checkPrivatePath(root, ref.path);
     let cursor = root;
     for (const part of ref.path.split("/")) {
       cursor = path.join(cursor, part);
@@ -700,7 +703,12 @@ function hasDirectRequestReadback(attempt) {
 export function scopedReceiptFinish(receipt, scope, level, read) {
   if (!receiptHeaderValid(receipt)) return null;
   const bytes = (ref) => {
-    if (!safeRef(ref) || !ref.path.startsWith("docs/evidence/")) return null;
+    if (
+      !safeRef(ref) ||
+      ref.visibility !== "public" ||
+      !ref.path.startsWith("docs/evidence/")
+    )
+      return null;
     const raw = read(ref.path);
     return raw && createHash("sha256").update(raw).digest("hex") === ref.sha256
       ? raw
@@ -1168,7 +1176,24 @@ export function publicReceiptSummary(report) {
   };
 }
 
-async function readJsonInput(file, withDigest = false) {
+export async function readJsonInput(
+  file,
+  withDigest = false,
+  rootDir = process.cwd(),
+) {
+  // macOS exposes the system temp roots through these two fixed aliases.
+  const canonical = (input) =>
+    process.platform === "darwin"
+      ? path.resolve(input).replace(/^\/(tmp|var)\//, "/private/$1/")
+      : path.resolve(input);
+  const absolute = canonical(file);
+  const relative = path
+    .relative(canonical(rootDir), absolute)
+    .split(path.sep)
+    .join("/");
+  if (privateEvidence(relative))
+    await checkPrivatePath(canonical(rootDir), relative);
+  if ((await realpath(file)) !== absolute) throw new Error("unsafe-json-path");
   let handle;
   try {
     if (!(await lstat(file)).isFile()) throw new Error("not-regular");
@@ -1177,7 +1202,11 @@ async function readJsonInput(file, withDigest = false) {
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     const before = await handle.stat();
-    if (!before.isFile() || before.size > 4 * 1024 * 1024) {
+    if (
+      !before.isFile() ||
+      before.nlink !== 1 ||
+      before.size > 4 * 1024 * 1024
+    ) {
       throw new Error("not-bounded-json");
     }
     const bytes = Buffer.alloc(before.size);
@@ -1201,7 +1230,8 @@ async function readJsonInput(file, withDigest = false) {
       before.ctimeMs !== after.ctimeMs ||
       pathname.isSymbolicLink() ||
       before.ino !== pathname.ino ||
-      before.dev !== pathname.dev
+      before.dev !== pathname.dev ||
+      (await realpath(file)) !== absolute
     ) {
       throw new Error("changed-json");
     }
@@ -1232,6 +1262,8 @@ async function sealPath(file, root, output = false) {
   ) {
     throw new Error("unsafe-seal-path");
   }
+  if (output || privateEvidence(relative))
+    await checkPrivatePath(root, relative, { newLeaf: output });
   const parts = relative.split("/");
   let cursor = root;
   for (const [index, part] of parts.entries()) {

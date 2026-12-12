@@ -27,7 +27,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'push' && '20' || '2' }}
+          # The complete range includes commits whose contents were later removed.
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.22.3
       - name: Identify candidate and its changed paths
         id: scope
         env:
@@ -36,38 +40,53 @@ jobs:
           PUSH_BASE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD 2>/dev/null)" = "$GITHUB_SHA"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            test "$(git rev-parse HEAD^1)" = "$PR_BASE"
-            test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+            test "$(git rev-parse HEAD^1 2>/dev/null)" = "$PR_BASE"
+            test "$(git rev-parse HEAD^2 2>/dev/null)" = "$PR_HEAD"
             base="$PR_BASE"
           else
             base="$PUSH_BASE"
-            if ! git cat-file -e "$base^{commit}"; then
-              echo 'The pre-push base is unavailable in the shallow checkout. Run committed checks over the complete push range.' >&2
+            if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              echo 'The pre-push base is unavailable in the checkout. Run committed checks over the complete push range.' >&2
               exit 1
             fi
           fi
+          [[ "$base" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "${PR_HEAD:-$GITHUB_SHA}" =~ ^[0-9a-f]{40}$ ]]
+          if ! (
+            unset GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ENV GITHUB_STATE GITHUB_PATH
+            node scripts/public-check.mjs range "$base" "$GITHUB_SHA"
+          ) >/dev/null 2>&1; then
+            echo 'Publication checks failed. Inspect the range locally.' >&2
+            exit 1
+          fi
           printf 'base=%s\nhead=%s\ntested=%s\n' "$base" "${PR_HEAD:-$GITHUB_SHA}" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
-          node scripts/delivery-check.mjs scope "$base" | jq -r 'to_entries[] | "\(.key)=\(.value)"' >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.22.3
+          node scripts/delivery-check.mjs public scope "$base" 2>/dev/null |
+            jq -er 'if ([.macNative, .windowsNative, .frontend] | all(type == "boolean"))
+              then "macNative=\(.macNative)\nwindowsNative=\(.windowsNative)\nfrontend=\(.frontend)"
+              else error("scope") end' 2>/dev/null >> "$GITHUB_OUTPUT"
       - name: Run task and receipt tooling checks
         if: steps.scope.outputs.macNative == 'false' && steps.scope.outputs.frontend == 'false'
         env:
           DELIVERY_BASE: ${{ steps.scope.outputs.base }}
         run: |
-          corepack pnpm install --frozen-lockfile
-          node scripts/delivery-check.mjs affected "$RUNNER_TEMP/delivery-checks.json" "$DELIVERY_BASE"
+          unset GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ENV GITHUB_STATE GITHUB_PATH
+          if ! corepack pnpm install --frozen-lockfile >/dev/null 2>&1; then
+            echo 'Dependency setup failed. Check the locked install locally.' >&2
+            exit 1
+          fi
+          if ! node scripts/delivery-check.mjs public affected "$RUNNER_TEMP/delivery-checks.json" "$DELIVERY_BASE" >/dev/null 2>&1; then
+            echo 'Engineering checks failed. Recheck the candidate locally.' >&2
+            exit 1
+          fi
       - name: Keep tooling results
-        if: always() && steps.scope.outputs.macNative == 'false' && steps.scope.outputs.frontend == 'false'
+        if: success() && steps.scope.outputs.macNative == 'false' && steps.scope.outputs.frontend == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: delivery-checks-${{ github.run_attempt }}
           path: ${{ runner.temp }}/delivery-checks.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
   affected:
@@ -87,21 +106,31 @@ jobs:
       - name: Prepare pinned Rust toolchain
         if: needs.scope.outputs.mac_native == 'true'
         run: |
-          rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
-          rustup default 1.96.0
+          if ! { rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy &&
+            rustup default 1.96.0; } >/dev/null 2>&1; then
+            echo 'Rust setup failed. Check the pinned toolchain.' >&2
+            exit 1
+          fi
       - name: Run affected checks
         env:
           DELIVERY_BASE: ${{ needs.scope.outputs.base }}
         run: |
-          corepack pnpm install --frozen-lockfile
-          node scripts/delivery-check.mjs affected "$RUNNER_TEMP/delivery-checks.json" "$DELIVERY_BASE"
+          unset GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ENV GITHUB_STATE GITHUB_PATH
+          if ! corepack pnpm install --frozen-lockfile >/dev/null 2>&1; then
+            echo 'Dependency setup failed. Check the locked install locally.' >&2
+            exit 1
+          fi
+          if ! node scripts/delivery-check.mjs public affected "$RUNNER_TEMP/delivery-checks.json" "$DELIVERY_BASE" >/dev/null 2>&1; then
+            echo 'Engineering checks failed. Recheck the candidate locally.' >&2
+            exit 1
+          fi
       - name: Keep engineering results
-        if: always()
+        if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: delivery-checks-${{ github.run_attempt }}
           path: ${{ runner.temp }}/delivery-checks.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
   affected-windows:
@@ -115,7 +144,7 @@ jobs:
         shell: pwsh
     steps:
       - name: Enable long Git paths before checkout
-        run: git config --global core.longpaths true
+        run: git config --global core.longpaths true *> $null
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
@@ -126,26 +155,33 @@ jobs:
           node-version: 22.22.3
       - name: Prepare pinned Rust toolchain
         run: |
-          rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
+          rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy *> $null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          rustup default 1.96.0
+          rustup default 1.96.0 *> $null
       - name: Run Windows native suite and exact worktree controls
         env:
           DELIVERY_BASE: ${{ needs.scope.outputs.base }}
         run: |
-          $fixturePython = (Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
-          & $fixturePython -c "import sys; assert sys.version_info >= (3, 9); print(sys.version)"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $head = (git rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Windows checkout differs from the engineering candidate.' }
-          node scripts/delivery-check.mjs affected-windows (Join-Path $env:RUNNER_TEMP 'delivery-windows.json') $env:DELIVERY_BASE
+          try {
+            Remove-Item Env:GITHUB_OUTPUT, Env:GITHUB_STEP_SUMMARY, Env:GITHUB_ENV, Env:GITHUB_STATE, Env:GITHUB_PATH -ErrorAction SilentlyContinue
+            $fixturePython = (Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
+            & $fixturePython -c "import sys; assert sys.version_info >= (3, 9)" *> $null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $head = (git rev-parse HEAD 2>$null).Trim()
+            if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { exit 1 }
+            node scripts/delivery-check.mjs public affected-windows (Join-Path $env:RUNNER_TEMP 'delivery-windows.json') $env:DELIVERY_BASE *> $null
+            exit $LASTEXITCODE
+          } catch {
+            Write-Output 'Windows checks failed. Recheck the candidate locally.'
+            exit 1
+          }
       - name: Keep Windows engineering results
-        if: always()
+        if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: delivery-windows-${{ github.run_attempt }}
           path: ${{ runner.temp }}/delivery-windows.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
   verify:

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   canonicalJson,
   publicReceiptSummary,
+  readJsonInput as json,
   sealReceipt,
 } from "./acceptance-receipts.mjs";
 import {
@@ -12,12 +13,12 @@ import {
   taskReferencePath,
 } from "./agent-task-reference.mjs";
 import { validProductScope } from "./acceptance-current.mjs";
+import { checkPrivatePath } from "./private-evidence.mjs";
 import { observeInstalledApp } from "./observe-installed-app.mjs";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const source = "installed-ui";
 const level = "installed";
-const json = async (file) => JSON.parse(await readFile(file, "utf8"));
 const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const write = (file, value) =>
   writeFile(file, jsonText(value), { flag: "wx", mode: 0o600 });
@@ -156,14 +157,13 @@ async function begin(dir, specFile) {
       },
     ],
   };
-  await mkdir(dir, { mode: 0o700 });
+  await checkPrivatePath(await realpath("."), dir, {
+    directory: true,
+    create: true,
+  });
   await write(path.join(dir, "manifest.json"), manifest);
   await write(path.join(dir, "before.json"), before);
-  return {
-    preparedAt: before.observedAt,
-    app: before.app,
-    cdHash: before.cdHash,
-  };
+  return { preparedAt: before.observedAt };
 }
 
 async function finish(dir, uiFile) {
@@ -207,6 +207,7 @@ async function finish(dir, uiFile) {
     canonicalJson(inputs(after)) === canonicalJson(manifest.inputs);
   const uiPath = path.join(dir, "ui-observation.json");
   const afterPath = path.join(dir, "after.json");
+  await checkPrivatePath(await realpath("."), dir, { directory: true });
   await write(uiPath, ui);
   await write(afterPath, after);
   assert.ok(
@@ -218,7 +219,7 @@ async function finish(dir, uiFile) {
     [uiPath, path.join(dir, "before.json"), afterPath].map(
       async (file, index) => ({
         path: file,
-        sha256: sha256(await readFile(file)),
+        sha256: (await json(file, true)).sha256,
         visibility: "private",
         level,
         source: index === 0 ? source : "os-observation",
@@ -266,19 +267,17 @@ try {
   const [mode, dir, input, ...extra] = process.argv.slice(2);
   assert.ok(
     ["begin", "finish"].includes(mode) &&
-      /^output\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/i.test(dir ?? "") &&
+      /^output\/private\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(
+        dir ?? "",
+      ) &&
       input &&
       !extra.length,
-    "Use record-installed-case.mjs begin|finish output/<new-run> <input.json>.",
   );
-  const root = await realpath(".");
-  const parent = mode === "begin" ? path.dirname(dir) : dir;
-  assert.equal(
-    await realpath(parent),
-    path.join(root, parent),
-    "Use an owned, unlinked output directory.",
-  );
-  assert.ok((await lstat(parent)).isDirectory());
+  await checkPrivatePath(await realpath("."), dir, {
+    directory: true,
+    create: mode === "begin",
+    newLeaf: mode === "begin",
+  });
   const report =
     mode === "begin" ? await begin(dir, input) : await finish(dir, input);
   console.log(jsonText(report).trimEnd());
@@ -286,9 +285,10 @@ try {
   console.error(
     error instanceof SyntaxError
       ? "Invalid evidence JSON."
-      : error.code && error.code !== "ERR_ASSERTION"
-        ? "Could not safely record local evidence."
-        : error.message,
+      : error.code === "ERR_ASSERTION" &&
+          error.message === "Invalid current product scope."
+        ? "Invalid current product scope."
+        : "Cannot record evidence. Check the inputs and owned output/private/<run> directory.",
   );
   process.exitCode = 1;
 }
