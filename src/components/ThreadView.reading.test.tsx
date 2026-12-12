@@ -348,6 +348,89 @@ it.each(["sidebar switch", "library switch"])(
   },
 );
 
+it.each(["sidebar", "library"])(
+  "keeps the thought summary in view and stays paused after a %s switch from inside a long thought",
+  (route) => {
+    const id = "thought-1";
+    thread.items.push({
+      kind: "thought",
+      id,
+      text: "A long thought",
+      streaming: false,
+      time: 0,
+    });
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    function viewport(height: number) {
+      const transcript = {
+        scrollTop: 0,
+        scrollHeight: 2000 + height,
+        clientHeight: 400,
+        clientWidth: 600,
+        clientTop: 0,
+        clientLeft: 0,
+        getBoundingClientRect: () => ({ top: 80, left: 0 }),
+        contains: (node: unknown) => node === thought,
+        querySelector: (selector: string) =>
+          selector === `[data-thought-item="${id}"]` ? thought : null,
+        ownerDocument: { elementFromPoint: () => thought },
+      };
+      const thought = {
+        closest: (selector: string) =>
+          selector.includes("data-thought-item") ? thought : null,
+        getAttribute: (attribute: string) =>
+          attribute === "data-thought-item" ? id : null,
+        getBoundingClientRect: () => ({
+          top: 80 + 1000 - transcript.scrollTop,
+          width: 600,
+          height,
+        }),
+      };
+      return transcript;
+    }
+    const expanded = viewport(3600);
+    scroll = expanded;
+    const view = render();
+    scroll.scrollTop = 2400;
+    view.onScroll();
+    if (route === "library") {
+      render(false);
+      expanded.clientHeight = 0;
+    }
+    unmount();
+
+    scroll = viewport(35);
+    const reopened = render();
+    expect(scroll.scrollTop).toBe(1000);
+    expect(
+      reopened.tree.find((row) => row.props.className === "thinking-block")
+        ?.props["data-thought-item"],
+    ).toBe(id);
+    reopened.onScroll();
+    thread.items.push({
+      kind: "agent",
+      id: "after",
+      text: "new reply",
+      streaming: true,
+      time: 1,
+    });
+    scroll.scrollHeight += 100;
+    const paused = render();
+    expect(scroll.scrollTop).toBe(1000);
+    expect(paused.latest).toBeDefined();
+    (paused.latest!.props.onClick as () => void)();
+    thread.items[1] = {
+      kind: "agent",
+      id: "after",
+      text: "new reply continues",
+      streaming: true,
+      time: 1,
+    };
+    scroll.scrollHeight += 100;
+    expect(render().latest).toBeUndefined();
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight);
+  },
+);
+
 it("does not reuse a reading position when fresh history replaces the same conversation key", () => {
   render();
   scroll.scrollTop = 100;

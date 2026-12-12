@@ -3,8 +3,10 @@ import type { ThreadState } from "../runtime/session_types";
 
 const messageAttribute = "data-loaded-message";
 const toolAttribute = "data-tool-item";
+const thoughtAttribute = "data-thought-item";
 type Anchor = {
-  attribute: typeof messageAttribute | typeof toolAttribute;
+  attribute:
+    typeof messageAttribute | typeof toolAttribute | typeof thoughtAttribute;
   id: string;
   offset: number;
 };
@@ -18,22 +20,30 @@ function capturePosition(transcript: HTMLElement): ReadingPosition {
   const rect = transcript.getBoundingClientRect();
   const top = rect.top + transcript.clientTop;
   const x = rect.left + transcript.clientLeft + transcript.clientWidth / 2;
-  let tool: Anchor | undefined;
+  let disclosure: Anchor | undefined;
   // Prefer a message near the middle, with more samples for gaps between rows.
   for (const fraction of [0.5, 0.25, 0.75, 0.05, 0.95]) {
     const y = top + transcript.clientHeight * fraction;
     const hit = transcript.ownerDocument.elementFromPoint(x, y);
-    const item = hit?.closest(`[${messageAttribute}],[${toolAttribute}]`);
+    const item = hit?.closest(
+      `[${messageAttribute}],[${toolAttribute}],[${thoughtAttribute}]`,
+    );
     if (!item || !transcript.contains(item)) continue;
     const messageId = item.getAttribute(messageAttribute);
-    const id = messageId ?? item.getAttribute(toolAttribute);
+    const thoughtId = item.getAttribute(thoughtAttribute);
+    const id = messageId ?? thoughtId ?? item.getAttribute(toolAttribute);
     if (!id) continue;
     const offset = item.getBoundingClientRect().top - top;
     if (messageId)
       return { scrollTop, anchor: { attribute: messageAttribute, id, offset } };
-    tool ??= { attribute: toolAttribute, id, offset };
+    // A whole viewport may be inside a disclosure that folds on remount.
+    disclosure ??= {
+      attribute: thoughtId ? thoughtAttribute : toolAttribute,
+      id,
+      offset,
+    };
   }
-  return tool ? { scrollTop, anchor: tool } : scrollTop;
+  return disclosure ? { scrollTop, anchor: disclosure } : scrollTop;
 }
 
 function restorePosition(transcript: HTMLElement, position: ReadingPosition) {
