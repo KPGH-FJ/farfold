@@ -1,25 +1,25 @@
-# 切换编辑、首发和审批目标
+# 保护首发意图和待发输入
 
-<!-- execution-plan: P31, H09, P44, ARCH-25, ARCH-41, P04 -->
+<!-- execution-plan: P03, P04, ARCH-25 -->
 
 ## 目标与规格
 
-沿[全局计划当前接续](../agent-access.md#当前接续)，验证[先写后选](../../docs/specs/infra-journeys.md#ac-infra-03)、[切换后编辑](../../docs/specs/infra-journeys.md#ac-infra-04)和[双卡审批](../../docs/specs/infra-journeys.md#ac-infra-06)。草稿持久化仍在原 P01 记录。
+按[首发条件](../../docs/specs/infra-journeys.md#ac-infra-03)核对先写文字、再选工作位置、准备完成后立即改稿。沿[全局计划](../agent-access.md#当前接续)的[待发交接](../../docs/specs/request-control.md#ac-request-02)，核同一对话移交期间换稿、切走再回、暂停重开与手动继续。冷开首键沿 [P01](P01.md#当前执行位置)。
 
 ## 当前执行位置
 
-本批执行者负责工作树、候选与本机原件。仅公开脱敏结论，合入后复查可回收的本批产物，中断时保留复现材料和原始实验。从 `53efd74ae` 开始，分支 `codex/draft-switch-20261212`。已完成原版正式复现、针对性回归、受控复测和首轮独审修正。按[结果](../../docs/evidence/2026-12-12-draft-switch/README.md)和该分支最新 PR 核对冻结后的工程、装机、独审及审批状态。不要把独立暖切差异带入该分支。
+从 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 冻结输入 `8e986fb37` 接续，分支 `codex/first-send-input-20261212`。本批执行者管理工作树、受控输入及本机原件，公开资料仅含脱敏结论。切换及首发修复随 #187 合入。已有对话[入队及冷开](../../docs/evidence/2026-12-12-draft-recovery/README.md)沿 #188 的原件与审批状态，不混入新改动。[首发改稿](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-10-选目录后准备刚完成时改稿)已复现并核受控回归。冻结后核同一提交的工程、独审与适用实机。
 
 ## 步骤与依赖
 
-1. 用 `corepack pnpm docs:task P31 H09 P44 ARCH-25 ARCH-41 P04` 核原条件。按上述场景的测试入口重放失败和修复。分别核输入、发送和审批的原目标。
-2. 核同候选七项及独立复核。正常保存退出、核唯一安装和数据保留后，以同两条自有历史验证光标、选区和阅读位置。受控目录及审批与真实接入分开交付。
-3. 有明确原配置、空闲、自有且可发送的对话时核真实流。原模型未确认的两组导入样本始终不发。原请求结果未知时保持原状。
+1. 用 `corepack pnpm docs:task ARCH-25 P03 P04` 核原条件。先运行 `corepack pnpm test src/components/EmptyState.send-intent.test.tsx src/components/Composer.send-ownership.test.tsx`，按 DS-10 复查改稿、配置变化和主动重试。运行 `corepack pnpm test src/components/Composer.queue-refusal.test.tsx src/components/Composer.stop.test.tsx`。按同一时点核写入成功与失败、暂停原因、顺序、未知状态及恢复，独立新稿和原稿分别核对。
+2. 本批单独核对准备完成到实际消费之间的原稿、连接及确认配置。沿用已有等待时间。保留正式待发和未知原请求，不向正式存储注入故障。
+3. 合入后读回主线，复核可回收产物和证据保留，按结果退出。无原授权或安全样本时，保留对应缺口并推进独立场景。
 
 ## 进展、证据与决定
 
-DS-01 至 DS-08 记录受测范围和负例。第一版已装机验证光标、选区、长思考切回和真实后台续答。首发等待时改稿后遭拒、配置变更和按键期间审批失效已补改和复测，接续最终同候选检查、重新安装、回读及复核。首发独审发现重新核对可能误发和路径规范化漏发，均已复现并补测。送批前发现后台首发明确拒绝后无法重试，已补空队列回归。按 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 最新候选核实机和工程结果，保留之前驱动未点到停止的失败。300 轮对照未证明稳定收益，保留独立候选。
+原准备请求只传递计数，下一次渲染可能发送新稿。现将请求与原稿、目标和设置一起核对，撤销请求不触发发送。拒写时先移除第一稿会丢稿。只在原稿仍由编辑框持有时移除该待发。成功交接时仅按本次移交识别撤销，不凭文字相等清除新稿。
 
 ## 收口
 
-按[交付要求](../../docs/development-delivery.md#送批前检查)核相同输入、实机和自动审查，交所有者批准。合入后读回主线并退出本任务入口。真实路径未覆盖项保留在[当前状态](../../docs/status.md#现行产品验收)。
+交付按[独立复核和合入](../../docs/development-delivery.md#独立复核和合入)。未完成的原条件和实测限制保留。

@@ -148,19 +148,30 @@ export function useComposerSend({
       if (isCurrentDraft()) busy.current = false;
     }
   };
+  // The prepared thread can receive a new configuration or connection in
+  // place between render and this effect, before send() takes its snapshot.
+  const requestConnection = thread?.connectionId;
+  const requestConfiguration =
+    sendRequest && draftKey === "new" && thread?.identity === "draft"
+      ? captureDraftConfiguration(thread)
+      : undefined;
   const handledRequest = useRef({ sendRequest, draftKey, errorContext });
   useEffect(() => {
     const previous = handledRequest.current;
     handledRequest.current = { sendRequest, draftKey, errorContext };
     if (
-      sendRequest === undefined ||
+      !sendRequest ||
       sendRequest === previous.sendRequest ||
       draftKey !== previous.draftKey ||
       errorContext !== previous.errorContext ||
       !acceptSendRequest
     )
       return;
-    if (canSend) {
+    if (
+      canSend &&
+      requestConnection === thread?.connectionId &&
+      requestConfiguration?.() !== false
+    ) {
       void send();
     } else if (
       (input.text.trim() || input.attachments.length) &&

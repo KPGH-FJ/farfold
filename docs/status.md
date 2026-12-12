@@ -6,7 +6,7 @@
 
 ### 正式应用与最近功能基线
 
-- 2026-12-12 接手时正式 Mac 0.1.7 对应 [#185](https://github.com/KPGH-FJ/farfold/pull/185) 的 `3fc963a2d`，与主线 `53efd74ae` 同树。长思考折叠后摘要 5/5 保持，OpenCode 单次后台回复期间前台 17 次采样读位、焦点和文字保持。另测切回后直接打字 4/4 插到开头，原选区 4/4 丢失。首版修复 `e5bbffd58` 正式复验各 4/4 保持，另核长思考 5/5 和 OpenCode 一次后台续答。同批 `4260acfc8` 正式复验编辑 8/8、折叠摘要 5/5。冷开上次回复正文完整，实时完成标记未回放。一次新响应自然结束，驱动未点到停止。另发现后台首发明确拒绝后空队列锁定，已补手动重试回归。后续同批交付以 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 原件为准。见[切换、首发与审批](evidence/2026-12-12-draft-switch/README.md)。
+- 2026-12-12 正式 Mac arm64 0.1.7 对应 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37`，主程序 SHA-256 `1e89f2700c0043551e399d8237d64197744aa1b14286558d48dea386c1784a1a`。[冷开、入队与装机](evidence/2026-12-12-draft-recovery/README.md)覆盖普通冷开稿和受控存储故障。新建选目录后改稿有误发风险，见[复现及受控修复](evidence/2026-12-12-draft-switch/README.md#ds-10-选目录后准备刚完成时改稿)。此前 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 已合入 `432c32ded`，[主线通过](https://github.com/KPGH-FJ/farfold/actions/runs/48964297761)，见[原正式复验](evidence/2026-12-12-draft-switch/README.md#ds-09-同候选正式复验与合入)。独立暖切未合入。
 - 此前核对本机唯一正式应用 `/Applications/Farfold.app`，`ai.farfold.desktop`、macOS arm64、0.1.7、ad-hoc 签名。CDHash `e333ba82a3dabeb2a69a13c5727a13c1ad8436cb`，主程序 SHA-256 `cd63ddddbbab7424eea6bfa018ecb0f5f2e19d033fef645cf47b8c7beb2fbe3f`，对应 [#184 正式读位对照](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)的 `cd83411b5`，源码树 `ecbc50aaab950023843361d4491876d0ff31764b`。先前 `623dca820` 也是 0.1.7，按各项安装身份区分。
 - OpenCode 2.2.7 / Xiaomi MiMo v2.6 Flash / Build 在 11 月 18 日 macOS arm64 0.1.7 正式版（源码 `6ca11aa5a`）上实测暂停待发、冷开零发送和手动继续实答。 [历史真实续发](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)
 - OpenCode 2.4.3 / Big Pickle 在源码 `623dca820` 的 0.1.7 正式版上实测两条待发暂停时零发，手动继续一次后逐条接纳、出队并各实答一次。Pi 1.7.0 / pi-acp 0.0.35 在同一 Farfold 安装上沿原 OpenRouter / Ultra / Medium 与工作目录冷开同一对话，续问前官方记录字节保持，显式续问一次实答。 [#42 结案原件入口](https://github.com/KPGH-FJ/farfold/pull/42) · [#170 规格及夹具的合入](https://github.com/KPGH-FJ/farfold/pull/170)
@@ -1056,9 +1056,9 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### P01
 
-[先写稿再选位置](evidence/2026-12-12-draft-switch/README.md)补受控首发、等待时的配置保护和拒绝后的双稿找回。**仍开放。** [AC-REQUEST-05](specs/request-control.md#ac-request-05) 覆盖未准备的新对话纯文字，[AC-REQUEST-06](specs/request-control.md#ac-request-06) 覆盖已准备的原服务、模型、位置与附件。[P01 活动计划](../plans/active/P01.md#当前执行位置)记录步骤和接续条件。
+[入队拒写与冷开编辑](evidence/2026-12-12-draft-recovery/README.md)见本批分项。[先写稿再选位置](evidence/2026-12-12-draft-switch/README.md)补受控首发、等待时的配置保护和拒绝后的双稿找回。**仍开放。** [AC-REQUEST-05](specs/request-control.md#ac-request-05) 覆盖未准备的新对话纯文字，[AC-REQUEST-06](specs/request-control.md#ac-request-06) 覆盖已准备的原服务、模型、位置与附件。[P01 活动计划](../plans/active/P01.md#当前执行位置)记录步骤和接续条件。
 
-- **现装正式版的正常保存和附件。** 2026-12-11 macOS arm64 0.1.7（`623dca82`）用原 OpenCode 2.4.3 / Xiaomi / mimo-v2.6-flash 验证准备稿在设置往返、正常保存退出及冷开后可读可编辑。显式核对原模型后发送入口可用。自有文本附件缺失或读权限撤去时指明文件，保留草稿和引用，恢复原件或权限后显式核对成功。[#176 正式回执](evidence/2026-12-11-p01-formal-prepared/README.md#正式安装操作)
+- **此前正式版的正常保存和附件。** 2026-12-11 macOS arm64 0.1.7（`623dca82`）用原 OpenCode 2.4.3 / Xiaomi / mimo-v2.6-flash 验证准备稿在设置往返、正常保存退出及冷开后可读可编辑。显式核对原模型后发送入口可用。自有文本附件缺失或读权限撤去时指明文件，保留草稿和引用，恢复原件或权限后显式核对成功。[#176 正式回执](evidence/2026-12-11-p01-formal-prepared/README.md#正式安装操作)
 - **同一正式版的同路径换版。** PNG 替换后提示内容不同；DOCX 替换后可看此前已确认的文字，并提示重新读取和确认。各自恢复原文件后再次核对通过。两个批次正式对话数保持 446，未操作发送，#176 准备连接另有零模型请求的协议读回。[#177 附件回执](evidence/2026-12-11-p01-followup/README.md#正式版附件内容变化)
 - **旧正式版的保存失败。** 2026-11-07 的 `ed50985a` 在 SQLite 写锁下提示未保存、界面保留新稿、数据库保留旧快照；解除后可保存并冷读。另一个自有样本显式重试后正常退出并冷开读回，点击和锁超时释放的精确先后未证。该样本无 Agent 和真实发送，证明范围限当时正式版本的写锁。[旧正式回执](evidence/2026-11-07-stage1-formal-acceptance/storage-failure-installed.json)
 - **隔离 macOS 桌面。** `33dd5e08f` 的纯文字新稿通过设置往返、正常退出和冷开，发送禁用且无对话。后续 `c5e27d925` 候选在实际落盘后中断可冷开读回；#178 续验用同二进制、与 `2546cc06` 一致的应用构建输入，实际写锁导致保存失败并阻止正常退出，界面留新稿、库留原快照。解除锁后显式重试、退出并冷开，读回新稿。另一轮在 `MetaStore` 等待 SQLite 写锁时中断，冷开只读回上一份快照，可继续编辑保存。该轮无新对话、发送禁用，中断发生于写锁等待阶段，提交阶段未验。[普通草稿](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复) · [落盘后中断](evidence/2026-12-11-p01-followup/README.md#隔离桌面异常退出) · [#178 隔离桌面回执](evidence/2026-12-11-p01-interrupted-save/README.md#真实隔离桌面的保存与退出)
