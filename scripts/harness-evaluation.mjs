@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { directoryPath, parseAgentIds } from "./acceptance-index.mjs";
+import {
+  currentAcceptanceHeadings,
+  readCurrentAcceptance,
+  validProductScope,
+} from "./acceptance-current.mjs";
+import { scopedReceiptFinish } from "./acceptance-receipts.mjs";
+import { taskStatusPath } from "./agent-task-reference.mjs";
 
 const rosterPath =
   "docs/evidence/2026-11-15-cycle12-continuation/acceptance-roster.json";
@@ -11,6 +21,12 @@ const verificationLevels = {
   desktop: "真实桌面",
   installed: "正式安装",
   "real-agent": "真实 Agent",
+};
+const performanceComponents = {
+  desktop: "客户端",
+  ipc: "IPC",
+  agent: "外部 Agent",
+  model: "模型",
 };
 const dayMs = 24 * 60 * 60 * 1000;
 const shaPattern = /^[a-f0-9]{40}$/;
@@ -105,11 +121,179 @@ export function acceptanceRows(days, snapshots) {
   return days.map((day) => ({ day, snapshot: rows.get(day) ?? null }));
 }
 
+export function currentAcceptanceRows(days, snapshots, verificationSources) {
+  const records = new Map();
+  const seen = new Set();
+  let previousDay;
+  for (const [day, snapshot] of [...snapshots].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    const comparable =
+      previousDay && dateStart(day) - dateStart(previousDay) === dayMs;
+    const axes = Object.entries(snapshot.axes).map(
+      ([axis, { total, results, rows }]) => {
+        const passed = rows.filter(({ status }) => status === "通过");
+        const uncounted = passed.filter(({ id }) => !seen.has(`${axis}/${id}`));
+        for (const { id } of passed) seen.add(`${axis}/${id}`);
+        const observed = uncounted.filter(({ evidence }) =>
+          evidence.some(
+            ({ path, verifiedAt }) =>
+              verifiedAt !== undefined &&
+              verificationSources.get(path) ===
+                snapshot.evidenceBlobs.get(path) &&
+              verificationSources.has(path) &&
+              time(verifiedAt) >= dateStart(day) &&
+              time(verifiedAt) < dateStart(day) + dayMs,
+          ),
+        );
+        return [
+          axis,
+          {
+            total,
+            results,
+            newPasses: comparable ? observed.map(({ id }) => id) : null,
+            unconfirmedNewPasses: comparable
+              ? uncounted.length - observed.length
+              : null,
+          },
+        ];
+      },
+    );
+    records.set(day, {
+      sourceCommit: snapshot.sourceCommit,
+      axes: Object.fromEntries(axes),
+      baseline: !comparable,
+    });
+    previousDay = day;
+  }
+  return days.map((day) => ({ day, snapshot: records.get(day) ?? null }));
+}
+
 function integer(value) {
   assert.ok(
     Number.isSafeInteger(value) && value >= 0,
     "expected a measured nonnegative integer",
   );
+}
+
+function performanceKey({ operation, component, scope, unit, comparison }) {
+  return JSON.stringify([
+    operation,
+    component,
+    scope,
+    unit,
+    comparison ?? null,
+  ]);
+}
+
+function readPerformance(rows) {
+  assert.ok(
+    Array.isArray(rows) && rows.length > 0,
+    "performance samples must be present",
+  );
+  const seen = new Set();
+  for (const row of rows) {
+    requireKeys(
+      row,
+      [
+        "operation",
+        "component",
+        "scope",
+        "unit",
+        "samples",
+        "comparison",
+        "variant",
+      ],
+      "invalid performance observation",
+    );
+    assert.match(row.operation, stableId, "invalid operation");
+    assert.match(row.scope, stableId, "invalid workload scope");
+    assert.ok(
+      Object.hasOwn(performanceComponents, row.component),
+      "unknown performance component",
+    );
+    assert.ok(
+      ["ms", "mib", "percent", "count"].includes(row.unit),
+      "unknown performance unit",
+    );
+    assert.ok(
+      Array.isArray(row.samples) &&
+        row.samples.length > 0 &&
+        row.samples.every((n) => Number.isFinite(n) && n >= 0),
+      "performance requires measured nonnegative samples",
+    );
+    if (row.comparison === undefined) assert.equal(row.variant, undefined);
+    else {
+      assert.match(row.comparison, stableId, "invalid performance comparison");
+      assert.ok(
+        ["before", "after"].includes(row.variant),
+        "comparison needs before or after",
+      );
+    }
+    const key = `${performanceKey(row)}:${row.variant ?? "baseline"}`;
+    assert.ok(!seen.has(key), "duplicate performance observation");
+    seen.add(key);
+  }
+}
+
+function performanceSummary(samples) {
+  const sorted = [...samples].sort((a, b) => a - b);
+  const right = Math.floor(sorted.length / 2);
+  return {
+    samples: sorted.length,
+    median:
+      sorted.length % 2
+        ? sorted[right]
+        : (sorted[right - 1] + sorted[right]) / 2,
+    min: sorted[0],
+    max: sorted.at(-1),
+  };
+}
+
+function performanceResults(runs, inRange, end) {
+  const observations = [];
+  const groups = new Map();
+  for (const { runId, taskId, observedAt, performance } of runs) {
+    if (time(observedAt) >= end) continue;
+    const current = inRange(observedAt);
+    for (const { samples, ...row } of performance ?? []) {
+      if (current)
+        observations.push({
+          runId,
+          taskId,
+          ...row,
+          ...performanceSummary(samples),
+        });
+      if (
+        row.comparison !== undefined &&
+        (row.variant === "before" || current)
+      ) {
+        const key = performanceKey(row);
+        const group = groups.get(key) ?? {
+          before: [],
+          after: [],
+          series: row,
+        };
+        group[row.variant].push(...samples);
+        groups.set(key, group);
+      }
+    }
+  }
+  const comparisons = [];
+  for (const { before, after, series } of groups.values()) {
+    if (before.length && after.length) {
+      const { variant: _variant, ...scope } = series;
+      const baseline = performanceSummary(before);
+      const candidate = performanceSummary(after);
+      comparisons.push({
+        ...scope,
+        before: baseline,
+        after: candidate,
+        delta: candidate.median - baseline.median,
+      });
+    }
+  }
+  return { observations, comparisons };
 }
 
 function readSample(sample) {
@@ -128,6 +312,7 @@ function readSample(sample) {
       "process",
       "rework",
       "postMerge",
+      "performance",
     ],
     "invalid evaluation attachment",
   );
@@ -144,15 +329,30 @@ function readSample(sample) {
   if (sample.startedAt !== undefined)
     assert.ok(time(sample.startedAt) <= observed);
   if (sample.verification !== undefined) {
-    requireKeys(sample.verification, ["at", "level"], "invalid verification");
+    requireKeys(
+      sample.verification,
+      ["at", "level", "productScope"],
+      "invalid verification",
+    );
     assert.ok(sample.startedAt, "verification requires an actual start time");
     const verified = time(sample.verification.at);
     assert.ok(verified >= time(sample.startedAt) && verified <= observed);
     assert.ok(
-      Object.hasOwn(verificationLevels, sample.verification.level),
+      typeof sample.verification.level === "string" &&
+        Object.hasOwn(verificationLevels, sample.verification.level),
       "unexpected recorded verification level",
     );
+    const scope = sample.verification.productScope;
+    if (scope !== undefined) {
+      const agentId =
+        typeof scope?.id === "string" ? scope.id.split("/")[0] : undefined;
+      assert.ok(
+        validProductScope(scope, agentId),
+        "invalid verified product scope",
+      );
+    }
   }
+  if (sample.performance !== undefined) readPerformance(sample.performance);
   if (sample.tokens !== undefined) {
     requireKeys(
       sample.tokens,
@@ -332,6 +532,18 @@ export function aggregate(samples, github, from, through) {
   const process = cohort.filter((sample) => sample.process);
   return {
     measuredTaskRuns: cohort.length,
+    performance: performanceResults(runs.values(), inRange, end),
+    deliveryRuns: cohort.map(
+      ({ runId, taskId, verification, tokens, human, process, rework }) => ({
+        runId,
+        taskId,
+        verification: verification ?? null,
+        tokens: tokens ?? null,
+        human: human ?? null,
+        effort: process ?? null,
+        rework: rework ?? null,
+      }),
+    ),
     duration,
     tokens: cohort
       .filter((sample) => sample.tokens)
@@ -389,7 +601,7 @@ const ratio = (result) =>
   result ? `${result.matches}/${result.reviewed}` : absent;
 
 export function renderReport(report) {
-  const { from, through, acceptance, metrics } = report;
+  const { from, through, acceptance, currentAcceptance = [], metrics } = report;
   const {
     duration,
     tokens,
@@ -400,6 +612,8 @@ export function renderReport(report) {
     process,
     github,
     measuredTaskRuns,
+    performance,
+    deliveryRuns,
   } = metrics;
   const durationText = duration
     .map(
@@ -418,13 +632,65 @@ export function renderReport(report) {
     "",
     `北京时间 ${from} 至 ${through}。当期采样任务 ${measuredTaskRuns} 份。`,
     "",
-    "| 北京日期 | S1–S8 正式整项累计 | 新增整项 |",
-    "| --- | ---: | ---: |",
-    ...acceptance.map(
-      ({ day, snapshot }) =>
-        `| ${day} | ${snapshot ? `${snapshot.passed}/${snapshot.total}` : absent} | ${snapshot?.newPasses?.length ?? absent} |`,
-    ),
+    "| 北京日期 | 共用基础设施 | 基础可用接入路径 | 已承诺官方能力 | 差异化能力 |",
+    "| --- | --- | --- | --- | --- |",
+    ...currentAcceptance.map(({ day, snapshot }) => {
+      const cell = (axis) => {
+        const row = snapshot?.axes[axis];
+        if (!row) return absent;
+        const confirmed =
+          row.newPasses === null ? "基线" : `新增实证 ${row.newPasses.length}`;
+        const unknown = row.unconfirmedNewPasses
+          ? `，另 ${row.unconfirmedNewPasses} 项新增日期缺测`
+          : "";
+        return `${row.results.通过}/${row.total}（${confirmed}${unknown}）`;
+      };
+      return `| ${day} | ${Object.keys(currentAcceptanceHeadings).map(cell).join(" | ")} |`;
+    }),
     "",
+    "| 操作 | 来源 / 工况 | 样本 | 中位数 | 范围 |",
+    "| --- | --- | ---: | ---: | ---: |",
+    ...(performance.observations.length
+      ? performance.observations.map(
+          (row) =>
+            `| ${row.operation} | ${performanceComponents[row.component]} / ${row.scope} | ${row.samples} | ${row.median.toFixed(2)} ${row.unit} | ${row.min.toFixed(2)}–${row.max.toFixed(2)} |`,
+        )
+      : [`| ${absent} | ${absent} | ${absent} | ${absent} | ${absent} |`]),
+    "",
+    ...(performance.comparisons.length
+      ? performance.comparisons.map(
+          (row) =>
+            `- ${row.operation}（${row.scope}）中位数变化 ${row.before.median.toFixed(2)} → ${row.after.median.toFixed(2)} ${row.unit}。`,
+        )
+      : ["同工况性能前后对照缺测。"]),
+    "",
+    ...(deliveryRuns.length
+      ? [
+          "| 本次结果 | 实测投入 | Token | 返工 | 人工介入 |",
+          "| --- | --- | ---: | --- | --- |",
+          ...deliveryRuns.map((row) => {
+            const verification = row.verification
+              ? verificationLevels[row.verification.level]
+              : absent;
+            const effort = row.effort
+              ? `${row.effort.effortSeconds} 秒`
+              : absent;
+            const tokenCount = row.tokens
+              ? `${row.tokens.input + row.tokens.output}（${row.tokens.coverage === "complete" ? "完整" : "部分"}）`
+              : absent;
+            const revised = row.rework
+              ? row.rework.reopened
+                ? "有"
+                : "无"
+              : absent;
+            const assistance = row.human
+              ? `${row.human.interventions} 次协助、${row.human.approvals} 次审批`
+              : absent;
+            return `| ${row.runId}（${verification}） | ${effort} | ${tokenCount} | ${revised} | ${assistance} |`;
+          }),
+          "",
+        ]
+      : []),
     "| 指标 | 当前观察 |",
     "| --- | --- |",
     `| 单任务验收耗时 | ${durationText || absent} |`,
@@ -434,6 +700,13 @@ export function renderReport(report) {
     `| 合入后缺陷率 | ${ratio(mergedDefects)} |`,
     `| 独立接手成功率 | ${ratio(handoffs)} |`,
     `| 流程自身消耗 | ${process ? `${process.overheadSeconds}/${process.effortSeconds} 秒（${process.reviewed} 份）` : absent} |`,
+    "",
+    "| 北京日期 | 历史 S1–S8 正式整项累计 | 历史新增整项 |",
+    "| --- | ---: | ---: |",
+    ...acceptance.map(
+      ({ day, snapshot }) =>
+        `| ${day} | ${snapshot ? `${snapshot.passed}/${snapshot.total}` : absent} | ${snapshot?.newPasses?.length ?? absent} |`,
+    ),
     "",
     github
       ? `GitHub 主线合入 ${github.prNumbers.length} 个 PR，涉及 ${github.mergeCommits.length} 个不同提交。来源为 GitHub 合入记录。`
@@ -445,12 +718,14 @@ export function generateReport(args, now = new Date()) {
   if (args.length === 1 && args[0] === "--help") {
     return [
       "node scripts/harness-evaluation.mjs --from YYYY-MM-DD --through YYYY-MM-DD",
-      "  [--roster DAY=COMMIT]... [--task EVIDENCE_JSON]... [--github] [--format json|markdown]",
+      "  [--current DAY=COMMIT]... [--roster DAY=COMMIT]... [--task EVIDENCE_JSON]... [--github] [--format json|markdown]",
       "按北京时间读现有验收、任务证据和 GitHub 合入记录。指标口径见 docs/maintenance/harness-evaluation.md。",
     ].join("\n");
   }
   const options = {
     snapshots: new Map(),
+    current: new Map(),
+    verificationSources: new Map(),
     samples: [],
     github: false,
     format: "markdown",
@@ -468,32 +743,86 @@ export function generateReport(args, now = new Date()) {
       continue;
     }
     assert.ok(
-      Object.hasOwn(keys, flag) || ["--roster", "--task"].includes(flag),
+      Object.hasOwn(keys, flag) ||
+        ["--current", "--roster", "--task"].includes(flag),
       "unknown report switch",
     );
     const value = args[++index];
     assert.ok(value && !value.startsWith("--"), "missing report option value");
-    if (flag === "--roster") {
+    if (["--current", "--roster"].includes(flag)) {
       const [day, commit, extra] = value.split("=");
       dateStart(day);
+      const snapshots =
+        flag === "--current" ? options.current : options.snapshots;
       assert.ok(
-        !extra && !options.snapshots.has(day),
+        extra === undefined && !snapshots.has(day),
         "expected unique DAY=COMMIT",
       );
-      assert.match(commit, shaPattern, "roster requires the full commit SHA");
-      const raw = execFileSync(
-        "git",
-        ["show", `${commit}:${rosterPath}`],
-        limits,
-      );
-      options.snapshots.set(day, {
-        sourceCommit: commit,
-        ...readRoster(JSON.parse(raw)),
-      });
+      assert.match(commit, shaPattern, "snapshot requires the full commit SHA");
+      const atCommit = (path) =>
+        execFileSync("git", ["show", `${commit}:${path}`], limits);
+      if (flag === "--current") {
+        const source = atCommit(taskStatusPath);
+        const agents = parseAgentIds(atCommit(directoryPath));
+        const entries = execFileSync(
+          "git",
+          ["ls-tree", "-r", "--full-tree", "-z", commit, "--", "docs/evidence"],
+          limits,
+        ).split("\0");
+        const evidenceBlobs = new Map();
+        for (const entry of entries) {
+          const match = /^100(?:644|755) blob ([a-f0-9]{40})\t(.+)$/.exec(
+            entry,
+          );
+          if (match) evidenceBlobs.set(match[2], match[1]);
+        }
+        const axes = readCurrentAcceptance(source, agents, {
+          exists: (path) => evidenceBlobs.has(path),
+          read: (path) => {
+            const blob = evidenceBlobs.get(path);
+            return blob
+              ? execFileSync("git", ["cat-file", "blob", blob], {
+                  ...limits,
+                  encoding: null,
+                })
+              : null;
+          },
+          receiptFinish: scopedReceiptFinish,
+        });
+        snapshots.set(day, { sourceCommit: commit, axes, evidenceBlobs });
+      } else {
+        snapshots.set(day, {
+          sourceCommit: commit,
+          ...readRoster(JSON.parse(atCommit(rosterPath))),
+        });
+      }
     } else if (flag === "--task") {
-      options.samples.push(
-        JSON.parse(readFileSync(value, "utf8")).harnessEvaluation,
-      );
+      const raw = readFileSync(value);
+      const attachment = JSON.parse(raw.toString("utf8"));
+      const receipt =
+        attachment?.schemaVersion === 1 &&
+        Array.isArray(attachment.attempts) &&
+        attachment.manifest;
+      if (attachment?.harnessEvaluation !== undefined || !receipt) {
+        options.samples.push(readSample(attachment?.harnessEvaluation));
+      }
+      if (receipt || attachment.harnessEvaluation?.verification?.productScope) {
+        const path = relative(process.cwd(), resolve(value))
+          .split(sep)
+          .join("/");
+        const blob = createHash("sha1")
+          .update(`blob ${raw.length}\0`)
+          .update(raw)
+          .digest("hex");
+        const prior = options.verificationSources.get(path);
+        if (prior)
+          assert.equal(
+            blob,
+            prior,
+            "conflicting verification at same source path",
+          );
+        options.verificationSources.set(path, blob);
+      }
     } else {
       options[keys[flag]] = value;
     }
@@ -558,6 +887,11 @@ export function generateReport(args, now = new Date()) {
       ]),
     ),
     acceptance: acceptanceRows(days, options.snapshots),
+    currentAcceptance: currentAcceptanceRows(
+      days,
+      options.current,
+      options.verificationSources,
+    ),
     metrics: aggregate(options.samples, github, options.from, options.through),
   };
   return options.format === "json"

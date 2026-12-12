@@ -312,7 +312,7 @@ export function renderDeliveryContext() {
     "",
     "从当前状态和场景打开证据原件、对应源码及剩余条件。以 docs/architecture.md#源码入口与职责 定位其他模块。",
     "接续前核对所在工作树、git status、HEAD、候选及适用的应用身份。计划内的候选和证据随输入变化重新核实。",
-    "以任务编号查收录证据：corepack pnpm acceptance:index --requirement <ID>；逐家续验可加 --agent <ID> --standard <S1–S8>。",
+    "以任务编号查收录证据：corepack pnpm acceptance:index --requirement <ID>。现行验收用 corepack pnpm acceptance:index --axis infrastructure|paths|official|differentiated；查 S1–S8 历史证据可加 --agent <ID> --standard <S1–S8>。",
     "现行权限与开发约束见 AGENTS.md#当前有效的授权与限制。工程检查、正式操作回执、独审及交付见 docs/development-delivery.md。",
     "",
   ].join("\n");

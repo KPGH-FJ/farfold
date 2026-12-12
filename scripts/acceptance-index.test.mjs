@@ -179,6 +179,69 @@ describe("derived acceptance authority and complete scope", () => {
   });
 });
 
+describe("current product acceptance on the existing index", () => {
+  it("queries current infrastructure and historical standards independently", () => {
+    const current = runAcceptanceIndex(["--axis", "infrastructure"], {
+      rootDir: root,
+    });
+    expect(current).toMatchObject({
+      role: "current-acceptance-query",
+      acceptanceVerified: false,
+      infrastructure: { total: 10 },
+    });
+    expect(current).not.toHaveProperty("cells");
+    const historical = runAcceptanceIndex(["--standard", "S7"], {
+      rootDir: root,
+    });
+    expect(historical.cells).toHaveLength(21);
+    expect(historical).not.toHaveProperty("currentAcceptance");
+  });
+
+  it("links scoped case evidence without promoting the mechanical result", () => {
+    const coverage = [
+      observation({
+        standardIds: [],
+        productScope: { axis: "infrastructure", id: "AC-INFRA-09" },
+      }),
+    ];
+    const index = buildAcceptanceIndex({ authorities, coverage });
+    expect(index.coverage[0].productScope).toEqual(coverage[0].productScope);
+    expect(index.authorities.currentAcceptance).toEqual(
+      authorities.currentAcceptance,
+    );
+    expect(index.cells.every((cell) => cell.acceptance === "unreviewed")).toBe(
+      true,
+    );
+    const invalid = observation({ productScope: coverage[0].productScope });
+    expect(() =>
+      buildAcceptanceIndex({ authorities, mapping, coverage: [invalid] }),
+    ).toThrow("no historical standard claim");
+  });
+
+  it("requires the coverage Agent to own an explicitly recorded path or official capability", () => {
+    for (const axis of ["paths", "official"]) {
+      const { id } = authorities.currentAcceptance[axis].rows[0];
+      const owner = id.split("/")[0];
+      const foreignAgent = authorities.agents.find((entry) => entry !== owner);
+      const coverage = observation({
+        agentId: owner,
+        standardIds: [],
+        productScope: { axis, id },
+      });
+      expect(() => validateCoverage(coverage, authorities)).not.toThrow();
+      expect(() =>
+        validateCoverage({ ...coverage, agentId: foreignAgent }, authorities),
+      ).toThrow("matching Agent");
+      expect(() =>
+        validateCoverage(
+          { ...coverage, productScope: { axis: [axis], id } },
+          authorities,
+        ),
+      ).toThrow("matching Agent");
+    }
+  });
+});
+
 describe("explicit mapping and dependency protection", () => {
   it("includes declared package dependencies and universal conditions without promoting scope decisions", () => {
     const index = buildAcceptanceIndex({ authorities, mapping });

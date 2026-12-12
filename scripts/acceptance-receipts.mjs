@@ -5,6 +5,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { validProductScope } from "./acceptance-current.mjs";
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 export const EVIDENCE_LEVELS = Object.freeze([
@@ -78,13 +79,19 @@ const uniqueIds = (values, { allowEmpty = false } = {}) =>
 
 // Declaration scope only, never applicability or acceptance. Keep the public
 // projection safe even when called directly with a rejected/untrusted report.
-function caseClaimScope(entry) {
+function caseClaimScope(entry, accessPath) {
   if (
     !uniqueIds(entry.standardIds, { allowEmpty: true }) ||
     !entry.standardIds.every((id) => /^S[1-8]$/.test(id)) ||
     !uniqueIds(entry.requirementIds)
   )
     return null;
+  if (entry.productScope !== undefined) {
+    return entry.standardIds.length === 0 &&
+      validProductScope(entry.productScope, entry.agentId, accessPath)
+      ? "current-product-scope"
+      : null;
+  }
   return entry.standardIds.length === 0
     ? "requirement-only"
     : "includes-standard-claim";
@@ -120,6 +127,7 @@ function contextValid(
   if (
     !subsetKeys(context, [
       "agentId",
+      "accessPath",
       "platform",
       "productCommit",
       "app",
@@ -127,6 +135,11 @@ function contextValid(
       "selection",
     ]) ||
     !identifier(context.agentId) ||
+    (context.accessPath !== undefined &&
+      !(
+        typeof context.accessPath === "string" &&
+        /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(context.accessPath)
+      )) ||
     !identifier(context.platform) ||
     !text(context.productCommit)
   ) {
@@ -365,6 +378,7 @@ function validateManifest(manifest, runId, errors) {
         "agentId",
         "standardIds",
         "requirementIds",
+        "productScope",
         "level",
         "expectedOutcome",
         "safety",
@@ -378,6 +392,7 @@ function validateManifest(manifest, runId, errors) {
       !uniqueIds(entry.standardIds, { allowEmpty: true }) ||
       !entry.standardIds.every((id) => /^S[1-8]$/.test(id)) ||
       !uniqueIds(entry.requirementIds) ||
+      caseClaimScope(entry, manifest.context?.accessPath) === null ||
       !EVIDENCE_LEVELS.includes(entry.level) ||
       !["success", "rejection"].includes(entry.expectedOutcome) ||
       !["observation", "side-effect"].includes(entry.safety) ||
@@ -622,6 +637,143 @@ function validateAttempt(attempt, expected, manifest, previous, errors, index) {
   return issues;
 }
 
+function receiptHeaderValid(receipt) {
+  return (
+    subsetKeys(receipt, [
+      "schemaVersion",
+      "runId",
+      "manifest",
+      "attempts",
+      "inputsAfter",
+      "finishedAt",
+    ]) &&
+    receipt.schemaVersion === RECEIPT_SCHEMA_VERSION &&
+    identifier(receipt.runId) &&
+    Array.isArray(receipt.attempts) &&
+    !hasForbiddenMetadata(receipt)
+  );
+}
+
+function hasDirectRequestReadback(attempt) {
+  const attributed = attempt.observations.filter(
+    ({ source, evidenceIndexes }) =>
+      evidenceIndexes.every(
+        (index) => attempt.evidence[index].source === source,
+      ),
+  );
+  const requestKeys = new Set(
+    attributed
+      .filter(
+        ({ kind, source, value }) =>
+          kind === "request-dispatched" &&
+          source === "official-interface" &&
+          typeof value === "string" &&
+          HEX.test(value),
+      )
+      .map(({ value }) => value),
+  );
+  return [...requestKeys].some(
+    (request) =>
+      attributed.some(
+        ({ kind, source, value }) =>
+          kind === "official-request-accepted" &&
+          source === "official-interface" &&
+          value === request,
+      ) &&
+      attributed.some(
+        ({ kind, source, value }) =>
+          kind === "official-request-finished" &&
+          source === "official-interface" &&
+          value === request,
+      ) &&
+      attributed.some(
+        ({ kind, source, value }) =>
+          kind === "actual-agent-content-visible" &&
+          source === "installed-ui" &&
+          value === request,
+      ),
+  );
+}
+
+// Status evidence uses the published bytes in its working tree or Git snapshot.
+// A valid receipt is still subject to review of the observed user outcome.
+export function scopedReceiptFinish(receipt, scope, level, read) {
+  if (!receiptHeaderValid(receipt)) return null;
+  const bytes = (ref) => {
+    if (!safeRef(ref) || !ref.path.startsWith("docs/evidence/")) return null;
+    const raw = read(ref.path);
+    return raw && createHash("sha256").update(raw).digest("hex") === ref.sha256
+      ? raw
+      : null;
+  };
+  const raw = bytes(receipt.manifest);
+  if (!raw) return null;
+  const manifest = JSON.parse(raw);
+  const errors = [];
+  if (
+    hasForbiddenMetadata(manifest) ||
+    !validateManifest(manifest, receipt.runId, errors) ||
+    errors.length ||
+    !equal(receipt.inputsAfter, manifest.inputs) ||
+    !time(receipt.finishedAt) ||
+    !/^[a-f0-9]{40}$/.test(manifest.context.productCommit) ||
+    typeof manifest.context.app?.binarySha256 !== "string"
+  )
+    return null;
+
+  const matchingCases = manifest.expectedCases.filter(
+    (entry) => equal(entry.productScope, scope) && entry.level === level,
+  );
+  const [expected] = matchingCases;
+  if (
+    matchingCases.length !== 1 ||
+    expected.expectedOutcome !== "success" ||
+    (["paths", "official"].includes(scope.axis) &&
+      manifest.context.accessPath === undefined)
+  )
+    return null;
+  if (
+    /^(darwin|macos)-/.test(manifest.context.platform) &&
+    manifest.context.app?.installedPath !== "/Applications/Farfold.app"
+  )
+    return null;
+
+  const expectedById = new Map(
+    manifest.expectedCases.map((entry) => [entry.caseId, entry]),
+  );
+  const latest = new Map();
+  const attemptIds = new Set();
+  for (const [index, attempt] of receipt.attempts.entries()) {
+    const definition = expectedById.get(attempt?.caseId);
+    if (
+      !definition ||
+      attemptIds.has(attempt.attemptId) ||
+      validateAttempt(
+        attempt,
+        definition,
+        manifest,
+        latest.get(attempt.caseId),
+        errors,
+        index,
+      ).length ||
+      Date.parse(attempt.finishedAt) > Date.parse(receipt.finishedAt) ||
+      !attempt.evidence.every(
+        (ref) =>
+          ref?.level === attempt.level && SOURCES.has(ref.source) && bytes(ref),
+      ) ||
+      (definition === expected &&
+        (attempt.status !== "completed" ||
+          attempt.outcome !== "success" ||
+          (level === "real-agent" && !hasDirectRequestReadback(attempt))))
+    )
+      return null;
+    latest.set(attempt.caseId, attempt);
+    attemptIds.add(attempt.attemptId);
+  }
+  if (latest.size !== expectedById.size) return null;
+  return new Date(latest.get(expected.caseId).finishedAt).toISOString();
+}
+
 /**
  * Check a single run against its immutable-by-digest run manifest and evidence.
  * A mechanical match is never product acceptance or independent factual review.
@@ -654,20 +806,7 @@ export async function validateReceipt(
     cases: [],
   };
   const errors = report.errors;
-  if (
-    !subsetKeys(receipt, [
-      "schemaVersion",
-      "runId",
-      "manifest",
-      "attempts",
-      "inputsAfter",
-      "finishedAt",
-    ]) ||
-    receipt.schemaVersion !== RECEIPT_SCHEMA_VERSION ||
-    !identifier(receipt.runId) ||
-    !Array.isArray(receipt.attempts) ||
-    hasForbiddenMetadata(receipt)
-  ) {
+  if (!receiptHeaderValid(receipt)) {
     errors.push({ code: "invalid-receipt" });
     return report;
   }
@@ -800,6 +939,9 @@ export async function validateReceipt(
       agentId: expected.agentId,
       standardIds: expected.standardIds,
       requirementIds: expected.requirementIds,
+      ...(expected.productScope === undefined
+        ? {}
+        : { productScope: expected.productScope }),
       level: expected.level,
       coveredConditions: expected.coveredConditions,
       caseDefinitionSha256: caseDefinitionSha256(expected, manifest),
@@ -945,7 +1087,8 @@ export function planRevalidation(manifest, changeSet = {}) {
       ].every(
         (key) =>
           Object.hasOwn(prior[0], key) && equal(prior[0][key], expected[key]),
-      )
+      ) ||
+      !equal(prior[0].productScope, expected.productScope)
     ) {
       reasons.push("prior-scope-missing-or-changed");
     }
@@ -959,6 +1102,9 @@ export function planRevalidation(manifest, changeSet = {}) {
     result.cases.push({
       caseId: expected.caseId,
       claimScope: caseClaimScope(expected),
+      ...(expected.productScope === undefined
+        ? {}
+        : { productAxis: expected.productScope.axis }),
       action: reasons.length ? "revalidate" : "reuse-candidate",
       reasons: [...new Set(reasons)],
     });
@@ -994,6 +1140,9 @@ export function publicReceiptSummary(report) {
     cases: (report.cases ?? []).map((entry, caseIndex) => ({
       caseIndex,
       claimScope: caseClaimScope(entry),
+      ...(caseClaimScope(entry) === "current-product-scope"
+        ? { productAxis: entry.productScope.axis }
+        : {}),
       level: enumValue(entry.level, EVIDENCE_LEVELS),
       result: enumValue(entry.result, [
         "passed",
@@ -1212,9 +1361,10 @@ async function main() {
         {
           ...planned,
           cases: planned.cases.map(
-            ({ action, reasons, claimScope }, caseIndex) => ({
+            ({ action, reasons, claimScope, productAxis }, caseIndex) => ({
               caseIndex,
               claimScope,
+              ...(productAxis === undefined ? {} : { productAxis }),
               action,
               reasons,
             }),

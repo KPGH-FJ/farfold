@@ -66,6 +66,15 @@ describe("task intake from the repository", () => {
     );
   });
 
+  it("prints current scope and original completion for an affected requirement", () => {
+    const output = readTaskRequirements(["H15", "P41"]);
+    expect(output).toContain("现行适用性：安全与数据保护 · 暂缓扩展。");
+    expect(output).toContain("保留既有材料、恢复兼容、拒绝与原件保护");
+    expect(output).toContain("原专项完成条件（保留原文）");
+    expect(output).toContain("L2 官方能力 · 调整口径。");
+    expect(output).toContain("查 S1–S8 历史证据");
+  });
+
   it.each([
     [["P999"], "未知任务ID"],
     [["NEW-24"], "--package"],

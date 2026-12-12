@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -87,6 +88,7 @@ function newUnsentDraft(tree) {
 }
 
 function launch(root) {
+  const requestedAt = performance.now();
   const child = spawn(process.execPath, [runner, "start", root], {
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -122,7 +124,7 @@ function launch(root) {
       );
     });
   });
-  return { child, completion, ended: () => ended, owner };
+  return { child, completion, ended: () => ended, owner, requestedAt };
 }
 
 async function waitForProcess(observation, description) {
@@ -163,6 +165,22 @@ function assertNormalExit(root, processRecord) {
   return { ...processRecord, ...exit };
 }
 
+function mainProcessResources(pid) {
+  const output = execFileSync(
+    "/bin/ps",
+    ["-p", String(pid), "-o", "pid=,rss=,%cpu="],
+    { encoding: "utf8", timeout: 2_000 },
+  );
+  const [observedPid, rssKiB, cpuPercent] = output
+    .trim()
+    .split(/\s+/)
+    .map(Number);
+  assert.equal(observedPid, pid);
+  assert.ok(Number.isFinite(rssKiB) && rssKiB > 0);
+  assert.ok(Number.isFinite(cpuPercent) && cpuPercent >= 0);
+  return { rssKiB, cpuPercent };
+}
+
 async function productCase(root) {
   const candidate = read(path.join(root, "candidate.json"));
   assert.equal(candidate.environment, "controlled-macos-tauri-worktree");
@@ -179,6 +197,9 @@ async function productCase(root) {
   );
   const steps = [];
   const sessions = [];
+  const timingsMs = {};
+  const resources = {};
+  const elapsed = (since) => Number((performance.now() - since).toFixed(1));
   const observe = (step, details = {}) =>
     steps.push({ step, observedAt: timestamp(), ...details });
   let run;
@@ -194,6 +215,8 @@ async function productCase(root) {
       const tree = ax(root, first, "tree");
       return newUnsentDraft(tree) === "" && tree;
     }, "an empty editable unsent new conversation");
+    timingsMs.editorReady = elapsed(run.requestedAt);
+    resources.freshEditor = mainProcessResources(first.pid);
     assert.ok(
       existsSync(database),
       "The clean candidate must use its own database.",
@@ -203,23 +226,29 @@ async function productCase(root) {
       pid: first.pid,
       evidence: "p01-opened-ax.json",
     });
+    let actionAt = performance.now();
     ax(root, first, "type", "AXTextArea", composerName, firstText);
     const typed = await waitFor(() => {
       const tree = ax(root, first, "tree");
       return newUnsentDraft(tree) === firstText && tree;
     }, "all of the initial text");
+    timingsMs.inputObserved = elapsed(actionAt);
     record(root, "p01-typed-ax.json", typed);
+    actionAt = performance.now();
     ax(root, first, "press", "AXButton", "设置");
     const settings = await waitFor(() => {
       const tree = ax(root, first, "tree");
       return windowContains(tree, "AXHeading", "通用") && tree;
     }, "the Settings page");
+    timingsMs.settingsOpened = elapsed(actionAt);
     record(root, "p01-settings-ax.json", settings);
+    actionAt = performance.now();
     ax(root, first, "press", "AXButton", "返回刚才的页面");
     const returned = await waitFor(() => {
       const tree = ax(root, first, "tree");
       return newUnsentDraft(tree) === firstText && tree;
     }, "the same editable draft after navigating back");
+    timingsMs.settingsReturned = elapsed(actionAt);
     record(root, "p01-returned-ax.json", returned);
     observe("draft-survived-settings-round-trip", {
       evidence: "p01-returned-ax.json",
@@ -230,9 +259,11 @@ async function productCase(root) {
         newUnsentDraft(ax(root, first, "tree")) === firstText + additionalText,
       "the appended text",
     );
+    actionAt = performance.now();
     ax(root, first, "quit");
     assert.equal((await waitForProcess(run.completion, "normal quit")).code, 0);
     sessions.push(assertNormalExit(root, first));
+    timingsMs.savedAndExited = elapsed(actionAt);
     observe("normal-quit-completed");
     run = launch(root);
     const second = await waitForProcess(
@@ -243,6 +274,8 @@ async function productCase(root) {
       const tree = ax(root, second, "tree");
       return newUnsentDraft(tree) === firstText + additionalText && tree;
     }, "all of the unsent draft after cold launch");
+    timingsMs.editorRestored = elapsed(run.requestedAt);
+    resources.restoredEditor = mainProcessResources(second.pid);
     assert.notEqual(first.pid, second.pid);
     record(root, "p01-reopened-ax.json", reopened);
     observe("cold-launch-restored-editable-unsent-draft", {
@@ -284,6 +317,14 @@ async function productCase(root) {
       ...(failure && { issue: failure.message }),
       steps,
       sessions,
+      timingsMs,
+      resources,
+      measurementScope: {
+        timings:
+          "Monotonic driver time through AX readback, including launch, polling and observation overhead.",
+        resources:
+          "Point samples of the verified Farfold process only. WebKit services and model/Agent processes are outside this measurement.",
+      },
       scope:
         "Native macOS Tauri candidate, fresh isolated data, synthetic text, no Agent or work folder selected.",
       uncovered: [

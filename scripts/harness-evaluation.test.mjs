@@ -1,7 +1,13 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   acceptanceRows,
   aggregate,
+  currentAcceptanceRows,
   generateReport,
   readRoster,
 } from "./harness-evaluation.mjs";
@@ -60,6 +66,272 @@ describe("Harness evaluation", () => {
         ({ snapshot }) => snapshot?.newPasses,
       ),
     ).toEqual([null, [], ["a/S2"], null, null, undefined]);
+  });
+
+  it("treats reclassified and missing-date passes as baseline, then counts a new case from the exact evidence", () => {
+    const initial = "2026-12-09";
+    const next = "2026-12-10";
+    const file = "docs/evidence/infra/summary.json";
+    const blob = "b".repeat(40);
+    const id = "AC-INFRA-04";
+    const axes = (ids, verifiedAt) => ({
+      infrastructure: {
+        total: 10,
+        results: { 通过: ids.length },
+        rows: ids.map((id) => ({
+          id,
+          status: "通过",
+          evidence: [
+            {
+              level: "desktop",
+              path: file,
+              ...(id === "AC-INFRA-04" && { verifiedAt }),
+            },
+          ],
+        })),
+      },
+    });
+    const snapshot = (ids, verifiedAt = "2026-12-10T15:59:59Z") => ({
+      sourceCommit: sha,
+      axes: axes(ids, verifiedAt),
+      evidenceBlobs: new Map([[file, blob]]),
+    });
+    const snapshots = new Map([
+      [initial, snapshot(["AC-INFRA-01"])],
+      [next, snapshot(["AC-INFRA-01", id, "AC-INFRA-02"])],
+      [from, snapshot(["AC-INFRA-01", id, "AC-INFRA-02"])],
+    ]);
+    const rows = currentAcceptanceRows(
+      [initial, next, from],
+      snapshots,
+      new Map([[file, blob]]),
+    );
+    expect(
+      rows.map(({ snapshot }) => snapshot.axes.infrastructure.newPasses),
+    ).toEqual([null, [id], []]);
+    expect(
+      rows.map(
+        ({ snapshot }) => snapshot.axes.infrastructure.unconfirmedNewPasses,
+      ),
+    ).toEqual([null, 1, 0]);
+    for (const [evidenceBlob, stamp] of [
+      ["other", "2026-12-10T15:59:59Z"],
+      [blob, "2026-12-10T16:00:00Z"],
+      [blob, "2026-12-09T00:00:00Z"],
+    ]) {
+      const badSnapshots = new Map(snapshots);
+      badSnapshots.set(
+        next,
+        snapshot(["AC-INFRA-01", id, "AC-INFRA-02"], stamp),
+      );
+      const [row] = currentAcceptanceRows(
+        [next],
+        badSnapshots,
+        new Map([[file, evidenceBlob]]),
+      );
+      expect(row.snapshot.axes.infrastructure).toMatchObject({
+        newPasses: [],
+        unconfirmedNewPasses: 2,
+      });
+    }
+  });
+
+  it("reads fixed Git snapshots and rejects working-tree evidence with different bytes", () => {
+    const repo = mkdtempSync(join(tmpdir(), "farfold-harness-"));
+    const cli = fileURLToPath(
+      new URL("./harness-evaluation.mjs", import.meta.url),
+    );
+    const git = (...args) =>
+      execFileSync("git", args, {
+        cwd: repo,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    const write = (file, contents) => {
+      const path = join(repo, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, contents);
+    };
+    const evidence = "docs/evidence/infra/summary.json";
+    const tag = (status) =>
+      status === "通过" ? "[desktop](evidence/infra/summary.json)" : "—";
+    const current = (status) => {
+      const header = [
+        "| ID | 对象 | 结果 | 原因 | 证据 |",
+        "| --- | --- | --- | --- | --- |",
+      ];
+      return [
+        "## 现行产品验收",
+        "### 共用基础设施",
+        ...header,
+        `| AC-INFRA-01 | 启动 | ${status} | — | ${tag(status)} |`,
+        ...Array.from(
+          { length: 9 },
+          (_, index) =>
+            `| AC-INFRA-${String(index + 2).padStart(2, "0")} | 其余 | 未测 | — | — |`,
+        ),
+        "### 接入路径",
+        ...header,
+        "### 已承诺官方能力",
+        ...header,
+        "### 差异化能力",
+        ...header,
+        "",
+      ].join("\n");
+    };
+    try {
+      git("init", "--quiet", "--template=");
+      git("config", "user.name", "Harness test");
+      git("config", "user.email", "harness-test@example.invalid");
+      const commit = (status) => {
+        write("docs/status.md", current(status));
+        git("add", ".");
+        git("-c", "commit.gpgSign=false", "commit", "--quiet", "-m", status);
+        return git("rev-parse", "HEAD").trim();
+      };
+      write(
+        "src-tauri/src/acp_client/first_release.rs",
+        `const INCLUDED: &[&str] = &[${Array.from({ length: 21 }, (_, index) => `"agent-${index}",`).join("")}];`,
+      );
+      const baseline = commit("未测");
+      const raw = JSON.stringify({
+        scenario: "AC-INFRA-01",
+        outcome: "passed",
+        candidate: {
+          identifier: "ai.farfold.desktop",
+          environment: "controlled-macos-tauri-worktree",
+          architecture: "arm64",
+          version: "0.1.7",
+          commit: "a".repeat(40),
+          binarySha256: "a".repeat(64),
+        },
+        samples: [
+          {
+            startedAt: sample.startedAt,
+            endedAt: sample.verification.at,
+            outcome: "passed",
+            rawReceiptSha256: "b".repeat(64),
+          },
+        ],
+        harnessEvaluation: {
+          ...sample,
+          verification: {
+            ...sample.verification,
+            productScope: { axis: "infrastructure", id: "AC-INFRA-01" },
+          },
+        },
+      });
+      write(evidence, raw);
+      const accepted = commit("通过");
+      const read = () =>
+        JSON.parse(
+          execFileSync(
+            process.execPath,
+            [
+              cli,
+              "--from",
+              from,
+              "--through",
+              from,
+              "--current",
+              `2026-12-10=${baseline}`,
+              "--current",
+              `${from}=${accepted}`,
+              "--task",
+              evidence,
+              "--format",
+              "json",
+            ],
+            { cwd: repo, encoding: "utf8" },
+          ),
+        ).currentAcceptance[0].snapshot.axes.infrastructure;
+      expect(read()).toMatchObject({
+        newPasses: ["AC-INFRA-01"],
+        unconfirmedNewPasses: 0,
+      });
+      write(evidence, `${raw}\n`);
+      expect(read()).toMatchObject({ newPasses: [], unconfirmedNewPasses: 1 });
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("reports baseline resource measurements and compares only explicitly matched workloads", () => {
+    const row = {
+      operation: "editor-ready",
+      component: "desktop",
+      scope: "isolated-draft",
+      unit: "ms",
+      samples: [40, 60],
+    };
+    const before = {
+      ...sample,
+      runId: "prior-run",
+      observedAt: "2026-12-10T04:00:00Z",
+      startedAt: undefined,
+      verification: undefined,
+      performance: [
+        { ...row, comparison: "draft-baseline", variant: "before" },
+      ],
+    };
+    const after = {
+      ...sample,
+      performance: [
+        {
+          ...row,
+          comparison: "draft-baseline",
+          variant: "after",
+          samples: [22, 42, 32],
+        },
+        {
+          ...row,
+          scope: "other-workload",
+          comparison: "draft-baseline",
+          variant: "after",
+        },
+      ],
+    };
+    const future = {
+      ...after,
+      runId: "next-day-sample",
+      observedAt: "2026-12-11T16:00:00Z",
+      performance: [{ ...after.performance[0], samples: [2500] }],
+    };
+    expect(
+      aggregate([before, after, future], null, from, from).performance,
+    ).toMatchObject({
+      observations: [
+        { median: 32, min: 22, max: 42, samples: 3 },
+        { median: 50 },
+      ],
+      comparisons: [
+        { before: { median: 50 }, after: { median: 32 }, delta: -18 },
+      ],
+    });
+    expect(() =>
+      aggregate(
+        [{ ...sample, performance: [{ ...row, samples: [-1] }] }],
+        null,
+        from,
+        from,
+      ),
+    ).toThrow("nonnegative samples");
+    expect(() =>
+      aggregate(
+        [
+          {
+            ...sample,
+            verification: {
+              ...sample.verification,
+              productScope: { axis: ["paths"], id: "agent-a/acp" },
+            },
+          },
+        ],
+        null,
+        from,
+        from,
+      ),
+    ).toThrow("invalid verified product scope");
   });
 
   it("uses Beijing calendar windows, deduplicates merge commits and excludes unrelated defects", () => {
@@ -236,6 +508,10 @@ describe("Harness evaluation", () => {
     expect(aggregate(followup, null, from, from)).toEqual({
       ...original,
       rework: { matches: 1, reviewed: 1 },
+      deliveryRuns: [
+        { ...original.deliveryRuns[0], rework: followup[0].rework },
+        original.deliveryRuns[1],
+      ],
     });
     expect(aggregate(followup, null, followupDay, followupDay)).toEqual(
       aggregate([], null, followupDay, followupDay),

@@ -28,13 +28,21 @@ import {
   stage2EvidencePath,
 } from "./acceptance-stage2-evidence.mjs";
 export { parseStage2Evidence } from "./acceptance-stage2-evidence.mjs";
+import {
+  currentAcceptanceHeadings,
+  currentEvidenceExists,
+  readCurrentAcceptance,
+  summarizeCurrentAcceptance,
+  validProductScope,
+} from "./acceptance-current.mjs";
+import { scopedReceiptFinish } from "./acceptance-receipts.mjs";
 
 // An evidence-side index, not an execution queue or a product event store.
 // Nothing here establishes the truth of an observation or accepts an Agent.
 export const evidenceLevels = ["shared", "protocol", "installed", "real-agent"];
 export const acceptanceIndexRole = "acceptance-evidence-index";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const directoryPath = "src-tauri/src/acp_client/first_release.rs";
+export const directoryPath = "src-tauri/src/acp_client/first_release.rs";
 const results = [
   "passed",
   "expectedRejection",
@@ -98,7 +106,11 @@ export function parseStandards(text) {
     text,
   )?.[1];
   assert.ok(section, "PRODUCT section 3 missing");
-  const standards = [...section.matchAll(/^(\d+)\. (.+)$/gm)].map(
+  const baseline =
+    /^### S1–S8 历史基线\r?\n([\s\S]*?)(?=^### |$(?![\s\S]))/m.exec(
+      section,
+    )?.[1] ?? section;
+  const standards = [...baseline.matchAll(/^(\d+)\. (.+)$/gm)].map(
     ([, number, condition]) => ({ id: `S${number}`, condition }),
   );
   assert.deepEqual(
@@ -186,12 +198,24 @@ export function parseAcceptanceAuthorities({
 }
 
 export function loadAcceptanceAuthorities(rootDir = root) {
-  return parseAcceptanceAuthorities({
+  const statusText = readFileSync(resolve(rootDir, taskStatusPath), "utf8");
+  const authorities = parseAcceptanceAuthorities({
     productText: readFileSync(resolve(rootDir, "PRODUCT.md"), "utf8"),
     firstReleaseText: readFileSync(resolve(rootDir, directoryPath), "utf8"),
     requirementsText: readFileSync(resolve(rootDir, taskReferencePath), "utf8"),
-    statusText: readFileSync(resolve(rootDir, taskStatusPath), "utf8"),
+    statusText,
   });
+  return {
+    ...authorities,
+    currentAcceptance: readCurrentAcceptance(statusText, authorities.agents, {
+      exists: (path) => currentEvidenceExists(rootDir, path),
+      read: (path) => {
+        if (!currentEvidenceExists(rootDir, path)) return null;
+        return readBoundedFile(resolve(rootDir, path));
+      },
+      receiptFinish: scopedReceiptFinish,
+    }),
+  };
 }
 
 export function loadAgentConditions(rootDir = root) {
@@ -306,6 +330,7 @@ export function validateCoverage(coverage, authorities, mapping) {
       "attemptResults",
       "requiresIndependentReview",
       "caseDefinitionSha256",
+      "productScope",
     ],
     "coverage",
   );
@@ -321,6 +346,18 @@ export function validateCoverage(coverage, authorities, mapping) {
   unique(coverage.standardIds, "coverage standardIds", {
     allowEmpty: true,
   });
+  if (coverage.productScope !== undefined) {
+    assert.ok(
+      coverage.standardIds.length === 0 &&
+        validProductScope(coverage.productScope, coverage.agentId),
+      "current product scope requires a matching Agent and no historical standard claim",
+    );
+    const { axis, id } = coverage.productScope;
+    assert.ok(
+      authorities.currentAcceptance?.[axis].rows.some((row) => row.id === id),
+      "current product scope has no explicit acceptance record",
+    );
+  }
   unique(coverage.requirementIds, "coverage requirementIds");
   const standards = new Set(authorities.standards.map((item) => item.id));
   const requirements = new Set(authorities.requirements.map((item) => item.id));
@@ -599,6 +636,7 @@ export function buildAcceptanceIndex({
       "Mappings and evidence levels are explicit claims, not proof of applicability or real effects.",
       "An empty observation group does not override existing evidence, success, failure, or unknown results.",
       "No case result is promoted to a standard, requirement, Agent, or product acceptance.",
+      "S1–S8 cells are historical evidence. Current acceptance is read from explicit status records and their evidence links.",
       "Execution order remains exclusively in plans/agent-access.md.",
     ],
     authorities,
@@ -697,6 +735,14 @@ export function queryAcceptanceIndex(
       requirementId: requirementId ?? null,
     },
     sources: index.authorities.sources,
+    ...(!standardId && !requirementId && index.authorities.currentAcceptance
+      ? {
+          currentAcceptance: selectCurrent(
+            index.authorities.currentAcceptance,
+            { agentId },
+          ),
+        }
+      : {}),
     standards: index.authorities.standards.filter(
       (item) => !standardId || item.id === standardId,
     ),
@@ -763,6 +809,17 @@ export function queryAcceptanceIndex(
   };
 }
 
+function selectCurrent(current, { axis, agentId } = {}) {
+  const selected = Object.entries(current)
+    .filter(([name]) => !axis || name === axis)
+    .filter(([name]) => !agentId || ["paths", "official"].includes(name))
+    .map(([name, { rows }]) => [
+      name,
+      agentId ? rows.filter(({ id }) => id.startsWith(`${agentId}/`)) : rows,
+    ]);
+  return summarizeCurrentAcceptance(Object.fromEntries(selected));
+}
+
 export function parseAcceptanceIndexArguments(args) {
   const parsed = {};
   const options = {
@@ -770,6 +827,7 @@ export function parseAcceptanceIndexArguments(args) {
     "--coverage": "coverageFile",
     "--validate": "indexFile",
     "--agent": "agentId",
+    "--axis": "axis",
     "--standard": "standardId",
     "--requirement": "requirementId",
   };
@@ -790,6 +848,26 @@ export function parseAcceptanceIndexArguments(args) {
     !parsed.indexFile || !(parsed.mappingFile || parsed.coverageFile),
     "--validate checks the saved index against current authorities; do not supply mapping or coverage",
   );
+  if (parsed.axis) {
+    assert.ok(
+      Object.hasOwn(currentAcceptanceHeadings, parsed.axis),
+      "unknown current acceptance axis",
+    );
+    assert.ok(
+      !(
+        parsed.mappingFile ||
+        parsed.coverageFile ||
+        parsed.indexFile ||
+        parsed.standardId ||
+        parsed.requirementId
+      ),
+      "current axis query cannot be combined with historical index or receipt inputs",
+    );
+    assert.ok(
+      !parsed.agentId || ["paths", "official"].includes(parsed.axis),
+      "Agent filter needs paths or official axis",
+    );
+  }
   return parsed;
 }
 
@@ -799,6 +877,8 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
     return [
       "node scripts/acceptance-index.mjs [--mapping FILE] [--coverage FILE] [--agent ID] [--standard S1] [--requirement P18]",
       "node scripts/acceptance-index.mjs --validate FILE",
+      "node scripts/acceptance-index.mjs --axis infrastructure|paths|official|differentiated [--agent ID]",
+      "Current declarations come from docs/status.md. Passes require matching evidence bytes. --standard queries historical S1–S8 evidence.",
       "Reads only and writes JSON to stdout. No product state or file is changed.",
       'Mapping: {"links":[{"standardId":"S5","requirementIds":["P18"]}],"newPackages":{}}',
       "NEW requirements need explicitly supplied newPackages, never inferred owners.",
@@ -812,6 +892,19 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
       "Current task conclusions are read from docs/status.md where migrated; no prose is used to infer standards or passed states.",
     ].join("\n");
   const authorities = loadAcceptanceAuthorities(rootDir);
+  if (options.axis) {
+    assert.ok(
+      !options.agentId || authorities.agents.includes(options.agentId),
+      "unknown catalog Agent",
+    );
+    return {
+      source: authorities.sources.status,
+      role: "current-acceptance-query",
+      acceptanceVerified: false,
+      requiresIndependentReview: true,
+      ...selectCurrent(authorities.currentAcceptance, options),
+    };
+  }
   const readJson = (file) => readBoundedJson(resolve(rootDir, file));
   if (options.indexFile) {
     const index = readJson(options.indexFile);
@@ -857,6 +950,11 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
 // Explicit CLI metadata inputs are bounded ordinary files. This is not an
 // adversarial ancestor-directory sandbox; the caller owns these quiet paths.
 function readBoundedJson(file, asText = false) {
+  const text = readBoundedFile(file).toString("utf8");
+  return asText ? text : JSON.parse(text);
+}
+
+function readBoundedFile(file) {
   const message = "expected bounded regular JSON input";
   assert.ok(lstatSync(file).isFile(), message);
   let descriptor;
@@ -892,8 +990,7 @@ function readBoundedJson(file, asText = false) {
         before.dev === current.dev,
       message,
     );
-    const text = bytes.toString("utf8");
-    return asText ? text : JSON.parse(text);
+    return bytes;
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
   }

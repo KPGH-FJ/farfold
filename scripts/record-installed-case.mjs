@@ -11,6 +11,7 @@ import {
   parseTaskReference,
   taskReferencePath,
 } from "./agent-task-reference.mjs";
+import { validProductScope } from "./acceptance-current.mjs";
 import { observeInstalledApp } from "./observe-installed-app.mjs";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -32,6 +33,19 @@ function inputs(snapshot) {
 
 async function begin(dir, specFile) {
   const spec = await json(specFile);
+  if (spec.productScope !== undefined) {
+    assert.ok(
+      validProductScope(spec.productScope, spec.agentId, spec.accessPath),
+      "Invalid current product scope.",
+    );
+  }
+  if (spec.accessPath !== undefined) {
+    assert.ok(
+      typeof spec.accessPath === "string" &&
+        /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(spec.accessPath),
+      "Invalid observed access path.",
+    );
+  }
   const before = await observeInstalledApp(spec.threadSha256);
   assert.equal(
     before.app.binarySha256,
@@ -94,6 +108,7 @@ async function begin(dir, specFile) {
     ...(spec.reviewBy ? { reviewBy: spec.reviewBy } : {}),
     context: {
       agentId: spec.agentId,
+      ...(spec.accessPath === undefined ? {} : { accessPath: spec.accessPath }),
       platform: before.platform,
       productCommit: spec.productCommit,
       app: before.app,
@@ -124,6 +139,9 @@ async function begin(dir, specFile) {
         agentId: spec.agentId,
         standardIds: [],
         requirementIds: [...new Set(spec.conditions.map(({ id }) => id))],
+        ...(spec.productScope === undefined
+          ? {}
+          : { productScope: spec.productScope }),
         level,
         expectedOutcome: "success",
         safety: "observation",
