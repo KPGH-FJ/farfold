@@ -391,80 +391,98 @@ function status() {
   return render().find((node) => node.props.role === "status")?.props.children;
 }
 
-it.each(["immediate failure", "delayed failure", "replacement"])(
-  "retires a verified queue receipt after %s",
-  async (event) => {
-    const key = "attachment-receipt-" + event;
-    draftQueues.write(
-      key,
+it.each([
+  "immediate failure",
+  "delayed failure",
+  "replacement",
+  "rejection without notice",
+])("retires a verified queue receipt after %s", async (event) => {
+  const key = "attachment-receipt-" + event;
+  draftQueues.write(
+    key,
+    [
       [
-        [
-          { type: "text", text: "Preserve the first item" },
-          {
-            type: "resource_link",
-            name: "first.txt",
-            uri: "file:///p/first.txt",
-          },
-        ],
-        [{ type: "text", text: "Wait behind the first item" }],
-      ],
-      null,
-    );
-    const thread = threads.markOpenFailed(key, "a", "/p", key, "fixture");
-    thread.openError = null;
-    thread.workEnabled = true;
-    props = { ...props, thread };
-    open();
-    confirm();
-    await vi.waitFor(() => expect(status()).toBe(S.verified(3)));
-    const original = [...thread.queued];
-    const draft = composerDrafts.read(props.draftKey);
-    if (event !== "replacement") {
-      vi.spyOn(draftPersistence, "load").mockResolvedValue();
-      let reject!: (error: unknown) => void;
-      h.invoke.mockClear().mockReturnValueOnce(
-        new Promise((_, fail) => {
-          reject = fail;
-        }),
-      );
-      const retry = threads.continueQueue(key);
-      await vi.waitFor(() =>
-        expect(h.invoke).toHaveBeenCalledWith("draft_attachment_check", {
-          uri: "file:///p/first.txt",
-          embed: false,
-        }),
-      );
-      if (event === "delayed failure") {
-        expect(thread.submitting).toBe(true);
-        expect(status()).toBeUndefined();
-      }
-      // A fast failure need not render between starting and settling.
-      reject({ code: "unreadable" });
-      await retry;
-      expect(h.invoke).not.toHaveBeenCalledWith(
-        "session_prompt",
-        expect.anything(),
-      );
-      expect(thread.items.at(-1)?.kind).toBe("notice");
-      expect(thread.queued).toEqual(original);
-      expect(thread.submitting).toBe(false);
-    } else {
-      threads.replaceQueued(key, original[0], [
+        { type: "text", text: "Preserve the first item" },
         {
           type: "resource_link",
-          name: "other.txt",
-          uri: "file:///p/other.txt",
+          name: "first.txt",
+          uri: "file:///p/first.txt",
         },
-      ]);
+      ],
+      [{ type: "text", text: "Wait behind the first item" }],
+    ],
+    null,
+  );
+  const thread = threads.markOpenFailed(key, "a", "/p", key, "fixture");
+  thread.openError = null;
+  thread.workEnabled = true;
+  props = { ...props, thread };
+  open();
+  confirm();
+  await vi.waitFor(() => expect(status()).toBe(S.verified(3)));
+  const original = [...thread.queued];
+  const draft = composerDrafts.read(props.draftKey);
+  if (event === "rejection without notice") {
+    vi.spyOn(draftPersistence, "load").mockResolvedValue();
+    h.invoke.mockImplementation(async (name) =>
+      name === "session_prompt"
+        ? { status: "rejected", reason: "unavailable" }
+        : null,
+    );
+    await threads.continueQueue(key);
+    expect(
+      h.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+    ).toHaveLength(1);
+    expect(thread.items).toEqual([]);
+    expect(thread.queued).toEqual(original);
+    expect(thread.submitting).toBe(false);
+  } else if (event !== "replacement") {
+    vi.spyOn(draftPersistence, "load").mockResolvedValue();
+    let reject!: (error: unknown) => void;
+    h.invoke.mockClear().mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail;
+      }),
+    );
+    const retry = threads.continueQueue(key);
+    await vi.waitFor(() =>
+      expect(h.invoke).toHaveBeenCalledWith("draft_attachment_check", {
+        uri: "file:///p/first.txt",
+        embed: false,
+      }),
+    );
+    if (event === "delayed failure") {
+      expect(thread.submitting).toBe(true);
+      expect(status()).toBeUndefined();
     }
-    expect(thread.queuePaused).toBe("stopped");
-    expect(composerDrafts.read(props.draftKey)).toBe(draft);
-    expect(status()).toBeUndefined();
-    thread.queued = original;
-    thread.items = [];
-    expect(status()).toBeUndefined();
-  },
-);
+    // A fast failure need not render between starting and settling.
+    reject({ code: "unreadable" });
+    await retry;
+    expect(h.invoke).not.toHaveBeenCalledWith(
+      "session_prompt",
+      expect.anything(),
+    );
+    expect(thread.items.at(-1)?.kind).toBe("notice");
+    expect(thread.queued).toEqual(original);
+    expect(thread.submitting).toBe(false);
+  } else {
+    threads.replaceQueued(key, original[0], [
+      {
+        type: "resource_link",
+        name: "other.txt",
+        uri: "file:///p/other.txt",
+      },
+    ]);
+  }
+  expect(thread.queuePaused).toBe(
+    event === "rejection without notice" ? "unavailable" : "stopped",
+  );
+  expect(composerDrafts.read(props.draftKey)).toBe(draft);
+  expect(status()).toBeUndefined();
+  thread.queued = original;
+  thread.items = [];
+  expect(status()).toBeUndefined();
+});
 
 it("does not revive a verification receipt after replacing and restoring attachments", async () => {
   open();

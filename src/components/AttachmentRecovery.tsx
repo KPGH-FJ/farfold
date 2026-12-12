@@ -10,6 +10,7 @@ import {
 } from "../runtime/attachment_review";
 import { ATTACHMENT_REVIEW as S } from "../runtime/attachment_review_strings";
 import type { ThreadState } from "../runtime/session_types";
+import { configurationPauseRevision } from "../runtime/configuration_pause";
 import { queuedMessageKey } from "./QueuedMessagePreview";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { AudioInputDetails } from "./AudioInputDetails";
@@ -81,6 +82,7 @@ export function AttachmentRecovery({
     queue: number[];
     lastItem?: string;
     submitting?: boolean;
+    pauseRevision?: number;
     sendAttempt: number;
   } | null>(null);
   // A fast failed continuation may only render its final notice. Compare
@@ -90,6 +92,8 @@ export function AttachmentRecovery({
     lastReceipt.sendAttempt === sendAttempt &&
     lastReceipt.generation.get(draft) === composerDrafts.generation(draftKey) &&
     lastReceipt.submitting === thread?.submitting &&
+    (!thread ||
+      lastReceipt.pauseRevision === configurationPauseRevision(thread)) &&
     lastReceipt.lastItem === thread?.items.at(-1)?.id &&
     lastReceipt.queue.length === (thread?.queued.length ?? 0) &&
     lastReceipt.queue.every(
@@ -192,6 +196,7 @@ export function AttachmentRecovery({
       queue: updated.queue.map(queuedMessageKey),
       lastItem: thread?.items.at(-1)?.id,
       submitting: thread?.submitting,
+      pauseRevision: thread ? configurationPauseRevision(thread) : undefined,
       sendAttempt,
     });
     if (updated.entries.length) show(updated, remaining);
