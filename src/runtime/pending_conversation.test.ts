@@ -15,6 +15,7 @@ beforeEach(() => {
   h.open.mockReset();
   h.thread.mockReset();
   composerDrafts.clear("new");
+  for (const [key] of composerDrafts.preserved()) composerDrafts.clear(key);
 });
 afterEach(() => vi.restoreAllMocks());
 function input(): ComposerDraft {
@@ -92,6 +93,43 @@ it("retains rejected input and never erases typing that arrived before or after 
   expect(composerDrafts.read("new").text).toBe("later after target");
   expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
 });
+it.each([
+  "target save failed",
+  "service check failed",
+  "abandoned",
+  "unknown",
+] as const)(
+  "keeps the original distinct from later typing during first-send checks (%s)",
+  async (scenario) => {
+    const original = input();
+    if (scenario === "target save failed")
+      vi.mocked(draftPersistence.flush).mockRejectedValueOnce(
+        new Error("save failed"),
+      );
+    const opening = rememberPendingConversation("new", original, state());
+    composerDrafts.update("new", (draft) => ({ ...draft, text: "new input" }));
+    if (scenario === "target save failed") {
+      // Reject the write while both the target and the subsequent edit are live.
+      await expect(opening).rejects.toThrow("save failed");
+    } else {
+      const attempt = await opening;
+      if (scenario === "abandoned")
+        abandonPendingConversation("new", attempt.target);
+      finishPendingConversation(
+        attempt,
+        scenario === "unknown" ? "unknown" : "rejected",
+      );
+    }
+    expect(composerDrafts.read("new").text).toBe("new input");
+    expect(composerDrafts.read("new").sendPending).toBe(scenario === "unknown");
+    if (scenario === "unknown" || scenario === "abandoned")
+      expect(composerDrafts.preserved()).toEqual([]);
+    else
+      expect(composerDrafts.preserved().map(([, draft]) => draft.text)).toEqual(
+        [original.text],
+      );
+  },
+);
 it("does not dispatch after save failure and clears accepted unchanged input", async () => {
   vi.mocked(draftPersistence.flush).mockRejectedValueOnce(
     new Error("save failed"),

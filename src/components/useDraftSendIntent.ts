@@ -13,6 +13,7 @@ function sameDraftInput(first: DraftInput, second: DraftInput): boolean {
 export interface DraftSendIntent {
   from: string;
   to: string | null;
+  selection?: string;
   input: DraftInput;
 }
 
@@ -21,6 +22,8 @@ export function useDraftSendIntent(view: {
   pending: MutableRefObject<DraftSendIntent | null>;
   pair: string;
   cwd: string | null;
+  selection?: string;
+  policyReady?: boolean;
   active: boolean;
   ready: boolean;
   prepared?: Pick<ThreadState, "connectionId"> | null;
@@ -34,7 +37,7 @@ export function useDraftSendIntent(view: {
     blocks: PromptBlock[],
     submitted: ComposerDraft,
   ) => Promise<void | false>;
-  pickProject: () => Promise<boolean>;
+  pickProject: (onPick: (selection: string) => void) => Promise<boolean>;
   requestSend: () => void;
   folderCancelled: (value: boolean) => void;
 }) {
@@ -42,6 +45,8 @@ export function useDraftSendIntent(view: {
     pending,
     pair,
     cwd,
+    selection,
+    policyReady = true,
     active,
     ready,
     error,
@@ -58,14 +63,20 @@ export function useDraftSendIntent(view: {
   useEffect(() => {
     const armed = pending.current;
     if (!armed) return;
+    if (armed.selection !== selection) {
+      pending.current = null;
+      return;
+    }
     if (armed.to === null) {
       if (pair === armed.from) return;
-      if (cwd !== null) armed.to = pair;
-      else pending.current = null;
+      // The first policy read resolves the selected folder's canonical path.
+      // Once bound, any further change of that target cancels the send.
+      if (!cwd) pending.current = null;
+      else if (policyReady) armed.to = pair;
       return;
     }
     if (armed.to !== pair) pending.current = null;
-  }, [pending, pair, cwd]);
+  }, [pending, pair, cwd, selection, policyReady]);
   useEffect(() => {
     if (pending.current && !sameDraftInput(pending.current.input, draft))
       pending.current = null;
@@ -109,15 +120,22 @@ export function useDraftSendIntent(view: {
     pending.current = null;
     if (current.cwd && current.ready)
       return (await current.send(blocks, submitted)) !== false;
-    const armed = {
+    const armed: DraftSendIntent = {
       from: pair,
       to: current.cwd ? pair : null,
+      selection: current.selection,
       input: { text: submitted.text, attachments: submitted.attachments },
     };
     pending.current = armed;
-    current.prepare();
-    if (current.cwd) return false;
-    const picked = await current.pickProject();
+    if (current.cwd) {
+      current.prepare();
+      return false;
+    }
+    // The picker starts preparation on success. Starting it here would
+    // invalidate the open picker when the draft revision changes.
+    const picked = await current.pickProject((choice) => {
+      armed.selection = choice;
+    });
     if (!picked && pending.current === armed && armed.to === null) {
       pending.current = null;
       current.folderCancelled(true);

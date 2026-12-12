@@ -31,9 +31,19 @@ export async function sendNewConversation(
   if (attempt?.returnedToEditor) throw new Error(STRINGS.repair.sendFailed);
   const state = threads.thread(key);
   if (state?.identity === "established") return;
-  if (state && !state.submitting && !state.uncertainPrompt) {
+  // An owned rejection already returned the exact entry before its final save.
+  if (
+    state &&
+    !state.submitting &&
+    !state.uncertainPrompt &&
+    (!attempt || result.status === "queued")
+  ) {
     const queued = state.queued.indexOf(blocks);
-    if (queued >= 0) threads.dequeue(key, queued);
+    if (queued >= 0) {
+      if (attempt?.state === state)
+        finishPendingConversation(attempt, "rejected");
+      threads.dequeue(key, queued);
+    }
   }
   const notice =
     result.status === "rejected" ? promptRejectionNotice(result) : null;

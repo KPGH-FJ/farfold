@@ -38,16 +38,29 @@ export function holdFirstPromptDraft(owner: FirstPromptDraft): () => void {
   };
 }
 
-function returnFirstPromptDraft(
+export function firstPromptConfigurationCurrent(
+  thread: ThreadState,
+  blocks: FirstPromptDraft["blocks"],
+): boolean {
+  const owner = firstPromptDrafts.get(thread);
+  return (
+    owner?.blocks !== blocks || owner.attempt.configurationCurrent?.() !== false
+  );
+}
+
+export function returnFirstPromptDraft(
   thread: ThreadState,
   submission: NonNullable<ThreadState["promptSubmission"]>,
+  reason: "exit" | "rejected" | "retryable",
 ): void {
   const owner = firstPromptDrafts.get(thread);
   if (
     !owner ||
+    currentSubmission(thread) !== submission ||
     owner.blocks !== submission.blocks ||
     thread.queued[0] !== owner.blocks ||
-    thread.connectionLost ||
+    // A dropped connection cannot have received an input still in local preparation.
+    (thread.connectionLost && (reason === "exit" || submission.dispatched)) ||
     thread.connectionOutcomeUnknown ||
     thread.uncertainPrompt
   )
@@ -57,16 +70,21 @@ function returnFirstPromptDraft(
   if (
     attempt.draftKey !== "new" ||
     attempt.connectionId !== submission.connectionId ||
-    !attempt.clearOnAccepted ||
-    editor !== attempt.snapshot ||
     editor.pendingConversation !== attempt.target
   )
     return;
-  // Remove only the proven queue occurrence and return the editor before the
-  // exit caller emits the combined draft/queue settings snapshot.
-  attempt.returnedToEditor = true;
-  thread.promptSubmission = undefined;
+  if (reason === "exit") {
+    // Quitting cannot turn an edited, in-flight input into a known rejection.
+    if (!attempt.clearOnAccepted || editor !== attempt.snapshot) return;
+    attempt.returnedToEditor = true;
+    thread.promptSubmission = undefined;
+  }
+  // Retire only the exact queue occurrence before publishing an editable queue.
   removeQueued(thread, owner.blocks);
+  // A background draft may keep the same connection after a definite
+  // rejection. Only an explicit new send may release this empty pause.
+  if (reason === "retryable" && !thread.queued.length)
+    pauseQueue(thread, "failed");
   owner.returnDraft();
 }
 
@@ -79,7 +97,8 @@ export function pauseQueueForExit(
   const submission = currentSubmission(thread);
   if (!confirmed || !submission || submission.dispatched) return;
   // A confirmed quit can revoke local preparation before it reaches IPC.
-  if (thread.identity === "draft") returnFirstPromptDraft(thread, submission);
+  if (thread.identity === "draft")
+    returnFirstPromptDraft(thread, submission, "exit");
   else thread.promptSubmission = undefined;
 }
 
