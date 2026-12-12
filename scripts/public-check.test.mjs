@@ -68,6 +68,8 @@ beforeEach(() => {
     cpSync(resolve("scripts", name), join(repo, "scripts", name), {
       recursive: true,
     });
+  ok(git("add", "scripts"));
+  ok(save());
   ok(cmd("install"));
 });
 afterEach(() => {

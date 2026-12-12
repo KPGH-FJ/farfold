@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
-  copyFileSync,
+  renameSync,
+  lstatSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -50,6 +51,12 @@ const git = (dir, ...args) => ok(call(dir, ["git", ...args]));
 const scan = (dir, ...args) => call(dir, [process.execPath, checker, ...args]);
 const install = (dir) => ok(scan(dir, "install"));
 const head = (dir) => git(dir, "rev-parse", "HEAD");
+const installed = (dir) =>
+  join(
+    hooks(dir),
+    "versions",
+    git(dir, "rev-parse", "HEAD:" + checker) + ".mjs",
+  );
 const refs = () => git(main, "ls-remote", "--refs", "peer");
 const hooks = (dir) =>
   git(dir, "rev-parse", "--path-format=absolute", "--git-path", "hooks");
@@ -81,7 +88,15 @@ function tryPush(dir) {
     call(dir, ["git", "hash-object", "-w", "--stdin"], sensitive),
   );
   const tree = ok(
-    call(dir, ["git", "mktree"], "100644 blob " + object + "\tvalue.txt\n"),
+    call(
+      dir,
+      ["git", "mktree"],
+      "040000 tree " +
+        git(dir, "rev-parse", "HEAD:scripts") +
+        "\tscripts\n100644 blob " +
+        object +
+        "\tvalue.txt\n",
+    ),
   );
   // This commit bypasses the index and the commit path. Only the push hook sees it.
   const commit = git(dir, "commit-tree", tree, "-m", "synthetic");
@@ -240,7 +255,7 @@ test("requires the scanner in the active checkout and the verified copy", () => 
   tryCommit(main);
   tryPush(main);
   git(main, "restore", checker);
-  rmSync(join(hooks(main), "public-check.mjs"));
+  rmSync(installed(main));
   taskDenied(main);
   tryCommit(main);
   tryPush(main);
@@ -289,11 +304,11 @@ test.skipIf(process.platform === "win32")(
   "preserves complete multi-ref input in an explicitly composed pre-push",
   () => {
     const dir = hooks(main);
-    install(main);
-    const managed = hooks(main);
-    for (const name of [...names, "public-check.mjs"])
-      copyFileSync(join(managed, name), join(dir, name));
-    git(main, "config", "--unset", "core.hooksPath");
+    ok(scan(main, "prepare-chain"));
+    expect(hooks(main)).toBe(dir);
+    const managed = join(main, ".git", "farfold-public-hooks");
+    for (const name of [...names, "versions"])
+      cpSync(join(managed, name), join(dir, name), { recursive: true });
     const other = join(dir, "pre-push.local");
     writeFileSync(other, "#!/bin/sh\ncat > captured\nexit 0\n", {
       mode: 0o700,
@@ -344,27 +359,42 @@ test("requires an explicit PR summary at the current head and refuses a restrict
 
 test("does not trust another checkout's scanner or a modified installed copy", () => {
   install(main);
-  const installed = join(hooks(main), "public-check.mjs");
-  const original = readFileSync(installed);
-  writeFileSync(
-    installed,
-    Buffer.concat([original, Buffer.from("\n// changed\n")]),
-  );
+  const file = installed(main);
+  const original = readFileSync(file);
+  writeFileSync(file, Buffer.concat([original, Buffer.from("\n// changed\n")]));
   taskDenied(main);
   deny(scan(main, "install"));
-  expect(readFileSync(installed)).not.toEqual(original);
+  expect(readFileSync(file)).not.toEqual(original);
 });
-test("a reviewed update can refresh a verified previous installation", () => {
-  install(main);
-  const old = hooks(main);
-  const version = readFileSync(join(main, checker), "utf8");
-  writeFileSync(join(main, checker), version + "\n// synthetic next version\n");
-  taskDenied(main);
-  install(main);
-  ok(scan(main, "status"));
-  expect(hooks(main)).not.toBe(old);
-  expect(readFileSync(join(old, "public-check.mjs"), "utf8")).toBe(version);
-});
+test.each([true, false])(
+  "binds each checkout to its committed version and never installs an unstaged edit (%s)",
+  (separate) => {
+    if (separate) startExtension();
+    install(main);
+    link();
+    install(child);
+    const before = hooks(child);
+    const known = installed(child);
+    const version = readFileSync(join(main, checker), "utf8");
+    writeFileSync(join(main, checker), version + "\n// next version\n");
+    taskDenied(main);
+    deny(scan(main, "install"));
+    ok(scan(child, "status"));
+    git(main, "add", checker);
+    deny(scan(main, "install"));
+    git(main, "commit", "-qm", "reviewed update");
+    taskDenied(main);
+    install(main);
+    ok(scan(main, "status"));
+    ok(scan(child, "status"));
+    expect(hooks(child)).toBe(before);
+    expect(installed(main)).not.toBe(known);
+    expect(readFileSync(known, "utf8")).toBe(version);
+    tryCommit(child);
+    tryPush(main);
+  },
+  20000,
+);
 test("rejects overriding the effective hooks for a single invocation", () => {
   install(main);
   deny(
@@ -405,4 +435,81 @@ test.skipIf(process.platform === "win32")(
     expect(readFileSync(saved, "utf8")).toContain("exit 0");
   },
   20000,
+);
+
+test.skipIf(process.platform === "win32").each([
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true],
+])(
+  "never writes through a config link (per-tree %s, dangling %s)",
+  (separate, dangling) => {
+    if (separate) startExtension();
+    const path = join(main, ".git", separate ? "config.worktree" : "config");
+    const target = join(root, "external");
+    if (separate) writeFileSync(path, "[example]\n\tvalue = safe\n");
+    const data = readFileSync(path);
+    if (dangling) rmSync(path);
+    else renameSync(path, target);
+    symlinkSync(target, path);
+    deny(scan(main, "install"));
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    if (dangling) expect(existsSync(target)).toBe(false);
+    else expect(readFileSync(target)).toEqual(data);
+    expect(existsSync(join(main, ".git", "farfold-public-hooks"))).toBe(false);
+  },
+);
+test.each(["scanner", "mode", "content"])(
+  "rejects index-only %s damage and invalid outbound tips",
+  (kind) => {
+    install(main);
+    const path = "scripts/public-hooks/commit-msg";
+    if (kind === "scanner") git(main, "rm", "-q", "--cached", checker);
+    if (kind === "mode") git(main, "update-index", "--chmod=-x", path);
+    if (kind === "content") {
+      const id = ok(
+        call(
+          main,
+          ["git", "hash-object", "-w", "--stdin"],
+          "#!/bin/sh\nexit 0\n",
+        ),
+      );
+      git(main, "update-index", "--cacheinfo", "100755," + id + "," + path);
+    }
+    taskDenied(main);
+    deny(call(main, ["git", "commit", "-qm", "broken"]));
+    expect(head(main)).toBe(base);
+    const invalid = git(
+      main,
+      "commit-tree",
+      git(main, "write-tree"),
+      "-p",
+      base,
+      "-m",
+      "fixture",
+    );
+    git(main, "read-tree", "HEAD");
+    const before = refs();
+    deny(
+      call(main, [
+        "git",
+        "push",
+        "-q",
+        "peer",
+        invalid + ":refs/heads/rejected",
+      ]),
+    );
+    expect(refs()).toBe(before);
+  },
+);
+test.skipIf(process.platform === "win32")(
+  "suppresses Node loader diagnostics in the task commands",
+  () => {
+    install(main);
+    rmSync(join(main, checker));
+    for (const mode of ["install", "status", "check", "review"])
+      deny(call(main, ["corepack", "pnpm", "--silent", "privacy:" + mode]));
+  },
+  15000,
 );

@@ -19,10 +19,11 @@
     "format:check": "prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
-    "privacy:install": "node scripts/public-check.mjs install",
-    "privacy:status": "node scripts/public-check.mjs status",
-    "privacy:check": "node scripts/public-check.mjs staged",
-    "privacy:review": "node scripts/public-check.mjs review",
+    "privacy:install": "node -e \"import('./scripts/public-check.mjs').catch(()=>{console.error('Public check blocked (1): missing-check.');process.exitCode=1})\" guard install",
+    "privacy:prepare-chain": "node -e \"import('./scripts/public-check.mjs').catch(()=>{console.error('Public check blocked (1): missing-check.');process.exitCode=1})\" guard prepare-chain",
+    "privacy:status": "node -e \"import('./scripts/public-check.mjs').catch(()=>{console.error('Public check blocked (1): missing-check.');process.exitCode=1})\" guard status",
+    "privacy:check": "node -e \"import('./scripts/public-check.mjs').catch(()=>{console.error('Public check blocked (1): missing-check.');process.exitCode=1})\" guard staged",
+    "privacy:review": "node -e \"import('./scripts/public-check.mjs').catch(()=>{console.error('Public check blocked (1): missing-check.');process.exitCode=1})\" guard review",
     "task:closeout": "node scripts/task-closeout.mjs"
   },
   "dependencies": {

@@ -505,7 +505,7 @@ function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
 
-function createPreview({ adds, removes, diverged }) {
+function createPreview({ adds, removes, diverged, ownerRequest }) {
   const remote = mkdtempSync(join(tmpdir(), "farfold-delivery-git-"));
   roots.push(remote);
   git(remote, "init", "--quiet");
@@ -522,6 +522,13 @@ function createPreview({ adds, removes, diverged }) {
     git(remote, "commit", "--quiet", "-m", message);
     return git(remote, "rev-parse", "HEAD");
   }
+  if (ownerRequest)
+    for (const name of ["public-check.mjs", "public-hooks"])
+      cpSync(
+        fileURLToPath(new URL("./" + name, import.meta.url)),
+        join(remote, "scripts", name),
+        { recursive: true },
+      );
   write("docs/original.md");
   removes.forEach(write);
   const initial = commit("Initial base");
@@ -565,7 +572,7 @@ function runDeliveryCli({
   previewTree,
   reviewBy,
 } = {}) {
-  const candidate = createPreview({ adds, removes, diverged });
+  const candidate = createPreview({ adds, removes, diverged, ownerRequest });
   const { base, head, merge, headTree, mergeTree, remote } = candidate;
   const f = fixture({ reviewBy, candidate });
   if (!product)
@@ -591,12 +598,8 @@ function runDeliveryCli({
       .status === 0;
   if (ownerRequest) {
     git(cwd, "update-ref", "--no-deref", "HEAD", head);
-    for (const name of ["public-check.mjs", "public-hooks"])
-      cpSync(
-        fileURLToPath(new URL("./" + name, import.meta.url)),
-        join(cwd, "scripts", name),
-        { recursive: true },
-      );
+    git(cwd, "read-tree", head);
+    git(cwd, "checkout-index", "--all");
     if (!ownerRequest.uninstalled)
       execFileSync(process.execPath, ["scripts/public-check.mjs", "install"], {
         cwd,

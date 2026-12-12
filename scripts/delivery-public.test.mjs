@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -107,6 +108,9 @@ it.skipIf(process.platform === "win32")(
       const file = "scripts/" + name + ".mjs";
       copyFileSync(file, join(repo, file));
     }
+    cpSync("scripts/public-hooks", join(repo, "scripts/public-hooks"), {
+      recursive: true,
+    });
     const env = {
       ...process.env,
       PATH: root + ":" + process.env.PATH,

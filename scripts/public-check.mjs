@@ -155,6 +155,15 @@ function restricted(ref) {
   );
 }
 function inspectRange(tips, bases) {
+  // Every advertised tip must ship the same usable guard as this checkout.
+  // Old base commits can legitimately predate the guard.
+  for (const tip of tips) {
+    const id = policy(tip);
+    requireCheck(
+      blobId(readFile(fileURLToPath(import.meta.url)), id) === id,
+      "scanner-mismatch",
+    );
+  }
   requireCheck(
     git("rev-parse", "--is-shallow-repository") === "false",
     "incomplete-history",
@@ -257,7 +266,7 @@ const hooks = new Map([
   ["pre-push", "push"],
 ]);
 const script = "public-check.mjs";
-const files = [script, ...hooks.keys()];
+const scannerPath = "scripts/" + script;
 function hash(data) {
   return createHash("sha256").update(data).digest("hex");
 }
@@ -265,6 +274,7 @@ function readFile(path, executable = false) {
   const st = lstatSync(path);
   requireCheck(
     st.isFile() &&
+      st.nlink === 1 &&
       realpathSync(path) === path &&
       (!executable || process.platform === "win32" || (st.mode & 0o100) !== 0),
     "invalid-hook",
@@ -272,25 +282,76 @@ function readFile(path, executable = false) {
   if (executable) accessSync(path, constants.X_OK);
   return readFileSync(path);
 }
+function template(mode) {
+  return Buffer.from(
+    "#!/bin/sh\nexec node scripts/public-check.mjs " + mode + ' "$@"\n',
+  );
+}
 function source(root) {
   const dir = resolve(root, "scripts/public-hooks");
   requireCheck(readdirSync(dir).length === hooks.size, "existing-hooks");
-  for (const [name, mode] of hooks) {
-    const expected =
-      "#!/bin/sh\nexec node scripts/public-check.mjs " + mode + ' "$@"\n';
+  for (const [name, mode] of hooks)
     requireCheck(
-      readFile(resolve(dir, name), true).equals(Buffer.from(expected)),
+      readFile(resolve(dir, name), true).equals(template(mode)),
+      "invalid-hook",
+    );
+  return readFile(resolve(root, scannerPath));
+}
+function blobId(data, id) {
+  return createHash(id.length === 40 ? "sha1" : "sha256")
+    .update("blob " + data.length + "\0")
+    .update(data)
+    .digest("hex");
+}
+// Inspect the index as Git will commit it, not just the files on disk.
+function policy(ref) {
+  const command = ref
+    ? ["ls-tree", "-r", "-z", ref]
+    : ["ls-files", "--stage", "-z"];
+  const entries = run([
+    ...command,
+    "--",
+    scannerPath,
+    "scripts/public-hooks",
+  ]).split("\0");
+  requireCheck(
+    entries.pop() === "" && entries.length === hooks.size + 1,
+    "invalid-policy",
+  );
+  const found = new Map();
+  for (const line of entries) {
+    const [meta, path, ...extra] = line.split("\t");
+    const [mode, second, third] = meta.split(" ");
+    const id = ref ? third : second;
+    requireCheck(
+      extra.length === 0 &&
+        oid.test(id) &&
+        (ref ? second === "blob" : third === "0"),
+      "invalid-policy",
+    );
+    found.set(path, { mode, id });
+  }
+  for (const [name, action] of hooks) {
+    const entry = found.get("scripts/public-hooks/" + name);
+    requireCheck(
+      entry?.mode === "100755" &&
+        entry.id === blobId(template(action), entry.id),
       "invalid-hook",
     );
   }
-  return readFile(resolve(root, "scripts", script));
+  requireCheck(found.get(scannerPath)?.mode === "100644", "invalid-policy");
+  return found.get(scannerPath).id;
 }
 function launcher(mode) {
   return Buffer.from(
     [
       "#!/bin/sh",
-      'guard="${0%/*}/public-check.mjs"',
-      'if [ -f "$guard" ] && [ ! -L "$guard" ] && command -v node >/dev/null 2>&1; then',
+      "id=$(git --no-replace-objects rev-parse --verify HEAD:scripts/public-check.mjs 2>/dev/null) || id=",
+      "case \"$id\" in ''|*[!0-9a-f]*) id= ;; esac",
+      'versions="${0%/*}/versions"',
+      'guard="$versions/$id.mjs"',
+      'if [ -n "$id" ] && [ ! -L "$versions" ] && [ -f "$guard" ] && [ ! -L "$guard" ] &&',
+      '   [ "$(git --no-replace-objects hash-object --no-filters "$guard" 2>/dev/null)" = "$id" ] && command -v node >/dev/null 2>&1; then',
       '  exec node "$guard" ' + mode + ' "$@"',
       "fi",
       'echo "Public check blocked (1): missing-check." >&2',
@@ -299,7 +360,7 @@ function launcher(mode) {
     ].join("\n"),
   );
 }
-function bundle() {
+function bundle(staging = false) {
   const root = realpathSync(".");
   requireCheck(
     realpathSync(git("rev-parse", "--show-toplevel")) === root,
@@ -309,26 +370,49 @@ function bundle() {
     git("rev-parse", "--path-format=absolute", "--git-common-dir"),
   );
   const data = source(root);
+  const id = policy("HEAD");
+  const index = policy();
   requireCheck(
-    readFile(fileURLToPath(import.meta.url)).equals(data),
+    blobId(data, index) === index && (index === id || staging),
     "scanner-mismatch",
   );
-  const target = resolve(common, "farfold-public-hooks-" + hash(data));
-  const contents = new Map([[script, data]]);
-  for (const [name, mode] of hooks) contents.set(name, launcher(mode));
-  return { common, target, data, contents };
+  // Only the installed HEAD copy may authorize an update. A pending version
+  // can be inspected as staged data, never installed or used by another tree.
+  const trusted =
+    index === id ? data : Buffer.from(run(["cat-file", "blob", id]));
+  const active = readFile(fileURLToPath(import.meta.url));
+  requireCheck(
+    blobId(trusted, id) === id &&
+      (active.equals(trusted) || (staging && active.equals(data))),
+    "scanner-mismatch",
+  );
+  const target = resolve(common, "farfold-public-hooks");
+  return { common, target, data: trusted, version: id + ".mjs" };
 }
-function checkFiles(dir, expected, exact = true) {
+function checkLaunchers(dir, exact) {
   requireCheck(
     realpathSync(dir) === dir &&
-      (!exact || readdirSync(dir).length === files.length),
+      (!exact || readdirSync(dir).length === hooks.size + 1),
     "existing-hooks",
   );
-  for (const [name, data] of expected)
+  for (const [name, mode] of hooks)
     requireCheck(
-      readFile(resolve(dir, name), name !== script).equals(data),
+      readFile(resolve(dir, name), true).equals(launcher(mode)),
       "invalid-hook",
     );
+  const versions = resolve(dir, "versions");
+  requireCheck(
+    realpathSync(versions) === versions && lstatSync(versions).isDirectory(),
+    "existing-hooks",
+  );
+  return versions;
+}
+function checkFiles(dir, { data, version }, exact = true) {
+  const versions = checkLaunchers(dir, exact);
+  requireCheck(
+    readFile(resolve(versions, version)).equals(data),
+    "scanner-mismatch",
+  );
 }
 function hookPath() {
   return git("rev-parse", "--path-format=absolute", "--git-path", "hooks");
@@ -353,39 +437,49 @@ function readSetting() {
   const [scope, origin, dir] = fields;
   return { scope, origin, dir };
 }
+function configFile(common, perTree) {
+  const dir = perTree ? git("rev-parse", "--absolute-git-dir") : common;
+  requireCheck(
+    realpathSync(dir) === dir &&
+      (dir === common || resolve(dir, "..") === resolve(common, "worktrees")),
+    "existing-hooks",
+  );
+  const path = resolve(dir, perTree ? "config.worktree" : "config");
+  // Git can follow a symlink even if its target doesn't exist yet.
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  requireCheck(
+    st ? st.isFile() && st.nlink === 1 && realpathSync(path) === path : perTree,
+    "existing-hooks",
+  );
+  return path;
+}
 function verifyOrigin(setting, common) {
   const { scope, origin, dir } = setting;
   requireCheck(scope === "worktree" || scope === "local", "existing-hooks");
-  const file =
-    scope === "worktree"
-      ? git(
-          "rev-parse",
-          "--path-format=absolute",
-          "--git-path",
-          "config.worktree",
-        )
-      : resolve(common, "config");
+  const file = configFile(common, scope === "worktree");
   requireCheck(
     origin.startsWith("file:") &&
       resolve(origin.slice(5)) === file &&
-      realpathSync(file) === file &&
       dir === hookPath(),
     "existing-hooks",
   );
 }
-function verifyLegacy(dir, { common, data, contents }) {
-  // Refresh a previous installed version only when it is the scanner in the
-  // checked-out commit. A lookalike directory or a modified copy is not enough.
-  const previous = resolve(dir, script);
-  if (dir.startsWith(resolve(common, "farfold-public-hooks-"))) {
-    const old = readFile(previous);
+function verifyLegacy(dir, { common, data }) {
+  const oldHash =
+    "d6c46b2e859740df0a071dd29568d920575b3784c170f3b09034233a8394fc5e";
+  if (dir === resolve(common, "farfold-public-hooks-" + oldHash)) {
     requireCheck(
-      dir === resolve(common, "farfold-public-hooks-" + hash(old)) &&
-        git("hash-object", "--no-filters", previous) ===
-          git("rev-parse", "HEAD:scripts/public-check.mjs"),
+      realpathSync(dir) === dir &&
+        readdirSync(dir).length === hooks.size + 1 &&
+        hash(readFile(resolve(dir, script))) === oldHash &&
+        hash(
+          Buffer.concat(
+            [...hooks.keys()].map((name) => readFile(resolve(dir, name), true)),
+          ),
+        ) ===
+          "68d4a9450b55cc76d3a187815d324c940cbad984afea964427881e5b2e1293ed",
       "existing-hooks",
     );
-    checkFiles(dir, new Map(contents).set(script, old));
     return;
   }
   // A path suffix alone proves nothing. Only the exact former launchers and a
@@ -421,7 +515,7 @@ function ready(plan = bundle()) {
   if (setting) verifyOrigin(setting, plan.common);
   if (dir === plan.target) {
     requireCheck(setting, "missing-check");
-    checkFiles(dir, plan.contents);
+    checkFiles(dir, plan);
     return new Map();
   }
   // A hook owner may explicitly compose the exact launchers with their
@@ -431,7 +525,7 @@ function ready(plan = bundle()) {
     existsSync(manifest) && dir === resolve(plan.common, "hooks"),
     "missing-check",
   );
-  checkFiles(dir, plan.contents, false);
+  checkFiles(dir, plan, false);
   const names = decoder.decode(readFile(manifest)).trim().split(/\r?\n/);
   const chain = new Map();
   for (const name of names) {
@@ -450,24 +544,28 @@ function ready(plan = bundle()) {
     );
   return chain;
 }
-function prepare({ target, contents }) {
-  if (!existsSync(target)) {
+function prepare(plan) {
+  const { target, version, data } = plan;
+  if (!lstatSync(target, { throwIfNoEntry: false })) {
     mkdirSync(target, { mode: 0o700 });
-    for (const [name, bytes] of contents)
-      writeFileSync(resolve(target, name), bytes, {
+    mkdirSync(resolve(target, "versions"), { mode: 0o700 });
+    for (const [name, mode] of hooks)
+      writeFileSync(resolve(target, name), launcher(mode), {
         flag: "wx",
-        mode: name === script ? 0o600 : 0o700,
+        mode: 0o700,
       });
   }
-  checkFiles(target, contents);
+  const versions = checkLaunchers(target, true);
+  const path = resolve(versions, version);
+  if (!lstatSync(path, { throwIfNoEntry: false }))
+    writeFileSync(path, data, { flag: "wx", mode: 0o600 });
+  checkFiles(target, plan);
 }
 function install() {
   const plan = bundle();
   const { common, target } = plan;
   const previous = readSetting();
   const dir = hookPath();
-  if (dir === target || existsSync(resolve(dir, "farfold-chain")))
-    return ready(plan);
   const separate = spawnSync(
     "git",
     ["config", "--type=bool", "--get", "extensions.worktreeConfig"],
@@ -475,8 +573,17 @@ function install() {
   );
   requireCheck([0, 1].includes(separate.status), "shared-config");
   const perTree = separate.stdout.trim() === "true";
+  configFile(common, false);
+  configFile(common, perTree);
+  if (previous) verifyOrigin(previous, common);
+  if (dir === target) {
+    requireCheck(previous, "missing-check");
+    checkLaunchers(target, true);
+    prepare(plan);
+    return ready(plan);
+  }
+  if (existsSync(resolve(dir, "farfold-chain"))) return ready(plan);
   if (previous) {
-    verifyOrigin(previous, common);
     requireCheck(
       previous.scope === (perTree ? "worktree" : "local"),
       "existing-hooks",
@@ -485,7 +592,7 @@ function install() {
   } else {
     requireCheck(
       dir === resolve(common, "hooks") &&
-        (!existsSync(dir) ||
+        (!lstatSync(dir, { throwIfNoEntry: false }) ||
           (realpathSync(dir) === dir &&
             readdirSync(dir).every((name) => name.endsWith(".sample")))),
       "existing-hooks",
@@ -497,16 +604,24 @@ function install() {
       JSON.stringify(previous) === JSON.stringify(readSetting()),
     "existing-hooks",
   );
+  configFile(common, false);
+  configFile(common, perTree);
   git("config", perTree ? "--worktree" : "--local", "core.hooksPath", target);
   ready(plan);
 }
-function dispatch(mode, args, chain) {
+function dispatch(mode, args) {
+  const plan = bundle(mode !== "push");
+  const chain = ready(plan);
   const input = mode === "push" ? readFileSync(0) : undefined;
   if (mode === "push") pushes(args[1], decoder.decode(input));
   else if (mode === "message") text(decoder.decode(readFileSync(args[0])));
   else changes(run(["diff", "--cached", ...diff, "--"]), false);
   const next = chain.get(mode);
-  if (next && resolve(process.argv[1]) === resolve(hookPath(), script)) {
+  if (
+    next &&
+    fileURLToPath(import.meta.url) ===
+      resolve(hookPath(), "versions", plan.version)
+  ) {
     const chained = spawnSync(next, args, { input, stdio: "pipe" });
     requireCheck(chained.status === 0, "chained-hook");
   }
@@ -517,7 +632,7 @@ try {
   if (mode === "install") install();
   else if (mode === "prepare-chain") prepare(bundle());
   else if (mode === "status") ready();
-  else if ([...hooks.values()].includes(mode)) dispatch(mode, args, ready());
+  else if ([...hooks.values()].includes(mode)) dispatch(mode, args);
   else if (mode === "range" || mode === "review") {
     requireCheck(oid.test(a) && oid.test(b) && !zero.test(b));
     if (mode === "review") {
