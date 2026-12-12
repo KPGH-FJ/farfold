@@ -7,7 +7,9 @@
 ### 正式应用与最近功能基线
 
 - 本机唯一正式应用 `/Applications/Farfold.app`，`ai.farfold.desktop`、macOS arm64、0.1.7、ad-hoc 签名。只读实测 CDHash `15fbd2e8c7d988cdf3168e2afc9284e6dd6001bf`，主程序 SHA-256 `ff4613bd8b822e4b67ac1f396b6fa8573cb397d6b707d8c493647a7a246629a6`。二进制与 12 月 10 日本机打包原件核合，对应源码提交 `623dca8205a48934708d5eb477e7a1bfce857118`、源码树 `8f1dd6c3c14f76de700a317e8b1cff3303079034`。后续主线已有不同源码树，同版本号不能证明安装已更新。独立样本和受限原件范围见 [#42 的安装及结案记录](https://github.com/KPGH-FJ/farfold/pull/42)。
-- 同一正式版上，OpenCode 2.4.3 / Big Pickle 两条待发暂停时零发，手动继续一次后逐条接纳、出队并各实答一次；Pi 1.7.0 / pi-acp 0.0.35 在原服务、模型与工作目录冷开同一对话，续问前官方记录字节保持，显式续问一次实答。这两条是各自的正式真实 Agent 窄例。目录改名、旧请求未知、待发和重连时编辑的组合仍见下节。[#42 结案原件入口](https://github.com/KPGH-FJ/farfold/pull/42) · [#170 规格及夹具的合入](https://github.com/KPGH-FJ/farfold/pull/170)
+- OpenCode 2.2.7 / Xiaomi MiMo v2.6 Flash / Build 在 11 月 18 日 macOS arm64 0.1.7 正式版（源码 `6ca11aa5a`）上实测暂停待发、冷开零发送和手动继续实答。 [历史真实续发](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)
+- OpenCode 2.4.3 / Big Pickle 在源码 `623dca820` 的 0.1.7 正式版上实测两条待发暂停时零发，手动继续一次后逐条接纳、出队并各实答一次。Pi 1.7.0 / pi-acp 0.0.35 在同一 Farfold 安装上沿原 OpenRouter / Ultra / Medium 与工作目录冷开同一对话，续问前官方记录字节保持，显式续问一次实答。 [#42 结案原件入口](https://github.com/KPGH-FJ/farfold/pull/42) · [#170 规格及夹具的合入](https://github.com/KPGH-FJ/farfold/pull/170)
+- OpenCode 2.4.3 / Xiaomi / mimo-v2.6-flash 在源码 `623dca820` 的 0.1.7 正式版上实测草稿准备、附件及冷恢复，协议诊断读回零模型发送。正式路径按同一安装、接入版本及账号服务条件取证。 [#176 草稿准备与冷恢复](evidence/2026-12-11-p01-formal-prepared/README.md#正式安装操作)
 
 ### 远端主线工程检查
 
@@ -54,15 +56,15 @@
 
 ### 接入路径
 
-| ID                   | 对象                                                     | 结果   | 原因                                                                     | 证据                                                                                               |
-| -------------------- | -------------------------------------------------------- | ------ | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| opencode/acp         | OpenCode 普通 ACP，正式 2.2.7 / 小米 MiMo 的已核样本     | 待补证 | 缺少验证条件，原暂停队列与实际续发有证，现路径按所选服务补适用基础行为   | [real-agent](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)                          |
-| pi-acp/acp           | Pi 普通 ACP，正式 OpenRouter / Ultra / Medium 的已核样本 | 待补证 | 缺少验证条件，原配置同 ID 冷开且显式续答有证，适用基础场景尚未对齐       | [real-agent](evidence/2026-11-17-cycle12-pi-history-scope/README.md#pi-本机任务双前台停止和冷续答) |
-| codex-acp/app-server | Codex 官方 App Server，已批准独立目录的新对话接法        | 后置   | 已批准后置，受影响新真实发送暂停；新建与同 ID 冷开官方权限零发送已有分项 | [installed](evidence/2026-11-22-cycle12-codex-daily-storage/README.md)                             |
-| goose/acp            | Goose 普通 ACP 的已核会话工具接法                        | 待补证 | 缺少验证条件，旧会话工具已有实际调用，现候选基础使用另验                 | [real-agent](evidence/2026-11-12-current-session-mcp/saved-editor-summary.json)                    |
-| claude-acp/acp       | Claude 官方终端来源的 ACP 接法                           | 受阻   | 缺少验证条件，订阅或 Console 实际登录由用户完成，托管 Messages 交接另核  | [installed](evidence/2026-11-22-cycle12-official-return/README.md)                                 |
-| gemini/acp           | Gemini CLI 普通 ACP                                      | 后置   | 已批准后置，实际登录与授权暂停                                           | —                                                                                                  |
-| antigravity-acp/acp  | Antigravity 普通 ACP                                     | 后置   | 已批准后置，实际登录与授权暂停                                           | —                                                                                                  |
+| ID                   | 对象                                                     | 结果   | 原因                                                                                   | 证据                                                                                               |
+| -------------------- | -------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| opencode/acp         | OpenCode 普通 ACP，正式 2.4.3 / Xiaomi / mimo-v2.6-flash | 待补证 | 既有证据覆盖同配置零发送准备与冷恢复。历史续发和 Big Pickle 待发另见各自版本及服务证据 | [installed](evidence/2026-12-11-p01-formal-prepared/README.md)                                     |
+| pi-acp/acp           | Pi 普通 ACP，正式 OpenRouter / Ultra / Medium 的已核样本 | 待补证 | 缺少验证条件，原配置同 ID 冷开且显式续答有证，适用基础场景尚未对齐                     | [real-agent](evidence/2026-11-17-cycle12-pi-history-scope/README.md#pi-本机任务双前台停止和冷续答) |
+| codex-acp/app-server | Codex 官方 App Server，已批准独立目录的新对话接法        | 后置   | 已批准后置，受影响新真实发送暂停；新建与同 ID 冷开官方权限零发送已有分项               | [installed](evidence/2026-11-22-cycle12-codex-daily-storage/README.md)                             |
+| goose/acp            | Goose 普通 ACP 的已核会话工具接法                        | 待补证 | 缺少验证条件，旧会话工具已有实际调用，现候选基础使用另验                               | [real-agent](evidence/2026-11-12-current-session-mcp/saved-editor-summary.json)                    |
+| claude-acp/acp       | Claude 官方终端来源的 ACP 接法                           | 受阻   | 缺少验证条件，订阅或 Console 实际登录由用户完成，托管 Messages 交接另核                | [installed](evidence/2026-11-22-cycle12-official-return/README.md)                                 |
+| gemini/acp           | Gemini CLI 普通 ACP                                      | 后置   | 已批准后置，实际登录与授权暂停                                                         | —                                                                                                  |
+| antigravity-acp/acp  | Antigravity 普通 ACP                                     | 后置   | 已批准后置，实际登录与授权暂停                                                         | —                                                                                                  |
 
 剩余目录条目继续可查各自历史实答、负例和条件。OpenCode 2.4.3 和 Pi 1.7.0 的 12 月 10 日窄例见上方[正式应用基线](#正式应用与最近功能基线)。[21 家及能力范围](agent-first-release.md#当前保留的-21-项)
 
