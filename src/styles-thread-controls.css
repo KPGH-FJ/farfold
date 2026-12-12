@@ -1,0 +1,59 @@
+.step-toggle {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.sess:focus-within .dots {
+  opacity: 1;
+}
+.ctx-menu .pm:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.config-guard {
+  flex-wrap: wrap;
+}
+.config-guard .config-guard-message {
+  flex-basis: 100%;
+}
+.config-guard button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.config-guard-choices {
+  flex-basis: 100%;
+  margin: 0;
+}
+.config-guard-choices > div {
+  display: flex;
+  gap: 12px;
+}
+.config-guard-choices dt,
+.config-guard-choices dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.completion-note {
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 1.7;
+  margin: 7px 0;
+}
+.uncertain-prompt-preview {
+  max-height: 240px;
+  overflow: auto;
+  margin: 16px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-dim);
+  user-select: text;
+}
+.uncertain-prompt-preview pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.7;
+}

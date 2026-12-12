@@ -9,6 +9,8 @@ import "./styles.css";
 import "./styles-settings.css";
 import "./styles-content.css";
 import "./styles-thread.css";
+import "./styles-model-picker.css";
+import "./styles-thread-controls.css";
 import "./styles-artifact.css";
 import "./product-shell.css";
 import "./conversation-workspace.css";
