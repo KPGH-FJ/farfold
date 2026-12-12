@@ -18,7 +18,11 @@
     "acceptance:revalidate": "node scripts/acceptance-receipts.mjs revalidate",
     "format:check": "prettier --check .",
     "format": "prettier --write .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "privacy:install": "node scripts/public-check.mjs install",
+    "privacy:check": "node scripts/public-check.mjs staged",
+    "privacy:review": "node scripts/public-check.mjs range",
+    "task:closeout": "node scripts/task-closeout.mjs"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

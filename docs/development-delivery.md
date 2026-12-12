@@ -46,6 +46,21 @@ ACP 优先使用脱敏的官方协议记录回放标准、未声明和声明不�
 
 日报先读共用场景、正式可用路径、已承诺官方能力和高频操作性能变化，再汇入每项交付可归属的时间、Token、返工与人工介入。对应数据未采集或无法归属时保留未知。
 
+## 公开前检查与任务收尾
+
+公开资料限于源码、工程说明、合成样例和审查过的结论。只给出测试对象和版本、方法、统计、真实结果、未覆盖项与匿名证据编号。受限索引在本机按编号关联原件、角色、原始摘要和公开副本摘要。不得以公开替代件核销旧摘要，真实原件缺失时保留验收缺口。合成样本明确标注来源。
+
+1. 每个检出先运行 `corepack pnpm privacy:install`。仅在已有按工作树配置或单检出仓库中启用。不改全局配置。已有钩子时保留原入口，在已有 pre-commit、commit-msg、pre-push 中分别调用 `node scripts/public-check.mjs staged`、`node scripts/public-check.mjs message "$1"`、`node scripts/public-check.mjs push "$@"`，检查失败则停止。多个 pre-push 检查必须各自收到完整的原始标准输入。重新检出时复核实际钩子及执行权限。
+2. 按原任务路径暂存，运行 `corepack pnpm privacy:check`，使用普通 Git 提交和推送。推送钩子检查每个目标引用、首次外发的每个提交、改名前后内容、删除行和注释标签。恢复分支保留在本机。无法判读的二进制、归档、链接和超过 4 MiB 的单文件先在受限端复核，只交付可复核的公开替代件。
+3. 负责人、Agent 或自动化准备 PR 时，把拟用描述写到本机受限位置，执行 `corepack pnpm privacy:review "$base_sha" "$head_sha" "$draft_file"`，这里使用完整基线与候选提交。核对标题、评论、检查输出、失败路径和上传文件。通过后才进入原有推送和草稿 PR 流程。既有 CI 对提交范围补验。手工网页、其他检出、跳过钩子、直接 API 和聊天附件仍需单独检查。不要把原文贴到排错信息中。
+4. 旧材料整改单独在受限分支操作。先独立保存原件、前后关系和索引，逐项核对可恢复。若删除差异仍会公开原文，停止公开交付，转受控复核。替换当前副本不会清除历史、缓存、旧克隆或制品。
+
+**任务开始。** 在原任务记录注明负责人、任务、基线、管理方与预期退出条件。本机另记临时根、初始工作树数和磁盘余量。新的正式观察和签封写入本机受限目录 `output/private/<run>`，运行名只用英文字母、数字、下划线与短横线。拒绝不安全的现有目录与链接。旧回执仍按原路径验真。隔离桌面继续遵守原私有根规则。长期原件与恢复记录须先移交到独立于工作树和临时根的受限位置，验证恢复后再退出。合成实验与缓存用本次专属临时位置，保留既有工程输入。
+
+**合入复验后。** 责任人复核身份、并行会话、持有进程、锁、忽略项、旁侧原件、未推送提交、历史引用及恢复方式。只有已查实空闲和证据交接时，才以实际主线运行 `corepack pnpm task:closeout "$merged_main_sha" git verified --idle --handed-off`。工具只读，`retain` 列待处理类别，`review` 仍需核对人工事实和适用授权。Codex 托管树沿原生回收和恢复入口。普通 Git 工作树逐棵核对后用 Git 原生方式退出。记录新增数、退出数、遗留量、最低观察余量和每个保留项的接手人与复查时间。
+
+**取消、失败或中断。** 写明实际失败、最小复现、受保护原件、在用项和接续条件。运行收尾检查时用 `interrupted` 代替 `verified`，未核事实不传对应选项。接手时先读回当前状态，不重放删除、真实请求或归档操作。
+
 ## 工程检查
 
 用实际合并预览与其基线之间的差异确定交付范围。重命名同时考虑新旧路径；混合改动合并各路径的要求。先核对源码模块声明、平台编译条件与 [Actions 实际作业](../.github/workflows/delivery.yml)，有分歧时记录缺跑的检查和受影响场景，补齐相应证据后再送审。
@@ -86,10 +101,10 @@ macOS 和 Windows 桌面应用直接链接 Rust 库。打包生成桌面程序�
 ```sh
 node scripts/record-delivery-build.mjs /tmp/farfold-build.json
 node scripts/observe-installed-app.mjs [owned-Codex-thread-SHA256]
-node scripts/record-installed-case.mjs begin output/owned-run /path/to/case.json
+node scripts/record-installed-case.mjs begin output/private/owned-run /path/to/case.json
 # 通过真实界面操作并读回。将观察时间和已核对的布尔值写入 ui.json。
-node scripts/record-installed-case.mjs finish output/owned-run /path/to/ui.json
-corepack pnpm acceptance:check output/owned-run/receipt.json
+node scripts/record-installed-case.mjs finish output/private/owned-run /path/to/ui.json
+corepack pnpm acceptance:check output/private/owned-run/receipt.json
 ```
 
 案例用 `agentId`、`caseId`、`binarySha256`、`productCommit`、`conditions` 和 `observations`。`conditions` 的元素形如 `{ "id": "P01", "excerpt": "不自动发送" }`，其正文从原条件读取。`observations` 是命名布尔值，例如 `{ "send-disabled": true }`。`threadSha256` 可选。未指定时，从实际 Agent 取 `observedAgentVersion` 并填入案例。`productCommit` 填安装候选的来源，无法核清时如实标记。计划复用时显式设 `reviewBy`。
