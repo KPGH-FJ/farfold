@@ -48,7 +48,11 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { AttachmentRecovery } from "./AttachmentRecovery";
 import { WorkspaceDialog } from "./WorkspaceDialog";
-import { composerDrafts, draftPersistence } from "../runtime/drafts";
+import {
+  composerDrafts,
+  draftPersistence,
+  draftQueues,
+} from "../runtime/drafts";
 import { threads } from "../runtime/sessions";
 import { ATTACHMENT_REVIEW as S } from "../runtime/attachment_review_strings";
 import { DOCUMENT_INPUT_STRINGS as D } from "../runtime/document_input_strings";
@@ -370,6 +374,9 @@ it("after a complete verification returns a single status for this input and off
   const tree = render();
   expect(tree.some((node) => node.type === WorkspaceDialog)).toBe(false);
   expect(
+    tree.find((node) => node.props.role === "status")?.props.tabIndex,
+  ).toBe(-1);
+  expect(
     tree
       .filter((node) => node.props.role === "status")
       .map((node) => node.props.children),
@@ -378,4 +385,129 @@ it("after a complete verification returns a single status for this input and off
   expect(render().some((node) => node.props.role === "status")).toBe(false);
   expect(threads.send).not.toHaveBeenCalled();
   expect(threads.continueQueue).not.toHaveBeenCalled();
+});
+
+function status() {
+  return render().find((node) => node.props.role === "status")?.props.children;
+}
+
+it.each(["immediate failure", "delayed failure", "replacement"])(
+  "retires a verified queue receipt after %s",
+  async (event) => {
+    const key = "attachment-receipt-" + event;
+    draftQueues.write(
+      key,
+      [
+        [
+          { type: "text", text: "Preserve the first item" },
+          {
+            type: "resource_link",
+            name: "first.txt",
+            uri: "file:///p/first.txt",
+          },
+        ],
+        [{ type: "text", text: "Wait behind the first item" }],
+      ],
+      null,
+    );
+    const thread = threads.markOpenFailed(key, "a", "/p", key, "fixture");
+    thread.openError = null;
+    thread.workEnabled = true;
+    props = { ...props, thread };
+    open();
+    confirm();
+    await vi.waitFor(() => expect(status()).toBe(S.verified(3)));
+    const original = [...thread.queued];
+    const draft = composerDrafts.read(props.draftKey);
+    if (event !== "replacement") {
+      vi.spyOn(draftPersistence, "load").mockResolvedValue();
+      let reject!: (error: unknown) => void;
+      h.invoke.mockClear().mockReturnValueOnce(
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+      );
+      const retry = threads.continueQueue(key);
+      await vi.waitFor(() =>
+        expect(h.invoke).toHaveBeenCalledWith("draft_attachment_check", {
+          uri: "file:///p/first.txt",
+          embed: false,
+        }),
+      );
+      if (event === "delayed failure") {
+        expect(thread.submitting).toBe(true);
+        expect(status()).toBeUndefined();
+      }
+      // A fast failure need not render between starting and settling.
+      reject({ code: "unreadable" });
+      await retry;
+      expect(h.invoke).not.toHaveBeenCalledWith(
+        "session_prompt",
+        expect.anything(),
+      );
+      expect(thread.items.at(-1)?.kind).toBe("notice");
+      expect(thread.queued).toEqual(original);
+      expect(thread.submitting).toBe(false);
+    } else {
+      threads.replaceQueued(key, original[0], [
+        {
+          type: "resource_link",
+          name: "other.txt",
+          uri: "file:///p/other.txt",
+        },
+      ]);
+    }
+    expect(thread.queuePaused).toBe("stopped");
+    expect(composerDrafts.read(props.draftKey)).toBe(draft);
+    expect(status()).toBeUndefined();
+    thread.queued = original;
+    thread.items = [];
+    expect(status()).toBeUndefined();
+  },
+);
+
+it("does not revive a verification receipt after replacing and restoring attachments", async () => {
+  open();
+  confirm();
+  await vi.waitFor(() => expect(status()).toBe(S.verified(2)));
+  const saved = composerDrafts.read(props.draftKey);
+  composerDrafts.update(props.draftKey, (draft) => ({
+    ...draft,
+    attachments: [{ ...draft.attachments[0], uri: "file:///p/other.txt" }],
+  }));
+  expect(status()).toBeUndefined();
+  composerDrafts.update(props.draftKey, () => saved);
+  expect(status()).toBeUndefined();
+});
+
+it("keeps a new receipt after an earlier send and retires it on the next attempt", async () => {
+  props = { ...props, sendAttempt: 1 };
+  open();
+  confirm();
+  await vi.waitFor(() => expect(status()).toBe(S.verified(2)));
+  props = { ...props, sendAttempt: 2 };
+  expect(status()).toBeUndefined();
+  props = { ...props, sendAttempt: 1 };
+  expect(status()).toBeUndefined();
+});
+
+it("retires a queue-only receipt when clearing the same empty input", async () => {
+  composerDrafts.clear(props.draftKey);
+  const empty = composerDrafts.read(props.draftKey);
+  const key = "attachment-receipt-empty";
+  draftQueues.write(
+    key,
+    [[{ type: "resource_link", name: "only.txt", uri: "file:///p/only.txt" }]],
+    null,
+  );
+  props = {
+    ...props,
+    thread: threads.markOpenFailed(key, "a", "/p", key, "fixture"),
+  };
+  open();
+  confirm();
+  await vi.waitFor(() => expect(status()).toBe(S.verified(1)));
+  composerDrafts.clear(props.draftKey);
+  expect(composerDrafts.read(props.draftKey)).toBe(empty);
+  expect(status()).toBeUndefined();
 });

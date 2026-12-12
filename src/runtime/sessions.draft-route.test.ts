@@ -241,3 +241,65 @@ it.each(["close refused", "late approval"])(
     ).toBe(false);
   },
 );
+
+it.each([true, false])(
+  "rechecks links after a cancelled program choice overlaps the final check (still readable %s)",
+  async (stillReadable) => {
+    const input = {
+      agentId: `toggle-during-file-check-${stillReadable}`,
+      cwd: "/work",
+    };
+    const draft = await threads.open(input);
+    const selected = {
+      type: "resource_link" as const,
+      name: "Selected",
+      uri: "file:///selected.txt",
+    };
+    const preference = deferred<boolean>();
+    const original = h.invoke.getMockImplementation()!;
+    let readable = true;
+    let checking = false;
+    h.invoke.mockImplementation(async (command, args) => {
+      if (command === "draft_attachment_check") {
+        if (!readable) throw { code: "unreadable" };
+        if (
+          !checking &&
+          h.invoke.mock.calls.some(
+            ([name, wire]) =>
+              name === "settings_set" && wire?.value?.activity?.[draft.key],
+          )
+        ) {
+          checking = true;
+          void threads.changeDraftRoute(
+            input.agentId,
+            () => preference.promise,
+          );
+        }
+      }
+      return original(command, args);
+    });
+    const send = threads.send(draft.key, [...text, selected]);
+    try {
+      await vi.waitFor(() => expect(checking).toBe(true));
+      expect(
+        h.invoke.mock.calls.some(([name]) => name === "session_prompt"),
+      ).toBe(false);
+    } finally {
+      readable = stillReadable;
+      preference.resolve(false);
+    }
+    expect((await send).status).toBe(stillReadable ? "accepted" : "rejected");
+    expect(
+      h.invoke.mock.calls.filter(
+        ([name, wire]) =>
+          name === "draft_attachment_check" &&
+          wire.uri === selected.uri &&
+          !wire.embed,
+      ),
+    ).toHaveLength(3);
+    expect(
+      h.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+    ).toHaveLength(stillReadable ? 1 : 0);
+    expect(draft.identity).toBe(stillReadable ? "established" : "draft");
+  },
+);

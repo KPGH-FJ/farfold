@@ -920,3 +920,143 @@ it("pauses only the async stop's conversation until its task ends and the user c
   });
   expect(stopped.queued).toEqual([later]);
 });
+
+const localLink = {
+  type: "resource_link" as const,
+  name: "Selected",
+  uri: "file:///selected.txt",
+};
+
+it.each(["input", "activity"])(
+  "keeps both paused messages if a local link disappears saving %s before Continue",
+  async (stage) => {
+    const s = state();
+    const head = [...text("First"), localLink];
+    const tail = text("Second");
+    s.queued = [head, tail];
+    s.queuePaused = "stopped";
+    const key = `session:${s.key}`;
+    const draft = { text: "Unrelated input", attachments: [] };
+    composerDrafts.update(key, () => draft);
+    let readable = true;
+    const save =
+      stage === "input" ? draftPersistence.flush : archiveActivity.begin;
+    vi.mocked(save).mockImplementationOnce(async () => {
+      readable = false;
+    });
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "draft_attachment_check" && !readable)
+        throw { code: "unreadable" };
+      return original(command, args);
+    });
+    const offers = () =>
+      invoke.mock.calls.filter(([name]) => name === "session_prompt");
+    await threads.continueQueue(s.key, captureQueueContinuation(s));
+    expect(offers()).toHaveLength(0);
+    expect(s).toMatchObject({
+      queuePaused: "stopped",
+      running: false,
+      submitting: false,
+      uncertainPrompt: null,
+      queued: [head, tail],
+    });
+    expect(s.items.at(-1)).toMatchObject({ kind: "notice" });
+    expect(draftQueues.read(s.key)?.uncertainIndex).toBeNull();
+    expect(composerDrafts.read(key)).toEqual(draft);
+    readable = true;
+    await threads.continueQueue(s.key, captureQueueContinuation(s));
+    expect(offers().map(([, args]) => args.content)).toEqual([head]);
+    expect(s.queued).toEqual([tail]);
+  },
+);
+
+it.each([true, false])(
+  "preserves Stop when the last local link check finishes after saving (readable %s)",
+  async (readable) => {
+    const s = state();
+    const head = [...text("Keep this"), localLink];
+    const original = invoke.getMockImplementation()!;
+    let stopped = false;
+    invoke.mockImplementation(async (command, args) => {
+      if (
+        command === "draft_attachment_check" &&
+        vi.mocked(archiveActivity.begin).mock.calls.length
+      ) {
+        await threads.cancel(s.key);
+        stopped = true;
+        if (!readable) throw { code: "unreadable" };
+      }
+      return original(command, args);
+    });
+    await threads.send(s.key, head);
+    expect(stopped).toBe(true);
+    expect(s).toMatchObject({
+      queuePaused: "stopped",
+      queued: [head],
+      items: [],
+      submitting: false,
+    });
+    expect(
+      invoke.mock.calls.filter(([name]) =>
+        ["session_prompt", "session_cancel", "session_prompt_cancel"].includes(
+          name,
+        ),
+      ),
+    ).toEqual([]);
+  },
+);
+
+it.each(["checked", "unreadable", "save failed"] as const)(
+  "does not replace a stop or rewrite the mixed queue after a late result (%s)",
+  async (result) => {
+    const s = state();
+    const head: PromptBlock[] = [
+      localLink,
+      {
+        type: "resource",
+        resource: { uri: "file:///note.txt", text: "Saved" },
+      },
+    ];
+    const before = structuredClone(head);
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "draft_attachment_check" && args.embed) {
+        if (result === "save failed") return "Saved";
+        await threads.cancel(s.key);
+        if (result === "unreadable") throw { code: "unreadable" };
+        return "Changed before the stop";
+      }
+      return original(command, args);
+    });
+    if (result === "save failed")
+      vi.mocked(draftPersistence.flush).mockImplementationOnce(async () => {
+        await threads.cancel(s.key);
+        throw new Error("Save interrupted");
+      });
+    await threads.send(s.key, head);
+    expect(s).toMatchObject({
+      queuePaused: "stopped",
+      queued: [before],
+      items: [],
+      submitting: false,
+    });
+    expect(invoke.mock.calls.some(([name]) => name === "session_prompt")).toBe(
+      false,
+    );
+  },
+);
+
+it("rejects a missing link before marking a completed conversation active", async () => {
+  const s = state();
+  const original = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "draft_attachment_check") throw { code: "unreadable" };
+    return original(command, args);
+  });
+  s.queuePaused = "stopped";
+  s.queued = [[localLink]];
+  await threads.continueQueue(s.key, captureQueueContinuation(s));
+  expect(archiveActivity.begin).not.toHaveBeenCalled();
+  expect(s).toMatchObject({ queuePaused: "stopped", queued: [[localLink]] });
+});
