@@ -1,3 +1,10 @@
+import "./reading-surface.css";
+import { InlineReadingPositions } from "./reading_preferences";
+import {
+  readingChoices,
+  ReadingFileSwitch,
+  type FileSwitchIntent,
+} from "./ReadingFileSwitch";
 import { OpenedFileView } from "./OpenedFileView";
 import { FilePreviewPicker } from "./FilePreviewPicker";
 import { ReportedFilesList } from "./ReportedFilesList";
@@ -10,10 +17,17 @@ import {
 } from "../runtime/reported_artifacts";
 import type { OpenFilePreview, VerifiedFile } from "../runtime/file_delivery";
 import type { AttachmentPdfPreviewTarget } from "../runtime/attachment_search_source";
-import type { FileFeedbackDestination } from "../runtime/drafts";
+import {
+  composerDrafts,
+  fileFeedbackDrafts,
+  fileFeedbackKey,
+  type SavedFileFeedback,
+  type FileFeedbackDestination,
+} from "../runtime/drafts";
 import type { PreviewReadingPositionRef } from "../runtime/preview_reading_position";
 import { BrowserWorkspace } from "./BrowserWorkspace";
 import {
+  browserSurfaceGuard,
   browserWorkspaceClient,
   rememberedBrowserPagesClient,
 } from "../runtime/browser_surface";
@@ -33,6 +47,7 @@ import {
   type RefObject,
   type ReactNode,
 } from "react";
+
 import type { BrowserWorkspaceState } from "../runtime/browser_workspace";
 import {
   ArrowsInSimpleIcon,
@@ -48,7 +63,9 @@ import {
   artifactPaneCards,
   selectedArtifactFile,
 } from "../runtime/artifact_view";
-import { FileArtifactView } from "./FileArtifactView";
+import { paneCards } from "../runtime/artifacts";
+import { unfinishedStoppedToolCallIds } from "../runtime/stopped_tool_results";
+import { FileArtifactView, feedbackContentId } from "./FileArtifactView";
 import { threads, type PaneCard, type ThreadState } from "../runtime/sessions";
 import { STRINGS } from "../runtime/strings";
 import { THREAD_VIEW_STRINGS as T } from "../runtime/thread_view_strings";
@@ -116,6 +133,23 @@ export interface OpenedFileRequest {
   pdfSearchTarget?: AttachmentPdfPreviewTarget;
 }
 
+interface OpenedFileEntry {
+  path: string;
+  expectedFile?: VerifiedFile;
+  selectedFile?: VerifiedFile;
+  position: PreviewReadingPositionRef;
+}
+
+interface OpenedFiles {
+  owner: string;
+  selected: (OpenedFileRequest & { scope: string | null }) | null;
+  entries: OpenedFileEntry[];
+}
+
+// Retain navigation and reading positions only. Every selection rereads the file.
+const OPENED_FILES_LIMIT = 24;
+const NO_OPENED_FILES: OpenedFileEntry[] = [];
+
 export function ArtifactPane({
   thread,
   active = true,
@@ -129,7 +163,13 @@ export function ArtifactPane({
   returnFocusRef,
   rememberedBrowserOwner = null,
   feedbackDestination,
+  locateFeedbackRef,
+  focusFeedbackDraftRef,
 }: {
+  focusFeedbackDraftRef?: RefObject<(() => void) | null>;
+  locateFeedbackRef?: RefObject<
+    ((entry: SavedFileFeedback, opener: HTMLElement) => Promise<boolean>) | null
+  >;
   feedbackDestination?: FileFeedbackDestination;
   rememberedBrowserOwner?: RememberedBrowserOwner | null;
   thread: ThreadState;
@@ -147,13 +187,31 @@ export function ArtifactPane({
     artifactPaneWidth.getSnapshot(),
   );
   const [dragWidth, setDragWidth] = useState<number | null>(null);
-  const width = dragWidth ?? widthPreference.width;
   const [localMode, setLocalMode] = useState<"files" | "browser">("files");
   const contentMode = requestedMode ?? localMode;
+  const [locatedFeedback, setLocatedFeedback] = useState<{
+    owner: string;
+    entry: SavedFileFeedback;
+  } | null>(null);
+  const feedbackLocation =
+    locatedFeedback?.owner === thread.key
+      ? {
+          entry: locatedFeedback.entry,
+          consume: () =>
+            setLocatedFeedback((current) =>
+              current === locatedFeedback ? null : current,
+            ),
+        }
+      : undefined;
+  const feedbackNavigation = useRef(0);
+  const ownsConversation = useContentOwner(thread, active);
+
   const [nativeVisible, setNativeVisible] = useState(false);
-  const [openedFile, setOpenedFile] = useState<
-    (OpenedFileRequest & { scope: string | null }) | null
-  >(null);
+  const filesOwner = JSON.stringify([thread.key, thread.cwd]);
+  const [openedFiles, setOpenedFiles] = useState<OpenedFiles | null>(null);
+  const ownedFiles = openedFiles?.owner === filesOwner ? openedFiles : null;
+  const openedFile = ownedFiles?.selected ?? null;
+  const openedEntries = ownedFiles?.entries ?? NO_OPENED_FILES;
   const fileSelection = useRef(0);
   const reportedReturn = useRef<ReportedArtifactFile | null>(null);
   const [htmlRequest, setHtmlRequest] = useState<{
@@ -165,6 +223,11 @@ export function ArtifactPane({
       setHtmlRequest(null);
   }, [active, open, thread.key]);
   const roundId = thread.artifactPaneTarget?.roundId ?? null;
+  const reportedScope = JSON.stringify([filesOwner, roundId]);
+  const [reportedLocation, setReportedLocation] = useState<{
+    scope: string;
+    expanded: boolean;
+  } | null>(null);
   const displayed = open || nativeVisible;
   const showingBrowser = contentMode === "browser" || nativeVisible;
   useEffect(() => {
@@ -204,9 +267,40 @@ export function ArtifactPane({
   const retirePicker = () => {
     pickerOwner.current = { identity: pickerOwner.current.identity, token: {} };
   };
+  const showOpenedFile = (request: OpenedFileRequest) => {
+    setOpenedFiles((previous) => {
+      const entries = previous?.owner === filesOwner ? previous.entries : [];
+      const existing = entries.find((entry) => entry.path === request.path);
+      const entry: OpenedFileEntry = {
+        path: request.path,
+        expectedFile: request.expectedFile,
+        selectedFile: request.selectedFile,
+        position: existing?.position ?? { current: null },
+      };
+      return {
+        owner: filesOwner,
+        selected: { ...request, scope: roundId },
+        entries: existing
+          ? entries.map((item) => (item === existing ? entry : item))
+          : [...entries, entry].slice(-OPENED_FILES_LIMIT),
+      };
+    });
+  };
+  const showFileList = () => {
+    setOpenedFiles((previous) =>
+      previous?.owner === filesOwner && previous.selected
+        ? { ...previous, selected: null }
+        : previous,
+    );
+  };
+  useEffect(() => {
+    setOpenedFiles((previous) =>
+      previous?.owner === filesOwner ? previous : null,
+    );
+  }, [filesOwner]);
   useEffect(() => {
     if (roundId !== null) {
-      setOpenedFile(null);
+      showFileList();
       setLocalMode("files");
       onContentModeChange?.("files");
     }
@@ -226,23 +320,126 @@ export function ArtifactPane({
     )
       return;
     reportedReturn.current = null;
-    setOpenedFile({ ...fileRequest, cwd: thread.cwd, scope: roundId });
+    showOpenedFile({ ...fileRequest, cwd: thread.cwd });
     chooseContent("files");
   }, [fileRequest, thread.key]);
   const openFile: OpenFilePreview = (path, source) => {
     if (!ownsContent()) return;
     retirePicker();
     reportedReturn.current = null;
-    setOpenedFile({
+    showOpenedFile({
       taskKey: thread.key,
       cwd: thread.cwd,
-      scope: roundId,
       path,
       ...source,
       selection: --fileSelection.current,
     });
     chooseContent("files");
   };
+  const reopenFile = ({ path, expectedFile, selectedFile }: OpenedFileEntry) =>
+    openFile(
+      path,
+      expectedFile ? { expectedFile } : selectedFile && { selectedFile },
+    );
+  const locateFeedback = async (
+    entry: SavedFileFeedback,
+    opener: HTMLElement,
+  ) => {
+    const request = ++feedbackNavigation.current;
+    const navigationToken = pickerOwner.current.token;
+    const key = fileFeedbackKey(entry.path, entry.contentId);
+    const isCurrent = () =>
+      ownsConversation() &&
+      feedbackNavigation.current === request &&
+      pickerOwner.current.token === navigationToken &&
+      fileFeedbackDrafts.entries(thread.key)[key] === entry;
+    if (!isCurrent() || !entry.contentId) return false;
+    let found:
+      | {
+          item: Extract<ThreadState["items"][number], { kind: "tool" }>;
+          content: unknown;
+          key: string;
+        }
+      | undefined;
+    const disk = entry.contentId.startsWith("disk:")
+      ? openedEntries.find(
+          (file) =>
+            file.path === entry.path ||
+            file.expectedFile?.resolvedPath === entry.path ||
+            file.selectedFile?.resolvedPath === entry.path,
+        )
+      : undefined;
+    if (entry.contentId.startsWith("reported-")) {
+      const stopped = unfinishedStoppedToolCallIds(thread);
+      for (let i = thread.items.length - 1; i >= 0 && isCurrent(); i--) {
+        const item = thread.items[i];
+        if (!item || item.kind !== "tool") continue;
+        const content = item.call.content;
+        const cards = paneCards({ ...thread, items: [item] }, 0, stopped);
+        for (const { key, card } of artifactFileChoices(cards, item)) {
+          if (card.path !== entry.path || !isCurrent()) continue;
+          const id = await feedbackContentId({
+            ...card,
+            fragmentNumber: card.fragment?.number,
+            fragmentToolCallId: card.fragment?.toolCallId,
+          }).catch(() => null);
+          if (
+            id === entry.contentId &&
+            thread.items[i] === item &&
+            item.call.content === content
+          ) {
+            found = { item, content, key };
+            break;
+          }
+        }
+        if (found) break;
+      }
+    }
+    if (!isCurrent() || (!disk && !found)) return false;
+    browserSurfaceGuard.runLatest(() => {
+      if (
+        !isCurrent() ||
+        (found &&
+          (found.item.call.content !== found.content ||
+            !thread.items.includes(found.item)))
+      )
+        return;
+      if (returnFocusRef) returnFocusRef.current = opener;
+      setLocatedFeedback({ owner: thread.key, entry: { ...entry } });
+      chooseContent("files");
+      if (found) {
+        showFileList();
+        threads.openArtifactPane(thread.key, found.item.id, found.key);
+      } else if (disk) {
+        showOpenedFile({
+          taskKey: thread.key,
+          cwd: thread.cwd,
+          path: disk.path,
+          expectedFile: disk.expectedFile,
+          selectedFile: disk.selectedFile,
+          selection: --fileSelection.current,
+        });
+        threads.openArtifactPane(
+          thread.key,
+          roundId ?? undefined,
+          thread.artifactPaneTarget?.selected,
+        );
+      }
+    });
+    return true;
+  };
+  const currentLookup = useRef(locateFeedback);
+  currentLookup.current = locateFeedback;
+  useEffect(() => {
+    if (!locateFeedbackRef || !active) return;
+    const locate: NonNullable<typeof locateFeedbackRef.current> = (...args) =>
+      currentLookup.current(...args);
+    locateFeedbackRef.current = locate;
+    return () => {
+      if (locateFeedbackRef.current === locate)
+        locateFeedbackRef.current = null;
+    };
+  }, [locateFeedbackRef, active]);
   const openReportedFile = (entry: ReportedArtifactFile) => {
     if (!ownsContent() || !isReportedArtifactCurrent(thread, roundId, entry))
       return;
@@ -266,37 +463,13 @@ export function ArtifactPane({
       `file:${entry.path}`,
     );
   };
-  const currentFile =
-    openedFile?.taskKey === thread.key &&
-    openedFile.cwd === thread.cwd &&
-    openedFile.scope === roundId
-      ? openedFile
-      : null;
-  // One transient entry, not a per-file cache. Selection IDs still remount the
-  // reader; only the same request path within this thread/directory keeps location.
-  const reading = useRef<{
-    threadKey: string;
-    cwd: string;
-    path: string | null;
-    position: PreviewReadingPositionRef;
-  } | null>(null);
-  if (
-    !reading.current ||
-    reading.current.threadKey !== thread.key ||
-    reading.current.cwd !== thread.cwd ||
-    (currentFile && reading.current.path !== currentFile.path)
-  )
-    reading.current = {
-      threadKey: thread.key,
-      cwd: thread.cwd,
-      path: currentFile?.path ?? null,
-      position: { current: null },
-    };
-  // Replace the object, rather than clearing an old object's current value:
-  // a late write from an old mount can then touch only its own retired entry.
-  const readingPosition = reading.current.position;
+  const fileSwitchIntent = useRef<FileSwitchIntent | null>(null);
+  const currentFile = openedFile?.scope === roundId ? openedFile : null;
+  const readingPosition = openedEntries.find(
+    (entry) => entry.path === currentFile?.path,
+  )?.position;
   const openHtml = (file: VerifiedFile) => {
-    if (!ownsContent()) return;
+    if (!ownsPicker()) return;
     setHtmlRequest({ taskKey: thread.key, file });
     chooseContent("browser");
   };
@@ -317,6 +490,67 @@ export function ArtifactPane({
   const closeRef = useRef<HTMLButtonElement>(null);
 
   const [expanded, setExpanded] = useState(false);
+  const expansion = useRef(expanded);
+  expansion.current = expanded;
+  const synchronizeOverlay = useRef<(() => void) | null>(null);
+  const returnToReviewDraft = () => {
+    if (
+      !ownsConversation() ||
+      !feedbackDestination?.isCurrent() ||
+      !composerDrafts.read(feedbackDestination.draftKey).text.trim()
+    )
+      return;
+    const pane = paneRef.current,
+      workspace = pane?.closest(".conversation-workspace");
+    const main = workspace?.querySelector<HTMLElement>(".thread-main");
+    const input = main?.querySelector<HTMLTextAreaElement>("textarea.c-input");
+    if (!pane || !workspace || !main || !input || input.disabled) return;
+    const doc = input.ownerDocument,
+      win = doc.defaultView;
+    if (!win || doc.querySelector("dialog[open],[aria-modal=true]")) return;
+    const target = input.getBoundingClientRect(),
+      bounds = pane.getBoundingClientRect();
+    const overlap =
+      bounds.left < target.right &&
+      bounds.right > target.left &&
+      bounds.top < target.bottom &&
+      bounds.bottom > target.top;
+    const covered =
+      main.inert ||
+      expanded ||
+      (["absolute", "fixed"].includes(win.getComputedStyle(pane).position) &&
+        overlap);
+    const focus = () => {
+      if (
+        feedbackDestination.isCurrent() &&
+        input.isConnected &&
+        workspace.contains(input) &&
+        !input.disabled &&
+        !input.closest("[inert],[hidden]") &&
+        !doc.querySelector("dialog[open],[aria-modal=true]") &&
+        input.getClientRects().length
+      ) {
+        input.focus({ preventScroll: true });
+      }
+    };
+    if (covered) {
+      closeContent();
+      win.requestAnimationFrame(focus);
+    } else focus();
+  };
+
+  const currentReviewDraft = useRef(returnToReviewDraft);
+  currentReviewDraft.current = returnToReviewDraft;
+  useEffect(() => {
+    if (!active || !focusFeedbackDraftRef) return;
+    const focus = () => currentReviewDraft.current();
+    focusFeedbackDraftRef.current = focus;
+    return () => {
+      if (focusFeedbackDraftRef.current === focus)
+        focusFeedbackDraftRef.current = null;
+    };
+  }, [active, focusFeedbackDraftRef]);
+
   useEffect(() => {
     if (!active || !displayed) return;
     const pane = paneRef.current;
@@ -334,7 +568,7 @@ export function ArtifactPane({
         : null;
     const originalInert = main?.inert ?? false;
     const update = () => {
-      if (media.matches || (expanded && showingBrowser)) {
+      if (media.matches || expansion.current) {
         const focused = document.activeElement;
         // At the overlay breakpoint, the covered composer and approval controls
         // must leave both pointer and keyboard navigation until content closes.
@@ -346,12 +580,15 @@ export function ArtifactPane({
           focused === document.body ||
           focused === document.documentElement
         )
-          closeRef.current?.focus();
+          closeRef.current?.focus({ preventScroll: true });
       } else if (main) main.inert = originalInert;
     };
+    synchronizeOverlay.current = update;
     update();
     media.addEventListener("change", update);
     return () => {
+      if (synchronizeOverlay.current === update)
+        synchronizeOverlay.current = null;
       media.removeEventListener("change", update);
       if (main) main.inert = originalInert;
       const target = returnFocusRef?.current ?? previous;
@@ -369,7 +606,7 @@ export function ArtifactPane({
         )
           target.focus({ preventScroll: true });
       };
-      if (pane.hidden && (media.matches || (expanded && showingBrowser))) {
+      if (pane.hidden && (media.matches || expansion.current)) {
         // Let WebKit finish hiding the pane and release its covered controls.
         requestAnimationFrame(() => {
           if (pane.hidden && !document.querySelector("dialog[open]"))
@@ -377,7 +614,10 @@ export function ArtifactPane({
         });
       } else restoreFocus();
     };
-  }, [thread.key, active, displayed, expanded, showingBrowser, returnFocusRef]);
+  }, [thread.key, active, displayed, returnFocusRef]);
+  useEffect(() => {
+    synchronizeOverlay.current?.();
+  }, [expanded]);
   useEffect(() => {
     if (!active || !displayed) return;
     const onKey = (event: KeyboardEvent) => {
@@ -488,9 +728,35 @@ export function ArtifactPane({
     : thread.artifactPaneSelection;
   const choice = selectedArtifactFile(files, selected, stepTarget);
   const file = choice?.card;
+  const width =
+    dragWidth ??
+    (!showingBrowser &&
+    (currentFile || file) &&
+    !artifactPaneWidth.hasPreference
+      ? 680
+      : widthPreference.width);
+  const readOwner = JSON.stringify([thread.key, thread.cwd, roundId]);
+  const inline = useRef<{
+    owner: string;
+    positions: InlineReadingPositions;
+  } | null>(null);
+  if (inline.current?.owner !== readOwner)
+    inline.current = {
+      owner: readOwner,
+      positions: new InlineReadingPositions(),
+    };
+
   const missingFile =
     stepTarget && selected !== null && selected !== "output" && !file;
   const value = choice?.key ?? (missingFile ? "" : "output");
+  // The selected report owns a keyed reader, so its native picker remounts
+  // when switching files. Continue keyboard interaction at the new control.
+  const pickerFocus = useRef<{
+    thread: ThreadState;
+    scope: string | null;
+    key: string;
+    origin: HTMLSelectElement;
+  } | null>(null);
   const fileSelector = (
     <label
       className="artifact-file-picker"
@@ -504,7 +770,32 @@ export function ArtifactPane({
       <select
         aria-label={W.fileChoice}
         value={value}
+        ref={(node) => {
+          const intent = pickerFocus.current;
+          if (!node || !intent) return;
+          pickerFocus.current = null;
+          const doc = node.ownerDocument;
+          if (
+            intent.thread === thread &&
+            intent.scope === roundId &&
+            intent.key === value &&
+            ownsPicker() &&
+            (doc.activeElement === intent.origin ||
+              doc.activeElement === doc.body) &&
+            !doc.querySelector("dialog[open],[aria-modal=true]")
+          )
+            node.focus({ preventScroll: true });
+        }}
         onChange={(event) => {
+          if (!ownsPicker()) return;
+          const origin = event.currentTarget;
+          if (origin && origin.ownerDocument.activeElement === origin)
+            pickerFocus.current = {
+              thread,
+              scope: roundId,
+              key: event.target.value,
+              origin,
+            };
           retirePicker();
           threads.selectArtifact(thread.key, event.target.value, roundId);
         }}
@@ -581,6 +872,51 @@ export function ArtifactPane({
         onOpenSource={openReportedSource}
       />
     );
+  const reportedLocations = reportedFiles?.length ? (
+    <details
+      className="reading-output-details"
+      open={
+        reportedLocation?.scope === reportedScope && reportedLocation.expanded
+      }
+      onToggle={(event) => {
+        if (!ownsContent()) return;
+        const expanded = event.currentTarget.open;
+        setReportedLocation((current) =>
+          current?.scope === reportedScope && current.expanded === expanded
+            ? current
+            : { scope: reportedScope, expanded },
+        );
+      }}
+    >
+      <summary>文件位置 · {reportedFiles.length}</summary>
+      {reportedList}
+    </details>
+  ) : (
+    reportedList
+  );
+  const openedList = openedEntries.length > 0 && (
+    <section className="opened-file-list" aria-label={W.openedFiles}>
+      <h3>{W.openedFiles}</h3>
+      <ul>
+        {readingChoices(null, thread.cwd, openedEntries).map(
+          ({ path, label, entry }) =>
+            entry && (
+              <li key={path}>
+                <button
+                  type="button"
+                  className="btn btn-text"
+                  title={entry.path}
+                  onClick={() => reopenFile(entry)}
+                >
+                  <FileTextIcon size={15} aria-hidden="true" />
+                  <span dir="auto">{label}</span>
+                </button>
+              </li>
+            ),
+        )}
+      </ul>
+    </section>
+  );
   const roundScope = roundId ? (
     <div className="artifact-round-scope">
       <span>{stepTarget ? W.stepContent : W.roundContent}</span>
@@ -609,8 +945,9 @@ export function ArtifactPane({
   return (
     <aside
       ref={paneRef}
+      data-document-open={!showingBrowser && Boolean(currentFile || file)}
       hidden={!displayed}
-      className={`artifact-pane${expanded ? " expanded" : ""}${expanded && showingBrowser ? " browser-full" : ""}`}
+      className={`artifact-pane${expanded ? " expanded" : ""}${expanded ? (showingBrowser ? " browser-full" : " reading-focus") : ""}`}
       style={{ width: expanded ? "72%" : width }}
       aria-label={W.contentLabel}
     >
@@ -633,8 +970,7 @@ export function ArtifactPane({
             event.preventDefault();
             setExpanded(false);
             artifactPaneWidth.resize(
-              artifactPaneWidth.getSnapshot().width +
-                (event.key === "ArrowLeft" ? 24 : -24),
+              width + (event.key === "ArrowLeft" ? 24 : -24),
             );
           }
         }}
@@ -646,7 +982,7 @@ export function ArtifactPane({
           drag.current = {
             pointerId: event.pointerId,
             startX: event.clientX,
-            startWidth: artifactPaneWidth.getSnapshot().width,
+            startWidth: width,
           };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
@@ -664,25 +1000,43 @@ export function ArtifactPane({
         onLostPointerCapture={(event) => finishDrag(event.pointerId)}
       />
       <div
-        className="artifact-content-tabs"
+        className="artifact-content-tabs reading-bar"
         role="group"
         aria-label={W.contentLabel}
       >
-        <button
-          type="button"
-          aria-pressed={contentMode === "files"}
-          onClick={() => chooseContent("files")}
-        >
-          {B.filesTab}
-        </button>
-        <button
-          type="button"
-          aria-pressed={contentMode === "browser"}
-          onClick={() => chooseContent("browser")}
-        >
-          {B.title}
-        </button>
-        {contentMode === "browser" && headerActions}
+        <div className="reading-modes">
+          <button
+            type="button"
+            aria-pressed={contentMode === "files"}
+            onClick={() => chooseContent("files")}
+          >
+            {B.filesTab}
+          </button>
+          <button
+            type="button"
+            aria-pressed={contentMode === "browser"}
+            onClick={() => chooseContent("browser")}
+          >
+            {B.title}
+          </button>
+        </div>
+        <div className="artifact-open-action" hidden={showingBrowser}>
+          <FilePreviewPicker
+            workingDirectory={thread.cwd}
+            outputWithoutFiles={
+              !currentFile &&
+              files.length === 0 &&
+              reportedFiles?.length === 0 &&
+              outputs.some((card) => card.output.length > 0)
+            }
+            active={active && open && !showingBrowser}
+            isCurrent={ownsPicker}
+            onOpenFile={(file) => {
+              if (ownsPicker()) openFile(file.path, { selectedFile: file });
+            }}
+          />
+        </div>
+        {headerActions}
       </div>
       {widthPreference.error && (
         <div className="workspace-request-alert" role="status">
@@ -696,22 +1050,6 @@ export function ArtifactPane({
           )}
         </div>
       )}
-      <div hidden={showingBrowser}>
-        <FilePreviewPicker
-          workingDirectory={thread.cwd}
-          outputWithoutFiles={
-            !currentFile &&
-            files.length === 0 &&
-            reportedFiles?.length === 0 &&
-            outputs.some((card) => card.output.length > 0)
-          }
-          active={active && open && !showingBrowser}
-          isCurrent={ownsPicker}
-          onOpenFile={(file) => {
-            if (ownsPicker()) openFile(file.path, { selectedFile: file });
-          }}
-        />
-      </div>
       <div className="artifact-browser-body" hidden={!showingBrowser}>
         <BrowserWorkspace
           taskKey={thread.key}
@@ -732,8 +1070,29 @@ export function ArtifactPane({
       {currentFile && (
         <div className="artifact-opened-file-body" hidden={showingBrowser}>
           <OpenedFileView
+            onReviewDraft={returnToReviewDraft}
+            feedbackLocation={feedbackLocation}
             feedbackDestination={contentFeedbackDestination}
             key={`${currentFile.taskKey}:${currentFile.selection}`}
+            inlinePositions={inline.current.positions}
+            fileNavigator={
+              <ReadingFileSwitch
+                current={currentFile.path}
+                folder={thread.cwd}
+                entries={[...(reportedFiles ?? []), ...openedEntries]}
+                intent={fileSwitchIntent}
+                choose={(entry) => {
+                  if (!ownsPicker()) return false;
+                  if ("position" in entry) reopenFile(entry);
+                  else {
+                    if (!isReportedArtifactCurrent(thread, roundId, entry))
+                      return false;
+                    openFile(entry.path);
+                  }
+                  return true;
+                }}
+              />
+            }
             path={currentFile.path}
             expectedFile={currentFile.expectedFile}
             selectedFile={currentFile.selectedFile}
@@ -743,10 +1102,9 @@ export function ArtifactPane({
             pdfSearchTarget={currentFile.pdfSearchTarget}
             active={active && open && !showingBrowser}
             onOpenHtml={openHtml}
-            headerActions={headerActions}
             onBack={() => {
               retirePicker();
-              setOpenedFile(null);
+              showFileList();
             }}
           />
         </div>
@@ -755,6 +1113,26 @@ export function ArtifactPane({
         !currentFile &&
         (file ? (
           <FileArtifactView
+            onReviewDraft={returnToReviewDraft}
+            feedbackLocation={feedbackLocation}
+            reviewSource={
+              active && open
+                ? {
+                    thread,
+                    scopeId: roundId,
+                    choices: files,
+                    selected: value,
+                    owner: pickerToken,
+                    current: ownsPicker,
+                    select: (key) => {
+                      if (ownsPicker()) {
+                        retirePicker();
+                        threads.selectArtifact(thread.key, key, roundId);
+                      }
+                    },
+                  }
+                : undefined
+            }
             feedbackDestination={contentFeedbackDestination}
             key={`${thread.key}:${roundId ?? "all"}:${value}`}
             card={file}
@@ -763,33 +1141,38 @@ export function ArtifactPane({
             onOpenHtml={openHtml}
             onOpenFile={openFile}
             active={active && open}
-            headerActions={headerActions}
             headerSupplement={
               <>
                 {roundScope}
-                {reportedList}
+                {openedList}
+                {reportedLocations}
               </>
             }
             fileSelector={fileSelector}
           />
         ) : (
           <>
-            <div className="a-head">
-              <span className="a-title">
-                {outputs.length ? W.outputChoice : W.content}
-              </span>
-              {headerActions}
-            </div>
+            {(cards.length > 0 || !openedEntries.length) && (
+              <div className="a-head reading-output-bar">
+                {cards.length ? (
+                  fileSelector
+                ) : (
+                  <span className="a-title">
+                    {outputs.length ? W.outputChoice : W.content}
+                  </span>
+                )}
+              </div>
+            )}
             {outputCopy?.key === copyKey && (
               <p className="a-note" role={outputCopy.ok ? "status" : "alert"}>
                 {outputCopy.ok ? W.copied : W.copyFailed}
               </p>
             )}
             {roundScope}
-            {reportedList}
+            {openedList}
+            {reportedLocations}
             {cards.length > 0 && (
               <div className="artifact-view-toolbar">
-                {fileSelector}
                 <label className="artifact-output-filter">
                   <select
                     aria-label={O.filter}
@@ -811,7 +1194,9 @@ export function ArtifactPane({
             )}
             <div className="a-list">
               {(scopedCards === null ||
-                (cards.length === 0 && reportedFiles?.length === 0)) && (
+                (cards.length === 0 &&
+                  reportedFiles?.length === 0 &&
+                  !openedEntries.length)) && (
                 <div className="a-empty">
                   {scopedCards === null
                     ? W.roundArtifactsUnavailable

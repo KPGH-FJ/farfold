@@ -10,6 +10,7 @@ import {
 import { PreservedDrafts } from "./PreservedDrafts";
 import type { EmptyStateProps } from "./EmptyStateProps";
 import { NewConversationLocationBar } from "./NewConversationLocationBar";
+import { NewConversationExamples } from "./NewConversationExamples";
 import { useDraftPreparation } from "./useDraftPreparation";
 import { useDraftApiSource } from "./useDraftApiSource";
 import {
@@ -19,7 +20,10 @@ import {
   usePreparedComposerPortal,
   useSavedPreparedConversation,
 } from "./usePreparedComposerOwner";
-import { useDraftWorkLocation } from "./useDraftWorkLocation";
+import {
+  useDraftFolderRecheck,
+  useDraftWorkLocation,
+} from "./useDraftWorkLocation";
 import { useDraftSendIntent, type DraftSendIntent } from "./useDraftSendIntent";
 import {
   DraftArchiveBlockedError,
@@ -45,6 +49,7 @@ import {
   NewConversationAgentDialog,
   NewConversationAgentSuggestions,
   NewConversationModelDialog,
+  welcomeAgentSuggestions,
   newConversationPreparationError,
   type NewConversationModelChoice,
 } from "./NewConversationPickers";
@@ -89,8 +94,7 @@ import {
   recoverPendingConversation,
   type PendingAttempt,
 } from "../runtime/pending_conversation";
-import { WorkspacePopover } from "./WorkspacePopover";
-import { SessionOptionsList, sessionOptions } from "./SessionOptionsMenu";
+import { DraftConversationOptions } from "./SessionOptionsMenu";
 import { AgentLogo } from "./AgentLogo";
 import { ReasoningControl } from "./ReasoningControl";
 import { PermissionControl } from "./PermissionControl";
@@ -108,21 +112,8 @@ import {
 } from "../runtime/authentication";
 import { authActive } from "../runtime/auth_activity";
 import { newDraftRepairRequest } from "../runtime/agent_repair";
-import {
-  AirplaneTiltIcon,
-  BookOpenIcon,
-  CompassIcon,
-  CaretDownIcon,
-  PencilLineIcon,
-  SlidersHorizontalIcon,
-} from "@phosphor-icons/react";
-const suggestionIcons = [AirplaneTiltIcon, PencilLineIcon, BookOpenIcon];
-const welcomeAgentOrder = {
-  connected: 0,
-  installed: 0,
-  discovered: 1,
-  none: 2,
-};
+import { CaretDownIcon } from "@phosphor-icons/react";
+import { ERROR_STRINGS } from "../runtime/error_strings";
 export function EmptyState({
   agents,
   initialAgentId = null,
@@ -158,6 +149,8 @@ export function EmptyState({
   const selectionReviewRef = useRef(selectionNeedsReview);
   selectionReviewRef.current = selectionNeedsReview;
   const work = useWorkPolicy(cwd);
+  const folderCheck = useDraftFolderRecheck(folder, work);
+  const unavailable = ERROR_STRINGS.workDirectoryUnavailable;
   const requestCwd = cwd ? (work.cwd ?? cwd) : null;
   const preparedForConversation = useConversationAgentReadiness(agents);
   const currentReadiness = useRef(preparedForConversation);
@@ -185,16 +178,7 @@ export function EmptyState({
   const hasReadyAgent = agents.some((card) => preparedForConversation(card.id));
   const welcomeSuggestions = hasReadyAgent
     ? []
-    : agents
-        .filter(
-          (card) =>
-            isAgentPresentable(card) &&
-            (card.status !== "none" || card.installable || card.registerable),
-        )
-        .sort(
-          (a, b) => welcomeAgentOrder[a.status] - welcomeAgentOrder[b.status],
-        )
-        .slice(0, 3);
+    : welcomeAgentSuggestions(agents);
   const initialCandidatePresentable = isCurrentCandidate(initialAgentId);
   const [service, setService] = useState<ServiceChoice | null>(
     newConversationChoice.service,
@@ -207,6 +191,10 @@ export function EmptyState({
   const [draftRevision, setDraftRevision] = useState(0);
   const [draftKey, setDraftKey] = useState<string | null>(null);
   const [draftError, setDraftError] = useState<UiNotice | null>(null);
+  const recoverFolder =
+    folderCheck.rechecking ||
+    work.error === unavailable ||
+    draftError?.message === unavailable;
   const [opening, setOpening] = useState(false);
   const [picking, setPicking] = useState(false);
   const [folderCancelled, setFolderCancelled] = useState(false);
@@ -368,6 +356,7 @@ export function EmptyState({
     cwd: requestCwd,
     allowed: () =>
       locationAllowed() &&
+      !recoverFolder &&
       !archiveGuard.isBlocked() &&
       !selectionReviewRef.current &&
       !locationState.current.draft?.configuring,
@@ -678,8 +667,14 @@ export function EmptyState({
       return false;
     const owner = locationOwner.current;
     const token = owner.begin();
+    const generation = composerDrafts.generation("new");
+    const interrupted = draftPersistence.captureInteractionInterruption();
     const isCurrent = () =>
-      mounted.current && activeRef.current && owner.owns(token);
+      mounted.current &&
+      activeRef.current &&
+      !interrupted() &&
+      composerDrafts.generation("new") === generation &&
+      owner.owns(token);
     setPicking(true);
     try {
       const picked = await chooseDirectory(cwd ?? undefined);
@@ -687,7 +682,9 @@ export function EmptyState({
       setDraftError(null);
       failedPairRef.current = null;
       setFolder(picked);
-      requestPreparation(picked === cwd && Boolean(work.error));
+      requestPreparation(
+        picked === cwd && (recoverFolder || Boolean(work.error)),
+      );
       return true;
     } catch {
       if (isCurrent())
@@ -925,9 +922,10 @@ export function EmptyState({
   const sendingPaused = Boolean(
     cwd && agentId && work.ready && !work.enabled(agentId),
   );
-  const modelReadError = !archiveBlocked
-    ? newConversationPreparationError(draftError)
-    : null;
+  const modelReadError =
+    !archiveBlocked && draftError?.message !== unavailable
+      ? newConversationPreparationError(draftError)
+      : null;
   const note =
     (selectionNeedsReview ? R.selectionReview : null) ??
     (needsAuthentication
@@ -941,7 +939,7 @@ export function EmptyState({
     (draft?.connectionLost ? STRINGS.thread.connectionIdle : null) ??
     (draft?.sourceError ? STRINGS.service.reconnect : null) ??
     (!agentId
-      ? STRINGS.empty.agentRequired
+      ? null
       : !cwd
         ? agentSendable && folderCancelled
           ? STRINGS.empty.sendNeedsFolder
@@ -1150,39 +1148,51 @@ export function EmptyState({
         </span>
         <CaretDownIcon size={10} />
       </button>
-      <span className="workspace-control-divider" />
-      <button
-        type="button"
-        ref={modelChoiceTrigger}
-        className="new-choice-trigger workspace-model-control"
-        aria-label={W.modelChoice}
-        aria-haspopup="dialog"
-        onClick={() => {
-          if (!officialOpen.hasCheck) requestPreparation();
-          setChoiceDialog("model");
-        }}
-        disabled={
-          !active ||
-          !agentId ||
-          needsPreparation ||
-          draft?.submitting ||
-          draft?.running ||
-          officialOpen.opening
-        }
-      >
-        <span className="workspace-model-label">
-          {service?.model ??
-            (modelOption && typeof modelOption.currentValue === "string"
-              ? configValueLabel(modelOption)
-              : (officialOpen.selectedModel ??
-                (opening
-                  ? STRINGS.empty.opening
-                  : sendingPaused && !needsPreparation
-                    ? W.modelPaused
-                    : W.modelPending)))}
-        </span>
-        <CaretDownIcon size={10} />
-      </button>
+      {agentId && (
+        <>
+          <span className="workspace-control-divider" />
+          <button
+            type="button"
+            ref={modelChoiceTrigger}
+            className="new-choice-trigger workspace-model-control"
+            aria-label={W.modelChoice}
+            title={!needsPreparation ? apiSource.label : undefined}
+            aria-description={!needsPreparation ? apiSource.label : undefined}
+            aria-haspopup="dialog"
+            onClick={() => {
+              if (!officialOpen.hasCheck) requestPreparation();
+              setChoiceDialog("model");
+            }}
+            disabled={
+              !active ||
+              needsPreparation ||
+              draft?.submitting ||
+              draft?.running ||
+              officialOpen.opening
+            }
+          >
+            <span className="workspace-model-label">
+              <span>
+                {service?.model ??
+                  (modelOption && typeof modelOption.currentValue === "string"
+                    ? configValueLabel(modelOption)
+                    : (officialOpen.selectedModel ??
+                      (opening
+                        ? STRINGS.empty.opening
+                        : sendingPaused && !needsPreparation
+                          ? W.modelPaused
+                          : W.modelPending)))}
+              </span>
+              {!needsPreparation && apiSource.label && (
+                <small className="workspace-model-source">
+                  {apiSource.label}
+                </small>
+              )}
+            </span>
+            <CaretDownIcon size={10} />
+          </button>
+        </>
+      )}
       {candidateSelected && draft && (
         <ReasoningControl
           thread={draft}
@@ -1193,23 +1203,16 @@ export function EmptyState({
       {candidateSelected && draft && (
         <PermissionControl thread={draft} inactive={!active} />
       )}
-      {candidateSelected && draft && sessionOptions(draft, true).length > 0 && (
-        <WorkspacePopover
-          label={
-            <>
-              <span>{R.moreSettings}</span>
-              <SlidersHorizontalIcon size={15} />
-            </>
+      {draft && (
+        <DraftConversationOptions
+          thread={draft}
+          showSettings={candidateSelected}
+          showDiagnostics={
+            Boolean(composerTarget) && draft.identity === "draft"
           }
-          title={R.moreSettings}
-          disabled={!active}
-        >
-          <SessionOptionsList
-            thread={draft}
-            composer
-            onApply={applyDraftConfig}
-          />
-        </WorkspacePopover>
+          active={active}
+          onApply={applyDraftConfig}
+        />
       )}
     </>
   );
@@ -1220,6 +1223,7 @@ export function EmptyState({
           availableFeedbackOwners={availableFeedbackOwners}
           onRestore={async (key) => {
             preparationIntent.current = null;
+            sendAfterFolder.current = null;
             pendingInquiryAbort.current?.abort();
             locationOwner.current.retire();
             selectionEpoch.current++;
@@ -1249,11 +1253,11 @@ export function EmptyState({
           }}
         />
       )}
-      <div className="workspace-start-intro" hidden={!!composerTarget}>
-        <span className="workspace-start-kicker">{R.startKicker}</span>
-        <h1>{R.startTitle}</h1>
-        <p>{R.startSubtitle}</p>
-      </div>
+      {!composerTarget && (
+        <h1 className="workspace-start-heading">
+          {STRINGS.topbar.newChatTitle}
+        </h1>
+      )}
       {!hasReadyAgent && !composerTarget && (
         <NewConversationAgentSuggestions
           cards={welcomeSuggestions}
@@ -1264,6 +1268,7 @@ export function EmptyState({
       {archiveGuard.notice}
       <Composer
         suppressThreadOpenError={archiveBlocked}
+        locationOwnsDirectoryError={recoverFolder}
         thread={draft}
         workPolicy={work}
         workLocation={cwd}
@@ -1304,15 +1309,17 @@ export function EmptyState({
         }
         editableWhenDisabled
         prepareAction={
-          (folder || needsAuthentication) && needsPreparation
-            ? explicitReadRequired || needsAuthentication
-              ? openRepair
-              : !candidateSelected
-                ? () => setChoiceDialog("agent")
-                : () => onGoSettings(agentId ?? undefined)
-            : configurationCheckRequired && agentSendable && !draftError
-              ? () => requestPreparation()
-              : undefined
+          recoverFolder
+            ? undefined
+            : (folder || needsAuthentication) && needsPreparation
+              ? explicitReadRequired || needsAuthentication
+                ? openRepair
+                : !candidateSelected
+                  ? () => setChoiceDialog("agent")
+                  : () => onGoSettings(agentId ?? undefined)
+              : configurationCheckRequired && agentSendable && !draftError
+                ? () => requestPreparation()
+                : undefined
         }
         prepareActionLabel={
           configurationCheckRequired && !needsPreparation
@@ -1321,7 +1328,6 @@ export function EmptyState({
         }
         placeholder={W.startPlaceholder}
         controls={controls}
-        caption={!needsPreparation ? apiSource.label : undefined}
         note={note}
         noteAction={draftError !== null}
         autofocus={active}
@@ -1357,7 +1363,30 @@ export function EmptyState({
           !!draft?.running
         }
         preparationDisabled={preparationBlocked || !!draft?.configuring}
-        onPick={() => void pickProject()}
+        folderRecovery={
+          folder && recoverFolder
+            ? {
+                folder,
+                message: W.folderUnavailable,
+                rechecking: folderCheck.rechecking,
+                onRecheck: () => {
+                  if (!locationAllowed()) return;
+                  preparationIntent.current = null;
+                  sendAfterFolder.current = null;
+                  pendingInquiryAbort.current?.abort();
+                  locationOwner.current.retire();
+                  setOpening(false);
+                  if (draftError?.message === unavailable) setDraftError(null);
+                  folderCheck.recheck();
+                },
+              }
+            : undefined
+        }
+        onPick={() => {
+          if (!locationAllowed()) return;
+          sendAfterFolder.current = null;
+          void pickProject();
+        }}
         onClear={() => {
           locationOwner.current.retire();
           setFolder(null);
@@ -1371,7 +1400,8 @@ export function EmptyState({
           </>
         }
       />
-      {(draftError ||
+      {((draftError &&
+        (!recoverFolder || draftError.message !== unavailable)) ||
         draft?.connectionLost ||
         draft?.sourceError ||
         !connectionAllowed) && (
@@ -1389,34 +1419,15 @@ export function EmptyState({
           {STRINGS.service.retry}
         </button>
       )}
-      <div className="workspace-suggestions" hidden={!!composerTarget}>
-        {!unsent.text &&
-          !unsent.attachments.length &&
-          W.suggestions.map((item, index) => {
-            const Icon = suggestionIcons[index];
-            return (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => {
-                  composerDrafts.update("new", (draft) => ({
-                    ...draft,
-                    text: draft.text
-                      ? `${draft.text}\n${item.text}`
-                      : item.text,
-                  }));
-                }}
-              >
-                <Icon size={16} />
-                {item.label}
-              </button>
-            );
-          })}
-        <button type="button" onClick={() => onGoSettings()}>
-          <CompassIcon size={16} />
-          {W.discover}
-        </button>
-      </div>
+      {!composerTarget && !unsent.text && !unsent.attachments.length && (
+        <NewConversationExamples
+          focusComposer={() =>
+            (editorRoot ?? editorHome.current)
+              ?.querySelector<HTMLTextAreaElement>("textarea.c-input")
+              ?.focus({ preventScroll: true })
+          }
+        />
+      )}
       {active && choiceDialog === "agent" && (
         <NewConversationAgentDialog
           returnFocusRef={agentChoiceTrigger}
@@ -1469,11 +1480,7 @@ export function EmptyState({
   );
   return (
     <main className="main workspace-start">
-      {header ?? (
-        <div className="topbar">
-          <div className="title">{STRINGS.topbar.newChatTitle}</div>
-        </div>
-      )}
+      {header}
       <div className="empty-wrap" ref={editorHome}>
         {!editorRoot && <div className="empty-col">{editor}</div>}
       </div>

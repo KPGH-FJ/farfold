@@ -12,6 +12,7 @@ export const DIAGNOSTIC_STRINGS = {
     "应用自动收集的部分仅包含应用版本、系统平台、可读取的应用文件摘要、限量连接记录、受限设置、提醒诊断与统计，不包含对话正文、文件内容、密钥、命令内容或工作路径。",
   local: "只在本机保存，由你决定是否分享。不会自动上传。",
   preview: "预览诊断内容",
+  previewHeading: "诊断预览",
   previewing: "正在准备预览…",
   previewFailed: "暂时无法准备诊断预览，请重试。",
   review:
@@ -23,6 +24,8 @@ export const DIAGNOSTIC_STRINGS = {
   edit: "返回修改说明",
   done: "诊断文件已保存在本机",
   contents: "查看包含内容",
+  newExport: "准备新的诊断",
+  viewResult: "查看诊断结果",
   background: "关闭面板不会取消当前操作，可以再打开查看结果。",
   close: "关闭",
 } as const;
@@ -86,17 +89,16 @@ export class DiagnosticsReview {
     });
   }
   edit = () => {
-    if (this.state.phase !== "exporting") {
+    if (this.state.phase === "preview") {
       ++this.revision;
-      this.publish({ phase: "edit", error: null });
+      this.publish({ phase: "edit", preview: null, path: null, error: null });
     }
   };
-  showPreview = () => {
-    if (this.state.preview && this.state.phase === "done")
-      this.publish({ phase: "preview" });
+  beginNew = () => {
+    if (this.state.phase === "done") this.setNote("");
   };
   async prepare() {
-    if (["loading", "exporting"].includes(this.state.phase)) return;
+    if (this.state.phase !== "edit" && this.state.phase !== "preview") return;
     const ticket = ++this.revision;
     const note = this.state.note;
     this.publish({ phase: "loading", error: null, preview: null, path: null });

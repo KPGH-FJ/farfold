@@ -1,0 +1,478 @@
+/* The split marks the boundary; document typography and spacing carry the inner hierarchy. */
+.product-app .artifact-pane {
+  container: farfold-reader / inline-size;
+  --reading-paper: var(--bg);
+  --reading-wash: color-mix(in srgb, var(--ink) 4%, var(--bg));
+}
+.product-app .artifact-pane .reading-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  flex: none;
+  min-height: 46px;
+  padding: 4px 12px;
+  background: var(--reading-paper);
+  border: 0;
+}
+.product-app .artifact-pane .reading-modes {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.product-app .artifact-pane .reading-modes button,
+.product-app .artifact-pane .reading-bar .btn {
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: none;
+  color: var(--ink-3);
+  min-height: 32px;
+  font: 500 13px/1.4 var(--sans);
+  padding: 3px 2px;
+  cursor: pointer;
+}
+.product-app .artifact-pane .reading-modes button[aria-pressed="true"] {
+  font-weight: 680;
+  color: var(--ink);
+}
+.product-app .artifact-pane .opened-file-list {
+  flex: none;
+  min-width: 0;
+  padding: 6px 14px;
+}
+.product-app .artifact-pane .opened-file-list h3 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.product-app .artifact-pane .opened-file-list ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  max-height: 128px;
+  margin: 0;
+  padding: 2px;
+  overflow: auto;
+  list-style: none;
+}
+.product-app .artifact-pane .opened-file-list li {
+  min-width: 0;
+  max-width: 100%;
+}
+.product-app .artifact-pane .opened-file-list button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 3px 7px;
+  max-width: 100%;
+}
+.product-app .artifact-pane .opened-file-list svg {
+  flex: none;
+}
+.product-app .artifact-pane .opened-file-list button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.product-app .artifact-pane .artifact-open-action {
+  margin-inline-start: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.product-app .artifact-pane .reading-bar .a-actions {
+  margin-inline-start: auto;
+  gap: 2px;
+}
+.product-app .artifact-pane .artifact-open-action:not([hidden]) + .a-actions {
+  margin-inline-start: 0;
+}
+.product-app .artifact-pane .reading-bar :is(button:enabled, .btn):hover {
+  color: var(--accent);
+}
+.product-app .artifact-pane[data-document-open="true"] .reading-bar {
+  background: var(--reading-wash);
+}
+.product-app
+  .artifact-pane
+  :is(.reading-result-bar, .reading-output-bar, .reading-local > .a-head) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 43px;
+  padding: 5px 14px;
+  flex: none;
+  border: 0;
+  background: transparent;
+}
+.product-app .artifact-pane .reading-result-bar .artifact-file-picker,
+.product-app .artifact-pane .reading-output-bar .artifact-file-picker {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  color: var(--ink);
+}
+.product-app .artifact-pane .reading-result-bar .artifact-select {
+  max-width: 34%;
+  min-width: 0;
+}
+.product-app .artifact-pane .reading-result-bar select,
+.product-app .artifact-pane .reading-output-bar select {
+  color: var(--ink-2);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  max-width: 100%;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+.product-app .artifact-pane .artifact-file-picker select {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 620;
+}
+.product-app .artifact-pane .reading-tools-toggle {
+  min-height: 30px;
+  flex: none;
+  background: transparent;
+  border: 0;
+  color: var(--ink-2);
+  font: 500 12px/1.4 var(--sans);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.product-app
+  .artifact-pane
+  .reading-tools-toggle:is(:hover, [aria-expanded="true"]) {
+  background: var(--row-hover);
+  color: var(--accent);
+}
+.product-app .artifact-pane .reading-file-tools {
+  min-height: 0;
+  flex: none;
+  overflow: auto;
+  max-height: 40%;
+  padding: 0 12px;
+}
+.product-app .artifact-pane .reading-file-tools .artifact-view-toolbar {
+  padding: 3px 0;
+  border: 0;
+  min-height: 0;
+}
+.product-app .artifact-pane .reading-file-tools .artifact-view-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  justify-content: flex-start;
+  width: 100%;
+}
+.product-app .artifact-pane .reading-file-tools .artifact-icon-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  min-height: 28px;
+  border: 0;
+  box-shadow: none;
+  color: var(--ink-2);
+  background: transparent;
+  font: 500 12px/1.5 var(--sans);
+}
+.product-app
+  .artifact-pane
+  :is(.artifact-inline-delivery, .artifact-opened-controls, .reader-origin) {
+  border: 0;
+  background: transparent;
+  padding: 3px 12px;
+  box-shadow: none;
+}
+.product-app
+  .artifact-pane
+  :is(.artifact-inline-delivery, .artifact-opened-controls)
+  .ac-actions {
+  gap: 4px 8px;
+}
+.product-app .artifact-pane .reading-file-tools .reported-files {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 5px 0;
+  margin: 0;
+  max-height: none;
+}
+.product-app .artifact-pane .reading-file-tools .reported-file-main {
+  gap: 7px;
+}
+.product-app .artifact-pane .a-list .a-card {
+  border: 0;
+  border-radius: 0;
+  padding: 7px 0 12px;
+  background: transparent;
+}
+.product-app .artifact-pane .a-list .a-card-h {
+  padding: 0;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+}
+.product-app .artifact-pane .a-list .a-term {
+  padding: 5px 0;
+  border: 0;
+  background: transparent;
+}
+.product-app .artifact-pane .artifact-file-content {
+  min-width: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.product-app .artifact-pane .reader-origin {
+  margin: 0;
+  line-height: 1.5;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.product-app .artifact-pane .reading-local .artifact-file-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.product-app .artifact-pane .reading-local .artifact-preview-mode {
+  margin: 0 auto 0 0;
+  padding: 0 14px;
+  gap: 5px;
+}
+.product-app .artifact-pane .artifact-preview-mode button {
+  min-height: 29px;
+  font-size: 12px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.product-app .artifact-pane .artifact-preview-mode [aria-pressed="true"] {
+  color: var(--ink);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.product-app .artifact-pane .reading-bar :is(button, summary):focus-visible,
+.product-app .artifact-pane .reading-tools-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 0;
+}
+@media (max-width: 720px) {
+  .product-app .artifact-pane .reading-bar {
+    min-height: 43px;
+    padding: 3px 8px;
+    gap: 3px;
+  }
+}
+@media (forced-colors: active) {
+  .product-app .artifact-pane .reading-modes button[aria-pressed="true"] {
+    text-decoration: underline;
+  }
+}
+
+.product-app
+  .artifact-pane
+  :is(
+    .reading-file-tools,
+    .artifact-open-action,
+    .ac-actions,
+    details,
+    span
+  )[hidden] {
+  display: none !important;
+}
+.product-app .artifact-pane .file-preview-picker-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.product-app .artifact-pane .reading-output-details {
+  margin: 3px 14px;
+  max-height: 37%;
+  overflow: auto;
+}
+.product-app .artifact-pane .reading-output-details > summary {
+  min-height: 28px;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.artifact-pane :is(.reading-file-strip, .reading-file-single) {
+  min-width: 0;
+  flex: 1;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+}
+.artifact-pane .reading-file-single {
+  gap: 6px;
+  color: var(--ink);
+  font: 580 13px/1.4 var(--sans);
+}
+.artifact-pane :is(.reading-file-strip, .reading-file-single) svg {
+  flex: none;
+  color: var(--ink-3);
+}
+.artifact-pane
+  :is(.reading-file-shortlist button, .reading-file-single)
+  > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artifact-pane .reading-file-shortlist {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  align-self: stretch;
+  width: 100%;
+  min-width: 0;
+}
+.artifact-pane .reading-file-shortlist button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+  font: 500 12.5px/1.4 var(--sans);
+  padding: 2px 8px 0;
+  color: var(--ink-3);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+.artifact-pane .reading-file-shortlist button:hover {
+  color: var(--ink);
+  background: var(--folio-wash);
+}
+.artifact-pane .reading-file-shortlist button[aria-current] {
+  border-color: var(--accent);
+  font-weight: 630;
+  color: var(--ink);
+}
+.artifact-pane .reading-file-shortlist button[aria-current] svg {
+  color: var(--accent);
+}
+.artifact-pane .reading-file-shortlist button:focus-visible {
+  outline-offset: -3px;
+}
+.artifact-pane .reading-file-choice {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.artifact-pane .reading-file-strip.use-picker .reading-file-choice {
+  display: inline-flex;
+}
+.artifact-pane .reading-file-choice select {
+  appearance: none;
+  min-width: 0;
+  max-width: 100%;
+  height: 34px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 610 13px/1.4 var(--sans);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.artifact-pane .artifact-preview-mode select {
+  max-width: 95px;
+  min-height: 30px;
+  margin: 0;
+  color: var(--ink-2);
+  background: transparent;
+  border: 0;
+  font: 500 12px/1.4 var(--sans);
+  cursor: pointer;
+}
+@container farfold-reader (max-width:555px) {
+  .artifact-pane .reading-file-shortlist {
+    display: none;
+  }
+  .artifact-pane .reading-file-choice {
+    display: inline-flex;
+  }
+  .product-app
+    .artifact-pane[data-document-open="true"]
+    .reading-local
+    > .a-head {
+    gap: 3px;
+    padding-inline: 5px;
+  }
+}
+@container farfold-reader (max-width:340px) {
+  .artifact-pane .reading-file-choice svg:first-child {
+    display: none;
+  }
+  .artifact-pane .artifact-preview-mode select {
+    max-width: 66px;
+  }
+}
+@media (forced-colors: active) {
+  .artifact-pane .reading-file-shortlist button[aria-current] {
+    border-block-end: 2px solid Highlight;
+  }
+}
+
+.artifact-pane,
+.md-workspace-doc {
+  --ff-syntax-keyword: #654a88;
+  --ff-syntax-literal: #874816;
+  --ff-syntax-string: #246242;
+  --ff-syntax-comment: #56645b;
+  --ff-syntax-name: #295f78;
+}
+:root[data-theme="dark"] :is(.artifact-pane, .md-workspace-doc) {
+  --ff-syntax-keyword: #c7b4ee;
+  --ff-syntax-literal: #e1b38b;
+  --ff-syntax-string: #9ecbac;
+  --ff-syntax-comment: #a2afa7;
+  --ff-syntax-name: #9ecde0;
+}
+@media (forced-colors: none) {
+  ::highlight(farfold-reader-syntax-keyword) {
+    color: var(--ff-syntax-keyword);
+  }
+  ::highlight(farfold-reader-syntax-literal) {
+    color: var(--ff-syntax-literal);
+  }
+  ::highlight(farfold-reader-syntax-string) {
+    color: var(--ff-syntax-string);
+  }
+  ::highlight(farfold-reader-syntax-comment) {
+    color: var(--ff-syntax-comment);
+  }
+  ::highlight(farfold-reader-syntax-name) {
+    color: var(--ff-syntax-name);
+  }
+}
+
+.product-app .artifact-pane .reader-action-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  padding: 2px 12px;
+  font: 12px/1.55 var(--sans);
+  color: var(--ink-2);
+}
+.product-app .artifact-pane .reader-action-result button {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}

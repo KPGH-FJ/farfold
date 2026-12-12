@@ -811,7 +811,6 @@ it.each([true, false])(
           onValidityChange: () => {},
         },
       },
-      setupStep: 0,
       registered,
       needsProgramInstall: false,
       prerequisitesReady: false,

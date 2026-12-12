@@ -55,7 +55,11 @@ vi.mock("react", async (original) => ({
     h.slots[i] = { deps, cleanup: slot?.cleanup };
   },
 }));
-import { FileArtifactView, FileDifference } from "./FileArtifactView";
+import {
+  FileArtifactView,
+  FileDifference,
+  NumberedText,
+} from "./FileArtifactView";
 import {
   FileFeedbackDrafts,
   UnavailableOwnerFileFeedback,
@@ -127,7 +131,7 @@ async function write(
   side: "before" | "after" = "after",
 ) {
   const difference = (await openVersion(value)).find(
-    (node) => node.type === FileDifference,
+    (node) => node.type === FileDifference || node.type === NumberedText,
   )!;
   (difference.props.onLine as (selection: unknown) => void)({
     line: value.scope === "file" ? 2 : 1,
@@ -176,7 +180,9 @@ it("keeps identical reported bytes in different fragments from sharing a line op
 
   const other = await openVersion(second);
   expect(
-    other.find((node) => node.type === FileDifference)?.props.selection,
+    other.find(
+      (node) => node.type === FileDifference || node.type === NumberedText,
+    )?.props.selection,
   ).toBeNull();
   expect(
     other.find((node) => node.type === "textarea")?.props.value ?? "",
@@ -213,7 +219,9 @@ it("keeps the opinions and line selections for distinct reported contents with c
   fileFeedbackDrafts.update(key, a.path, legacy);
   const first = await openVersion(a);
   expect(
-    first.find((node) => node.type === FileDifference)?.props.selection,
+    first.find(
+      (node) => node.type === FileDifference || node.type === NumberedText,
+    )?.props.selection,
   ).toBeNull();
   expect(
     first.find((node) => node.type === FileFeedbackDrafts)?.props
@@ -223,7 +231,9 @@ it("keeps the opinions and line selections for distinct reported contents with c
   const original = structuredClone(fileFeedbackDrafts.entries(key));
   const different = await openVersion(b);
   expect(
-    different.find((node) => node.type === FileDifference)?.props.selection,
+    different.find(
+      (node) => node.type === FileDifference || node.type === NumberedText,
+    )?.props.selection,
   ).toBeNull();
   expect(different.some((node) => node.type === "textarea")).toBe(false);
   await write(b, "B OPINION");
@@ -262,7 +272,9 @@ it("disables feedback when identity verification fails and leaves saved content 
       .disabled,
   ).toBe(true);
   expect(
-    failed.find((node) => node.type === FileDifference)?.props.onLine,
+    failed.find(
+      (node) => node.type === FileDifference || node.type === NumberedText,
+    )?.props.onLine,
   ).toBeUndefined();
   expect(failed.some((node) => node.type === "textarea")).toBe(false);
   expect(
@@ -298,7 +310,9 @@ it("retires old digest results and feedback callbacks across content and visibil
       .disabled,
   ).toBe(true);
   expect(
-    checking.find((node) => node.type === FileDifference)?.props.onLine,
+    checking.find(
+      (node) => node.type === FileDifference || node.type === NumberedText,
+    )?.props.onLine,
   ).toBeUndefined();
   const returned = await openVersion(a);
   const oldSubmit = returned.find((node) => node.type === "form")!.props
@@ -351,7 +365,8 @@ it("retains legacy trailing-row opinions without treating them as current coordi
   const saved = structuredClone(fileFeedbackDrafts.entries(key));
   const tree = await openVersion(value);
   expect(
-    tree.find((n) => n.type === FileDifference)?.props.selection,
+    tree.find((n) => n.type === FileDifference || n.type === NumberedText)
+      ?.props.selection,
   ).toBeNull();
   expect(
     tree.find((n) => n.type === FileFeedbackDrafts)?.props.excludeContentId,
@@ -433,6 +448,12 @@ it("retains manually entered fragment ranges by content version and adds only th
   expect(composerDrafts.read(`session:${key}`).text).toBe(
     "关于 /p/shared.ts（当时查看的内容，修改后片段第 1–3 行）：\nRANGE OPINION",
   );
+  expect(
+    render(value).filter(
+      (node) =>
+        node.props.role === "status" && node.props.children === W.feedbackAdded,
+    ),
+  ).toHaveLength(1);
   expect(Object.values(fileFeedbackDrafts.entries(key))).toEqual([
     expect.objectContaining({
       text: "KEEP OTHER OPINION",
@@ -469,7 +490,7 @@ it("keeps invalid raw locations, blocks out-of-fragment ranges and still permits
     )?.props.value,
   ).toBe("8–12");
   const difference = render(value).find(
-    (node) => node.type === FileDifference,
+    (node) => node.type === FileDifference || node.type === NumberedText,
   )!;
   (difference.props.onLine as (selection: unknown) => void)({
     side: "after",
@@ -742,4 +763,72 @@ it("the shared retained-opinion button uses its explicit destination and rejecti
   expect(composerDrafts.read("new").text).toContain("RETAINED ROUTE");
   expect(composerDrafts.read(`session:${key}`).text).toBe("");
   expect(fileFeedbackDrafts.entries(key)).toEqual({});
+});
+
+it("keeps a written report opinion on its original side until it joins the draft and then accepts the next line", async () => {
+  const value = { ...card("second"), oldText: "old first\nold second" };
+  await write(value, "FIRST NOTE", "before");
+  const difference = render(value).find(
+    (node) => node.type === FileDifference || node.type === NumberedText,
+  )!;
+  (difference.props.onLine as (value: unknown) => void)({
+    line: 1,
+    side: "after",
+  });
+  let entry = Object.values(fileFeedbackDrafts.entries(key))[0];
+  expect(entry).toMatchObject({
+    text: "FIRST NOTE",
+    selection: { side: "before", line: 2 },
+  });
+  expect(
+    render(value).some((node) => node.props.children === "继续写当前意见"),
+  ).toBe(true);
+  const form = render(value).find((node) => node.type === "form")!;
+  const submitFirst = () =>
+    (form.props.onSubmit as (event: unknown) => void)({ preventDefault() {} });
+  submitFirst();
+  const firstDraftText = composerDrafts.read(`session:${key}`).text;
+  submitFirst();
+  expect(composerDrafts.read(`session:${key}`).text).toBe(firstDraftText);
+  entry = Object.values(fileFeedbackDrafts.entries(key))[0];
+  expect(entry).toMatchObject({
+    text: "",
+    selection: { side: "after", line: 1 },
+  });
+  const field = render(value).find((node) => node.type === "textarea")!;
+  (field.props.onChange as (event: unknown) => void)({
+    target: { value: "SECOND NOTE" },
+  });
+  await submit(value);
+  expect(composerDrafts.read(`session:${key}`).text).toMatch(
+    /FIRST NOTE[\s\S]*SECOND NOTE/,
+  );
+  expect(Object.keys(fileFeedbackDrafts.entries(key))).toHaveLength(0);
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it("extends explicitly selected report lines on the same side and starts a new selection on the other side", async () => {
+  const value = {
+    ...card("second"),
+    oldText: "before 1\nbefore 2\nbefore 3",
+    newText: "after 1\nafter 2\nafter 3",
+  };
+  await openVersion(value);
+  const pick = (line: number, side: "before" | "after", extend = false) => {
+    const node = render(value).find(
+      (node) => node.type === FileDifference || node.type === NumberedText,
+    )!;
+    (node.props.onLine as (selection: unknown, extend: boolean) => void)(
+      { line, side },
+      extend,
+    );
+    return Object.values(fileFeedbackDrafts.entries(key))[0].selection;
+  };
+  expect(pick(3, "after")).toEqual({ line: 3, side: "after" });
+  expect(pick(1, "after", true)).toEqual({
+    line: 1,
+    endLine: 3,
+    side: "after",
+  });
+  expect(pick(2, "before", true)).toEqual({ line: 2, side: "before" });
 });

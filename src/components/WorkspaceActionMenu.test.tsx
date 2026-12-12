@@ -31,7 +31,7 @@ vi.mock("react", async (original) => {
       return [
         slot.value,
         (next: unknown) => {
-          slot.value = next;
+          slot.value = typeof next === "function" ? next(slot.value) : next;
         },
       ];
     },
@@ -58,6 +58,9 @@ class Host {
   parent: Host | null = null;
   children: Host[] = [];
   rect = { top: 60, bottom: 90, left: 76, right: 300, width: 224, height: 100 };
+  get scrollHeight() {
+    return this.rect.height;
+  }
   focus = vi.fn(() => {
     doc.activeElement = this;
   });
@@ -89,7 +92,7 @@ let doc: { activeElement: Host; body: Host };
 let anchor: Host, panel: Host, first: Host, last: Host;
 const close = vi.fn();
 const listeners = new Map<string, Set<(event: unknown) => void>>();
-function render(next = anchor) {
+function commit(next: Host) {
   h.cursor = 0;
   const tree = WorkspaceActionMenu({
     anchor: next as unknown as HTMLElement,
@@ -101,6 +104,10 @@ function render(next = anchor) {
   for (const effect of h.layouts.splice(0)) effect();
   for (const effect of h.effects.splice(0)) effect();
   return tree;
+}
+function render(next = anchor) {
+  commit(next);
+  return commit(next);
 }
 function key(key: string, options = {}) {
   const event = {
@@ -198,11 +205,11 @@ it("places a nested menu inside its dialog and returns focus to its trigger", ()
 
   render();
   expect(h.portalHost).toBe(dialog);
-  expect(render().props.style).toEqual({
+  expect(render().props.style).toMatchObject({
     top: 282,
     left: 232,
     maxWidth: 336,
-    maxHeight: 356,
+    maxHeight: 270,
   });
   expect(doc.activeElement).toBe(first);
   last.focus();
@@ -285,11 +292,11 @@ it("repositions a growing command list without moving the user's current focus",
   );
   anchor.rect = { ...anchor.rect, top: 430, bottom: 460 };
   render();
-  expect(render().props.style).toEqual({ top: 468, left: 76 });
+  expect(render().props.style).toMatchObject({ top: 468, left: 76 });
   last.focus();
   panel.rect.height = 300;
   resize();
-  expect(render().props.style).toEqual({ top: 122, left: 76 });
+  expect(render().props.style).toMatchObject({ top: 122, left: 76 });
   expect(doc.activeElement).toBe(last);
   unmount();
   expect(disconnect).toHaveBeenCalled();

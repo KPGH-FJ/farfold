@@ -67,3 +67,49 @@ it("recovers an opinion-only prepared conversation from its saved owner", async 
   expect(options.onRestore).not.toHaveBeenCalled();
   expect(h.invoke).toHaveBeenCalledTimes(1);
 });
+
+it("offers one collapsed history entry for many drafts and separate opinions", async () => {
+  const { PreservedDrafts } = await import("./PreservedDrafts");
+  const { composerDrafts, fileFeedbackDrafts } =
+    await import("../runtime/drafts");
+  const choice = { agentId: null, cwd: "/example", service: null, config: {} };
+  const saved = vi
+    .spyOn(composerDrafts, "preserved")
+    .mockReturnValue(
+      Array.from({ length: 54 }, (_, i) => [
+        `saved-new:${i}`,
+        { text: `历史草稿 ${i}`, attachments: [], savedChoice: choice },
+      ]),
+    );
+  const opinions = vi
+    .spyOn(fileFeedbackDrafts, "withoutAvailableOwner")
+    .mockReturnValue([
+      [
+        "original",
+        "opinion",
+        { path: "/example/a.txt", text: "第一份", selection: null },
+      ],
+      [
+        "former",
+        "opinion",
+        { path: "/example/b.txt", text: "第二份", selection: null },
+      ],
+    ]);
+  try {
+    const restore = vi.fn();
+    const html = renderToStaticMarkup(
+      <PreservedDrafts
+        availableFeedbackOwners={new Set()}
+        onRestore={restore}
+      />,
+    );
+    expect(html.match(/<summary>/g)).toHaveLength(1);
+    expect(html).toContain("保留的草稿 · 54");
+    expect(html).not.toContain("历史草稿 53");
+    expect(html).not.toContain("复制意见");
+    expect(restore).not.toHaveBeenCalled();
+  } finally {
+    opinions.mockRestore();
+    saved.mockRestore();
+  }
+});

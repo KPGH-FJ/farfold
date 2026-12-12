@@ -169,7 +169,12 @@ export function ConversationArchiveDialog({
               disabled={busy}
               style={{ border: 0, padding: 0, minWidth: 0 }}
             >
-              <legend>{S.selection}</legend>
+              <legend className="conversation-archive-selection">
+                {S.selection}
+                <small>
+                  {S.counts(selected.length, rows.length - selected.length)}
+                </small>
+              </legend>
               {!rows.length && <p>{S.noAttachments}</p>}
               {rows.map((row) => {
                 const c = row.candidate;
@@ -207,22 +212,26 @@ export function ConversationArchiveDialog({
                               ? S.receivedBytes
                               : S.reference}
                     </small>
-                    <p role={row.state === "error" ? "alert" : "status"}>
-                      {row.state === "checking"
-                        ? S.checking
-                        : row.state === "error"
-                          ? row.code === "busy"
-                            ? S.inspectionBusy
-                            : S.errors[row.code ?? "invalidData"]
-                          : row.state === "selected"
-                            ? `${S.selected} · ${sourceBytes(row.source!)} 字节`
-                            : S.omission[
-                                row.omission ??
-                                  (c.source.kind === "unavailable"
-                                    ? c.source.reason
-                                    : "notSelected")
-                              ]}
-                    </p>
+                    {(row.state !== "unchecked" ||
+                      c.source.kind === "unavailable" ||
+                      (row.omission && row.omission !== "notSelected")) && (
+                      <p role={row.state === "error" ? "alert" : "status"}>
+                        {row.state === "checking"
+                          ? S.checking
+                          : row.state === "error"
+                            ? row.code === "busy"
+                              ? S.inspectionBusy
+                              : S.errors[row.code ?? "invalidData"]
+                            : row.state === "selected"
+                              ? `${S.selected} · ${sourceBytes(row.source!)} 字节`
+                              : S.omission[
+                                  row.omission ??
+                                    (c.source.kind === "unavailable"
+                                      ? c.source.reason
+                                      : "notSelected")
+                                ]}
+                      </p>
+                    )}
                     <div className="ac-actions" style={{ flexWrap: "wrap" }}>
                       {row.state === "error" && (
                         <>
@@ -258,7 +267,6 @@ export function ConversationArchiveDialog({
                 );
               })}
             </fieldset>
-            <p>{S.counts(selected.length, rows.length - selected.length)}</p>
             {busy && <p role="status">{S.pending}</p>}
             {cancelled && <p role="status">{S.pickerCancelled}</p>}
             {error && <p role="alert">{S.errors[error]}</p>}

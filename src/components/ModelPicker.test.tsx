@@ -65,7 +65,6 @@ vi.mock("react-dom", async (original) => ({
 }));
 
 import { ModelPicker } from "./ModelPicker";
-import { WorkspacePopover } from "./WorkspacePopover";
 
 type Element = ReactElement<Record<string, unknown>>;
 const elements = (node: ReactNode): Element[] => {
@@ -409,24 +408,10 @@ it("keeps same-name different model values distinguishable and never selects an 
   expect(view.props.onPick).toHaveBeenCalledExactlyOnceWith("auto-b");
 });
 
-it("consumes one Escape before the real outer popover handler and restores the picker trigger", () => {
-  const outer = mount(WorkspacePopover, {
-    title: "Settings",
-    label: "Settings",
-    children: null,
-  });
-  call(
-    outer.render().find((node) => node.type === "button")!,
-    "onClick",
-  );
-  outer.render();
-  const view = picker();
-  const event = keyboard("Escape");
+it("returns focus to the disclosure when a standalone form picker closes on Escape", () => {
+  const view = picker(),
+    event = keyboard("Escape");
   call(search(view.render()), "onKeyDown", event);
-  for (const run of listeners.get("keydown") ?? []) run(event);
-  expect(outer.render().some((node) => node.props.role === "dialog")).toBe(
-    true,
-  );
   expect(event.defaultPrevented).toBe(true);
   expect(event.propagationStopped).toBe(true);
   expect(view.render().some((node) => node.props.role === "listbox")).toBe(
@@ -434,14 +419,45 @@ it("consumes one Escape before the real outer popover handler and restores the p
   );
   expect(active).toBe(view.host("mp-btn"));
   expect(view.props.onPick).not.toHaveBeenCalled();
-  for (const run of listeners.get("keydown") ?? []) run(keyboard("Escape"));
-  expect(outer.render().some((node) => node.props.role === "dialog")).toBe(
-    false,
-  );
-  outer.unmount();
   view.unmount();
 });
-
+it("opens a compact embedded list without another trigger or popup", () => {
+  const props: ComponentProps<typeof ModelPicker> = {
+    inline: true,
+    option: {
+      name: "Model",
+      id: "model",
+      type: "select",
+      currentValue: "a",
+      options: [
+        { value: "a", name: "First" },
+        { value: "b", name: "Second" },
+      ],
+    },
+    onPick: vi.fn(),
+    selectedValue: "b",
+  };
+  const view = mount(ModelPicker, props),
+    tree = view.render();
+  expect(button(tree)).toBeUndefined();
+  expect(search(tree)).toBeUndefined();
+  expect(
+    options(tree).map((n) => [
+      n.props["data-current"],
+      n.props["aria-selected"],
+    ]),
+  ).toEqual([
+    [true, false],
+    [false, true],
+  ]);
+  const composition = keyboard("ArrowDown", false, 229);
+  call(options(tree)[0], "onKeyDown", composition);
+  expect(composition.defaultPrevented).toBe(false);
+  expect(view.host("option").focus).not.toHaveBeenCalled();
+  call(options(tree)[0], "onClick");
+  expect(props.onPick).toHaveBeenCalledExactlyOnceWith("a");
+  view.unmount();
+});
 it("blocks both pointer and keyboard selection when the open picker becomes busy", () => {
   const view = picker();
   view.props.disabled = true;
@@ -473,28 +489,17 @@ it.each([
   },
 );
 
-it("keeps portalled child focus and scrolling inside its owner, then unregisters on close", () => {
-  const unregister = vi.fn();
-  const register = vi.fn(() => unregister);
-  h.scope = { host: document.body, register };
+it("keeps the open form list in the source panel and preserves selection on internal focus and scroll", () => {
   const view = picker();
-  expect(register).toHaveBeenCalledWith(
-    view.host("mp-panel workspace-control-picker"),
-  );
-  expect(view.host("mp").contains(view.host("mp-search"))).toBe(false);
+  expect(view.host("mp").contains(view.host("mp-search"))).toBe(true);
   for (const name of ["focusin", "mousedown", "scroll"])
-    for (const listener of listeners.get(name) ?? [])
-      listener({ target: view.host("mp-search") });
-  expect(options(view.render())).toHaveLength(3);
-  call(options(view.render())[1], "onClick");
-  expect(view.props.onPick).toHaveBeenCalledExactlyOnceWith("second");
-  expect(active).toBe(view.host("mp-btn"));
-  expect(options(view.render())).toHaveLength(0);
-  expect(unregister).toHaveBeenCalledOnce();
+    for (const callback of listeners.get(name) ?? [])
+      callback({ target: view.host("mp-search") });
+  expect(search(view.render())).toBeDefined();
+  expect(view.props.onPick).not.toHaveBeenCalled();
   view.unmount();
 });
-
-it("dismisses a portalled child on genuine outside focus without selecting", () => {
+it("dismisses a form list on genuine outside focus without selecting", () => {
   h.scope = { host: document.body, register: () => () => {} };
   const view = picker();
   for (const listener of listeners.get("focusin") ?? [])

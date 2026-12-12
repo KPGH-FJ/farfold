@@ -55,6 +55,12 @@ export const LIBRARY = {
   title: "对话名称",
   archive: "归档",
   restore: "恢复",
+  archiveReceipt: (count: number, archived: boolean) =>
+    `${archived ? "已归档" : "已恢复"} ${count} 段对话`,
+  viewArchive: "查看已归档",
+  openRestored: "打开已恢复的对话",
+  viewRestored: "返回所有对话",
+  filteredCount: "符合当前筛选的对话数",
   favorite: "收藏",
   unfavorite: "取消收藏",
   assign: "移到分组",
@@ -141,7 +147,7 @@ export const LIBRARY = {
   deleteNotRequestedCount: (n: number) => `其中 ${n} 段未向 Agent 请求删除。`,
   deleteAgentUnknownCount: (n: number) =>
     `其中 ${n} 段的 Agent 端删除结果尚未确认。`,
-  clearArchived: "清空已归档",
+  clearArchived: "删除当前筛选的归档…",
   clearArchivedTitle: "清空已归档",
   clearArchivedHint: (n: number) =>
     `将删除全部 ${n} 段已归档对话；其他对话不受影响。工作位置与磁盘文件不受影响，该操作不可撤销。`,

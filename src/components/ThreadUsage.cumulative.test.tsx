@@ -43,15 +43,17 @@ it("shows official cumulative input and output, including zero, without inventin
   };
   expect(receiveSessionUsage(state, report(0, 1234))).toBe(true);
   const shown = html();
-  expect(shown).toContain("<dt>累计输入</dt><dd>0 tokens</dd>");
-  expect(shown).toContain("<dt>累计输出</dt><dd>1,234 tokens</dd>");
-  expect(shown).toContain("<dt>累计用量</dt><dd>尚未提供</dd>");
-  expect(shown).toContain("<dt>累计费用</dt><dd>尚未提供</dd>");
+  expect(shown).toContain("<dt>输入</dt><dd>0</dd>");
+  expect(shown).toContain("<dt>输出</dt><dd>1,234</dd>");
+  expect(shown).not.toContain("<dt>总量</dt>");
+  expect(shown).toMatch(/未提供：[^<]*总量/);
+  expect(shown).not.toContain("<dt>费用</dt>");
+  expect(shown).toMatch(/未提供：[^<]*费用/);
   for (const text of [
-    "999 tokens",
-    "888 tokens",
-    "77 tokens",
-    "66 tokens",
+    "<dd>999</dd>",
+    "<dd>888</dd>",
+    "<dd>77</dd>",
+    "<dd>66</dd>",
     "USD",
     "0.0001",
   ])
@@ -69,30 +71,30 @@ it("replaces reports without adding, and keeps cumulative fields across the sepa
     used: 35,
     size: 1000000,
   });
-  expect(html()).toContain("<dt>累计输入</dt><dd>2,345 tokens</dd>");
-  expect(html()).toContain("<dt>累计输出</dt><dd>678 tokens</dd>");
-  expect(html()).not.toContain("4,690 tokens");
+  expect(html()).toContain("<dt>输入</dt><dd>2,345</dd>");
+  expect(html()).toContain("<dt>输出</dt><dd>678</dd>");
+  expect(html()).not.toContain("<dd>4,690</dd>");
   receiveSessionUsage(state, report(100, 0));
-  expect(html()).toContain("<dt>累计输入</dt><dd>100 tokens</dd>");
-  expect(html()).toContain("<dt>累计输出</dt><dd>0 tokens</dd>");
-  expect(html()).not.toContain("2,345 tokens");
+  expect(html()).toContain("<dt>输入</dt><dd>100</dd>");
+  expect(html()).toContain("<dt>输出</dt><dd>0</dd>");
+  expect(html()).not.toContain("<dd>2,345</dd>");
 });
 
 it("lets a later complete official report supersede the hint without mixing the two reports", () => {
   const { state, report, html } = fixture();
   receiveSessionUsage(state, report(2345, 678));
   applyTurnEnd(state, { stopReason: "end_turn" });
-  expect(html()).toContain("<dt>累计输入</dt><dd>2,345 tokens</dd>");
+  expect(html()).toContain("<dt>输入</dt><dd>2,345</dd>");
   applyTurnEnd(state, {
     stopReason: "end_turn",
     usage: { totalTokens: 9000, inputTokens: 7000, outputTokens: 2000 },
   });
-  expect(html()).toContain("<dt>累计用量</dt><dd>9,000 tokens</dd>");
-  expect(html()).toContain("<dt>累计输入</dt><dd>7,000 tokens</dd>");
-  expect(html()).toContain("<dt>累计输出</dt><dd>2,000 tokens</dd>");
-  expect(html()).not.toContain("2,345 tokens");
+  expect(html()).toContain("<dt>总量</dt><dd>9,000</dd>");
+  expect(html()).toContain("<dt>输入</dt><dd>7,000</dd>");
+  expect(html()).toContain("<dt>输出</dt><dd>2,000</dd>");
+  expect(html()).not.toContain("<dd>2,345</dd>");
   applyTurnEnd(state, { stopReason: "end_turn" });
-  expect(html()).toContain("<dt>累计输入</dt><dd>尚未提供</dd>");
+  expect(html()).not.toContain("<dt>输入</dt>");
 });
 
 it("does not revive an older hint when two later completions arrive before the panel is read", () => {
@@ -103,18 +105,18 @@ it("does not revive an older hint when two later completions arrive before the p
     usage: { totalTokens: 9000, inputTokens: 7000, outputTokens: 2000 },
   });
   applyTurnEnd(state, { stopReason: "end_turn" });
-  expect(html()).toContain("<dt>累计输入</dt><dd>尚未提供</dd>");
-  expect(html()).not.toContain("2,345 tokens");
+  expect(html()).not.toContain("<dt>输入</dt>");
+  expect(html()).not.toContain("<dd>2,345</dd>");
 });
 
 it("does not show unavailable counters as zero or accept another connection's report", () => {
   const { state, report, html } = fixture();
-  expect(html()).toContain("<dt>累计输入</dt><dd>尚未提供</dd>");
-  expect(html()).toContain("<dt>累计输出</dt><dd>尚未提供</dd>");
+  expect(html()).not.toContain("<dt>输入</dt>");
+  expect(html()).toContain("Agent 尚未提供有效的用量信息。");
   expect(html()).not.toContain("0 tokens");
   state.connectionId = "other";
   expect(receiveSessionUsage(state, report(5432, 100))).toBe(false);
-  expect(html()).not.toContain("5,432 tokens");
+  expect(html()).not.toContain("<dd>5,432</dd>");
 });
 
 it.each([
@@ -137,6 +139,6 @@ it.each([
     state.historyUnavailable = { reason: "empty", sourceKnown: true };
   if (change === "ended") state.processEndedConnectionId = state.connectionId;
   if (change === "delivery owner") current = false;
-  expect(html()).not.toContain("5,432 tokens");
-  expect(html()).toContain("<dt>累计输入</dt><dd>尚未提供</dd>");
+  expect(html()).not.toContain("<dd>5,432</dd>");
+  expect(html()).not.toContain("<dt>输入</dt>");
 });

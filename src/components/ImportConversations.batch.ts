@@ -1,6 +1,37 @@
 import type { DiscoveredConversation } from "../runtime/history_import";
 import type { IndexRow } from "../runtime/sessions";
 
+export type ListedConversation = DiscoveredConversation & {
+  locationConflict?: true;
+};
+export interface AddedConversation {
+  saved: IndexRow;
+  index: readonly IndexRow[];
+}
+
+export function resolveAddedConversation(
+  row: ListedConversation,
+  agentId: string,
+  index: readonly IndexRow[],
+  byId: ReadonlyMap<string, IndexRow>,
+  added: Readonly<Record<string, AddedConversation>>,
+) {
+  if (row.locationConflict) return null;
+  const committed = added[row.nativeSessionId];
+  const id = row.alreadyAddedId ?? committed?.saved.id;
+  if (!id) return null;
+  // The save receipt bridges only the snapshot before its first refresh.
+  const saved =
+    byId.get(id) ??
+    (committed?.saved.id === id && committed.index === index
+      ? committed.saved
+      : null);
+  return saved?.agentId === agentId &&
+    saved.nativeSessionId === row.nativeSessionId
+    ? saved
+    : null;
+}
+
 export async function importConversationBatch(
   rows: DiscoveredConversation[],
   actions: {

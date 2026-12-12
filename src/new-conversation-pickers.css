@@ -205,10 +205,28 @@
   cursor: default;
 }
 .new-choice-trigger > .workspace-model-label {
+  display: grid;
   max-width: 190px;
+  min-width: 0;
+  line-height: 1.25;
+  text-align: start;
+}
+.workspace-model-label > :is(span, small) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.workspace-model-source {
+  color: var(--ink-2);
+  font-size: 11px;
+}
+.product-app
+  .composer
+  .new-choice-trigger.workspace-model-control:has(.workspace-model-source) {
+  padding-block: 2px;
+}
+.workspace-model-control > svg {
+  flex-shrink: 0;
 }
 .new-choice-trigger:focus-visible {
   outline: 2px solid var(--accent);

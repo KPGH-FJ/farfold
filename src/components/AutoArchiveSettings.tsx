@@ -125,7 +125,6 @@ export function AutoArchiveSettings({
       <div className="general-setting-row">
         <div>
           <strong>{STRINGS.general.autoArchive}</strong>
-          <p>{ARCHIVE_STRINGS.description}</p>
         </div>
         <select
           aria-label={STRINGS.general.autoArchive}
@@ -195,6 +194,7 @@ export function AutoArchiveSettings({
       )}
       <details className="general-archive-rules">
         <summary>{ARCHIVE_STRINGS.rules}</summary>
+        <p>{ARCHIVE_STRINGS.description}</p>
         <ul>
           <li>{ARCHIVE_STRINGS.known}</li>
           <li>{ARCHIVE_STRINGS.protected}</li>

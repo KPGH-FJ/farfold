@@ -1,3 +1,4 @@
+import { useWorktreeReviewFocus } from "./useWorktreeReviewFocus";
 import { useEffect, useRef, useState } from "react";
 import { worktrees } from "../runtime/worktrees";
 import type {
@@ -21,11 +22,14 @@ export function WorktreeRecycleReview({
   selection,
   current,
   onClose,
+  focusOrigin,
 }: {
   selection: WorktreeRecycleSelection;
   current: () => boolean;
   onClose: () => void;
+  focusOrigin?: HTMLElement | null;
 }) {
+  const reviewPanel = useWorktreeReviewFocus(focusOrigin);
   const [inspection, setInspection] =
     useState<WorktreeRecycleInspection | null>(null);
   const [reading, setReading] = useState(false);
@@ -105,8 +109,25 @@ export function WorktreeRecycleReview({
     }
   };
   return (
-    <section className="worktree-operation" aria-label={S.recycleReview}>
-      <h3>{selection.action === "archive" ? S.archive : S.restore}</h3>
+    <section
+      ref={reviewPanel}
+      className="worktree-operation worktree-recycle-review"
+      aria-label={S.recycleReview}
+      onKeyDown={(event) => {
+        if (
+          event.key === "Escape" &&
+          !event.nativeEvent.isComposing &&
+          !event.defaultPrevented
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      <h3 tabIndex={-1}>
+        {selection.action === "archive" ? S.archive : S.restore}
+      </h3>
       <p>{selection.action === "archive" ? S.recycleNote : S.restoreNote}</p>
       {reading && <p role="status">{S.loading}</p>}
       {error && <p role="alert">{error}</p>}
@@ -176,7 +197,7 @@ export function WorktreeRecycleReview({
           }
           onClick={() => void confirm()}
         >
-          {selection.action === "archive" ? S.archive : S.restore}
+          {selection.action === "archive" ? S.confirmArchive : S.confirmRestore}
         </button>
         <button
           type="button"

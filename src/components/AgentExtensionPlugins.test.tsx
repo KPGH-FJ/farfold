@@ -247,6 +247,30 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it.each([true, false])(
+  "shows the scoped empty state for a %s complete report containing only another source",
+  async (complete) => {
+    h.port.inventory.mockImplementation(async () => {
+      const operation = pluginOperation(request(), true);
+      operation.catalog!.complete = complete;
+      operation.catalog!.items = [
+        { ...item, marketplaceName: "another-source", name: "other package" },
+      ];
+      return operation;
+    });
+    await query();
+    expect(text()).toContain(complete ? S.empty : S.partialEmpty);
+    expect(text()).not.toContain("other package");
+    expect(
+      render().some(
+        (node) =>
+          node.type === "select" && node.props["aria-label"] === S.package,
+      ),
+    ).toBe(false);
+    expect(h.port.inspect).not.toHaveBeenCalled();
+    expect(h.port.confirm).not.toHaveBeenCalled();
+  },
+);
 it("does not auto-read or write, and makes source and package selection explicit", async () => {
   render();
   expect(h.port.inventory).not.toHaveBeenCalled();

@@ -1,0 +1,18 @@
+.banner.thread-directory-recovery {
+  align-items: start;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.thread-directory-path {
+  color: var(--ink-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.thread-directory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}

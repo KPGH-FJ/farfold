@@ -154,7 +154,7 @@ it.each(["path", "thread", "cwd"])(
     expect(current.current).toBeNull();
   },
 );
-it("only one file position is retained; visiting another file discards the first", () => {
+it("returns to each explicitly opened file's own reading position", () => {
   const a = ref(select("a.docx", 1));
   a.current = {
     kind: "text",
@@ -164,9 +164,9 @@ it("only one file position is retained; visiting another file discards the first
   };
   const b = ref(select("b.xlsx", 2));
   const again = ref(select("a.docx", 3));
-  expect(again).not.toBe(a);
+  expect(again).toBe(a);
   expect(again).not.toBe(b);
-  expect(again.current).toBeNull();
+  expect(again.current).toMatchObject({ kind: "text", blockIndex: 5 });
 });
 it("hide/show, browser mode and back-to-list keep the current single-file ref", () => {
   const first = select("report.docx", 1),
@@ -183,7 +183,7 @@ it("hide/show, browser mode and back-to-list keep the current single-file ref", 
   expect(opened()).toBeUndefined();
   expect(ref(select("report.docx", 2))).toBe(position);
 });
-it("a thread round-trip without a current file cannot revive the earlier thread position", () => {
+it("discards opened selections and their positions on a thread round-trip", () => {
   const first = ref(select("report.docx", 1)),
     original = props.thread;
   props = {
@@ -193,8 +193,10 @@ it("a thread round-trip without a current file cannot revive the earlier thread 
   };
   render();
   props = { ...props, thread: original, fileRequest: null };
-  expect(ref(opened())).not.toBe(first);
-  expect(ref(opened()).current).toBeNull();
+  expect(opened()).toBeUndefined();
+  const next = ref(select("report.docx", 2));
+  expect(next).not.toBe(first);
+  expect(next.current).toBeNull();
 });
 it("distinct requested path strings do not borrow a position before the new read verifies them", () => {
   const relative = ref(select("report.docx", 1));

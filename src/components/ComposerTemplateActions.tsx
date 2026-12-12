@@ -31,7 +31,9 @@ export function ComposerTemplateActions({
 }) {
   return (
     <>
-      <span className="composer-shortcuts-title">{C.shortcutsHint}</span>
+      {builtins.length > 0 && (
+        <span className="composer-shortcuts-title">{C.templatesGroup}</span>
+      )}
       {builtins.map((item) => (
         <button
           key={item.label}

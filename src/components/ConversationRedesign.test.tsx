@@ -8,6 +8,8 @@ import {
 const h = vi.hoisted(() => ({ cursor: 0, slots: [] as { value: unknown }[] }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useEffect: () => {},
+  useLayoutEffect: () => {},
   useState: (initial: unknown) => {
     const slot = (h.slots[h.cursor++] ??= { value: initial });
     return [
@@ -30,7 +32,8 @@ import { ComposerAttachments } from "./ComposerAttachments";
 import { SessionOptionsList } from "./SessionOptionsMenu";
 import { ModelPicker } from "./ModelPicker";
 import { ReasoningControl } from "./ReasoningControl";
-import { ConfigurationChangeReview } from "./ConfigurationChangeReview";
+import { WorkspacePopover } from "./WorkspacePopover";
+import { ConfigurationOptionEditor } from "./ConfigurationChangeReview";
 import { MessageResendDialog } from "./MessageResendDialog";
 import { Composer } from "./Composer";
 import { freshThreadState, threads } from "../runtime/sessions";
@@ -45,7 +48,21 @@ type Element = ReactElement<Record<string, unknown>>;
 function nodes(node: ReactNode): Element[] {
   return Children.toArray(node).flatMap((child) =>
     isValidElement<Record<string, unknown>>(child)
-      ? [child, ...nodes(child.props.children as ReactNode)]
+      ? [
+          child,
+          ...(child.type === ConfigurationOptionEditor
+            ? nodes(
+                ConfigurationOptionEditor(
+                  child.props as Parameters<
+                    typeof ConfigurationOptionEditor
+                  >[0],
+                ),
+              )
+            : child.type === WorkspacePopover &&
+                typeof child.props.children === "function"
+              ? nodes(child.props.children(vi.fn()))
+              : nodes(child.props.children as ReactNode)),
+        ]
       : [],
   );
 }
@@ -113,6 +130,7 @@ it("compares an extra option before calling the real config setter and keeps the
     )[0] as Element;
     return (row.type as (props: unknown) => ReactNode)(row.props);
   };
+  vi.spyOn(threads, "thread").mockReturnValue(thread);
   const set = vi
     .spyOn(threads, "setConfig")
     .mockRejectedValue(new Error("failed"));
@@ -124,11 +142,11 @@ it("compares an extra option before calling the real config setter and keeps the
   )("new");
   expect(set).not.toHaveBeenCalled();
   view = render(read);
-  expect(view.some((node) => node.props.children === R.currentValue)).toBe(
-    true,
-  );
+  expect(
+    view.find((node) => node.type === ModelPicker)?.props.selectedValue,
+  ).toBe("new");
   (
-    view.find((node) => node.props.children === R.optionApply)!.props
+    view.find((node) => node.props.children === "应用 New")!.props
       .onClick as () => void
   )();
   await vi.waitFor(() =>
@@ -139,7 +157,7 @@ it("compares an extra option before calling the real config setter and keeps the
     expect(render(read).some((node) => node.props.role === "alert")).toBe(true),
   );
 });
-it("preserves the main draft and a separate resend editor when closing, with no implicit dispatch", () => {
+it("preserves both drafts and declines a send that finishes preflight after closing", async () => {
   const thread = freshThreadState("resend-dialog", "example", "/p", "s");
   composerDrafts.update(`session:${thread.key}`, () => ({
     text: "Main draft",
@@ -151,6 +169,7 @@ it("preserves the main draft and a separate resend editor when closing, with no 
   }));
   const main = composerDrafts.read(`session:${thread.key}`);
   const close = vi.fn();
+  vi.spyOn(threads, "thread").mockReturnValue(thread);
   const send = vi.spyOn(threads, "send");
   const view = render(() =>
     MessageResendDialog({
@@ -162,15 +181,22 @@ it("preserves the main draft and a separate resend editor when closing, with no 
       onGoSettings: vi.fn(),
     }),
   );
-  expect(view.find((node) => node.type === Composer)?.props.draftKey).toBe(
-    `resend:${thread.key}`,
-  );
+  const editor = view.find((node) => node.type === Composer)!;
+  const submitted = composerDrafts.read(`resend:${thread.key}`);
+  expect(editor.props.draftKey).toBe(`resend:${thread.key}`);
   (
     view.find((node) => node.props.children === R.resendKeep)!.props
       .onClick as () => void
   )();
   expect(composerDrafts.read(`session:${thread.key}`)).toBe(main);
   expect(composerDrafts.read(`resend:${thread.key}`).text).toBe("Edited reply");
+  expect(close).toHaveBeenCalledOnce();
+  const onSend = editor.props.onSend as NonNullable<
+    Parameters<typeof Composer>[0]["onSend"]
+  >;
+  await expect(
+    onSend([{ type: "text", text: "Edited reply" }], submitted),
+  ).resolves.toBe(false);
   expect(send).not.toHaveBeenCalled();
   composerDrafts.update(`resend:${thread.key}`, (draft) => ({
     ...draft,
@@ -258,12 +284,17 @@ it("keeps reasoning at its confirmed value until the explicit comparison is acce
   view = render(read);
   expect(change).not.toHaveBeenCalled();
   expect(thread.configOptions[0].currentValue).toBe("low");
-  const review = view.find((node) => node.type === ConfigurationChangeReview)!;
-  expect(review.props.value).toBe("high");
-  (review.props.onCancel as () => void)();
   expect(
-    render(read).some((node) => node.type === ConfigurationChangeReview),
-  ).toBe(false);
+    view.find((node) => node.type === ModelPicker)?.props.selectedValue,
+  ).toBe("high");
+  expect(view.some((node) => node.props.children === "应用 High")).toBe(true);
+  (
+    view.find((node) => node.props.children === R.optionCancel)!.props
+      .onClick as () => void
+  )();
+  expect(render(read).some((node) => node.props.children === "应用 High")).toBe(
+    false,
+  );
   expect(change).not.toHaveBeenCalled();
 });
 
@@ -284,7 +315,13 @@ it.each(["low", "high"])(
         ],
       },
     ];
-    const apply = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(threads, "thread").mockReturnValue(thread);
+    const apply = vi
+      .fn()
+      .mockImplementation(async (id: string, value: unknown) => {
+        thread.configOptions.find((option) => option.id === id)!.currentValue =
+          value;
+      });
     const setter = vi.spyOn(threads, "setConfig").mockResolvedValue(undefined);
     const read = () => ReasoningControl({ thread, onApply: apply });
     let view = render(read);
@@ -294,22 +331,14 @@ it.each(["low", "high"])(
         v: string,
       ) => void
     )(value);
-    if (value !== "low") {
-      view = render(read);
-      const review = view.find(
-        (node) => node.type === ConfigurationChangeReview,
-      )!;
-      h.slots = [];
-      const reviewView = render(() =>
-        ConfigurationChangeReview(
-          review.props as Parameters<typeof ConfigurationChangeReview>[0],
-        ),
-      );
-      (
-        reviewView.find((node) => node.props.children === R.optionChange)!.props
-          .onClick as () => void
-      )();
-    }
+    expect(apply).not.toHaveBeenCalled();
+    view = render(read);
+    (
+      view.find(
+        (node) =>
+          node.props.children === (value === "low" ? "应用 Low" : "应用 High"),
+      )!.props.onClick as () => void
+    )();
     await vi.waitFor(() => expect(apply).toHaveBeenCalledWith("effort", value));
     expect(setter).not.toHaveBeenCalled();
   },
@@ -326,6 +355,7 @@ it("uses the supplied action for an equal explicit protected More Settings optio
       options: [{ value: "low", name: "Low" }],
     },
   ];
+  vi.spyOn(threads, "thread").mockReturnValue(thread);
   const apply = vi.fn().mockResolvedValue(undefined);
   const setter = vi.spyOn(threads, "setConfig").mockResolvedValue(undefined);
   const read = () => {
@@ -341,6 +371,11 @@ it("uses the supplied action for an equal explicit protected More Settings optio
       v: string,
     ) => void
   )("low");
+  expect(apply).not.toHaveBeenCalled();
+  (
+    render(read).find((node) => node.props.children === "应用 Low")!.props
+      .onClick as () => void
+  )();
   await vi.waitFor(() =>
     expect(apply).toHaveBeenCalledWith("extra-thought", "low"),
   );

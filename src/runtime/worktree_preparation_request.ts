@@ -11,16 +11,18 @@ export type PreparationRequest = Readonly<{
   service: boolean;
   port: string;
 }>;
+export function validPreparationPort(port: string): boolean {
+  return (
+    port === "" ||
+    (/^[0-9]{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535)
+  );
+}
 export function validPreparationRequest(request: PreparationRequest): boolean {
   return (
     request.task.trim().length > 0 &&
     request.task.length <= 4000 &&
     validPreparationSubdirectory(request.projectRelativePath) &&
-    (!request.service ||
-      request.port === "" ||
-      (/^[0-9]{1,5}$/.test(request.port) &&
-        Number(request.port) >= 1 &&
-        Number(request.port) <= 65535))
+    (!request.service || validPreparationPort(request.port))
   );
 }
 /** The complete text is reviewed before insertion; never a shell command. */

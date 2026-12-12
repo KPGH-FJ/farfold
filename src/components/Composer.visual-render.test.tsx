@@ -45,6 +45,8 @@ const sourceFiles = [
   "src/styles.css",
   "src/styles-settings.css",
   "src/styles-thread.css",
+  "src/styles-model-picker.css",
+  "src/styles-thread-controls.css",
   "src/product-shell.css",
   "src/conversation-workspace.css",
   "src/new-conversation-pickers.css",

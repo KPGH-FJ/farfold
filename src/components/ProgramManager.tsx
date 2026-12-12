@@ -105,6 +105,7 @@ export function ProgramManager({
   onInstall,
   installDisabled = false,
   showHeading = true,
+  sharedProgressVisible = false,
   onConnect,
   connectDisabled = false,
   prerequisitesReady = true,
@@ -116,6 +117,7 @@ export function ProgramManager({
   onInstall?: () => Promise<unknown>;
   installDisabled?: boolean;
   showHeading?: boolean;
+  sharedProgressVisible?: boolean;
   onConnect?: () => Promise<void>;
   connectDisabled?: boolean;
   prerequisitesReady?: boolean;
@@ -440,9 +442,9 @@ export function ProgramManager({
           {error ?? inventory.error ?? agents.errors[card.id] ?? listError}
         </div>
       )}
-      {(busy === "connect" ||
-        checking ||
-        agents.busy[card.id] === "install") && (
+      {(checking ||
+        (!sharedProgressVisible &&
+          (busy === "connect" || agents.busy[card.id] === "install"))) && (
         <p role="status">
           {busy === "connect"
             ? STRINGS.agents.connecting
@@ -453,7 +455,8 @@ export function ProgramManager({
                   STRINGS.install.stages[progress?.stage ?? "prepare"] ??
                     STRINGS.common.loading,
                 )}
-          {busy !== "connect" &&
+          {!sharedProgressVisible &&
+            busy !== "connect" &&
             busy !== "sdk" &&
             agents.busy[card.id] === "install" &&
             canCancelProgramInstall(progress) && (

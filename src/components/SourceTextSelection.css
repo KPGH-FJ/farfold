@@ -1,7 +1,7 @@
 .source-text-selection {
   min-width: 0;
 }
-.source-text-selection > pre {
+.reader-numbered-source > pre {
   -webkit-user-select: text;
   user-select: text;
   white-space: pre-wrap;
@@ -50,4 +50,45 @@
 .source-text-selection-controls :focus-visible {
   outline: 2px solid var(--ink-2);
   outline-offset: 3px;
+}
+
+.reader-numbered-source {
+  position: relative;
+  min-width: 0;
+}
+.reader-numbered-source > pre {
+  margin: 0;
+  max-height: none;
+  overflow: visible;
+  padding-inline: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reader-source-gutter {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: var(--gutter-width, 30px);
+  overflow: visible;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  color: var(--ink-3);
+  font: 11px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.reader-source-gutter span {
+  position: absolute;
+  inset-inline-end: 1px;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.source-text-selection-controls {
+  background: var(--bg);
+  gap: 4px 10px;
+  padding: 3px 0;
+}
+.source-text-selection-controls details {
+  flex-basis: auto;
 }

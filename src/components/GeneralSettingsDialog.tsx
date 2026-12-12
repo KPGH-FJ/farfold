@@ -148,18 +148,23 @@ function PrivacyDataControls({
             }}
           >
             <div className="settings-clear-scope">
-              <strong>{P.clearDataDeleteTitle}</strong>
-              <ul>
-                {P.clearDataDeletes.map((item) => (
-                  <li key={item}>{item}</li>
+              <div className="settings-clear-columns">
+                {(
+                  [
+                    [P.clearDataDeleteTitle, P.clearDataDeletes],
+                    [P.clearDataKeepTitle, P.clearDataKeeps],
+                  ] as const
+                ).map(([title, items]) => (
+                  <section key={title}>
+                    <h4>{title}</h4>
+                    <ul>
+                      {items.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </section>
                 ))}
-              </ul>
-              <strong>{P.clearDataKeepTitle}</strong>
-              <ul>
-                {P.clearDataKeeps.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
+              </div>
               <label className="settings-clear-acknowledgement">
                 <input
                   type="checkbox"
@@ -244,7 +249,6 @@ export function GeneralSettingsDialog({
               </section>
             );
           })}
-          <p className="general-caption">{P.dataScope}</p>
           <PrivacyDataControls phase={phase} setPhase={setPhase} />
         </div>
       )}

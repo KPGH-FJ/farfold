@@ -70,6 +70,8 @@ export function ConversationFind({
   });
   const ranges = matches.query === query ? matches.ranges : NO_RANGES;
   const input = useRef<HTMLInputElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   const selected = useRef<Range | undefined>(undefined);
   selected.current = ranges[position];
   const [navigation, setNavigation] = useState(0);
@@ -198,6 +200,36 @@ export function ConversationFind({
     current?.endOffset,
     navigation,
   ]);
+  useEffect(() => {
+    const doc = input.current?.ownerDocument;
+    if (!doc) return;
+    const closeFromTranscript = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        doc.querySelector("[aria-modal=true], dialog[open]")
+      )
+        return;
+      const target = event.target;
+      if (
+        target !== doc.body &&
+        target !== doc.documentElement &&
+        !(
+          target instanceof HTMLElement &&
+          host.current?.querySelector(".transcript")?.contains(target) &&
+          !target.closest("input, textarea, [contenteditable=true]")
+        )
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      close.current();
+    };
+    doc.addEventListener("keydown", closeFromTranscript, true);
+    return () => doc.removeEventListener("keydown", closeFromTranscript, true);
+  }, [host]);
   const move = (direction: number) => {
     if (!ranges.length) return;
     setPosition((value) => (value + ranges.length + direction) % ranges.length);

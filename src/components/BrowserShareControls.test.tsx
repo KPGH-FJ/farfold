@@ -54,6 +54,25 @@ it("does not expose a scope confirmation or grant while merely showing the toolb
   expect(sharing.allow).not.toHaveBeenCalled();
 });
 
+it("leaves the generic recovery action in the conversation when the toolbar cannot host it", () => {
+  const error = "未能确认本次操作，请重新检查读取请求。";
+  const sharing = model("unshared", { error });
+  expect(
+    renderToStaticMarkup(
+      <BrowserShareControls page={page} sharing={sharing} />,
+    ),
+  ).toContain(error);
+  expect(
+    renderToStaticMarkup(
+      <BrowserShareControls
+        page={page}
+        sharing={sharing}
+        showGenericError={false}
+      />,
+    ),
+  ).not.toContain(error);
+});
+
 it("keeps stop available for one approved observation without claiming a lasting page grant", () => {
   const sharing = model("reading");
   const html = renderToStaticMarkup(
@@ -182,6 +201,20 @@ it("directs a pending tool request to the conversation instead of a second grant
   expect(html).toContain("请在对话中确认本次读取");
   expect(html).toContain("返回对话确认");
   expect(html).toContain("disabled");
+});
+
+it("reserves the confirmation text visually without announcing it before a request", () => {
+  const html = renderToStaticMarkup(
+    <BrowserShareControls
+      page={page}
+      sharing={model("unshared")}
+      onViewRequest={vi.fn()}
+    />,
+  );
+  expect(html).toContain(
+    '<span aria-hidden="true">请在对话中确认本次读取。</span>',
+  );
+  expect(html).toContain('<span role="status">尚未允许读取</span>');
 });
 
 it("keeps permission status honest until the stop response arrives", () => {

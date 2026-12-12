@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { KnownHistoryReader } from "../runtime/known_history_import";
 import type { IndexRow } from "../runtime/sessions";
 import { IMPORT_STRINGS as S } from "../runtime/import_strings";
@@ -12,6 +13,7 @@ export function KnownHistoryImport({
   findSaved,
   busy,
   initialCwd,
+  footer,
   current,
   run,
   release,
@@ -25,6 +27,7 @@ export function KnownHistoryImport({
   findSaved: (id: string) => IndexRow | undefined;
   busy: boolean;
   initialCwd: string | null;
+  footer?: HTMLElement | null;
   current: () => boolean;
   run: (action: () => Promise<void>) => Promise<void>;
   release: () => Promise<void>;
@@ -42,6 +45,13 @@ export function KnownHistoryImport({
   const [existing, setExisting] = useState<IndexRow | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const lifetime = useRef({ alive: false });
+  const primary = useRef<HTMLButtonElement>(null);
+  const requestedId = id.trim();
+  const preview = reader.preview;
+  const joined = reader.state.saved;
+  const saved = joined?.nativeSessionId === requestedId ? joined : null;
+  const target = existing ?? saved;
+  const localOnly = !canReadOfficial || !cwd;
   useLayoutEffect(() => {
     const owner = { alive: true };
     lifetime.current = owner;
@@ -50,14 +60,87 @@ export function KnownHistoryImport({
       reader.retire();
     };
   }, [reader]);
+  useLayoutEffect(() => {
+    if (target && !busy) primary.current?.focus();
+  }, [target, busy, footer]);
   const interest = () => {
     const owner = lifetime.current;
     return () => owner.alive && current();
   };
-  const preview = reader.preview;
-  const localOnly = !canReadOfficial || !cwd;
+  const lookup = () => {
+    if (busy || !requestedId) return;
+    const interested = interest();
+    if (!interested()) return;
+    if (localOnly) {
+      try {
+        const found = findSaved(requestedId);
+        setExisting(found ?? null);
+        setNotice(
+          found
+            ? null
+            : canReadOfficial
+              ? S.savedLookupNeedsFolder
+              : S.savedLookupMiss,
+        );
+      } catch {
+        setExisting(null);
+        setNotice(S.savedUnavailable);
+      }
+      return;
+    }
+    void run(async () => {
+      if (!interested()) return;
+      setExisting(null);
+      setNotice(null);
+      await release();
+      if (!interested()) return;
+      reader.reset();
+      const found = await read(requestedId, cwd, interested);
+      if (found && interested()) setExisting(found);
+    });
+  };
+  const action = target ? (
+    <button
+      type="button"
+      ref={primary}
+      className="btn btn-primary"
+      disabled={busy}
+      onClick={() => void openExisting(target, interest())}
+    >
+      {S.open}
+    </button>
+  ) : preview ? (
+    <button
+      type="button"
+      className="btn btn-primary"
+      disabled={busy}
+      onClick={() => {
+        const interested = interest();
+        void run(async () => {
+          if (interested()) await add();
+        });
+      }}
+    >
+      {S.knownAdd}
+    </button>
+  ) : (
+    <button
+      type="button"
+      className="btn btn-primary"
+      // Keep the initiating keyboard focus while WebKit is waiting for a read.
+      disabled={!requestedId}
+      aria-disabled={busy || undefined}
+      style={busy ? { opacity: 0.55, cursor: "default" } : undefined}
+      onMouseDown={(event) => {
+        if (busy) event.preventDefault();
+      }}
+      onClick={lookup}
+    >
+      {localOnly ? S.savedLookup : S.knownRead}
+    </button>
+  );
   return (
-    <div>
+    <div className="history-known-fields">
       <p>{canReadOfficial ? S.knownHint : S.savedLookupHint}</p>
       <label className="history-search">
         {S.knownId}
@@ -76,12 +159,13 @@ export function KnownHistoryImport({
         />
       </label>
       {canReadOfficial && (
-        <p>
-          {S.knownFolder}：{cwd ?? S.knownFolderMissing}
-        </p>
-      )}
-      <div className="history-search">
-        {canReadOfficial && (
+        <div className="history-known-folder">
+          <span>
+            <strong>{S.knownFolder}</strong>
+            <small title={cwd ?? undefined}>
+              {cwd ?? S.knownFolderMissing}
+            </small>
+          </span>
           <button
             type="button"
             className="btn btn-ghost"
@@ -94,6 +178,7 @@ export function KnownHistoryImport({
                 if (!next || !interested()) return;
                 await release();
                 if (interested()) {
+                  reader.reset();
                   setExisting(null);
                   setNotice(null);
                   setCwd(next);
@@ -103,59 +188,11 @@ export function KnownHistoryImport({
           >
             {S.chooseLocation}
           </button>
-        )}
-        <button
-          type="button"
-          className="btn btn-ghost"
-          // Native disabling drops the initiating keyboard focus in WebKit.
-          // Retain this anchor while busy; the action remains guarded below.
-          disabled={!id.trim()}
-          aria-disabled={busy || undefined}
-          style={busy ? { opacity: 0.55, cursor: "default" } : undefined}
-          onMouseDown={(event) => {
-            if (busy) event.preventDefault();
-          }}
-          onClick={() => {
-            if (busy) return;
-            const interested = interest();
-            if (!interested()) return;
-            if (localOnly) {
-              try {
-                const saved = findSaved(id.trim());
-                setExisting(saved ?? null);
-                setNotice(
-                  saved
-                    ? null
-                    : canReadOfficial
-                      ? S.savedLookupNeedsFolder
-                      : S.savedLookupMiss,
-                );
-              } catch {
-                setExisting(null);
-                setNotice(S.savedUnavailable);
-              }
-              return;
-            }
-            void run(async () => {
-              if (!interested()) return;
-              setExisting(null);
-              setNotice(null);
-              await release();
-              if (!interested()) return;
-              reader.reset();
-              const saved = await read(id.trim(), cwd, interested);
-              if (saved && interested()) setExisting(saved);
-            });
-          }}
-        >
-          {localOnly ? S.savedLookup : S.knownRead}
-        </button>
-      </div>
+        </div>
+      )}
       {notice && <p role="status">{notice}</p>}
       {reader.state.error && <p role="alert">{reader.state.error}</p>}
-      {reader.state.saved?.nativeSessionId === id.trim() && (
-        <p role="status">{S.knownAdded}</p>
-      )}
+      {saved && <p role="status">{S.knownAdded}</p>}
       {existing && (
         <div>
           <p role="status">{S.knownAlreadyAdded}</p>
@@ -164,35 +201,48 @@ export function KnownHistoryImport({
               {S.savedLocation}：{existing.cwd}
             </p>
           )}
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={busy}
-            onClick={() => void openExisting(existing, interest())}
-          >
-            {S.open}
-          </button>
         </div>
       )}
       {preview && (
         <div className="history-preview">
           <h3>{S.preview}</h3>
           {renderHistoryPreviewBody(preview)}
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy}
-            onClick={() => {
-              const interested = interest();
-              void run(async () => {
-                if (interested()) await add();
-              });
-            }}
-          >
-            {S.knownAdd}
-          </button>
         </div>
       )}
+      {footer ? createPortal(action, footer) : action}
+    </div>
+  );
+}
+
+export function renderHistoryImportModes({
+  known,
+  busy,
+  onChange,
+}: {
+  known: boolean;
+  busy: boolean;
+  onChange: (known: boolean) => void;
+}) {
+  return (
+    <div className="history-mode-switch">
+      <button
+        type="button"
+        className="btn btn-ghost"
+        aria-pressed={!known}
+        disabled={busy}
+        onClick={() => known && onChange(false)}
+      >
+        {S.directoryMode}
+      </button>
+      <button
+        type="button"
+        className="btn btn-ghost"
+        aria-pressed={known}
+        disabled={busy}
+        onClick={() => !known && onChange(true)}
+      >
+        {S.knownTitle}
+      </button>
     </div>
   );
 }

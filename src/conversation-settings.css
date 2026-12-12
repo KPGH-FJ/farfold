@@ -1,0 +1,103 @@
+.mp-panel.mp-in-flow {
+  position: static;
+  inset: auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  box-shadow: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.mp-in-flow .mp-list {
+  max-height: min(27vh, 222px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+.mp-in-flow .mp-opt {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  font: inherit;
+  line-height: 1.35;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+}
+.mp-in-flow .mp-opt:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.mp-in-flow .mp-opt:hover,
+.mp-in-flow .mp-opt.hi {
+  background: var(--row-hover);
+}
+.mp-in-flow .mp-opt.cur {
+  background: var(--row-active);
+}
+.mp-in-flow .mp-name {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.setting-current,
+.mp-in-flow .mp-check {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+.conversation-setting-editor {
+  min-width: 0;
+  width: 100%;
+}
+.conversation-setting-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  padding-top: 6px;
+}
+.conversation-setting-actions .btn-primary {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.conversation-setting-actions .btn-ghost {
+  flex-shrink: 0;
+}
+.conversation-extra-setting > summary,
+.conversation-model-source > summary {
+  cursor: pointer;
+  padding: 7px 4px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.conversation-extra-setting > summary > span + span,
+.conversation-model-source > summary small {
+  margin-inline-start: 8px;
+}
+.conversation-extra-setting + .conversation-extra-setting {
+  border-top: 1px solid var(--line);
+}
+.conversation-model-source {
+  margin-top: 4px;
+}
+.conversation-model-source .workspace-identity {
+  margin: 4px;
+  gap: 5px 8px;
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+.conversation-model-source .journey-connection-summary {
+  margin: 0;
+  padding: 4px;
+  border: 0;
+}
+.agent-setup-options .so-row:has(.mp-in-flow) {
+  align-items: start;
+}
+@media (max-width: 560px) {
+  .mp-in-flow .mp-list {
+    max-height: min(24vh, 190px);
+  }
+}

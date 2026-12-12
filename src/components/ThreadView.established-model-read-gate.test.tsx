@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
 // Only React mounting and the unrelated browser/native boundaries are stubbed.
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useLayoutEffect: () => {},
   useState: (initial: unknown) => {
     const slot = (h.slots[h.cursor++] ??= {
       value: typeof initial === "function" ? initial() : initial,
@@ -60,7 +61,7 @@ import { ThreadView } from "./ThreadView";
 import { Composer } from "./Composer";
 import { ModelPicker } from "./ModelPicker";
 import { WorkspacePopover } from "./WorkspacePopover";
-import { ConfigurationChangeReview } from "./ConfigurationChangeReview";
+import { ConfigurationOptionEditor } from "./ConfigurationChangeReview";
 import {
   freshThreadState,
   threads,
@@ -95,10 +96,22 @@ function view(thread: ThreadState) {
     }),
   );
   const composer = tree.find((node) => node.type === Composer)!;
-  return {
-    composer,
-    controls: nodes(composer.props.controls as ReactNode),
-  };
+  const controls = nodes(composer.props.controls as ReactNode);
+  const model = controls.find((control) => control.type === WorkspacePopover)!;
+  const body = nodes(
+    (model.props.children as (close: () => void) => ReactNode)(vi.fn()),
+  );
+  const editor = body.find(
+    (control) => control.type === ConfigurationOptionEditor,
+  );
+  const content = editor
+    ? nodes(
+        ConfigurationOptionEditor(
+          editor.props as Parameters<typeof ConfigurationOptionEditor>[0],
+        ),
+      )
+    : [];
+  return { composer, controls: [...controls, ...body, ...content] };
 }
 function seed(name: string, identity: ThreadState["identity"] = "established") {
   const thread = freshThreadState(name, name, "/owned-fixture", "native");
@@ -155,13 +168,12 @@ it("keeps an idle confirmed established model change review reachable despite th
   expect(picker.props.disabled).toBe(false);
   (picker.props.onPick as (value: string) => void)("different");
   const review = view(thread).controls.find(
-    (node) => node.type === ConfigurationChangeReview,
+    (node) => node.props.className === "btn btn-primary",
   );
   expect(
-    review,
-    "the selection must reach review before any setter",
-  ).toBeDefined();
-  expect(review!.props.value).toBe("different");
+    review?.props.children,
+    "selected model is named before any setter",
+  ).toBe("切换到 Different");
   expect(thread).toEqual(before);
   noImplicitWork(set);
 });
@@ -235,24 +247,26 @@ it.each([
     const triggerHtml = renderToStaticMarkup(trigger.props.label as ReactNode);
     expect(triggerHtml).toContain(modelLabel);
     expect(triggerHtml).not.toContain(wire);
-    expect(
-      controls.some(
-        (node) => node.type === "dd" && node.props.children === modelLabel,
-      ),
-    ).toBe(true);
-
-    const picker = controls.find((control) => control.type === ModelPicker)!;
-    expect(picker.props.option).toMatchObject({
+    const editor = controls.find(
+      (control) => control.type === ConfigurationOptionEditor,
+    )!;
+    expect(editor.props.option).toMatchObject({
       currentValue,
       options: selectable ? [{ value: wire, name: model }, other] : [],
     });
-    const pickerHtml = renderToStaticMarkup(picker);
     if (selectable) {
-      expect(pickerHtml).toContain(`aria-label="Model: ${modelLabel}"`);
+      const picker = controls.find((control) => control.type === ModelPicker)!;
+      expect(picker.props.inline).toBe(true);
+      const html = renderToStaticMarkup(picker);
+      expect(html).toContain(modelLabel);
+      expect(html).not.toContain(wire);
     } else {
-      expect(pickerHtml).toBe(`<span class="sw-sel">${modelLabel}</span>`);
+      expect(
+        controls.some(
+          (node) => node.type === "span" && node.props.children === modelLabel,
+        ),
+      ).toBe(true);
     }
-    expect(pickerHtml).not.toContain(wire);
     expect(thread).toEqual(before);
   },
 );
@@ -269,7 +283,9 @@ it("keeps a new draft gated by that same real preparation marker without a model
     false,
   );
   expect(
-    rendered.controls.some((node) => node.type === ConfigurationChangeReview),
+    rendered.controls.some(
+      (node) => node.props.className === "btn btn-primary",
+    ),
   ).toBe(false);
   await expect(
     (rendered.composer.props.onSend as (blocks: unknown[]) => Promise<void>)(
@@ -297,10 +313,60 @@ it.each(["running", "unknown"] as const)(
     (picker.props.onPick as (value: string) => void)("different");
     expect(
       view(thread).controls.some(
-        (node) => node.type === ConfigurationChangeReview,
+        (node) => node.props.className === "btn btn-primary",
       ),
     ).toBe(false);
     expect(thread).toEqual(before);
     noImplicitWork(set);
+  },
+);
+
+it.each(["confirmed", "wrong-value", "different-connection"] as const)(
+  "requires explicit named confirmation and a matching %s receipt",
+  async (result) => {
+    const thread = seed("owned-model-review");
+    const read = vi.spyOn(threads, "thread").mockReturnValue(thread);
+    let finish!: () => void;
+    const set = vi.spyOn(threads, "setConfig").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const pick = (value: string) => {
+      const picker = view(thread).controls.find(
+        (node) => node.type === ModelPicker,
+      )!;
+      (picker.props.onPick as (v: string) => void)(value);
+    };
+    const action = (name: string) =>
+      view(thread).controls.find(
+        (node) => node.type === "button" && node.props.children === name,
+      );
+    pick("different");
+    (action("取消")!.props.onClick as () => void)();
+    expect(action("切换到 Different")).toBeUndefined();
+    expect(set).not.toHaveBeenCalled();
+    pick("different");
+    const save = action("切换到 Different")!.props.onClick as () => void;
+    save();
+    save();
+    expect(set).toHaveBeenCalledExactlyOnceWith(
+      thread.key,
+      "model",
+      "different",
+    );
+    expect(thread.configOptions[0].currentValue).toBe("original");
+    if (result !== "wrong-value")
+      thread.configOptions[0].currentValue = "different";
+    if (result === "different-connection") thread.connectionId = "replaced";
+    finish();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledWith(thread.key);
+    expect(
+      view(thread).controls.some((node) => node.props.role === "alert"),
+    ).toBe(result !== "confirmed");
+    expect(h.invoke).not.toHaveBeenCalled();
   },
 );

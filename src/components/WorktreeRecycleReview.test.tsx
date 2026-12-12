@@ -118,12 +118,12 @@ it("inspection is read-only and exact path confirmation needs an explicit indepe
   await settle();
   expect(h.inspect).toHaveBeenCalledExactlyOnceWith("archive", record);
   expect(h.recycle).not.toHaveBeenCalled();
-  expect(button(S.archive).props.disabled).toBe(true);
-  click(S.archive);
+  expect(button(S.confirmArchive).props.disabled).toBe(true);
+  click(S.confirmArchive);
   expect(h.recycle).not.toHaveBeenCalled();
   ack();
-  expect(button(S.archive).props.disabled).toBe(false);
-  click(S.archive);
+  expect(button(S.confirmArchive).props.disabled).toBe(false);
+  click(S.confirmArchive);
   await settle();
   expect(h.recycle.mock.calls[0][0]).toBe(ticket);
   expect(props.onClose).toHaveBeenCalledOnce();
@@ -140,20 +140,20 @@ it("unsent/active blockers cannot be waived and render their fixed reason", asyn
   expect(renderToStaticMarkup(render())).toContain(
     S.errors.connectionUnconfirmed,
   );
-  click(S.archive);
+  click(S.confirmArchive);
   expect(h.recycle).not.toHaveBeenCalled();
 });
 it("rechecking requires a new acknowledgement and does not apply a new ticket via an old enabled button", async () => {
   render();
   await settle();
   ack();
-  const old = button(S.archive).props.onClick as () => void;
+  const old = button(S.confirmArchive).props.onClick as () => void;
   click(S.recycleRetry);
   render();
   old();
   expect(h.recycle).not.toHaveBeenCalled();
   await settle();
-  expect(button(S.archive).props.disabled).toBe(true);
+  expect(button(S.confirmArchive).props.disabled).toBe(true);
 });
 it("late inspection and old confirmation cannot act for another management selection", async () => {
   let done!: (v: unknown) => void;
@@ -186,7 +186,7 @@ it("cancel during the pending operation invalidates its owner but does not invok
   render();
   await settle();
   ack();
-  click(S.archive);
+  click(S.confirmArchive);
   click(S.recycleCancel);
   current = false;
   const valid = h.recycle.mock.calls[0][1] as () => boolean;
@@ -205,7 +205,7 @@ it("a late completed call cannot close a replacement selection", async () => {
   render();
   await settle();
   ack();
-  click(S.archive);
+  click(S.confirmArchive);
   props = {
     ...props,
     selection: { action: "archive", record: { ...record, id: "other" } },
@@ -225,7 +225,7 @@ it("shows one unsent explanation when distinct blocker sources report the same r
   await settle();
   const html = renderToStaticMarkup(render());
   expect(html.split(S.errors.unsentWork)).toHaveLength(2);
-  expect(button(S.archive).props.disabled).toBe(true);
+  expect(button(S.confirmArchive).props.disabled).toBe(true);
   expect(h.recycle).not.toHaveBeenCalled();
 });
 it("an occupied restore destination explains the fixed original path rather than suggesting a new name", async () => {
@@ -255,6 +255,6 @@ it("an occupied restore destination explains the fixed original path rather than
     "原位置已有文件夹，请先处理或移走该文件夹，再重新检查。",
   );
   expect(html).not.toContain(S.errors.targetExists);
-  expect(button(S.restore).props.disabled).toBe(true);
+  expect(button(S.confirmRestore).props.disabled).toBe(true);
   expect(h.recycle).not.toHaveBeenCalled();
 });

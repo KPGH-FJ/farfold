@@ -273,7 +273,7 @@ it.each(["A", "B"])(
     });
     await storage.complete(agentId, pending.selection);
     const card = renderHub().find(
-      (node) => node.type === "article" && node.key === agentId,
+      (node) => node.type === "li" && node.key === agentId,
     )!;
     const start = nodes(card).find(
       (node) =>

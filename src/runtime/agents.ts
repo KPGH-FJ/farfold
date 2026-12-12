@@ -15,6 +15,7 @@ import {
   programAuthenticationChanged,
 } from "./authentication";
 import { uiError } from "./ui_error";
+import { ERROR_STRINGS } from "./error_strings";
 import { threads } from "./sessions";
 import { hasActiveWork, hasPendingRequests } from "./session_types";
 import { STRINGS } from "./strings";
@@ -713,6 +714,7 @@ export interface AgentsState {
   selectProgram: (id: string, path: string | null) => Promise<boolean>;
   selectInstallation: (id: string, installationId: string) => Promise<boolean>;
   errors: Record<string, string | null>;
+  failedWorkDirectories?: Record<string, string | null>;
   refresh: () => Promise<void>;
   rescan: () => Promise<void>;
   connect: (
@@ -774,6 +776,9 @@ export function useAgents(): AgentsState {
     Record<string, InstallProgress>
   >({});
   const [errors, setErrors] = useState<Record<string, string | null>>({});
+  const [failedWorkDirectories, setFailedWorkDirectories] = useState<
+    Record<string, string | null>
+  >({});
 
   const acceptProgram = useCallback((agent: string) => {
     const programs = programRead.current;
@@ -928,9 +933,19 @@ export function useAgents(): AgentsState {
     setBusy((prev) => ({ ...prev, [agentId]: value }));
   }, []);
 
-  const setErrorFor = useCallback((agentId: string, value: string | null) => {
-    setErrors((prev) => ({ ...prev, [agentId]: value }));
-  }, []);
+  const setErrorFor = useCallback(
+    (agentId: string, value: string | null, cwd?: string) => {
+      setErrors((prev) => ({ ...prev, [agentId]: value }));
+      setFailedWorkDirectories((prev) => ({
+        ...prev,
+        [agentId]:
+          value === ERROR_STRINGS.workDirectoryUnavailable
+            ? (cwd ?? null)
+            : null,
+      }));
+    },
+    [],
+  );
 
   const connect = useCallback(
     async (
@@ -973,6 +988,7 @@ export function useAgents(): AgentsState {
         setErrorFor(
           card.id,
           uiError(reason, STRINGS.agents.errors.connectFailed),
+          cwd,
         );
         return false;
       } finally {
@@ -1012,6 +1028,7 @@ export function useAgents(): AgentsState {
         setErrorFor(
           card.id,
           uiError(reason, STRINGS.agents.errors.connectFailed),
+          cwd,
         );
         throw reason;
       } finally {
@@ -1182,6 +1199,7 @@ export function useAgents(): AgentsState {
     selectProgram,
     selectInstallation,
     errors,
+    failedWorkDirectories,
     refresh,
     rescan,
     connect,

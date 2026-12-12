@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   ChatCircleTextIcon,
-  CheckIcon,
   CheckCircleIcon,
   CircleNotchIcon,
   WarningCircleIcon,
@@ -44,7 +43,11 @@ import {
   type PreviewInterest,
 } from "../runtime/history_preview_scope";
 import { renderHistoryPreviewBody } from "./HistoryPreviewBody";
-import { KnownHistoryImport } from "./KnownHistoryImport";
+import {
+  KnownHistoryImport,
+  renderHistoryImportModes,
+} from "./KnownHistoryImport";
+import { renderHistoryImportFooter } from "./HistoryImportFooter";
 import { KnownHistoryReader } from "../runtime/known_history_import";
 import {
   findSavedHistory,
@@ -145,6 +148,8 @@ export function ImportConversations({
   const [missingLocationCount, setMissingLocationCount] = useState(0);
   const [searched, setSearched] = useState(false);
   const [choosing, setChoosing] = useState(true);
+  const [knownMode, setKnownMode] = useState(false),
+    [knownFooter, setKnownFooter] = useState<HTMLDivElement | null>(null);
   const [unsupported, setUnsupported] = useState(false);
   const [knownReadSupport, setKnownReadSupport] =
     useState<KnownReadSupport | null>(null);
@@ -222,6 +227,7 @@ export function ImportConversations({
     setMissingLocationCount(saved?.missingLocationCount ?? 0);
     setSearched(saved?.searched ?? false);
     setChoosing(!saved?.searched);
+    setKnownMode(false);
     setUnsupported(saved?.unsupported ?? false);
     setKnownReadSupport(saved?.knownReadSupport ?? null);
     setQuery(saved?.query ?? "");
@@ -257,6 +263,7 @@ export function ImportConversations({
     agentId,
     lookupCwd,
     query,
+    knownMode,
     selectedAgentKey,
     newConversationAgentId,
   ]);
@@ -795,6 +802,8 @@ export function ImportConversations({
         setAdded(result.added);
         setSelected(result.selected);
         setFailed(result.failed);
+        if (completed.size && !completed.has(previewId ?? ""))
+          setPreviewId([...completed][0]);
         setMessage(count > 0 ? S.addedCount(count) : null);
         if (cleanupFailed) setError(S.cleanupFailed);
         else if (failures.length) setError(S.addFailed);
@@ -853,6 +862,12 @@ export function ImportConversations({
   if (knownIdDraft.current.scope !== draftScope)
     knownIdDraft.current = { scope: draftScope, value: "" };
   const canReadOfficial = !choosing && canReadKnown();
+  const showingKnown = knownMode && !listing && canReadOfficial;
+  const switchMode = (next: boolean) =>
+    void work(async () => {
+      await release();
+      if (knownCurrent()) setKnownMode(next);
+    });
   const readKnown = async (
     id: string,
     cwd: string,
@@ -886,6 +901,22 @@ export function ImportConversations({
     );
   };
   const previewRow = visible.find((r) => r.nativeSessionId === previewId);
+  const nextAdded =
+    !selectedRows.length && message
+      ? (rows.find(
+          (r) =>
+            r.nativeSessionId === previewId &&
+            added[r.nativeSessionId] &&
+            joinedRow(r),
+        ) ?? rows.find((r) => added[r.nativeSessionId] && joinedRow(r)))
+      : undefined;
+  const nextPrimary = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (open && nextAdded && !busy && !showingKnown)
+      nextPrimary.current?.focus();
+  }, [open, nextAdded, busy, showingKnown]);
+  // Exactly three user-visible results: joined, nothing to join, or an
+  // incomplete/uncertain outcome whose technical detail stays collapsed.
   const failedRows = rows.filter((r) => failed.has(r.nativeSessionId));
   const omittedAllLocations = rows.length === 0 && missingLocationCount > 0;
   const outcome =
@@ -965,6 +996,29 @@ export function ImportConversations({
       onNew(newConversationAgentId);
     });
   };
+  const knownEntry = (
+    <KnownHistoryImport
+      key={JSON.stringify([agentId, lookupCwd, requestRevision])}
+      reader={known}
+      idDraft={knownIdDraft.current}
+      canReadOfficial={canReadOfficial}
+      findSaved={findSaved}
+      busy={busy}
+      initialCwd={lookupCwd}
+      footer={showingKnown ? knownFooter : undefined}
+      current={() => knownCurrent() && (!canReadOfficial || showingKnown)}
+      run={work}
+      release={release}
+      read={readKnown}
+      openExisting={(saved, interested) =>
+        openSaved(
+          () => findSaved(saved.nativeSessionId ?? "", saved),
+          () => knownCurrent() && interested(),
+        )
+      }
+      add={() => known.add(() => threads.refreshIndex())}
+    />
+  );
   const step = listing ? 1 : choosing ? 0 : 2;
   const emptyMessage = historyEmptyMessage(
     unsupported,
@@ -979,23 +1033,15 @@ export function ImportConversations({
     >
       <div className="history-import" aria-busy={busy || undefined}>
         <HistoryReadStatus agentId={agentId} purpose="preview" active={open} />
-        <ol className="history-steps" aria-label={S.stepsLabel}>
-          {S.steps.map((label, index) => (
-            <li
-              key={label}
-              className={step > index ? "complete" : undefined}
-              aria-current={step === index ? "step" : undefined}
-            >
-              <span>{step > index ? <CheckIcon size={12} /> : index + 1}</span>
-              {label}
-            </li>
-          ))}
-        </ol>
+        <p className="history-step">
+          <span className="sr-only">{S.stepsLabel} </span>
+          {step + 1} / {S.steps.length}{" "}
+          <strong aria-current="step">{S.steps[step]}</strong>
+        </p>
         <details className="history-location history-hint">
           <summary>
             {S.location} · {lookupCwd ?? S.defaultScope}
           </summary>
-          <p title={lookupCwd ?? undefined}>{lookupCwd ?? S.defaultScope}</p>
           <p>{lookupCwd ? S.selectedScopeHint : S.defaultScopeHint}</p>
           <div className="history-search">
             <button
@@ -1116,34 +1162,36 @@ export function ImportConversations({
             )}
           </div>
         )}
-        {selectedAgent && !listing && (
-          <details className="history-location history-hint">
-            <summary>
-              {canReadOfficial ? S.knownTitle : S.savedLookupTitle}
-            </summary>
-            <KnownHistoryImport
-              key={JSON.stringify([agentId, lookupCwd, requestRevision])}
-              reader={known}
-              idDraft={knownIdDraft.current}
-              canReadOfficial={canReadOfficial}
-              findSaved={findSaved}
-              busy={busy}
-              initialCwd={lookupCwd}
-              current={knownCurrent}
-              run={work}
-              release={release}
-              read={readKnown}
-              openExisting={(saved, interested) =>
-                openSaved(
-                  () => findSaved(saved.nativeSessionId ?? "", saved),
-                  () => knownCurrent() && interested(),
-                )
-              }
-              add={() => known.add(() => threads.refreshIndex())}
-            />
-          </details>
+        {canReadOfficial &&
+          !listing &&
+          renderHistoryImportModes({
+            known: showingKnown,
+            busy,
+            onChange: switchMode,
+          })}
+        {onPrepare && needsPreparation && available.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={busy}
+            onClick={prepare}
+          >
+            {S.prepareAgent}
+          </button>
         )}
-        {outcome === "incomplete" && (
+        {selectedAgent &&
+          !listing &&
+          (canReadOfficial ? (
+            <div hidden={!showingKnown} className="history-known-panel">
+              {knownEntry}
+            </div>
+          ) : (
+            <details className="history-location history-hint">
+              <summary>{S.savedLookupTitle}</summary>
+              {knownEntry}
+            </details>
+          ))}
+        {!showingKnown && outcome === "incomplete" && (
           <div className="history-outcome partial" role="alert">
             <WarningCircleIcon size={20} />
             <div>
@@ -1166,29 +1214,19 @@ export function ImportConversations({
             </div>
           </div>
         )}
-        {!choosing && !listing && missingLocationCount > 0 && (
+        {!showingKnown && !choosing && !listing && missingLocationCount > 0 && (
           <div className="history-outcome partial" role="alert">
             <WarningCircleIcon size={20} />
             <p>{S.missingLocations(missingLocationCount)}</p>
           </div>
         )}
-        {!choosing && !listing && pagination.repeated && (
+        {!showingKnown && !choosing && !listing && pagination.repeated && (
           <div className="history-outcome partial" role="alert">
             <WarningCircleIcon size={20} />
             <p>{S.repeatedCursor}</p>
           </div>
         )}
-        {onPrepare && needsPreparation && available.length > 0 && (
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={busy}
-            onClick={prepare}
-          >
-            {S.prepareAgent}
-          </button>
-        )}
-        {outcome === "imported" && (
+        {!showingKnown && outcome === "imported" && (
           <div className="history-outcome" role="status">
             <CheckCircleIcon size={20} />
             <div>
@@ -1197,14 +1235,14 @@ export function ImportConversations({
             </div>
           </div>
         )}
-        {listing && (
+        {!showingKnown && listing && (
           <div className="history-empty" role="status">
             <CircleNotchIcon className="spin" size={25} />
             <strong>{S.searching}</strong>
             <p>{S.searchingHint}</p>
           </div>
         )}
-        {!choosing && !listing && searched && (
+        {!showingKnown && !choosing && !listing && searched && (
           <div className="history-search">
             <input
               aria-label={S.query}
@@ -1222,7 +1260,8 @@ export function ImportConversations({
             </button>
           </div>
         )}
-        {!choosing &&
+        {!showingKnown &&
+          !choosing &&
           !listing &&
           (outcome === "none" ? (
             <div className="history-empty">
@@ -1420,7 +1459,7 @@ export function ImportConversations({
               </div>
             </div>
           ))}
-        {!choosing && searched && !unsupported && cursor && (
+        {!showingKnown && !choosing && searched && !unsupported && cursor && (
           <button
             type="button"
             className="btn btn-ghost history-load-more"
@@ -1431,45 +1470,31 @@ export function ImportConversations({
           </button>
         )}
       </div>
-      <footer>
-        <span className="history-close-hint">
-          {busy
-            ? S.closeHint
-            : choosing
-              ? S.keepHint
-              : `${S.selected(selectedRows.length)}${hiddenSelected ? S.selectedHidden(hiddenSelected) : ""}`}
-        </span>
-        {selected.size > 0 && (
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={busy}
-            onClick={() => setSelected(new Set())}
-          >
-            {S.clearSelection}
+      {showingKnown ? (
+        <footer>
+          <button type="button" className="btn btn-ghost" onClick={close}>
+            {S.cancel}
           </button>
-        )}
-        <button type="button" className="btn btn-ghost" onClick={close}>
-          {S.cancel}
-        </button>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={
-            busy || !selectedAgent || (!choosing && !selectedRows.length)
-          }
-          onClick={() => void (choosing ? discover() : add())}
-        >
-          {busy
-            ? S.working
-            : choosing
-              ? S.search
-              : selectedRows.length > 0 &&
-                  selectedRows.every((row) => failed.has(row.nativeSessionId))
-                ? S.retrySelected
-                : S.add}
-        </button>
-      </footer>
+          <div ref={setKnownFooter} />
+        </footer>
+      ) : (
+        renderHistoryImportFooter({
+          busy,
+          choosing,
+          hasAgent: Boolean(selectedAgent),
+          selected: selectedRows.length,
+          hiddenSelected,
+          canClear: selected.size > 0,
+          retry:
+            selectedRows.length > 0 &&
+            selectedRows.every((row) => failed.has(row.nativeSessionId)),
+          next: nextPrimary,
+          open: nextAdded ? () => void openExisting(nextAdded) : undefined,
+          onStart: () => void (choosing ? discover() : add()),
+          onClear: () => setSelected(new Set()),
+          onClose: close,
+        })
+      )}
     </WorkspaceDialog>
   ) : null;
 }

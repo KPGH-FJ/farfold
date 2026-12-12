@@ -1,6 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { chooseDirectory } from "../runtime/dialogs";
-import { worktrees } from "../runtime/worktrees";
+import { useWorktreeBranches } from "./useWorktreeBranches";
 import type {
   WorktreeCreate,
   WorktreeInspection,
@@ -18,10 +18,14 @@ export function WorktreeCreateForm({
   current,
   onCreate,
   onAdopt,
+  branchVersion,
+  focusOrigin,
 }: {
   inspection: WorktreeInspection;
   disabled: boolean;
   current: () => boolean;
+  branchVersion?: string;
+  focusOrigin?: HTMLButtonElement | null;
   onCreate: (input: WorktreeCreate) => void;
   onAdopt: (path: string) => void;
 }) {
@@ -29,9 +33,25 @@ export function WorktreeCreateForm({
   const [name, setName] = useState("");
   const [parent, setParent] = useState("");
   const [directory, setDirectory] = useState("");
-  const [refs, setRefs] = useState<readonly WorktreeRef[]>([]);
-  const [cursor, setCursor] = useState<string | null | undefined>(undefined);
-  const [selected, setSelected] = useState("");
+  const [inspectionView, setInspectionView] = useState<"create" | "locations">(
+    inspection.blockers.length ? "locations" : "create",
+  );
+  const listId = useId(),
+    formId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const title = heading.current;
+    if (
+      title &&
+      current() &&
+      focusOrigin &&
+      focusOrigin.isConnected &&
+      title.ownerDocument.activeElement === focusOrigin
+    )
+      title.focus();
+  }, [inspection.inspectionId]);
+  const [selected, setSelected] = useState<WorktreeRef | null>(null);
+  const refKey = (row: WorktreeRef) => row.oid + ":" + row.ref;
   const [reading, setReading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const state = useRef({ inspection, disabled, current });
@@ -55,8 +75,20 @@ export function WorktreeCreateForm({
       setReading(false);
     }
   };
-  const branch = refs.find((item) => item.ref === selected);
-  const oid = branch?.oid ?? inspection.head.oid;
+  const creating =
+    inspection.blockers.length === 0 && inspectionView === "create";
+  const branches = useWorktreeBranches(
+    inspection.inspectionId,
+    branchVersion,
+    creating && !disabled,
+    mode === "existing",
+    current,
+  );
+  const { refs, cursor } = branches;
+  const branch =
+    selected &&
+    refs.find((item) => item.ref === selected.ref && item.oid === selected.oid);
+  const oid = selected ? branch?.oid : inspection.head.oid;
   const valid =
     !!parent &&
     !!directory.trim() &&
@@ -65,9 +97,39 @@ export function WorktreeCreateForm({
     (mode === "new" ? !!name.trim() && !!oid : !!branch && !branch.inUse);
   return (
     <section className="worktree-create">
-      <p className="worktree-path">{inspection.root}</p>
-      <h3>{S.repositoryLocations}</h3>
-      <ul className="worktree-list">
+      <h3 className="worktree-inspection-heading" ref={heading} tabIndex={-1}>
+        所选仓库位置 <code className="worktree-path">{inspection.root}</code>
+      </h3>
+      <div
+        className="worktree-inspection-views"
+        role="group"
+        aria-label="仓库操作"
+      >
+        {!inspection.blockers.length && (
+          <button
+            type="button"
+            aria-pressed={creating}
+            aria-controls={formId}
+            onClick={() => setInspectionView("create")}
+          >
+            新建
+          </button>
+        )}
+        <button
+          type="button"
+          aria-pressed={!creating}
+          aria-controls={listId}
+          onClick={() => setInspectionView("locations")}
+        >
+          {S.repositoryLocations} · {inspection.trees.length}
+        </button>
+      </div>
+      <ul
+        className="worktree-list"
+        hidden={creating}
+        id={listId}
+        aria-label={S.repositoryLocations}
+      >
         {inspection.trees.map((tree) => (
           <li key={tree.path}>
             <span>
@@ -101,9 +163,19 @@ export function WorktreeCreateForm({
         </>
       ) : (
         <form
+          hidden={!creating}
+          id={formId}
           onSubmit={(event) => {
             event.preventDefault();
-            if (!allowed() || busy.current || !valid || !oid) return;
+            if (
+              !creating ||
+              !allowed() ||
+              busy.current ||
+              branches.reading ||
+              !valid ||
+              !oid
+            )
+              return;
             onCreate({
               inspectionId: inspection.inspectionId,
               parentPath: parent,
@@ -153,19 +225,28 @@ export function WorktreeCreateForm({
           <label>
             {mode === "new" ? S.start : S.existingBranch}
             <select
-              value={selected}
+              value={selected ? refKey(selected) : ""}
               disabled={disabled || reading}
               onChange={(event) => {
-                if (allowed()) setSelected(event.target.value);
+                if (allowed())
+                  setSelected(
+                    refs.find((row) => refKey(row) === event.target.value) ??
+                      null,
+                  );
               }}
             >
               <option value="">
                 {mode === "new" ? S.currentCommit : S.existingBranch}
               </option>
+              {selected && !branch && (
+                <option value={refKey(selected)} disabled>
+                  {selected.ref.replace(/^refs\/heads\//, "")} · 待重新选择
+                </option>
+              )}
               {refs.map((ref) => (
                 <option
                   key={ref.ref}
-                  value={ref.ref}
+                  value={refKey(ref)}
                   disabled={mode === "existing" && ref.inUse}
                 >
                   {ref.ref.replace(/^refs\/heads\//, "")}
@@ -174,32 +255,31 @@ export function WorktreeCreateForm({
               ))}
             </select>
           </label>
-          {cursor !== null && refs.length < 1000 && (
+          {branches.reading && <p role="status">正在读取分支…</p>}
+          {branches.error && <p role="alert">{branches.error}</p>}
+          {mode === "existing" && cursor === null && !refs.length && (
+            <p role="status">没有可选择的本地分支。</p>
+          )}
+          {mode === "existing" &&
+            refs.length > 0 &&
+            refs.every((row) => row.inUse) && (
+              <p role="status">已列出的分支都在其他工作位置使用。</p>
+            )}
+          {selected && !branch && !branches.reading && (
+            <p role="status">请重新选择起点或已有分支。</p>
+          )}
+          {cursor !== null && refs.length < 1000 && !branches.reading && (
             <button
               type="button"
               className="btn btn-ghost"
               disabled={disabled || reading}
-              onClick={() =>
-                void run(async () => {
-                  const page = await worktrees.refs(
-                    inspection.inspectionId,
-                    cursor,
-                  );
-                  if (!allowed()) return;
-                  const next = [
-                    ...refs,
-                    ...page.refs.filter(
-                      (ref) => !refs.some((old) => old.ref === ref.ref),
-                    ),
-                  ];
-                  setRefs(next);
-                  setCursor(
-                    page.nextCursor === cursor ? null : page.nextCursor,
-                  );
-                })
-              }
+              onClick={() => void branches.load()}
             >
-              {S.more}
+              {branches.error
+                ? "重试读取分支"
+                : cursor === undefined
+                  ? "读取分支"
+                  : S.more}
             </button>
           )}
           {cursor !== null && refs.length >= 1000 && (
@@ -235,7 +315,7 @@ export function WorktreeCreateForm({
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={!valid || disabled || reading}
+            disabled={!valid || disabled || reading || branches.reading}
           >
             {S.create}
           </button>

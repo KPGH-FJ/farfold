@@ -30,7 +30,7 @@ it.each(["light", "dark", "system"] as const)(
     expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
     expect(html).toMatch(
       new RegExp(
-        `aria-pressed="true"><span class="general-theme-swatch ${themeMode}"`,
+        `aria-pressed="true"><span class="theme-preview" data-mode="${themeMode}"`,
       ),
     );
     expect(save).not.toHaveBeenCalled();
@@ -38,12 +38,11 @@ it.each(["light", "dark", "system"] as const)(
 );
 
 it.each(["MacIntel", "Win32"])(
-  "only exposes supported settings and documents the actual %s keyboard actions",
+  "only exposes supported settings and links to the shortcut list on %s",
   async (platform) => {
     vi.stubGlobal("navigator", { platform });
     vi.resetModules();
     const { GeneralSettings } = await import("./GeneralSettings");
-    const mac = platform === "MacIntel";
     const html = renderToStaticMarkup(
       <GeneralSettings
         themeMode="light"
@@ -70,16 +69,16 @@ it.each(["MacIntel", "Win32"])(
     expect(html.match(/role="switch"/g)).toHaveLength(3);
     expect(html).toContain('aria-checked="false"');
     expect(html).toContain("系统通知许可尚未确认");
-    expect(html).toContain("仅在系统允许声音时播放");
+    expect(html).toContain("重新检查系统通知");
+    expect(html).toContain("重新检查归档条件");
+    expect(html).toMatch(
+      /<select aria-label="通用设置目录"[^>]*>[\s\S]*?value="general-sending"/,
+    );
     expect(html).toContain("自定义");
     expect(html).toContain("界面大小");
     expect(html).toContain("测试提醒");
-    expect(html).toContain(mac ? "⌘ ," : "Ctrl+,");
     expect(html).not.toContain("零配置");
-    expect(html).toContain(mac ? "⌘ N" : "Ctrl+N");
-    expect(html).toContain(mac ? "⌘ K" : "Ctrl+K");
-    expect(html).not.toContain(mac ? "Ctrl+" : "⌘");
-    expect(html).not.toContain("⇧ Enter");
+    expect(html).not.toContain("<kbd>");
     expect(
       html.match(/class="general-theme-card"[^>]*disabled=""/g),
     ).toHaveLength(3);

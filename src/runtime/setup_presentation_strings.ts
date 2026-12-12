@@ -20,7 +20,7 @@ export const SETUP_PRESENTATION = {
   accountFocusedHint: "选择这次要使用的账号服务",
   moreLogin: "更多登录选项",
   details: "查看说明",
-  save: "保存设置",
+  save: "保存为新对话默认",
   returnConversation: "返回对话",
   readonly: "此对话的来源与模型保持不变",
 } as const;

@@ -103,7 +103,10 @@ it.each(["completed", "failed"] as const)(
 
 it("leaves feedback collapsed until requested and exposes truthful viewing and copy controls", () => {
   const html = renderToStaticMarkup(
-    <FileArtifactView card={card} threadKey="a" />,
+    <FileArtifactView
+      card={{ ...card, oldText: "older page" }}
+      threadKey="a"
+    />,
   );
   expect(html).toContain(`aria-label="${W.viewMode}"`);
   expect(html).toContain(`aria-label="${W.copyDiff}"`);
@@ -157,4 +160,22 @@ it("highlights only the selected side and range in both difference layouts", () 
     );
     expect(html.match(/selected-line/g)).toHaveLength(2);
   }
+});
+
+it("opens a Markdown report with only new text directly in reading mode", () => {
+  const html = renderToStaticMarkup(
+    <FileArtifactView
+      card={{
+        ...card,
+        path: "review.md",
+        oldText: null,
+        newText: "# The only version",
+      }}
+      threadKey="test"
+    />,
+  );
+  expect(html).toContain("<h1>The only version</h1>");
+  expect(html).not.toContain(W.documentCompare);
+  expect(html).not.toContain(W.missingOriginal);
+  expect(html).not.toContain('value="diff"');
 });

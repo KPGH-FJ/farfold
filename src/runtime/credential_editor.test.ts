@@ -3,6 +3,7 @@ import {
   credentialDraft,
   credentialDraftForSave,
   credentialDraftChanged,
+  credentialEndpointIdentity,
   credentialEndpointIssue,
   credentialSaveIssue,
   modelCandidates,
@@ -86,6 +87,22 @@ describe("saving a model list", () => {
 });
 
 describe("API editor field feedback", () => {
+  it("compares safe HTTPS spellings while keeping path, host, protocol, and port changes distinct", () => {
+    const endpoint = "https://models.example.com/v1";
+    expect(
+      credentialEndpointIdentity(" HTTPS://MODELS.EXAMPLE.COM:443/v1/ "),
+    ).toBe(endpoint);
+    for (const changed of [
+      "https://models.example.com/V1",
+      "https://models.example.com/v2",
+      "https://models.example.com:8443/v1",
+      "https://other.example.com/v1",
+      "http://models.example.com/v1",
+      "https://models.example.com/v1?mode=other",
+    ])
+      expect(credentialEndpointIdentity(changed)).not.toBe(endpoint);
+  });
+
   it.each([
     ["", S.endpointRequired],
     ["models.example.com/v1", S.endpointRequired],
@@ -112,21 +129,36 @@ describe("API editor field feedback", () => {
       preservingLegacy: false,
       pendingModel: "",
     };
-    expect(credentialSaveIssue(draft, options)).toBe(S.labelRequired);
+    expect(credentialSaveIssue(draft, options)).toEqual({
+      field: "label",
+      message: S.labelRequired,
+    });
     draft.label = "Own service";
-    expect(credentialSaveIssue(draft, options)).toBe(S.endpointRequired);
+    expect(credentialSaveIssue(draft, options)).toEqual({
+      field: "endpoint",
+      message: S.endpointRequired,
+    });
     draft.endpoint = "https://models.example.com/v1";
     draft.apiType = "unknown";
-    expect(credentialSaveIssue(draft, options)).toBe(S.formatRequired);
+    expect(credentialSaveIssue(draft, options)).toEqual({
+      field: "apiType",
+      message: S.formatRequired,
+    });
     draft.apiType = "responses";
-    expect(credentialSaveIssue(draft, options)).toBe(S.keyRequired);
+    expect(credentialSaveIssue(draft, options)).toEqual({
+      field: "key",
+      message: S.keyRequired,
+    });
     draft.key = "test-only-key";
-    expect(credentialSaveIssue(draft, options)).toBe(S.modelsRequired);
+    expect(credentialSaveIssue(draft, options)).toEqual({
+      field: "models",
+      message: S.modelsRequired,
+    });
     draft.models = ["own-model"];
     expect(credentialSaveIssue(draft, options)).toBeNull();
     expect(
       credentialSaveIssue(draft, { ...options, pendingModel: "other-model" }),
-    ).toBe(S.pendingModel);
+    ).toEqual({ field: "models", message: S.pendingModel });
   });
 
   it("retains legacy description edits without allowing invalid replacement secrets", () => {
@@ -144,11 +176,14 @@ describe("API editor field feedback", () => {
     };
     expect(credentialSaveIssue(draft, options)).toBeNull();
     draft.key = " \n ";
-    expect(credentialSaveIssue(draft, options)).toBe(S.keyInvalid);
+    expect(credentialSaveIssue(draft, options)).toEqual({
+      field: "key",
+      message: S.keyInvalid,
+    });
     draft.key = "test-only-key";
     expect(credentialSaveIssue(draft, options)).toBeNull();
     expect(
       credentialSaveIssue(draft, { ...options, preservingLegacy: false }),
-    ).toBe(S.endpointRequired);
+    ).toEqual({ field: "endpoint", message: S.endpointRequired });
   });
 });

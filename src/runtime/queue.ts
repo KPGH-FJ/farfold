@@ -4,7 +4,11 @@ import {
   type PromptBlock,
   type ThreadState,
 } from "./session_types";
-import { queuedAttachmentsNeedReview } from "./recovered_attachments";
+import {
+  copyReviewedQueueUpdate,
+  queuedAttachmentsNeedReview,
+  type ReviewedQueueUpdate,
+} from "./recovered_attachments";
 import { ERROR_STRINGS } from "./error_strings";
 import {
   configurationPauseRevision,
@@ -13,7 +17,8 @@ import {
 import { hasUnresolvedAsyncTaskStop } from "./async_tasks";
 import { hasActiveCompaction } from "./compaction_activity";
 import { hasActiveFork } from "./session_fork_activity";
-import { hasUnconfirmedLegacyWork } from "./drafts";
+import { composerDrafts, hasUnconfirmedLegacyWork } from "./drafts";
+import { STRINGS } from "./strings";
 export type QueuePause =
   | "work_disabled"
   | "unavailable"
@@ -54,6 +59,49 @@ export function pauseQueue(s: ThreadState, reason: QueuePause): void {
   forgetConfigurationPause(s);
   s.queuePaused = reason;
 }
+export function editableQueuedBlocks(
+  state: ThreadState,
+  index: number,
+  handoffs: WeakSet<PromptBlock[]>,
+  shown?: PromptBlock[],
+): PromptBlock[] | undefined {
+  const blocks = state.queued[index];
+  if (
+    !blocks ||
+    (shown &&
+      (shown !== blocks ||
+        composerDrafts.read(`queue-edit:${state.key}`).queueEdit)) ||
+    handoffs.has(blocks) ||
+    (state.submitting && index === 0) ||
+    blocks === state.uncertainPrompt
+  )
+    return;
+  return blocks;
+}
+
+/** Replace only reviewed attachments on the original entries, as one update. */
+export function updateReviewedQueueAttachments(
+  state: ThreadState,
+  updates: ReviewedQueueUpdate[],
+  handoffs: WeakSet<PromptBlock[]>,
+): void {
+  if (
+    composerDrafts.read(`queue-edit:${state.key}`).queueEdit ||
+    updates.some(
+      ({ index, original, replacement }) =>
+        !replacement.length ||
+        editableQueuedBlocks(state, index, handoffs) !== original,
+    )
+  )
+    throw new Error(STRINGS.repair.queuedEditBlocked);
+  const copies = updates.map(copyReviewedQueueUpdate);
+  if (!state.queuePaused)
+    pauseQueue(state, state.uncertainPrompt ? "uncertain" : "stopped");
+  updates.forEach(({ index }, i) => {
+    state.queued[index] = copies[i];
+  });
+}
+
 export function historyBlocksContinuation(s: ThreadState): boolean {
   return Boolean(
     (s.historicalOutcomeUnknown && s.historicalOutcomeRestored === "parked") ||

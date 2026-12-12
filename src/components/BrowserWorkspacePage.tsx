@@ -1037,7 +1037,11 @@ export function BrowserWorkspacePage({
   if (!active) return null;
 
   return (
-    <section className="browser-workspace" aria-label={S.title}>
+    <section
+      className="browser-workspace"
+      data-page-open={hasPage}
+      aria-label={S.title}
+    >
       <div className="browser-workspace-controls">
         {isLocal ? (
           <div className="browser-workspace-address-row">
@@ -1100,6 +1104,7 @@ export function BrowserWorkspacePage({
               <button
                 type="button"
                 className="browser-workspace-icon"
+                hidden={!hasPage}
                 title={S.reload}
                 aria-label={S.reload}
                 onClick={() =>
@@ -1113,7 +1118,26 @@ export function BrowserWorkspacePage({
                 <ArrowClockwiseIcon size={17} aria-hidden="true" />
               </button>
               <div className="browser-workspace-address-box">
-                <GlobeIcon size={15} aria-hidden="true" />
+                {client.openDevelopment && (
+                  <select
+                    className="browser-workspace-source"
+                    aria-label={S.source}
+                    value={sourceMode}
+                    disabled={operation !== null || blocked || !visible}
+                    onChange={(e) => {
+                      setSourceMode(e.target.value as "public" | "development");
+                      setAddress("");
+                      setAddressError(false);
+                    }}
+                  >
+                    <option value="public">{S.publicPage}</option>
+                    <option value="development">{S.development}</option>
+                  </select>
+                )}
+
+                {!client.openDevelopment && (
+                  <GlobeIcon size={15} aria-hidden="true" />
+                )}
                 <input
                   id={addressId}
                   type="url"
@@ -1131,29 +1155,32 @@ export function BrowserWorkspacePage({
                   autoCapitalize="none"
                   spellCheck={false}
                   aria-invalid={addressError || undefined}
-                  aria-describedby={addressError ? errorId : hintId}
+                  aria-describedby={
+                    addressError ? errorId : !hasPage ? hintId : undefined
+                  }
                   disabled={operation !== null || !visible}
                 />
+                <button
+                  type="submit"
+                  className="browser-workspace-icon browser-address-go"
+                  title={hasPage ? S.navigate : S.open}
+                  aria-label={hasPage ? S.navigate : S.open}
+                  disabled={
+                    operation !== null ||
+                    blocked ||
+                    !listening ||
+                    !visibleAddress.trim() ||
+                    !visible
+                  }
+                >
+                  <ArrowRightIcon size={17} aria-hidden="true" />
+                </button>
               </div>
-              <button
-                type="submit"
-                className="browser-workspace-icon"
-                title={hasPage ? S.navigate : S.open}
-                aria-label={hasPage ? S.navigate : S.open}
-                disabled={
-                  operation !== null ||
-                  blocked ||
-                  !listening ||
-                  !visibleAddress.trim() ||
-                  !visible
-                }
-              >
-                <ArrowRightIcon size={17} aria-hidden="true" />
-              </button>
               <button
                 type="button"
                 className="browser-workspace-icon"
                 ref={snapshotButton}
+                hidden={!hasPage}
                 aria-disabled={operation === "snapshot" || undefined}
                 onClick={() => void readSnapshot()}
                 title={operation === "snapshot" ? S.reading : S.read}
@@ -1171,6 +1198,12 @@ export function BrowserWorkspacePage({
               <button
                 type="button"
                 className="browser-workspace-icon"
+                hidden={
+                  !hasPage &&
+                  operation !== "open" &&
+                  !scope.current?.isRetired &&
+                  !guard.getSnapshot().failed
+                }
                 onClick={closePage}
                 title={
                   operation === "close"
@@ -1196,11 +1229,13 @@ export function BrowserWorkspacePage({
                 <XIcon size={17} aria-hidden="true" />
               </button>
             </div>
-            <p id={hintId} className="browser-workspace-sr-only">
-              {sourceMode === "development"
-                ? S.invalidDevelopment
-                : S.addressHint}
-            </p>
+            {!hasPage && !addressError && (
+              <p id={hintId} className="browser-workspace-sr-only">
+                {sourceMode === "development"
+                  ? S.invalidDevelopment
+                  : S.addressHint}
+              </p>
+            )}
             {addressError && (
               <p id={errorId} className="browser-workspace-error" role="alert">
                 {sourceMode === "development"
@@ -1219,21 +1254,6 @@ export function BrowserWorkspacePage({
             ))
           )}
           <div className="browser-workspace-file-actions">
-            {client.openDevelopment && (
-              <select
-                aria-label={S.source}
-                value={sourceMode}
-                disabled={operation !== null || blocked || !visible}
-                onChange={(e) => {
-                  setSourceMode(e.target.value as "public" | "development");
-                  setAddress("");
-                  setAddressError(false);
-                }}
-              >
-                <option value="public">{S.publicPage}</option>
-                <option value="development">{S.development}</option>
-              </select>
-            )}
             {visibleState?.previewMode === "directory" && (
               <button
                 type="button"
@@ -1248,42 +1268,44 @@ export function BrowserWorkspacePage({
                 {S.read}
               </button>
             )}
-            {client.openDirectory && (
-              <button
-                type="button"
-                onClick={() => void selectDirectory()}
-                disabled={
-                  operation !== null || blocked || !visible || !listening
-                }
-              >
-                {S.openDirectory}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void selectHtml()}
-              disabled={operation !== null || blocked || !visible || !listening}
-            >
-              {S.openHtml}
-            </button>
-            {isLocal ? (
-              <button
-                type="button"
-                onClick={closePage}
-                disabled={operation !== null || blocked || !visible}
-              >
-                {S.openAddress}
-              </button>
-            ) : (
-              <details className="browser-workspace-help">
-                <summary>
-                  {sourceMode === "development" ? S.development : S.publicPage}
-                </summary>
-                <p>
-                  {sourceMode === "development" ? S.developmentHint : S.scope}
-                </p>
-              </details>
-            )}
+            <details className="browser-source-options">
+              <summary>其他打开方式</summary>
+              <div className="browser-source-choices">
+                {client.openDirectory && (
+                  <button
+                    type="button"
+                    onClick={() => void selectDirectory()}
+                    disabled={
+                      operation !== null || blocked || !visible || !listening
+                    }
+                  >
+                    {S.openDirectory}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void selectHtml()}
+                  disabled={
+                    operation !== null || blocked || !visible || !listening
+                  }
+                >
+                  {S.openHtml}
+                </button>
+                {isLocal ? (
+                  <button
+                    type="button"
+                    onClick={closePage}
+                    disabled={operation !== null || blocked || !visible}
+                  >
+                    {S.openAddress}
+                  </button>
+                ) : (
+                  <p className="browser-source-note">
+                    {sourceMode === "development" ? S.developmentHint : S.scope}
+                  </p>
+                )}
+              </div>
+            </details>
           </div>
         </div>
         {visibleState?.previewMode === "development" && (
@@ -1364,14 +1386,7 @@ export function BrowserWorkspacePage({
         className="browser-workspace-surface"
         ref={surface}
         aria-label={S.title}
-      >
-        {!hasPage && (
-          <div className="browser-workspace-empty">
-            <strong>{S.emptyTitle}</strong>
-            <p>{S.emptyBody}</p>
-          </div>
-        )}
-      </div>
+      ></div>
       {visibleSnapshot && (
         <section
           className="browser-workspace-snapshot"

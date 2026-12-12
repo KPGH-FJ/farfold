@@ -15,11 +15,13 @@ const h = vi.hoisted(() => ({
   forget: vi.fn(),
   acknowledge: vi.fn(),
   inspect: vi.fn(),
+  create: vi.fn(),
   interactionLocked: false,
   state: {} as Record<string, unknown>,
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useId: () => "worktree-repository-description",
   useRef: (current: unknown) =>
     (h.slots[h.cursor++] ??= { value: { current } }).value,
   useState: (initial: unknown) => {
@@ -44,6 +46,7 @@ vi.mock("../runtime/worktrees", () => ({
     forget: h.forget,
     acknowledge: h.acknowledge,
     inspect: h.inspect,
+    create: h.create,
     snapshot: () => h.state,
   },
 }));
@@ -58,7 +61,10 @@ vi.mock("../runtime/draft_storage", () => ({
 }));
 import { WorktreeDialog } from "./WorktreeDialog";
 import { WORKTREE_STRINGS as S } from "../runtime/worktree_strings";
-import { parseWorktreeReply } from "../runtime/worktree_types";
+import {
+  parseWorktreeReply,
+  type WorktreeCreate,
+} from "../runtime/worktree_types";
 import { WorktreeRecycleReview } from "./WorktreeRecycleReview";
 import { WorktreeRemovalReview } from "./WorktreeRemovalReview";
 import { WorktreeRecoveries } from "./WorktreeRecoveries";
@@ -97,7 +103,9 @@ function button(label: string, index = 0) {
   )[index]!;
 }
 const click = (label: string, index = 0) =>
-  (button(label, index).props.onClick as () => void)();
+  (button(label, index).props.onClick as (event: unknown) => void)({
+    currentTarget: {},
+  });
 async function settle() {
   for (let n = 0; n < 8; n++) await Promise.resolve();
 }
@@ -109,6 +117,7 @@ beforeEach(() => {
   h.forget.mockReset().mockResolvedValue(undefined);
   h.acknowledge.mockReset().mockResolvedValue(undefined);
   h.inspect.mockReset();
+  h.create.mockReset();
   h.interactionLocked = false;
   h.state = {
     locations: [location],
@@ -141,9 +150,40 @@ it("never applies a listed result until an explicit use passes fresh verificatio
   expect(props.onClose).toHaveBeenCalledOnce();
 });
 
+it("shows the completed location in the receipt and applies it only through a current catalogue record", async () => {
+  const result = {
+    kind: "operation",
+    action: "create",
+    operationId: "created",
+    settled: true,
+    state: "ready",
+    location,
+  };
+  h.state.operationId = result.operationId;
+  h.state.operation = result;
+  h.state.locations = [location];
+  expect(renderToStaticMarkup(render())).toContain(S.states.ready);
+  expect(props.target!.apply).not.toHaveBeenCalled();
+  const receipt = nodes(render()).find((n) => n.type === "section")!;
+  const useResult = nodes(receipt).find(
+    (n) => n.type === "button" && n.props.children === S.use,
+  )!;
+  const invoke = useResult.props.onClick as () => void;
+  h.state.locations = [];
+  invoke();
+  await settle();
+  expect(h.check).not.toHaveBeenCalled();
+  h.state.locations = [location];
+  invoke();
+  await settle();
+  expect(h.check).toHaveBeenCalledExactlyOnceWith(location);
+  expect(props.target!.apply).toHaveBeenCalledExactlyOnceWith(location.path);
+});
+
 it("management without a draft can archive owned locations but cannot apply a folder", () => {
   props.target = null;
-  expect(button(S.use).props.disabled).toBe(true);
+  expect(button(S.use)).toBeUndefined();
+  expect(button(S.inspect)).toBeUndefined();
   expect(button(S.archive).props.disabled).toBe(false);
   click(S.archive);
   const review = nodes(render()).find((n) => n.type === WorktreeRecycleReview)!;
@@ -155,6 +195,7 @@ it("management without a draft can archive owned locations but cannot apply a fo
   expect(props.onClose).not.toHaveBeenCalled();
 });
 it("never offers archive to adopted or uncertain material, nor use/forget to archived records", () => {
+  click(S.manageView);
   h.state.locations = [{ ...location, ownership: "existing" }];
   expect(
     nodes(render()).some(
@@ -183,6 +224,7 @@ it("never offers archive to adopted or uncertain material, nor use/forget to arc
   expect(labels).not.toContain(S.forget);
 });
 it("a stale archive click cannot select a newer record with the same ID", () => {
+  click(S.manageView);
   const old = button(S.archive).props.onClick as () => void;
   h.state.locations = [{ ...location, revision: 2 }];
   old();
@@ -212,7 +254,7 @@ it("unknown maintenance retains cancel and query while its real gate is active",
   expect(button(S.recycleCancelRequest)).toBeDefined();
   expect(
     nodes(render()).some(
-      (n) => n.type === "button" && n.props.children === S.review,
+      (n) => n.type === "summary" && n.props.children === S.review,
     ),
   ).toBe(false);
 });
@@ -306,12 +348,14 @@ it("forgets only after a second explicit choice and never restores it from the o
     settled: true,
     location,
   };
+  click(S.manageView);
   click(S.forget);
   expect(h.forget).not.toHaveBeenCalled();
   click(S.forget, 1);
   await settle();
   expect(h.forget).toHaveBeenCalledExactlyOnceWith(location);
   h.state.locations = [];
+  click(S.backToLocation);
   expect(
     nodes(render()).filter(
       (n) => n.type === "button" && n.props.children === S.use,
@@ -330,6 +374,53 @@ it("shows unknown operation recovery and keeps the ordinary-folder fallback", ()
   expect(button(S.inspect).props.disabled).toBe(true);
   expect(button(S.check).props.disabled).toBe(false);
 });
+it("explains the repository gate and folds preserved paths for a settled unknown operation", () => {
+  h.state.operationId = "unknown-archive";
+  h.state.operation = {
+    kind: "operation",
+    operationId: "unknown-archive",
+    action: "archive",
+    state: "unknown",
+    settled: true,
+    maintenanceActive: false,
+    originalPath: "/project/previous-location",
+    retainedPath: "/project/retained-location",
+  };
+  h.state.uncertain = true;
+  const descriptionId = button(S.inspect).props["aria-describedby"];
+  expect(typeof descriptionId).toBe("string");
+  expect(button(S.inspect).props.disabled).toBe(true);
+  expect(button(S.ordinary).props.disabled).toBe(false);
+  expect(button(S.check).props.disabled).toBe(false);
+  const elements = nodes(render());
+  expect(
+    elements.find((item) => item.props.id === descriptionId),
+  ).toBeDefined();
+  const disclosure = elements.find(
+    (item) =>
+      item.type === "details" &&
+      nodes(item.props.children as ReactNode).some(
+        (child) =>
+          child.type === "summary" && child.props.children === S.review,
+      ),
+  );
+  expect(disclosure).toBeDefined();
+  expect(disclosure?.props.open).toBeFalsy();
+  expect(renderToStaticMarkup(disclosure)).toContain(
+    "/project/previous-location",
+  );
+  expect(renderToStaticMarkup(disclosure)).toContain(
+    "/project/retained-location",
+  );
+  expect(h.acknowledge).not.toHaveBeenCalled();
+  expect(props.target!.apply).not.toHaveBeenCalled();
+});
+
+it("keeps repository choice available when there is no unresolved operation", () => {
+  expect(button(S.inspect).props.disabled).toBe(false);
+  expect(button(S.inspect).props["aria-describedby"]).toBeUndefined();
+});
+
 it("shows the confirmed reason for a rejected creation without presenting success", () => {
   h.state.operationId = "rejected";
   h.state.operation = {
@@ -396,7 +487,17 @@ it("requires explicit review of unknown materials and never presents them as usa
     targetPath: "/possible",
   };
   h.state.uncertain = true;
-  click(S.review);
+  const disclosure = nodes(render()).find(
+    (item) => item.props.className === "worktree-operation-details",
+  )!;
+  expect(disclosure.type).toBe("details");
+  expect(disclosure.props.open).toBeFalsy();
+  expect(
+    nodes(disclosure.props.children as ReactNode).find(
+      (item) =>
+        item.type === "button" && item.props.children === S.confirmReview,
+    ),
+  ).toBeDefined();
   expect(h.acknowledge).not.toHaveBeenCalled();
   expect(renderToStaticMarkup(render())).toContain(S.reviewNote);
   click(S.confirmReview);
@@ -442,6 +543,55 @@ it("lets an unknown target be inspected through its canonical repository, withou
   ).toEqual(result);
   expect(props.target!.apply).not.toHaveBeenCalled();
 });
+
+it("dispatches a prepared form once and retires it after the exact success", async () => {
+  h.state.materials = [
+    { operationId: "earlier", path: location.path, repositoryRoot: "/repo" },
+  ];
+  h.inspect.mockResolvedValue({
+    inspectionId: "repo",
+    root: location.path,
+    repositoryRoot: "/repo",
+    kind: "main",
+    head: { oid: location.headOid, branch: "refs/heads/main" },
+    trees: [{ path: location.path, branch: location.branch, locked: false }],
+    blockers: [],
+  });
+  click(S.check);
+  await settle();
+  const form = () => nodes(render()).find((n) => n.props.inspection);
+  const submit = form()!.props.onCreate as (input: WorktreeCreate) => void;
+  const input = {
+    inspectionId: "repo",
+    parentPath: "/repo",
+    directoryName: "linked",
+    branch: { kind: "new", name: "feature", startOid: location.headOid },
+  } as const;
+  h.create.mockImplementation(async () => {
+    h.state = {
+      ...h.state,
+      operationId: "creation",
+      operation: null,
+      working: true,
+    };
+  });
+  submit(input);
+  submit(input);
+  expect(h.create).toHaveBeenCalledOnce();
+  expect(form()?.props.disabled).toBe(true);
+  h.state.working = false;
+  h.state.operation = {
+    kind: "operation",
+    action: "create",
+    operationId: "creation",
+    state: "ready",
+    settled: true,
+    location,
+  };
+  expect(form()).toBeUndefined();
+  expect(props.target!.apply).not.toHaveBeenCalled();
+});
+
 it.each([
   {
     root: "/trees/target",
@@ -520,6 +670,9 @@ it("offers permanent deletion only for a verified created archive, not ordinary 
     availability: "verified",
   };
   h.state.archives = [archive];
+  expect(button(S.removal.open)).toBeUndefined();
+  expect(button(S.use).props.disabled).toBe(false);
+  click(S.manageView);
   const actions = nodes(render()).filter(
     (n) => n.type === "button" && n.props.children === S.removal.open,
   );
@@ -527,6 +680,8 @@ it("offers permanent deletion only for a verified created archive, not ordinary 
   expect(actions[0].props.disabled).toBe(false);
   h.state.archives = [{ ...archive, availability: "unknown" }];
   expect(button(S.removal.open).props.disabled).toBe(true);
+  expect(button(S.use)).toBeUndefined();
+  click(S.backToLocation);
   expect(button(S.use).props.disabled).toBe(false);
 });
 
@@ -536,6 +691,7 @@ it("switching from an unsubmitted delete review to restore retires the old revie
   h.state.archives = [
     { ...rest, revision: 2, originalPath: path, retainedPath: "/kept/one" },
   ];
+  click(S.manageView);
   click(S.removal.open);
   expect(
     nodes(render()).filter((n) => n.type === WorktreeRemovalReview),
@@ -609,7 +765,8 @@ it("shows one exact unknown-result explanation while retaining maintenance and q
   };
   h.state.uncertain = true;
   const html = renderToStaticMarkup(render());
-  expect(html.split(S.removal.unknown)).toHaveLength(2);
+  expect(html.split(S.removal.reviewNote)).toHaveLength(2);
+  expect(html).not.toContain(S.removal.unknown);
   expect(html).toContain(S.check);
 });
 
@@ -629,4 +786,50 @@ it("an exact failed recovery receipt explains missingRecovery without exposing r
   expect(html).toContain("请先重新核验恢复副本");
   expect(html).not.toContain("missingRecovery");
   expect(html).not.toContain(S.unavailable);
+});
+it.each(["escape", "cancel"])(
+  "dismisses the exact row's removal review via %s and returns focus without forgetting",
+  async (route) => {
+    click(S.manageView);
+    click(S.forget);
+    const confirm = button(S.forget, 1).props.onClick as () => void;
+    const focus = vi.fn(),
+      menu = { open: true, querySelector: () => ({ focus }) };
+    const row = { querySelector: () => menu };
+    if (route === "escape") {
+      const control = nodes(render()).find(
+        (node) => node.type === "li" && node.key === location.id,
+      )!;
+      const stop = vi.fn(),
+        prevent = vi.fn();
+      (control.props.onKeyDownCapture as (event: unknown) => void)({
+        key: "Escape",
+        nativeEvent: { isComposing: false },
+        currentTarget: row,
+        stopPropagation: stop,
+        preventDefault: prevent,
+      });
+      expect(stop).toHaveBeenCalledOnce();
+      expect(prevent).toHaveBeenCalledOnce();
+    } else {
+      (button("取消").props.onClick as (event: unknown) => void)({
+        currentTarget: { closest: () => row },
+      });
+    }
+    confirm();
+    await settle();
+    expect(menu.open).toBe(false);
+    expect(focus).toHaveBeenCalledOnce();
+    expect(h.forget).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
+  },
+);
+it("checks a previously missing location without silently applying it to the draft", async () => {
+  const absent = { ...location, availability: "missing" };
+  h.state.locations = [absent];
+  click(S.check);
+  await settle();
+  expect(h.check).toHaveBeenCalledExactlyOnceWith(absent);
+  expect(props.target!.apply).not.toHaveBeenCalled();
+  expect(props.onClose).not.toHaveBeenCalled();
 });

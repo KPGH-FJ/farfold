@@ -3,6 +3,7 @@
  */
 export interface AgentBrand {
   logo: string;
+  searchAliases?: readonly string[];
   description: string;
   sourceUrl: string;
   monochrome: boolean;
@@ -16,6 +17,7 @@ export const AGENT_BRANDS: Readonly<Record<string, AgentBrand>> = {
     monochrome: false,
   },
   "antigravity-acp": {
+    searchAliases: ["谷歌"],
     logo: "/agents/antigravity-acp.svg",
     description: "Google 的智能开发平台，结合代码编辑、终端操作和浏览器验证。",
     sourceUrl: "https://antigravity.google/",
@@ -28,6 +30,7 @@ export const AGENT_BRANDS: Readonly<Record<string, AgentBrand>> = {
     monochrome: true,
   },
   "claude-acp": {
+    searchAliases: ["Claude Code"],
     logo: "/agents/claude-acp.png",
     description: "让 Claude 规划多步骤任务，调用工具并分派子任务。",
     sourceUrl: "https://platform.claude.com/docs/en/agent-sdk/overview",
@@ -40,12 +43,14 @@ export const AGENT_BRANDS: Readonly<Record<string, AgentBrand>> = {
     monochrome: true,
   },
   "codebuddy-code": {
+    searchAliases: ["Tencent", "CodeBuddy Code"],
     logo: "/agents/codebuddy-code.svg",
     description: "腾讯的编程工具，以自然语言串联需求、编码、测试与部署。",
     sourceUrl: "https://www.codebuddy.ai/docs/cli/overview",
     monochrome: false,
   },
   "codex-acp": {
+    searchAliases: ["Codex CLI"],
     logo: "/agents/codex-acp.svg",
     description: "OpenAI 的本地编程工具，支持交互协作与脚本化执行。",
     sourceUrl: "https://github.com/openai/codex",
@@ -58,6 +63,7 @@ export const AGENT_BRANDS: Readonly<Record<string, AgentBrand>> = {
     monochrome: false,
   },
   devin: {
+    searchAliases: ["CognitionAI"],
     logo: "/agents/devin.svg",
     description: "衔接本地开发与云端任务，可从终端发起并跟进云端工作。",
     sourceUrl: "https://docs.devin.ai/cli",
@@ -89,12 +95,14 @@ export const AGENT_BRANDS: Readonly<Record<string, AgentBrand>> = {
     monochrome: false,
   },
   gemini: {
+    searchAliases: ["谷歌"],
     logo: "/agents/gemini.svg",
     description: "结合 Google 搜索与文件、命令工具，处理代码和资料查找任务。",
     sourceUrl: "https://github.com/google-gemini/gemini-cli",
     monochrome: false,
   },
   "github-copilot-cli": {
+    searchAliases: ["Copilot CLI"],
     logo: "/agents/github-copilot-cli.svg",
     description:
       "在终端修改代码、处理 GitHub 议题与拉取请求，连接日常仓库协作。",
@@ -133,12 +141,14 @@ export const AGENT_BRANDS: Readonly<Record<string, AgentBrand>> = {
     monochrome: false,
   },
   "minimax-code": {
+    searchAliases: ["mcode"],
     logo: "/agents/minimax-code.jpg",
     description: "围绕 MiniMax 模型组织开发任务，支持多助手协作。",
     sourceUrl: "https://www.minimax.io/",
     monochrome: false,
   },
   "mistral-vibe": {
+    searchAliases: ["Vibe CLI"],
     logo: "/agents/mistral-vibe.svg",
     description: "自动结合项目结构、分支和提交记录，理解代码并推进修改。",
     sourceUrl: "https://github.com/mistralai/mistral-vibe",
@@ -157,6 +167,7 @@ export const AGENT_BRANDS: Readonly<Record<string, AgentBrand>> = {
     monochrome: true,
   },
   "pi-acp": {
+    searchAliases: ["Pi Coding Agent"],
     logo: "/agents/pi-acp.svg",
     description: "核心精简，通过扩展、技能与主题定制自己的工作方式。",
     sourceUrl: "https://pi.dev/press-kit",

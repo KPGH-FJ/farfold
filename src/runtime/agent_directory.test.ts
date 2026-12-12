@@ -123,6 +123,38 @@ describe("generic directory presentation", () => {
     expect(matchesAgentDirectory(card, "unrelated category")).toBe(false);
   });
 
+  it("combines full-width names, reviewed aliases, publisher and category across fields without assigning catalog identities to custom programs", () => {
+    const official: AgentCardModel = {
+      ...card,
+      id: "registry:codex-acp",
+      name: "Codex",
+      presentation: {
+        publisher: "OpenAI",
+        description: "",
+        categories: ["编程"],
+        sourceUrl: "https://example.test/catalog",
+      },
+    };
+    expect(
+      matchesAgentDirectory(official, "ＯＰＥＮＡＩ ＣＯＤＥＸ－ＣＬＩ 编程"),
+    ).toBe(true);
+    expect(
+      matchesAgentDirectory({ ...official, id: "codex" }, "ＣＯＤＥＸ－ＣＬＩ"),
+    ).toBe(true);
+    expect(
+      matchesAgentDirectory(
+        { ...official, id: "registry:codebuddy-code", name: "CodeBuddy" },
+        "Ｔｅｎｃｅｎｔ CodeBuddy",
+      ),
+    ).toBe(true);
+    expect(
+      matchesAgentDirectory({ ...official, custom: true }, "OpenAI Codex CLI"),
+    ).toBe(false);
+    expect(
+      matchesAgentDirectory({ ...official, source: "custom" }, "编程"),
+    ).toBe(false);
+    expect(matchesAgentDirectory(official, "Codex 未知提供方")).toBe(false);
+  });
   it("keeps the same introduction across discovery and management without claiming readiness", () => {
     for (const id of Object.keys(AGENT_BRANDS)) {
       for (const status of [

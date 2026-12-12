@@ -50,6 +50,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { ThreadView } from "./ThreadView";
 import { Composer } from "./Composer";
+import { DraftConversationOptions } from "./SessionOptionsMenu";
+import { ReportedDetails } from "./ReportedDetails";
 import {
   threads,
   freshThreadState,
@@ -214,6 +216,7 @@ it("observes the actual prepared target while reserving the sole editor for the 
     "real-draft-id",
   );
   thread.identity = "draft";
+  thread.reportedDetails = { "/fixture/extra-field": "extra" };
   const editor = vi.fn();
   const tree = nodes(
     ThreadView({
@@ -241,6 +244,18 @@ it("observes the actual prepared target while reserving the sole editor for the 
     undefined,
   );
   expect(tree.some((node) => node.type === Composer)).toBe(false);
+  expect(tree.some((node) => node.type === ReportedDetails)).toBe(false);
+  expect(
+    nodes(
+      DraftConversationOptions({
+        thread,
+        showSettings: false,
+        showDiagnostics: true,
+        active: true,
+        onApply: vi.fn(),
+      }),
+    ).find((node) => node.type === ReportedDetails)?.props.details,
+  ).toBe(thread.reportedDetails);
   expect(
     tree.some((node) => node.type === "div" && node.props.ref === editor),
   ).toBe(true);

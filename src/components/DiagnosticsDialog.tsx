@@ -1,3 +1,4 @@
+import { useEffect, useRef, type RefObject } from "react";
 import {
   diagnosticsReview,
   useDiagnosticsReview,
@@ -7,18 +8,67 @@ import { SETTINGS_REDESIGN as R } from "../runtime/settings_redesign_strings";
 import "../settings-library-redesign.css";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 
-export function DiagnosticsDialog({ onClose }: { onClose: () => void }) {
+export function DiagnosticsDialog({
+  onClose,
+  returnFocusRef,
+}: {
+  onClose: () => void;
+  returnFocusRef?: RefObject<HTMLElement | null>;
+}) {
   const state = useDiagnosticsReview();
   const busy = state.phase === "loading" || state.phase === "exporting";
+  const noteRef = useRef<HTMLTextAreaElement>(null);
+  const stageRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const target = state.phase === "edit" ? noteRef.current : stageRef.current;
+    target?.focus();
+  }, [state.phase]);
+  const entries = state.preview?.entries.map((entry) => (
+    <details
+      key={entry.name}
+      className="diagnostics-entry"
+      open={entry.name === "user-note.txt"}
+    >
+      <summary>
+        {R.diagnosticCategories[entry.name] ??
+          (entry.name.startsWith("logs/")
+            ? R.diagnosticLogs
+            : R.diagnosticOther)}{" "}
+        <small>{entry.name}</small>
+      </summary>
+      <pre tabIndex={0} aria-label={entry.name}>
+        {entry.text}
+      </pre>
+    </details>
+  ));
   return (
-    <WorkspaceDialog title={S.title} onClose={onClose}>
+    <WorkspaceDialog
+      title={S.title}
+      onClose={onClose}
+      returnFocusRef={returnFocusRef}
+    >
       <div className="workspace-dialog-body diagnostics-review">
-        <p>{S.scope}</p>
-        <p>{S.local}</p>
+        {state.phase !== "edit" && (
+          <h3 ref={stageRef} tabIndex={-1}>
+            {state.phase === "done"
+              ? S.done
+              : state.phase === "loading"
+                ? S.previewing
+                : state.phase === "exporting"
+                  ? S.exporting
+                  : S.previewHeading}
+          </h3>
+        )}
+        {state.phase !== "done" && (
+          <p className="settings-operation-scope">
+            {S.scope} {S.local}
+          </p>
+        )}
         {(state.phase === "edit" || state.phase === "loading") && (
           <label>
             <span>{S.note}</span>
             <textarea
+              ref={noteRef}
               rows={4}
               value={state.note}
               maxLength={4000}
@@ -31,38 +81,23 @@ export function DiagnosticsDialog({ onClose }: { onClose: () => void }) {
             <small>{S.noteHint}</small>
           </label>
         )}
-        {state.preview && state.phase !== "edit" && (
+        {state.phase === "done" ? (
           <>
-            <p>{state.phase === "done" ? S.done : S.review}</p>
-            {state.phase === "done" && state.path && (
-              <p className="diagnostics-path" role="status">
-                {state.path}
-              </p>
-            )}
-            {state.phase !== "done" &&
-              state.preview.entries.map((entry) => (
-                <details
-                  key={entry.name}
-                  className="diagnostics-entry"
-                  open={entry.name === "user-note.txt"}
-                >
-                  <summary>
-                    {R.diagnosticCategories[entry.name] ??
-                      (entry.name.startsWith("logs/")
-                        ? R.diagnosticLogs
-                        : R.diagnosticOther)}{" "}
-                    <small>{entry.name}</small>
-                  </summary>
-                  <pre>{entry.text}</pre>
-                </details>
-              ))}
-            {state.phase === "done" && state.note.trim() && (
-              <div>
-                <strong>{S.note}</strong>
-                <p className="diagnostics-note">{state.note}</p>
-              </div>
-            )}
+            <p className="diagnostics-path" role="status">
+              {state.path}
+            </p>
+            <details className="diagnostics-contents">
+              <summary>{S.contents}</summary>
+              {entries}
+            </details>
           </>
+        ) : (
+          state.preview && (
+            <>
+              <p>{S.review}</p>
+              {entries}
+            </>
+          )
         )}
         {busy && <p role="status">{S.background}</p>}
         {state.error && (
@@ -87,10 +122,10 @@ export function DiagnosticsDialog({ onClose }: { onClose: () => void }) {
         ) : state.phase === "done" ? (
           <button
             type="button"
-            className="btn btn-primary"
-            onClick={diagnosticsReview.showPreview}
+            className="btn btn-text"
+            onClick={diagnosticsReview.beginNew}
           >
-            {S.contents}
+            {S.newExport}
           </button>
         ) : (
           <>
@@ -102,7 +137,6 @@ export function DiagnosticsDialog({ onClose }: { onClose: () => void }) {
             >
               {S.edit}
             </button>
-            {busy && <p role="status">{S.background}</p>}
             {state.error && (
               <button
                 type="button"

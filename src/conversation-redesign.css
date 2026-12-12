@@ -3,15 +3,12 @@
   width: 100%;
   max-width: 784px;
   min-width: 0;
+  padding-inline: clamp(14px, 2.5vw, 24px);
 }
 .prepared-composer-host > .empty-col {
   width: 100%;
   max-width: 100%;
   text-align: left;
-}
-.prepared-composer-host .workspace-folder-bar {
-  margin: 0 24px 12px;
-  flex-wrap: wrap;
 }
 .conversation-attachments {
   padding: 10px 12px 0;
@@ -219,7 +216,24 @@
 .conversation-export-body footer {
   display: flex;
   justify-content: end;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+.conversation-export-receipt:not(:empty) {
+  flex: 1 1 120px;
+  color: var(--ink-2);
+}
+.conversation-archive-selection {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-weight: 600;
+}
+.conversation-archive-selection > small {
+  color: var(--ink-2);
+  font-weight: 400;
 }
 @media (max-width: 760px) {
   .conversation-attachments .c-chips {

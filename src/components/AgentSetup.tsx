@@ -38,7 +38,8 @@ import {
   agentSetupModelSourceNotice,
   agentSetupModelWorkNotice,
   modelReadStatus,
-  agentSetupCurrentSelection,
+  agentSetupModelReadAction,
+  agentSetupLocationReview,
   agentSetupModelOptions,
   agentSetupModelReview,
   agentSetupTestNote,
@@ -78,7 +79,6 @@ import { useAgentSetupSavedCheck } from "./AgentSetupSavedCheck";
 import { AgentOfficialReadOnlyCheck } from "./AgentOfficialReadOnlyCheck";
 import { WORKSPACE_STRINGS } from "../runtime/workspace_strings";
 import { PREPARATION_ACTION_STRINGS as C } from "../runtime/preparation_action_strings";
-import { agentStatus } from "../runtime/agent_status";
 import {
   setupStorage,
   type AgentSetupProgress,
@@ -87,12 +87,16 @@ import {
 import { useInstallationReview } from "./AgentInstallOptions";
 import "../agent-setup-presentation.css";
 import "../agent-redesign.css";
+import "../agent-directory-presentation.css";
 import { AgentSetupExitReview } from "./AgentSetupExitReview";
 import {
   abandonPreparationConnection,
   usePreparationConnectionOwner,
 } from "../runtime/connection_hold";
-import { AgentSelectionReview } from "./AgentSelectionReview";
+import {
+  AgentCommitSelection,
+  AgentSelectionReview,
+} from "./AgentSelectionReview";
 import type { PreparationCloseReason } from "./useAuthCancelReturn";
 import { sameConfigurationSnapshot } from "../runtime/config_check";
 
@@ -296,7 +300,6 @@ export function AgentSetup({
         selection.service?.model &&
         selectedService?.models.includes(selection.service.model)
       ));
-
   useEffect(() => {
     let current = true;
     setCwd(entryCwd ?? null);
@@ -817,30 +820,32 @@ export function AgentSetup({
       {S.importConversations}
     </button>
   );
-  const headerStatus = agentStatus({
-    card,
-    progressLabel:
-      progress?.label ?? (connecting ? STRINGS.agents.connecting : null),
-    accountInProgress: authBusy,
-    configuring: authJob?.operation?.kind === "preparation",
-    readRequired: explicitReadRequired,
-    authRequired: needsAuth,
-    prepared:
-      !!conversation ||
-      (setupStorage.completed(card.id) &&
-        !!(selection.service || Object.keys(selection.config).length)),
-  });
+  const currentModelRead =
+    sameSource &&
+    testThread &&
+    !readingModels &&
+    !modelReadFailed &&
+    !explicitReadRequired &&
+    !selectionMismatch &&
+    !testThread.configError;
+  const readAction = agentSetupModelReadAction(
+    canReadModels,
+    explicitReadRequired || modelReadFailed || (sameSource && !!testThread),
+    prepareAgain,
+  );
+  const retainProgress = draftReview || authBusy || operationPending;
+  const waitingForProgram = step === 0 && !connected;
   return (
     <dialog
       ref={dialog}
       data-agent-redesign="true"
-      className="agent-setup-dialog"
+      className="agent-setup-dialog agent-setup-surface"
       data-intent={intent}
       aria-labelledby="agent-setup-title"
       onCancel={onCancel}
     >
       <header className="agent-setup-header">
-        <h2 id="agent-setup-title">
+        <h2 id="agent-setup-title" title={displayLocation ?? undefined}>
           <AgentLogo card={card} />
           {intent === "manage" ? P.management(card.name) : P.title(card.name)}
         </h2>
@@ -848,18 +853,10 @@ export function AgentSetup({
           <X size={19} />
         </button>
       </header>
-      <div className="agent-setup-context">
-        <span title={displayLocation ?? ""}>
-          {intent === "manage" ? R.management : R.step(step)}
-        </span>
-        <span className={`agent-setup-status tone-${headerStatus.tone}`}>
-          <i aria-hidden="true" />
-          {headerStatus.label}
-        </span>
-      </div>
       {!savedCheck.open && (
         <AgentSetupNavigation
           modelOnly={draftReview}
+          management={intent === "manage"}
           step={step}
           connected={connected}
           accountActive={!!authJob || authBusy}
@@ -905,7 +902,6 @@ export function AgentSetup({
             agents,
             inventory,
             installation,
-            setupStep: setupProgress.step,
             registered,
             needsProgramInstall,
             prerequisitesReady,
@@ -1149,13 +1145,7 @@ export function AgentSetup({
                 disabled={busy || authBusy || operationPending || modelChanging}
               />
             )}
-            {agentSetupCurrentSelection({
-              name: card.name,
-              apiChoice: choice === "api",
-              serviceLabel: selectedService?.label,
-              displayLocation,
-              showLocation: intent === "use",
-            })}
+            {intent === "use" && agentSetupLocationReview(displayLocation)}
             <AgentSelectionReview
               before={entrySelection.current}
               after={selection}
@@ -1233,7 +1223,9 @@ export function AgentSetup({
                   !!model,
                 )}
               </p>
-              <p className="agent-setup-note">{M.modelReadHint}</p>
+              {!currentModelRead && (
+                <p className="agent-setup-note">{M.modelReadHint}</p>
+              )}
               {explicitReadRequired && (
                 <p className="auth-note">{C.readRequired}</p>
               )}
@@ -1260,17 +1252,15 @@ export function AgentSetup({
                   {test.error}
                 </p>
               )}
-              <button
-                className="btn btn-ghost"
-                disabled={!canReadModels}
-                onClick={prepareAgain}
-              >
-                {explicitReadRequired ||
-                modelReadFailed ||
-                (sameSource && testThread)
-                  ? M.modelRetry
-                  : M.modelRead}
-              </button>
+              {currentModelRead ? (
+                <details className="access-model-read-tools">
+                  <summary>读取详情</summary>
+                  <p>{M.modelReadHint}</p>
+                  {readAction}
+                </details>
+              ) : (
+                readAction
+              )}
               {!draftReview && !connected && (
                 <button className="btn btn-text" onClick={() => setStep(0)}>
                   {M.program}
@@ -1345,7 +1335,18 @@ export function AgentSetup({
           </section>
         )}
       </div>
-      <footer className="agent-setup-footer" hidden={savedCheck.open}>
+      <footer
+        className="agent-setup-footer"
+        hidden={savedCheck.open || (waitingForProgram && !retainProgress)}
+      >
+        {step === 2 && !conversation && (
+          <AgentCommitSelection
+            selection={selection}
+            services={services}
+            options={sameSource ? (testThread?.configOptions ?? []) : []}
+            apiChoice={choice === "api"}
+          />
+        )}
         <div>
           {!draftReview && step > 0 && (
             <button
@@ -1360,13 +1361,11 @@ export function AgentSetup({
           )}
         </div>
         <div>
-          <button className="btn btn-ghost" onClick={close}>
-            {draftReview
-              ? M.draftModelReturn
-              : authBusy || operationPending
-                ? S.leaveAndKeep
-                : S.pauseSetup}
-          </button>
+          {retainProgress && (
+            <button className="btn btn-text" onClick={close}>
+              {draftReview ? M.draftModelReturn : S.leaveAndKeep}
+            </button>
+          )}
           {step === 1 && accountPrimary ? (
             <button
               className="btn btn-primary"
@@ -1379,6 +1378,7 @@ export function AgentSetup({
             (step !== 1 || conversation || canContinueModel) && (
               <button
                 className="btn btn-primary"
+                hidden={waitingForProgram}
                 disabled={
                   nextStep !== null
                     ? nextBlocked

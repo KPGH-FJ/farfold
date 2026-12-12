@@ -1,3 +1,4 @@
+import "./browser-reading-surface.css";
 import {
   useEffect,
   useId,
@@ -252,8 +253,15 @@ export function BrowserWorkspace({
                       ]
                         .filter(Boolean)
                         .join(" · "));
-                const title =
-                  tab.page?.localFileName || tab.page?.url || S.newTab;
+                const tabTitle = (entry: typeof tab) =>
+                  entry.page?.localFileName || entry.page?.url || S.newTab;
+                const baseTitle = tabTitle(tab);
+                const siblings = state.tabs.filter(
+                  (entry) => tabTitle(entry) === baseTitle,
+                );
+                const ordinal =
+                  siblings.length > 1 ? ` · ${siblings.indexOf(tab) + 1}` : "";
+                const title = baseTitle + ordinal;
                 const closeBusy = state.changing || tab.closing;
                 const holdCloseFocus =
                   closeBusy && closeFocus.current?.id === tab.id;
@@ -301,53 +309,54 @@ export function BrowserWorkspace({
             >
               <PlusIcon size={16} aria-hidden="true" />
             </button>
-          </div>
-          {rememberedClient && (
-            <BrowserRememberedPages
-              owner={rememberedOwner}
-              client={rememberedClient}
-              page={page}
-              active={
-                props.active &&
-                (props.visible ?? true) &&
-                !state.changing &&
-                !state.failed
-              }
-              onOpen={async (input) => {
-                if (openingRemembered.current) return false;
-                const expected = current.current;
-                if (
-                  expected.taskKey !== input.owner.sessionId ||
-                  !expected.active ||
-                  expected.visible === false ||
-                  expected.rememberedOwner?.sessionId !==
-                    input.owner.sessionId ||
-                  expected.rememberedOwner.createdAt !== input.owner.createdAt
-                )
-                  return false;
-                openingRemembered.current = true;
-                const epoch = lifetime.current;
-                try {
-                  const tabId = await tabs.add();
-                  const now = current.current;
+            {rememberedClient && (
+              <BrowserRememberedPages
+                owner={rememberedOwner}
+                client={rememberedClient}
+                page={page}
+                active={
+                  props.active &&
+                  (props.visible ?? true) &&
+                  !state.changing &&
+                  !state.failed
+                }
+                onOpen={async (input) => {
+                  if (openingRemembered.current) return false;
+                  const expected = current.current;
                   if (
-                    epoch !== lifetime.current ||
-                    !tabId ||
-                    now.taskKey !== expected.taskKey ||
-                    !now.active ||
-                    now.visible === false ||
-                    now.rememberedOwner?.sessionId !== input.owner.sessionId ||
-                    now.rememberedOwner.createdAt !== input.owner.createdAt
+                    expected.taskKey !== input.owner.sessionId ||
+                    !expected.active ||
+                    expected.visible === false ||
+                    expected.rememberedOwner?.sessionId !==
+                      input.owner.sessionId ||
+                    expected.rememberedOwner.createdAt !== input.owner.createdAt
                   )
                     return false;
-                  setRememberedRequest({ tabId, input });
-                  return true;
-                } finally {
-                  openingRemembered.current = false;
-                }
-              }}
-            />
-          )}
+                  openingRemembered.current = true;
+                  const epoch = lifetime.current;
+                  try {
+                    const tabId = await tabs.add();
+                    const now = current.current;
+                    if (
+                      epoch !== lifetime.current ||
+                      !tabId ||
+                      now.taskKey !== expected.taskKey ||
+                      !now.active ||
+                      now.visible === false ||
+                      now.rememberedOwner?.sessionId !==
+                        input.owner.sessionId ||
+                      now.rememberedOwner.createdAt !== input.owner.createdAt
+                    )
+                      return false;
+                    setRememberedRequest({ tabId, input });
+                    return true;
+                  } finally {
+                    openingRemembered.current = false;
+                  }
+                }}
+              />
+            )}
+          </div>
           {!state.failed &&
             !state.changing &&
             page &&

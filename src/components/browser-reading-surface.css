@@ -1,0 +1,332 @@
+/* Native page ownership is independent of this chrome. Keep the surface mounted and untransformed. */
+.artifact-browser-body .browser-workspace-tabs-shell,
+.artifact-browser-body .browser-workspace-tabs-row,
+.artifact-browser-body .browser-workspace-controls,
+.artifact-browser-body .browser-remembered-actions,
+.artifact-browser-body .browser-workspace-tab-controls {
+  border: 0;
+  box-shadow: none;
+  background: var(--bg);
+}
+.artifact-browser-body .browser-workspace-tabs-row {
+  padding: 2px 12px;
+  min-height: 34px;
+  gap: 4px;
+  align-items: center;
+}
+.artifact-browser-body .browser-workspace-tabs {
+  gap: 3px;
+}
+.artifact-browser-body .browser-workspace-tab,
+.artifact-browser-body .browser-workspace-tab:has([aria-selected="true"]) {
+  border: 0;
+  border-radius: 5px;
+  box-shadow: none;
+  background: transparent;
+}
+.artifact-browser-body
+  .browser-workspace-tabs:has(.browser-workspace-tab:nth-child(2))
+  .browser-workspace-tab:has([aria-selected="true"]) {
+  background: var(--row-active);
+}
+.artifact-browser-body .browser-workspace-tab [role="tab"] {
+  padding-inline: 7px 2px;
+  color: var(--ink-3);
+}
+.artifact-browser-body .browser-workspace-tab [aria-selected="true"] {
+  color: var(--ink);
+  font-weight: 625;
+}
+.artifact-browser-body .browser-workspace-tab-close {
+  opacity: 0.7;
+}
+.artifact-browser-body
+  .browser-workspace-tab:focus-within
+  .browser-workspace-tab-close,
+.artifact-browser-body
+  .browser-workspace-tab:hover
+  .browser-workspace-tab-close {
+  opacity: 1;
+}
+.artifact-browser-body .browser-remembered-actions {
+  padding-inline-start: 5px;
+  gap: 0;
+}
+.artifact-browser-body .browser-remembered-actions .browser-saved-list {
+  font-weight: 500;
+  color: var(--ink-3);
+}
+.artifact-browser-body
+  .browser-workspace-tabs-shell:has(
+    .browser-workspace-tab-panel:not([hidden]) [data-page-open="false"]
+  )
+  .browser-save-action:disabled {
+  display: none;
+}
+/* On the first page, the one input is the action. Highlight it only on focus. */
+.artifact-browser-body
+  .browser-workspace[data-page-open="false"]
+  > .browser-workspace-controls {
+  width: min(100%, 556px);
+  margin: clamp(22px, 15vh, 138px) auto 0;
+  padding: 8px clamp(18px, 6%, 52px);
+  border: 0;
+  background: transparent;
+}
+.artifact-browser-body
+  .browser-workspace[data-page-open="false"]
+  .browser-workspace-address-box {
+  min-height: 50px;
+  padding: 0 8px 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--card-dim);
+  gap: 9px;
+  box-shadow: none;
+}
+.artifact-browser-body
+  .browser-workspace[data-page-open="false"]
+  .browser-workspace-address-box
+  input {
+  font: 500 clamp(15px, 3.5cqi, 19px)/1.45 var(--sans);
+  color: var(--ink);
+}
+.artifact-browser-body .browser-workspace-address-box input::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
+}
+.artifact-browser-body .browser-workspace-address-box input,
+.artifact-browser-body .browser-workspace .browser-workspace-source {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.artifact-browser-body .browser-workspace-address-box .browser-address-go,
+.artifact-browser-body
+  .browser-workspace-address-box
+  .browser-address-go:disabled {
+  background: transparent;
+  border: 0;
+  color: var(--ink-3);
+  box-shadow: none;
+}
+.artifact-browser-body
+  .browser-workspace-address-box
+  .browser-address-go:enabled {
+  color: var(--accent);
+}
+.artifact-browser-body
+  .browser-workspace-address-box
+  .browser-address-go:enabled:hover {
+  color: var(--ink);
+  background: var(--row-hover);
+}
+.artifact-browser-body
+  .browser-workspace[data-page-open="true"]
+  > .browser-workspace-controls {
+  padding: 2px 12px 6px;
+  border: 0;
+  background: var(--bg);
+}
+.artifact-browser-body
+  .browser-workspace[data-page-open="true"]
+  .browser-workspace-address-box {
+  background: var(--card-dim);
+  border: 0;
+  border-radius: 5px;
+  min-height: 33px;
+  padding-inline: 8px 4px;
+}
+.artifact-browser-body
+  .browser-workspace[data-page-open="true"]
+  .browser-workspace-local-file {
+  background: transparent;
+  padding-inline-start: 1px;
+}
+.artifact-browser-body
+  .browser-workspace
+  .browser-workspace-address-box:focus-within {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.artifact-browser-body
+  .browser-workspace
+  .browser-workspace-source:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 0;
+}
+.artifact-browser-body .browser-workspace-access-row {
+  align-items: baseline;
+  min-height: 0;
+  padding: 2px 0 0;
+  gap: 2px 8px;
+}
+.artifact-browser-body
+  .browser-workspace[data-page-open="false"]
+  .browser-workspace-access-row {
+  padding-top: 6px;
+}
+.artifact-browser-body .browser-source-options {
+  min-width: 0;
+  max-width: 100%;
+  border: 0;
+  background: transparent;
+}
+.artifact-browser-body .browser-source-options > summary {
+  display: list-item;
+  cursor: pointer;
+  min-height: 27px;
+  padding: 4px 3px;
+  font: 500 12px/1.55 var(--sans);
+  color: var(--ink-3);
+  width: fit-content;
+}
+.artifact-browser-body .browser-source-options > summary:hover {
+  color: var(--ink);
+}
+.artifact-browser-body .browser-source-options[open] > summary {
+  color: var(--ink);
+}
+.artifact-browser-body .browser-source-choices {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 0 3px 4px;
+}
+.artifact-browser-body .browser-source-choices > button {
+  font: 550 12.5px/1.5 var(--sans);
+  padding: 4px 0;
+  min-height: 28px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  text-align: start;
+  cursor: pointer;
+}
+.artifact-browser-body .browser-source-choices > button:hover:enabled {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.artifact-browser-body .browser-source-choices > button:disabled {
+  color: var(--ink-3);
+  opacity: 0.65;
+}
+.artifact-browser-body .browser-source-note {
+  flex-basis: 100%;
+  font: 12px/1.6 var(--sans);
+  color: var(--ink-3);
+  max-width: 55ch;
+  margin: 0;
+}
+.artifact-browser-body
+  .browser-workspace-access-row
+  > .browser-workspace-file-actions {
+  margin-inline-start: auto;
+  gap: 2px 9px;
+}
+.artifact-browser-body
+  .browser-workspace-access-row
+  > .browser-workspace-file-actions:has(.browser-source-options[open]) {
+  flex-basis: 100%;
+  margin-inline-start: 0;
+}
+.artifact-browser-body .browser-workspace-surface {
+  border: 0;
+  box-shadow: none;
+}
+.artifact-browser-body .browser-workspace-snapshot {
+  border: 0;
+  background: var(--bg);
+  padding-block: 12px;
+}
+.artifact-browser-body .browser-workspace-snapshot pre {
+  border: 0;
+  background: transparent;
+  padding: 4px 0 8px;
+  line-height: 1.75;
+}
+@container browser-shell (max-width:400px) {
+  .artifact-browser-body .browser-workspace-tabs-row {
+    padding-inline: 6px;
+  }
+  .artifact-browser-body
+    .browser-workspace[data-page-open="true"]
+    > .browser-workspace-controls {
+    padding-inline: 6px;
+  }
+  .artifact-browser-body
+    .browser-workspace[data-page-open="false"]
+    > .browser-workspace-controls {
+    padding-inline: 16px;
+  }
+  .artifact-browser-body
+    .browser-workspace-address-box
+    .browser-workspace-source {
+    max-width: 83px;
+  }
+  .artifact-browser-body .browser-share-controls {
+    flex-basis: 100%;
+  }
+}
+@media (max-height: 600px) {
+  .artifact-browser-body
+    .browser-workspace[data-page-open="false"]
+    > .browser-workspace-controls {
+    margin-block-start: clamp(12px, 7vh, 40px);
+  }
+}
+@media (forced-colors: active) {
+  .artifact-browser-body .browser-workspace .browser-workspace-address-box {
+    outline: 1px solid CanvasText;
+  }
+  .artifact-browser-body .browser-workspace-tab [aria-selected="true"] {
+    text-decoration: underline;
+  }
+}
+
+.artifact-browser-body .browser-workspace-tabs-shell {
+  container: browser-shell/inline-size;
+}
+.artifact-browser-body .browser-workspace-tabs {
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+}
+.artifact-browser-body .browser-workspace-tab {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 180px;
+}
+.artifact-browser-body .browser-remembered-actions {
+  margin-inline-start: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.artifact-browser-body .browser-remembered-actions > button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  padding: 3px 6px;
+  font-size: 12px;
+}
+.artifact-browser-body
+  .browser-workspace-address-box
+  .browser-workspace-source {
+  width: auto;
+  max-width: 29%;
+  min-width: 0;
+  flex: none;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.artifact-browser-body .browser-workspace [hidden] {
+  display: none !important;
+}
+.artifact-browser-body .browser-workspace .browser-workspace-surface {
+  min-height: 1px;
+}

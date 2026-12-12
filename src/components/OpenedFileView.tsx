@@ -1,3 +1,21 @@
+import {
+  useOpenedFileFeedback,
+  type FileFeedbackLocation,
+} from "./useOpenedFileFeedback";
+import type { OpenedView as View } from "./opened_file_support";
+import type { InlineReadingPositions } from "./reading_preferences";
+import {
+  awaitingTextReceipt,
+  inlineReadFailureCode,
+  isHtml,
+  isWorkbook,
+  isDocument,
+  isPresentation,
+  isOfficePreview,
+  officeReadBusy,
+  openFailureNotice,
+  extension,
+} from "./opened_file_support";
 import { MAX_IMAGE_BYTES } from "../runtime/image_bytes";
 import type { AttachmentPdfPreviewTarget } from "../runtime/attachment_search_source";
 import { ATTACHMENT_SEARCH_STRINGS } from "../runtime/attachment_search_strings";
@@ -8,13 +26,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import {
-  fileDelivery,
-  type VerifiedFile,
-  type VisualPreview,
-} from "../runtime/file_delivery";
+import { ReadingMarkdown, type MarkdownRange } from "./ReadingMarkdown";
+import { fileDelivery, type VerifiedFile } from "../runtime/file_delivery";
 import {
   visualFileKind,
   MAX_PDF_PAGES,
@@ -24,6 +37,7 @@ import { TextBlockPreview } from "./TextBlockPreview";
 import { SourceTextSelection } from "./SourceTextSelection";
 import {
   createTextFeedbackSource,
+  textFeedbackRange,
   type TextFeedbackSource,
 } from "../runtime/text_feedback_range";
 import type { FileFeedbackAnchor } from "../runtime/file_feedback_anchor";
@@ -31,6 +45,7 @@ import {
   officeFeedbackSourceIsValid,
   type OfficeFeedbackSource,
 } from "../runtime/office_feedback_target";
+import { usePendingFileOpinion } from "./usePendingFileOpinion";
 import { useFileFeedbackTargets } from "./useFileFeedbackTargets";
 import {
   visualAreaFeedbackTarget,
@@ -56,13 +71,7 @@ import {
 import { FileCopyJobsStatus } from "./FileCopyJobsStatus";
 import { renderOpenedFileHeader } from "./OpenedFileHeader";
 import { VisualFilePreview } from "./VisualFilePreview";
-import {
-  stageVisualReplacement,
-  type DrawnPdfPreview,
-  type ImagePreviewCandidate,
-  type LoadedImagePreview,
-  type PdfPreviewCandidate,
-} from "./visual_file_replacement";
+import { stageVisualReplacement } from "./visual_file_replacement";
 import { WorkbookFilePreview } from "./WorkbookFilePreview";
 import { DocxFilePreview } from "./DocxFilePreview";
 import { PptxFilePreview } from "./PptxFilePreview";
@@ -74,7 +83,6 @@ import type {
 import type { PreviewContentStatus } from "../runtime/preview_capture";
 import {
   prepareOfficePreview,
-  type PreparedOfficePreview,
   type WorkbookRefreshRecovery,
   type WorkbookRefreshSelection,
 } from "../runtime/office_preview_prepare";
@@ -86,7 +94,7 @@ import {
 } from "../runtime/drafts";
 import { fileFeedbackText } from "../runtime/feedback_strings";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
-import { FileFeedbackEditor } from "./FileFeedbackEditor";
+import { FileFeedbackEditor, fileFeedbackReceipt } from "./FileFeedbackEditor";
 import { FileFeedbackDrafts } from "./FileFeedbackDrafts";
 import {
   FILE_OPEN_STRINGS as S,
@@ -100,6 +108,8 @@ import {
 
 export interface OpenedFileViewProps {
   feedbackDestination?: FileFeedbackDestination;
+  onReviewDraft?: () => void;
+  feedbackLocation?: FileFeedbackLocation;
   /** The original conversation owns unsent feedback, including after refresh. */
   threadKey: string;
   /** Exact local file selected by the user; never an inferred artifact body. */
@@ -116,106 +126,18 @@ export interface OpenedFileViewProps {
   pdfSearchTarget?: AttachmentPdfPreviewTarget;
   onOpenHtml: (file: VerifiedFile) => void;
   headerActions?: ReactNode;
+  fileNavigator?: ReactNode;
+  inlinePositions?: InlineReadingPositions;
   onBack?: () => void;
 }
 
-type View = {
-  identity: string;
-  phase: "loading" | "ready" | "failed" | "paused";
-  file?: VerifiedFile;
-  withdrawnFile?: VerifiedFile;
-  text?: string;
-  textSource?: TextFeedbackSource | null;
-  block?: TextBlock;
-  visual?: VisualPreview;
-  drawnPdf?: DrawnPdfPreview;
-  pdfCandidate?: PdfPreviewCandidate;
-  loadedImage?: LoadedImagePreview;
-  imageCandidate?: ImagePreviewCandidate;
-  pdfSearchTarget?: AttachmentPdfPreviewTarget;
-  office?: PreparedOfficePreview;
-  workbookRecovery?: WorkbookRefreshRecovery;
-  note?: string;
-  pending?: boolean;
-  textCheckPaused?: boolean;
-};
 type Operation = {
   identity: string;
-  kind?: "refresh";
+  kind?: "refresh" | "file-action";
   valid?: () => boolean;
   parser?: AbortController;
   fileAction?: { file: VerifiedFile; revoked: boolean };
 };
-
-function awaitingTextReceipt(view: View) {
-  return view.phase === "loading" || view.phase === "paused"
-    ? view.withdrawnFile
-    : undefined;
-}
-
-function extension(name: string) {
-  return name.toLowerCase().split(".").pop() ?? "";
-}
-function isHtml(file: VerifiedFile) {
-  return /\.html?$/i.test(file.name);
-}
-function isWorkbook(file: VerifiedFile) {
-  return /\.xlsx$/i.test(file.name);
-}
-function isDocument(file: VerifiedFile) {
-  return /\.docx$/i.test(file.name);
-}
-function isPresentation(file: VerifiedFile) {
-  return /\.pptx$/i.test(file.name);
-}
-function isOfficePreview(file: VerifiedFile) {
-  return isWorkbook(file) || isDocument(file) || isPresentation(file);
-}
-
-function officeReadBusy(
-  file: VerifiedFile,
-  status: PreviewContentStatus | null,
-) {
-  return (
-    status?.file === file &&
-    ((isOfficePreview(file) && Boolean(status.readInFlight)) ||
-      (isWorkbook(file) && status.state === "loading"))
-  );
-}
-
-function openFailureNotice(error: unknown): string {
-  // Only the fixed read-check notices are safe to show. Never expose a raw
-  // rejection, file path or OS error through this recovery view.
-  const message = error instanceof Error ? error.message : error;
-  if (error && typeof error === "object" && "code" in error)
-    return error.code === "redirected"
-      ? S.revisionNotices.redirected
-      : T.failures[textBlockFailure(error)];
-  return message === D.checkWaitExpired ||
-    message === D.checkBusy ||
-    message === D.unsupportedText ||
-    message === S.selectedChanged ||
-    message === S.revisionNotices.redirected
-    ? message
-    : S.failed;
-}
-
-/** The inline native read returns fixed messages rather than revision codes. */
-function inlineReadFailureCode(message: unknown) {
-  switch (message) {
-    case "文件位置无效，请重新选择":
-    case "文件不在当前工作文件夹中":
-      return "redirected";
-    case "此位置不是普通文件":
-      return "notFile";
-    case "文件或位置已变化，请重新检查":
-      return "changing";
-    case "文件已无法读取，请检查位置和访问权限":
-      return "unreadable";
-    case "无法完成文件操作，请重试":
-      return "unavailable";
-  }
-}
 
 /** A transient disk-file view. Mount/selection follows an explicit user click. */
 export function OpenedFileView({
@@ -230,8 +152,12 @@ export function OpenedFileView({
   pdfSearchTarget,
   onOpenHtml,
   headerActions,
+  fileNavigator,
+  inlinePositions,
   onBack,
   feedbackDestination,
+  onReviewDraft,
+  feedbackLocation,
 }: OpenedFileViewProps) {
   const identity = JSON.stringify([
     threadKey,
@@ -379,7 +305,9 @@ export function OpenedFileView({
   useLayoutEffect(() => {
     if (!active) {
       targets.clear();
-      const refreshing = operation.current?.kind === "refresh";
+      const refreshing =
+        operation.current?.kind === "refresh" ||
+        operation.current?.kind === "file-action";
       operation.current?.parser?.abort();
       operation.current = null;
       latestReadiness.current = null;
@@ -930,7 +858,12 @@ export function OpenedFileView({
     Boolean(shown.block && blockStatus?.readInFlight) ||
     blockReadFlight.current?.identity === identity;
   const markdown = file && /^(md|markdown)$/i.test(extension(file.name));
-  const sourceVisible = !markdown || sourceMode === identity;
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const formatKey = inlinePositions?.key(file) ?? identity;
+  const sourceVisible =
+    !markdown ||
+    sourceMode === formatKey ||
+    inlinePositions?.read(formatKey)?.source === true;
   const sourceVisibleRef = useRef(sourceVisible);
   sourceVisibleRef.current = sourceVisible;
   // Draft identity contains only disk revision metadata, never the displayed body.
@@ -939,10 +872,31 @@ export function OpenedFileView({
     : "";
   const feedbackPath = file?.resolvedPath ?? path;
   const feedback = useFileFeedback(threadKey, feedbackPath, contentId);
-  const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const [feedbackAdded, setFeedbackAdded] = useState(false);
-  const feedbackInput = useRef<HTMLTextAreaElement>(null);
   const feedbackOwner = JSON.stringify([identity, contentId]);
+  const {
+    feedbackOpen,
+    setFeedbackOpen,
+    feedbackAdded,
+    setFeedbackAdded,
+    feedbackInput,
+    openFeedbackEditor,
+    feedbackVersionChanged,
+  } = useOpenedFileFeedback({
+    threadKey,
+    path: feedbackPath,
+    contentId,
+    owner: feedbackOwner,
+    active,
+    text: feedback.text,
+    feedbackLocation,
+    textSource: shown.textSource,
+    sourceVisible,
+    textContent,
+    showSource: () => {
+      inlinePositions?.update(formatKey, { source: true });
+      setSourceMode(formatKey);
+    },
+  });
   const currentFeedback = useRef(feedbackOwner);
   currentFeedback.current = feedbackOwner;
   const visualLocation =
@@ -978,13 +932,6 @@ export function OpenedFileView({
         Boolean(latestReadiness.current?.location)) ||
       (supportsFeedback && hasRetainedFeedback())) &&
     Boolean(file);
-  useEffect(() => {
-    setFeedbackOpen(hasRetainedFeedback());
-    setFeedbackAdded(false);
-  }, [threadKey, identity, feedbackPath, contentId]);
-  useEffect(() => {
-    if (active && feedbackOpen) feedbackInput.current?.focus();
-  }, [active, feedbackOpen]);
   const acceptsTextSource = (source: TextFeedbackSource) => {
     const latest = latestView.current;
     return (
@@ -1055,20 +1002,24 @@ export function OpenedFileView({
       );
     return false;
   };
-  const applyTarget = (anchor: FileFeedbackAnchor) => {
-    const saved = fileFeedbackDrafts.read(threadKey, feedbackPath, contentId);
-    const { lineInput: _lineInput, ...retained } = saved;
-    fileFeedbackDrafts.update(threadKey, feedbackPath, {
-      ...retained,
-      contentId,
-      scope: "file",
-      selection: null,
-      anchor,
-    });
-    setFeedbackAdded(false);
-    setFeedbackOpen(true);
-    feedbackInput.current?.focus();
-  };
+  const originalInput = useRef<FileFeedbackDestination | undefined>(undefined);
+  const canReturnToDraft = () =>
+    Boolean(
+      onReviewDraft &&
+      canEditFeedback() &&
+      originalInput.current?.isCurrent() &&
+      feedbackDestination?.isCurrent() &&
+      originalInput.current.draftKey === feedbackDestination.draftKey,
+    );
+  const opinion = usePendingFileOpinion({
+    owner: feedbackOwner,
+    file,
+    threadKey,
+    path: feedbackPath,
+    contentId,
+    canEdit: canEditFeedback,
+    openEditor: openFeedbackEditor,
+  });
   const targets = useFileFeedbackTargets({
     identity,
     canEdit: canEditFeedback,
@@ -1089,7 +1040,7 @@ export function OpenedFileView({
             Boolean(latestReadiness.current?.location)))
       );
     },
-    apply: applyTarget,
+    apply: opinion.choose,
   });
   const waitingTextReceipt = awaitingTextReceipt(shown);
   const revisionNotice = useFileRevisionMonitor({
@@ -1144,10 +1095,14 @@ export function OpenedFileView({
     },
   });
   useLayoutEffect(() => {
-    if (textContent.current) textContent.current.scrollTop = textScroll.current;
-  }, [shown.text]);
+    if (textContent.current)
+      textContent.current.scrollTop =
+        inlinePositions?.read(formatKey)?.[
+          sourceVisible ? "sourceTop" : "readTop"
+        ] ?? textScroll.current;
+  }, [shown.text, inlinePositions, formatKey, sourceVisible]);
   return (
-    <section className="file-artifact-view" aria-label={S.title}>
+    <section className="file-artifact-view reading-local" aria-label={S.title}>
       {renderOpenedFileHeader({
         path,
         file,
@@ -1155,6 +1110,15 @@ export function OpenedFileView({
         pending: shown.pending,
         note: previewNote,
         disabled,
+        toolsOpen,
+        hideActions:
+          !toolsOpen &&
+          shown.phase === "ready" &&
+          !revisionNotice &&
+          (shown.text !== undefined ||
+            Boolean(shown.visual || shown.office || shown.block)),
+        onToggleTools: () => setToolsOpen(!toolsOpen),
+        fileNavigator,
         onBack,
         headerActions,
         openHtml: file && isHtml(file) ? () => void load() : undefined,
@@ -1187,7 +1151,13 @@ export function OpenedFileView({
                 disabled: disabled || !canEditFeedback(),
                 open: feedbackOpen,
                 onClick: () => {
-                  if (canEditFeedback()) setFeedbackOpen(!feedbackOpen);
+                  if (!canEditFeedback()) return;
+                  if (feedbackOpen) {
+                    opinion.keepCurrent();
+                    setFeedbackOpen(false);
+                  } else {
+                    openFeedbackEditor();
+                  }
                 },
               }
             : undefined,
@@ -1304,10 +1274,14 @@ export function OpenedFileView({
           ref={textContent}
           onScroll={(event) => {
             textScroll.current = event.currentTarget.scrollTop;
+            if (active)
+              inlinePositions?.update(formatKey, {
+                [sourceVisible ? "sourceTop" : "readTop"]: textScroll.current,
+              });
           }}
         >
           {markdown && (
-            <div className="ac-actions">
+            <div className="ac-actions artifact-preview-mode">
               <button
                 type="button"
                 className="btn btn-text"
@@ -1316,6 +1290,7 @@ export function OpenedFileView({
                 onClick={() => {
                   targets.clearText();
                   sourceVisibleRef.current = false;
+                  inlinePositions?.update(formatKey, { source: false });
                   setSourceMode(null);
                 }}
               >
@@ -1326,26 +1301,38 @@ export function OpenedFileView({
                 className="btn btn-text"
                 disabled={disabled}
                 aria-pressed={sourceVisible}
-                onClick={() => setSourceMode(identity)}
+                onClick={() => {
+                  inlinePositions?.update(formatKey, { source: true });
+                  setSourceMode(formatKey);
+                }}
               >
                 {S.markdownSource}
               </button>
             </div>
           )}
           {markdown && !sourceVisible ? (
-            <div className="artifact-document markdown-body">
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                skipHtml
-                urlTransform={() => ""}
-                components={{
-                  a: ({ children }) => <span>{children}</span>,
-                  img: ({ alt }) => <span>{alt}</span>,
-                }}
-              >
-                {shown.text}
-              </ReactMarkdown>
-            </div>
+            <ReadingMarkdown
+              key={identity}
+              text={shown.text}
+              outline
+              onComment={
+                shown.textSource && !disabled && canEditFeedback()
+                  ? ({ start, end }: MarkdownRange) => {
+                      const source = shown.textSource;
+                      if (
+                        !source ||
+                        sourceVisibleRef.current ||
+                        latestView.current.textSource !== source ||
+                        source.text !== shown.text ||
+                        !canEditFeedback()
+                      )
+                        return;
+                      const anchor = textFeedbackRange(source, start, end);
+                      if (anchor) opinion.choose(anchor);
+                    }
+                  : undefined
+              }
+            />
           ) : shown.textSource ? (
             <SourceTextSelection
               source={shown.textSource}
@@ -1364,6 +1351,30 @@ export function OpenedFileView({
           )}
         </div>
       )}
+      {feedbackVersionChanged && (
+        <p role="status" className="a-note">
+          {S.feedbackVersionChanged}
+        </p>
+      )}
+      {supportsFeedback && feedbackOpen && opinion.waiting && (
+        <div className="artifact-feedback-next">
+          <span role="status">先将当前意见加入输入框，再写下一条。</span>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={opinion.moveExisting}
+          >
+            将当前意见移到此处
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={opinion.keepCurrent}
+          >
+            继续写当前意见
+          </button>
+        </div>
+      )}
       {supportsFeedback && feedbackOpen && (
         <FileFeedbackEditor
           feedback={feedback}
@@ -1373,47 +1384,21 @@ export function OpenedFileView({
           isPdf={Boolean(file && visualFileKind(file.name) === "pdf")}
           pdfPage={visualLocation?.kind === "pdf" ? visualLocation : undefined}
           hasBlock={Boolean(shown.block)}
-          onWholeFile={() => {
-            if (!canEditFeedback()) return;
-            const saved = fileFeedbackDrafts.read(
-              threadKey,
-              feedbackPath,
-              contentId,
-            );
-            const {
-              anchor: _anchor,
-              lineInput: _lineInput,
-              ...retained
-            } = saved;
-            fileFeedbackDrafts.update(threadKey, feedbackPath, {
-              ...retained,
-              contentId,
-              scope: "file",
-              selection: null,
-            });
+          onClose={() => {
+            opinion.keepCurrent();
+            setFeedbackOpen(false);
           }}
+          onWholeFile={() => opinion.choose(null)}
           onPdfPage={() => {
             if (
-              !canEditFeedback() ||
               latestReadiness.current !== visualReadiness ||
               visualLocation?.kind !== "pdf"
             )
               return;
-            const saved = fileFeedbackDrafts.read(
-              threadKey,
-              feedbackPath,
-              contentId,
-            );
-            fileFeedbackDrafts.update(threadKey, feedbackPath, {
-              ...saved,
-              contentId,
-              scope: "file",
-              selection: null,
-              anchor: {
-                kind: "pdf-page",
-                page: visualLocation.page,
-                pageCount: visualLocation.pageCount,
-              },
+            opinion.choose({
+              kind: "pdf-page",
+              page: visualLocation.page,
+              pageCount: visualLocation.pageCount,
             });
           }}
           onTextChange={(text) => {
@@ -1432,6 +1417,7 @@ export function OpenedFileView({
             const key = fileFeedbackKey(feedbackPath, contentId);
             const draft = fileFeedbackDrafts.entries(threadKey)[key];
             if (
+              draft === feedback &&
               draft?.text.trim() &&
               fileFeedbackDrafts.take(
                 threadKey,
@@ -1440,13 +1426,15 @@ export function OpenedFileView({
                 feedbackDestination,
               )
             ) {
+              originalInput.current = feedbackDestination;
+              const resumed = opinion.afterTransfer();
               setFeedbackAdded(true);
-              setFeedbackOpen(false);
+              if (!resumed) setFeedbackOpen(false);
             }
           }}
         />
       )}
-      {feedbackAdded && <p role="status">{W.feedbackAdded}</p>}
+      {feedbackAdded && fileFeedbackReceipt(onReviewDraft, canReturnToDraft)}
       {
         <FileFeedbackDrafts
           threadKey={threadKey}

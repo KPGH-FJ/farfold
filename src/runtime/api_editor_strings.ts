@@ -18,6 +18,7 @@ export const API_EDITOR_STRINGS = {
   noTestRequired: "保存无需先测试",
   savedKeyChanged:
     "已保存的服务发生变化，请重新打开核对，或输入本次要测试的密钥。",
+  locateIssue: (message: string) => `定位到需要修改的字段 ${message}`,
   cancelRead: "取消读取",
   modelScope: "列表可读取，不代表每个模型均可用。",
   accountHelp: "没有账号或密钥，查看获取流程",

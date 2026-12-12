@@ -123,7 +123,6 @@ export function InterfaceScaleControl() {
         <strong>
           <label htmlFor="interface-scale">{S.label}</label>
         </strong>
-        <p>{S.hint}</p>
         <p role="status">
           {state.saving
             ? S.saving
@@ -134,6 +133,7 @@ export function InterfaceScaleControl() {
       </div>
       <select
         id="interface-scale"
+        aria-description={S.hint}
         value={state.value}
         disabled={!state.ready}
         aria-disabled={state.saving || undefined}
