@@ -51,7 +51,7 @@
 | AC-INFRA-01 | macOS 原生隔离候选新库冷启动至窗口可操作、首次实际输入并读回 | 通过   | —                                                                                      | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                              |
 | AC-INFRA-02 | 新稿、Agent 准备及取消                                       | 待补证 | 缺少验证条件，隔离候选实测零发送新稿，真实准备和取消另验                               | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                              |
 | AC-INFRA-03 | 本地反馈、真实派发及流式呈现                                 | 待补证 | 缺少验证条件，OpenCode 已有原候选单条暂停待发的真实续发，缺现候选同一链路观测          | [real-agent](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)               |
-| AC-INFRA-04 | 切换原对话、未发输入及阅读位置                               | 待补证 | 缺少验证条件，#184 装机普通读位与工具折叠通过，缺双稿、焦点与真实在途流联合验证        | [installed](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续) |
+| AC-INFRA-04 | 切换原对话、未发输入及阅读位置                               | 待补证 | 缺少验证条件，#184 普通读位装机通过，长思考修复见接续 PR，双稿与真实流联合另核         | [installed](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续) |
 | AC-INFRA-05 | 实际并发及跨请求隔离                                         | 待补证 | 缺少验证条件，既有双前台分项需在现候选选定负载复核                                     | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md)             |
 | AC-INFRA-06 | 审批、提问定位及实际结果                                     | 待补证 | 缺少验证条件，既有按路径的窄例，待同候选批准与拒绝对照                                 | [installed](evidence/2026-11-15-cycle7-p47-hearing/README.md)                           |
 | AC-INFRA-07 | 按目标停止及实际确认                                         | 待补证 | 缺少验证条件，既有双任务精确停止分项仅覆盖所测前台，按路径补验未知及实际范围           | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md)             |
@@ -376,7 +376,7 @@
 
 ### H09
 
-2026-12-12 [#184](https://github.com/KPGH-FJ/farfold/pull/184) 已合入 `3d2ef2984`。Mac 正式版 `cd83411b5` 上 1,000 条历史上翻 850 点，侧栏和「所有对话」返回绝对偏移分别 0 和 1 点，各 5 次，工具折叠各 1 次同样保持。#183 的 850 点跳回原件保留。先验未覆盖的长内容内部切换、双稿、读位、编辑焦点与后台流。300 轮暖切 `a04f8ea07` 是独立本地实验，单独对照，未合入。 [原件与核验方法](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)
+2026-12-12 [#184](https://github.com/KPGH-FJ/farfold/pull/184) 已合入 `3d2ef2984`。Mac 正式版 `cd83411b5` 上 1,000 条历史上翻 850 点，侧栏和「所有对话」返回绝对偏移分别 0 和 1 点，各 5 次，工具折叠各 1 次同样保持。#183 的 850 点跳回原件保留。长思考内部切换在 #184 浏览器回放 4/4 跳底，`ecad3bf06` 4/4 保持原摘要。按 [本轮交付摘要](https://github.com/KPGH-FJ/farfold/pulls?q=is%3Apr+head%3Acodex%2Freading-20261212) 核冻结后装机与独审，再续双稿、读位、编辑焦点与真实在途流。300 轮暖切 `a04f8ea07` 是独立本地实验，单独对照，未合入。 [原件与核验方法](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)
 
 12 月 9 日源码候选修正大量命中时逐次跳转重复登记全部高亮的问题。Chrome 158 的普通对话页加载 1,000 条合成消息，查到 64,000 处；前后各两次新开页面、每次连续跳转六次，单次登记数由 64,001 降至 1，接收按键到登记当前高亮用时从 17.4–18.5 毫秒降至 0.5–0.8 毫秒。另验闭合段中的命中可计数，跳入时自动展开并显示，离开时恢复收起。此处计时仅覆盖本机浏览器的该组密集命中。
 
@@ -840,7 +840,7 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 ### P31
 
-切换读位见 [H09](#h09) 与 [#184 最终装机](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)。普通历史与上方工具折叠已有正式分项，AC-INFRA-04 仍缺两条对话各自未发输入、读位、焦点和真实在途流的联合验证。
+切换读位见 [H09](#h09) 与 [#184 最终装机](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)。普通历史与上方工具折叠已有正式分项。[本轮长思考切换](evidence/2026-12-12-conversation-reading-position/README.md#长思考内容切换)含交付接续入口。AC-INFRA-04 仍须核对两条对话各自未发输入、读位、焦点和真实在途流的联合验证。
 
 2026-11-17 精确标题按优先级排在较新模糊结果之前，同级仍按更新时间比较。新安装版搜索「连接测试 · Dirac」默认选中并按 Enter 打开原对话。查询字段、模糊匹配和原选择保护有回归，完整组合筛选原条件继续。[本批证据](evidence/2026-11-17-cycle12-history-and-stop/README.md)
 
