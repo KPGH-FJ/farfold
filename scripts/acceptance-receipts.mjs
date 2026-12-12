@@ -79,7 +79,7 @@ const uniqueIds = (values, { allowEmpty = false } = {}) =>
 
 // Declaration scope only, never applicability or acceptance. Keep the public
 // projection safe even when called directly with a rejected/untrusted report.
-function caseClaimScope(entry) {
+function caseClaimScope(entry, accessPath) {
   if (
     !uniqueIds(entry.standardIds, { allowEmpty: true }) ||
     !entry.standardIds.every((id) => /^S[1-8]$/.test(id)) ||
@@ -88,7 +88,7 @@ function caseClaimScope(entry) {
     return null;
   if (entry.productScope !== undefined) {
     return entry.standardIds.length === 0 &&
-      validProductScope(entry.productScope, entry.agentId)
+      validProductScope(entry.productScope, entry.agentId, accessPath)
       ? "current-product-scope"
       : null;
   }
@@ -392,7 +392,7 @@ function validateManifest(manifest, runId, errors) {
       !uniqueIds(entry.standardIds, { allowEmpty: true }) ||
       !entry.standardIds.every((id) => /^S[1-8]$/.test(id)) ||
       !uniqueIds(entry.requirementIds) ||
-      caseClaimScope(entry) === null ||
+      caseClaimScope(entry, manifest.context?.accessPath) === null ||
       !EVIDENCE_LEVELS.includes(entry.level) ||
       !["success", "rejection"].includes(entry.expectedOutcome) ||
       !["observation", "side-effect"].includes(entry.safety) ||
@@ -729,7 +729,7 @@ export function scopedReceiptFinish(receipt, scope, level, read) {
     matchingCases.length !== 1 ||
     expected.expectedOutcome !== "success" ||
     (["paths", "official"].includes(scope.axis) &&
-      manifest.context.accessPath !== scope.id.split("/")[1])
+      manifest.context.accessPath === undefined)
   )
     return null;
   if (

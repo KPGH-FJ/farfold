@@ -18,6 +18,7 @@ import {
   planRevalidation,
   publicReceiptSummary,
   scopedReceiptFinish,
+  sealReceipt,
   validateReceipt,
 } from "./acceptance-receipts.mjs";
 
@@ -367,6 +368,93 @@ describe("acceptance receipt integrity", () => {
         JSON.stringify({
           productScope: scope,
           agentId: "sample-agent",
+        }),
+      );
+      await expect(
+        exec(
+          process.execPath,
+          [
+            path.resolve("scripts/record-installed-case.mjs"),
+            "begin",
+            "output/rejected",
+            "begin-spec.json",
+          ],
+          { cwd: f.root },
+        ),
+      ).rejects.toMatchObject({
+        stderr: expect.stringContaining("Invalid current product scope"),
+      });
+    },
+  );
+
+  it.each([
+    { axis: "paths", id: "sample-agent/acp" },
+    { axis: "official", id: "sample-agent/acp/cold-load" },
+  ])(
+    "requires explicit accessPath to match the %j scope",
+    async (productScope) => {
+      const f = await fixture();
+      const expected = f.manifest.expectedCases[0];
+      expected.standardIds = [];
+      expected.productScope = productScope;
+      const prepare = async (accessPath) => {
+        if (accessPath === undefined) delete f.manifest.context.accessPath;
+        else f.manifest.context.accessPath = accessPath;
+        f.receipt.attempts[0].context = clone(f.manifest.context);
+        await f.saveManifest();
+        return validateReceipt(f.receipt, { rootDir: f.root });
+      };
+      const changes = {
+        currentInputs: f.manifest.inputs,
+        now: f.manifest.preparedAt,
+      };
+      const legacy = await prepare(undefined);
+      expect(legacy.mechanicallyValid).toBe(true);
+      expect(
+        planRevalidation(f.manifest, { ...changes, priorResults: legacy.cases })
+          .cases[0].action,
+      ).toBe("reuse-candidate");
+      const matching = await prepare("acp");
+      expect(matching.mechanicallyValid).toBe(true);
+      expect(
+        planRevalidation(f.manifest, {
+          ...changes,
+          priorResults: matching.cases,
+        }).cases[0].action,
+      ).toBe("reuse-candidate");
+
+      const conflicting = await prepare("different-path");
+      expect(conflicting.mechanicallyValid).toBe(false);
+      expect(codes(conflicting)).toContain("invalid-expected-case");
+      expect(
+        planRevalidation(f.manifest, {
+          ...changes,
+          priorResults: matching.cases,
+        }),
+      ).toMatchObject({ error: "invalid-run-manifest", cases: [] });
+      const { attempts, inputsAfter, finishedAt } = f.receipt;
+      await writeFile(
+        path.join(f.root, "output/run/actuals.json"),
+        JSON.stringify({ attempts, inputsAfter, finishedAt }),
+      );
+      const sealed = await sealReceipt(
+        "output/run/manifest.json",
+        "output/run/actuals.json",
+        "output/run/refused.json",
+        { rootDir: f.root },
+      );
+      expect(sealed.mechanicallyValid).toBe(false);
+      expect(codes(sealed)).toContain("invalid-expected-case");
+      await expect(
+        lstat(path.join(f.root, "output/run/refused.json")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+
+      await writeFile(
+        path.join(f.root, "begin-spec.json"),
+        JSON.stringify({
+          productScope,
+          agentId: "sample-agent",
+          accessPath: "different-path",
         }),
       );
       await expect(

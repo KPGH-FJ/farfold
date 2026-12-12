@@ -68,18 +68,24 @@ function supportsProductPass({ axis, id }, level) {
   return levels?.includes(level) ?? false;
 }
 
-export function validProductScope(scope, agentId) {
+export function validProductScope(scope, agentId, accessPath) {
   if (!scope || typeof scope !== "object" || Array.isArray(scope)) return false;
   const { axis, id } = scope;
-  return (
+  if (!(
     Object.keys(scope).length === 2 &&
     Object.hasOwn(scope, "axis") &&
     Object.hasOwn(scope, "id") &&
     typeof axis === "string" &&
     Object.hasOwn(idPatterns, axis) &&
     typeof id === "string" &&
-    idPatterns[axis].test(id) &&
-    (!["paths", "official"].includes(axis) || id.split("/")[0] === agentId)
+    idPatterns[axis].test(id)
+  ))
+    return false;
+  if (!["paths", "official"].includes(axis)) return true;
+  const [scopeAgent, scopePath] = id.split("/");
+  return (
+    scopeAgent === agentId &&
+    (accessPath === undefined || scopePath === accessPath)
   );
 }
 

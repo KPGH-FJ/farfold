@@ -35,16 +35,14 @@ async function begin(dir, specFile) {
   const spec = await json(specFile);
   if (spec.productScope !== undefined) {
     assert.ok(
-      validProductScope(spec.productScope, spec.agentId),
+      validProductScope(spec.productScope, spec.agentId, spec.accessPath),
       "Invalid current product scope.",
     );
   }
   if (spec.accessPath !== undefined) {
     assert.ok(
       typeof spec.accessPath === "string" &&
-        /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(spec.accessPath) &&
-        (!["paths", "official"].includes(spec.productScope?.axis) ||
-          spec.accessPath === spec.productScope.id.split("/")[1]),
+        /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(spec.accessPath),
       "Invalid observed access path.",
     );
   }
