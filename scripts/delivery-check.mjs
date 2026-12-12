@@ -1,7 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { statfsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
+import {
+  buildSpaceNotice,
+  checkBuildFixtures,
+  checkEnvironment,
+  freeBytes,
+} from "./delivery-check-environment.mjs";
 import { classifyDeliveryPaths } from "./delivery-scope.mjs";
 
 const pnpm = (...args) => ["corepack", "pnpm", ...args];
@@ -34,11 +40,6 @@ export const windowsAffectedTests = [
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" });
-}
-
-function freeBytes() {
-  const { bavail, bsize } = statfsSync(".");
-  return bavail * bsize;
 }
 
 function changeScope(base, head) {
@@ -133,7 +134,7 @@ function checksFor(mode, base, head) {
   return [whitespace, ...(formatting ? [formatting] : []), ...required];
 }
 
-function main([mode, output, base, ...extra]) {
+export function runDeliveryChecks([mode, output, base, ...extra]) {
   const head = git("rev-parse", "HEAD").trim();
   if (mode === "scope" && base === undefined && !extra.length) {
     console.log(JSON.stringify(changeScope(output, head)));
@@ -146,15 +147,42 @@ function main([mode, output, base, ...extra]) {
   if (status())
     throw new Error("Committed check reports require a clean checkout.");
   const checks = checksFor(mode, base, head);
+  const frontendBuild = checks.some(
+    ([program, tool, action]) =>
+      program === "corepack" && tool === "pnpm" && action === "build",
+  );
+  if (frontendBuild) checkBuildFixtures(".");
   const rust = checks.some(([program]) => program === "cargo")
     ? execFileSync("rustc", ["--version"], { encoding: "utf8" }).trim()
     : null;
-  writeFileSync(output, "", { flag: "wx", mode: 0o600 });
   const startedAt = new Date().toISOString();
   const windows = mode === "affected-windows";
-  const availableBytesBefore = windows ? null : freeBytes();
+  const space = () => (windows ? null : freeBytes("."));
+  const availableBytesBefore = space();
+  if (!windows && (frontendBuild || rust))
+    console.log(buildSpaceNotice(availableBytesBefore));
   const tests = [];
   const results = [];
+  const report = {
+    mode,
+    head,
+    base: base ?? null,
+    startedAt,
+    platform: `${process.platform}-${process.arch}`,
+    node: process.version,
+    rust,
+    availableBytesBefore,
+    results,
+    ...(windows ? { tests } : {}),
+  };
+  // Interrupted runs retain stage timings but cannot pass evidence validation.
+  function save(progress, flag) {
+    writeFileSync(
+      output,
+      JSON.stringify({ ...report, ...progress }, null, 2) + "\n",
+      { flag, mode: 0o600 },
+    );
+  }
   const commandFailed = ({ exitCode, signal, error }) =>
     exitCode !== 0 || signal !== null || error !== null;
   const exactTestFailed = ({ passed, failed, ignored }) =>
@@ -171,6 +199,18 @@ function main([mode, output, base, ...extra]) {
       break;
     }
     const [program, ...args] = command;
+    const availableBytes = space();
+    save(
+      {
+        inputsStable: false,
+        pending: {
+          command,
+          startedAt: new Date().toISOString(),
+          availableBytes,
+        },
+      },
+      results.length ? "w" : "wx",
+    );
     console.log(`[delivery] ${[program, ...args].join(" ")}`);
     const start = performance.now();
     const testName =
@@ -180,17 +220,18 @@ function main([mode, output, base, ...extra]) {
       windowsAffectedTests.includes(args.at(-4))
         ? args.at(-4)
         : undefined;
-    const result = spawnSync(
-      program,
-      args,
-      testName
+    const env =
+      process.platform === "darwin" ? checkEnvironment(command) : process.env;
+    const result = spawnSync(program, args, {
+      env,
+      ...(testName
         ? {
             stdio: ["ignore", "pipe", "inherit"],
             encoding: "utf8",
             maxBuffer: 4 * 1024 * 1024,
           }
-        : { stdio: "inherit" },
-    );
+        : { stdio: "inherit" }),
+    });
     if (testName) {
       const stdout = result.stdout ?? "";
       process.stdout.write(stdout);
@@ -208,30 +249,19 @@ function main([mode, output, base, ...extra]) {
       signal: result.signal,
       error: result.error?.code ?? null,
       elapsedMs: Math.round(performance.now() - start),
+      availableBytesBefore: availableBytes,
+      availableBytesAfter: space(),
+      ...(env !== process.env ? { isolatedGitConfig: true } : {}),
     });
   }
   const inputsStable = !status() && git("rev-parse", "HEAD").trim() === head;
-  writeFileSync(
-    output,
-    `${JSON.stringify(
-      {
-        mode,
-        head,
-        base: base ?? null,
-        startedAt,
-        finishedAt: new Date().toISOString(),
-        platform: `${process.platform}-${process.arch}`,
-        node: process.version,
-        rust,
-        availableBytesBefore,
-        availableBytesAfter: windows ? null : freeBytes(),
-        inputsStable,
-        results,
-        ...(windows ? { tests } : {}),
-      },
-      null,
-      2,
-    )}\n`,
+  save(
+    {
+      finishedAt: new Date().toISOString(),
+      availableBytesAfter: space(),
+      inputsStable,
+    },
+    "w",
   );
   if (
     !inputsStable ||
@@ -246,7 +276,7 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   try {
-    main(process.argv.slice(2));
+    runDeliveryChecks(process.argv.slice(2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

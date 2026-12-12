@@ -20,6 +20,11 @@ import {
 import { release } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  buildSpaceNotice,
+  checkBuildFixtures,
+  freeBytes,
+} from "./delivery-check-environment.mjs";
 
 const scratchPrefix = "/private/tmp/farfold-worktree.";
 export const farfoldIdentifier = "ai.farfold.desktop";
@@ -168,6 +173,9 @@ async function build() {
   const common = read("git", ["rev-parse", "--git-common-dir"], worktree);
   const local = read("git", ["rev-parse", "--git-dir"], worktree);
   if (common === local) throw new Error("Run build in a linked Git worktree.");
+  checkBuildFixtures(worktree);
+  const target = worktreeTarget(worktree);
+  console.error(buildSpaceNotice(freeBytes(target)));
   const { commit, sourceSha256 } = await identifySource(worktree);
   const root = mkdtempSync(scratchPrefix);
   const worktreeId = hash(worktree + "\n").slice(0, 12);
@@ -182,7 +190,6 @@ async function build() {
   config.bundle.active = false;
   const configPath = path.join(root, "tauri.json");
   writeJson(configPath, config);
-  const target = worktreeTarget(worktree);
   const lock = path.join(target, ".farfold-worktree-desktop-build");
   mkdirSync(lock, { mode: 0o700 });
   try {
