@@ -5,6 +5,7 @@ import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
 import {
   permissionDecision,
+  schedulePermissionReply,
   selectablePermissionOption,
 } from "./permission_options";
 
@@ -166,29 +167,26 @@ export class OpeningPermissions {
     const revision = this.revision();
     p.error = null;
     entry.ports.changed();
-    entry.timer = setTimeout(
-      () => {
-        entry.timer = undefined;
-        if (
-          !entry.ports.current() ||
-          p.decision !== decision ||
-          p.status !== "pending"
-        )
-          return;
-        if (
-          interrupted() ||
-          !entry.ports.canSubmit() ||
-          revision !== this.revision()
-        ) {
-          p.decision = null;
-          entry.ports.changed();
-          return;
-        }
-        decision.undoable = false;
-        void this.submit(entry);
-      },
-      decision.undoable ? 5000 : 0,
-    );
+    entry.timer = schedulePermissionReply(decision, () => {
+      entry.timer = undefined;
+      if (
+        !entry.ports.current() ||
+        p.decision !== decision ||
+        p.status !== "pending"
+      )
+        return;
+      if (
+        interrupted() ||
+        !entry.ports.canSubmit() ||
+        revision !== this.revision()
+      ) {
+        p.decision = null;
+        entry.ports.changed();
+        return;
+      }
+      decision.undoable = false;
+      void this.submit(entry);
+    });
   }
   undo(id: string) {
     const entry = this.entries.get(id);
