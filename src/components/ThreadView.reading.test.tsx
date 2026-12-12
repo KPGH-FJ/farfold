@@ -348,6 +348,115 @@ it.each(["sidebar switch", "library switch"])(
   },
 );
 
+it.each([
+  ["sidebar", 1000, 1400],
+  ["library", 1000, 1400],
+  ["sidebar", 100, 1400],
+  ["library", 0, 1400],
+  ["sidebar", 1000, 34],
+] as const)(
+  "keeps a folded thought visible and paused after a %s switch with %i px below it and %i px scrolled into it",
+  (route, remaining, depth) => {
+    const id = "thought-1";
+    thread.items.push({
+      kind: "thought",
+      id,
+      text: "A long thought",
+      streaming: false,
+      time: 0,
+    });
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    let attribute = "data-thought-item";
+    function viewport(height: number) {
+      let top = 0;
+      const transcript = {
+        get scrollTop() {
+          return top;
+        },
+        set scrollTop(value: number) {
+          top = Math.min(value, this.scrollHeight - this.clientHeight);
+        },
+        scrollHeight: 1000 + height + remaining,
+        clientHeight: 400,
+        clientWidth: 600,
+        clientTop: 0,
+        clientLeft: 0,
+        getBoundingClientRect: () => ({ top: 80, left: 0 }),
+        contains: (node: unknown) => node === thought,
+        querySelector: (selector: string) =>
+          selector === `[${attribute}="${id}"]` ? thought : null,
+        ownerDocument: { elementFromPoint: () => thought },
+      };
+      const thought = {
+        hasAttribute: (name: string) => name === "open" && height > 35,
+        closest: (selector: string) =>
+          selector.includes(attribute) ? thought : null,
+        getAttribute: (name: string) => (name === attribute ? id : null),
+        getBoundingClientRect: () => ({
+          top:
+            80 +
+            (attribute === "data-thought-item" ? 1000 : 830) -
+            transcript.scrollTop,
+          width: 600,
+          height,
+        }),
+      };
+      return transcript;
+    }
+    const expanded = viewport(3600);
+    scroll = expanded;
+    const view = render();
+    scroll.scrollTop = 1000 + depth;
+    view.onScroll();
+    if (route === "library") {
+      render(false);
+      expanded.clientHeight = 0;
+    }
+    unmount();
+
+    scroll = viewport(35);
+    const bottom = scroll.scrollHeight - scroll.clientHeight;
+    const reopened = render();
+    expect(scroll.scrollTop).toBe(Math.min(1000, bottom));
+    expect(
+      reopened.tree.find((row) => row.props.className === "thinking-block")
+        ?.props["data-thought-item"],
+    ).toBe(id);
+    reopened.onScroll();
+    if (remaining === 0) {
+      // The folded summary is at the bottom. A second switch now captures
+      // an ordinary message in the middle of the same paused viewport.
+      attribute = "data-loaded-message";
+      unmount();
+      scroll = viewport(35);
+      render().onScroll();
+      expect(render().latest).toBeDefined();
+    }
+    thread.items.push({
+      kind: "agent",
+      id: "after",
+      text: "new reply",
+      streaming: true,
+      time: 1,
+    });
+    scroll.scrollHeight += 100;
+    const paused = render();
+    expect(scroll.scrollTop).toBe(Math.min(1000, bottom));
+    expect(paused.latest).toBeDefined();
+    (paused.latest!.props.onClick as () => void)();
+    thread.items[1] = {
+      kind: "agent",
+      id: "after",
+      text: "new reply continues",
+      streaming: true,
+      time: 1,
+    };
+    scroll.scrollHeight += 100;
+    expect(render().latest).toBeUndefined();
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight - scroll.clientHeight);
+  },
+);
+
 it("does not reuse a reading position when fresh history replaces the same conversation key", () => {
   render();
   scroll.scrollTop = 100;

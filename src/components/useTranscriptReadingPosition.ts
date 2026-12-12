@@ -3,8 +3,10 @@ import type { ThreadState } from "../runtime/session_types";
 
 const messageAttribute = "data-loaded-message";
 const toolAttribute = "data-tool-item";
+const thoughtAttribute = "data-thought-item";
 type Anchor = {
-  attribute: typeof messageAttribute | typeof toolAttribute;
+  attribute:
+    typeof messageAttribute | typeof toolAttribute | typeof thoughtAttribute;
   id: string;
   offset: number;
 };
@@ -18,22 +20,30 @@ function capturePosition(transcript: HTMLElement): ReadingPosition {
   const rect = transcript.getBoundingClientRect();
   const top = rect.top + transcript.clientTop;
   const x = rect.left + transcript.clientLeft + transcript.clientWidth / 2;
-  let tool: Anchor | undefined;
+  let disclosure: Anchor | undefined;
   // Prefer a message near the middle, with more samples for gaps between rows.
   for (const fraction of [0.5, 0.25, 0.75, 0.05, 0.95]) {
     const y = top + transcript.clientHeight * fraction;
     const hit = transcript.ownerDocument.elementFromPoint(x, y);
-    const item = hit?.closest(`[${messageAttribute}],[${toolAttribute}]`);
+    const item = hit?.closest(
+      `[${messageAttribute}],[${toolAttribute}],[${thoughtAttribute}]`,
+    );
     if (!item || !transcript.contains(item)) continue;
     const messageId = item.getAttribute(messageAttribute);
-    const id = messageId ?? item.getAttribute(toolAttribute);
+    const thoughtId = item.getAttribute(thoughtAttribute);
+    const id = messageId ?? thoughtId ?? item.getAttribute(toolAttribute);
     if (!id) continue;
     const offset = item.getBoundingClientRect().top - top;
     if (messageId)
       return { scrollTop, anchor: { attribute: messageAttribute, id, offset } };
-    tool ??= { attribute: toolAttribute, id, offset };
+    // A whole viewport may be inside a disclosure that folds on remount.
+    disclosure ??= {
+      attribute: thoughtId ? thoughtAttribute : toolAttribute,
+      id,
+      offset,
+    };
   }
-  return tool ? { scrollTop, anchor: tool } : scrollTop;
+  return disclosure ? { scrollTop, anchor: disclosure } : scrollTop;
 }
 
 function restorePosition(transcript: HTMLElement, position: ReadingPosition) {
@@ -54,7 +64,11 @@ function restorePosition(transcript: HTMLElement, position: ReadingPosition) {
   }
   const viewportTop =
     transcript.getBoundingClientRect().top + transcript.clientTop;
-  const offset = anchor.offset > -rect.height ? anchor.offset : 0;
+  // The bottom border can remain visible while the summary is above the viewport.
+  const foldedThought =
+    anchor.attribute === thoughtAttribute && !item?.hasAttribute("open");
+  const minOffset = foldedThought ? 0 : -rect.height;
+  const offset = anchor.offset > minOffset ? anchor.offset : 0;
   transcript.scrollTop += rect.top - viewportTop - offset;
 }
 
@@ -66,6 +80,7 @@ export function useTranscriptReadingPosition(
   const follow = useRef(!readingPositions.has(thread));
   const [showLatest, setShowLatest] = useState(!follow.current);
   const needsRestore = useRef(true);
+  const restoredTop = useRef<number | undefined>(undefined);
   const activeRef = useRef(active);
   activeRef.current = active;
   const currentThread = useRef(thread);
@@ -75,7 +90,12 @@ export function useTranscriptReadingPosition(
     if (!active || !transcript || !needsRestore.current) return;
     needsRestore.current = false;
     const position = readingPositions.get(thread);
-    if (position !== undefined) restorePosition(transcript, position);
+    if (position !== undefined) {
+      restorePosition(transcript, position);
+      // A folding disclosure can clamp a paused reader to the bottom.
+      // The resulting scroll event must not re-enable following.
+      restoredTop.current = transcript.scrollTop;
+    }
     const following = position === undefined;
     if (follow.current !== following) {
       follow.current = following;
@@ -101,6 +121,8 @@ export function useTranscriptReadingPosition(
   const onScroll = () => {
     const transcript = transcriptRef.current;
     if (!active || !transcript?.clientHeight) return;
+    if (restoredTop.current === transcript.scrollTop) return;
+    restoredTop.current = undefined;
     follow.current =
       transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <
       60;
@@ -111,6 +133,7 @@ export function useTranscriptReadingPosition(
   const returnToLatest = () => {
     const transcript = transcriptRef.current;
     if (!activeRef.current || !transcript) return;
+    restoredTop.current = undefined;
     follow.current = true;
     readingPositions.delete(thread);
     transcript.scrollTop = transcript.scrollHeight;

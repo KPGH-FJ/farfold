@@ -991,6 +991,7 @@ export function ThreadView({
                   return (
                     <SearchDisclosure
                       key={first.id}
+                      data-thought-item={first.id}
                       className={`thinking-block${thread.running && first.streaming ? " streaming" : ""}`}
                     >
                       <summary>{STRINGS.thread.thinking}</summary>

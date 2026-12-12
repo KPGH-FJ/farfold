@@ -2,11 +2,11 @@
 
 ## 当前结论
 
-2026-12-11（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
+2026-12-12（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
 
 ### 正式应用与最近功能基线
 
-- 本机唯一正式应用 `/Applications/Farfold.app`，`ai.farfold.desktop`、macOS arm64、0.1.7、ad-hoc 签名。只读实测 CDHash `15fbd2e8c7d988cdf3168e2afc9284e6dd6001bf`，主程序 SHA-256 `ff4613bd8b822e4b67ac1f396b6fa8573cb397d6b707d8c493647a7a246629a6`。二进制与 12 月 10 日本机打包原件核合，对应源码提交 `623dca8205a48934708d5eb477e7a1bfce857118`、源码树 `8f1dd6c3c14f76de700a317e8b1cff3303079034`。后续主线已有不同源码树，同版本号不能证明安装已更新。独立样本和受限原件范围见 [#42 的安装及结案记录](https://github.com/KPGH-FJ/farfold/pull/42)。
+- 2026-12-12 核对本机唯一正式应用 `/Applications/Farfold.app`，`ai.farfold.desktop`、macOS arm64、0.1.7、ad-hoc 签名。CDHash `e333ba82a3dabeb2a69a13c5727a13c1ad8436cb`，主程序 SHA-256 `cd63ddddbbab7424eea6bfa018ecb0f5f2e19d033fef645cf47b8c7beb2fbe3f`，对应 [#184 正式读位对照](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)的 `cd83411b5`，源码树 `ecbc50aaab950023843361d4491876d0ff31764b`。先前 `623dca820` 也是 0.1.7，按各项安装身份区分。
 - OpenCode 2.2.7 / Xiaomi MiMo v2.6 Flash / Build 在 11 月 18 日 macOS arm64 0.1.7 正式版（源码 `6ca11aa5a`）上实测暂停待发、冷开零发送和手动继续实答。 [历史真实续发](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)
 - OpenCode 2.4.3 / Big Pickle 在源码 `623dca820` 的 0.1.7 正式版上实测两条待发暂停时零发，手动继续一次后逐条接纳、出队并各实答一次。Pi 1.7.0 / pi-acp 0.0.35 在同一 Farfold 安装上沿原 OpenRouter / Ultra / Medium 与工作目录冷开同一对话，续问前官方记录字节保持，显式续问一次实答。 [#42 结案原件入口](https://github.com/KPGH-FJ/farfold/pull/42) · [#170 规格及夹具的合入](https://github.com/KPGH-FJ/farfold/pull/170)
 - OpenCode 2.4.3 / Xiaomi / mimo-v2.6-flash 在源码 `623dca820` 的 0.1.7 正式版上实测草稿准备、附件及冷恢复，协议诊断读回零模型发送。正式路径按同一安装、接入版本及账号服务条件取证。 [#176 草稿准备与冷恢复](evidence/2026-12-11-p01-formal-prepared/README.md#正式安装操作)
@@ -18,8 +18,8 @@
 
 ### 远端主线工程检查
 
-- 2026-12-11 核对远端 `main` 为 `38918f71bc8def2d2123428b4fa9f5d6d803f434`，源码树 `89959c585d64bb63d0f8c9b3135f17e39589d607`。[#180](https://github.com/KPGH-FJ/farfold/pull/180) 的 `024ab658b` 获批准后于北京时间 15:48 合入。该提交的[主线交付](https://github.com/KPGH-FJ/farfold/actions/runs/48739394340)中 `Delivery scope and tooling` 与 `Farfold delivery check` 通过，macOS 及 Windows 受影响工程作业按范围跳过。 [#180 预览作业](https://github.com/KPGH-FJ/farfold/actions/runs/48738103651)
-- [#178](https://github.com/KPGH-FJ/farfold/pull/178) 的 `1e53de70c` 于北京时间同日 13:36 合入 `51dafc0de`。当时源码树 `4edb6d13d5337e49db286676878135a355cbce1d` 与合并预览 `1bb1f6bc` 一致；该预览双亲为 `2546cc06` 和 `1e53de70c`。[该次主线交付](https://github.com/KPGH-FJ/farfold/actions/runs/48721995593)通过，受影响工程作业跳过。 [#178 预览作业](https://github.com/KPGH-FJ/farfold/actions/runs/48721389394)
+- 2026-12-12 核对远端 `main` 为 [#184](https://github.com/KPGH-FJ/farfold/pull/184) 合入提交 `3d2ef2984465ca005537f24cd3b070d4ce2f54b2`，与装机源码同树。[预览](https://github.com/KPGH-FJ/farfold/actions/runs/48926372272)及[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/48928878251)通过，Windows 作业按范围跳过。
+- [#178](https://github.com/KPGH-FJ/farfold/pull/178) 的 `1e53de70c` 于北京时间 2026-12-11 13:36 合入 `51dafc0de`。当时源码树 `4edb6d13d5337e49db286676878135a355cbce1d` 与合并预览 `1bb1f6bc` 一致；该预览双亲为 `2546cc06` 和 `1e53de70c`。[该次主线交付](https://github.com/KPGH-FJ/farfold/actions/runs/48721995593)通过，受影响工程作业跳过。 [#178 预览作业](https://github.com/KPGH-FJ/farfold/actions/runs/48721389394)
 - [P01](#p01) 记录 #176 至 #178 的正式和隔离观察、证明范围及缺口。此前交付原件见[历史批次记录](#历史批次记录)，包括已另行修复并复验的 [P11 历史点失败](#p11)。同候选检查、独立复核和合入后读回按[研发交付](development-delivery.md)；本地非候选材料和私有原件各自留存。
 
 ### 第 12 周期现状
@@ -28,7 +28,7 @@
 
 - [首发 21 家](agent-first-release.md#当前保留的-21-项)均已从正式应用正常入口完成 S1–S2 [首轮停点扫查](evidence/2026-11-20-cycle12-s1-s2-sweep/README.md#首轮逐家停点)，从各家实际停点[续验](evidence/2026-11-21-cycle12-s1-s2-restore/README.md)。[逐家台账](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)的 168 格均有状态，包含部分通过、失败、受阻和未测。19 家各有实际首答记录，适用版本与服务见各自原件。该历史口径下完成整家八项为 0/21。
 - [P01 草稿与附件](#p01)、[ARCH-08 权限](#arch-08)和[逐家待配合](#第-12-周期待配合)是接手入口。Gemini CLI、Antigravity 实际登录和旁白实听暂缓。Claude 的部分登录及服务交接、Codex NEW-24 的受影响真实发送按各自条件处理。
-- Windows x64 [#179](https://github.com/KPGH-FJ/farfold/pull/179) 保持草稿，基线 `38918f71b`，候选 `079c2053f`。[交付预览](https://github.com/KPGH-FJ/farfold/actions/runs/48750152741)的范围、macOS 工程及交付检查通过，Windows 受影响作业跳过。该候选的[独立 Windows 作业](https://github.com/KPGH-FJ/farfold/actions/runs/48750144832)在本次读回时前端成功、Rust 运行中。
+- Windows x64 [#179](https://github.com/KPGH-FJ/farfold/pull/179) 已合入 `ea6ac7df1`，即 #184 最终基线。Windows 实机仍后置。
 - 早于当前候选的 `5db9977b` 在 [Windows 专项作业](https://github.com/KPGH-FJ/farfold/actions/runs/48742303791)通过前端、Rust、安装包及聚合；`9cf91d702` 的[未签名包构建、受控安装卸载与合成数据](https://github.com/KPGH-FJ/farfold/actions/runs/48733165767)通过、未启动 Farfold 或 Agent。早期 `51dafc0de` [工程前端及 Rust 失败](https://github.com/KPGH-FJ/farfold/actions/runs/48723521693)、[打包输入摘要不符](https://github.com/KPGH-FJ/farfold/actions/runs/48724421144)和 `000eb3fab` [15 个 Rust 失败](https://github.com/KPGH-FJ/farfold/actions/runs/48729303091)仍属各自候选。实际 x64 启停有旧版现场记录，通知失败，真实使用、迁移和正式桌面链仍有缺口，见 [H18](#h18)。先达现行 macOS 适用出口，再续 Windows 第 9 周期实机。公开交付待用户认可能力。
 
 ### 目录改名、重连与待发保护
@@ -46,18 +46,18 @@
 
 ### 共用基础设施
 
-| ID          | 对象                                                         | 结果   | 原因                                                                                   | 证据                                                                        |
-| ----------- | ------------------------------------------------------------ | ------ | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| AC-INFRA-01 | macOS 原生隔离候选新库冷启动至窗口可操作、首次实际输入并读回 | 通过   | —                                                                                      | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                  |
-| AC-INFRA-02 | 新稿、Agent 准备及取消                                       | 待补证 | 缺少验证条件，隔离候选实测零发送新稿，真实准备和取消另验                               | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                  |
-| AC-INFRA-03 | 本地反馈、真实派发及流式呈现                                 | 待补证 | 缺少验证条件，OpenCode 已有原候选单条暂停待发的真实续发，缺现候选同一链路观测          | [real-agent](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)   |
-| AC-INFRA-04 | 切换原对话、未发输入及阅读位置                               | 待补证 | 缺少验证条件，正式版复现读位跳回，候选受控修复，待装机及真实在途流                     | [controlled](evidence/2026-12-12-conversation-reading-position/README.md)   |
-| AC-INFRA-05 | 实际并发及跨请求隔离                                         | 待补证 | 缺少验证条件，既有双前台分项需在现候选选定负载复核                                     | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md) |
-| AC-INFRA-06 | 审批、提问定位及实际结果                                     | 待补证 | 缺少验证条件，既有按路径的窄例，待同候选批准与拒绝对照                                 | [installed](evidence/2026-11-15-cycle7-p47-hearing/README.md)               |
-| AC-INFRA-07 | 按目标停止及实际确认                                         | 待补证 | 缺少验证条件，既有双任务精确停止分项仅覆盖所测前台，按路径补验未知及实际范围           | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md) |
-| AC-INFRA-08 | 重启、草稿、原会话和未知结果                                 | 待补证 | 缺少验证条件，原生纯文字正常退出冷恢复 5/5，原会话、已准备附件、待发与未知结果组合另验 | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                  |
-| AC-INFRA-09 | 从实际成果定位、打开、核验及导出                             | 待补证 | 缺少验证条件，已有真实返工分项，现候选同一用户流和文件反例待复验                       | [installed](evidence/2026-11-12-cycle5-closure/README.md)                   |
-| AC-INFRA-10 | 长历史、并行与长时资源观测                                   | 待补证 | 缺少验证条件，本轮取得冷启和草稿的短时基线，代表长负载和同机同行仍待                   | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                  |
+| ID          | 对象                                                         | 结果   | 原因                                                                                   | 证据                                                                                    |
+| ----------- | ------------------------------------------------------------ | ------ | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| AC-INFRA-01 | macOS 原生隔离候选新库冷启动至窗口可操作、首次实际输入并读回 | 通过   | —                                                                                      | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                              |
+| AC-INFRA-02 | 新稿、Agent 准备及取消                                       | 待补证 | 缺少验证条件，隔离候选实测零发送新稿，真实准备和取消另验                               | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                              |
+| AC-INFRA-03 | 本地反馈、真实派发及流式呈现                                 | 待补证 | 缺少验证条件，OpenCode 已有原候选单条暂停待发的真实续发，缺现候选同一链路观测          | [real-agent](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)               |
+| AC-INFRA-04 | 切换原对话、未发输入及阅读位置                               | 待补证 | 缺少验证条件，#184 普通读位装机通过，长思考修复见接续 PR，双稿与真实流联合另核         | [installed](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续) |
+| AC-INFRA-05 | 实际并发及跨请求隔离                                         | 待补证 | 缺少验证条件，既有双前台分项需在现候选选定负载复核                                     | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md)             |
+| AC-INFRA-06 | 审批、提问定位及实际结果                                     | 待补证 | 缺少验证条件，既有按路径的窄例，待同候选批准与拒绝对照                                 | [installed](evidence/2026-11-15-cycle7-p47-hearing/README.md)                           |
+| AC-INFRA-07 | 按目标停止及实际确认                                         | 待补证 | 缺少验证条件，既有双任务精确停止分项仅覆盖所测前台，按路径补验未知及实际范围           | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md)             |
+| AC-INFRA-08 | 重启、草稿、原会话和未知结果                                 | 待补证 | 缺少验证条件，原生纯文字正常退出冷恢复 5/5，原会话、已准备附件、待发与未知结果组合另验 | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                              |
+| AC-INFRA-09 | 从实际成果定位、打开、核验及导出                             | 待补证 | 缺少验证条件，已有真实返工分项，现候选同一用户流和文件反例待复验                       | [installed](evidence/2026-11-12-cycle5-closure/README.md)                               |
+| AC-INFRA-10 | 长历史、并行与长时资源观测                                   | 待补证 | 缺少验证条件，本轮取得冷启和草稿的短时基线，代表长负载和同机同行仍待                   | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                              |
 
 ### 接入路径
 
@@ -376,7 +376,7 @@
 
 ### H09
 
-2026-12-12 的 #183 正式版从侧栏切出、切回自有 1,000 条历史，上翻读位 5/5 丢失 850 屏幕点。生产 React 浏览器候选恢复同一消息位置，覆盖普通切换、经过「所有对话」及上方工具详情折叠的对照。候选原生复测、真实在途流及长时资源仍待。 [本轮实测与边界](evidence/2026-12-12-conversation-reading-position/README.md)
+2026-12-12 [#184](https://github.com/KPGH-FJ/farfold/pull/184) 已合入 `3d2ef2984`。Mac 正式版 `cd83411b5` 上 1,000 条历史上翻 850 点，侧栏和「所有对话」返回绝对偏移分别 0 和 1 点，各 5 次，工具折叠各 1 次同样保持。#183 的 850 点跳回原件保留。长思考内部切换在 #184 浏览器回放 4/4 跳底，正式版也已复现。`59d130a42` 浏览器 4/4 保持原摘要。按 [本轮 #185 交付摘要](https://github.com/KPGH-FJ/farfold/pull/185) 核冻结后装机与独审，再续双稿、读位、编辑焦点与真实在途流。300 轮暖切 `a04f8ea07` 是独立本地实验，单独对照，未合入。 [原件与核验方法](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)
 
 12 月 9 日源码候选修正大量命中时逐次跳转重复登记全部高亮的问题。Chrome 158 的普通对话页加载 1,000 条合成消息，查到 64,000 处；前后各两次新开页面、每次连续跳转六次，单次登记数由 64,001 降至 1，接收按键到登记当前高亮用时从 17.4–18.5 毫秒降至 0.5–0.8 毫秒。另验闭合段中的命中可计数，跳入时自动展开并显示，离开时恢复收起。此处计时仅覆盖本机浏览器的该组密集命中。
 
@@ -839,6 +839,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 <!-- task-current: P31 -->
 
 ### P31
+
+切换读位见 [H09](#h09) 与 [#184 最终装机](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)。普通历史与上方工具折叠已有正式分项。[本轮长思考切换](evidence/2026-12-12-conversation-reading-position/README.md#长思考内容切换)含交付接续入口。AC-INFRA-04 仍须核对两条对话各自未发输入、读位、焦点和真实在途流的联合验证。
 
 2026-11-17 精确标题按优先级排在较新模糊结果之前，同级仍按更新时间比较。新安装版搜索「连接测试 · Dirac」默认选中并按 Enter 打开原对话。查询字段、模糊匹配和原选择保护有回归，完整组合筛选原条件继续。[本批证据](evidence/2026-11-17-cycle12-history-and-stop/README.md)
 

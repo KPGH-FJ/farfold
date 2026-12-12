@@ -247,16 +247,14 @@ function readAxis(axis, lines, agents, files) {
     } else if (status === "后置") {
       assert.equal(reason, "已批准后置", "deferral requires its own reason");
     } else if (["失败", "受阻", "待补证"].includes(status)) {
+      const allowed =
+        status === "失败"
+          ? ["Farfold 实现缺陷", "外部协议实现缺陷"]
+          : reasons.filter((item) => item !== "已批准后置");
       assert.ok(
-        reason && reason !== "已批准后置",
-        "unresolved result requires a reason",
+        allowed.includes(reason),
+        `docs/status.md ${id}（${status}）原因栏须先写「${allowed.join("」或「")}」，补充说明前用中文逗号分隔`,
       );
-      if (status === "失败") {
-        assert.ok(
-          ["Farfold 实现缺陷", "外部协议实现缺陷"].includes(reason),
-          "failure requires an observed defect",
-        );
-      }
     } else {
       assert.ok(
         detail === "—" || reason === "缺少验证条件",

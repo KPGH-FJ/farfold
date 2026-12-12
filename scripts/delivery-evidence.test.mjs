@@ -535,6 +535,7 @@ function runDeliveryCli({
   installed = true,
   objects = "present",
   currentPr,
+  ownerRequest,
   previewTree,
   reviewBy,
 } = {}) {
@@ -620,6 +621,37 @@ function runDeliveryCli({
       ),
     },
   };
+  if (ownerRequest) {
+    const review = {
+      commit_sha: head,
+      status: "completed",
+      has_unresolved_findings: false,
+    };
+    const state = {
+      code_review: { ...review, ...ownerRequest.code },
+      security_review: {
+        ...review,
+        has_unresolved_findings: null,
+        ...ownerRequest.security,
+      },
+    };
+    ghResults["issues/2/comments?per_page=100"] = [
+      [],
+      [
+        {
+          user: { login: "chatgpt-codex-connector[bot]" },
+          performed_via_github_app: { slug: "chatgpt-codex-connector" },
+          html_url: pr.url + "#issuecomment-42",
+          updated_at: now,
+          body:
+            "<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 " +
+            JSON.stringify(state) +
+            " -->",
+          ...ownerRequest.comment,
+        },
+      ],
+    ];
+  }
   f.writeJson("gh-results.json", ghResults);
   writeFileSync(
     join(f.options.rootDir, "gh"),
@@ -644,7 +676,10 @@ if (method === "run" && path === "download") {
     { mode: 0o700 },
   );
   const cli = fileURLToPath(new URL("./delivery-pr.mjs", import.meta.url));
-  const result = spawnSync(process.execPath, [cli, "2", "output/record.json"], {
+  const args = ownerRequest
+    ? ["--owner-request", "2", base, head, ownerRequest.merge ?? merge]
+    : ["2", "output/record.json"];
+  const result = spawnSync(process.execPath, [cli, ...args], {
     cwd,
     env: { ...process.env, PATH: `${cwd}:${process.env.PATH}` },
     encoding: "utf8",
@@ -746,6 +781,56 @@ it.skipIf(process.platform === "win32").each([
   ],
 ])("rejects %s on the actual CLI", (_label, options, message) => {
   const result = runDeliveryCli(options);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(message);
+  expect(result.stdout).toBe("");
+});
+
+it.skipIf(process.platform === "win32")(
+  "checks both Codex reviews before owner handoff, leaving private evidence and findings for human review",
+  () => {
+    const result = runDeliveryCli({ ownerRequest: {}, installed: false });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      decision: "manual-verification-required",
+      automatedReview: {
+        updatedAt: now,
+        security_review: { unresolved: null },
+      },
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  [
+    "both reviews running",
+    { code: { status: "running" }, security: { status: "running" } },
+    "code_review is running",
+  ],
+  [
+    "running security review",
+    { security: { status: "running" } },
+    "security_review is running",
+  ],
+  [
+    "old review",
+    { security: { commit_sha: base } },
+    "security_review does not cover",
+  ],
+  [
+    "unresolved findings",
+    { security: { has_unresolved_findings: true } },
+    "unresolved findings",
+  ],
+  [
+    "missing bot summary",
+    { comment: { user: { login: "other" } } },
+    "Codex review summary",
+  ],
+  ["changed preview", { merge: head }, "reviewed merge preview"],
+])("withholds owner handoff for %s", (_label, ownerRequest, message) => {
+  const result = runDeliveryCli({ ownerRequest });
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(message);
   expect(result.stdout).toBe("");
