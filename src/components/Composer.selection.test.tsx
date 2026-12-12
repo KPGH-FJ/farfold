@@ -1,4 +1,12 @@
-import { afterEach, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { Children, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -16,7 +24,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { Composer } from "./Composer";
-import { composerDrafts } from "../runtime/drafts";
+import { invoke } from "@tauri-apps/api/core";
+import { composerDrafts, draftPersistence } from "../runtime/drafts";
 
 const a = "session:selection-a";
 const b = "session:selection-b";
@@ -102,4 +111,69 @@ it("does not apply a previous selection to replacement text or a new identical d
   composerDrafts.clear(a);
   write(a);
   expect(mount(a).area.setSelectionRange).not.toHaveBeenCalled();
+});
+
+describe("drafts restored before the first editor mounts", () => {
+  const input = { text, attachments: [] };
+  const composers = {
+    new: input,
+    "session:restored": input,
+    "session:replaced": input,
+    "session:pending": { ...input, sendPending: true },
+    "resend:original": input,
+    "queue-edit:original": {
+      ...input,
+      queueEdit: { index: 0, original: [{ type: "text", text }] },
+    },
+  };
+  beforeAll(async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      version: 1,
+      composers,
+      choice: { agentId: null, cwd: null, service: null, config: {} },
+      feedback: {},
+      queues: {},
+    });
+    await draftPersistence.load();
+  });
+  afterAll(async () => {
+    for (const key of Object.keys(composers)) composerDrafts.clear(key);
+    await draftPersistence.flush();
+  });
+
+  it.each(["new", "session:restored"])(
+    "starts at the end of %s without taking focus and keeps an explicit move to the start",
+    (key) => {
+      const first = mount(key);
+      expect(first.area.value).toBe(text);
+      expect(first.area.setSelectionRange).toHaveBeenCalledWith(
+        text.length,
+        text.length,
+      );
+      expect(first.area.focus).not.toHaveBeenCalled();
+      Object.assign(first.area, { selectionStart: 0, selectionEnd: 0 });
+      first.leave();
+      const returned = mount(key);
+      expect(returned.area.setSelectionRange).toHaveBeenCalledExactlyOnceWith(
+        0,
+        0,
+        "none",
+      );
+      expect(returned.area.focus).not.toHaveBeenCalled();
+    },
+  );
+
+  it("leaves pending, queue, resend and replaced inputs untouched", () => {
+    write("session:replaced");
+    for (const key of [
+      "session:pending",
+      "queue-edit:original",
+      "resend:original",
+      "session:replaced",
+    ]) {
+      const current = mount(key);
+      expect(current.area.value).toBe(text);
+      expect(current.area.setSelectionRange).not.toHaveBeenCalled();
+    }
+  });
 });

@@ -71,12 +71,28 @@ export interface PendingConversation {
 
 const empty: ComposerDraft = { text: "", attachments: [] };
 const values = new Map<string, ComposerDraft>();
+// Only the exact input loaded at startup has no previous in-memory caret.
+const restoredInputs = new WeakSet<ComposerDraft>();
 const resendPrefills = new Map<string, ComposerDraft>();
 const queueEditPrefills = new WeakMap<
   NonNullable<ComposerDraft["queueEdit"]>,
   ComposerDraft
 >();
-const queueHandoffDrafts = new WeakMap<ComposerDraft, string>();
+// Follow ordinary edits only while this exact submission owns the pending
+// input. Clearing or replacing the draft breaks the chain even for equal text.
+type QueueHandoff = { key: string; submitted?: ComposerDraft };
+const queueHandoffDrafts = new WeakMap<ComposerDraft, QueueHandoff>();
+
+function queueSource(key: string, draft: ComposerDraft) {
+  const handoff = queueHandoffDrafts.get(draft);
+  return handoff?.key === key ? handoff.submitted : undefined;
+}
+
+function matchesQueueSource(key: string, draft: ComposerDraft) {
+  const source = queueSource(key, draft);
+  return source && sameDraftInput(draft, source) ? source : undefined;
+}
+
 const listeners = new Set<() => void>();
 const generations = new Map<string, number>();
 let draftRevision = 0;
@@ -234,6 +250,7 @@ function stagePreservedNew(ticket: PreservedNew): boolean {
 /** Only unsent input. No Agent transcript, events, auth forms or secrets. */
 export const composerDrafts = {
   revision: () => draftRevision,
+  isRestoredInput: (draft: ComposerDraft) => restoredInputs.has(draft),
   preserved() {
     return [...values].filter(
       ([key, draft]) => key.startsWith("saved-new:") && !!draft.savedChoice,
@@ -375,10 +392,20 @@ export const composerDrafts = {
     changed(threadKey);
     return true;
   },
-  /** Keep the editor visible while the same snapshot gives the queue ownership. */
-  holdForQueue(key: string, draft: ComposerDraft): () => void {
-    queueHandoffDrafts.set(draft, key);
-    return () => queueHandoffDrafts.delete(draft);
+  handingOff(key: string) {
+    return Boolean(queueSource(key, this.read(key)));
+  },
+  /** During a queue write the editor stays visible. On rollback, report
+   * whether it still contains the original input from that submission. */
+  holdForQueue(key: string, draft: ComposerDraft): () => boolean {
+    const handoff: QueueHandoff = { key, submitted: draft };
+    queueHandoffDrafts.set(draft, handoff);
+    return () => {
+      const originalInEditor =
+        matchesQueueSource(key, this.read(key)) === draft;
+      delete handoff.submitted;
+      return originalInEditor;
+    };
   },
   prefillQueueEdit(key: string, draft: ComposerDraft) {
     if (!draft.queueEdit) return;
@@ -438,7 +465,8 @@ export const composerDrafts = {
     const prefilled = resendPrefills.has(key);
     const hadResendWork = prefilled && this.hasResendWork(key);
     const pristineQueueEdit = this.unchangedQueueEdit(this.read(key));
-    let next = update(this.read(key));
+    const current = this.read(key);
+    let next = update(current);
     const attachments = next.attachments.map((attachment) => {
       const checked = attachment.imageChecked;
       if (
@@ -459,6 +487,14 @@ export const composerDrafts = {
       )
     )
       next = { ...next, attachments };
+    const handoff = queueHandoffDrafts.get(current);
+    if (
+      handoff?.submitted &&
+      handoff.key === key &&
+      current.sendPending &&
+      next.sendPending
+    )
+      queueHandoffDrafts.set(next, handoff);
     if (
       !next.text &&
       next.attachments.length === 0 &&
@@ -489,7 +525,9 @@ export const composerDrafts = {
   },
   /** A delayed admission must not erase input typed after the send started. */
   clearIfUnchanged(key: string, sent: ComposerDraft) {
-    if (this.read(key) === sent) this.clear(key);
+    const current = this.read(key);
+    if (current === sent || matchesQueueSource(key, current) === sent)
+      this.clear(key);
   },
   hasContent(key: string) {
     const value = this.read(key);
@@ -1294,7 +1332,7 @@ draftPersistence.configure(
           )
           .filter(
             ([key, draft]) =>
-              queueHandoffDrafts.get(draft) !== key &&
+              !matchesQueueSource(key, draft) &&
               !isRestoredSource(key, draft) &&
               !composerDrafts.unchangedQueueEdit(draft) &&
               (!resendPrefills.has(key) || composerDrafts.hasResendWork(key)),
@@ -1315,8 +1353,17 @@ draftPersistence.configure(
     archiveActivity.restore(parsed.activity);
     restoreTemplateEdit(parsed.templateEdits);
     for (const [key, draft] of parsed.composers) {
-      if (!values.has(key)) values.set(key, draft);
-      else if (
+      if (!values.has(key)) {
+        values.set(key, draft);
+        if (
+          (key === "new" || key.startsWith("session:")) &&
+          draft.text &&
+          !draft.sendPending &&
+          !draft.pendingConversation &&
+          !draft.queueEdit
+        )
+          restoredInputs.add(draft);
+      } else if (
         composerDrafts.unchangedQueueEdit(composerDrafts.read(key)) ||
         (resendPrefills.has(key) && !composerDrafts.hasResendWork(key))
       ) {

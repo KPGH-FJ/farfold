@@ -6,6 +6,8 @@
 
 - 在同一对话内准备一份带附件的草稿和两条内容可区分的待发。保存后分别核对切换页面、异常退出后冷开、正常重启及应用更新后的结果。更新前须正常保存并退出；异常退出用隔离样本验收。
 - 重开后核对草稿文字、附件、两条待发的原文和顺序、暂停状态及其归属。附件重新核对可读性。若保存失败或超出容量，保留最后成功保存的内容，并提示失败。恢复过程零自动发送。
+- 在已有对话发送第一稿，待发保存期间在原框继续改稿。分别拒绝一次写入和持续拒写。核对新稿留在原框，第一稿只在本对话待发中保留一次，已有暂停原因和顺序不变。未编辑或改回原文时只留原稿一份。解除故障后保存并重开，检查两份内容、附件和暂停状态，核对[拒写回归](../../src/components/Composer.queue-refusal.test.tsx)。
+- 移交期间切到其他对话再回来，不能把正在写入待发的原稿当成重启后待确认的稿件。成功写入时分别核对改回原文、新稿、清空后另建的同文稿，确认原稿没有多留副本，独立新稿不会被旧回执清除。
 - 用户明确选择继续，且原对话、配置、权限和附件等适用条件满足后，按原顺序派发，每条只发一次。停止未确认、连接断开或结果未知时仍暂停。用派发和接纳回执核对实际顺序，只有明确接纳才移除对应待发。
 
 运行 `corepack pnpm docs:task ARCH-27 P03` 查原条件和历史分项。改名时的保护范围和待验组合见[当前结论](../status.md#目录改名重连与待发保护)。实现见[草稿和待发存储](../../src/runtime/drafts.ts)与[带未发内容恢复回归](../../src/runtime/sessions.history-queue-recovery.test.ts)。
@@ -34,6 +36,7 @@ corepack pnpm test src/runtime/sessions.history-queue-recovery.test.ts src/runti
 
 - 使用已核对身份、独立数据目录的[工作树桌面候选](../maintenance/worktree-desktop.md)，进入新对话。暂不选 Agent 或工作文件夹，输入一段可区分的自有文字。打开设置，再返回新对话，核对编辑框原文及其归属，确认仍可编辑。
 - 追加一段内容后正常退出。核对原进程已经退出。使用同一测试数据位置，从冷态重开，核对完整两段原文、仍处于未发送的新对话、没有替代对话或请求回执。
+- 非空普通草稿冷开后，用 Tab 或反向 Tab 进入输入框，首键应追加到末尾。明确点击、移动光标或选中文字后，按用户指定位置编辑。切回同一稿仍沿用本次运行内的选区。不得抢走其他控件的焦点。见[选区回归](../../src/components/Composer.selection.test.tsx)。
 - 正常退出期间仍有未保存内容时，应完成持久保存或保留可重试状态。保存失败时核对退出是否被阻止、新输入能否重试、上次保存的快照是否保持。重开后读回上次成功保存的内容；仍在原窗口时解除障碍并显式重试。容量、附件和暂停待发另沿 [AC-REQUEST-06](#ac-request-06) 与 [AC-REQUEST-02](#ac-request-02) 验收。
 
 实现入口是[新对话编辑界面](../../src/components/EmptyState.tsx)、[输入区](../../src/components/Composer.tsx)、[草稿归属](../../src/runtime/drafts.ts)、[草稿持久化](../../src/runtime/draft_storage.ts)和[退出保存](../../src-tauri/src/draft_exit.rs)。对照[存储失败回归](../../src/runtime/draft_storage.failure.test.ts)和[新草稿切换回归](../../src/components/EmptyState.startup-intent.test.tsx)。运行 `corepack pnpm docs:task P01` 读原条件和执行位置。从 [P01 执行计划](../../plans/active/P01.md#步骤与依赖)运行受控回归及隔离桌面步骤，回执保留候选、进程转换、编辑框、对话数和发送判断。 [隔离冷恢复原件](../evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复)

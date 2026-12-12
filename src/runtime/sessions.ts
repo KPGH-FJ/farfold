@@ -954,8 +954,10 @@ class ThreadsStore {
     if (releaseDraft) {
       const revision = draftPersistence.revision();
       const restoreDraft = async (error: unknown): Promise<never> => {
-        releaseDraft();
-        removeQueued(s, blocks);
+        // A newer edit owns the composer. Keep the original paused for review.
+        if (releaseDraft()) removeQueued(s, blocks);
+        else if (!s.queuePaused && s.queued.includes(blocks))
+          pauseQueue(s, "failed");
         this.emit(key);
         if (draftPersistence.wasSaved(revision))
           await draftPersistence.flush().catch(() => undefined);
