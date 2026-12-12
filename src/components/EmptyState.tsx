@@ -654,7 +654,9 @@ export function EmptyState({
     draft?.configError,
     draftError,
   ]);
-  const pickProject = async (): Promise<boolean> => {
+  const selection = (path: string | null) =>
+    JSON.stringify([agentId, service, selectionEpoch.current, path]);
+  const pickProject = async (onPick?: (choice: string) => void) => {
     if (
       !mounted.current ||
       !activeRef.current ||
@@ -679,6 +681,7 @@ export function EmptyState({
     try {
       const picked = await chooseDirectory(cwd ?? undefined);
       if (!picked || !isCurrent()) return false;
+      onPick?.(selection(picked));
       setDraftError(null);
       failedPairRef.current = null;
       setFolder(picked);
@@ -872,15 +875,24 @@ export function EmptyState({
     (!draft || draft.draftRouteChanged) &&
     Object.keys(newConversationChoice.config).length,
   );
+  const sendingPaused = Boolean(
+    cwd && agentId && work.ready && !work.enabled(agentId),
+  );
   const sendOrPickFolder = useDraftSendIntent({
     pending: sendAfterFolder,
     pair,
     cwd: requestCwd,
+    selection: selection(cwd),
+    policyReady: work.ready,
     active,
     ready,
     prepared: draft,
     configurationCheckRequired,
-    error: draftError !== null,
+    error:
+      draftError !== null ||
+      sendingPaused ||
+      Boolean(work.error) ||
+      officialOpen.blocksOrdinaryPreparation,
     draft: unsent,
     requireCurrent: requireSendSelection,
     retireLocation: () => locationOwner.current.retire(),
@@ -919,9 +931,6 @@ export function EmptyState({
     onPreparedComposerOwner?.(composerOwner);
   }, [onPreparedKey, onPreparedComposerOwner, workspaceKey, composerOwner]);
   useEffect(() => () => onPreparedKey?.(null), [onPreparedKey]);
-  const sendingPaused = Boolean(
-    cwd && agentId && work.ready && !work.enabled(agentId),
-  );
   const modelReadError =
     !archiveBlocked && draftError?.message !== unavailable
       ? newConversationPreparationError(draftError)

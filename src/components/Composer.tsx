@@ -43,6 +43,7 @@ import {
 import { traceAfterPaint } from "../runtime/performance-trace";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { useDraftSelection } from "./useDraftSelection";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUpIcon,
@@ -250,6 +251,7 @@ export function Composer({
   } | null>(null);
   const [pickIndex, setPickIndex] = useState(0);
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  useDraftSelection(storageKey, areaRef);
   const fileMenuRef = useRef<HTMLDivElement | null>(null);
   const busy = useRef(false);
   const liveKey = useRef(storageKey);

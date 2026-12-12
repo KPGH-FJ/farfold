@@ -495,17 +495,16 @@ export function ThreadView({
   // 审批快捷键（输入框未聚焦时）
   useEffect(() => {
     if (!active) return;
+    // A focused card retains its shortcut target even while it cannot reply.
     const permission =
       thread.pendingPermissions.find(
-        (p) =>
-          p.requestId === focusedPermission &&
-          !p.decision &&
-          p.status === "pending",
+        (p) => p.requestId === focusedPermission,
       ) ??
       thread.pendingPermissions.find(
         (p) => !p.decision && p.status === "pending",
       );
-    if (!permission || permission.decision) return;
+    if (!permission || permission.decision || permission.status !== "pending")
+      return;
     const onKey = (e: KeyboardEvent) => {
       if (thread.stopping || thread.stopUnconfirmed) return;
       if (scrollRef.current?.closest("[inert]")) return;

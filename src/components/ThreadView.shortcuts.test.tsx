@@ -1,11 +1,19 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { Children, isValidElement, type ReactNode } from "react";
 
-const h = vi.hoisted(() => ({ effects: [] as (() => unknown)[] }));
+const h = vi.hoisted(() => ({
+  effects: [] as (() => unknown)[],
+  states: [] as unknown[],
+  cursor: 0,
+}));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useRef: (initial: unknown) => ({ current: initial }),
-  useState: (initial: unknown) => [initial, () => {}],
+  useState: (initial: unknown) => {
+    const slot = h.cursor++;
+    if (!(slot in h.states)) h.states[slot] = initial;
+    return [h.states[slot], (value: unknown) => (h.states[slot] = value)];
+  },
   useMemo: (read: () => unknown) => read(),
   useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
   useLayoutEffect: () => {},
@@ -43,11 +51,12 @@ import { freshThreadState } from "../runtime/session_projection";
 
 afterEach(() => {
   h.effects.length = 0;
+  h.states.length = 0;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-it("does not approve the covered conversation from a body-targeted shortcut while its main area is inert", () => {
+function setupShortcuts() {
   const listeners: ((event: KeyboardEvent) => void)[] = [];
   vi.stubGlobal("navigator", { platform: "MacIntel" });
   vi.stubGlobal("window", {
@@ -82,33 +91,52 @@ it("does not approve the covered conversation from a body-targeted shortcut whil
       ],
     },
   ];
-  let inert = true;
+  const cards = new Map<string, () => void>();
   const transcript = {
     scrollTop: 0,
     scrollHeight: 0,
+    inert: false,
     closest: (selector: string) =>
-      selector === "[inert]" && inert ? {} : null,
+      selector === "[inert]" && transcript.inert ? {} : null,
   };
   const visit = (node: ReactNode) =>
     Children.forEach(node, (child) => {
       if (!isValidElement<Record<string, unknown>>(child)) return;
       if (child.props.className === "transcript")
         (child.props.ref as { current: unknown }).current = transcript;
+      if (
+        child.props.tabIndex === 0 &&
+        typeof child.props.onFocus === "function" &&
+        child.key != null
+      )
+        cards.set(String(child.key), child.props.onFocus as () => void);
       visit(child.props.children as ReactNode);
     });
-  visit(
-    ThreadView({
-      thread,
-      active: true,
-      agents: [],
-      onGoSettings: () => {},
-      onOpened: () => {},
-    }),
-  );
   const decide = vi
     .spyOn(threads, "decidePermission")
     .mockImplementation(() => {});
-  for (const effect of h.effects.splice(0)) effect();
+  function render() {
+    h.cursor = 0;
+    cards.clear();
+    listeners.length = 0;
+    visit(
+      ThreadView({
+        thread,
+        active: true,
+        agents: [],
+        onGoSettings: () => {},
+        onOpened: () => {},
+      }),
+    );
+    for (const effect of h.effects.splice(0)) effect();
+  }
+  return { decide, listeners, thread, transcript, cards, render };
+}
+
+it("does not approve the covered conversation from a body-targeted shortcut while its main area is inert", () => {
+  const { decide, listeners, thread, transcript, render } = setupShortcuts();
+  transcript.inert = true;
+  render();
   const preventDefault = vi.fn();
   for (const event of [
     { key: "Enter" },
@@ -124,7 +152,7 @@ it("does not approve the covered conversation from a body-targeted shortcut whil
   }
   expect(decide).not.toHaveBeenCalled();
   expect(preventDefault).not.toHaveBeenCalled();
-  inert = false;
+  transcript.inert = false;
   thread.stopping = true;
   for (const listener of listeners)
     listener({
@@ -169,3 +197,53 @@ it("does not approve the covered conversation from a body-targeted shortcut whil
     false,
   );
 });
+
+it.each(["undo", "submitting", "uncertain"] as const)(
+  "keeps shortcuts off the neighboring approval while the focused request is %s",
+  (phase) => {
+    const { decide, listeners, thread, cards, render } = setupShortcuts();
+    const a = thread.pendingPermissions[0];
+    const b = { ...a, requestId: "other", title: "Other command" };
+    thread.pendingPermissions = [a, b];
+    render();
+    cards.get(a.requestId)!();
+    if (phase === "undo")
+      a.decision = {
+        optionId: "remember",
+        label: "Remember",
+        allow: true,
+        undoable: true,
+      };
+    else a.status = phase;
+    thread.pendingPermissions = [a, b];
+    render();
+    const press = (key: string) => {
+      const preventDefault = vi.fn();
+      for (const listener of listeners)
+        listener({
+          key,
+          metaKey: true,
+          target: { closest: () => null },
+          preventDefault,
+        } as unknown as KeyboardEvent);
+      return preventDefault;
+    };
+    const enter = press("Enter");
+    const backspace = press("Backspace");
+    expect(decide).not.toHaveBeenCalled();
+    expect(enter).not.toHaveBeenCalled();
+    expect(backspace).not.toHaveBeenCalled();
+
+    cards.get(b.requestId)!();
+    render();
+    expect(press("Enter")).toHaveBeenCalledOnce();
+    expect(decide).toHaveBeenCalledExactlyOnceWith(
+      thread.key,
+      b.requestId,
+      "once",
+      expect.any(String),
+      true,
+      false,
+    );
+  },
+);

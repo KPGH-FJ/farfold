@@ -40,6 +40,7 @@ vi.mock("react", async (original) => ({
     return (life.slots[life.cursor++] ??= { value: { current: initial } })
       .value;
   },
+  useLayoutEffect: () => {},
   useEffect: (run: () => unknown, deps?: readonly unknown[]) => {
     const life = h.current!;
     const index = life.cursor++;

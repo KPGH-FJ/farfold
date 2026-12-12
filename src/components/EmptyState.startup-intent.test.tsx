@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
   discard: vi.fn(),
   threads: new Map<string, ThreadState>(),
   workReady: true,
+  canonical: null as string | null,
+  workPaused: false,
   workError: null as string | null,
   workRetry: vi.fn(),
   renderingComposer: false,
@@ -81,10 +83,10 @@ vi.mock("../runtime/work_policy", () => ({
     const child = h.renderingComposer;
     const ready = cwd !== null && (child ? h.composerWorkReady : h.workReady);
     return {
-      cwd: ready ? cwd : undefined,
+      cwd: ready ? (h.canonical ?? cwd) : undefined,
       ready,
       error: cwd && !ready ? h.workError : null,
-      enabled: () => cwd === null || ready,
+      enabled: () => cwd === null || (ready && !h.workPaused),
       retry: () => {
         if (!cwd) return;
         if (child) h.composerWorkReady = true;
@@ -220,7 +222,12 @@ function chooseSameAgent() {
   render();
 }
 function prepared(key = "prepared") {
-  const state = freshThreadState(key, "ready-agent", "/project", "native");
+  const state = freshThreadState(
+    key,
+    "ready-agent",
+    h.canonical ?? "/project",
+    "native",
+  );
   state.configOptions = [
     {
       id: "model",
@@ -282,6 +289,8 @@ beforeEach(() => {
   h.slots = [];
   h.effects = [];
   h.workReady = true;
+  h.canonical = null;
+  h.workPaused = false;
   h.workError = null;
   h.composerWorkReady = false;
   h.workRetry.mockReset();
@@ -358,6 +367,109 @@ it("restores a complete ready choice and draft without opening a new conversatio
   expect(composerDrafts.read("new")).toBe(original);
   expect({ ...newConversationChoice }).toEqual(choice);
 });
+
+it.each(["loading", "paused", "failed"])(
+  "checks the picked folder before continuing a first send (%s)",
+  async (status) => {
+    newConversationChoice.cwd = null;
+    vi.mocked(chooseDirectory).mockResolvedValue("/project");
+    const original = composerDrafts.read("new");
+    expect(await beginSend()).toBe(false);
+    h.workReady = status === "paused";
+    h.workPaused = status === "paused";
+    h.workError = status === "failed" ? STRINGS.repair.workLoadFailed : null;
+    expect(composer().props.sendRequest).toBe(0);
+    expect(newConversationChoice.cwd).toBe("/project");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.open).not.toHaveBeenCalled();
+
+    h.workReady = true;
+    h.workPaused = false;
+    h.workError = null;
+    render();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(composer().props.disabled).toBe(false);
+    expect(h.open).toHaveBeenCalledOnce();
+    expect(composer().props.sendRequest).toBe(status === "loading" ? 1 : 0);
+    expect(composerDrafts.read("new")).toMatchObject(original);
+    expect(h.send).not.toHaveBeenCalled();
+    if (status !== "loading") {
+      await beginSend();
+      expect(h.send).toHaveBeenCalledOnce();
+    }
+  },
+);
+
+it.each(["same", "reselected", "retargeted"])(
+  "binds a first send to the picked folder's first confirmed path (%s)",
+  async (choice) => {
+    newConversationChoice.cwd = null;
+    vi.mocked(chooseDirectory).mockResolvedValueOnce("/alias");
+    await beginSend();
+    h.workReady = false;
+    expect(composer().props.sendRequest).toBe(0);
+    await settle();
+    if (choice === "reselected") {
+      vi.mocked(chooseDirectory).mockResolvedValueOnce("/other");
+      const bar = render().find(
+        (node) => node.type === NewConversationLocationBar,
+      )!;
+      (bar.props.onPick as () => void)();
+      await settle();
+      render();
+    }
+    h.canonical = "/real";
+    h.workReady = true;
+    render();
+    if (choice === "retargeted") {
+      h.canonical = "/another";
+      render();
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.open).toHaveBeenCalledOnce();
+    expect(h.open).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: h.canonical }),
+    );
+    expect(composer().props.disabled).toBe(false);
+    expect(composer().props.sendRequest).toBe(choice === "same" ? 1 : 0);
+    expect(newConversationChoice.cwd).toBe(
+      choice === "reselected" ? "/other" : "/alias",
+    );
+  },
+);
+
+it.each(["error", "malformed"])(
+  "rechecking a failed preparation route keeps the first draft unsent (%s)",
+  async (failure) => {
+    newConversationChoice.cwd = null;
+    vi.mocked(chooseDirectory).mockResolvedValue("/project");
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      if (name !== "agent_preparation") return null;
+      if ((args as { refresh: boolean }).refresh)
+        return { dependencies: [], links: [] };
+      if (failure === "error") throw new Error("unavailable");
+      return { dependencies: [] };
+    });
+    const original = composerDrafts.read("new");
+    await beginSend();
+    render();
+    await settle();
+    const retry = render().find(
+      (node) => node.props.children === ZERO_SEND_STRINGS.retryRouteCheck,
+    )!;
+    expect(h.open).not.toHaveBeenCalled();
+    (retry.props.onClick as () => void)();
+    render();
+    await settle();
+    render();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(composer().props.disabled).toBe(false);
+    expect(composer().props.sendRequest).toBe(0);
+    expect(composerDrafts.read("new")).toMatchObject(original);
+    await beginSend();
+    expect(h.send).toHaveBeenCalledOnce();
+  },
+);
 
 function conflictingModel() {
   const model = "mistral-medium-3.5";
