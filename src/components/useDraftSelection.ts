@@ -19,12 +19,16 @@ export function useDraftSelection(
     if (!area) return;
     const draft = composerDrafts.read(owner);
     const saved = selections.get(draft);
-    if (saved?.owner === owner && area.value === draft.text) {
-      area.setSelectionRange(
-        saved.selectionStart,
-        saved.selectionEnd,
-        saved.selectionDirection,
-      );
+    if (area.value === draft.text) {
+      if (saved?.owner === owner) {
+        area.setSelectionRange(
+          saved.selectionStart,
+          saved.selectionEnd,
+          saved.selectionDirection,
+        );
+      } else if (!saved && composerDrafts.isRestoredInput(draft)) {
+        area.setSelectionRange(area.value.length, area.value.length);
+      }
     }
     return () => {
       // Typing replaces the draft object. Read the final one before detach.

@@ -1,4 +1,5 @@
-import { useEffect, useRef, type MutableRefObject } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { captureDraftConfiguration } from "../runtime/config_check";
 import type { ComposerDraft } from "../runtime/drafts";
 import type { PromptBlock } from "../runtime/sessions";
 import type { ThreadState } from "../runtime/session_types";
@@ -17,8 +18,7 @@ export interface DraftSendIntent {
   input: DraftInput;
 }
 
-/** A first send waits for the same draft's explicit preparation exactly once. */
-export function useDraftSendIntent(view: {
+interface DraftSendView {
   pending: MutableRefObject<DraftSendIntent | null>;
   pair: string;
   cwd: string | null;
@@ -40,7 +40,64 @@ export function useDraftSendIntent(view: {
   pickProject: (onPick: (selection: string) => void) => Promise<boolean>;
   requestSend: () => void;
   folderCancelled: (value: boolean) => void;
-}) {
+}
+
+// Preparation and Composer consume the request in separate renders. Only the
+// exact draft and connection that became ready may receive that request.
+export function usePreparedSend(
+  view: Omit<DraftSendView, "requestSend" | "prepared"> & {
+    prepared: ThreadState | null;
+  },
+) {
+  const { draft, prepared, pair, selection } = view;
+  const connectionId = prepared?.connectionId;
+  const configurationCurrent =
+    view.ready && prepared && view.pending.current
+      ? captureDraftConfiguration(prepared)
+      : undefined;
+  const [request, setRequest] = useState<{
+    id: number;
+    draft: ComposerDraft;
+    prepared: ThreadState;
+    configurationCurrent: () => boolean;
+    connectionId: typeof connectionId;
+    pair: string;
+    selection?: string;
+  } | null>(null);
+  const current =
+    request &&
+    view.active &&
+    view.ready &&
+    !view.error &&
+    request.draft === draft &&
+    request.prepared === prepared &&
+    request.connectionId === connectionId &&
+    request.pair === pair &&
+    request.selection === selection &&
+    request.configurationCurrent();
+  useEffect(() => {
+    if (request && !current) setRequest(null);
+  }, [request, current]);
+  const sendOrPickFolder = useDraftSendIntent({
+    ...view,
+    requestSend: () => {
+      if (!prepared || !configurationCurrent?.()) return;
+      setRequest((previous) => ({
+        id: (previous?.id ?? 0) + 1,
+        draft,
+        prepared,
+        connectionId,
+        pair,
+        selection,
+        configurationCurrent,
+      }));
+    },
+  });
+  return { sendOrPickFolder, sendRequest: current ? request.id : 0 };
+}
+
+/** A first send waits for the same draft's explicit preparation exactly once. */
+export function useDraftSendIntent(view: DraftSendView) {
   const {
     pending,
     pair,

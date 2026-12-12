@@ -790,6 +790,11 @@ export function Composer({
     </div>
   );
 
+  const showPendingReview =
+    (input.sendPending || input.pendingConversation) &&
+    !busy.current &&
+    !composerDrafts.handingOff(storageKey);
+
   return (
     <div
       className={`composer${fit ? " fit" : ""}`}
@@ -819,7 +824,7 @@ export function Composer({
           </button>
         </ErrorNotice>
       )}
-      {(input.sendPending || input.pendingConversation) && !busy.current && (
+      {showPendingReview && (
         <div className="auth-note" role="alert">
           <span>{DRAFT_STRINGS.uncertain}</span>
           {input.pendingConversation && onRecoverPending ? (
@@ -859,12 +864,17 @@ export function Composer({
             <button
               type="button"
               className="btn btn-ghost"
-              onClick={() =>
+              onClick={() => {
+                if (
+                  composerDrafts.read(storageKey) !== input ||
+                  composerDrafts.handingOff(storageKey)
+                )
+                  return;
                 composerDrafts.update(storageKey, (draft) => ({
                   ...draft,
                   sendPending: false,
-                }))
-              }
+                }));
+              }}
             >
               {DRAFT_STRINGS.reviewed}
             </button>
