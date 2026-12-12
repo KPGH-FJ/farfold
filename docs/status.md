@@ -51,7 +51,7 @@
 | AC-INFRA-01 | macOS 原生隔离候选新库冷启动至窗口可操作、首次实际输入并读回 | 通过   | —                                                                                      | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                  |
 | AC-INFRA-02 | 新稿、Agent 准备及取消                                       | 待补证 | 缺少验证条件，隔离候选实测零发送新稿，真实准备和取消另验                               | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                  |
 | AC-INFRA-03 | 本地反馈、真实派发及流式呈现                                 | 待补证 | 缺少验证条件，OpenCode 已有原候选单条暂停待发的真实续发，缺现候选同一链路观测          | [real-agent](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)   |
-| AC-INFRA-04 | 切换原对话、未发输入及阅读位置                               | 待补证 | #183 正式版复现读位跳回，候选受控修复；正式复测及真实在途流待补                        | [controlled](evidence/2026-12-12-conversation-reading-position/README.md)   |
+| AC-INFRA-04 | 切换原对话、未发输入及阅读位置                               | 待补证 | 缺少验证条件，正式版复现读位跳回，候选受控修复，待装机及真实在途流                     | [controlled](evidence/2026-12-12-conversation-reading-position/README.md)   |
 | AC-INFRA-05 | 实际并发及跨请求隔离                                         | 待补证 | 缺少验证条件，既有双前台分项需在现候选选定负载复核                                     | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md) |
 | AC-INFRA-06 | 审批、提问定位及实际结果                                     | 待补证 | 缺少验证条件，既有按路径的窄例，待同候选批准与拒绝对照                                 | [installed](evidence/2026-11-15-cycle7-p47-hearing/README.md)               |
 | AC-INFRA-07 | 按目标停止及实际确认                                         | 待补证 | 缺少验证条件，既有双任务精确停止分项仅覆盖所测前台，按路径补验未知及实际范围           | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md) |
