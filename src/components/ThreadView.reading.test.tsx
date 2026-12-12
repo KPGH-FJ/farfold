@@ -365,10 +365,17 @@ it.each([
       time: 0,
     });
     vi.stubGlobal("CSS", { escape: (value: string) => value });
+    let attribute = "data-thought-item";
     function viewport(height: number) {
+      let top = 0;
       const transcript = {
-        scrollTop: 0,
-        scrollHeight: 2000 + height,
+        get scrollTop() {
+          return top;
+        },
+        set scrollTop(value: number) {
+          top = Math.min(value, this.scrollHeight - this.clientHeight);
+        },
+        scrollHeight: 1000 + height + remaining,
         clientHeight: 400,
         clientWidth: 600,
         clientTop: 0,
@@ -376,16 +383,18 @@ it.each([
         getBoundingClientRect: () => ({ top: 80, left: 0 }),
         contains: (node: unknown) => node === thought,
         querySelector: (selector: string) =>
-          selector === `[data-thought-item="${id}"]` ? thought : null,
+          selector === `[${attribute}="${id}"]` ? thought : null,
         ownerDocument: { elementFromPoint: () => thought },
       };
       const thought = {
         closest: (selector: string) =>
-          selector.includes("data-thought-item") ? thought : null,
-        getAttribute: (attribute: string) =>
-          attribute === "data-thought-item" ? id : null,
+          selector.includes(attribute) ? thought : null,
+        getAttribute: (name: string) => (name === attribute ? id : null),
         getBoundingClientRect: () => ({
-          top: 80 + 1000 - transcript.scrollTop,
+          top:
+            80 +
+            (attribute === "data-thought-item" ? 1000 : 830) -
+            transcript.scrollTop,
           width: 600,
           height,
         }),
@@ -404,15 +413,7 @@ it.each([
     unmount();
 
     scroll = viewport(35);
-    scroll.scrollHeight = 1000 + 35 + remaining;
     const bottom = scroll.scrollHeight - scroll.clientHeight;
-    let top = 0;
-    Object.defineProperty(scroll, "scrollTop", {
-      get: () => top,
-      set: (value: number) => {
-        top = Math.min(value, scroll.scrollHeight - scroll.clientHeight);
-      },
-    });
     const reopened = render();
     expect(scroll.scrollTop).toBe(Math.min(1000, bottom));
     expect(
@@ -420,6 +421,15 @@ it.each([
         ?.props["data-thought-item"],
     ).toBe(id);
     reopened.onScroll();
+    if (remaining === 0) {
+      // The folded summary is at the bottom. A second switch now captures
+      // an ordinary message in the middle of the same paused viewport.
+      attribute = "data-loaded-message";
+      unmount();
+      scroll = viewport(35);
+      render().onScroll();
+      expect(render().latest).toBeDefined();
+    }
     thread.items.push({
       kind: "agent",
       id: "after",

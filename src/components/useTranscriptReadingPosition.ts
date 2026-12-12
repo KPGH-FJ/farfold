@@ -66,9 +66,6 @@ function restorePosition(transcript: HTMLElement, position: ReadingPosition) {
     transcript.getBoundingClientRect().top + transcript.clientTop;
   const offset = anchor.offset > -rect.height ? anchor.offset : 0;
   transcript.scrollTop += rect.top - viewportTop - offset;
-  // Folding a long thought can clamp the restored viewport to the bottom.
-  // Its scroll event is not a request to resume following new replies.
-  if (anchor.attribute === thoughtAttribute) return transcript.scrollTop;
 }
 
 export function useTranscriptReadingPosition(
@@ -89,8 +86,12 @@ export function useTranscriptReadingPosition(
     if (!active || !transcript || !needsRestore.current) return;
     needsRestore.current = false;
     const position = readingPositions.get(thread);
-    if (position !== undefined)
-      restoredTop.current = restorePosition(transcript, position);
+    if (position !== undefined) {
+      restorePosition(transcript, position);
+      // A folding disclosure can clamp a paused reader to the bottom.
+      // The resulting scroll event must not re-enable following.
+      restoredTop.current = transcript.scrollTop;
+    }
     const following = position === undefined;
     if (follow.current !== following) {
       follow.current = following;
