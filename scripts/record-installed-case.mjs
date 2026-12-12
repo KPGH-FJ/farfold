@@ -35,8 +35,15 @@ async function begin(dir, specFile) {
   const spec = await json(specFile);
   if (spec.productScope !== undefined) {
     assert.ok(
-      validProductScope(spec.productScope, spec.agentId),
+      validProductScope(spec.productScope, spec.agentId, spec.accessPath),
       "Invalid current product scope.",
+    );
+  }
+  if (spec.accessPath !== undefined) {
+    assert.ok(
+      typeof spec.accessPath === "string" &&
+        /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(spec.accessPath),
+      "Invalid observed access path.",
     );
   }
   const before = await observeInstalledApp(spec.threadSha256);
@@ -101,6 +108,7 @@ async function begin(dir, specFile) {
     ...(spec.reviewBy ? { reviewBy: spec.reviewBy } : {}),
     context: {
       agentId: spec.agentId,
+      ...(spec.accessPath === undefined ? {} : { accessPath: spec.accessPath }),
       platform: before.platform,
       productCommit: spec.productCommit,
       app: before.app,

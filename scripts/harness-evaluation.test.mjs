@@ -73,21 +73,27 @@ describe("Harness evaluation", () => {
     const next = "2026-12-10";
     const file = "docs/evidence/infra/summary.json";
     const blob = "b".repeat(40);
-    const id = "AC-INFRA-08";
-    const axes = (ids) => ({
+    const id = "AC-INFRA-04";
+    const axes = (ids, verifiedAt) => ({
       infrastructure: {
         total: 10,
         results: { 通过: ids.length },
         rows: ids.map((id) => ({
           id,
           status: "通过",
-          evidence: [{ level: "desktop", path: file }],
+          evidence: [
+            {
+              level: "desktop",
+              path: file,
+              ...(id === "AC-INFRA-04" && { verifiedAt }),
+            },
+          ],
         })),
       },
     });
-    const snapshot = (ids) => ({
+    const snapshot = (ids, verifiedAt = "2026-12-10T15:59:59Z") => ({
       sourceCommit: sha,
-      axes: axes(ids),
+      axes: axes(ids, verifiedAt),
       evidenceBlobs: new Map([[file, blob]]),
     });
     const snapshots = new Map([
@@ -95,18 +101,10 @@ describe("Harness evaluation", () => {
       [next, snapshot(["AC-INFRA-01", id, "AC-INFRA-02"])],
       [from, snapshot(["AC-INFRA-01", id, "AC-INFRA-02"])],
     ]);
-    const source = {
-      blob,
-      verification: {
-        level: "desktop",
-        at: "2026-12-10T15:59:59Z",
-        productScope: { axis: "infrastructure", id },
-      },
-    };
     const rows = currentAcceptanceRows(
       [initial, next, from],
       snapshots,
-      new Map([[file, source]]),
+      new Map([[file, blob]]),
     );
     expect(
       rows.map(({ snapshot }) => snapshot.axes.infrastructure.newPasses),
@@ -116,21 +114,20 @@ describe("Harness evaluation", () => {
         ({ snapshot }) => snapshot.axes.infrastructure.unconfirmedNewPasses,
       ),
     ).toEqual([null, 1, 0]);
-    for (const bad of [
-      { ...source, blob: "other" },
-      {
-        ...source,
-        verification: { ...source.verification, at: "2026-12-10T16:00:00Z" },
-      },
-      {
-        ...source,
-        verification: { ...source.verification, productScope: undefined },
-      },
+    for (const [evidenceBlob, stamp] of [
+      ["other", "2026-12-10T15:59:59Z"],
+      [blob, "2026-12-10T16:00:00Z"],
+      [blob, "2026-12-09T00:00:00Z"],
     ]) {
+      const badSnapshots = new Map(snapshots);
+      badSnapshots.set(
+        next,
+        snapshot(["AC-INFRA-01", id, "AC-INFRA-02"], stamp),
+      );
       const [row] = currentAcceptanceRows(
         [next],
-        snapshots,
-        new Map([[file, bad]]),
+        badSnapshots,
+        new Map([[file, evidenceBlob]]),
       );
       expect(row.snapshot.axes.infrastructure).toMatchObject({
         newPasses: [],
@@ -198,6 +195,24 @@ describe("Harness evaluation", () => {
       );
       const baseline = commit("未测");
       const raw = JSON.stringify({
+        scenario: "AC-INFRA-01",
+        outcome: "passed",
+        candidate: {
+          identifier: "ai.farfold.desktop",
+          environment: "controlled-macos-tauri-worktree",
+          architecture: "arm64",
+          version: "0.1.7",
+          commit: "a".repeat(40),
+          binarySha256: "a".repeat(64),
+        },
+        samples: [
+          {
+            startedAt: sample.startedAt,
+            endedAt: sample.verification.at,
+            outcome: "passed",
+            rawReceiptSha256: "b".repeat(64),
+          },
+        ],
         harnessEvaluation: {
           ...sample,
           verification: {
@@ -308,7 +323,7 @@ describe("Harness evaluation", () => {
             ...sample,
             verification: {
               ...sample.verification,
-              productScope: { axis: "paths", id: "agent-a/acp" },
+              productScope: { axis: ["paths"], id: "agent-a/acp" },
             },
           },
         ],
@@ -316,7 +331,7 @@ describe("Harness evaluation", () => {
         from,
         from,
       ),
-    ).toThrow("insufficient verification level");
+    ).toThrow("invalid verified product scope");
   });
 
   it("uses Beijing calendar windows, deduplicates merge commits and excludes unrelated defects", () => {

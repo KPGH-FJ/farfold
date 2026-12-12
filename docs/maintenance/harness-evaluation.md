@@ -83,6 +83,10 @@ jq -c '
 
 `acceptance:check` 与 `acceptance:revalidate` 继续使用同一签封格式和证据层级。可以在预期案例中加 `productScope: { axis: "infrastructure", id: "AC-INFRA-08" }`，并保持 `standardIds: []` 与原要求摘录。`record-installed-case.mjs begin` 可从规格输入接收该字段。检查核实案例及实际观察的绑定，复验在范围、候选、适用依赖或原件变化时重新判定。源码、夹具、单项协议记录和单次正式 UI 观察保留各自范围。实际对象是否验收通过沿状态、原件和独立复核判定。
 
+现行通过行链接与对象匹配的原生桌面摘要或签封回执。桌面摘要记录场景、候选提交及二进制摘要、实际通过样本及读回时间。原生启动的历史摘要沿原范围作为基线。正式安装及真实 Agent 通过行使用 `docs/evidence/` 下经隐私复核的回执、清单和脱敏读回，原始私有材料留在原处。正式回执的案例层级和 `productScope` 要与状态行一致。接入路径和官方能力须在清单的 `context.accessPath` 记录实际路径，同一候选、Agent 及选择要在该次观察中保持。记录正式界面的案例可向 `record-installed-case.mjs begin` 提供 `accessPath`。
+
+真实发送使用 `acceptance-receipts.mjs seal` 绑定读回。清单和实际观察的 `kind` 使用 `request-dispatched`、`official-request-accepted`、`official-request-finished`（`official-interface`）和 `actual-agent-content-visible`（`installed-ui`），四处用同一脱敏请求 SHA-256 作值，各自引用对应来源的读回。签封和最低观察检查之外，仍由独立复核按场景检查实际结果和全部覆盖。零发送的准备或权限读回保留其正式安装分项。日报可把状态链接的签封回执作为 `--task` 输入，用相同 Git 文件和通过尝试的实际完成时间判定当日新增。旧结果重新分类按原时间保留，只有累计可变化。
+
 ## 受控比较
 
 选择相同平台、风险和复杂度的任务对，冻结基线提交、允许的接口、模型和推理档、候选装机条件，以及验收项目和独审评分条件。旧流程走当时的任务读取和受影响检查，新流程使用当前任务入口与适用的规格、接续和桌面操作。用相同的授权边界、实际验收层级和观察期。交替安排顺序，独立复核者以真实操作与证据评分。记录每对的通过、失败、缺测、人工介入、总耗时、实际 Token 和额外流程时间。数据量、覆盖层级和模型变化与结果一起说明。流程节省和质量变化须在有对应数据后判定。

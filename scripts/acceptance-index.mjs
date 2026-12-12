@@ -35,6 +35,7 @@ import {
   summarizeCurrentAcceptance,
   validProductScope,
 } from "./acceptance-current.mjs";
+import { scopedReceiptFinish } from "./acceptance-receipts.mjs";
 
 // An evidence-side index, not an execution queue or a product event store.
 // Nothing here establishes the truth of an observation or accepts an Agent.
@@ -206,11 +207,14 @@ export function loadAcceptanceAuthorities(rootDir = root) {
   });
   return {
     ...authorities,
-    currentAcceptance: readCurrentAcceptance(
-      statusText,
-      authorities.agents,
-      (path) => currentEvidenceExists(rootDir, path),
-    ),
+    currentAcceptance: readCurrentAcceptance(statusText, authorities.agents, {
+      exists: (path) => currentEvidenceExists(rootDir, path),
+      read: (path) => {
+        if (!currentEvidenceExists(rootDir, path)) return null;
+        return readBoundedFile(resolve(rootDir, path));
+      },
+      receiptFinish: scopedReceiptFinish,
+    }),
   };
 }
 
@@ -874,7 +878,7 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
       "node scripts/acceptance-index.mjs [--mapping FILE] [--coverage FILE] [--agent ID] [--standard S1] [--requirement P18]",
       "node scripts/acceptance-index.mjs --validate FILE",
       "node scripts/acceptance-index.mjs --axis infrastructure|paths|official|differentiated [--agent ID]",
-      "Current declarations and evidence levels come directly from docs/status.md. --standard queries historical S1–S8 evidence.",
+      "Current declarations come from docs/status.md. Passes require matching evidence bytes. --standard queries historical S1–S8 evidence.",
       "Reads only and writes JSON to stdout. No product state or file is changed.",
       'Mapping: {"links":[{"standardId":"S5","requirementIds":["P18"]}],"newPackages":{}}',
       "NEW requirements need explicitly supplied newPackages, never inferred owners.",
@@ -946,6 +950,11 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
 // Explicit CLI metadata inputs are bounded ordinary files. This is not an
 // adversarial ancestor-directory sandbox; the caller owns these quiet paths.
 function readBoundedJson(file, asText = false) {
+  const text = readBoundedFile(file).toString("utf8");
+  return asText ? text : JSON.parse(text);
+}
+
+function readBoundedFile(file) {
   const message = "expected bounded regular JSON input";
   assert.ok(lstatSync(file).isFile(), message);
   let descriptor;
@@ -981,8 +990,7 @@ function readBoundedJson(file, asText = false) {
         before.dev === current.dev,
       message,
     );
-    const text = bytes.toString("utf8");
-    return asText ? text : JSON.parse(text);
+    return bytes;
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
   }
