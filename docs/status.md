@@ -58,7 +58,7 @@
 
 | ID                   | 对象                                                     | 结果   | 原因                                                                                   | 证据                                                                                               |
 | -------------------- | -------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| opencode/acp         | OpenCode 普通 ACP，正式 2.4.3 / Xiaomi / mimo-v2.6-flash | 待补证 | 既有证据覆盖同配置零发送准备与冷恢复。历史续发和 Big Pickle 待发另见各自版本及服务证据 | [installed](evidence/2026-12-11-p01-formal-prepared/README.md)                                     |
+| opencode/acp         | OpenCode 普通 ACP，正式 2.4.3 / Xiaomi / mimo-v2.6-flash | 待补证 | 缺少验证条件，已核同配置零发送准备与冷恢复，真实续发和 Big Pickle 待发各限原版本与服务 | [installed](evidence/2026-12-11-p01-formal-prepared/README.md)                                     |
 | pi-acp/acp           | Pi 普通 ACP，正式 OpenRouter / Ultra / Medium 的已核样本 | 待补证 | 缺少验证条件，原配置同 ID 冷开且显式续答有证，适用基础场景尚未对齐                     | [real-agent](evidence/2026-11-17-cycle12-pi-history-scope/README.md#pi-本机任务双前台停止和冷续答) |
 | codex-acp/app-server | Codex 官方 App Server，已批准独立目录的新对话接法        | 后置   | 已批准后置，受影响新真实发送暂停；新建与同 ID 冷开官方权限零发送已有分项               | [installed](evidence/2026-11-22-cycle12-codex-daily-storage/README.md)                             |
 | goose/acp            | Goose 普通 ACP 的已核会话工具接法                        | 待补证 | 缺少验证条件，旧会话工具已有实际调用，现候选基础使用另验                               | [real-agent](evidence/2026-11-12-current-session-mcp/saved-editor-summary.json)                    |
