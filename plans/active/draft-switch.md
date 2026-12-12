@@ -8,13 +8,13 @@
 
 ## 当前执行位置
 
-从 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 冻结输入 `8e986fb37` 接续，分支 `codex/first-send-input-20261212`。本批执行者管理工作树、受控输入及本机原件，公开资料仅含脱敏结论。切换及首发修复随 #187 合入。已有对话[入队及冷开](../../docs/evidence/2026-12-12-draft-recovery/README.md)沿 #188 的原件与审批状态，不混入新改动。[首发改稿](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-10-选目录后准备刚完成时改稿)已复现并核受控回归。冻结后核同一提交的工程、独审与适用实机。
+[#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37` 与 [#189](https://github.com/KPGH-FJ/farfold/pull/189) 的 `61e63ca48` 均已[合入并复验](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-12-同步主线后复验)。原提交已完成[正式首发](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)和[两条待发的重启与继续](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)。[附件六组](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-05-带附件的待发恢复)完成受控复验。实机待核原生校验和实际恢复，保留原结果未知的工作。执行者保管候选工作树和受限原件。
 
 ## 步骤与依赖
 
 1. 用 `corepack pnpm docs:task ARCH-25 P03 P04` 核原条件。先运行 `corepack pnpm test src/components/EmptyState.send-intent.test.tsx src/components/Composer.send-ownership.test.tsx`，按 DS-10 复查改稿、配置变化和主动重试。运行 `corepack pnpm test src/components/Composer.queue-refusal.test.tsx src/components/Composer.stop.test.tsx`。按同一时点核写入成功与失败、暂停原因、顺序、未知状态及恢复，独立新稿和原稿分别核对。
 2. 本批单独核对准备完成到实际消费之间的原稿、连接及确认配置。沿用已有等待时间。保留正式待发和未知原请求，不向正式存储注入故障。
-3. 合入后读回主线，复核可回收产物和证据保留，按结果退出。无原授权或安全样本时，保留对应缺口并推进独立场景。
+3. 两条带附件待发重启后，先核文件是否仍可读，核对前不派发。沿原请求逐条核接纳顺序与独立草稿。缺少自有样本或原授权时只保留该分项缺口。受限回执已另存并比对，工作树仍有在用材料，由执行者在下次接手时复核。
 
 ## 进展、证据与决定
 
