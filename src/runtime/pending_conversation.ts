@@ -1,3 +1,4 @@
+import { sameConfigurationSnapshot } from "./config_check";
 import { conversationKey } from "./conversation_key";
 import {
   composerDrafts,
@@ -14,6 +15,7 @@ export interface PendingAttempt {
   target: PendingConversation;
   clearOnAccepted: boolean;
   retainRejectedInput?: () => void;
+  configurationCurrent?: () => boolean;
   state: ThreadState;
   connectionId?: string;
   returnedToEditor?: true;
@@ -37,6 +39,15 @@ export async function rememberPendingConversation(
       : undefined,
     serviceRevision: state.serviceContext,
   };
+  // The configuration can change while the initial target or queue is saved.
+  // Compare confirmed values, not the identity of a refreshed receipt.
+  const configuration = () => ({
+    current: state.configCheck?.current ?? null,
+    options: Object.fromEntries(
+      state.configOptions.map(({ id, currentValue }) => [id, currentValue]),
+    ),
+  });
+  const selected = structuredClone(configuration());
   const clearOnAccepted = composerDrafts.read(draftKey) === submitted;
   composerDrafts.update(draftKey, (draft) => ({
     ...draft,
@@ -48,6 +59,8 @@ export async function rememberPendingConversation(
     snapshot: composerDrafts.read(draftKey),
     target,
     clearOnAccepted,
+    configurationCurrent: () =>
+      sameConfigurationSnapshot(selected, configuration()),
     retainRejectedInput:
       draftKey === "new"
         ? composerDrafts.captureRejectedNew(submitted)

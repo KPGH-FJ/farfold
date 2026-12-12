@@ -38,6 +38,16 @@ export function holdFirstPromptDraft(owner: FirstPromptDraft): () => void {
   };
 }
 
+export function firstPromptConfigurationCurrent(
+  thread: ThreadState,
+  blocks: FirstPromptDraft["blocks"],
+): boolean {
+  const owner = firstPromptDrafts.get(thread);
+  return (
+    owner?.blocks !== blocks || owner.attempt.configurationCurrent?.() !== false
+  );
+}
+
 export function returnFirstPromptDraft(
   thread: ThreadState,
   submission: NonNullable<ThreadState["promptSubmission"]>,

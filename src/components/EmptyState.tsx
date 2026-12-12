@@ -217,6 +217,7 @@ export function EmptyState({
       : null,
   );
   const unsent = useComposerDraft("new");
+  const sendPending = !!unsent.sendPending || !!unsent.pendingConversation;
   useSetupStorage();
   usePreparationChanges();
   // The selected folder may alias the canonical request directory.
@@ -300,8 +301,7 @@ export function EmptyState({
       connectionAllowed &&
       !needsAuthentication &&
       !picking &&
-      !unsent.sendPending &&
-      !unsent.pendingConversation &&
+      !sendPending &&
       !unsent.attachments.some((item) => item.loading) &&
       !!agentId &&
       work.enabled(agentId),
@@ -1134,6 +1134,7 @@ export function EmptyState({
   };
   const agentChoiceTrigger = useRef<HTMLButtonElement>(null);
   const modelChoiceTrigger = useRef<HTMLButtonElement>(null);
+  const canChoose = active && !sendPending;
   const controls = (
     <>
       <button
@@ -1142,7 +1143,7 @@ export function EmptyState({
         className="new-choice-trigger"
         aria-label={W.agentChoice}
         aria-haspopup="dialog"
-        disabled={!active || draft?.submitting || draft?.running}
+        disabled={!canChoose || draft?.submitting || draft?.running}
         onClick={() => setChoiceDialog("agent")}
       >
         <span className="workspace-agent-label">
@@ -1173,7 +1174,7 @@ export function EmptyState({
               setChoiceDialog("model");
             }}
             disabled={
-              !active ||
+              !canChoose ||
               needsPreparation ||
               draft?.submitting ||
               draft?.running ||
@@ -1205,12 +1206,12 @@ export function EmptyState({
       {candidateSelected && draft && (
         <ReasoningControl
           thread={draft}
-          inactive={!active}
+          inactive={!canChoose}
           onApply={applyDraftConfig}
         />
       )}
       {candidateSelected && draft && (
-        <PermissionControl thread={draft} inactive={!active} />
+        <PermissionControl thread={draft} inactive={!canChoose} />
       )}
       {draft && (
         <DraftConversationOptions
@@ -1219,7 +1220,7 @@ export function EmptyState({
           showDiagnostics={
             Boolean(composerTarget) && draft.identity === "draft"
           }
-          active={active}
+          active={canChoose}
           onApply={applyDraftConfig}
         />
       )}
@@ -1437,7 +1438,7 @@ export function EmptyState({
           }
         />
       )}
-      {active && choiceDialog === "agent" && (
+      {canChoose && choiceDialog === "agent" && (
         <NewConversationAgentDialog
           returnFocusRef={agentChoiceTrigger}
           cards={agents}
@@ -1449,7 +1450,7 @@ export function EmptyState({
           onClose={() => setChoiceDialog(null)}
         />
       )}
-      {active &&
+      {canChoose &&
         candidateSelected &&
         choiceDialog === "model" &&
         currentAgent && (

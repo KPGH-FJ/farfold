@@ -818,3 +818,60 @@ it.each([
     ).toHaveLength(scenario === "dispatched" ? 1 : 0);
   },
 );
+
+it.each(["model", "effort", "option", "unchanged"])(
+  "binds the first send to the confirmed configuration across the pending save (%s)",
+  async (field) => {
+    const state = permissionDraft("first-config-" + field);
+    const choices = { model: "initial", effort: "high" };
+    state.configCheck = { status: "ready", issues: [], current: { choices } };
+    const text = "Use my selected settings";
+    composerDrafts.update("new", () => ({
+      text,
+      attachments: [],
+      sendPending: true,
+    }));
+    const attempt = await rememberPendingConversation(
+      "new",
+      composerDrafts.read("new"),
+      state,
+    );
+    const blocks: PromptBlock[] = [{ type: "text", text }];
+    let duringQueueSave = false;
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (
+        command === "settings_set" &&
+        args.key === DRAFT_STORAGE_KEY &&
+        state.submitting &&
+        !duringQueueSave
+      ) {
+        duringQueueSave = true;
+        if (field === "option") state.configOptions[0].currentValue = "changed";
+        if (field === "model" || field === "effort") choices[field] = "changed";
+        if (field === "unchanged")
+          state.configCheck = structuredClone(state.configCheck);
+      }
+      if (command === "session_prompt") return { status: "accepted" };
+      return localCommand(command, args);
+    });
+    try {
+      const result = sendNewConversation(state.key, blocks, attempt);
+      if (field === "unchanged") {
+        await expect(result).resolves.toBeUndefined();
+      } else {
+        await expect(result).rejects.toThrow();
+        expect(composerDrafts.read("new")).toMatchObject({
+          text,
+          sendPending: false,
+        });
+        expect(state.queued).toEqual([]);
+      }
+      expect(duringQueueSave).toBe(true);
+      expect(
+        mock.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+      ).toHaveLength(field === "unchanged" ? 1 : 0);
+    } finally {
+      composerDrafts.clear("new");
+    }
+  },
+);

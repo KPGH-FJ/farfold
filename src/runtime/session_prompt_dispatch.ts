@@ -24,7 +24,11 @@ import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
 import type { ThreadState, ThreadItem } from "./session_types";
 import type { StopConfirmation } from "./stop_confirmation";
-import { PromptRequestOwner, returnFirstPromptDraft } from "./prompt_admission";
+import {
+  PromptRequestOwner,
+  returnFirstPromptDraft,
+  firstPromptConfigurationCurrent,
+} from "./prompt_admission";
 type SendAdmission = PromptAdmission | { status: "queued" };
 export interface PromptHooks {
   thread(key: string): ThreadState | undefined;
@@ -160,6 +164,7 @@ export async function drainPrompt(
       !hooks.routeCurrent(s) ||
       !canPrepare() ||
       s.connectionId !== submission.connectionId ||
+      (firstPrompt && !firstPromptConfigurationCurrent(s, blocks)) ||
       composerDrafts.read(`queue-edit:${key}`).queueEdit ||
       !canDispatch({ ...s, running: false, submitting: false })
     )
