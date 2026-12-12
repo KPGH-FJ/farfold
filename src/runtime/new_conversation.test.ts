@@ -5,6 +5,8 @@ vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
 }));
 import { threads, normalizeConfigOptions, type PromptBlock } from "./sessions";
+import { applyConfigCheck } from "./config_check";
+import { ownsConfigurationPause } from "./configuration_pause";
 import { sendNewConversation } from "./new_conversation";
 import { applyConnectionLost } from "./session_projection";
 import {
@@ -637,53 +639,73 @@ it.each(["accepted", "unknown"] as const)(
   },
 );
 
-it("keeps an invalid attachment in the first-send editor without dispatch or a forged timeout reason", async () => {
-  const state = permissionDraft("first-attachment-check-failed");
-  const attachment = {
-    id: "unreadable-file",
-    kind: "file" as const,
-    name: "unreadable.txt",
-    uri: "file:///controlled/unreadable.txt",
-    deliveryMode: "location" as const,
-  };
-  const blocks: PromptBlock[] = [
-    { type: "text", text: "retain this attachment" },
-    { type: "resource_link", name: attachment.name, uri: attachment.uri },
-  ];
-  composerDrafts.update("new", () => ({
-    text: "retain this attachment",
-    attachments: [attachment],
-    sendPending: true,
-  }));
-  const attempt = await rememberPendingConversation(
-    "new",
-    composerDrafts.read("new"),
-    state,
-  );
-  mock.invoke.mockImplementation(async (command, args) => {
-    if (command === "draft_attachment_check")
-      throw new Error("FAILED: PROMPT_QUEUE_TIMEOUT");
-    return localCommand(command, args);
-  });
-  await expect(sendNewConversation(state.key, blocks)).rejects.toThrow(
-    STRINGS.repair.sendFailed,
-  );
-  finishPendingConversation(attempt, "rejected");
-  expect(composerDrafts.read("new")).toMatchObject({
-    text: "retain this attachment",
-    attachments: [attachment],
-    sendPending: false,
-  });
-  expect(state.identity).toBe("draft");
-  expect(state.queued).toEqual([]);
-  expect(state.uncertainPrompt).toBeNull();
-  expect(
-    mock.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
-  ).toHaveLength(0);
-  expect(
-    mock.invoke.mock.calls.filter(([name]) => name === "session_prompt_cancel"),
-  ).toHaveLength(0);
-});
+it.each([false, true])(
+  "keeps an invalid first attachment without dispatch or a forged timeout, preserving an independent configuration pause (%s)",
+  async (blocked) => {
+    const state = permissionDraft("first-attachment-check-failed-" + blocked);
+    const attachment = {
+      id: "unreadable-file",
+      kind: "file" as const,
+      name: "unreadable.txt",
+      uri: "file:///controlled/unreadable.txt",
+      deliveryMode: "location" as const,
+    };
+    const blocks: PromptBlock[] = [
+      { type: "text", text: "retain this attachment" },
+      { type: "resource_link", name: attachment.name, uri: attachment.uri },
+    ];
+    composerDrafts.update("new", () => ({
+      text: "retain this attachment",
+      attachments: [attachment],
+      sendPending: true,
+    }));
+    const attempt = await rememberPendingConversation(
+      "new",
+      composerDrafts.read("new"),
+      state,
+    );
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "draft_attachment_check") {
+        if (blocked) {
+          applyConfigCheck(state, {
+            status: "blocked",
+            issues: [],
+            current: { choices: [] },
+          });
+          applyConfigCheck(state, {
+            status: "ready",
+            issues: [],
+            current: { choices: [] },
+          });
+        }
+        throw new Error("FAILED: PROMPT_QUEUE_TIMEOUT");
+      }
+      return localCommand(command, args);
+    });
+    await expect(
+      sendNewConversation(state.key, blocks, blocked ? attempt : undefined),
+    ).rejects.toThrow(STRINGS.repair.sendFailed);
+    finishPendingConversation(attempt, "rejected");
+    expect(composerDrafts.read("new")).toMatchObject({
+      text: "retain this attachment",
+      attachments: [attachment],
+      sendPending: false,
+    });
+    expect(ownsConfigurationPause(state)).toBe(blocked);
+    expect(state.queuePaused).toBe(blocked ? "unavailable" : "failed");
+    expect(state.identity).toBe("draft");
+    expect(state.queued).toEqual([]);
+    expect(state.uncertainPrompt).toBeNull();
+    expect(
+      mock.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+    ).toHaveLength(0);
+    expect(
+      mock.invoke.mock.calls.filter(
+        ([name]) => name === "session_prompt_cancel",
+      ),
+    ).toHaveLength(0);
+  },
+);
 
 it.each([
   "exact",

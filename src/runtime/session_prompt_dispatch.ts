@@ -115,9 +115,16 @@ export async function drainPrompt(
     s.queued[0] === blocks &&
     !preparationRevoked() &&
     !interactionInterrupted();
-  const reject = (reason: PromptAdmission["reason"]): PromptAdmission => {
+  const reject = (
+    reason: PromptAdmission["reason"],
+    retryable = false,
+  ): PromptAdmission => {
     if (firstPrompt && hooks.thread(key) === s && s.identity === "draft")
-      returnFirstPromptDraft(s, submission, "rejected");
+      returnFirstPromptDraft(
+        s,
+        submission,
+        retryable ? "retryable" : "rejected",
+      );
     return { status: "rejected", reason };
   };
   const rejectPreparation = (): SendAdmission => {
@@ -241,6 +248,9 @@ export async function drainPrompt(
         }
         const notice = promptRejectionItem(result, nextItemId);
         if (notice) s.items.push(notice);
+        // An intervening inquiry or configuration change owns its own pause.
+        // Returning a rejected draft must not replace or release that pause.
+        if (firstPrompt && s.queuePaused) return reject(result.reason);
         pauseQueue(
           s,
           result.reason === "send_wait_cancelled"
@@ -251,7 +261,13 @@ export async function drainPrompt(
                 ? "failed"
                 : "unavailable",
         );
-        return reject(result.reason);
+        return reject(
+          result.reason,
+          result.reason === "send_wait_limit" ||
+            result.reason === "send_wait_payload" ||
+            result.reason === "send_wait_timeout" ||
+            result.reason === "unavailable",
+        );
       }
     }
     return result;
@@ -267,7 +283,8 @@ export async function drainPrompt(
       s.items = s.items.filter((i) => i !== item);
       if (s.uncertainPrompt === blocks) s.uncertainPrompt = null;
       if (firstPrompt) s.identity = "draft";
-      if (!ownsContinuation) pauseQueue(s, "failed");
+      if (!ownsContinuation && !(firstPrompt && s.queuePaused))
+        pauseQueue(s, "failed");
       if (!firstPrompt)
         s.items.push({
           kind: "notice",

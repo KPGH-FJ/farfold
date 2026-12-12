@@ -51,7 +51,7 @@ export function firstPromptConfigurationCurrent(
 export function returnFirstPromptDraft(
   thread: ThreadState,
   submission: NonNullable<ThreadState["promptSubmission"]>,
-  reason: "exit" | "rejected",
+  reason: "exit" | "rejected" | "retryable",
 ): void {
   const owner = firstPromptDrafts.get(thread);
   if (
@@ -81,6 +81,10 @@ export function returnFirstPromptDraft(
   }
   // Retire only the exact queue occurrence before publishing an editable queue.
   removeQueued(thread, owner.blocks);
+  // A background draft may keep the same connection after a definite
+  // rejection. Only an explicit new send may release this empty pause.
+  if (reason === "retryable" && !thread.queued.length)
+    pauseQueue(thread, "failed");
   owner.returnDraft();
 }
 

@@ -6,7 +6,7 @@
 
 ### 正式应用与最近功能基线
 
-- 2026-12-12 接手时正式 Mac 0.1.7 对应 [#185](https://github.com/KPGH-FJ/farfold/pull/185) 的 `3fc963a2d`，与主线 `53efd74ae` 同树。长思考折叠后摘要 5/5 保持，OpenCode 单次后台回复期间前台 17 次采样读位、焦点和文字保持。另测切回后直接打字 4/4 插到开头，原选区 4/4 丢失。首版修复 `e5bbffd58` 正式复验各 4/4 保持，另核长思考 5/5 和 OpenCode 一次后台续答。后续同批交付以 PR 原件为准。见[切换、首发与审批](evidence/2026-12-12-draft-switch/README.md)。
+- 2026-12-12 接手时正式 Mac 0.1.7 对应 [#185](https://github.com/KPGH-FJ/farfold/pull/185) 的 `3fc963a2d`，与主线 `53efd74ae` 同树。长思考折叠后摘要 5/5 保持，OpenCode 单次后台回复期间前台 17 次采样读位、焦点和文字保持。另测切回后直接打字 4/4 插到开头，原选区 4/4 丢失。首版修复 `e5bbffd58` 正式复验各 4/4 保持，另核长思考 5/5 和 OpenCode 一次后台续答。同批 `4260acfc8` 正式复验编辑 8/8、折叠摘要 5/5。冷开上次回复正文完整，实时完成标记未回放。一次新响应自然结束，驱动未点到停止。另发现后台首发明确拒绝后空队列锁定，已补手动重试回归。后续同批交付以 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 原件为准。见[切换、首发与审批](evidence/2026-12-12-draft-switch/README.md)。
 - 此前核对本机唯一正式应用 `/Applications/Farfold.app`，`ai.farfold.desktop`、macOS arm64、0.1.7、ad-hoc 签名。CDHash `e333ba82a3dabeb2a69a13c5727a13c1ad8436cb`，主程序 SHA-256 `cd63ddddbbab7424eea6bfa018ecb0f5f2e19d033fef645cf47b8c7beb2fbe3f`，对应 [#184 正式读位对照](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)的 `cd83411b5`，源码树 `ecbc50aaab950023843361d4491876d0ff31764b`。先前 `623dca820` 也是 0.1.7，按各项安装身份区分。
 - OpenCode 2.2.7 / Xiaomi MiMo v2.6 Flash / Build 在 11 月 18 日 macOS arm64 0.1.7 正式版（源码 `6ca11aa5a`）上实测暂停待发、冷开零发送和手动继续实答。 [历史真实续发](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)
 - OpenCode 2.4.3 / Big Pickle 在源码 `623dca820` 的 0.1.7 正式版上实测两条待发暂停时零发，手动继续一次后逐条接纳、出队并各实答一次。Pi 1.7.0 / pi-acp 0.0.35 在同一 Farfold 安装上沿原 OpenRouter / Ultra / Medium 与工作目录冷开同一对话，续问前官方记录字节保持，显式续问一次实答。 [#42 结案原件入口](https://github.com/KPGH-FJ/farfold/pull/42) · [#170 规格及夹具的合入](https://github.com/KPGH-FJ/farfold/pull/170)
