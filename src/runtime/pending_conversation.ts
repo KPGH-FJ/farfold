@@ -1,4 +1,4 @@
-import { sameConfigurationSnapshot } from "./config_check";
+import { captureDraftConfiguration } from "./config_check";
 import { conversationKey } from "./conversation_key";
 import {
   composerDrafts,
@@ -39,15 +39,7 @@ export async function rememberPendingConversation(
       : undefined,
     serviceRevision: state.serviceContext,
   };
-  // The configuration can change while the initial target or queue is saved.
-  // Compare confirmed values, not the identity of a refreshed receipt.
-  const configuration = () => ({
-    current: state.configCheck?.current ?? null,
-    options: Object.fromEntries(
-      state.configOptions.map(({ id, currentValue }) => [id, currentValue]),
-    ),
-  });
-  const selected = structuredClone(configuration());
+  const configurationCurrent = captureDraftConfiguration(state);
   const clearOnAccepted = composerDrafts.read(draftKey) === submitted;
   composerDrafts.update(draftKey, (draft) => ({
     ...draft,
@@ -59,8 +51,7 @@ export async function rememberPendingConversation(
     snapshot: composerDrafts.read(draftKey),
     target,
     clearOnAccepted,
-    configurationCurrent: () =>
-      sameConfigurationSnapshot(selected, configuration()),
+    configurationCurrent,
     retainRejectedInput:
       draftKey === "new"
         ? composerDrafts.captureRejectedNew(submitted)

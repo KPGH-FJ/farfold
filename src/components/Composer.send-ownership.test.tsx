@@ -643,3 +643,43 @@ it.each(["accepted", "rejected"] as const)(
     expect(onSend).toHaveBeenCalledTimes(2);
   },
 );
+
+it.each(["model", "thought_level", "same"] as const)(
+  "keeps a prepared first message on its original settings while saving before attachment checks (%s)",
+  async (field) => {
+    const thread = conversation("new-config");
+    thread.identity = "draft";
+    const choices = { model: "original", thought_level: "high" };
+    thread.configCheck = { status: "ready", issues: [], current: { choices } };
+    keys.add("new");
+    composerDrafts.update("new", () => ({ text: "Original", attachments: [] }));
+    const saved = deferred<void>();
+    vi.mocked(draftPersistence.flush).mockReturnValueOnce(saved.promise);
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    const view = mount({
+      thread,
+      draftKey: "new",
+      imageEnabled: true,
+      onGoSettings: () => {},
+      onSend,
+    });
+    view.send();
+    expect(composerDrafts.read("new").sendPending).toBeFalsy();
+    if (field !== "same") choices[field] = "changed";
+    else thread.configCheck = structuredClone(thread.configCheck);
+    saved.resolve();
+    await new Promise(setImmediate);
+    if (field === "same") {
+      expect(onSend).toHaveBeenCalledOnce();
+    } else {
+      expect(onSend).not.toHaveBeenCalled();
+      expect(composerDrafts.read("new").text).toBe("Original");
+      expect(view.render().map((node) => node.props.message)).toContain(
+        SENDING_STRINGS.inputChanged,
+      );
+      view.send();
+      await new Promise(setImmediate);
+      expect(onSend).toHaveBeenCalledOnce();
+    }
+  },
+);

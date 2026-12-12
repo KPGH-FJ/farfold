@@ -51,6 +51,19 @@ export function sameConfigurationSnapshot(
     )
   );
 }
+/** Bind the send to the model and options selected before asynchronous work. */
+export function captureDraftConfiguration(state: ThreadState) {
+  const configuration = () => ({
+    current: state.configCheck?.current ?? null,
+    options: Object.fromEntries(
+      state.configOptions.map(({ id, currentValue }) => [id, currentValue]),
+    ),
+  });
+  const selected = structuredClone(configuration());
+  return () =>
+    !state.configuring && sameConfigurationSnapshot(selected, configuration());
+}
+
 /** Only an explicit, confirmed action may release its own empty configuration pause. */
 export function releaseConfigurationPause(s: ThreadState): void {
   if (

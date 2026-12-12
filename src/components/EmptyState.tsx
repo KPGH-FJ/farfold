@@ -1,3 +1,4 @@
+import { captureDraftConfiguration } from "../runtime/config_check";
 import { browserSurfaceGuard } from "../runtime/browser_surface";
 import { audioCapability } from "../runtime/audio_input";
 import {
@@ -734,7 +735,11 @@ export function EmptyState({
       );
     };
     requireSendSelection();
-    if (service) await requireCurrentService();
+    if (service) {
+      const unchanged = draft && captureDraftConfiguration(draft);
+      await requireCurrentService();
+      if (!unchanged?.()) throw new Error(STRINGS.repair.sendFailed);
+    }
     if (interrupted()) throw new Error(STRINGS.repair.sendFailed);
     archiveGuard.requireAvailable();
     if (
@@ -773,12 +778,7 @@ export function EmptyState({
       !sameSource
     )
       throw new Error(STRINGS.repair.sendFailed);
-    handedOffKeys.current.add(key);
-    let pending: PendingAttempt | undefined;
-    try {
-      archiveGuard.requireAvailable();
-      const target = threads.thread(key);
-      if (!target) throw new Error(STRINGS.repair.sendFailed);
+    const requireTarget = () => {
       if (
         !isCurrentCandidate(agentId) ||
         !isAutomaticConnectionAllowed(agentId) ||
@@ -788,6 +788,14 @@ export function EmptyState({
         throw new Error(STRINGS.repair.sendFailed);
       if (selectionReviewRef.current) throw new Error(R.selectionReview);
       if (readRequired()) throw new Error(C.readRequired);
+    };
+    handedOffKeys.current.add(key);
+    let pending: PendingAttempt | undefined;
+    try {
+      archiveGuard.requireAvailable();
+      const target = threads.thread(key);
+      if (!target) throw new Error(STRINGS.repair.sendFailed);
+      requireTarget();
       pending = await rememberPendingConversation(
         "new",
         submittedDraft,
@@ -796,15 +804,7 @@ export function EmptyState({
       if (service) await requireCurrentService();
       if (interrupted()) throw new Error(STRINGS.repair.sendFailed);
       archiveGuard.requireAvailable();
-      if (
-        !isCurrentCandidate(agentId) ||
-        !isAutomaticConnectionAllowed(agentId) ||
-        currentPair.current !== sentPair ||
-        authenticationBlocked(key)
-      )
-        throw new Error(STRINGS.repair.sendFailed);
-      if (selectionReviewRef.current) throw new Error(R.selectionReview);
-      if (readRequired()) throw new Error(C.readRequired);
+      requireTarget();
       await sendNewConversation(key, blocks, pending);
       finishPendingConversation(
         pending,
