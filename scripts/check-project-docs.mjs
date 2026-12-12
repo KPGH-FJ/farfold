@@ -15,6 +15,7 @@ import {
   markdownSection,
   readTaskScenarios,
 } from "./task-scenarios.mjs";
+import { loadCurrentAcceptance } from "./acceptance-index.mjs";
 import { readTaskContext } from "./task-delivery-context.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -193,6 +194,7 @@ export function checkProjectDocs() {
   const currentReference = parseTaskReference(referenceText);
   const plan = verifyPlan(currentReference.tasks, JSON.parse(raw));
   const statusText = readFileSync(resolve(root, taskStatusPath), "utf8");
+  loadCurrentAcceptance(root, statusText);
   const reference = resolveTaskProgress(currentReference, statusText);
   const { byTask: routedTasks, paths: specPaths } = readTaskScenarios(
     root,

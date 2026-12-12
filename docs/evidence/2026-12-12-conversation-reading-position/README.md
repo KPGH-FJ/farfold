@@ -2,6 +2,14 @@
 
 2026-12-12，北京时间。场景 [AC-INFRA-04](../../specs/infra-journeys.md#ac-infra-04)，原编号 P12、P31、P38、H09。此轮聚焦已加载的普通对话被卸载后，返回同一阅读点。并发输出、长历史和查找是相关负载与回归。验收覆盖见[当前状态](../../status.md#现行产品验收)。
 
+## 最终装机与接续
+
+[#184 最终摘要](https://github.com/KPGH-FJ/farfold/pull/184) 补齐了下文开发阶段记录之后的结果。2026-12-12，正式 0.1.7（`cd83411b5`，二进制 `cd63dddd…fbe3f`）与预览 `40a4799cf`、合入 `3d2ef2984` 同树。OpenCode 2.4.3 自有 1,000 条合成历史，零模型发送。上翻 850 点后，#183 侧栏 5 次、「所有对话」2 次、上方工具折叠各 1 次均丢 850 点。#184 两路径各 5 次，绝对偏移分别 0、1 点。工具折叠各 1 次也为 0、1 点。此前驱动校准中断不计成功。[预览工程检查](https://github.com/KPGH-FJ/farfold/actions/runs/48926372272)与[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/48928878251)通过。
+
+受限附件 `farfold-reading-position/macos-delivery/refreshed/` 下，以 `installed-package-checked.json` 的二进制摘要核 `native-candidate-both.json`、`native-rich-after.json`，再看 `independent-review.md` 与 `stable-seven-final.json`。上级目录的同名样本属于早期构建。对同输入可复用上述窄例，先验证尚未覆盖的长内容内部切换与[两条对话联合场景](../../specs/infra-journeys.md#ac-infra-04)。不要重导入已有历史。真实流须先核既有权限和配置。
+
+300 轮暖切实验在本地 `codex/long-history-warm-switch-20261212` 的 `a04f8ea07`。先核独立工作树和提交父项 `bf5e0be3e`，以 `git diff --binary a04f8ea07^ a04f8ea07 -- src` 对照同批附件 `long-history-warm-switch/candidate.patch` 与 `SHA256SUMS`。浏览器结果不能代表原生收益。待读位基线稳定后只叠加该增量对照，另核完整历史、输入、双流及资源。
+
 ## 正式应用复现
 
 macOS arm64，Farfold 0.1.7，主线 `1d2a95625` 与安装候选 #183 的源码树同为 `47e1271ad1c032daab84af7d83690edfc9c14a22`。实际可执行文件 SHA-256 `6b3398841e9d08cef9eb878c9381d655a6c48e7fb37dad36e8f80efa60c22feb`，已核对签名与正在运行的应用身份。 [#183 安装记录](https://github.com/KPGH-FJ/farfold/pull/183) · [主线交付](https://github.com/KPGH-FJ/farfold/actions/runs/48918698684)

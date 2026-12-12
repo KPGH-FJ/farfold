@@ -83,6 +83,18 @@ describe("current product acceptance", () => {
     expect(read(`${concealed}\n${visible}`)).toEqual(read(visible));
   });
 
+  it("identifies the pending row and explains how to classify a free-form reason", () => {
+    const rows = [...infraRows];
+    rows[3] = `| AC-INFRA-04 | 阅读位置 | 待补证 | #183 正式版复现读位跳回，候选受控修复；正式复测及真实在途流待补 | ${evidence("controlled")} |`;
+    const original = source({ infrastructure: rows });
+    expect(() => read(original)).toThrow(/AC-INFRA-04.*待补证.*缺少验证条件/);
+    const corrected = original.replace("#183 ", "缺少验证条件，");
+    expect(read(corrected).infrastructure.rows[3]).toMatchObject({
+      status: "待补证",
+      reason: "缺少验证条件",
+    });
+  });
+
   it("keeps observed desktop results, missing official safety and authorized deferral separate", () => {
     const input = source({
       infrastructure: [

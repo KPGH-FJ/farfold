@@ -207,15 +207,27 @@ export function loadAcceptanceAuthorities(rootDir = root) {
   });
   return {
     ...authorities,
-    currentAcceptance: readCurrentAcceptance(statusText, authorities.agents, {
-      exists: (path) => currentEvidenceExists(rootDir, path),
-      read: (path) => {
-        if (!currentEvidenceExists(rootDir, path)) return null;
-        return readBoundedFile(resolve(rootDir, path));
-      },
-      receiptFinish: scopedReceiptFinish,
-    }),
+    currentAcceptance: loadCurrentAcceptance(
+      rootDir,
+      statusText,
+      authorities.agents,
+    ),
   };
+}
+
+export function loadCurrentAcceptance(
+  rootDir,
+  statusText,
+  agents = parseAgentIds(readFileSync(resolve(rootDir, directoryPath), "utf8")),
+) {
+  return readCurrentAcceptance(statusText, agents, {
+    exists: (path) => currentEvidenceExists(rootDir, path),
+    read: (path) => {
+      if (!currentEvidenceExists(rootDir, path)) return null;
+      return readBoundedFile(resolve(rootDir, path));
+    },
+    receiptFinish: scopedReceiptFinish,
+  });
 }
 
 export function loadAgentConditions(rootDir = root) {
