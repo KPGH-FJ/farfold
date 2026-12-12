@@ -85,6 +85,9 @@ it.each([
   "model",
   "reasoning",
   "same readback",
+  "early option",
+  "early receipt",
+  "early same",
 ])(
   "binds a prepared send through the render before Composer consumes it (%s)",
   async (change) => {
@@ -109,6 +112,27 @@ it.each([
       await (composer().props.onSend as Function)([], original);
       composer();
       await vi.advanceTimersByTimeAsync(300);
+      if (change.startsWith("early ")) {
+        // The first ready render has completed, but its effects (including
+        // requestSend) have not yet run. Simulate an in-place Agent update.
+        const prepared = h.live;
+        h.effects.push(() => {
+          if (change === "early option")
+            prepared.configOptions[0].currentValue = "other";
+          else if (change === "early receipt")
+            prepared.configCheck = {
+              status: "ready",
+              issues: [],
+              current: { choices: { model: "other" } },
+            };
+          else prepared.configOptions = structuredClone(prepared.configOptions);
+        });
+        const expected = change === "early same" ? 1 : 0;
+        expect(composer().props.sendRequest).toBe(expected);
+        expect(composerDrafts.read("new")).toBe(original);
+        expect(dispatch).not.toHaveBeenCalled();
+        return;
+      }
       expect(composer().props.sendRequest).toBe(1);
       if (change === "connection") h.live.connectionId = "replacement";
       else if (change === "same readback")

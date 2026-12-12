@@ -51,6 +51,10 @@ export function usePreparedSend(
 ) {
   const { draft, prepared, pair, selection } = view;
   const connectionId = prepared?.connectionId;
+  const configurationCurrent =
+    view.ready && prepared && view.pending.current
+      ? captureDraftConfiguration(prepared)
+      : undefined;
   const [request, setRequest] = useState<{
     id: number;
     draft: ComposerDraft;
@@ -77,8 +81,7 @@ export function usePreparedSend(
   const sendOrPickFolder = useDraftSendIntent({
     ...view,
     requestSend: () => {
-      if (!prepared) return;
-      const configurationCurrent = captureDraftConfiguration(prepared);
+      if (!prepared || !configurationCurrent?.()) return;
       setRequest((previous) => ({
         id: (previous?.id ?? 0) + 1,
         draft,
