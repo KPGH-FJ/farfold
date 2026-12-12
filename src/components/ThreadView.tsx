@@ -7,6 +7,7 @@ import { ConfigurationOptionEditor } from "./ConfigurationChangeReview";
 import { SessionToolRecovery } from "./SessionToolRecovery";
 import { AsyncTasks } from "./AsyncTasks";
 import { showToolLocation } from "./showToolLocation";
+import { useTranscriptReadingPosition } from "./useTranscriptReadingPosition";
 import {
   MessageResendDialog,
   useMessageResendEditor,
@@ -446,8 +447,8 @@ export function ThreadView({
   const embedContext = promptCapabilities(agent).embeddedContext;
 
   // 底部跟滚：新条目/流式内容增长时保持在底部（用户上翻则停）。
-  const follow = useRef(true);
-  const [showLatest, setShowLatest] = useState(false);
+  const { follow, showLatest, onScroll, returnToLatest } =
+    useTranscriptReadingPosition(scrollRef, thread, active);
   const lastItem = streamTailItem(thread.items);
   const lastCompletion = thread.items
     .slice()
@@ -471,20 +472,6 @@ export function ThreadView({
     thread.pendingElicitations,
     sharing.pendingRequest?.requestId,
   ]);
-
-  const onScroll = () => {
-    const el = scrollRef.current;
-    if (!active || !el) return;
-    follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    setShowLatest(!follow.current);
-  };
-  const returnToLatest = () => {
-    const el = scrollRef.current;
-    if (!activeRef.current || !el) return;
-    follow.current = true;
-    el.scrollTop = el.scrollHeight;
-    setShowLatest(false);
-  };
 
   const [focusedPermission, setFocusedPermission] = useState<string | null>(
     null,

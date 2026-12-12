@@ -34,6 +34,7 @@ vi.mock("react", async (original) => ({
   useContext: () => false,
   useMemo: (read: () => unknown) => read(),
   useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
+  useLayoutEffect: () => {},
   useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
     const slot = (h.slots[h.cursor++] ??= {});
     if (

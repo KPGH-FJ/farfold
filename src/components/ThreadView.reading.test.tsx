@@ -11,8 +11,26 @@ const h = vi.hoisted(() => ({
   cursor: 0,
   browserPending: false,
   slots: [] as { value?: unknown; deps?: unknown[]; cleanup?: () => void }[],
+  layoutEffects: [] as (() => void)[],
   effects: [] as (() => void)[],
 }));
+function scheduleEffect(
+  effect: () => void | (() => void),
+  deps: unknown[],
+  queue: (() => void)[],
+) {
+  const slot = (h.slots[h.cursor++] ??= {});
+  if (
+    !slot.deps ||
+    deps.some((value, i) => !Object.is(value, slot.deps?.[i]))
+  ) {
+    queue.push(() => {
+      slot.cleanup?.();
+      slot.cleanup = effect() || undefined;
+    });
+    slot.deps = deps;
+  }
+}
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useState: (initial: unknown) => {
@@ -25,19 +43,10 @@ vi.mock("react", async (original) => ({
   useContext: () => false,
   useMemo: (read: () => unknown) => read(),
   useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
-  useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
-    const slot = (h.slots[h.cursor++] ??= {});
-    if (
-      !slot.deps ||
-      deps.some((value, i) => !Object.is(value, slot.deps?.[i]))
-    ) {
-      h.effects.push(() => {
-        slot.cleanup?.();
-        slot.cleanup = effect() || undefined;
-      });
-      slot.deps = deps;
-    }
-  },
+  useLayoutEffect: (effect: () => void | (() => void), deps: unknown[]) =>
+    scheduleEffect(effect, deps, h.layoutEffects),
+  useEffect: (effect: () => void | (() => void), deps: unknown[]) =>
+    scheduleEffect(effect, deps, h.effects),
 }));
 // These tests invoke ThreadView with a minimal hook harness; browser permissions
 // have their own controller/component tests and are absent from these scenarios.
@@ -98,6 +107,10 @@ function nodes(tree: ReactNode): Element[] {
 }
 let thread: ReturnType<typeof freshThreadState>;
 let scroll: { scrollTop: number; scrollHeight: number; clientHeight: number };
+function unmount() {
+  for (const slot of h.slots) slot.cleanup?.();
+  h.slots = [];
+}
 function render(active = true) {
   h.cursor = 0;
   const tree = nodes(
@@ -113,6 +126,7 @@ function render(active = true) {
     (node) => node.props.className === "transcript",
   )!;
   (transcript.props.ref as { current: unknown }).current = scroll;
+  for (const effect of h.layoutEffects.splice(0)) effect();
   for (const effect of h.effects.splice(0)) effect();
   return {
     tree,
@@ -133,12 +147,13 @@ function renderCopy(text: string) {
 beforeEach(() => {
   h.slots = [];
   h.browserPending = false;
+  h.layoutEffects = [];
   h.effects = [];
   thread = freshThreadState("reading", "a", "/p", "history");
   scroll = { scrollTop: 0, scrollHeight: 1000, clientHeight: 400 };
 });
 afterEach(() => {
-  for (const slot of h.slots) slot.cleanup?.();
+  unmount();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -240,6 +255,109 @@ it("preserves a reader's position during new replies and resumes following only 
   scroll.scrollHeight = 1400;
   render();
   expect(scroll.scrollTop).toBe(1400);
+});
+
+it("restores the reader's position when a sidebar switch remounts the same conversation", () => {
+  const original = thread;
+  render();
+  scroll.scrollTop = 100;
+  render().onScroll();
+  unmount();
+
+  thread = freshThreadState("another", "a", "/p", "another");
+  scroll = { scrollTop: 0, scrollHeight: 500, clientHeight: 400 };
+  render();
+  expect(scroll.scrollTop).toBe(500);
+  unmount();
+
+  original.items.push({
+    kind: "agent",
+    id: "background-reply",
+    text: "New reply while the other conversation is open",
+    streaming: true,
+    time: 1,
+  });
+  thread = original;
+  scroll = { scrollTop: 0, scrollHeight: 1200, clientHeight: 400 };
+  const reopened = render();
+  expect(scroll.scrollTop).toBe(100);
+  expect(reopened.latest).toBeDefined();
+  (reopened.latest!.props.onClick as () => void)();
+  unmount();
+
+  scroll = { scrollTop: 0, scrollHeight: 1400, clientHeight: 400 };
+  expect(render().latest).toBeUndefined();
+  expect(scroll.scrollTop).toBe(1400);
+});
+
+it.each(["sidebar switch", "library switch"])(
+  "keeps a visible message at the same height when an earlier tool folds after a %s",
+  (navigation) => {
+    const id = "message-after-tool";
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    function viewport(messageTop: number) {
+      const transcript = {
+        scrollTop: 0,
+        scrollHeight: 3000,
+        clientHeight: 400,
+        clientWidth: 600,
+        clientTop: 0,
+        clientLeft: 0,
+        getBoundingClientRect: () => ({ top: 80, left: 0 }),
+        contains: (node: unknown) => node === message,
+        querySelector: (selector: string) =>
+          selector === `[data-loaded-message="${id}"]` ? message : null,
+        ownerDocument: {
+          elementFromPoint: (_x: number, y: number) => {
+            const { top, bottom } = message.getBoundingClientRect();
+            return y >= top && y < bottom ? message : null;
+          },
+        },
+      };
+      const message = {
+        closest: (selector: string) =>
+          selector.includes("data-loaded-message") ? message : null,
+        getAttribute: (attribute: string) =>
+          attribute === "data-loaded-message" ? id : null,
+        getBoundingClientRect: () => {
+          const top = 80 + messageTop - transcript.scrollTop;
+          return { top, bottom: top + 100, width: 600, height: 100 };
+        },
+      };
+      return { transcript, message };
+    }
+    const expanded = viewport(1050);
+    scroll = expanded.transcript;
+    render();
+    scroll.scrollTop = 900;
+    render().onScroll();
+    const originalTop = expanded.message.getBoundingClientRect().top;
+    if (navigation === "library switch") {
+      // The child loses active before the route's host applies its hidden style.
+      render(false);
+      expanded.transcript.clientWidth = 0;
+      expanded.transcript.clientHeight = 0;
+    }
+    unmount();
+
+    const folded = viewport(550);
+    scroll = folded.transcript;
+    render();
+    expect(folded.message.getBoundingClientRect().top).toBe(originalTop);
+    expect(scroll.scrollTop).toBe(400);
+  },
+);
+
+it("does not reuse a reading position when fresh history replaces the same conversation key", () => {
+  render();
+  scroll.scrollTop = 100;
+  render().onScroll();
+  unmount();
+
+  thread = freshThreadState(thread.key, thread.agentId, thread.cwd, "history");
+  scroll = { scrollTop: 0, scrollHeight: 1200, clientHeight: 400 };
+  expect(render().latest).toBeUndefined();
+  expect(scroll.scrollTop).toBe(1200);
 });
 
 it("hides the return action after manual scrolling to the bottom", () => {

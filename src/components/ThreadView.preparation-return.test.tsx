@@ -14,6 +14,7 @@ vi.mock("react", async (original) => ({
   useRef: (initial: unknown) => ({ current: initial }),
   useState: (initial: unknown) => [initial, () => {}],
   useMemo: (read: () => unknown) => read(),
+  useLayoutEffect: () => {},
   useEffect: () => {},
   useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
 }));
