@@ -64,7 +64,11 @@ function restorePosition(transcript: HTMLElement, position: ReadingPosition) {
   }
   const viewportTop =
     transcript.getBoundingClientRect().top + transcript.clientTop;
-  const offset = anchor.offset > -rect.height ? anchor.offset : 0;
+  // The bottom border can remain visible while the summary is above the viewport.
+  const foldedThought =
+    anchor.attribute === thoughtAttribute && !item?.hasAttribute("open");
+  const minOffset = foldedThought ? 0 : -rect.height;
+  const offset = anchor.offset > minOffset ? anchor.offset : 0;
   transcript.scrollTop += rect.top - viewportTop - offset;
 }
 

@@ -349,13 +349,14 @@ it.each(["sidebar switch", "library switch"])(
 );
 
 it.each([
-  ["sidebar", 1000],
-  ["library", 1000],
-  ["sidebar", 100],
-  ["library", 0],
+  ["sidebar", 1000, 1400],
+  ["library", 1000, 1400],
+  ["sidebar", 100, 1400],
+  ["library", 0, 1400],
+  ["sidebar", 1000, 34],
 ] as const)(
-  "keeps a folded thought visible and paused after a %s switch with %i px below it",
-  (route, remaining) => {
+  "keeps a folded thought visible and paused after a %s switch with %i px below it and %i px scrolled into it",
+  (route, remaining, depth) => {
     const id = "thought-1";
     thread.items.push({
       kind: "thought",
@@ -387,6 +388,7 @@ it.each([
         ownerDocument: { elementFromPoint: () => thought },
       };
       const thought = {
+        hasAttribute: (name: string) => name === "open" && height > 35,
         closest: (selector: string) =>
           selector.includes(attribute) ? thought : null,
         getAttribute: (name: string) => (name === attribute ? id : null),
@@ -404,7 +406,7 @@ it.each([
     const expanded = viewport(3600);
     scroll = expanded;
     const view = render();
-    scroll.scrollTop = 2400;
+    scroll.scrollTop = 1000 + depth;
     view.onScroll();
     if (route === "library") {
       render(false);
