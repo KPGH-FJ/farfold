@@ -8,6 +8,7 @@ vi.mock("react", async (original) => ({
   useState: (initial: unknown) => [initial, () => {}],
   useMemo: (read: () => unknown) => read(),
   useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
+  useLayoutEffect: () => {},
   useEffect: (effect: () => unknown) => h.effects.push(effect),
 }));
 // These tests invoke ThreadView with a minimal hook harness; browser permissions

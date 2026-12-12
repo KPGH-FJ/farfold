@@ -51,7 +51,7 @@
 | AC-INFRA-01 | macOS 原生隔离候选新库冷启动至窗口可操作、首次实际输入并读回 | 通过   | —                                                                                      | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                  |
 | AC-INFRA-02 | 新稿、Agent 准备及取消                                       | 待补证 | 缺少验证条件，隔离候选实测零发送新稿，真实准备和取消另验                               | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                  |
 | AC-INFRA-03 | 本地反馈、真实派发及流式呈现                                 | 待补证 | 缺少验证条件，OpenCode 已有原候选单条暂停待发的真实续发，缺现候选同一链路观测          | [real-agent](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)   |
-| AC-INFRA-04 | 切换原对话、未发输入及阅读位置                               | 待补证 | 缺少验证条件，本轮设置往返有原生结果，缺两条对话、活动流和阅读位置同测                 | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                  |
+| AC-INFRA-04 | 切换原对话、未发输入及阅读位置                               | 待补证 | 缺少验证条件，正式版复现读位跳回，候选受控修复，待装机及真实在途流                     | [controlled](evidence/2026-12-12-conversation-reading-position/README.md)   |
 | AC-INFRA-05 | 实际并发及跨请求隔离                                         | 待补证 | 缺少验证条件，既有双前台分项需在现候选选定负载复核                                     | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md) |
 | AC-INFRA-06 | 审批、提问定位及实际结果                                     | 待补证 | 缺少验证条件，既有按路径的窄例，待同候选批准与拒绝对照                                 | [installed](evidence/2026-11-15-cycle7-p47-hearing/README.md)               |
 | AC-INFRA-07 | 按目标停止及实际确认                                         | 待补证 | 缺少验证条件，既有双任务精确停止分项仅覆盖所测前台，按路径补验未知及实际范围           | [real-agent](evidence/2026-11-18-cycle12-codebuddy-registry-stop/README.md) |
@@ -375,6 +375,8 @@
 <!-- task-current: H09 -->
 
 ### H09
+
+2026-12-12 的 #183 正式版从侧栏切出、切回自有 1,000 条历史，上翻读位 5/5 丢失 850 屏幕点。生产 React 浏览器候选恢复同一消息位置，覆盖普通切换、经过「所有对话」及上方工具详情折叠的对照。候选原生复测、真实在途流及长时资源仍待。 [本轮实测与边界](evidence/2026-12-12-conversation-reading-position/README.md)
 
 12 月 9 日源码候选修正大量命中时逐次跳转重复登记全部高亮的问题。Chrome 158 的普通对话页加载 1,000 条合成消息，查到 64,000 处；前后各两次新开页面、每次连续跳转六次，单次登记数由 64,001 降至 1，接收按键到登记当前高亮用时从 17.4–18.5 毫秒降至 0.5–0.8 毫秒。另验闭合段中的命中可计数，跳入时自动展开并显示，离开时恢复收起。此处计时仅覆盖本机浏览器的该组密集命中。
 

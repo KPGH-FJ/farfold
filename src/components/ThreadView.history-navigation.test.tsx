@@ -32,6 +32,7 @@ vi.mock("react", async (original) => ({
     ];
   },
   useMemo: (read: () => unknown) => read(),
+  useLayoutEffect: () => {},
   useEffect: (effect: () => unknown) => h.effects.push(effect),
   useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
 }));
