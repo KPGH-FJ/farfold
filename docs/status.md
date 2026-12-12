@@ -11,6 +11,9 @@
 - OpenCode 2.4.3 / Big Pickle 在源码 `623dca820` 的 0.1.7 正式版上实测两条待发暂停时零发，手动继续一次后逐条接纳、出队并各实答一次。Pi 1.7.0 / pi-acp 0.0.35 在同一 Farfold 安装上沿原 OpenRouter / Ultra / Medium 与工作目录冷开同一对话，续问前官方记录字节保持，显式续问一次实答。 [#42 结案原件入口](https://github.com/KPGH-FJ/farfold/pull/42) · [#170 规格及夹具的合入](https://github.com/KPGH-FJ/farfold/pull/170)
 - OpenCode 2.4.3 / Xiaomi / mimo-v2.6-flash 在源码 `623dca820` 的 0.1.7 正式版上实测草稿准备、附件及冷恢复，协议诊断读回零模型发送。正式路径按同一安装、接入版本及账号服务条件取证。 [#176 草稿准备与冷恢复](evidence/2026-12-11-p01-formal-prepared/README.md#正式安装操作)
 
+- 2026-12-12 在同一正式 Farfold 0.1.7（源码 `623dca820`）上，使用独立自有目录及 OpenCode 2.4.3 / Xiaomi / mimo-v2.6-flash / Build 实际发送一次。出站 ACP、官方更新、原生一问一答及成功终态、界面正文与完成状态均归同一会话。正常退出和重启后读回同一原生会话、原配置与结果。点击至读到发送反馈约 201 ms，派发至首条回复正文 ACP 块约 2,597 ms，至界面完整标记可读约 2,648 ms，点击至界面完成约 7,682 ms。界面测点含自动化驱动和轮询，厂商 HTTP 接纳时点及首像素时间缺测。该次覆盖发收及冷开窄例，现行场景的异常、权限及并发等条件分别核验。
+- 同日同一正式安装，Pi 1.7.0 / pi-acp 0.0.35 沿既有 OpenRouter / Ultra（Free）/ Medium 验证原对话可发现、原正文可读和同 ID 冷开。冷开至点击前的原生记录摘要保持，官方连接读到加载请求和零发送。显式续问一次后，原会话新增一问一答并完成，回复正确引用自有样本的原上下文。该结果归这次安装和已核配置，Pi 路径的其余正式基础场景另验。
+
 ### 远端主线工程检查
 
 - 2026-12-11 核对远端 `main` 为 `38918f71bc8def2d2123428b4fa9f5d6d803f434`，源码树 `89959c585d64bb63d0f8c9b3135f17e39589d607`。[#180](https://github.com/KPGH-FJ/farfold/pull/180) 的 `024ab658b` 获批准后于北京时间 15:48 合入。该提交的[主线交付](https://github.com/KPGH-FJ/farfold/actions/runs/48739394340)中 `Delivery scope and tooling` 与 `Farfold delivery check` 通过，macOS 及 Windows 受影响工程作业按范围跳过。 [#180 预览作业](https://github.com/KPGH-FJ/farfold/actions/runs/48738103651)
