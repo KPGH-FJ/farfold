@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readCodexReview } from "./delivery-pr-review.mjs";
 import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
 import { classifyDeliveryPaths } from "./delivery-scope.mjs";
 import { requiredAffectedCommands } from "./delivery-check.mjs";
@@ -129,13 +130,30 @@ function readChangedPaths(pr, base, head, preview) {
   }
 }
 
-async function main([number, recordPath, ...extra]) {
-  assert.ok(
-    /^[1-9]\d*$/.test(number ?? "") && recordPath && !extra.length,
-    "Use delivery-pr.mjs <PR number> <delivery-record.json> from the repository root.",
+function automatedReview(number, head) {
+  const pages = gh(
+    "api",
+    `repos/{owner}/{repo}/issues/${number}/comments?per_page=100`,
+    "--paginate",
+    "--slurp",
   );
-  const record = jsonFile(recordPath);
-  const { base, head } = record;
+  return readCodexReview(pages.flat(), head);
+}
+
+async function main(args) {
+  const ownerRequest = args[0] === "--owner-request";
+  const [number, ...inputs] = ownerRequest ? args.slice(1) : args;
+  assert.ok(
+    /^[1-9]\d*$/.test(number ?? "") &&
+      (ownerRequest
+        ? inputs.length === 3 && inputs.every((oid) => sha.test(oid))
+        : inputs.length === 1 && inputs[0]),
+    "Use delivery-pr.mjs --owner-request <PR> <base> <head> <tested merge> or delivery-pr.mjs <PR> <delivery-record.json>.",
+  );
+  const record = ownerRequest ? null : jsonFile(inputs[0]);
+  const [base, head, reviewedMerge] = ownerRequest
+    ? inputs
+    : [record.base, record.head];
   assert.ok(
     sha.test(base ?? "") && sha.test(head ?? ""),
     "A delivery record needs full base and head SHAs.",
@@ -158,6 +176,13 @@ async function main([number, recordPath, ...extra]) {
     sha.test(merge ?? ""),
     "GitHub has not published a candidate merge commit.",
   );
+  if (ownerRequest)
+    assert.equal(
+      merge,
+      reviewedMerge,
+      "PR differs from the reviewed merge preview.",
+    );
+  const review = ownerRequest ? automatedReview(number, head) : undefined;
   const integration = gh("api", `repos/{owner}/{repo}/git/commits/${merge}`);
   assert.deepEqual(
     [integration.sha, ...integration.parents.map(({ sha }) => sha)],
@@ -171,24 +196,27 @@ async function main([number, recordPath, ...extra]) {
   const scope = classifyDeliveryPaths(
     readChangedPaths(pr, base, head, integration),
   );
-  const receipts = record.installed?.receipts;
-  const sourceTrees =
-    scope.product ||
-    (Array.isArray(receipts) && receipts.some((entry) => entry?.build))
-      ? {
-          [merge]: integration.tree?.sha,
-          [head]: gh("api", `repos/{owner}/{repo}/git/commits/${head}`).tree
-            ?.sha,
-        }
-      : {};
-  const evidence = await validateLocalDeliveryRecord(record, {
-    base,
-    head,
-    merge,
-    scope,
-    sourceTrees,
-    freshSince: pr.createdAt,
-  });
+  let evidence;
+  if (record) {
+    const receipts = record.installed?.receipts;
+    const sourceTrees =
+      scope.product ||
+      (Array.isArray(receipts) && receipts.some((entry) => entry?.build))
+        ? {
+            [merge]: integration.tree?.sha,
+            [head]: gh("api", `repos/{owner}/{repo}/git/commits/${head}`).tree
+              ?.sha,
+          }
+        : {};
+    evidence = await validateLocalDeliveryRecord(record, {
+      base,
+      head,
+      merge,
+      scope,
+      sourceTrees,
+      freshSince: pr.createdAt,
+    });
+  }
 
   const { workflow_runs: runs } = gh(
     "api",
@@ -258,6 +286,12 @@ async function main([number, recordPath, ...extra]) {
     base,
     "main changed. Review the new base and recheck.",
   );
+  if (ownerRequest)
+    assert.deepEqual(
+      automatedReview(number, head),
+      review,
+      "Codex review changed while checking delivery evidence. Recheck the findings.",
+    );
   const current = readPullRequest(number);
   assert.ok(
     current.state === "OPEN" &&
@@ -283,7 +317,15 @@ async function main([number, recordPath, ...extra]) {
         engineeringRunAttempt: run.run_attempt,
         evidence,
         scope,
-        decision: "local-evidence-verified",
+        automatedReview: review,
+        checkedAt: new Date().toISOString(),
+        decision: ownerRequest
+          ? "manual-verification-required"
+          : "local-evidence-verified",
+        ...(ownerRequest && {
+          remaining:
+            "送批前人工核对同一候选的独立复核、适用工程与实机原件、自动审查发现及处理。未核实前暂勿批准。",
+        }),
       },
       null,
       2,
