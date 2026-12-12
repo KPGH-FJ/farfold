@@ -5,6 +5,8 @@ import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
 import {
   permissionDecision,
+  permissionUndoDeadline,
+  permissionUndoMsLeft,
   selectablePermissionOption,
 } from "./permission_options";
 
@@ -161,34 +163,36 @@ export class OpeningPermissions {
       p.decision
     )
       return;
-    const decision = { ...permissionDecision(option), label: option.name };
+    const choice = permissionDecision(option);
+    const decision = {
+      ...choice,
+      label: option.name,
+      undoUntil: permissionUndoDeadline(choice.undoable),
+    };
     p.decision = decision;
     const revision = this.revision();
     p.error = null;
     entry.ports.changed();
-    entry.timer = setTimeout(
-      () => {
-        entry.timer = undefined;
-        if (
-          !entry.ports.current() ||
-          p.decision !== decision ||
-          p.status !== "pending"
-        )
-          return;
-        if (
-          interrupted() ||
-          !entry.ports.canSubmit() ||
-          revision !== this.revision()
-        ) {
-          p.decision = null;
-          entry.ports.changed();
-          return;
-        }
-        decision.undoable = false;
-        void this.submit(entry);
-      },
-      decision.undoable ? 5000 : 0,
-    );
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      if (
+        !entry.ports.current() ||
+        p.decision !== decision ||
+        p.status !== "pending"
+      )
+        return;
+      if (
+        interrupted() ||
+        !entry.ports.canSubmit() ||
+        revision !== this.revision()
+      ) {
+        p.decision = null;
+        entry.ports.changed();
+        return;
+      }
+      decision.undoable = false;
+      void this.submit(entry);
+    }, permissionUndoMsLeft(decision.undoUntil));
   }
   undo(id: string) {
     const entry = this.entries.get(id);

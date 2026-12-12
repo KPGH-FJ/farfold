@@ -290,6 +290,8 @@ export interface PendingPermission extends PendingRequest {
     allow: boolean | null;
     /** `allow_always` only — undo reverts the "remember" before it lands. */
     undoable: boolean;
+    /** Monotonic deadline of this choice, shared across views. */
+    undoUntil?: number;
   } | null;
 }
 

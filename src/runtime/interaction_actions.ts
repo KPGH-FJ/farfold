@@ -11,7 +11,11 @@ import {
 } from "./session_projection";
 import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
-import { selectablePermissionOption } from "./permission_options";
+import {
+  permissionUndoDeadline,
+  permissionUndoMsLeft,
+  selectablePermissionOption,
+} from "./permission_options";
 import { draftPersistence } from "./draft_storage";
 
 interface InteractionReply {
@@ -107,50 +111,47 @@ export class InteractionActions {
       )
     )
       return;
-    const decision = { optionId, label, allow, undoable: remember };
+    const decision = {
+      optionId,
+      label,
+      allow,
+      undoable: remember,
+      undoUntil: permissionUndoDeadline(remember),
+    };
     p.decision = decision;
     p.error = null;
     this.publish(s);
-    setTimeout(
-      () => {
-        if (
-          !this.current(s, p) ||
-          p.decision !== decision ||
-          p.status !== "pending"
-        )
-          return;
-        if (s.stopping || interrupted()) {
-          // Stop or an interaction lock interrupts a queued choice. Keep the
-          // request available for a later explicit decision.
-          p.decision = null;
-          this.publish(s);
-          return;
-        }
-        decision.undoable = false;
-        void this.submit(
-          s,
-          p,
-          "session_permission_respond",
-          { optionId },
-          () => {
-            s.items.push({
-              kind: "decision",
-              id: `decision-${requestId}`,
-              label,
-              allow,
-              ...(p.toolCallId && {
-                toolTitle: {
-                  toolCallId: p.toolCallId,
-                  title: p.title,
-                },
-              }),
-              time: Date.now(),
-            });
-          },
-        );
-      },
-      remember ? 5000 : 0,
-    );
+    setTimeout(() => {
+      if (
+        !this.current(s, p) ||
+        p.decision !== decision ||
+        p.status !== "pending"
+      )
+        return;
+      if (s.stopping || interrupted()) {
+        // Stop or an interaction lock interrupts a queued choice. Keep the
+        // request available for a later explicit decision.
+        p.decision = null;
+        this.publish(s);
+        return;
+      }
+      decision.undoable = false;
+      void this.submit(s, p, "session_permission_respond", { optionId }, () => {
+        s.items.push({
+          kind: "decision",
+          id: `decision-${requestId}`,
+          label,
+          allow,
+          ...(p.toolCallId && {
+            toolTitle: {
+              toolCallId: p.toolCallId,
+              title: p.title,
+            },
+          }),
+          time: Date.now(),
+        });
+      });
+    }, permissionUndoMsLeft(decision.undoUntil));
   }
 
   undo(key: string, requestId: string): void {
