@@ -135,13 +135,27 @@ function setupShortcuts() {
     );
     for (const effect of h.effects.splice(0)) effect();
   }
-  return { decide, listeners, thread, transcript, cards, render };
+  function press(key: string, primary = "Meta") {
+    const preventDefault = vi.fn();
+    for (const listener of listeners)
+      listener({
+        key,
+        ctrlKey: primary === "Control",
+        metaKey: primary === "Meta",
+        target: { closest: () => null },
+        preventDefault,
+      } as unknown as KeyboardEvent);
+    return preventDefault;
+  }
+  return { decide, listeners, thread, transcript, cards, render, press };
 }
 
 it("does not approve the covered conversation from a body-targeted shortcut while its main area is inert", () => {
-  const { decide, listeners, thread, transcript, render } = setupShortcuts();
+  const { decide, listeners, thread, transcript, render, press } =
+    setupShortcuts();
   transcript.inert = true;
   render();
+  press("Meta");
   const preventDefault = vi.fn();
   for (const event of [
     { key: "Enter" },
@@ -159,6 +173,7 @@ it("does not approve the covered conversation from a body-targeted shortcut whil
   expect(preventDefault).not.toHaveBeenCalled();
   transcript.inert = false;
   thread.stopping = true;
+  press("Meta");
   for (const listener of listeners)
     listener({
       key: "Enter",
@@ -169,6 +184,7 @@ it("does not approve the covered conversation from a body-targeted shortcut whil
   expect(decide).not.toHaveBeenCalled();
   thread.stopping = false;
   thread.stopUnconfirmed = true;
+  press("Meta");
   for (const listener of listeners)
     listener({
       key: "Enter",
@@ -178,6 +194,7 @@ it("does not approve the covered conversation from a body-targeted shortcut whil
     } as unknown as KeyboardEvent);
   expect(decide).not.toHaveBeenCalled();
   thread.stopUnconfirmed = false;
+  press("Meta");
   // A bare Enter never approves; the platform primary modifier is required.
   for (const listener of listeners)
     listener({
@@ -206,7 +223,7 @@ it("does not approve the covered conversation from a body-targeted shortcut whil
 it.each(["undo", "submitting", "uncertain"] as const)(
   "keeps shortcuts off the neighboring approval while the focused request is %s",
   (phase) => {
-    const { decide, listeners, thread, cards, render } = setupShortcuts();
+    const { decide, press, thread, cards, render } = setupShortcuts();
     const a = thread.pendingPermissions[0];
     const b = { ...a, requestId: "other", title: "Other command" };
     thread.pendingPermissions = [a, b];
@@ -222,17 +239,7 @@ it.each(["undo", "submitting", "uncertain"] as const)(
     else a.status = phase;
     thread.pendingPermissions = [a, b];
     render();
-    const press = (key: string) => {
-      const preventDefault = vi.fn();
-      for (const listener of listeners)
-        listener({
-          key,
-          metaKey: true,
-          target: { closest: () => null },
-          preventDefault,
-        } as unknown as KeyboardEvent);
-      return preventDefault;
-    };
+    press("Meta");
     const enter = press("Enter");
     const backspace = press("Backspace");
     expect(decide).not.toHaveBeenCalled();
@@ -241,6 +248,7 @@ it.each(["undo", "submitting", "uncertain"] as const)(
 
     cards.get(b.requestId)!();
     render();
+    press("Meta");
     expect(press("Enter")).toHaveBeenCalledOnce();
     expect(decide).toHaveBeenCalledExactlyOnceWith(
       thread.key,
@@ -261,39 +269,27 @@ it.each([
 ] as const)(
   "never transfers a held %s %s + %s shortcut when an approval expires",
   (platform, primary, key, gap) => {
-    const { decide, listeners, thread, cards, render } = setupShortcuts();
+    const { decide, press, thread, cards, render } = setupShortcuts();
     vi.stubGlobal("navigator", { platform });
     const a = thread.pendingPermissions[0];
     const b = { ...a, requestId: "next", title: "Next command" };
-    const press = (name: string) => {
-      const preventDefault = vi.fn();
-      for (const listener of listeners)
-        listener({
-          key: name,
-          ctrlKey: primary === "Control",
-          metaKey: primary === "Meta",
-          target: { closest: () => null },
-          preventDefault,
-        } as unknown as KeyboardEvent);
-      return preventDefault;
-    };
     if (!gap) thread.pendingPermissions = [a, b];
     render();
     if (gap || key === "Backspace") cards.get(a.requestId)!();
     render();
-    press(primary);
+    press(primary, primary);
     if (gap) {
       thread.pendingPermissions = [];
       render();
     }
     thread.pendingPermissions = [b];
     render();
-    expect(press(key)).not.toHaveBeenCalled();
+    expect(press(key, primary)).not.toHaveBeenCalled();
     expect(decide).not.toHaveBeenCalled();
     cards.get(b.requestId)!();
     render();
-    press(primary);
-    expect(press(key)).toHaveBeenCalledOnce();
+    press(primary, primary);
+    expect(press(key, primary)).toHaveBeenCalledOnce();
     expect(decide).toHaveBeenCalledTimes(1);
     expect(decide.mock.calls[0].slice(0, 3)).toEqual([
       thread.key,
@@ -302,3 +298,18 @@ it.each([
     ]);
   },
 );
+
+it("does not complete a shortcut that started before the visible request arrived", () => {
+  const { decide, press, thread, render } = setupShortcuts();
+  const [a] = thread.pendingPermissions;
+  thread.pendingPermissions = [];
+  render();
+  press("Meta");
+  thread.pendingPermissions = [a];
+  render();
+  expect(press("Enter")).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
+  press("Meta");
+  expect(press("Enter")).toHaveBeenCalledOnce();
+  expect(decide).toHaveBeenCalledTimes(1);
+});

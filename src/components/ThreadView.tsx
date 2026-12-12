@@ -493,14 +493,17 @@ export function ThreadView({
     );
   };
 
-  // Keep the actual request across renders, including a gap with no cards.
+  // Only the request present at primary keydown may receive the shortcut.
   // A replacement can reuse an id, but must never inherit a held shortcut.
   const heldPermission = useRef<
-    ThreadState["pendingPermissions"][number] | null | undefined
-  >(undefined);
+    ThreadState["pendingPermissions"][number] | null
+  >(null);
   // 审批快捷键（输入框未聚焦时）
   useEffect(() => {
-    if (!active) return;
+    if (!active || !thread.pendingPermissions.length) {
+      heldPermission.current = null;
+      return;
+    }
     // A focused card retains its shortcut target even while it cannot reply.
     const permission =
       thread.pendingPermissions.find(
@@ -509,14 +512,14 @@ export function ThreadView({
       thread.pendingPermissions.find(
         (p) => !p.decision && p.status === "pending",
       );
-    if (!thread.pendingPermissions.length) return;
     const primary = usesMacShortcuts() ? "Meta" : "Control";
     const onRelease = (e: KeyboardEvent) => {
-      if (e.key === primary) heldPermission.current = undefined;
+      if (e.key === primary) heldPermission.current = null;
     };
     const onKey = (e: KeyboardEvent) => {
       const eligible =
         permission &&
+        thread.pendingPermissions.includes(permission) &&
         !permission.decision &&
         permission.status === "pending" &&
         !thread.stopping &&
@@ -526,12 +529,7 @@ export function ThreadView({
         if (!e.repeat) heldPermission.current = eligible ? permission : null;
         return;
       }
-      if (
-        !eligible ||
-        (heldPermission.current !== undefined &&
-          heldPermission.current !== permission)
-      )
-        return;
+      if (!eligible || heldPermission.current !== permission) return;
       const option = permissionShortcut(
         e,
         activeRef.current,
@@ -539,11 +537,8 @@ export function ThreadView({
       );
       if (option) {
         e.preventDefault();
-        decide(option);
+        decidePermissionOption(permission.requestId, option);
       }
-    };
-    const decide = (option: PermissionOption) => {
-      decidePermissionOption(permission.requestId, option);
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onRelease);
