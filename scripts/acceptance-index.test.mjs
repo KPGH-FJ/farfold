@@ -217,6 +217,29 @@ describe("current product acceptance on the existing index", () => {
       buildAcceptanceIndex({ authorities, mapping, coverage: [invalid] }),
     ).toThrow("no historical standard claim");
   });
+
+  it("requires the coverage Agent to own an explicitly recorded path or official capability", () => {
+    for (const axis of ["paths", "official"]) {
+      const { id } = authorities.currentAcceptance[axis].rows[0];
+      const owner = id.split("/")[0];
+      const foreignAgent = authorities.agents.find((entry) => entry !== owner);
+      const coverage = observation({
+        agentId: owner,
+        standardIds: [],
+        productScope: { axis, id },
+      });
+      expect(() => validateCoverage(coverage, authorities)).not.toThrow();
+      expect(() =>
+        validateCoverage({ ...coverage, agentId: foreignAgent }, authorities),
+      ).toThrow("matching Agent");
+      expect(() =>
+        validateCoverage(
+          { ...coverage, productScope: { axis: [axis], id } },
+          authorities,
+        ),
+      ).toThrow("matching Agent");
+    }
+  });
 });
 
 describe("explicit mapping and dependency protection", () => {

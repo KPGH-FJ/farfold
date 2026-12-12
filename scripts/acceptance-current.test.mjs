@@ -22,7 +22,7 @@ function source(overrides = {}) {
       "| agent-a/official-cli | 测试路径 | 受阻 | 外部能力缺失，无法确认停止 | — |",
     ],
     official: [
-      `| agent-a/official-cli/settings | 实际已核设置 | 通过 | — | ${evidence("installed")} |`,
+      `| agent-a/official-cli/settings | 实际已核设置 | 待补证 | 缺少验证条件 | ${evidence("installed")} |`,
     ],
     differentiated: ["| lifemodel | 实际注入 | 后置 | 已批准后置 | — |"],
     ...overrides,
@@ -38,12 +38,39 @@ function source(overrides = {}) {
   ].join("\r\n");
 }
 
-const read = (table) =>
-  readCurrentAcceptance(
-    table,
-    ["agent-a"],
-    (path) => path === "docs/evidence/infra/summary.json",
-  );
+const start = "2026-12-11T09:43:06.307Z";
+const end = "2026-12-11T09:43:51.166Z";
+const desktop = {
+  scenario: "AC-REQUEST-05",
+  outcome: "passed",
+  candidate: {
+    identifier: "ai.farfold.desktop",
+    environment: "controlled-macos-tauri-worktree",
+    architecture: "arm64",
+    version: "0.1.7",
+    commit: "a".repeat(40),
+    binarySha256: "a".repeat(64),
+  },
+  samples: [
+    {
+      outcome: "passed",
+      startedAt: start,
+      endedAt: end,
+      rawReceiptSha256: "b".repeat(64),
+      timingsMs: { editorReady: 200, inputObserved: 100 },
+    },
+  ],
+  harnessEvaluation: {
+    startedAt: start,
+    observedAt: end,
+    verification: { at: end, level: "desktop" },
+  },
+};
+const read = (table, summary = desktop) =>
+  readCurrentAcceptance(table, ["agent-a"], {
+    exists: (path) => path === "docs/evidence/infra/summary.json",
+    read: () => JSON.stringify(summary),
+  });
 
 describe("current product acceptance", () => {
   it.each([
@@ -70,31 +97,44 @@ describe("current product acceptance", () => {
       results: { 通过: 1, 待补证: 1, 未测: 8 },
     });
     expect(current.paths.results).toMatchObject({ 受阻: 1, 通过: 0 });
-    expect(current.official.results.通过).toBe(1);
+    expect(current.official.results.待补证).toBe(1);
     expect(current.differentiated.results.后置).toBe(1);
   });
 
-  it("rejects protocol and isolated desktop receipts as proof of an entire Agent path", () => {
-    for (const level of ["protocol", "desktop", "installed"]) {
-      expect(() =>
-        read(
-          source({
-            paths: [
-              `| agent-a/official-cli | 测试路径 | 通过 | — | ${evidence(level)} |`,
-            ],
-          }),
-        ),
-      ).toThrow("applicable level");
-    }
-    expect(
-      read(
+  it.each(["protocol", "desktop", "installed", "real-agent"])(
+    "rejects %s labels on zero-send evidence for an Agent path",
+    (level) => {
+      const current = read(
         source({
           paths: [
-            `| agent-a/official-cli | 测试路径 | 通过 | — | ${evidence("real-agent")} |`,
+            `| agent-a/official-cli | 测试路径 | 通过 | — | ${evidence(level)} |`,
           ],
         }),
-      ).paths.results.通过,
-    ).toBe(1);
+      );
+      expect(current.paths.results).toMatchObject({ 通过: 0, 待补证: 1 });
+      expect(current.paths.rows[0].detail).toContain(
+        "没有与层级、对象及候选匹配",
+      );
+    },
+  );
+
+  it("keeps the desktop-filing baseline without counting zero sends as request dispatch", () => {
+    const rows = infraRows.map((row, index) =>
+      [0, 2].includes(index)
+        ? `| AC-INFRA-0${index + 1} | 场景 | 通过 | — | ${evidence("desktop")} |`
+        : row,
+    );
+    expect(
+      read(source({ infrastructure: rows })).infrastructure.results,
+    ).toMatchObject({ 通过: 1, 待补证: 1 });
+    const wrongCandidate = {
+      ...desktop,
+      candidate: { ...desktop.candidate, binarySha256: "unknown" },
+    };
+    expect(
+      read(source({ infrastructure: rows }), wrongCandidate).infrastructure
+        .results.通过,
+    ).toBe(0);
   });
 
   it("rejects missing scenarios, foreign paths, mixed evidence claims and references outside evidence", () => {
@@ -133,5 +173,15 @@ describe("current product acceptance", () => {
         "agent-a",
       ),
     ).toBe(false);
+  });
+
+  it.each([
+    [{ axis: ["paths"], id: "agent-a/official-cli" }, "agent-a"],
+    [{ axis: ["official"], id: "agent-a/official-cli/settings" }, "agent-b"],
+    [{ axis: "options", id: "agent-a/official-cli/settings" }, "agent-a"],
+    [{ axis: "paths", id: ["agent-a/official-cli"] }, "agent-a"],
+    [{ axis: "paths", id: "agent-a/official-cli" }, "agent-b"],
+  ])("rejects invalid product scope %j", (scope, agent) => {
+    expect(validProductScope(scope, agent)).toBe(false);
   });
 });

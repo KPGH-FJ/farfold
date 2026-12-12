@@ -17,6 +17,7 @@ import {
   canonicalJson,
   planRevalidation,
   publicReceiptSummary,
+  scopedReceiptFinish,
   validateReceipt,
 } from "./acceptance-receipts.mjs";
 
@@ -332,6 +333,182 @@ describe("acceptance receipt integrity", () => {
       codes(await validateReceipt(f.receipt, { rootDir: f.root })),
     ).toContain("invalid-expected-case");
   });
+
+  it.each([
+    { axis: ["paths"], id: "other-agent/acp" },
+    { axis: ["official"], id: "other-agent/acp/cold-load" },
+    { axis: "official", id: "other-agent/acp/cold-load" },
+    { axis: "official", id: "sample-agent/acp" },
+    { axis: "other", id: "sample-agent/acp" },
+  ])(
+    "denies validation and reuse for invalid product scope %j",
+    async (scope) => {
+      const f = await fixture();
+      const expected = f.manifest.expectedCases[0];
+      expected.standardIds = [];
+      expected.productScope = { axis: "paths", id: "sample-agent/acp" };
+      await f.saveManifest();
+      const prior = await validateReceipt(f.receipt, { rootDir: f.root });
+      expect(prior.mechanicallyValid).toBe(true);
+      expected.productScope = scope;
+      await f.saveManifest();
+      const rejected = await validateReceipt(f.receipt, { rootDir: f.root });
+      expect(rejected.mechanicallyValid).toBe(false);
+      expect(codes(rejected)).toContain("invalid-expected-case");
+      expect(
+        planRevalidation(f.manifest, {
+          currentInputs: f.manifest.inputs,
+          now: f.manifest.preparedAt,
+          priorResults: prior.cases,
+        }),
+      ).toMatchObject({ error: "invalid-run-manifest", cases: [] });
+      await writeFile(
+        path.join(f.root, "begin-spec.json"),
+        JSON.stringify({
+          productScope: scope,
+          agentId: "sample-agent",
+        }),
+      );
+      await expect(
+        exec(
+          process.execPath,
+          [
+            path.resolve("scripts/record-installed-case.mjs"),
+            "begin",
+            "output/rejected",
+            "begin-spec.json",
+          ],
+          { cwd: f.root },
+        ),
+      ).rejects.toMatchObject({
+        stderr: expect.stringContaining("Invalid current product scope"),
+      });
+    },
+  );
+
+  it.each(["installed", "real-agent"])(
+    "checks public %s evidence against its route, candidate and exact readbacks",
+    async (level) => {
+      const f = await fixture(level);
+      const scope =
+        level === "real-agent"
+          ? { axis: "paths", id: "sample-agent/acp" }
+          : { axis: "official", id: "sample-agent/acp/settings" };
+      const expected = f.manifest.expectedCases[0];
+      expected.standardIds = [];
+      expected.productScope = scope;
+      f.manifest.context.productCommit = "a".repeat(40);
+      f.manifest.context.accessPath = "acp";
+      const attempt = f.receipt.attempts[0];
+      attempt.context = clone(f.manifest.context);
+
+      const kinds =
+        level === "real-agent"
+          ? [
+              ["request-dispatched", "official-interface"],
+              ["official-request-accepted", "official-interface"],
+              ["actual-agent-content-visible", "installed-ui"],
+              ["official-request-finished", "official-interface"],
+            ]
+          : [["settings-read-back", "installed-ui"]];
+      expected.requiredObservations = [];
+      attempt.observations = [];
+      attempt.evidence = [];
+      const files = new Map();
+      await mkdir(path.join(f.root, "docs/evidence"), { recursive: true });
+      const publish = async (relative, raw) => {
+        files.set(relative, raw);
+        await writeFile(path.join(f.root, relative), raw);
+        return {
+          path: relative,
+          sha256: digest(raw),
+          visibility: "public",
+          privacyReviewed: true,
+        };
+      };
+      for (const [index, [kind, source]] of kinds.entries()) {
+        const value = "b".repeat(64);
+        const observation = { observationId: kind, kind, source };
+        expected.requiredObservations.push({
+          ...observation,
+          expectedValue: value,
+        });
+        attempt.observations.push({
+          ...observation,
+          value,
+          evidenceIndexes: [index],
+        });
+        const ref = await publish(
+          `docs/evidence/${kind}.txt`,
+          `Redacted fixture: ${value}\n`,
+        );
+        attempt.evidence.push({ ...ref, level, source });
+      }
+      const save = async () => {
+        f.receipt.manifest = await publish(
+          "docs/evidence/manifest.json",
+          JSON.stringify(f.manifest),
+        );
+      };
+      const verify = (target = scope, kind = level) =>
+        scopedReceiptFinish(f.receipt, target, kind, (file) => files.get(file));
+      await save();
+      expect(
+        (await validateReceipt(f.receipt, { rootDir: f.root }))
+          .allExpectedOutcomesMatched,
+      ).toBe(true);
+      expect(verify()).toBe("2026-10-24T00:02:00.000Z");
+      expect(
+        verify(scope, level === "installed" ? "real-agent" : "installed"),
+      ).toBeNull();
+      expect(
+        verify({
+          ...scope,
+          id: scope.id.replace("sample-agent", "wrong-agent"),
+        }),
+      ).toBeNull();
+      expect(
+        verify({ ...scope, id: scope.id.replace("acp", "other-path") }),
+      ).toBeNull();
+
+      f.receipt.attempts.push({ ...attempt, caseId: "unknown-case" });
+      expect(verify()).toBeNull();
+      f.receipt.attempts.pop();
+      f.manifest.expectedCases.push({ ...expected, caseId: "second-claim" });
+      f.receipt.attempts.push({
+        ...attempt,
+        caseId: "second-claim",
+        attemptId: "attempt-02",
+        outcome: "failure",
+      });
+      await save();
+      expect(verify()).toBeNull();
+      f.manifest.expectedCases.pop();
+      f.receipt.attempts.pop();
+      await save();
+      attempt.context.app.binarySha256 = "c".repeat(64);
+      expect(verify()).toBeNull();
+      attempt.context = clone(f.manifest.context);
+      f.manifest.context.accessPath = "different-path";
+      attempt.context = clone(f.manifest.context);
+      await save();
+      expect(verify()).toBeNull();
+      f.manifest.context.accessPath = "acp";
+      attempt.context = clone(f.manifest.context);
+      if (level === "real-agent") {
+        expected.requiredObservations[2].expectedValue = "d".repeat(64);
+        attempt.observations[2].value = "d".repeat(64);
+        await save();
+        expect(verify()).toBeNull();
+        expected.requiredObservations[2].expectedValue = "b".repeat(64);
+        attempt.observations[2].value = "b".repeat(64);
+      }
+      await save();
+      expect(verify()).not.toBeNull();
+      files.set(attempt.evidence[0].path, "Different readback bytes");
+      expect(verify()).toBeNull();
+    },
+  );
 
   it("accepts an installed non-model observation without inventing a selected service or model", async () => {
     const f = await fixture("installed");

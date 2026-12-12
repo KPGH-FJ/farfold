@@ -34,9 +34,38 @@ const passLevels = {
   official: ["installed", "real-agent"],
   differentiated: ["desktop", "installed", "real-agent"],
 };
+// See docs/specs/infra-journeys.md. A prepared Agent can be observed without a
+// send. Dispatch, concurrent work, approval effects and stop need live work.
+const infrastructureLevels = {
+  "AC-INFRA-01": passLevels.infrastructure,
+  "AC-INFRA-02": ["installed", "real-agent"],
+  "AC-INFRA-03": ["real-agent"],
+  "AC-INFRA-04": passLevels.infrastructure,
+  "AC-INFRA-05": ["real-agent"],
+  "AC-INFRA-06": ["real-agent"],
+  "AC-INFRA-07": ["real-agent"],
+  "AC-INFRA-08": ["installed", "real-agent"],
+  "AC-INFRA-09": passLevels.infrastructure,
+  "AC-INFRA-10": passLevels.infrastructure,
+};
+const digest = (value, length) =>
+  typeof value === "string" && new RegExp(`^[a-f0-9]{${length}}$`).test(value);
+const text = (value) => typeof value === "string" && Boolean(value.trim());
+const timestamp = (value) => {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value)
+  )
+    return NaN;
+  const date = new Date(value);
+  const iso = value.includes(".") ? value : value.replace("Z", ".000Z");
+  return Number.isFinite(+date) && date.toISOString() === iso ? +date : NaN;
+};
 
-export function supportsProductPass(axis, level) {
-  return passLevels[axis]?.includes(level) ?? false;
+function supportsProductPass({ axis, id }, level) {
+  const levels =
+    axis === "infrastructure" ? infrastructureLevels[id] : passLevels[axis];
+  return levels?.includes(level) ?? false;
 }
 
 export function validProductScope(scope, agentId) {
@@ -44,11 +73,105 @@ export function validProductScope(scope, agentId) {
   const { axis, id } = scope;
   return (
     Object.keys(scope).length === 2 &&
+    Object.hasOwn(scope, "axis") &&
+    Object.hasOwn(scope, "id") &&
+    typeof axis === "string" &&
     Object.hasOwn(idPatterns, axis) &&
     typeof id === "string" &&
     idPatterns[axis].test(id) &&
     (!["paths", "official"].includes(axis) || id.split("/")[0] === agentId)
   );
+}
+
+function samplesMatch(samples, start, verified, predicate = () => true) {
+  return (
+    Array.isArray(samples) &&
+    samples.some((item) => {
+      const opened = timestamp(item?.startedAt);
+      const finished = timestamp(item?.endedAt);
+      return (
+        item?.outcome === "passed" &&
+        digest(item.rawReceiptSha256, 64) &&
+        opened >= start &&
+        opened <= finished &&
+        finished === verified &&
+        predicate(item)
+      );
+    })
+  );
+}
+
+function desktopCandidate(candidate) {
+  return (
+    candidate?.identifier === "ai.farfold.desktop" &&
+    text(candidate.environment) &&
+    text(candidate.architecture) &&
+    text(candidate.version) &&
+    digest(candidate.commit, 40) &&
+    digest(candidate.binarySha256, 64)
+  );
+}
+
+function productEvidence(scope, reference, { read, receiptFinish }) {
+  const { level, path, fragment } = reference;
+  if (!supportsProductPass(scope, level) || fragment || !path.endsWith(".json"))
+    return null;
+  let summary;
+  try {
+    summary = JSON.parse(read(path));
+    if (level !== "desktop") {
+      const verifiedAt = receiptFinish(summary, scope, level, read);
+      return verifiedAt ? { ...reference, verifiedAt } : null;
+    }
+  } catch {
+    return null;
+  }
+  if (summary?.outcome !== "passed") return null;
+  const { candidate, samples, harnessEvaluation } = summary;
+  const verification = harnessEvaluation?.verification;
+  const start = timestamp(harnessEvaluation?.startedAt);
+  const observed = timestamp(harnessEvaluation?.observedAt);
+  const verified = timestamp(verification?.at);
+  if (
+    verification?.level !== level ||
+    (summary.level !== undefined && summary.level !== level) ||
+    !(start <= verified && verified <= observed) ||
+    !desktopCandidate(candidate)
+  )
+    return null;
+
+  // The original zero-send native desktop sample explicitly covered opening
+  // the editor and reading the first typed text. It predates productScope and
+  // supplies baseline coverage only.
+  const observedScope = verification.productScope;
+  if (summary.scenario === "AC-REQUEST-05") {
+    if (
+      scope.axis !== "infrastructure" ||
+      scope.id !== "AC-INFRA-01" ||
+      !samplesMatch(
+        samples,
+        start,
+        verified,
+        ({ timingsMs }) =>
+          typeof timingsMs?.editorReady === "number" &&
+          timingsMs.editorReady > 0 &&
+          typeof timingsMs?.inputObserved === "number" &&
+          timingsMs.inputObserved > 0,
+      )
+    )
+      return null;
+    if (observedScope === undefined) return reference;
+  } else if (
+    summary.scenario !== scope.id ||
+    !samplesMatch(samples, start, verified)
+  ) {
+    return null;
+  }
+  return validProductScope(observedScope) &&
+    observedScope.axis === scope.axis &&
+    observedScope.id === scope.id
+    ? { ...reference, verifiedAt: verification.at }
+    : null;
 }
 
 const cells = (line) =>
@@ -74,7 +197,7 @@ function readEvidence(value, fileExists) {
   });
 }
 
-function readAxis(axis, lines, agents, fileExists) {
+function readAxis(axis, lines, agents, files) {
   const table = lines.filter((line) => line.trimStart().startsWith("|"));
   const [labels, separator, ...rows] = table;
   assert.ok(labels && separator, `current acceptance table missing: ${axis}`);
@@ -134,15 +257,31 @@ function readAxis(axis, lines, agents, fileExists) {
         "untested result carries only missing verification conditions",
       );
     }
-    const evidence = readEvidence(source, fileExists);
+    const evidence = readEvidence(source, files.exists);
     if (status === "通过") {
-      const sufficient = evidence.some(({ level }) =>
-        supportsProductPass(axis, level),
+      const observed = evidence.map((reference) =>
+        productEvidence({ axis, id }, reference, files),
       );
-      assert.ok(
-        sufficient,
-        "recorded acceptance requires actual evidence at the applicable level",
-      );
+      if (!observed.some(Boolean)) {
+        return {
+          id,
+          subject,
+          status: "待补证",
+          reason: "缺少验证条件",
+          detail: "缺少验证条件，没有与层级、对象及候选匹配的通过证据",
+          evidence,
+        };
+      }
+      return {
+        id,
+        subject,
+        status,
+        reason: null,
+        detail,
+        evidence: evidence.map(
+          (reference, index) => observed[index] ?? reference,
+        ),
+      };
     }
     if (["失败", "待补证"].includes(status)) {
       assert.ok(
@@ -158,7 +297,7 @@ function readAxis(axis, lines, agents, fileExists) {
   return items;
 }
 
-export function readCurrentAcceptance(statusText, agents, fileExists) {
+export function readCurrentAcceptance(statusText, agents, files) {
   const lines = [...markdownContentLines(statusText)];
   const start = lines.indexOf(heading);
   assert.ok(
@@ -186,7 +325,7 @@ export function readCurrentAcceptance(statusText, agents, fileExists) {
           axis,
           section.slice(begin + 1, end === -1 ? undefined : end),
           agents,
-          fileExists,
+          files,
         ),
       ];
     },

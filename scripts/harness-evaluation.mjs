@@ -8,9 +8,9 @@ import { directoryPath, parseAgentIds } from "./acceptance-index.mjs";
 import {
   currentAcceptanceHeadings,
   readCurrentAcceptance,
-  supportsProductPass,
   validProductScope,
 } from "./acceptance-current.mjs";
+import { scopedReceiptFinish } from "./acceptance-receipts.mjs";
 import { taskStatusPath } from "./agent-task-reference.mjs";
 
 const rosterPath =
@@ -135,19 +135,16 @@ export function currentAcceptanceRows(days, snapshots, verificationSources) {
         const passed = rows.filter(({ status }) => status === "通过");
         const uncounted = passed.filter(({ id }) => !seen.has(`${axis}/${id}`));
         for (const { id } of passed) seen.add(`${axis}/${id}`);
-        const observed = uncounted.filter(({ id, evidence }) =>
-          evidence.some(({ path, level }) => {
-            const source = verificationSources.get(path);
-            const verification = source?.verification;
-            return (
-              source?.blob === snapshot.evidenceBlobs.get(path) &&
-              verification?.productScope?.axis === axis &&
-              verification.productScope.id === id &&
-              verification.level === level &&
-              time(verification.at) >= dateStart(day) &&
-              time(verification.at) < dateStart(day) + dayMs
-            );
-          }),
+        const observed = uncounted.filter(({ evidence }) =>
+          evidence.some(
+            ({ path, verifiedAt }) =>
+              verifiedAt !== undefined &&
+              verificationSources.get(path) ===
+                snapshot.evidenceBlobs.get(path) &&
+              verificationSources.has(path) &&
+              time(verifiedAt) >= dateStart(day) &&
+              time(verifiedAt) < dateStart(day) + dayMs,
+          ),
         );
         return [
           axis,
@@ -341,7 +338,8 @@ function readSample(sample) {
     const verified = time(sample.verification.at);
     assert.ok(verified >= time(sample.startedAt) && verified <= observed);
     assert.ok(
-      Object.hasOwn(verificationLevels, sample.verification.level),
+      typeof sample.verification.level === "string" &&
+        Object.hasOwn(verificationLevels, sample.verification.level),
       "unexpected recorded verification level",
     );
     const scope = sample.verification.productScope;
@@ -351,10 +349,6 @@ function readSample(sample) {
       assert.ok(
         validProductScope(scope, agentId),
         "invalid verified product scope",
-      );
-      assert.ok(
-        supportsProductPass(scope.axis, sample.verification.level),
-        "insufficient verification level for entire product scope",
       );
     }
   }
@@ -782,9 +776,19 @@ export function generateReport(args, now = new Date()) {
           );
           if (match) evidenceBlobs.set(match[2], match[1]);
         }
-        const axes = readCurrentAcceptance(source, agents, (path) =>
-          evidenceBlobs.has(path),
-        );
+        const axes = readCurrentAcceptance(source, agents, {
+          exists: (path) => evidenceBlobs.has(path),
+          read: (path) => {
+            const blob = evidenceBlobs.get(path);
+            return blob
+              ? execFileSync("git", ["cat-file", "blob", blob], {
+                  ...limits,
+                  encoding: null,
+                })
+              : null;
+          },
+          receiptFinish: scopedReceiptFinish,
+        });
         snapshots.set(day, { sourceCommit: commit, axes, evidenceBlobs });
       } else {
         snapshots.set(day, {
@@ -794,11 +798,15 @@ export function generateReport(args, now = new Date()) {
       }
     } else if (flag === "--task") {
       const raw = readFileSync(value);
-      const sample = readSample(
-        JSON.parse(raw.toString("utf8")).harnessEvaluation,
-      );
-      options.samples.push(sample);
-      if (sample.verification?.productScope) {
+      const attachment = JSON.parse(raw.toString("utf8"));
+      const receipt =
+        attachment?.schemaVersion === 1 &&
+        Array.isArray(attachment.attempts) &&
+        attachment.manifest;
+      if (attachment?.harnessEvaluation !== undefined || !receipt) {
+        options.samples.push(readSample(attachment?.harnessEvaluation));
+      }
+      if (receipt || attachment.harnessEvaluation?.verification?.productScope) {
         const path = relative(process.cwd(), resolve(value))
           .split(sep)
           .join("/");
@@ -806,15 +814,14 @@ export function generateReport(args, now = new Date()) {
           .update(`blob ${raw.length}\0`)
           .update(raw)
           .digest("hex");
-        const source = { blob, verification: sample.verification };
         const prior = options.verificationSources.get(path);
         if (prior)
-          assert.deepEqual(
-            source,
+          assert.equal(
+            blob,
             prior,
             "conflicting verification at same source path",
           );
-        options.verificationSources.set(path, source);
+        options.verificationSources.set(path, blob);
       }
     } else {
       options[keys[flag]] = value;
