@@ -40,7 +40,14 @@ export interface DocumentSourceConfirmation {
 export interface DocumentSourceNotice {
   draftKey: string;
   errorContext: string;
-  error: DocumentSourceError;
+  // A failed direct file read can be resolved by the first approved text.
+  error:
+    | DocumentSourceError
+    | {
+        attachment: DraftAttachment;
+        attachmentId: string;
+        previous: undefined;
+      };
 }
 
 export function resolvedDocumentSourceNotice(

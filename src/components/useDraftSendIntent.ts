@@ -16,6 +16,7 @@ export interface DraftSendIntent {
   to: string | null;
   selection?: string;
   input: DraftInput;
+  prepareAfterSave?: boolean;
 }
 
 interface DraftSendView {
@@ -142,6 +143,12 @@ export function useDraftSendIntent(view: DraftSendView) {
     if (error) pending.current = null;
   }, [pending, error]);
   useEffect(() => {
+    const armed = pending.current;
+    if (!armed?.prepareAfterSave || draft.sendPending) return;
+    armed.prepareAfterSave = false;
+    if (active && !error && !ready && armed.to === pair) view.prepare();
+  }, [pending, draft, active, error, ready, pair]);
+  useEffect(() => {
     folderCancelled(false);
   }, [pair, text, attachments]);
   useEffect(() => {
@@ -185,7 +192,11 @@ export function useDraftSendIntent(view: DraftSendView) {
     };
     pending.current = armed;
     if (current.cwd) {
-      current.prepare();
+      // The transient send marker disables ordinary preparation. Starting a
+      // timer with that render's eligibility check would invalidate it as
+      // soon as the editor releases the marker.
+      if (submitted.sendPending) armed.prepareAfterSave = true;
+      else current.prepare();
       return false;
     }
     // The picker starts preparation on success. Starting it here would

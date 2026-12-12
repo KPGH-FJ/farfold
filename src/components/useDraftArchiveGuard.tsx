@@ -55,6 +55,17 @@ export function useDraftArchiveGuard(
     const checking = Boolean(cwd && !state.ready);
     return {
       blocked: owner.blocked || checking,
+      // An initial list read delays preparation. Only a failed read, an
+      // archive or a worktree operation should retire the waiting send.
+      cancelSend:
+        owner.blocked ||
+        (checking &&
+          Boolean(
+            state.error ||
+            state.operationId ||
+            state.working ||
+            state.uncertain,
+          )),
       fresh,
       message: owner.blocked
         ? W.draftArchiveUnconfirmed
@@ -64,10 +75,10 @@ export function useDraftArchiveGuard(
       loading: state.loading,
     };
   };
-  const { blocked, fresh, message, loading } = read();
+  const { blocked, cancelSend, fresh, message, loading } = read();
   useEffect(() => {
-    if (blocked) pendingFolderSend.current = null;
-  }, [blocked, pendingFolderSend]);
+    if (cancelSend) pendingFolderSend.current = null;
+  }, [cancelSend, pendingFolderSend]);
   return {
     blocked,
     isBlocked: () => read().blocked,
