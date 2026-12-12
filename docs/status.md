@@ -1095,15 +1095,21 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### H18
 
-2026-12-11 读回三个固定源码的 Windows x64 作业，结果分别适用各自版本：
+2026-12-11 读回固定源码的 Windows x64 作业，各次结果适用当次提交。
 
-| 运行与提交                                                                              | 检查结果                                 | 验证范围                                                                                                                       |
-| --------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| [48199702844](https://github.com/KPGH-FJ/farfold/actions/runs/48199702844) · `8ffcb8e6` | 前端、Rust、未签名 NSIS 构建和汇总成功。 | 显式安装生命周期步骤跳过，未执行实际启动或桌面使用。                                                                           |
-| [48203798608](https://github.com/KPGH-FJ/farfold/actions/runs/48203798608) · `9f81e80b` | 显式安装包绑定及受控安装生命周期成功。   | 受控运行时拒绝变更、安装卸载与合成数据保留。未启动 Farfold 或 Agent；前端、Rust 与汇总作业跳过。                               |
-| [48214214278](https://github.com/KPGH-FJ/farfold/actions/runs/48214214278) · `bc1c4561` | 前端和 Rust 失败，安装器跳过，汇总失败。 | 前端含 stage-two 回执摘要失配和 Unix API，Rust 含缺失导入和参数不符。限该源码，当前主线是否仍触发同类失败待相应 Windows 复核。 |
+| 运行与提交                                                                              | 检查结果                                 | 验证范围                                                                                         |
+| --------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| [48199702844](https://github.com/KPGH-FJ/farfold/actions/runs/48199702844) · `8ffcb8e6` | 前端、Rust、未签名 NSIS 构建和汇总成功。 | 显式安装生命周期步骤跳过，未执行实际启动或桌面使用。                                             |
+| [48203798608](https://github.com/KPGH-FJ/farfold/actions/runs/48203798608) · `9f81e80b` | 显式安装包绑定及受控安装生命周期成功。   | 受控运行时拒绝变更、安装卸载与合成数据保留。未启动 Farfold 或 Agent；前端、Rust 与汇总作业跳过。 |
+| [48214214278](https://github.com/KPGH-FJ/farfold/actions/runs/48214214278) · `bc1c4561` | 前端和 Rust 失败，安装器跳过，汇总失败。 | 前端有证据摘要失配和 Unix API 错误，Rust 有缺失导入和参数不符。                                  |
 
-第 9 周期用户曾在自己的 x64 电脑确认启动与退出，报告通知不可用，随后暂缓现场复验。该现场二进制精确摘要未在此记录核清。另有 `0c152d6c` 的[完整工程](https://github.com/KPGH-FJ/farfold/actions/runs/48001563002)，以及 `3e0dcf63` 的[受控合成 0.1.6 升级](https://github.com/KPGH-FJ/farfold/actions/runs/48003258964)。旧真实安装包及用户数据迁移未由后者验证。当前主线的 [GitHub 作业](https://github.com/KPGH-FJ/farfold/actions/runs/48546694129) 跳过 Windows；Windows 新候选完整工程、正式桌面链和实际使用按平台顺序续验。生产更新、签名、正式安装行为与合成升级各自留证。
+- `51dafc0de` 的[完整 Windows 检查](https://github.com/KPGH-FJ/farfold/actions/runs/48723521693)实际重现了 10 项证据摘要失败和 4 条 Rust Clippy 诊断，Clippy 另报 4 条诊断。前端类型检查通过，Rust 测试和完整流程的安装包构建未执行。
+- 同提交的[受控打包](https://github.com/KPGH-FJ/farfold/actions/runs/48724421144)生成了 NSIS 文件。打包工具把本次检出的 `Cargo.toml` 从 CRLF 改成 LF，构建前后摘要校验拒绝上传。该轮未运行安装卸载，也未留下可下载的新安装包。
+- `000eb3fab` 的[完整工程复验](https://github.com/KPGH-FJ/farfold/actions/runs/48729303091)通过 Windows 前端类型检查、11,825 项测试、生产构建和 Rust 严格 Clippy。Rust 测试实际运行，2,943 项通过、15 项失败、76 项忽略。失败包括 10 项测试输入或断言的平台差异、1 项终端用例的 Unix 命令和 4 项工作树恢复超时。因此完整工程汇总没有通过。
+- `9cf91d702` 的[受控打包、安装及卸载](https://github.com/KPGH-FJ/farfold/actions/runs/48733165767)通过。打包输入摘要稳定，NSIS 预处理自然退出 0，未签名 x64 安装包上传并与回执核合。安装后核合主程序摘要，卸载保留预设合成数据，未启动 Farfold 或 Agent。此前夹具失败的[原件](https://github.com/KPGH-FJ/farfold/actions/runs/48730436105)保留。工程候选之间仅有受控验证脚本和状态文档变化，真实 Windows 桌面复验仍暂缓。候选与证据见 [#179](https://github.com/KPGH-FJ/farfold/pull/179)。
+- 基于主线 `38918f71` 的候选 `079c2053f` [Windows x64 完整检查和打包](https://github.com/KPGH-FJ/farfold/actions/runs/48750144832)全绿。前端 11,850 项通过、51 项跳过，Rust 2,958 项通过、0 失败、76 项忽略。逐项核对上轮 15 项及改用项目 ZIP 库读回的 8 项诊断测试，全部实际通过。完整流程生成并上传 [0.1.7 x64 未签名 NSIS 安装包](https://github.com/KPGH-FJ/farfold/actions/runs/48750144832/artifacts/16510464244)。Windows 实机复验按用户要求暂缓。
+
+第 9 周期用户曾在自己的 x64 电脑确认启动与退出，报告通知不可用，随后暂缓现场复验。该现场二进制精确摘要未在此记录核清。另有 `0c152d6c` 的[完整工程](https://github.com/KPGH-FJ/farfold/actions/runs/48001563002)，以及 `3e0dcf63` 的[受控合成 0.1.6 升级](https://github.com/KPGH-FJ/farfold/actions/runs/48003258964)。旧真实安装包及用户数据迁移未由后者验证。正式桌面链和实际使用按平台顺序续验。生产更新、签名、正式安装行为与合成升级各自留证。
 
 2026-11-11补Windows消息本地路径解析与点击链的受控修复，支持明确驱动路径和file URI，UNC/设备/网络目标不激活。另补普通/安全env及所选服务的Windows同名键覆盖算法检查；关联检查在Mac通过，不算Windows桌面实测。当时完整Windows CI为固定2e23056cc的41931045918；5598138f2原生30项/前端20项仍限原输入；安装修复5b9f1449a的41984263036因付款或额度未分配runner，该候选的安装卸载及完整平台验收未执行。[本批范围](evidence/2026-11-11-reviewed-reliability/README.md) · [既有平台原件](evidence/2026-11-05-management-install/README.md)；[原进度](maintenance/2026-11-11-task-current-source/previous-progress.json)。
 

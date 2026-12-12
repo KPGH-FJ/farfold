@@ -1,6 +1,11 @@
 use super::*;
 
-const CWD: &str = "/fixture/work";
+const CWD: &str = if cfg!(windows) {
+    r"C:\fixture\work"
+} else {
+    "/fixture/work"
+};
+const OTHER_CWD: &str = if cfg!(windows) { r"C:\other" } else { "/other" };
 const MODEL: &str = "fixture-model";
 const EFFORT: &str = "high";
 
@@ -101,7 +106,7 @@ fn returned_thread_and_permissions_must_match_the_request() {
         ("/result/model", json!("other")),
         ("/result/reasoningEffort", Value::Null),
         ("/result/modelProvider", json!("other")),
-        ("/result/cwd", json!("/other")),
+        ("/result/cwd", json!(OTHER_CWD)),
         ("/result/approvalPolicy", json!("never")),
         ("/result/approvalsReviewer", json!("guardian_subagent")),
         ("/result/sandbox/type", json!("workspaceWrite")),
@@ -109,7 +114,7 @@ fn returned_thread_and_permissions_must_match_the_request() {
         ("/result/thread/ephemeral", json!(false)),
         ("/result/thread/path", json!("/saved")),
         ("/result/thread/turns", json!([{"id":"unexpected"}])),
-        ("/result/thread/cwd", json!("/other")),
+        ("/result/thread/cwd", json!(OTHER_CWD)),
         ("/result/thread/id", json!("")),
     ] {
         let mut ex = started();
@@ -266,7 +271,7 @@ fn named_fields_ambiguous_messages_and_roots_are_checked() {
 
     let mut ex = started();
     let mut v = result();
-    v["result"]["runtimeWorkspaceRoots"] = json!([CWD, "/outside"]);
+    v["result"]["runtimeWorkspaceRoots"] = json!([CWD, OTHER_CWD]);
     assert_eq!(feed(&mut ex, v).unwrap_err().code, Code::InvalidOutput);
 
     let mut ex = initialized();

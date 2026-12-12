@@ -6,3 +6,10 @@ src/runtime/fixtures/pptx/author-oracle.json.raw -text
 # Reviewed native diagnostic script hashes must survive Windows checkout exactly.
 .github/scripts/windows-job-query-observer.py -text
 .github/scripts/windows-debugger-breakpoint-observer.py -text
+# The stage-two evidence index verifies the original bytes on every platform.
+docs/evidence/2026-11-09-presend-visibility/real-reply-and-restore.json -text
+docs/evidence/2026-11-10-document-tabs-delivery/summary.json -text
+docs/evidence/2026-11-10-stage2-live-mistral/summary.json -text
+docs/evidence/2026-11-11-mcp-lifecycle/mcp-lifecycle-summary.json -text
+# Tauri writes this manifest with LF. Keep the installer input hash stable.
+src-tauri/Cargo.toml text eol=lf
