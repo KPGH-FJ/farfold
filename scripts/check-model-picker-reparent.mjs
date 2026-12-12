@@ -142,7 +142,9 @@ try {
   );
   const search = page.getByRole("textbox", { name: "搜索模型或服务" });
   await search.fill("Model 471");
-  await page.getByRole("button", { name: "Model 471", exact: true }).click();
+  await page.getByRole("button", { name: "Model 471", exact: true }).waitFor();
+  // Searching highlights a result without applying it. Activating a valid row
+  // is the current explicit confirmation, so Escape goes before that click.
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.querySelector("dialog"));
   assert.equal(
@@ -150,12 +152,11 @@ try {
     "Open model picker",
   );
   assert.deepEqual(await page.evaluate(() => window.fixture.applications), []);
-  // Reopen after moving: the search and footer remain reachable with 475 items.
+  // Reopen after moving and apply a searched choice from the 475 items.
   await page.getByRole("button", { name: "Open model picker" }).click();
   await search.fill("Model 471");
-  await page.getByRole("button", { name: "Model 471", exact: true }).click();
   await page.evaluate(() => window.fixture.pendingApply());
-  await page.getByRole("button", { name: "使用这个模型", exact: true }).click();
+  await page.getByRole("button", { name: "Model 471", exact: true }).click();
   await page.waitForFunction(() => !!window.fixture.finishApply);
   await page.keyboard.press("Escape");
   assert.equal(

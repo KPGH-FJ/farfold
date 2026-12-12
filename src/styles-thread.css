@@ -1375,6 +1375,17 @@
   z-index: 90;
   padding: 6px;
 }
+.mp-panel:not(.mp-in-flow) {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+.mp-panel:not(.mp-in-flow) .mp-list {
+  min-height: 0;
+}
+.mp-panel:not(.mp-in-flow) .mp-search {
+  flex: none;
+}
 .mp-search {
   width: 100%;
   box-sizing: border-box;
@@ -1405,6 +1416,11 @@
 .mp-opt {
   display: flex;
   align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: start;
   gap: 8px;
   padding: 5px 9px;
   border-radius: 5px;

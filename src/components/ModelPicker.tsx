@@ -2,9 +2,19 @@
  * 可搜索模型选择器（替代原生 <select>）：
  * 分组显示（option.group 优先，否则按 name 的 `provider/` 前缀分组），
  * 搜索框过滤 name/value/group，↑↓/Enter/Esc 键盘操作。
- * 选项属于当前面板或表单，沿正常布局展开。
+ * 表单的选项原位展开。独立菜单定位在触发按钮附近。
  */
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { WorkspacePopoverScope } from "./WorkspacePopoverScope";
 import type { ConfigChoice, ConfigOptionView } from "../runtime/sessions";
 import { STRINGS } from "../runtime/strings";
 import {
@@ -40,12 +50,14 @@ export function ModelPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [hi, setHi] = useState(0);
+  const [position, setPosition] = useState<React.CSSProperties>();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
+  const scope = useContext(WorkspacePopoverScope);
 
   const options = useMemo(
     () => modelChoiceView(["option", option?.id ?? ""], option?.options ?? []),
@@ -80,21 +92,31 @@ export function ModelPicker({
     return out;
   }, [filtered]);
 
+  useLayoutEffect(() => {
+    if (open && !inline && panelRef.current && scope)
+      return scope.register(panelRef.current);
+  }, [open, inline, scope]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || inline) return;
     const contains = (target: EventTarget | null) =>
       rootRef.current?.contains(target as Node) ||
       panelRef.current?.contains(target as Node);
-    const onDown = (e: Event) => {
-      if (!contains(e.target)) setOpen(false);
+    const dismissOutside = (event: Event) => {
+      if (!contains(event.target)) setOpen(false);
     };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("focusin", onDown);
+    const dismissOnResize = () => setOpen(false);
+    window.addEventListener("mousedown", dismissOutside);
+    window.addEventListener("focusin", dismissOutside);
+    window.addEventListener("scroll", dismissOutside, true);
+    window.addEventListener("resize", dismissOnResize);
     return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("focusin", onDown);
+      window.removeEventListener("mousedown", dismissOutside);
+      window.removeEventListener("focusin", dismissOutside);
+      window.removeEventListener("scroll", dismissOutside, true);
+      window.removeEventListener("resize", dismissOnResize);
     };
-  }, [open]);
+  }, [open, inline]);
 
   useEffect(() => {
     if (open) inputRef.current?.focus({ preventScroll: true });
@@ -106,6 +128,25 @@ export function ModelPicker({
 
   const openPanel = () => {
     if (disabled) return;
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (rect) {
+      const width = Math.min(
+        Math.max(rect.width, 260),
+        340,
+        window.innerWidth - 24,
+      );
+      const above = rect.top - 12;
+      const below = window.innerHeight - rect.bottom - 12;
+      const placeAbove = below < 360 && above > below;
+      const maxHeight = Math.max(0, Math.min(360, placeAbove ? above : below));
+      // Keep the pointer target in place when searching changes the list height.
+      setPosition({
+        top: placeAbove ? rect.top - maxHeight - 4 : rect.bottom + 4,
+        left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)),
+        width,
+        maxHeight,
+      });
+    }
     setQuery("");
     setHi(0);
     setOpen(true);
@@ -126,7 +167,7 @@ export function ModelPicker({
       e.preventDefault();
       e.stopPropagation();
       setOpen(false);
-      buttonRef.current?.focus();
+      buttonRef.current?.focus({ preventScroll: true });
       return;
     }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -155,7 +196,11 @@ export function ModelPicker({
   const selected = selectedValue === undefined ? current : selectedValue;
   const searchable = !inline || options.length > 7;
   const menu = (
-    <div ref={panelRef} className="mp-panel mp-in-flow">
+    <div
+      ref={panelRef}
+      className={`mp-panel${inline ? " mp-in-flow" : scope ? " workspace-control-picker" : ""}`}
+      style={inline ? undefined : position}
+    >
       {searchable && (
         <input
           ref={inputRef}
@@ -280,7 +325,7 @@ export function ModelPicker({
         <span className="mp-label">{currentName}</span>
         <span className="chev">▾</span>
       </button>
-      {open && menu}
+      {open && (scope ? createPortal(menu, scope.host) : menu)}
     </div>
   );
 }
