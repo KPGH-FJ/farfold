@@ -66,6 +66,9 @@ function restorePosition(transcript: HTMLElement, position: ReadingPosition) {
     transcript.getBoundingClientRect().top + transcript.clientTop;
   const offset = anchor.offset > -rect.height ? anchor.offset : 0;
   transcript.scrollTop += rect.top - viewportTop - offset;
+  // Folding a long thought can clamp the restored viewport to the bottom.
+  // Its scroll event is not a request to resume following new replies.
+  if (anchor.attribute === thoughtAttribute) return transcript.scrollTop;
 }
 
 export function useTranscriptReadingPosition(
@@ -76,6 +79,7 @@ export function useTranscriptReadingPosition(
   const follow = useRef(!readingPositions.has(thread));
   const [showLatest, setShowLatest] = useState(!follow.current);
   const needsRestore = useRef(true);
+  const restoredTop = useRef<number | undefined>(undefined);
   const activeRef = useRef(active);
   activeRef.current = active;
   const currentThread = useRef(thread);
@@ -85,7 +89,8 @@ export function useTranscriptReadingPosition(
     if (!active || !transcript || !needsRestore.current) return;
     needsRestore.current = false;
     const position = readingPositions.get(thread);
-    if (position !== undefined) restorePosition(transcript, position);
+    if (position !== undefined)
+      restoredTop.current = restorePosition(transcript, position);
     const following = position === undefined;
     if (follow.current !== following) {
       follow.current = following;
@@ -111,6 +116,8 @@ export function useTranscriptReadingPosition(
   const onScroll = () => {
     const transcript = transcriptRef.current;
     if (!active || !transcript?.clientHeight) return;
+    if (restoredTop.current === transcript.scrollTop) return;
+    restoredTop.current = undefined;
     follow.current =
       transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <
       60;
@@ -121,6 +128,7 @@ export function useTranscriptReadingPosition(
   const returnToLatest = () => {
     const transcript = transcriptRef.current;
     if (!activeRef.current || !transcript) return;
+    restoredTop.current = undefined;
     follow.current = true;
     readingPositions.delete(thread);
     transcript.scrollTop = transcript.scrollHeight;

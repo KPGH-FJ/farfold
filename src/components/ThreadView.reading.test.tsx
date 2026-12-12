@@ -348,9 +348,14 @@ it.each(["sidebar switch", "library switch"])(
   },
 );
 
-it.each(["sidebar", "library"])(
-  "keeps the thought summary in view and stays paused after a %s switch from inside a long thought",
-  (route) => {
+it.each([
+  ["sidebar", 1000],
+  ["library", 1000],
+  ["sidebar", 100],
+  ["library", 0],
+] as const)(
+  "keeps a folded thought visible and paused after a %s switch with %i px below it",
+  (route, remaining) => {
     const id = "thought-1";
     thread.items.push({
       kind: "thought",
@@ -399,8 +404,17 @@ it.each(["sidebar", "library"])(
     unmount();
 
     scroll = viewport(35);
+    scroll.scrollHeight = 1000 + 35 + remaining;
+    const bottom = scroll.scrollHeight - scroll.clientHeight;
+    let top = 0;
+    Object.defineProperty(scroll, "scrollTop", {
+      get: () => top,
+      set: (value: number) => {
+        top = Math.min(value, scroll.scrollHeight - scroll.clientHeight);
+      },
+    });
     const reopened = render();
-    expect(scroll.scrollTop).toBe(1000);
+    expect(scroll.scrollTop).toBe(Math.min(1000, bottom));
     expect(
       reopened.tree.find((row) => row.props.className === "thinking-block")
         ?.props["data-thought-item"],
@@ -415,7 +429,7 @@ it.each(["sidebar", "library"])(
     });
     scroll.scrollHeight += 100;
     const paused = render();
-    expect(scroll.scrollTop).toBe(1000);
+    expect(scroll.scrollTop).toBe(Math.min(1000, bottom));
     expect(paused.latest).toBeDefined();
     (paused.latest!.props.onClick as () => void)();
     thread.items[1] = {
@@ -427,7 +441,7 @@ it.each(["sidebar", "library"])(
     };
     scroll.scrollHeight += 100;
     expect(render().latest).toBeUndefined();
-    expect(scroll.scrollTop).toBe(scroll.scrollHeight);
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight - scroll.clientHeight);
   },
 );
 
