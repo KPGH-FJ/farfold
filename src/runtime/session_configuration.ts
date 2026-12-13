@@ -17,6 +17,7 @@ import {
 } from "./session_projection";
 import type { ThreadState } from "./session_types";
 import type { ServiceIdentity } from "./credentials";
+import { pauseQueue } from "./queue";
 import { STRINGS } from "./strings";
 import { replacePermissionEffect } from "./permission_effect";
 import {
@@ -306,7 +307,7 @@ export class SessionConfiguration {
     forgetSessionIdentity(s);
     if (permission) {
       s.permissionState = "changing";
-      s.queuePaused = s.uncertainPrompt ? "uncertain" : "stopped";
+      pauseQueue(s, s.uncertainPrompt ? "uncertain" : "stopped");
     }
     s.configuring = true;
     s.configError = null;

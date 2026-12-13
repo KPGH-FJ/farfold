@@ -499,3 +499,131 @@ it.each(["unchanged", "replaced", "failed"] as const)(
     }
   },
 );
+
+it.each(["before click", "checking attachment", "saving queue"] as const)(
+  "requires a send decision after confirming permissions (%s)",
+  async (when) => {
+    const { Composer } = await import("./Composer");
+    const { threads, normalizeConfigOptions } =
+      await import("../runtime/sessions");
+    const { composerDrafts, draftPersistence } =
+      await import("../runtime/drafts");
+    const { DRAFT_STORAGE_KEY } = await import("../runtime/draft_storage");
+    const { pauseQueue } = await import("../runtime/queue");
+    await draftPersistence.load();
+    const thread = threads.markOpenFailed(
+      "a:/p:permission",
+      "a",
+      "/p",
+      "permission",
+      "fixture",
+    );
+    thread.openError = null;
+    thread.connectionId = "connection";
+    const modes = (currentValue: string) => [
+      {
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        type: "select",
+        currentValue,
+        options: [
+          { value: "ask", name: "Ask" },
+          { value: "review", name: "Review" },
+        ],
+      },
+    ];
+    thread.permissionConfigId = "mode";
+    thread.permissionState = "ready";
+    thread.configOptions = normalizeConfigOptions(modes("ask"));
+    pauseQueue(thread, "stopped");
+    const channel = threads as unknown as {
+      applyChannelEvent(key: string, event: unknown): void;
+    };
+    const reportPermission = () => {
+      for (const permissionState of ["changing", "ready"])
+        channel.applyChannelEvent(thread.key, {
+          kind: "permissionState",
+          permissionConfigId: "mode",
+          permissionState,
+        });
+    };
+    let waiting = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "session_set_config") {
+        if (when !== "saving queue") reportPermission();
+        return {
+          configOptions: modes(args.value),
+          configCheck: { status: "ready", issues: [], current: {} },
+          permissionConfigId: "mode",
+          permissionState: "ready",
+          service: null,
+        };
+      }
+      if (
+        !waiting &&
+        ((when === "checking attachment" && cmd === "draft_attachment_check") ||
+          (when === "saving queue" &&
+            cmd === "settings_set" &&
+            args.key === DRAFT_STORAGE_KEY &&
+            args.value.queues[thread.key]?.blocks.length === 1))
+      ) {
+        waiting = true;
+        await gate;
+      }
+      if (cmd === "session_prompt") return { status: "accepted" };
+      return null;
+    });
+    const key = "session:" + thread.key;
+    const file = { name: "report.txt", uri: "file:///p/report.txt" };
+    const text = "Review report";
+    composerDrafts.update(key, () => ({
+      text,
+      attachments: [
+        { id: "file", kind: "file", deliveryMode: "location", ...file },
+      ],
+    }));
+    await draftPersistence.flush();
+    const change = async () => {
+      await threads.setConfig(thread.key, "mode", "review");
+      if (when === "saving queue") reportPermission();
+      expect(thread.permissionState).toBe("ready");
+      expect(thread.configOptions[0].currentValue).toBe("review");
+      expect(thread.queuePaused).toBe("stopped");
+    };
+    if (when === "before click") await change();
+    const view = editor(Composer, thread);
+    expect(view.send.disabled).toBe(false);
+    view.send.onClick();
+    if (when !== "before click") {
+      try {
+        await vi.waitFor(() => expect(waiting).toBe(true));
+        await change();
+      } finally {
+        release();
+      }
+    }
+    await vi.waitFor(() => expect(composerDrafts.read(key).text).toBe(""));
+    await draftPersistence.flush();
+    const prompts = () =>
+      invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt");
+    const content = [
+      { type: "text", text },
+      { type: "resource_link", ...file },
+    ];
+    if (when !== "before click") {
+      expect(prompts()).toHaveLength(0);
+      expect(thread.queued).toEqual([content]);
+      expect(thread.queuePaused).toBe("stopped");
+      await threads.continueQueue(thread.key);
+      await draftPersistence.flush();
+    }
+    expect(prompts()).toHaveLength(1);
+    expect(prompts()[0][1].content).toEqual(content);
+    expect(thread.queued).toEqual([]);
+  },
+);
