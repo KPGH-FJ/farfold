@@ -12,11 +12,21 @@ type Selection = Pick<
   | "clientWidth"
 > & { owner: string };
 
+// Typing can reveal the last glyph while leaving part of the padding and
+// line spacing below the viewport. Don't extend this to another text row.
+function lastLineVisible(area: HTMLTextAreaElement, gap: number) {
+  if (gap <= 1) return true;
+  const style = area.ownerDocument.defaultView?.getComputedStyle(area);
+  if (!style) return false;
+  const leading = parseFloat(style.lineHeight) - parseFloat(style.fontSize);
+  return gap <= parseFloat(style.paddingBottom) + leading / 2;
+}
+
 function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
   const { scrollTop, scrollHeight, clientHeight, clientWidth } = saved;
   if (!scrollHeight || !clientHeight) return scrollTop;
-  const atBottom =
-    scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1;
+  const gap = scrollHeight - clientHeight - scrollTop;
+  const atBottom = scrollTop > 0 && gap <= 1;
 
   // Only on reflow, measure the prefix at both widths. Scaling the whole
   // draft would also move the caret when only the text below it rewrapped.
@@ -27,6 +37,8 @@ function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
   // The last line may be on screen while the caret is several rows above it.
   if (atBottom && end === area.value.length) return area.scrollHeight;
   if (area.scrollHeight === scrollHeight) return scrollTop;
+  if (saved.selectionStart === area.textLength && lastLineVisible(area, gap))
+    return area.scrollHeight - clientHeight - gap;
   if (
     end &&
     clientWidth &&
@@ -60,6 +72,44 @@ function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
     : (scrollTop / scrollHeight) * area.scrollHeight;
 }
 
+// Reflow and a shorter input below queued messages can both hide the last line.
+// Only follow a collapsed caret at the end if the reader was already there.
+function followEndOnResize(area: HTMLTextAreaElement, saved?: Selection) {
+  if (typeof ResizeObserver === "undefined") return;
+  let width = saved?.clientWidth ?? 0;
+  let height = saved?.clientHeight ?? 0;
+  let gap = saved
+    ? Math.max(0, saved.scrollHeight - height - saved.scrollTop)
+    : 0;
+  const remember = () => {
+    // Scroll anchoring can fire before the resize callback.
+    if (area.clientWidth === width && area.clientHeight === height)
+      gap = Math.max(0, area.scrollHeight - area.clientHeight - area.scrollTop);
+  };
+  const observer = new ResizeObserver(() => {
+    const nextWidth = area.clientWidth;
+    const nextHeight = area.clientHeight;
+    if (
+      nextWidth &&
+      nextHeight &&
+      (nextWidth < width || nextHeight < height) &&
+      area.ownerDocument.activeElement === area &&
+      area.selectionStart === area.textLength &&
+      lastLineVisible(area, gap)
+    )
+      area.scrollTop = area.scrollHeight - area.clientHeight - gap;
+    width = nextWidth;
+    height = nextHeight;
+    remember();
+  });
+  observer.observe(area);
+  area.addEventListener("scroll", remember);
+  return () => {
+    observer.disconnect();
+    area.removeEventListener("scroll", remember);
+  };
+}
+
 // A route can unmount while its draft remains live. Keep only offsets with
 // that text edit, never a copy of its text or a reference to the old DOM.
 const selections = new WeakMap<object, Selection>();
@@ -86,7 +136,12 @@ export function useDraftSelection(
         area.scrollTop = area.scrollHeight;
       }
     }
+    const stopFollowing = followEndOnResize(
+      area,
+      saved?.owner === owner && area.value === draft.text ? saved : undefined,
+    );
     return () => {
+      stopFollowing?.();
       // Typing replaces the draft object. Read the final one before detach.
       const current = composerDrafts.read(owner);
       if (!current.text || current.text !== area.value) return;

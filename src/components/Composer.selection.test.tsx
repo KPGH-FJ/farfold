@@ -34,6 +34,7 @@ function write(key: string, value = text) {
   composerDrafts.update(key, () => ({ text: value, attachments: [] }));
 }
 afterEach(() => {
+  vi.unstubAllGlobals();
   effects.length = 0;
   composerDrafts.clear(a);
   composerDrafts.clear(b);
@@ -43,7 +44,22 @@ function mount(key: string, scrollHeight = 160, clientWidth = 720) {
   const probe = { value: "", style: {}, scrollHeight: 780, remove: vi.fn() };
   const area = {
     after: vi.fn(),
-    ownerDocument: { createElement: vi.fn(() => probe) },
+    ownerDocument: {
+      createElement: vi.fn(() => probe),
+      defaultView: {
+        getComputedStyle: () => ({
+          lineHeight: "24.75px",
+          fontSize: "15px",
+          paddingBottom: "10px",
+        }),
+      },
+      activeElement: null as object | null,
+    },
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    get textLength() {
+      return this.value.length;
+    },
     value: "",
     clientWidth,
     scrollHeight,
@@ -197,6 +213,95 @@ it("keeps the end in view when wrapping changes while away", () => {
   expect(narrower.area.scrollTop).toBeGreaterThanOrEqual(1640);
   expect(narrower.area.focus).not.toHaveBeenCalled();
 });
+
+it("keeps a browser-revealed last caret visible even when narrowing while away", () => {
+  const body = "End ".repeat(500);
+  write(a, body);
+  const first = mount(a, 1200, 720);
+  Object.assign(first.area, {
+    selectionStart: body.length,
+    selectionEnd: body.length,
+    scrollTop: 1027,
+  });
+  first.leave();
+  const back = mount(a, 1500, 590);
+  expect(back.area.scrollTop).toBe(1327);
+  expect(back.area.after).not.toHaveBeenCalled();
+});
+
+it.each([
+  "end",
+  "read",
+  "selected",
+  "earlier",
+  "blurred",
+  "typed",
+  "up",
+  "shorter",
+  "returned",
+])(
+  "narrows a focused draft without hiding the last caret or interrupting reading (%s)",
+  (mode) => {
+    const disconnect = vi.fn();
+    let resize = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(change: () => void) {
+          resize = change;
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    const text = "Long draft ".repeat(500);
+    write(a, text);
+    if (mode === "returned") {
+      const initial = mount(a, 1200);
+      Object.assign(initial.area, {
+        scrollTop: 1027,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+      initial.leave();
+      disconnect.mockClear();
+    }
+    const { area, leave } = mount(a, 1200);
+    area.ownerDocument.activeElement = mode === "blurred" ? null : area;
+    area.scrollTop = 1040 - (mode === "typed" ? 13 : mode === "up" ? 16 : 0);
+    area.selectionEnd = text.length - (mode === "earlier" ? 50 : 0);
+    area.selectionStart = area.selectionEnd - (mode === "selected" ? 3 : 0);
+    if (mode !== "returned") resize();
+    const scroll = area.addEventListener.mock.calls.find(
+      ([type]) => type === "scroll",
+    )?.[1];
+    if (mode === "read") {
+      area.scrollTop = 630;
+      scroll?.();
+    }
+    // The browser can move a scroll anchor before reporting the new width.
+    if (mode === "shorter" || mode === "returned") {
+      area.clientHeight = 100;
+      area.scrollTop = mode === "shorter" ? 1040 : 1027;
+    } else {
+      area.clientWidth = 590;
+      area.scrollHeight = 1500;
+      area.scrollTop = mode === "read" ? 780 : 1290;
+    }
+    const movedTo = area.scrollTop;
+    scroll?.();
+    resize();
+    if (mode === "end") expect(area.scrollTop).toBeGreaterThanOrEqual(1340);
+    else if (mode === "typed") expect(area.scrollTop).toBe(1327);
+    else if (mode === "shorter") expect(area.scrollTop).toBe(1100);
+    else if (mode === "returned") expect(area.scrollTop).toBe(1087);
+    else expect(area.scrollTop).toBe(movedTo);
+    expect(area.focus).not.toHaveBeenCalled();
+    leave();
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(area.removeEventListener).toHaveBeenCalledWith("scroll", scroll);
+  },
+);
 
 it("does not apply a previous selection to replacement text or a new identical draft", () => {
   write(a);
