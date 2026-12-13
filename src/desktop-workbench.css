@@ -681,7 +681,7 @@
 
 .queue-items {
   /* Reserve room for the input and stop action, even with several previews open. */
-  max-height: clamp(80px, 50vh - 140px, 22rem);
+  max-height: clamp(80px, 50vh - 160px, 22rem);
   margin: 0 0 8px;
   padding: 0;
   list-style: none;
@@ -693,7 +693,47 @@
 .queue-items ~ .composer-box .c-input {
   max-height: clamp(48px, 50vh - 210px, 160px);
 }
+/* Allow scrolling the whole column as a fallback when tools wrap.
+   The transcript must still show a few lines after a request is answered. */
+.thread-main:has(> .composer-wrap .queue-items) {
+  overflow-y: auto;
+}
+.thread-main:has(> .composer-wrap .queue-items) > .transcript {
+  min-height: 56px;
+}
+/* Requests are inside the transcript, above the notice and queue. */
+.thread-main:has(> .workspace-request-alert + .composer-wrap .queue-items)
+  > .transcript {
+  min-height: clamp(88px, 60vh - 160px, 220px);
+}
+.workspace-request-alert + .composer-wrap .queue-items {
+  max-height: clamp(40px, 45vh - 216px, 22rem);
+}
+.workspace-request-alert
+  + .composer-wrap
+  .queue-items
+  ~ .composer-box
+  .c-input {
+  max-height: clamp(48px, 45vh - 244px, 160px);
+}
 @media (max-height: 500px) {
+  .queue-items:has(.queue-message-preview[open]) {
+    max-height: 48px;
+  }
+  .queue-items > .queued {
+    padding-block: 2px;
+  }
+  .queue-summary {
+    float: inline-start;
+    margin: 0 8px 0 0;
+  }
+  .product-app .workspace-thread .queue-items ~ .composer-box .c-input {
+    min-height: 30px;
+    max-height: 30px;
+    padding-bottom: 2px;
+  }
+}
+@media (max-height: 680px) {
   .conversation-workspace .composer:has(> .queue-items) {
     padding-block: 3px;
   }
