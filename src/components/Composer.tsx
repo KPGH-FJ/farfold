@@ -43,6 +43,7 @@ import {
 import { traceAfterPaint } from "../runtime/performance-trace";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { useSuggestionMenu } from "./useSuggestionMenu";
 import { useDraftSelection } from "./useDraftSelection";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -248,7 +249,6 @@ export function Composer({
   const [pickIndex, setPickIndex] = useState(0);
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
   useDraftSelection(storageKey, areaRef);
-  const fileMenuRef = useRef<HTMLDivElement | null>(null);
   const busy = useRef(false);
   const liveKey = useRef(storageKey);
   liveKey.current = storageKey;
@@ -431,17 +431,13 @@ export function Composer({
     : [];
   const fileList = matchingFiles.slice(0, 50);
   const pickListLen = slashOpen ? slashActions.length : fileList.length;
+  const menuRef = useSuggestionMenu(
+    browserSuggestionsReady ? (slashOpen ? "command" : "file") : null,
+    pickIndex,
+    pickListLen,
+  );
   const filePickerMounted = useRef(true);
-  const filePickerOwner = useRef({
-    key: storageKey,
-    cwd,
-    active,
-    inputDisabled,
-    files: currentFiles,
-    text,
-    mentionAt,
-  });
-  filePickerOwner.current = {
+  const pickerOwner = {
     key: storageKey,
     cwd,
     active,
@@ -450,6 +446,8 @@ export function Composer({
     text,
     mentionAt,
   };
+  const filePickerOwner = useRef(pickerOwner);
+  filePickerOwner.current = pickerOwner;
   useEffect(() => {
     filePickerMounted.current = true;
     return () => {
@@ -665,7 +663,7 @@ export function Composer({
     if (slashOpen || mentionOpen) {
       if (e.key === "Tab" && mentionOpen) {
         if (!e.shiftKey) {
-          const button = fileMenuRef.current?.querySelector<HTMLButtonElement>(
+          const button = menuRef.current?.querySelector<HTMLButtonElement>(
             "button:not(:disabled)",
           );
           if (button) {
@@ -1150,7 +1148,7 @@ export function Composer({
         />
       )}
       {browserSuggestionsReady && slashOpen && (
-        <div className="pick-menu" role="listbox">
+        <div className="pick-menu" ref={menuRef} role="listbox">
           {slashActions.map((action, i) => (
             <Fragment key={`${action.kind}:${action.label}:${i}`}>
               {(i === 0 || slashActions[i - 1].kind !== action.kind) && (
@@ -1179,7 +1177,7 @@ export function Composer({
         </div>
       )}
       {browserSuggestionsReady && mentionOpen && (
-        <div className="pick-menu" ref={fileMenuRef}>
+        <div className="pick-menu" ref={menuRef}>
           <ProjectFileScanNotice
             state={currentFiles}
             cwd={cwd}
