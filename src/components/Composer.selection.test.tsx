@@ -166,6 +166,22 @@ it("anchors the visible caret even when only later lines rewrap", () => {
   expect(back.area.focus).not.toHaveBeenCalled();
 });
 
+it("does not pin the last line over a visible caret when the text below it wraps", () => {
+  const body = "Short line\n".repeat(32) + "End ".repeat(130);
+  const offset = body.indexOf("End");
+  write(a, body);
+  const first = mount(a, 900);
+  Object.assign(first.area, {
+    selectionStart: offset,
+    selectionEnd: offset,
+    scrollTop: 740,
+  });
+  first.leave();
+  const back = mount(a, 1150, 600);
+  expect(back.area.scrollTop).toBe(740);
+  expect(back.area.focus).not.toHaveBeenCalled();
+});
+
 it("keeps the end in view when wrapping changes while away", () => {
   const body = "Long draft ".repeat(500);
   write(a, body);

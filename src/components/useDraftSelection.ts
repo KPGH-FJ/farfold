@@ -15,9 +15,8 @@ type Selection = Pick<
 function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
   const { scrollTop, scrollHeight, clientHeight, clientWidth } = saved;
   if (!scrollHeight || !clientHeight) return scrollTop;
-  if (scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1)
-    return area.scrollHeight;
-  if (area.scrollHeight === scrollHeight) return scrollTop;
+  const atBottom =
+    scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1;
 
   // Only on reflow, measure the prefix at both widths. Scaling the whole
   // draft would also move the caret when only the text below it rewrapped.
@@ -25,6 +24,9 @@ function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
     saved.selectionDirection === "backward"
       ? saved.selectionStart
       : saved.selectionEnd;
+  // The last line may be on screen while the caret is several rows above it.
+  if (atBottom && end === area.value.length) return area.scrollHeight;
+  if (area.scrollHeight === scrollHeight) return scrollTop;
   if (
     end &&
     clientWidth &&
@@ -53,7 +55,9 @@ function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
     }
   }
   // A user may have deliberately scrolled away from the selection.
-  return (scrollTop / scrollHeight) * area.scrollHeight;
+  return atBottom
+    ? area.scrollHeight
+    : (scrollTop / scrollHeight) * area.scrollHeight;
 }
 
 // A route can unmount while its draft remains live. Keep only offsets with
