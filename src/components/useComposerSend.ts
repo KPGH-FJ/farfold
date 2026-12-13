@@ -1,6 +1,13 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { captureDraftConfiguration } from "../runtime/config_check";
-import { beginComposerPendingSend } from "./composer_pending_send";
+import {
+  captureDraftConfiguration,
+  SendConfigurationChanged,
+} from "../runtime/config_check";
+import {
+  beginComposerPendingSend,
+  beginSendConfigCheck,
+  useSendConfigNotice,
+} from "./composer_pending_send";
 import {
   attachmentPromptBlocks,
   prepareDraftAttachments,
@@ -75,6 +82,7 @@ export function useComposerSend({
     checking.current = null;
     busy.current = false;
   }
+  const configChanged = useSendConfigNotice(input, errorContext);
   const send = async () => {
     if (!canSend || busy.current) return;
     const attempt = onSend && draftKey === "new" ? { cancelled: false } : null;
@@ -88,8 +96,15 @@ export function useComposerSend({
     const interactionInterrupted =
       draftPersistence.captureInteractionInterruption();
     const configurationCurrent =
-      onSend && draftKey === "new" && thread?.identity === "draft"
-        ? captureDraftConfiguration(thread)
+      thread && !thread.conversationAccess && !queueEditing
+        ? captureDraftConfiguration(
+            thread,
+            thread.identity === "draft" ? "all" : "modelAndEffort",
+          )
+        : null;
+    const reportSettings =
+      configurationCurrent && thread?.identity === "established"
+        ? beginSendConfigCheck(input, errorContext)
         : null;
     const submissionInterrupted = () =>
       attempt?.cancelled ||
@@ -101,15 +116,20 @@ export function useComposerSend({
         thread &&
         (thread.connectionLost || threads.thread(thread.key) !== thread),
       );
-    const reportUnsent = () => {
+    const reportUnsent = (
+      unchanged = composerDrafts.read(draftKey) === submitted,
+    ) => {
       if (
         !attempt?.cancelled &&
         !submissionStopped() &&
         isCurrentDraft() &&
         isCurrentSelection() &&
         composerDrafts.generation(draftKey) === generation
-      )
-        setSendError({ message: SENDING_STRINGS.inputChanged });
+      ) {
+        if (reportSettings && configurationCurrent?.() === false) {
+          if (unchanged) reportSettings(composerDrafts.read(draftKey));
+        } else setSendError({ message: SENDING_STRINGS.inputChanged });
+      }
     };
     let releasePending = () => false;
     try {
@@ -141,9 +161,10 @@ export function useComposerSend({
         (!queueEditing && composerDrafts.read(draftKey) !== submitted) ||
         submissionInterrupted()
       ) {
+        const unchanged = composerDrafts.read(draftKey) === submitted;
         const released = releasePending();
         if (queueEditing || released) {
-          reportUnsent();
+          reportUnsent(unchanged);
           await draftPersistence.flush();
         }
         return;
@@ -167,7 +188,13 @@ export function useComposerSend({
       if (sent !== false || released) await draftPersistence.flush();
       onSettled();
     } catch (error) {
-      releasePending();
+      const unchanged = composerDrafts.read(draftKey) === submitted;
+      const released = releasePending();
+      if (error instanceof SendConfigurationChanged && reportSettings) {
+        if (released && unchanged)
+          reportSettings(composerDrafts.read(draftKey));
+        return;
+      }
       if (attempt?.cancelled && !(error instanceof DraftSaveError)) return;
       if (isCurrentDraft() && isCurrentSelection()) setSendFailure(error);
     } finally {
@@ -210,5 +237,5 @@ export function useComposerSend({
       setSendError({ message: SENDING_STRINGS.inputChanged });
     }
   }, [sendRequest, draftKey, errorContext, acceptSendRequest, canSend]);
-  return send;
+  return { send, configChanged };
 }

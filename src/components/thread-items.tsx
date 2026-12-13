@@ -1,5 +1,6 @@
 import { guardApprovalKey } from "./approval_visibility";
 import { usesMacShortcuts } from "../runtime/platform_shortcuts";
+import { permissionShortcutOption } from "../runtime/permission_shortcuts";
 import { selectablePermissionOption } from "../runtime/permission_options";
 import {
   compareLines,
@@ -767,7 +768,11 @@ export function ApprovalCard({
       ) && <p role="status">{STRINGS.thread.permissionOptionsUnavailable}</p>}
       <div className="ap-actions">
         {ordered.map((option, index) => {
-          const kbd = showShortcuts ? optionKbd(option) : null;
+          const kbd =
+            showShortcuts &&
+            permissionShortcutOption(options, option.kind) === option
+              ? optionKbd(option)
+              : null;
           const label = optionLabel(option, isTerminalCommand);
           return (
             <button

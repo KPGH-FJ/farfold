@@ -189,3 +189,61 @@ it("still sends a uniquely identified choice once, without affecting another req
   await vi.runAllTimersAsync();
   expect(invoke).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  { kind: "allow_once", key: "Enter", altKey: false },
+  { kind: "allow_always", key: "Enter", altKey: true },
+  { kind: "reject_once", key: "Backspace", altKey: false },
+])(
+  "requires a specific choice when two options both mean $kind",
+  ({ kind, key, altKey }) => {
+    const first = { optionId: "one", name: "Only first", kind };
+    const second = { optionId: "two", name: "Only second", kind };
+    const unique = {
+      optionId: "other",
+      name: "Other",
+      kind: kind === "reject_once" ? "allow_once" : "reject_once",
+    };
+    for (const pair of [
+      [first, second],
+      [second, first],
+    ]) {
+      const { pending } = setup([...pair, unique]);
+      for (const platform of ["MacIntel", "Win32"]) {
+        const modifier = {
+          metaKey: platform === "MacIntel",
+          ctrlKey: platform === "Win32",
+        };
+        expect(
+          permissionShortcut(
+            { key, altKey, ...modifier } as KeyboardEvent,
+            true,
+            pending.options,
+            platform,
+          ),
+        ).toBeNull();
+        expect(
+          permissionShortcut(
+            {
+              key: unique.kind === "allow_once" ? "Enter" : "Backspace",
+              ...modifier,
+            } as KeyboardEvent,
+            true,
+            pending.options,
+            platform,
+          )?.optionId,
+        ).toBe("other");
+      }
+      const html = renderToStaticMarkup(
+        <ApprovalCard {...pending} onPick={() => {}} />,
+      );
+      expect(html.match(/class="kbd"/g)).toHaveLength(1);
+      expect(html.match(/data-shortcut-index="\d+"/g)).toEqual([
+        'data-shortcut-index="2"',
+      ]);
+      expect(html).toContain("Only first");
+      expect(html).toContain("Only second");
+      expect(html).not.toContain('disabled=""');
+    }
+  },
+);

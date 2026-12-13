@@ -18,7 +18,9 @@
 
 此前从 #193 主线接续，`66251e70c` 与 `1130b0112` 同树。已在本地整合版核对[待发和审批同时出现](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-19-待发和审批同时出现)和[命令和文件候选定位](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-20-命令和文件候选定位)。[#194](https://github.com/KPGH-FJ/farfold/pull/194) 已完成本机七项、预览、独审、[正式更新与未知筛选](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-27-正式更新与未知筛选)和[正式菜单与切回](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-21-正式菜单与切回)，合入 `83bf84a32`，主线通过。保留旧停止提示缺口、原队列、各项未知及独立实验。
 
-当前从 `83bf84a32` 续接 P03、P04，关联 P05、P09。[切回后按回车](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-22-切回后按回车)在原基线与 #194 各复现一次误发，`dc5b3ec92` 已完成受控修复对照，含[首发目标写入与取消选择](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-23-首发目标写入与取消选择)。复核同一候选的工程、独审及正式版选中项、切回、取消和零派发。正常更新前核对空闲与保护范围。保留原记录，不在真实应用复现误发。原件和工作树由执行者保管，交付后复核主线。
+此前从 `83bf84a32` 续接 P03、P04，关联 P05、P09。[切回后按回车](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-22-切回后按回车)在原基线与 #194 各复现一次误发，`dc5b3ec92` 已完成受控修复对照，含[首发目标写入与取消选择](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-23-首发目标写入与取消选择)。[#195](https://github.com/KPGH-FJ/farfold/pull/195) 的 `3bfdf55e1` 已核工程、预览、独审和[正式切回原选择](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-24-正式切回原选择)，已合入 [`c29ac8c3f`](https://github.com/KPGH-FJ/farfold/actions/runs/49077922488)，主线五项检查通过。
+
+当前在独立工作树沿原候选接续 P03、P04 和 ARCH-25，关联 ARCH-26。`9f9a55428` 已核[发送后改选模型或思考深度](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-25-发送后改选模型或思考深度)，同批 `04f139755` 补核[同一张卡上的多种授权范围](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-28-同一张卡上的多种授权范围)和[思考深度的键盘焦点](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-29-思考深度的键盘焦点)。`ea3318a62` 补核[切回原稿时的未发送原因](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-26-切回原稿时的未发送原因)。已同步 #195 主线。复核本批同一候选工程、独审和正式键盘操作。真实对话保持原设置，避免用真实服务复现误发。原件与工作树由执行者保管，合入后核实主线和退出条件。
 
 ## 步骤与依赖
 

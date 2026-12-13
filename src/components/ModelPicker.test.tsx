@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   Children,
@@ -457,6 +458,47 @@ it("opens a compact embedded list without another trigger or popup", () => {
   call(options(tree)[0], "onClick");
   expect(props.onPick).toHaveBeenCalledExactlyOnceWith("a");
   view.unmount();
+});
+it("uses a theme focus ring when arrowing away from the checked inline option", () => {
+  const onPick = vi.fn();
+  const view = mount(ModelPicker, {
+    inline: true,
+    option: {
+      name: "Reasoning",
+      id: "reasoning",
+      type: "select",
+      currentValue: "default",
+      options: [
+        { value: "default", name: "Default" },
+        { value: "medium", name: "Medium" },
+      ],
+    },
+    onPick,
+  });
+  call(options(view.render())[0], "onKeyDown", keyboard("ArrowDown"));
+  expect(
+    options(view.render()).map((n) => [
+      n.props.tabIndex,
+      n.props["aria-selected"],
+    ]),
+  ).toEqual([
+    [-1, true],
+    [0, false],
+  ]);
+  expect(onPick).not.toHaveBeenCalled();
+  view.unmount();
+
+  const pickerCss = readFileSync("src/conversation-settings.css", "utf8");
+  const rule = pickerCss.match(
+    /\.mp-in-flow \.mp-opt:focus-visible\s*\{([^}]*)\}/,
+  )?.[1];
+  const color = rule?.match(/outline:\s*2px solid var\((--[\w-]+)\)/)?.[1];
+  expect(color).toBeDefined();
+  const css = readFileSync("src/styles.css", "utf8");
+  for (const theme of [":root", ':root[data-theme="dark"]']) {
+    const tokens = css.split(`${theme} {`)[1]?.split("}")[0];
+    expect(tokens).toContain(`${color}:`);
+  }
 });
 it("blocks both pointer and keyboard selection when the open picker becomes busy", () => {
   const view = picker();

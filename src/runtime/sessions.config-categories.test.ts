@@ -7,6 +7,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage = (_: unknown) => {};
   },
 }));
+import { captureDraftConfiguration } from "./config_check";
 import { threads, storedModelValue } from "./sessions";
 import { AgentPreparation } from "./agent_preparation";
 import { draftPersistence } from "./drafts";
@@ -862,4 +863,19 @@ it("reads v2 and legacy model metadata by the exact ID rather than copying a cat
       "model",
     ),
   ).toBeNull();
+});
+
+it("keeps checking a model receipt when the option list has not arrived", () => {
+  const s = seed("check-only");
+  s.configOptions = [];
+  const selected = captureDraftConfiguration(s, "modelAndEffort");
+  const updated = choices();
+  updated[0].value = "other";
+  event(s, {
+    status: "ready",
+    issues: [],
+    protectedIds: Object.keys(values),
+    current: { choices: updated },
+  });
+  expect(selected()).toBe(false);
 });
