@@ -40,10 +40,16 @@ export function permissionShortcut(
       : event.key === "Backspace"
         ? "reject_once"
         : null;
-  return (
-    options.find(
-      (option) =>
-        option.kind === kind && selectablePermissionOption(options, option),
-    ) ?? null
-  );
+  return kind ? permissionShortcutOption(options, kind) : null;
+}
+
+// A shortcut names a kind, not a particular scope within that kind.
+export function permissionShortcutOption(
+  options: PermissionOption[],
+  kind: string,
+): PermissionOption | null {
+  const matches = options.filter((option) => option.kind === kind);
+  return matches.length === 1 && selectablePermissionOption(options, matches[0])
+    ? matches[0]
+    : null;
 }
