@@ -1,6 +1,12 @@
 // Closeout is read-only. Only the explicit "start" command can register hooks.
 import { spawn, spawnSync } from "node:child_process";
-import { lstatSync, realpathSync, statfsSync } from "node:fs";
+import {
+  lstatSync,
+  realpathSync,
+  statfsSync,
+  readdirSync,
+  opendirSync,
+} from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -34,6 +40,7 @@ function rootCheck(cwd) {
   requireFact(
     ![
       "GIT_DIR",
+      "GIT_CONFIG",
       "GIT_WORK_TREE",
       "GIT_INDEX_FILE",
       "GIT_COMMON_DIR",
@@ -90,7 +97,7 @@ function readRecords(cwd, args, separator, consume) {
 }
 
 function protectedPath(name) {
-  return /(?:^|\/)(?:\.aoci|\.git|\.env(?:\..*)?|private|acceptance-private|evidence|receipts?|recovery|restore|backups?|archives?|snapshots?|install[-_]?data)(?:[./_-]|$)|\.(?:sqlite\d*|db\d*)(?:[-.].*)?$|\.(?:bak|bundle|pack|patch|diff|pem|key|p12|pfx|app|dmg|zip|tar|gz|7z|log)$/i.test(
+  return /(?:^|\/)(?:\.aoci|\.git|\.env(?:\..*)?|private|acceptance-private|evidence|receipts?|recovery|restore|backups?|archives?|snapshots?|install[-_]?data)(?:[./_-]|$)|\.app(?:\/|$)|\.(?:sqlite\d*|db\d*)(?:[-.].*)?$|\.(?:bak|bundle|pack|patch|diff|pem|key|p12|pfx|app|dmg|zip|tar|gz|7z|log)$/i.test(
     name,
   );
 }
@@ -120,7 +127,7 @@ function checkName(name) {
   );
 }
 
-export async function countResources(cwd) {
+async function countResources(cwd) {
   const counts = { generatedCandidates: 0, evidence: 0, work: 0, unknown: 0 };
   let renamed;
   await readRecords(
@@ -161,8 +168,8 @@ export async function countResources(cwd) {
 
 // Reflogs can be long too. Check bounded groups of commits, never passing paths
 // or an unbounded list of refs on the command line.
-async function protectedHistory(cwd, head) {
-  const pending = new Set([head]);
+async function protectedHistory(cwd, head, original) {
+  const pending = new Set(original ? [head, original] : [head]);
   let protectedAll = true;
   function flush() {
     if (!pending.size || !protectedAll) return;
@@ -193,22 +200,84 @@ async function protectedHistory(cwd, head) {
   return protectedAll;
 }
 
-function lockCheck(admin) {
-  return [
-    "locked",
-    "index.lock",
-    "HEAD.lock",
-    "MERGE_HEAD",
-    "rebase-merge",
-    "rebase-apply",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "BISECT_START",
-    "sequencer",
-  ].some(
-    (name) =>
-      lstatSync(resolve(admin, name), { throwIfNoEntry: false }) !== undefined,
-  );
+// Only ordinary linked-checkout files may disappear at exit. Local refs,
+// unfinished operations, unknown extensions and nested locks are not covered by
+// the shared branch/HEAD history test. Never descend into a linked directory.
+function adminState(cwd, admin, primary, reasons) {
+  const entries = readdirSync(admin, { withFileTypes: true });
+  const locks = (name) =>
+    name.endsWith(".lock") ||
+    [
+      "locked",
+      "MERGE_HEAD",
+      "rebase-merge",
+      "rebase-apply",
+      "CHERRY_PICK_HEAD",
+      "REVERT_HEAD",
+      "REBASE_HEAD",
+      "AUTO_MERGE",
+      "BISECT_START",
+      "sequencer",
+    ].includes(name);
+  if (entries.some((e) => locks(e.name))) reasons.add("locked");
+  if (primary) return;
+  const ordinary = new Set([
+    "HEAD",
+    "index",
+    "gitdir",
+    "commondir",
+    "COMMIT_EDITMSG",
+    "ORIG_HEAD",
+    "config.worktree",
+  ]);
+  let original;
+  for (const item of entries) {
+    if (item.name === "logs" && item.isDirectory()) {
+      for (const log of readdirSync(resolve(admin, "logs"), {
+        withFileTypes: true,
+      })) {
+        if (locks(log.name)) reasons.add("locked");
+        else if (log.name !== "HEAD" || !log.isFile())
+          reasons.add("local-state");
+      }
+    } else if (!item.isFile() || !ordinary.has(item.name)) {
+      if (!locks(item.name)) reasons.add("local-state");
+    } else if (item.name === "ORIG_HEAD") {
+      original = git(cwd, "rev-parse", "--verify", "ORIG_HEAD^{commit}");
+      requireFact(validId(original));
+    }
+  }
+  return original;
+}
+// A nested .git in an otherwise empty ignored folder can be invisible to
+// status. Only walk an apparently clean, idle candidate. Do not read any file
+// contents, follow symlinks, or cross into another mounted filesystem.
+function inventoryMatches(cwd, tracked) {
+  const device = lstatSync(cwd).dev;
+  let remaining = tracked;
+  function visit(dir) {
+    const st = lstatSync(dir);
+    requireFact(st.isDirectory() && st.dev === device);
+    const stream = opendirSync(dir);
+    try {
+      for (let entry; (entry = stream.readSync());) {
+        if (entry.name.toLowerCase() === ".git") {
+          if (dir !== cwd || entry.name !== ".git" || !entry.isFile())
+            return false;
+        } else if (entry.isDirectory()) {
+          if (!visit(resolve(dir, entry.name))) return false;
+        } else if (
+          (!entry.isFile() && !entry.isSymbolicLink()) ||
+          --remaining < 0
+        )
+          return false;
+      }
+      return true;
+    } finally {
+      stream.closeSync();
+    }
+  }
+  return visit(cwd) && remaining === 0;
 }
 function indexStamp(admin) {
   const st = lstatSync(resolve(admin, "index"), { bigint: true });
@@ -266,14 +335,18 @@ export async function assessCloseout({
     rootCheck(cwd);
     record.availableBytes = freeSpace(cwd);
     const admin = run("rev-parse", "--absolute-git-dir");
-    if (
-      realpathSync(admin) ===
-      realpathSync(
-        run("rev-parse", "--path-format=absolute", "--git-common-dir"),
-      )
-    )
-      reasons.add("primary");
-    if (lockCheck(admin)) reasons.add("locked");
+    const common = realpathSync(
+      run("rev-parse", "--path-format=absolute", "--git-common-dir"),
+    );
+    const primary = realpathSync(admin) === common;
+    if (primary) reasons.add("primary");
+    else
+      requireFact(
+        realpathSync(admin) === admin &&
+          resolve(admin, "../..") === common &&
+          resolve(admin, "..") === resolve(common, "worktrees"),
+      );
+    const original = adminState(cwd, admin, primary, reasons);
     const stamp = indexStamp(admin);
     const head = run("rev-parse", "--verify", "HEAD");
     requireFact(
@@ -286,12 +359,21 @@ export async function assessCloseout({
     resources = await countResources(cwd);
     if (Object.values(resources).some((n) => n > 0)) reasons.add("files");
     // Git may silently omit assume-unchanged or sparse paths from status.
+    let tracked = 0;
     await readRecords(cwd, ["ls-files", "-v", "-z"], 0, (entry) => {
+      tracked++;
       requireFact(entry.length >= 3 && entry[1] === " ");
       if (entry[0] !== "H") reasons.add("hidden");
     });
-    if (!(await protectedHistory(cwd, head))) reasons.add("unprotected");
-    if (lockCheck(admin)) reasons.add("locked");
+    if (!(await protectedHistory(cwd, head, original)))
+      reasons.add("unprotected");
+    // A writer can add ignored evidence without changing either HEAD or index.
+    if (!reasons.size) {
+      if (!inventoryMatches(cwd, tracked)) reasons.add("hidden");
+      resources = await countResources(cwd);
+      if (Object.values(resources).some((n) => n > 0)) reasons.add("files");
+    }
+    requireFact(adminState(cwd, admin, primary, reasons) === original);
     requireFact(
       stamp === indexStamp(admin) &&
         head === run("rev-parse", "--verify", "HEAD") &&
@@ -319,6 +401,11 @@ export function canReview(result, { baseline, head, taskRef, ownerRef }) {
     validId(baseline) &&
     validId(head) &&
     rec?.baseline === baseline &&
+    typeof rec.observedAt === "string" &&
+    Number.isFinite(Date.parse(rec.observedAt)) &&
+    new Date(rec.observedAt).toISOString() === rec.observedAt &&
+    (taskRef === undefined || reference(taskRef) !== null) &&
+    (ownerRef === undefined || reference(ownerRef) !== null) &&
     rec.head === head &&
     rec.taskRef === (taskRef ?? null) &&
     rec.ownerRef === (ownerRef ?? null) &&
@@ -329,10 +416,43 @@ export function canReview(result, { baseline, head, taskRef, ownerRef }) {
     rec.removedBytes === 0 &&
     Number.isSafeInteger(rec.availableBytes) &&
     rec.availableBytes >= 0 &&
+    Object.keys(result.resources ?? {}).length === 4 &&
     ["generatedCandidates", "evidence", "work", "unknown"].every(
       (k) => result.resources?.[k] === 0,
     )
   );
+}
+
+// On some Git versions a global, included or command-scope extension looks
+// enabled to "config --get", yet "config --worktree" writes shared config.
+// Only a unique true value in the common config itself permits installation.
+function directWorktreeConfig(cwd) {
+  const common = realpathSync(
+    git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+  );
+  const file = resolve(common, "config");
+  const st = lstatSync(file);
+  requireFact(st.isFile() && st.nlink === 1 && realpathSync(file) === file);
+  const unique = (...args) => {
+    const r = spawnSync(
+      "git",
+      [
+        ...gitFlags,
+        "config",
+        ...args,
+        "--type=bool",
+        "--show-scope",
+        "--show-origin",
+        "--get-all",
+        "extensions.worktreeConfig",
+      ],
+      { cwd, encoding: "utf8" },
+    );
+    if (r.error || r.status !== 0 || r.stderr) return false;
+    const m = /^local\tfile:([^\t\r\n]+)\ttrue\n$/.exec(r.stdout);
+    return !!m && resolve(cwd, m[1]) === file;
+  };
+  return unique("--local", "--no-includes") && unique();
 }
 
 function start(cwd) {
@@ -349,18 +469,9 @@ function start(cwd) {
       git(cwd, "rev-parse", "--verify", ":" + path) === id &&
       git(cwd, "hash-object", "--no-filters", path) === id,
   );
-  const separate = git(
-    cwd,
-    "config",
-    "--bool",
-    "--default",
-    "false",
-    "--get",
-    "extensions.worktreeConfig",
-  );
-  requireFact(["true", "false"].includes(separate));
+  const separate = directWorktreeConfig(cwd);
   // Shared hooks require a separate assessment by the repository manager.
-  for (const mode of separate === "true" ? ["install", "status"] : ["status"]) {
+  for (const mode of separate ? ["install", "status"] : ["status"]) {
     const r = spawnSync(
       process.execPath,
       [

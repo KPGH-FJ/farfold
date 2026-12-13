@@ -223,6 +223,8 @@ test("automated readers require the decision, task, head and intact counts", () 
     { ...data, decision: "retain" },
     { ...data, reasons: ["unknown"] },
     { ...data, resources: null },
+    { ...data, resources: { ...data.resources, other: 9 } },
+    { ...data, record: { ...data.record, observedAt: undefined } },
     { ...data, resources: { ...data.resources, unknown: 1 } },
     { ...data, record: { ...data.record, handedOff: false } },
   ])
@@ -306,4 +308,93 @@ test("start rejects a missing checker and preserves a third-party hook", () => {
       join(git(cwd, "rev-parse", "--absolute-git-dir"), "config.worktree"),
     ),
   ).toBe(false);
+});
+
+test.each(["global", "command", "include", "multiple"])(
+  "start never enables shared hooks from %s config",
+  (source) => {
+    tooling();
+    const override = join(parent, "inherited-config");
+    const layer = { ...env };
+    writeFileSync(override, "[extensions]\n\tworktreeConfig = true\n");
+    if (source === "global") layer.GIT_CONFIG_GLOBAL = override;
+    if (source === "include") git(root, "config", "include.path", override);
+    if (source === "command")
+      Object.assign(layer, {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "extensions.worktreeConfig",
+        GIT_CONFIG_VALUE_0: "true",
+      });
+    if (source === "multiple") {
+      git(root, "config", "extensions.worktreeConfig", "true");
+      git(root, "config", "--add", "extensions.worktreeConfig", "true");
+    }
+    const config = join(root, ".git/config"),
+      before = readFileSync(config);
+    const original = git(root, "rev-parse", "--git-path", "hooks");
+    const result = spawnSync(process.execPath, [tool, "start"], {
+      cwd,
+      env: layer,
+      encoding: "utf8",
+    });
+    expect(result.status).not.toBe(0);
+    expect(JSON.parse(result.stdout).ready).toBe(false);
+    expect(readFileSync(config)).toEqual(before);
+    expect(git(root, "rev-parse", "--git-path", "hooks")).toBe(original);
+    expect(existsSync(join(root, ".git/farfold-public-hooks-v2"))).toBe(false);
+  },
+);
+
+test("an old commit reachable only from ORIG_HEAD cannot be lost", async () => {
+  git(cwd, "config", "core.logAllRefUpdates", "false");
+  const orphan = execFileSync(
+    "git",
+    ["commit-tree", baseline + "^{tree}", "-m", "local"],
+    { env, cwd, encoding: "utf8" },
+  ).trim();
+  git(cwd, "update-ref", "ORIG_HEAD", orphan);
+  expect((await check()).reasons).toContain("unprotected");
+  git(root, "branch", "retained", orphan);
+  expect((await check()).decision).toBe("review");
+});
+
+test.each([
+  "refs/worktree/saved",
+  "refs/rewritten/unpublished",
+  "refs/bisect/candidate",
+  "config.worktree.lock",
+  "logs/HEAD.lock",
+  "REBASE_HEAD",
+  "AUTO_MERGE",
+  "unclaimed",
+])(
+  "retain per-tree history, locks and unknown admin entries (%s)",
+  async (name) => {
+    const dir = git(cwd, "rev-parse", "--absolute-git-dir");
+    const path = join(dir, name);
+    mkdirSync(resolve(path, ".."), { recursive: true });
+    writeFileSync(path, baseline + "\n");
+    expect((await check()).decision).toBe("retain");
+    expect(existsSync(path)).toBe(true);
+  },
+);
+
+test("recheck after a writer adds ignored evidence during history inspection", async () => {
+  const { spawn: real } = await vi.importActual("node:child_process");
+  vi.mocked(spawn).mockImplementation((program, args, options) => {
+    if (args.includes("reflog")) add("output/private/interrupted");
+    return real(program, args, options);
+  });
+  const result = await check();
+  expect(result.decision).toBe("retain");
+  expect(result.resources.evidence).toBe(1);
+});
+
+test("nested administrative data and packaged applications keep recovery priority", async () => {
+  add("node_modules/old/.git/interrupted");
+  expect((await check()).decision).toBe("retain");
+  add(
+    "src-tauri/target/release/bundle/macos/Synthetic.app/Contents/MacOS/sample",
+  );
+  expect((await check()).resources.evidence).toBeGreaterThan(0);
 });
