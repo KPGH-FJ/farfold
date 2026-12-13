@@ -312,3 +312,190 @@ it.each(
     );
   },
 );
+
+it.each([
+  ["cancelled", "stopped"],
+  ["refusal", "failed"],
+  ["end_turn", "no_result"],
+] as const)(
+  "keeps the first queued draft paused when %s arrives during the pending save",
+  async (stopReason, pause) => {
+    const { Composer } = await import("./Composer");
+    const { threads } = await import("../runtime/sessions");
+    const { applyTurnEnd } = await import("../runtime/session_projection");
+    const { composerDrafts, draftPersistence } =
+      await import("../runtime/drafts");
+    const { DRAFT_STORAGE_KEY } = await import("../runtime/draft_storage");
+    const thread = threads.markOpenFailed(
+      "a:/p:turn",
+      "a",
+      "/p",
+      "turn",
+      "fixture",
+    );
+    thread.openError = null;
+    thread.connectionId = "connection";
+    thread.running = true;
+    const key = "session:" + thread.key;
+    const draft = "Wait for my turn";
+    const blocks = [{ type: "text", text: draft }];
+    let waiting = false;
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    let saved: unknown = null;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "session_prompt") return { status: "accepted" };
+      if (command === "settings_set" && args.key === DRAFT_STORAGE_KEY) {
+        if (args.value.composers[key]?.sendPending && !waiting) {
+          waiting = true;
+          await gate;
+        }
+        saved = structuredClone(args.value);
+      }
+      return null;
+    });
+    await draftPersistence.load();
+    editor(Composer, thread).type(draft);
+    await draftPersistence.flush();
+    const { send } = editor(Composer, thread);
+    expect(send.disabled).toBe(false);
+    send.onClick();
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    expect(thread.queued).toEqual([]);
+    applyTurnEnd(thread, { stopReason });
+    expect(thread.queuePaused).toBe(pause);
+    resume();
+    await vi.waitFor(() => expect(composerDrafts.read(key).text).toBe(""));
+    await draftPersistence.flush();
+    const prompts = () =>
+      invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt");
+    expect(prompts()).toHaveLength(0);
+    expect(thread.queued).toEqual([blocks]);
+    expect(thread.queuePaused).toBe(pause);
+    expect(saved).toMatchObject({
+      queues: { [thread.key]: { blocks: [blocks] } },
+    });
+    const button = editor(Composer, thread).resume!;
+    expect(button.disabled).toBe(false);
+    button.onClick();
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    expect(prompts()[0][1].content).toEqual(blocks);
+    await draftPersistence.flush();
+  },
+);
+
+it("explains a parked send after dismissing the old notice, even after removing the last queued item", async () => {
+  const { Composer } = await import("./Composer");
+  const { composerDrafts } = await import("../runtime/drafts");
+  const { freshThreadState } = await import("../runtime/session_projection");
+  const { COMPOSER_CONTROLS: C } = await import("../runtime/composer_strings");
+  const thread = freshThreadState("parked-feedback", "a", "/fixture", "cold");
+  thread.identity = "established";
+  thread.historicalOutcomeUnknown = true;
+  thread.historicalOutcomeRestored = "parked";
+  thread.queuePaused = "stopped";
+  thread.queued = [[{ type: "text", text: "Held input" }]];
+  const key = `session:${thread.key}`;
+  const message = C.pausedAfterHistoricalUnknown;
+  composerDrafts.update(key, () => ({ text: "New draft", attachments: [] }));
+  try {
+    expect(editor(Composer, thread).html).not.toContain(message);
+    thread.historicalOutcomeNoticeAcknowledged = true;
+    const parked = editor(Composer, thread);
+    expect(parked.html).toContain(C.addQueued);
+    expect(parked.send.disabled).toBe(true);
+    expect(parked.html).toContain(message);
+    expect(parked.html).not.toContain(STRINGS.repair.queuePaused);
+    expect(parked.html.split(message)).toHaveLength(2);
+    expect(parked.html).not.toContain(C.newSendAfterHistoricalUnknown);
+    thread.queued = [];
+    const removed = editor(Composer, thread);
+    expect(removed.html).toContain(message);
+    expect(removed.html).not.toContain(C.newSendAfterHistoricalUnknown);
+    expect(composerDrafts.read(key).text).toBe("New draft");
+    thread.openError = "Cannot open this conversation";
+    expect(editor(Composer, thread).html).not.toContain(message);
+    thread.openError = null;
+    thread.historicalOutcomeRestored = "idle";
+    expect(editor(Composer, thread).html).not.toContain(message);
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "session_prompt")).toBe(
+      false,
+    );
+  } finally {
+    composerDrafts.clear(key);
+  }
+});
+
+it.each(["unchanged", "replaced", "failed"] as const)(
+  "only releases the original pause across a file check (%s)",
+  async (scenario) => {
+    const { Composer } = await import("./Composer");
+    const { threads } = await import("../runtime/sessions");
+    const { composerDrafts, draftPersistence } =
+      await import("../runtime/drafts");
+    const { pauseQueue } = await import("../runtime/queue");
+    await draftPersistence.load();
+    const thread = threads.markOpenFailed(
+      "a:/p:file",
+      "a",
+      "/p",
+      "file",
+      "fixture",
+    );
+    thread.openError = null;
+    thread.connectionId = "connection";
+    pauseQueue(thread, scenario === "failed" ? "failed" : "work_disabled");
+    let pending = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    invoke.mockImplementation(async (cmd) => {
+      if (cmd === "draft_attachment_check" && !pending) {
+        pending = true;
+        await gate;
+      }
+      if (cmd === "session_prompt") return { status: "accepted" };
+      return null;
+    });
+    const key = "session:" + thread.key;
+    const file = { name: "report.txt", uri: "file:///p/report.txt" };
+    composerDrafts.update(key, () => ({
+      text: "Checked report",
+      attachments: [
+        { id: "file", kind: "file", deliveryMode: "location", ...file },
+      ],
+    }));
+    await draftPersistence.flush();
+    const view = editor(Composer, thread);
+    expect(view.send.disabled).toBe(false);
+    view.send.onClick();
+    await vi.waitFor(() => expect(pending).toBe(true));
+    if (scenario === "replaced") {
+      threads.updateWork(thread.cwd, {}, false);
+      threads.updateWork(thread.cwd, {}, true);
+      expect(thread.queuePaused).toBe("work_disabled");
+    }
+    release();
+    await vi.waitFor(() => expect(composerDrafts.read(key).text).toBe(""));
+    await draftPersistence.flush();
+    const prompts = invoke.mock.calls.filter(
+      ([cmd]) => cmd === "session_prompt",
+    );
+    const content = [
+      { type: "text", text: "Checked report" },
+      { type: "resource_link", ...file },
+    ];
+    if (scenario === "replaced") {
+      expect(prompts).toHaveLength(0);
+      expect(thread.queued).toEqual([content]);
+      expect(thread.queuePaused).toBe("work_disabled");
+    } else {
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0][1].content).toEqual(content);
+      expect(thread.queued).toEqual([]);
+    }
+  },
+);

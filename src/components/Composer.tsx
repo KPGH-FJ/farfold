@@ -5,7 +5,7 @@ import { useComposerFileDrop } from "./useComposerFileDrop";
 import { FILE_DROP_STRINGS } from "../runtime/composer_file_drop";
 import { DocumentComposerAttachments } from "./DocumentComposerAttachments";
 import { useComposerSourceError } from "./useComposerSourceError";
-import { useComposerSend } from "./useComposerSend";
+import { useComposerSend, type ComposerSend } from "./useComposerSend";
 import { ThreadUsage } from "./ThreadUsage";
 import {
   ComposerTemplateActions,
@@ -87,7 +87,6 @@ import {
   useComposerDraft,
   type DraftAttachment,
   type PendingConversation,
-  type ComposerDraft,
 } from "../runtime/drafts";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import {
@@ -147,10 +146,7 @@ export function Composer({
   embedContext?: boolean;
   onGoSettings: () => void;
   /** The parent's send action, if it differs from sending into `thread`. */
-  onSend?: (
-    blocks: PromptBlock[],
-    submitted: ComposerDraft,
-  ) => void | boolean | Promise<void | boolean>;
+  onSend?: ComposerSend;
   onRecoverPending?: (target: PendingConversation) => Promise<void>;
   autofocus?: boolean;
   active?: boolean;
@@ -601,6 +597,7 @@ export function Composer({
     thread,
     busy,
     canSend,
+    resumePause: !willQueue && continuation?.pause ? continuation : undefined,
     queueEditing,
     embedContext,
     sendRequest,
@@ -711,6 +708,7 @@ export function Composer({
   const noteMessage = typeof note === "string" ? note : (note?.message ?? null);
   const noteDetail = note && typeof note === "object" ? note.detail : undefined;
   const canSendNewDraft = canSend && !willQueue && !queueEditing && !textOnly;
+  const historyNote = composerHistoricalRequestNote(thread, canSendNewDraft);
   const notes: [string | null | undefined, boolean, string?][] = [
     [composerPermissionNote(thread), false],
     [imageNotice, false],
@@ -735,7 +733,7 @@ export function Composer({
     ],
     [noteMessage, noteAction, noteDetail],
     [firstSendBlocked && !stopPending ? C.stopSendingPaused : null, false],
-    [composerHistoricalRequestNote(thread, canSendNewDraft), false],
+    [queued.length ? null : historyNote, false],
   ];
   const [openNote, showAction, openNoteDetail] = notes.find(
     ([text]) =>
@@ -1118,7 +1116,7 @@ export function Composer({
                 : thread?.queuePaused === "no_result"
                   ? STRINGS.repair.noResultQueue
                   : thread?.queuePaused
-                    ? STRINGS.repair.queuePaused
+                    ? (historyNote ?? STRINGS.repair.queuePaused)
                     : STRINGS.composer.queuedTail}
           </span>
           {thread?.queuePaused && continuation && (

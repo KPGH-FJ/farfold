@@ -22,8 +22,13 @@ export function composerHistoricalRequestNote(
   thread: ThreadState | null | undefined,
   canSendNewDraft: boolean,
 ): string | null {
-  return thread?.historicalOutcomeUnknown && canSendNewDraft
-    ? C.newSendAfterHistoricalUnknown
+  if (!thread?.historicalOutcomeUnknown) return null;
+  if (canSendNewDraft) return C.newSendAfterHistoricalUnknown;
+  return thread.historicalOutcomeRestored === "parked" &&
+    thread.historicalOutcomeNoticeAcknowledged &&
+    !thread.uncertainPrompt &&
+    !thread.connectionOutcomeUnknown
+    ? C.pausedAfterHistoricalUnknown
     : null;
 }
 

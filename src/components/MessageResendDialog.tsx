@@ -94,7 +94,7 @@ export function MessageResendDialog({
           note={readRequired ? C.readRequired : undefined}
           prepareAction={readRequired ? onGoSettings : undefined}
           sendActionLabel={R.resendSend}
-          onSend={async (blocks, submitted) => {
+          onSend={async (blocks, submitted, resumePause) => {
             if (
               !acceptsSend.current ||
               thread.connectionLost ||
@@ -103,7 +103,11 @@ export function MessageResendDialog({
               return false;
             if (thread.identity === "draft" && pendingPreparationRead(thread))
               throw new Error(C.readRequired);
-            await threads.send(thread.key, blocks, { key, value: submitted });
+            await threads.send(thread.key, blocks, {
+              key,
+              value: submitted,
+              ...(resumePause && { resumePause }),
+            });
             onClose();
           }}
         />

@@ -1,3 +1,4 @@
+import { guardApprovalKey } from "./approval_visibility";
 import { usesMacShortcuts } from "../runtime/platform_shortcuts";
 import { selectablePermissionOption } from "../runtime/permission_options";
 import {
@@ -776,6 +777,9 @@ export function ApprovalCard({
               disabled={
                 disabled || !selectablePermissionOption(options, option)
               }
+              data-shortcut-index={kbd ? options.indexOf(option) : undefined}
+              onKeyDown={guardApprovalKey}
+              onKeyUp={guardApprovalKey}
               onClick={() => onPick(option)}
             >
               <span>{label}</span>

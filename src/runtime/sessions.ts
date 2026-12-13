@@ -884,7 +884,11 @@ class ThreadsStore {
   async send(
     key: string,
     blocks: PromptBlock[],
-    sourceDraft?: { key: string; value: ComposerDraft },
+    sourceDraft?: {
+      key: string;
+      value: ComposerDraft;
+      resumePause?: QueueContinuation;
+    },
   ): Promise<SendAdmission> {
     const s = this.thread(key);
     if (s?.conversationAccess) {
@@ -942,10 +946,13 @@ class ThreadsStore {
       return { status: "rejected", reason: "unavailable" };
     if (interactionInterrupted?.())
       return { status: "rejected", reason: "unavailable" };
-    // Explicit new input can start after permission/work is restored for an
-    // empty queue. Never resume existing or uncertain queued input.
+    // A composer can release only the empty pause shown before its async checks.
     const pauseRevision = configurationPauseRevision(s);
-    const releasePause = canReleaseEmptyQueuePause(s, blocks);
+    const releasePause =
+      (!sourceDraft ||
+        (sourceDraft.resumePause &&
+          ownsQueueContinuation(s, sourceDraft.resumePause))) &&
+      canReleaseEmptyQueuePause(s, blocks);
     if (sourceDraft) this.pendingQueueHandoffs.add(blocks);
     else if (releasePause) s.queuePaused = null;
     const releaseDraft = sourceDraft

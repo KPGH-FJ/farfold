@@ -311,6 +311,10 @@
   gap: 7px;
   flex-wrap: wrap;
 }
+/* Reserve the hint width so focusing a card cannot move its buttons. */
+.approval-no-shortcuts .ap-actions .kbd {
+  visibility: hidden;
+}
 .ap-actions .btn:has(.permission-option-detail) {
   display: grid;
   height: auto;
