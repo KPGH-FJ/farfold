@@ -737,6 +737,7 @@ export function EmptyState({
     if (service) {
       const unchanged = draft && captureDraftConfiguration(draft);
       await requireCurrentService();
+      if (composerOwner && !composerOwner()) return false;
       if (!unchanged?.()) throw new Error(STRINGS.repair.sendFailed);
     }
     if (interrupted()) throw new Error(STRINGS.repair.sendFailed);

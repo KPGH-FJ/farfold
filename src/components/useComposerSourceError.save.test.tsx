@@ -526,3 +526,44 @@ it.each(["pending-send", "queue-edit", "new-choice"] as const)(
     expect(render().sendError?.message).toBe(storage.DRAFT_STRINGS.saveFailed);
   },
 );
+
+it("retires a failed direct file check only after the same document is saved as approved text", async () => {
+  const { confirmation } = await documentSourceFixture();
+  const { createDocumentInputTarget } =
+    await import("../runtime/document_input_draft");
+  const { prepareDraftAttachments, DraftAttachmentCheckError } =
+    await import("../runtime/draft_attachments");
+  const attachment = { ...confirmation.attachment, documentText: undefined };
+  d.composerDrafts.update(key, (draft) => ({
+    ...draft,
+    attachments: [attachment],
+  }));
+  await d.draftPersistence.flush();
+  h.invoke.mockRejectedValueOnce({ code: "unsupportedText" });
+  const failure = await prepareDraftAttachments([attachment], true).catch(
+    (error) => error,
+  );
+  expect(failure).toBeInstanceOf(DraftAttachmentCheckError);
+  expect(failure.message).toContain("加入文字");
+  render().setSendFailure(failure);
+  const target = createDocumentInputTarget(key, attachment, () => true);
+  expect(target.apply({ text: "unverified", local: null })).toBe(false);
+  expect(render().sendError?.message).toBe(failure.message);
+  expect(target.apply(confirmation.approved)).toBe(true);
+  const [applied] = d.composerDrafts.read(key).attachments;
+  h.failing = true;
+  await expect(d.draftPersistence.flush()).rejects.toBeInstanceOf(
+    storage.DraftSaveError,
+  );
+  expect(render().sendError?.message).toBe(failure.message);
+  h.failing = false;
+  await d.draftPersistence.flush();
+  const saved = { ...confirmation, attachment, applied };
+  render().documentSaved({
+    ...saved,
+    attachment: { ...attachment, id: "unrelated" },
+  });
+  expect(render().sendError?.message).toBe(failure.message);
+  render().documentSaved(saved);
+  expect(render().sendError).toBeNull();
+});

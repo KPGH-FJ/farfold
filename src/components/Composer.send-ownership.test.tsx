@@ -745,3 +745,90 @@ it.each(["model", "thought_level", "same"] as const)(
     }
   },
 );
+
+it.each(["remove-after", "remove-before", "other-first", "same-path-new-id"])(
+  "keeps an unreadable file notice only for the failed attachment (%s)",
+  async (action) => {
+    const thread = conversation("remove-file");
+    const key = `session:${thread.key}`;
+    const file = {
+      id: "failed",
+      name: "sample.txt",
+      kind: "file" as const,
+      uri: "file:///fixture/sample.txt",
+      deliveryMode: "location" as const,
+    };
+    const other = {
+      ...file,
+      name: "other.txt",
+      id: "other",
+      uri: "file:///fixture/other.txt",
+    };
+    composerDrafts.update(key, () => ({
+      text: "Keep editing",
+      attachments: [other, file],
+    }));
+    const check = deferred<null>();
+    vi.mocked(invoke).mockImplementation(async (command, args) =>
+      command === "draft_attachment_check" &&
+      (args as { uri: string }).uri === file.uri
+        ? check.promise
+        : null,
+    );
+    const onSend = vi.fn();
+    const view = mount({
+      thread,
+      imageEnabled: false,
+      embedContext: false,
+      onGoSettings() {},
+      onSend,
+    });
+    const alerted = () =>
+      view
+        .render()
+        .some(({ props }) => props.message === DRAFT_STRINGS.attachmentFailed);
+    const remove = (id: string) => {
+      const files = view
+        .render()
+        .find(
+          ({ props }) =>
+            props.items && props.draftKey === key && props.onRemove,
+        )!;
+      (files.props.onRemove as (id: string) => void)(id);
+    };
+    view.send();
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("draft_attachment_check", {
+        uri: file.uri,
+        embed: false,
+      }),
+    );
+    if (action === "remove-before") remove(file.id);
+    check.reject({ code: "unreadable" });
+    await vi.waitFor(() =>
+      expect(
+        h.notices.some((e) => e instanceof DraftAttachmentCheckError),
+      ).toBe(true),
+    );
+    if (action !== "remove-before") {
+      expect(alerted()).toBe(true);
+      if (action === "other-first") {
+        remove(other.id);
+        expect(alerted()).toBe(true);
+      }
+      remove(file.id);
+      if (action === "same-path-new-id") {
+        composerDrafts.update(key, (draft) => ({
+          ...draft,
+          attachments: [{ ...file, id: "replacement" }],
+        }));
+      }
+    }
+    expect(
+      composerDrafts.read(key).attachments.map((item) => item.id),
+    ).not.toContain(file.id);
+    expect(composerDrafts.read(key).text).toBe("Keep editing");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(alerted()).toBe(false);
+  },
+);

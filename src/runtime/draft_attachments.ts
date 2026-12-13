@@ -34,6 +34,8 @@ type AttachmentCheckCode =
 
 /** Transient, safe input feedback only; never store a native error or path. */
 export class DraftAttachmentCheckError extends Error {
+  // Only the editable draft has a chip. Queued prompt blocks have no owner here.
+  attachmentId?: string;
   constructor(
     readonly code: AttachmentCheckCode,
     message: string,
@@ -110,6 +112,7 @@ async function checkFile(
   uri: string,
   embed: boolean,
   attachment?: { name?: string; mimeType?: string },
+  draftAttachmentId?: string,
 ): Promise<string | null> {
   try {
     return await invoke<string | null>("draft_attachment_check", {
@@ -117,7 +120,9 @@ async function checkFile(
       embed,
     });
   } catch (error) {
-    throw checkFailure(error, uri, attachment);
+    const failure = checkFailure(error, uri, attachment);
+    if (draftAttachmentId) failure.attachmentId = draftAttachmentId;
+    throw failure;
   }
 }
 
@@ -259,7 +264,12 @@ export async function prepareDraftAttachments(
       continue;
     }
     const readText = readsFileText(attachment, embed);
-    const content = await checkFile(attachment.uri, readText, attachment);
+    const content = await checkFile(
+      attachment.uri,
+      readText,
+      attachment,
+      attachment.id,
+    );
     if (attachment.deliveryMode === "text" && typeof content !== "string")
       throw new Error(DRAFT_STRINGS.attachmentFailed);
     prepared.push({

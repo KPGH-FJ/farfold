@@ -6,6 +6,7 @@ import {
 } from "../runtime/audio_source_error";
 import { useEffect, useRef, useState } from "react";
 import { composerDrafts, type DraftAttachment } from "../runtime/drafts";
+import { DraftAttachmentCheckError } from "../runtime/draft_attachments";
 import { DraftSaveError } from "../runtime/draft_storage";
 import {
   draftTextSaveOwner,
@@ -27,7 +28,10 @@ type ImageImportNotice = {
   id: string;
   message: string;
 };
-type DraftSourceNotice<T> = T & { generation: number };
+type DraftSourceNotice = { generation: number } & (
+  | ({ kind: "document" } & DocumentSourceNotice)
+  | ({ kind: "audio" } & AudioSourceNotice)
+);
 
 /** A notice belongs to its failed input, independently of editable draft text. */
 export function useComposerSourceError(
@@ -40,8 +44,7 @@ export function useComposerSourceError(
     ImageImportNotice[]
   >([]);
   const generation = composerDrafts.generation(draftKey);
-  const source = useRef<DraftSourceNotice<DocumentSourceNotice> | null>(null);
-  const audioSource = useRef<DraftSourceNotice<AudioSourceNotice> | null>(null);
+  const source = useRef<DraftSourceNotice | null>(null);
   const save = useRef<ReturnType<typeof watchDraftSave> | null>(null);
   const context = useRef({ draftKey, errorContext });
   context.current = { draftKey, errorContext };
@@ -49,7 +52,6 @@ export function useComposerSourceError(
     save.current?.retire();
     save.current = null;
     source.current = null;
-    audioSource.current = null;
     updateError(notice);
   };
   useEffect(() => {
@@ -60,7 +62,7 @@ export function useComposerSourceError(
       save.current = null;
     };
   }, [draftKey, errorContext]);
-  const failedSource = audioSource.current ?? source.current;
+  const failedSource = source.current;
   const sourceRetired =
     failedSource !== null &&
     (failedSource.draftKey !== draftKey ||
@@ -68,11 +70,7 @@ export function useComposerSourceError(
       failedSource.generation !== generation ||
       !attachments.some(({ id }) => id === failedSource.error.attachmentId));
   useEffect(() => {
-    if (
-      sourceRetired &&
-      failedSource === (audioSource.current ?? source.current)
-    )
-      setSendError(null);
+    if (sourceRetired && failedSource === source.current) setSendError(null);
   }, [failedSource, sourceRetired]);
   return {
     sendError: sourceRetired ? null : sendError,
@@ -115,14 +113,30 @@ export function useComposerSourceError(
     setSendFailure(error: unknown) {
       save.current?.retire();
       save.current = null;
-      audioSource.current =
-        error instanceof AudioSourceError
-          ? { draftKey, errorContext, generation, error }
+      const owner = { draftKey, errorContext, generation };
+      if (error instanceof AudioSourceError)
+        source.current = { ...owner, kind: "audio", error };
+      else if (error instanceof DocumentSourceError)
+        source.current = { ...owner, kind: "document", error };
+      else if (
+        error instanceof DraftAttachmentCheckError &&
+        error.attachmentId
+      ) {
+        const attachment = attachments.find(
+          (item) => item.id === error.attachmentId,
+        );
+        source.current = attachment
+          ? {
+              ...owner,
+              kind: "document",
+              error: {
+                attachment,
+                attachmentId: attachment.id,
+                previous: undefined,
+              },
+            }
           : null;
-      source.current =
-        error instanceof DocumentSourceError
-          ? { draftKey, errorContext, generation, error }
-          : null;
+      } else source.current = null;
       updateError(toUiNotice(error, STRINGS.repair.sendFailed));
       if (error instanceof DraftSaveError) {
         const notice = watchDraftSave(
@@ -145,7 +159,7 @@ export function useComposerSourceError(
       const current = context.current;
       if (
         resolvedAudioSourceNotice(
-          audioSource.current,
+          source.current?.kind === "audio" ? source.current : null,
           current.draftKey,
           current.errorContext,
           confirmation,
@@ -158,7 +172,7 @@ export function useComposerSourceError(
       const current = context.current;
       if (
         resolvedDocumentSourceNotice(
-          source.current,
+          source.current?.kind === "document" ? source.current : null,
           current.draftKey,
           current.errorContext,
           confirmation,

@@ -10,6 +10,7 @@ import {
   draftPersistence,
   type ComposerDraft,
 } from "../runtime/drafts";
+import { DraftSaveError } from "../runtime/draft_storage";
 import { SENDING_STRINGS } from "../runtime/sending_strings";
 import {
   threads,
@@ -59,8 +60,18 @@ export function useComposerSend({
   setSendError: (notice: UiNotice | null) => void;
   setSendFailure: (error: unknown) => void;
 }) {
+  // Leaving the start page cancels a first send even if attachment checks
+  // finish after the same editor becomes active again.
+  const checking = useRef<{ cancelled: boolean } | null>(null);
+  if (checking.current && (!acceptSendRequest || draftKey !== "new")) {
+    checking.current.cancelled = true;
+    checking.current = null;
+    busy.current = false;
+  }
   const send = async () => {
     if (!canSend || busy.current) return;
+    const attempt = onSend && draftKey === "new" ? { cancelled: false } : null;
+    checking.current = attempt;
     busy.current = true;
     setSendError(null);
     onBegin();
@@ -74,6 +85,7 @@ export function useComposerSend({
         ? captureDraftConfiguration(thread)
         : null;
     const submissionInterrupted = () =>
+      attempt?.cancelled ||
       configurationCurrent?.() === false ||
       submissionStopped() ||
       interactionInterrupted() ||
@@ -84,6 +96,7 @@ export function useComposerSend({
       );
     const reportUnsent = () => {
       if (
+        !attempt?.cancelled &&
         !submissionStopped() &&
         isCurrentDraft() &&
         isCurrentSelection() &&
@@ -128,6 +141,8 @@ export function useComposerSend({
         }
         return;
       }
+      // The owner now decides whether the target can still accept this send.
+      checking.current = null;
       let sent: void | boolean = true;
       if (onSend) {
         sent = await onSend(payload, submitted);
@@ -143,9 +158,11 @@ export function useComposerSend({
       onSettled();
     } catch (error) {
       releasePending();
+      if (attempt?.cancelled && !(error instanceof DraftSaveError)) return;
       if (isCurrentDraft() && isCurrentSelection()) setSendFailure(error);
     } finally {
-      if (isCurrentDraft()) busy.current = false;
+      if (checking.current === attempt) checking.current = null;
+      if (!attempt?.cancelled && isCurrentDraft()) busy.current = false;
     }
   };
   // The prepared thread can receive a new configuration or connection in
