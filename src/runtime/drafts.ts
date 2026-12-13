@@ -516,7 +516,11 @@ export const composerDrafts = {
       current.text &&
       next.text === current.text &&
       !textEdits.has(next) &&
-      attachmentsChanged(current.attachments, next.attachments)
+      (attachmentsChanged(current.attachments, next.attachments) ||
+        // An earlier send can settle while the user edits the next message.
+        (current.sendPending &&
+          !next.sendPending &&
+          next.attachments === current.attachments))
     )
       textEdits.set(next, edit);
     const handoff = queueHandoffDrafts.get(current);

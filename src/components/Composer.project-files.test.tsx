@@ -94,6 +94,7 @@ vi.mock("../runtime/prompt_templates", () => {
 
 import { invoke } from "@tauri-apps/api/core";
 import { Composer } from "./Composer";
+import { beginComposerPendingSend } from "./composer_pending_send";
 import { ProjectFileScanNotice } from "./ProjectFileScanNotice";
 import { projectFilesFixture } from "../runtime/project_files.test-support";
 import { PROJECT_FILES } from "../runtime/project_files";
@@ -1460,5 +1461,21 @@ it("does not use a retired retry to change a later choice or select from another
   expect(composerDrafts.read("project-new-a").attachments.at(-1)?.uri).toBe(
     "file:///different/a.txt",
   );
+  noAgentRequests();
+});
+it("keeps Enter on the next draft's file when an earlier send releases its pending flag", async () => {
+  vi.spyOn(draftPersistence, "flush").mockResolvedValue();
+  props.disabled = false;
+  const release = beginComposerPendingSend("project-new-a");
+  typeMention("Report @");
+  await settle();
+  pressSuggestion("ArrowUp");
+  expect(release()).toBe(true);
+  pressSuggestion("Enter");
+  await settle();
+  expect(props.onSend).not.toHaveBeenCalled();
+  const saved = composerDrafts.read("project-new-a");
+  expect(saved.attachments.at(-1)?.name).toBe("note.txt");
+  expect(saved.text).toBe("Report ");
   noAgentRequests();
 });
