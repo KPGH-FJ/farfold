@@ -6,6 +6,7 @@ import {
   statfsSync,
   readdirSync,
   opendirSync,
+  readFileSync,
 } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,6 +37,23 @@ function git(cwd, ...args) {
   return r.stdout.replace(/\r?\n$/, "");
 }
 
+// A copied .git pointer resolves a toplevel too. Verify both directions before
+// trusting this checkout's status or letting Git update any local setting.
+function pointer(file, prefix, base, target) {
+  const st = lstatSync(file);
+  requireFact(
+    st.isFile() &&
+      st.nlink === 1 &&
+      st.size <= 16384 &&
+      realpathSync(file) === file,
+  );
+  const value = new TextDecoder("utf-8", { fatal: true })
+    .decode(readFileSync(file))
+    .replace(/\r?\n$/, "");
+  requireFact(value.startsWith(prefix) && !/[\r\n\0]/.test(value));
+  const path = resolve(base, value.slice(prefix.length));
+  requireFact(path === target && realpathSync(path) === path);
+}
 function rootCheck(cwd) {
   requireFact(
     ![
@@ -52,6 +70,21 @@ function rootCheck(cwd) {
     realpathSync(cwd) === cwd &&
       realpathSync(git(cwd, "rev-parse", "--show-toplevel")) === cwd,
   );
+  const dot = resolve(cwd, ".git");
+  const common = resolve(
+    git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+  );
+  const admin = resolve(git(cwd, "rev-parse", "--absolute-git-dir"));
+  requireFact(realpathSync(admin) === admin && realpathSync(common) === common);
+  const primary = admin === common;
+  if (primary) requireFact(dot === common && lstatSync(dot).isDirectory());
+  else {
+    requireFact(resolve(admin, "..") === resolve(common, "worktrees"));
+    pointer(dot, "gitdir: ", cwd, admin);
+    pointer(resolve(admin, "gitdir"), "", admin, dot);
+    pointer(resolve(admin, "commondir"), "", admin, common);
+  }
+  return { primary, common, admin };
 }
 
 // Keep at most one partial record. Never interpret a short read as a clean tree.
@@ -220,7 +253,16 @@ function adminState(cwd, admin, primary, reasons) {
       "sequencer",
     ].includes(name);
   if (entries.some((e) => locks(e.name))) reasons.add("locked");
-  if (primary) return;
+  if (primary) {
+    if (
+      lstatSync(resolve(admin, "logs"), {
+        throwIfNoEntry: false,
+      })?.isDirectory() &&
+      lstatSync(resolve(admin, "logs/HEAD.lock"), { throwIfNoEntry: false })
+    )
+      reasons.add("locked");
+    return;
+  }
   const ordinary = new Set([
     "HEAD",
     "index",
@@ -332,20 +374,10 @@ export async function assessCloseout({
         (taskRef === undefined || record.taskRef) &&
         (ownerRef === undefined || record.ownerRef),
     );
-    rootCheck(cwd);
+    const { primary, admin, common } = rootCheck(cwd);
     record.availableBytes = freeSpace(cwd);
-    const admin = run("rev-parse", "--absolute-git-dir");
-    const common = realpathSync(
-      run("rev-parse", "--path-format=absolute", "--git-common-dir"),
-    );
-    const primary = realpathSync(admin) === common;
     if (primary) reasons.add("primary");
-    else
-      requireFact(
-        realpathSync(admin) === admin &&
-          resolve(admin, "../..") === common &&
-          resolve(admin, "..") === resolve(common, "worktrees"),
-      );
+    if (!primary) adminState(cwd, common, true, reasons);
     const original = adminState(cwd, admin, primary, reasons);
     const stamp = indexStamp(admin);
     const head = run("rev-parse", "--verify", "HEAD");
@@ -373,11 +405,12 @@ export async function assessCloseout({
       resources = await countResources(cwd);
       if (Object.values(resources).some((n) => n > 0)) reasons.add("files");
     }
+    if (!primary) adminState(cwd, common, true, reasons);
     requireFact(adminState(cwd, admin, primary, reasons) === original);
     requireFact(
       stamp === indexStamp(admin) &&
         head === run("rev-parse", "--verify", "HEAD") &&
-        run("rev-parse", "--absolute-git-dir") === admin,
+        rootCheck(cwd).admin === admin,
     );
   } catch {
     reasons.add("unknown");
@@ -426,10 +459,7 @@ export function canReview(result, { baseline, head, taskRef, ownerRef }) {
 // On some Git versions a global, included or command-scope extension looks
 // enabled to "config --get", yet "config --worktree" writes shared config.
 // Only a unique true value in the common config itself permits installation.
-function directWorktreeConfig(cwd) {
-  const common = realpathSync(
-    git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
-  );
+function directWorktreeConfig(cwd, common) {
   const file = resolve(common, "config");
   const st = lstatSync(file);
   requireFact(st.isFile() && st.nlink === 1 && realpathSync(file) === file);
@@ -456,7 +486,7 @@ function directWorktreeConfig(cwd) {
 }
 
 function start(cwd) {
-  rootCheck(cwd);
+  const { admin, common, primary } = rootCheck(cwd);
   // Do not import a replacement launcher before checking its committed bytes.
   const path = "scripts/public-task.mjs";
   const id = git(cwd, "rev-parse", "--verify", "HEAD:" + path);
@@ -469,9 +499,13 @@ function start(cwd) {
       git(cwd, "rev-parse", "--verify", ":" + path) === id &&
       git(cwd, "hash-object", "--no-filters", path) === id,
   );
-  const separate = directWorktreeConfig(cwd);
+  const reasons = new Set();
+  adminState(cwd, admin, primary, reasons);
+  if (!primary) adminState(cwd, common, true, reasons);
+  const separate = !reasons.has("locked") && directWorktreeConfig(cwd, common);
   // Shared hooks require a separate assessment by the repository manager.
   for (const mode of separate ? ["install", "status"] : ["status"]) {
+    requireFact(rootCheck(cwd).admin === admin);
     const r = spawnSync(
       process.execPath,
       [
@@ -487,6 +521,7 @@ function start(cwd) {
       !r.error && r.status === 0 && !r.stderr && r.stdout === "checked",
     );
   }
+  requireFact(rootCheck(cwd).admin === admin);
   return {
     ready: true,
     decision: "retain",

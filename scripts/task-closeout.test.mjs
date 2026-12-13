@@ -398,3 +398,52 @@ test("nested administrative data and packaged applications keep recovery priorit
   );
   expect((await check()).resources.evidence).toBeGreaterThan(0);
 });
+
+test.each(["primary", "linked"])(
+  "copied %s pointers cannot use the original registration",
+  async (kind) => {
+    tooling();
+    const tip = git(cwd, "rev-parse", "HEAD");
+    git(root, "merge", "--ff-only", tip);
+    git(root, "config", "extensions.worktreeConfig", "true");
+    const original = kind === "primary" ? root : cwd;
+    const admin = git(original, "rev-parse", "--absolute-git-dir");
+    const clone = join(parent, "alias");
+    mkdirSync(clone);
+    cpSync(join(original, "scripts"), join(clone, "scripts"), {
+      recursive: true,
+    });
+    cpSync(join(original, ".gitignore"), join(clone, ".gitignore"));
+    writeFileSync(join(clone, ".git"), "gitdir: " + admin + "\n");
+    writeFileSync(join(original, "unpublished"), "retained");
+    const shared = join(root, ".git/config"),
+      before = readFileSync(shared);
+    cwd = clone;
+    expect((await check({ baseline: tip })).reasons).toContain("unknown");
+    expect(cli("start").data.ready).toBe(false);
+    expect(readFileSync(shared)).toEqual(before);
+    expect(existsSync(join(admin, "config.worktree"))).toBe(false);
+    expect(existsSync(join(root, ".git/farfold-public-hooks-v2"))).toBe(false);
+  },
+);
+
+test.each([
+  "locked",
+  "index.lock",
+  "HEAD.lock",
+  "config.worktree.lock",
+  "MERGE_HEAD",
+  "common/config.lock",
+])("start does not install during %s", (name) => {
+  tooling();
+  git(root, "config", "extensions.worktreeConfig", "true");
+  const dir = git(cwd, "rev-parse", "--absolute-git-dir");
+  const file = name.startsWith("common/")
+    ? join(root, ".git/config.lock")
+    : join(dir, name);
+  writeFileSync(file, "active");
+  expect(cli("start").data.ready).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe("active");
+  expect(existsSync(join(dir, "config.worktree"))).toBe(false);
+  expect(existsSync(join(root, ".git/farfold-public-hooks-v2"))).toBe(false);
+});
