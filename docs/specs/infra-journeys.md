@@ -71,6 +71,7 @@
 
 原要求编号：`P01`、`ARCH-27`、`ARCH-30`、`P03`、`H02`。重启保留本地材料，按官方来源恢复原工作。
 
+- 在一条回复已由 Agent 确认停止、另一条正常结束后，保存退出并重开原对话。逐轮核对问题、停止时的部分正文、正常答复和停止提示。正文与终态分别记证。只有来源和原提问均匹配的[历史停止回执](../../src/runtime/session_history_stop.test.ts)能恢复该提示。仅有文字、同文的其他轮次或单项工具中断均不能代替整轮确认。原提示无法恢复时单列缺口，未知工作继续受保护。
 - 复用[隔离纯稿冷恢复](request-control.md#ac-request-05)，再按[已准备原稿](request-control.md#ac-request-06)核附件、工作位置及配置，按[待发恢复](request-control.md#ac-request-02)核暂停队列。断写和权限变化使用原行为回归，保持上次真实可恢复材料。
 - 对外部历史，沿[原对话发现、正文及续接](conversation-continuity.md#ac-continuity-01)核查已承诺分支；外部原请求结果未知时依[原请求保护](request-control.md#ac-request-04)维持原资料与零误重发。独立报告各分支。
 
