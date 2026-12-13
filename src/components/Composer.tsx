@@ -44,6 +44,7 @@ import { traceAfterPaint } from "../runtime/performance-trace";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useSuggestionMenu } from "./useSuggestionMenu";
+import { useDraftSuggestions, withMention } from "./useDraftSuggestions";
 import { useDraftSelection } from "./useDraftSelection";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -192,11 +193,17 @@ export function Composer({
   );
   const draftSave = useDraftSaveStatus();
   const { text, attachments: chips } = input;
-  const setText = (value: string | ((text: string) => string)) => {
-    composerDrafts.update(storageKey, (draft) => ({
-      ...draft,
-      text: typeof value === "function" ? value(draft.text) : value,
-    }));
+  const setText = (value: string | ((text: string) => string), at = -1) => {
+    composerDrafts.update(storageKey, (draft) =>
+      withMention(
+        storageKey,
+        {
+          ...draft,
+          text: typeof value === "function" ? value(draft.text) : value,
+        },
+        at,
+      ),
+    );
   };
   const setChips = (
     value:
@@ -241,12 +248,8 @@ export function Composer({
     blocks: PromptBlock[];
   } | null>(null);
   const [uncertainError, setUncertainError] = useState<string | null>(null);
-  const [mentionAt, setMentionAt] = useState(-1);
-  const [dismissedSuggestion, setDismissedSuggestion] = useState<{
-    key: string;
-    text: string;
-  } | null>(null);
-  const [pickIndex, setPickIndex] = useState(0);
+  const suggestions = useDraftSuggestions(storageKey, input, errorContext);
+  const { mentionAt, dismissed: suggestionsDismissed } = suggestions;
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
   useDraftSelection(storageKey, areaRef);
   const busy = useRef(false);
@@ -260,8 +263,6 @@ export function Composer({
     setCommandQuery("");
     setUncertainReview(null);
     setUncertainError(null);
-    setMentionAt(-1);
-    setDismissedSuggestion(null);
     if (!composerDrafts.read(storageKey).sendPending) busy.current = false;
     setQueueEditOpen(
       Boolean(composerDrafts.read(queueEditorKey(thread?.key ?? "")).queueEdit),
@@ -271,7 +272,6 @@ export function Composer({
     if (!active) {
       setPlusOpen(false);
       setShortcutScope(null);
-      setMentionAt(-1);
       setUncertainReview(null);
     }
   }, [active]);
@@ -398,17 +398,16 @@ export function Composer({
   const inputHint = commandInputHint(commands, text);
   const liveCommands = useRef(commands);
   liveCommands.current = commands;
-  const suggestionsDismissed =
-    dismissedSuggestion?.key === storageKey &&
-    dismissedSuggestion.text === text;
   const slashQ = textOnly ? null : slashQuery(text);
   const slashActions =
     slashQ === null
       ? []
       : filterComposerActions(commands, liveTemplates.current, slashQ);
   const slashOpen =
-    !shortcutOpen && !suggestionsDismissed && slashActions.length > 0;
-  const slashList = slashActions;
+    !shortcutOpen &&
+    !suggestionsDismissed &&
+    slashQ !== null &&
+    (slashActions.length > 0 || suggestions.hasCommandChoice);
   const mentionQ =
     !textOnly && mentionAt >= 0 ? mentionQuery(text, mentionAt) : null;
   const mentionOpen =
@@ -431,6 +430,7 @@ export function Composer({
     : [];
   const fileList = matchingFiles.slice(0, 50);
   const pickListLen = slashOpen ? slashActions.length : fileList.length;
+  const pickIndex = suggestions.selectedIndex(slashActions, fileList, cwd);
   const menuRef = useSuggestionMenu(
     browserSuggestionsReady ? (slashOpen ? "command" : "file") : null,
     pickIndex,
@@ -454,19 +454,10 @@ export function Composer({
       filePickerMounted.current = false;
     };
   }, []);
-  useEffect(() => setPickIndex(0), [slashQ, mentionQ, currentFiles?.requestId]);
-  // `@` file search asks for a working folder first when none is chosen.
-  // Once per mention session; a cancelled choice simply does nothing.
-  const folderAsked = useRef(false);
   useEffect(() => {
-    if (!mentionOpen) {
-      folderAsked.current = false;
-      return;
-    }
-    if (cwd || folderAsked.current) return;
-    folderAsked.current = true;
-    void onRequireFolder?.();
-  }, [mentionOpen, cwd, onRequireFolder]);
+    if (active && mentionOpen && !cwd && onRequireFolder)
+      suggestions.requestFolder(onRequireFolder);
+  }, [active, mentionOpen, cwd, onRequireFolder, input]);
   const pickSlash = (index: number) => {
     const action = slashActions[index];
     if (
@@ -523,7 +514,6 @@ export function Composer({
       { cwd, path: rel, embed: embedContext },
     );
     setText((prev) => prev.slice(0, mentionAt));
-    setMentionAt(-1);
     areaRef.current?.focus();
     requestAnimationFrame(autogrow);
   };
@@ -563,7 +553,6 @@ export function Composer({
         `${previous}${previous && !previous.endsWith("\n") ? "\n" : ""}${value}`,
     );
     setShortcutScope(null);
-    setMentionAt(-1);
     areaRef.current?.focus();
   };
   const insertCommand = (name: string) => {
@@ -571,7 +560,6 @@ export function Composer({
     if (!liveCommands.current.some((item) => item.name === name)) return;
     setText((previous) => `/${name} ${previous}`);
     setShortcutScope(null);
-    setMentionAt(-1);
     areaRef.current?.focus();
   };
   const ownsAddMenu = () => !inputDisabled && plusOwner.current === storageKey;
@@ -582,8 +570,7 @@ export function Composer({
       return;
     }
     const next = `${text}${text && !/\s$/.test(text) ? " " : ""}@`;
-    setText(next);
-    setMentionAt(next.length - 1);
+    setText(next, next.length - 1);
     setPlusOpen(false);
     areaRef.current?.focus();
   };
@@ -606,7 +593,7 @@ export function Composer({
       // A failed file check can leave the draft and its queue unchanged.
       if (input.attachments.length) setSendAttempt((value) => value + 1);
       setPlusOpen(false);
-      setMentionAt(-1);
+      if (mentionAt >= 0) suggestions.close();
     },
     onSend,
     onSettled: () => requestAnimationFrame(autogrow),
@@ -651,9 +638,7 @@ export function Composer({
     traceAfterPaint("input_paint");
     const value = e.target.value;
     const at = textOnly ? -1 : mentionAnchor(value);
-    if (at >= 0) setMentionAt(at);
-    setDismissedSuggestion(null);
-    setText(value);
+    setText(value, at);
     autogrow();
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -675,13 +660,14 @@ export function Composer({
       }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        setPickIndex(
-          (prev) =>
-            (prev +
-              (e.key === "ArrowDown" ? 1 : -1) +
-              Math.max(pickListLen, 1)) %
-            Math.max(pickListLen, 1),
-        );
+        if (!pickListLen) return;
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        const index =
+          ((pickIndex < 0 && step < 0 ? 0 : pickIndex) + step + pickListLen) %
+          pickListLen;
+        if (slashOpen) suggestions.select(slashActions[index]!);
+        else if (cwd)
+          suggestions.select({ kind: "file", cwd, path: fileList[index]! });
         return;
       }
       if (e.key === "Tab" || e.key === "Enter") {
@@ -692,8 +678,7 @@ export function Composer({
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        setDismissedSuggestion({ key: storageKey, text });
-        setMentionAt(-1);
+        suggestions.dismiss();
         return;
       }
     }
@@ -1149,6 +1134,11 @@ export function Composer({
       )}
       {browserSuggestionsReady && slashOpen && (
         <div className="pick-menu" ref={menuRef} role="listbox">
+          {pickIndex < 0 && (
+            <div className="pm pm-group" role="status">
+              {C.pickAgain}
+            </div>
+          )}
           {slashActions.map((action, i) => (
             <Fragment key={`${action.kind}:${action.label}:${i}`}>
               {(i === 0 || slashActions[i - 1].kind !== action.kind) && (
@@ -1184,7 +1174,9 @@ export function Composer({
             noMatch={fileList.length === 0}
             matchesLimited={matchingFiles.length > 50}
             onCancel={fileScan.cancel}
-            onRetry={fileScan.retry}
+            onRetry={() => {
+              if (fileScan.retry()) suggestions.resetChoice();
+            }}
             onChoose={() => {
               const owner = filePickerOwner.current;
               if (
@@ -1200,6 +1192,11 @@ export function Composer({
             }}
           />
           <div role="listbox" aria-label={C.findProjectFile}>
+            {pickIndex < 0 && fileList.length > 0 && (
+              <div className="pm pm-group" role="status">
+                {C.pickAgain}
+              </div>
+            )}
             {fileList.map((file, i) => (
               <div
                 key={file}

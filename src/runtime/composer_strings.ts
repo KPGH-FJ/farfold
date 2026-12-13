@@ -8,6 +8,7 @@ export const COMPOSER_CONTROLS = {
   findProjectFile: "查找项目文件",
   findProjectFileHint: "输入 @ 搜索文件名",
   agentCommands: "Agent 命令",
+  pickAgain: "请重新选择，或按 Esc 收起。",
   agentCommandsEmpty: "这个 Agent 暂未提供命令。",
   /** W3-7：命令与模板统一入口的标题与分组名。 */
   commandsTitle: "命令与模板",

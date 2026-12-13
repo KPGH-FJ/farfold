@@ -113,7 +113,12 @@ export function useProjectFiles(
     };
   }, [key, cwd, active, attempt]);
   const current =
-    active && state?.key === key && state.cwd === cwd ? state : null;
+    active &&
+    !request.current?.retired &&
+    state?.key === key &&
+    state.cwd === cwd
+      ? state
+      : null;
   const visibleRequest =
     current?.requestId === request.current?.id ? request.current : null;
   return {
@@ -134,7 +139,9 @@ export function useProjectFiles(
     },
     retry: () => {
       const r = visibleRequest;
-      if (r && owns(r) && r.responded) setAttempt((value) => value + 1);
+      if (!r || !owns(r) || !r.responded) return false;
+      setAttempt((value) => value + 1);
+      return true;
     },
   };
 }

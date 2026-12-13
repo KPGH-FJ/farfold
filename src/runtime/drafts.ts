@@ -73,6 +73,35 @@ const empty: ComposerDraft = { text: "", attachments: [] };
 const values = new Map<string, ComposerDraft>();
 // Only the exact input loaded at startup has no previous in-memory caret.
 const restoredInputs = new WeakSet<ComposerDraft>();
+// Attachment reads may finish while the text editor is unmounted. Only
+// in-memory editor state uses this key. It never points back to the draft.
+const textEdits = new WeakMap<ComposerDraft, object>();
+export function draftTextEdit(draft: ComposerDraft) {
+  let edit = textEdits.get(draft);
+  if (!edit) {
+    edit = {};
+    textEdits.set(draft, edit);
+  }
+  return edit;
+}
+
+// Pending-state changes and attachment updates can arrive after the next
+// edit. Equal text in an independent replacement does not imply continuity.
+function continuesTextEdit(current: ComposerDraft, next: ComposerDraft) {
+  if (!current.text || next.text !== current.text) return false;
+  const before = current.attachments;
+  const after = next.attachments;
+  if (before === after)
+    return (
+      current.sendPending !== next.sendPending ||
+      current.pendingConversation !== next.pendingConversation
+    );
+  return (
+    before.length !== after.length ||
+    after.some((item, i) => item !== before[i] && item.id === before[i]?.id)
+  );
+}
+
 const resendPrefills = new Map<string, ComposerDraft>();
 const queueEditPrefills = new WeakMap<
   NonNullable<ComposerDraft["queueEdit"]>,
@@ -487,6 +516,9 @@ export const composerDrafts = {
       )
     )
       next = { ...next, attachments };
+    const edit = textEdits.get(current);
+    if (edit && !textEdits.has(next) && continuesTextEdit(current, next))
+      textEdits.set(next, edit);
     const handoff = queueHandoffDrafts.get(current);
     if (
       handoff?.submitted &&

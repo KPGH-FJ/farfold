@@ -94,13 +94,18 @@ vi.mock("../runtime/prompt_templates", () => {
 
 import { invoke } from "@tauri-apps/api/core";
 import { Composer } from "./Composer";
+import {
+  finishPendingConversation,
+  rememberPendingConversation,
+} from "../runtime/pending_conversation";
+import { beginComposerPendingSend } from "./composer_pending_send";
 import { ProjectFileScanNotice } from "./ProjectFileScanNotice";
 import { projectFilesFixture } from "../runtime/project_files.test-support";
 import { PROJECT_FILES } from "../runtime/project_files";
 import { DocumentComposerAttachments } from "./DocumentComposerAttachments";
 import { draftImagePreview } from "../runtime/draft_images";
 import { IMAGE_BYTES_STRINGS } from "../runtime/image_bytes";
-import { composerDrafts } from "../runtime/drafts";
+import { composerDrafts, draftPersistence } from "../runtime/drafts";
 import { filePathUri } from "../runtime/file_paths";
 import { threads } from "../runtime/sessions";
 import { freshThreadState } from "../runtime/session_projection";
@@ -1304,5 +1309,188 @@ it.skipIf(!sqlite)(
       cleanup?.();
       await rm(directory, { recursive: true });
     }
+  },
+);
+
+function pressSuggestion(key: string) {
+  const area = render().find((node) => node.type === "textarea")!;
+  (area.props.onKeyDown as (event: unknown) => void)({
+    key,
+    nativeEvent: { isComposing: false },
+    preventDefault: vi.fn(),
+  });
+  render();
+}
+
+it("keeps Enter on the matching file after leaving a draft, including during a fresh scan", async () => {
+  props.disabled = false;
+  vi.spyOn(draftPersistence, "flush").mockResolvedValue();
+  composerDrafts.clear("project-new-a");
+  const refreshed = deferred<string[]>();
+  let scans = 0;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command !== "project_files") throw new Error("unexpected dispatch");
+    return projectFilesFixture(
+      (args as { requestId: string }).requestId,
+      ++scans === 1 ? ["a.txt", "c.txt"] : await refreshed.promise,
+    );
+  });
+  typeMention("Report @");
+  await settle();
+  pressSuggestion("ArrowUp");
+  expect(options()[1]?.props["aria-selected"]).toBe(true);
+  const original = composerDrafts.read("project-new-a");
+  props.draftKey = "project-new-b";
+  render();
+  expect(options()).toHaveLength(0);
+  typeMention("Other edited");
+  props.draftKey = "project-new-a";
+  render();
+  pressSuggestion("Enter");
+  await settle();
+  expect(props.onSend).not.toHaveBeenCalled();
+  expect(composerDrafts.read("project-new-a")).toBe(original);
+  noAgentRequests();
+  expect(scans).toBe(2);
+  refreshed.resolve(["a.txt", "b.txt", "c.txt"]);
+  await settle();
+  expect(options()[2]?.props["aria-selected"]).toBe(true);
+  pressSuggestion("Enter");
+  await settle();
+  const saved = composerDrafts.read("project-new-a");
+  expect(saved.text).toBe("Report ");
+  expect(saved.attachments.at(-1)?.uri).toBe("file:///selected/c.txt");
+  expect(composerDrafts.read("project-new-b").text).toBe("Other edited");
+  noAgentRequests();
+});
+
+it("does not revive a dismissed file query or infer one from an unrelated replacement", async () => {
+  typeMention();
+  await settle();
+  pressSuggestion("Escape");
+  props.draftKey = "project-new-b";
+  typeMention("Next @");
+  await settle();
+  expect(options()).toHaveLength(1);
+  props.draftKey = "project-new-a";
+  render();
+  await settle();
+  expect(options()).toHaveLength(0);
+  composerDrafts.update("project-new-b", () => ({
+    text: "Next @",
+    attachments: [],
+  }));
+  props.draftKey = "project-new-b";
+  render();
+  await settle();
+  expect(options()).toHaveLength(0);
+  noAgentRequests();
+});
+it("keeps the active file choice when an existing attachment finishes in the background", async () => {
+  vi.mocked(invoke).mockImplementation((_command, args) =>
+    Promise.resolve(
+      projectFilesFixture((args as { requestId: string }).requestId, [
+        "a.txt",
+        "z.txt",
+      ]),
+    ),
+  );
+  typeMention();
+  await settle();
+  pressSuggestion("ArrowUp");
+  const staleRetry = scanNotice().onRetry;
+  props.draftKey = "project-new-b";
+  render();
+  composerDrafts.update("project-new-a", (draft) => ({
+    ...draft,
+    attachments: draft.attachments.map((item) => ({ ...item, loading: false })),
+  }));
+  props.draftKey = "project-new-a";
+  render();
+  await settle();
+  expect(options()[1]?.props["aria-selected"]).toBe(true);
+  staleRetry();
+  pressSuggestion("Enter");
+  await settle();
+  expect(composerDrafts.read("project-new-a").attachments.at(-1)?.name).toBe(
+    "z.txt",
+  );
+  noAgentRequests();
+});
+
+it("does not prompt for the same missing folder again when returning to a mention", async () => {
+  props.workContext = undefined;
+  props.onRequireFolder = vi.fn();
+  typeMention();
+  typeMention("Keep @no");
+  props.draftKey = "project-new-b";
+  render();
+  props.draftKey = "project-new-a";
+  render();
+  expect(props.onRequireFolder).toHaveBeenCalledOnce();
+  pressSuggestion("Escape");
+  typeMention("Keep @new");
+  expect(props.onRequireFolder).toHaveBeenCalledTimes(2);
+  noAgentRequests();
+});
+
+it("does not use a retired retry to change a later choice or select from another folder", async () => {
+  vi.mocked(invoke).mockImplementation((_command, args) =>
+    Promise.resolve(
+      projectFilesFixture((args as { requestId: string }).requestId, [
+        "a.txt",
+        "z.txt",
+      ]),
+    ),
+  );
+  typeMention();
+  await settle();
+  const staleRetry = scanNotice().onRetry;
+  props.active = false;
+  render();
+  props.active = true;
+  render();
+  await settle();
+  pressSuggestion("ArrowUp");
+  staleRetry();
+  expect(options()[1]?.props["aria-selected"]).toBe(true);
+  props.workContext = { agentId: "selected", cwd: "/different" };
+  render();
+  await settle();
+  pressSuggestion("Enter");
+  expect(composerDrafts.read("project-new-a").attachments).toHaveLength(1);
+  pressSuggestion("ArrowDown");
+  pressSuggestion("Enter");
+  await settle();
+  expect(composerDrafts.read("project-new-a").attachments.at(-1)?.uri).toBe(
+    "file:///different/a.txt",
+  );
+  noAgentRequests();
+});
+
+it.each(["release", "first target"])(
+  "keeps the next file choice through %s",
+  async (step) => {
+    vi.spyOn(draftPersistence, "flush").mockResolvedValue();
+    props.disabled = false;
+    const key = "project-new-a";
+    const release = beginComposerPendingSend(key);
+    const submitted = composerDrafts.read(key);
+    typeMention("Report @");
+    await settle();
+    pressSuggestion("ArrowUp");
+    if (step === "first target") {
+      const state = freshThreadState("test", "selected", "/selected", "one");
+      const pending = await rememberPendingConversation(key, submitted, state);
+      finishPendingConversation(pending, "rejected");
+      expect(release()).toBe(false);
+    } else expect(release()).toBe(true);
+    pressSuggestion("Enter");
+    await settle();
+    expect(props.onSend).not.toHaveBeenCalled();
+    const saved = composerDrafts.read(key);
+    expect(saved.attachments.at(-1)?.name).toBe("note.txt");
+    expect(saved.text).toBe("Report ");
+    noAgentRequests();
   },
 );

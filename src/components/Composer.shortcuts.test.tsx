@@ -67,6 +67,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
 }));
 import { Composer } from "./Composer";
+import { beginComposerPendingSend } from "./composer_pending_send";
 import { ComposerTemplateActions } from "./ComposerTemplateActions";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
 import { WorkspaceDialog } from "./WorkspaceDialog";
@@ -268,6 +269,7 @@ afterEach(() => {
   h.slots.forEach((slot) => slot.cleanup?.());
   composerDrafts.clear("session:shortcut-a");
   composerDrafts.clear("session:shortcut-b");
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -403,6 +405,10 @@ it("dismisses slash suggestions with Escape without changing the draft and reope
   expect(composerDrafts.read("session:shortcut-a")).toBe(before);
   expect(props.thread!.queued).toBe(queued);
   expect(threads.send).not.toHaveBeenCalled();
+  const release = beginComposerPendingSend("session:shortcut-a");
+  expect(render().some((node) => node.props.role === "listbox")).toBe(false);
+  expect(release()).toBe(true);
+  expect(render().some((node) => node.props.role === "listbox")).toBe(false);
   (area.props.onChange as (event: unknown) => void)({
     target: { value: "/offi" },
   });
@@ -573,3 +579,66 @@ it("searches declared command descriptions and keeps the complete long command p
   );
   expect(threads.send).not.toHaveBeenCalled();
 });
+
+it("restores the selected slash command by name after switching drafts and receiving a reordered list", () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const thread = props.thread!;
+  thread.availableCommands = [{ name: "alpha" }, { name: "amber" }];
+  composerDrafts.update("session:shortcut-a", (draft) => ({
+    ...draft,
+    text: "/a",
+  }));
+  function key(value: string) {
+    const area = render().find((node) => node.type === "textarea")!;
+    (area.props.onKeyDown as (event: unknown) => void)({
+      key: value,
+      nativeEvent: { isComposing: false },
+      preventDefault: vi.fn(),
+    });
+    render();
+  }
+  key("ArrowDown");
+  props.thread = freshThreadState("shortcut-b", "test", "/p", "two");
+  render();
+  thread.availableCommands = [{ name: "acorn" }, ...thread.availableCommands];
+  props.thread = thread;
+  render();
+  key("Enter");
+  expect(composerDrafts.read("session:shortcut-a").text).toBe("/amber ");
+  expect(threads.send).not.toHaveBeenCalled();
+});
+it.each(["absent", "different target"])(
+  "never sends or substitutes a previously selected command when %s",
+  async (reason) => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    const flush = vi.spyOn(draftPersistence, "flush").mockResolvedValue();
+    props.errorContextKey = "original";
+    props.thread!.availableCommands = [{ name: "zz-test" }];
+    composerDrafts.update("session:shortcut-a", (draft) => ({
+      ...draft,
+      text: "/zz",
+    }));
+    function key(value: string) {
+      const area = render().find((node) => node.type === "textarea")!;
+      (area.props.onKeyDown as (event: unknown) => void)({
+        key: value,
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+      });
+      render();
+    }
+    key("ArrowUp");
+    props.active = false;
+    render();
+    if (reason === "absent") props.thread!.availableCommands = [];
+    else props.errorContextKey = "replacement";
+    props.active = true;
+    render();
+    key("Enter");
+    expect(flush).not.toHaveBeenCalled();
+    expect(composerDrafts.read("session:shortcut-a").text).toBe("/zz");
+    expect(threads.send).not.toHaveBeenCalled();
+    key("Escape");
+    expect(render().some((node) => node.props.role === "listbox")).toBe(false);
+  },
+);
