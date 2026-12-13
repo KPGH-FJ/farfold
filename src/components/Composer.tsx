@@ -5,7 +5,7 @@ import { useComposerFileDrop } from "./useComposerFileDrop";
 import { FILE_DROP_STRINGS } from "../runtime/composer_file_drop";
 import { DocumentComposerAttachments } from "./DocumentComposerAttachments";
 import { useComposerSourceError } from "./useComposerSourceError";
-import { useComposerSend } from "./useComposerSend";
+import { useComposerSend, type ComposerSend } from "./useComposerSend";
 import { ThreadUsage } from "./ThreadUsage";
 import {
   ComposerTemplateActions,
@@ -43,6 +43,7 @@ import {
 import { traceAfterPaint } from "../runtime/performance-trace";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { useSuggestionMenu } from "./useSuggestionMenu";
 import { useDraftSelection } from "./useDraftSelection";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -87,7 +88,6 @@ import {
   useComposerDraft,
   type DraftAttachment,
   type PendingConversation,
-  type ComposerDraft,
 } from "../runtime/drafts";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import {
@@ -147,10 +147,7 @@ export function Composer({
   embedContext?: boolean;
   onGoSettings: () => void;
   /** The parent's send action, if it differs from sending into `thread`. */
-  onSend?: (
-    blocks: PromptBlock[],
-    submitted: ComposerDraft,
-  ) => void | boolean | Promise<void | boolean>;
+  onSend?: ComposerSend;
   onRecoverPending?: (target: PendingConversation) => Promise<void>;
   autofocus?: boolean;
   active?: boolean;
@@ -252,7 +249,6 @@ export function Composer({
   const [pickIndex, setPickIndex] = useState(0);
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
   useDraftSelection(storageKey, areaRef);
-  const fileMenuRef = useRef<HTMLDivElement | null>(null);
   const busy = useRef(false);
   const liveKey = useRef(storageKey);
   liveKey.current = storageKey;
@@ -435,17 +431,13 @@ export function Composer({
     : [];
   const fileList = matchingFiles.slice(0, 50);
   const pickListLen = slashOpen ? slashActions.length : fileList.length;
+  const menuRef = useSuggestionMenu(
+    browserSuggestionsReady ? (slashOpen ? "command" : "file") : null,
+    pickIndex,
+    pickListLen,
+  );
   const filePickerMounted = useRef(true);
-  const filePickerOwner = useRef({
-    key: storageKey,
-    cwd,
-    active,
-    inputDisabled,
-    files: currentFiles,
-    text,
-    mentionAt,
-  });
-  filePickerOwner.current = {
+  const pickerOwner = {
     key: storageKey,
     cwd,
     active,
@@ -454,6 +446,8 @@ export function Composer({
     text,
     mentionAt,
   };
+  const filePickerOwner = useRef(pickerOwner);
+  filePickerOwner.current = pickerOwner;
   useEffect(() => {
     filePickerMounted.current = true;
     return () => {
@@ -601,6 +595,7 @@ export function Composer({
     thread,
     busy,
     canSend,
+    resumePause: !willQueue && continuation?.pause ? continuation : undefined,
     queueEditing,
     embedContext,
     sendRequest,
@@ -668,7 +663,7 @@ export function Composer({
     if (slashOpen || mentionOpen) {
       if (e.key === "Tab" && mentionOpen) {
         if (!e.shiftKey) {
-          const button = fileMenuRef.current?.querySelector<HTMLButtonElement>(
+          const button = menuRef.current?.querySelector<HTMLButtonElement>(
             "button:not(:disabled)",
           );
           if (button) {
@@ -711,6 +706,7 @@ export function Composer({
   const noteMessage = typeof note === "string" ? note : (note?.message ?? null);
   const noteDetail = note && typeof note === "object" ? note.detail : undefined;
   const canSendNewDraft = canSend && !willQueue && !queueEditing && !textOnly;
+  const historyNote = composerHistoricalRequestNote(thread, canSendNewDraft);
   const notes: [string | null | undefined, boolean, string?][] = [
     [composerPermissionNote(thread), false],
     [imageNotice, false],
@@ -735,7 +731,7 @@ export function Composer({
     ],
     [noteMessage, noteAction, noteDetail],
     [firstSendBlocked && !stopPending ? C.stopSendingPaused : null, false],
-    [composerHistoricalRequestNote(thread, canSendNewDraft), false],
+    [queued.length ? null : historyNote, false],
   ];
   const [openNote, showAction, openNoteDetail] = notes.find(
     ([text]) =>
@@ -981,76 +977,79 @@ export function Composer({
           {STRINGS.composer.queued(queued.length)}
         </p>
       )}
-      {queued.map((blocksOfOne, i) => {
-        return (
-          <div key={queuedMessageKey(blocksOfOne)} className="queued">
-            <span className="q-tag" aria-label={`待发第 ${i + 1} 条`}>
-              {i + 1}
-            </span>
-            <QueuedMessagePreview blocks={blocksOfOne} />
-            {thread && (
-              <>
-                {blocksOfOne === thread.uncertainPrompt && (
-                  <button
-                    type="button"
-                    className="btn btn-text"
-                    disabled={thread.submitting}
-                    onClick={() => {
-                      setUncertainError(null);
-                      setUncertainReview({
-                        key: thread.key,
-                        blocks: blocksOfOne,
-                      });
-                    }}
-                  >
-                    {STRINGS.repair.reviewUncertain}
-                  </button>
+      {queued.length > 0 && (
+        <ol className="queue-items">
+          {queued.map((blocks, i) => {
+            const saving = threads.queueSaving(blocks);
+            const locked =
+              saving ||
+              Boolean(editingDraft.queueEdit) ||
+              blocks === thread?.uncertainPrompt ||
+              (thread?.submitting && i === 0);
+            return (
+              <li key={queuedMessageKey(blocks)} className="queued">
+                <span className="q-tag" aria-label={`待发第 ${i + 1} 条`}>
+                  {i + 1}
+                </span>
+                <QueuedMessagePreview blocks={blocks} />
+                {saving && <span role="status">{C.savingQueued}</span>}
+                {thread && (
+                  <>
+                    {blocks === thread.uncertainPrompt && (
+                      <button
+                        type="button"
+                        className="btn btn-text"
+                        disabled={thread.submitting}
+                        onClick={() => {
+                          setUncertainError(null);
+                          setUncertainReview({
+                            key: thread.key,
+                            blocks,
+                          });
+                        }}
+                      >
+                        {STRINGS.repair.reviewUncertain}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-text"
+                      disabled={locked}
+                      onClick={() => {
+                        try {
+                          const original = threads.beginQueueEdit(
+                            thread.key,
+                            i,
+                            blocks,
+                          );
+                          startQueueEditor(thread.key, i, original);
+                          setQueueCopyReceipt(null);
+                          setQueueEditOpen(true);
+                        } catch (reason) {
+                          setSendError(
+                            toUiNotice(reason, STRINGS.repair.requestFailed),
+                          );
+                        }
+                      }}
+                    >
+                      {C.editQueued}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={W.removeQueued}
+                      disabled={locked}
+                      className="q-x"
+                      onClick={() => threads.dequeue(thread.key, i, blocks)}
+                    >
+                      ×
+                    </button>
+                  </>
                 )}
-                <button
-                  type="button"
-                  className="btn btn-text"
-                  disabled={
-                    Boolean(editingDraft.queueEdit) ||
-                    blocksOfOne === thread.uncertainPrompt ||
-                    (thread.submitting && i === 0)
-                  }
-                  onClick={() => {
-                    try {
-                      const original = threads.beginQueueEdit(
-                        thread.key,
-                        i,
-                        blocksOfOne,
-                      );
-                      startQueueEditor(thread.key, i, original);
-                      setQueueCopyReceipt(null);
-                      setQueueEditOpen(true);
-                    } catch (reason) {
-                      setSendError(
-                        toUiNotice(reason, STRINGS.repair.requestFailed),
-                      );
-                    }
-                  }}
-                >
-                  {C.editQueued}
-                </button>
-                <button
-                  type="button"
-                  aria-label={W.removeQueued}
-                  disabled={
-                    Boolean(editingDraft.queueEdit) ||
-                    blocksOfOne === thread.uncertainPrompt ||
-                    (thread.submitting && i === 0)
-                  }
-                  className="q-x"
-                  onClick={() => threads.dequeue(thread.key, i, blocksOfOne)}
-                >
-                  ×
-                </button>
-              </>
-            )}
-          </div>
-        );
-      })}
+              </li>
+            );
+          })}
+        </ol>
+      )}
       {active && uncertainReview && thread?.key === uncertainReview.key && (
         <WorkspaceDialog
           title={STRINGS.repair.uncertainTitle}
@@ -1118,7 +1117,7 @@ export function Composer({
                 : thread?.queuePaused === "no_result"
                   ? STRINGS.repair.noResultQueue
                   : thread?.queuePaused
-                    ? STRINGS.repair.queuePaused
+                    ? (historyNote ?? STRINGS.repair.queuePaused)
                     : STRINGS.composer.queuedTail}
           </span>
           {thread?.queuePaused && continuation && (
@@ -1149,7 +1148,7 @@ export function Composer({
         />
       )}
       {browserSuggestionsReady && slashOpen && (
-        <div className="pick-menu" role="listbox">
+        <div className="pick-menu" ref={menuRef} role="listbox">
           {slashActions.map((action, i) => (
             <Fragment key={`${action.kind}:${action.label}:${i}`}>
               {(i === 0 || slashActions[i - 1].kind !== action.kind) && (
@@ -1178,7 +1177,7 @@ export function Composer({
         </div>
       )}
       {browserSuggestionsReady && mentionOpen && (
-        <div className="pick-menu" ref={fileMenuRef}>
+        <div className="pick-menu" ref={menuRef}>
           <ProjectFileScanNotice
             state={currentFiles}
             cwd={cwd}

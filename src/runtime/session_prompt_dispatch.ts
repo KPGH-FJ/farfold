@@ -22,7 +22,11 @@ import { nextItemId, sealStreams } from "./session_projection";
 import { forgetSessionIdentity } from "./session_identity_types";
 import { STRINGS } from "./strings";
 import { uiError } from "./ui_error";
-import type { ThreadState, ThreadItem } from "./session_types";
+import {
+  hasActiveWork,
+  type ThreadState,
+  type ThreadItem,
+} from "./session_types";
 import {
   captureSubmissionStop,
   type StopConfirmation,
@@ -164,7 +168,13 @@ export async function drainPrompt(
     hooks.emit(key);
     await draftPersistence.flush();
     if (!canPrepare()) return rejectPreparation();
-    await archiveActivity.begin(key);
+    const canRetainEnding = () =>
+      !firstPrompt &&
+      !s.running &&
+      !s.historicalOutcomeUnknown &&
+      !hasActiveWork(s);
+    const previouslyIdle = canRetainEnding();
+    const retainPriorEnding = await archiveActivity.begin(key);
     const localLinks = blocks.filter(
       (block) =>
         block.type === "resource_link" && block.uri.startsWith("file:"),
@@ -192,6 +202,10 @@ export async function drainPrompt(
         });
       } catch (error) {
         if (!canOffer()) return rejectPreparation();
+        // This local check failed before a request was offered. Do not infer
+        // an ending from a failed or unconfirmed delivery after dispatch.
+        if (previouslyIdle && retainPriorEnding)
+          await retainPriorEnding(() => canOffer() && canRetainEnding());
         throw error;
       }
       if (!canOffer()) return rejectPreparation();

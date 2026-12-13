@@ -10,6 +10,13 @@ let records: Records = {};
 let revision = 0;
 const pending = new Map<string, number>();
 const listeners = new Set<() => void>();
+// Edits during the compensating save must not copy a provisional ending
+// into a different record before the live work check runs again.
+const provisional = new WeakSet<ArchiveActivity>();
+function confirmed(key: string) {
+  const record = records[key];
+  return record && !provisional.has(record) ? record : undefined;
+}
 
 export function parseArchiveActivity(value: unknown): Records {
   if (value === undefined) return {};
@@ -51,16 +58,50 @@ async function flush() {
   if (committed) listeners.forEach((listener) => listener());
 }
 
+// Only a confirmed ending predating this attempt can be retained. A newer
+// edit, request, or restored record takes precedence even in the same tick.
+type RetainPriorEnding = (current: () => boolean) => Promise<void>;
+async function begin(key: string): Promise<void | RetainPriorEnding> {
+  await draftPersistence.load();
+  const prior = pending.has(key) ? undefined : confirmed(key);
+  stage(key, false);
+  const started = records[key];
+  draftPersistence.changed();
+  await flush();
+  if (!prior?.ended) return;
+  return async (current) => {
+    if (records[key] !== started || pending.has(key) || !current()) return;
+    stage(key, prior.ended);
+    const retained = records[key];
+    provisional.add(retained);
+    let saved = false;
+    try {
+      draftPersistence.changed();
+      await flush();
+      saved = true;
+    } finally {
+      provisional.delete(retained);
+      // A live activity receipt can arrive during the write without editing
+      // the draft. Retract only this attempt's record, never a newer one.
+      if (records[key] === retained && (!saved || !current())) {
+        stage(key, false);
+        draftPersistence.changed();
+        await flush();
+      }
+    }
+  };
+}
+
 async function update(key: string, ended?: boolean) {
   await draftPersistence.load();
-  stage(key, ended ?? records[key]?.ended ?? false);
+  stage(key, ended ?? confirmed(key)?.ended ?? false);
   draftPersistence.changed();
   await flush();
 }
 
 export const archiveActivity = {
   load: () => draftPersistence.load(),
-  get: (key: string) => (pending.has(key) ? undefined : records[key]),
+  get: (key: string) => (pending.has(key) ? undefined : confirmed(key)),
   revision: () => revision,
   flush,
   hasFailed: () =>
@@ -76,7 +117,7 @@ export const archiveActivity = {
   },
   /** Called before the draft store publishes its one combined save snapshot. */
   stageDraftEdit(key: string) {
-    stage(key, records[key]?.ended ?? false);
+    stage(key, confirmed(key)?.ended ?? false);
   },
   subscribe(listener: () => void) {
     listeners.add(listener);
@@ -85,7 +126,7 @@ export const archiveActivity = {
     };
   },
   /** Save ended=false before dispatch; a failed save cannot admit a prompt. */
-  begin: (key: string) => update(key, false),
+  begin,
   /** Only an observed real ending with no live tools may invoke this. */
   finish: (key: string) => update(key, true),
   /** Manual restore refreshes the wait without inventing an ending. */

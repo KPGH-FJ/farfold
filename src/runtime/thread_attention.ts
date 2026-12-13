@@ -30,6 +30,20 @@ export function threadNeedsAttention(thread: ThreadState): boolean {
   );
 }
 
+/** A live connection issue or pending decision takes priority over older notices. */
+export function showUnknownOutcome(
+  thread: ThreadState,
+  toolTail = hasUnconfirmedToolTail(thread),
+): boolean {
+  if (thread.connectionOutcomeUnknown || hasPendingRequests(thread))
+    return false;
+  return Boolean(
+    thread.historicalOutcomeUnknown ||
+    thread.uncertainPrompt ||
+    (toolTail && !threadNeedsAttention(thread)),
+  );
+}
+
 /** Display only: an older stopped/failed reply cannot describe newer work. */
 export function hasUnconfirmedToolTail(thread: ThreadState): boolean {
   if (

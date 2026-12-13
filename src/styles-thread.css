@@ -311,6 +311,10 @@
   gap: 7px;
   flex-wrap: wrap;
 }
+/* Reserve the hint width so focusing a card cannot move its buttons. */
+.approval-no-shortcuts .ap-actions .kbd {
+  visibility: hidden;
+}
 .ap-actions .btn:has(.permission-option-detail) {
   display: grid;
   height: auto;
@@ -625,7 +629,11 @@
   flex-shrink: 0;
   cursor: pointer;
 }
-.queued .q-x:hover {
+.queued .q-x:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.queued .q-x:enabled:hover {
   color: var(--ink);
 }
 .composer-box.focus {
@@ -771,6 +779,11 @@
   box-shadow: 0 10px 32px var(--shadow-md);
   padding: 5px;
   z-index: 50;
+}
+.pick-menu[data-below] {
+  top: calc(100% + 6px);
+  bottom: auto;
+  margin-bottom: 0;
 }
 .pick-menu .pm {
   display: flex;

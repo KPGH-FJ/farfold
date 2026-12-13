@@ -48,6 +48,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
 }));
 
+import { ApprovalCard } from "./thread-items";
 import { ThreadView } from "./ThreadView";
 import { threads } from "../runtime/sessions";
 import { freshThreadState } from "../runtime/session_projection";
@@ -62,6 +63,7 @@ afterEach(() => {
 
 function setupShortcuts() {
   const listeners: ((event: KeyboardEvent) => void)[] = [];
+  const blurListeners: (() => void)[] = [];
   vi.stubGlobal("navigator", { platform: "MacIntel" });
   vi.stubGlobal("window", {
     addEventListener: (
@@ -69,6 +71,8 @@ function setupShortcuts() {
       listener: (event: KeyboardEvent) => void,
     ) => {
       if (kind === "keydown") listeners.push(listener);
+      if (kind === "blur")
+        blurListeners.push(() => listener(new Event("blur") as KeyboardEvent));
     },
     removeEventListener: () => {},
   });
@@ -96,6 +100,33 @@ function setupShortcuts() {
     },
   ];
   const cards = new Map<string, () => void>();
+  const clipped = new Set<string>();
+  const cardFor = (id: string) => ({
+    querySelectorAll: () =>
+      Array.from({ length: 3 }, (_, i) => {
+        const face = {};
+        const label = {
+          getBoundingClientRect: () => ({
+            top: i * 50,
+            bottom: i * 50 + 36,
+            left: 8,
+            right: 120,
+            width: 112,
+            height: 36,
+          }),
+          ownerDocument: {
+            elementFromPoint: () =>
+              clipped.has(id) || clipped.has(id + ":" + i) ? null : face,
+          },
+          contains: (element: unknown) => element === face,
+        };
+        return {
+          dataset: { shortcutIndex: String(i) },
+          querySelector: (selector: string) =>
+            selector === ".kbd" && clipped.has("hint:" + i) ? null : label,
+        };
+      }),
+  });
   const transcript = {
     scrollTop: 0,
     scrollHeight: 0,
@@ -112,8 +143,13 @@ function setupShortcuts() {
         child.props.tabIndex === 0 &&
         typeof child.props.onFocus === "function" &&
         child.key != null
-      )
+      ) {
         cards.set(String(child.key), child.props.onFocus as () => void);
+        if (child.props.ref)
+          (child.props.ref as { current: unknown }).current = cardFor(
+            String(child.key),
+          );
+      }
       visit(child.props.children as ReactNode);
     });
   const decide = vi
@@ -124,6 +160,7 @@ function setupShortcuts() {
     h.refCursor = 0;
     cards.clear();
     listeners.length = 0;
+    blurListeners.length = 0;
     visit(
       ThreadView({
         thread,
@@ -147,7 +184,18 @@ function setupShortcuts() {
       } as unknown as KeyboardEvent);
     return preventDefault;
   }
-  return { decide, listeners, thread, transcript, cards, render, press };
+  return {
+    decide,
+    listeners,
+    thread,
+    transcript,
+    cards,
+    cardFor,
+    blur: () => blurListeners.forEach((listener) => listener()),
+    render,
+    press,
+    clipped,
+  };
 }
 
 it("does not approve the covered conversation from a body-targeted shortcut while its main area is inert", () => {
@@ -313,3 +361,134 @@ it("does not complete a shortcut that started before the visible request arrived
   expect(press("Enter")).toHaveBeenCalledOnce();
   expect(decide).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  ["MacIntel", "Meta", "Enter", "before"],
+  ["MacIntel", "Meta", "Backspace", "during"],
+  ["Win32", "Control", "Enter", "during"],
+  ["Win32", "Control", "Backspace", "before"],
+] as const)(
+  "never decides a clipped request or redirects to a visible neighbor on %s %s+%s (%s)",
+  (platform, primary, key, when) => {
+    const { decide, thread, render, press, clipped, cards } = setupShortcuts();
+    vi.stubGlobal("navigator", { platform });
+    const first = thread.pendingPermissions[0];
+    thread.pendingPermissions = [first, { ...first, requestId: "visible" }];
+    render();
+    if (when === "before") clipped.add(first.requestId);
+    press(primary, primary);
+    if (when === "before") clipped.clear();
+    else clipped.add(first.requestId);
+    expect(press(key, primary)).not.toHaveBeenCalled();
+    expect(decide).not.toHaveBeenCalled();
+    cards.get("visible")!();
+    render();
+    press(primary, primary);
+    expect(press(key, primary)).toHaveBeenCalledOnce();
+    expect(decide.mock.calls.map((call) => call[1])).toEqual(["visible"]);
+  },
+);
+
+it("requires the matching action to be visible even on a single approval", () => {
+  const { decide, render, press, clipped } = setupShortcuts();
+  render();
+  clipped.add("request:0");
+  press("Meta");
+  expect(press("Enter")).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
+  press("Meta");
+  expect(press("Backspace")).toHaveBeenCalledOnce();
+  expect(decide.mock.calls[0].slice(1, 3)).toEqual(["request", "reject"]);
+});
+
+it("ignores a shortcut hint clipped separately from its label", () => {
+  const { render, decide, press, clipped } = setupShortcuts();
+  render();
+  clipped.add("hint:0");
+  press("Meta");
+  expect(press("Enter")).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
+});
+
+it.each(["Enter", " "])(
+  "only lets a focused approval button activate via %j while its label is visible",
+  (key) => {
+    const { thread, cardFor, clipped } = setupShortcuts();
+    const props = ApprovalCard({
+      title: "Review",
+      kind: "execute",
+      locations: [],
+      options: thread.pendingPermissions[0].options,
+      onPick: vi.fn(),
+    }).props;
+    const actions = Children.toArray(props.children).find(
+      (child) =>
+        isValidElement<{ className?: string }>(child) &&
+        child.props.className === "ap-actions",
+    );
+    if (!isValidElement<{ children: ReactNode }>(actions))
+      throw new Error("approval actions missing");
+    const buttons = Children.toArray(actions.props.children);
+    expect(buttons).toHaveLength(3);
+    const targets = cardFor("request").querySelectorAll();
+    for (const [index, button] of buttons.entries()) {
+      const event = {
+        key,
+        currentTarget: targets[index],
+        preventDefault: vi.fn(),
+      };
+      if (
+        !isValidElement<{
+          onKeyDown?: (e: typeof event) => void;
+          onKeyUp?: (e: typeof event) => void;
+        }>(button)
+      )
+        throw new Error("approval button missing");
+      clipped.clear();
+      button.props.onKeyDown?.(event);
+      button.props.onKeyUp?.(event);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      clipped.add("request");
+      button.props.onKeyDown?.({ ...event, key: "Tab" });
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      button.props.onKeyDown?.(event);
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+      button.props.onKeyUp?.(event);
+      expect(event.preventDefault).toHaveBeenCalledTimes(2);
+    }
+  },
+);
+
+it("drops a held approval shortcut when the window loses focus", () => {
+  const { render, press, blur, decide } = setupShortcuts();
+  render();
+  press("Meta");
+  blur();
+  expect(press("Enter")).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
+  press("Meta");
+  expect(press("Enter")).toHaveBeenCalledOnce();
+  expect(decide).toHaveBeenCalledOnce();
+});
+
+it.each(["Enter", "Backspace"])(
+  "does not revive a held %s after focusing another request and returning",
+  (key) => {
+    const { thread, cards, render, press, decide } = setupShortcuts();
+    const [first] = thread.pendingPermissions;
+    thread.pendingPermissions = [first, { ...first, requestId: "other" }];
+    render();
+    cards.get("other")!();
+    render();
+    press("Meta");
+    cards.get(first.requestId)!();
+    render();
+    cards.get("other")!();
+    render();
+    expect(press(key)).not.toHaveBeenCalled();
+    expect(decide).not.toHaveBeenCalled();
+    press("Meta");
+    expect(press(key)).toHaveBeenCalledOnce();
+    expect(decide.mock.calls.map((call) => call[1])).toEqual(["other"]);
+  },
+);

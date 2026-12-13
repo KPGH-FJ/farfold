@@ -20,6 +20,14 @@ import {
 import { captureSubmissionStop } from "../runtime/stop_confirmation";
 import type { UiNotice } from "../runtime/ui_error";
 
+import type { QueueContinuation } from "../runtime/queue";
+
+export type ComposerSend = (
+  blocks: PromptBlock[],
+  submitted: ComposerDraft,
+  resumePause?: QueueContinuation,
+) => void | boolean | Promise<void | boolean>;
+
 export function useComposerSend({
   input,
   draftKey,
@@ -27,6 +35,7 @@ export function useComposerSend({
   thread,
   busy,
   canSend,
+  resumePause,
   queueEditing,
   embedContext,
   sendRequest,
@@ -45,6 +54,7 @@ export function useComposerSend({
   thread: ThreadState | null;
   busy: RefObject<boolean>;
   canSend: boolean;
+  resumePause?: QueueContinuation;
   queueEditing: boolean;
   embedContext: boolean;
   sendRequest?: number;
@@ -52,10 +62,7 @@ export function useComposerSend({
   isCurrentDraft: () => boolean;
   isCurrentSelection: () => boolean;
   onBegin: () => void;
-  onSend?: (
-    blocks: PromptBlock[],
-    submitted: ComposerDraft,
-  ) => void | boolean | Promise<void | boolean>;
+  onSend?: ComposerSend;
   onSettled: () => void;
   setSendError: (notice: UiNotice | null) => void;
   setSendFailure: (error: unknown) => void;
@@ -145,11 +152,14 @@ export function useComposerSend({
       checking.current = null;
       let sent: void | boolean = true;
       if (onSend) {
-        sent = await onSend(payload, submitted);
+        sent = resumePause
+          ? await onSend(payload, submitted, resumePause)
+          : await onSend(payload, submitted);
       } else if (thread) {
         await threads.send(thread.key, payload, {
           key: draftKey,
           value: submitted,
+          ...(resumePause && { resumePause }),
         });
       }
       if (sent !== false) composerDrafts.clearIfUnchanged(draftKey, submitted);

@@ -1,3 +1,13 @@
+import { STRINGS } from "./strings";
+
+export function attentionLabel(total: number, unknown: number) {
+  return unknown === 0
+    ? LIBRARY.attention
+    : unknown === total
+      ? STRINGS.thread.unknown
+      : STRINGS.thread.needYou;
+}
+
 export const LIBRARY = {
   newChat: "新对话",
   draft: "草稿",

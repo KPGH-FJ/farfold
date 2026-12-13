@@ -204,6 +204,10 @@ export function hasAsyncTasks(thread: {
   );
 }
 
+export function hasOwnedAsyncTasks(thread: ThreadState): boolean {
+  return Boolean(ownedAsyncTasks(thread) && hasAsyncTasks(thread));
+}
+
 export function canStopAsyncTask(
   thread: ThreadState,
   task: AsyncTask,

@@ -51,7 +51,7 @@ import type {
   WorkspaceAccessResult,
 } from "./workspace_access_types";
 import { configChangeBusy } from "./protected_config";
-import type { AsyncTask } from "./async_tasks";
+import { hasOwnedAsyncTasks, type AsyncTask } from "./async_tasks";
 import { stopAsyncTask } from "./async_task_actions";
 import { hasActiveCompaction } from "./compaction_activity";
 import { hasActiveFork } from "./session_fork_activity";
@@ -130,8 +130,6 @@ import {
 } from "./conversation_access";
 export type { OpenResult } from "./session_open_types";
 
-/** View-model types live in `session_types.ts` (file-size cap); re-export
- *  so `../runtime/sessions` imports keep working. */
 import type {
   PromptBlock,
   ThreadItem,
@@ -276,6 +274,8 @@ class ThreadsStore {
   // owned work interrupted before its exact terminal receipt was observed.
   private hasUnfinishedOwnedWork(state: ThreadState): boolean {
     if (!state.connectionId || !canReceiveConnectionTail(state)) return false;
+    // Background work may start after the foreground turn has ended.
+    if (hasOwnedAsyncTasks(state) || hasActiveCompaction(state)) return true;
     if (
       !state.historyUnavailable &&
       state.running &&
@@ -877,12 +877,17 @@ class ThreadsStore {
   }
 
   private pendingQueueHandoffs = new WeakSet<PromptBlock[]>();
+  queueSaving = (item: PromptBlock[]) => this.pendingQueueHandoffs.has(item);
 
   /** Submission acknowledgement, not optimistic rendering, consumes a queued message. */
   async send(
     key: string,
     blocks: PromptBlock[],
-    sourceDraft?: { key: string; value: ComposerDraft },
+    sourceDraft?: {
+      key: string;
+      value: ComposerDraft;
+      resumePause?: QueueContinuation;
+    },
   ): Promise<SendAdmission> {
     const s = this.thread(key);
     if (s?.conversationAccess) {
@@ -940,10 +945,13 @@ class ThreadsStore {
       return { status: "rejected", reason: "unavailable" };
     if (interactionInterrupted?.())
       return { status: "rejected", reason: "unavailable" };
-    // Explicit new input can start after permission/work is restored for an
-    // empty queue. Never resume existing or uncertain queued input.
+    // A composer can release only the empty pause shown before its async checks.
     const pauseRevision = configurationPauseRevision(s);
-    const releasePause = canReleaseEmptyQueuePause(s, blocks);
+    const releasePause =
+      (!sourceDraft ||
+        (sourceDraft.resumePause &&
+          ownsQueueContinuation(s, sourceDraft.resumePause))) &&
+      canReleaseEmptyQueuePause(s, blocks);
     if (sourceDraft) this.pendingQueueHandoffs.add(blocks);
     else if (releasePause) s.queuePaused = null;
     const releaseDraft = sourceDraft
@@ -973,6 +981,7 @@ class ThreadsStore {
         return restoreDraft(error);
       } finally {
         this.pendingQueueHandoffs.delete(blocks);
+        this.notifications.schedule(key);
       }
       if (interactionInterrupted?.()) {
         if (!s.queuePaused) {
@@ -1001,7 +1010,7 @@ class ThreadsStore {
     ownsContinuation?: () => boolean,
   ): Promise<SendAdmission> {
     const next = this.thread(key)?.queued[0];
-    if (next && this.pendingQueueHandoffs.has(next))
+    if (next && this.queueSaving(next))
       return Promise.resolve({ status: "queued" });
     return drainPrompt(key, {
       thread: (key) => this.thread(key),
@@ -1026,7 +1035,7 @@ class ThreadsStore {
       !this.deletions.has(s.key) &&
       this.draftRoutes.canUse(s) &&
       !draftPersistence.snapshot().interactionLocked &&
-      !(next && this.pendingQueueHandoffs.has(next)) &&
+      !(next && this.queueSaving(next)) &&
       !composerDrafts.read(`queue-edit:${s.key}`).queueEdit
     );
   }

@@ -9,6 +9,7 @@ import {
 import {
   receiveAsyncTasks,
   hasAsyncTasks,
+  hasOwnedAsyncTasks,
   canStopAsyncTask,
 } from "./async_tasks";
 import { stopAsyncTask } from "./async_task_actions";
@@ -369,4 +370,15 @@ it("accepts a definitive matching rejection after an earlier method timeout", ()
   expect(receiveAsyncTasks(thread, event)).toBe(true);
   expect(thread.asyncTasks!.tasks[0].stopRequest).toBe("rejected");
   expect(canStopAsyncTask(thread, thread.asyncTasks!.tasks[0])).toBe(true);
+});
+
+it("does not attribute a retained task snapshot to a different owner", () => {
+  const { thread } = setup();
+  expect(hasOwnedAsyncTasks(thread)).toBe(true);
+  expect(hasOwnedAsyncTasks({ ...thread, connectionId: "another" })).toBe(
+    false,
+  );
+  expect(hasOwnedAsyncTasks({ ...thread, nativeSessionId: "another" })).toBe(
+    false,
+  );
 });

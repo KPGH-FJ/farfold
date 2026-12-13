@@ -1,4 +1,5 @@
 import { ThreadApproval } from "./ThreadApproval";
+import { visibleShortcutOptions } from "./approval_visibility";
 import { DecisionLine } from "./PermissionDecisionLine";
 import { permissionDecision } from "../runtime/permission_options";
 import { audioCapability } from "../runtime/audio_input";
@@ -493,32 +494,31 @@ export function ThreadView({
     );
   };
 
-  // Only the request present at primary keydown may receive the shortcut.
-  // A replacement can reuse an id, but must never inherit a held shortcut.
-  const heldPermission = useRef<
-    ThreadState["pendingPermissions"][number] | null
-  >(null);
-  // 审批快捷键（输入框未聚焦时）
+  // Focus stays with the original card even while it cannot reply.
+  const shortcutTarget =
+    thread.pendingPermissions.find((p) => p.requestId === focusedPermission) ??
+    thread.pendingPermissions.find(
+      (p) => !p.decision && p.status === "pending",
+    );
+  const shortcutCard = useRef<HTMLDivElement>(null);
+  const heldPermission = useRef<{
+    permission: ThreadState["pendingPermissions"][number];
+    options: Set<PermissionOption>;
+  } | null>(null);
   useEffect(() => {
-    if (!active || !thread.pendingPermissions.length) {
+    const permission = shortcutTarget;
+    if (!active || heldPermission.current?.permission !== permission)
       heldPermission.current = null;
-      return;
-    }
-    // A focused card retains its shortcut target even while it cannot reply.
-    const permission =
-      thread.pendingPermissions.find(
-        (p) => p.requestId === focusedPermission,
-      ) ??
-      thread.pendingPermissions.find(
-        (p) => !p.decision && p.status === "pending",
-      );
+    if (!active || !permission) return;
     const primary = usesMacShortcuts() ? "Meta" : "Control";
+    const disarm = () => {
+      heldPermission.current = null;
+    };
     const onRelease = (e: KeyboardEvent) => {
-      if (e.key === primary) heldPermission.current = null;
+      if (e.key === primary) disarm();
     };
     const onKey = (e: KeyboardEvent) => {
       const eligible =
-        permission &&
         thread.pendingPermissions.includes(permission) &&
         !permission.decision &&
         permission.status === "pending" &&
@@ -526,25 +526,41 @@ export function ThreadView({
         !thread.stopUnconfirmed &&
         !scrollRef.current?.closest("[inert]");
       if (e.key === primary) {
-        if (!e.repeat) heldPermission.current = eligible ? permission : null;
+        if (!e.repeat)
+          heldPermission.current = eligible
+            ? {
+                permission,
+                options: visibleShortcutOptions(
+                  shortcutCard.current,
+                  permission,
+                ),
+              }
+            : null;
         return;
       }
-      if (!eligible || heldPermission.current !== permission) return;
+      const held = heldPermission.current;
+      if (!eligible || held?.permission !== permission) return;
       const option = permissionShortcut(
         e,
         activeRef.current,
         permission.options,
       );
-      if (option) {
+      if (
+        option &&
+        held.options.has(option) &&
+        visibleShortcutOptions(shortcutCard.current, permission).has(option)
+      ) {
         e.preventDefault();
         decidePermissionOption(permission.requestId, option);
       }
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onRelease);
+    window.addEventListener("blur", disarm);
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onRelease);
+      window.removeEventListener("blur", disarm);
     };
   }, [
     active,
@@ -552,7 +568,7 @@ export function ThreadView({
     thread.key,
     thread.stopping,
     thread.stopUnconfirmed,
-    focusedPermission,
+    shortcutTarget,
   ]);
 
   const permissions = thread.pendingPermissions;
@@ -1091,6 +1107,12 @@ export function ThreadView({
               {permissions.map((permission) => (
                 <div
                   key={permission.requestId}
+                  ref={permission === shortcutTarget ? shortcutCard : undefined}
+                  className={
+                    permission === shortcutTarget
+                      ? undefined
+                      : "approval-no-shortcuts"
+                  }
                   tabIndex={0}
                   onFocus={() => setFocusedPermission(permission.requestId)}
                   onClick={() => setFocusedPermission(permission.requestId)}
@@ -1290,7 +1312,7 @@ export function ThreadView({
               prepareAction={draftReadRequired ? onGoSettings : undefined}
               onSend={
                 thread.identity === "draft"
-                  ? async (blocks, submitted) => {
+                  ? async (blocks, submitted, resumePause) => {
                       // Composer calls after attachments and draft persistence settle.
                       if (
                         thread.connectionLost ||
@@ -1305,6 +1327,7 @@ export function ThreadView({
                       await threads.send(thread.key, blocks, {
                         key: `session:${thread.key}`,
                         value: submitted,
+                        ...(resumePause && { resumePause }),
                       });
                     }
                   : undefined

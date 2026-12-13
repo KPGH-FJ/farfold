@@ -41,9 +41,24 @@ export function QueuedMessagePreview({
   const summary =
     firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine;
   return (
-    <details className="queue-message-preview">
+    <details
+      className="queue-message-preview"
+      onToggle={({ currentTarget }) => {
+        if (!currentTarget.open) return;
+        // Reveal just this row. Scrolling its ancestors can displace the transcript.
+        const item = currentTarget.closest(".queued");
+        const list = item?.closest(".queue-items");
+        if (!item || !list) return;
+        const row = item.getBoundingClientRect();
+        const bounds = list.getBoundingClientRect();
+        if (row.top < bounds.top || row.bottom > bounds.bottom)
+          list.scrollTop += row.top - bounds.top;
+      }}
+    >
       <summary aria-label={C.queuedFull(summary)}>{summary}</summary>
-      <div className="queue-message-full">{text}</div>
+      <div className="queue-message-full" tabIndex={0}>
+        {text}
+      </div>
     </details>
   );
 }

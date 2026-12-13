@@ -32,7 +32,7 @@ import {
   type LibraryFilter,
   type LibrarySelection,
 } from "../runtime/collections";
-import { LIBRARY } from "../runtime/library_strings";
+import { attentionLabel, LIBRARY } from "../runtime/library_strings";
 import { useArchiveBlockReasons } from "../runtime/archive_blockers";
 import { uiError } from "../runtime/ui_error";
 import { ConversationExportHost } from "./ConversationExportHost";
@@ -356,6 +356,7 @@ export function ConversationLibrary({
   const visibleWaitingDrafts = tab === "need" ? waitingDrafts : [];
   const stateCounts = new Map(LIBRARY_TABS.map(([id]) => [id, 0]));
   stateCounts.set("need", waitingDrafts.length);
+  let unknownCount = 0;
   for (const row of [...allRows, ...otherRows]) {
     const matches =
       (!dimensions.favorites || row.pinned) &&
@@ -377,11 +378,13 @@ export function ConversationLibrary({
       continue;
     }
     increment("all");
+    if (row.status === "need" && row.outcomeUnknown) unknownCount++;
     if (hasUnsentWork(row.key) || snapshot.threads.get(row.key)?.queued.length)
       increment("drafts");
     if (row.unread) increment("unread");
     if (row.status === "need" || row.status === "run") increment(row.status);
   }
+  const needLabel = attentionLabel(stateCounts.get("need") ?? 0, unknownCount);
   const visibleSelected = selectedLibraryRows(rows, selected);
   const searchKeys = rows.map((row) => row.key);
   const constraintKey = JSON.stringify([
@@ -850,7 +853,7 @@ export function ConversationLibrary({
                   [next]?.focus();
               }}
             >
-              {label}
+              {id === "need" ? needLabel : label}
               <span className="library-tab-count">
                 {stateCounts.get(id) ?? 0}
               </span>
@@ -1003,7 +1006,11 @@ export function ConversationLibrary({
           className={`library-list${searchScope === "body" ? " loaded-search-library" : ""}`}
           id="conversation-library-results"
           role="tabpanel"
-          aria-label={LIBRARY_TABS.find(([id]) => id === tab)?.[1]}
+          aria-label={
+            tab === "need"
+              ? needLabel
+              : LIBRARY_TABS.find(([id]) => id === tab)?.[1]
+          }
         >
           {visibleWaitingDrafts.map((thread) => (
             <LiveDraftApproval
@@ -1109,7 +1116,7 @@ export function ConversationLibrary({
                   </button>
                   {row.status !== "idle" && (
                     <span className={`library-status ${row.status}`}>
-                      {row.toolTailUnconfirmed
+                      {row.outcomeUnknown
                         ? STRINGS.thread.unknown
                         : row.status === "need"
                           ? LIBRARY.attention

@@ -2,6 +2,8 @@ import { Children, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { PromptBlock, ThreadState } from "../runtime/sessions";
+import { COMPOSER_CONTROLS as C } from "../runtime/composer_strings";
+import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { STRINGS } from "../runtime/strings";
 import type { Composer as ComposerComponent } from "./Composer";
 
@@ -19,10 +21,26 @@ function editor(Composer: typeof ComposerComponent, thread: ThreadState) {
   };
   let send!: { disabled: boolean; onClick: () => void };
   let resume: typeof send | undefined;
+  const edits: boolean[] = [];
+  const removals: boolean[] = [];
   function visit(node: ReactNode) {
     Children.forEach(node, (child) => {
-      if (!isValidElement<{ children?: ReactNode; className?: string }>(child))
+      if (
+        !isValidElement<{
+          children?: ReactNode;
+          className?: string;
+          disabled?: boolean;
+          "aria-label"?: string;
+        }>(child)
+      )
         return;
+      if (child.type === "button" && child.props.children === C.editQueued)
+        edits.push(Boolean(child.props.disabled));
+      if (
+        child.type === "button" &&
+        child.props["aria-label"] === W.removeQueued
+      )
+        removals.push(Boolean(child.props.disabled));
       if (child.type === "textarea") input = child.props as typeof input;
       if (
         child.type === "button" &&
@@ -45,6 +63,8 @@ function editor(Composer: typeof ComposerComponent, thread: ThreadState) {
   const html = renderToStaticMarkup(<Capture />);
   return {
     html,
+    edits,
+    removals,
     input,
     send,
     resume,
@@ -143,6 +163,9 @@ it.each(
     });
     const during = editor(Composer, thread);
     expect(during.input.disabled).toBe(false);
+    const frozen = [...existing.map(() => false), true];
+    expect(during.edits).toEqual(frozen);
+    expect(during.removals).toEqual(frozen);
     if (edit === "remove attachment")
       composerDrafts.update(key, (current) => ({
         ...current,
@@ -157,7 +180,10 @@ it.each(
       expect(composerDrafts.read(key).sendPending).not.toBe(true);
       expect(draftPersistence.snapshot().saving).toBe(false);
     });
-    expect(editor(Composer, thread).input.value).toBe(active);
+    const released = editor(Composer, thread);
+    expect(released.input.value).toBe(active);
+    expect(released.edits).toEqual(expected.map(() => false));
+    expect(released.removals).toEqual(expected.map(() => false));
     expect(composerDrafts.preserved()).toEqual([]);
     expect(thread.queued).toEqual(expected);
     if (paused) {
@@ -312,3 +338,356 @@ it.each(
     );
   },
 );
+
+it.each([
+  ["cancelled", "stopped"],
+  ["refusal", "failed"],
+  ["end_turn", "no_result"],
+] as const)(
+  "keeps the first queued draft paused when %s arrives during the pending save",
+  async (stopReason, pause) => {
+    const { Composer } = await import("./Composer");
+    const { threads } = await import("../runtime/sessions");
+    const { applyTurnEnd } = await import("../runtime/session_projection");
+    const { composerDrafts, draftPersistence } =
+      await import("../runtime/drafts");
+    const { DRAFT_STORAGE_KEY } = await import("../runtime/draft_storage");
+    const thread = threads.markOpenFailed(
+      "a:/p:turn",
+      "a",
+      "/p",
+      "turn",
+      "fixture",
+    );
+    thread.openError = null;
+    thread.connectionId = "connection";
+    thread.running = true;
+    const key = "session:" + thread.key;
+    const draft = "Wait for my turn";
+    const blocks = [{ type: "text", text: draft }];
+    let waiting = false;
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    let saved: unknown = null;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "session_prompt") return { status: "accepted" };
+      if (command === "settings_set" && args.key === DRAFT_STORAGE_KEY) {
+        if (args.value.composers[key]?.sendPending && !waiting) {
+          waiting = true;
+          await gate;
+        }
+        saved = structuredClone(args.value);
+      }
+      return null;
+    });
+    await draftPersistence.load();
+    editor(Composer, thread).type(draft);
+    await draftPersistence.flush();
+    const { send } = editor(Composer, thread);
+    expect(send.disabled).toBe(false);
+    send.onClick();
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    expect(thread.queued).toEqual([]);
+    applyTurnEnd(thread, { stopReason });
+    expect(thread.queuePaused).toBe(pause);
+    resume();
+    await vi.waitFor(() => expect(composerDrafts.read(key).text).toBe(""));
+    await draftPersistence.flush();
+    const prompts = () =>
+      invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt");
+    expect(prompts()).toHaveLength(0);
+    expect(thread.queued).toEqual([blocks]);
+    expect(thread.queuePaused).toBe(pause);
+    expect(saved).toMatchObject({
+      queues: { [thread.key]: { blocks: [blocks] } },
+    });
+    const button = editor(Composer, thread).resume!;
+    expect(button.disabled).toBe(false);
+    button.onClick();
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    expect(prompts()[0][1].content).toEqual(blocks);
+    await draftPersistence.flush();
+  },
+);
+
+it("explains a parked send after dismissing the old notice, even after removing the last queued item", async () => {
+  const { Composer } = await import("./Composer");
+  const { composerDrafts } = await import("../runtime/drafts");
+  const { freshThreadState } = await import("../runtime/session_projection");
+  const { COMPOSER_CONTROLS: C } = await import("../runtime/composer_strings");
+  const thread = freshThreadState("parked-feedback", "a", "/fixture", "cold");
+  thread.identity = "established";
+  thread.historicalOutcomeUnknown = true;
+  thread.historicalOutcomeRestored = "parked";
+  thread.queuePaused = "stopped";
+  thread.queued = [[{ type: "text", text: "Held input" }]];
+  const key = `session:${thread.key}`;
+  const message = C.pausedAfterHistoricalUnknown;
+  composerDrafts.update(key, () => ({ text: "New draft", attachments: [] }));
+  try {
+    expect(editor(Composer, thread).html).not.toContain(message);
+    thread.historicalOutcomeNoticeAcknowledged = true;
+    const parked = editor(Composer, thread);
+    expect(parked.html).toContain(C.addQueued);
+    expect(parked.send.disabled).toBe(true);
+    expect(parked.html).toContain(message);
+    expect(parked.html).not.toContain(STRINGS.repair.queuePaused);
+    expect(parked.html.split(message)).toHaveLength(2);
+    expect(parked.html).not.toContain(C.newSendAfterHistoricalUnknown);
+    thread.queued = [];
+    const removed = editor(Composer, thread);
+    expect(removed.html).toContain(message);
+    expect(removed.html).not.toContain(C.newSendAfterHistoricalUnknown);
+    expect(composerDrafts.read(key).text).toBe("New draft");
+    thread.openError = "Cannot open this conversation";
+    expect(editor(Composer, thread).html).not.toContain(message);
+    thread.openError = null;
+    thread.historicalOutcomeRestored = "idle";
+    expect(editor(Composer, thread).html).not.toContain(message);
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "session_prompt")).toBe(
+      false,
+    );
+  } finally {
+    composerDrafts.clear(key);
+  }
+});
+
+it.each(["unchanged", "replaced", "failed"] as const)(
+  "only releases the original pause across a file check (%s)",
+  async (scenario) => {
+    const { Composer } = await import("./Composer");
+    const { threads } = await import("../runtime/sessions");
+    const { composerDrafts, draftPersistence } =
+      await import("../runtime/drafts");
+    const { pauseQueue } = await import("../runtime/queue");
+    await draftPersistence.load();
+    const thread = threads.markOpenFailed(
+      "a:/p:file",
+      "a",
+      "/p",
+      "file",
+      "fixture",
+    );
+    thread.openError = null;
+    thread.connectionId = "connection";
+    pauseQueue(thread, scenario === "failed" ? "failed" : "work_disabled");
+    let pending = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    invoke.mockImplementation(async (cmd) => {
+      if (cmd === "draft_attachment_check" && !pending) {
+        pending = true;
+        await gate;
+      }
+      if (cmd === "session_prompt") return { status: "accepted" };
+      return null;
+    });
+    const key = "session:" + thread.key;
+    const file = { name: "report.txt", uri: "file:///p/report.txt" };
+    composerDrafts.update(key, () => ({
+      text: "Checked report",
+      attachments: [
+        { id: "file", kind: "file", deliveryMode: "location", ...file },
+      ],
+    }));
+    await draftPersistence.flush();
+    const view = editor(Composer, thread);
+    expect(view.send.disabled).toBe(false);
+    view.send.onClick();
+    await vi.waitFor(() => expect(pending).toBe(true));
+    if (scenario === "replaced") {
+      threads.updateWork(thread.cwd, {}, false);
+      threads.updateWork(thread.cwd, {}, true);
+      expect(thread.queuePaused).toBe("work_disabled");
+    }
+    release();
+    await vi.waitFor(() => expect(composerDrafts.read(key).text).toBe(""));
+    await draftPersistence.flush();
+    const prompts = invoke.mock.calls.filter(
+      ([cmd]) => cmd === "session_prompt",
+    );
+    const content = [
+      { type: "text", text: "Checked report" },
+      { type: "resource_link", ...file },
+    ];
+    if (scenario === "replaced") {
+      expect(prompts).toHaveLength(0);
+      expect(thread.queued).toEqual([content]);
+      expect(thread.queuePaused).toBe("work_disabled");
+    } else {
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0][1].content).toEqual(content);
+      expect(thread.queued).toEqual([]);
+    }
+  },
+);
+
+it.each(["before click", "checking attachment", "saving queue"] as const)(
+  "requires a send decision after confirming permissions (%s)",
+  async (when) => {
+    const { Composer } = await import("./Composer");
+    const { threads, normalizeConfigOptions } =
+      await import("../runtime/sessions");
+    const { composerDrafts, draftPersistence } =
+      await import("../runtime/drafts");
+    const { DRAFT_STORAGE_KEY } = await import("../runtime/draft_storage");
+    const { pauseQueue } = await import("../runtime/queue");
+    await draftPersistence.load();
+    const thread = threads.markOpenFailed(
+      "a:/p:permission",
+      "a",
+      "/p",
+      "permission",
+      "fixture",
+    );
+    thread.openError = null;
+    thread.connectionId = "connection";
+    const modes = (currentValue: string) => [
+      {
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        type: "select",
+        currentValue,
+        options: [
+          { value: "ask", name: "Ask" },
+          { value: "review", name: "Review" },
+        ],
+      },
+    ];
+    thread.permissionConfigId = "mode";
+    thread.permissionState = "ready";
+    thread.configOptions = normalizeConfigOptions(modes("ask"));
+    pauseQueue(thread, "stopped");
+    const channel = threads as unknown as {
+      applyChannelEvent(key: string, event: unknown): void;
+    };
+    const reportPermission = () => {
+      for (const permissionState of ["changing", "ready"])
+        channel.applyChannelEvent(thread.key, {
+          kind: "permissionState",
+          permissionConfigId: "mode",
+          permissionState,
+        });
+    };
+    let waiting = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "session_set_config") {
+        if (when !== "saving queue") reportPermission();
+        return {
+          configOptions: modes(args.value),
+          configCheck: { status: "ready", issues: [], current: {} },
+          permissionConfigId: "mode",
+          permissionState: "ready",
+          service: null,
+        };
+      }
+      if (
+        !waiting &&
+        ((when === "checking attachment" && cmd === "draft_attachment_check") ||
+          (when === "saving queue" &&
+            cmd === "settings_set" &&
+            args.key === DRAFT_STORAGE_KEY &&
+            args.value.queues[thread.key]?.blocks.length === 1))
+      ) {
+        waiting = true;
+        await gate;
+      }
+      if (cmd === "session_prompt") return { status: "accepted" };
+      return null;
+    });
+    const key = "session:" + thread.key;
+    const file = { name: "report.txt", uri: "file:///p/report.txt" };
+    const text = "Review report";
+    composerDrafts.update(key, () => ({
+      text,
+      attachments: [
+        { id: "file", kind: "file", deliveryMode: "location", ...file },
+      ],
+    }));
+    await draftPersistence.flush();
+    const change = async () => {
+      await threads.setConfig(thread.key, "mode", "review");
+      if (when === "saving queue") reportPermission();
+      expect(thread.permissionState).toBe("ready");
+      expect(thread.configOptions[0].currentValue).toBe("review");
+      expect(thread.queuePaused).toBe("stopped");
+    };
+    if (when === "before click") await change();
+    const view = editor(Composer, thread);
+    expect(view.send.disabled).toBe(false);
+    view.send.onClick();
+    if (when !== "before click") {
+      try {
+        await vi.waitFor(() => expect(waiting).toBe(true));
+        if (when === "saving queue") {
+          const holding = editor(Composer, thread);
+          expect(holding.edits).toEqual([true]);
+          expect(holding.removals).toEqual([true]);
+        }
+        await change();
+      } finally {
+        release();
+      }
+    }
+    await vi.waitFor(() => expect(composerDrafts.read(key).text).toBe(""));
+    await draftPersistence.flush();
+    const prompts = () =>
+      invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt");
+    const content = [
+      { type: "text", text },
+      { type: "resource_link", ...file },
+    ];
+    if (when !== "before click") {
+      expect(prompts()).toHaveLength(0);
+      expect(thread.queued).toEqual([content]);
+      expect(thread.queuePaused).toBe("stopped");
+      const held = editor(Composer, thread);
+      expect(held.edits).toEqual([false]);
+      expect(held.removals).toEqual([false]);
+      await threads.continueQueue(thread.key);
+      await draftPersistence.flush();
+    }
+    expect(prompts()).toHaveLength(1);
+    expect(prompts()[0][1].content).toEqual(content);
+    expect(thread.queued).toEqual([]);
+  },
+);
+
+it("keeps long previews in a single ordered list separate from the input and stop action", async () => {
+  const { Composer } = await import("./Composer");
+  const { freshThreadState } = await import("../runtime/session_projection");
+  const thread = freshThreadState("long", "a", "/work", "one");
+  thread.identity = "established";
+  thread.connectionId = "active";
+  thread.running = true;
+  const body = "draft line\n".repeat(42);
+  thread.queued = ["first", "second"].map((end) => [
+    { type: "text", text: body + end },
+  ]);
+  const { html } = editor(Composer, thread);
+  const list = html.match(/<ol class="queue-items">([\s\S]*?)<\/ol>/)?.[1];
+  expect(list).toBeDefined();
+  expect(list!.match(/<li class="queued">/g)).toHaveLength(2);
+  expect(list!.match(/<details class="queue-message-preview">/g)).toHaveLength(
+    2,
+  );
+  expect(list!.match(/class="queue-message-full" tabIndex="0"/gi)).toHaveLength(
+    2,
+  );
+  expect(list).toContain(body + "first");
+  expect(list).toContain(body + "second");
+  expect(list!.indexOf(body + "first")).toBeLessThan(
+    list!.indexOf(body + "second"),
+  );
+  expect(html.slice(html.indexOf("</ol>"))).toContain("<textarea");
+  expect(html.slice(html.indexOf("</ol>"))).toContain('class="c-stop"');
+});
