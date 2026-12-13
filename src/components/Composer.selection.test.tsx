@@ -41,11 +41,25 @@ afterEach(() => {
 });
 
 function mount(key: string, scrollHeight = 160, clientWidth = 720) {
-  const probe = { value: "", style: {}, scrollHeight: 780, remove: vi.fn() };
+  const probe = {
+    value: "",
+    style: {},
+    textContent: "",
+    firstChild: {},
+    scrollHeight: 780,
+    getBoundingClientRect: () => ({ top: 0 }),
+    remove: vi.fn(),
+  };
+  const line = {
+    setStart: vi.fn(),
+    setEnd: vi.fn(),
+    getBoundingClientRect: () => ({ top: 750, bottom: 770, height: 20 }),
+  };
   const area = {
     after: vi.fn(),
     ownerDocument: {
       createElement: vi.fn(() => probe),
+      createRange: () => line,
       defaultView: {
         getComputedStyle: () => ({
           lineHeight: "24.75px",
@@ -94,7 +108,7 @@ function mount(key: string, scrollHeight = 160, clientWidth = 720) {
   renderToStaticMarkup(<Capture />);
   expect(area.value).toBe(composerDrafts.read(key).text);
   const cleanup = effects.splice(0).map((setup) => setup());
-  return { area, probe, leave: () => cleanup.forEach((fn) => fn?.()) };
+  return { area, probe, line, leave: () => cleanup.forEach((fn) => fn?.()) };
 }
 
 it.each(["forward", "backward"])(
@@ -303,7 +317,15 @@ it.each([
   },
 );
 
-it.each(["live", "return", "scrolled", "visible", "selected", "blurred"])(
+it.each([
+  "live",
+  "wrapped",
+  "return",
+  "scrolled",
+  "visible",
+  "selected",
+  "blurred",
+])(
   "keeps a visible editing line when a request shortens a queued composer (%s)",
   (mode) => {
     let resize = () => {};
@@ -319,7 +341,14 @@ it.each(["live", "return", "scrolled", "visible", "selected", "blurred"])(
     );
     const body = "Long draft ".repeat(500);
     write(a, body);
-    const { area, leave, probe } = mount(a, 1700);
+    const { area, leave, probe, line } = mount(a, 1700);
+    // A clipped prefix still fits the preceding line, but the whole
+    // word containing the insertion point has wrapped.
+    if (mode === "wrapped") probe.scrollHeight = 735;
+    let measured: string | undefined;
+    area.after.mockImplementation(() => {
+      measured = probe.textContent;
+    });
     area.ownerDocument.activeElement = mode === "blurred" ? null : area;
     const top = mode === "scrolled" ? 500 : mode === "visible" ? 720 : 640;
     Object.assign(area, {
@@ -341,8 +370,12 @@ it.each(["live", "return", "scrolled", "visible", "selected", "blurred"])(
     }
     area.clientHeight = 100;
     resize();
-    expect(area.scrollTop).toBe(mode === "live" ? 670 : top);
-    if (mode === "live") {
+    const clipped = mode === "live" || mode === "wrapped";
+    expect(area.scrollTop).toBe(clipped ? 670 : top);
+    if (clipped) {
+      expect(measured).toContain(body.slice(0, 2405));
+      expect(line.setStart).toHaveBeenCalledWith(probe.firstChild, 2400);
+      expect(probe.textContent).toBe("");
       expect(probe.remove).toHaveBeenCalledOnce();
       expect(probe.value).toBe("");
     }
