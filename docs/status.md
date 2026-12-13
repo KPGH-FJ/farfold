@@ -20,7 +20,7 @@
 
 ### 远端主线工程检查
 
-- 2026-12-13 [#193](https://github.com/KPGH-FJ/farfold/pull/193) 同步主线后，本机七项及[预览检查](https://github.com/KPGH-FJ/farfold/actions/runs/49051504642)通过。预览 `ba8931ec4` 与正式候选同树。另有[失效待发与归档保护](evidence/2026-12-12-draft-recovery/README.md#qd-09-移除未派发附件后的归档保护)仅在本地，未并入该提交。
+- 2026-12-13 [#193](https://github.com/KPGH-FJ/farfold/pull/193) 已合入 `04538edbf`。与正式候选 `4c483863c` 同树，[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/49068095386)五项及汇总通过，Windows 按范围跳过。本机七项及[预览检查](https://github.com/KPGH-FJ/farfold/actions/runs/49051504642)通过。预览 `ba8931ec4` 与正式候选同树。另有[失效待发与归档保护](evidence/2026-12-12-draft-recovery/README.md#qd-09-移除未派发附件后的归档保护)仅在本地，未并入该提交。
 - 2026-12-13 [#192](https://github.com/KPGH-FJ/farfold/pull/192) 合入 `ce81f47c1`。文件树与受测预览 `46e5f1b6e`、正式候选 `f3ea97167` 一致。[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/49050875221)五项及汇总通过，Windows 按范围跳过。[#193](https://github.com/KPGH-FJ/farfold/pull/193) 先前草稿的[文字确认与并发停止](evidence/2026-12-12-draft-switch/README.md#ds-19-首发整合与并发停止)使用模拟桌面接口。同步主线后的交付按最新候选另核。
 - 2026-12-13 [#191](https://github.com/KPGH-FJ/farfold/pull/191) 和所含 [#190](https://github.com/KPGH-FJ/farfold/pull/190) 合入 `55a384bc6`，源码树与受测预览 `482e0fbf3` 和正式候选 `5e1571814` 一致。[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/49030605078)通过。Windows 作业按适用范围跳过。
 
@@ -54,6 +54,8 @@
 2026-12-11 初始口径。每行记录其对象的实际覆盖，正式可用还要核对每条路径。旧 168 格、19 家历史首答与其中的未通过和限制保持原结论。新测试首次在本表取得通过时用当次证据日期；既有证据只作为基线引用。 [现行产品契约](../PRODUCT.md#3-当前接入完成标准) · [十组复验场景](specs/infra-journeys.md)
 
 ### 共用基础设施
+
+2026-12-13 本地 `51d825327` 和 `1130b0112` 已核[待发和审批同时出现](evidence/2026-12-12-draft-recovery/README.md#qd-19-待发和审批同时出现)及[命令和文件候选定位](evidence/2026-12-12-draft-recovery/README.md#qd-20-命令和文件候选定位)。离线查看后审批双按钮可用 7/15 → 15/15，候选行完整命中 14/60 → 60/60。已同步 #193 合入提交，保留批准时的原候选。新改动未合入，正式版及系统缩放另验。
 
 2026-12-13 本地 `9f3993159` 已核[展开待发时停止回复](evidence/2026-12-12-draft-recovery/README.md#qd-18-展开待发时停止回复)。最小窗口双展开时直接点停 0/2 → 2/2，另核短窗鼠标与键盘。此前 `a3ad46362` 已补当前连接操作优先。均为受控前端，正式安装和外部实际终止另验。
 
@@ -853,6 +855,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 ### P46
 
+2026-12-13 本地 `1130b0112` 已核。[待发和审批同时出现](evidence/2026-12-12-draft-recovery/README.md#qd-19-待发和审批同时出现)已核小窗正文可滚动阅读，[命令和文件候选定位](evidence/2026-12-12-draft-recovery/README.md#qd-20-命令和文件候选定位)已核新建页顶栏。仅受控前端。
+
 2026-12-13 `9f3993159` 已核[展开待发时停止回复](evidence/2026-12-12-draft-recovery/README.md#qd-18-展开待发时停止回复)。最小窗口双展开可直接点停，另在两个短窗可完整命中停止和用量。仅离线前端，正式应用与系统缩放另验。
 
 2026-11-15 原正式版拖宽 510→570 后切换对话，重新打开退回 510。已补共用栏宽保存，指针松开或键盘调整后保存，取消不写入，保存失败恢复上次确认并提示。新正式版在 1920×994、150% 拖到 570，切换对话和正常退出冷开后分别核为 570。受控保存失败和重试通过，正式未注入存储拒写，快速连续调整后立即退出单列未测。最小窗口焦点和主题见下方各原件。[本批正式与受控原件](evidence/2026-11-15-cycle7-final-validation/README.md)
@@ -1053,6 +1057,8 @@ Pi官方未桥接MCP；Codex受NEW-24暂停；OpenCode两次免费服务失败�
 <!-- task-current: P45 -->
 
 ### P45
+
+2026-12-13 本地 `1130b0112` 已核。[待发和审批同时出现](evidence/2026-12-12-draft-recovery/README.md#qd-19-待发和审批同时出现)的五档键盘复验均能在定位后拒绝，滚出后均未误答。[命令和文件候选定位](evidence/2026-12-12-draft-recovery/README.md#qd-20-命令和文件候选定位)另核首尾。实际读屏与正式缩放未验。
 
 2026-12-13 `9f3993159` 已核[展开待发时停止回复](evidence/2026-12-12-draft-recovery/README.md#qd-18-展开待发时停止回复)。五种视窗逐条读到末尾并准确停止。仅离线前端，正式应用与系统缩放另验。
 
