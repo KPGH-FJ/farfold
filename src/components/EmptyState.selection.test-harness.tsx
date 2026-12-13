@@ -37,6 +37,19 @@ vi.mock("react-dom", () => ({
 }));
 vi.mock("../runtime/dialogs", () => ({ chooseDirectory: h.chooseDirectory }));
 vi.mock("../runtime/connection_hold", () => ({ useConnectionHold: h.hold }));
+function scheduleEffect(effect: () => void | (() => void), deps: unknown[]) {
+  const slot = (h.slots[h.cursor++] ??= {});
+  if (
+    !slot.deps ||
+    deps.some((value, i) => !Object.is(value, slot.deps?.[i]))
+  ) {
+    h.effects.push(() => {
+      slot.cleanup?.();
+      slot.cleanup = effect() || undefined;
+    });
+    slot.deps = deps;
+  }
+}
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useState: (initial: unknown) => {
@@ -52,19 +65,8 @@ vi.mock("react", async (original) => ({
   },
   useRef: (initial: unknown) =>
     (h.slots[h.cursor++] ??= { value: { current: initial } }).value,
-  useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
-    const slot = (h.slots[h.cursor++] ??= {});
-    if (
-      !slot.deps ||
-      deps.some((value, i) => !Object.is(value, slot.deps?.[i]))
-    ) {
-      h.effects.push(() => {
-        slot.cleanup?.();
-        slot.cleanup = effect() || undefined;
-      });
-      slot.deps = deps;
-    }
-  },
+  useLayoutEffect: scheduleEffect,
+  useEffect: scheduleEffect,
   useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
 }));
 vi.mock("../runtime/work_policy", () => ({
