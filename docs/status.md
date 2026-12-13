@@ -6,6 +6,8 @@
 
 ### 正式应用与最近功能基线
 
+- 2026-12-13 正式 Mac arm64 0.1.7 已更新至 [#195](https://github.com/KPGH-FJ/farfold/pull/195) 的 `3bfdf55e1`，主程序 SHA-256 `7ec77e2d064342d24483bba3205d60a2e0718fedacc0182ab412aa5cc4ae468b`。[正式切回原选择](evidence/2026-12-12-draft-recovery/README.md#qd-24-正式切回原选择)已核文件、模板、命令和取消状态。两条原对话零新增发送。
+
 - 2026-12-13 正式 Mac arm64 0.1.7 已更新至 [#194](https://github.com/KPGH-FJ/farfold/pull/194) 的 `7fcf834d9`，主程序 SHA-256 `0904847b64255ffb965a0a83ffede8095dfa32a707c542a753de9c5e9b29c3bd`。[正式更新与未知筛选](evidence/2026-12-12-draft-switch/README.md#ds-27-正式更新与未知筛选)已核存储、原未知提示及两个原对话。[正式菜单与切回](evidence/2026-12-12-draft-recovery/README.md#qd-21-正式菜单与切回)已核末项与收起，切回时文件查找会关闭。受控复现和修复见[切回后按回车](evidence/2026-12-12-draft-recovery/README.md#qd-22-切回后按回车)。
 
 - 2026-12-13 正式 Mac arm64 0.1.7 已更新至 [#193](https://github.com/KPGH-FJ/farfold/pull/193) 的 `4c483863c`，主程序 SHA-256 `40f7c6ce98c310f76fe84663090de1f79f6cf8967f22fd58027bb9a2c5d74830`。[同稿确认保存及移除](evidence/2026-12-12-draft-switch/README.md#ds-20-正式文档确认与移除)后不再残留旧错误。[取消选目录后主动首发](evidence/2026-12-12-draft-switch/README.md#ds-21-正式取消目录与首发)沿原选择实发一次，原对话没有重发。
@@ -59,7 +61,9 @@
 
 ### 共用基础设施
 
-2026-12-13 本地 `dc5b3ec92` 已核[切回后按回车](evidence/2026-12-12-draft-recovery/README.md#qd-22-切回后按回车)。回车误发未完成文件引用由一次降至零，命令从错误首项恢复至原末项。重新扫描、选择失效、附件更新和解除上一条待发送标记有组件回归。[首发目标写入与取消选择](evidence/2026-12-12-draft-recovery/README.md#qd-23-首发目标写入与取消选择)的两项回归已通过。尚未合入或更新正式应用。
+2026-12-13 本地 `9f9a55428` 已核[发送后改选模型或思考深度](evidence/2026-12-12-draft-recovery/README.md#qd-25-发送后改选模型或思考深度)。模拟桌面接口中，旧点击按新设置派发由 8 次降至 0 次。六组保留原稿，两组保留一条暂停待发。四组正常对照和三组跨对话编辑均通过。实际改选及发送未测。
+
+2026-12-13 本地 `dc5b3ec92` 已核[切回后按回车](evidence/2026-12-12-draft-recovery/README.md#qd-22-切回后按回车)。回车误发未完成文件引用由一次降至零，命令从错误首项恢复至原末项。重新扫描、选择失效、附件更新和解除上一条待发送标记有组件回归。[首发目标写入与取消选择](evidence/2026-12-12-draft-recovery/README.md#qd-23-首发目标写入与取消选择)的两项回归已通过。正式版已核[正式切回原选择](evidence/2026-12-12-draft-recovery/README.md#qd-24-正式切回原选择)，回车仅做受控复验。
 
 2026-12-13 本地 `51d825327` 和 `1130b0112` 已核[待发和审批同时出现](evidence/2026-12-12-draft-recovery/README.md#qd-19-待发和审批同时出现)及[命令和文件候选定位](evidence/2026-12-12-draft-recovery/README.md#qd-20-命令和文件候选定位)。离线查看后审批双按钮可用 7/15 → 15/15，候选行完整命中 14/60 → 60/60。已随 [#194](https://github.com/KPGH-FJ/farfold/pull/194) 合入。[正式菜单与切回](evidence/2026-12-12-draft-recovery/README.md#qd-21-正式菜单与切回)另有实机分项，系统缩放未验。
 
@@ -661,6 +665,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 ### P09
 
+2026-12-13 `3bfdf55e1` 的[正式切回原选择](evidence/2026-12-12-draft-recovery/README.md#qd-24-正式切回原选择)已核。第二条命令与末项模板切回后保持，未执行命令。
+
 2026-12-13 [正式菜单与切回](evidence/2026-12-12-draft-recovery/README.md#qd-21-正式菜单与切回)已核正式键盘选项可见与取消留稿。[切回后按回车](evidence/2026-12-12-draft-recovery/README.md#qd-22-切回后按回车)及[首发目标写入与取消选择](evidence/2026-12-12-draft-recovery/README.md#qd-23-首发目标写入与取消选择)已核同一选择重新定位、取消和失效保护，限受控场景。命令执行另验。
 
 2026-11-13：原模板实测及11月3日Goose /status仅填入、原文附件保持的分项保留，命令实际发送仍未验。本批修复新建/编辑/放弃/删除取消/失败回执焦点；5cc正式纯键盘新建及编辑到名称、放弃回对应入口、删除确认默认取消、取消回删除、Escape回输入菜单通过，未保存或删除既有模板。保存失败和旧回执另有受控双浏览器红绿，不替代正式失败。 [本批实现、正式结果及限制](evidence/2026-11-13-cycle67-closure/README.md)；[迁移前进度与原证据](evidence/2026-11-13-cycle67-closure/previous-progress.json)。
@@ -1065,6 +1071,8 @@ Pi官方未桥接MCP；Codex受NEW-24暂停；OpenCode两次免费服务失败�
 <!-- task-current: P45 -->
 
 ### P45
+
+2026-12-13 `3bfdf55e1` 的[正式切回原选择](evidence/2026-12-12-draft-recovery/README.md#qd-24-正式切回原选择)已核。键盘选中文件、模板和命令，往返后保持。Esc 收起后再次切回未重开。
 
 2026-12-13 [正式菜单与切回](evidence/2026-12-12-draft-recovery/README.md#qd-21-正式菜单与切回)已核正式键盘选项和取消。[切回后按回车](evidence/2026-12-12-draft-recovery/README.md#qd-22-切回后按回车)已核受控回车及反向选区保持。
 
