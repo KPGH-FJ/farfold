@@ -26,6 +26,8 @@
 
 独立增量 `9496f5a52` 续核 NEW-20、NEW-28 与 P08 的[已确认文档和音频的来源提示](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-28-已确认文档和音频的来源提示)。受控对照和定向测试通过，不混入 #197。待基线对齐后检查稳定批，正式核两种来源失败、切回和重新确认。复用已有工作树与依赖，执行者保管候选和本机原件，公开仅汇总。交付后核主线和资源归属。
 
+同一后续分支 `f3b0a2742` 已核[停止后切回正在关闭的连接](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-29-停止后切回正在关闭的连接)，关联 ARCH-28、ARCH-45。两项产品改动分开提交。后续同批核稳定工程和正式操作。仅用明确自有、符合关闭条件的样本，保留上次结果未知的对话及暂停队列，无样本单列。
+
 ## 步骤与依赖
 
 1. 用 `corepack pnpm docs:task ARCH-25 P03 P04` 核原条件。先运行 `corepack pnpm test src/components/EmptyState.send-intent.test.tsx src/components/Composer.send-ownership.test.tsx`，按 DS-10 复查改稿、配置变化和主动重试。运行 `corepack pnpm test src/components/Composer.queue-refusal.test.tsx src/components/Composer.stop.test.tsx`。按同一时点核写入成功与失败、暂停原因、顺序、未知状态及恢复，独立新稿和原稿分别核对。

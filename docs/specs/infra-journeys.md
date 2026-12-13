@@ -71,6 +71,7 @@
 原要求编号：`ARCH-28`、`ARCH-29`、`ARCH-45`。停止只作用目标工作并正确表达结果。
 
 - 用两个自有在途工作，停止 A，从所属官方或进程回执核实际停止范围、B 输出及 B 最终结果仍归原工作。测点区分指令发出、终态通知和外部实际终止。保留尚在执行、无法确认和迟到的负例，核未知状态、暂停待发及零误重发。
+- 停止 A 后仍有未确认的步骤。用户检查并明确选择关闭原连接，分别在回执前后切往 B 再切回。等待中应显示进度，不能重复操作。关闭未证实应在 A 保留原因，不能显示为已关闭。成功时核对原请求结果、暂停待发和两份草稿。检查中或确认前切走，迟到的许可不得跨页面使用。另核保存失败、回执不符、主动复查、换连接和原终态迟到。见[关闭反馈](../../src/components/StoppedWorkClose.test.tsx)与[回执归属](../../src/runtime/stopped_work_close.test.ts)。
 - 文件/终端、前台与后台实际止停的证据分开留存。受控回归用[取消](../../src/runtime/sessions.cancellation.test.ts)和[停止交互](../../src/runtime/interaction_actions.stop.test.ts)；未知恢复走[原请求](request-control.md#ac-request-04)。
 
 ## AC-INFRA-08
