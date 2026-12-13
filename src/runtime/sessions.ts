@@ -130,8 +130,6 @@ import {
 } from "./conversation_access";
 export type { OpenResult } from "./session_open_types";
 
-/** View-model types live in `session_types.ts` (file-size cap); re-export
- *  so `../runtime/sessions` imports keep working. */
 import type {
   PromptBlock,
   ThreadItem,
@@ -879,6 +877,7 @@ class ThreadsStore {
   }
 
   private pendingQueueHandoffs = new WeakSet<PromptBlock[]>();
+  queueSaving = (item: PromptBlock[]) => this.pendingQueueHandoffs.has(item);
 
   /** Submission acknowledgement, not optimistic rendering, consumes a queued message. */
   async send(
@@ -982,6 +981,7 @@ class ThreadsStore {
         return restoreDraft(error);
       } finally {
         this.pendingQueueHandoffs.delete(blocks);
+        this.notifications.schedule(key);
       }
       if (interactionInterrupted?.()) {
         if (!s.queuePaused) {
@@ -1010,7 +1010,7 @@ class ThreadsStore {
     ownsContinuation?: () => boolean,
   ): Promise<SendAdmission> {
     const next = this.thread(key)?.queued[0];
-    if (next && this.pendingQueueHandoffs.has(next))
+    if (next && this.queueSaving(next))
       return Promise.resolve({ status: "queued" });
     return drainPrompt(key, {
       thread: (key) => this.thread(key),
@@ -1035,7 +1035,7 @@ class ThreadsStore {
       !this.deletions.has(s.key) &&
       this.draftRoutes.canUse(s) &&
       !draftPersistence.snapshot().interactionLocked &&
-      !(next && this.pendingQueueHandoffs.has(next)) &&
+      !(next && this.queueSaving(next)) &&
       !composerDrafts.read(`queue-edit:${s.key}`).queueEdit
     );
   }

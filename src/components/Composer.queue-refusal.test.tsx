@@ -2,6 +2,8 @@ import { Children, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { PromptBlock, ThreadState } from "../runtime/sessions";
+import { COMPOSER_CONTROLS as C } from "../runtime/composer_strings";
+import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { STRINGS } from "../runtime/strings";
 import type { Composer as ComposerComponent } from "./Composer";
 
@@ -19,10 +21,26 @@ function editor(Composer: typeof ComposerComponent, thread: ThreadState) {
   };
   let send!: { disabled: boolean; onClick: () => void };
   let resume: typeof send | undefined;
+  const edits: boolean[] = [];
+  const removals: boolean[] = [];
   function visit(node: ReactNode) {
     Children.forEach(node, (child) => {
-      if (!isValidElement<{ children?: ReactNode; className?: string }>(child))
+      if (
+        !isValidElement<{
+          children?: ReactNode;
+          className?: string;
+          disabled?: boolean;
+          "aria-label"?: string;
+        }>(child)
+      )
         return;
+      if (child.type === "button" && child.props.children === C.editQueued)
+        edits.push(Boolean(child.props.disabled));
+      if (
+        child.type === "button" &&
+        child.props["aria-label"] === W.removeQueued
+      )
+        removals.push(Boolean(child.props.disabled));
       if (child.type === "textarea") input = child.props as typeof input;
       if (
         child.type === "button" &&
@@ -45,6 +63,8 @@ function editor(Composer: typeof ComposerComponent, thread: ThreadState) {
   const html = renderToStaticMarkup(<Capture />);
   return {
     html,
+    edits,
+    removals,
     input,
     send,
     resume,
@@ -143,6 +163,9 @@ it.each(
     });
     const during = editor(Composer, thread);
     expect(during.input.disabled).toBe(false);
+    const frozen = [...existing.map(() => false), true];
+    expect(during.edits).toEqual(frozen);
+    expect(during.removals).toEqual(frozen);
     if (edit === "remove attachment")
       composerDrafts.update(key, (current) => ({
         ...current,
@@ -157,7 +180,10 @@ it.each(
       expect(composerDrafts.read(key).sendPending).not.toBe(true);
       expect(draftPersistence.snapshot().saving).toBe(false);
     });
-    expect(editor(Composer, thread).input.value).toBe(active);
+    const released = editor(Composer, thread);
+    expect(released.input.value).toBe(active);
+    expect(released.edits).toEqual(expected.map(() => false));
+    expect(released.removals).toEqual(expected.map(() => false));
     expect(composerDrafts.preserved()).toEqual([]);
     expect(thread.queued).toEqual(expected);
     if (paused) {
@@ -602,6 +628,11 @@ it.each(["before click", "checking attachment", "saving queue"] as const)(
     if (when !== "before click") {
       try {
         await vi.waitFor(() => expect(waiting).toBe(true));
+        if (when === "saving queue") {
+          const holding = editor(Composer, thread);
+          expect(holding.edits).toEqual([true]);
+          expect(holding.removals).toEqual([true]);
+        }
         await change();
       } finally {
         release();
@@ -619,6 +650,9 @@ it.each(["before click", "checking attachment", "saving queue"] as const)(
       expect(prompts()).toHaveLength(0);
       expect(thread.queued).toEqual([content]);
       expect(thread.queuePaused).toBe("stopped");
+      const held = editor(Composer, thread);
+      expect(held.edits).toEqual([false]);
+      expect(held.removals).toEqual([false]);
       await threads.continueQueue(thread.key);
       await draftPersistence.flush();
     }

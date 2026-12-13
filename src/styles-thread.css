@@ -629,7 +629,11 @@
   flex-shrink: 0;
   cursor: pointer;
 }
-.queued .q-x:hover {
+.queued .q-x:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.queued .q-x:enabled:hover {
   color: var(--ink);
 }
 .composer-box.focus {

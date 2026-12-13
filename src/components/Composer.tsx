@@ -980,12 +980,19 @@ export function Composer({
         </p>
       )}
       {queued.map((blocksOfOne, i) => {
+        const saving = threads.queueSaving(blocksOfOne);
+        const locked =
+          saving ||
+          Boolean(editingDraft.queueEdit) ||
+          blocksOfOne === thread?.uncertainPrompt ||
+          (thread?.submitting && i === 0);
         return (
           <div key={queuedMessageKey(blocksOfOne)} className="queued">
             <span className="q-tag" aria-label={`待发第 ${i + 1} 条`}>
               {i + 1}
             </span>
             <QueuedMessagePreview blocks={blocksOfOne} />
+            {saving && <span role="status">{C.savingQueued}</span>}
             {thread && (
               <>
                 {blocksOfOne === thread.uncertainPrompt && (
@@ -1007,11 +1014,7 @@ export function Composer({
                 <button
                   type="button"
                   className="btn btn-text"
-                  disabled={
-                    Boolean(editingDraft.queueEdit) ||
-                    blocksOfOne === thread.uncertainPrompt ||
-                    (thread.submitting && i === 0)
-                  }
+                  disabled={locked}
                   onClick={() => {
                     try {
                       const original = threads.beginQueueEdit(
@@ -1034,11 +1037,7 @@ export function Composer({
                 <button
                   type="button"
                   aria-label={W.removeQueued}
-                  disabled={
-                    Boolean(editingDraft.queueEdit) ||
-                    blocksOfOne === thread.uncertainPrompt ||
-                    (thread.submitting && i === 0)
-                  }
+                  disabled={locked}
                   className="q-x"
                   onClick={() => threads.dequeue(thread.key, i, blocksOfOne)}
                 >

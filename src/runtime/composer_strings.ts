@@ -51,6 +51,7 @@ export const COMPOSER_CONTROLS = {
     "权限选择会在下一条普通消息开始时传递。当前完整权限尚无法确认，部分命令暂不能发送。待发消息仍需另行继续。",
   permissionScopeUnverified:
     "当前完整权限尚无法确认，此命令暂不能发送。原输入已保留。",
+  savingQueued: "正在保存…",
   editQueued: "编辑待发消息",
   resumeQueuedEdit: "继续编辑待发消息",
   queueEditHint: "保存后仍保持暂停，不会自动发送。",
