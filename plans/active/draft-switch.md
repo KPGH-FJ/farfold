@@ -30,7 +30,7 @@
 
 `458314f03`、`d6b6f1d3c` 和 `c346a1cb5` 对照[重新准备与首发前的服务核对](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-30-重新准备与首发前的服务核对)，核目标记录前后、旧查询与目录归档。前三项至 `70e3eff67` 已核受影响检查和独立复核。
 
-`3e7ea5678` 续核[长草稿的编辑视野](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-31-长草稿的编辑视野)。原可见行及手动翻阅位置已核受控前端。原对话冷启动沿 [P01](P01.md#当前执行位置)。补核 `4efb98307` 的[看到末尾时仍在编辑上方](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-33-看到末尾时仍在编辑上方)。前台直接缩窄的偏移另核。
+`3e7ea5678` 续核[长草稿的编辑视野](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-31-长草稿的编辑视野)。原可见行及手动翻阅位置已核受控前端。原对话冷启动沿 [P01](P01.md#当前执行位置)。补核 `4efb98307` 的[看到末尾时仍在编辑上方](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-33-看到末尾时仍在编辑上方)。`ce21e6b9a` 已核[缩小窗口后继续在末尾输入](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-36-缩小窗口后继续在末尾输入)。前台和切回两种路径在正式实窗复验，含有一条待发的最小窗口。
 
 `5e16d575c` 已核[重新确认后保存未完成又发送](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-32-重新确认后保存未完成又发送)。`e9d38e0dc` 补验[未选目录时重新确认来源](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-34-未选目录时重新确认来源)和[并发输出期间继续编辑长稿](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-35-并发输出期间继续编辑长稿)，关联 ARCH-45、H08。后续增量待基线对齐、稳定批工程检查、独审与相同操作的适用实机验证，保留 #197 单独交付。
 
