@@ -303,6 +303,54 @@ it.each([
   },
 );
 
+it.each(["live", "return", "scrolled", "visible", "selected", "blurred"])(
+  "keeps a visible editing line when a request shortens a queued composer (%s)",
+  (mode) => {
+    let resize = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(change: () => void) {
+          resize = change;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const body = "Long draft ".repeat(500);
+    write(a, body);
+    const { area, leave, probe } = mount(a, 1700);
+    area.ownerDocument.activeElement = mode === "blurred" ? null : area;
+    const top = mode === "scrolled" ? 500 : mode === "visible" ? 720 : 640;
+    Object.assign(area, {
+      selectionStart: 2400,
+      selectionEnd: mode === "selected" ? 2410 : 2400,
+      scrollTop: top,
+    });
+    resize();
+    if (mode === "return") {
+      leave();
+      const back = mount(a, 1700);
+      back.area.ownerDocument.activeElement = back.area;
+      back.area.clientHeight = 100;
+      back.area.selectionStart = back.area.selectionEnd = 2400;
+      resize();
+      expect(back.area.scrollTop).toBe(670);
+      back.leave();
+      return;
+    }
+    area.clientHeight = 100;
+    resize();
+    expect(area.scrollTop).toBe(mode === "live" ? 670 : top);
+    if (mode === "live") {
+      expect(probe.remove).toHaveBeenCalledOnce();
+      expect(probe.value).toBe("");
+    }
+    expect(area.focus).not.toHaveBeenCalled();
+    leave();
+  },
+);
+
 it("does not apply a previous selection to replacement text or a new identical draft", () => {
   write(a);
   const first = mount(a);

@@ -22,6 +22,31 @@ function lastLineVisible(area: HTMLTextAreaElement, gap: number) {
   return gap <= parseFloat(style.paddingBottom) + leading / 2;
 }
 
+function withPrefixHeight(
+  area: HTMLTextAreaElement,
+  end: number,
+  read: (measure: (width: number) => number) => number | undefined,
+) {
+  const probe = area.ownerDocument.createElement("textarea");
+  probe.className = area.className;
+  probe.disabled = true;
+  probe.spellcheck = false;
+  probe.style.cssText =
+    "position:absolute;visibility:hidden;overflow:hidden;height:0;min-height:0;pointer-events:none";
+  probe.value = area.value.slice(0, end);
+  const measure = (width: number) => {
+    probe.style.width = width + "px";
+    return probe.scrollHeight;
+  };
+  try {
+    area.after(probe);
+    return read(measure);
+  } finally {
+    probe.value = "";
+    probe.remove();
+  }
+}
+
 function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
   const { scrollTop, scrollHeight, clientHeight, clientWidth } = saved;
   if (!scrollHeight || !clientHeight) return scrollTop;
@@ -45,26 +70,12 @@ function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
     area.clientWidth &&
     clientWidth !== area.clientWidth
   ) {
-    const probe = area.ownerDocument.createElement("textarea");
-    probe.className = area.className;
-    probe.disabled = true;
-    probe.spellcheck = false;
-    probe.style.cssText =
-      "position:absolute;visibility:hidden;overflow:hidden;height:0;min-height:0;pointer-events:none";
-    probe.value = area.value.slice(0, end);
-    const measure = (width: number) => {
-      probe.style.width = width + "px";
-      return probe.scrollHeight;
-    };
-    try {
-      area.after(probe);
+    const anchored = withPrefixHeight(area, end, (measure) => {
       const before = measure(clientWidth);
       if (before > scrollTop && before <= scrollTop + clientHeight + 1)
         return scrollTop + measure(area.clientWidth) - before;
-    } finally {
-      probe.value = "";
-      probe.remove();
-    }
+    });
+    if (anchored !== undefined) return anchored;
   }
   // A user may have deliberately scrolled away from the selection.
   return atBottom
@@ -72,9 +83,26 @@ function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
     : (scrollTop / scrollHeight) * area.scrollHeight;
 }
 
-// Reflow and a shorter input below queued messages can both hide the last line.
-// Only follow a collapsed caret at the end if the reader was already there.
-function followEndOnResize(area: HTMLTextAreaElement, saved?: Selection) {
+// An incoming request leaves less room above the queue. Reveal only a
+// previously visible line that would be cut off by the new lower edge.
+function revealClippedCaret(area: HTMLTextAreaElement, oldHeight: number) {
+  if (!area.selectionStart || area.scrollHeight <= area.clientHeight) return;
+  const style = area.ownerDocument.defaultView?.getComputedStyle(area);
+  if (!style) return;
+  const bottom = withPrefixHeight(
+    area,
+    area.selectionStart,
+    (measure) => measure(area.clientWidth) - parseFloat(style.paddingBottom),
+  );
+  if (bottom === undefined) return;
+  const previous = bottom - area.scrollTop;
+  const leading =
+    (parseFloat(style.lineHeight) - parseFloat(style.fontSize)) / 2;
+  if (previous <= oldHeight + leading && previous > area.clientHeight + leading)
+    area.scrollTop = bottom - area.clientHeight;
+}
+
+function followCaretOnResize(area: HTMLTextAreaElement, saved?: Selection) {
   if (typeof ResizeObserver === "undefined") return;
   let width = saved?.clientWidth ?? 0;
   let height = saved?.clientHeight ?? 0;
@@ -94,10 +122,15 @@ function followEndOnResize(area: HTMLTextAreaElement, saved?: Selection) {
       nextHeight &&
       (nextWidth < width || nextHeight < height) &&
       area.ownerDocument.activeElement === area &&
-      area.selectionStart === area.textLength &&
-      lastLineVisible(area, gap)
-    )
-      area.scrollTop = area.scrollHeight - area.clientHeight - gap;
+      area.selectionStart === area.selectionEnd
+    ) {
+      if (area.selectionStart === area.textLength) {
+        if (lastLineVisible(area, gap))
+          area.scrollTop = area.scrollHeight - area.clientHeight - gap;
+      } else if (nextWidth === width && nextHeight < height) {
+        revealClippedCaret(area, height);
+      }
+    }
     width = nextWidth;
     height = nextHeight;
     remember();
@@ -136,7 +169,7 @@ export function useDraftSelection(
         area.scrollTop = area.scrollHeight;
       }
     }
-    const stopFollowing = followEndOnResize(
+    const stopFollowing = followCaretOnResize(
       area,
       saved?.owner === owner && area.value === draft.text ? saved : undefined,
     );
