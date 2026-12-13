@@ -454,3 +454,25 @@ it("holds the tab stop while checking the last field without enabling submission
   expect(answer(rule, undefined).actions.tabIndex).not.toBe(0);
   expect(answer({ type: "string" }, "ok").actions.tabIndex).not.toBe(0);
 });
+
+it("keeps a predictable tab stop when an entered answer already shows an error", () => {
+  const rule = { type: "string", format: "email" };
+  const bad = answer(rule, "sample@@example.invalid");
+  expect(bad.buttons.map((b) => b.disabled)).toEqual([true, false, false]);
+  expect(bad.actions.tabIndex).toBe(0);
+  for (const v of [undefined, "sample@example.invalid"]) {
+    expect(answer(rule, v).actions.tabIndex).not.toBe(0);
+  }
+  for (const guard of [
+    { status: "uncertain" as const },
+    { status: "submitting" as const },
+  ]) {
+    const blocked = card("form", {
+      ...guard,
+      schema: { properties: { note: rule } },
+      values: { note: "invalid" },
+    });
+    expect(blocked.actions.tabIndex).not.toBe(0);
+    expect(blocked.buttons.map((b) => b.disabled)).toEqual([true, true, true]);
+  }
+});

@@ -253,9 +253,15 @@ export function ElicitationCard({
     !checked?.errors.size;
   const actions = useRef<HTMLDivElement>(null);
   const submit = useRef<HTMLButtonElement>(null);
-  const waitingForSubmit = pending && !!content;
+  const needsCorrection =
+    !!checked?.errors.size ||
+    fields?.some(
+      (field) => field.kind !== "unsupported" && answer?.errors.has(field.name),
+    );
+  const holdSubmit =
+    !locked && !acceptanceDisabled && (pending || !!needsCorrection);
   // A disabled submit button is skipped by Tab. Keep its place during
-  // validation so Enter cannot decline the question by accident.
+  // validation and after an error so timing cannot turn Enter into Decline.
   useLayoutEffect(() => {
     const group = actions.current;
     if (canAccept && group && group.ownerDocument.activeElement === group)
@@ -322,8 +328,14 @@ export function ElicitationCard({
         className="ap-actions"
         role="group"
         ref={actions}
-        tabIndex={waitingForSubmit ? 0 : -1}
-        aria-label={waitingForSubmit ? INQUIRY.checking : undefined}
+        tabIndex={holdSubmit ? 0 : -1}
+        aria-label={
+          holdSubmit
+            ? needsCorrection
+              ? INQUIRY.correction
+              : INQUIRY.checking
+            : undefined
+        }
         onKeyDown={(e) => {
           if (
             e.target === e.currentTarget &&
