@@ -34,7 +34,7 @@
 
 `5e16d575c` 已核[重新确认后保存未完成又发送](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-32-重新确认后保存未完成又发送)。`e9d38e0dc` 补验[未选目录时重新确认来源](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-34-未选目录时重新确认来源)和[并发输出期间继续编辑长稿](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-35-并发输出期间继续编辑长稿)，关联 ARCH-45、H08。`549c10507` 已核 ARCH-42 的[避免屏外按键回复提问](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-39-避免屏外按键回复提问)，实机沿授权及自有样本分别验证。
 
-`a632859ae` 已核 ARCH-42 的[切回后核对提问答案](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-40-切回后核对提问答案)，保留正式应用与原请求实测，续核字符串格式及匹配限制。后续增量待基线对齐、稳定批工程检查、独审与相同操作的适用实机验证，保留 #197 单独交付。
+`a632859ae` 已核 ARCH-42 的[切回后核对提问答案](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-40-切回后核对提问答案)。`ce1cdaa8b` 续核[提问格式与键盘回复](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-41-提问格式与键盘回复)，保留正式打开、切换后按键、拒绝和实际提问回执。后续增量待基线对齐、稳定批工程检查、独审与相同操作的适用实机验证，保留 #197 单独交付。
 
 ## 步骤与依赖
 
