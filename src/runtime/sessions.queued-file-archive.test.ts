@@ -54,6 +54,16 @@ it.each([
   "tasks and edit during save",
   "failure during save",
   "compaction during save",
+  "tasks after save",
+  "compaction after save",
+  "running tasks after save",
+  "running compaction after save",
+  "unrelated tasks after save",
+  "unrelated compaction after save",
+  "foreign tasks after save",
+  "foreign compaction after save",
+  "finished tasks after save",
+  "finished compaction after save",
   "unknown history",
   "unknown",
 ])(
@@ -151,6 +161,67 @@ it.each([
     ).toHaveLength(route === "unknown" ? 1 : 0);
     expect(s.queued).toEqual([head]);
     expect(archiveEligible(row, undefined, 7, now + 8 * day)).toBe(false);
+    const late = route.endsWith("after save");
+    const unrelated = route.startsWith("unrelated");
+    const foreign = route.startsWith("foreign") || unrelated;
+    const finished = route.startsWith("finished");
+    if (late) {
+      expect(archiveActivity.get(row.id)?.ended).toBe(true);
+      const channel = threads as unknown as {
+        applyChannelEvent(key: string, event: unknown): void;
+      };
+      const target = {
+        sessionId: unrelated ? "another" : s.nativeSessionId,
+        connectionId: route.startsWith("foreign")
+          ? "not-first"
+          : s.connectionId,
+      };
+      const running = route.startsWith("running");
+      const report = (active: boolean) =>
+        channel.applyChannelEvent(
+          s.key,
+          route.includes("tasks")
+            ? {
+                ...target,
+                kind: "asyncTasks",
+                supported: true,
+                overflow: !running && active,
+                tasks:
+                  running && active
+                    ? [
+                        {
+                          asyncTaskId: "owned",
+                          name: "Ongoing task",
+                          taskType: "command",
+                          toolCallId: null,
+                          canStop: false,
+                          state: "running",
+                          stopRequest: "idle",
+                        },
+                      ]
+                    : [],
+              }
+            : {
+                ...target,
+                kind: "compactionActivity",
+                uncertain: !running && active,
+                compactionIds: running && active ? ["active"] : [],
+              },
+        );
+      report(true);
+      expect((await import("./session_types")).hasActiveWork(s)).toBe(!foreign);
+      if (finished) report(false);
+      await archiveActivity.flush();
+      // Until the user removes the link, keep the retry copy intact and
+      // distinguish unknown background work from a possibly offered prompt.
+      expect(drafts.draftQueues.read(row.id)).toMatchObject({
+        blocks: [head],
+        uncertainIndex: null,
+      });
+      expect(drafts.draftQueues.hasUnconfirmedOutcome(row.id)).toBe(
+        !foreign && !finished,
+      );
+    }
     if (route === "unknown") {
       expect(s.uncertainPrompt).toBe(head);
       threads.abandonUncertainPrompt(row.id, head, false);
@@ -160,11 +231,24 @@ it.each([
     }
     await archiveActivity.flush();
     expect(s.queued).toEqual([]);
-    const eligible = route === "before" || route === "during";
+    const eligible =
+      route === "before" || route === "during" || foreign || finished;
+    if (late) {
+      expect(archiveEligible(row, s, 7, now + 8 * day)).toBe(eligible);
+      expect(archiveActivity.get("other")?.ended).toBe(true);
+    }
     expect(archiveEligible(row, undefined, 7, now + 6 * day)).toBe(false);
     vi.resetModules();
     const cold = await load();
     expect(cold.drafts.draftQueues.read(row.id)?.blocks ?? []).toEqual([]);
+    if (late) {
+      expect(cold.drafts.draftQueues.hasUnconfirmedOutcome(row.id)).toBe(
+        !eligible,
+      );
+      expect(cold.drafts.draftQueues.hasUnconfirmedOutcome("other")).toBe(
+        false,
+      );
+    }
     expect(cold.archiveActivity.get(row.id)?.ended).toBe(eligible);
     expect(cold.archiveEligible(row, undefined, 7, now + 8 * day)).toBe(
       eligible,

@@ -51,7 +51,7 @@ import type {
   WorkspaceAccessResult,
 } from "./workspace_access_types";
 import { configChangeBusy } from "./protected_config";
-import type { AsyncTask } from "./async_tasks";
+import { hasOwnedAsyncTasks, type AsyncTask } from "./async_tasks";
 import { stopAsyncTask } from "./async_task_actions";
 import { hasActiveCompaction } from "./compaction_activity";
 import { hasActiveFork } from "./session_fork_activity";
@@ -276,6 +276,8 @@ class ThreadsStore {
   // owned work interrupted before its exact terminal receipt was observed.
   private hasUnfinishedOwnedWork(state: ThreadState): boolean {
     if (!state.connectionId || !canReceiveConnectionTail(state)) return false;
+    // Background work may start after the foreground turn has ended.
+    if (hasOwnedAsyncTasks(state) || hasActiveCompaction(state)) return true;
     if (
       !state.historyUnavailable &&
       state.running &&
