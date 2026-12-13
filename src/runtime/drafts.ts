@@ -85,14 +85,20 @@ export function draftTextEdit(draft: ComposerDraft) {
   return edit;
 }
 
-function attachmentsChanged(
-  before: DraftAttachment[],
-  after: DraftAttachment[],
-) {
+// Pending-state changes and attachment updates can arrive after the next
+// edit. Equal text in an independent replacement does not imply continuity.
+function continuesTextEdit(current: ComposerDraft, next: ComposerDraft) {
+  if (!current.text || next.text !== current.text) return false;
+  const before = current.attachments;
+  const after = next.attachments;
+  if (before === after)
+    return (
+      current.sendPending !== next.sendPending ||
+      current.pendingConversation !== next.pendingConversation
+    );
   return (
-    before !== after &&
-    (before.length !== after.length ||
-      after.some((item, i) => item !== before[i] && item.id === before[i]?.id))
+    before.length !== after.length ||
+    after.some((item, i) => item !== before[i] && item.id === before[i]?.id)
   );
 }
 
@@ -511,17 +517,7 @@ export const composerDrafts = {
     )
       next = { ...next, attachments };
     const edit = textEdits.get(current);
-    if (
-      edit &&
-      current.text &&
-      next.text === current.text &&
-      !textEdits.has(next) &&
-      (attachmentsChanged(current.attachments, next.attachments) ||
-        // An earlier send can settle while the user edits the next message.
-        (current.sendPending &&
-          !next.sendPending &&
-          next.attachments === current.attachments))
-    )
+    if (edit && !textEdits.has(next) && continuesTextEdit(current, next))
       textEdits.set(next, edit);
     const handoff = queueHandoffDrafts.get(current);
     if (

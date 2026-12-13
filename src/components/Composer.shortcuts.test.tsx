@@ -67,6 +67,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
 }));
 import { Composer } from "./Composer";
+import { beginComposerPendingSend } from "./composer_pending_send";
 import { ComposerTemplateActions } from "./ComposerTemplateActions";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
 import { WorkspaceDialog } from "./WorkspaceDialog";
@@ -404,6 +405,10 @@ it("dismisses slash suggestions with Escape without changing the draft and reope
   expect(composerDrafts.read("session:shortcut-a")).toBe(before);
   expect(props.thread!.queued).toBe(queued);
   expect(threads.send).not.toHaveBeenCalled();
+  const release = beginComposerPendingSend("session:shortcut-a");
+  expect(render().some((node) => node.props.role === "listbox")).toBe(false);
+  expect(release()).toBe(true);
+  expect(render().some((node) => node.props.role === "listbox")).toBe(false);
   (area.props.onChange as (event: unknown) => void)({
     target: { value: "/offi" },
   });

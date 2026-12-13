@@ -94,6 +94,10 @@ vi.mock("../runtime/prompt_templates", () => {
 
 import { invoke } from "@tauri-apps/api/core";
 import { Composer } from "./Composer";
+import {
+  finishPendingConversation,
+  rememberPendingConversation,
+} from "../runtime/pending_conversation";
 import { beginComposerPendingSend } from "./composer_pending_send";
 import { ProjectFileScanNotice } from "./ProjectFileScanNotice";
 import { projectFilesFixture } from "../runtime/project_files.test-support";
@@ -1463,19 +1467,30 @@ it("does not use a retired retry to change a later choice or select from another
   );
   noAgentRequests();
 });
-it("keeps Enter on the next draft's file when an earlier send releases its pending flag", async () => {
-  vi.spyOn(draftPersistence, "flush").mockResolvedValue();
-  props.disabled = false;
-  const release = beginComposerPendingSend("project-new-a");
-  typeMention("Report @");
-  await settle();
-  pressSuggestion("ArrowUp");
-  expect(release()).toBe(true);
-  pressSuggestion("Enter");
-  await settle();
-  expect(props.onSend).not.toHaveBeenCalled();
-  const saved = composerDrafts.read("project-new-a");
-  expect(saved.attachments.at(-1)?.name).toBe("note.txt");
-  expect(saved.text).toBe("Report ");
-  noAgentRequests();
-});
+
+it.each(["release", "first target"])(
+  "keeps the next file choice through %s",
+  async (step) => {
+    vi.spyOn(draftPersistence, "flush").mockResolvedValue();
+    props.disabled = false;
+    const key = "project-new-a";
+    const release = beginComposerPendingSend(key);
+    const submitted = composerDrafts.read(key);
+    typeMention("Report @");
+    await settle();
+    pressSuggestion("ArrowUp");
+    if (step === "first target") {
+      const state = freshThreadState("test", "selected", "/selected", "one");
+      const pending = await rememberPendingConversation(key, submitted, state);
+      finishPendingConversation(pending, "rejected");
+      expect(release()).toBe(false);
+    } else expect(release()).toBe(true);
+    pressSuggestion("Enter");
+    await settle();
+    expect(props.onSend).not.toHaveBeenCalled();
+    const saved = composerDrafts.read(key);
+    expect(saved.attachments.at(-1)?.name).toBe("note.txt");
+    expect(saved.text).toBe("Report ");
+    noAgentRequests();
+  },
+);
