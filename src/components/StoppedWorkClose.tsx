@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadState } from "../runtime/session_types";
 import { threads } from "../runtime/sessions";
 import {
@@ -12,7 +12,7 @@ import {
 } from "../runtime/stopped_work_close";
 
 type Review =
-  | { phase: "checking" | "closing" | "blocked" | "unconfirmed" }
+  | { phase: "checking" | "blocked" | "unconfirmed" }
   | { phase: "review"; proof: WorkCloseReceipt };
 
 type Props = { thread: ThreadState; ownsView: () => boolean };
@@ -47,6 +47,10 @@ function EligibleClose({
   target: WorkCloseTarget;
 }) {
   const [review, setReview] = useState<Review | null>(null);
+  const actions = threads.workConnectionClose;
+  const read = () => actions.feedback(thread);
+  const feedback = useSyncExternalStore(actions.subscribe, read, read);
+  const closing = feedback === "closing";
   const busy = useRef(false);
   const mounted = useRef(true);
   const approved = useRef<WorkCloseReceipt | null>(null);
@@ -61,12 +65,12 @@ function EligibleClose({
     mounted.current && ownsView() && currentWorkClose(thread, target);
 
   const check = async () => {
-    if (!owns() || busy.current) return;
+    if (!owns() || busy.current || closing) return;
     busy.current = true;
     approved.current = null;
     setReview({ phase: "checking" });
     try {
-      const proof = await threads.workConnectionClose.check(thread, target);
+      const proof = await actions.check(thread, target);
       if (owns()) {
         approved.current = proof;
         setReview(proof ? { phase: "review", proof } : { phase: "blocked" });
@@ -88,9 +92,9 @@ function EligibleClose({
       return;
     busy.current = true;
     approved.current = null;
-    setReview({ phase: "closing" });
+    setReview(null);
     try {
-      await threads.workConnectionClose.close(thread, target, review.proof);
+      await actions.close(thread, target, review.proof);
     } catch {
       if (owns()) setReview({ phase: "unconfirmed" });
     } finally {
@@ -98,7 +102,7 @@ function EligibleClose({
     }
   };
 
-  if (review?.phase === "review")
+  if (!closing && review?.phase === "review")
     return (
       <div>
         <p>{"unconfirmedStop" in target ? S.stopReview : S.review}</p>
@@ -124,16 +128,18 @@ function EligibleClose({
   return (
     <div>
       {review?.phase === "blocked" && <span>{S.blocked}</span>}
-      {review?.phase === "unconfirmed" && <span>{S.unconfirmed}</span>}
+      {(review?.phase ?? feedback) === "unconfirmed" && (
+        <span>{S.unconfirmed}</span>
+      )}
       <button
         type="button"
         className="btn btn-ghost"
-        disabled={review?.phase === "checking" || review?.phase === "closing"}
+        disabled={review?.phase === "checking" || closing}
         onClick={() => void check()}
       >
         {review?.phase === "checking"
           ? S.checking
-          : review?.phase === "closing"
+          : closing
             ? S.closing
             : S.check}
       </button>

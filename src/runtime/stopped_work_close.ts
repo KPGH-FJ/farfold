@@ -290,7 +290,29 @@ function applyFailedWorkClose(
 }
 
 export class WorkConnectionClosures {
-  private closing = new WeakSet<ThreadState>();
+  // A confirmed close can outlive its view. Keep the status on the original
+  // work only. The permission to confirm stays with the mounted view.
+  private attempts = new WeakMap<
+    ThreadState,
+    { target: WorkCloseTarget; phase: "closing" | "unconfirmed" }
+  >();
+  private listeners = new Set<() => void>();
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  feedback(thread: ThreadState) {
+    const attempt = this.attempts.get(thread);
+    return attempt &&
+      this.owns(thread) &&
+      currentWorkClose(thread, attempt.target)
+      ? attempt.phase
+      : null;
+  }
 
   constructor(
     private owns: (thread: ThreadState) => boolean,
@@ -307,7 +329,7 @@ export class WorkConnectionClosures {
     if (
       !this.owns(thread) ||
       !currentWorkClose(thread, target) ||
-      this.closing.has(thread)
+      this.attempts.get(thread)?.phase === "closing"
     )
       return null;
     const { agentId, cwd, sessionId, connectionId } = target;
@@ -335,11 +357,12 @@ export class WorkConnectionClosures {
       !this.owns(thread) ||
       !currentWorkClose(thread, target) ||
       !validWorkCloseProof(target, proof) ||
-      this.closing.has(thread)
+      this.attempts.get(thread)?.phase === "closing"
     )
       throw new Error(STOPPED_WORK_CLOSE.unconfirmed);
-    this.closing.add(thread);
+    this.attempts.set(thread, { target, phase: "closing" });
     try {
+      this.listeners.forEach((listener) => listener());
       const delivery =
         "unconfirmedStop" in target ? this.delivery?.(thread) : undefined;
       if ("unconfirmedStop" in target && this.delivery && !delivery)
@@ -386,9 +409,15 @@ export class WorkConnectionClosures {
             ? applyUnconfirmedStopClose(thread, target)
             : applyFailedWorkClose(thread, target);
       if (!applied) throw new Error(STOPPED_WORK_CLOSE.unconfirmed);
+      this.attempts.delete(thread);
       this.publish(thread);
+    } catch (error) {
+      if (this.owns(thread) && currentWorkClose(thread, target))
+        this.attempts.set(thread, { target, phase: "unconfirmed" });
+      else this.attempts.delete(thread);
+      throw error;
     } finally {
-      this.closing.delete(thread);
+      this.listeners.forEach((listener) => listener());
     }
   }
 }
