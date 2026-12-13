@@ -40,10 +40,17 @@ afterEach(() => {
   composerDrafts.clear(b);
 });
 
-function mount(key: string, scrollHeight = 160, clientWidth = 720) {
+function mount(
+  key: string,
+  scrollHeight = 160,
+  clientWidth = 720,
+  lineTop: (width: string) => number = () => 750,
+  initialHeight = 160,
+  lineHeight: (width: string) => number = () => 20,
+) {
   const probe = {
     value: "",
-    style: {},
+    style: { width: "" },
     textContent: "",
     firstChild: {},
     scrollHeight: 780,
@@ -53,7 +60,11 @@ function mount(key: string, scrollHeight = 160, clientWidth = 720) {
   const line = {
     setStart: vi.fn(),
     setEnd: vi.fn(),
-    getBoundingClientRect: () => ({ top: 750, bottom: 770, height: 20 }),
+    getBoundingClientRect: () => {
+      const top = lineTop(probe.style.width);
+      const height = lineHeight(probe.style.width);
+      return { top, bottom: top + height, height };
+    },
   };
   const area = {
     after: vi.fn(),
@@ -77,7 +88,7 @@ function mount(key: string, scrollHeight = 160, clientWidth = 720) {
     value: "",
     clientWidth,
     scrollHeight,
-    clientHeight: 160,
+    clientHeight: initialHeight,
     scrollTop: 0,
     selectionStart: 0,
     selectionEnd: 0,
@@ -211,6 +222,86 @@ it("does not pin the last line over a visible caret when the text below it wraps
   expect(back.area.scrollTop).toBe(740);
   expect(back.area.focus).not.toHaveBeenCalled();
 });
+
+it.each(["live", "return", "reading", "blurred", "selected"])(
+  "keeps a visible wrapped editing line when the width changes (%s)",
+  (mode) => {
+    let resize = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(change: () => void) {
+          resize = change;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    write(a, "长段落与 mixed text ".repeat(160));
+    const lineTop = (width: string) => (width === "708px" ? 920 : 994);
+    const { area, leave } = mount(a, 1471, 708, lineTop);
+    area.ownerDocument.activeElement = mode === "blurred" ? null : area;
+    area.selectionStart = 1444;
+    area.selectionEnd = mode === "selected" ? 1450 : 1444;
+    area.scrollTop = mode === "reading" ? 600 : 787;
+    resize();
+    if (mode === "return") {
+      leave();
+      const back = mount(a, 1570, 598, lineTop);
+      expect(back.area.scrollTop).toBe(861);
+      expect(back.area.focus).not.toHaveBeenCalled();
+      expect(back.probe.textContent).toBe("");
+      back.leave();
+      return;
+    }
+    area.clientWidth = 598;
+    area.scrollHeight = 1570;
+    // The browser may adjust the scroll position before the observation.
+    area.scrollTop = 836;
+    area.addEventListener.mock.calls.find(([type]) => type === "scroll")?.[1]();
+    resize();
+    expect(area.scrollTop).toBe(
+      mode === "live" || mode === "selected" ? 861 : 836,
+    );
+    expect(area.focus).not.toHaveBeenCalled();
+    leave();
+  },
+);
+
+it.each(["forward", "backward"])(
+  "keeps both ends of a wrapped %s selection visible after the textarea grows from one row",
+  (direction) => {
+    write(a, "长段落与 mixed text ".repeat(160));
+    const first = mount(a, 1471, 708);
+    Object.assign(first.area, {
+      selectionStart: 1270,
+      selectionEnd: 1444,
+      selectionDirection: direction,
+      scrollTop: 787,
+    });
+    first.leave();
+    const back = mount(
+      a,
+      1570,
+      598,
+      (width) => (width === "708px" ? 846 : 895),
+      48,
+      (width) => (width === "708px" ? 92 : 117),
+    );
+    expect(back.area.setSelectionRange).toHaveBeenCalledWith(
+      1270,
+      1444,
+      direction,
+    );
+    expect(back.area.scrollTop).toBe(852);
+    expect(back.line.setStart).toHaveBeenCalledWith(
+      back.probe.firstChild,
+      1270,
+    );
+    expect(back.line.setEnd).toHaveBeenCalledWith(back.probe.firstChild, 1444);
+    expect(back.probe.textContent).toBe("");
+  },
+);
 
 it("keeps the end in view when wrapping changes while away", () => {
   const body = "Long draft ".repeat(500);

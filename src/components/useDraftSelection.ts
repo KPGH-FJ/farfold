@@ -28,8 +28,6 @@ function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
   const gap = scrollHeight - clientHeight - scrollTop;
   const atBottom = scrollTop > 0 && gap <= 1;
 
-  // Only on reflow, measure the prefix at both widths. Scaling the whole
-  // draft would also move the caret when only the text below it rewrapped.
   const end =
     saved.selectionDirection === "backward"
       ? saved.selectionStart
@@ -45,26 +43,9 @@ function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
     area.clientWidth &&
     clientWidth !== area.clientWidth
   ) {
-    const probe = area.ownerDocument.createElement("textarea");
-    probe.className = area.className;
-    probe.disabled = true;
-    probe.spellcheck = false;
-    probe.style.cssText =
-      "position:absolute;visibility:hidden;overflow:hidden;height:0;min-height:0;pointer-events:none";
-    probe.value = area.value.slice(0, end);
-    const measure = (width: number) => {
-      probe.style.width = width + "px";
-      return probe.scrollHeight;
-    };
-    try {
-      area.after(probe);
-      const before = measure(clientWidth);
-      if (before > scrollTop && before <= scrollTop + clientHeight + 1)
-        return scrollTop + measure(area.clientWidth) - before;
-    } finally {
-      probe.value = "";
-      probe.remove();
-    }
+    // At mount the one-row textarea has not grown to fit the draft yet.
+    const top = editingLineTop(area, saved, saved, clientHeight);
+    if (top !== undefined) return top;
   }
   // A user may have deliberately scrolled away from the selection.
   return atBottom
@@ -72,39 +53,56 @@ function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
     : (scrollTop / scrollHeight) * area.scrollHeight;
 }
 
-// Only a height change with the same wrapping can clip a visible line
-// without moving it. Measure through the end of the current paragraph:
-// cutting a word at the caret can put its prefix on the preceding line.
-function revealClippedCaret(area: HTMLTextAreaElement, oldHeight: number) {
-  const offset = area.selectionStart;
-  if (!offset || area.scrollHeight <= area.clientHeight) return;
+type Viewport = Pick<Selection, "scrollTop" | "clientWidth" | "clientHeight">;
+
+// The whole paragraph determines where a wrapped word lands. A prefix
+// ending at the caret can still fit on the preceding line.
+function editingLineTop(
+  area: HTMLTextAreaElement,
+  previous: Viewport,
+  selection: Pick<Selection, "selectionStart" | "selectionEnd">,
+  height: number,
+) {
+  const { selectionStart: start, selectionEnd: finish } = selection;
+  if (!finish || !previous.clientWidth || !previous.clientHeight) return;
   const doc = area.ownerDocument;
   const probe = doc.createElement("div");
   probe.className = area.className;
   probe.style.cssText =
     "position:fixed;visibility:hidden;overflow:hidden;height:0;min-height:0;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word";
-  probe.style.width = area.clientWidth + "px";
-  const next = area.value.indexOf("\n", offset);
+  const next = area.value.indexOf("\n", finish);
+  const end = next < 0 ? area.textLength : next;
   probe.textContent =
-    next < 0
-      ? area.value
-      : area.value.slice(0, next) + (next === offset ? "\u200b" : "");
+    area.value.slice(0, end) + (end === start ? "\u200b" : "");
   try {
     area.after(probe);
     const node = probe.firstChild;
     if (!node) return;
     const range = doc.createRange();
-    range.setStart(node, offset);
-    range.setEnd(node, offset + 1);
-    const glyph = range.getBoundingClientRect();
-    const bottom = glyph.bottom - probe.getBoundingClientRect().top;
-    const previous = bottom - area.scrollTop;
+    range.setStart(node, start);
+    range.setEnd(node, Math.max(start + 1, finish));
+    const measure = (width: number) => {
+      probe.style.width = width + "px";
+      const glyph = range.getBoundingClientRect();
+      const origin = probe.getBoundingClientRect().top;
+      return { top: glyph.top - origin, bottom: glyph.bottom - origin };
+    };
+    const { scrollTop, clientHeight, clientWidth } = previous;
+    const before = measure(clientWidth);
     if (
-      glyph.height &&
-      previous <= oldHeight + 1 &&
-      previous > area.clientHeight + 1
+      before.bottom <= before.top ||
+      before.top < scrollTop - 1 ||
+      before.bottom > scrollTop + clientHeight + 1
     )
-      area.scrollTop = Math.ceil(bottom - area.clientHeight);
+      return;
+    const now =
+      clientWidth === area.clientWidth ? before : measure(area.clientWidth);
+    // Scroll only a selection that fit in the old frame and still fits.
+    if (now.bottom - now.top > height) return;
+    return Math.max(
+      Math.ceil(now.bottom - height),
+      Math.min(Math.floor(now.top), scrollTop + now.top - before.top),
+    );
   } finally {
     probe.textContent = "";
     probe.remove();
@@ -115,13 +113,16 @@ function followCaretOnResize(area: HTMLTextAreaElement, saved?: Selection) {
   if (typeof ResizeObserver === "undefined") return;
   let width = saved?.clientWidth ?? 0;
   let height = saved?.clientHeight ?? 0;
+  let top = saved?.scrollTop ?? 0;
   let gap = saved
     ? Math.max(0, saved.scrollHeight - height - saved.scrollTop)
     : 0;
   const remember = () => {
     // Scroll anchoring can fire before the resize callback.
-    if (area.clientWidth === width && area.clientHeight === height)
-      gap = Math.max(0, area.scrollHeight - area.clientHeight - area.scrollTop);
+    if (area.clientWidth === width && area.clientHeight === height) {
+      top = area.scrollTop;
+      gap = Math.max(0, area.scrollHeight - height - top);
+    }
   };
   const observer = new ResizeObserver(() => {
     const nextWidth = area.clientWidth;
@@ -129,15 +130,25 @@ function followCaretOnResize(area: HTMLTextAreaElement, saved?: Selection) {
     if (
       nextWidth &&
       nextHeight &&
-      (nextWidth < width || nextHeight < height) &&
+      (nextWidth !== width || nextHeight < height) &&
       area.ownerDocument.activeElement === area &&
-      area.selectionStart === area.selectionEnd
+      (nextWidth !== width || area.selectionStart === area.selectionEnd)
     ) {
       if (area.selectionStart === area.textLength) {
-        if (lastLineVisible(area, gap))
+        if (
+          (nextWidth < width || nextHeight < height) &&
+          lastLineVisible(area, gap)
+        )
           area.scrollTop = area.scrollHeight - area.clientHeight - gap;
-      } else if (nextWidth === width && nextHeight < height) {
-        revealClippedCaret(area, height);
+      } else if (area.scrollHeight > nextHeight) {
+        const target = editingLineTop(
+          area,
+          { clientWidth: width, clientHeight: height, scrollTop: top },
+          area,
+          nextHeight,
+        );
+        if (target !== undefined && Math.abs(area.scrollTop - target) >= 1)
+          area.scrollTop = target;
       }
     }
     width = nextWidth;
