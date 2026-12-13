@@ -19,6 +19,7 @@
 
 ### 远端主线工程检查
 
+- 2026-12-13 [#192](https://github.com/KPGH-FJ/farfold/pull/192) 合入 `ce81f47c1`。文件树与受测预览 `46e5f1b6e`、正式候选 `f3ea97167` 一致。[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/49050875221)五项及汇总通过，Windows 按范围跳过。[#193](https://github.com/KPGH-FJ/farfold/pull/193) 先前草稿的[文字确认与并发停止](evidence/2026-12-12-draft-switch/README.md#ds-19-首发整合与并发停止)使用模拟桌面接口。同步主线后的交付按最新候选另核。
 - 2026-12-13 [#191](https://github.com/KPGH-FJ/farfold/pull/191) 和所含 [#190](https://github.com/KPGH-FJ/farfold/pull/190) 合入 `55a384bc6`，源码树与受测预览 `482e0fbf3` 和正式候选 `5e1571814` 一致。[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/49030605078)通过。Windows 作业按适用范围跳过。
 
 - 2026-12-12 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 合入 `432c32ded`，[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/48964297761)通过。同日 [#185](https://github.com/KPGH-FJ/farfold/pull/185) 合入 `53efd74ae`，[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/48940808577)通过。
@@ -54,7 +55,7 @@
 
 [切回审批倒计时](evidence/2026-12-12-draft-switch/README.md#ds-13-切回原审批时的撤销倒计时)在 `f52f2d4dc` 完成受控复验。切回显示 5 秒的错误从 3/3 降至 0/3，撤销和停止均未提交。另核[两条对话的同编号审批](evidence/2026-12-12-draft-switch/README.md#ds-14-两条对话的同编号审批)五组，分别复验正文和输入。[正式观察](evidence/2026-12-12-draft-switch/README.md#ds-15-正式重开与新连接归属)未触发审批，真实批准、拒绝及撤销仍待验。
 
-[首发核对期间切回](evidence/2026-12-12-draft-switch/README.md#ds-16-附件校验和服务复核时切回)在 `940b0cc84` 完成受控复验。旧稿误发和旧目录框重现均从 2/2 降至 0/2。服务复核期间也验证了交接前取消、交接后继续。另在 `5de7747fd` 核对[移除附件和确认文字后的提示](evidence/2026-12-12-draft-switch/README.md#ds-17-移除附件后的发送错误)，移除失败项后过期提示从 4/4 降到 0/4。完整应用前端用模拟桌面接口复验切换和移除附件，NEW-20 文字确认仍限组件。另在本地 `bd286d6ed` 核对[冷启首发与切回后重试](evidence/2026-12-12-draft-switch/README.md#ds-18-首次读取位置清单和切回后重试)，按钮与回车两次冷启均首次派发一次，切回后仅主动重试生效。以上首发和提示增量未安装。
+[首发核对期间切回](evidence/2026-12-12-draft-switch/README.md#ds-16-附件校验和服务复核时切回)在 `940b0cc84` 完成受控复验。旧稿误发和旧目录框重现均从 2/2 降至 0/2。服务复核期间也验证了交接前取消、交接后继续。另在 `5de7747fd` 核对[移除附件和确认文字后的提示](evidence/2026-12-12-draft-switch/README.md#ds-17-移除附件后的发送错误)，移除失败项后过期提示从 4/4 降到 0/4。完整应用前端用模拟桌面接口复验切换和移除附件，NEW-20 的[整合复验](evidence/2026-12-12-draft-switch/README.md#ds-19-首发整合与并发停止)已补完整前端。另在本地 `bd286d6ed` 核对[冷启首发与切回后重试](evidence/2026-12-12-draft-switch/README.md#ds-18-首次读取位置清单和切回后重试)，按钮与回车两次冷启均首次派发一次，切回后仅主动重试生效。以上首发和提示增量未安装。
 
 | ID          | 对象                                                         | 结果   | 原因                                                                         | 证据                                                                                 |
 | ----------- | ------------------------------------------------------------ | ------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
