@@ -177,3 +177,40 @@ describe("drafts restored before the first editor mounts", () => {
     }
   });
 });
+it("keeps the selection when a pending attachment loads while the editor is away", () => {
+  composerDrafts.update(a, () => ({
+    text,
+    attachments: [
+      {
+        id: "note",
+        kind: "file",
+        name: "note.txt",
+        uri: "file:///note.txt",
+        loading: true,
+      },
+    ],
+  }));
+  const first = mount(a);
+  Object.assign(first.area, {
+    selectionStart: 2,
+    selectionEnd: 6,
+    selectionDirection: "backward",
+  });
+  first.leave();
+  composerDrafts.update(a, (draft) => ({
+    ...draft,
+    attachments: draft.attachments.map((item) => ({
+      ...item,
+      loading: false,
+      content: "done",
+    })),
+  }));
+  const returned = mount(a);
+  expect(returned.area.setSelectionRange).toHaveBeenCalledWith(
+    2,
+    6,
+    "backward",
+  );
+  expect(returned.area.focus).not.toHaveBeenCalled();
+  returned.leave();
+});

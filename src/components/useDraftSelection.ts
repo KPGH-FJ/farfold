@@ -1,5 +1,5 @@
 import { useLayoutEffect, type RefObject } from "react";
-import { composerDrafts, type ComposerDraft } from "../runtime/drafts";
+import { composerDrafts, draftTextEdit } from "../runtime/drafts";
 
 type Selection = Pick<
   HTMLTextAreaElement,
@@ -7,8 +7,8 @@ type Selection = Pick<
 > & { owner: string };
 
 // A route can unmount while its draft remains live. Keep only offsets with
-// that exact draft, never a copy of its text or a reference to the old DOM.
-const selections = new WeakMap<ComposerDraft, Selection>();
+// that text edit, never a copy of its text or a reference to the old DOM.
+const selections = new WeakMap<object, Selection>();
 
 export function useDraftSelection(
   owner: string,
@@ -18,7 +18,7 @@ export function useDraftSelection(
     const area = ref.current;
     if (!area) return;
     const draft = composerDrafts.read(owner);
-    const saved = selections.get(draft);
+    const saved = selections.get(draftTextEdit(draft));
     if (area.value === draft.text) {
       if (saved?.owner === owner) {
         area.setSelectionRange(
@@ -35,7 +35,7 @@ export function useDraftSelection(
       const current = composerDrafts.read(owner);
       if (!current.text || current.text !== area.value) return;
       const { selectionStart, selectionEnd, selectionDirection } = area;
-      selections.set(current, {
+      selections.set(draftTextEdit(current), {
         owner,
         selectionStart,
         selectionEnd,
