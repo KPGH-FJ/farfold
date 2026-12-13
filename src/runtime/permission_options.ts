@@ -1,6 +1,16 @@
 import type { PendingPermission, PermissionOption } from "./session_types";
 import { STRINGS } from "./strings";
 
+/** Start after publishing the choice. A slow subscriber must not consume the undo window. */
+export function schedulePermissionReply(
+  decision: NonNullable<PendingPermission["decision"]>,
+  reply: () => void,
+) {
+  const delay = decision.undoable ? 5000 : 0;
+  if (decision.undoable) decision.undoUntil = performance.now() + delay;
+  return setTimeout(reply, delay);
+}
+
 /** Reply identity is separate from the meaning of an unfamiliar choice kind. */
 export function permissionDecision(
   option: PermissionOption,

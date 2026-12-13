@@ -6,19 +6,15 @@ export function DecisionLine({
   onUndo,
   submitting = false,
 }: {
-  decision: { label: string; allow: boolean | null; undoable: boolean };
+  decision: {
+    label: string;
+    allow: boolean | null;
+    undoable: boolean;
+    undoUntil?: number;
+  };
   onUndo: () => void;
   submitting?: boolean;
 }) {
-  const [left, setLeft] = useState(5);
-  useEffect(() => {
-    if (!decision.undoable) return;
-    const timer = window.setInterval(
-      () => setLeft((v) => Math.max(0, v - 1)),
-      1000,
-    );
-    return () => window.clearInterval(timer);
-  }, [decision.undoable]);
   return (
     <div className="settled">
       <span
@@ -47,9 +43,37 @@ export function DecisionLine({
       </span>
       {decision.undoable && (
         <button type="button" className="undo" onClick={onUndo}>
-          {STRINGS.thread.undo} {STRINGS.thread.secondsLeft(left)}
+          {STRINGS.thread.undo} <SecondsLeft decision={decision} />
         </button>
       )}
     </div>
   );
+}
+
+function SecondsLeft({ decision }: { decision: { undoUntil?: number } }) {
+  const [ms, setMs] = useState(() => remaining(decision));
+  useEffect(() => {
+    let timer: number;
+    function update() {
+      const left = remaining(decision);
+      setMs(left);
+      if (left !== undefined && left > 0) {
+        // Rejoin the original second boundaries after a remount or delayed tick.
+        timer = window.setTimeout(update, left % 1000 || 1000);
+      }
+    }
+    // A synchronous subscriber can mount before the reply timer is armed.
+    if (decision.undoUntil === undefined) timer = window.setTimeout(update, 0);
+    else update();
+    return () => window.clearTimeout(timer);
+  }, [decision]);
+  return ms === undefined
+    ? null
+    : STRINGS.thread.secondsLeft(Math.ceil(ms / 1000));
+}
+
+function remaining({ undoUntil }: { undoUntil?: number }) {
+  return undoUntil === undefined
+    ? undefined
+    : Math.max(0, Math.ceil(undoUntil - performance.now()));
 }

@@ -2,11 +2,12 @@
 
 ## 当前结论
 
-2026-12-12（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
+2026-12-13（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
 
 ### 正式应用与最近功能基线
 
-- 2026-12-12 正式 Mac arm64 0.1.7 对应 [#189](https://github.com/KPGH-FJ/farfold/pull/189) 的 `61e63ca48`，主程序 SHA-256 `431f0b219b4e76df217b38f5f0ce5d20f12a3ee07a5ccec42ee9321e4cb05edb`。[选目录后改稿](evidence/2026-12-12-draft-switch/README.md#ds-10-选目录后准备刚完成时改稿)受控误发 10/10 降至 0/10。[正式首发及冷开](evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)与[双待发重启及手动继续](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)各核一次。前一候选 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37` 见[入队、冷开与装机](evidence/2026-12-12-draft-recovery/README.md)。两批已由 #189 一并合入 `5b053d500`，见[同树正式复验](evidence/2026-12-12-draft-switch/README.md#ds-12-同步主线后复验)。此前 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 已合入 `432c32ded`，[主线通过](https://github.com/KPGH-FJ/farfold/actions/runs/48964297761)，见[原正式复验](evidence/2026-12-12-draft-switch/README.md#ds-09-同候选正式复验与合入)。独立暖切未合入。
+- 2026-12-12 正式 Mac arm64 0.1.7 已更新至 [#191](https://github.com/KPGH-FJ/farfold/pull/191) 的 `5e1571814`，主程序 SHA-256 `1aa0fe1a17172e5a2f8257258d5a5e6b31ca6c5253887215862ddf85702dbc86`。[正式版重开和移除附件](evidence/2026-12-12-draft-recovery/README.md#qd-07-正式版重开和移除附件)、[两条带附件待发重启后继续](evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)均完成分项实测。
+- 上一正式版对应 [#189](https://github.com/KPGH-FJ/farfold/pull/189) 的 `61e63ca48`，主程序 SHA-256 `431f0b219b4e76df217b38f5f0ce5d20f12a3ee07a5ccec42ee9321e4cb05edb`。[选目录后改稿](evidence/2026-12-12-draft-switch/README.md#ds-10-选目录后准备刚完成时改稿)受控误发 10/10 降至 0/10。[正式首发及冷开](evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)与[双待发重启及手动继续](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)各核一次。前一候选 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37` 见[入队、冷开与装机](evidence/2026-12-12-draft-recovery/README.md)。两批已由 #189 一并合入 `5b053d500`，见[同树正式复验](evidence/2026-12-12-draft-switch/README.md#ds-12-同步主线后复验)。此前 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 已合入 `432c32ded`，[主线通过](https://github.com/KPGH-FJ/farfold/actions/runs/48964297761)，见[原正式复验](evidence/2026-12-12-draft-switch/README.md#ds-09-同候选正式复验与合入)。独立暖切未合入。
 - 此前核对本机唯一正式应用 `/Applications/Farfold.app`，`ai.farfold.desktop`、macOS arm64、0.1.7、ad-hoc 签名。CDHash `e333ba82a3dabeb2a69a13c5727a13c1ad8436cb`，主程序 SHA-256 `cd63ddddbbab7424eea6bfa018ecb0f5f2e19d033fef645cf47b8c7beb2fbe3f`，对应 [#184 正式读位对照](evidence/2026-12-12-conversation-reading-position/README.md#最终装机与接续)的 `cd83411b5`，源码树 `ecbc50aaab950023843361d4491876d0ff31764b`。先前 `623dca820` 也是 0.1.7，按各项安装身份区分。
 - OpenCode 2.2.7 / Xiaomi MiMo v2.6 Flash / Build 在 11 月 18 日 macOS arm64 0.1.7 正式版（源码 `6ca11aa5a`）上实测暂停待发、冷开零发送和手动继续实答。 [历史真实续发](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)
 - OpenCode 2.4.3 / Big Pickle 在源码 `623dca820` 的 0.1.7 正式版上实测两条待发暂停时零发，手动继续一次后逐条接纳、出队并各实答一次。Pi 1.7.0 / pi-acp 0.0.35 在同一 Farfold 安装上沿原 OpenRouter / Ultra / Medium 与工作目录冷开同一对话，续问前官方记录字节保持，显式续问一次实答。 [#42 结案原件入口](https://github.com/KPGH-FJ/farfold/pull/42) · [#170 规格及夹具的合入](https://github.com/KPGH-FJ/farfold/pull/170)
@@ -16,6 +17,8 @@
 - 同日同一正式安装，OpenCode 在两条独立的自有对话和工作位置执行不同任务。观察到两个前台进程同时运行。切换前后的未发文字分别读回，所见正文及原生请求按会话归属。只停止 A 后，A 原进程已退出，原生结果为中断，界面显示停止。B 进程仍在并随后交付预期结果，原生结果为成功，界面显示完成。审批、阅读位置及本轮人工制造未知请求的回归仍缺实测。
 
 ### 远端主线工程检查
+
+- 2026-12-13 [#191](https://github.com/KPGH-FJ/farfold/pull/191) 和所含 [#190](https://github.com/KPGH-FJ/farfold/pull/190) 合入 `55a384bc6`，源码树与受测预览 `482e0fbf3` 和正式候选 `5e1571814` 一致。[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/49030605078)通过。Windows 作业按适用范围跳过。
 
 - 2026-12-12 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 合入 `432c32ded`，[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/48964297761)通过。同日 [#185](https://github.com/KPGH-FJ/farfold/pull/185) 合入 `53efd74ae`，[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/48940808577)通过。
 - 此前核对远端 `main` 为 [#184](https://github.com/KPGH-FJ/farfold/pull/184) 合入提交 `3d2ef2984465ca005537f24cd3b070d4ce2f54b2`，与装机源码同树。[预览](https://github.com/KPGH-FJ/farfold/actions/runs/48926372272)及[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/48928878251)通过，Windows 作业按范围跳过。
@@ -33,7 +36,7 @@
 
 ### 目录改名、重连与待发保护
 
-`e6dbe3db0` 的[保存期间文件失效](evidence/2026-12-12-draft-recovery/README.md#qd-06-待发保存期间文件失效)已用原生文件检查和临时 SQLite 复验。两次误调模拟发送均获拦截，九组恢复后按序接纳。保留正式应用和真实服务组合的实测缺口。
+`e6dbe3db0` 的[保存期间文件失效](evidence/2026-12-12-draft-recovery/README.md#qd-06-待发保存期间文件失效)已用原生文件检查和临时 SQLite 复验。两次误调模拟发送均获拦截，九组恢复后按序接纳。随后在 `5e1571814` 完成[两条带附件待发重启后继续](evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)，未核外部程序取用正文。
 
 | 层级               | 已核结论与原件                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -47,6 +50,8 @@
 2026-12-11 初始口径。每行记录其对象的实际覆盖，正式可用还要核对每条路径。旧 168 格、19 家历史首答与其中的未通过和限制保持原结论。新测试首次在本表取得通过时用当次证据日期；既有证据只作为基线引用。 [现行产品契约](../PRODUCT.md#3-当前接入完成标准) · [十组复验场景](specs/infra-journeys.md)
 
 ### 共用基础设施
+
+[切回审批倒计时](evidence/2026-12-12-draft-switch/README.md#ds-13-切回原审批时的撤销倒计时)在 `f52f2d4dc` 完成受控复验。切回显示 5 秒的错误从 3/3 降至 0/3，撤销和停止均未提交。另核[两条对话的同编号审批](evidence/2026-12-12-draft-switch/README.md#ds-14-两条对话的同编号审批)五组，分别复验正文和输入。该增量未安装，真实审批与拒绝对照仍待验。
 
 | ID          | 对象                                                         | 结果   | 原因                                                                         | 证据                                                                                 |
 | ----------- | ------------------------------------------------------------ | ------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -1058,7 +1063,7 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### P01
 
-[入队拒写与冷开编辑](evidence/2026-12-12-draft-recovery/README.md)见本批分项。原对话两条文字待发[重启后保持暂停](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)，一次主动继续后依次各实答一次，输入框另一稿不变。[带附件待发六组受控恢复](evidence/2026-12-12-draft-recovery/README.md#qd-05-带附件的待发恢复)未见越序。[保存期间文件失效](evidence/2026-12-12-draft-recovery/README.md#qd-06-待发保存期间文件失效)补原生存储联测，正式恢复和真实服务组合仍待验。[先写稿再选位置](evidence/2026-12-12-draft-switch/README.md)补受控首发、等待时的配置保护和拒绝后的双稿找回。**仍开放。** [AC-REQUEST-05](specs/request-control.md#ac-request-05) 覆盖未准备的新对话纯文字，[AC-REQUEST-06](specs/request-control.md#ac-request-06) 覆盖已准备的原服务、模型、位置与附件。[P01 活动计划](../plans/active/P01.md#当前执行位置)记录步骤和接续条件。
+[入队拒写与冷开编辑](evidence/2026-12-12-draft-recovery/README.md)见本批分项。原对话两条文字待发[重启后保持暂停](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)，一次主动继续后依次各实答一次，输入框另一稿不变。[带附件待发六组受控恢复](evidence/2026-12-12-draft-recovery/README.md#qd-05-带附件的待发恢复)未见越序。[保存期间文件失效](evidence/2026-12-12-draft-recovery/README.md#qd-06-待发保存期间文件失效)补原生存储联测。[正式版重开和移除附件](evidence/2026-12-12-draft-recovery/README.md#qd-07-正式版重开和移除附件)和[两条带附件待发重启后继续](evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)见 `5e1571814`，保留未覆盖的存储故障与多链接组合。[先写稿再选位置](evidence/2026-12-12-draft-switch/README.md)补受控首发、等待时的配置保护和拒绝后的双稿找回。**仍开放。** [AC-REQUEST-05](specs/request-control.md#ac-request-05) 覆盖未准备的新对话纯文字，[AC-REQUEST-06](specs/request-control.md#ac-request-06) 覆盖已准备的原服务、模型、位置与附件。[P01 活动计划](../plans/active/P01.md#当前执行位置)记录步骤和接续条件。
 
 - **此前正式版的正常保存和附件。** 2026-12-11 macOS arm64 0.1.7（`623dca82`）用原 OpenCode 2.4.3 / Xiaomi / mimo-v2.6-flash 验证准备稿在设置往返、正常保存退出及冷开后可读可编辑。显式核对原模型后发送入口可用。自有文本附件缺失或读权限撤去时指明文件，保留草稿和引用，恢复原件或权限后显式核对成功。[#176 正式回执](evidence/2026-12-11-p01-formal-prepared/README.md#正式安装操作)
 - **同一正式版的同路径换版。** PNG 替换后提示内容不同；DOCX 替换后可看此前已确认的文字，并提示重新读取和确认。各自恢复原文件后再次核对通过。两个批次正式对话数保持 446，未操作发送，#176 准备连接另有零模型请求的协议读回。[#177 附件回执](evidence/2026-12-11-p01-followup/README.md#正式版附件内容变化)

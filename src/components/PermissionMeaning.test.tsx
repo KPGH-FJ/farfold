@@ -216,24 +216,96 @@ it("does not turn an unknown delivery result into a neutral success record or re
   expect(replies()).toHaveLength(1);
 });
 
+it("counts from the original approval after remount and sends only at the original deadline", async () => {
+  const { state, pending, option } = seed("allow_always");
+  render(state);
+  h.pick!(option);
+  expect(render(state)).toContain(STRINGS.thread.secondsLeft(5));
+  await vi.advanceTimersByTimeAsync(3200);
+  expect(render(state)).toContain(STRINGS.thread.secondsLeft(2));
+  await vi.advanceTimersByTimeAsync(1799);
+  expect(render(state)).toContain(STRINGS.thread.secondsLeft(1));
+  expect(replies()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(replies()).toEqual([
+    [
+      "session_permission_respond",
+      {
+        sessionId: state.nativeSessionId,
+        requestId: pending.requestId,
+        optionId: option.optionId,
+      },
+    ],
+  ]);
+});
+
+function openingChoice(kind: string, beforeChoice?: () => void) {
+  const notify = vi.fn();
+  const owner = new OpeningInquiryOwner("a", "/fixture", notify);
+  owners.push(owner);
+  owner.addInterest();
+  owner.receive({
+    kind: "permissionRequest",
+    requestId: "opening-choice",
+    owner: {
+      connectionId: "connection",
+      sessionId: "native",
+      requestId: "opening-choice",
+    },
+    toolCall: { toolCallId: "tool", title: "Opening choice", kind: "read" },
+    options: [{ optionId: "original", name: "外部规则选项", kind }],
+  });
+  if (beforeChoice) notify.mockImplementationOnce(beforeChoice);
+  owner.decidePermission("opening-choice", "original");
+  return owner;
+}
+
+it("keeps all five seconds after notifying slow opening approval subscribers", async () => {
+  const owner = openingChoice("allow_always", () =>
+    vi.advanceTimersByTime(1800),
+  );
+  const request = owner.snapshot().permissions[0];
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(replies()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(replies()).toEqual([
+    [
+      "session_permission_respond",
+      {
+        requestId: request.requestId,
+        requestOwner: request.owner,
+        sessionId: "native",
+        optionId: "original",
+      },
+    ],
+  ]);
+});
+
+it("preserves the opening approval countdown and restarts it only for a new choice", async () => {
+  const owner = openingChoice("allow_always");
+  const request = owner.snapshot().permissions[0];
+  const line = () =>
+    renderToStaticMarkup(
+      <DecisionLine decision={request.decision!} onUndo={() => {}} />,
+    );
+  await vi.advanceTimersByTimeAsync(3200);
+  expect(line()).toContain(STRINGS.thread.secondsLeft(2));
+  owner.undoPermission(request.requestId);
+  expect(request.decision).toBeNull();
+  owner.decidePermission(request.requestId, "original");
+  expect(line()).toContain(STRINGS.thread.secondsLeft(5));
+  await vi.advanceTimersByTimeAsync(1800);
+  expect(line()).toContain(STRINGS.thread.secondsLeft(4));
+  expect(replies()).toHaveLength(0);
+  owner.undoPermission(request.requestId);
+  await vi.runAllTimersAsync();
+  expect(replies()).toHaveLength(0);
+});
+
 it.each(["future_choice", "allow_future", "reject_future"])(
   "keeps an opening %s choice neutral before its receipt",
   (kind) => {
-    const owner = new OpeningInquiryOwner("a", "/fixture", () => {});
-    owners.push(owner);
-    owner.addInterest();
-    owner.receive({
-      kind: "permissionRequest",
-      requestId: "opening-choice",
-      owner: {
-        connectionId: "connection",
-        sessionId: "native",
-        requestId: "opening-choice",
-      },
-      toolCall: { toolCallId: "tool", title: "Opening choice", kind: "read" },
-      options: [{ optionId: "original", name: "外部规则选项", kind }],
-    });
-    owner.decidePermission("opening-choice", "original");
+    const owner = openingChoice(kind);
     const decision = owner.snapshot().permissions[0].decision!;
     expect(decision).toMatchObject({ allow: null, undoable: false });
     expect(
