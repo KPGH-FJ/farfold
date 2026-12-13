@@ -210,8 +210,10 @@ it.each([
     ]) {
       const { pending } = setup([...pair, unique]);
       for (const platform of ["MacIntel", "Win32"]) {
-        const modifier =
-          platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
+        const modifier = {
+          metaKey: platform === "MacIntel",
+          ctrlKey: platform === "Win32",
+        };
         expect(
           permissionShortcut(
             { key, altKey, ...modifier } as KeyboardEvent,
