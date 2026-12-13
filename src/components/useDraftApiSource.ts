@@ -46,10 +46,14 @@ export function useDraftServiceCheck({
   };
   const read = () => listCredentials().catch(() => []);
   return {
-    async requireCurrentService() {
+    async requireCurrentService(ownsPreparation?: () => boolean) {
       if (!service) return;
       const epoch = selectionEpoch.current;
-      verify(await read(), epoch);
+      const items = await read();
+      // A newer preparation may already have confirmed the same selection.
+      if (ownsPreparation && !ownsPreparation())
+        throw new Error(R.selectionReview);
+      verify(items, epoch);
     },
     async checkFirstSend(ownsEditor: (() => boolean) | null) {
       const epoch = selectionEpoch.current;

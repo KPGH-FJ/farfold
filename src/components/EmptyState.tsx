@@ -491,28 +491,22 @@ export function EmptyState({
       }
       setOpening(true);
       setDraftError(null);
+      const preparing = () =>
+        !cancelled &&
+        mounted.current &&
+        activeRef.current &&
+        preparationIntent.current === intent &&
+        currentPair.current === pair;
       (async () => {
-        await requireCurrentService();
+        await requireCurrentService(preparing);
         if (!(await officialOpen.allowsOrdinary())) return null;
         archiveGuard.requireAvailable();
-        if (
-          cancelled ||
-          !activeRef.current ||
-          preparationIntent.current !== intent ||
-          selectionReviewRef.current ||
-          currentPair.current !== pair
-        )
+        if (!preparing() || selectionReviewRef.current)
           throw new Error(R.selectionReview);
         return threads.open({
           inquirySignal: inquiryAbort.signal,
           cancelWaitingDraft: true,
-          inquiryCurrent: () =>
-            !cancelled &&
-            mounted.current &&
-            activeRef.current &&
-            preparationIntent.current === intent &&
-            currentPair.current === pair &&
-            !archiveGuard.isBlocked(),
+          inquiryCurrent: () => preparing() && !archiveGuard.isBlocked(),
           agentId,
           cwd: requestCwd!,
           ...(draftConfigOptions && { draftConfigOptions }),
@@ -549,7 +543,7 @@ export function EmptyState({
                 isCurrentCandidate(agentId) &&
                 isAutomaticConnectionAllowed(agentId) &&
                 !readRequired(),
-              validateService: requireCurrentService,
+              validateService: () => requireCurrentService(preparing),
               set: (id, value) => threads.setConfig(state.key, id, value),
               confirm: (selection) =>
                 threads.confirmRestoredConfig(state.key, selection),
