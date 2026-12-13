@@ -654,9 +654,15 @@ it.each(["shown", "late"] as const)(
   },
 );
 
-it.each(["document", "audio"])(
-  "clears the changed %s warning only on saving its newly approved source",
-  async (kind) => {
+it.each(
+  ["document", "audio"].flatMap((kind) =>
+    ["save only", "retry send", "another failure", "other context"].map(
+      (action) => ({ kind, action }),
+    ),
+  ),
+)(
+  "keeps a changed $kind warning until its approval is saved ($action)",
+  async ({ kind, action }) => {
     key = context = "session:source";
     d.composerDrafts.update(key, () => ({ text: "Review", attachments: [] }));
     const { beginFileChecks } = await import("../runtime/draft_file_checks");
@@ -702,10 +708,42 @@ it.each(["document", "audio"])(
         );
     expect(ok).toBe(true);
     h.failing = true;
-    await expect(d.draftPersistence.flush()).rejects.toBeInstanceOf(
-      storage.DraftSaveError,
-    );
+    const saveFailure = await d.draftPersistence.flush().catch((e) => e);
+    expect(saveFailure).toBeInstanceOf(storage.DraftSaveError);
     expect(render().sendError?.message).toBe(message);
+    const files = d.composerDrafts.read(key).attachments;
+    const now = files[0]!;
+    if (action === "other context") {
+      const other = beginFileChecks(key, "changed-context", files);
+      expect(other.report(saveFailure)).toBe(false);
+      expect(render().sendError).toBeNull();
+      return;
+    }
+    if (action !== "save only") {
+      const first = beginFileChecks(key, context, files);
+      const last = beginFileChecks(key, context, files);
+      expect(first.current()).toBe(false);
+      expect(last.current()).toBe(true);
+      expect(render().sendError?.message).toBe(message);
+      expect(last.report(saveFailure)).toBe(true);
+      expect(d.draftPersistence.snapshot().error).toBeTruthy();
+      if (action === "another failure") {
+        const newer = audio
+          ? audioSourceError(new AudioInputError("changed"), now)
+          : documentSourceError(new DocumentInputError("changed"), now);
+        const waiting = render().sendError;
+        first.report(newer);
+        expect(render().sendError).toBe(waiting);
+        expect(last.report(newer)).toBe(true);
+        const newerNotice = render().sendError;
+        expect(newerNotice).not.toBe(waiting);
+        expect(newerNotice?.message).toBe(message);
+        h.failing = false;
+        await d.draftPersistence.flush();
+        expect(render().sendError).toBe(newerNotice);
+        return;
+      }
+    }
     const editor = key;
     context = key = "session:elsewhere";
     expect(render().sendError).toBeNull();

@@ -4,7 +4,7 @@ import { AudioSourceError } from "./audio_source_error";
 import { DocumentSourceError } from "./document_source_error";
 import { DraftAttachmentCheckError } from "./draft_attachments";
 import { watchDraftSave } from "./draft_save_notice";
-import { draftPersistence } from "./draft_storage";
+import { DraftSaveError, draftPersistence } from "./draft_storage";
 import { STRINGS } from "./strings";
 import { toUiNotice, type UiNotice } from "./ui_error";
 
@@ -15,6 +15,8 @@ type FileCheck = {
   context: string;
   generation: number;
   notice: UiNotice | null;
+  attempt: object;
+  awaitingSave?: () => boolean;
 };
 const checks = new WeakMap<DraftAttachment, FileCheck>();
 const listeners = new Set<() => void>();
@@ -55,16 +57,46 @@ export function beginFileChecks(
   attachments: readonly DraftAttachment[],
 ) {
   const generation = composerDrafts.generation(key);
-  const clear = attachments.some((file) => checks.get(file)?.notice);
+  const attempt = {};
+  let clear = false;
   const pending = attachments.map((file) => {
-    const check: FileCheck = { key, context, generation, notice: null };
+    const prior = checks.get(file);
+    // Retire the previous send immediately, but keep the warning owned by
+    // this exact unsaved approval until storage confirms the new source.
+    if (
+      prior?.key === key &&
+      prior.context === context &&
+      prior.generation === generation &&
+      prior.awaitingSave?.()
+    ) {
+      prior.attempt = attempt;
+      return prior;
+    }
+    if (prior?.notice) clear = true;
+    const check: FileCheck = {
+      key,
+      context,
+      generation,
+      notice: null,
+      attempt,
+    };
     checks.set(file, check);
     return check;
   });
   if (clear) notify();
   const current = () =>
-    attachments.every((file, i) => checks.get(file) === pending[i]);
+    attachments.every(
+      (file, i) =>
+        checks.get(file) === pending[i] && pending[i].attempt === attempt,
+    );
   function report(error: unknown) {
+    // The composer already renders the storage error and Retry separately.
+    if (error instanceof DraftSaveError)
+      return (
+        current() &&
+        !!draftPersistence.snapshot().error &&
+        pending.some((check) => check.awaitingSave?.())
+      );
     let index: number;
     if (
       error instanceof DocumentSourceError ||
@@ -80,6 +112,7 @@ export function beginFileChecks(
     } else return false;
     if (index < 0) return false;
     if (current()) {
+      pending[index].awaitingSave = undefined;
       pending[index].notice = toUiNotice(error, STRINGS.repair.sendFailed);
       notify();
     }
@@ -120,11 +153,13 @@ export function approvedFileCheck(
         applied.documentText === original.documentText
   )
     return;
-  watchDraftSave(
+  const notice = check.notice;
+  const save = watchDraftSave(
     draftPersistence.revision(),
     () => {
       const draft = composerDrafts.read(key);
       return (
+        check.notice === notice &&
         composerDrafts.generation(key) === check.generation &&
         !draft.sendPending &&
         !draft.pendingConversation &&
@@ -138,8 +173,11 @@ export function approvedFileCheck(
       );
     },
     () => {
+      check.awaitingSave = undefined;
       check.notice = null;
       notify();
     },
-  ).check();
+  );
+  check.awaitingSave = save.isCurrent;
+  save.check();
 }
