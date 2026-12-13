@@ -11,6 +11,7 @@ import {
   type ComposerDraft,
 } from "../runtime/drafts";
 import { DraftSaveError } from "../runtime/draft_storage";
+import { STRINGS } from "../runtime/strings";
 import { SENDING_STRINGS } from "../runtime/sending_strings";
 import {
   threads,
@@ -88,8 +89,11 @@ export function useComposerSend({
     const interactionInterrupted =
       draftPersistence.captureInteractionInterruption();
     const configurationCurrent =
-      onSend && draftKey === "new" && thread?.identity === "draft"
-        ? captureDraftConfiguration(thread)
+      thread && !thread.conversationAccess && !queueEditing
+        ? captureDraftConfiguration(
+            thread,
+            thread.identity === "draft" ? "all" : "modelAndEffort",
+          )
         : null;
     const submissionInterrupted = () =>
       attempt?.cancelled ||
@@ -109,7 +113,13 @@ export function useComposerSend({
         isCurrentSelection() &&
         composerDrafts.generation(draftKey) === generation
       )
-        setSendError({ message: SENDING_STRINGS.inputChanged });
+        setSendError({
+          message:
+            thread?.identity === "established" &&
+            configurationCurrent?.() === false
+              ? STRINGS.repair.sendConfigChanged
+              : SENDING_STRINGS.inputChanged,
+        });
     };
     let releasePending = () => false;
     try {

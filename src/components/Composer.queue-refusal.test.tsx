@@ -526,7 +526,12 @@ it.each(["unchanged", "replaced", "failed"] as const)(
   },
 );
 
-it.each(["before click", "checking attachment", "saving queue"] as const)(
+it.each([
+  "before click",
+  "checking attachment",
+  "saving queue",
+  "permission last",
+] as const)(
   "requires a send decision after confirming permissions (%s)",
   async (when) => {
     const { Composer } = await import("./Composer");
@@ -574,6 +579,10 @@ it.each(["before click", "checking attachment", "saving queue"] as const)(
           permissionState,
         });
     };
+    let confirm!: () => void;
+    const decision = new Promise<void>((resolve) => {
+      confirm = resolve;
+    });
     let waiting = false;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -581,6 +590,7 @@ it.each(["before click", "checking attachment", "saving queue"] as const)(
     });
     invoke.mockImplementation(async (cmd, args) => {
       if (cmd === "session_set_config") {
+        if (when === "permission last") await decision;
         if (when !== "saving queue") reportPermission();
         return {
           configOptions: modes(args.value),
@@ -592,7 +602,8 @@ it.each(["before click", "checking attachment", "saving queue"] as const)(
       }
       if (
         !waiting &&
-        ((when === "checking attachment" && cmd === "draft_attachment_check") ||
+        (((when === "checking attachment" || when === "permission last") &&
+          cmd === "draft_attachment_check") ||
           (when === "saving queue" &&
             cmd === "settings_set" &&
             args.key === DRAFT_STORAGE_KEY &&
@@ -633,8 +644,19 @@ it.each(["before click", "checking attachment", "saving queue"] as const)(
           expect(holding.edits).toEqual([true]);
           expect(holding.removals).toEqual([true]);
         }
-        await change();
+        if (when === "permission last") {
+          const pending = change();
+          expect(thread.configuring).toBe(true);
+          release();
+          await new Promise<void>((done) => setTimeout(done, 0));
+          expect(
+            invoke.mock.calls.some(([cmd]) => cmd === "session_prompt"),
+          ).toBe(false);
+          confirm();
+          await pending;
+        } else await change();
       } finally {
+        confirm();
         release();
       }
     }
@@ -691,3 +713,179 @@ it("keeps long previews in a single ordered list separate from the input and sto
   expect(html.slice(html.indexOf("</ol>"))).toContain("<textarea");
   expect(html.slice(html.indexOf("</ol>"))).toContain('class="c-stop"');
 });
+
+it.each(
+  ["model", "thought_level"].flatMap((category) =>
+    [
+      "unchanged",
+      "before click",
+      "checking attachment",
+      "reply last",
+      "saving input",
+      "saving queue",
+    ].map((when) => ({
+      category,
+      when,
+    })),
+  ),
+)(
+  "keeps an established send with the clicked $category ($when)",
+  async ({ category, when }) => {
+    const { Composer } = await import("./Composer");
+    const { threads, normalizeConfigOptions } =
+      await import("../runtime/sessions");
+    const { composerDrafts, draftPersistence } =
+      await import("../runtime/drafts");
+    const { DRAFT_STORAGE_KEY } = await import("../runtime/draft_storage");
+    await draftPersistence.load();
+    const thread = threads.markOpenFailed(
+      "a:/p:choice",
+      "a",
+      "/p",
+      "choice",
+      "fixture",
+    );
+    thread.openError = null;
+    thread.connectionId = "connection";
+    const option = (currentValue: string) => [
+      {
+        id: category,
+        name: category,
+        category,
+        type: "select",
+        currentValue,
+        options: [
+          { value: "first", name: "First" },
+          { value: "second", name: "Second" },
+        ],
+      },
+    ];
+    const check = (value: string) => ({
+      status: "ready" as const,
+      issues: [],
+      current: { choices: [{ id: category, category, type: "select", value }] },
+      protectedIds: [category],
+    });
+    thread.configOptions = normalizeConfigOptions(option("first"));
+    thread.configCheck = check("first");
+    if (when === "saving queue") {
+      const { pauseQueue } = await import("../runtime/queue");
+      pauseQueue(thread, "stopped");
+    }
+    const key = "session:" + thread.key;
+    const file = { name: "report.txt", uri: "file:///p/report.txt" };
+    const text = "Review report";
+    const attachments = [
+      {
+        id: "file",
+        kind: "file" as const,
+        deliveryMode: "location" as const,
+        ...file,
+      },
+    ];
+    composerDrafts.update(key, () => ({ text, attachments }));
+    await draftPersistence.flush();
+    const send = vi.spyOn(threads, "send");
+    let confirm!: () => void;
+    const decision = new Promise<void>((resolve) => {
+      confirm = resolve;
+    });
+    let waiting = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "session_set_config") {
+        if (when === "reply last") await decision;
+        return {
+          configOptions: option(args.value),
+          configCheck: check(args.value),
+          permissionConfigId: null,
+          permissionState: "ready",
+          service: null,
+        };
+      }
+      if (
+        !waiting &&
+        (((when === "checking attachment" || when === "reply last") &&
+          cmd === "draft_attachment_check") ||
+          (when === "saving input" &&
+            cmd === "settings_set" &&
+            args.key === DRAFT_STORAGE_KEY &&
+            args.value.composers[key]?.sendPending) ||
+          (when === "saving queue" &&
+            cmd === "settings_set" &&
+            args.key === DRAFT_STORAGE_KEY &&
+            args.value.queues[thread.key]?.blocks.length === 1))
+      ) {
+        waiting = true;
+        await gate;
+      }
+      if (cmd === "session_prompt") return { status: "accepted" };
+      return null;
+    });
+    const change = async () => {
+      await threads.setConfig(thread.key, category, "second");
+      expect(thread.configCheck).toMatchObject(check("second"));
+      expect(thread.configOptions[0].currentValue).toBe("second");
+    };
+    const offers = () =>
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "session_prompt")
+        .map(([, args]) => args);
+    const click = () => {
+      const view = editor(Composer, thread);
+      expect(view.send.disabled).toBe(false);
+      view.send.onClick();
+    };
+    if (when === "before click") await change();
+    click();
+    if (when !== "unchanged" && when !== "before click") {
+      try {
+        await vi.waitFor(() => expect(waiting).toBe(true));
+        expect(offers()).toEqual([]);
+        if (when === "reply last") {
+          const updating = change();
+          release();
+          await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+          expect(offers()).toEqual([]);
+          confirm();
+          await updating;
+          await expect(send.mock.results[0].value).rejects.toThrow(
+            "发送设置已变化，消息尚未发送，请核对后再试",
+          );
+        } else await change();
+      } finally {
+        confirm();
+        release();
+      }
+      await new Promise<void>((done) => setTimeout(done, 0));
+      await draftPersistence.flush();
+      expect(offers().map((offer) => offer.expectedCurrent)).toEqual([]);
+      if (when === "saving queue") {
+        expect(thread.queuePaused).toBe("stopped");
+        expect(thread.queued).toHaveLength(1);
+        expect(composerDrafts.read(key).text).toBe("");
+        await threads.continueQueue(thread.key);
+      } else {
+        expect(thread.queued).toEqual([]);
+        const remaining = composerDrafts.read(key);
+        expect(remaining).toMatchObject({ text, attachments });
+        expect(remaining.sendPending).not.toBe(true);
+        click();
+      }
+    }
+    await vi.waitFor(() => expect(offers()).toHaveLength(1));
+    await draftPersistence.flush();
+    expect(offers()[0]).toMatchObject({
+      expectedCurrent: check(when === "unchanged" ? "first" : "second").current,
+      content: [
+        { type: "text", text },
+        { type: "resource_link", ...file },
+      ],
+    });
+    expect(composerDrafts.read(key).text).toBe("");
+    expect(thread.queued).toEqual([]);
+  },
+);

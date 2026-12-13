@@ -1,6 +1,6 @@
 import type { ConfigOptionView, ThreadState } from "./session_types";
 import { STRINGS } from "./strings";
-import { configChangeBusy } from "./protected_config";
+import { configChangeBusy, protectedConfigOptions } from "./protected_config";
 import { composerDrafts } from "./drafts";
 
 import {
@@ -52,16 +52,39 @@ export function sameConfigurationSnapshot(
   );
 }
 /** Bind the send to the model and options selected before asynchronous work. */
-export function captureDraftConfiguration(state: ThreadState) {
-  const configuration = () => ({
-    current: state.configCheck?.current ?? null,
-    options: Object.fromEntries(
-      state.configOptions.map(({ id, currentValue }) => [id, currentValue]),
-    ),
-  });
+export function captureDraftConfiguration(
+  state: ThreadState,
+  scope: "all" | "modelAndEffort" = "all",
+) {
+  const configuration = () => {
+    // On an existing thread a permission change has its own queue pause.
+    // Only follow the model and reasoning choices here, including legacy IDs.
+    const options =
+      scope === "all"
+        ? state.configOptions
+        : protectedConfigOptions(
+            state.configOptions,
+            state.configCheck?.protectedIds,
+          );
+    const current = state.configCheck?.current ?? null;
+    // A permission-only receipt may introduce an empty model check.
+    const emptyCheck =
+      scope === "modelAndEffort" &&
+      !options.length &&
+      (sameConfigurationSnapshot(current, {}) ||
+        sameConfigurationSnapshot(current, { choices: [] }));
+    return {
+      connection: state.connectionId,
+      current: emptyCheck ? null : current,
+      options: Object.fromEntries(
+        options.map(({ id, currentValue }) => [id, currentValue]),
+      ),
+    };
+  };
   const selected = structuredClone(configuration());
   return () =>
-    !state.configuring && sameConfigurationSnapshot(selected, configuration());
+    (scope === "modelAndEffort" || !state.configuring) &&
+    sameConfigurationSnapshot(selected, configuration());
 }
 
 /** Only an explicit, confirmed action may release its own empty configuration pause. */

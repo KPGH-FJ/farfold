@@ -435,6 +435,7 @@ export const STRINGS = {
     archiveBusy: "请先处理此对话的任务和未发送内容，再归档",
     archiveDirectoryUnknown: "暂时无法核对资料文件夹，请确认它可访问后再归档。",
     configFailed: "设置尚未确认，请检查后重试",
+    sendConfigChanged: "发送设置已变化，消息尚未发送，请核对后再试",
     savedConfigMissing:
       "设置尚未确认，请检查后重试。Agent 当前未提供某项已保存设置。",
     savedConfigUnavailable:

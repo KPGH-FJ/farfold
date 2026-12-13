@@ -35,7 +35,7 @@ import {
   retirePreparationRead,
 } from "./session_draft_cleanup";
 import { SessionDraftRoutes } from "./session_draft_routes";
-import type { ConfigCheck } from "./config_check";
+import { captureDraftConfiguration, type ConfigCheck } from "./config_check";
 import {
   ConfigurationRecheck,
   recheckConfiguration,
@@ -73,12 +73,7 @@ import {
   recordStopIntent,
   StopConfirmation,
 } from "./stop_confirmation";
-import {
-  composerDrafts,
-  draftQueues,
-  draftPersistence,
-  type ComposerDraft,
-} from "./drafts";
+import { composerDrafts, draftQueues, draftPersistence } from "./drafts";
 import { removeUncertainInput } from "./uncertain_prompt";
 import { archiveActivity } from "./archive_activity";
 import {
@@ -119,6 +114,7 @@ import {
   removeQueued,
   type PromptAdmission,
   type QueueContinuation,
+  type QueueSourceDraft,
 } from "./queue";
 import { configurationPauseRevision } from "./configuration_pause";
 export type { PaneCard };
@@ -883,11 +879,7 @@ class ThreadsStore {
   async send(
     key: string,
     blocks: PromptBlock[],
-    sourceDraft?: {
-      key: string;
-      value: ComposerDraft;
-      resumePause?: QueueContinuation;
-    },
+    sourceDraft?: QueueSourceDraft,
   ): Promise<SendAdmission> {
     const s = this.thread(key);
     if (s?.conversationAccess) {
@@ -928,10 +920,16 @@ class ThreadsStore {
       s.connectionId !== connectionId ||
       this.thread(key) !== s ||
       !this.draftRoutes.canUse(s);
+    // A permission reply may arrive last. Wait for it without adopting a
+    // different model or reasoning choice for this click.
+    const selected =
+      sourceDraft && captureDraftConfiguration(s, "modelAndEffort");
     if (s.configuring) await this.configurations.requests.get(key);
     if (this.deletions.has(key) || historyBlocksContinuation(s))
       return { status: "rejected", reason: "unavailable" };
     if (s.configError) throw new Error(STRINGS.repair.configFailed);
+    if (selected && (s.configuring || !selected()))
+      throw new Error(STRINGS.repair.sendConfigChanged);
     if (
       sourceDraft &&
       (interrupted() ||
@@ -945,7 +943,6 @@ class ThreadsStore {
       return { status: "rejected", reason: "unavailable" };
     if (interactionInterrupted?.())
       return { status: "rejected", reason: "unavailable" };
-    // A composer can release only the empty pause shown before its async checks.
     const pauseRevision = configurationPauseRevision(s);
     const releasePause =
       (!sourceDraft ||
@@ -992,6 +989,7 @@ class ThreadsStore {
       }
       if (
         releasePause &&
+        selected?.() &&
         s.queued[0] === blocks &&
         configurationPauseRevision(s) === pauseRevision &&
         canReleaseEmptyQueuePause({ ...s, queued: [] }, blocks)

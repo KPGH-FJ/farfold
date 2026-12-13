@@ -17,7 +17,11 @@ import {
 import { hasUnresolvedAsyncTaskStop } from "./async_tasks";
 import { hasActiveCompaction } from "./compaction_activity";
 import { hasActiveFork } from "./session_fork_activity";
-import { composerDrafts, hasUnconfirmedLegacyWork } from "./drafts";
+import {
+  composerDrafts,
+  hasUnconfirmedLegacyWork,
+  type ComposerDraft,
+} from "./drafts";
 import { STRINGS } from "./strings";
 export type QueuePause =
   | "work_disabled"
@@ -169,6 +173,11 @@ export function captureQueueContinuation(thread: ThreadState) {
   };
 }
 export type QueueContinuation = ReturnType<typeof captureQueueContinuation>;
+export interface QueueSourceDraft {
+  key: string;
+  value: ComposerDraft;
+  resumePause?: QueueContinuation;
+}
 export function ownsQueueContinuation(
   s: ThreadState,
   target: QueueContinuation,
