@@ -11,6 +11,7 @@ import {
   addAudioBytes,
   type AudioCapture,
 } from "./audio_input";
+import { approvedFileCheck, continueFileCheck } from "./draft_file_checks";
 import { localResourcePath } from "./file_delivery";
 
 /** One explicit audio review, bound to the unchanged draft and selected target. */
@@ -69,7 +70,7 @@ export function createAudioInputTarget(
     throw new AudioInputError("changed");
   mutating = true;
   composerDrafts.update(key, (draft) => {
-    selected = { ...attachment, loading: true };
+    selected = continueFileCheck(attachment, { ...attachment, loading: true });
     current = {
       ...draft,
       attachments: draft.attachments.map((item) =>
@@ -122,26 +123,26 @@ export function createAudioInputTarget(
       releaseSavingReads();
       offDraft();
       offStorage();
+      const applied = continueFileCheck(selected, {
+        ...selected,
+        kind: "audio",
+        deliveryMode: undefined,
+        content: undefined,
+        data: capture.data,
+        mimeType: capture.mimeType,
+        localAudio: localAudio(capture),
+        loading: false,
+        recovered: false,
+        audioClassificationFailed: undefined,
+        imageClassificationFailed: undefined,
+      });
       composerDrafts.update(key, (draft) => ({
         ...draft,
         attachments: draft.attachments.map((item) =>
-          item === selected
-            ? {
-                ...item,
-                kind: "audio",
-                deliveryMode: undefined,
-                content: undefined,
-                data: capture.data,
-                mimeType: capture.mimeType,
-                localAudio: localAudio(capture),
-                loading: false,
-                recovered: false,
-                audioClassificationFailed: undefined,
-                imageClassificationFailed: undefined,
-              }
-            : item,
+          item === selected ? applied : item,
         ),
       }));
+      approvedFileCheck(key, attachment, applied);
       return true;
     },
   };

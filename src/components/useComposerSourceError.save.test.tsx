@@ -653,3 +653,68 @@ it.each(["shown", "late"] as const)(
     );
   },
 );
+
+it.each(["document", "audio"])(
+  "clears the changed %s warning only on saving its newly approved source",
+  async (kind) => {
+    key = context = "session:source";
+    d.composerDrafts.update(key, () => ({ text: "Review", attachments: [] }));
+    const { beginFileChecks } = await import("../runtime/draft_file_checks");
+    const { audioAttachment, audioCapture } =
+      await import("../runtime/audio_input.test-support");
+    const { AudioInputError } = await import("../runtime/audio_input");
+    const { audioSourceError } = await import("../runtime/audio_source_error");
+    const { createAudioInputTarget } =
+      await import("../runtime/audio_input_draft");
+    const { createDocumentInputTarget } =
+      await import("../runtime/document_input_draft");
+    const { DocumentInputError } =
+      await import("../runtime/document_input_types");
+    const { documentSourceError } =
+      await import("../runtime/document_source_error");
+    const { confirmation } = await documentSourceFixture();
+    const audio = kind === "audio";
+    const original = audio ? audioAttachment() : confirmation.applied;
+    d.composerDrafts.update(key, (draft) => ({
+      ...draft,
+      attachments: [original],
+    }));
+    await d.draftPersistence.flush();
+    const check = beginFileChecks(key, context, [original]);
+    const error = audio
+      ? audioSourceError(new AudioInputError("changed"), original)
+      : documentSourceError(new DocumentInputError("changed"), original);
+    expect(check.report(error)).toBe(true);
+    const message = render().sendError?.message;
+    expect(message).toBeTruthy();
+    const review = () =>
+      audio
+        ? createAudioInputTarget(key, original, () => true)
+        : createDocumentInputTarget(key, original, () => true);
+    const preview = review();
+    expect(render().sendError?.message).toBe(message);
+    preview.retire();
+    expect(render().sendError?.message).toBe(message);
+    const ok = audio
+      ? createAudioInputTarget(key, original, () => true).apply(audioCapture())
+      : createDocumentInputTarget(key, original, () => true).apply(
+          structuredClone(confirmation.approved),
+        );
+    expect(ok).toBe(true);
+    h.failing = true;
+    await expect(d.draftPersistence.flush()).rejects.toBeInstanceOf(
+      storage.DraftSaveError,
+    );
+    expect(render().sendError?.message).toBe(message);
+    const editor = key;
+    context = key = "session:elsewhere";
+    expect(render().sendError).toBeNull();
+    h.failing = false;
+    await d.draftPersistence.flush();
+    context = key = editor;
+    check.report(error);
+    expect(render().sendError).toBeNull();
+    expect(check.current()).toBe(false);
+    expect(d.composerDrafts.read(key).text).toBe("Review");
+  },
+);

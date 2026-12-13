@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   Children,
   isValidElement,
@@ -83,6 +84,12 @@ vi.mock("../runtime/ui_error", async (original) => {
 });
 import { invoke } from "@tauri-apps/api/core";
 import { composerDrafts, draftPersistence } from "../runtime/drafts";
+import {
+  audioAttachment,
+  audioCapture,
+} from "../runtime/audio_input.test-support";
+import { AUDIO_INPUT } from "../runtime/audio_input";
+import { DOCUMENT_INPUT_STRINGS } from "../runtime/document_input_strings";
 import { DRAFT_STRINGS } from "../runtime/draft_storage";
 import { DraftAttachmentCheckError } from "../runtime/draft_attachments";
 import { freshThreadState } from "../runtime/session_projection";
@@ -1015,3 +1022,112 @@ it.each([
     }
   },
 );
+
+function reviewedDocument() {
+  const text = "Approved text";
+  const source = {
+    root: "/fixture",
+    path: "/fixture/a.docx",
+    resolvedPath: "/fixture/a.docx",
+    name: "a.docx",
+    size: 1000,
+    sha256: "a".repeat(64),
+    version: "opaque-version",
+  };
+  const documentText = {
+    text,
+    local: {
+      schema: 1 as const,
+      format: "docx" as const,
+      selection: "read-visible-text" as const,
+      source,
+      textSha256: createHash("sha256").update(text).digest("hex"),
+      utf8Bytes: Buffer.byteLength(text),
+      partial: false,
+      partialSelected: false,
+      warnings: [{ code: "continuousLayout" as const, count: 1 }],
+      imageReferences: 0,
+    },
+  };
+  return {
+    id: "doc",
+    kind: "file" as const,
+    uri: "file:///fixture/a.docx",
+    name: source.name,
+    deliveryMode: "text" as const,
+    documentText,
+  };
+}
+describe.each(["document", "audio"])("a changed %s", (kind) => {
+  const audio = kind === "audio";
+  const command = audio
+    ? "draft_attachment_audio"
+    : "file_delivery_check_revision";
+  const warning = audio
+    ? AUDIO_INPUT.changed
+    : DOCUMENT_INPUT_STRINGS.fileChanged;
+  it.each(["shown", "during", "returned", "after retry"])(
+    "keeps the source warning with the original draft through navigation (%s)",
+    async (when) => {
+      const thread = conversation("document-owner");
+      const key = "session:" + thread.key;
+      const file = audio ? audioAttachment() : reviewedDocument();
+      const initial = { text: "Keep text", attachments: [file] };
+      composerDrafts.update(key, () => initial);
+      const first = deferred<unknown>();
+      const second = deferred<unknown>();
+      let checks = 0;
+      vi.mocked(invoke).mockImplementation(async (request) => {
+        if (request !== command) return null;
+        return ++checks === 1 ? first.promise : second.promise;
+      });
+      const props = {
+        thread,
+        imageEnabled: false,
+        embedContext: true,
+        audioEnabled: true,
+        onGoSettings() {},
+        onSend: vi.fn(),
+      };
+      const shown = (view: ReturnType<typeof mount>) =>
+        view.render().some((n) => n.props.message === warning);
+      const fail = async () => {
+        if (audio) first.reject({ code: "changed" });
+        else first.resolve({ kind: "changed" });
+        await new Promise(setImmediate);
+      };
+      const original = mount(props);
+      original.send();
+      await vi.waitFor(() => expect(checks).toBe(1));
+      if (when === "shown") {
+        await fail();
+        expect(shown(original)).toBe(true);
+      }
+      original.unmount();
+      const other = mount({ ...props, thread: conversation("document-other") });
+      if (when === "during") await fail();
+      expect(shown(other)).toBe(false);
+      other.unmount();
+      const returned = mount(props);
+      if (when === "returned") await fail();
+      expect(props.onSend).not.toHaveBeenCalled();
+      expect(composerDrafts.read(key)).toBe(initial);
+      if (when !== "after retry") {
+        expect(shown(returned)).toBe(true);
+        composerDrafts.update(key, (draft) => ({ ...draft, text: "Amended" }));
+        expect(shown(returned)).toBe(true);
+      }
+      returned.send();
+      await vi.waitFor(() => expect(checks).toBe(2));
+      if (when === "after retry") await fail();
+      expect(shown(returned)).toBe(false);
+      second.resolve(
+        audio
+          ? audioCapture()
+          : { kind: "verified", file: file.documentText!.local!.source },
+      );
+      await vi.waitFor(() => expect(props.onSend).toHaveBeenCalledOnce());
+      expect(shown(returned)).toBe(false);
+    },
+  );
+});

@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { composerDrafts, type DraftAttachment } from "./drafts";
+import { AudioSourceError } from "./audio_source_error";
+import { DocumentSourceError } from "./document_source_error";
 import { DraftAttachmentCheckError } from "./draft_attachments";
 import { watchDraftSave } from "./draft_save_notice";
 import { draftPersistence } from "./draft_storage";
@@ -63,11 +65,19 @@ export function beginFileChecks(
   const current = () =>
     attachments.every((file, i) => checks.get(file) === pending[i]);
   function report(error: unknown) {
-    if (!(error instanceof DraftAttachmentCheckError) || !error.attachmentId)
-      return false;
-    const index = attachments.findIndex(
-      (file) => file.id === error.attachmentId,
-    );
+    let index: number;
+    if (
+      error instanceof DocumentSourceError ||
+      error instanceof AudioSourceError
+    ) {
+      // Only the exact reviewed content failed. A new chip may reuse its ID.
+      index = attachments.indexOf(error.attachment);
+    } else if (
+      error instanceof DraftAttachmentCheckError &&
+      error.attachmentId
+    ) {
+      index = attachments.findIndex((file) => file.id === error.attachmentId);
+    } else return false;
     if (index < 0) return false;
     if (current()) {
       pending[index].notice = toUiNotice(error, STRINGS.repair.sendFailed);
@@ -79,7 +89,7 @@ export function beginFileChecks(
 }
 
 // Only a verified selection may carry a notice through preview and approval.
-// Applying reviewed text revokes the direct read. Keep its existing explanation
+// Applying a new source revokes the old read. Keep its existing explanation
 // until that revision is durable, even if the original editor goes away.
 export function continueFileCheck(
   previous: DraftAttachment,
@@ -103,6 +113,13 @@ export function approvedFileCheck(
     return;
   checks.delete(original);
   if (!check.notice || checks.get(applied) !== check) return;
+  if (
+    applied.kind === "audio"
+      ? !applied.localAudio || applied.localAudio === original.localAudio
+      : !applied.documentText?.local ||
+        applied.documentText === original.documentText
+  )
+    return;
   watchDraftSave(
     draftPersistence.revision(),
     () => {
@@ -114,7 +131,9 @@ export function approvedFileCheck(
         draft.attachments.some(
           (file) =>
             checks.get(file) === check &&
-            file.documentText === applied.documentText,
+            file.documentText === applied.documentText &&
+            file.localAudio === applied.localAudio &&
+            file.data === applied.data,
         )
       );
     },
