@@ -22,7 +22,7 @@
 
 此前在独立工作树沿原候选接续 P03、P04 和 ARCH-25，关联 ARCH-26。`9f9a55428` 已核[发送后改选模型或思考深度](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-25-发送后改选模型或思考深度)，同批 `04f139755` 补核[同一张卡上的多种授权范围](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-28-同一张卡上的多种授权范围)和[思考深度的键盘焦点](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-29-思考深度的键盘焦点)。`ea3318a62` 补核[切回原稿时的未发送原因](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-26-切回原稿时的未发送原因)。同批 [#196](https://github.com/KPGH-FJ/farfold/pull/196) 的 `89a5d69b7` 已完成独审、[正式思考深度焦点与主线](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-30-正式思考深度焦点与主线)复验，合入 `99db10271`。
 
-[#197](https://github.com/KPGH-FJ/farfold/pull/197) 冻结 `1b12343dc`，沿 P03、P04、ARCH-25 和 ARCH-26 核[附件检查逆序与待发编辑](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-27-附件检查逆序与待发编辑)。原版正式复现、独审及合并预览五项已核。保留本地工程检查现场，空间充足再续测、打包和同样本正式验收。原设置、暂停与未知工作保持。
+[#197](https://github.com/KPGH-FJ/farfold/pull/197) 冻结 `1b12343dc`，沿 P03、P04、ARCH-25 和 ARCH-26 核[附件检查逆序与待发编辑](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-27-附件检查逆序与待发编辑)。同头稳定七项、预览五项、[正式附件切回与长稿基线](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-43-正式附件切回与长稿基线)及独审已核。保持原候选，核实所有者批准后合入并复验主线。原设置、暂停与未知工作保持。
 
 独立增量 `9496f5a52` 续核 NEW-20、NEW-28 与 P08 的[已确认文档和音频的来源提示](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-28-已确认文档和音频的来源提示)。受控对照和定向测试通过，不混入 #197。待基线对齐后检查稳定批，正式核两种来源失败、切回和重新确认。复用已有工作树与依赖，执行者保管候选和本机原件，公开仅汇总。交付后核主线和资源归属。
 
@@ -30,7 +30,7 @@
 
 `458314f03`、`d6b6f1d3c` 和 `c346a1cb5` 对照[重新准备与首发前的服务核对](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-30-重新准备与首发前的服务核对)，核目标记录前后、旧查询与目录归档。前三项至 `70e3eff67` 已核受影响检查和独立复核。
 
-`3e7ea5678` 续核[长草稿的编辑视野](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-31-长草稿的编辑视野)。原可见行及手动翻阅位置已核受控前端。原对话冷启动沿 [P01](P01.md#当前执行位置)。补核 `4efb98307` 的[看到末尾时仍在编辑上方](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-33-看到末尾时仍在编辑上方)。`ce21e6b9a` 已核[缩小窗口后继续在末尾输入](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-36-缩小窗口后继续在末尾输入)。`9a7de7675` 已核[审批出现时保留正在编辑的行](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-37-审批出现时保留正在编辑的行)。`ee698c10d` 补核[混排长稿换行与双向选区](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-38-混排长稿换行与双向选区)。前台和切回两种路径待在正式实窗复验，含有一条待发的最小窗口。
+`3e7ea5678` 续核[长草稿的编辑视野](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-31-长草稿的编辑视野)。原可见行及手动翻阅位置已核受控前端。正式修复前 0/2 可见，落点 2/2 正确，沿同两份长稿复验。原对话冷启动沿 [P01](P01.md#当前执行位置)。补核 `4efb98307` 的[看到末尾时仍在编辑上方](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-33-看到末尾时仍在编辑上方)。`ce21e6b9a` 已核[缩小窗口后继续在末尾输入](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-36-缩小窗口后继续在末尾输入)。`9a7de7675` 已核[审批出现时保留正在编辑的行](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-37-审批出现时保留正在编辑的行)。`ee698c10d` 补核[混排长稿换行与双向选区](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-38-混排长稿换行与双向选区)。前台和切回两种路径待在正式实窗复验，含有一条待发的最小窗口。
 
 `5e16d575c` 已核[重新确认后保存未完成又发送](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-32-重新确认后保存未完成又发送)。`e9d38e0dc` 补验[未选目录时重新确认来源](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-34-未选目录时重新确认来源)和[并发输出期间继续编辑长稿](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-35-并发输出期间继续编辑长稿)，关联 ARCH-45、H08。`549c10507` 已核 ARCH-42 的[避免屏外按键回复提问](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-39-避免屏外按键回复提问)，实机沿授权及自有样本分别验证。
 
