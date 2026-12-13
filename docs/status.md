@@ -6,6 +6,7 @@
 
 ### 正式应用与最近功能基线
 
+- 2026-12-13 正式 Mac arm64 0.1.7 已更新至 [#193](https://github.com/KPGH-FJ/farfold/pull/193) 的 `4c483863c`，主程序 SHA-256 `40f7c6ce98c310f76fe84663090de1f79f6cf8967f22fd58027bb9a2c5d74830`。[同稿确认保存及移除](evidence/2026-12-12-draft-switch/README.md#ds-20-正式文档确认与移除)后不再残留旧错误。[取消选目录后主动首发](evidence/2026-12-12-draft-switch/README.md#ds-21-正式取消目录与首发)沿原选择实发一次，原对话没有重发。
 - 2026-12-13 正式 Mac arm64 0.1.7 已更新至 [#192](https://github.com/KPGH-FJ/farfold/pull/192) 的 `f3ea97167`，主程序 SHA-256 `04a6d7efb82809479e9c65ed1a070297684eae678aa389add36440c7ce4825a7`。[原稿重开和新连接](evidence/2026-12-12-draft-switch/README.md#ds-15-正式重开与新连接归属)已核。真实工具直接读取自有样本，未收到审批请求。
 - 2026-12-12 正式 Mac arm64 0.1.7 曾更新至 [#191](https://github.com/KPGH-FJ/farfold/pull/191) 的 `5e1571814`，主程序 SHA-256 `1aa0fe1a17172e5a2f8257258d5a5e6b31ca6c5253887215862ddf85702dbc86`。[正式版重开和移除附件](evidence/2026-12-12-draft-recovery/README.md#qd-07-正式版重开和移除附件)、[两条带附件待发重启后继续](evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)均完成分项实测。
 - 此前正式版对应 [#189](https://github.com/KPGH-FJ/farfold/pull/189) 的 `61e63ca48`，主程序 SHA-256 `431f0b219b4e76df217b38f5f0ce5d20f12a3ee07a5ccec42ee9321e4cb05edb`。[选目录后改稿](evidence/2026-12-12-draft-switch/README.md#ds-10-选目录后准备刚完成时改稿)受控误发 10/10 降至 0/10。[正式首发及冷开](evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)与[双待发重启及手动继续](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)各核一次。前一候选 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37` 见[入队、冷开与装机](evidence/2026-12-12-draft-recovery/README.md)。两批已由 #189 一并合入 `5b053d500`，见[同树正式复验](evidence/2026-12-12-draft-switch/README.md#ds-12-同步主线后复验)。此前 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 已合入 `432c32ded`，[主线通过](https://github.com/KPGH-FJ/farfold/actions/runs/48964297761)，见[原正式复验](evidence/2026-12-12-draft-switch/README.md#ds-09-同候选正式复验与合入)。独立暖切未合入。
@@ -19,7 +20,8 @@
 
 ### 远端主线工程检查
 
-- 2026-12-13 [#193 草稿](https://github.com/KPGH-FJ/farfold/pull/193) 的 `b4d7c74c3` 已核[本机七项、当前预览、文档确认与并发停止](evidence/2026-12-12-draft-switch/README.md#ds-19-首发整合与并发停止)。尚未正式安装或送批。另有[失效待发与归档保护](evidence/2026-12-12-draft-recovery/README.md#qd-09-移除未派发附件后的归档保护)仅在本地，未并入该提交。
+- 2026-12-13 [#193](https://github.com/KPGH-FJ/farfold/pull/193) 同步主线后，本机七项及[预览检查](https://github.com/KPGH-FJ/farfold/actions/runs/49051504642)通过。预览 `ba8931ec4` 与正式候选同树。另有[失效待发与归档保护](evidence/2026-12-12-draft-recovery/README.md#qd-09-移除未派发附件后的归档保护)仅在本地，未并入该提交。
+- 2026-12-13 [#192](https://github.com/KPGH-FJ/farfold/pull/192) 合入 `ce81f47c1`。文件树与受测预览 `46e5f1b6e`、正式候选 `f3ea97167` 一致。[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/49050875221)五项及汇总通过，Windows 按范围跳过。[#193](https://github.com/KPGH-FJ/farfold/pull/193) 先前草稿的[文字确认与并发停止](evidence/2026-12-12-draft-switch/README.md#ds-19-首发整合与并发停止)使用模拟桌面接口。同步主线后的交付按最新候选另核。
 - 2026-12-13 [#191](https://github.com/KPGH-FJ/farfold/pull/191) 和所含 [#190](https://github.com/KPGH-FJ/farfold/pull/190) 合入 `55a384bc6`，源码树与受测预览 `482e0fbf3` 和正式候选 `5e1571814` 一致。[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/49030605078)通过。Windows 作业按适用范围跳过。
 
 - 2026-12-12 [#187](https://github.com/KPGH-FJ/farfold/pull/187) 合入 `432c32ded`，[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/48964297761)通过。同日 [#185](https://github.com/KPGH-FJ/farfold/pull/185) 合入 `53efd74ae`，[主线推送检查](https://github.com/KPGH-FJ/farfold/actions/runs/48940808577)通过。
