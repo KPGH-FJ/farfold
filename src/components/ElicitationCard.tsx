@@ -3,8 +3,21 @@
  * （text/select/number/boolean/multi-select），提交或取消经
  * `session_elicitation_respond` 回给 Agent。
  */
+import {
+  checkPatterns,
+  patternBatch,
+  type PatternBatch,
+  type PatternReport,
+} from "../runtime/elicitation_pattern";
 import { guardApprovalKey } from "./approval_visibility";
-import { useId, useMemo, useRef } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { PendingElicitation } from "../runtime/session_types";
 import { UrlElicitationCard } from "./UrlElicitationCard";
 import { INQUIRY } from "../runtime/elicitation_strings";
@@ -207,6 +220,47 @@ export function ElicitationCard({
     () => fieldsFromSchema(elicitation?.schema ?? null),
     [elicitation?.schema],
   );
+  const values = elicitation.values;
+  const locked = disabled || elicitation.status !== "pending";
+  const answer = useMemo(
+    () => fields && formAnswer(fields, values),
+    [fields, values],
+  );
+  const checks = !locked && !acceptanceDisabled ? answer?.patterns : undefined;
+  const [validation, setValidation] = useState<{
+    batch?: PatternBatch;
+    report?: PatternReport;
+  }>(() => ({ batch: patternBatch(undefined, elicitation, checks) }));
+  const batch = patternBatch(validation.batch, elicitation, checks);
+  // Discard a superseded result before paint, not after the next effect.
+  if (batch !== validation.batch) setValidation({ batch });
+  useEffect(() => {
+    if (batch)
+      return checkPatterns(batch.inputs, (report) => {
+        setValidation((current) =>
+          current.batch === batch ? { batch, report } : current,
+        );
+      });
+  }, [batch]);
+  const checked = validation.batch === batch ? validation.report : undefined;
+  const pending = !!batch && !checked;
+  const content = answer?.content;
+  const canAccept =
+    !locked &&
+    !acceptanceDisabled &&
+    !!content &&
+    !pending &&
+    !checked?.errors.size;
+  const actions = useRef<HTMLDivElement>(null);
+  const submit = useRef<HTMLButtonElement>(null);
+  const waitingForSubmit = pending && !!content;
+  // A disabled submit button is skipped by Tab. Keep its place during
+  // validation so Enter cannot decline the question by accident.
+  useLayoutEffect(() => {
+    const group = actions.current;
+    if (canAccept && group && group.ownerDocument.activeElement === group)
+      submit.current?.focus({ preventScroll: true });
+  }, [canAccept]);
   if (elicitation.mode === "url")
     return (
       <UrlElicitationCard
@@ -218,12 +272,6 @@ export function ElicitationCard({
         onRespond={onRespond}
       />
     );
-  const values = elicitation.values;
-  const locked = disabled || elicitation.status !== "pending";
-
-  const answer = fields && formAnswer(fields, values);
-  const content = answer?.content;
-  const canAccept = !locked && !acceptanceDisabled && !!content;
   const respond = (action: "accept" | "decline" | "cancel") => {
     if (locked) return;
     if (action === "accept") {
@@ -263,16 +311,33 @@ export function ElicitationCard({
             value={
               Object.hasOwn(values, field.name) ? values[field.name] : undefined
             }
-            error={answer?.errors.get(field.name)}
+            error={
+              answer?.errors.get(field.name) ?? checked?.errors.get(field.name)
+            }
             onChange={(v) => onChange(field.name, v)}
           />
         ))}
       </fieldset>
-      <div className="ap-actions">
+      <div
+        className="ap-actions"
+        role="group"
+        ref={actions}
+        tabIndex={waitingForSubmit ? 0 : -1}
+        aria-label={waitingForSubmit ? INQUIRY.checking : undefined}
+        onKeyDown={(e) => {
+          if (
+            e.target === e.currentTarget &&
+            (e.key === "Enter" || e.key === " ")
+          )
+            e.preventDefault();
+        }}
+      >
         <button
+          ref={submit}
           type="button"
           className="btn btn-primary"
           disabled={!canAccept}
+          aria-busy={pending || undefined}
           onKeyDown={guardApprovalKey}
           onKeyUp={guardApprovalKey}
           onClick={() => respond("accept")}

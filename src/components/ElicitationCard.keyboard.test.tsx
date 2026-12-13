@@ -8,10 +8,13 @@ import { UrlElicitationCard } from "./UrlElicitationCard";
 type Key = {
   key: string;
   currentTarget: object;
+  target?: object;
   preventDefault: () => void;
 };
 type Props = {
   children?: ReactNode;
+  className?: string;
+  tabIndex?: number;
   disabled?: boolean;
   onKeyDown?: (event: Key) => void;
   onKeyUp?: (event: Key) => void;
@@ -42,11 +45,13 @@ function card(
   const onRespond = vi.fn();
   const onChange = vi.fn();
   const buttons: Props[] = [];
+  const groups: Props[] = [];
   const fieldButtons: Props[] = [];
   const fields: Props[] = [];
   function visit(node: ReactNode, inField = false) {
     Children.forEach(node, (child) => {
       if (!isValidElement<Props>(child)) return;
+      if (child.props.className === "ap-actions") groups.push(child.props);
       if (child.type === "button")
         (inField ? fieldButtons : buttons).push(child.props);
       if (child.type === "input" || child.type === "select")
@@ -68,6 +73,7 @@ function card(
   return {
     buttons,
     clear: fieldButtons[0],
+    actions: groups[0],
     fields,
     onChange,
     onRespond,
@@ -326,4 +332,125 @@ it("keeps an ordinary answer whose field name is inherited from Object", () => {
   const content = onRespond.mock.calls[0][1];
   expect(Object.hasOwn(content, name)).toBe(true);
   expect(content[name]).toBe("My answer");
+});
+
+it.each([
+  ["date", "2025-02-29", "2024-02-29"],
+  ["date-time", "2024-02-29T25:61:00Z", "2024-02-29T12:34:56.001+08:00"],
+  ["email", "sample@@example.invalid", "sample+label@example.invalid"],
+  ["uri", "relative text", "urn:example:hello"],
+])(
+  "keeps %s validation scoped to the supplied string",
+  (format, invalid, valid) => {
+    const rule = { type: "string", format };
+    for (const required of [true, false]) {
+      const bad = answer(rule, invalid, required);
+      bad.buttons[0].onClick?.();
+      expect(bad.onRespond).not.toHaveBeenCalled();
+      expect(bad.buttons[0].disabled).toBe(true);
+      const ok = answer(rule, valid, required);
+      ok.buttons[0].onClick?.();
+      expect(ok.onRespond.mock.calls).toEqual([["accept", { note: valid }]]);
+    }
+    const blank = answer(rule, "", false);
+    blank.buttons[0].onClick?.();
+    expect(blank.onRespond.mock.calls).toEqual([["accept", {}]]);
+  },
+);
+
+it("requires a completed pattern check on this answer, without blocking decline or cancel", () => {
+  const rule = { type: "string", pattern: "^[0-9]{4}$" };
+  for (const value of ["12x4", "0123"]) {
+    const pending = answer(rule, value);
+    expect(pending.buttons.map((b) => b.disabled)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    for (const button of pending.buttons) button.onClick?.();
+    expect(pending.onRespond.mock.calls).toEqual([
+      ["decline", undefined],
+      ["cancel", undefined],
+    ]);
+  }
+  const blank = answer(rule, "", false);
+  blank.buttons[0].onClick?.();
+  expect(blank.onRespond.mock.calls).toEqual([["accept", {}]]);
+});
+
+it.each([
+  ["date", "2024-04-31", "2024-01-01"],
+  ["date-time", "2024-10-01T12:00:00+08:60", "2024-10-01T12:00:00Z"],
+  ["email", "name[box]@example.invalid", "name@example.invalid"],
+  ["uri", "https://example.invalid/100%", "mailto:sample@example.invalid"],
+])(
+  "checks %s on titled choices without modifying the protocol value",
+  (format, bad, good) => {
+    const rule = {
+      type: "string",
+      format,
+      oneOf: [
+        { const: bad, title: "First" },
+        { const: good, title: "Second" },
+      ],
+    };
+    expect(answer(rule, bad).buttons[0].disabled).toBe(true);
+    const valid = answer(rule, good);
+    valid.buttons[0].onClick?.();
+    expect(valid.onRespond.mock.calls).toEqual([["accept", { note: good }]]);
+  },
+);
+
+it("checks addresses without relying on a recent URL constructor method", () => {
+  const original = Object.getOwnPropertyDescriptor(URL, "canParse");
+  Object.defineProperty(URL, "canParse", {
+    configurable: true,
+    value: undefined,
+  });
+  try {
+    const rule = { type: "string", format: "uri" };
+    expect(
+      answer(rule, "https://example.invalid/<x>").buttons[0].disabled,
+    ).toBe(true);
+    expect(
+      answer(rule, "https://example.invalid/%3Cx%3E").buttons[0].disabled,
+    ).toBe(false);
+    expect(answer(rule, "/relative").buttons[0].disabled).toBe(true);
+  } finally {
+    if (original) Object.defineProperty(URL, "canParse", original);
+    else Reflect.deleteProperty(URL, "canParse");
+  }
+});
+
+it("preserves a quoted email local part while rejecting an unmatched quote", () => {
+  const rule = { type: "string", format: "email" };
+  const text = '"a b"@example.invalid';
+  const v = answer(rule, text);
+  v.buttons[0].onClick?.();
+  expect(v.onRespond.mock.calls).toEqual([["accept", { note: text }]]);
+  expect(answer(rule, text.slice(1)).buttons[0].disabled).toBe(true);
+});
+
+it("holds the tab stop while checking the last field without enabling submission", () => {
+  const rule = { type: "string", pattern: "^[0-9]{4}$" };
+  const pending = answer(rule, "0123");
+  expect(pending.buttons[0].disabled).toBe(true);
+  expect(pending.actions.tabIndex).toBe(0);
+  const currentTarget = {};
+  for (const key of ["Enter", " "]) {
+    const event = {
+      key,
+      currentTarget,
+      target: currentTarget,
+      preventDefault: vi.fn(),
+    };
+    pending.actions.onKeyDown?.(event);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    pending.actions.onKeyDown?.({ ...event, target: {} });
+    pending.actions.onKeyDown?.({ ...event, key: "Tab" });
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+  }
+  expect(pending.onRespond).not.toHaveBeenCalled();
+  expect(answer(rule, undefined).actions.tabIndex).not.toBe(0);
+  expect(answer({ type: "string" }, "ok").actions.tabIndex).not.toBe(0);
 });

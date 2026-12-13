@@ -1,4 +1,5 @@
 import { INQUIRY as S } from "./elicitation_strings";
+import type { PatternInput } from "./elicitation_pattern";
 
 type Property = Record<string, unknown>;
 type Choice = { value: string; label: string };
@@ -18,6 +19,8 @@ export interface FieldSpec {
   choices: Choice[];
   min?: number;
   max?: number;
+  format?: string;
+  pattern?: string;
 }
 
 function object(value: unknown): value is Property {
@@ -68,6 +71,8 @@ function field(name: string, property: unknown, required: boolean): FieldSpec {
       break;
     case "string":
       bounds(prop.minLength, prop.maxLength);
+      if (typeof prop.format === "string") spec.format = prop.format;
+      if (typeof prop.pattern === "string") spec.pattern = prop.pattern;
       if (prop.enum == null && prop.oneOf == null) spec.kind = "text";
       else {
         spec.choices = choicesFor(prop, false);
@@ -140,6 +145,83 @@ function decimal(text: string): string | null {
   return (sign === "-" ? "-" : "") + digits.slice(0, end) + "e" + order;
 }
 
+function calendarDate(text: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const date = new Date(text + "T00:00:00Z");
+  return (
+    Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === text
+  );
+}
+
+function formatError(
+  format: string | undefined,
+  text: string,
+): string | undefined {
+  switch (format) {
+    case "date":
+      return calendarDate(text) ? undefined : S.date;
+    case "date-time": {
+      const match =
+        /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:[.,]\d+)?)?(?:[Zz]|[+-](\d{2})(?::?(\d{2}))?)?$/.exec(
+          text,
+        );
+      if (!match || !calendarDate(match[1])) return S.dateTime;
+      const [hour, minute, second = 0, zoneHour = 0, zoneMinute = 0] = match
+        .slice(2)
+        .map((n) => Number(n ?? 0));
+      if (
+        hour > 23 ||
+        minute > 59 ||
+        second > 59 ||
+        zoneHour > 23 ||
+        zoneMinute > 59
+      )
+        return S.dateTime;
+      return;
+    }
+    case "uri":
+      // Parse the supplied address only. Never fetch it or follow it.
+      if (
+        /[\s\\<>"\u0000-\u001f\u007f]/u.test(text) ||
+        /%(?![A-Fa-f0-9]{2})/.test(text)
+      )
+        return S.uri;
+      try {
+        new URL(text);
+        return;
+      } catch {
+        return S.uri;
+      }
+    case "email": {
+      const at = text.lastIndexOf("@");
+      if (at < 1) return S.email;
+      const local = text.slice(0, at),
+        domain = text.slice(at + 1);
+      const quoted = /^"(?:[^"\\\u0000-\u001f\u007f]|\\[ -~])*"$/u.test(local);
+      if (
+        !quoted &&
+        (/[\s\u0000-\u001f\u007f<>(),:;\\@"[\]]/u.test(local) ||
+          local.startsWith(".") ||
+          local.endsWith(".") ||
+          local.includes(".."))
+      )
+        return S.email;
+      if (
+        domain
+          .split(".")
+          .some(
+            (label) =>
+              !label ||
+              label.startsWith("-") ||
+              label.endsWith("-") ||
+              !/^[-\p{L}\p{M}\p{N}]+$/u.test(label),
+          )
+      )
+        return S.email;
+    }
+  }
+}
+
 function check(spec: FieldSpec, raw: unknown): Answer {
   if (spec.kind === "unsupported") return { error: S.unsupportedField };
   if (spec.kind === "boolean")
@@ -180,6 +262,8 @@ function check(spec: FieldSpec, raw: unknown): Answer {
         (spec.kind === "select" && !spec.choices.some((c) => c.value === raw))
       )
         return { error: S.invalidChoice };
+      const error = formatError(spec.format, raw);
+      if (error) return { error };
       const length =
         spec.min === undefined && spec.max === undefined
           ? 0
@@ -191,6 +275,7 @@ function check(spec: FieldSpec, raw: unknown): Answer {
 
 export function formAnswer(fields: FieldSpec[], values: Property) {
   const errors = new Map<string, string>();
+  const patterns: PatternInput[] = [];
   const entries: [string, unknown][] = [];
   let missing = false;
   for (const spec of fields) {
@@ -200,10 +285,17 @@ export function formAnswer(fields: FieldSpec[], values: Property) {
     const answer = check(spec, raw);
     if (answer.error) errors.set(spec.name, answer.error);
     if (answer.missing) missing = true;
+    if (typeof answer.value === "string" && spec.pattern)
+      patterns.push({
+        name: spec.name,
+        pattern: spec.pattern,
+        text: answer.value,
+      });
     if (answer.value !== undefined) entries.push([spec.name, answer.value]);
   }
   return {
     errors,
+    patterns,
     content: missing || errors.size ? null : Object.fromEntries(entries),
   };
 }
