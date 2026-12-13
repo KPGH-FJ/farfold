@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { serviceSelectionIsCurrent } from "../runtime/conversation_actions";
 import {
   listCredentials,
@@ -10,6 +10,63 @@ import { REDESIGN as R } from "../runtime/redesign_strings";
 import { STRINGS } from "../runtime/strings";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import type { ServiceChoice } from "./ServicePicker";
+
+// Only pre-handoff reads belong to the visible editor. Leaving it must
+// release the send attempt without waiting for an obsolete IPC result.
+export function useDraftServiceCheck({
+  service,
+  pair,
+  active,
+  selectionEpoch,
+  current,
+  review,
+}: {
+  service: ServiceChoice | null;
+  pair: string;
+  active: boolean;
+  selectionEpoch: { readonly current: number };
+  current: () => boolean;
+  review: () => void;
+}) {
+  const pending = useRef(new Set<() => void>());
+  useEffect(() => {
+    const reads = pending.current;
+    return () => {
+      reads.forEach((cancel) => cancel());
+      reads.clear();
+    };
+  }, [pair, active]);
+  const verify = (items: Credential[], epoch: number) => {
+    if (!current() || selectionEpoch.current !== epoch)
+      throw new Error(R.selectionReview);
+    if (service && !serviceSelectionIsCurrent(service, items)) {
+      review();
+      throw new Error(R.selectionReview);
+    }
+  };
+  const read = () => listCredentials().catch(() => []);
+  return {
+    async requireCurrentService() {
+      if (!service) return;
+      const epoch = selectionEpoch.current;
+      verify(await read(), epoch);
+    },
+    async checkFirstSend(ownsEditor: (() => boolean) | null) {
+      const epoch = selectionEpoch.current;
+      const items = await new Promise<Credential[] | null>((resolve) => {
+        const cancel = () => resolve(null);
+        pending.current.add(cancel);
+        void read().then((result) => {
+          pending.current.delete(cancel);
+          resolve(result);
+        });
+      });
+      if (!items || (ownsEditor && !ownsEditor())) return false;
+      verify(items, epoch);
+      return true;
+    },
+  };
+}
 
 type ReadResult =
   | {

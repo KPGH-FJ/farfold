@@ -225,7 +225,15 @@ it.each([
   },
 );
 
-it.each(["stay", "return", "after-handoff"])(
+it.each([
+  "stay",
+  "return",
+  "retry",
+  "obsolete",
+  "invalid-retry",
+  "after-handoff",
+  "invalid-after",
+])(
   "checks first-send ownership when checking the same service (%s)",
   async (route) => {
     vi.useFakeTimers();
@@ -233,6 +241,7 @@ it.each(["stay", "return", "after-handoff"])(
     h.enabled = true;
     props.active = true;
     const cwd = "/picked-project";
+    const handed = route === "after-handoff" || route === "invalid-after";
     const service = { id: "fixture", revision: "r1", model: "current-A" };
     const config = { model: service.model, reasoning: "ultra" };
     h.selections.set("A", { service, config });
@@ -263,10 +272,13 @@ it.each(["stay", "return", "after-handoff"])(
         !waiting &&
         h.open.mock.calls.length &&
         draft.sendPending &&
-        Boolean(draft.pendingConversation) === (route === "after-handoff")
+        Boolean(draft.pendingConversation) === handed
       ) {
         waiting = true;
         await pending;
+        if (route === "obsolete" || route === "invalid-after") return [];
+      } else if (waiting && route === "invalid-retry" && draft.sendPending) {
+        return [];
       }
       return [
         {
@@ -302,7 +314,7 @@ it.each(["stay", "return", "after-handoff"])(
       expect(h.setConfig).not.toHaveBeenCalled();
       expect(waiting).toBe(true);
       expect(Boolean(composerDrafts.read("new").pendingConversation)).toBe(
-        route === "after-handoff",
+        handed,
       );
       expect(dispatch).not.toHaveBeenCalled();
       if (route !== "stay") {
@@ -315,8 +327,38 @@ it.each(["stay", "return", "after-handoff"])(
       editor.render();
       expect(newConversationChoice.service).toEqual(service);
       expect(newConversationChoice.config).toEqual(config);
+      if (
+        route === "retry" ||
+        route === "obsolete" ||
+        route === "invalid-retry"
+      ) {
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(composerDrafts.read("new")).toMatchObject(input);
+        expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
+        editor.enter();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(dispatch).toHaveBeenCalledTimes(
+          route === "invalid-retry" ? 0 : 1,
+        );
+      } else if (handed) {
+        expect(composerDrafts.read("new").sendPending).toBe(true);
+        expect(composerDrafts.read("new").pendingConversation).toBeDefined();
+        editor.enter();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(dispatch).not.toHaveBeenCalled();
+      }
       release();
       await vi.advanceTimersByTimeAsync(300);
+      if (route === "invalid-retry" || route === "invalid-after") {
+        expect(newConversationChoice.reviewRequired).toBe(true);
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(props.onStarted).not.toHaveBeenCalled();
+        expect(composerDrafts.read("new")).toMatchObject(input);
+        expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
+        expect(composerDrafts.read("new").sendPending).toBeFalsy();
+        return;
+      }
+      expect(newConversationChoice.reviewRequired).toBeFalsy();
       if (route === "return") {
         expect(dispatch).not.toHaveBeenCalled();
         expect(props.onStarted).not.toHaveBeenCalled();
