@@ -1,0 +1,209 @@
+import { INQUIRY as S } from "./elicitation_strings";
+
+type Property = Record<string, unknown>;
+type Choice = { value: string; label: string };
+export interface FieldSpec {
+  name: string;
+  title: string;
+  description?: string;
+  required: boolean;
+  kind:
+    | "text"
+    | "number"
+    | "integer"
+    | "boolean"
+    | "select"
+    | "multi"
+    | "unsupported";
+  choices: Choice[];
+  min?: number;
+  max?: number;
+}
+
+function object(value: unknown): value is Property {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// An empty option value is an answer. It must not share the unselected placeholder.
+function choicesFor(property: Property, multi: boolean): Choice[] {
+  const result: Choice[] = [];
+  const options = property.enum ?? (multi ? property.anyOf : property.oneOf);
+  if (!Array.isArray(options)) return [];
+  const seen = new Set<string>();
+  for (const option of options) {
+    const titled = property.enum == null && object(option);
+    const value = titled ? option.const : option;
+    if (typeof value !== "string" || seen.has(value)) return [];
+    const label =
+      titled && typeof option.title === "string" ? option.title : value;
+    seen.add(value);
+    result.push({ value, label: label || value || S.emptyChoice });
+  }
+  return result;
+}
+
+function field(name: string, property: unknown, required: boolean): FieldSpec {
+  const prop = object(property) ? property : {};
+  const spec: FieldSpec = {
+    name,
+    required,
+    title: typeof prop.title === "string" ? prop.title : name,
+    description:
+      typeof prop.description === "string" ? prop.description : undefined,
+    choices: [],
+    kind: "unsupported",
+  };
+  const bounds = (min: unknown, max: unknown) => {
+    if (typeof min === "number") spec.min = min;
+    if (typeof max === "number") spec.max = max;
+  };
+  switch (prop.type) {
+    case "boolean":
+      spec.kind = "boolean";
+      break;
+    case "number":
+    case "integer":
+      spec.kind = prop.type;
+      bounds(prop.minimum, prop.maximum);
+      break;
+    case "string":
+      bounds(prop.minLength, prop.maxLength);
+      if (prop.enum == null && prop.oneOf == null) spec.kind = "text";
+      else {
+        spec.choices = choicesFor(prop, false);
+        if (spec.choices.length) spec.kind = "select";
+      }
+      break;
+    case "array": {
+      const items = prop.items;
+      if (
+        !object(items) ||
+        (items.type !== undefined && items.type !== "string")
+      )
+        break;
+      spec.choices = choicesFor(items, true);
+      if (spec.choices.length) spec.kind = "multi";
+      bounds(prop.minItems, prop.maxItems);
+    }
+  }
+  return spec;
+}
+
+export function fieldsFromSchema(schema: Property | null): FieldSpec[] | null {
+  const properties = schema?.properties;
+  const required = schema?.required ?? [];
+  if (
+    !object(properties) ||
+    (schema?.type !== undefined && schema.type !== "object") ||
+    !Array.isArray(required) ||
+    required.some(
+      (name) => typeof name !== "string" || !Object.hasOwn(properties, name),
+    )
+  )
+    return null;
+  const names = new Set(required);
+  return Object.entries(properties).map(([name, prop]) =>
+    field(name, prop, names.has(name)),
+  );
+}
+
+type Answer = { value?: unknown; error?: string; missing?: boolean };
+
+function bounded(
+  spec: FieldSpec,
+  value: unknown,
+  size: number,
+  minMessage: (n: number) => string,
+  maxMessage: (n: number) => string,
+): Answer {
+  if (spec.min !== undefined && size < spec.min)
+    return { error: minMessage(spec.min) };
+  if (spec.max !== undefined && size > spec.max)
+    return { error: maxMessage(spec.max) };
+  return { value };
+}
+
+// Compare decimal digits with the representation the reply actually sends.
+// Compare exponents without expanding them, even for an underflow such as 1e-999.
+function decimal(text: string): string | null {
+  const match = /^([+-]?)([0-9]*)(?:\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?$/.exec(
+    text,
+  );
+  if (!match) return null;
+  const [, sign, whole, fraction = "", exponent = "0"] = match;
+  if (!whole && !fraction) return null;
+  const digits = (whole + fraction).replace(/^0+/, "");
+  if (!digits) return "0";
+  let end = digits.length;
+  while (digits[end - 1] === "0") end--;
+  const order = Number(exponent) - fraction.length + digits.length;
+  return (sign === "-" ? "-" : "") + digits.slice(0, end) + "e" + order;
+}
+
+function check(spec: FieldSpec, raw: unknown): Answer {
+  if (spec.kind === "unsupported") return { error: S.unsupportedField };
+  if (spec.kind === "boolean")
+    return {
+      value: spec.required || raw !== undefined ? raw === true : undefined,
+    };
+  if (
+    raw === undefined ||
+    (raw === "" && spec.kind !== "select") ||
+    (spec.kind === "multi" && Array.isArray(raw) && raw.length === 0)
+  )
+    return { missing: spec.required };
+  switch (spec.kind) {
+    case "number":
+    case "integer": {
+      // Keep the input text until validation, including while switching threads.
+      const value = typeof raw === "string" ? Number(raw) : raw;
+      if (typeof value !== "number" || !Number.isFinite(value))
+        return { error: S.invalidNumber };
+      if (spec.kind === "integer") {
+        if (!Number.isInteger(value)) return { error: S.integer };
+        if (!Number.isSafeInteger(value)) return { error: S.integerPrecision };
+      }
+      if (typeof raw === "string" && decimal(raw) !== decimal(String(value)))
+        return { error: S.numberPrecision };
+      return bounded(spec, value, value, S.minimum, S.maximum);
+    }
+    case "multi": {
+      const allowed = new Set(spec.choices.map((c) => c.value));
+      if (!Array.isArray(raw) || raw.some((v) => !allowed.delete(v)))
+        return { error: S.invalidChoice };
+      return bounded(spec, raw, raw.length, S.minItems, S.maxItems);
+    }
+    case "select":
+    case "text": {
+      if (
+        typeof raw !== "string" ||
+        (spec.kind === "select" && !spec.choices.some((c) => c.value === raw))
+      )
+        return { error: S.invalidChoice };
+      const length =
+        spec.min === undefined && spec.max === undefined
+          ? 0
+          : Array.from(raw).length;
+      return bounded(spec, raw, length, S.minLength, S.maxLength);
+    }
+  }
+}
+
+export function formAnswer(fields: FieldSpec[], values: Property) {
+  const errors = new Map<string, string>();
+  const entries: [string, unknown][] = [];
+  let missing = false;
+  for (const spec of fields) {
+    const raw = Object.hasOwn(values, spec.name)
+      ? values[spec.name]
+      : undefined;
+    const answer = check(spec, raw);
+    if (answer.error) errors.set(spec.name, answer.error);
+    if (answer.missing) missing = true;
+    if (answer.value !== undefined) entries.push([spec.name, answer.value]);
+  }
+  return {
+    errors,
+    content: missing || errors.size ? null : Object.fromEntries(entries),
+  };
+}

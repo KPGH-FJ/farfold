@@ -16,10 +16,16 @@ type Props = {
   onKeyDown?: (event: Key) => void;
   onKeyUp?: (event: Key) => void;
   onClick?: () => void;
+  onInput?: (event: {
+    currentTarget: { value: string; validity: { badInput: boolean } };
+  }) => void;
   onChange?: (event: { target: { value: string } }) => void;
 };
 
-function card(mode: "form" | "url") {
+function card(
+  mode: "form" | "url",
+  overrides: Partial<PendingElicitation> = {},
+) {
   const request: PendingElicitation = {
     mode,
     requestId: "question",
@@ -31,21 +37,25 @@ function card(mode: "form" | "url") {
     schema:
       mode === "form" ? { properties: { note: { type: "string" } } } : null,
     values: { note: "answer" },
+    ...overrides,
   };
   const onRespond = vi.fn();
   const onChange = vi.fn();
   const buttons: Props[] = [];
+  const fieldButtons: Props[] = [];
   const fields: Props[] = [];
-  function visit(node: ReactNode) {
+  function visit(node: ReactNode, inField = false) {
     Children.forEach(node, (child) => {
       if (!isValidElement<Props>(child)) return;
-      if (child.type === "button") buttons.push(child.props);
-      if (child.type === "input") fields.push(child.props);
+      if (child.type === "button")
+        (inField ? fieldButtons : buttons).push(child.props);
+      if (child.type === "input" || child.type === "select")
+        fields.push(child.props);
       if (typeof child.type === "function") {
         // The form renders its text input through the private Field component.
         const render = child.type as (props: Props) => ReactNode;
-        visit(render(child.props));
-      } else visit(child.props.children);
+        visit(render(child.props), true);
+      } else visit(child.props.children, inField);
     });
   }
   function Capture() {
@@ -55,7 +65,13 @@ function card(mode: "form" | "url") {
   }
   renderToStaticMarkup(<Capture />);
   expect(buttons).toHaveLength(3);
-  return { buttons, fields, onChange, onRespond };
+  return {
+    buttons,
+    clear: fieldButtons[0],
+    fields,
+    onChange,
+    onRespond,
+  };
 }
 
 for (const mode of ["form", "url"] as const) {
@@ -132,4 +148,182 @@ it("leaves text entry and navigation in the form field alone", () => {
   field.onChange?.({ target: { value: "a b" } });
   expect(onChange).toHaveBeenCalledWith("note", "a b");
   expect(onRespond).not.toHaveBeenCalled();
+});
+
+function answer(
+  property: Record<string, unknown>,
+  note: unknown,
+  required = true,
+) {
+  return card("form", {
+    schema: {
+      type: "object",
+      properties: { note: property },
+      required: required ? ["note"] : [],
+    },
+    values: { note },
+  });
+}
+
+const count = { type: "integer", minimum: 1, maximum: 8 };
+const ratio = { type: "number", minimum: 0.25, maximum: 2.5 };
+const word = { type: "string", minLength: 2, maxLength: 4 };
+const regions = {
+  type: "array",
+  items: {
+    anyOf: ["a", "b", "c"].map((value) => ({ const: value, title: value })),
+  },
+  minItems: 2,
+  maxItems: 2,
+};
+const choice = {
+  type: "string",
+  oneOf: [
+    { const: "", title: "Default" },
+    { const: "a", title: "East" },
+  ],
+};
+
+it.each([
+  [count, 1.5],
+  [count, 0],
+  [count, 9],
+  [{ type: "integer" }, "9007199254740993"],
+  [count, "1.00000000000000001"],
+  [{ type: "number" }, "9007199254740993"],
+  [{ type: "number" }, "1e-999"],
+  [{ type: "number" }, null],
+  [ratio, 0.1],
+  [ratio, 3],
+  [word, "🌻"],
+  [word, "hello"],
+  [regions, ["a"]],
+  [regions, ["a", "b", "c"]],
+  [choice, "unknown"],
+  [regions, ["a", "unknown"]],
+  [regions, ["a", "a"]],
+  [{ type: "_future" }, "guess"],
+  [{ type: "array", items: { type: "_future" } }, "guess"],
+  [{ type: "string", enum: [] }, "guess"],
+] as const)(
+  "guards submit for %j with %j even when optional",
+  (schema, value) => {
+    for (const required of [true, false]) {
+      const {
+        buttons: [accept, decline, cancel],
+        onRespond,
+      } = answer(schema, value, required);
+      expect(accept.disabled).toBe(true);
+      accept.onClick?.();
+      expect(onRespond).not.toHaveBeenCalled();
+      expect(decline.disabled || cancel.disabled).toBe(false);
+      decline.onClick?.();
+      cancel.onClick?.();
+      expect(onRespond.mock.calls).toEqual([
+        ["decline", undefined],
+        ["cancel", undefined],
+      ]);
+    }
+  },
+);
+
+it.each([
+  [count, "8", 8],
+  [count, "80e-1", 8],
+  [ratio, "02.5000", 2.5],
+  [{ type: "integer" }, "-0", -0],
+  [{ type: "number" }, "1e-7", 1e-7],
+  [ratio, "0.25", 0.25],
+  [ratio, "2.5", 2.5],
+  [word, "🌻🌻", "🌻🌻"],
+  [word, "春夏秋冬", "春夏秋冬"],
+  [regions, ["b", "a"], ["b", "a"]],
+  [choice, "", ""],
+  [{ type: "boolean" }, false, false],
+] as const)(
+  "submits typed values at the bounds of %j",
+  (schema, value, expected) => {
+    for (const required of [true, false]) {
+      const {
+        buttons: [accept],
+        onRespond,
+      } = answer(schema, value, required);
+      expect(accept.disabled).toBe(false);
+      accept.onClick?.();
+      expect(onRespond.mock.calls).toEqual([["accept", { note: expected }]]);
+    }
+  },
+);
+
+it("distinguishes optional blanks, explicit choices and missing requirements", () => {
+  for (const [schema, value] of [
+    [choice, undefined],
+    [count, ""],
+    [word, ""],
+    [regions, []],
+  ] as const) {
+    const {
+      buttons: [accept],
+      onRespond,
+    } = answer(schema, value, false);
+    accept.onClick?.();
+    expect(onRespond.mock.calls).toEqual([["accept", {}]]);
+    const blocked = answer(schema, value);
+    blocked.buttons[0].onClick?.();
+    expect(blocked.onRespond).not.toHaveBeenCalled();
+  }
+  const { buttons, onRespond } = card("form", {
+    schema: { type: "object", properties: {}, required: ["missing"] },
+  });
+  buttons[0].onClick?.();
+  expect(onRespond).not.toHaveBeenCalled();
+});
+it("keeps the original number while editing, and never offers a text box for an unknown field", () => {
+  const { fields, onChange } = answer(count, undefined);
+  fields[0].onInput?.({
+    currentTarget: { value: "9007199254740993", validity: { badInput: false } },
+  });
+  expect(onChange).toHaveBeenCalledWith("note", "9007199254740993");
+  const unknown = answer({ type: "_future" }, undefined, false);
+  expect(unknown.fields).toHaveLength(0);
+  expect(unknown.buttons[0].disabled).toBe(true);
+});
+
+it("keeps an incomplete optional number distinct from a deliberate clear", () => {
+  const { fields, onChange } = answer(ratio, undefined, false);
+  for (const badInput of [true, false]) {
+    fields[0].onInput?.({
+      currentTarget: { value: "", validity: { badInput } },
+    });
+  }
+  const incomplete = answer(ratio, null, false);
+  incomplete.clear?.onClick?.();
+  expect(incomplete.onChange).toHaveBeenCalledWith("note", "");
+  expect(incomplete.onRespond).not.toHaveBeenCalled();
+  expect(onChange.mock.calls).toEqual([
+    ["note", null],
+    ["note", ""],
+  ]);
+});
+
+it("lets users omit an optional choice again without submitting the empty choice", () => {
+  const [select] = answer(choice, "a", false).fields;
+  const placeholder = Children.toArray(select.children)[0];
+  expect(
+    isValidElement<Props>(placeholder) && !placeholder.props.disabled,
+  ).toBe(true);
+  const [required] = answer(choice, "a", true).fields;
+  const blank = Children.toArray(required.children)[0];
+  expect(isValidElement<Props>(blank) && blank.props.disabled).toBe(true);
+});
+it("keeps an ordinary answer whose field name is inherited from Object", () => {
+  const name = "__proto__";
+  const { buttons, onRespond } = card("form", {
+    schema: { properties: { [name]: { type: "string" } }, required: [name] },
+    values: { [name]: "My answer" },
+  });
+  buttons[0].onClick?.();
+  const content = onRespond.mock.calls[0][1];
+  expect(Object.hasOwn(content, name)).toBe(true);
+  expect(content[name]).toBe("My answer");
 });
