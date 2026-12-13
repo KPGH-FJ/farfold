@@ -3,6 +3,7 @@
  * （text/select/number/boolean/multi-select），提交或取消经
  * `session_elicitation_respond` 回给 Agent。
  */
+import { guardApprovalKey } from "./approval_visibility";
 import { useMemo } from "react";
 import type { PendingElicitation } from "../runtime/session_types";
 import { UrlElicitationCard } from "./UrlElicitationCard";
@@ -282,27 +283,35 @@ export function ElicitationCard({
           type="button"
           className="btn btn-primary"
           disabled={locked || acceptanceDisabled || missingRequired}
+          onKeyDown={guardApprovalKey}
+          onKeyUp={guardApprovalKey}
           onClick={() => respond("accept")}
         >
-          {elicitation.status === "submitting"
-            ? STRINGS.repair.interactionSubmitting
-            : STRINGS.elicitation.submit}
+          <span>
+            {elicitation.status === "submitting"
+              ? STRINGS.repair.interactionSubmitting
+              : STRINGS.elicitation.submit}
+          </span>
         </button>
         <button
           type="button"
           className="btn btn-text"
           disabled={locked}
+          onKeyDown={guardApprovalKey}
+          onKeyUp={guardApprovalKey}
           onClick={() => respond("decline")}
         >
-          {INQUIRY.decline}
+          <span>{INQUIRY.decline}</span>
         </button>
         <button
           type="button"
           className="btn btn-text"
           disabled={locked}
+          onKeyDown={guardApprovalKey}
+          onKeyUp={guardApprovalKey}
           onClick={() => respond("cancel")}
         >
-          {STRINGS.elicitation.cancel}
+          <span>{STRINGS.elicitation.cancel}</span>
         </button>
       </div>
       {elicitation.requestSnapshot !== undefined && (
