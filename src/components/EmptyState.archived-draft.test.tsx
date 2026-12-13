@@ -510,28 +510,76 @@ it("first-send preparation rechecks archive association after service await befo
   expect(h.send).not.toHaveBeenCalled();
 });
 
-it("a real service failure is not cleared merely by restoring an archived directory", async () => {
-  let finish!: (v: Credential[]) => void;
+it.each([false, true])(
+  "a real service failure is not cleared merely by restoring an archived directory (rendered: %s)",
+  async (rendered) => {
+    let finish!: (v: Credential[]) => void;
+    h.credentials.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    requestPreparation();
+    await vi.advanceTimersByTimeAsync(300);
+    h.catalogue.archives = [archived];
+    if (rendered) composer();
+    finish([]);
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    composer();
+    h.catalogue.archives = [];
+    h.credentials.mockResolvedValue([credential]);
+    composer();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.open).not.toHaveBeenCalled();
+    expect(newConversationChoice.reviewRequired).toBe(true);
+    expect(composer().props.disabled).toBe(true);
+  },
+);
+it("does not revoke a new preparation with a service refusal from before the archive", async () => {
+  let finish!: (items: Credential[]) => void;
   h.credentials.mockImplementation(
     () =>
       new Promise((resolve) => {
         finish = resolve;
       }),
   );
+  const state = freshThreadState(
+    "ready-again",
+    "service-review",
+    "/project",
+    "native",
+  );
+  state.service = { id: "api", model: "model", fingerprint: "new-source" };
+  h.open.mockImplementation(async () => {
+    h.thread = state;
+    return state;
+  });
+  const original = composerDrafts.read("new");
   requestPreparation();
   await vi.advanceTimersByTimeAsync(300);
   h.catalogue.archives = [archived];
-  finish([]);
-  for (let i = 0; i < 12; i++) await Promise.resolve();
   composer();
   h.catalogue.archives = [];
   h.credentials.mockResolvedValue([credential]);
   composer();
   await vi.advanceTimersByTimeAsync(300);
-  expect(h.open).not.toHaveBeenCalled();
-  expect(newConversationChoice.reviewRequired).toBe(true);
-  expect(composer().props.disabled).toBe(true);
+  composer();
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(props.onPreparedKey).toHaveBeenLastCalledWith(state.key);
+  expect(composer().props.thread).toBe(state);
+  expect(composerDrafts.read("new")).toBe(original);
+  finish([]);
+  await vi.advanceTimersByTimeAsync(300);
+  composer();
+  expect(newConversationChoice.reviewRequired).toBeFalsy();
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(props.onPreparedKey).toHaveBeenLastCalledWith(state.key);
+  expect(composer().props.thread).toBe(state);
+  expect(composerDrafts.read("new")).toBe(original);
+  expect(h.send).not.toHaveBeenCalled();
 });
+
 it("clearing an archived draft folder retires its barrier without affecting the old cwd or draft", async () => {
   h.catalogue.archives = [archived];
   requestPreparation();

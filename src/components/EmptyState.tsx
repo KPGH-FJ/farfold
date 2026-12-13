@@ -491,14 +491,17 @@ export function EmptyState({
       }
       setOpening(true);
       setDraftError(null);
-      const preparing = () =>
-        !cancelled &&
+      // Archiving pauses the open. The current service check still matters
+      // until the user leaves or another preparation takes its place.
+      const ownsServiceCheck = () =>
+        pendingInquiryAbort.current === inquiryAbort &&
         mounted.current &&
         activeRef.current &&
         preparationIntent.current === intent &&
         currentPair.current === pair;
+      const preparing = () => !cancelled && ownsServiceCheck();
       (async () => {
-        await requireCurrentService(preparing);
+        await requireCurrentService(ownsServiceCheck);
         if (!(await officialOpen.allowsOrdinary())) return null;
         archiveGuard.requireAvailable();
         if (!preparing() || selectionReviewRef.current)
@@ -543,7 +546,7 @@ export function EmptyState({
                 isCurrentCandidate(agentId) &&
                 isAutomaticConnectionAllowed(agentId) &&
                 !readRequired(),
-              validateService: () => requireCurrentService(preparing),
+              validateService: () => requireCurrentService(ownsServiceCheck),
               set: (id, value) => threads.setConfig(state.key, id, value),
               confirm: (selection) =>
                 threads.confirmRestoredConfig(state.key, selection),
