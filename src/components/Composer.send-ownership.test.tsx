@@ -746,18 +746,28 @@ it.each(["model", "thought_level", "same"] as const)(
   },
 );
 
-it.each(["remove-after", "remove-before", "other-first", "same-path-new-id"])(
+function locationAttachment() {
+  return {
+    id: "failed",
+    name: "sample.txt",
+    kind: "file" as const,
+    uri: "file:///fixture/sample.txt",
+    deliveryMode: "location" as const,
+  };
+}
+
+it.each([
+  "remove-after",
+  "remove-before",
+  "other-first",
+  "same-path-new-id",
+  "same-id-copy",
+])(
   "keeps an unreadable file notice only for the failed attachment (%s)",
   async (action) => {
     const thread = conversation("remove-file");
     const key = `session:${thread.key}`;
-    const file = {
-      id: "failed",
-      name: "sample.txt",
-      kind: "file" as const,
-      uri: "file:///fixture/sample.txt",
-      deliveryMode: "location" as const,
-    };
+    const file = locationAttachment();
     const other = {
       ...file,
       name: "other.txt",
@@ -816,6 +826,13 @@ it.each(["remove-after", "remove-before", "other-first", "same-path-new-id"])(
         remove(other.id);
         expect(alerted()).toBe(true);
       }
+      if (action === "same-id-copy") {
+        composerDrafts.update(key, (draft) => ({
+          ...draft,
+          attachments: [other, { ...file }],
+        }));
+        expect(alerted()).toBe(false);
+      }
       remove(file.id);
       if (action === "same-path-new-id") {
         composerDrafts.update(key, (draft) => ({
@@ -830,6 +847,104 @@ it.each(["remove-after", "remove-before", "other-first", "same-path-new-id"])(
     expect(composerDrafts.read(key).text).toBe("Keep editing");
     expect(onSend).not.toHaveBeenCalled();
     expect(alerted()).toBe(false);
+  },
+);
+
+it.each([
+  "before leaving",
+  "while away",
+  "after return",
+  "after retry",
+  "older success",
+])(
+  "keeps an unreadable attachment notice with its original conversation (%s)",
+  async (when) => {
+    const thread = conversation("file-owner");
+    const key = `session:${thread.key}`;
+    const file = locationAttachment();
+    const initial = { text: "Original", attachments: [file] };
+    composerDrafts.update(key, () => initial);
+    const first = deferred<null>();
+    const retry = deferred<null>();
+    let checks = 0;
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command !== "draft_attachment_check") return null;
+      return ++checks === 1 ? first.promise : retry.promise;
+    });
+    const fail = async () => {
+      first.reject({ code: "unreadable" });
+      await new Promise(setImmediate);
+    };
+    const props = {
+      thread,
+      imageEnabled: false,
+      embedContext: false,
+      onGoSettings() {},
+      onSend: vi.fn(),
+    };
+    const alerted = (view: ReturnType<typeof mount>) =>
+      view
+        .render()
+        .some(({ props }) => props.message === DRAFT_STRINGS.attachmentFailed);
+    const original = mount(props);
+    original.send();
+    await vi.waitFor(() => expect(checks).toBe(1));
+    if (when === "before leaving") {
+      await fail();
+      expect(alerted(original)).toBe(true);
+    }
+    original.unmount();
+    const other = mount({ ...props, thread: conversation("file-aside") });
+    expect(alerted(other)).toBe(false);
+    if (when === "while away") await fail();
+    expect(alerted(other)).toBe(false);
+    other.unmount();
+
+    const returned = mount(props);
+    if (when === "after return") {
+      expect(alerted(returned)).toBe(false);
+      await fail();
+    }
+    expect(composerDrafts.read(key)).toEqual(initial);
+    expect(props.onSend).not.toHaveBeenCalled();
+    if (when !== "after retry" && when !== "older success") {
+      expect(alerted(returned)).toBe(true);
+      composerDrafts.update(key, (draft) => ({ ...draft, text: "Edited" }));
+      expect(alerted(returned)).toBe(true);
+    }
+    if (when === "while away") {
+      const files = returned
+        .render()
+        .find((node) => node.props.draftKey === key && node.props.onRemove)!;
+      (files.props.onRemove as (id: string) => void)(file.id);
+      expect(alerted(returned)).toBe(false);
+      composerDrafts.update(key, (draft) => ({
+        ...draft,
+        attachments: [{ ...file, id: "replacement" }],
+      }));
+      expect(alerted(returned)).toBe(false);
+      expect(props.onSend).not.toHaveBeenCalled();
+      return;
+    }
+    returned.send();
+    await vi.waitFor(() => expect(checks).toBe(2));
+    if (when === "older success") {
+      retry.reject({ code: "unreadable" });
+      await new Promise(setImmediate);
+      expect(alerted(returned)).toBe(true);
+      first.resolve(null);
+      await new Promise(setImmediate);
+      expect(props.onSend).not.toHaveBeenCalled();
+      expect(composerDrafts.read(key)).toEqual(initial);
+      expect(alerted(returned)).toBe(true);
+      return;
+    }
+    if (when === "after retry") await fail();
+    expect(alerted(returned)).toBe(false);
+    retry.resolve(null);
+    await new Promise(setImmediate);
+    expect(props.onSend).toHaveBeenCalledOnce();
+    expect(alerted(returned)).toBe(false);
   },
 );
 
