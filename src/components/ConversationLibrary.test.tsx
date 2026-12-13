@@ -2,9 +2,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentCardModel } from "../runtime/agents";
 import { agentBrand } from "../runtime/agent_brands";
-import type { LibraryFilter } from "../runtime/collections";
-import { groupSidebarRows, type SidebarRow } from "../runtime/sidebar";
-import { composerDrafts } from "../runtime/drafts";
+import { libraryRows, type LibraryFilter } from "../runtime/collections";
+import type { SidebarRow } from "../runtime/sidebar";
+import { composerDrafts, draftQueues } from "../runtime/drafts";
 import { LIBRARY } from "../runtime/library_strings";
 import { STRINGS } from "../runtime/strings";
 import { ConversationLibrary } from "./ConversationLibrary";
@@ -124,7 +124,7 @@ function addUnconfirmedToolTail(status: "stopped" | "failed") {
   });
   liveThreads.set(state.key, state);
   rows.push(
-    ...groupSidebarRows(
+    ...libraryRows(
       [
         {
           id: state.key,
@@ -140,7 +140,8 @@ function addUnconfirmedToolTail(status: "stopped" | "failed") {
         },
       ],
       liveThreads,
-    ).flatMap((group) => group.rows),
+      new Set(),
+    ),
   );
 }
 
@@ -195,6 +196,90 @@ it.each(["refusal", "cancelled"])(
     );
   },
 );
+
+function savedRows(keys: string[], archived = false, archiveView = false) {
+  const index = keys.map((key) => ({
+    ...row(key, "idle"),
+    id: key,
+    title: "same title",
+    archived,
+    createdAt: 1,
+    configOptions: null,
+  }));
+  return libraryRows(index, liveThreads, new Set(), archiveView);
+}
+
+it("finds unopened unknown outcomes by owner without making waiting or ordinary drafts unknown", () => {
+  const keys = ["notice", "uncertain", "paused", "ordinary"];
+  const blocks = [[{ type: "text" as const, text: "held" }]];
+  draftQueues.write("notice", [], null, true);
+  draftQueues.write("uncertain", blocks, 0);
+  draftQueues.write("paused", blocks, null);
+  draftQueues.write("unrelated", [], null, true);
+  try {
+    rows = savedRows(keys);
+    expect(rows.filter((r) => r.status === "need").map((r) => r.key)).toEqual(
+      keys.slice(0, 2),
+    );
+    expect(rows.every((r) => !r.live)).toBe(true);
+    expect(renderSidebar()).toContain(`2 ${STRINGS.thread.unknown}</button>`);
+    const filtered = renderLibrary({ kind: "attention" });
+    expect(filtered.match(/<strong>same title</g)).toHaveLength(2);
+    expect(filtered.split(`>${STRINGS.thread.unknown}</span>`)).toHaveLength(3);
+    expect(filtered).toContain(`aria-label="${STRINGS.thread.unknown}"`);
+    expect(filtered).not.toContain(LIBRARY.attention);
+    const archived = ["notice", "ordinary"];
+    expect(savedRows(archived, true)).toMatchObject([
+      { key: "notice", archived: true },
+    ]);
+    expect(savedRows(archived, true, true)).toMatchObject([
+      { key: "ordinary" },
+    ]);
+    expect(draftQueues.read("notice")?.outcomeUnknown).toBe(true);
+    draftQueues.write("notice", [], null);
+    expect(savedRows(archived, true)).toEqual([]);
+    expect(savedRows(archived, true, true)).toHaveLength(2);
+    expect(liveThreads.size).toBe(0);
+  } finally {
+    for (const key of [...keys, "unrelated"]) draftQueues.write(key, [], null);
+  }
+});
+
+it("keeps unknown labels on opening and lets a live approval, running work or dismissal take precedence", () => {
+  const key = "restore";
+  const state = freshThreadState(key, agent.id, "/ordinary", key);
+  liveThreads.set(key, state);
+  draftQueues.write(key, [], null, true);
+  try {
+    state.historicalOutcomeUnknown = true;
+    rows = savedRows([key]);
+    expect(renderSidebar()).toContain(`1 ${STRINGS.thread.unknown}</button>`);
+    expect(renderLibrary()).toContain(`>${STRINGS.thread.unknown}</span>`);
+    state.historicalOutcomeUnknown = false;
+    state.uncertainPrompt = [{ type: "text", text: "held" }];
+    rows = savedRows([key]);
+    expect(renderLibrary()).toContain(`>${STRINGS.thread.unknown}</span>`);
+    state.uncertainPrompt = null;
+    expect(savedRows([key])[0]?.status).toBe("idle");
+    state.running = true;
+    expect(savedRows([key])[0]?.status).toBe("run");
+    state.historicalOutcomeUnknown = true;
+    applyPermissionRequest(state, {
+      requestId: "decision",
+      toolCall: { toolCallId: "one", title: "Review", kind: "execute" },
+      options: [{ optionId: "once", name: "Allow", kind: "allow_once" }],
+    });
+    rows = savedRows([key]);
+    expect(renderSidebar()).toContain(`1 ${LIBRARY.attention}</button>`);
+    expect(renderLibrary()).toContain(`>${LIBRARY.attention}</span>`);
+    addUnconfirmedToolTail("stopped");
+    expect(renderLibrary({ kind: "attention" })).toContain(
+      `aria-label="${STRINGS.thread.needYou}"`,
+    );
+  } finally {
+    draftQueues.write(key, [], null);
+  }
+});
 
 it.each(["stopped", "failed"] as const)(
   "labels an unfinished tool after a %s reply as unknown in the row and global count",

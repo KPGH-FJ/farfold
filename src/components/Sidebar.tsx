@@ -25,7 +25,7 @@ import {
   type ConversationGroup,
   type LibraryFilter,
 } from "../runtime/collections";
-import { LIBRARY } from "../runtime/library_strings";
+import { attentionLabel, LIBRARY } from "../runtime/library_strings";
 import { STRINGS } from "../runtime/strings";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { AgentLogo } from "./AgentLogo";
@@ -80,14 +80,8 @@ export function Sidebar({
   const attentionCount =
     rows.filter((row) => row.status === "need").length + pendingDrafts.length;
   const unknownCount = rows.filter(
-    (row) => row.status === "need" && row.toolTailUnconfirmed,
+    (row) => row.status === "need" && row.outcomeUnknown,
   ).length;
-  const attentionLabel =
-    unknownCount === 0
-      ? LIBRARY.attention
-      : unknownCount === attentionCount
-        ? STRINGS.thread.unknown
-        : STRINGS.thread.needYou;
   const runningCount = rows.filter((row) => row.status === "run").length;
   const unreadCount = rows.filter((row) => row.unread).length;
   // 未发送草稿（无标题且无原生记录）不进最近列表。
@@ -444,7 +438,7 @@ export function Sidebar({
                 onClick={() => onLibrary({ kind: "attention" })}
               >
                 <i className="attention-dot" />
-                {attentionCount} {attentionLabel}
+                {attentionCount} {attentionLabel(attentionCount, unknownCount)}
               </button>
             )}
             {runningCount > 0 && (

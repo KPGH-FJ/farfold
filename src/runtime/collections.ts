@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useSyncExternalStore } from "react";
 import { LIBRARY } from "./library_strings";
 import { groupSidebarRows, type SidebarRow } from "./sidebar";
+import { draftQueues } from "./drafts";
+import type { IndexRow, ThreadState } from "./session_types";
+import { showUnknownPromptOutcome } from "./thread_attention";
 import { useThreadsSnapshot } from "./sessions";
 import { useConversationReadState } from "./conversation_read_state";
 
@@ -291,19 +294,55 @@ export function useCollections() {
   }, []);
   return value;
 }
-export function useLibraryRows(archived = false): SidebarRow[] {
-  const snapshot = useThreadsSnapshot();
-  const readState = useConversationReadState();
-  return groupSidebarRows(snapshot.index, snapshot.threads, {
-    archived,
-    autoArchiveDays: snapshot.autoArchiveDays,
-  })
+/** Sidebar and library share the same active/archive projection. */
+export function libraryRows(
+  index: IndexRow[],
+  live: Map<string, ThreadState>,
+  unread: ReadonlySet<string>,
+  archived = false,
+) {
+  // A live send also saves a precautionary notice for crash recovery.
+  // Only consult it before opening, never over the current live state.
+  const protectedArchive = new Set<string>();
+  const visible = index.map((row) => {
+    if (
+      !row.archived ||
+      live.has(row.id) ||
+      !draftQueues.hasUnconfirmedOutcome(row.id)
+    )
+      return row;
+    protectedArchive.add(row.id);
+    return { ...row, archived: false };
+  });
+  return groupSidebarRows(visible, live, { archived })
     .flatMap((g) => g.rows)
-    .map((row) => ({ ...row, unread: readState.unread.has(row.key) }))
+    .map((row) => {
+      const thread = live.get(row.key);
+      const outcomeUnknown = thread
+        ? Boolean(row.toolTailUnconfirmed || showUnknownPromptOutcome(thread))
+        : draftQueues.hasUnconfirmedOutcome(row.key);
+      return {
+        ...row,
+        archived: row.archived || protectedArchive.has(row.key),
+        status: outcomeUnknown ? ("need" as const) : row.status,
+        outcomeUnknown,
+        unread: unread.has(row.key),
+      };
+    })
     .sort(
       (a, b) =>
         Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt,
     );
+}
+export function useLibraryRows(archived = false) {
+  const snapshot = useThreadsSnapshot();
+  const readState = useConversationReadState();
+  return libraryRows(
+    snapshot.index,
+    snapshot.threads,
+    readState.unread,
+    archived,
+  );
 }
 export function matchesLibraryFilter(
   row: SidebarRow,

@@ -30,6 +30,16 @@ export function threadNeedsAttention(thread: ThreadState): boolean {
   );
 }
 
+/** Pending decisions keep their own action label even alongside a notice. */
+export function showUnknownPromptOutcome(thread: ThreadState): boolean {
+  return Boolean(
+    (thread.historicalOutcomeUnknown ||
+      thread.uncertainPrompt ||
+      thread.connectionOutcomeUnknown) &&
+    !hasPendingRequests(thread),
+  );
+}
+
 /** Display only: an older stopped/failed reply cannot describe newer work. */
 export function hasUnconfirmedToolTail(thread: ThreadState): boolean {
   if (
