@@ -39,9 +39,16 @@ afterEach(() => {
   composerDrafts.clear(b);
 });
 
-function mount(key: string) {
+function mount(key: string, scrollHeight = 160, clientWidth = 720) {
+  const probe = { value: "", style: {}, scrollHeight: 780, remove: vi.fn() };
   const area = {
+    after: vi.fn(),
+    ownerDocument: { createElement: vi.fn(() => probe) },
     value: "",
+    clientWidth,
+    scrollHeight,
+    clientHeight: 160,
+    scrollTop: 0,
     selectionStart: 0,
     selectionEnd: 0,
     selectionDirection: "none",
@@ -71,7 +78,7 @@ function mount(key: string) {
   renderToStaticMarkup(<Capture />);
   expect(area.value).toBe(composerDrafts.read(key).text);
   const cleanup = effects.splice(0).map((setup) => setup());
-  return { area, leave: () => cleanup.forEach((fn) => fn?.()) };
+  return { area, probe, leave: () => cleanup.forEach((fn) => fn?.()) };
 }
 
 it.each(["forward", "backward"])(
@@ -101,6 +108,80 @@ it.each(["forward", "backward"])(
   },
 );
 
+it("restores each long draft's scroll offset independently of its unchanged caret", () => {
+  const body = "An unfinished line\n".repeat(80);
+  write(a, body);
+  write(b, body);
+  const first = mount(a, 1840);
+  Object.assign(first.area, {
+    selectionStart: 630,
+    selectionEnd: 630,
+    scrollTop: 720,
+  });
+  first.leave();
+  const second = mount(b, 1840);
+  expect(second.area.scrollTop).toBe(0);
+  Object.assign(second.area, {
+    selectionStart: 630,
+    selectionEnd: 630,
+    scrollTop: 212,
+  });
+  second.leave();
+  const back = mount(a, 1840);
+  expect(back.area.scrollTop).toBe(720);
+  expect(back.area.after).not.toHaveBeenCalled();
+  expect(back.area.focus).not.toHaveBeenCalled();
+  expect(mount(b, 1840).area.scrollTop).toBe(212);
+  back.area.scrollTop = 0;
+  back.leave();
+  expect(mount(a, 1840).area.scrollTop).toBe(0);
+  composerDrafts.clear(b);
+  write(b, body);
+  expect(mount(b, 1840).area.scrollTop).toBe(0);
+});
+
+it("maintains the relative view when long lines rewrap", () => {
+  write(a, "Long draft ".repeat(500));
+  const first = mount(a, 1100);
+  first.area.scrollTop = 440;
+  first.leave();
+  expect(mount(a, 1800).area.scrollTop).toBeCloseTo(720);
+});
+
+it("anchors the visible caret even when only later lines rewrap", () => {
+  const body = "Short line\n".repeat(40) + "Long draft ".repeat(500);
+  const offset = body.indexOf("Short line", 330);
+  write(a, body);
+  const first = mount(a, 4960);
+  Object.assign(first.area, {
+    selectionStart: offset,
+    selectionEnd: offset,
+    scrollTop: 700,
+  });
+  first.leave();
+  const back = mount(a, 5950, 600);
+  expect(back.area.scrollTop).toBe(700);
+  expect(back.probe.remove).toHaveBeenCalledOnce();
+  expect(back.probe.value).toBe("");
+  expect(back.area.focus).not.toHaveBeenCalled();
+});
+
+it("keeps the end in view when wrapping changes while away", () => {
+  const body = "Long draft ".repeat(500);
+  write(a, body);
+  const first = mount(a, 1100);
+  Object.assign(first.area, {
+    selectionStart: body.length,
+    selectionEnd: body.length,
+    scrollTop: 940,
+  });
+  first.leave();
+  const narrower = mount(a, 1800);
+  // The browser clamps writes beyond the end to its actual maximum.
+  expect(narrower.area.scrollTop).toBeGreaterThanOrEqual(1640);
+  expect(narrower.area.focus).not.toHaveBeenCalled();
+});
+
 it("does not apply a previous selection to replacement text or a new identical draft", () => {
   write(a);
   const first = mount(a);
@@ -118,6 +199,7 @@ describe("drafts restored before the first editor mounts", () => {
   const composers = {
     new: input,
     "session:restored": input,
+    "session:long": { text: text.repeat(100), attachments: [] },
     "session:replaced": input,
     "session:pending": { ...input, sendPending: true },
     "resend:original": input,
@@ -162,6 +244,16 @@ describe("drafts restored before the first editor mounts", () => {
       expect(returned.area.focus).not.toHaveBeenCalled();
     },
   );
+
+  it("shows the tail of a long restored draft only until the user scrolls away", () => {
+    const key = "session:long";
+    const first = mount(key, 5000);
+    expect(first.area.scrollTop).toBeGreaterThanOrEqual(4840);
+    expect(first.area.focus).not.toHaveBeenCalled();
+    first.area.scrollTop = 115;
+    first.leave();
+    expect(mount(key, 5000).area.scrollTop).toBe(115);
+  });
 
   it("leaves pending, queue, resend and replaced inputs untouched", () => {
     write("session:replaced");
