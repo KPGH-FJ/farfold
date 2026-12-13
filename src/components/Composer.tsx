@@ -979,75 +979,79 @@ export function Composer({
           {STRINGS.composer.queued(queued.length)}
         </p>
       )}
-      {queued.map((blocksOfOne, i) => {
-        const saving = threads.queueSaving(blocksOfOne);
-        const locked =
-          saving ||
-          Boolean(editingDraft.queueEdit) ||
-          blocksOfOne === thread?.uncertainPrompt ||
-          (thread?.submitting && i === 0);
-        return (
-          <div key={queuedMessageKey(blocksOfOne)} className="queued">
-            <span className="q-tag" aria-label={`待发第 ${i + 1} 条`}>
-              {i + 1}
-            </span>
-            <QueuedMessagePreview blocks={blocksOfOne} />
-            {saving && <span role="status">{C.savingQueued}</span>}
-            {thread && (
-              <>
-                {blocksOfOne === thread.uncertainPrompt && (
-                  <button
-                    type="button"
-                    className="btn btn-text"
-                    disabled={thread.submitting}
-                    onClick={() => {
-                      setUncertainError(null);
-                      setUncertainReview({
-                        key: thread.key,
-                        blocks: blocksOfOne,
-                      });
-                    }}
-                  >
-                    {STRINGS.repair.reviewUncertain}
-                  </button>
+      {queued.length > 0 && (
+        <ol className="queue-items">
+          {queued.map((blocks, i) => {
+            const saving = threads.queueSaving(blocks);
+            const locked =
+              saving ||
+              Boolean(editingDraft.queueEdit) ||
+              blocks === thread?.uncertainPrompt ||
+              (thread?.submitting && i === 0);
+            return (
+              <li key={queuedMessageKey(blocks)} className="queued">
+                <span className="q-tag" aria-label={`待发第 ${i + 1} 条`}>
+                  {i + 1}
+                </span>
+                <QueuedMessagePreview blocks={blocks} />
+                {saving && <span role="status">{C.savingQueued}</span>}
+                {thread && (
+                  <>
+                    {blocks === thread.uncertainPrompt && (
+                      <button
+                        type="button"
+                        className="btn btn-text"
+                        disabled={thread.submitting}
+                        onClick={() => {
+                          setUncertainError(null);
+                          setUncertainReview({
+                            key: thread.key,
+                            blocks,
+                          });
+                        }}
+                      >
+                        {STRINGS.repair.reviewUncertain}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-text"
+                      disabled={locked}
+                      onClick={() => {
+                        try {
+                          const original = threads.beginQueueEdit(
+                            thread.key,
+                            i,
+                            blocks,
+                          );
+                          startQueueEditor(thread.key, i, original);
+                          setQueueCopyReceipt(null);
+                          setQueueEditOpen(true);
+                        } catch (reason) {
+                          setSendError(
+                            toUiNotice(reason, STRINGS.repair.requestFailed),
+                          );
+                        }
+                      }}
+                    >
+                      {C.editQueued}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={W.removeQueued}
+                      disabled={locked}
+                      className="q-x"
+                      onClick={() => threads.dequeue(thread.key, i, blocks)}
+                    >
+                      ×
+                    </button>
+                  </>
                 )}
-                <button
-                  type="button"
-                  className="btn btn-text"
-                  disabled={locked}
-                  onClick={() => {
-                    try {
-                      const original = threads.beginQueueEdit(
-                        thread.key,
-                        i,
-                        blocksOfOne,
-                      );
-                      startQueueEditor(thread.key, i, original);
-                      setQueueCopyReceipt(null);
-                      setQueueEditOpen(true);
-                    } catch (reason) {
-                      setSendError(
-                        toUiNotice(reason, STRINGS.repair.requestFailed),
-                      );
-                    }
-                  }}
-                >
-                  {C.editQueued}
-                </button>
-                <button
-                  type="button"
-                  aria-label={W.removeQueued}
-                  disabled={locked}
-                  className="q-x"
-                  onClick={() => threads.dequeue(thread.key, i, blocksOfOne)}
-                >
-                  ×
-                </button>
-              </>
-            )}
-          </div>
-        );
-      })}
+              </li>
+            );
+          })}
+        </ol>
+      )}
       {active && uncertainReview && thread?.key === uncertainReview.key && (
         <WorkspaceDialog
           title={STRINGS.repair.uncertainTitle}

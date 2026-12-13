@@ -661,3 +661,33 @@ it.each(["before click", "checking attachment", "saving queue"] as const)(
     expect(thread.queued).toEqual([]);
   },
 );
+
+it("keeps long previews in a single ordered list separate from the input and stop action", async () => {
+  const { Composer } = await import("./Composer");
+  const { freshThreadState } = await import("../runtime/session_projection");
+  const thread = freshThreadState("long", "a", "/work", "one");
+  thread.identity = "established";
+  thread.connectionId = "active";
+  thread.running = true;
+  const body = "draft line\n".repeat(42);
+  thread.queued = ["first", "second"].map((end) => [
+    { type: "text", text: body + end },
+  ]);
+  const { html } = editor(Composer, thread);
+  const list = html.match(/<ol class="queue-items">([\s\S]*?)<\/ol>/)?.[1];
+  expect(list).toBeDefined();
+  expect(list!.match(/<li class="queued">/g)).toHaveLength(2);
+  expect(list!.match(/<details class="queue-message-preview">/g)).toHaveLength(
+    2,
+  );
+  expect(list!.match(/class="queue-message-full" tabIndex="0"/gi)).toHaveLength(
+    2,
+  );
+  expect(list).toContain(body + "first");
+  expect(list).toContain(body + "second");
+  expect(list!.indexOf(body + "first")).toBeLessThan(
+    list!.indexOf(body + "second"),
+  );
+  expect(html.slice(html.indexOf("</ol>"))).toContain("<textarea");
+  expect(html.slice(html.indexOf("</ol>"))).toContain('class="c-stop"');
+});

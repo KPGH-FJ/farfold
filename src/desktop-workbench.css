@@ -679,6 +679,35 @@
   color: var(--ink);
 }
 
+.queue-items {
+  /* Reserve room for the input and stop action, even with several previews open. */
+  max-height: clamp(80px, 50vh - 140px, 22rem);
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+.queue-items > .queued:last-child {
+  margin-bottom: 0;
+}
+.queue-items ~ .composer-box .c-input {
+  max-height: clamp(48px, 50vh - 210px, 160px);
+}
+@media (max-height: 500px) {
+  .conversation-workspace .composer:has(> .queue-items) {
+    padding-block: 3px;
+  }
+  .queue-items ~ .auth-note {
+    padding-block: 3px;
+    margin-bottom: 4px;
+  }
+  .product-app .workspace-thread .queue-items ~ .composer-box {
+    padding-block: 6px;
+  }
+  .product-app .workspace-thread .queue-items ~ .composer-footer {
+    padding-top: 2px;
+  }
+}
 .queued:has(.queue-message-preview[open]) {
   align-items: start;
 }
@@ -696,7 +725,7 @@
   line-height: 1.65;
 }
 .queue-message-full {
-  max-height: 15em;
+  max-height: clamp(44px, 50vh - 184px, 15em);
   padding-block: 5px 8px;
   overflow: auto;
   white-space: pre-wrap;
