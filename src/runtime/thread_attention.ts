@@ -30,13 +30,17 @@ export function threadNeedsAttention(thread: ThreadState): boolean {
   );
 }
 
-/** Pending decisions keep their own action label even alongside a notice. */
-export function showUnknownPromptOutcome(thread: ThreadState): boolean {
+/** A live connection issue or pending decision takes priority over older notices. */
+export function showUnknownOutcome(
+  thread: ThreadState,
+  toolTail = hasUnconfirmedToolTail(thread),
+): boolean {
+  if (thread.connectionOutcomeUnknown || hasPendingRequests(thread))
+    return false;
   return Boolean(
-    (thread.historicalOutcomeUnknown ||
-      thread.uncertainPrompt ||
-      thread.connectionOutcomeUnknown) &&
-    !hasPendingRequests(thread),
+    thread.historicalOutcomeUnknown ||
+    thread.uncertainPrompt ||
+    (toolTail && !threadNeedsAttention(thread)),
   );
 }
 

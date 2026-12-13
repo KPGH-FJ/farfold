@@ -174,9 +174,11 @@ const libraryProps: ComponentProps<typeof ConversationLibrary> = {
   defaultCwd: "/p",
 };
 const deletesConfirmed = () =>
-  h.invoke.mockImplementation(async (command: string) =>
-    command === "session_delete" ? "deleted" : [],
-  );
+  h.invoke.mockImplementation(async (command: string) => {
+    // Deletion flushes drafts even when this is the first action after startup.
+    if (command === "settings_get") return null;
+    return command === "session_delete" ? "deleted" : [];
+  });
 beforeEach(() => {
   libraryProps.filter = { kind: "all" };
   libraryProps.onReopen = undefined;

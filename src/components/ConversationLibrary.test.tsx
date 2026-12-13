@@ -255,6 +255,10 @@ it("keeps unknown labels on opening and lets a live approval, running work or di
     rows = savedRows([key]);
     expect(renderSidebar()).toContain(`1 ${STRINGS.thread.unknown}</button>`);
     expect(renderLibrary()).toContain(`>${STRINGS.thread.unknown}</span>`);
+    state.connectionOutcomeUnknown = true;
+    rows = savedRows([key]);
+    expect(renderLibrary()).toContain(`>${LIBRARY.attention}</span>`);
+    state.connectionOutcomeUnknown = false;
     state.historicalOutcomeUnknown = false;
     state.uncertainPrompt = [{ type: "text", text: "held" }];
     rows = savedRows([key]);

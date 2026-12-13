@@ -56,10 +56,7 @@ import {
 import { LIBRARY } from "../runtime/library_strings";
 import { agentDeletionNotice } from "../runtime/session_deletion";
 import { useArchiveBlockReasons } from "../runtime/archive_blockers";
-import {
-  hasUnconfirmedToolTail,
-  showUnknownPromptOutcome,
-} from "../runtime/thread_attention";
+import { showUnknownOutcome } from "../runtime/thread_attention";
 import {
   threads,
   basename,
@@ -289,8 +286,7 @@ export function ThreadPage({
               <>
                 {" "}
                 ·{" "}
-                {showUnknownPromptOutcome(thread) ||
-                hasUnconfirmedToolTail(thread)
+                {showUnknownOutcome(thread)
                   ? STRINGS.thread.unknown
                   : threads.needsAttention(thread)
                     ? LIBRARY.attention

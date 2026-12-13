@@ -42,6 +42,9 @@ it("shows an unknown outcome in the heading until a live request needs a decisio
     );
   state.historicalOutcomeUnknown = true;
   expect(heading()).toContain(STRINGS.thread.unknown);
+  state.connectionOutcomeUnknown = true;
+  expect(heading()).toContain(LIBRARY.attention);
+  state.connectionOutcomeUnknown = false;
   state.browserReadRequestId = "web";
   expect(heading()).toContain(LIBRARY.attention);
   state.browserReadRequestId = null;

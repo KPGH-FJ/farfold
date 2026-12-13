@@ -4,7 +4,7 @@ import { LIBRARY } from "./library_strings";
 import { groupSidebarRows, type SidebarRow } from "./sidebar";
 import { draftQueues } from "./drafts";
 import type { IndexRow, ThreadState } from "./session_types";
-import { showUnknownPromptOutcome } from "./thread_attention";
+import { showUnknownOutcome } from "./thread_attention";
 import { useThreadsSnapshot } from "./sessions";
 import { useConversationReadState } from "./conversation_read_state";
 
@@ -319,7 +319,7 @@ export function libraryRows(
     .map((row) => {
       const thread = live.get(row.key);
       const outcomeUnknown = thread
-        ? Boolean(row.toolTailUnconfirmed || showUnknownPromptOutcome(thread))
+        ? showUnknownOutcome(thread, row.toolTailUnconfirmed)
         : draftQueues.hasUnconfirmedOutcome(row.key);
       return {
         ...row,
