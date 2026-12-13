@@ -6,7 +6,7 @@
 
 ### 正式应用与最近功能基线
 
-- 2026-12-13 正式 Mac arm64 0.1.7 已更新至 [#195](https://github.com/KPGH-FJ/farfold/pull/195) 的 `3bfdf55e1`，主程序 SHA-256 `7ec77e2d064342d24483bba3205d60a2e0718fedacc0182ab412aa5cc4ae468b`。[正式切回原选择](evidence/2026-12-12-draft-recovery/README.md#qd-24-正式切回原选择)已核文件、模板、命令和取消状态。两条原对话零新增发送。
+- 2026-12-13 正式 Mac arm64 0.1.7 已更新至 [#195](https://github.com/KPGH-FJ/farfold/pull/195) 的 `3bfdf55e1`，主程序 SHA-256 `7ec77e2d064342d24483bba3205d60a2e0718fedacc0182ab412aa5cc4ae468b`。[正式切回原选择](evidence/2026-12-12-draft-recovery/README.md#qd-24-正式切回原选择)已核文件、模板、命令和取消状态。两条原对话零新增发送。已合入 [`c29ac8c3f`](https://github.com/KPGH-FJ/farfold/actions/runs/49077922488)，合入树与预览一致，主线五项检查通过。
 
 - 2026-12-13 正式 Mac arm64 0.1.7 已更新至 [#194](https://github.com/KPGH-FJ/farfold/pull/194) 的 `7fcf834d9`，主程序 SHA-256 `0904847b64255ffb965a0a83ffede8095dfa32a707c542a753de9c5e9b29c3bd`。[正式更新与未知筛选](evidence/2026-12-12-draft-switch/README.md#ds-27-正式更新与未知筛选)已核存储、原未知提示及两个原对话。[正式菜单与切回](evidence/2026-12-12-draft-recovery/README.md#qd-21-正式菜单与切回)已核末项与收起，切回时文件查找会关闭。受控复现和修复见[切回后按回车](evidence/2026-12-12-draft-recovery/README.md#qd-22-切回后按回车)。
 
@@ -62,6 +62,8 @@
 ### 共用基础设施
 
 2026-12-13 本地 `04f139755` 的[同一张卡上的多种授权范围](evidence/2026-12-12-draft-switch/README.md#ds-28-同一张卡上的多种授权范围)已核，五组有歧义的快捷键回复由五次降为零，逐项点击均按原选择回复一次。[思考深度的键盘焦点](evidence/2026-12-12-draft-switch/README.md#ds-29-思考深度的键盘焦点)已核明暗两种主题。修复效果限受控前端。
+
+2026-12-13 本地 `ea3318a62` 已核[切回原稿时的未发送原因](evidence/2026-12-12-draft-recovery/README.md#qd-26-切回原稿时的未发送原因)。原稿在检查完成前或完成后返回，六组提示由零组恢复至六组，另一条对话无串入。限受控前端。正式旧版的键盘观察已从现场回执补存四张图和七段读回。
 
 2026-12-13 本地 `9f9a55428` 已核[发送后改选模型或思考深度](evidence/2026-12-12-draft-recovery/README.md#qd-25-发送后改选模型或思考深度)。模拟桌面接口中，旧点击按新设置派发由 8 次降至 0 次。六组保留原稿，两组保留一条暂停待发。四组正常对照和三组跨对话编辑均通过。实际改选及发送未测。
 
