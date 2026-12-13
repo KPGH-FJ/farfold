@@ -51,6 +51,12 @@ export function sameConfigurationSnapshot(
     )
   );
 }
+export class SendConfigurationChanged extends Error {
+  constructor() {
+    super(STRINGS.repair.sendConfigChanged);
+  }
+}
+
 /** Bind the send to the model and options selected before asynchronous work. */
 export function captureDraftConfiguration(
   state: ThreadState,

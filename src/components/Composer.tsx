@@ -575,7 +575,7 @@ export function Composer({
     areaRef.current?.focus();
   };
   const [sendAttempt, setSendAttempt] = useState(0);
-  const doSend = useComposerSend({
+  const { send: doSend, configChanged } = useComposerSend({
     input,
     draftKey: storageKey,
     errorContext,
@@ -699,6 +699,10 @@ export function Composer({
     [suppressThreadOpenError ? null : thread?.openError, true],
     [thread?.configError, false],
     [sendError?.message, false, sendError?.detail],
+    [
+      configChanged && !sendError ? STRINGS.repair.sendConfigChanged : null,
+      false,
+    ],
     [imageImportMessage, false],
     [
       !queueEditing && workAgentId && work.ready && !work.enabled(workAgentId)

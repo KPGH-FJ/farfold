@@ -832,3 +832,71 @@ it.each(["remove-after", "remove-before", "other-first", "same-path-new-id"])(
     expect(alerted()).toBe(false);
   },
 );
+
+it.each([
+  "before checks",
+  "saving pending",
+  "back before reply",
+  "replaced",
+] as const)(
+  "returns a settings change notice only to the unsent draft (%s)",
+  async (when) => {
+    const thread = conversation("notice-owner");
+    const key = `session:${thread.key}`;
+    const current = {
+      choices: [
+        { id: "model", category: "model", type: "select", value: "old" },
+      ],
+    };
+    thread.configCheck = { status: "ready", issues: [], current };
+    const initial = { text: "Review draft", attachments: [] };
+    composerDrafts.update(key, () => initial);
+    const saved = deferred<void>();
+    vi.mocked(draftPersistence.flush).mockImplementation(() =>
+      when === "saving pending" && !composerDrafts.read(key).sendPending
+        ? Promise.resolve()
+        : saved.promise,
+    );
+    const props = {
+      thread,
+      imageEnabled: true,
+      onGoSettings: () => {},
+      onSend: vi.fn().mockResolvedValue(undefined),
+    };
+    const original = mount(props);
+    original.send();
+    if (when === "saving pending")
+      await vi.waitFor(() =>
+        expect(composerDrafts.read(key).sendPending).toBe(true),
+      );
+    current.choices[0].value = "new";
+    original.unmount();
+    const other = mount({ ...props, thread: conversation("aside") });
+    const reason = STRINGS.repair.sendConfigChanged;
+    const notes = (view: ReturnType<typeof mount>) =>
+      view.render().map((n) => n.props.message);
+    if (when === "replaced") composerDrafts.update(key, () => ({ ...initial }));
+    const early = when === "back before reply" ? mount(props) : null;
+    if (early) expect(notes(early)).not.toContain(reason);
+    saved.resolve();
+    await new Promise(setImmediate);
+    expect(props.onSend).not.toHaveBeenCalled();
+    expect(notes(other)).not.toContain(reason);
+    expect(composerDrafts.read(key).text).toBe(initial.text);
+    const returned = early ?? mount(props);
+    if (when === "replaced") {
+      expect(notes(returned)).not.toContain(reason);
+      return;
+    }
+    expect(notes(returned)).toContain(reason);
+    if (when === "saving pending") {
+      composerDrafts.update(key, (draft) => ({ ...draft, text: "Next draft" }));
+      expect(notes(returned)).not.toContain(reason);
+    } else {
+      returned.send();
+      await new Promise(setImmediate);
+      expect(props.onSend).toHaveBeenCalledOnce();
+      expect(notes(returned)).not.toContain(reason);
+    }
+  },
+);

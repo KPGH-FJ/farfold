@@ -35,7 +35,11 @@ import {
   retirePreparationRead,
 } from "./session_draft_cleanup";
 import { SessionDraftRoutes } from "./session_draft_routes";
-import { captureDraftConfiguration, type ConfigCheck } from "./config_check";
+import {
+  captureDraftConfiguration,
+  SendConfigurationChanged,
+  type ConfigCheck,
+} from "./config_check";
 import {
   ConfigurationRecheck,
   recheckConfiguration,
@@ -920,8 +924,7 @@ class ThreadsStore {
       s.connectionId !== connectionId ||
       this.thread(key) !== s ||
       !this.draftRoutes.canUse(s);
-    // A permission reply may arrive last. Wait for it without adopting a
-    // different model or reasoning choice for this click.
+    // Wait for pending permissions without adopting a new model or reasoning choice.
     const selected =
       sourceDraft && captureDraftConfiguration(s, "modelAndEffort");
     if (s.configuring) await this.configurations.requests.get(key);
@@ -929,7 +932,7 @@ class ThreadsStore {
       return { status: "rejected", reason: "unavailable" };
     if (s.configError) throw new Error(STRINGS.repair.configFailed);
     if (selected && (s.configuring || !selected()))
-      throw new Error(STRINGS.repair.sendConfigChanged);
+      throw new SendConfigurationChanged();
     if (
       sourceDraft &&
       (interrupted() ||
