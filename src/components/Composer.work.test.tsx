@@ -7,6 +7,11 @@ import {
   type ReactNode,
 } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { invoke } from "@tauri-apps/api/core";
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockResolvedValue(null),
+  Channel: class {},
+}));
 const policy = vi.hoisted(() => ({
   ready: true,
   saving: false,
@@ -26,9 +31,12 @@ vi.mock("../runtime/work_policy", () => ({
   },
 }));
 import { Composer } from "./Composer";
+import { WorkspaceDialog } from "./WorkspaceDialog";
 import { ComposerWorkNotice } from "./ComposerWorkNotice";
 import { WorkspaceAccessControl } from "./WorkspaceAccessControl";
 import { composerDrafts, draftPersistence } from "../runtime/drafts";
+import { DRAFT_STRINGS } from "../runtime/draft_storage";
+import * as feedback from "../runtime/ui_error";
 import { removeQueued } from "../runtime/queue";
 import { freshThreadState, threads } from "../runtime/sessions";
 import {
@@ -41,6 +49,7 @@ import { REDESIGN } from "../runtime/redesign_strings";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 
 afterEach(() => {
+  vi.mocked(invoke).mockReset().mockResolvedValue(null);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -267,6 +276,89 @@ it.each([
       expect(thread.queued[0]).toBe(first);
       expect(queueEditorTarget(expectedDraft, thread.queued)).toBe(first);
     }
+  },
+);
+
+it.each(["checking the file", "saving before replacement"])(
+  "retires the earlier queue save when retrying the same edit while %s",
+  async (when) => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    const id = `queue-check-retry-${when}`;
+    const thread = threads.markOpenFailed(id, "a", "/p", id, "fixture");
+    thread.openError = null;
+    thread.identity = "established";
+    thread.queuePaused = "stopped";
+    const uri = "file:///p/note.txt";
+    thread.queued = [
+      [
+        { type: "text", text: "Original" },
+        { type: "resource_link", uri, name: "note.txt" },
+      ],
+    ];
+    const original = thread.queued[0];
+    const key = queueEditorKey(thread.key);
+    const props = { thread, imageEnabled: false, onGoSettings() {} };
+    const edit = captureComposer(props).find(
+      (node) => node.type === "button" && node.props.children === C.editQueued,
+    )!;
+    expect(edit.props.disabled).toBe(false);
+    (edit.props.onClick as () => void)();
+    composerDrafts.update(key, (draft) => ({ ...draft, text: "Edited" }));
+    const edited = composerDrafts.read(key);
+    const save = () => {
+      const outer = captureComposer(props);
+      const inner = outer.find((node) => node.type === Composer)!;
+      const button = captureComposer(
+        inner.props as ComponentProps<typeof Composer>,
+      ).find((node) => node.props["aria-label"] === C.saveQueued)!;
+      expect(button.props.disabled).toBe(false);
+      (button.props.onClick as () => void)();
+      return outer.find((node) => node.type === WorkspaceDialog)!;
+    };
+    const replace = vi.spyOn(threads, "replaceQueued");
+    const send = vi.spyOn(threads, "send");
+    const notice = vi.spyOn(feedback, "toUiNotice");
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const checking = when === "checking the file";
+    const flush = vi.spyOn(draftPersistence, "flush").mockResolvedValue();
+    let checks = 0;
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command !== "draft_attachment_check") return null;
+      if (++checks > 1) throw { code: "unreadable" };
+      if (checking) await pending;
+      else flush.mockReturnValue(pending);
+      return null;
+    });
+    const dialog = save();
+    await new Promise(setImmediate);
+    expect(checks).toBe(1);
+    expect(flush).toHaveBeenCalledTimes(checking ? 1 : 2);
+    expect(dialog.props.busy).toBeFalsy();
+    (dialog.props.onClose as () => void)();
+    expect(composerDrafts.read(key)).toBe(edited);
+    save();
+    // While writing, both attempts wait on the same persistence operation.
+    await new Promise(setImmediate);
+    expect(checks).toBe(checking ? 2 : 1);
+    release();
+    await new Promise(setImmediate);
+    expect(checks).toBe(2);
+    expect(notice).toHaveBeenCalledWith(
+      expect.objectContaining({ message: DRAFT_STRINGS.attachmentFailed }),
+      expect.any(String),
+    );
+    expect.soft(replace).not.toHaveBeenCalled();
+    expect.soft(composerDrafts.read(key)).toBe(edited);
+    expect.soft(thread.queued[0]).toBe(original);
+    expect(thread.queued).toHaveLength(1);
+    expect(thread.queuePaused).toBe("stopped");
+    expect(send).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "session_prompt",
+      expect.anything(),
+    );
+    composerDrafts.clear(key);
   },
 );
 

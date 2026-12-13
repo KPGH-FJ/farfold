@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
   useState(initial: unknown) {
     const i = h.cursor++;
     const state = h.slots[i] ?? (h.slots[i] = { value: initial });
@@ -527,43 +528,128 @@ it.each(["pending-send", "queue-edit", "new-choice"] as const)(
   },
 );
 
-it("retires a failed direct file check only after the same document is saved as approved text", async () => {
+async function checkDirectFileNotice() {
   const { confirmation } = await documentSourceFixture();
   const { createDocumentInputTarget } =
     await import("../runtime/document_input_draft");
   const { prepareDraftAttachments, DraftAttachmentCheckError } =
     await import("../runtime/draft_attachments");
+  const { beginFileChecks } = await import("../runtime/draft_file_checks");
   const attachment = { ...confirmation.attachment, documentText: undefined };
   d.composerDrafts.update(key, (draft) => ({
     ...draft,
     attachments: [attachment],
   }));
   await d.draftPersistence.flush();
+  const check =
+    key === "new" ? null : beginFileChecks(key, context, [attachment]);
   h.invoke.mockRejectedValueOnce({ code: "unsupportedText" });
   const failure = await prepareDraftAttachments([attachment], true).catch(
     (error) => error,
   );
   expect(failure).toBeInstanceOf(DraftAttachmentCheckError);
   expect(failure.message).toContain("加入文字");
-  render().setSendFailure(failure);
+  if (check) expect(check.report(failure)).toBe(true);
+  else render().setSendFailure(failure);
+  expect(render().sendError?.message).toBe(failure.message);
+  const preview = createDocumentInputTarget(key, attachment, () => true);
+  expect(render().sendError?.message).toBe(failure.message);
+  preview.retire();
+  expect(d.composerDrafts.read(key).attachments[0]).toBe(attachment);
+  expect(render().sendError?.message).toBe(failure.message);
   const target = createDocumentInputTarget(key, attachment, () => true);
   expect(target.apply({ text: "unverified", local: null })).toBe(false);
   expect(render().sendError?.message).toBe(failure.message);
   expect(target.apply(confirmation.approved)).toBe(true);
   const [applied] = d.composerDrafts.read(key).attachments;
+  expect(render().sendError?.message).toBe(failure.message);
   h.failing = true;
   await expect(d.draftPersistence.flush()).rejects.toBeInstanceOf(
     storage.DraftSaveError,
   );
   expect(render().sendError?.message).toBe(failure.message);
-  h.failing = false;
-  await d.draftPersistence.flush();
   const saved = { ...confirmation, attachment, applied };
-  render().documentSaved({
+  const unrelated = {
     ...saved,
     attachment: { ...attachment, id: "unrelated" },
-  });
-  expect(render().sendError?.message).toBe(failure.message);
+  };
+  if (check) {
+    render().documentSaved(unrelated);
+    expect(render().sendError?.message).toBe(failure.message);
+  }
+  h.failing = false;
+  await d.draftPersistence.flush();
+  if (check) expect(render().sendError).toBeNull();
+  else {
+    render().documentSaved(unrelated);
+    expect(render().sendError?.message).toBe(failure.message);
+  }
   render().documentSaved(saved);
   expect(render().sendError).toBeNull();
+  expect(h.invoke.mock.calls.map(([name]) => name)).not.toContain(
+    "session_prompt",
+  );
+}
+
+it("retires a failed direct file check only after the same document is saved as approved text", async () => {
+  await checkDirectFileNotice();
 });
+
+it("keeps an existing conversation's file check through preview and a failed save until the approved text is saved", async () => {
+  key = "session:existing";
+  context = key;
+  d.composerDrafts.update(key, () => ({ text: "ORIGINAL", attachments: [] }));
+  render();
+  await checkDirectFileNotice();
+});
+
+it.each(["shown", "late"] as const)(
+  "retires the direct read on saved approval while its original editor is gone (%s)",
+  async (timing) => {
+    key = "session:background";
+    context = key;
+    d.composerDrafts.update(key, () => ({ text: "Original", attachments: [] }));
+    const { confirmation } = await documentSourceFixture();
+    const { createDocumentInputTarget } =
+      await import("../runtime/document_input_draft");
+    const { beginFileChecks } = await import("../runtime/draft_file_checks");
+    const { prepareDraftAttachments } =
+      await import("../runtime/draft_attachments");
+    const attachment = { ...confirmation.attachment, documentText: undefined };
+    d.composerDrafts.update(key, (draft) => ({
+      ...draft,
+      attachments: [attachment],
+    }));
+    await d.draftPersistence.flush();
+    const check = beginFileChecks(key, context, [attachment]);
+    h.invoke.mockRejectedValueOnce({ code: "unsupportedText" });
+    const failure = await prepareDraftAttachments([attachment], true).catch(
+      (error) => error,
+    );
+    if (timing === "shown") expect(check.report(failure)).toBe(true);
+    const target = createDocumentInputTarget(key, attachment, () => true);
+    let release!: () => void;
+    h.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    expect(target.apply(confirmation.approved)).toBe(true);
+    const flush = d.draftPersistence.flush();
+    await vi.waitFor(() =>
+      expect(d.draftPersistence.snapshot().saving).toBe(true),
+    );
+    if (timing === "shown")
+      expect(render().sendError?.message).toBe(failure.message);
+    const original = key;
+    key = context = "session:another";
+    expect(render().sendError).toBeNull();
+    release();
+    await flush;
+    if (timing === "late") check.report(failure);
+    key = context = original;
+    expect(render().sendError).toBeNull();
+    expect(check.current()).toBe(false);
+    expect(d.composerDrafts.read(key).attachments[0]?.documentText).toBe(
+      confirmation.approved,
+    );
+  },
+);

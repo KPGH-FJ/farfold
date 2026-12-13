@@ -17,6 +17,7 @@ import {
   draftPersistence,
   type ComposerDraft,
 } from "../runtime/drafts";
+import { beginFileChecks } from "../runtime/draft_file_checks";
 import { DraftSaveError } from "../runtime/draft_storage";
 import { SENDING_STRINGS } from "../runtime/sending_strings";
 import {
@@ -106,6 +107,12 @@ export function useComposerSend({
       configurationCurrent && thread?.identity === "established"
         ? beginSendConfigCheck(input, errorContext)
         : null;
+    const files =
+      input.attachments.length &&
+      (queueEditing ||
+        (configurationCurrent && thread?.identity === "established"))
+        ? beginFileChecks(draftKey, errorContext, input.attachments)
+        : null;
     const submissionInterrupted = () =>
       attempt?.cancelled ||
       configurationCurrent?.() === false ||
@@ -134,6 +141,7 @@ export function useComposerSend({
     let releasePending = () => false;
     try {
       await draftPersistence.flush();
+      if (files && !files.current()) return;
       if (submissionInterrupted()) {
         reportUnsent();
         return;
@@ -142,6 +150,8 @@ export function useComposerSend({
         submitted.attachments,
         embedContext,
       );
+      // Returning to the same draft can start a retry before this read settles.
+      if (files && !files.current()) return;
       const payload = attachmentPromptBlocks(
         input.text,
         prepared,
@@ -157,6 +167,8 @@ export function useComposerSend({
       if (!queueEditing) releasePending = beginComposerPendingSend(draftKey);
       submitted = composerDrafts.read(draftKey);
       await draftPersistence.flush();
+      // A reopened queue editor can retry during this shared write as well.
+      if (queueEditing && files && !files.current()) return;
       if (
         (!queueEditing && composerDrafts.read(draftKey) !== submitted) ||
         submissionInterrupted()
@@ -190,6 +202,7 @@ export function useComposerSend({
     } catch (error) {
       const unchanged = composerDrafts.read(draftKey) === submitted;
       const released = releasePending();
+      if (files && (!files.current() || files.report(error))) return;
       if (error instanceof SendConfigurationChanged && reportSettings) {
         if (released && unchanged)
           reportSettings(composerDrafts.read(draftKey));
