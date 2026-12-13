@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { composerDrafts, type DraftAttachment } from "./drafts";
 import { AudioSourceError } from "./audio_source_error";
 import { DocumentSourceError } from "./document_source_error";
@@ -35,6 +35,15 @@ export function useFileCheckNotice(
   context: string,
   attachments: readonly DraftAttachment[],
 ) {
+  // The start page stays mounted while another route is visible. Changing
+  // the first send target, unlike hiding the page, retires its old checks.
+  useEffect(() => {
+    if (key !== "new") return;
+    for (const file of attachments) {
+      const check = checks.get(file);
+      if (check?.key === key && check.context !== context) checks.delete(file);
+    }
+  }, [key, context, attachments]);
   const read = () => {
     for (const attachment of attachments) {
       const check = checks.get(attachment);

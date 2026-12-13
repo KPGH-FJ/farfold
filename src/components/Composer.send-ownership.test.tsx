@@ -90,7 +90,7 @@ import {
 } from "../runtime/audio_input.test-support";
 import { AUDIO_INPUT } from "../runtime/audio_input";
 import { DOCUMENT_INPUT_STRINGS } from "../runtime/document_input_strings";
-import { DRAFT_STRINGS } from "../runtime/draft_storage";
+import { DRAFT_STRINGS, DraftSaveError } from "../runtime/draft_storage";
 import { DraftAttachmentCheckError } from "../runtime/draft_attachments";
 import { freshThreadState } from "../runtime/session_projection";
 import { COMPOSER_CONTROLS } from "../runtime/composer_strings";
@@ -1066,6 +1066,131 @@ describe.each(["document", "audio"])("a changed %s", (kind) => {
   const warning = audio
     ? AUDIO_INPUT.changed
     : DOCUMENT_INPUT_STRINGS.fileChanged;
+  it.each([
+    "save away",
+    "retry",
+    "switch choice",
+    "late failure",
+    "old choice success",
+    "old choice failure",
+  ])(
+    "keeps the first draft warning only through the matching approval save (%s)",
+    async (action) => {
+      const { createAudioInputTarget } =
+        await import("../runtime/audio_input_draft");
+      const { createDocumentInputTarget } =
+        await import("../runtime/document_input_draft");
+      const key = "new";
+      keys.add(key);
+      const file = audio ? audioAttachment() : reviewedDocument();
+      composerDrafts.update(key, () => ({
+        text: "First note",
+        attachments: [file],
+      }));
+      const saved = vi
+        .spyOn(draftPersistence, "isSaved")
+        .mockReturnValue(false);
+      const read = deferred<unknown>();
+      vi.mocked(invoke).mockImplementation(async (request) =>
+        request === command ? read.promise : null,
+      );
+      const props = {
+        thread: null,
+        draftKey: key,
+        active: true,
+        errorContextKey: "choice",
+        imageEnabled: false,
+        embedContext: true,
+        audioEnabled: true,
+        onGoSettings() {},
+        onSend: vi.fn(),
+      };
+      const editor = mount(props);
+      const shown = () =>
+        editor.render().some((n) => n.props.message === warning);
+      editor.send();
+      await vi.waitFor(() =>
+        expect(
+          vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === command),
+        ).toBe(true),
+      );
+      if (action === "late failure") {
+        props.active = false;
+        editor.render();
+        props.active = true;
+        editor.render();
+      }
+      if (action.startsWith("old choice")) {
+        props.errorContextKey = "different";
+        editor.render();
+        props.errorContextKey = "choice";
+        editor.render();
+      }
+      if (action === "old choice success")
+        read.resolve(
+          audio
+            ? audioCapture()
+            : { kind: "verified", file: file.documentText!.local!.source },
+        );
+      else if (audio) read.reject({ code: "changed" });
+      else read.resolve({ kind: "changed" });
+      await new Promise(setImmediate);
+      expect(props.onSend).not.toHaveBeenCalled();
+      if (action === "late failure" || action.startsWith("old choice")) {
+        expect(composerDrafts.read(key).sendPending).toBeFalsy();
+        expect(shown()).toBe(false);
+        return;
+      }
+      expect(shown()).toBe(true);
+      if (action === "switch choice") {
+        props.errorContextKey = "different";
+        expect(shown()).toBe(false);
+        props.errorContextKey = "choice";
+        expect(shown()).toBe(false);
+        return;
+      }
+      const ok = audio
+        ? createAudioInputTarget(key, file, () => true).apply(audioCapture())
+        : createDocumentInputTarget(key, file, () => true).apply(
+            reviewedDocument().documentText,
+          );
+      expect(ok).toBe(true);
+      expect(shown()).toBe(true);
+      if (action === "retry") {
+        const writing = deferred<void>();
+        vi.mocked(draftPersistence.flush).mockReturnValueOnce(writing.promise);
+        editor.send();
+        const pending = shown();
+        vi.mocked(draftPersistence.snapshot).mockReturnValue({
+          ready: true,
+          saving: false,
+          error: DRAFT_STRINGS.saveFailed,
+        });
+        writing.reject(
+          new DraftSaveError(
+            DRAFT_STRINGS.saveFailed,
+            draftPersistence.revision(),
+          ),
+        );
+        await new Promise(setImmediate);
+        expect(pending).toBe(true);
+        expect(shown()).toBe(true);
+        vi.mocked(draftPersistence.snapshot).mockReturnValue({
+          ready: true,
+          saving: false,
+          error: null,
+        });
+      }
+      props.active = false;
+      editor.render();
+      saved.mockReturnValue(true);
+      composerDrafts.update(key, (draft) => ({ ...draft, text: "Still here" }));
+      props.active = true;
+      expect(shown()).toBe(false);
+      expect(props.onSend).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["shown", "during", "returned", "after retry"])(
     "keeps the source warning with the original draft through navigation (%s)",
     async (when) => {

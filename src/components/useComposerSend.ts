@@ -109,7 +109,8 @@ export function useComposerSend({
         : null;
     const files =
       input.attachments.length &&
-      (queueEditing ||
+      (attempt ||
+        queueEditing ||
         (configurationCurrent && thread?.identity === "established"))
         ? beginFileChecks(draftKey, errorContext, input.attachments)
         : null;
@@ -202,13 +203,14 @@ export function useComposerSend({
     } catch (error) {
       const unchanged = composerDrafts.read(draftKey) === submitted;
       const released = releasePending();
+      if (attempt?.cancelled && !(error instanceof DraftSaveError)) return;
+      if (attempt && (!isCurrentDraft() || !isCurrentSelection())) return;
       if (files && (!files.current() || files.report(error))) return;
       if (error instanceof SendConfigurationChanged && reportSettings) {
         if (released && unchanged)
           reportSettings(composerDrafts.read(draftKey));
         return;
       }
-      if (attempt?.cancelled && !(error instanceof DraftSaveError)) return;
       if (isCurrentDraft() && isCurrentSelection()) setSendFailure(error);
     } finally {
       if (checking.current === attempt) checking.current = null;
