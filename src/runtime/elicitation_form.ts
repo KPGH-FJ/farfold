@@ -95,11 +95,22 @@ function field(name: string, property: unknown, required: boolean): FieldSpec {
 }
 
 export function fieldsFromSchema(schema: Property | null): FieldSpec[] | null {
-  const properties = schema?.properties;
-  const required = schema?.required ?? [];
+  if (!schema) return null;
+  // The protocol defaults an omitted properties map to an empty one.
+  // A malformed map or an unrepresented schema is not a confirmation.
+  const { properties = {} } = schema;
+  const required = schema.required ?? [];
+  if (
+    schema.properties === undefined &&
+    Object.keys(schema).some(
+      (key) =>
+        !["type", "title", "description", "required", "_meta"].includes(key),
+    )
+  )
+    return null;
   if (
     !object(properties) ||
-    (schema?.type !== undefined && schema.type !== "object") ||
+    (schema.type !== undefined && schema.type !== "object") ||
     !Array.isArray(required) ||
     required.some(
       (name) => typeof name !== "string" || !Object.hasOwn(properties, name),

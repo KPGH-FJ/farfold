@@ -476,3 +476,37 @@ it("keeps a predictable tab stop when an entered answer already shows an error",
     expect(blocked.buttons.map((b) => b.disabled)).toEqual([true, true, true]);
   }
 });
+
+it.each([
+  {},
+  { type: "object" },
+  { type: "object", title: "Confirm", description: "Proceed?", required: [] },
+  { type: "object", properties: {} },
+])(
+  "accepts a field-free confirmation only on explicit submission: %j",
+  (schema) => {
+    const { buttons, onRespond } = card("form", { schema, values: {} });
+    expect(onRespond).not.toHaveBeenCalled();
+    expect(buttons[0].disabled).toBe(false);
+    buttons[0].onClick?.();
+    expect(onRespond.mock.calls).toEqual([["accept", {}]]);
+  },
+);
+
+it.each([
+  null,
+  { type: "array" },
+  { properties: null },
+  { properties: [] },
+  { properties: 42 },
+  { type: "object", required: ["missing"] },
+  { type: "object", oneOf: [{ properties: { name: { type: "string" } } }] },
+])(
+  "does not treat invalid or unrepresented form fields as a confirmation: %j",
+  (schema) => {
+    const { buttons, onRespond } = card("form", { schema, values: {} });
+    expect(buttons.map((b) => b.disabled)).toEqual([true, false, false]);
+    buttons[0].onClick?.();
+    expect(onRespond).not.toHaveBeenCalled();
+  },
+);
