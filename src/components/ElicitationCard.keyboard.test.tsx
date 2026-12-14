@@ -348,7 +348,18 @@ it.each([
   ["date", "2025-02-29", "2024-02-29"],
   ["date-time", "2024-02-29T25:61:00Z", "2024-02-29T12:34:56.001+08:00"],
   ["email", "sample@@example.invalid", "sample+label@example.invalid"],
+  ["email", "a@[192.0.2.256]", "a@[192.0.2.1]"],
+  ["email", "a@[127.1]", "a@[001.002.003.004]"],
+  ["email", "a@[IPv6:1::2::3]", "a@[IPv6:2001:db8::1]"],
+  ["email", "a@[::1]", "a@[ipv6:::1]"],
+  ["email", "a@[IPv6:::1]:80", "a@[IPv6:::ffff:192.0.2.1]"],
+  ["email", "a@[IPv6:2001:db8::1/path]", '"a b"@[IPv6:::]'],
   ["uri", "relative text", "urn:example:hello"],
+  ["uri", "https://example.invalid/a|b", "https://example.invalid/a%7Cb"],
+  ["uri", "https://example.invalid/a{b}", "https://example.invalid/a%7Bb%7D"],
+  ["uri", "https://example.invalid/a#b#c", "https://[2001:db8::1]/a#b%23c"],
+  ["date-time", "20230229T123456Z", "20240229T123456Z"],
+  ["date-time", "20240229T123460+0800", "20240229T123456+0800"],
 ])(
   "keeps %s validation scoped to the supplied string",
   (format, invalid, valid) => {
@@ -393,6 +404,9 @@ it.each([
   ["date-time", "2024-10-01T12:00:00+08:60", "2024-10-01T12:00:00Z"],
   ["email", "name[box]@example.invalid", "name@example.invalid"],
   ["uri", "https://example.invalid/100%", "mailto:sample@example.invalid"],
+  ["uri", "urn:example:bad^value", "urn:example:valid%5Evalue"],
+  ["email", "a@[IPv6:]", "a@[IPv6:2001:db8::1]"],
+  ["date-time", "20240229T246000Z", "20240229T123456.123Z"],
 ])(
   "checks %s on titled choices without modifying the protocol value",
   (format, bad, good) => {

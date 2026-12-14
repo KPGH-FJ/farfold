@@ -234,6 +234,28 @@ function calendarDate(text: string) {
   );
 }
 
+// RFC 5321 address literals use four decimal octets or a tagged IPv6 address.
+// The URL parser alone would accept abbreviated IPv4, ports and paths.
+function emailLiteral(domain: string) {
+  if (!domain.startsWith("[") || !domain.endsWith("]")) return false;
+  const address = domain.slice(1, -1);
+  if (!/^IPv6:/i.test(address)) {
+    const parts = address.split(".");
+    return (
+      parts.length === 4 &&
+      parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+    );
+  }
+  const host = address.slice(5);
+  if (!/^[\da-f:.]+$/i.test(host)) return false;
+  try {
+    new URL(`http://[${host}]/`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function formatError(
   format: string | undefined,
   text: string,
@@ -242,11 +264,20 @@ function formatError(
     case "date":
       return calendarDate(text) ? undefined : S.date;
     case "date-time": {
+      // ISO 8601 supports a compact as well as a separated representation.
+      // Validate the calendar date without rewriting the submitted value.
       const match =
         /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:[.,]\d+)?)?(?:[Zz]|[+-](\d{2})(?::?(\d{2}))?)?$/.exec(
           text,
+        ) ??
+        /^(\d{8})[Tt](\d{2})(\d{2})(?:(\d{2})(?:[.,]\d+)?)?(?:[Zz]|[+-](\d{2})(\d{2})?)?$/.exec(
+          text,
         );
-      if (!match || !calendarDate(match[1])) return S.dateTime;
+      if (
+        !match ||
+        !calendarDate(match[1].replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3"))
+      )
+        return S.dateTime;
       const [hour, minute, second = 0, zoneHour = 0, zoneMinute = 0] = match
         .slice(2)
         .map((n) => Number(n ?? 0));
@@ -263,7 +294,8 @@ function formatError(
     case "uri":
       // Parse the supplied address only. Never fetch it or follow it.
       if (
-        /[\s\\<>"\u0000-\u001f\u007f]/u.test(text) ||
+        /[\s\\<>"{}|^`\u0000-\u001f\u007f]/u.test(text) ||
+        text.indexOf("#") !== text.lastIndexOf("#") ||
         /%(?![A-Fa-f0-9]{2})/.test(text)
       )
         return S.uri;
@@ -287,6 +319,8 @@ function formatError(
           local.includes(".."))
       )
         return S.email;
+      if (domain.startsWith("["))
+        return emailLiteral(domain) ? undefined : S.email;
       if (
         domain
           .split(".")
