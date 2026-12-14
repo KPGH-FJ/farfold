@@ -292,6 +292,9 @@ jobs:
           for (const subset of [["output"],["output","output/private","output/private/run"]]) {
             const r=spawnSync(shell,["-NoProfile","-NonInteractive","-Command",diagnostics],{input:Buffer.from(JSON.stringify(subset.map(k=>join(root,k)))).toString("base64"), encoding:"utf8",timeout:10000})
             console.log("ACL exit",r.status,"errors",r.stderr?.length)
+            const categories=["Get-Acl","ConvertFrom-Json","FromBase64String","GetOwner","GetAccessRules","CategoryInfo","FullyQualifiedErrorId","InvalidOperation","ArgumentException","SecurityException","UnauthorizedAccessException","Access is denied","null","Cannot find","cannot be loaded","cannot be found","not recognized","Console","invalid","missing","unexpected","denied","cannot bind","ReadToEnd","handle","property","UTF8","string"]
+            console.log("ACL diagnostics",categories.filter(c=>r.stderr.toLowerCase().includes(c.toLowerCase())).join(","))
+            for(const m of r.stderr.matchAll(/(?:At line:|FullyQualifiedErrorId : )([0-9A-Za-z._]+)(?=[: ,\r\n])/g)) if(/^(?:[0-9]{1,3}|[A-Za-z.]{3,65}(?:Exception|Error|Failed|Argument|Null|Method|NotFound))$/.test(m[1])) console.log("ACL detail",m[1])
             for(const line of r.stdout.split(/\r?\n/))if(/^ACL [a-zA-Z0-9 =]+$/.test(line))console.log(line)
           }
           try {await checkPrivatePath(root,"output/private/run",{directory:true});console.log("ACL initial check passed")}
@@ -314,7 +317,7 @@ jobs:
           $options = @()
           if ('${{ inputs.scope }}' -eq 'FixtureProbe') {
             $cases = @('scripts/task-closeout.test.mjs')
-            $options = @('-t','interruption, transfer')
+            $options = @('-t','interruption, transfer','--testTimeout=30000')
           }
           node node_modules/vitest/vitest.mjs run @cases @options --reporter=json "--outputFile=$out" *> $null
           $code = $LASTEXITCODE
@@ -332,7 +335,7 @@ jobs:
               if ($assertion.status -ne 'failed') { continue }
               $message = ($assertion.failureMessages -join ' ')
               $lines = [regex]::Matches($message,'(?:scripts[/\\])([a-z-]+(?:[.]test)?[.]mjs):([0-9]{1,4})') | ForEach-Object { $_.Groups[1].Value + '/' + $_.Groups[2].Value }
-              $categories = @('Error','timeout','time','duration','after','fail','before','5000ms','test','timed','EBUSY','lock','EEXIST','stale','unmerged','fatal','not a git','unprotected','git worktree','child process','unexpected','ENOENT','AssertionError','Error:','timed out','existing-hooks','invalid-hook','unsafe-json','private-acl','invalid-policy','invalid-hook','scanner-mismatch','missing-check','unverified task state','Public check blocked','Expected success','Filename too long','retained','unknown','review','ENOENT','EPERM','EACCES','expect','unsupported','local-state','permission','locked','config') | Where-Object { $message -match $_ }
+              $categories = @('Error','timeout','time','duration','after','fail','before','5000ms','test','timed','EBUSY','lock','EEXIST','stale','unmerged','fatal','not a git','unprotected','git worktree','child process','unexpected','ENOENT','AssertionError','Error:','timed out','existing-hooks','invalid-hook','unsafe-json','private-acl','invalid-policy','invalid-hook','scanner-mismatch','missing-check','unverified task state','Public check blocked','Expected success','Filename too long','retained','unknown','review','ENOENT','EPERM','EACCES','expect','unsupported','local-state','permission','locked','config','exceeded','duration','mismatch','to be','to equal','expected','spawn','exited','detached','ENOEXEC','command','fatal','5000','timedout','Error: test','Errors','vitest') | Where-Object { $message -match $_ }
               Write-Output "FAILED $name $number duration=$($assertion.duration) $lines $categories"
             }
           }
