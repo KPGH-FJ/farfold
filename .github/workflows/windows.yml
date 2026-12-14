@@ -280,7 +280,7 @@ jobs:
             corepack pnpm typecheck *> $null
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
-          corepack pnpm test @cases --reporter=json "--outputFile=$out" *> $null
+          node node_modules/vitest/vitest.mjs run @cases --reporter=json "--outputFile=$out" *> $null
           $code = $LASTEXITCODE
           $results = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
           Write-Output "RESULTS tests=$($results.numTotalTests) passed=$($results.numPassedTests) failed=$($results.numFailedTests) pending=$($results.numPendingTests) exit=$code"
