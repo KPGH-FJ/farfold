@@ -367,7 +367,9 @@ function adminState(cwd, admin, primary, reasons) {
         .decode(readFileSync(file))
         .replace(/\r\n/g, "\n");
       if (item.name === "config.worktree") {
-        const hooks = resolve(admin, "../../farfold-public-hooks-v2");
+        const target = resolve(admin, "../../farfold-public-hooks-v2");
+        const hooks =
+          process.platform === "win32" ? target.replaceAll("\\", "/") : target;
         // Only the exact project registration can be recreated by start.
         if (content !== "[core]\n\thooksPath = " + hooks + "\n")
           reasons.add("local-state");

@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { planRevalidation, validateReceipt } from "./acceptance-receipts.mjs";
 import { requiredAffectedCommands, stableChecks } from "./delivery-check.mjs";
+import { receiptRoot } from "./receipt-directory.fixture.mjs";
 import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
 
 const base = "1".repeat(40);
@@ -43,8 +44,7 @@ function fixture({
   candidate = defaultCandidate,
 } = {}) {
   const { base, head, merge, headTree, mergeTree } = candidate;
-  const rootDir = mkdtempSync(join(tmpdir(), "farfold-delivery-evidence-"));
-  roots.push(rootDir);
+  const rootDir = receiptRoot(roots);
   mkdirSync(join(rootDir, "output"));
   function writeJson(path, value) {
     const bytes = JSON.stringify(value);

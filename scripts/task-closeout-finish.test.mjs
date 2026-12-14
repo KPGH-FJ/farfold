@@ -58,13 +58,29 @@ function retained(...args) {
   expect(result.status).not.toBe(0);
   expect(result.decision).toBe("retain");
   expect(result.reasons.length).toBeGreaterThan(0);
+  if (process.platform === "win32") {
+    expect(result).toMatchObject({
+      status: 2,
+      reasons: ["private-acl"],
+      claimed: false,
+      treeRemoved: false,
+      branchRemoved: false,
+      trackingRemoved: false,
+    });
+    expect(existsSync(join(handoff, "finish.claim"))).toBe(false);
+  }
   expect(existsSync(target)).toBe(true);
   expect(git(root, "rev-parse", local)).toBe(plan.head);
   expect(git(root, "rev-parse", tracking)).toBe(plan.head);
   return result;
 }
 beforeEach(() => {
-  parent = realpathSync(mkdtempSync(join(tmpdir(), "git-closeout-")));
+  // Match Git's long spelling even when Windows supplies a short TEMP path.
+  const temp = mkdtempSync(join(tmpdir(), "git-closeout-"));
+  parent =
+    process.platform === "win32"
+      ? realpathSync.native(temp)
+      : realpathSync(temp);
   root = join(parent, "primary");
   upstream = join(parent, "upstream");
   target = join(parent, "linked");
@@ -130,6 +146,11 @@ afterEach(() => {
 });
 const posix = test.runIf(process.platform !== "win32");
 test("wrong owner, altered receipt, missing authorization or native ownership retain", () => {
+  // A valid review still cannot authorize exit without verified private ACLs.
+  if (process.platform === "win32") {
+    expect(review).toMatchObject({ decision: "review", reasons: [] });
+    retained();
+  }
   save("plan.json", { ...plan, manager: "codex" });
   retained();
   for (const patch of [

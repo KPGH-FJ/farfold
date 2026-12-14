@@ -29,12 +29,16 @@ export async function runTask() {
     // A scanner update is inspected as staged data by the previously
     // installed program. Never run the replacement to authorize itself.
     if (process.argv[2] !== "staged") throw new Error();
-    const hooks = git(
+    const gitHooks = git(
       "rev-parse",
       "--path-format=absolute",
       "--git-path",
       "hooks",
     );
+    const hooks =
+      process.platform === "win32" && /^[a-z]:[\\/]/i.test(gitHooks)
+        ? gitHooks.replaceAll("/", "\\")
+        : gitHooks;
     const common = realpathSync(
       git("rev-parse", "--path-format=absolute", "--git-common-dir"),
     );

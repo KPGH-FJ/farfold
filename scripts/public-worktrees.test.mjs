@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 
 const marker = "FAKE" + "LOCALONLYFIXTURE";
 const sensitive = ["", "Users", marker].join("/");
@@ -33,6 +33,13 @@ const env = {
 let root, main, child, peer, initial, base;
 
 function call(dir, args, input) {
+  // Run the pinned Node distribution's Corepack CLI without a cmd.exe shell.
+  if (process.platform === "win32" && args[0] === "corepack")
+    args = [
+      process.execPath,
+      join(dirname(process.execPath), "node_modules/corepack/dist/corepack.js"),
+      ...args.slice(1),
+    ];
   const p = spawnSync(args[0], args.slice(1), {
     cwd: dir,
     env,
@@ -58,12 +65,22 @@ const installed = (dir) =>
     git(dir, "rev-parse", "HEAD:" + checker) + ".mjs",
   );
 const refs = () => git(main, "ls-remote", "--refs", "peer");
-const hooks = (dir) =>
-  git(dir, "rev-parse", "--path-format=absolute", "--git-path", "hooks");
+function hooks(dir) {
+  const path = git(
+    dir,
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "hooks",
+  );
+  // Preserve every component, including any unexpected alias.
+  return path.replaceAll("/", sep);
+}
 function deny(result, category = "Public check blocked") {
   expect(result.status).not.toBe(0);
   expect(result.log.includes(category)).toBe(true);
   expect(result.log.includes(root)).toBe(false);
+  expect(result.log.includes(root.replaceAll(sep, "/"))).toBe(false);
 }
 function stage(dir, name, body) {
   writeFileSync(join(dir, name), body);
@@ -116,7 +133,7 @@ function taskDenied(dir) {
 }
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), "public delivery ")));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), "public delivery ")));
   main = join(root, "first");
   child = join(root, "next");
   peer = join(root, "peer.git");
@@ -135,6 +152,14 @@ beforeEach(() => {
   ])
     cpSync(resolve(file), join(main, file), { recursive: true });
   git(main, "add", "scripts", "package.json");
+  if (process.platform === "win32")
+    git(
+      main,
+      "update-index",
+      "--chmod=+x",
+      "--",
+      ...names.map((name) => "scripts/public-hooks/" + name),
+    );
   git(main, "commit", "-qm", "tooling");
   base = head(main);
   git(main, "init", "-q", "--bare", peer);
@@ -304,6 +329,21 @@ test.each([true, false])(
   },
   15000,
 );
+
+test("refuses a parent segment even when it points back to the installed hooks", () => {
+  install(main);
+  // The versions directory exists. Keep the literal parent segment in Git.
+  const alias = [hooks(main), "versions", ".."].join(sep);
+  git(main, "config", "--local", "core.hooksPath", alias);
+  expect(
+    git(main, "config", "--local", "--get", "core.hooksPath") === alias,
+  ).toBe(true);
+  const config = join(main, ".git", "config");
+  const before = readFileSync(config);
+  deny(scan(main, "install"), "existing-hooks");
+  taskDenied(main);
+  expect(readFileSync(config)).toEqual(before);
+});
 
 test("does not replace a hook override supplied by another configuration source", () => {
   const path = join(main, "scripts", "public-hooks");
