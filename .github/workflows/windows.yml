@@ -42,14 +42,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ inputs.scope == 'DesktopObservation' && 'e9b599ee6eeaeae35cdd32ee5babeeece1f74b45' || github.sha }}
+          ref: ${{ inputs.scope == 'DesktopObservation' && 'a9afd27f4d1f0703582c7abf06733953da789e72' || github.sha }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.22.3
       - name: Bind the Windows frontend observation to the application commit
         if: ${{ inputs.scope == 'DesktopObservation' }}
         run: |
-          if ((git rev-parse HEAD) -cne 'e9b599ee6eeaeae35cdd32ee5babeeece1f74b45') { exit 1 }
+          if ((git rev-parse HEAD) -cne 'a9afd27f4d1f0703582c7abf06733953da789e72') { exit 1 }
       - name: Prepare pinned JavaScript toolchain
         run: |
           corepack enable
@@ -202,9 +202,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $id = '49219503178'
+          $id = '49235379301'
           $run = gh api "repos/KPGH-FJ/farfold/actions/runs/$id" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne 'e9b599ee6eeaeae35cdd32ee5babeeece1f74b45' -or
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne 'a9afd27f4d1f0703582c7abf06733953da789e72' -or
               $run.head_branch -cne 'codex/windows-desktop-20261214' -or $run.run_attempt -ne 1 -or
               $run.event -cne 'workflow_dispatch' -or $run.conclusion -cne 'success') { exit 1 }
           gh run download $id --repo KPGH-FJ/farfold --name farfold-windows-x64-unsigned --dir (Join-Path $env:RUNNER_TEMP 'selected-installer')

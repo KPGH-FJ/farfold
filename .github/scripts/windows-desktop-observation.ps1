@@ -5,12 +5,12 @@ param([switch]$Folders)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version Latest
-$setupHash = '3ee740bf7628bf39ca7c3a9cb77c14f73be5c020cb3883458247eb07a4252ec3'
-$mainHash = '84369b80d2079cd59b948499c0516b50d775a3f895c1961edeb35deda9118a2d'
+$setupHash = '82b1efbfc83204da03638a38f5b41adaaef421d159676011229819ca17c96e97'
+$mainHash = '1e18a1c68f8f51dac3367b58e63631fb11e6883e024d5aaadf38e0bc4ff3fea0'
 $id = 'ai.farfold.desktop'
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $report = [ordered]@{
-    source = 'e9b599ee6eeaeae35cdd32ee5babeeece1f74b45'
+    source = 'a9afd27f4d1f0703582c7abf06733953da789e72'
     installer = $setupHash
     application = $mainHash
     folders = [bool]$Folders
