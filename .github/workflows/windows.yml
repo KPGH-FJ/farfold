@@ -18,6 +18,7 @@ on:
             ObservationRetry,
             FolderObservation,
             ToolingObservation,
+            FixtureProbe,
             CombinedFrontend,
           ]
 
@@ -267,6 +268,36 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           corepack pnpm install --frozen-lockfile *> $null
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Check ownership and access only on new synthetic directories
+        if: ${{ inputs.scope == 'FixtureProbe' }}
+        run: |
+          @'
+          import {receiptRoot} from "./scripts/receipt-directory.fixture.mjs"
+          import {checkPrivatePath} from "./scripts/private-evidence.mjs"
+          import {spawnSync} from "node:child_process"
+          import {join} from "node:path"
+          const root=receiptRoot([],{privateRun:true})
+          const shell=join(process.env.SystemRoot,"System32/WindowsPowerShell/v1.0/powershell.exe")
+          const diagnostics=[
+            "$ErrorActionPreference='Stop'",
+            "$user=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+            "$paths=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json",
+            "foreach ($item in $paths) {",
+            "$acl=Get-Acl -LiteralPath $item",
+            "$owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+            "$rules=$acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])",
+            "$abnormal=@($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin @($user,'S-1-5-18','S-1-5-32-544') })",
+            "Write-Output ('ACL userOwner=' + ($owner -eq $user) + ' adminOwner=' + ($owner -eq 'S-1-5-32-544') + ' rules=' + $rules.Count + ' abnormal=' + $abnormal.Count + ' protected=' + $acl.AreAccessRulesProtected)",
+            "}"].join("\n")
+          for (const subset of [["output"],["output","output/private","output/private/run"]]) {
+            const r=spawnSync(shell,["-NoProfile","-NonInteractive","-Command",diagnostics],{input:Buffer.from(JSON.stringify(subset.map(k=>join(root,k)))).toString("base64"), encoding:"utf8",timeout:10000})
+            console.log("ACL exit",r.status,"errors",r.stderr?.length)
+            for(const line of r.stdout.split(/\r?\n/))if(/^ACL [a-zA-Z0-9 =]+$/.test(line))console.log(line)
+          }
+          try {await checkPrivatePath(root,"output/private/run",{directory:true});console.log("ACL initial check passed")}
+          catch {console.log("ACL initial check refused")}
+          '@ | node --input-type=module
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Run the Windows cases with summary-only diagnostics
         run: |
           $ErrorActionPreference = 'Stop'
@@ -280,7 +311,12 @@ jobs:
             corepack pnpm typecheck *> $null
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
-          node node_modules/vitest/vitest.mjs run @cases --reporter=json "--outputFile=$out" *> $null
+          $options = @()
+          if ('${{ inputs.scope }}' -eq 'FixtureProbe') {
+            $cases = @('scripts/task-closeout.test.mjs')
+            $options = @('-t','interruption, transfer')
+          }
+          node node_modules/vitest/vitest.mjs run @cases @options --reporter=json "--outputFile=$out" *> $null
           $code = $LASTEXITCODE
           $results = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
           Write-Output "RESULTS tests=$($results.numTotalTests) passed=$($results.numPassedTests) failed=$($results.numFailedTests) pending=$($results.numPendingTests) exit=$code"
@@ -296,9 +332,13 @@ jobs:
               if ($assertion.status -ne 'failed') { continue }
               $message = ($assertion.failureMessages -join ' ')
               $lines = [regex]::Matches($message,'(?:scripts[/\\])([a-z-]+(?:[.]test)?[.]mjs):([0-9]{1,4})') | ForEach-Object { $_.Groups[1].Value + '/' + $_.Groups[2].Value }
-              $categories = @('timeout','timed out','existing-hooks','invalid-hook','unsafe-json','private-acl','invalid-policy','invalid-hook','scanner-mismatch','missing-check','unverified task state','Public check blocked','Expected success','Filename too long','retained','unknown','review','ENOENT','EPERM','EACCES','expect','unsupported','local-state','permission','locked','config') | Where-Object { $message -match $_ }
-              Write-Output "FAILED $name $number $lines $categories"
+              $categories = @('Error','timeout','time','duration','after','fail','before','5000ms','test','timed','EBUSY','lock','EEXIST','stale','unmerged','fatal','not a git','unprotected','git worktree','child process','unexpected','ENOENT','AssertionError','Error:','timed out','existing-hooks','invalid-hook','unsafe-json','private-acl','invalid-policy','invalid-hook','scanner-mismatch','missing-check','unverified task state','Public check blocked','Expected success','Filename too long','retained','unknown','review','ENOENT','EPERM','EACCES','expect','unsupported','local-state','permission','locked','config') | Where-Object { $message -match $_ }
+              Write-Output "FAILED $name $number duration=$($assertion.duration) $lines $categories"
             }
+          }
+          if ('${{ inputs.scope }}' -eq 'FixtureProbe') {
+            if ($found -ne 1 -or $results.numPassedTests -ne 1 -or $code -ne 0) { exit 1 }
+            exit 0
           }
           if ($found -ne $selected.Count -or !$results.success -or $code -ne 0 -or $results.numFailedTests -ne 0) { exit 1 }
           if ('${{ inputs.scope }}' -eq 'CombinedFrontend') {
