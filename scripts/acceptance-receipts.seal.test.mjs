@@ -12,7 +12,7 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { checkPrivatePath } from "./private-evidence.mjs";
+import { checkPrivatePath, writeWindowsReceipt } from "./private-evidence.mjs";
 import {
   privateReceiptOptions,
   receiptRoot,
@@ -182,6 +182,27 @@ describe("offline receipt seal", privateReceiptOptions, () => {
         code: "ENOENT",
       });
       expect(await readFile(file)).toEqual(before);
+    },
+  );
+
+  it.runIf(process.platform === "win32")(
+    "rejects ambiguous Windows names before launching a receipt writer",
+    async () => {
+      const f = await fixture();
+      for (const name of [
+        "COM¹.json",
+        "LPT2 .json",
+        "CONOUT$",
+        String.fromCharCode(0xd800) + ".json",
+      ]) {
+        await expect(
+          writeWindowsReceipt(
+            f.root,
+            `output/private/run/${name}`,
+            "synthetic",
+          ),
+        ).rejects.toThrow("unsafe-private-path");
+      }
     },
   );
 

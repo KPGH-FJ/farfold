@@ -158,19 +158,23 @@ try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
 `;
 
 export async function writeWindowsReceipt(root, relative, contents) {
+  const target = path.join(root, relative);
   if (
     process.platform !== "win32" ||
+    !target.isWellFormed() ||
     relative
       .split("/")
       .some(
         (part) =>
           /[:<>"|?*]|[. ]$/.test(part) ||
-          /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:[.]|$)/i.test(part),
+          /^(?:con|prn|aux|nul|conin[$]|conout[$]|(?:com|lpt)[0-9¹²³]) *(?:[.]|$)/i.test(
+            part,
+          ),
       )
   )
     throw new Error("unsafe-private-path");
   await checkPrivatePath(root, relative, { newLeaf: true });
-  const file = Buffer.from(path.join(root, relative)).toString("base64");
+  const file = Buffer.from(target).toString("base64");
   const bytes = Buffer.from(contents);
   runWindows(
     createReceipt,
