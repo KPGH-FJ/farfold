@@ -825,6 +825,36 @@ describe("last desktop reminder diagnostic", () => {
     },
   );
 
+  it("does not attach a retired withdrawal to a newer submitted reminder", async () => {
+    const f = fixture();
+    const submission = deferred<string>();
+    const withdrawal = deferred<{ state: string }>();
+    f.submit.mockReturnValueOnce(submission.promise);
+    f.withdraw.mockReturnValueOnce(withdrawal.promise);
+    await f.notifications.load();
+    f.notifications.observe(f.s, approval, true);
+    applyPermissionRequest(f.s, approval);
+    await settle();
+    f.s.connectionId = "replacement";
+    f.notifications.checkSuccess();
+    expect(f.withdraw).toHaveBeenCalledExactlyOnceWith(
+      f.submit.mock.calls[0][3],
+      1,
+    );
+    f.notifications.observe(f.s, question, true);
+    applyElicitation(f.s, question);
+    await settle();
+    const latest = f.notifications.diagnostic();
+    expect(latest.frontend.phase).toBe("submitted");
+    withdrawal.resolve({ state: "unknown" });
+    await settle();
+    expect(f.notifications.snapshot().submissionError).toBeNull();
+    submission.reject("WINDOWS_NOTIFICATION_SETTINGS");
+    await settle();
+    expect(f.notifications.snapshot().submissionError).toBeNull();
+    expect(f.notifications.diagnostic()).toEqual(latest);
+  });
+
   it("does not let a late settings failure replace a newer successful reminder", async () => {
     const f = fixture();
     const old = deferred<string>();

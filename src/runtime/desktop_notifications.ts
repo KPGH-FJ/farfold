@@ -578,7 +578,8 @@ export class DesktopNotifications {
         const withdrawalUnknown = () => {
           if (failedBeforeDispatch) return;
           record("unconfirmed", "unconfirmed", undefined, undefined, false);
-          this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
+          if (this.lastDiagnostic === candidate && this.revision === revision)
+            this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
         };
         const attempt = {
           current: relevant,

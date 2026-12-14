@@ -991,7 +991,7 @@ e32正式零发送读取同一Mistral自有历史：2段文字、1段命中、0�
 
 2026-12-14 基线 `de66f88ee` 的 Windows [测试提醒](../src-tauri/src/desktop_notifications/test_notification.rs)将系统读取错误合并提示，提交后的失败回调只记入诊断。共用[提醒设置](../src/runtime/desktop_notifications.ts)读成功后再刷新失败，受控用例中仍可调用保存。本批已区分启动、读取、准备、明确失败和结果未知，刷新失败后需重读成功才可写入。测试提醒只接收该次失败，未进入系统提交的超时测试不能迟发。Mac 上[前端测试](../src/runtime/notification_test.test.ts)、[偏好回归](../src/runtime/desktop_notifications.test.ts)与 51 项通知后端测试通过，含受控回调。
 
-`b0dc3d23c` 的[普通提醒](../src/runtime/desktop_notifications.ts)在同一连接连续 256 次明确读取失败后，第 257 次新请求未调用提交。本轮仅对 Windows 派发前的启动、读取设置、找不到项目和准备失败四类明确回执释放名额。未确认的提交仍可按原标识撤回，不自动重发。[受控回归](../src/runtime/desktop_notifications.test.ts)覆盖恢复、撤回与失败先后顺序及迟到回执，[事件通道测试](../src/runtime/desktop_notifications.channel.test.ts)覆盖请求过期和新请求。Mac 上通知与用词相关的 230 项通过，系统调用使用模拟回执。未验证新代码在安装版上的实际送达。
+`b0dc3d23c` 的[普通提醒](../src/runtime/desktop_notifications.ts)在同一连接连续 256 次明确读取失败后，第 257 次新请求未调用提交。本轮仅对 Windows 派发前的启动、读取设置、找不到项目和准备失败四类明确回执释放名额。未确认的提交仍可按原标识撤回，不自动重发。[受控回归](../src/runtime/desktop_notifications.test.ts)覆盖恢复、撤回与失败先后顺序及迟到回执，[事件通道测试](../src/runtime/desktop_notifications.channel.test.ts)覆盖请求过期和新请求。新提醒提交后，旧请求撤回的迟到结果不会覆盖最近的提示。Mac 上通知与用词相关的 231 项通过，系统调用使用模拟回执。未验证新代码在安装版上的实际送达。
 
 `bfbef7cfe` 的[安装版通知测试](https://github.com/KPGH-FJ/farfold/actions/runs/49216079423)在托管 Windows Server 20348 由开始菜单快捷方式启动。设置页单击测试后提示找不到项目，同一会话独立读取系统通知设置返回 `0x80070490`，未送达。该次前端任务另有工程脚本测试失败。新包 `e9b599ee6` [复测及同会话对照](evidence/2026-12-14-windows-desktop/README.md#测试提醒)仍未送达，已核到开始菜单标识。此前用户现场失败原因、Windows 客户端实际送达、声音和点击定位仍待验。
 
