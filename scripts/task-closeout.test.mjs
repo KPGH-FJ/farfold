@@ -13,7 +13,7 @@ import {
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { assessCloseout, canReview } from "./task-closeout.mjs";
+import { assessCloseout, canReview, checkoutId } from "./task-closeout.mjs";
 
 vi.mock("node:child_process", async (load) => {
   const original = await load();
@@ -110,7 +110,13 @@ test("interruption, transfer, retained history and verified synthetic exit", asy
   rmSync(join(cwd, "output/private"), { recursive: true });
   const assessment = cli(baseline, ...flags);
   expect(assessment.status).toBe(0);
-  expect(canReview(assessment.data, { baseline, head: baseline })).toBe(true);
+  expect(
+    canReview(assessment.data, {
+      baseline,
+      head: baseline,
+      checkoutId: checkoutId(cwd),
+    }),
+  ).toBe(true);
   // Only the synthetic fixture has a separate exit authorization in this test.
   git(root, "worktree", "remove", cwd);
   expect(existsSync(cwd)).toBe(false);
@@ -211,9 +217,19 @@ test("automated readers require the decision, task, head and intact counts", () 
     "--task-ref=" + taskRef,
     "--owner-ref=" + ownerRef,
   );
-  const expected = { baseline, head: baseline, ownerRef, taskRef };
+  const expected = {
+    baseline,
+    head: baseline,
+    ownerRef,
+    taskRef,
+    checkoutId: checkoutId(cwd),
+  };
   expect(status).toBe(0);
   expect(canReview(data, expected)).toBe(true);
+  expect(canReview(data, { ...expected, checkoutId: undefined })).toBe(false);
+  expect(canReview(data, { ...expected, checkoutId: "0".repeat(64) })).toBe(
+    false,
+  );
   expect(canReview(data, { ...expected, ownerRef: taskRef })).toBe(false);
   expect(canReview(data, { ...expected, head: "f".repeat(40) })).toBe(false);
   for (const response of [

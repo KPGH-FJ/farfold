@@ -1,6 +1,9 @@
-// Closeout is read-only. Only the explicit "start" command can register hooks.
+// Assessment is read-only. Only the explicit "start" command can register hooks.
+// A separately authorized post-merge exit has its own entry point.
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  createReadStream,
   lstatSync,
   realpathSync,
   statfsSync,
@@ -54,7 +57,7 @@ function pointer(file, prefix, base, target) {
   const path = resolve(base, value.slice(prefix.length));
   requireFact(path === target && realpathSync(path) === path);
 }
-function rootCheck(cwd) {
+export function rootCheck(cwd) {
   requireFact(
     ![
       "GIT_DIR",
@@ -85,6 +88,19 @@ function rootCheck(cwd) {
     pointer(resolve(admin, "commondir"), "", admin, common);
   }
   return { primary, common, admin };
+}
+
+// Bind receipts to this physical checkout. Do not expose local paths in output.
+export function checkoutId(cwd) {
+  const { admin, common } = rootCheck(cwd);
+  const hash = createHash("sha256");
+  for (const file of [cwd, resolve(cwd, ".git"), admin, common]) {
+    const { dev, ino, birthtimeNs } = lstatSync(file, { bigint: true });
+    hash.update(
+      JSON.stringify([file, String(dev), String(ino), String(birthtimeNs)]),
+    );
+  }
+  return hash.digest("hex");
 }
 
 // Keep at most one partial record. Never interpret a short read as a clean tree.
@@ -201,7 +217,37 @@ async function countResources(cwd) {
 
 // Reflogs can be long too. Check bounded groups of commits, never passing paths
 // or an unbounded list of refs on the command line.
-async function protectedHistory(cwd, head, original) {
+// Git's formatted reflog reports the new endpoint only. An old endpoint
+// can be the sole remaining reference after a reset or an expired entry.
+// Read just two object IDs per line and discard the private message.
+async function logEndpoints(file, consume) {
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return;
+  requireFact(stat.isFile() && stat.nlink === 1 && realpathSync(file) === file);
+  let prefix = "";
+  for await (const chunk of createReadStream(file)) {
+    let from = 0;
+    while (from < chunk.length) {
+      const end = chunk.indexOf(10, from);
+      if (prefix.length < 82)
+        prefix += chunk.toString(
+          "latin1",
+          from,
+          Math.min(from + 82 - prefix.length, end < 0 ? chunk.length : end),
+        );
+      if (end < 0) break;
+      requireFact(/^[0-9a-f]{40} [0-9a-f]{40} $/.test(prefix));
+      for (const id of [prefix.slice(0, 40), prefix.slice(41, 81)])
+        if (!/^0+$/.test(id)) consume(id);
+      prefix = "";
+      from = end + 1;
+    }
+  }
+  requireFact(!prefix);
+}
+
+export async function protectedHistory(cwd, head, original, removing = null) {
+  const { admin, common } = rootCheck(cwd);
   const pending = new Set(original ? [head, original] : [head]);
   let protectedAll = true;
   function flush() {
@@ -212,23 +258,36 @@ async function protectedHistory(cwd, head, original) {
       "--max-count=1",
       ...pending,
       "--not",
-      "--branches",
+      ...(removing ? ["refs/heads/main"] : ["--branches"]),
       "--tags",
       "--glob=refs/archive/*",
     );
     protectedAll = lost === "";
     pending.clear();
   }
-  await readRecords(
-    cwd,
-    ["reflog", "show", "--format=%H", "HEAD"],
-    10,
-    (id) => {
-      requireFact(validId(id));
-      if (protectedAll) pending.add(id);
-      if (pending.size >= 128) flush();
-    },
-  );
+  function consume(id) {
+    requireFact(validId(id));
+    if (protectedAll) pending.add(id);
+    if (pending.size >= 128) flush();
+  }
+  // The second check runs in the primary checkout after the linked tree
+  // exits. Only the two named reflogs are about to disappear then.
+  if (!removing || admin !== common) {
+    await readRecords(
+      cwd,
+      ["reflog", "show", "--format=%H", "HEAD"],
+      10,
+      consume,
+    );
+    await logEndpoints(resolve(admin, "logs/HEAD"), consume);
+  }
+  if (removing) {
+    for (const ref of removing) {
+      checkName(ref);
+      requireFact(ref.startsWith("refs/"));
+      await logEndpoints(resolve(common, "logs", ref), consume);
+    }
+  }
   flush();
   return protectedAll;
 }
@@ -284,6 +343,41 @@ function adminState(cwd, admin, primary, reasons) {
       }
     } else if (!item.isFile() || !ordinary.has(item.name)) {
       if (!locks(item.name)) reasons.add("local-state");
+    } else if (
+      item.name === "config.worktree" ||
+      item.name === "COMMIT_EDITMSG"
+    ) {
+      const file = resolve(admin, item.name);
+      const stat = lstatSync(file);
+      requireFact(
+        stat.size <= 65536 && stat.nlink === 1 && realpathSync(file) === file,
+      );
+      const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+        .decode(readFileSync(file))
+        .replace(/\r\n/g, "\n");
+      if (item.name === "config.worktree") {
+        const hooks = resolve(admin, "../../farfold-public-hooks-v2");
+        // Only the exact project registration can be recreated by start.
+        if (content !== "[core]\n\thooksPath = " + hooks + "\n")
+          reasons.add("local-state");
+      } else {
+        // Switching back to the baseline leaves the last commit's message here.
+        // protectedHistory will separately require both revisions to be safe.
+        const recent = [
+          "HEAD",
+          ...git(cwd, "reflog", "show", "-n", "2", "--format=%H", "HEAD")
+            .split("\n")
+            .filter(validId),
+        ];
+        if (
+          !recent.some(
+            (id) =>
+              content.replace(/\n+$/, "") ===
+              git(cwd, "log", "-1", "--format=%B", id).replace(/\n+$/, ""),
+          )
+        )
+          reasons.add("local-state");
+      }
     } else if (item.name === "ORIG_HEAD") {
       original = git(cwd, "rev-parse", "--verify", "ORIG_HEAD^{commit}");
       requireFact(validId(original));
@@ -321,6 +415,36 @@ function inventoryMatches(cwd, tracked) {
   }
   return visit(cwd) && remaining === 0;
 }
+// For an authorized exit, Git status alone is insufficient. A clean filter or
+// an unchanged stat tuple can mask distinct bytes. Hash one bounded file at a
+// time and keep any links, unsupported modes or non-canonical copies for review.
+async function exactTrackedBytes(cwd, head) {
+  await readRecords(cwd, ["ls-tree", "-r", "-z", head], 0, (row) => {
+    const split = row.indexOf("\t");
+    const [mode, type, oid] = row.slice(0, split).split(" ");
+    const name = row.slice(split + 1);
+    checkName(name);
+    requireFact(
+      split > 0 &&
+        type === "blob" &&
+        validId(oid) &&
+        ["100644", "100755"].includes(mode),
+    );
+    const path = resolve(cwd, name);
+    const st = lstatSync(path);
+    requireFact(
+      st.isFile() &&
+        st.nlink === 1 &&
+        st.size <= 64 * 1024 * 1024 &&
+        realpathSync(path) === path,
+    );
+    const actual = createHash("sha1")
+      .update("blob " + st.size + "\0")
+      .update(readFileSync(path))
+      .digest("hex");
+    requireFact(actual === oid);
+  });
+}
 function indexStamp(admin) {
   const st = lstatSync(resolve(admin, "index"), { bigint: true });
   requireFact(st.isFile() && st.nlink === 1n);
@@ -345,6 +469,7 @@ export async function assessCloseout({
   handedOff,
   taskRef,
   ownerRef,
+  retiringRefs,
 }) {
   const reasons = new Set();
   const record = {
@@ -356,6 +481,7 @@ export async function assessCloseout({
     ownerRef: reference(ownerRef),
     baseline: validId(baseline) ? baseline : null,
     head: null,
+    checkoutId: null,
     idle: idle === true,
     handedOff: handedOff === true,
     observedAt: new Date().toISOString(),
@@ -375,6 +501,7 @@ export async function assessCloseout({
         (ownerRef === undefined || record.ownerRef),
     );
     const { primary, admin, common } = rootCheck(cwd);
+    record.checkoutId = checkoutId(cwd);
     record.availableBytes = freeSpace(cwd);
     if (primary) reasons.add("primary");
     if (!primary) adminState(cwd, common, true, reasons);
@@ -397,11 +524,12 @@ export async function assessCloseout({
       requireFact(entry.length >= 3 && entry[1] === " ");
       if (entry[0] !== "H") reasons.add("hidden");
     });
-    if (!(await protectedHistory(cwd, head, original)))
+    if (!(await protectedHistory(cwd, head, original, retiringRefs)))
       reasons.add("unprotected");
     // A writer can add ignored evidence without changing either HEAD or index.
     if (!reasons.size) {
       if (!inventoryMatches(cwd, tracked)) reasons.add("hidden");
+      if (retiringRefs && !reasons.size) await exactTrackedBytes(cwd, head);
       resources = await countResources(cwd);
       if (Object.values(resources).some((n) => n > 0)) reasons.add("files");
     }
@@ -410,7 +538,8 @@ export async function assessCloseout({
     requireFact(
       stamp === indexStamp(admin) &&
         head === run("rev-parse", "--verify", "HEAD") &&
-        rootCheck(cwd).admin === admin,
+        rootCheck(cwd).admin === admin &&
+        record.checkoutId === checkoutId(cwd),
     );
   } catch {
     reasons.add("unknown");
@@ -425,7 +554,10 @@ export async function assessCloseout({
 
 // This authorizes only human review. A successful process by itself is never
 // evidence of a clean tree. Bind the receipt to the task being considered.
-export function canReview(result, { baseline, head, taskRef, ownerRef }) {
+export function canReview(
+  result,
+  { baseline, head, taskRef, ownerRef, checkoutId: expectedId },
+) {
   const rec = result?.record;
   return (
     result?.decision === "review" &&
@@ -434,6 +566,9 @@ export function canReview(result, { baseline, head, taskRef, ownerRef }) {
     validId(baseline) &&
     validId(head) &&
     rec?.baseline === baseline &&
+    typeof expectedId === "string" &&
+    /^[a-f0-9]{64}$/.test(expectedId) &&
+    rec.checkoutId === expectedId &&
     typeof rec.observedAt === "string" &&
     Number.isFinite(Date.parse(rec.observedAt)) &&
     new Date(rec.observedAt).toISOString() === rec.observedAt &&
@@ -580,6 +715,7 @@ if (
           canReview(result, {
             baseline,
             head: git(cwd, "rev-parse", "--verify", "HEAD"),
+            checkoutId: checkoutId(cwd),
             ...facts,
           }),
         );

@@ -38,7 +38,12 @@ async function fixture() {
   const write = (file, data) =>
     writeFile(local(file), JSON.stringify(data), { mode: 0o600 });
   const read = async (file) => JSON.parse(await readFile(local(file), "utf8"));
-  await mkdir(local("docs"));
+  await mkdir(local("docs/specs"), { recursive: true });
+  await writeFile(local("PRODUCT.md"), "Fixture contract");
+  await writeFile(
+    local("docs/specs/sample.md"),
+    "# Fixture\nShared rule\n## AC-FIX-01\n原要求编号：`P01`。",
+  );
   await copyFile(taskReferencePath, local(taskReferencePath));
   const { tasks } = parseTaskReference(
     await readFile(taskReferencePath, "utf8"),
@@ -109,6 +114,43 @@ async function fixture() {
 }
 
 describe.skipIf(!process.getuid)("private installed receipt", () => {
+  it.each(["PRODUCT.md", "docs/specs/sample.md", taskReferencePath])(
+    "retains both observations without sealing if %s changes the case",
+    async (file) => {
+      const { local, read, record } = await fixture();
+      expect(record("begin").status).toBe(0);
+      const text = await readFile(local(file), "utf8");
+      await writeFile(
+        local(file),
+        file === taskReferencePath
+          ? text.replace(/^(\| P01 .*)$/m, (row) => {
+              const cells = row.split("|");
+              cells[4] += " revised";
+              return cells.join("|");
+            })
+          : text + "\nChanged rule",
+      );
+      expect(record("finish").status).toBe(1);
+      for (const name of ["before", "ui-observation", "after"]) {
+        expect(await read(run + "/" + name + ".json")).toBeDefined();
+      }
+      for (const name of ["actuals", "receipt"]) {
+        await expect(
+          lstat(local(run + "/" + name + ".json")),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    },
+  );
+  it("allows updating progress without changing acceptance conditions", async () => {
+    const { local, record, validate } = await fixture();
+    expect(record("begin").status).toBe(0);
+    const text = await readFile(local(taskReferencePath), "utf8");
+    const updated = text.replace(/^(\| P01 [^|]*\|[^|]*\|)/m, "$1 Follow-up ");
+    expect(updated).not.toBe(text);
+    await writeFile(local(taskReferencePath), updated);
+    expect(record("finish").status).toBe(0);
+    expect(validate().status).toBe(0);
+  });
   it("preserves byte checks and rejects link aliases, missing data, broader access or a public label", async () => {
     const { local, write, read, record, validate } = await fixture();
     const prepared = record("begin");

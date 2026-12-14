@@ -12,6 +12,7 @@ import {
   parseTaskReference,
   taskReferencePath,
 } from "./agent-task-reference.mjs";
+import { readTaskScenarios } from "./task-scenarios.mjs";
 import { validProductScope } from "./acceptance-current.mjs";
 import { checkPrivatePath } from "./private-evidence.mjs";
 import { observeInstalledApp } from "./observe-installed-app.mjs";
@@ -30,6 +31,34 @@ const timestamp = (value) =>
 function inputs(snapshot) {
   const { observedAt, ...identity } = snapshot;
   return { installation: sha256(canonicalJson(identity)) };
+}
+
+// Include the rules shared by all scenarios in a related file. A progress
+// update in the reference table alone does not change the case definition.
+async function basisFingerprint(reference, ids) {
+  const { byTask } = readTaskScenarios(process.cwd(), reference.tasks);
+  const files = new Set(["PRODUCT.md"]);
+  const requirements = ids.map((id) => {
+    const task = reference.tasks.get(id);
+    assert.ok(task);
+    for (const target of byTask.get(id) ?? []) files.add(target.split("#")[0]);
+    const { progress: _progress, ...rule } = task;
+    return {
+      ...rule,
+      packageRule: reference.packages.get(task.package) ?? null,
+    };
+  });
+  const documents = await Promise.all(
+    [...files].sort().map(async (file) => [file, sha256(await readFile(file))]),
+  );
+  return sha256(
+    canonicalJson({
+      requirements,
+      documents,
+      common: reference.common,
+      scope: reference.scope,
+    }),
+  );
 }
 
 async function begin(dir, specFile) {
@@ -102,6 +131,7 @@ async function begin(dir, specFile) {
       return { observationId, kind: "ui-readback", source, expectedValue };
     },
   );
+  const requirementIds = [...new Set(spec.conditions.map(({ id }) => id))];
   const manifest = {
     schemaVersion: 1,
     runId: path.basename(dir),
@@ -117,6 +147,11 @@ async function begin(dir, specFile) {
     },
     inputs: inputs(before),
     dependencies: [
+      {
+        id: "acceptance-basis",
+        kind: "source",
+        fingerprint: await basisFingerprint(task, requirementIds),
+      },
       { id: "formal-app", kind: "app", fingerprint: before.app.binarySha256 },
       {
         id: "observed-platform",
@@ -139,7 +174,7 @@ async function begin(dir, specFile) {
         caseId: spec.caseId,
         agentId: spec.agentId,
         standardIds: [],
-        requirementIds: [...new Set(spec.conditions.map(({ id }) => id))],
+        requirementIds,
         ...(spec.productScope === undefined
           ? {}
           : { productScope: spec.productScope }),
@@ -149,6 +184,7 @@ async function begin(dir, specFile) {
         coveredConditions,
         requiredObservations,
         dependencies: [
+          "acceptance-basis",
           "formal-app",
           "observed-platform",
           "observed-agent",
@@ -213,6 +249,19 @@ async function finish(dir, uiFile) {
   assert.ok(
     stable,
     "App, process, environment, or owned rollout changed. Retain these observations and recapture against stable inputs.",
+  );
+
+  const basis = manifest.dependencies.find(
+    ({ id }) => id === "acceptance-basis",
+  );
+  assert.ok(
+    basis?.kind === "source" && expected.dependencies.includes(basis.id),
+  );
+  const current = parseTaskReference(await readFile(taskReferencePath, "utf8"));
+  assert.equal(
+    await basisFingerprint(current, expected.requirementIds),
+    basis.fingerprint,
+    "Acceptance rules changed. Preserve the observations and start a new case.",
   );
 
   const evidence = await Promise.all(
