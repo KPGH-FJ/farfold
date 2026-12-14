@@ -72,7 +72,7 @@ function Select-OwnedFolder([string]$buttonName, [string]$directory) {
             $named = @($picker.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition) | Where-Object { $_.Current.Name -like "*$directory*" -or $_.Current.Name -ceq (Split-Path $directory -Leaf) })
             $report.addressReadback = $named.Count -gt 0
             Assert-Owned ($report.addressReadback -and [PickerFocus]::GetForegroundWindow() -eq $hwnd)
-            [System.Windows.Forms.SendKeys]::SendWait('%s')
+            Assert-Owned ([PickerFocus]::ConfirmFolder($hwnd))
         }
         $wait.Restart()
         do {
@@ -122,6 +122,15 @@ public static class PickerFocus {
     [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr item);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref Gui info);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr item,StringBuilder name,int size);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr item, uint message, IntPtr w, IntPtr l);
+    public static bool ConfirmFolder(IntPtr dialog) {
+        IntPtr confirm=GetDlgItem(dialog,1);
+        var name=new StringBuilder(100);
+        if (confirm==IntPtr.Zero || !IsChild(dialog, confirm) || GetForegroundWindow()!=dialog) return false;
+        GetClassName(confirm,name,100);
+        const uint BM_CLICK=0xF5;
+        return name.ToString()=="Button" && PostMessage(confirm,BM_CLICK,IntPtr.Zero,IntPtr.Zero);
+    }
     static IntPtr Field(IntPtr dialog) {
         var g = new Gui { size=Marshal.SizeOf(typeof(Gui)) };
         if (GetForegroundWindow()!=dialog || !GetGUIThreadInfo(0,ref g) || !IsChild(dialog,g.focus)) return IntPtr.Zero;
