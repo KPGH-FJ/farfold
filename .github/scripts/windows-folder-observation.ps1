@@ -292,8 +292,50 @@ public static class PickerFocus {
         Invoke-OwnedButton (Wait-Button '核对位置')
         $report.coldRechecked = $true
     }
-    Invoke-OwnedButton (Wait-Button '恢复原位置')
+    $restore = Wait-Button '恢复原位置'
+    $report.stage = 'occupyAfterCheck'
+    Assert-Owned ($report.coldArchiveFound -and !(Test-Path -LiteralPath $target))
+    $parked = Join-Path $parentDir 'separate occupied folder'
+    Assert-Owned (!(Test-Path -LiteralPath $parked))
+    New-Item -ItemType Directory -Path $target -ErrorAction Stop | Out-Null
+    $conflict = Join-Path $target $fileName
+    $bytes = [Text.Encoding]::UTF8.GetBytes('Synthetic new file after archive, must not be replaced')
+    $out = [IO.File]::Open($conflict, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $out.Write($bytes, 0, $bytes.Length) } finally { $out.Dispose() }
+    $conflictDigest = Get-Digest $conflict
+    Assert-Owned ($conflictDigest -cne $sampleHash -and $conflictDigest -cne $files[$conflict])
+    $report.stage = 'inspectOccupied'
+    Invoke-OwnedButton $restore
+    $wait.Restart()
+    do {
+        Start-Sleep -Milliseconds 400
+        $reason = @(Find-Named '原位置已有文件夹，请先处理或移走该文件夹，再重新检查。').Count -gt 0
+        $blocked = @(Find-Named '仍有需要处理的内容或活动，请先查看原因。').Count -gt 0
+        $confirm = @(Find-Named '确认恢复原位置' | Where-Object { $_.Current.ControlType -eq [ControlType]::Button })
+    } until (($reason -and $blocked -and $confirm.Count -eq 1) -or $wait.Elapsed.TotalSeconds -gt 25)
+    $report.occupiedReason = $reason
+    $report.occupiedBlocked = $blocked
+    $report.occupiedDisabled = $confirm.Count -eq 1 -and !$confirm[0].Current.IsEnabled
+    $report.occupiedAckAbsent = @(Find-Named '我已停止其他程序使用这个工作树').Count -eq 0
+    if (!$reason) { Read-Review }
+    Assert-Owned ($reason -and $blocked -and $report.occupiedDisabled -and $report.occupiedAckAbsent -and (Test-PathShown $target))
+    Assert-Owned ((Get-Digest $original) -ceq $sampleHash -and (Get-Digest $conflict) -ceq $conflictDigest)
+    Assert-Owned (!([IO.File]::GetAttributes($target) -band [IO.FileAttributes]::ReparsePoint) -and
+        [IO.Directory]::GetFileSystemEntries($target).Length -eq 1 -and !(Test-Path -LiteralPath $parked))
+    $report.stage = 'retryAfterConflict'
+    [IO.Directory]::Move($target, $parked)
+    $parkedFile = Join-Path $parked $fileName
+    Assert-Owned (!(Test-Path -LiteralPath $target) -and (Get-Digest $parkedFile) -ceq $conflictDigest)
+    Invoke-OwnedButton (Wait-Button '重新检查影响')
+    $wait.Restart()
+    do {
+        Start-Sleep -Milliseconds 300
+        $blocked = @(Find-Named '仍有需要处理的内容或活动，请先查看原因。').Count -gt 0
+    } until (!$blocked -or $wait.Elapsed.TotalSeconds -gt 15)
+    Assert-Owned (!$blocked)
     Confirm-OwnMove '确认恢复原位置' '已恢复原位置，未更改草稿'
+    Assert-Owned ((Get-Digest $parkedFile) -ceq $conflictDigest)
+    $report.conflictFilePreserved = $true
     $report.stage = 'restoreContent'
     foreach ($file in $files.Keys) {
         Assert-Owned ((Get-Digest $file) -ceq $files[$file])
