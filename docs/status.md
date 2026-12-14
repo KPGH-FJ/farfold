@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-2026-12-14 按用户要求优先恢复 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。本轮从 `de66f88ee` 核对[归档工作位置](#h18)和[通知设置与测试提醒](#p47)。托管 Windows Server 安装版已验证新建，归档核验与测试提醒各遇到失败。用户 Windows 客户端仍待验。
+2026-12-14 按用户要求优先恢复 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。本轮从 `de66f88ee` 核对[归档工作位置](#h18)和[通知设置与测试提醒](#p47)。托管 Windows Server [安装版新建、归档及重启恢复通过](evidence/2026-12-14-windows-desktop/README.md)，测试提醒读取设置失败。用户 Windows 客户端仍待验。
 
 2026-12-13（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
 
@@ -991,7 +991,7 @@ e32正式零发送读取同一Mistral自有历史：2段文字、1段命中、0�
 
 2026-12-14 基线 `de66f88ee` 的 Windows [测试提醒](../src-tauri/src/desktop_notifications/test_notification.rs)将系统读取错误合并提示，提交后的失败回调只记入诊断。共用[提醒设置](../src/runtime/desktop_notifications.ts)读成功后再刷新失败，受控用例中仍可调用保存。本批已区分启动、读取、准备、明确失败和结果未知，刷新失败后需重读成功才可写入。测试提醒只接收该次失败，未进入系统提交的超时测试不能迟发。Mac 上[前端测试](../src/runtime/notification_test.test.ts)、[偏好回归](../src/runtime/desktop_notifications.test.ts)与 51 项通知后端测试通过，含受控回调。
 
-`bfbef7cfe` 的[安装版通知测试](https://github.com/KPGH-FJ/farfold/actions/runs/49216079423)在托管 Windows Server 20348 由开始菜单快捷方式启动。设置页单击测试后提示找不到项目，同一会话独立读取系统通知设置返回 `0x80070490`，未送达。该次前端任务另有工程脚本测试失败。此前用户现场失败原因、Windows 客户端实际送达、声音和点击定位仍待验。
+`bfbef7cfe` 的[安装版通知测试](https://github.com/KPGH-FJ/farfold/actions/runs/49216079423)在托管 Windows Server 20348 由开始菜单快捷方式启动。设置页单击测试后提示找不到项目，同一会话独立读取系统通知设置返回 `0x80070490`，未送达。该次前端任务另有工程脚本测试失败。新包 `e9b599ee6` [复测及同会话对照](evidence/2026-12-14-windows-desktop/README.md#测试提醒)仍未送达，已核到开始菜单标识。此前用户现场失败原因、Windows 客户端实际送达、声音和点击定位仍待验。
 
 2026-11-15 新正式 0.1.7 / OpenCode MiMo v2.6 Flash。网页审批、颜色提问、在途骤断三类各实际显示一次并播放声音，用户逐项确认听到了，点开均回对应位置。提问和中断有本次同 ID 系统点击回执；审批用本次用户定位及此前对应正式回执。中断新自建对话显示「连接中断，结果未知」。临时开启的提醒和声音已复原，独立持久化核三项全关。[本次正式实听原件](evidence/2026-11-15-cycle7-p47-hearing/README.md)
 
@@ -1232,7 +1232,9 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 2026-12-14 基线 `de66f88ee` 的[归档位置匹配](../src/runtime/archived_work_location.ts)只识别以斜杠开头的路径。用 Windows 盘符路径及子目录复现未识别归档或恢复副本的情况，影响草稿准备与原对话重连提示。本批支持普通和扩展盘符，保留路径分段和目录大小写。归档冲突时阻止草稿准备和发送。文件夹选择器可能去掉扩展前缀，新建和恢复已按系统预期传入所选父目录，恢复目标按原回执严格核对。Mac 上[草稿](../src/components/EmptyState.archived-draft.test.tsx)、[新建](../src/runtime/worktrees.test.ts)和[恢复](../src/runtime/worktree_recover.test.ts)受控前端分项通过。
 
-托管 Windows Server 20348 上，`bfbef7cfe` 的[未签名安装与受控卸载](https://github.com/KPGH-FJ/farfold/actions/runs/49214531983)保留两项合成数据。[通过系统选择器新建](https://github.com/KPGH-FJ/farfold/actions/runs/49217348441)含中文和空格的工作树，起点、分支和文件一致。[归档复测](https://github.com/KPGH-FJ/farfold/actions/runs/49218505430)停在无法核实工作树。前端拒绝了原生核验返回的材料类型，已按[后端原有两种归档类型](../src-tauri/src/worktrees/recycle_types.rs)修正[解析](../src/runtime/worktree_recycle_types.ts)，保留未知类型拒绝和草稿核验。对应受控用例从失败转为通过，新安装包归档和恢复待复测。P49、H13、H14、H15 同批核对，系统通知见 [P47](#p47)。[本批验证与实机条件](../plans/active/windows-desktop.md#步骤与依赖)
+托管 Windows Server 20348 上，`bfbef7cfe` 的[未签名安装与受控卸载](https://github.com/KPGH-FJ/farfold/actions/runs/49214531983)保留两项合成数据。[通过系统选择器新建](https://github.com/KPGH-FJ/farfold/actions/runs/49217348441)含中文和空格的工作树，起点、分支和文件一致。[归档复测](https://github.com/KPGH-FJ/farfold/actions/runs/49218505430)停在无法核实工作树。前端拒绝了原生核验返回的材料类型，已按[后端原有两种归档类型](../src-tauri/src/worktrees/recycle_types.rs)修正[解析](../src/runtime/worktree_recycle_types.ts)，保留未知类型拒绝和草稿核验。对应受控用例从失败转为通过。
+
+`e9b599ee6` [新安装包](evidence/2026-12-14-windows-desktop/README.md#创建归档恢复)在同次启动及归档后正常退出再重启两种情况下，均通过新建、归档、核对位置与恢复。已修改、未跟踪、被忽略文件的摘要、分支和提交一致。真实对话和 Windows 客户端未覆盖。P49、H13、H14、H15 同批核对，系统通知见 [P47](#p47)。[本批验证与实机条件](../plans/active/windows-desktop.md#步骤与依赖)
 
 2026-12-11 读回固定源码的 Windows x64 作业，各次结果适用当次提交。
 
