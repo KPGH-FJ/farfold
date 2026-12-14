@@ -280,30 +280,32 @@ jobs:
           const shell=join(process.env.SystemRoot,"System32/WindowsPowerShell/v1.0/powershell.exe")
           const diagnostics=[
             "$ErrorActionPreference='Stop'",
-            "$user=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-            "$paths=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json",
-            "foreach ($item in $paths) {",
-            "Write-Output ('ACL string=' + ($item -is [string]) + ' match=' + ($item -match 'farfold-receipt-[a-z0-9]{6}.*output') + ' directory=' + [IO.Directory]::Exists($item) + ' absolute=' + [IO.Path]::IsPathRooted($item) + ' json=' + ($item -match '^\\['))",
-            "try { $acl=Get-Acl -LiteralPath $item } catch {",
-            "$err=$_.Exception.GetType().Name; $kind=$_.CategoryInfo.Category; $id=($_.FullyQualifiedErrorId -split ',')[0]",
-            "if($id -notmatch '^[a-zA-Z.]{1,90}$'){ $id='other' }; Write-Output ('ACL type=' + $err + ' category=' + $kind + ' id=' + $id.Replace('.',''))",
-            "try { $acl = [IO.Directory]::GetAccessControl($item); Write-Output 'ACL alternateSuccess' } catch { Write-Output ('ACL alternate=' + $_.Exception.GetType().Name); exit 1 }",
-            "}",
-            "$owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
-            "$rules=$acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])",
-            "$abnormal=@($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin @($user,'S-1-5-18','S-1-5-32-544') })",
-            "Write-Output ('ACL userOwner=' + ($owner -eq $user) + ' adminOwner=' + ($owner -eq 'S-1-5-32-544') + ' rules=' + $rules.Count + ' abnormal=' + $abnormal.Count + ' protected=' + $acl.AreAccessRulesProtected)",
+            "$user=[Security.Principal.WindowsIdentity]::GetCurrent().User",
+            "$sections = [Security.AccessControl.AccessControlSections]'Owner, Access'",
+            "$folder=[IO.Path]::Combine((Get-Location).ProviderPath,'output','private','run')",
+            "$files=@('node.txt','owner.txt')",
+            "$security=[System.Security.AccessControl.FileSecurity]::new()",
+            "$security.SetOwner($user)",
+            "$security.SetAccessRuleProtection($true,$false)",
+            "$security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,'FullControl','Allow'))",
+            "$file=[IO.FileStream]::new([IO.Path]::Combine($folder,$files[1]),[IO.FileMode]::CreateNew,[Security.AccessControl.FileSystemRights]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::None,$security)",
+            "$file.Dispose()",
+            "foreach ($name in $files) {",
+            "$acl = [IO.File]::GetAccessControl([IO.Path]::Combine($folder,$name), $sections)",
+            "$owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value",
+            "$rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])",
+            "$abnormal=@($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin @($user.Value,'S-1-5-18','S-1-5-32-544') })",
+            "Write-Output ('ACL node=' + ($name -eq $files[0]) + ' userOwner=' + ($owner -eq $user.Value) + ' adminOwner=' + ($owner -eq 'S-1-5-32-544') + ' rules=' + $rules.Count + ' abnormal=' + $abnormal.Count + ' protected=' + $acl.AreAccessRulesProtected)",
             "}"].join("\n")
-          for (const subset of [["output"],["output","output/private","output/private/run"]]) {
-            const r=spawnSync(shell,["-NoProfile","-NonInteractive","-Command",diagnostics],{input:Buffer.from(JSON.stringify(subset.map(k=>join(root,k)))).toString("base64"), encoding:"utf8",timeout:10000})
-            console.log("ACL exit",r.status,"errors",r.stderr?.length)
-            const categories=["Get-Acl","ConvertFrom-Json","FromBase64String","GetOwner","GetAccessRules","CategoryInfo","FullyQualifiedErrorId","InvalidOperation","ArgumentException","SecurityException","UnauthorizedAccessException","Access is denied","null","Cannot find","cannot be loaded","cannot be found","not recognized","Console","invalid","missing","unexpected","denied","cannot bind","ReadToEnd","handle","property","UTF8","string"]
-            console.log("ACL diagnostics",categories.filter(c=>r.stderr.toLowerCase().includes(c.toLowerCase())).join(","))
-            for(const m of r.stderr.matchAll(/(?:At line:|FullyQualifiedErrorId : )([0-9A-Za-z._]+)(?=[: ,\r\n])/g)) if(/^(?:[0-9]{1,3}|[A-Za-z.]{3,65}(?:Exception|Error|Failed|Argument|Null|Method|NotFound))$/.test(m[1])) console.log("ACL detail",m[1])
-            for(const line of r.stdout.split(/\r?\n/))if(/^ACL [a-zA-Z0-9 =]+$/.test(line))console.log(line)
+          const {writeFileSync}=await import("node:fs")
+          writeFileSync(join(root,"output/private/run/node.txt"),"synthetic",{mode:0o600,flag:"wx"})
+          const r=spawnSync(shell,["-NoProfile","-NonInteractive","-Command",diagnostics],{cwd:root,encoding:"utf8",timeout:10000})
+          console.log("ACL exit",r.status,"errors",r.stderr?.length)
+          for(const line of r.stdout.split(/\r?\n/))if(/^ACL [a-zA-Z0-9 =]+$/.test(line))console.log(line)
+          for (const name of ["node.txt","owner.txt"]) {
+            try {await checkPrivatePath(root,"output/private/run/"+name);console.log("ACL",name,"passed")}
+            catch {console.log("ACL",name,"refused")}
           }
-          try {await checkPrivatePath(root,"output/private/run",{directory:true});console.log("ACL initial check passed")}
-          catch {console.log("ACL initial check refused")}
           '@ | node --input-type=module
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Run the Windows cases with summary-only diagnostics
@@ -322,7 +324,7 @@ jobs:
           $options = @()
           if ('${{ inputs.scope }}' -eq 'FixtureProbe') {
             $cases = @('scripts/task-closeout.test.mjs')
-            $options = @('-t','interruption, transfer','--testTimeout=30000')
+            $options = @('-t','hidden status, locks','--testTimeout=30000')
           }
           node node_modules/vitest/vitest.mjs run @cases @options --reporter=json "--outputFile=$out" *> $null
           $code = $LASTEXITCODE
