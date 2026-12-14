@@ -130,6 +130,81 @@ function Start-VerifiedApplication {
     Assert-Owned ($window.Current.ProcessId -eq $app.Id -and $app.MainWindowTitle -ceq 'Farfold')
     $report.windowVerified = $true
 }
+function Get-WizardWindow {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 350
+        Assert-Owned (!$wizard.HasExited -and $wizard.SessionId -eq $session -and $wizard.MainModule.FileName -ieq $setup)
+        $owned = @([AutomationElement]::RootElement.FindAll([TreeScope]::Children,[PropertyCondition]::new([AutomationElement]::ProcessIdProperty,[int]$wizard.Id)) | Where-Object { $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
+    } until ($owned.Count -eq 1 -or $watch.Elapsed.TotalSeconds -gt 30)
+    $report.installerWindows = $owned.Count
+    Assert-Owned ($owned.Count -eq 1)
+    return $owned[0]
+}
+function Read-WizardChildren($frame, $kind) {
+    Assert-Owned ($frame.Current.ProcessId -eq $wizard.Id -and !$wizard.HasExited)
+    return $frame.FindAll([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,$kind))
+}
+function Invoke-WizardStep([string]$regex) {
+    $waitForPage = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $frame = Get-WizardWindow
+        $buttons = @(Read-WizardChildren $frame ([ControlType]::Button) | Where-Object { $_.Current.Name -match $regex -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
+    } until ($buttons.Count -eq 1 -or $waitForPage.Elapsed.TotalSeconds -gt 26)
+    $report.buttonCount = $buttons.Count
+    Assert-Owned ($buttons.Count -eq 1 -and $buttons[0].Current.ProcessId -eq $wizard.Id)
+    $buttons[0].GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 600
+}
+function Test-InteractiveSetup {
+    $report.stage = 'language'
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Assert-Owned ($report.fresh -and !(Test-Path -LiteralPath $destination) -and (Get-Digest $setup) -ceq $setupHash)
+    $wizard = Start-Process -FilePath $setup -PassThru
+    $dialog = Get-WizardWindow
+    Assert-Owned ($dialog.Current.Name -ceq 'Installer Language')
+    $choices = @(Read-WizardChildren $dialog ([ControlType]::ComboBox))
+    Assert-Owned ($choices.Count -eq 1)
+    $dropdown = $choices[0].GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+    $dropdown.Expand()
+    Start-Sleep -Milliseconds 450
+    $options = @(Read-WizardChildren $choices[0] ([ControlType]::ListItem))
+    $report.options = $options.Count
+    $chinese = @($options | Where-Object { $_.Current.Name -ceq '中文(简体)' })
+    Assert-Owned ($chinese.Count -eq 1)
+    $chinese[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    if ($dropdown.Current.ExpandCollapseState -ne [ExpandCollapseState]::Collapsed) { $dropdown.Collapse() }
+    Invoke-WizardStep '^OK$'
+    $report.stage = 'welcome'
+    Invoke-WizardStep '^下一步'
+    $report.chineseWizard = $true
+    $report.stage = 'destination'
+    $frame = Get-WizardWindow
+    $dirs = @(Read-WizardChildren $frame ([ControlType]::Edit) | Where-Object { !$_.Current.IsOffscreen })
+    $report.directoryCount = $dirs.Count
+    Assert-Owned ($dirs.Count -eq 1 -and $dirs[0].GetCurrentPattern([ValuePattern]::Pattern).Current.Value -ieq $destination)
+    Assert-Owned (!(Test-Path -LiteralPath $destination))
+    $report.defaultPath = $true
+    Invoke-WizardStep '^安装'
+    $report.stage = 'finish'
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $frame = Get-WizardWindow
+        $run = @(Read-WizardChildren $frame ([ControlType]::CheckBox) | Where-Object { $_.Current.Name -match '^运行 Farfold' })
+        $continue = @(Read-WizardChildren $frame ([ControlType]::Button) | Where-Object { $_.Current.Name -match '^下一步' -and $_.Current.IsEnabled })
+        if ($run.Count -eq 0 -and $continue.Count -eq 1 -and (Test-Path -LiteralPath $main)) {
+            Assert-Owned ((Get-Digest $main) -ceq $mainHash)
+            Invoke-WizardStep '^下一步'
+        }
+    } until ($run.Count -ge 1 -or $wait.Elapsed.TotalSeconds -gt 50)
+    Assert-Owned ($run.Count -eq 1 -and (Get-Digest $main) -ceq $mainHash)
+    $startOption = $run[0].GetCurrentPattern([TogglePattern]::Pattern)
+    if ($startOption.Current.ToggleState -eq [ToggleState]::On) { $startOption.Toggle() }
+    Assert-Owned ($startOption.Current.ToggleState -eq [ToggleState]::Off)
+    Invoke-WizardStep '^完成'
+    Assert-Owned ($wizard.WaitForExit(20000) -and $wizard.ExitCode -eq 0)
+    $report.wizardExitedNormally = $true
+}
 function Wait-TrialInput {
     $wait = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -205,13 +280,19 @@ try {
     $report.stage = 'installation'
     $setup = Join-Path $env:RUNNER_TEMP 'selected-installer\Farfold_0.1.7_x64-setup.exe'
     Assert-Owned ((Get-Digest $setup) -ceq $setupHash)
-    $shared = Get-Digest '.github/scripts/windows-job-query-observer.py'
-    $record = Join-Path $task 'receipt'
-    New-Item -ItemType Directory -Path $task | Out-Null
-    & python -I -S -B .github/scripts/windows-install-owned.py --phase install --executable $setup --install-dir $destination --exe-sha256 $setupHash --shared-sha256 $shared --timeout 180 --expected-exit 0 --output $record *> $null
-    Assert-Owned ($LASTEXITCODE -eq 0)
-    $install = Get-Content -LiteralPath (Join-Path $record 'result.json') -Raw | ConvertFrom-Json
-    Assert-Owned ($install.passed -and !$install.forced -and $install.terminalProof -and $install.handlesClosed -and $install.naturalExitCode -eq 0)
+    if ($Draft) {
+        $destination = Join-Path $env:LOCALAPPDATA 'Farfold'
+        $main = Join-Path $destination 'farfold.exe'
+        Test-InteractiveSetup
+    } else {
+        $shared = Get-Digest '.github/scripts/windows-job-query-observer.py'
+        $record = Join-Path $task 'receipt'
+        New-Item -ItemType Directory -Path $task | Out-Null
+        & python -I -S -B .github/scripts/windows-install-owned.py --phase install --executable $setup --install-dir $destination --exe-sha256 $setupHash --shared-sha256 $shared --timeout 180 --expected-exit 0 --output $record *> $null
+        Assert-Owned ($LASTEXITCODE -eq 0)
+        $install = Get-Content -LiteralPath (Join-Path $record 'result.json') -Raw | ConvertFrom-Json
+        Assert-Owned ($install.passed -and !$install.forced -and $install.terminalProof -and $install.handlesClosed -and $install.naturalExitCode -eq 0)
+    }
     Assert-Owned ((Get-Digest $main) -ceq $mainHash -and [Diagnostics.Process]::GetProcessesByName('farfold').Count -eq 0)
     $report.installed = $true
     $report.stage = 'shortcut'
