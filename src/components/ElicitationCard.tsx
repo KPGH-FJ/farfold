@@ -255,6 +255,15 @@ export function ElicitationCard({
   const submit = useRef<HTMLButtonElement>(null);
   const needsCorrection =
     !!checked?.errors.size ||
+    (answer?.content === null &&
+      fields?.some(
+        (field) =>
+          field.kind !== "unsupported" &&
+          Object.hasOwn(values, field.name) &&
+          // Returning an optional select to "unfilled" leaves its key present.
+          (values[field.name] !== undefined ||
+            (field.kind === "select" && !field.required)),
+      )) ||
     fields?.some(
       (field) => field.kind !== "unsupported" && answer?.errors.has(field.name),
     );

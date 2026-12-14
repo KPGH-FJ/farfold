@@ -184,6 +184,50 @@ it.each(["visible", "hidden"])(
   },
 );
 
+it.each([
+  ["caret", 640, 670],
+  ["tail", 1527, 1587],
+  ["scrolled up", 1524, 1524],
+  ["reading", 500, 500],
+  ["blurred", 640, 640],
+  ["selected", 640, 640],
+  ["remounted", 640, 670],
+  ["replaced", 640, 0],
+] as const)(
+  "restores a hidden draft in a shorter viewport without interrupting reading (%s)",
+  (mode, top, expected) => {
+    const resize = observeSizes();
+    const body = "Long draft ".repeat(500);
+    write(a, body);
+    const first = mount(a, 1700);
+    const caret =
+      mode === "tail" || mode === "scrolled up" ? body.length : 2400;
+    first.area.setSelectionRange(caret, mode === "selected" ? 2410 : caret);
+    first.area.scrollTop = top;
+    resize();
+    Object.assign(first.area, hidden);
+    resize();
+    if (mode === "replaced") {
+      composerDrafts.clear(a);
+      write(a, body);
+    }
+    if (mode === "remounted") first.leave();
+    const { area, leave } =
+      mode === "remounted" ? mount(a, 0, 0, undefined, 0) : first;
+    area.ownerDocument.activeElement = mode === "blurred" ? null : area;
+    Object.assign(area, {
+      clientWidth: 720,
+      clientHeight: 100,
+      scrollHeight: 1700,
+    });
+    resize();
+    expect(area.scrollTop).toBe(expected);
+    if (caret === body.length) expect(area.after).not.toHaveBeenCalled();
+    expect(area.focus).not.toHaveBeenCalled();
+    leave();
+  },
+);
+
 it.each(["retained", "edited", "replaced"])(
   "remeasures only the same draft when a hidden editor reappears narrower (%s)",
   (mode) => {

@@ -40,6 +40,16 @@ function choicesFor(property: Property): Choice[] {
   const lists = [property.enum, property.oneOf, property.anyOf].filter(
     (list) => list != null,
   );
+  // Single-select schemas can supply both a value list and titled options.
+  // Restrict the titled options to the intersection, even for a stale answer.
+  if (property.enum != null && property.oneOf != null && lists.length === 2) {
+    const allowed = new Set(
+      choicesFor({ enum: property.enum }).map(({ value }) => value),
+    );
+    return choicesFor({ oneOf: property.oneOf }).filter(({ value }) =>
+      allowed.has(value),
+    );
+  }
   const [options] = lists;
   if (lists.length !== 1 || !Array.isArray(options)) return [];
   const titled = property.enum == null;

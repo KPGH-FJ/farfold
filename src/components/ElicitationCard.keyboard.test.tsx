@@ -626,3 +626,45 @@ it.each([
     expect(bad.onRespond).not.toHaveBeenCalled();
   },
 );
+
+it("uses the titled options allowed by both representations", () => {
+  for (const values of [
+    ["a", ""],
+    ["b", "a"],
+  ]) {
+    const rule = { ...choice, enum: values };
+    const selected = answer(rule, "a");
+    expect(selected.buttons[0].disabled).toBe(false);
+    selected.buttons[0].onClick?.();
+    expect(selected.onRespond).toHaveBeenCalledWith("accept", { note: "a" });
+    expect(answer(rule, "b").buttons[0].disabled).toBe(true);
+    expect(answer(rule, "").buttons[0].disabled).toBe(!values.includes(""));
+  }
+});
+
+it.each([{ type: "string", allOf: [{ minLength: 2 }] }, { type: "string" }])(
+  "keeps the action stop after editing a different field from invalid %j",
+  (extra) => {
+    const schema = {
+      type: "object",
+      required: ["extra"],
+      properties: { extra, note: { type: "string" } },
+    };
+    const edited = card("form", { schema, values: { note: "ok" } });
+    expect(edited.buttons[0].disabled).toBe(true);
+    expect(edited.actions.tabIndex).toBe(0);
+    expect(edited.onRespond).not.toHaveBeenCalled();
+  },
+);
+
+it("distinguishes clearing an optional select from a fresh incomplete form", () => {
+  const schema = {
+    type: "object",
+    required: ["extra"],
+    properties: { extra: { type: "string" }, note: choice },
+  };
+  expect(card("form", { schema, values: {} }).actions.tabIndex).toBe(-1);
+  const cleared = card("form", { schema, values: { note: undefined } });
+  expect(cleared.actions.tabIndex).toBe(0);
+  expect(cleared.buttons[0].disabled).toBe(true);
+});

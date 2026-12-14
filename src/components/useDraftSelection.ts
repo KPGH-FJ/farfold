@@ -22,7 +22,12 @@ function lastLineVisible(area: HTMLTextAreaElement, gap: number) {
   return gap <= parseFloat(style.paddingBottom) + leading / 2;
 }
 
-function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
+function restoredTop(
+  area: HTMLTextAreaElement,
+  saved: Selection,
+  // At mount the one-row textarea has not grown to fit the draft yet.
+  height = saved.clientHeight,
+) {
   const { scrollTop, scrollHeight, clientHeight, clientWidth } = saved;
   if (!scrollHeight || !clientHeight) return scrollTop;
   const gap = scrollHeight - clientHeight - scrollTop;
@@ -34,17 +39,18 @@ function restoredTop(area: HTMLTextAreaElement, saved: Selection) {
       : saved.selectionEnd;
   // The last line may be on screen while the caret is several rows above it.
   if (atBottom && end === area.value.length) return area.scrollHeight;
-  if (area.scrollHeight === scrollHeight) return scrollTop;
-  if (saved.selectionStart === area.textLength && lastLineVisible(area, gap))
-    return area.scrollHeight - clientHeight - gap;
+  if (area.scrollHeight === scrollHeight && height === clientHeight)
+    return scrollTop;
+  const atEnd = saved.selectionStart === area.textLength;
+  if (atEnd && lastLineVisible(area, gap))
+    return area.scrollHeight - height - gap;
   if (
     end &&
     clientWidth &&
     area.clientWidth &&
-    clientWidth !== area.clientWidth
+    (clientWidth !== area.clientWidth || (!atEnd && height < clientHeight))
   ) {
-    // At mount the one-row textarea has not grown to fit the draft yet.
-    const top = editingLineTop(area, saved, saved, clientHeight);
+    const top = editingLineTop(area, saved, saved, height);
     if (top !== undefined) return top;
   }
   // A user may have deliberately scrolled away from the selection.
@@ -154,10 +160,19 @@ function followCaretOnResize(
       hidden = true;
       return;
     }
+    const follow =
+      (nextWidth !== width || nextHeight < height) &&
+      area.ownerDocument.activeElement === area &&
+      (nextWidth !== width || area.selectionStart === area.selectionEnd);
     if (hidden) {
       hidden = false;
       const previous = lastVisible();
-      if (previous) area.scrollTop = restoredTop(area, previous);
+      if (previous)
+        area.scrollTop = restoredTop(
+          area,
+          previous,
+          follow ? Math.min(height, nextHeight) : height,
+        );
       else if (
         restoreTail &&
         edit === draftTextEdit(composerDrafts.read(owner)) &&
@@ -165,11 +180,7 @@ function followCaretOnResize(
         !area.scrollTop
       )
         area.scrollTop = area.scrollHeight;
-    } else if (
-      (nextWidth !== width || nextHeight < height) &&
-      area.ownerDocument.activeElement === area &&
-      (nextWidth !== width || area.selectionStart === area.selectionEnd)
-    ) {
+    } else if (follow) {
       if (area.selectionStart === area.textLength) {
         const gap = Math.max(0, total - height - top);
         if (
