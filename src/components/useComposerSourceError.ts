@@ -20,6 +20,7 @@ import {
 } from "../runtime/document_source_error";
 import { toUiNotice, type UiNotice } from "../runtime/ui_error";
 import { STRINGS } from "../runtime/strings";
+import { useFileCheckNotice } from "../runtime/draft_file_checks";
 
 type ImageImportNotice = {
   draftKey: string;
@@ -39,6 +40,7 @@ export function useComposerSourceError(
   errorContext: string,
   attachments: readonly DraftAttachment[],
 ) {
+  const fileNotice = useFileCheckNotice(draftKey, errorContext, attachments);
   const [sendError, updateError] = useState<UiNotice | null>(null);
   const [imageImportNotices, setImageImportNotices] = useState<
     ImageImportNotice[]
@@ -73,7 +75,7 @@ export function useComposerSourceError(
     if (sourceRetired && failedSource === source.current) setSendError(null);
   }, [failedSource, sourceRetired]);
   return {
-    sendError: sourceRetired ? null : sendError,
+    sendError: sourceRetired ? null : (sendError ?? fileNotice),
     setSendError,
     imageImportMessage: imageImportNotices.find(
       (notice) =>

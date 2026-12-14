@@ -7,6 +7,7 @@ import {
 import { draftPersistence } from "./draft_storage";
 import type { ApprovedDocumentText } from "./document_input_types";
 import { DOCUMENT_INPUT_STRINGS as S } from "./document_input_strings";
+import { approvedFileCheck, continueFileCheck } from "./draft_file_checks";
 import { localResourcePath } from "./file_delivery";
 
 /** A transient selection in an existing unsent draft, never a send grant. */
@@ -70,7 +71,7 @@ export function createDocumentInputTarget(
   // Publish our next identity before synchronous observers can see it.
   mutating = true;
   composerDrafts.update(draftKey, (draft) => {
-    selected = { ...attachment, loading: true };
+    selected = continueFileCheck(attachment, { ...attachment, loading: true });
     current = {
       ...draft,
       attachments: draft.attachments.map((item) =>
@@ -102,22 +103,22 @@ export function createDocumentInputTarget(
       retired = true;
       offDraft();
       offStorage();
+      const applied = continueFileCheck(selected, {
+        ...selected,
+        deliveryMode: "text",
+        documentText: approved,
+        content: undefined,
+        imageClassificationFailed: undefined,
+        loading: false,
+        recovered: false,
+      });
       composerDrafts.update(draftKey, (draft) => ({
         ...draft,
         attachments: draft.attachments.map((item) =>
-          item === selected
-            ? {
-                ...item,
-                deliveryMode: "text",
-                documentText: approved,
-                content: undefined,
-                imageClassificationFailed: undefined,
-                loading: false,
-                recovered: false,
-              }
-            : item,
+          item === selected ? applied : item,
         ),
       }));
+      approvedFileCheck(draftKey, attachment, applied);
       return true;
     },
   };
