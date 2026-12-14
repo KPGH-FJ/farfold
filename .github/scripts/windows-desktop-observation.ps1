@@ -152,6 +152,10 @@ function Invoke-WizardStep([string]$regex) {
         $buttons = @(Read-WizardChildren $frame ([ControlType]::Button) | Where-Object { $_.Current.Name -match $regex -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
     } until ($buttons.Count -eq 1 -or $waitForPage.Elapsed.TotalSeconds -gt 26)
     $report.buttonCount = $buttons.Count
+    $report.knownStep = @('安装','下一步','完成','关闭','继续') | Where-Object {
+        $prefix = '^' + $_
+        @(Read-WizardChildren $frame ([ControlType]::Button) | Where-Object { $_.Current.Name -match $prefix }).Count -gt 0
+    }
     Assert-Owned ($buttons.Count -eq 1 -and $buttons[0].Current.ProcessId -eq $wizard.Id)
     $buttons[0].GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 600
@@ -185,7 +189,9 @@ function Test-InteractiveSetup {
     Assert-Owned ($dirs.Count -eq 1 -and $dirs[0].GetCurrentPattern([ValuePattern]::Pattern).Current.Value -ieq $destination)
     Assert-Owned (!(Test-Path -LiteralPath $destination))
     $report.defaultPath = $true
-    Invoke-WizardStep '^安装'
+    # This NSIS build still defines the Start menu page but skips it at runtime.
+    $report.directoryNext = @(Read-WizardChildren $frame ([ControlType]::Button) | Where-Object { $_.Current.Name -match '^下一步' -and $_.Current.IsEnabled }).Count -eq 1
+    Invoke-WizardStep '^(安装|下一步)'
     $report.stage = 'finish'
     $wait = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -197,6 +203,8 @@ function Test-InteractiveSetup {
             Invoke-WizardStep '^下一步'
         }
     } until ($run.Count -ge 1 -or $wait.Elapsed.TotalSeconds -gt 50)
+    $report.mainExists = Test-Path -LiteralPath $main -PathType Leaf
+    $report.runCount = $run.Count
     Assert-Owned ($run.Count -eq 1 -and (Get-Digest $main) -ceq $mainHash)
     $startOption = $run[0].GetCurrentPattern([TogglePattern]::Pattern)
     if ($startOption.Current.ToggleState -eq [ToggleState]::On) { $startOption.Toggle() }
