@@ -215,6 +215,73 @@ function followCaretOnResize(
   };
 }
 
+// Sequential keyboard focus can reset a textarea to offset zero *after*
+// focus listeners run. Keep only this Tab's range, never the draft text.
+function preserveTabSelection(area: HTMLTextAreaElement, owner: string) {
+  const doc = area.ownerDocument;
+  let pending: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => {
+    clearTimeout(timer);
+    pending = undefined;
+  };
+  const finish = () => {
+    const restore = pending;
+    cancel();
+    restore?.();
+  };
+  const beforeTab = (event: KeyboardEvent) => {
+    if (
+      event.key !== "Tab" ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.defaultPrevented ||
+      doc.activeElement === area ||
+      !area.selectionEnd ||
+      !area.clientWidth ||
+      !area.clientHeight
+    )
+      return;
+    const draft = composerDrafts.read(owner);
+    if (area.value !== draft.text) return;
+    const edit = draftTextEdit(draft);
+    const { selectionStart, selectionEnd, selectionDirection, scrollTop } =
+      area;
+    cancel();
+    pending = () => {
+      const current = composerDrafts.read(owner);
+      if (
+        event.defaultPrevented ||
+        doc.activeElement !== area ||
+        area.selectionEnd ||
+        edit !== draftTextEdit(current) ||
+        area.value !== current.text
+      )
+        return;
+      area.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+      area.scrollTop = scrollTop;
+    };
+    timer = setTimeout(finish, 0);
+  };
+  // A second key or a paste can arrive before the next event-loop turn.
+  doc.addEventListener("keydown", beforeTab);
+  doc.addEventListener("pointerdown", cancel, true);
+  area.addEventListener("blur", cancel);
+  area.addEventListener("keydown", finish, true);
+  area.addEventListener("beforeinput", finish);
+  area.addEventListener("paste", finish);
+  return () => {
+    cancel();
+    doc.removeEventListener("keydown", beforeTab);
+    doc.removeEventListener("pointerdown", cancel, true);
+    area.removeEventListener("blur", cancel);
+    area.removeEventListener("keydown", finish, true);
+    area.removeEventListener("beforeinput", finish);
+    area.removeEventListener("paste", finish);
+  };
+}
+
 // A route can unmount while its draft remains live. Keep only offsets with
 // that text edit, never a copy of its text or a reference to the old DOM.
 const selections = new WeakMap<object, Selection>();
@@ -251,7 +318,9 @@ export function useDraftSelection(
       saved?.owner === owner && area.value === draft.text ? saved : undefined,
       restoreTail,
     );
+    const stopTab = preserveTabSelection(area, owner);
     return () => {
+      stopTab();
       const previous = stopFollowing?.();
       // Typing replaces the draft object. Read the final one before detach.
       const current = composerDrafts.read(owner);

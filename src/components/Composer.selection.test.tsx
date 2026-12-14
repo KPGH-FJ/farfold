@@ -69,6 +69,8 @@ function mount(
   const area = {
     after: vi.fn(),
     ownerDocument: {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
       createElement: vi.fn(() => probe),
       createRange: () => line,
       defaultView: {
@@ -767,4 +769,77 @@ it("keeps the selection when a pending attachment loads while the editor is away
   );
   expect(returned.area.focus).not.toHaveBeenCalled();
   returned.leave();
+});
+
+describe("keyboard entry after editing a draft", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  function tab(shiftKey = false) {
+    vi.useFakeTimers();
+    write(a, "0123456789".repeat(80));
+    const { area, leave } = mount(a, 1920);
+    const doc = area.ownerDocument;
+    const emit = (target: typeof doc | typeof area, name: string, event = {}) =>
+      target.addEventListener.mock.calls
+        .filter(([type]) => type === name)
+        .forEach(([, listener]) => listener(event));
+    area.setSelectionRange(
+      shiftKey ? 600 : 649,
+      649,
+      shiftKey ? "backward" : "none",
+    );
+    area.scrollTop = 1464;
+    const key = { key: "Tab", shiftKey, defaultPrevented: false };
+    doc.activeElement = {};
+    emit(doc, "keydown", key);
+    doc.activeElement = area;
+    emit(area, "focus");
+    // Sequential focus can reset the caret after the focus event.
+    area.setSelectionRange(0, 0);
+    area.scrollTop = 0;
+    area.setSelectionRange.mockClear();
+    return { area, doc, key, leave, emit };
+  }
+
+  it.each(["Tab", "Shift+Tab", "immediate input"])(
+    "keeps the previous range and viewport on %s",
+    (mode) => {
+      const backward = mode === "Shift+Tab";
+      const { area, leave, emit } = tab(backward);
+      if (mode === "immediate input") emit(area, "beforeinput");
+      else vi.runOnlyPendingTimers();
+      expect(area.setSelectionRange).toHaveBeenCalledExactlyOnceWith(
+        backward ? 600 : 649,
+        649,
+        backward ? "backward" : "none",
+      );
+      expect(area.scrollTop).toBe(1464);
+      expect(area.focus).not.toHaveBeenCalled();
+      leave();
+    },
+  );
+
+  it.each([
+    "click",
+    "moved",
+    "replaced",
+    "cancelled",
+    "blur",
+    "unmounted",
+    "other control",
+  ])("does not replay a keyboard selection after %s", (mode) => {
+    const { area, doc, key, leave, emit } = tab();
+    if (mode === "click") emit(doc, "pointerdown");
+    if (mode === "moved") area.selectionStart = area.selectionEnd = 2;
+    if (mode === "replaced") write(a, area.value);
+    if (mode === "cancelled") key.defaultPrevented = true;
+    if (mode === "blur") emit(area, "blur");
+    if (mode === "unmounted") leave();
+    if (mode === "other control") doc.activeElement = {};
+    vi.runOnlyPendingTimers();
+    expect(area.setSelectionRange).not.toHaveBeenCalled();
+    expect(area.scrollTop).toBe(0);
+    if (mode !== "unmounted") leave();
+  });
 });
