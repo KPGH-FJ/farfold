@@ -25,7 +25,8 @@
     "privacy:status": "corepack pnpm --silent privacy:run status",
     "privacy:check": "corepack pnpm --silent privacy:run staged",
     "privacy:review": "corepack pnpm --silent privacy:run review",
-    "task:closeout": "node scripts/task-closeout.mjs"
+    "task:closeout": "node scripts/task-closeout.mjs",
+    "task:closeout:finish": "node scripts/task-closeout-finish.mjs"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",
