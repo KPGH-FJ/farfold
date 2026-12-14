@@ -100,14 +100,19 @@ $messages = [ordered]@{
     notSent = '本次测试提醒未发送，请重新检查后再测试。'
     preferencesUnavailable = '提醒设置未能读取，请重新检查设置后再测试。'
 }
-function Start-VerifiedApplication {
+function Start-VerifiedApplication([bool]$fromFinish = $false) {
     $report.stage = 'launch'
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $null = [AutomationElement]::RootElement
-    Assert-Owned ([Diagnostics.Process]::GetProcessesByName('farfold').Count -eq 0 -and (Get-Digest $main) -ceq $mainHash)
+    Assert-Owned ((Get-Digest $main) -ceq $mainHash)
     $entry = (New-Object -ComObject WScript.Shell).CreateShortcut($start)
     Assert-Owned ($entry.TargetPath -ieq $main -and !$entry.Arguments)
-    Start-Process -FilePath $start -WorkingDirectory $destination
+    if ($fromFinish) {
+        Assert-Owned ($Draft -and $report.runChecked -and $report.wizardExitedNormally)
+    } else {
+        Assert-Owned ([Diagnostics.Process]::GetProcessesByName('farfold').Count -eq 0)
+        Start-Process -FilePath $start -WorkingDirectory $destination
+    }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 300
@@ -209,8 +214,8 @@ function Test-InteractiveSetup {
     $report.runCount = $run.Count
     Assert-Owned ($run.Count -eq 1 -and (Get-Digest $main) -ceq $mainHash)
     $startOption = $run[0].GetCurrentPattern([TogglePattern]::Pattern)
-    if ($startOption.Current.ToggleState -eq [ToggleState]::On) { $startOption.Toggle() }
-    Assert-Owned ($startOption.Current.ToggleState -eq [ToggleState]::Off)
+    $report.runChecked = $startOption.Current.ToggleState -eq [ToggleState]::On
+    Assert-Owned ($report.runChecked -and [Diagnostics.Process]::GetProcessesByName('farfold').Count -eq 0)
     $report.stage = 'closeWizard'
     $lastPage = Get-WizardWindow
     $finish = @(Read-WizardChildren $lastPage ([ControlType]::Button) | Where-Object { $_.Current.Name -match '^完成' -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
@@ -332,7 +337,8 @@ try {
         $install = Get-Content -LiteralPath (Join-Path $record 'result.json') -Raw | ConvertFrom-Json
         Assert-Owned ($install.passed -and !$install.forced -and $install.terminalProof -and $install.handlesClosed -and $install.naturalExitCode -eq 0)
     }
-    Assert-Owned ((Get-Digest $main) -ceq $mainHash -and [Diagnostics.Process]::GetProcessesByName('farfold').Count -eq 0)
+    Assert-Owned ((Get-Digest $main) -ceq $mainHash)
+    if (!$Draft) { Assert-Owned ([Diagnostics.Process]::GetProcessesByName('farfold').Count -eq 0) }
     $report.installed = $true
     $report.stage = 'shortcut'
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($start)
@@ -343,8 +349,9 @@ try {
     try {
         $report.startListed = @(Get-StartApps | Where-Object AppID -ceq $id).Count -eq 1
     } catch { $report.startListed = $null }
-    Start-VerifiedApplication
+    Start-VerifiedApplication -fromFinish ([bool]$Draft)
     if ($Draft) {
+        $report.launchedByInstaller = $true
         Assert-Owned (!$Folders)
         Test-TrialDraft
     } elseif ($Folders) {
