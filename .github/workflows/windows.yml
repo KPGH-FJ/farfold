@@ -20,6 +20,7 @@ on:
             ToolingObservation,
             FixtureProbe,
             CombinedFrontend,
+            NotificationControl,
           ]
 
 permissions:
@@ -357,4 +358,62 @@ jobs:
           if ('${{ inputs.scope }}' -eq 'CombinedFrontend') {
             corepack pnpm build *> $null
             if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
+  notification-control:
+    if: ${{ inputs.scope == 'NotificationControl' && github.repository == 'KPGH-FJ/farfold' && github.actor == 'flynvn' && github.ref == 'refs/heads/codex/windows-verify-20261214' }}
+    runs-on: windows-2022
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Compare settings for disposable display names without sending notifications
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or ![Environment]::UserInteractive) { exit 1 }
+          function Read-Setting([string]$item) {
+              $phase = 'create'
+              try {
+                  $manager = [Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
+                  $notifier = $manager::CreateToastNotifier($item)
+                  $phase = 'setting'
+                  $setting = $notifier.get_Setting()
+                  if ($null -ne $setting) { return "setting-$([int]$setting)" }
+                  return 'unknown'
+              } catch {
+                  return ('{0}-0x{1:X8}' -f $phase, $_.Exception.GetBaseException().HResult)
+              }
+          }
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          Write-Output ("CONTROL_SESSION build={0} admin={1}" -f [Environment]::OSVersion.Version.Build, $elevated)
+          # This fresh runner owns both random labels. Never touch an installed
+          # identity, system policy, permission, executable or activation handler.
+          $userRoot = [Microsoft.Win32.Registry]::CurrentUser
+          $prefix = 'Software\Classes\AppUserModelId\'
+          $ids = @(('org.example.Settings.' + [Guid]::NewGuid().ToString('N')), ('org.example.Settings.' + [Guid]::NewGuid().ToString('N')))
+          $label = 'Synthetic notification reading'
+          $owned = @()
+          try {
+              Write-Output ('CONTROL_BASE ' + (Read-Setting $ids[0]))
+              foreach ($item in $ids) {
+                  if ($null -ne $userRoot.OpenSubKey($prefix + $item) -or
+                      $null -ne [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($prefix + $item)) { exit 1 }
+                  $key = $userRoot.CreateSubKey($prefix + $item)
+                  try { $key.SetValue('DisplayName', $label); $owned += $item } finally { $key.Dispose() }
+              }
+              Start-Sleep -Seconds 3
+              Write-Output ('CONTROL_EXISTING ' + (Read-Setting $ids[0]))
+              Write-Output ('CONTROL_FRESH ' + (Read-Setting $ids[1]))
+          } finally {
+              foreach ($item in $owned) {
+                  $name = $prefix + $item
+                  $key = $userRoot.OpenSubKey($name)
+                  try {
+                      if ($key.SubKeyCount -ne 0 -or $key.ValueCount -ne 1 -or $key.GetValue('DisplayName') -cne $label) { exit 1 }
+                  } finally { $key.Dispose() }
+                  $userRoot.DeleteSubKey($name)
+                  if ($null -ne $userRoot.OpenSubKey($name)) { exit 1 }
+              }
+              Write-Output ("CONTROL_REMOVED " + $owned.Count)
           }
