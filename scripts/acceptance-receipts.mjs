@@ -5,7 +5,11 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkPrivatePath, privateEvidence } from "./private-evidence.mjs";
+import {
+  checkPrivatePath,
+  privateEvidence,
+  writeWindowsReceipt,
+} from "./private-evidence.mjs";
 import { validProductScope } from "./acceptance-current.mjs";
 
 export const RECEIPT_SCHEMA_VERSION = 1;
@@ -1326,6 +1330,11 @@ export async function sealReceipt(
   const report = await validateReceipt(receipt, { rootDir: root });
   if (!report.mechanicallyValid) return report;
   await sealPath(outputFile, root, true);
+  const contents = `${JSON.stringify(receipt, null, 2)}\n`;
+  if (process.platform === "win32") {
+    await writeWindowsReceipt(root, target.relative, contents);
+    return report;
+  }
   const handle = await open(
     target.file,
     constants.O_WRONLY |
@@ -1335,7 +1344,7 @@ export async function sealReceipt(
     0o600,
   );
   try {
-    await handle.writeFile(`${JSON.stringify(receipt, null, 2)}\n`);
+    await handle.writeFile(contents);
   } finally {
     await handle.close();
   }

@@ -96,10 +96,13 @@ afterEach(() => {
   rmSync(parent, { recursive: true, force: true });
 });
 
-// This scenario starts multiple Git processes across repeated checks.
+// Each of these scenarios starts multiple Git processes across repeated checks.
+const repeatedGitChecks =
+  process.platform === "win32" ? { timeout: 30_000 } : {};
+
 test(
   "interruption, transfer, retained history and verified synthetic exit",
-  process.platform === "win32" ? { timeout: 30_000 } : {},
+  repeatedGitChecks,
   async () => {
     expect((await check({ manager: "codex" })).decision).toBe("retain");
     expect((await check({ idle: false })).reasons).toContain("activity");
@@ -202,27 +205,31 @@ test("renames count once and a protected old name stays protected", async () => 
   expect((await check()).resources).toMatchObject({ work: 0, evidence: 1 });
 });
 
-test("hidden status, locks, primary, missing input and bad arguments all retain", async () => {
-  expect((await check({ cwd: root })).reasons).toContain("primary");
-  expect((await check({ baseline: "0".repeat(40) })).reasons).toContain(
-    "unknown",
-  );
-  git(cwd, "update-index", "--assume-unchanged", ".gitignore");
-  add(".gitignore", "changed");
-  expect((await check()).reasons).toContain("hidden");
-  git(root, "worktree", "lock", cwd);
-  expect((await check()).reasons).toContain("locked");
-  for (const args of [
-    [...flags, "--other"],
-    [...flags, "--idle"],
-    [...flags, "--task-ref=wrong"],
-    ["git", "interrupted"],
-  ]) {
-    const result = cli(baseline, ...args);
-    expect(result.status).not.toBe(0);
-    expect(result.data.decision).toBe("retain");
-  }
-});
+test(
+  "hidden status, locks, primary, missing input and bad arguments all retain",
+  repeatedGitChecks,
+  async () => {
+    expect((await check({ cwd: root })).reasons).toContain("primary");
+    expect((await check({ baseline: "0".repeat(40) })).reasons).toContain(
+      "unknown",
+    );
+    git(cwd, "update-index", "--assume-unchanged", ".gitignore");
+    add(".gitignore", "changed");
+    expect((await check()).reasons).toContain("hidden");
+    git(root, "worktree", "lock", cwd);
+    expect((await check()).reasons).toContain("locked");
+    for (const args of [
+      [...flags, "--other"],
+      [...flags, "--idle"],
+      [...flags, "--task-ref=wrong"],
+      ["git", "interrupted"],
+    ]) {
+      const result = cli(baseline, ...args);
+      expect(result.status).not.toBe(0);
+      expect(result.data.decision).toBe("retain");
+    }
+  },
+);
 
 test("automated readers require the decision, task, head and intact counts", () => {
   const ownerRef = "ab".repeat(8),

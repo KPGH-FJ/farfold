@@ -165,6 +165,26 @@ describe("offline receipt seal", privateReceiptOptions, () => {
     },
   );
 
+  it.runIf(process.platform === "win32")(
+    "keeps private bytes intact for Unicode paths and refuses stream aliases",
+    async () => {
+      const f = await fixture();
+      const unicode = "output/private/run/归档 核验.json";
+      const args = [`${relative}manifest.json`, `${relative}actuals.json`];
+      expect((await f.run("seal", [...args, unicode])).code).toBe(0);
+      const file = path.join(f.root, unicode);
+      const before = await readFile(file);
+      expect(JSON.parse(before).attempts).toEqual(f.actuals.attempts);
+      expect(
+        (await f.run("seal", [...args, unicode + ":alternate"])).code,
+      ).toBe(2);
+      await expect(stat(file + ":alternate")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(await readFile(file)).toEqual(before);
+    },
+  );
+
   it("retains the existing embedded manifest rejection", async () => {
     const f = await fixture();
     const report = await validateReceipt(
@@ -191,6 +211,7 @@ describe("offline receipt seal", privateReceiptOptions, () => {
       acceptanceVerified: false,
     });
     await checkPrivatePath(f.root, target);
+    expect((await f.run("validate", [target])).code).toBe(0);
     const receipt = JSON.parse(await readFile(f.output, "utf8"));
     expect(receipt).toEqual({
       schemaVersion: 1,

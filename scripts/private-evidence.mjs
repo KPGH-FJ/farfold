@@ -35,25 +35,35 @@ foreach ($item in $paths) {
 }
 `;
 
+function runWindows(command, input) {
+  const executable = path.join(
+    process.env.SystemRoot,
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  // Only fixed code goes on the command line. Never forward PowerShell
+  // diagnostics containing private paths or receipt contents.
+  const result = spawnSync(
+    executable,
+    ["-NoProfile", "-NonInteractive", "-Command", command],
+    {
+      input,
+      stdio: ["pipe", "ignore", "ignore"],
+      timeout: 10000,
+    },
+  );
+  if (result.error || result.status !== 0)
+    throw new Error("unsafe-private-acl");
+}
+
 function checkAccess(paths) {
   if (process.platform === "win32") {
-    const executable = path.join(
-      process.env.SystemRoot,
-      "System32",
-      "WindowsPowerShell",
-      "v1.0",
-      "powershell.exe",
+    runWindows(
+      windowsPermissions,
+      Buffer.from(JSON.stringify(paths)).toString("base64"),
     );
-    const checked = spawnSync(
-      executable,
-      ["-NoProfile", "-NonInteractive", "-Command", windowsPermissions],
-      {
-        input: Buffer.from(JSON.stringify(paths)).toString("base64"),
-        stdio: "pipe",
-        timeout: 10000,
-      },
-    );
-    if (checked.status !== 0) throw new Error("unsafe-private-acl");
   } else if (process.platform === "darwin") {
     // macOS can grant access via an extended ACL even on a mode-0700 directory.
     const checked = spawnSync("/bin/ls", ["-lde", ...paths], {
@@ -123,4 +133,48 @@ export async function checkPrivatePath(
     inspected.push(file);
   }
   checkAccess(inspected);
+}
+
+// Elevated Windows sessions can assign Administrators as the default file
+// owner, making a sealed receipt unreadable under the owner check above.
+// Set the descriptor atomically on a new file only. Keep one exclusive handle
+// from creation through the final byte. Never change an existing object's ACL.
+const createReceipt = `
+$ErrorActionPreference = 'Stop'
+$parts = [Console]::In.ReadToEnd().Split(':')
+if ($parts.Length -ne 3) { exit 1 }
+$file = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[0]))
+$bytes = [Convert]::FromBase64String($parts[2])
+if ($bytes.Length -ne [int]$parts[1] -or [IO.Path]::GetFullPath($file) -cne $file) { exit 1 }
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$security = [Security.AccessControl.FileSecurity]::new()
+$security.SetOwner($user)
+$security.SetAccessRuleProtection($true, $false)
+$security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,'FullControl','Allow'))
+$stream = [IO.FileStream]::new($file, [IO.FileMode]::CreateNew,
+  [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None,
+  4096, [IO.FileOptions]::None, $security)
+try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+`;
+
+export async function writeWindowsReceipt(root, relative, contents) {
+  if (
+    process.platform !== "win32" ||
+    relative
+      .split("/")
+      .some(
+        (part) =>
+          /[:<>"|?*]|[. ]$/.test(part) ||
+          /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:[.]|$)/i.test(part),
+      )
+  )
+    throw new Error("unsafe-private-path");
+  await checkPrivatePath(root, relative, { newLeaf: true });
+  const file = Buffer.from(path.join(root, relative)).toString("base64");
+  const bytes = Buffer.from(contents);
+  runWindows(
+    createReceipt,
+    [file, bytes.length, bytes.toString("base64")].join(":"),
+  );
+  await checkPrivatePath(root, relative);
 }
