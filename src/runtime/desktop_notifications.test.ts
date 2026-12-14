@@ -781,3 +781,88 @@ describe("last desktop reminder diagnostic", () => {
     expect(f.submit).not.toHaveBeenCalled();
   });
 });
+
+describe("notification preference refresh failures", () => {
+  it.each(["rejected", "invalid"])(
+    "blocks writes after a %s refresh until a valid read restores both choices",
+    async (mode) => {
+      const f = fixture();
+      f.read.mockResolvedValue(saved(true, false, true));
+      await f.notifications.load();
+      if (mode === "invalid") f.read.mockResolvedValueOnce({ enabled: true });
+      else f.read.mockRejectedValueOnce("unavailable");
+      await f.notifications.load(true);
+      await f.notifications.setSound(true);
+      await f.notifications.setEnabled(true);
+      await f.notifications.setSuccessEnabled(true);
+      expect(f.save).not.toHaveBeenCalled();
+      expect(f.notifications.snapshot()).toMatchObject({
+        ready: false,
+        permission: "unknown",
+        systemAlert: null,
+        systemSound: null,
+        error: NOTIFICATION_STRINGS.loadError,
+      });
+      await f.notifications.load(true);
+      await f.notifications.setSound(true);
+      expect(f.save).toHaveBeenCalledExactlyOnceWith(true, true, true);
+    },
+  );
+  it("ignores a late refresh failure after a new save", async () => {
+    const f = fixture();
+    await f.notifications.load();
+    const retry = deferred<unknown>();
+    f.read.mockReturnValueOnce(retry.promise);
+    const refreshing = f.notifications.load(true);
+    await f.notifications.setSound(true);
+    retry.reject("unavailable");
+    await refreshing;
+    expect(f.notifications.snapshot()).toMatchObject({
+      ready: true,
+      enabled: true,
+      sound: true,
+      error: null,
+    });
+  });
+  it.each([
+    "WINDOWS_NOTIFICATION_START",
+    "WINDOWS_NOTIFICATION_SETTINGS",
+    "WINDOWS_NOTIFICATION_NOT_FOUND",
+  ])("separates %s from storage errors", async (code) => {
+    const f = fixture(false);
+    await f.notifications.load();
+    f.save.mockRejectedValueOnce(code);
+    await f.notifications.setEnabled(true);
+    expect(f.notifications.snapshot().error).toContain("Windows");
+    expect(f.notifications.snapshot()).toMatchObject({
+      enabled: false,
+      permission: "unknown",
+      systemAlert: null,
+      systemSound: null,
+    });
+    expect(f.save).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("rechecks Windows permission after a failed save without reusing an older read", async () => {
+  const f = fixture(false);
+  await f.notifications.load();
+  const old = deferred<unknown>();
+  f.read.mockReturnValueOnce(old.promise);
+  const refresh = f.notifications.load(true);
+  f.save.mockRejectedValueOnce("WINDOWS_NOTIFICATION_SETTINGS");
+  await f.notifications.setEnabled(true);
+  const fresh = deferred<unknown>();
+  f.read.mockReturnValueOnce(fresh.promise);
+  const retry = f.notifications.load(true);
+  old.resolve(saved(false));
+  await refresh;
+  expect(f.notifications.load(true)).toBe(retry);
+  expect(f.read).toHaveBeenCalledTimes(3);
+  fresh.resolve({ ...saved(false), permission: "denied" });
+  await retry;
+  expect(f.notifications.snapshot()).toMatchObject({
+    permission: "denied",
+    error: null,
+  });
+});

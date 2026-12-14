@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { localDrivePathComponents } from "./file_paths";
 import { worktrees, type WorktreesSnapshot } from "./worktrees";
 import type { WorktreeArchive, WorktreeRecovery } from "./worktree_types";
 
@@ -9,8 +10,8 @@ type Catalogue = Pick<
   Partial<Pick<WorktreesSnapshot, "recoveries">>;
 
 function components(path: string): string[] | null {
-  if (!path.startsWith("/") || path.includes("\0") || path.includes("\\"))
-    return null;
+  if (!path.startsWith("/")) return localDrivePathComponents(path);
+  if (path.includes("\0") || path.includes("\\")) return null;
   const parts = path.slice(1).split("/");
   return parts.every((part) => part && part !== "." && part !== "..")
     ? parts

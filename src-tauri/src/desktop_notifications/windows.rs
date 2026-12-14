@@ -4,10 +4,14 @@
 use super::{
     DesktopNotifications, NoticeKind, Permission, SystemSettings,
     diagnostic::{Attempt, Reason, Stage},
+    test_notification::{
+        NOT_SUBMITTED, WINDOWS_NOT_FOUND, WINDOWS_PREPARE, WINDOWS_REJECTED, WINDOWS_SETTINGS,
+        WINDOWS_START, WindowsTest, permission_error,
+    },
 };
 use std::collections::VecDeque;
 use std::sync::{
-    Mutex, OnceLock,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, SystemTime};
@@ -25,7 +29,6 @@ use windows::{
 
 const APP_ID: &str = "ai.farfold.desktop";
 const GROUP: &str = "farfold-work";
-const UNAVAILABLE: &str = "系统通知状态无法读取，请确认已安装此应用并检查系统通知设置";
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 struct Apartment(bool);
@@ -36,7 +39,7 @@ impl Apartment {
             // The Tauri main thread may already have an STA. Preserve that
             // apartment and do not uninitialize somebody else's ownership.
             Err(error) if error.code().0 == 0x80010106u32 as i32 => Ok(Self(false)),
-            Err(_) => Err(UNAVAILABLE.into()),
+            Err(_) => Err(WINDOWS_START.into()),
         }
     }
 }
@@ -77,10 +80,16 @@ fn forget(id: u64) {
 }
 fn notifier() -> Result<ToastNotifier, String> {
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))
-        .map_err(|_| UNAVAILABLE.into())
+        .map_err(|_| WINDOWS_START.into())
 }
 fn system(notifier: &ToastNotifier) -> Result<SystemSettings, String> {
-    let setting = notifier.Setting().map_err(|_| UNAVAILABLE)?;
+    let setting = notifier.Setting().map_err(|error| {
+        if error.code().0 as u32 == 0x80070490 {
+            WINDOWS_NOT_FOUND
+        } else {
+            WINDOWS_SETTINGS
+        }
+    })?;
     let permission = match setting {
         NotificationSetting::Enabled => Permission::Authorized,
         NotificationSetting::DisabledForApplication
@@ -110,13 +119,13 @@ pub(super) async fn settings(_app: &AppHandle, _request: bool) -> Result<SystemS
         }),
     )
     .await
-    .map_err(|_| "系统通知许可尚未确认，请重新检查")?
-    .map_err(|_| UNAVAILABLE)?
+    .map_err(|_| WINDOWS_SETTINGS)?
+    .map_err(|_| WINDOWS_SETTINGS)?
 }
 
 pub(super) async fn submit(
     app: &AppHandle,
-    target: String,
+    target: super::NoticeTarget,
     kind: NoticeKind,
     sound: bool,
     revision: u64,
@@ -125,9 +134,13 @@ pub(super) async fn submit(
 ) -> Result<bool, String> {
     let owned = app.clone();
     let queued_attempt = attempt.clone();
+    let (target, on_failure) = target.into_parts();
+    let test = on_failure.map(|channel| Arc::new(WindowsTest::new(channel)));
+    let worker_test = test.clone();
     let result = tokio::time::timeout(
         Duration::from_secs(5),
         tauri::async_runtime::spawn_blocking(move || {
+            let test = worker_test;
             let app = owned;
             let attempt = queued_attempt;
             let _apartment = Apartment::enter().inspect_err(|_| {
@@ -144,16 +157,19 @@ pub(super) async fn submit(
                 .update(&attempt, |d| d.system(system));
             if !system.allowed() {
                 super::diagnostic_stop(&app, &attempt, Stage::Native, Reason::SystemNotAllowed);
+                if kind == NoticeKind::Test {
+                    return Err(permission_error(system.permission).into());
+                }
                 return Ok(false);
             }
-            let xml = XmlDocument::new().map_err(|_| "提醒未能提交")?;
+            let xml = XmlDocument::new().map_err(|_| WINDOWS_PREPARE)?;
             xml.LoadXml(&HSTRING::from(super::windows_payload::toast_xml(
                 kind.body(),
                 sound,
             )))
-            .map_err(|_| "提醒未能提交")?;
+            .map_err(|_| WINDOWS_PREPARE)?;
             let toast =
-                ToastNotification::CreateToastNotification(&xml).map_err(|_| "提醒未能提交")?;
+                ToastNotification::CreateToastNotification(&xml).map_err(|_| WINDOWS_PREPARE)?;
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let tag = super::target_digest(&format!(
                 "{}:{:?}:{id}",
@@ -163,14 +179,14 @@ pub(super) async fn submit(
                 .to_owned();
             toast
                 .SetTag(&HSTRING::from(&tag))
-                .map_err(|_| "提醒未能提交")?;
+                .map_err(|_| WINDOWS_PREPARE)?;
             toast
                 .SetGroup(&HSTRING::from(GROUP))
-                .map_err(|_| "提醒未能提交")?;
+                .map_err(|_| WINDOWS_PREPARE)?;
             // Keep the reminder on this computer; the target digest is only meaningful here.
             toast
                 .SetNotificationMirroring(NotificationMirroring::Disabled)
-                .map_err(|_| "提醒未能提交")?;
+                .map_err(|_| WINDOWS_PREPARE)?;
             let clicked_app = app.clone();
             let clicked_target = target.clone();
             let clicked_notice = tag.clone();
@@ -189,10 +205,11 @@ pub(super) async fn submit(
                         Ok(())
                     },
                 ))
-                .map_err(|_| "提醒未能提交")?;
+                .map_err(|_| WINDOWS_PREPARE)?;
             // Dismissed(TimedOut) only means the banner faded out. Retain the
             // activation callback while the toast may remain in the notification
             // center; ownership is bounded by eviction, activation/failure/exit.
+            let failed_test = test.clone();
             let failed_app = app.clone();
             let failed_notice = tag.clone();
             let failed = toast
@@ -203,12 +220,15 @@ pub(super) async fn submit(
                                 .state::<DesktopNotifications>()
                                 .diagnostic
                                 .notice_failed(&failed_notice);
+                            if let Some(test) = &failed_test {
+                                test.failed();
+                            }
                             forget(id);
                             Ok(())
                         },
                     ),
                 )
-                .map_err(|_| "提醒未能提交")?;
+                .map_err(|_| WINDOWS_PREPARE)?;
             let notice = Notice {
                 id,
                 tag: tag.clone(),
@@ -232,30 +252,42 @@ pub(super) async fn submit(
                 super::diagnostic_stop(&app, &attempt, Stage::Native, Reason::TargetUnconfirmed);
                 return Ok(false);
             }
-            // Complete fallible registration and old-notice cleanup before
-            // consuming this ticket. Do not hold the map during OS callbacks.
-            let evicted = {
-                let mut values = notices().lock().map_err(|_| "提醒未能提交")?;
-                values.push_back(notice);
-                if values.len() > 128 {
-                    values.pop_front()
-                } else {
-                    None
-                }
-            };
-            if let Some(old) = evicted {
-                remove(&notifier, &old);
-            }
+            // Register before Show in case it calls back synchronously. The
+            // change lock serializes submissions. Evict an older notice only
+            // after acceptance, never for a timeout, withdrawal or rejection.
+            notices()
+                .lock()
+                .map_err(|_| WINDOWS_PREPARE)?
+                .push_back(notice);
             let submitted = ticket.dispatch(|| {
+                if test.as_ref().is_some_and(|t| !t.claim()) {
+                    forget(id);
+                    return Ok(false);
+                }
                 state.diagnostic.show_notice(&attempt, &tag, || {
                     if notifier.Show(&toast).is_err() {
+                        if let Some(test) = &test {
+                            test.failed();
+                        }
                         forget(id);
-                        return Err("提醒未能提交".into());
+                        return Err(WINDOWS_REJECTED.into());
                     }
                     // Accepted by the system API, never described as visible or delivered.
                     Ok(true)
                 })
             });
+            if matches!(submitted, Some(Ok(true))) {
+                let evicted = notices().lock().ok().and_then(|mut values| {
+                    if values.len() > 128 {
+                        values.pop_front()
+                    } else {
+                        None
+                    }
+                });
+                if let Some(old) = evicted {
+                    remove(&notifier, &old);
+                }
+            }
             submitted.unwrap_or_else(|| {
                 // Withdrawal won after registration but before Show. Remove
                 // only this new notice and release its subscribed callbacks.
@@ -268,6 +300,10 @@ pub(super) async fn submit(
     .await;
     match result {
         Err(_) | Ok(Err(_)) => {
+            if test.as_ref().is_some_and(|t| t.claim()) {
+                super::diagnostic_stop(app, &attempt, Stage::Native, Reason::AttemptRetired);
+                return Err(NOT_SUBMITTED.into());
+            }
             app.state::<DesktopNotifications>()
                 .diagnostic
                 .update(&attempt, |d| d.unconfirmed());

@@ -39,11 +39,15 @@ vi.mock("react", async (original) => ({
     }
   },
 }));
-vi.mock("../runtime/worktrees", () => ({
+vi.mock("../runtime/worktrees", async (original) => ({
+  InvalidWorktreeDestination: (
+    await original<typeof import("../runtime/worktrees")>()
+  ).InvalidWorktreeDestination,
   worktrees: { recover: h.recover },
 }));
 vi.mock("../runtime/dialogs", () => ({ chooseDirectory: h.choose }));
 import { WorktreeRecoveryForm } from "./WorktreeRecoveryForm";
+import { InvalidWorktreeDestination } from "../runtime/worktrees";
 import { WORKTREE_STRINGS as S } from "../runtime/worktree_strings";
 import { removalRecovery as recovery } from "../runtime/worktree_remove.test-fixtures";
 let props: ComponentProps<typeof WorktreeRecoveryForm>;
@@ -106,6 +110,53 @@ it("only the separate explicit restore button submits the chosen new parent and 
   await settle();
   expect(h.recover).toHaveBeenCalledTimes(1);
 });
+it("lets a locally rejected recovery destination be corrected before the first submission", async () => {
+  h.choose.mockResolvedValue("C:\\工作");
+  h.recover.mockImplementationOnce(() => {
+    throw new InvalidWorktreeDestination();
+  });
+  render();
+  click(S.selectParent);
+  await settle();
+  name("NUL.txt");
+  click(S.recovery.confirm);
+  await settle();
+  const rejected = renderToStaticMarkup(render());
+  expect(rejected).toContain(S.blockers.unsafePath);
+  expect(rejected).not.toContain(S.recovery.requested);
+  expect(button("C:\\工作").props.disabled).toBe(false);
+  name("工作 副本");
+  expect(button(S.recovery.confirm).props.disabled).toBe(false);
+  click(S.recovery.confirm);
+  await settle();
+  expect(h.recover.mock.calls[1].slice(0, 3)).toEqual([
+    recovery,
+    "C:\\工作",
+    "工作 副本",
+  ]);
+  expect(renderToStaticMarkup(render())).toContain(S.recovery.requested);
+  expect(button(S.recovery.confirm).props.disabled).toBe(true);
+});
+it.each(["same message", "late rejection"])(
+  "keeps the recovery locked on %s",
+  async (kind) => {
+    if (kind === "same message")
+      h.recover.mockImplementationOnce(() => {
+        throw new Error(S.blockers.unsafePath);
+      });
+    else h.recover.mockRejectedValueOnce(new InvalidWorktreeDestination());
+    render();
+    click(S.selectParent);
+    await settle();
+    name("restored");
+    click(S.recovery.confirm);
+    await settle();
+    expect(button(S.recovery.confirm).props.disabled).toBe(true);
+    click(S.recovery.confirm);
+    await settle();
+    expect(h.recover).toHaveBeenCalledOnce();
+  },
+);
 it("a late directory chooser after owner replacement does not populate a new owner form", async () => {
   let resolve!: (p: string) => void;
   h.choose.mockImplementation(

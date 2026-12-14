@@ -2,6 +2,8 @@
 
 ## 当前结论
 
+2026-12-14 按用户要求优先恢复 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。本轮从 `de66f88ee` 核对[归档工作位置](#h18)和[通知设置与测试提醒](#p47)。旧版现场通知失败原因待核，本轮尚无 Windows 安装版操作结论。
+
 2026-12-13（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
 
 2026-12-14 复核 #197 已合入 `8351cc0ba`，[主线工程检查通过](https://github.com/KPGH-FJ/farfold/actions/runs/49113451682)。独立复核后已补[隐藏与重显编辑框和提问校验](evidence/2026-12-12-draft-recovery/README.md#qd-44-隐藏与重显编辑框和提问校验)，仅受控回归。安装版后续结果见 [正式长稿切回与键盘重新聚焦](evidence/2026-12-12-draft-recovery/README.md#qd-45-正式长稿切回与键盘重新聚焦)。
@@ -47,8 +49,8 @@
 
 - [首发 21 家](agent-first-release.md#当前保留的-21-项)均已从正式应用正常入口完成 S1–S2 [首轮停点扫查](evidence/2026-11-20-cycle12-s1-s2-sweep/README.md#首轮逐家停点)，从各家实际停点[续验](evidence/2026-11-21-cycle12-s1-s2-restore/README.md)。[逐家台账](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)的 168 格均有状态，包含部分通过、失败、受阻和未测。19 家各有实际首答记录，适用版本与服务见各自原件。该历史口径下完成整家八项为 0/21。
 - [P01 草稿与附件](#p01)、[ARCH-08 权限](#arch-08)和[逐家待配合](#第-12-周期待配合)是接手入口。Gemini CLI、Antigravity 实际登录和旁白实听暂缓。Claude 的部分登录及服务交接、Codex NEW-24 的受影响真实发送按各自条件处理。
-- Windows x64 [#179](https://github.com/KPGH-FJ/farfold/pull/179) 已合入 `ea6ac7df1`，即 #184 最终基线。Windows 实机仍后置。
-- 早于当前候选的 `5db9977b` 在 [Windows 专项作业](https://github.com/KPGH-FJ/farfold/actions/runs/48742303791)通过前端、Rust、安装包及聚合；`9cf91d702` 的[未签名包构建、受控安装卸载与合成数据](https://github.com/KPGH-FJ/farfold/actions/runs/48733165767)通过、未启动 Farfold 或 Agent。早期 `51dafc0de` [工程前端及 Rust 失败](https://github.com/KPGH-FJ/farfold/actions/runs/48723521693)、[打包输入摘要不符](https://github.com/KPGH-FJ/farfold/actions/runs/48724421144)和 `000eb3fab` [15 个 Rust 失败](https://github.com/KPGH-FJ/farfold/actions/runs/48729303091)仍属各自候选。实际 x64 启停有旧版现场记录，通知失败，真实使用、迁移和正式桌面链仍有缺口，见 [H18](#h18)。先达现行 macOS 适用出口，再续 Windows 第 9 周期实机。公开交付待用户认可能力。
+- Windows x64 [#179](https://github.com/KPGH-FJ/farfold/pull/179) 已合入 `ea6ac7df1`，即 #184 最终基线。
+- 早于当前候选的 `5db9977b` 在 [Windows 专项作业](https://github.com/KPGH-FJ/farfold/actions/runs/48742303791)通过前端、Rust、安装包及聚合；`9cf91d702` 的[未签名包构建、受控安装卸载与合成数据](https://github.com/KPGH-FJ/farfold/actions/runs/48733165767)通过、未启动 Farfold 或 Agent。早期 `51dafc0de` [工程前端及 Rust 失败](https://github.com/KPGH-FJ/farfold/actions/runs/48723521693)、[打包输入摘要不符](https://github.com/KPGH-FJ/farfold/actions/runs/48724421144)和 `000eb3fab` [15 个 Rust 失败](https://github.com/KPGH-FJ/farfold/actions/runs/48729303091)仍属各自候选。实际 x64 启停有旧版现场记录，通知失败，真实使用、迁移和正式桌面链仍有缺口，见 [H18](#h18)。按[当前计划](../plans/agent-access.md)续验，公开交付待用户认可能力。
 
 ### 目录改名、重连与待发保护
 
@@ -987,6 +989,8 @@ e32正式零发送读取同一Mistral自有历史：2段文字、1段命中、0�
 
 ### P47
 
+2026-12-14 基线 `de66f88ee` 的 Windows [测试提醒](../src-tauri/src/desktop_notifications/test_notification.rs)将系统读取错误合并提示，提交后的失败回调只记入诊断。共用[提醒设置](../src/runtime/desktop_notifications.ts)读成功后再刷新失败，受控用例中仍可调用保存。本批已区分启动、读取、准备、明确失败和结果未知，刷新失败后需重读成功才可写入。测试提醒只接收该次失败，未进入系统提交的超时测试不能迟发。Mac 上[前端测试](../src/runtime/notification_test.test.ts)、[偏好回归](../src/runtime/desktop_notifications.test.ts)与 51 项通知后端测试通过，含受控回调。Windows 实际送达、声音和点击定位仍待验。
+
 2026-11-15 新正式 0.1.7 / OpenCode MiMo v2.6 Flash。网页审批、颜色提问、在途骤断三类各实际显示一次并播放声音，用户逐项确认听到了，点开均回对应位置。提问和中断有本次同 ID 系统点击回执；审批用本次用户定位及此前对应正式回执。中断新自建对话显示「连接中断，结果未知」。临时开启的提醒和声音已复原，独立持久化核三项全关。[本次正式实听原件](evidence/2026-11-15-cycle7-p47-hearing/README.md)
 
 2026-11-15 同日上一正式版，选定的自建 OpenCode MiMo v2.6 Flash 请求在运行中骤断，连接未返回结束结果，横幅只显示一次且正确点击定位，声音关闭。较早的正常结束试验在断开前已收到「已停止」回执，用户未看到横幅。先前的无模型测试提醒另有实听正例。[两种结束结果](evidence/2026-11-15-cycle7-p47-p46/README.md) · [测试提醒实听](evidence/2026-11-15-cycle7-acceptance/README.md#提醒显示与余项)
@@ -1223,6 +1227,8 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 <!-- task-current: H18 -->
 
 ### H18
+
+2026-12-14 基线 `de66f88ee` 的[归档位置匹配](../src/runtime/archived_work_location.ts)只识别以斜杠开头的路径。用 Windows 盘符路径及子目录复现未识别归档或恢复副本的情况，影响草稿准备与原对话重连提示。本批支持普通和扩展盘符，保留路径分段和目录大小写。归档冲突时阻止草稿准备和发送。文件夹选择器可能去掉扩展前缀，新建和恢复已按系统预期传入所选父目录，恢复目标按原回执严格核对。Mac 上[草稿](../src/components/EmptyState.archived-draft.test.tsx)、[新建](../src/runtime/worktrees.test.ts)和[恢复](../src/runtime/worktree_recover.test.ts)受控前端分项通过，未实测 Windows 安装版或 NTFS 操作。P49、H13、H14、H15 同批核对，系统通知见 [P47](#p47)。[本批验证与实机条件](../plans/active/windows-desktop.md#步骤与依赖)
 
 2026-12-11 读回固定源码的 Windows x64 作业，各次结果适用当次提交。
 

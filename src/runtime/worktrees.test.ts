@@ -85,6 +85,47 @@ it("knows one ID before prepare, starts it once, and reaches a rechecked result"
   await s.status();
   expect(s.snapshot().operation).toEqual(reply("ready"));
 });
+it.each([
+  ["C:\\工作 目录", "\\\\?\\C:\\工作 目录"],
+  ["\\\\?\\D:\\工作 目录", "\\\\?\\D:\\工作 目录"],
+  ["C:\\", "\\\\?\\C:\\"],
+  ["\\\\?\\D:\\", "\\\\?\\D:\\"],
+])(
+  "prepares a new tree with the native spelling of %s",
+  async (selected, parentPath) => {
+    const s = await store();
+    const selection = { ...input, parentPath: selected };
+    await s.create(selection, () => true);
+    expect(selection.parentPath).toBe(selected);
+    expect(h.invoke).toHaveBeenCalledWith("worktree_prepare_create", {
+      ...input,
+      operationId: h.id,
+      parentPath,
+    });
+    expect(h.invoke.mock.calls.filter(([c]) => c === "worktree_start")).toEqual(
+      [["worktree_start", { operationId: h.id }]],
+    );
+  },
+);
+it.each([
+  ["C:relative", "new"],
+  ["C:\\dir.\\other", "new"],
+  ["\\\\host\\share", "new"],
+  ["C:\\dir", "\\redirected"],
+  ["C:\\dir", "nested/name"],
+  ["C:\\dir", "new. "],
+])(
+  "never dispatches an unsupported Windows creation at %s / %s",
+  async (parentPath, directoryName) => {
+    const s = await store();
+    await expect(
+      s.create({ ...input, parentPath, directoryName }, () => true),
+    ).rejects.toThrow();
+    expect(
+      h.invoke.mock.calls.some(([c]) => c === "worktree_prepare_create"),
+    ).toBe(false);
+  },
+);
 it("lost prepare receipt preserves the exact ID and only rechecks", async () => {
   const s = await store();
   h.invoke.mockImplementation(async (command, args) => {

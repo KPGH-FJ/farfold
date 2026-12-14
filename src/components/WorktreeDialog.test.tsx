@@ -544,6 +544,42 @@ it("lets an unknown target be inspected through its canonical repository, withou
   expect(props.target!.apply).not.toHaveBeenCalled();
 });
 
+it("shows a rejected destination instead of claiming another creation is pending", async () => {
+  h.state.materials = [
+    { operationId: "earlier", path: location.path, repositoryRoot: "/repo" },
+  ];
+  h.inspect.mockResolvedValue({
+    inspectionId: "repo",
+    root: location.path,
+    repositoryRoot: "/repo",
+    kind: "main",
+    head: { oid: location.headOid, branch: "refs/heads/main" },
+    trees: [{ path: location.path, branch: location.branch, locked: false }],
+    blockers: [],
+  });
+  click(S.check);
+  await settle();
+  const form = () => nodes(render()).find((n) => n.props.inspection);
+  const input = {
+    inspectionId: "repo",
+    parentPath: "C:\\工作",
+    directoryName: "NUL.txt",
+    branch: { kind: "new", name: "feature", startOid: location.headOid },
+  } as const;
+  h.create.mockRejectedValueOnce(new Error(S.blockers.unsafePath));
+  (form()!.props.onCreate as (input: WorktreeCreate) => void)(input);
+  await settle();
+  const alert = () => nodes(render()).find((n) => n.props.role === "alert");
+  expect(alert()?.props.children).toBe(S.blockers.unsafePath);
+  expect(form()?.props.disabled).toBe(false);
+  h.create.mockResolvedValueOnce(undefined);
+  (form()!.props.onCreate as (input: WorktreeCreate) => void)({
+    ...input,
+    directoryName: "新 位置",
+  });
+  await settle();
+  expect(alert()).toBeUndefined();
+});
 it("dispatches a prepared form once and retires it after the exact success", async () => {
   h.state.materials = [
     { operationId: "earlier", path: location.path, repositoryRoot: "/repo" },

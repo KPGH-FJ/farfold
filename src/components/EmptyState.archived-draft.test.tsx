@@ -345,11 +345,15 @@ async function send() {
     view.props.onSend as (blocks: unknown[], draft: unknown) => Promise<unknown>
   )([{ type: "text", text: "keep" }], composerDrafts.read("new"));
 }
-it.each(["/project", "/project/subdirectory"])(
+it.each([
+  ["/project", archived.originalPath],
+  ["/project/subdirectory", archived.originalPath],
+  ["C:\\中文 目录\\project\\subdirectory", "\\\\?\\C:\\中文 目录\\project"],
+])(
   "blocks explicitly requested preparation and a stale direct send for an archived draft at %s without changing draft or permission",
-  async (cwd) => {
+  async (cwd, originalPath) => {
     newConversationChoice.cwd = cwd;
-    h.catalogue.archives = [archived];
+    h.catalogue.archives = [{ ...archived, originalPath }];
     const before = JSON.stringify(composerDrafts.read("new"));
     requestPreparation();
     await vi.advanceTimersByTimeAsync(300);
@@ -757,3 +761,27 @@ it.each(["loading", "error"])(
     ).toBe(true);
   },
 );
+
+it("keeps a Windows draft blocked on the first conflicting catalogue without choosing an archive", async () => {
+  const cwd = "D:\\项目\\draft";
+  newConversationChoice.cwd = cwd;
+  h.catalogue.archives = [
+    { ...archived, originalPath: "\\\\?\\D:\\项目" },
+    { ...archived, id: "other", originalPath: cwd },
+  ];
+  requestPreparation();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(composer().props.disabled).toBe(true);
+  await expect(send()).rejects.toThrow();
+  expect(h.send).not.toHaveBeenCalled();
+  expect(render().some((n) => n.type === ArchivedWorkLocationNotice)).toBe(
+    false,
+  );
+  h.catalogue.archives = [];
+  composer();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(composerDrafts.read("new").text).toBe("Keep this draft");
+  expect(h.send).not.toHaveBeenCalled();
+});

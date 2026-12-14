@@ -1,7 +1,7 @@
 import { useWorktreeReviewFocus } from "./useWorktreeReviewFocus";
 import { useEffect, useRef, useState } from "react";
 import { chooseDirectory } from "../runtime/dialogs";
-import { worktrees } from "../runtime/worktrees";
+import { InvalidWorktreeDestination, worktrees } from "../runtime/worktrees";
 import type { WorktreeRecovery } from "../runtime/worktree_types";
 import {
   WORKTREE_STRINGS as S,
@@ -76,10 +76,20 @@ export function WorktreeRecoveryForm({
     setSubmitted(true);
     setBusy(true);
     setError(null);
+    let requestReturned = false;
     try {
-      await worktrees.recover(recovery, parent, directory, owns);
+      const request = worktrees.recover(recovery, parent, directory, owns);
+      requestReturned = true;
+      await request;
     } catch (e) {
-      if (owns()) setError(worktreeFailureMessage(e));
+      if (owns()) {
+        // Only the synchronous destination check precedes operation admission.
+        if (!requestReturned && e instanceof InvalidWorktreeDestination) {
+          state.current.submitted = false;
+          setSubmitted(false);
+        }
+        setError(worktreeFailureMessage(e));
+      }
     } finally {
       working.current = false;
       if (live.current) setBusy(false);

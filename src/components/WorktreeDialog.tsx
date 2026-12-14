@@ -276,6 +276,7 @@ export function WorktreeDialog({
       previous.operation !== state.operation
     )
       return;
+    setError(null);
     const pending = action();
     const operationId = worktrees.snapshot().operationId;
     if (operationId && operationId !== previous.operationId)
@@ -283,8 +284,8 @@ export function WorktreeDialog({
         operationId,
         inspectionId: inspection.inspectionId,
       };
-    void pending.catch(() => {
-      if (mounted.current) setError(S.pending);
+    void pending.catch((reason) => {
+      if (mounted.current) setError(worktreeFailureMessage(reason));
     });
   };
   const locations = state.locations;

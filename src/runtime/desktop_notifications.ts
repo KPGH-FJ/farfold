@@ -13,6 +13,11 @@ export const NOTIFICATION_STRINGS = {
   permissionUnknown: "系统通知许可尚未确认，请重新检查。",
   permissionUnavailable:
     "系统通知暂不可用。请稍后重新检查；提醒仍使用之前的选择。",
+  windowsStart:
+    "无法启动 Windows 桌面提醒。请从开始菜单重新打开 Farfold 后再检查。",
+  windowsSettings: "无法读取 Windows 通知设置。请在系统设置中检查通知后重试。",
+  windowsNotFound:
+    "读取通知设置时，Windows 提示找不到所需项目。请从开始菜单打开已安装的 Farfold，再检查系统通知。",
   permissionPending: "开启提醒时，系统会询问是否允许 Farfold 通知。",
   permissionDenied:
     "系统未允许通知。请在系统设置中允许 Farfold 通知，再重新检查。",
@@ -38,21 +43,38 @@ export const NOTIFICATION_STRINGS = {
   retry: "重新检查系统通知",
 } as const;
 
-function preferenceSaveError(error: unknown): string {
+export const WINDOWS_NOTIFICATION_ERRORS = {
+  WINDOWS_NOTIFICATION_START: NOTIFICATION_STRINGS.windowsStart,
+  WINDOWS_NOTIFICATION_SETTINGS: NOTIFICATION_STRINGS.windowsSettings,
+  WINDOWS_NOTIFICATION_NOT_FOUND: NOTIFICATION_STRINGS.windowsNotFound,
+} as const;
+
+function preferenceSaveError(error: unknown): Partial<PreferenceState> {
   const message =
     typeof error === "string"
       ? error
       : error instanceof Error
         ? error.message
         : null;
+  if (message && Object.hasOwn(WINDOWS_NOTIFICATION_ERRORS, message)) {
+    return {
+      error:
+        WINDOWS_NOTIFICATION_ERRORS[
+          message as keyof typeof WINDOWS_NOTIFICATION_ERRORS
+        ],
+      permission: "unknown",
+      systemAlert: null,
+      systemSound: null,
+    };
+  }
   switch (message) {
     case "系统通知许可尚未确认，请重新检查":
     case "系统通知许可尚未确认，原设置保持不变":
-      return NOTIFICATION_STRINGS.permissionUnknown;
+      return { error: NOTIFICATION_STRINGS.permissionUnknown };
     case "系统通知暂不可用":
-      return NOTIFICATION_STRINGS.permissionUnavailable;
+      return { error: NOTIFICATION_STRINGS.permissionUnavailable };
     default:
-      return NOTIFICATION_STRINGS.saveError;
+      return { error: NOTIFICATION_STRINGS.saveError };
   }
 }
 
@@ -329,14 +351,18 @@ export class DesktopNotifications {
         // A malformed or unreadable record stays untouched, never default-written.
         if (revision === this.revision)
           this.publish({
+            ready: false,
             enabled: false,
             successEnabled: false,
+            permission: "unknown",
+            systemAlert: null,
+            systemSound: null,
             error: NOTIFICATION_STRINGS.loadError,
           });
-      } finally {
-        this.loading = null;
       }
-    })());
+    })().finally(() => {
+      if (revision === this.revision) this.loading = null;
+    }));
   };
   setEnabled = (enabled: boolean): Promise<void> =>
     this.change(enabled, this.state.sound, this.state.successEnabled);
@@ -358,6 +384,8 @@ export class DesktopNotifications {
     )
       return;
     this.revision++;
+    // A recheck after saving must not join an obsolete preference read.
+    this.loading = null;
     this.publish({ saving: true, error: null });
     try {
       const saved = preference(
@@ -379,7 +407,7 @@ export class DesktopNotifications {
             : null,
       });
     } catch (error) {
-      this.publish({ error: preferenceSaveError(error) });
+      this.publish(preferenceSaveError(error));
     } finally {
       this.publish({ saving: false });
     }

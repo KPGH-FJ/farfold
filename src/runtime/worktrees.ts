@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useSyncExternalStore } from "react";
 import { draftPersistence } from "./draft_storage";
+import { localDrivePathComponents } from "./file_paths";
 import { setupStorage } from "./setup_storage";
 import { threads } from "./sessions";
 import {
@@ -107,6 +108,39 @@ const recoveryProofKeys = [
 ] as const;
 function sameRecoveryProof(a: WorktreeRecovery, b: WorktreeRecovery) {
   return recoveryProofKeys.every((key) => a[key] === b[key]);
+}
+/** This failure is raised only before the native operation is prepared. */
+export class InvalidWorktreeDestination extends Error {
+  constructor() {
+    super(S.blockers.unsafePath);
+  }
+}
+// The chooser can omit the extended drive prefix. Native create and recovery
+// compare the selected parent exactly against a pinned directory, then join
+// one new name. Never normalize a returned receipt to make it match.
+function worktreeDestination(parentPath: string, directoryName: string) {
+  if (parentPath.startsWith("/") && !parentPath.startsWith("//"))
+    return {
+      parentPath,
+      targetPath:
+        parentPath + (parentPath.endsWith("/") ? "" : "/") + directoryName,
+    };
+  if (!/^(?:[a-z]:[\\/]|\\\\\?\\[a-z]:\\)/i.test(parentPath))
+    throw new InvalidWorktreeDestination();
+  // Validate the complete path so a drive root is a valid parent but a
+  // drive-relative selection is never promoted to an absolute one.
+  const separator = /[\\/]$/.test(parentPath) ? "" : "\\";
+  const parts = localDrivePathComponents(
+    parentPath + separator + directoryName,
+  );
+  if (!parts || parts.pop() !== directoryName || directoryName.startsWith("."))
+    throw new InvalidWorktreeDestination();
+  const [drive, ...folders] = parts;
+  const parent = "\\\\?\\" + drive + folders.join("\\");
+  return {
+    parentPath: parent,
+    targetPath: parent + (folders.length ? "\\" : "") + directoryName,
+  };
 }
 let observation = 0;
 let maintenance: { id: string; release: () => void } | null = null;
@@ -750,8 +784,14 @@ export const worktrees = {
       throw new Error(worktreeFailureMessage(reason));
     }
   },
-  create: (input: WorktreeCreate, current: () => boolean) =>
-    begin("worktree_prepare_create", structuredClone(input), current),
+  async create(input: WorktreeCreate, current: () => boolean) {
+    const copy = structuredClone(input);
+    const { parentPath } = worktreeDestination(
+      copy.parentPath,
+      copy.directoryName,
+    );
+    return begin("worktree_prepare_create", { ...copy, parentPath }, current);
+  },
   adopt: (inspectionId: string, treePath: string, current: () => boolean) =>
     begin("worktree_adopt", { inspectionId, treePath }, current),
   async inspectRecycle(
@@ -904,20 +944,18 @@ export const worktrees = {
       [".", ".."].includes(directoryName)
     )
       throw new Error(S.changed);
-    const targetPath = parentPath.endsWith("/")
-      ? parentPath + directoryName
-      : parentPath + "/" + directoryName;
+    const destination = worktreeDestination(parentPath, directoryName);
     return begin(
       "worktree_recover_prepare",
       {
         recoveryId: recovery.id,
         expectedRevision: recovery.revision,
-        parentPath,
+        parentPath: destination.parentPath,
         directoryName,
       },
       current,
       undefined,
-      { receipt: recovery, targetPath },
+      { receipt: recovery, targetPath: destination.targetPath },
     );
   },
   async checkRecovery(recovery: WorktreeRecovery) {

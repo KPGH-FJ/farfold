@@ -247,6 +247,21 @@ pub enum Submission {
     Submitted,
 }
 
+// Only the explicit settings action has a failure callback. No window-wide
+// event, conversation identifier or system error crosses that channel.
+enum NoticeTarget {
+    Conversation(String),
+    Test(tauri::ipc::Channel<()>),
+}
+impl NoticeTarget {
+    fn into_parts(self) -> (String, Option<tauri::ipc::Channel<()>>) {
+        match self {
+            Self::Conversation(digest) => (digest, None),
+            Self::Test(channel) => (test_notification::target(), Some(channel)),
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn desktop_notifications_get(app: AppHandle) -> Result<NotificationState, String> {
     let preference = read_preference(app.state::<MetaStore>().inner())?;
@@ -486,7 +501,7 @@ pub async fn desktop_notification_submit(
         .update(&attempt, |d| d.sound_requested = Some(sound));
     let submitted = native::submit(
         &app,
-        target_digest(&target_key),
+        NoticeTarget::Conversation(target_digest(&target_key)),
         kind,
         sound,
         revision,

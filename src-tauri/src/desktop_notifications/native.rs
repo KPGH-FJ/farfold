@@ -176,7 +176,7 @@ unsafe extern "C" fn submit_reply(context: *mut c_void, success: bool) {
 
 pub(super) async fn submit(
     app: &AppHandle,
-    target: String,
+    target: super::NoticeTarget,
     kind: NoticeKind,
     sound: bool,
     revision: u64,
@@ -192,6 +192,7 @@ pub(super) async fn submit(
             });
         return Err("系统通知暂不可用".into());
     }
+    let (target, _) = target.into_parts();
     let id = format!(
         "farfold-{}",
         super::target_digest(&format!(
