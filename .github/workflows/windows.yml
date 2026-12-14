@@ -232,14 +232,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 20
-          ref: a8e2ef9dd470fda9488f53ca8819e05045cb46ca
+          ref: 37e40e08207784581160b7b7e928facee123da5c
       - name: Verify the tools-only range before running the checks
         run: |
           $ErrorActionPreference = 'Stop'
           $base = 'de66f88eec743dee5f7f99d7c86ae8e714d9e282'
           $app = 'b0dc3d23ccca9c21f24246e1471fc079bbdc2d3c'
           $tooling = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $tooling -cne 'a8e2ef9dd470fda9488f53ca8819e05045cb46ca') { exit 1 }
+          if ($LASTEXITCODE -ne 0 -or $tooling -cne '37e40e08207784581160b7b7e928facee123da5c') { exit 1 }
           git merge-base --is-ancestor $base $tooling
           if ($LASTEXITCODE -ne 0) { exit 1 }
           git diff --quiet $base $tooling -- . ':(exclude)scripts/' ':(exclude)vitest.config.ts'
@@ -257,7 +257,7 @@ jobs:
             git diff --quiet $tooling -- scripts vitest.config.ts
             if ($LASTEXITCODE -ne 0) { exit 1 }
             $candidate = git write-tree
-            if ($LASTEXITCODE -ne 0 -or $candidate -cne 'e50a8e86d6db350e02911013ac738446f747aaee') { exit 1 }
+            if ($LASTEXITCODE -ne 0 -or $candidate -cne 'a8d44dcb0a4ed451a1697c0d874f4dde8cc85676') { exit 1 }
             Write-Output "Combined tree $candidate"
             Write-Output "Application commit $app"
           }
