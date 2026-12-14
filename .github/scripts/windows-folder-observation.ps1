@@ -44,38 +44,65 @@ function Select-OwnedFolder([string]$buttonName, [string]$directory) {
     $closed = $false
     try {
         $edit = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Edit)
-        $select = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty,'1')
+        $select = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Button)
         $wait.Restart()
         do {
-            Start-Sleep -Milliseconds 350
+            Start-Sleep -Milliseconds 400
             $fields = @($picker.FindAll([TreeScope]::Descendants,$edit) | Where-Object { $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
-            $buttons = @($picker.FindAll([TreeScope]::Descendants,$select) | Where-Object { $_.Current.ControlType -eq [ControlType]::Button -and $_.Current.ProcessId -eq $app.Id })
-            $targets = @($fields | Where-Object {
-                $_.Current.AutomationId -in @('1152','1001','1148','FileNameControlHost') -or
-                $_.Current.Name -match '^(?:File name|Folder name|Folder)\s*:?\s*$'
+            $allButtons = @($picker.FindAll([TreeScope]::Descendants,$select))
+            $buttons = @($allButtons | Where-Object {
+                $_.Current.ProcessId -eq $app.Id -and ($_.Current.Name -replace '&','') -in @('Select Folder','Choose Folder','Select','Open','OK','Pick Folder')
             })
-            if ($targets.Count -ne 1 -and $buttons.Count -eq 1) {
-                # Native common dialog has search and address fields above the file list.
-                # Identify the single editable field immediately above the confirmation row.
-                $bounds = $picker.Current.BoundingRectangle
-                $confirm = $buttons[0].Current.BoundingRectangle
-                $targets = @($fields | Where-Object {
-                    $r = $_.Current.BoundingRectangle
-                    $_.Current.ProcessId -eq $app.Id -and $r.Top -gt ($bounds.Top + $bounds.Height * 0.64) -and
-                    $r.Bottom -le ($confirm.Bottom + 4) -and $r.Width -gt 110
-                })
-            }
-        } until (($buttons.Count -eq 1 -and $targets.Count -eq 1) -or $wait.Elapsed.TotalSeconds -gt 8)
+            $bounds = $picker.Current.BoundingRectangle
+            $targets = @($fields | Where-Object {
+                $r = $_.Current.BoundingRectangle
+                $_.Current.ProcessId -eq $app.Id -and $r.Top -gt ($bounds.Top + $bounds.Height * 0.64) -and
+                $r.Width -gt 110 -and $_.Current.ClassName -eq 'Edit'
+            })
+        } until (($buttons.Count -eq 1 -and $targets.Count -eq 1) -or $wait.Elapsed.TotalSeconds -gt 5)
         $report.pickerEdits = $fields.Count
         $report.pickerTargets = $targets.Count
         $report.pickerButtons = $buttons.Count
-        $report.editIds = @($fields | ForEach-Object {
-            if ($_.Current.AutomationId -match '^\d{1,6}$') { $_.Current.AutomationId } else { 'other' }
+        $report.allButtons = $allButtons.Count
+        $report.fieldLayout = @($fields | ForEach-Object {
+            $r = $_.Current.BoundingRectangle
+            $tag = if ($_.Current.ClassName -in @('Edit','UIItem','DirectUIHWND','RichEdit20W','TextBox','ComboBox')) { $_.Current.ClassName } else { 'other' }
+            [ordered]@{ type=$tag; own=$_.Current.ProcessId -eq $app.Id; focus=$_.Current.HasKeyboardFocus; y=[int]($r.Top-$bounds.Top); width=[int]$r.Width }
         })
-        Assert-Owned ($targets.Count -eq 1 -and $buttons.Count -eq 1)
-        Assert-Owned ($buttons[0].Current.Name -in @('Select Folder','Choose Folder','Select','Open','OK'))
-        Set-OwnedText $targets[0] $directory
-        Invoke-OwnedButton $buttons[0]
+        Add-Type -AssemblyName System.Windows.Forms
+        if ($targets.Count -eq 1 -and $buttons.Count -eq 1) {
+            $report.method = 'folder-edit'
+            Set-OwnedText $targets[0] $directory
+            Invoke-OwnedButton $buttons[0]
+        } else {
+            # Navigate the owned shell dialog using its address bar. Never type into
+            # an unverified field. Require the requested absolute folder on readback.
+            $report.method = 'address'
+            $picker.SetFocus()
+            Start-Sleep -Milliseconds 350
+            Assert-Owned ([AutomationElement]::FocusedElement.Current.ProcessId -eq $app.Id)
+            [System.Windows.Forms.SendKeys]::SendWait('%d')
+            Start-Sleep -Milliseconds 600
+            $address = [AutomationElement]::FocusedElement
+            $report.focusIsEdit = $address.Current.ControlType -eq [ControlType]::Edit
+            Assert-Owned ($address.Current.ProcessId -eq $app.Id -and $report.focusIsEdit)
+            $editable = @($picker.FindAll([TreeScope]::Descendants,$edit) | Where-Object { [Automation]::Compare($_,$address) })
+            Assert-Owned ($editable.Count -eq 1)
+            Set-OwnedText $address $directory
+            Assert-Owned ([Automation]::Compare($address,[AutomationElement]::FocusedElement))
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            Start-Sleep -Milliseconds 1000
+            if ($null -ne $root.FindFirst([TreeScope]::Children,$both) -or $null -ne $window.FindFirst([TreeScope]::Descendants,$both)) {
+                $named = @($picker.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition) | Where-Object { $_.Current.Name -like "*$directory*" })
+                $report.addressReadback = $named.Count -gt 0
+                Assert-Owned $report.addressReadback
+                if ($buttons.Count -eq 1) { Invoke-OwnedButton $buttons[0] }
+                else {
+                    Assert-Owned ([AutomationElement]::FocusedElement.Current.ProcessId -eq $app.Id)
+                    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+                }
+            }
+        }
         $wait.Restart()
         do {
             Start-Sleep -Milliseconds 350
