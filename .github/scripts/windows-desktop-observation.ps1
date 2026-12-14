@@ -34,7 +34,11 @@ $report = [ordered]@{
     failed = $false
 }
 function Assert-Owned([bool]$condition) {
-    if (!$condition) { throw 'Desktop precondition or observation failed' }
+    if (!$condition) {
+        $report.callerLine = $MyInvocation.ScriptLineNumber
+        $report.caller = [IO.Path]::GetFileName($MyInvocation.ScriptName)
+        throw 'Desktop precondition or observation failed'
+    }
 }
 function Get-Digest([string]$file) {
     $item = Get-Item -LiteralPath $file
@@ -171,6 +175,7 @@ try {
     Assert-Owned ($window.Current.ProcessId -eq $app.Id -and $app.MainWindowTitle -ceq 'Farfold')
     $report.windowVerified = $true
     if ($Folders) {
+        $report.gitOverride = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' -and $_.Name -notin @('GIT_EDITOR','GIT_PAGER','GIT_SEQUENCE_EDITOR','GIT_TERMINAL_PROMPT') }).Count -gt 0
         . "$PSScriptRoot/windows-folder-observation.ps1"
         Invoke-WorktreeObservation
     } else {
@@ -240,7 +245,11 @@ try {
     if (!$report.failed) { $report.stage = 'observed' }
     Write-Output ('DESKTOP_OBSERVATION ' + ($report | ConvertTo-Json -Compress))
 }
-if ($report.shortcutVerified -and !$Folders) {
+if ($report.shortcutVerified) {
+    try {
+        $listed = @(Get-StartApps | Where-Object AppID -ceq $id).Count -eq 1
+        Write-Output ('START_LISTED_AFTER ' + $listed)
+    } catch { Write-Output 'START_LISTED_AFTER unobserved' }
     Write-Output ('INDEPENDENT_QUERY ' + (Read-Setting))
 }
 if ($report.failed) { exit 1 }

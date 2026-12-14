@@ -56,6 +56,12 @@ function Select-OwnedFolder([string]$buttonName, [string]$directory) {
     $buttons = @($picker.FindAll([TreeScope]::Descendants,$select) | Where-Object { $_.Current.ControlType -eq [ControlType]::Button -and $_.Current.Name -eq 'Select Folder' })
     Assert-Owned ($buttons.Count -eq 1 -and $buttons[0].Current.ProcessId -eq $app.Id)
     Invoke-OwnedButton $buttons[0]
+    $wait.Restart()
+    do {
+        Start-Sleep -Milliseconds 350
+        $closed = $null -eq $root.FindFirst([TreeScope]::Children,$both) -and $null -eq $window.FindFirst([TreeScope]::Descendants,$both)
+    } until ($closed -or $wait.Elapsed.TotalSeconds -gt 8)
+    Assert-Owned $closed
 }
 function Test-PathShown([string]$expected) {
     foreach ($name in @($expected, ('\\?\' + $expected))) {
@@ -95,6 +101,7 @@ function Invoke-WorktreeObservation {
     Assert-Owned ($LASTEXITCODE -eq 0 -and $head -match '^[a-f0-9]{40}$')
     $report.stage = 'openWorktrees'
     Invoke-OwnedButton (Wait-Button '工作树')
+    $report.document = $null -ne $window.FindFirst([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Document))
     $report.stage = 'pickRepository'
     Select-OwnedFolder '选择仓库文件夹' $repo
     $report.stage = 'inspectRepository'
