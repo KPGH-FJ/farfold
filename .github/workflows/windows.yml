@@ -41,14 +41,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ inputs.scope == 'DesktopObservation' && 'bfbef7cfe8da8c656ea28e93cb8efd973ef64e70' || github.sha }}
+          ref: ${{ inputs.scope == 'DesktopObservation' && 'e9b599ee6eeaeae35cdd32ee5babeeece1f74b45' || github.sha }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.22.3
       - name: Bind the Windows frontend observation to the application commit
         if: ${{ inputs.scope == 'DesktopObservation' }}
         run: |
-          if ((git rev-parse HEAD) -cne 'bfbef7cfe8da8c656ea28e93cb8efd973ef64e70') { exit 1 }
+          if ((git rev-parse HEAD) -cne 'e9b599ee6eeaeae35cdd32ee5babeeece1f74b45') { exit 1 }
       - name: Prepare pinned JavaScript toolchain
         run: |
           corepack enable
@@ -201,9 +201,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $id = '49214531983'
+          $id = '49219503178'
           $run = gh api "repos/KPGH-FJ/farfold/actions/runs/$id" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne 'bfbef7cfe8da8c656ea28e93cb8efd973ef64e70' -or
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne 'e9b599ee6eeaeae35cdd32ee5babeeece1f74b45' -or
               $run.head_branch -cne 'codex/windows-desktop-20261214' -or $run.run_attempt -ne 1 -or
               $run.event -cne 'workflow_dispatch' -or $run.conclusion -cne 'success') { exit 1 }
           gh run download $id --repo KPGH-FJ/farfold --name farfold-windows-x64-unsigned --dir (Join-Path $env:RUNNER_TEMP 'selected-installer')
@@ -231,14 +231,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 20
-          ref: refs/heads/codex/windows-tooling-20261214
+          ref: c7dd05bbfad1867159eab5585008b2aafd0c72de
       - name: Verify the tools-only range before running the checks
         run: |
           $ErrorActionPreference = 'Stop'
           $base = 'de66f88eec743dee5f7f99d7c86ae8e714d9e282'
-          $app = 'bfbef7cfe8da8c656ea28e93cb8efd973ef64e70'
+          $app = 'e9b599ee6eeaeae35cdd32ee5babeeece1f74b45'
           $tooling = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $tooling -cnotmatch '^[0-9a-f]{40}$') { exit 1 }
+          if ($LASTEXITCODE -ne 0 -or $tooling -cne 'c7dd05bbfad1867159eab5585008b2aafd0c72de') { exit 1 }
           git merge-base --is-ancestor $base $tooling
           if ($LASTEXITCODE -ne 0) { exit 1 }
           git diff --quiet $base $tooling -- . ':(exclude)scripts/'
@@ -255,6 +255,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
             git diff --quiet $tooling -- scripts
             if ($LASTEXITCODE -ne 0) { exit 1 }
+            $candidate = git write-tree
+            if ($LASTEXITCODE -ne 0 -or $candidate -cne '10642be1ade0bf3bd8ddb71322b630fd1640ed2d') { exit 1 }
+            Write-Output "Combined tree $candidate"
             Write-Output "Application commit $app"
           }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

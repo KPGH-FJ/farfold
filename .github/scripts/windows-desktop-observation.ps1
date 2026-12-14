@@ -5,12 +5,12 @@ param([switch]$Folders)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version Latest
-$setupHash = 'a28b4ab6ffb8c27e72c5b06ee5386e59fa5d83c065100277a3289368a37b65ad'
-$mainHash = 'e6fa9b0663fcc85b21c1dcc374e04c9f9d8456887202a1778e688719e03a4721'
+$setupHash = '3ee740bf7628bf39ca7c3a9cb77c14f73be5c020cb3883458247eb07a4252ec3'
+$mainHash = '84369b80d2079cd59b948499c0516b50d775a3f895c1961edeb35deda9118a2d'
 $id = 'ai.farfold.desktop'
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $report = [ordered]@{
-    source = 'bfbef7cfe8da8c656ea28e93cb8efd973ef64e70'
+    source = 'e9b599ee6eeaeae35cdd32ee5babeeece1f74b45'
     installer = $setupHash
     application = $mainHash
     folders = [bool]$Folders
@@ -45,11 +45,11 @@ function Get-Digest([string]$file) {
     Assert-Owned (!$item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint))
     return (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
 }
-function Read-Setting {
+function Read-Setting([string]$appId = $id) {
     $phase = 'activation'
     try {
         $manager = [Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
-        $notifier = $manager::CreateToastNotifier($id)
+        $notifier = $manager::CreateToastNotifier($appId)
         $phase = 'setting'
         $setting = $notifier.get_Setting()
         if ($null -ne $setting) { return "setting-$([int]$setting)" }
@@ -251,5 +251,23 @@ if ($report.shortcutVerified) {
         Write-Output ('START_LISTED_AFTER ' + $listed)
     } catch { Write-Output 'START_LISTED_AFTER unobserved' }
     Write-Output ('INDEPENDENT_QUERY ' + (Read-Setting))
+    # Read settings only for named built-in applications present in this
+    # ephemeral runner's Start list. No notifications, activation or writes.
+    if (!$Folders) {
+        try {
+            $listedIds = @(Get-StartApps | ForEach-Object { $_.AppID })
+            $controls = [ordered]@{
+                explorer = 'Microsoft.Windows.Explorer'
+                shell = 'Microsoft.Windows.PowerShell'
+                settings = 'windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel'
+                server = 'Microsoft.Windows.ServerManager'
+            }
+            foreach ($key in $controls.Keys) {
+                if ($listedIds -contains $controls[$key]) {
+                    Write-Output ('CONTROL_QUERY ' + $key + ' ' + (Read-Setting $controls[$key]))
+                }
+            }
+        } catch { Write-Output 'CONTROL_QUERY unavailable' }
+    }
 }
 if ($report.failed) { exit 1 }
