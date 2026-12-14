@@ -185,7 +185,7 @@ jobs:
   # Verification branch only. This never qualifies the Full or installation jobs.
   desktop-observation:
     if: ${{ (inputs.scope == 'DesktopObservation' || inputs.scope == 'ObservationRetry' || inputs.scope == 'FolderObservation') && github.repository == 'KPGH-FJ/farfold' && github.actor == 'flynvn' && github.ref == 'refs/heads/codex/windows-verify-20261214' }}
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 10
     permissions:
       actions: read
