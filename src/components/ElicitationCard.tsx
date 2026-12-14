@@ -337,9 +337,12 @@ export function ElicitationCard({
             : undefined
         }
         onKeyDown={(e) => {
+          // The window also listens for an approval shortcut on Backspace.
           if (
             e.target === e.currentTarget &&
-            (e.key === "Enter" || e.key === " ")
+            (e.key === "Enter" ||
+              e.key === " " ||
+              (e.key === "Backspace" && (e.metaKey || e.ctrlKey)))
           )
             e.preventDefault();
         }}

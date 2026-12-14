@@ -27,14 +27,31 @@ function object(value: unknown): value is Property {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+// Only accept constraints represented by the field we will actually submit.
+// ACP metadata is opaque and must not be interpreted as schema keywords.
+function supportedKeys(value: Property, ...keys: string[]) {
+  const allowed = ["type", "title", "description", "_meta", ...keys];
+  return Object.keys(value).every((key) => allowed.includes(key));
+}
+
 // An empty option value is an answer. It must not share the unselected placeholder.
-function choicesFor(property: Property, multi: boolean): Choice[] {
+function choicesFor(property: Property): Choice[] {
   const result: Choice[] = [];
-  const options = property.enum ?? (multi ? property.anyOf : property.oneOf);
-  if (!Array.isArray(options)) return [];
+  const lists = [property.enum, property.oneOf, property.anyOf].filter(
+    (list) => list != null,
+  );
+  const [options] = lists;
+  if (lists.length !== 1 || !Array.isArray(options)) return [];
+  const titled = property.enum == null;
   const seen = new Set<string>();
   for (const option of options) {
-    const titled = property.enum == null && object(option);
+    if (
+      titled &&
+      (!object(option) ||
+        !supportedKeys(option, "const") ||
+        (option.type !== undefined && option.type !== "string"))
+    )
+      return [];
     const value = titled ? option.const : option;
     if (typeof value !== "string" || seen.has(value)) return [];
     const label =
@@ -57,38 +74,77 @@ function field(name: string, property: unknown, required: boolean): FieldSpec {
     kind: "unsupported",
   };
   const bounds = (min: unknown, max: unknown) => {
+    for (const n of [min, max]) {
+      if (n == null) continue;
+      if (typeof n !== "number" || !Number.isFinite(n)) return false;
+      if (prop.type !== "number" && !Number.isInteger(n)) return false;
+      if ((prop.type === "string" || prop.type === "array") && n < 0)
+        return false;
+    }
     if (typeof min === "number") spec.min = min;
     if (typeof max === "number") spec.max = max;
+    return true;
   };
   switch (prop.type) {
     case "boolean":
-      spec.kind = "boolean";
+      if (supportedKeys(prop, "default")) spec.kind = "boolean";
       break;
     case "number":
     case "integer":
-      spec.kind = prop.type;
-      bounds(prop.minimum, prop.maximum);
+      if (
+        supportedKeys(prop, "default", "minimum", "maximum") &&
+        bounds(prop.minimum, prop.maximum)
+      )
+        spec.kind = prop.type;
       break;
     case "string":
-      bounds(prop.minLength, prop.maxLength);
+      if (
+        !supportedKeys(
+          prop,
+          "default",
+          "minLength",
+          "maxLength",
+          "format",
+          "pattern",
+          "enum",
+          "oneOf",
+          "anyOf",
+        ) ||
+        !bounds(prop.minLength, prop.maxLength) ||
+        (prop.pattern != null && typeof prop.pattern !== "string") ||
+        (prop.format != null &&
+          (typeof prop.format !== "string" ||
+            !["date", "date-time", "email", "uri"].includes(prop.format)))
+      )
+        break;
       if (typeof prop.format === "string") spec.format = prop.format;
       if (typeof prop.pattern === "string") spec.pattern = prop.pattern;
-      if (prop.enum == null && prop.oneOf == null) spec.kind = "text";
+      if (prop.enum == null && prop.oneOf == null && prop.anyOf == null)
+        spec.kind = "text";
       else {
-        spec.choices = choicesFor(prop, false);
+        spec.choices = choicesFor(prop);
         if (spec.choices.length) spec.kind = "select";
       }
       break;
     case "array": {
       const items = prop.items;
       if (
+        !supportedKeys(
+          prop,
+          "default",
+          "minItems",
+          "maxItems",
+          "items",
+          "uniqueItems",
+        ) ||
+        !bounds(prop.minItems, prop.maxItems) ||
         !object(items) ||
+        !supportedKeys(items, "enum", "anyOf") ||
         (items.type !== undefined && items.type !== "string")
       )
         break;
-      spec.choices = choicesFor(items, true);
+      spec.choices = choicesFor(items);
       if (spec.choices.length) spec.kind = "multi";
-      bounds(prop.minItems, prop.maxItems);
     }
   }
   return spec;
@@ -101,14 +157,15 @@ export function fieldsFromSchema(schema: Property | null): FieldSpec[] | null {
   const { properties = {} } = schema;
   const required = schema.required ?? [];
   if (
-    schema.properties === undefined &&
-    Object.keys(schema).some(
-      (key) =>
-        !["type", "title", "description", "required", "_meta"].includes(key),
-    )
-  )
-    return null;
-  if (
+    !supportedKeys(
+      schema,
+      "properties",
+      "required",
+      "$schema",
+      "additionalProperties",
+    ) ||
+    (schema.additionalProperties !== undefined &&
+      typeof schema.additionalProperties !== "boolean") ||
     !object(properties) ||
     (schema.type !== undefined && schema.type !== "object") ||
     !Array.isArray(required) ||
@@ -239,12 +296,12 @@ function check(spec: FieldSpec, raw: unknown): Answer {
     return {
       value: spec.required || raw !== undefined ? raw === true : undefined,
     };
+  if (raw === undefined) return { missing: spec.required };
   if (
-    raw === undefined ||
     (raw === "" && spec.kind !== "select") ||
     (spec.kind === "multi" && Array.isArray(raw) && raw.length === 0)
   )
-    return { missing: spec.required };
+    return spec.required ? { error: S.requiredField } : {};
   switch (spec.kind) {
     case "number":
     case "integer": {

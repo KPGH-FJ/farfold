@@ -96,6 +96,13 @@ function mount(
     setSelectionRange: vi.fn(),
     focus: vi.fn(),
   };
+  area.setSelectionRange.mockImplementation(
+    (start, end, direction = "none") => {
+      area.selectionStart = start;
+      area.selectionEnd = end;
+      area.selectionDirection = direction;
+    },
+  );
   function find(node: ReactNode) {
     Children.forEach(node, (child) => {
       if (!isValidElement<Record<string, unknown>>(child)) return;
@@ -121,6 +128,96 @@ function mount(
   const cleanup = effects.splice(0).map((setup) => setup());
   return { area, probe, line, leave: () => cleanup.forEach((fn) => fn?.()) };
 }
+
+function observeSizes() {
+  let resize = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(change: () => void) {
+        resize = change;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  return () => resize();
+}
+
+const hidden = {
+  clientWidth: 0,
+  clientHeight: 0,
+  scrollHeight: 0,
+  scrollTop: 0,
+};
+
+it.each(["visible", "hidden"])(
+  "keeps a manually scrolled draft through the library hiding it before unmount (%s remount)",
+  (mode) => {
+    const resize = observeSizes();
+    const body = "Long draft ".repeat(500);
+    write(a, body);
+    const first = mount(a, 1840);
+    first.area.setSelectionRange(body.length, body.length);
+    resize();
+    first.area.scrollTop = 720;
+    first.area.addEventListener.mock.calls.find(
+      ([type]) => type === "scroll",
+    )?.[1]();
+    Object.assign(first.area, hidden);
+    resize();
+    first.leave();
+    const returned =
+      mode === "hidden" ? mount(a, 0, 0, undefined, 0) : mount(a, 1840);
+    if (mode === "hidden") {
+      resize();
+      Object.assign(returned.area, {
+        clientWidth: 720,
+        clientHeight: 160,
+        scrollHeight: 1840,
+      });
+      resize();
+    }
+    expect(returned.area.scrollTop).toBe(720);
+    expect(returned.area.focus).not.toHaveBeenCalled();
+    returned.leave();
+  },
+);
+
+it.each(["retained", "edited", "replaced"])(
+  "remeasures only the same draft when a hidden editor reappears narrower (%s)",
+  (mode) => {
+    const resize = observeSizes();
+    const body = "Long draft ".repeat(500);
+    write(a, body);
+    const { area, leave } = mount(a, 1471, 708, (width) =>
+      width === "708px" ? 920 : 994,
+    );
+    area.setSelectionRange(1444, 1444);
+    area.scrollTop = 787;
+    resize();
+    if (mode === "edited") {
+      area.value += "x";
+      write(a, area.value);
+      area.addEventListener.mock.calls.find(([type]) => type === "blur")?.[1]();
+    }
+    Object.assign(area, hidden);
+    resize();
+    if (mode === "replaced") {
+      composerDrafts.clear(a);
+      write(a, body);
+    }
+    Object.assign(area, {
+      clientWidth: 598,
+      clientHeight: 160,
+      scrollHeight: 1570,
+    });
+    resize();
+    expect(area.scrollTop).toBe(mode === "replaced" ? 0 : 861);
+    expect(area.focus).not.toHaveBeenCalled();
+    leave();
+  },
+);
 
 it.each(["forward", "backward"])(
   "restores the %s selection and a separate caret without taking focus",
@@ -493,6 +590,9 @@ describe("drafts restored before the first editor mounts", () => {
     new: input,
     "session:restored": input,
     "session:long": { text: text.repeat(100), attachments: [] },
+    "session:portal": { text: text.repeat(100), attachments: [] },
+    "session:moved": { text: text.repeat(100), attachments: [] },
+    "session:scrolled": { text: text.repeat(100), attachments: [] },
     "session:replaced": input,
     "session:pending": { ...input, sendPending: true },
     "resend:original": input,
@@ -547,6 +647,31 @@ describe("drafts restored before the first editor mounts", () => {
     first.leave();
     expect(mount(key, 5000).area.scrollTop).toBe(115);
   });
+
+  it.each(["portal", "moved", "scrolled"])(
+    "reveals a restored draft once at the first measurable layout unless the caret moved (%s)",
+    (mode) => {
+      const resize = observeSizes();
+      const { area, leave } = mount("session:" + mode, 0, 0, undefined, 0);
+      resize();
+      if (mode === "moved") area.setSelectionRange(3, 3);
+      Object.assign(area, {
+        clientWidth: 720,
+        clientHeight: 160,
+        scrollHeight: 5000,
+      });
+      if (mode === "scrolled") area.scrollTop = 215;
+      resize();
+      if (mode === "moved") expect(area.scrollTop).toBe(0);
+      else if (mode === "scrolled") expect(area.scrollTop).toBe(215);
+      else expect(area.scrollTop).toBeGreaterThanOrEqual(4840);
+      expect(area.focus).not.toHaveBeenCalled();
+      area.scrollTop = 115;
+      resize();
+      expect(area.scrollTop).toBe(115);
+      leave();
+    },
+  );
 
   it("leaves pending, queue, resend and replaced inputs untouched", () => {
     write("session:replaced");

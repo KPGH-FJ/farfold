@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import type { PendingElicitation } from "../runtime/session_types";
 import { ElicitationCard } from "./ElicitationCard";
 import { UrlElicitationCard } from "./UrlElicitationCard";
+import { permissionShortcut } from "../runtime/permission_shortcuts";
 
 type Key = {
   key: string;
@@ -480,6 +481,8 @@ it("keeps a predictable tab stop when an entered answer already shows an error",
 it.each([
   {},
   { type: "object" },
+  { type: "object", required: null, _meta: { optional: true } },
+  { type: "object", properties: {}, additionalProperties: false },
   { type: "object", title: "Confirm", description: "Proceed?", required: [] },
   { type: "object", properties: {} },
 ])(
@@ -501,6 +504,10 @@ it.each([
   { properties: 42 },
   { type: "object", required: ["missing"] },
   { type: "object", oneOf: [{ properties: { name: { type: "string" } } }] },
+  { type: "object", properties: {}, oneOf: [{ required: ["note"] }] },
+  { properties: {}, anyOf: [{ required: ["note"] }] },
+  { properties: { note: { type: "string" } }, allOf: [{ required: ["id"] }] },
+  { properties: {}, minProperties: 1 },
 ])(
   "does not treat invalid or unrepresented form fields as a confirmation: %j",
   (schema) => {
@@ -508,5 +515,114 @@ it.each([
     expect(buttons.map((b) => b.disabled)).toEqual([true, false, false]);
     buttons[0].onClick?.();
     expect(onRespond).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps titled anyOf choices constrained, including the empty choice", () => {
+  const rule = { type: "string", anyOf: choice.oneOf };
+  const unknown = answer(rule, "not-listed");
+  unknown.buttons[0].onClick?.();
+  expect(unknown.onRespond).not.toHaveBeenCalled();
+  const valid = answer(rule, "a");
+  valid.fields[0].onChange?.({ target: { value: "0" } });
+  expect(valid.onChange).toHaveBeenCalledWith("note", "");
+  const empty = answer(rule, "");
+  empty.buttons[0].onClick?.();
+  expect(empty.onRespond.mock.calls).toEqual([["accept", { note: "" }]]);
+});
+
+it("requires a supported choice list in multi-select items", () => {
+  const invalid = answer({ type: "array", items: { oneOf: choice.oneOf } }, [
+    "a",
+  ]);
+  invalid.buttons[0].onClick?.();
+  expect(invalid.onRespond).not.toHaveBeenCalled();
+  const valid = answer(
+    {
+      type: "array",
+      items: { type: "string", enum: ["a", "b"], _meta: {} },
+      uniqueItems: true,
+    },
+    ["a"],
+  );
+  valid.buttons[0].onClick?.();
+  expect(valid.onRespond.mock.calls).toEqual([["accept", { note: ["a"] }]]);
+});
+
+it.each([
+  { type: "string", anyOf: [{ type: "string", pattern: "^a" }] },
+  { type: "string", anyOf: ["a"] },
+  { type: "string", oneOf: [{ const: "a", pattern: "^b" }] },
+  { type: "string", allOf: [{ minLength: 20 }] },
+  { type: "string", enum: ["a"], oneOf: [{ const: "b" }] },
+  { type: "integer", oneOf: [{ const: 3 }] },
+  { type: "integer", minimum: "2" },
+  { type: "string", maxLength: "0" },
+  { type: "string", pattern: 123 },
+])("does not discard unrepresented constraints on %j", (schema) => {
+  const invalid = answer(schema, schema.type === "integer" ? "1" : "a");
+  invalid.buttons[0].onClick?.();
+  expect(invalid.onRespond).not.toHaveBeenCalled();
+  expect(invalid.buttons[0].disabled).toBe(true);
+});
+
+it("accepts empty optional constraints and opaque metadata", () => {
+  const rule = {
+    type: "string",
+    minLength: null,
+    pattern: null,
+    enum: null,
+    oneOf: null,
+    _meta: { required: ["ignored"] },
+  };
+  const valid = answer(rule, "answer");
+  valid.buttons[0].onClick?.();
+  expect(valid.onRespond.mock.calls).toEqual([["accept", { note: "answer" }]]);
+});
+
+it.each([
+  [word, ""],
+  [count, ""],
+  [regions, []],
+] as const)(
+  "holds the action focus after clearing a required %j",
+  (rule, cleared) => {
+    const blank = answer(rule, cleared);
+    expect(blank.buttons[0].disabled).toBe(true);
+    expect(blank.actions.tabIndex).toBe(0);
+    expect(answer(rule, undefined).actions.tabIndex).not.toBe(0);
+    expect(answer(rule, cleared, false).buttons[0].disabled).toBe(false);
+  },
+);
+
+it.each([
+  ["MacIntel", { metaKey: true }],
+  ["Win32", { ctrlKey: true }],
+] as const)(
+  "keeps a focused validation group from rejecting a separate approval on %s",
+  (platform, modifier) => {
+    const bad = answer({ type: "string", format: "email" }, "a@@b");
+    const group = {};
+    const event = {
+      key: "Backspace",
+      ...modifier,
+      target: group,
+      currentTarget: group,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    const shortcut = () =>
+      permissionShortcut(
+        event as unknown as KeyboardEvent,
+        true,
+        [{ optionId: "reject", kind: "reject_once", name: "Reject" }],
+        platform,
+      );
+    expect(shortcut()?.optionId).toBe("reject");
+    bad.actions.onKeyDown?.(event);
+    expect(shortcut()).toBeNull();
+    expect(bad.onRespond).not.toHaveBeenCalled();
   },
 );

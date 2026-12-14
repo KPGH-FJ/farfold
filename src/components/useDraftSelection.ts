@@ -109,32 +109,69 @@ function editingLineTop(
   }
 }
 
-function followCaretOnResize(area: HTMLTextAreaElement, saved?: Selection) {
+function followCaretOnResize(
+  area: HTMLTextAreaElement,
+  owner: string,
+  saved?: Selection,
+  restoreTail = false,
+) {
   if (typeof ResizeObserver === "undefined") return;
-  let width = saved?.clientWidth ?? 0;
-  let height = saved?.clientHeight ?? 0;
-  let top = saved?.scrollTop ?? 0;
-  let gap = saved
-    ? Math.max(0, saved.scrollHeight - height - saved.scrollTop)
-    : 0;
+  let width = saved?.clientWidth ?? area.clientWidth;
+  let height = saved?.clientHeight ?? area.clientHeight;
+  let top = saved?.scrollTop ?? area.scrollTop;
+  let total = saved?.scrollHeight ?? area.scrollHeight;
+  let edit = draftTextEdit(composerDrafts.read(owner));
+  let hidden = !area.clientWidth || !area.clientHeight;
+  const lastVisible = (): Selection | undefined => {
+    if (!width || !height || edit !== draftTextEdit(composerDrafts.read(owner)))
+      return;
+    const { selectionStart, selectionEnd, selectionDirection } = area;
+    return {
+      owner,
+      selectionStart,
+      selectionEnd,
+      selectionDirection,
+      scrollTop: top,
+      scrollHeight: total,
+      clientWidth: width,
+      clientHeight: height,
+    };
+  };
   const remember = () => {
     // Scroll anchoring can fire before the resize callback.
-    if (area.clientWidth === width && area.clientHeight === height) {
+    if (!hidden && area.clientWidth === width && area.clientHeight === height) {
       top = area.scrollTop;
-      gap = Math.max(0, area.scrollHeight - height - top);
+      total = area.scrollHeight;
+      edit = draftTextEdit(composerDrafts.read(owner));
     }
   };
   const observer = new ResizeObserver(() => {
     const nextWidth = area.clientWidth;
     const nextHeight = area.clientHeight;
-    if (
-      nextWidth &&
-      nextHeight &&
+    // The library hides the old route before a later navigation unmounts it.
+    // A portal may also have no layout yet when a cold draft first mounts.
+    if (!nextWidth || !nextHeight) {
+      hidden = true;
+      return;
+    }
+    if (hidden) {
+      hidden = false;
+      const previous = lastVisible();
+      if (previous) area.scrollTop = restoredTop(area, previous);
+      else if (
+        restoreTail &&
+        edit === draftTextEdit(composerDrafts.read(owner)) &&
+        area.selectionStart === area.textLength &&
+        !area.scrollTop
+      )
+        area.scrollTop = area.scrollHeight;
+    } else if (
       (nextWidth !== width || nextHeight < height) &&
       area.ownerDocument.activeElement === area &&
       (nextWidth !== width || area.selectionStart === area.selectionEnd)
     ) {
       if (area.selectionStart === area.textLength) {
+        const gap = Math.max(0, total - height - top);
         if (
           (nextWidth < width || nextHeight < height) &&
           lastLineVisible(area, gap)
@@ -151,15 +188,19 @@ function followCaretOnResize(area: HTMLTextAreaElement, saved?: Selection) {
           area.scrollTop = target;
       }
     }
+    restoreTail = false;
     width = nextWidth;
     height = nextHeight;
     remember();
   });
   observer.observe(area);
   area.addEventListener("scroll", remember);
+  area.addEventListener("blur", remember);
   return () => {
     observer.disconnect();
     area.removeEventListener("scroll", remember);
+    area.removeEventListener("blur", remember);
+    return lastVisible();
   };
 }
 
@@ -176,6 +217,10 @@ export function useDraftSelection(
     if (!area) return;
     const draft = composerDrafts.read(owner);
     const saved = selections.get(draftTextEdit(draft));
+    const restoreTail =
+      area.value === draft.text &&
+      !saved &&
+      composerDrafts.isRestoredInput(draft);
     if (area.value === draft.text) {
       if (saved?.owner === owner) {
         area.setSelectionRange(
@@ -184,20 +229,26 @@ export function useDraftSelection(
           saved.selectionDirection,
         );
         area.scrollTop = restoredTop(area, saved);
-      } else if (!saved && composerDrafts.isRestoredInput(draft)) {
+      } else if (restoreTail) {
         area.setSelectionRange(area.value.length, area.value.length);
         area.scrollTop = area.scrollHeight;
       }
     }
     const stopFollowing = followCaretOnResize(
       area,
+      owner,
       saved?.owner === owner && area.value === draft.text ? saved : undefined,
+      restoreTail,
     );
     return () => {
-      stopFollowing?.();
+      const previous = stopFollowing?.();
       // Typing replaces the draft object. Read the final one before detach.
       const current = composerDrafts.read(owner);
       if (!current.text || current.text !== area.value) return;
+      if (!area.clientWidth || !area.clientHeight) {
+        if (previous) selections.set(draftTextEdit(current), previous);
+        return;
+      }
       const { selectionStart, selectionEnd, selectionDirection } = area;
       selections.set(draftTextEdit(current), {
         owner,

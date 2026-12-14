@@ -1,6 +1,7 @@
 export const INQUIRY = {
   unsupportedField: "暂时无法填写这一项。可以拒绝或取消本次提问。",
   unfilled: "未填写",
+  requiredField: "请填写这一项。",
   clearNumber: "清空此项",
   emptyChoice: "空值",
   date: "请填写有效日期，例如 2024-02-29。",
