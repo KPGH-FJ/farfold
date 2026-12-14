@@ -1,5 +1,5 @@
 ﻿using namespace System.Windows.Automation
-param([switch]$Folders)
+param([switch]$Folders, [switch]$Draft)
 # Only the blank Windows hosted runner for this one verified, unsigned build.
 # This records an application outcome, never a user-device delivery receipt.
 $ErrorActionPreference = 'Stop'
@@ -130,6 +130,50 @@ function Start-VerifiedApplication {
     Assert-Owned ($window.Current.ProcessId -eq $app.Id -and $app.MainWindowTitle -ceq 'Farfold')
     $report.windowVerified = $true
 }
+function Wait-TrialInput {
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 350
+        Assert-Owned (!$app.HasExited -and $window.Current.ProcessId -eq $app.Id)
+        $areas = @(Find-Named '对话内容' | Where-Object { $_.Current.ControlType -eq [ControlType]::Edit -and $_.Current.IsEnabled })
+    } until ($areas.Count -eq 1 -or $wait.Elapsed.TotalSeconds -gt 24)
+    $report.editCount = $areas.Count
+    Assert-Owned ($areas.Count -eq 1)
+    $pattern = $areas[0].GetCurrentPattern([ValuePattern]::Pattern)
+    Assert-Owned (!$pattern.Current.IsReadOnly)
+    return $pattern
+}
+function Test-TrialDraft {
+    # Only the fresh installed app. Never dispatch a key, launch an Agent, or submit a message.
+    $report.stage = 'blankDraft'
+    $field = Wait-TrialInput
+    Assert-Owned ($field.Current.Value -ceq '')
+    $report.draftInitiallyBlank = $true
+    $report.stage = 'writeDraft'
+    $sample = '内部试用 Windows 草稿 ' + [Guid]::NewGuid().ToString('N')
+    $field.SetValue($sample)
+    Start-Sleep -Milliseconds 2000
+    Assert-Owned ($field.Current.Value -ceq $sample)
+    $report.draftEntered = $true
+    $report.stage = 'exitWithDraft'
+    Assert-Owned (!$app.HasExited -and $app.MainModule.FileName -ieq $main -and $app.CloseMainWindow())
+    Assert-Owned ($app.WaitForExit(30000) -and $app.ExitCode -eq 0)
+    $report.draftExitedNormally = $true
+    $script:app = $null
+    $script:window = $null
+    $report.processVerified = $false
+    $report.windowVerified = $false
+    Start-VerifiedApplication
+    $report.stage = 'readDraft'
+    $again = Wait-TrialInput
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 450
+        $report.draftRestored = $again.Current.Value -ceq $sample
+    } until ($report.draftRestored -or $wait.Elapsed.TotalSeconds -gt 12)
+    Assert-Owned ($report.draftRestored)
+    $report.stage = 'close'
+}
 $app = $null
 try {
     Assert-Owned ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
@@ -180,7 +224,10 @@ try {
         $report.startListed = @(Get-StartApps | Where-Object AppID -ceq $id).Count -eq 1
     } catch { $report.startListed = $null }
     Start-VerifiedApplication
-    if ($Folders) {
+    if ($Draft) {
+        Assert-Owned (!$Folders)
+        Test-TrialDraft
+    } elseif ($Folders) {
         $report.gitOverride = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' -and $_.Name -notin @('GIT_EDITOR','GIT_PAGER','GIT_SEQUENCE_EDITOR','GIT_TERMINAL_PROMPT') }).Count -gt 0
         . "$PSScriptRoot/windows-folder-observation.ps1"
         Invoke-WorktreeObservation

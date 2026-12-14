@@ -209,8 +209,12 @@ jobs:
               $run.event -cne 'workflow_dispatch' -or $run.conclusion -cne 'success') { exit 1 }
           gh run download $id --repo KPGH-FJ/farfold --name farfold-windows-x64-unsigned --dir (Join-Path $env:RUNNER_TEMP 'selected-installer')
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Check the unsent draft across a normal restart
+        if: ${{ inputs.scope == 'ObservationRetry' }}
+        shell: powershell
+        run: ./.github/scripts/windows-desktop-observation.ps1 -Draft
       - name: Observe a single explicit test reminder on the fresh hosted desktop
-        if: ${{ inputs.scope != 'FolderObservation' }}
+        if: ${{ inputs.scope == 'DesktopObservation' }}
         shell: powershell
         run: ./.github/scripts/windows-desktop-observation.ps1
       - name: Observe the installed folder chooser and local worktree creation
