@@ -87,8 +87,11 @@ function field(name: string, property: unknown, required: boolean): FieldSpec {
     for (const n of [min, max]) {
       if (n == null) continue;
       if (typeof n !== "number" || !Number.isFinite(n)) return false;
-      if (prop.type !== "number" && !Number.isInteger(n)) return false;
-      if ((prop.type === "string" || prop.type === "array") && n < 0)
+      // An integer answer can still be bounded by fractional numbers.
+      if (
+        (prop.type === "string" || prop.type === "array") &&
+        (!Number.isInteger(n) || n < 0)
+      )
         return false;
     }
     if (typeof min === "number") spec.min = min;

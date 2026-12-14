@@ -183,6 +183,7 @@ const regions = {
   minItems: 2,
   maxItems: 2,
 };
+const between = { type: "integer", minimum: 0.5, maximum: 2.5 };
 const choice = {
   type: "string",
   oneOf: [
@@ -193,6 +194,11 @@ const choice = {
 
 it.each([
   [count, 1.5],
+  [between, 0],
+  [between, 1.5],
+  [between, 3],
+  [{ type: "string", minLength: 0.5 }, "a"],
+  [{ ...regions, maxItems: 2.5 }, ["a", "b"]],
   [count, 0],
   [count, 9],
   [{ type: "integer" }, "9007199254740993"],
@@ -239,6 +245,9 @@ it.each([
   [count, "80e-1", 8],
   [ratio, "02.5000", 2.5],
   [{ type: "integer" }, "-0", -0],
+  [between, "1", 1],
+  [between, 2, 2],
+  [{ type: "integer", minimum: -1.5, maximum: -0.5 }, "-1", -1],
   [{ type: "number" }, "1e-7", 1e-7],
   [ratio, "0.25", 0.25],
   [ratio, "2.5", 2.5],
