@@ -285,17 +285,93 @@ public static class PickerFocus {
     $report.restoreVerified = $true
     $report.stage = 'close'
 }
+function Read-Review {
+    # Allowlist application states only, never output paths or UI contents.
+    $known = [ordered]@{
+        gitUnavailable = '找不到可用的Git程序。'
+        unsupportedGit = '当前Git不具备所需操作。'
+        bare = '此仓库没有普通工作文件夹。'
+        unborn = '此仓库还没有提交。'
+        detached = '当前未选定本地分支。'
+        filters = '此仓库需要额外的文件转换程序。'
+        partialClone = '此仓库可能需要下载尚未保存在本机的内容。'
+        sparseCheckout = '此仓库仅检出了部分目录。'
+        submodules = '此仓库包含子模块。'
+        locked = '此工作树已锁定。'
+        unsafePath = '此路径无法按当前安全条件处理。'
+        tooLarge = '仓库信息超出当前处理范围。'
+        environmentOverride = '当前Git环境有额外位置设置。'
+        unavailable = '暂时无法核实仓库状态。'
+        inspectionExpired = '仓库检查已过期，请重新选择仓库文件夹。'
+        invalidRef = '分支名称或起点无效，请重新选择。'
+        branchExists = '同名分支已经存在，请改名或选择已有分支。'
+        branchInUse = '此分支正在另一工作树中使用。'
+        targetExists = '目标文件夹已经存在，请选择其他新名称。'
+        changed = '仓库或目标位置已变化，请重新检查。'
+        capacity = '工作树清单已满，可先移除不再需要的清单记录。'
+        busy = '另一项工作树操作尚未结束，请先核查其结果。'
+        cancelled = '操作已取消，未开始创建。'
+        waitExpired = '等待已结束，实际结果仍需重新核查。'
+        storageUnknown = '保存结果尚未确认，请核查这次操作。'
+        cleanupUnknown = '资料检查未能确认结束，请保留工作文件，退出并重新打开应用后再核查。'
+        storageConflict = '工作树记录已变化，请刷新清单。'
+        operationConflict = '这次操作的信息与原记录不同，请核查原操作后再继续。'
+        recheckRequired = '使用前需要重新核查此位置。'
+        alreadyKnown = '此位置已在清单中，请在已有工作树中选择。'
+        maintenanceBusy = '正在维护工作文件，请先核查这次操作。'
+        draftChanged = '未发送内容在检查后发生变化，请重新检查影响。'
+        unsentWork = '相关位置还有未发送内容，请先保留并处理。'
+        unknownDrafts = '未能核实未发送内容，请先恢复读取后再继续。'
+        notOwned = '此位置不属于由这里创建的工作树，不能通过这里归档。'
+        notLinked = '只能归档另行创建的工作树，不能移动仓库主目录。'
+        archived = '此工作树已归档，请从已归档清单恢复原位置。'
+        missingArchive = '没有找到保留的工作树，请核查原位置与保留位置。'
+        archiveParentChanged = '保留位置的父目录已变化，请重新检查。'
+        materialChanged = '工作文件在检查后发生变化，请重新检查。'
+        materialLimit = '工作文件超出当前核查范围，尚未移动。'
+        nestedRepository = '此目录中另有仓库，暂不能通过这里归档。'
+        specialFile = '此目录包含暂不能完整核查的文件，尚未移动。'
+        uncommittedMaterial = '工作文件与已提交内容不同，可能有改动、未跟踪或被忽略的材料。请先保留并处理，不能继续删除。'
+        dirtyTracked = '已跟踪文件还有改动，请先保留并处理。'
+        untrackedMaterial = '还有未跟踪的材料，请先保留并处理。'
+        ignoredMaterial = '还有被忽略的材料，请先保留并处理。'
+        unprovenPrivateCommits = '尚不能完整保护此工作树的本地提交，请保留原归档。'
+        recoveryLimit = '提交恢复副本超出当前处理范围，请保留原归档。'
+        missingRecovery = '恢复副本尚未核实，请先重新核验恢复副本，再选择恢复位置。'
+        recoveryInvalid = '提交恢复副本未通过实际恢复核验，不能继续删除。'
+        recoveryChanged = '提交恢复副本在检查后发生变化，不能继续删除。'
+        confirmationRequired = '删除工作文件需要再次明确确认。'
+        connectionUnconfirmed = '相关程序是否已结束尚未确认，请先处理其工作。'
+        unknownFailure = '暂时无法核实工作树，请重新核查或选择已有文件夹。'
+        pending = '请先核查当前操作，再开始另一项操作。'
+        reading = '正在读取工作位置…'
+    }
+    $text = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Text)
+    $names = @($window.FindAll([TreeScope]::Descendants,$text) | ForEach-Object { $_.Current.Name })
+    $report.reviewStates = @($known.Keys | Where-Object { $known[$_] -cin $names })
+}
 function Confirm-OwnMove([string]$confirm, [string]$success) {
     # Only this newly created, verified synthetic worktree. All own writes and
     # foreground Git commands have finished; no external applications use it.
     $wait = [Diagnostics.Stopwatch]::StartNew()
+    $checkType = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::CheckBox)
     do {
-        Start-Sleep -Milliseconds 500
-        $check = @(Find-Named '我已停止其他程序使用这个工作树' | Where-Object { $_.Current.ControlType -eq [ControlType]::CheckBox })
+        Start-Sleep -Milliseconds 650
+        $allBoxes = @($window.FindAll([TreeScope]::Descendants,$checkType))
+        $check = @($allBoxes | Where-Object { $_.Current.Name.Trim() -ceq '我已停止其他程序使用这个工作树' })
         $blocked = @(Find-Named '仍有需要处理的内容或活动，请先查看原因。').Count -gt 0
-    } until ($check.Count -gt 0 -or $blocked -or $wait.Elapsed.TotalSeconds -gt 30)
+        if ($wait.Elapsed.TotalSeconds -gt 8 -and !$check) {
+            Read-Review
+            if (@($report.reviewStates | Where-Object { $_ -ne 'reading' }).Count -gt 0) { break }
+        }
+    } until ($check.Count -gt 0 -or $blocked -or $wait.Elapsed.TotalSeconds -gt 90)
     $report.blocked = $blocked
-    Assert-Owned (!$blocked -and $check.Count -eq 1 -and (Test-PathShown $target) -and $report.sourceAndTargetVerified)
+    $report.checkCount = $check.Count
+    $report.boxCount = $allBoxes.Count
+    $report.reviewTarget = Test-PathShown $target
+    $report.reviewOpen = @(Find-Named $confirm).Count -gt 0
+    Read-Review
+    Assert-Owned (!$blocked -and $check.Count -eq 1 -and $report.reviewTarget -and $report.sourceAndTargetVerified)
     Show-OwnedButton $check[0]
     $toggle = $check[0].GetCurrentPattern([TogglePattern]::Pattern)
     Assert-Owned ($toggle.Current.ToggleState -eq [ToggleState]::Off)
@@ -317,5 +393,6 @@ function Confirm-OwnMove([string]$confirm, [string]$success) {
         $failed = @(Find-Named '未完成此次文件维护，请查看原因。').Count -gt 0
     } until ($ready -or $failed -or $wait.Elapsed.TotalSeconds -gt 75)
     $report.moveFailure = $failed
+    if (!$ready -or $failed) { Read-Review }
     Assert-Owned ($ready -and !$failed)
 }
