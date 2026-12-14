@@ -110,7 +110,14 @@ async function fixture() {
     );
   const validate = (dir = run) =>
     invoke(receipts, "validate", dir + "/receipt.json");
-  return { local, write, read, record, validate };
+  return {
+    local,
+    write,
+    read,
+    record,
+    validate,
+    basis: (...ids) => invoke(installed, "basis", ...ids),
+  };
 }
 
 describe.skipIf(!process.getuid)("private installed receipt", () => {
@@ -141,6 +148,53 @@ describe.skipIf(!process.getuid)("private installed receipt", () => {
       }
     },
   );
+  it.each([
+    ["P01", "K"],
+    ["NEW-24", "B"],
+    ["NEW-24", "C"],
+  ])(
+    "retains observations for %s when work package %s changes",
+    async (id, pkg) => {
+      const { local, read, write, record } = await fixture();
+      const text = await readFile(local(taskReferencePath), "utf8");
+      const { tasks } = parseTaskReference(text);
+      const spec = await read("spec.json");
+      spec.conditions = [{ id, excerpt: tasks.get(id).completion.slice(0, 8) }];
+      await write("spec.json", spec);
+      expect(record("begin").status).toBe(0);
+      const updated = text.replace(
+        new RegExp("^(\\| " + pkg + " .*)\\|$", "m"),
+        "$1 revised |",
+      );
+      expect(updated).not.toBe(text);
+      await writeFile(local(taskReferencePath), updated);
+      expect(record("finish").status).toBe(1);
+      for (const name of ["before", "ui-observation", "after"]) {
+        expect(await read(run + "/" + name + ".json")).toBeDefined();
+      }
+      for (const name of ["actuals", "receipt"]) {
+        await expect(
+          lstat(local(run + "/" + name + ".json")),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    },
+  );
+  it("recomputes the current dependency without an installation or private observation", async () => {
+    const { local, read, record, basis } = await fixture();
+    expect(record("begin").status).toBe(0);
+    const dependency = (await read(run + "/manifest.json")).dependencies.find(
+      ({ id }) => id === "acceptance-basis",
+    );
+    const current = basis("P01");
+    expect(current.status).toBe(0);
+    expect(JSON.parse(current.stdout)).toEqual(dependency);
+    await writeFile(local("PRODUCT.md"), "New contract");
+    expect(JSON.parse(basis("P01").stdout).fingerprint).not.toEqual(
+      dependency.fingerprint,
+    );
+    expect(basis().status).toBe(1);
+    expect(basis("UNKNOWN").status).toBe(1);
+  });
   it("allows updating progress without changing acceptance conditions", async () => {
     const { local, record, validate } = await fixture();
     expect(record("begin").status).toBe(0);

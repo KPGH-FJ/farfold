@@ -43,10 +43,7 @@ async function basisFingerprint(reference, ids) {
     assert.ok(task);
     for (const target of byTask.get(id) ?? []) files.add(target.split("#")[0]);
     const { progress: _progress, ...rule } = task;
-    return {
-      ...rule,
-      packageRule: reference.packages.get(task.package) ?? null,
-    };
+    return rule;
   });
   const documents = await Promise.all(
     [...files].sort().map(async (file) => [file, sha256(await readFile(file))]),
@@ -55,6 +52,9 @@ async function basisFingerprint(reference, ids) {
     canonicalJson({
       requirements,
       documents,
+      // NEW items can require several packages without a single package
+      // field. Include shared conditions and indirect dependencies as well.
+      packages: [...reference.packages],
       common: reference.common,
       scope: reference.scope,
     }),
@@ -312,8 +312,19 @@ async function finish(dir, uiFile) {
   return publicReceiptSummary(report);
 }
 
-try {
-  const [mode, dir, input, ...extra] = process.argv.slice(2);
+async function run(mode, ...args) {
+  if (mode === "basis") {
+    assert.ok(args.length);
+    const reference = parseTaskReference(
+      await readFile(taskReferencePath, "utf8"),
+    );
+    return {
+      id: "acceptance-basis",
+      kind: "source",
+      fingerprint: await basisFingerprint(reference, [...new Set(args)]),
+    };
+  }
+  const [dir, input, ...extra] = args;
   assert.ok(
     ["begin", "finish"].includes(mode) &&
       /^output\/private\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(
@@ -327,8 +338,11 @@ try {
     create: mode === "begin",
     newLeaf: mode === "begin",
   });
-  const report =
-    mode === "begin" ? await begin(dir, input) : await finish(dir, input);
+  return mode === "begin" ? begin(dir, input) : finish(dir, input);
+}
+
+try {
+  const report = await run(...process.argv.slice(2));
   console.log(jsonText(report).trimEnd());
 } catch (error) {
   console.error(

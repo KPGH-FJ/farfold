@@ -435,6 +435,8 @@ async function exactTrackedBytes(cwd, head) {
     requireFact(
       st.isFile() &&
         st.nlink === 1 &&
+        // A shared core.fileMode=false can hide an edit to Git's executable bit.
+        Boolean(st.mode & 0o100) === (mode === "100755") &&
         st.size <= 64 * 1024 * 1024 &&
         realpathSync(path) === path,
     );

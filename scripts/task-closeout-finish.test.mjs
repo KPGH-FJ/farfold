@@ -349,3 +349,37 @@ posix(
   },
   20000,
 );
+
+posix(
+  "Git ignoring chmod must not discard a local executable-bit change",
+  () => {
+    git(root, "config", "core.fileMode", "false");
+    const preview = finish();
+    expect(preview.decision).toBe("preview");
+    expect(git(target, "ls-tree", "HEAD", "source")).toMatch(/^100644 /);
+    chmodSync(join(target, "source"), 0o755);
+    expect(git(target, "status", "--porcelain")).toBe("");
+    retained("--apply=" + preview.digest);
+    expect(existsSync(join(handoff, "finish.claim"))).toBe(false);
+    expect(readFileSync(join(target, "source"), "utf8")).toBe("checked");
+  },
+  20000,
+);
+
+posix(
+  "even a third registered checkout cannot hold the plan and approval",
+  () => {
+    const sibling = join(parent, "sibling");
+    git(root, "worktree", "add", "--detach", "-q", sibling, plan.head);
+    const preview = finish();
+    expect(preview.decision).toBe("preview");
+    handoff = join(sibling, "output", "private", "handoff");
+    mkdirSync(handoff, { recursive: true, mode: 0o700 });
+    save("plan.json", plan);
+    save("review.json", review);
+    retained("--apply=" + preview.digest);
+    expect(existsSync(join(handoff, "finish.claim"))).toBe(false);
+    retained();
+  },
+  20000,
+);

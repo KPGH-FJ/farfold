@@ -223,7 +223,7 @@ function checkRemote(plan, branch) {
     "remote",
   );
 }
-function registered(target, branch, expectedHead) {
+function registered(target, branch, expectedHead, dir) {
   const trees = git(["worktree", "list", "--porcelain", "-z"]).split("\0\0");
   check(trees.pop() === "", "registration");
   let found = 0;
@@ -231,6 +231,10 @@ function registered(target, branch, expectedHead) {
     const [location, ...data] = row.split("\0");
     check(location.startsWith("worktree "), "registration");
     const path = location.slice(9);
+    // Private receipts must survive removal of any checkout. Git may list
+    // an older spelling of the root, so check the actual directory as well.
+    const actual = realpathSync(path);
+    check(!inside(path, dir) && !inside(actual, dir), "private-input");
     if (path === target) {
       check(
         data.includes("branch " + branch) &&
@@ -243,6 +247,8 @@ function registered(target, branch, expectedHead) {
       check(
         !inside(target, path) &&
           !inside(path, target) &&
+          !inside(target, actual) &&
+          !inside(actual, target) &&
           !data.includes("branch " + branch),
         "registration",
       );
@@ -261,7 +267,7 @@ async function inspect(dir, inputs, branch, tracking) {
   check(
     !target.primary &&
       target.common === common &&
-      registered(cwd, branch, plan.head) === 1,
+      registered(cwd, branch, plan.head, dir) === 1,
     "registration",
   );
   const expected = { ...plan, checkoutId: checkoutId(cwd) };
@@ -284,7 +290,7 @@ async function inspect(dir, inputs, branch, tracking) {
   check(
     readInputs(dir).digest === digest &&
       checkoutId(cwd) === expected.checkoutId &&
-      registered(cwd, branch, plan.head) === 1,
+      registered(cwd, branch, plan.head, dir) === 1,
     "changed",
   );
   check(current(plan, branch, tracking) === common, "changed");
@@ -323,7 +329,7 @@ async function finish(args, result) {
   result.treeRemoved = true;
   check(
     !lstatSync(plan.worktree, { throwIfNoEntry: false }) &&
-      registered(plan.worktree, branch, plan.head) === 0,
+      registered(plan.worktree, branch, plan.head, dir) === 0,
     "registration",
   );
   checkRemote(plan, branch);
@@ -332,7 +338,10 @@ async function finish(args, result) {
     await protectedHistory(root, plan.head, null, [branch, tracking]),
     "unprotected",
   );
-  check(registered(plan.worktree, branch, plan.head) === 0, "registration");
+  check(
+    registered(plan.worktree, branch, plan.head, dir) === 0,
+    "registration",
+  );
   git(
     ["update-ref", "--no-deref", "--stdin"],
     [
