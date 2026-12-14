@@ -159,7 +159,8 @@ public static class PickerFocus {
     $sampleHash = Get-Digest $original
     & git init -b main $repo *> $null
     Assert-Owned ($LASTEXITCODE -eq 0)
-    & git -C $repo add -- $fileName *> $null
+    [IO.File]::WriteAllText((Join-Path $repo '.gitignore'), 'generated.txt')
+    & git -C $repo add -- $fileName .gitignore *> $null
     Assert-Owned ($LASTEXITCODE -eq 0)
     & git -C $repo -c user.name=Fixture -c user.email=fixture@example.invalid commit -m fixture *> $null
     Assert-Owned ($LASTEXITCODE -eq 0)
@@ -229,5 +230,92 @@ public static class PickerFocus {
     }
     $report.sourceAndTargetVerified = $true
     Assert-Owned $created
+    $report.stage = 'syntheticChanges'
+    $files = [ordered]@{}
+    foreach ($name in @($fileName,'draft.txt','generated.txt')) {
+        $file = Join-Path $target $name
+        if ($name -ne $fileName) { Assert-Owned (!(Test-Path -LiteralPath $file)) }
+        [IO.File]::WriteAllText($file, "Farfold synthetic working copy $name")
+        $files[$file] = Get-Digest $file
+    }
+    & git -C $target check-ignore --quiet generated.txt
+    Assert-Owned ($LASTEXITCODE -eq 0)
+    $report.stage = 'manageCreatedBranch'
+    Invoke-OwnedButton (Wait-Button '管理与恢复')
+    $wait.Restart()
+    do {
+        Start-Sleep -Milliseconds 400
+        $controls = @(
+            foreach ($branchLabel in @($branchName, "refs/heads/$branchName")) {
+                foreach ($display in @($target, ('\\?\' + $target))) {
+                    Find-Named "管理 $branchLabel · $display"
+                }
+            }
+        )
+    } until ($controls.Count -gt 0 -or $wait.Elapsed.TotalSeconds -gt 10)
+    $report.ownerControls = $controls.Count
+    Assert-Owned ($controls.Count -eq 1)
+    Show-OwnedButton $controls[0]
+    $expander = $null
+    if ($controls[0].TryGetCurrentPattern([ExpandCollapsePattern]::Pattern,[ref]$expander)) {
+        $expander.Expand()
+    } else {
+        Invoke-OwnedButton $controls[0]
+    }
+    $report.stage = 'inspectArchive'
+    Invoke-OwnedButton (Wait-Button '归档并保留文件')
+    Confirm-OwnMove '确认归档' '工作树已归档，文件保留在下方位置'
+    Assert-Owned (!(Test-Path -LiteralPath $target) -and (Get-Digest $original) -ceq $sampleHash)
+    $report.archiveVerified = $true
+    $report.stage = 'inspectRestore'
+    if (@(Find-Named '位置尚未确认，请先核对。核对不会移动文件。').Count -gt 0) {
+        Invoke-OwnedButton (Wait-Button '核对位置')
+    }
+    Invoke-OwnedButton (Wait-Button '恢复原位置')
+    Confirm-OwnMove '确认恢复原位置' '已恢复原位置，未更改草稿'
+    $report.stage = 'restoreContent'
+    foreach ($file in $files.Keys) {
+        Assert-Owned ((Get-Digest $file) -ceq $files[$file])
+    }
+    Assert-Owned ((Get-Digest $original) -ceq $sampleHash)
+    $restored = & git -C $target rev-parse HEAD
+    Assert-Owned ($LASTEXITCODE -eq 0 -and $restored -ceq $head)
+    $restoredBranch = & git -C $target branch --show-current
+    Assert-Owned ($LASTEXITCODE -eq 0 -and $restoredBranch -ceq $branchName)
+    $report.restoreVerified = $true
     $report.stage = 'close'
+}
+function Confirm-OwnMove([string]$confirm, [string]$success) {
+    # Only this newly created, verified synthetic worktree. All own writes and
+    # foreground Git commands have finished; no external applications use it.
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 500
+        $check = @(Find-Named '我已停止其他程序使用这个工作树' | Where-Object { $_.Current.ControlType -eq [ControlType]::CheckBox })
+        $blocked = @(Find-Named '仍有需要处理的内容或活动，请先查看原因。').Count -gt 0
+    } until ($check.Count -gt 0 -or $blocked -or $wait.Elapsed.TotalSeconds -gt 30)
+    $report.blocked = $blocked
+    Assert-Owned (!$blocked -and $check.Count -eq 1 -and (Test-PathShown $target) -and $report.sourceAndTargetVerified)
+    Show-OwnedButton $check[0]
+    $toggle = $check[0].GetCurrentPattern([TogglePattern]::Pattern)
+    Assert-Owned ($toggle.Current.ToggleState -eq [ToggleState]::Off)
+    $toggle.Toggle()
+    $confirmButton = Wait-Button $confirm
+    Assert-Owned ($toggle.Current.ToggleState -eq [ToggleState]::On)
+    if ($confirm -eq '确认归档') {
+        foreach ($file in $files.Keys) { Assert-Owned ((Get-Digest $file) -ceq $files[$file]) }
+        $report.stage = 'archive'
+    } else {
+        Assert-Owned ($confirm -eq '确认恢复原位置' -and $report.archiveVerified -and !(Test-Path -LiteralPath $target))
+        $report.stage = 'restore'
+    }
+    Invoke-OwnedButton $confirmButton
+    $wait.Restart()
+    do {
+        Start-Sleep -Milliseconds 650
+        $ready = @(Find-Named $success).Count -gt 0
+        $failed = @(Find-Named '未完成此次文件维护，请查看原因。').Count -gt 0
+    } until ($ready -or $failed -or $wait.Elapsed.TotalSeconds -gt 75)
+    $report.moveFailure = $failed
+    Assert-Owned ($ready -and !$failed)
 }
