@@ -88,19 +88,28 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
-test("ordinary code, public aggregate and a discoverable synthetic input can be published", () => {
-  stage("src/add.ts", "export const sum = 1+1;");
-  stage("output/tests/input.json", '{"synthetic":true}');
-  stage("docs/report.md", "Synthetic. Items checked 2.");
-  ok(save());
-  ok(git("push", "peer", "main"));
-  expect(ok(git("ls-tree", "-r", "--name-only", "HEAD"))).toContain(
-    "input.json",
-  );
-  stage("src/add.ts", "export const sum = 2+2;");
-  ok(save());
-  ok(git("push", "peer", "main"));
-});
+// Each of these four local publication scenarios runs multiple Git pushes
+// and their real hooks. The Windows process startup cost alone can dominate
+// the default limit. Keep every hook, rejection and peer-state assertion.
+const multiplePushes = process.platform === "win32" ? { timeout: 30_000 } : {};
+
+test(
+  "ordinary code, public aggregate and a discoverable synthetic input can be published",
+  multiplePushes,
+  () => {
+    stage("src/add.ts", "export const sum = 1+1;");
+    stage("output/tests/input.json", '{"synthetic":true}');
+    stage("docs/report.md", "Synthetic. Items checked 2.");
+    ok(save());
+    ok(git("push", "peer", "main"));
+    expect(ok(git("ls-tree", "-r", "--name-only", "HEAD"))).toContain(
+      "input.json",
+    );
+    stage("src/add.ts", "export const sum = 2+2;");
+    ok(save());
+    ok(git("push", "peer", "main"));
+  },
+);
 test.each([
   ["observations.txt", fixture],
   ["home.txt", fixture.split("/").slice(0, 3).join("/")],
@@ -158,40 +167,54 @@ test("copy destination and commit messages are checked", () => {
   stage("y", "safe");
   rejected(git("commit", "-m", fixture));
 });
-test("intermediate objects prevent a multi-ref publication even on a new branch", () => {
-  stage("clean", "valid");
-  ok(save());
-  ok(git("push", "peer", "main"));
-  ok(git("switch", "-c", "feature"));
-  stage("bad", fixture);
-  ok(save("--no-verify"));
-  ok(git("rm", "bad"));
-  ok(save());
-  ok(git("branch", "clean", "main"));
-  rejected(git("push", "peer", "clean", "feature"));
-  expect(ok(git("ls-remote", "--heads", "peer", "feature", "clean"))).toBe("");
-});
-test("allow a local repair but do not re-display its removed lines", () => {
-  stage("observed.json", fixture);
-  ok(save("--no-verify"));
-  const old = ok(git("rev-parse", "HEAD"));
-  ok(git("push", "--no-verify", "peer", "main"));
-  stage("observed.json", "{}");
-  ok(save());
-  const result = git("push", "peer", "main");
-  rejected(result);
-  expect(result.err).toContain("deletion-review");
-  rejected(cmd("range", old, ok(git("rev-parse", "HEAD"))));
-});
-test("recovery refs, their aliases, and tagged historical objects are held back", () => {
-  stage("clean", "test");
-  ok(save());
-  ok(git("branch", "codex/recovery-test"));
-  rejected(git("push", "peer", "codex/recovery-test"));
-  rejected(git("push", "peer", "HEAD:refs/heads/alias"));
-  ok(git("tag", "-a", "test-tag", "-m", fixture));
-  rejected(git("push", "peer", "test-tag"));
-});
+test(
+  "intermediate objects prevent a multi-ref publication even on a new branch",
+  multiplePushes,
+  () => {
+    stage("clean", "valid");
+    ok(save());
+    ok(git("push", "peer", "main"));
+    ok(git("switch", "-c", "feature"));
+    stage("bad", fixture);
+    ok(save("--no-verify"));
+    ok(git("rm", "bad"));
+    ok(save());
+    ok(git("branch", "clean", "main"));
+    rejected(git("push", "peer", "clean", "feature"));
+    expect(ok(git("ls-remote", "--heads", "peer", "feature", "clean"))).toBe(
+      "",
+    );
+  },
+);
+test(
+  "allow a local repair but do not re-display its removed lines",
+  multiplePushes,
+  () => {
+    stage("observed.json", fixture);
+    ok(save("--no-verify"));
+    const old = ok(git("rev-parse", "HEAD"));
+    ok(git("push", "--no-verify", "peer", "main"));
+    stage("observed.json", "{}");
+    ok(save());
+    const result = git("push", "peer", "main");
+    rejected(result);
+    expect(result.err).toContain("deletion-review");
+    rejected(cmd("range", old, ok(git("rev-parse", "HEAD"))));
+  },
+);
+test(
+  "recovery refs, their aliases, and tagged historical objects are held back",
+  multiplePushes,
+  () => {
+    stage("clean", "test");
+    ok(save());
+    ok(git("branch", "codex/recovery-test"));
+    rejected(git("push", "peer", "codex/recovery-test"));
+    rejected(git("push", "peer", "HEAD:refs/heads/alias"));
+    ok(git("tag", "-a", "test-tag", "-m", fixture));
+    rejected(git("push", "peer", "test-tag"));
+  },
+);
 test("review summaries, hooks already installed and custom hooks", () => {
   stage("clean", "test");
   ok(save());
