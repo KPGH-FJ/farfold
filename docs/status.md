@@ -991,6 +991,8 @@ e32正式零发送读取同一Mistral自有历史：2段文字、1段命中、0�
 
 2026-12-14 基线 `de66f88ee` 的 Windows [测试提醒](../src-tauri/src/desktop_notifications/test_notification.rs)将系统读取错误合并提示，提交后的失败回调只记入诊断。共用[提醒设置](../src/runtime/desktop_notifications.ts)读成功后再刷新失败，受控用例中仍可调用保存。本批已区分启动、读取、准备、明确失败和结果未知，刷新失败后需重读成功才可写入。测试提醒只接收该次失败，未进入系统提交的超时测试不能迟发。Mac 上[前端测试](../src/runtime/notification_test.test.ts)、[偏好回归](../src/runtime/desktop_notifications.test.ts)与 51 项通知后端测试通过，含受控回调。
 
+`b0dc3d23c` 的[普通提醒](../src/runtime/desktop_notifications.ts)在同一连接连续 256 次明确读取失败后，第 257 次新请求未调用提交。本轮仅对 Windows 派发前的启动、读取设置、找不到项目和准备失败四类明确回执释放名额。未确认的提交仍可按原标识撤回，不自动重发。[受控回归](../src/runtime/desktop_notifications.test.ts)覆盖恢复、撤回与失败先后顺序及迟到回执，[事件通道测试](../src/runtime/desktop_notifications.channel.test.ts)覆盖请求过期和新请求。Mac 上通知与用词相关的 230 项通过，系统调用使用模拟回执。未验证新代码在安装版上的实际送达。
+
 `bfbef7cfe` 的[安装版通知测试](https://github.com/KPGH-FJ/farfold/actions/runs/49216079423)在托管 Windows Server 20348 由开始菜单快捷方式启动。设置页单击测试后提示找不到项目，同一会话独立读取系统通知设置返回 `0x80070490`，未送达。该次前端任务另有工程脚本测试失败。新包 `e9b599ee6` [复测及同会话对照](evidence/2026-12-14-windows-desktop/README.md#测试提醒)仍未送达，已核到开始菜单标识。此前用户现场失败原因、Windows 客户端实际送达、声音和点击定位仍待验。
 
 2026-11-15 新正式 0.1.7 / OpenCode MiMo v2.6 Flash。网页审批、颜色提问、在途骤断三类各实际显示一次并播放声音，用户逐项确认听到了，点开均回对应位置。提问和中断有本次同 ID 系统点击回执；审批用本次用户定位及此前对应正式回执。中断新自建对话显示「连接中断，结果未知」。临时开启的提醒和声音已复原，独立持久化核三项全关。[本次正式实听原件](evidence/2026-11-15-cycle7-p47-hearing/README.md)
@@ -1234,7 +1236,7 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 托管 Windows Server 20348 上，`bfbef7cfe` 的[未签名安装与受控卸载](https://github.com/KPGH-FJ/farfold/actions/runs/49214531983)保留两项合成数据。[通过系统选择器新建](https://github.com/KPGH-FJ/farfold/actions/runs/49217348441)含中文和空格的工作树，起点、分支和文件一致。[归档复测](https://github.com/KPGH-FJ/farfold/actions/runs/49218505430)停在无法核实工作树。前端拒绝了原生核验返回的材料类型，已按[后端原有两种归档类型](../src-tauri/src/worktrees/recycle_types.rs)修正[解析](../src/runtime/worktree_recycle_types.ts)，保留未知类型拒绝和草稿核验。对应受控用例从失败转为通过。
 
-`e9b599ee6` [新安装包](evidence/2026-12-14-windows-desktop/README.md#创建归档恢复)在同次启动及归档后正常退出再重启两种情况下，均通过新建、归档、核对位置与恢复。已修改、未跟踪、被忽略文件的摘要、分支和提交一致。真实对话和 Windows 客户端未覆盖。P49、H13、H14、H15 同批核对，系统通知见 [P47](#p47)。[本批验证与实机条件](../plans/active/windows-desktop.md#步骤与依赖)
+`e9b599ee6` [新安装包](evidence/2026-12-14-windows-desktop/README.md#创建归档恢复)在同次启动及归档后正常退出再重启两种情况下，均通过新建、归档、核对位置与恢复。已修改、未跟踪、被忽略文件的摘要、分支和提交一致。另在重启核对后用同名文件夹占用原位置，恢复被拒绝。移走冲突目录并重新检查后恢复通过，两份同名文件分别保持原内容。真实对话和 Windows 客户端未覆盖。P49、H13、H14、H15 同批核对，系统通知见 [P47](#p47)。[本批验证与实机条件](../plans/active/windows-desktop.md#步骤与依赖)
 
 2026-12-11 读回固定源码的 Windows x64 作业，各次结果适用当次提交。
 

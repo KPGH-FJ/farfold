@@ -18,6 +18,8 @@ export const NOTIFICATION_STRINGS = {
   windowsSettings: "无法读取 Windows 通知设置。请在系统设置中检查通知后重试。",
   windowsNotFound:
     "读取通知设置时，Windows 提示找不到所需项目。请从开始菜单打开已安装的 Farfold，再检查系统通知。",
+  notSubmitted: (reason: string) => `上次提醒未提交。${reason}`,
+  windowsPrepare: "未能准备好 Windows 桌面提醒。请重新打开 Farfold 后再试。",
   permissionPending: "开启提醒时，系统会询问是否允许 Farfold 通知。",
   permissionDenied:
     "系统未允许通知。请在系统设置中允许 Farfold 通知，再重新检查。",
@@ -47,6 +49,13 @@ export const WINDOWS_NOTIFICATION_ERRORS = {
   WINDOWS_NOTIFICATION_START: NOTIFICATION_STRINGS.windowsStart,
   WINDOWS_NOTIFICATION_SETTINGS: NOTIFICATION_STRINGS.windowsSettings,
   WINDOWS_NOTIFICATION_NOT_FOUND: NOTIFICATION_STRINGS.windowsNotFound,
+} as const;
+
+// Only exact native errors raised before ToastNotifier.Show. A transport
+// failure or a late Show result can still need the original withdrawal.
+const WINDOWS_BEFORE_DISPATCH = {
+  ...WINDOWS_NOTIFICATION_ERRORS,
+  WINDOWS_NOTIFICATION_PREPARE: NOTIFICATION_STRINGS.windowsPrepare,
 } as const;
 
 function preferenceSaveError(error: unknown): Partial<PreferenceState> {
@@ -565,6 +574,12 @@ export class DesktopNotifications {
           rendererNonce: this.rendererNonce,
           sequence,
         });
+        let failedBeforeDispatch = false;
+        const withdrawalUnknown = () => {
+          if (failedBeforeDispatch) return;
+          record("unconfirmed", "unconfirmed", undefined, undefined, false);
+          this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
+        };
         const attempt = {
           current: relevant,
           withdraw: () => {
@@ -578,43 +593,44 @@ export class DesktopNotifications {
                   value && typeof value === "object"
                     ? (value as { state?: unknown }).state
                     : null;
+                // A failed withdrawal cannot make a definitive pre-dispatch
+                // error unknown. alreadySubmitted still awaits the submit receipt.
+                if (failedBeforeDispatch) return;
                 if (state === "withdrawn") record("suppressed", "not_pending");
-                else if (state !== "alreadySubmitted") {
-                  record(
-                    "unconfirmed",
-                    "unconfirmed",
-                    undefined,
-                    undefined,
-                    false,
-                  );
-                  this.publish({
-                    submissionError: NOTIFICATION_STRINGS.submitError,
-                  });
-                }
-                // alreadySubmitted means dispatch began, not that it was shown.
-                // Preserve the actual eventual submit receipt instead of inventing one.
+                else if (state !== "alreadySubmitted") withdrawalUnknown();
               })
-              .catch(() => {
-                record(
-                  "unconfirmed",
-                  "unconfirmed",
-                  undefined,
-                  undefined,
-                  false,
-                );
-                this.publish({
-                  submissionError: NOTIFICATION_STRINGS.submitError,
-                });
-              });
+              .catch(withdrawalUnknown);
           },
         };
         this.pendingAttempts.add(attempt);
-        const submitted = await this.port.submit(
-          notice.kind,
-          sequence,
-          s.key,
-          this.rendererNonce,
-        );
+        let submitted: unknown;
+        try {
+          submitted = await this.port.submit(
+            notice.kind,
+            sequence,
+            s.key,
+            this.rendererNonce,
+          );
+        } catch (error) {
+          if (
+            typeof error !== "string" ||
+            !Object.hasOwn(WINDOWS_BEFORE_DISPATCH, error)
+          )
+            throw error;
+          failedBeforeDispatch = true;
+          this.pendingAttempts.delete(attempt);
+          record("suppressed", "suppressed", undefined, undefined, false);
+          if (this.lastDiagnostic === candidate && this.revision === revision) {
+            this.publish({
+              submissionError: NOTIFICATION_STRINGS.notSubmitted(
+                WINDOWS_BEFORE_DISPATCH[
+                  error as keyof typeof WINDOWS_BEFORE_DISPATCH
+                ],
+              ),
+            });
+          }
+          return;
+        }
         if (submitted === "submitted" || submitted === "suppressed")
           this.pendingAttempts.delete(attempt);
         // An unknown/timed-out submit can still be queued natively. Keep its
@@ -624,6 +640,13 @@ export class DesktopNotifications {
         // Retain the actual gate-time preferences, not choices made while the
         // operating system's asynchronous submission was in flight.
         record(submitted, submitted, undefined, undefined, false);
+        if (
+          submitted === "submitted" &&
+          this.lastDiagnostic === candidate &&
+          this.state.submissionError &&
+          this.state.submissionError !== NOTIFICATION_STRINGS.submitError
+        )
+          this.publish({ submissionError: null });
       } catch {
         record("unconfirmed", "unconfirmed", undefined, undefined, false);
         this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });

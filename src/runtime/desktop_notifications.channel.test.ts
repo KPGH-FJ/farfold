@@ -208,3 +208,34 @@ it.each([
     expect(desktopNotificationDiagnostic().frontend.phase).toBe("suppressed");
   },
 );
+
+it("does not replay or withdraw a Windows pre-dispatch failure after the request expires", async () => {
+  const s = state();
+  const first = permission("expired");
+  const normal = invoke.getMockImplementation()!;
+  invoke.mockImplementation((command: string, ...args: unknown[]) => {
+    if (command === "desktop_notification_submit")
+      return Promise.reject("WINDOWS_NOTIFICATION_NOT_FOUND");
+    return normal(command, ...args);
+  });
+  channel.applyChannelEvent(s.key, first);
+  await settle();
+  expect(desktopNotificationDiagnostic().frontend.phase).toBe("suppressed");
+  invoke.mockImplementation(normal);
+  channel.applyChannelEvent(s.key, first);
+  channel.applyChannelEvent(s.key, {
+    kind: "interactionExpired",
+    requestId: first.requestId,
+  });
+  await settle();
+  expect(s.pendingPermissions).toHaveLength(0);
+  channel.applyChannelEvent(s.key, permission("new"));
+  await settle();
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd === "desktop_notification_submit"),
+  ).toHaveLength(2);
+  expect(
+    invoke.mock.calls.some(([cmd]) => cmd === "desktop_notification_withdraw"),
+  ).toBe(false);
+  expect(desktopNotificationDiagnostic().frontend.phase).toBe("submitted");
+});

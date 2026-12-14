@@ -50,8 +50,9 @@ function fixture(enabled = true) {
     ) => "submitted",
   );
   const background = vi.fn(() => true);
+  const withdraw = vi.fn(async () => ({ state: "unknown" }));
   const notifications = new DesktopNotifications({
-    withdraw: async () => ({ state: "unknown" }),
+    withdraw,
     read,
     save,
     submit,
@@ -65,7 +66,7 @@ function fixture(enabled = true) {
   );
   s.connectionId = "connection-1";
   s.title = "private conversation title";
-  return { notifications, read, save, submit, background, s };
+  return { notifications, read, save, submit, withdraw, background, s };
 }
 const approval = {
   kind: "permissionRequest",
@@ -465,6 +466,89 @@ describe("live, content-free desktop reminders", () => {
     );
   });
 
+  it("keeps new reminders available after 256 Windows settings failures", async () => {
+    const f = fixture();
+    await f.notifications.load();
+    f.submit.mockRejectedValue("WINDOWS_NOTIFICATION_NOT_FOUND");
+    const interrupted = { kind: "turnEnd", stopReason: "unconfirmed" };
+    for (let round = 0; round < 256; round++) {
+      f.s.roundItemBase = round;
+      f.s.running = true;
+      f.notifications.observe(f.s, interrupted, true);
+      applyTurnEnd(f.s, interrupted);
+      await settle();
+    }
+    expect(f.submit).toHaveBeenCalledTimes(256);
+    f.submit.mockResolvedValue("submitted");
+    f.notifications.observe(f.s, approval, true);
+    applyPermissionRequest(f.s, approval);
+    await settle();
+    expect(f.submit).toHaveBeenCalledTimes(257);
+    expect(f.notifications.snapshot().submissionError).toBeNull();
+    expect(f.notifications.diagnostic()).toMatchObject({
+      frontend: { kind: "approval", phase: "submitted" },
+      backendAttempt: { sequence: 257 },
+    });
+  });
+
+  it.each([
+    ["WINDOWS_NOTIFICATION_PREPARE", NOTIFICATION_STRINGS.windowsPrepare],
+    ["WINDOWS_NOTIFICATION_START", NOTIFICATION_STRINGS.windowsStart],
+    ["WINDOWS_NOTIFICATION_SETTINGS", NOTIFICATION_STRINGS.windowsSettings],
+    ["WINDOWS_NOTIFICATION_NOT_FOUND", NOTIFICATION_STRINGS.windowsNotFound],
+  ])(
+    "retires %s before dispatch without a retry or withdrawal",
+    async (code, message) => {
+      const f = fixture();
+      await f.notifications.load();
+      f.submit.mockRejectedValueOnce(code);
+      f.notifications.observe(f.s, approval, true);
+      applyPermissionRequest(f.s, approval);
+      await settle();
+      f.notifications.observe(f.s, approval, true);
+      f.s.connectionId = "replacement";
+      f.notifications.checkSuccess();
+      await settle();
+      expect(f.submit).toHaveBeenCalledTimes(1);
+      expect(f.withdraw).not.toHaveBeenCalled();
+      expect(f.notifications.snapshot().submissionError).toBe(
+        `上次提醒未提交。${message}`,
+      );
+      expect(f.notifications.diagnostic()).toMatchObject({
+        frontend: { phase: "suppressed", reason: "suppressed" },
+        backendAttempt: { sequence: 1 },
+      });
+    },
+  );
+
+  it.each([
+    "WINDOWS_NOTIFICATION_SETTINGS: private",
+    "WINDOWS_NOTIFICATION_REJECTED",
+    "constructor",
+  ])(
+    "keeps the exact withdrawal for an unconfirmed result %s",
+    async (error) => {
+      const f = fixture();
+      f.submit.mockRejectedValueOnce(error);
+      await f.notifications.load();
+      f.notifications.observe(f.s, question, true);
+      applyElicitation(f.s, question);
+      await settle();
+      expect(f.notifications.snapshot().submissionError).toBe(
+        NOTIFICATION_STRINGS.submitError,
+      );
+      expect(f.notifications.diagnostic().frontend.phase).toBe("unconfirmed");
+      f.s.connectionId = "replacement";
+      f.notifications.checkSuccess();
+      await settle();
+      expect(f.withdraw).toHaveBeenCalledExactlyOnceWith(
+        f.submit.mock.calls[0][3],
+        1,
+      );
+      expect(f.submit).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("remembers an unknown outcome after submission and merges repeated abnormal receipts without losing new rounds", async () => {
     const f = fixture();
     await f.notifications.load();
@@ -697,6 +781,70 @@ describe("last desktop reminder diagnostic", () => {
       background: true,
     });
     expect(f.background).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["withdrawal first", "failure first"])(
+    "keeps a definite Windows failure when retirement races it (%s)",
+    async (order) => {
+      const f = fixture();
+      const submission = deferred<string>();
+      const withdrawal = deferred<{ state: string }>();
+      f.submit.mockReturnValueOnce(submission.promise);
+      f.withdraw.mockReturnValueOnce(withdrawal.promise);
+      await f.notifications.load();
+      f.notifications.observe(f.s, approval, true);
+      applyPermissionRequest(f.s, approval);
+      await settle();
+      f.s.connectionId = "replacement";
+      f.notifications.checkSuccess();
+      expect(f.withdraw).toHaveBeenCalledExactlyOnceWith(
+        f.submit.mock.calls[0][3],
+        1,
+      );
+      if (order === "withdrawal first") {
+        withdrawal.resolve({ state: "unknown" });
+        await settle();
+        expect(f.notifications.diagnostic().frontend.phase).toBe("unconfirmed");
+        submission.reject("WINDOWS_NOTIFICATION_SETTINGS");
+      } else {
+        submission.reject("WINDOWS_NOTIFICATION_SETTINGS");
+        await settle();
+        withdrawal.reject(new Error("private transport failure"));
+      }
+      await settle();
+      expect(f.notifications.diagnostic()).toMatchObject({
+        frontend: { phase: "suppressed", reason: "suppressed" },
+        backendAttempt: { sequence: 1 },
+      });
+      await f.notifications.load(true);
+      expect(f.notifications.snapshot()).toMatchObject({
+        permission: "authorized",
+        submissionError: `上次提醒未提交。${NOTIFICATION_STRINGS.windowsSettings}`,
+      });
+      expect(f.submit).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not let a late settings failure replace a newer successful reminder", async () => {
+    const f = fixture();
+    const old = deferred<string>();
+    f.submit.mockReturnValueOnce(old.promise);
+    await f.notifications.load();
+    f.notifications.observe(f.s, approval, true);
+    applyPermissionRequest(f.s, approval);
+    await settle();
+    f.notifications.observe(f.s, question, true);
+    applyElicitation(f.s, question);
+    await settle();
+    const latest = f.notifications.diagnostic();
+    old.reject("WINDOWS_NOTIFICATION_SETTINGS");
+    await settle();
+    f.s.connectionId = "replacement";
+    f.notifications.checkSuccess();
+    expect(f.withdraw).not.toHaveBeenCalled();
+    expect(f.notifications.snapshot().submissionError).toBeNull();
+    expect(f.notifications.diagnostic()).toEqual(latest);
+    expect(latest.frontend.phase).toBe("submitted");
   });
 
   it("does not attach an older rejection to a newer submitted candidate", async () => {
