@@ -100,7 +100,24 @@ function Invoke-WorktreeObservation {
     $head = & git -C $repo rev-parse HEAD
     Assert-Owned ($LASTEXITCODE -eq 0 -and $head -match '^[a-f0-9]{40}$')
     $report.stage = 'openWorktrees'
-    Invoke-OwnedButton (Wait-Button '工作树')
+    $open = Wait-Button '工作树'
+    Show-OwnedButton $open
+    $expand = $null
+    $invoke = $null
+    if ($open.TryGetCurrentPattern([ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+        $report.openPattern = 'expand'
+        $expand.Expand()
+    } elseif ($open.TryGetCurrentPattern([InvokePattern]::Pattern, [ref]$invoke)) {
+        $report.openPattern = 'invoke'
+        $invoke.Invoke()
+    } else {
+        $report.openPattern = 'focused-space'
+        Add-Type -AssemblyName System.Windows.Forms
+        $open.SetFocus()
+        Start-Sleep -Milliseconds 200
+        Assert-Owned ($open.Current.HasKeyboardFocus -and [Automation]::Compare($open,[AutomationElement]::FocusedElement))
+        [System.Windows.Forms.SendKeys]::SendWait(' ')
+    }
     $report.document = $null -ne $window.FindFirst([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Document))
     $report.stage = 'pickRepository'
     Select-OwnedFolder '选择仓库文件夹' $repo
