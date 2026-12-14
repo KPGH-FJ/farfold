@@ -5,6 +5,7 @@ function Wait-Button([string]$label) {
     do {
         Start-Sleep -Milliseconds 400
         $button = Find-Button $label
+        if (!$button -and $label -ceq '目标父文件夹') { $button = Find-Button '选择目标父文件夹' }
     } until ($null -ne $button -or $wait.Elapsed.TotalSeconds -gt 25)
     Assert-Owned ($null -ne $button)
     return $button
@@ -60,6 +61,16 @@ function Test-PathShown([string]$expected) {
     foreach ($name in @($expected, ('\\?\' + $expected))) {
         if (@(Find-Named $name).Count -gt 0) { return $true }
     }
+    # Chromium can expose the enclosing label as the button name.
+    $documents = $window.FindAll([TreeScope]::Descendants, [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Document))
+    foreach ($document in $documents) {
+        $text = $null
+        if ($document.TryGetCurrentPattern([TextPattern]::Pattern, [ref]$text)) {
+            $visible = $text.DocumentRange.GetText(65536)
+            $boundary = '(?m)(?:^|\s)(?:\\\\\?\\)?' + [regex]::Escape($expected) + '(?:\s|$)'
+            if ($visible -cmatch $boundary) { return $true }
+        }
+    }
     return $false
 }
 function Invoke-WorktreeObservation {
@@ -87,11 +98,11 @@ function Invoke-WorktreeObservation {
     $report.stage = 'pickRepository'
     Select-OwnedFolder '选择仓库文件夹' $repo
     $report.stage = 'inspectRepository'
-    $null = Wait-Button '选择目标父文件夹'
+    $null = Wait-Button '目标父文件夹'
     Assert-Owned (Test-PathShown $repo)
     $report.repositoryInspected = $true
     $report.stage = 'pickParent'
-    Select-OwnedFolder '选择目标父文件夹' $parentDir
+    Select-OwnedFolder '目标父文件夹' $parentDir
     $wait = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 400
@@ -117,7 +128,7 @@ function Invoke-WorktreeObservation {
     $report.stage = 'verifyDirectory'
     Assert-Owned ((Get-Digest $original) -ceq $sampleHash)
     Assert-Owned ((Get-Digest (Join-Path $target $fileName)) -ceq $sampleHash)
-    Assert-Owned ((Get-Item -LiteralPath (Join-Path $target '.git')).PSIsContainer -eq $false)
+    Assert-Owned ((Get-Item -Force -LiteralPath (Join-Path $target '.git')).PSIsContainer -eq $false)
     $report.materialized = $true
     foreach ($path in @($target, $repo)) {
         $actual = & git -C $path rev-parse HEAD
