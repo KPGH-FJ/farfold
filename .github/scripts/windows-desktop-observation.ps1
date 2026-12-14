@@ -211,13 +211,35 @@ function Test-InteractiveSetup {
     $startOption = $run[0].GetCurrentPattern([TogglePattern]::Pattern)
     if ($startOption.Current.ToggleState -eq [ToggleState]::On) { $startOption.Toggle() }
     Assert-Owned ($startOption.Current.ToggleState -eq [ToggleState]::Off)
-    Invoke-WizardStep '^完成'
-    $report.wizardExited = $wizard.WaitForExit(40000)
+    $report.stage = 'closeWizard'
+    $lastPage = Get-WizardWindow
+    $finish = @(Read-WizardChildren $lastPage ([ControlType]::Button) | Where-Object { $_.Current.Name -match '^完成' -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
+    Assert-Owned ($finish.Count -eq 1 -and $finish[0].Current.ProcessId -eq $wizard.Id)
+    $report.defaultButton = $finish[0].Current.AutomationId -ceq '1'
+    $report.desktopShortcut = @(Read-WizardChildren $lastPage ([ControlType]::CheckBox) | Where-Object { $_.Current.Name -match '桌面' -and $_.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq [ToggleState]::On }).Count -eq 1
+    Add-Type -AssemblyName System.Windows.Forms
+    $finish[0].SetFocus()
+    Start-Sleep -Milliseconds 400
+    $focused = [AutomationElement]::FocusedElement
+    Assert-Owned ($focused.Current.ProcessId -eq $wizard.Id -and $focused.Current.Name -match '^完成' -and [Automation]::Compare($focused,$finish[0]))
+    [System.Windows.Forms.SendKeys]::SendWait(' ')
+    $stopwatch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 350
+        $wizard.Refresh()
+    } until ($wizard.HasExited -or $stopwatch.Elapsed.TotalSeconds -gt 24)
+    $report.wizardExited = $wizard.HasExited
     if ($report.wizardExited) {
         $report.wizardExitCode = $wizard.ExitCode
     } else {
         $report.ownWindows = [AutomationElement]::RootElement.FindAll([TreeScope]::Children,[PropertyCondition]::new([AutomationElement]::ProcessIdProperty,[int]$wizard.Id)).Count
         $report.appCount = [Diagnostics.Process]::GetProcessesByName('farfold').Count
+        $report.responding = $wizard.Responding
+        $report.startShortcut = Test-Path -LiteralPath $start
+        $report.desktopExists = Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Farfold.lnk')
+        $visible = Get-WizardWindow
+        $report.stillOnFinish = @(Read-WizardChildren $visible ([ControlType]::Button) | Where-Object { $_.Current.Name -match '^完成' -and $_.Current.IsEnabled }).Count -gt 0
+        $report.otherActions = @(Read-WizardChildren $visible ([ControlType]::Button) | Where-Object { $_.Current.IsEnabled -and !$_.Current.IsOffscreen }).Count
     }
     Assert-Owned ($report.wizardExited -and $wizard.ExitCode -eq 0)
     $report.wizardExitedNormally = $true
