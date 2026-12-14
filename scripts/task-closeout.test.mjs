@@ -96,41 +96,46 @@ afterEach(() => {
   rmSync(parent, { recursive: true, force: true });
 });
 
-test("interruption, transfer, retained history and verified synthetic exit", async () => {
-  expect((await check({ manager: "codex" })).decision).toBe("retain");
-  expect((await check({ idle: false })).reasons).toContain("activity");
-  expect(
-    (await check({ phase: "interrupted", handedOff: false })).reasons,
-  ).toEqual(["handoff", "evidence"]);
-  git(cwd, "commit", "--allow-empty", "-qm", "unpublished");
-  const old = git(cwd, "rev-parse", "HEAD");
-  expect((await check()).reasons).toContain("unmerged");
-  git(cwd, "switch", "--detach", baseline);
-  expect((await check()).reasons).toContain("unprotected");
-  git(root, "branch", "saved", old);
-  const original = add("output/private/fixture");
-  const held = await check();
-  expect(held.reasons).toContain("files");
-  expect(held.resources.evidence).toBe(1);
-  const retained = join(parent, "owner");
-  cpSync(original, retained);
-  expect(readFileSync(retained)).toEqual(readFileSync(original));
-  rmSync(join(cwd, "output/private"), { recursive: true });
-  const assessment = cli(baseline, ...flags);
-  expect(assessment.status).toBe(0);
-  expect(
-    canReview(assessment.data, {
-      baseline,
-      head: baseline,
-      checkoutId: checkoutId(cwd),
-    }),
-  ).toBe(true);
-  // Only the synthetic fixture has a separate exit authorization in this test.
-  git(root, "worktree", "remove", cwd);
-  expect(existsSync(cwd)).toBe(false);
-  expect(existsSync(retained)).toBe(true);
-  expect(git(root, "rev-parse", "saved")).toBe(old);
-});
+// This scenario starts multiple Git processes across repeated checks.
+test(
+  "interruption, transfer, retained history and verified synthetic exit",
+  process.platform === "win32" ? { timeout: 30_000 } : {},
+  async () => {
+    expect((await check({ manager: "codex" })).decision).toBe("retain");
+    expect((await check({ idle: false })).reasons).toContain("activity");
+    expect(
+      (await check({ phase: "interrupted", handedOff: false })).reasons,
+    ).toEqual(["handoff", "evidence"]);
+    git(cwd, "commit", "--allow-empty", "-qm", "unpublished");
+    const old = git(cwd, "rev-parse", "HEAD");
+    expect((await check()).reasons).toContain("unmerged");
+    git(cwd, "switch", "--detach", baseline);
+    expect((await check()).reasons).toContain("unprotected");
+    git(root, "branch", "saved", old);
+    const original = add("output/private/fixture");
+    const held = await check();
+    expect(held.reasons).toContain("files");
+    expect(held.resources.evidence).toBe(1);
+    const retained = join(parent, "owner");
+    cpSync(original, retained);
+    expect(readFileSync(retained)).toEqual(readFileSync(original));
+    rmSync(join(cwd, "output/private"), { recursive: true });
+    const assessment = cli(baseline, ...flags);
+    expect(assessment.status).toBe(0);
+    expect(
+      canReview(assessment.data, {
+        baseline,
+        head: baseline,
+        checkoutId: checkoutId(cwd),
+      }),
+    ).toBe(true);
+    // Only the synthetic fixture has a separate exit authorization in this test.
+    git(root, "worktree", "remove", cwd);
+    expect(existsSync(cwd)).toBe(false);
+    expect(existsSync(retained)).toBe(true);
+    expect(git(root, "rev-parse", "saved")).toBe(old);
+  },
+);
 
 test("complete NUL-delimited status above the synchronous pipe limit", async () => {
   // This repository deliberately cannot rely on global Git settings.

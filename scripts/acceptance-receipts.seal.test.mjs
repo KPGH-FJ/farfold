@@ -190,6 +190,7 @@ describe("offline receipt seal", privateReceiptOptions, () => {
       allExpectedOutcomesMatched: true,
       acceptanceVerified: false,
     });
+    await checkPrivatePath(f.root, target);
     const receipt = JSON.parse(await readFile(f.output, "utf8"));
     expect(receipt).toEqual({
       schemaVersion: 1,

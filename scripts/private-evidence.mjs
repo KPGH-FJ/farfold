@@ -10,13 +10,22 @@ export const privateEvidence = (relative) =>
 // POSIX mode bits do not represent Windows access grants. Query the current
 // identity and inherited rules in one call. Do not copy names into diagnostics
 // or change ACLs. System and local administrators already control the machine.
+// A parent pwsh session can leave Windows PowerShell unable to autoload
+// Get-Acl. Read the same owner and DACL directly, without importing modules.
 const windowsPermissions = `
 $ErrorActionPreference = 'Stop'
 $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $trusted = @($owner, 'S-1-5-18', 'S-1-5-32-544')
 $paths = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
+$sections = [Security.AccessControl.AccessControlSections]'Owner, Access'
 foreach ($item in $paths) {
-  $acl = Get-Acl -LiteralPath $item
+  $attributes = [IO.File]::GetAttributes($item)
+  if ($attributes -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
+  if ($attributes -band [IO.FileAttributes]::Directory) {
+    $acl = [IO.Directory]::GetAccessControl($item, $sections)
+  } else {
+    $acl = [IO.File]::GetAccessControl($item, $sections)
+  }
   if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $owner) { exit 1 }
   $rules = $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
   if ($rules.Count -eq 0) { exit 1 }
