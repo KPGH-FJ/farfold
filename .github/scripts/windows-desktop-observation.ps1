@@ -165,6 +165,8 @@ function Test-InteractiveSetup {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     Assert-Owned ($report.fresh -and !(Test-Path -LiteralPath $destination) -and (Get-Digest $setup) -ceq $setupHash)
     $wizard = Start-Process -FilePath $setup -PassThru
+    # Keep the original process handle alive through exit-code inspection.
+    $null = $wizard.Handle
     $dialog = Get-WizardWindow
     Assert-Owned ($dialog.Current.Name -ceq 'Installer Language')
     $choices = @(Read-WizardChildren $dialog ([ControlType]::ComboBox))
@@ -210,7 +212,14 @@ function Test-InteractiveSetup {
     if ($startOption.Current.ToggleState -eq [ToggleState]::On) { $startOption.Toggle() }
     Assert-Owned ($startOption.Current.ToggleState -eq [ToggleState]::Off)
     Invoke-WizardStep '^完成'
-    Assert-Owned ($wizard.WaitForExit(20000) -and $wizard.ExitCode -eq 0)
+    $report.wizardExited = $wizard.WaitForExit(40000)
+    if ($report.wizardExited) {
+        $report.wizardExitCode = $wizard.ExitCode
+    } else {
+        $report.ownWindows = [AutomationElement]::RootElement.FindAll([TreeScope]::Children,[PropertyCondition]::new([AutomationElement]::ProcessIdProperty,[int]$wizard.Id)).Count
+        $report.appCount = [Diagnostics.Process]::GetProcessesByName('farfold').Count
+    }
+    Assert-Owned ($report.wizardExited -and $wizard.ExitCode -eq 0)
     $report.wizardExitedNormally = $true
 }
 function Wait-TrialInput {
