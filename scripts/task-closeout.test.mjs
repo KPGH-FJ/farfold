@@ -69,7 +69,13 @@ function add(path, content = "synthetic") {
   return file;
 }
 beforeEach(() => {
-  parent = realpathSync(mkdtempSync(join(tmpdir(), "handoff-fixture-")));
+  // Windows TEMP can use an 8.3 alias. Register the fixture with the same
+  // long path Git reports, keeping the checkout identity checks exact.
+  const temp = mkdtempSync(join(tmpdir(), "handoff-fixture-"));
+  parent =
+    process.platform === "win32"
+      ? realpathSync.native(temp)
+      : realpathSync(temp);
   root = join(parent, "base");
   cwd = join(parent, "candidate");
   git(parent, "init", "-q", "-b", "main", root);
@@ -90,43 +96,54 @@ afterEach(() => {
   rmSync(parent, { recursive: true, force: true });
 });
 
-test("interruption, transfer, retained history and verified synthetic exit", async () => {
-  expect((await check({ manager: "codex" })).decision).toBe("retain");
-  expect((await check({ idle: false })).reasons).toContain("activity");
-  expect(
-    (await check({ phase: "interrupted", handedOff: false })).reasons,
-  ).toEqual(["handoff", "evidence"]);
-  git(cwd, "commit", "--allow-empty", "-qm", "unpublished");
-  const old = git(cwd, "rev-parse", "HEAD");
-  expect((await check()).reasons).toContain("unmerged");
-  git(cwd, "switch", "--detach", baseline);
-  expect((await check()).reasons).toContain("unprotected");
-  git(root, "branch", "saved", old);
-  const original = add("output/private/fixture");
-  const held = await check();
-  expect(held.reasons).toContain("files");
-  expect(held.resources.evidence).toBe(1);
-  const retained = join(parent, "owner");
-  cpSync(original, retained);
-  expect(readFileSync(retained)).toEqual(readFileSync(original));
-  rmSync(join(cwd, "output/private"), { recursive: true });
-  const assessment = cli(baseline, ...flags);
-  expect(assessment.status).toBe(0);
-  expect(
-    canReview(assessment.data, {
-      baseline,
-      head: baseline,
-      checkoutId: checkoutId(cwd),
-    }),
-  ).toBe(true);
-  // Only the synthetic fixture has a separate exit authorization in this test.
-  git(root, "worktree", "remove", cwd);
-  expect(existsSync(cwd)).toBe(false);
-  expect(existsSync(retained)).toBe(true);
-  expect(git(root, "rev-parse", "saved")).toBe(old);
-});
+// Each of these scenarios starts multiple Git processes across repeated checks.
+const repeatedGitChecks =
+  process.platform === "win32" ? { timeout: 30_000 } : {};
+
+test(
+  "interruption, transfer, retained history and verified synthetic exit",
+  repeatedGitChecks,
+  async () => {
+    expect((await check({ manager: "codex" })).decision).toBe("retain");
+    expect((await check({ idle: false })).reasons).toContain("activity");
+    expect(
+      (await check({ phase: "interrupted", handedOff: false })).reasons,
+    ).toEqual(["handoff", "evidence"]);
+    git(cwd, "commit", "--allow-empty", "-qm", "unpublished");
+    const old = git(cwd, "rev-parse", "HEAD");
+    expect((await check()).reasons).toContain("unmerged");
+    git(cwd, "switch", "--detach", baseline);
+    expect((await check()).reasons).toContain("unprotected");
+    git(root, "branch", "saved", old);
+    const original = add("output/private/fixture");
+    const held = await check();
+    expect(held.reasons).toContain("files");
+    expect(held.resources.evidence).toBe(1);
+    const retained = join(parent, "owner");
+    cpSync(original, retained);
+    expect(readFileSync(retained)).toEqual(readFileSync(original));
+    rmSync(join(cwd, "output/private"), { recursive: true });
+    const assessment = cli(baseline, ...flags);
+    expect(assessment.status).toBe(0);
+    expect(
+      canReview(assessment.data, {
+        baseline,
+        head: baseline,
+        checkoutId: checkoutId(cwd),
+      }),
+    ).toBe(true);
+    // Only the synthetic fixture has a separate exit authorization in this test.
+    git(root, "worktree", "remove", cwd);
+    expect(existsSync(cwd)).toBe(false);
+    expect(existsSync(retained)).toBe(true);
+    expect(git(root, "rev-parse", "saved")).toBe(old);
+  },
+);
 
 test("complete NUL-delimited status above the synchronous pipe limit", async () => {
+  // This repository deliberately cannot rely on global Git settings.
+  if (process.platform === "win32")
+    git(root, "config", "--local", "core.longpaths", "true");
   const n = 5400,
     blob = git(root, "rev-parse", "HEAD:.gitignore");
   const input = Array.from(
@@ -188,27 +205,31 @@ test("renames count once and a protected old name stays protected", async () => 
   expect((await check()).resources).toMatchObject({ work: 0, evidence: 1 });
 });
 
-test("hidden status, locks, primary, missing input and bad arguments all retain", async () => {
-  expect((await check({ cwd: root })).reasons).toContain("primary");
-  expect((await check({ baseline: "0".repeat(40) })).reasons).toContain(
-    "unknown",
-  );
-  git(cwd, "update-index", "--assume-unchanged", ".gitignore");
-  add(".gitignore", "changed");
-  expect((await check()).reasons).toContain("hidden");
-  git(root, "worktree", "lock", cwd);
-  expect((await check()).reasons).toContain("locked");
-  for (const args of [
-    [...flags, "--other"],
-    [...flags, "--idle"],
-    [...flags, "--task-ref=wrong"],
-    ["git", "interrupted"],
-  ]) {
-    const result = cli(baseline, ...args);
-    expect(result.status).not.toBe(0);
-    expect(result.data.decision).toBe("retain");
-  }
-});
+test(
+  "hidden status, locks, primary, missing input and bad arguments all retain",
+  repeatedGitChecks,
+  async () => {
+    expect((await check({ cwd: root })).reasons).toContain("primary");
+    expect((await check({ baseline: "0".repeat(40) })).reasons).toContain(
+      "unknown",
+    );
+    git(cwd, "update-index", "--assume-unchanged", ".gitignore");
+    add(".gitignore", "changed");
+    expect((await check()).reasons).toContain("hidden");
+    git(root, "worktree", "lock", cwd);
+    expect((await check()).reasons).toContain("locked");
+    for (const args of [
+      [...flags, "--other"],
+      [...flags, "--idle"],
+      [...flags, "--task-ref=wrong"],
+      ["git", "interrupted"],
+    ]) {
+      const result = cli(baseline, ...args);
+      expect(result.status).not.toBe(0);
+      expect(result.data.decision).toBe("retain");
+    }
+  },
+);
 
 test("automated readers require the decision, task, head and intact counts", () => {
   const ownerRef = "ab".repeat(8),
@@ -275,6 +296,8 @@ test.each([
       reasons: ["unknown"],
       resources: null,
     });
+    // A fixture rejected before status cannot prove the stream was checked.
+    expect(vi.mocked(spawn).mock.calls[0]?.[1]).toContain("status");
   },
 );
 
@@ -287,6 +310,17 @@ function tooling() {
     cpSync(resolve(path), join(cwd, path), { recursive: true });
   }
   git(cwd, "add", "scripts");
+  // A Windows copy does not carry the committed executable bit into a new index.
+  if (process.platform === "win32")
+    git(
+      cwd,
+      "update-index",
+      "--chmod=+x",
+      "--",
+      "scripts/public-hooks/pre-commit",
+      "scripts/public-hooks/commit-msg",
+      "scripts/public-hooks/pre-push",
+    );
   git(cwd, "commit", "-qm", "synthetic tooling");
 }
 test("start checks shared setup without editing it and installs only per-tree", () => {
