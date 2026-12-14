@@ -12,6 +12,7 @@ import {
   parseTaskReference,
   taskReferencePath,
 } from "./agent-task-reference.mjs";
+import { readTaskScenarios } from "./task-scenarios.mjs";
 import { validProductScope } from "./acceptance-current.mjs";
 import { checkPrivatePath } from "./private-evidence.mjs";
 import { observeInstalledApp } from "./observe-installed-app.mjs";
@@ -30,6 +31,34 @@ const timestamp = (value) =>
 function inputs(snapshot) {
   const { observedAt, ...identity } = snapshot;
   return { installation: sha256(canonicalJson(identity)) };
+}
+
+// Include the rules shared by all scenarios in a related file. A progress
+// update in the reference table alone does not change the case definition.
+async function basisFingerprint(reference, ids) {
+  const { byTask } = readTaskScenarios(process.cwd(), reference.tasks);
+  const files = new Set(["PRODUCT.md"]);
+  const requirements = ids.map((id) => {
+    const task = reference.tasks.get(id);
+    assert.ok(task);
+    for (const target of byTask.get(id) ?? []) files.add(target.split("#")[0]);
+    const { progress: _progress, ...rule } = task;
+    return rule;
+  });
+  const documents = await Promise.all(
+    [...files].sort().map(async (file) => [file, sha256(await readFile(file))]),
+  );
+  return sha256(
+    canonicalJson({
+      requirements,
+      documents,
+      // NEW items can require several packages without a single package
+      // field. Include shared conditions and indirect dependencies as well.
+      packages: [...reference.packages],
+      common: reference.common,
+      scope: reference.scope,
+    }),
+  );
 }
 
 async function begin(dir, specFile) {
@@ -102,6 +131,7 @@ async function begin(dir, specFile) {
       return { observationId, kind: "ui-readback", source, expectedValue };
     },
   );
+  const requirementIds = [...new Set(spec.conditions.map(({ id }) => id))];
   const manifest = {
     schemaVersion: 1,
     runId: path.basename(dir),
@@ -117,6 +147,11 @@ async function begin(dir, specFile) {
     },
     inputs: inputs(before),
     dependencies: [
+      {
+        id: "acceptance-basis",
+        kind: "source",
+        fingerprint: await basisFingerprint(task, requirementIds),
+      },
       { id: "formal-app", kind: "app", fingerprint: before.app.binarySha256 },
       {
         id: "observed-platform",
@@ -139,7 +174,7 @@ async function begin(dir, specFile) {
         caseId: spec.caseId,
         agentId: spec.agentId,
         standardIds: [],
-        requirementIds: [...new Set(spec.conditions.map(({ id }) => id))],
+        requirementIds,
         ...(spec.productScope === undefined
           ? {}
           : { productScope: spec.productScope }),
@@ -149,6 +184,7 @@ async function begin(dir, specFile) {
         coveredConditions,
         requiredObservations,
         dependencies: [
+          "acceptance-basis",
           "formal-app",
           "observed-platform",
           "observed-agent",
@@ -215,6 +251,19 @@ async function finish(dir, uiFile) {
     "App, process, environment, or owned rollout changed. Retain these observations and recapture against stable inputs.",
   );
 
+  const basis = manifest.dependencies.find(
+    ({ id }) => id === "acceptance-basis",
+  );
+  assert.ok(
+    basis?.kind === "source" && expected.dependencies.includes(basis.id),
+  );
+  const current = parseTaskReference(await readFile(taskReferencePath, "utf8"));
+  assert.equal(
+    await basisFingerprint(current, expected.requirementIds),
+    basis.fingerprint,
+    "Acceptance rules changed. Preserve the observations and start a new case.",
+  );
+
   const evidence = await Promise.all(
     [uiPath, path.join(dir, "before.json"), afterPath].map(
       async (file, index) => ({
@@ -263,8 +312,19 @@ async function finish(dir, uiFile) {
   return publicReceiptSummary(report);
 }
 
-try {
-  const [mode, dir, input, ...extra] = process.argv.slice(2);
+async function run(mode, ...args) {
+  if (mode === "basis") {
+    assert.ok(args.length);
+    const reference = parseTaskReference(
+      await readFile(taskReferencePath, "utf8"),
+    );
+    return {
+      id: "acceptance-basis",
+      kind: "source",
+      fingerprint: await basisFingerprint(reference, [...new Set(args)]),
+    };
+  }
+  const [dir, input, ...extra] = args;
   assert.ok(
     ["begin", "finish"].includes(mode) &&
       /^output\/private\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(
@@ -278,8 +338,11 @@ try {
     create: mode === "begin",
     newLeaf: mode === "begin",
   });
-  const report =
-    mode === "begin" ? await begin(dir, input) : await finish(dir, input);
+  return mode === "begin" ? begin(dir, input) : finish(dir, input);
+}
+
+try {
+  const report = await run(...process.argv.slice(2));
   console.log(jsonText(report).trimEnd());
 } catch (error) {
   console.error(
