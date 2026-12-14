@@ -162,6 +162,10 @@ test("wrong owner, altered receipt, missing authorization or native ownership re
 posix(
   "preview never edits Git, single use apply removes just the reviewed checkout and refs",
   () => {
+    // Reproduce the empty admin directory created by newer Git on older hosts.
+    mkdirSync(join(git(target, "rev-parse", "--absolute-git-dir"), "refs"), {
+      recursive: true,
+    });
     const preview = finish();
     expect(preview).toMatchObject({
       status: 0,

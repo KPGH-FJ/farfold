@@ -341,6 +341,17 @@ function adminState(cwd, admin, primary, reasons) {
         else if (log.name !== "HEAD" || !log.isFile())
           reasons.add("local-state");
       }
+    } else if (item.name === "refs" && item.isDirectory()) {
+      // Newer Git can initialize an empty refs/ even in a linked checkout.
+      const refs = resolve(admin, item.name);
+      const st = lstatSync(refs);
+      if (
+        !st.isDirectory() ||
+        st.dev !== lstatSync(admin).dev ||
+        realpathSync(refs) !== refs ||
+        readdirSync(refs).length !== 0
+      )
+        reasons.add("local-state");
     } else if (!item.isFile() || !ordinary.has(item.name)) {
       if (!locks(item.name)) reasons.add("local-state");
     } else if (

@@ -7,7 +7,9 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -372,6 +374,24 @@ test("an old commit reachable only from ORIG_HEAD cannot be lost", async () => {
   expect((await check()).reasons).toContain("unprotected");
   git(root, "branch", "retained", orphan);
   expect((await check()).decision).toBe("review");
+});
+
+test("only an empty per-worktree refs directory is ordinary", async () => {
+  const refs = join(git(cwd, "rev-parse", "--absolute-git-dir"), "refs");
+  mkdirSync(refs, { recursive: true });
+  expect((await check()).decision).toBe("review");
+  mkdirSync(join(refs, "worktree"));
+  expect((await check()).reasons).toContain("local-state");
+});
+
+test("a per-worktree refs link to an empty directory is retained", async () => {
+  const refs = join(git(cwd, "rev-parse", "--absolute-git-dir"), "refs");
+  const outside = join(parent, "empty");
+  mkdirSync(outside);
+  if (existsSync(refs)) rmdirSync(refs);
+  symlinkSync(outside, refs, "junction");
+  expect((await check()).reasons).toContain("local-state");
+  expect(realpathSync(refs)).toBe(outside);
 });
 
 test.each([
