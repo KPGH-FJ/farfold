@@ -43,65 +43,36 @@ function Select-OwnedFolder([string]$buttonName, [string]$directory) {
     Assert-Owned ($picker.Current.ProcessId -eq $app.Id)
     $closed = $false
     try {
-        $edit = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Edit)
-        $select = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Button)
-        $wait.Restart()
-        do {
-            Start-Sleep -Milliseconds 400
-            $fields = @($picker.FindAll([TreeScope]::Descendants,$edit) | Where-Object { $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
-            $allButtons = @($picker.FindAll([TreeScope]::Descendants,$select))
-            $buttons = @($allButtons | Where-Object {
-                $_.Current.ProcessId -eq $app.Id -and ($_.Current.Name -replace '&','') -in @('Select Folder','Choose Folder','Select','Open','OK','Pick Folder')
-            })
-            $bounds = $picker.Current.BoundingRectangle
-            $targets = @($fields | Where-Object {
-                $r = $_.Current.BoundingRectangle
-                $_.Current.ProcessId -eq $app.Id -and $r.Top -gt ($bounds.Top + $bounds.Height * 0.64) -and
-                $r.Width -gt 110 -and $_.Current.ClassName -eq 'Edit'
-            })
-        } until (($buttons.Count -eq 1 -and $targets.Count -eq 1) -or $wait.Elapsed.TotalSeconds -gt 5)
-        $report.pickerEdits = $fields.Count
-        $report.pickerTargets = $targets.Count
-        $report.pickerButtons = $buttons.Count
-        $report.allButtons = $allButtons.Count
-        $report.fieldLayout = @($fields | ForEach-Object {
-            $r = $_.Current.BoundingRectangle
-            $tag = if ($_.Current.ClassName -in @('Edit','UIItem','DirectUIHWND','RichEdit20W','TextBox','ComboBox')) { $_.Current.ClassName } else { 'other' }
-            [ordered]@{ type=$tag; own=$_.Current.ProcessId -eq $app.Id; focus=$_.Current.HasKeyboardFocus; y=[int]($r.Top-$bounds.Top); width=[int]$r.Width }
-        })
-        Add-Type -AssemblyName System.Windows.Forms
-        if ($targets.Count -eq 1 -and $buttons.Count -eq 1) {
-            $report.method = 'folder-edit'
-            Set-OwnedText $targets[0] $directory
-            Invoke-OwnedButton $buttons[0]
-        } else {
-            # Navigate the owned shell dialog using its address bar. Never type into
-            # an unverified field. Require the requested absolute folder on readback.
-            $report.method = 'address'
-            $picker.SetFocus()
-            Start-Sleep -Milliseconds 350
-            Assert-Owned ([AutomationElement]::FocusedElement.Current.ProcessId -eq $app.Id)
+        # Native file picker buttons and its file-name edit can be absent from
+        # the UI Automation view. Only navigate inside the verified shell picker.
+        $hwnd = [IntPtr]$picker.Current.NativeWindowHandle
+        Assert-Owned ($hwnd -ne [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 500
+        $report.addressForeground = [PickerFocus]::GetForegroundWindow() -eq $hwnd
+        Assert-Owned $report.addressForeground
+        $report.hasConfirm = [PickerFocus]::GetDlgItem($hwnd,1) -ne [IntPtr]::Zero
+        $report.hasNameCombo = [PickerFocus]::GetDlgItem($hwnd,1148) -ne [IntPtr]::Zero
+        $report.initialEdit = [PickerFocus]::OwnEdit($hwnd)
+        # Common dialog initially focuses the folder field.
+        if (!$report.initialEdit -or ![PickerFocus]::IsNameField($hwnd)) {
             [System.Windows.Forms.SendKeys]::SendWait('%d')
-            Start-Sleep -Milliseconds 600
-            $address = [AutomationElement]::FocusedElement
-            $report.focusIsEdit = $address.Current.ControlType -eq [ControlType]::Edit
-            Assert-Owned ($address.Current.ProcessId -eq $app.Id -and $report.focusIsEdit)
-            $editable = @($picker.FindAll([TreeScope]::Descendants,$edit) | Where-Object { [Automation]::Compare($_,$address) })
-            Assert-Owned ($editable.Count -eq 1)
-            Set-OwnedText $address $directory
-            Assert-Owned ([Automation]::Compare($address,[AutomationElement]::FocusedElement))
-            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-            Start-Sleep -Milliseconds 1000
-            if ($null -ne $root.FindFirst([TreeScope]::Children,$both) -or $null -ne $window.FindFirst([TreeScope]::Descendants,$both)) {
-                $named = @($picker.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition) | Where-Object { $_.Current.Name -like "*$directory*" })
-                $report.addressReadback = $named.Count -gt 0
-                Assert-Owned $report.addressReadback
-                if ($buttons.Count -eq 1) { Invoke-OwnedButton $buttons[0] }
-                else {
-                    Assert-Owned ([AutomationElement]::FocusedElement.Current.ProcessId -eq $app.Id)
-                    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-                }
-            }
+            Start-Sleep -Milliseconds 500
+            $report.method = 'address'
+        } else { $report.method = 'filename' }
+        $report.focusIsEdit = [PickerFocus]::OwnEdit($hwnd)
+        Assert-Owned ($report.focusIsEdit -and $directory -cmatch '^[A-Za-z]:\\[a-zA-Z0-9 _\\.-]+$')
+        [System.Windows.Forms.SendKeys]::SendWait('^a')
+        Assert-Owned ([PickerFocus]::OwnEdit($hwnd))
+        [System.Windows.Forms.SendKeys]::SendWait($directory)
+        Start-Sleep -Milliseconds 400
+        Assert-Owned ([PickerFocus]::OwnEdit($hwnd))
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        Start-Sleep -Milliseconds 1100
+        if ([PickerFocus]::GetForegroundWindow() -eq $hwnd) {
+            $named = @($picker.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition) | Where-Object { $_.Current.Name -like "*$directory*" -or $_.Current.Name -ceq (Split-Path $directory -Leaf) })
+            $report.addressReadback = $named.Count -gt 0
+            Assert-Owned ($report.addressReadback -and [PickerFocus]::GetForegroundWindow() -eq $hwnd)
+            [System.Windows.Forms.SendKeys]::SendWait('%s')
         }
         $wait.Restart()
         do {
@@ -133,6 +104,39 @@ function Test-PathShown([string]$expected) {
     return $false
 }
 function Invoke-WorktreeObservation {
+    $report.stage = 'pickerSupport'
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class PickerFocus {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Gui {
+        public int size, flags;
+        public IntPtr active, focus, capture, menu, move, caret;
+        public int left, top, right, bottom;
+    }
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr item);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref Gui info);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr item,StringBuilder name,int size);
+    static IntPtr Field(IntPtr dialog) {
+        var g = new Gui { size=Marshal.SizeOf(typeof(Gui)) };
+        if (GetForegroundWindow()!=dialog || !GetGUIThreadInfo(0,ref g) || !IsChild(dialog,g.focus)) return IntPtr.Zero;
+        var name = new StringBuilder(100);
+        GetClassName(g.focus,name,100);
+        return name.ToString().Equals("Edit",StringComparison.OrdinalIgnoreCase) ? g.focus : IntPtr.Zero;
+    }
+    public static bool OwnEdit(IntPtr dialog) { return Field(dialog)!=IntPtr.Zero; }
+    public static bool IsNameField(IntPtr dialog) {
+        var field = Field(dialog);
+        var combo = GetDlgItem(dialog,1148);
+        return field!=IntPtr.Zero && (field==GetDlgItem(dialog,1152) || (combo!=IntPtr.Zero && IsChild(combo,field)));
+    }
+}
+'@
     $report.stage = 'ownRepository'
     $repo = Join-Path $task 'source project'
     $parentDir = Join-Path $task 'selected parent'
