@@ -1,0 +1,246 @@
+﻿using namespace System.Windows.Automation
+param([switch]$Folders)
+# Only the blank Windows hosted runner for this one verified, unsigned build.
+# This records an application outcome, never a user-device delivery receipt.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Set-StrictMode -Version Latest
+$setupHash = 'a28b4ab6ffb8c27e72c5b06ee5386e59fa5d83c065100277a3289368a37b65ad'
+$mainHash = 'e6fa9b0663fcc85b21c1dcc374e04c9f9d8456887202a1778e688719e03a4721'
+$id = 'ai.farfold.desktop'
+$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$report = [ordered]@{
+    source = 'bfbef7cfe8da8c656ea28e93cb8efd973ef64e70'
+    installer = $setupHash
+    application = $mainHash
+    folders = [bool]$Folders
+    build = [Environment]::OSVersion.Version.Build
+    interactive = [Environment]::UserInteractive
+    fresh = $false
+    installed = $false
+    shortcutVerified = $false
+    startListed = $false
+    processVerified = $false
+    windowVerified = $false
+    document = $false
+    settingsInvoked = $false
+    soundOff = $false
+    permissionBefore = 'unobserved'
+    testInvoked = $false
+    firstResult = 'unobserved'
+    lastResult = 'unobserved'
+    exitedNormally = $false
+    stage = 'preflight'
+    failed = $false
+}
+function Assert-Owned([bool]$condition) {
+    if (!$condition) { throw 'Desktop precondition or observation failed' }
+}
+function Get-Digest([string]$file) {
+    $item = Get-Item -LiteralPath $file
+    Assert-Owned (!$item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint))
+    return (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+function Read-Setting {
+    $phase = 'activation'
+    try {
+        $manager = [Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
+        $notifier = $manager::CreateToastNotifier($id)
+        $phase = 'setting'
+        $setting = $notifier.get_Setting()
+        if ($null -ne $setting) { return "setting-$([int]$setting)" }
+        return 'setting-unknown'
+    } catch {
+        return ('{0}-0x{1:X8}' -f $phase, $_.Exception.GetBaseException().HResult)
+    }
+}
+function Find-Named([string]$name) {
+    $condition = [PropertyCondition]::new([AutomationElement]::NameProperty, $name)
+    return $window.FindAll([TreeScope]::Descendants, $condition)
+}
+function Find-Button([string]$label) {
+    $matchesFound = @(Find-Named $label | Where-Object { $_.Current.ControlType -eq [ControlType]::Button })
+    Assert-Owned ($matchesFound.Count -le 1)
+    if ($matchesFound.Count -eq 1 -and $matchesFound[0].Current.IsEnabled) { return $matchesFound[0] }
+}
+function Show-OwnedButton($button) {
+    Assert-Owned (!$app.HasExited -and $window.Current.ProcessId -eq $app.Id)
+    $scroll = $null
+    if ($button.Current.IsOffscreen -and $button.TryGetCurrentPattern([ScrollItemPattern]::Pattern, [ref]$scroll)) {
+        $scroll.ScrollIntoView()
+        Start-Sleep -Milliseconds 300
+    }
+    Assert-Owned ($button.Current.IsEnabled)
+}
+function Invoke-OwnedButton($button) {
+    Show-OwnedButton $button
+    $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+}
+function Read-Label($labels) {
+    foreach ($key in $labels.Keys) {
+        if (@(Find-Named $labels[$key]).Count -gt 0) { return $key }
+    }
+    return 'unobserved'
+}
+$messages = [ordered]@{
+    itemNotFound = '读取通知设置时，Windows 提示找不到所需项目。请从开始菜单打开已安装的 Farfold，再检查系统通知。'
+    startFailed = '无法启动 Windows 桌面提醒。请从开始菜单重新打开 Farfold 后再检查。'
+    settingFailed = '无法读取 Windows 通知设置。请在系统设置中检查通知后重试。'
+    rejected = 'Windows 未能显示这条测试提醒。请检查系统通知设置后再试。'
+    prepareFailed = '测试提醒未能准备好。请重新打开 Farfold 后再试。'
+    denied = '系统尚未允许通知。请在提醒设置中检查许可后再测试。'
+    submitted = '已交给系统，请查看是否收到。点击提醒可回到这里。'
+    unknown = '尚不能确认系统是否收到这条测试提醒，没有自动重发。再次点击会发送一条新的测试提醒。'
+    suppressed = '本次测试提醒未发送，提醒设置或窗口状态可能已变化。'
+    unavailable = '系统通知暂不可用，请重新检查后再测试。'
+    notSent = '本次测试提醒未发送，请重新检查后再测试。'
+    preferencesUnavailable = '提醒设置未能读取，请重新检查设置后再测试。'
+}
+$app = $null
+try {
+    Assert-Owned ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
+        $env:GITHUB_REPOSITORY -ceq 'KPGH-FJ/farfold' -and $env:GITHUB_ACTOR -ceq 'flynvn' -and
+        $env:GITHUB_REF -ceq 'refs/heads/codex/windows-verify-20261214' -and $report.interactive -and $session -gt 0)
+    Assert-Owned (@(Get-Process explorer | Where-Object SessionId -eq $session).Count -gt 0)
+    Assert-Owned ([Diagnostics.Process]::GetProcessesByName('farfold').Count -eq 0)
+    $task = Join-Path $env:RUNNER_TEMP ('observation-' + [Guid]::NewGuid().ToString('N'))
+    $destination = Join-Path $task 'installed'
+    $main = Join-Path $destination 'farfold.exe'
+    $start = Join-Path ([Environment]::GetFolderPath('Programs')) 'Farfold.lnk'
+    foreach ($path in @($task, $start, (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Farfold.lnk'),
+        (Join-Path $env:APPDATA $id), (Join-Path $env:LOCALAPPDATA $id), (Join-Path $env:LOCALAPPDATA 'Farfold'))) {
+        Assert-Owned (!(Test-Path -LiteralPath $path))
+    }
+    foreach ($root in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
+        Assert-Owned (!(Test-Path -LiteralPath "$root\Classes\AppUserModelId\$id"))
+        $uninstall = "$root\Microsoft\Windows\CurrentVersion\Uninstall"
+        if (Test-Path -LiteralPath $uninstall) {
+            foreach ($key in Get-ChildItem -LiteralPath $uninstall) {
+                Assert-Owned ($key.PSChildName -ine 'Farfold' -and $key.GetValue('DisplayName') -ine 'Farfold')
+            }
+        }
+    }
+    $runtimeVersion = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv
+    $runtime = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) "Microsoft\EdgeWebView\Application\$runtimeVersion\msedgewebview2.exe"
+    Assert-Owned (Test-Path -LiteralPath $runtime -PathType Leaf)
+    $report.fresh = $true
+    $report.stage = 'installation'
+    $setup = Join-Path $env:RUNNER_TEMP 'selected-installer\Farfold_0.1.7_x64-setup.exe'
+    Assert-Owned ((Get-Digest $setup) -ceq $setupHash)
+    $shared = Get-Digest '.github/scripts/windows-job-query-observer.py'
+    $record = Join-Path $task 'receipt'
+    New-Item -ItemType Directory -Path $task | Out-Null
+    & python -I -S -B .github/scripts/windows-install-owned.py --phase install --executable $setup --install-dir $destination --exe-sha256 $setupHash --shared-sha256 $shared --timeout 180 --expected-exit 0 --output $record *> $null
+    Assert-Owned ($LASTEXITCODE -eq 0)
+    $install = Get-Content -LiteralPath (Join-Path $record 'result.json') -Raw | ConvertFrom-Json
+    Assert-Owned ($install.passed -and !$install.forced -and $install.terminalProof -and $install.handlesClosed -and $install.naturalExitCode -eq 0)
+    Assert-Owned ((Get-Digest $main) -ceq $mainHash -and [Diagnostics.Process]::GetProcessesByName('farfold').Count -eq 0)
+    $report.installed = $true
+    $report.stage = 'shortcut'
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($start)
+    $shell = New-Object -ComObject Shell.Application
+    $item = $shell.Namespace((Split-Path $start)).ParseName('Farfold.lnk')
+    Assert-Owned ($link.TargetPath -ieq $main -and !$link.Arguments -and $item.ExtendedProperty('System.AppUserModel.ID') -ceq $id)
+    $report.shortcutVerified = $true
+    try {
+        $report.startListed = @(Get-StartApps | Where-Object AppID -ceq $id).Count -eq 1
+    } catch { $report.startListed = $null }
+    $report.stage = 'launch'
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $null = [AutomationElement]::RootElement
+    Start-Process -FilePath $start -WorkingDirectory $destination
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 300
+        $all = [Diagnostics.Process]::GetProcessesByName('farfold')
+        if ($all.Count -eq 1) {
+            Assert-Owned ($all[0].SessionId -eq $session -and $all[0].MainModule.FileName -ieq $main)
+            $app = $all[0]
+            $null = $app.Handle
+        }
+    } until ($app -or $timer.Elapsed.TotalSeconds -gt 25)
+    Assert-Owned ($null -ne $app -and (Get-Digest $app.MainModule.FileName) -ceq $mainHash)
+    $report.processVerified = $true
+    $report.stage = 'window'
+    do {
+        Start-Sleep -Milliseconds 300
+        $app.Refresh()
+        Assert-Owned (!$app.HasExited)
+    } until ($app.MainWindowHandle -ne [IntPtr]::Zero -or $timer.Elapsed.TotalSeconds -gt 45)
+    $window = [AutomationElement]::FromHandle($app.MainWindowHandle)
+    Assert-Owned ($window.Current.ProcessId -eq $app.Id -and $app.MainWindowTitle -ceq 'Farfold')
+    $report.windowVerified = $true
+    if ($Folders) {
+        . "$PSScriptRoot/windows-folder-observation.ps1"
+        Invoke-WorktreeObservation
+    } else {
+        $report.stage = 'openSettings'
+        $doc = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Document)
+        $expanded = $false
+        $timer.Restart()
+        do {
+            Start-Sleep -Milliseconds 500
+            $report.document = $null -ne $window.FindFirst([TreeScope]::Descendants, $doc)
+            $settings = Find-Button '设置'
+            if (!$settings -and !$expanded) {
+                $expand = Find-Button '展开导航'
+                if ($expand) { Invoke-OwnedButton $expand; $expanded = $true }
+            }
+        } until ($settings -or $timer.Elapsed.TotalSeconds -gt 45)
+        Assert-Owned ($null -ne $settings)
+        Invoke-OwnedButton $settings
+        $report.settingsInvoked = $true
+        $report.stage = 'testButton'
+        $timer.Restart()
+        do {
+            Start-Sleep -Milliseconds 500
+            $test = Find-Button '发送测试提醒'
+        } until ($test -or $timer.Elapsed.TotalSeconds -gt 30)
+        Assert-Owned ($null -ne $test)
+        Show-OwnedButton $test
+        $timer.Restart()
+        do {
+            Start-Sleep -Milliseconds 300
+            $report.soundOff = @(Find-Named '当前声音已关闭，这条测试提醒不会请求响铃。').Count -gt 0
+        } until ($report.soundOff -or $timer.Elapsed.TotalSeconds -gt 5)
+        Assert-Owned ($report.soundOff -and (Read-Label $messages) -eq 'unobserved')
+        $report.permissionBefore = Read-Label ([ordered]@{
+            unknown = '系统通知许可尚未确认，请重新检查。'
+            allowed = '系统已允许通知。'
+            denied = '系统未允许通知。请在系统设置中允许 Farfold 通知，再重新检查。'
+        })
+        $report.stage = 'readOutcome'
+        Invoke-OwnedButton $test
+        $report.testInvoked = $true
+        $timer.Restart()
+        do {
+            Start-Sleep -Milliseconds 800
+            $outcome = Read-Label $messages
+            if ($outcome -ne 'unobserved' -and $report.firstResult -eq 'unobserved') { $report.firstResult = $outcome }
+            $report.lastResult = $outcome
+        } until ($timer.Elapsed.TotalSeconds -gt 20)
+        Assert-Owned ($report.lastResult -ne 'unobserved')
+        $report.stage = 'close'
+    }
+} catch {
+    $report.failed = $true
+    $report.errorScript = [IO.Path]::GetFileName($_.InvocationInfo.ScriptName)
+    $report.errorLine = $_.InvocationInfo.ScriptLineNumber
+    $report.errorType = $_.Exception.GetBaseException().GetType().Name
+} finally {
+    if ($app -and $report.processVerified) {
+        try {
+            $app.Refresh()
+            if (!$app.HasExited -and $app.MainModule.FileName -ieq $main -and $app.CloseMainWindow() -and $app.WaitForExit(30000)) {
+                $report.exitedNormally = $app.ExitCode -eq 0
+            }
+        } catch { $report.failed = $true }
+    }
+    if (!$report.exitedNormally) { $report.failed = $true }
+    if (!$report.failed) { $report.stage = 'observed' }
+    Write-Output ('DESKTOP_OBSERVATION ' + ($report | ConvertTo-Json -Compress))
+}
+if ($report.shortcutVerified -and !$Folders) {
+    Write-Output ('INDEPENDENT_QUERY ' + (Read-Setting))
+}
+if ($report.failed) { exit 1 }
