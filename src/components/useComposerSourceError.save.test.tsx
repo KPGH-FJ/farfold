@@ -653,3 +653,106 @@ it.each(["shown", "late"] as const)(
     );
   },
 );
+
+it.each(
+  ["document", "audio"].flatMap((kind) =>
+    ["save only", "retry send", "another failure", "other context"].map(
+      (action) => ({ kind, action }),
+    ),
+  ),
+)(
+  "keeps a changed $kind warning until its approval is saved ($action)",
+  async ({ kind, action }) => {
+    key = context = "session:source";
+    d.composerDrafts.update(key, () => ({ text: "Review", attachments: [] }));
+    const { beginFileChecks } = await import("../runtime/draft_file_checks");
+    const { audioAttachment, audioCapture } =
+      await import("../runtime/audio_input.test-support");
+    const { AudioInputError } = await import("../runtime/audio_input");
+    const { audioSourceError } = await import("../runtime/audio_source_error");
+    const { createAudioInputTarget } =
+      await import("../runtime/audio_input_draft");
+    const { createDocumentInputTarget } =
+      await import("../runtime/document_input_draft");
+    const { DocumentInputError } =
+      await import("../runtime/document_input_types");
+    const { documentSourceError } =
+      await import("../runtime/document_source_error");
+    const { confirmation } = await documentSourceFixture();
+    const audio = kind === "audio";
+    const original = audio ? audioAttachment() : confirmation.applied;
+    d.composerDrafts.update(key, (draft) => ({
+      ...draft,
+      attachments: [original],
+    }));
+    await d.draftPersistence.flush();
+    const check = beginFileChecks(key, context, [original]);
+    const error = audio
+      ? audioSourceError(new AudioInputError("changed"), original)
+      : documentSourceError(new DocumentInputError("changed"), original);
+    expect(check.report(error)).toBe(true);
+    const message = render().sendError?.message;
+    expect(message).toBeTruthy();
+    const review = () =>
+      audio
+        ? createAudioInputTarget(key, original, () => true)
+        : createDocumentInputTarget(key, original, () => true);
+    const preview = review();
+    expect(render().sendError?.message).toBe(message);
+    preview.retire();
+    expect(render().sendError?.message).toBe(message);
+    const ok = audio
+      ? createAudioInputTarget(key, original, () => true).apply(audioCapture())
+      : createDocumentInputTarget(key, original, () => true).apply(
+          structuredClone(confirmation.approved),
+        );
+    expect(ok).toBe(true);
+    h.failing = true;
+    const saveFailure = await d.draftPersistence.flush().catch((e) => e);
+    expect(saveFailure).toBeInstanceOf(storage.DraftSaveError);
+    expect(render().sendError?.message).toBe(message);
+    const files = d.composerDrafts.read(key).attachments;
+    const now = files[0]!;
+    if (action === "other context") {
+      const other = beginFileChecks(key, "changed-context", files);
+      expect(other.report(saveFailure)).toBe(false);
+      expect(render().sendError).toBeNull();
+      return;
+    }
+    if (action !== "save only") {
+      const first = beginFileChecks(key, context, files);
+      const last = beginFileChecks(key, context, files);
+      expect(first.current()).toBe(false);
+      expect(last.current()).toBe(true);
+      expect(render().sendError?.message).toBe(message);
+      expect(last.report(saveFailure)).toBe(true);
+      expect(d.draftPersistence.snapshot().error).toBeTruthy();
+      if (action === "another failure") {
+        const newer = audio
+          ? audioSourceError(new AudioInputError("changed"), now)
+          : documentSourceError(new DocumentInputError("changed"), now);
+        const waiting = render().sendError;
+        first.report(newer);
+        expect(render().sendError).toBe(waiting);
+        expect(last.report(newer)).toBe(true);
+        const newerNotice = render().sendError;
+        expect(newerNotice).not.toBe(waiting);
+        expect(newerNotice?.message).toBe(message);
+        h.failing = false;
+        await d.draftPersistence.flush();
+        expect(render().sendError).toBe(newerNotice);
+        return;
+      }
+    }
+    const editor = key;
+    context = key = "session:elsewhere";
+    expect(render().sendError).toBeNull();
+    h.failing = false;
+    await d.draftPersistence.flush();
+    context = key = editor;
+    check.report(error);
+    expect(render().sendError).toBeNull();
+    expect(check.current()).toBe(false);
+    expect(d.composerDrafts.read(key).text).toBe("Review");
+  },
+);

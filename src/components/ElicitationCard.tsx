@@ -3,88 +3,52 @@
  * （text/select/number/boolean/multi-select），提交或取消经
  * `session_elicitation_respond` 回给 Agent。
  */
-import { useMemo } from "react";
+import {
+  checkPatterns,
+  patternBatch,
+  type PatternBatch,
+  type PatternReport,
+} from "../runtime/elicitation_pattern";
+import { guardApprovalKey } from "./approval_visibility";
+import {
+  useEffect,
+  useLayoutEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { PendingElicitation } from "../runtime/session_types";
 import { UrlElicitationCard } from "./UrlElicitationCard";
 import { INQUIRY } from "../runtime/elicitation_strings";
 import { STRINGS } from "../runtime/strings";
-
-interface FieldSpec {
-  name: string;
-  title: string;
-  description?: string;
-  required: boolean;
-  /** text | number | boolean | select | multi */
-  kind: "text" | "number" | "boolean" | "select" | "multi";
-  choices: { value: string; label: string }[];
-}
-
-function choiceList(prop: Record<string, unknown>): FieldSpec["choices"] {
-  const fromEnum = (raw: unknown): FieldSpec["choices"] =>
-    Array.isArray(raw)
-      ? raw.map((v) => ({ value: String(v), label: String(v) }))
-      : [];
-  if (Array.isArray(prop.enum)) return fromEnum(prop.enum);
-  const union = (prop.oneOf ?? prop.anyOf) as
-    Record<string, unknown>[] | undefined;
-  if (Array.isArray(union)) {
-    return union
-      .filter((u) => u && u.const !== undefined)
-      .map((u) => ({
-        value: String(u.const),
-        label: String(u.title ?? u.const),
-      }));
-  }
-  return [];
-}
-
-function fieldsFromSchema(schema: Record<string, unknown> | null): FieldSpec[] {
-  const properties = (schema?.properties ?? {}) as Record<
-    string,
-    Record<string, unknown>
-  >;
-  const required = new Set(
-    Array.isArray(schema?.required)
-      ? (schema.required as unknown[]).map(String)
-      : [],
-  );
-  return Object.entries(properties).map(([name, prop]) => {
-    const type = String(prop?.type ?? "string");
-    const base = {
-      name,
-      title: String(prop?.title ?? name),
-      description:
-        typeof prop?.description === "string" ? prop.description : undefined,
-      required: required.has(name),
-      choices: [] as FieldSpec["choices"],
-    };
-    if (type === "boolean") return { ...base, kind: "boolean" as const };
-    if (type === "number" || type === "integer") {
-      return { ...base, kind: "number" as const };
-    }
-    if (type === "array") {
-      const items = (prop?.items ?? {}) as Record<string, unknown>;
-      const choices = choiceList(items);
-      return choices.length > 0
-        ? { ...base, kind: "multi" as const, choices }
-        : { ...base, kind: "text" as const };
-    }
-    const choices = choiceList(prop ?? {});
-    return choices.length > 0
-      ? { ...base, kind: "select" as const, choices }
-      : { ...base, kind: "text" as const };
-  });
-}
+import {
+  fieldsFromSchema,
+  formAnswer,
+  type FieldSpec,
+} from "../runtime/elicitation_form";
 
 function Field({
   spec,
+  error,
   value,
   onChange,
 }: {
   spec: FieldSpec;
+  error?: string;
   value: unknown;
   onChange: (value: unknown) => void;
 }) {
+  const hintId = useId();
+  const numberInput = useRef<HTMLInputElement>(null);
+  const invalid = error
+    ? { "aria-invalid": true, "aria-describedby": hintId }
+    : undefined;
+  const hint = error && (
+    <span id={hintId} className="el-req" role="status">
+      {error}
+    </span>
+  );
   const label = (
     <span className="el-label">
       {spec.title}
@@ -97,6 +61,14 @@ function Field({
     <span className="el-desc">{spec.description}</span>
   );
   switch (spec.kind) {
+    case "unsupported":
+      return (
+        <div className="el-field">
+          {label}
+          {desc}
+          {hint}
+        </div>
+      );
     case "boolean":
       return (
         <label className="el-field">
@@ -115,16 +87,22 @@ function Field({
           {label}
           {desc}
           <select
-            value={typeof value === "string" ? value : ""}
-            onChange={(e) => onChange(e.target.value)}
+            {...invalid}
+            value={spec.choices.findIndex((c) => c.value === value)}
+            onChange={(e) =>
+              onChange(spec.choices[Number(e.target.value)]?.value)
+            }
           >
-            <option value="" disabled />
-            {spec.choices.map((c) => (
-              <option key={c.value} value={c.value}>
+            <option value={-1} disabled={spec.required}>
+              {spec.required ? "" : INQUIRY.unfilled}
+            </option>
+            {spec.choices.map((c, i) => (
+              <option key={c.value} value={i}>
                 {c.label}
               </option>
             ))}
           </select>
+          {hint}
         </label>
       );
     case "multi":
@@ -140,6 +118,7 @@ function Field({
                 <label key={c.value} className="el-check">
                   <input
                     type="checkbox"
+                    {...invalid}
                     checked={checked}
                     onChange={(e) =>
                       onChange(
@@ -154,23 +133,50 @@ function Field({
               );
             })}
           </div>
+          {hint}
         </div>
       );
+    case "integer":
     case "number":
       return (
-        <label className="el-field">
-          {label}
-          {desc}
-          <input
-            type="number"
-            value={typeof value === "number" ? value : ""}
-            onChange={(e) =>
-              onChange(
-                e.target.value === "" ? undefined : Number(e.target.value),
-              )
-            }
-          />
-        </label>
+        <div className="el-field">
+          <label className="el-field">
+            {label}
+            {desc}
+            <input
+              type="number"
+              ref={numberInput}
+              {...invalid}
+              step={spec.kind === "integer" ? 1 : "any"}
+              value={
+                typeof value === "string" || typeof value === "number"
+                  ? value
+                  : ""
+              }
+              // Native inputs expose the same empty value for a partial exponent
+              // and a cleared field. Input events distinguish edits even then.
+              onInput={({ currentTarget }) =>
+                onChange(
+                  currentTarget.validity.badInput ? null : currentTarget.value,
+                )
+              }
+            />
+          </label>
+          {hint}
+          {value === null && !spec.required && (
+            <button
+              type="button"
+              className="btn btn-text"
+              onClick={() => {
+                // A partial number has no readable text, including after remount.
+                if (numberInput.current) numberInput.current.value = "";
+                onChange("");
+              }}
+            >
+              {INQUIRY.clearNumber}
+            </button>
+          )}
+        </div>
       );
     default:
       return (
@@ -179,9 +185,11 @@ function Field({
           {desc}
           <input
             type="text"
+            {...invalid}
             value={typeof value === "string" ? value : ""}
             onChange={(e) => onChange(e.target.value)}
           />
+          {hint}
         </label>
       );
   }
@@ -212,6 +220,62 @@ export function ElicitationCard({
     () => fieldsFromSchema(elicitation?.schema ?? null),
     [elicitation?.schema],
   );
+  const values = elicitation.values;
+  const locked = disabled || elicitation.status !== "pending";
+  const answer = useMemo(
+    () => fields && formAnswer(fields, values),
+    [fields, values],
+  );
+  const checks = !locked && !acceptanceDisabled ? answer?.patterns : undefined;
+  const [validation, setValidation] = useState<{
+    batch?: PatternBatch;
+    report?: PatternReport;
+  }>(() => ({ batch: patternBatch(undefined, elicitation, checks) }));
+  const batch = patternBatch(validation.batch, elicitation, checks);
+  // Discard a superseded result before paint, not after the next effect.
+  if (batch !== validation.batch) setValidation({ batch });
+  useEffect(() => {
+    if (batch)
+      return checkPatterns(batch.inputs, (report) => {
+        setValidation((current) =>
+          current.batch === batch ? { batch, report } : current,
+        );
+      });
+  }, [batch]);
+  const checked = validation.batch === batch ? validation.report : undefined;
+  const pending = !!batch && !checked;
+  const content = answer?.content;
+  const canAccept =
+    !locked &&
+    !acceptanceDisabled &&
+    !!content &&
+    !pending &&
+    !checked?.errors.size;
+  const actions = useRef<HTMLDivElement>(null);
+  const submit = useRef<HTMLButtonElement>(null);
+  const needsCorrection =
+    !!checked?.errors.size ||
+    (answer?.content === null &&
+      fields?.some(
+        (field) =>
+          field.kind !== "unsupported" &&
+          Object.hasOwn(values, field.name) &&
+          // Returning an optional select to "unfilled" leaves its key present.
+          (values[field.name] !== undefined ||
+            (field.kind === "select" && !field.required)),
+      )) ||
+    fields?.some(
+      (field) => field.kind !== "unsupported" && answer?.errors.has(field.name),
+    );
+  const holdSubmit =
+    !locked && !acceptanceDisabled && (pending || !!needsCorrection);
+  // A disabled submit button is skipped by Tab. Keep its place during
+  // validation and after an error so timing cannot turn Enter into Decline.
+  useLayoutEffect(() => {
+    const group = actions.current;
+    if (canAccept && group && group.ownerDocument.activeElement === group)
+      submit.current?.focus({ preventScroll: true });
+  }, [canAccept]);
   if (elicitation.mode === "url")
     return (
       <UrlElicitationCard
@@ -223,29 +287,11 @@ export function ElicitationCard({
         onRespond={onRespond}
       />
     );
-  const values = elicitation.values;
-  const locked = disabled || elicitation.status !== "pending";
-
-  const missingRequired = fields.some(
-    (f) =>
-      f.required &&
-      f.kind !== "boolean" &&
-      (values[f.name] === undefined ||
-        values[f.name] === "" ||
-        (Array.isArray(values[f.name]) &&
-          (values[f.name] as unknown[]).length === 0)),
-  );
-
   const respond = (action: "accept" | "decline" | "cancel") => {
-    if (locked || (action === "accept" && acceptanceDisabled)) return;
-    const content: Record<string, unknown> = {};
-    for (const field of fields) {
-      const v = values[field.name];
-      if (field.kind === "boolean" && (field.required || v !== undefined))
-        content[field.name] = v === true;
-      else if (v !== undefined && v !== "") content[field.name] = v;
-    }
-    onRespond(action, action === "accept" ? content : undefined);
+    if (locked) return;
+    if (action === "accept") {
+      if (canAccept) onRespond(action, content);
+    } else onRespond(action, undefined);
   };
 
   return (
@@ -268,41 +314,83 @@ export function ElicitationCard({
         disabled={locked || acceptanceDisabled}
         style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}
       >
-        {fields.map((field) => (
+        {!fields && (
+          <span className="el-req" role="status">
+            {INQUIRY.unavailable}
+          </span>
+        )}
+        {fields?.map((field) => (
           <Field
             key={field.name}
             spec={field}
-            value={values[field.name]}
+            value={
+              Object.hasOwn(values, field.name) ? values[field.name] : undefined
+            }
+            error={
+              answer?.errors.get(field.name) ?? checked?.errors.get(field.name)
+            }
             onChange={(v) => onChange(field.name, v)}
           />
         ))}
       </fieldset>
-      <div className="ap-actions">
+      <div
+        className="ap-actions"
+        role="group"
+        ref={actions}
+        tabIndex={holdSubmit ? 0 : -1}
+        aria-label={
+          holdSubmit
+            ? needsCorrection
+              ? INQUIRY.correction
+              : INQUIRY.checking
+            : undefined
+        }
+        onKeyDown={(e) => {
+          // The window also listens for an approval shortcut on Backspace.
+          if (
+            e.target === e.currentTarget &&
+            (e.key === "Enter" ||
+              e.key === " " ||
+              (e.key === "Backspace" && (e.metaKey || e.ctrlKey)))
+          )
+            e.preventDefault();
+        }}
+      >
         <button
+          ref={submit}
           type="button"
           className="btn btn-primary"
-          disabled={locked || acceptanceDisabled || missingRequired}
+          disabled={!canAccept}
+          aria-busy={pending || undefined}
+          onKeyDown={guardApprovalKey}
+          onKeyUp={guardApprovalKey}
           onClick={() => respond("accept")}
         >
-          {elicitation.status === "submitting"
-            ? STRINGS.repair.interactionSubmitting
-            : STRINGS.elicitation.submit}
+          <span>
+            {elicitation.status === "submitting"
+              ? STRINGS.repair.interactionSubmitting
+              : STRINGS.elicitation.submit}
+          </span>
         </button>
         <button
           type="button"
           className="btn btn-text"
           disabled={locked}
+          onKeyDown={guardApprovalKey}
+          onKeyUp={guardApprovalKey}
           onClick={() => respond("decline")}
         >
-          {INQUIRY.decline}
+          <span>{INQUIRY.decline}</span>
         </button>
         <button
           type="button"
           className="btn btn-text"
           disabled={locked}
+          onKeyDown={guardApprovalKey}
+          onKeyUp={guardApprovalKey}
           onClick={() => respond("cancel")}
         >
-          {STRINGS.elicitation.cancel}
+          <span>{STRINGS.elicitation.cancel}</span>
         </button>
       </div>
       {elicitation.requestSnapshot !== undefined && (

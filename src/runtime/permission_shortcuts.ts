@@ -28,7 +28,7 @@ export function permissionShortcut(
   if (
     target?.isContentEditable ||
     target?.closest?.(
-      "input, textarea, select, button, a[href], [role='button'], [role='link'], [contenteditable]:not([contenteditable='false'])",
+      "input, textarea, select, button, summary, a[href], [role='button'], [role='link'], [contenteditable]:not([contenteditable='false'])",
     )
   )
     return null;

@@ -339,8 +339,12 @@ it.each(["form", "url"] as const)(
       );
     const unknown = card(false);
     expect(unknown.match(/<button[^>]*disabled=""/g) ?? []).toHaveLength(1);
-    expect(unknown).toMatch(/<button(?![^>]*disabled)[^>]*>拒绝<\/button>/);
-    expect(unknown).toMatch(/<button(?![^>]*disabled)[^>]*>取消<\/button>/);
+    expect(unknown).toMatch(
+      /<button(?![^>]*disabled)[^>]*><span>拒绝<\/span><\/button>/,
+    );
+    expect(unknown).toMatch(
+      /<button(?![^>]*disabled)[^>]*><span>取消<\/span><\/button>/,
+    );
     if (mode === "form") expect(unknown).toMatch(/<fieldset[^>]*disabled=""/);
     expect(card(true).match(/<button[^>]*disabled=""/g)).toHaveLength(3);
   },
@@ -364,7 +368,9 @@ it.each(["form", "url"] as const)(
           onOpened: () => {},
         }),
       );
-      return [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+      return [
+        ...html.matchAll(/<button\b([^>]*)><span>([^<]*)<\/span><\/button>/g),
+      ];
     };
     const accepted = mode === "url" ? "同意并打开" : STRINGS.elicitation.submit;
     let rendered = buttons();

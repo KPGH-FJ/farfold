@@ -1,3 +1,4 @@
+import { guardApprovalKey } from "./approval_visibility";
 import type { PendingElicitation } from "../runtime/session_types";
 import { inquiryUrl } from "../runtime/elicitation";
 import { INQUIRY as S } from "../runtime/elicitation_strings";
@@ -42,25 +43,31 @@ export function UrlElicitationCard({
             disabled={
               locked || acceptanceDisabled || request.opening || !target
             }
+            onKeyDown={guardApprovalKey}
+            onKeyUp={guardApprovalKey}
             onClick={() => onRespond("accept")}
           >
-            {request.opening ? S.opening : S.open}
+            <span>{request.opening ? S.opening : S.open}</span>
           </button>
           <button
             type="button"
             className="btn btn-text"
             disabled={locked}
+            onKeyDown={guardApprovalKey}
+            onKeyUp={guardApprovalKey}
             onClick={() => onRespond("decline")}
           >
-            {S.decline}
+            <span>{S.decline}</span>
           </button>
           <button
             type="button"
             className="btn btn-text"
             disabled={locked}
+            onKeyDown={guardApprovalKey}
+            onKeyUp={guardApprovalKey}
             onClick={() => onRespond("cancel")}
           >
-            {S.cancel}
+            <span>{S.cancel}</span>
           </button>
         </div>
       )}

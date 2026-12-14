@@ -1,8 +1,10 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { composerDrafts, type DraftAttachment } from "./drafts";
+import { AudioSourceError } from "./audio_source_error";
+import { DocumentSourceError } from "./document_source_error";
 import { DraftAttachmentCheckError } from "./draft_attachments";
 import { watchDraftSave } from "./draft_save_notice";
-import { draftPersistence } from "./draft_storage";
+import { DraftSaveError, draftPersistence } from "./draft_storage";
 import { STRINGS } from "./strings";
 import { toUiNotice, type UiNotice } from "./ui_error";
 
@@ -13,6 +15,8 @@ type FileCheck = {
   context: string;
   generation: number;
   notice: UiNotice | null;
+  attempt: object;
+  awaitingSave?: () => boolean;
 };
 const checks = new WeakMap<DraftAttachment, FileCheck>();
 const listeners = new Set<() => void>();
@@ -31,6 +35,15 @@ export function useFileCheckNotice(
   context: string,
   attachments: readonly DraftAttachment[],
 ) {
+  // The start page stays mounted while another route is visible. Changing
+  // the first send target, unlike hiding the page, retires its old checks.
+  useEffect(() => {
+    if (key !== "new") return;
+    for (const file of attachments) {
+      const check = checks.get(file);
+      if (check?.key === key && check.context !== context) checks.delete(file);
+    }
+  }, [key, context, attachments]);
   const read = () => {
     for (const attachment of attachments) {
       const check = checks.get(attachment);
@@ -53,23 +66,62 @@ export function beginFileChecks(
   attachments: readonly DraftAttachment[],
 ) {
   const generation = composerDrafts.generation(key);
-  const clear = attachments.some((file) => checks.get(file)?.notice);
+  const attempt = {};
+  let clear = false;
   const pending = attachments.map((file) => {
-    const check: FileCheck = { key, context, generation, notice: null };
+    const prior = checks.get(file);
+    // Retire the previous send immediately, but keep the warning owned by
+    // this exact unsaved approval until storage confirms the new source.
+    if (
+      prior?.key === key &&
+      prior.context === context &&
+      prior.generation === generation &&
+      prior.awaitingSave?.()
+    ) {
+      prior.attempt = attempt;
+      return prior;
+    }
+    if (prior?.notice) clear = true;
+    const check: FileCheck = {
+      key,
+      context,
+      generation,
+      notice: null,
+      attempt,
+    };
     checks.set(file, check);
     return check;
   });
   if (clear) notify();
   const current = () =>
-    attachments.every((file, i) => checks.get(file) === pending[i]);
-  function report(error: unknown) {
-    if (!(error instanceof DraftAttachmentCheckError) || !error.attachmentId)
-      return false;
-    const index = attachments.findIndex(
-      (file) => file.id === error.attachmentId,
+    attachments.every(
+      (file, i) =>
+        checks.get(file) === pending[i] && pending[i].attempt === attempt,
     );
+  function report(error: unknown) {
+    // The composer already renders the storage error and Retry separately.
+    if (error instanceof DraftSaveError)
+      return (
+        current() &&
+        !!draftPersistence.snapshot().error &&
+        pending.some((check) => check.awaitingSave?.())
+      );
+    let index: number;
+    if (
+      error instanceof DocumentSourceError ||
+      error instanceof AudioSourceError
+    ) {
+      // Only the exact reviewed content failed. A new chip may reuse its ID.
+      index = attachments.indexOf(error.attachment);
+    } else if (
+      error instanceof DraftAttachmentCheckError &&
+      error.attachmentId
+    ) {
+      index = attachments.findIndex((file) => file.id === error.attachmentId);
+    } else return false;
     if (index < 0) return false;
     if (current()) {
+      pending[index].awaitingSave = undefined;
       pending[index].notice = toUiNotice(error, STRINGS.repair.sendFailed);
       notify();
     }
@@ -79,7 +131,7 @@ export function beginFileChecks(
 }
 
 // Only a verified selection may carry a notice through preview and approval.
-// Applying reviewed text revokes the direct read. Keep its existing explanation
+// Applying a new source revokes the old read. Keep its existing explanation
 // until that revision is durable, even if the original editor goes away.
 export function continueFileCheck(
   previous: DraftAttachment,
@@ -103,24 +155,38 @@ export function approvedFileCheck(
     return;
   checks.delete(original);
   if (!check.notice || checks.get(applied) !== check) return;
-  watchDraftSave(
+  if (
+    applied.kind === "audio"
+      ? !applied.localAudio || applied.localAudio === original.localAudio
+      : !applied.documentText?.local ||
+        applied.documentText === original.documentText
+  )
+    return;
+  const notice = check.notice;
+  const save = watchDraftSave(
     draftPersistence.revision(),
     () => {
       const draft = composerDrafts.read(key);
       return (
+        check.notice === notice &&
         composerDrafts.generation(key) === check.generation &&
         !draft.sendPending &&
         !draft.pendingConversation &&
         draft.attachments.some(
           (file) =>
             checks.get(file) === check &&
-            file.documentText === applied.documentText,
+            file.documentText === applied.documentText &&
+            file.localAudio === applied.localAudio &&
+            file.data === applied.data,
         )
       );
     },
     () => {
+      check.awaitingSave = undefined;
       check.notice = null;
       notify();
     },
-  ).check();
+  );
+  check.awaitingSave = save.isCurrent;
+  save.check();
 }

@@ -13,7 +13,7 @@ import type { EmptyStateProps } from "./EmptyStateProps";
 import { NewConversationLocationBar } from "./NewConversationLocationBar";
 import { NewConversationExamples } from "./NewConversationExamples";
 import { useDraftPreparation } from "./useDraftPreparation";
-import { useDraftApiSource } from "./useDraftApiSource";
+import { useDraftApiSource, useDraftServiceCheck } from "./useDraftApiSource";
 import {
   captureCheckedConversationOpen,
   draftLocationGuard,
@@ -32,7 +32,6 @@ import {
 } from "./useDraftArchiveGuard";
 import { REDESIGN as R } from "../runtime/redesign_strings";
 import { NEW_CONVERSATION_PICKER_STRINGS } from "../runtime/new_conversation_picker_strings";
-import { serviceSelectionIsCurrent } from "../runtime/conversation_actions";
 import { selectedDraftConfiguration } from "../runtime/session_open_input";
 import { createPortal } from "react-dom";
 import { chooseDirectory } from "../runtime/dialogs";
@@ -45,7 +44,6 @@ import {
 } from "../runtime/configuration_restore_feedback";
 import { useEffect, useRef, useState } from "react";
 import type { ServiceChoice } from "./ServicePicker";
-import { listCredentials } from "../runtime/credentials";
 import {
   NewConversationAgentDialog,
   NewConversationAgentSuggestions,
@@ -365,23 +363,18 @@ export function EmptyState({
       locationOwner.current.retire();
     },
   });
-  const requireCurrentService = async () => {
-    if (!service) return;
-    const epoch = selectionEpoch.current;
-    const items = await listCredentials().catch(() => []);
-    if (
-      !mounted.current ||
-      currentPair.current !== pair ||
-      selectionEpoch.current !== epoch
-    )
-      throw new Error(R.selectionReview);
-    if (!serviceSelectionIsCurrent(service, items)) {
+  const { requireCurrentService, checkFirstSend } = useDraftServiceCheck({
+    service,
+    pair,
+    active,
+    selectionEpoch,
+    current: () => mounted.current && currentPair.current === pair,
+    review: () => {
       selectionReviewRef.current = true;
       setSelectionNeedsReview(true);
       newConversationChoice.reviewRequired = true;
-      throw new Error(R.selectionReview);
-    }
-  };
+    },
+  });
   const requestedAgent = useRef<{ id: string | null; revision: number }>({
     id: null,
     revision: -1,
@@ -498,28 +491,25 @@ export function EmptyState({
       }
       setOpening(true);
       setDraftError(null);
+      // Archiving pauses the open. The current service check still matters
+      // until the user leaves or another preparation takes its place.
+      const ownsServiceCheck = () =>
+        pendingInquiryAbort.current === inquiryAbort &&
+        mounted.current &&
+        activeRef.current &&
+        preparationIntent.current === intent &&
+        currentPair.current === pair;
+      const preparing = () => !cancelled && ownsServiceCheck();
       (async () => {
-        await requireCurrentService();
+        await requireCurrentService(ownsServiceCheck);
         if (!(await officialOpen.allowsOrdinary())) return null;
         archiveGuard.requireAvailable();
-        if (
-          cancelled ||
-          !activeRef.current ||
-          preparationIntent.current !== intent ||
-          selectionReviewRef.current ||
-          currentPair.current !== pair
-        )
+        if (!preparing() || selectionReviewRef.current)
           throw new Error(R.selectionReview);
         return threads.open({
           inquirySignal: inquiryAbort.signal,
           cancelWaitingDraft: true,
-          inquiryCurrent: () =>
-            !cancelled &&
-            mounted.current &&
-            activeRef.current &&
-            preparationIntent.current === intent &&
-            currentPair.current === pair &&
-            !archiveGuard.isBlocked(),
+          inquiryCurrent: () => preparing() && !archiveGuard.isBlocked(),
           agentId,
           cwd: requestCwd!,
           ...(draftConfigOptions && { draftConfigOptions }),
@@ -556,7 +546,7 @@ export function EmptyState({
                 isCurrentCandidate(agentId) &&
                 isAutomaticConnectionAllowed(agentId) &&
                 !readRequired(),
-              validateService: requireCurrentService,
+              validateService: () => requireCurrentService(ownsServiceCheck),
               set: (id, value) => threads.setConfig(state.key, id, value),
               confirm: (selection) =>
                 threads.confirmRestoredConfig(state.key, selection),
@@ -736,8 +726,11 @@ export function EmptyState({
     requireSendSelection();
     if (service) {
       const unchanged = draft && captureDraftConfiguration(draft);
-      await requireCurrentService();
-      if (composerOwner && !composerOwner()) return false;
+      if (
+        !(await checkFirstSend(composerOwner)) ||
+        (composerOwner && !composerOwner())
+      )
+        return false;
       if (!unchanged?.()) throw new Error(STRINGS.repair.sendFailed);
     }
     if (interrupted()) throw new Error(STRINGS.repair.sendFailed);

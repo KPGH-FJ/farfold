@@ -7,6 +7,7 @@ import {
 } from "./session_projection";
 import {
   stoppedWorkTarget,
+  failedWorkTarget,
   applyStoppedWorkClose,
   unconfirmedStopTarget,
   WorkConnectionClosures,
@@ -176,3 +177,49 @@ it("invalidates the reviewed close when the original terminal arrives before con
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(thread.connectionLost).toBe(false);
 });
+
+it.each(["failed", "unconfirmed stop"])(
+  "preserves the original work and reports a failed save before close (%s)",
+  async (kind) => {
+    invoke.mockReset();
+    const thread = unconfirmed();
+    if (kind === "failed") {
+      applyTurnEnd(thread, { error: "failed", failedWorkCloseAvailable: true });
+      thread.connectionOutcomeUnknown = true;
+    }
+    const target = (
+      kind === "failed"
+        ? failedWorkTarget(thread)
+        : unconfirmedStopTarget(thread)
+    )!;
+    expect(target).not.toBeNull();
+    const proof = {
+      sessionId: target.sessionId,
+      connectionId: target.connectionId,
+      proofId: "3",
+    };
+    const publish = vi.fn();
+    const actions = new WorkConnectionClosures(() => true, publish);
+    const snapshot = structuredClone(thread);
+    const phases: unknown[] = [];
+    const off = actions.subscribe(() => phases.push(actions.feedback(thread)));
+    const flush = vi
+      .spyOn(draftPersistence, "flush")
+      .mockRejectedValue(new Error("save"));
+    try {
+      await expect(actions.close(thread, target, proof)).rejects.toThrow(
+        "save",
+      );
+      expect(phases).toEqual(["closing", "unconfirmed"]);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
+      expect(thread).toEqual(snapshot);
+      expect(actions.feedback({ ...thread })).toBeNull();
+      applyTurnEnd(thread, { stopReason: "end_turn" });
+      expect(actions.feedback(thread)).toBeNull();
+    } finally {
+      off();
+      flush.mockRestore();
+    }
+  },
+);

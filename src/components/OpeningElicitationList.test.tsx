@@ -52,3 +52,32 @@ it("renders the actual common approval card with original input before an openin
   expect(html).toContain("Controlled reject");
   expect(invoke).not.toHaveBeenCalled();
 });
+
+it("keeps a form answer visible during opening even when its name shadows an inherited property", () => {
+  const owner = openingInquiries.begin("opening-form", {
+    agentId: "a",
+    cwd: "/controlled",
+  });
+  const name = "__proto__";
+  owner.receive({
+    kind: "elicitation",
+    requestId: "ask",
+    mode: "form",
+    message: "Enter answer",
+    owner: { connectionId: "c", requestId: 12 },
+    schema: {
+      type: "object",
+      properties: { [name]: { type: "string", title: "Question" } },
+      required: [name],
+    },
+  });
+  owner.edit("ask", name, "My answer");
+  const { values } = owner.snapshot().requests[0];
+  expect(Object.hasOwn(values, name)).toBe(true);
+  expect(values[name]).toBe("My answer");
+  const html = renderToStaticMarkup(
+    <OpeningElicitationList agents={[{ id: "a", name: "Controlled Agent" }]} />,
+  );
+  expect(html).toContain('value="My answer"');
+  expect(invoke).not.toHaveBeenCalled();
+});

@@ -177,3 +177,29 @@ it("leaves controls, composition, and already handled keystrokes to their owner"
     ).toBeNull();
   }
 });
+
+it.each(["MacIntel", "Win32"])(
+  "leaves focused request details out of approval shortcuts on %s",
+  (platform) => {
+    const target = {
+      closest: (query: string) =>
+        query.split(", ").includes("summary") ? {} : null,
+    } as unknown as HTMLElement;
+    const primary =
+      platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
+    for (const keys of [
+      { key: "Enter" },
+      { key: "Enter", altKey: true },
+      { key: "Backspace" },
+    ]) {
+      expect(
+        permissionShortcut(
+          event({ ...primary, ...keys, target }),
+          true,
+          options,
+          platform,
+        ),
+      ).toBeNull();
+    }
+  },
+);

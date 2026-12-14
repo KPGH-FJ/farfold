@@ -266,7 +266,7 @@ export class OpeningInquiryOwner {
   edit(id: string, name: string, value: unknown) {
     const p = this.view.requests.find((p) => p.requestId === id);
     if (!p || !this.current() || p.status !== "pending") return;
-    p.values[name] = value;
+    p.values = { ...p.values, [name]: value };
     this.update({ requests: [...this.view.requests] });
   }
   reply(

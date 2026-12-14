@@ -1,6 +1,12 @@
 import { expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
-import { composer, h, nodes, props } from "./EmptyState.selection.test-harness";
+import {
+  composer,
+  h,
+  modelPicker,
+  nodes,
+  props,
+} from "./EmptyState.selection.test-harness";
 import { DRAFT_STRINGS } from "../runtime/draft_storage";
 import { DocumentComposerAttachments } from "./DocumentComposerAttachments";
 import { Composer } from "./Composer";
@@ -225,7 +231,98 @@ it.each([
   },
 );
 
-it.each(["stay", "return", "after-handoff"])(
+function serviceDraft(cwd: string) {
+  const service = { id: "fixture", revision: "r1", model: "current-A" };
+  const config = { model: service.model, reasoning: "ultra" };
+  h.selections.set("A", { service, config });
+  const state = freshThreadState("picked", "A", cwd, "native");
+  state.service = { ...service, fingerprint: "fixture-service" };
+  state.serviceModelValue = service.model;
+  state.serviceContext = JSON.stringify(service);
+  state.configOptions = Object.entries(config).map(([id, currentValue]) => ({
+    id,
+    name: id,
+    type: "select",
+    currentValue,
+    options: [{ value: currentValue, name: currentValue }],
+  }));
+  h.live = state;
+  h.open.mockResolvedValue(state);
+  return { service, config, state };
+}
+
+it.each(["before open", "restoring settings"])(
+  "ignores a stale service refusal after re-preparing the same choice (%s)",
+  async (stage) => {
+    vi.useFakeTimers();
+    h.enabled = true;
+    props.active = true;
+    const cwd = "/picked-project";
+    const { service, config, state } = serviceDraft(cwd);
+    Object.assign(newConversationChoice, { cwd, service, config });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    let waiting = false;
+    let armed = false;
+    h.credentials.mockImplementation(async () => {
+      if (
+        armed &&
+        !waiting &&
+        Boolean(h.open.mock.calls.length) === (stage === "restoring settings")
+      ) {
+        waiting = true;
+        await pending;
+        return [];
+      }
+      return [
+        {
+          ...service,
+          complete: true,
+          deleting: false,
+          models: [service.model],
+        },
+      ];
+    });
+    composer();
+    await vi.advanceTimersByTimeAsync(0);
+    const input = composerDrafts.read("new");
+    try {
+      modelPicker();
+      armed = true;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(waiting).toBe(true);
+      expect(h.open).toHaveBeenCalledTimes(stage === "before open" ? 0 : 1);
+      props.active = false;
+      composer();
+      props.active = true;
+      composer();
+      modelPicker();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(h.open).toHaveBeenCalledTimes(stage === "before open" ? 1 : 2);
+      expect(composer().props.thread).toBe(state);
+      expect(newConversationChoice.reviewRequired).toBeFalsy();
+      release();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(newConversationChoice.reviewRequired).toBeFalsy();
+      expect(composer().props.thread).toBe(state);
+      expect(newConversationChoice.service).toEqual(service);
+      expect(composerDrafts.read("new")).toBe(input);
+      expect(props.onStarted).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  },
+);
+
+it.each([
+  "stay",
+  "return",
+  "retry",
+  "obsolete",
+  "invalid-retry",
+  "after-handoff",
+  "invalid-after",
+])(
   "checks first-send ownership when checking the same service (%s)",
   async (route) => {
     vi.useFakeTimers();
@@ -233,24 +330,10 @@ it.each(["stay", "return", "after-handoff"])(
     h.enabled = true;
     props.active = true;
     const cwd = "/picked-project";
-    const service = { id: "fixture", revision: "r1", model: "current-A" };
-    const config = { model: service.model, reasoning: "ultra" };
-    h.selections.set("A", { service, config });
+    const handed = route === "after-handoff" || route === "invalid-after";
+    const { service, config, state } = serviceDraft(cwd);
     Object.assign(newConversationChoice, { cwd: null, service, config });
     h.chooseDirectory.mockResolvedValue(cwd);
-    const state = freshThreadState("picked", "A", cwd, "native");
-    state.service = { ...service, fingerprint: "fixture-service" };
-    state.serviceModelValue = service.model;
-    state.serviceContext = JSON.stringify(service);
-    state.configOptions = Object.entries(config).map(([id, currentValue]) => ({
-      id,
-      name: id,
-      type: "select",
-      currentValue,
-      options: [{ value: currentValue, name: currentValue }],
-    }));
-    h.live = state;
-    h.open.mockResolvedValue(state);
     const input = composerDrafts.read("new");
     let release!: () => void;
     const pending = new Promise<void>((resolve) => (release = resolve));
@@ -263,10 +346,13 @@ it.each(["stay", "return", "after-handoff"])(
         !waiting &&
         h.open.mock.calls.length &&
         draft.sendPending &&
-        Boolean(draft.pendingConversation) === (route === "after-handoff")
+        Boolean(draft.pendingConversation) === handed
       ) {
         waiting = true;
         await pending;
+        if (route === "obsolete" || route === "invalid-after") return [];
+      } else if (waiting && route === "invalid-retry" && draft.sendPending) {
+        return [];
       }
       return [
         {
@@ -302,7 +388,7 @@ it.each(["stay", "return", "after-handoff"])(
       expect(h.setConfig).not.toHaveBeenCalled();
       expect(waiting).toBe(true);
       expect(Boolean(composerDrafts.read("new").pendingConversation)).toBe(
-        route === "after-handoff",
+        handed,
       );
       expect(dispatch).not.toHaveBeenCalled();
       if (route !== "stay") {
@@ -315,8 +401,38 @@ it.each(["stay", "return", "after-handoff"])(
       editor.render();
       expect(newConversationChoice.service).toEqual(service);
       expect(newConversationChoice.config).toEqual(config);
+      if (
+        route === "retry" ||
+        route === "obsolete" ||
+        route === "invalid-retry"
+      ) {
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(composerDrafts.read("new")).toMatchObject(input);
+        expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
+        editor.enter();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(dispatch).toHaveBeenCalledTimes(
+          route === "invalid-retry" ? 0 : 1,
+        );
+      } else if (handed) {
+        expect(composerDrafts.read("new").sendPending).toBe(true);
+        expect(composerDrafts.read("new").pendingConversation).toBeDefined();
+        editor.enter();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(dispatch).not.toHaveBeenCalled();
+      }
       release();
       await vi.advanceTimersByTimeAsync(300);
+      if (route === "invalid-retry" || route === "invalid-after") {
+        expect(newConversationChoice.reviewRequired).toBe(true);
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(props.onStarted).not.toHaveBeenCalled();
+        expect(composerDrafts.read("new")).toMatchObject(input);
+        expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
+        expect(composerDrafts.read("new").sendPending).toBeFalsy();
+        return;
+      }
+      expect(newConversationChoice.reviewRequired).toBeFalsy();
       if (route === "return") {
         expect(dispatch).not.toHaveBeenCalled();
         expect(props.onStarted).not.toHaveBeenCalled();

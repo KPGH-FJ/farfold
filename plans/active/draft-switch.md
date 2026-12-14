@@ -8,6 +8,8 @@
 
 ## 当前执行位置
 
+2026-12-14 以 #197 同树基线续验。复核发现中转列表隐藏编辑框时可能丢失上翻位置，提问中也存在未表示的组合约束和拒绝快捷键误触。已补[编辑位置与提问回归](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-44-隐藏与重显编辑框和提问校验)。执行者沿现有 Git 工作树保管受限观察，完成工程检查、独审与正式对照后再交接，合入复验后按交付规则回收。
+
 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37` 与 [#189](https://github.com/KPGH-FJ/farfold/pull/189) 的 `61e63ca48` 均已[合入并复验](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-12-同步主线后复验)。原提交已完成[正式首发](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)和[两条待发的重启与继续](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)。[附件六组](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-05-带附件的待发恢复)完成受控复验。[保存期间失效](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-06-待发保存期间文件失效)在 `e6dbe3db0` 完成九组原生联测。`5e1571814` 的[正式恢复](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)已完成。[#191](https://github.com/KPGH-FJ/farfold/pull/191) 已合入 `55a384bc6`，[主线检查](https://github.com/KPGH-FJ/farfold/actions/runs/49030605078)通过。保留原结果未知的工作。另在独立增量 `f52f2d4dc` 完成[切回审批倒计时](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-13-切回原审批时的撤销倒计时)受控复验。[同编号并发审批](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-14-两条对话的同编号审批)五组受控复验通过。
 
 [#192](https://github.com/KPGH-FJ/farfold/pull/192) 的 `f3ea97167` 已完成[工程与正式观察](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-15-正式重开与新连接归属)，[合入并复验](https://github.com/KPGH-FJ/farfold/actions/runs/49050875221)至 `ce81f47c1`。读取没有触发权限申请，真实审批与停止仅沿原授权和实际可用样本继续，不代选持久许可。
@@ -22,7 +24,19 @@
 
 此前在独立工作树沿原候选接续 P03、P04 和 ARCH-25，关联 ARCH-26。`9f9a55428` 已核[发送后改选模型或思考深度](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-25-发送后改选模型或思考深度)，同批 `04f139755` 补核[同一张卡上的多种授权范围](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-28-同一张卡上的多种授权范围)和[思考深度的键盘焦点](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-29-思考深度的键盘焦点)。`ea3318a62` 补核[切回原稿时的未发送原因](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-26-切回原稿时的未发送原因)。同批 [#196](https://github.com/KPGH-FJ/farfold/pull/196) 的 `89a5d69b7` 已完成独审、[正式思考深度焦点与主线](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-30-正式思考深度焦点与主线)复验，合入 `99db10271`。
 
-当前沿 P03、P04、ARCH-25 和 ARCH-26 核对[附件检查逆序与待发编辑](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-27-附件检查逆序与待发编辑)。独立增量 `b3fd7fe0f` 已核受控前端及原正式版故障，已同步 #196 主线。下一步核工程、独审和同样本正式切换，按 NEW-20 复验取消预览和确认保存。保留原设置、暂停与未知工作。旧版合成文件已移回受限证据目录，草稿恢复，零新增派发。由执行者保管本批工作树与原件，交付后复核主线及资源。
+[#197](https://github.com/KPGH-FJ/farfold/pull/197) 冻结 `1b12343dc`，沿 P03、P04、ARCH-25 和 ARCH-26 核[附件检查逆序与待发编辑](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-27-附件检查逆序与待发编辑)。同头稳定七项、预览五项、[正式附件切回与长稿基线](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-43-正式附件切回与长稿基线)及独审已核。已合入 `8351cc0ba`，[主线检查通过](https://github.com/KPGH-FJ/farfold/actions/runs/49113451682)。原设置、暂停与未知工作保持。
+
+独立增量 `9496f5a52` 续核 NEW-20、NEW-28 与 P08 的[已确认文档和音频的来源提示](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-28-已确认文档和音频的来源提示)。受控对照和定向测试通过，不混入 #197。沿 #197 同树基线检查稳定批，正式核两种来源失败、切回和重新确认。复用已有工作树与依赖，执行者保管候选和本机原件，公开仅汇总。交付后核主线和资源归属。
+
+同一后续分支 `f3b0a2742` 已核[停止后切回正在关闭的连接](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-29-停止后切回正在关闭的连接)，关联 ARCH-28、ARCH-45。仅用明确自有、符合关闭条件的样本，保留上次结果未知的对话及暂停队列，无样本单列。
+
+`458314f03`、`d6b6f1d3c` 和 `c346a1cb5` 对照[重新准备与首发前的服务核对](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-30-重新准备与首发前的服务核对)，核目标记录前后、旧查询与目录归档。前三项至 `70e3eff67` 已核受影响检查和独立复核。
+
+`3e7ea5678` 续核[长草稿的编辑视野](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-31-长草稿的编辑视野)。原可见行及手动翻阅位置已核受控前端。正式修复前 0/2 可见，落点 2/2 正确，沿同两份长稿复验。原对话冷启动沿 [P01](P01.md#当前执行位置)。补核 `4efb98307` 的[看到末尾时仍在编辑上方](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-33-看到末尾时仍在编辑上方)。`ce21e6b9a` 已核[缩小窗口后继续在末尾输入](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-36-缩小窗口后继续在末尾输入)。`9a7de7675` 已核[审批出现时保留正在编辑的行](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-37-审批出现时保留正在编辑的行)。`ee698c10d` 补核[混排长稿换行与双向选区](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-38-混排长稿换行与双向选区)。前台和切回两种路径待在正式实窗复验，含有一条待发的最小窗口。
+
+`5e16d575c` 已核[重新确认后保存未完成又发送](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-32-重新确认后保存未完成又发送)。`e9d38e0dc` 补验[未选目录时重新确认来源](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-34-未选目录时重新确认来源)和[并发输出期间继续编辑长稿](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-35-并发输出期间继续编辑长稿)，关联 ARCH-45、H08。`549c10507` 已核 ARCH-42 的[避免屏外按键回复提问](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-39-避免屏外按键回复提问)，实机沿授权及自有样本分别验证。
+
+`a632859ae` 已核 ARCH-42 的[切回后核对提问答案](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-40-切回后核对提问答案)。`ce1cdaa8b` 续核[提问格式与键盘回复](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-41-提问格式与键盘回复)，`e84521195` 补核[无需填写的确认](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-42-无需填写的确认)，保留正式打开、切换后按键、拒绝和实际提问回执。后续增量待稳定批工程检查、独审与相同操作的适用实机验证，保留 #197 单独交付。
 
 ## 步骤与依赖
 
