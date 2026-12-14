@@ -69,7 +69,13 @@ function add(path, content = "synthetic") {
   return file;
 }
 beforeEach(() => {
-  parent = realpathSync(mkdtempSync(join(tmpdir(), "handoff-fixture-")));
+  // Windows TEMP can use an 8.3 alias. Register the fixture with the same
+  // long path Git reports, keeping the checkout identity checks exact.
+  const temp = mkdtempSync(join(tmpdir(), "handoff-fixture-"));
+  parent =
+    process.platform === "win32"
+      ? realpathSync.native(temp)
+      : realpathSync(temp);
   root = join(parent, "base");
   cwd = join(parent, "candidate");
   git(parent, "init", "-q", "-b", "main", root);
@@ -127,6 +133,9 @@ test("interruption, transfer, retained history and verified synthetic exit", asy
 });
 
 test("complete NUL-delimited status above the synchronous pipe limit", async () => {
+  // This repository deliberately cannot rely on global Git settings.
+  if (process.platform === "win32")
+    git(root, "config", "--local", "core.longpaths", "true");
   const n = 5400,
     blob = git(root, "rev-parse", "HEAD:.gitignore");
   const input = Array.from(
@@ -275,6 +284,8 @@ test.each([
       reasons: ["unknown"],
       resources: null,
     });
+    // A fixture rejected before status cannot prove the stream was checked.
+    expect(vi.mocked(spawn).mock.calls[0]?.[1]).toContain("status");
   },
 );
 
@@ -287,6 +298,17 @@ function tooling() {
     cpSync(resolve(path), join(cwd, path), { recursive: true });
   }
   git(cwd, "add", "scripts");
+  // A Windows copy does not carry the committed executable bit into a new index.
+  if (process.platform === "win32")
+    git(
+      cwd,
+      "update-index",
+      "--chmod=+x",
+      "--",
+      "scripts/public-hooks/pre-commit",
+      "scripts/public-hooks/commit-msg",
+      "scripts/public-hooks/pre-push",
+    );
   git(cwd, "commit", "-qm", "synthetic tooling");
 }
 test("start checks shared setup without editing it and installs only per-tree", () => {

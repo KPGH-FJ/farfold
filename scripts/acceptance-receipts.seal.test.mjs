@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import {
-  mkdtemp,
   mkdir,
   readFile,
   rm,
@@ -10,10 +9,14 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { checkPrivatePath } from "./private-evidence.mjs";
+import {
+  privateReceiptOptions,
+  receiptRoot,
+} from "./receipt-directory.fixture.mjs";
 import { validateReceipt } from "./acceptance-receipts.mjs";
 
 const exec = promisify(execFile);
@@ -31,14 +34,9 @@ afterEach(async () => {
   );
 });
 
-async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "farfold-receipt-seal-"));
-  roots.push(root);
+async function fixture(extraGrant = false) {
+  const root = receiptRoot(roots, { privateRun: true, extraGrant });
   await mkdir(path.join(root, relative), { recursive: true });
-  await mkdir(path.join(root, path.dirname(target)), {
-    recursive: true,
-    mode: 0o700,
-  });
   const context = {
     agentId: "owned-sample",
     platform: "test",
@@ -154,7 +152,19 @@ async function fixture() {
   };
 }
 
-describe("offline receipt seal", () => {
+describe("offline receipt seal", privateReceiptOptions, () => {
+  it.runIf(process.platform === "win32")(
+    "refuses a private run with an additional Windows access grant before writing",
+    async () => {
+      const f = await fixture(true);
+      await expect(
+        checkPrivatePath(f.root, "output/private/run", { directory: true }),
+      ).rejects.toThrow("unsafe-private-acl");
+      expect((await f.run()).code).toBe(2);
+      await expect(stat(f.output)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
   it("retains the existing embedded manifest rejection", async () => {
     const f = await fixture();
     const report = await validateReceipt(

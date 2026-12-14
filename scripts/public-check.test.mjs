@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   cpSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
   mkdirSync,
   rmSync,
@@ -54,7 +55,7 @@ function stage(name, data) {
 }
 const save = (...args) => git("commit", "-q", "-m", "synthetic", ...args);
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "delivery-fixture-"));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), "delivery-fixture-")));
   repo = join(root, "local");
   dest = join(root, "peer.git");
   mkdirSync(repo);
@@ -69,6 +70,18 @@ beforeEach(() => {
       recursive: true,
     });
   ok(git("add", "scripts"));
+  // Git for Windows cannot infer the tracked hook modes from a copied file.
+  if (process.platform === "win32")
+    ok(
+      git(
+        "update-index",
+        "--chmod=+x",
+        "--",
+        "scripts/public-hooks/pre-commit",
+        "scripts/public-hooks/commit-msg",
+        "scripts/public-hooks/pre-push",
+      ),
+    );
   ok(save());
   ok(cmd("install"));
 });

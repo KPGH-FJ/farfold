@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  privateReceiptOptions,
+  receiptRoot,
+} from "./receipt-directory.fixture.mjs";
 import { digest, receiptFixture } from "./acceptance-receipts.fixture.mjs";
 import {
   mkdtemp,
@@ -32,9 +36,8 @@ afterEach(async () => {
   );
 });
 
-async function fixture(level = "shared") {
-  const root = await mkdtemp(path.join(os.tmpdir(), "farfold-receipts-"));
-  roots.push(root);
+async function fixture(level = "shared", options) {
+  const root = receiptRoot(roots, options);
   await mkdir(path.join(root, "output/run"), { recursive: true });
   return receiptFixture(root, level);
 }
@@ -213,8 +216,9 @@ describe("acceptance receipt integrity", () => {
     { axis: "other", id: "sample-agent/acp" },
   ])(
     "denies validation and reuse for invalid product scope %j",
+    privateReceiptOptions,
     async (scope) => {
-      const f = await fixture();
+      const f = await fixture("shared", { privateRun: true });
       const expected = f.manifest.expectedCases[0];
       expected.standardIds = [];
       expected.productScope = { axis: "paths", id: "sample-agent/acp" };
@@ -262,8 +266,9 @@ describe("acceptance receipt integrity", () => {
     { axis: "official", id: "sample-agent/acp/cold-load" },
   ])(
     "requires explicit accessPath to match the %j scope",
+    privateReceiptOptions,
     async (productScope) => {
-      const f = await fixture();
+      const f = await fixture("shared", { privateRun: true });
       const expected = f.manifest.expectedCases[0];
       expected.standardIds = [];
       expected.productScope = productScope;
@@ -307,10 +312,6 @@ describe("acceptance receipt integrity", () => {
         path.join(f.root, "output/run/actuals.json"),
         JSON.stringify({ attempts, inputsAfter, finishedAt }),
       );
-      await mkdir(path.join(f.root, "output/private/run"), {
-        recursive: true,
-        mode: 0o700,
-      });
       const sealed = await sealReceipt(
         "output/run/manifest.json",
         "output/run/actuals.json",

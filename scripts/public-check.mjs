@@ -465,8 +465,17 @@ function checkFiles(dir, { data, version }, exact = true) {
     "scanner-mismatch",
   );
 }
+// Git for Windows reports C:/ paths. Change separators only, without
+// resolving relative paths, dot segments, junctions, aliases or case.
+function nativeGitPath(path) {
+  return process.platform === "win32" && /^[a-z]:[\\/]/i.test(path)
+    ? path.replaceAll("/", "\\")
+    : path;
+}
 function hookPath() {
-  return git("rev-parse", "--path-format=absolute", "--git-path", "hooks");
+  return nativeGitPath(
+    git("rev-parse", "--path-format=absolute", "--git-path", "hooks"),
+  );
 }
 function readSetting() {
   const result = spawnSync(
@@ -486,10 +495,12 @@ function readSetting() {
   const fields = decoder.decode(result.stdout).split("\0");
   requireCheck(fields.length === 4 && fields[3] === "", "existing-hooks");
   const [scope, origin, dir] = fields;
-  return { scope, origin, dir };
+  return { scope, origin, dir: nativeGitPath(dir) };
 }
 function configFile(common, perTree) {
-  const dir = perTree ? git("rev-parse", "--absolute-git-dir") : common;
+  const dir = perTree
+    ? nativeGitPath(git("rev-parse", "--absolute-git-dir"))
+    : common;
   requireCheck(
     realpathSync(dir) === dir &&
       (dir === common || resolve(dir, "..") === resolve(common, "worktrees")),
@@ -583,7 +594,13 @@ function verifyLegacy(dir, { common, data }, perTree) {
       ) === common &&
       run(["worktree", "list", "--porcelain", "-z"])
         .split("\0\0")
-        .some((record) => record.split("\0")[0] === "worktree " + root),
+        .some((record) => {
+          const first = record.split("\0")[0];
+          return (
+            first.startsWith("worktree ") &&
+            nativeGitPath(first.slice("worktree ".length)) === root
+          );
+        }),
     "existing-hooks",
   );
   const old = source(root);
@@ -689,7 +706,12 @@ function install() {
   );
   configFile(common, false);
   configFile(common, perTree);
-  git("config", perTree ? "--worktree" : "--local", "core.hooksPath", target);
+  git(
+    "config",
+    perTree ? "--worktree" : "--local",
+    "core.hooksPath",
+    process.platform === "win32" ? target.replaceAll("\\", "/") : target,
+  );
   ready(plan);
 }
 function dispatch(mode, args) {

@@ -20,7 +20,10 @@ import {
 } from "./delivery-check.mjs";
 
 const marker = "synthetic-hidden-argument";
-const workflow = readFileSync(".github/workflows/delivery.yml", "utf8");
+const workflow = readFileSync(".github/workflows/delivery.yml", "utf8").replace(
+  /\r\n/g,
+  "\n",
+);
 const roots = [];
 afterEach(() => {
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true });
