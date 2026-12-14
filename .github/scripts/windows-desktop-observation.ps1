@@ -100,6 +100,36 @@ $messages = [ordered]@{
     notSent = '本次测试提醒未发送，请重新检查后再测试。'
     preferencesUnavailable = '提醒设置未能读取，请重新检查设置后再测试。'
 }
+function Start-VerifiedApplication {
+    $report.stage = 'launch'
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $null = [AutomationElement]::RootElement
+    Assert-Owned ([Diagnostics.Process]::GetProcessesByName('farfold').Count -eq 0 -and (Get-Digest $main) -ceq $mainHash)
+    $entry = (New-Object -ComObject WScript.Shell).CreateShortcut($start)
+    Assert-Owned ($entry.TargetPath -ieq $main -and !$entry.Arguments)
+    Start-Process -FilePath $start -WorkingDirectory $destination
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 300
+        $all = [Diagnostics.Process]::GetProcessesByName('farfold')
+        if ($all.Count -eq 1) {
+            Assert-Owned ($all[0].SessionId -eq $session -and $all[0].MainModule.FileName -ieq $main)
+            $script:app = $all[0]
+            $null = $app.Handle
+        }
+    } until ($app -or $timer.Elapsed.TotalSeconds -gt 25)
+    Assert-Owned ($null -ne $app -and (Get-Digest $app.MainModule.FileName) -ceq $mainHash)
+    $report.processVerified = $true
+    $report.stage = 'window'
+    do {
+        Start-Sleep -Milliseconds 300
+        $app.Refresh()
+        Assert-Owned (!$app.HasExited)
+    } until ($app.MainWindowHandle -ne [IntPtr]::Zero -or $timer.Elapsed.TotalSeconds -gt 45)
+    $script:window = [AutomationElement]::FromHandle($app.MainWindowHandle)
+    Assert-Owned ($window.Current.ProcessId -eq $app.Id -and $app.MainWindowTitle -ceq 'Farfold')
+    $report.windowVerified = $true
+}
 $app = $null
 try {
     Assert-Owned ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
@@ -149,36 +179,13 @@ try {
     try {
         $report.startListed = @(Get-StartApps | Where-Object AppID -ceq $id).Count -eq 1
     } catch { $report.startListed = $null }
-    $report.stage = 'launch'
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    $null = [AutomationElement]::RootElement
-    Start-Process -FilePath $start -WorkingDirectory $destination
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        Start-Sleep -Milliseconds 300
-        $all = [Diagnostics.Process]::GetProcessesByName('farfold')
-        if ($all.Count -eq 1) {
-            Assert-Owned ($all[0].SessionId -eq $session -and $all[0].MainModule.FileName -ieq $main)
-            $app = $all[0]
-            $null = $app.Handle
-        }
-    } until ($app -or $timer.Elapsed.TotalSeconds -gt 25)
-    Assert-Owned ($null -ne $app -and (Get-Digest $app.MainModule.FileName) -ceq $mainHash)
-    $report.processVerified = $true
-    $report.stage = 'window'
-    do {
-        Start-Sleep -Milliseconds 300
-        $app.Refresh()
-        Assert-Owned (!$app.HasExited)
-    } until ($app.MainWindowHandle -ne [IntPtr]::Zero -or $timer.Elapsed.TotalSeconds -gt 45)
-    $window = [AutomationElement]::FromHandle($app.MainWindowHandle)
-    Assert-Owned ($window.Current.ProcessId -eq $app.Id -and $app.MainWindowTitle -ceq 'Farfold')
-    $report.windowVerified = $true
+    Start-VerifiedApplication
     if ($Folders) {
         $report.gitOverride = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' -and $_.Name -notin @('GIT_EDITOR','GIT_PAGER','GIT_SEQUENCE_EDITOR','GIT_TERMINAL_PROMPT') }).Count -gt 0
         . "$PSScriptRoot/windows-folder-observation.ps1"
         Invoke-WorktreeObservation
     } else {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
         $report.stage = 'openSettings'
         $doc = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Document)
         $expanded = $false

@@ -103,6 +103,28 @@ function Test-PathShown([string]$expected) {
     }
     return $false
 }
+function Open-WorktreeDialog {
+    $report.stage = 'openWorktrees'
+    $open = Wait-Button '工作树'
+    Show-OwnedButton $open
+    $expand = $null
+    $invoke = $null
+    if ($open.TryGetCurrentPattern([ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+        $report.openPattern = 'expand'
+        $expand.Expand()
+    } elseif ($open.TryGetCurrentPattern([InvokePattern]::Pattern, [ref]$invoke)) {
+        $report.openPattern = 'invoke'
+        $invoke.Invoke()
+    } else {
+        $report.openPattern = 'focused-space'
+        Add-Type -AssemblyName System.Windows.Forms
+        $open.SetFocus()
+        Start-Sleep -Milliseconds 200
+        Assert-Owned ($open.Current.HasKeyboardFocus -and [Automation]::Compare($open,[AutomationElement]::FocusedElement))
+        [System.Windows.Forms.SendKeys]::SendWait(' ')
+    }
+    $report.document = $null -ne $window.FindFirst([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Document))
+}
 function Invoke-WorktreeObservation {
     $report.stage = 'pickerSupport'
     Add-Type -AssemblyName System.Windows.Forms
@@ -166,26 +188,7 @@ public static class PickerFocus {
     Assert-Owned ($LASTEXITCODE -eq 0)
     $head = & git -C $repo rev-parse HEAD
     Assert-Owned ($LASTEXITCODE -eq 0 -and $head -match '^[a-f0-9]{40}$')
-    $report.stage = 'openWorktrees'
-    $open = Wait-Button '工作树'
-    Show-OwnedButton $open
-    $expand = $null
-    $invoke = $null
-    if ($open.TryGetCurrentPattern([ExpandCollapsePattern]::Pattern, [ref]$expand)) {
-        $report.openPattern = 'expand'
-        $expand.Expand()
-    } elseif ($open.TryGetCurrentPattern([InvokePattern]::Pattern, [ref]$invoke)) {
-        $report.openPattern = 'invoke'
-        $invoke.Invoke()
-    } else {
-        $report.openPattern = 'focused-space'
-        Add-Type -AssemblyName System.Windows.Forms
-        $open.SetFocus()
-        Start-Sleep -Milliseconds 200
-        Assert-Owned ($open.Current.HasKeyboardFocus -and [Automation]::Compare($open,[AutomationElement]::FocusedElement))
-        [System.Windows.Forms.SendKeys]::SendWait(' ')
-    }
-    $report.document = $null -ne $window.FindFirst([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Document))
+    Open-WorktreeDialog
     $report.stage = 'pickRepository'
     Select-OwnedFolder '选择仓库文件夹' $repo
     $report.stage = 'inspectRepository'
@@ -267,9 +270,27 @@ public static class PickerFocus {
     Confirm-OwnMove '确认归档' '工作树已归档，文件保留在下方位置'
     Assert-Owned (!(Test-Path -LiteralPath $target) -and (Get-Digest $original) -ceq $sampleHash)
     $report.archiveVerified = $true
+    $report.stage = 'exitAfterArchive'
+    Assert-Owned (!$app.HasExited -and $app.MainModule.FileName -ieq $main -and $app.CloseMainWindow())
+    Assert-Owned ($app.WaitForExit(30000) -and $app.ExitCode -eq 0)
+    $report.archiveExitedNormally = $true
+    $script:app = $null
+    $script:window = $null
+    $report.processVerified = $false
+    $report.windowVerified = $false
+    Assert-Owned (!(Test-Path -LiteralPath $target))
+    Start-VerifiedApplication
+    $report.coldLaunch = $true
+    Open-WorktreeDialog
+    $report.stage = 'coldManage'
+    Invoke-OwnedButton (Wait-Button '管理与恢复')
+    $null = Wait-Button '核对位置'
+    Assert-Owned ((Test-PathShown $target) -and !(Test-Path -LiteralPath $target))
+    $report.coldArchiveFound = $true
     $report.stage = 'inspectRestore'
     if (@(Find-Named '位置尚未确认，请先核对。核对不会移动文件。').Count -gt 0) {
         Invoke-OwnedButton (Wait-Button '核对位置')
+        $report.coldRechecked = $true
     }
     Invoke-OwnedButton (Wait-Button '恢复原位置')
     Confirm-OwnMove '确认恢复原位置' '已恢复原位置，未更改草稿'
