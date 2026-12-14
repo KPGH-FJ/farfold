@@ -41,27 +41,53 @@ function Select-OwnedFolder([string]$buttonName, [string]$directory) {
     Assert-Owned ($dialogs.Count -eq 1)
     $picker = $dialogs[0]
     Assert-Owned ($picker.Current.ProcessId -eq $app.Id)
-    $edit = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Edit)
-    $select = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty,'1')
-    $wait.Restart()
-    do {
-        Start-Sleep -Milliseconds 300
-        $fields = @($picker.FindAll([TreeScope]::Descendants,$edit) | Where-Object { $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
-        $targets = @($fields | Where-Object { $_.Current.AutomationId -in @('1152','1001','1148') -or $_.Current.Name -in @('Folder:','Folder') })
-    } until ($targets.Count -ge 1 -or $wait.Elapsed.TotalSeconds -gt 8)
-    $report.pickerEdits = $fields.Count
-    $report.pickerTargets = $targets.Count
-    Assert-Owned ($targets.Count -eq 1)
-    Set-OwnedText $targets[0] $directory
-    $buttons = @($picker.FindAll([TreeScope]::Descendants,$select) | Where-Object { $_.Current.ControlType -eq [ControlType]::Button -and $_.Current.Name -eq 'Select Folder' })
-    Assert-Owned ($buttons.Count -eq 1 -and $buttons[0].Current.ProcessId -eq $app.Id)
-    Invoke-OwnedButton $buttons[0]
-    $wait.Restart()
-    do {
-        Start-Sleep -Milliseconds 350
-        $closed = $null -eq $root.FindFirst([TreeScope]::Children,$both) -and $null -eq $window.FindFirst([TreeScope]::Descendants,$both)
-    } until ($closed -or $wait.Elapsed.TotalSeconds -gt 8)
-    Assert-Owned $closed
+    $closed = $false
+    try {
+        $edit = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Edit)
+        $select = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty,'1')
+        $wait.Restart()
+        do {
+            Start-Sleep -Milliseconds 350
+            $fields = @($picker.FindAll([TreeScope]::Descendants,$edit) | Where-Object { $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
+            $buttons = @($picker.FindAll([TreeScope]::Descendants,$select) | Where-Object { $_.Current.ControlType -eq [ControlType]::Button -and $_.Current.ProcessId -eq $app.Id })
+            $targets = @($fields | Where-Object {
+                $_.Current.AutomationId -in @('1152','1001','1148','FileNameControlHost') -or
+                $_.Current.Name -match '^(?:File name|Folder name|Folder)\s*:?\s*$'
+            })
+            if ($targets.Count -ne 1 -and $buttons.Count -eq 1) {
+                # Native common dialog has search and address fields above the file list.
+                # Identify the single editable field immediately above the confirmation row.
+                $bounds = $picker.Current.BoundingRectangle
+                $confirm = $buttons[0].Current.BoundingRectangle
+                $targets = @($fields | Where-Object {
+                    $r = $_.Current.BoundingRectangle
+                    $_.Current.ProcessId -eq $app.Id -and $r.Top -gt ($bounds.Top + $bounds.Height * 0.64) -and
+                    $r.Bottom -le ($confirm.Bottom + 4) -and $r.Width -gt 110
+                })
+            }
+        } until (($buttons.Count -eq 1 -and $targets.Count -eq 1) -or $wait.Elapsed.TotalSeconds -gt 8)
+        $report.pickerEdits = $fields.Count
+        $report.pickerTargets = $targets.Count
+        $report.pickerButtons = $buttons.Count
+        $report.editIds = @($fields | ForEach-Object {
+            if ($_.Current.AutomationId -match '^\d{1,6}$') { $_.Current.AutomationId } else { 'other' }
+        })
+        Assert-Owned ($targets.Count -eq 1 -and $buttons.Count -eq 1)
+        Assert-Owned ($buttons[0].Current.Name -in @('Select Folder','Choose Folder','Select','Open','OK'))
+        Set-OwnedText $targets[0] $directory
+        Invoke-OwnedButton $buttons[0]
+        $wait.Restart()
+        do {
+            Start-Sleep -Milliseconds 350
+            $closed = $null -eq $root.FindFirst([TreeScope]::Children,$both) -and $null -eq $window.FindFirst([TreeScope]::Descendants,$both)
+        } until ($closed -or $wait.Elapsed.TotalSeconds -gt 8)
+        Assert-Owned $closed
+    } finally {
+        if (!$closed -and !$app.HasExited -and $picker.Current.ProcessId -eq $app.Id) {
+            $picker.GetCurrentPattern([WindowPattern]::Pattern).Close()
+            Start-Sleep -Milliseconds 650
+        }
+    }
 }
 function Test-PathShown([string]$expected) {
     foreach ($name in @($expected, ('\\?\' + $expected))) {
