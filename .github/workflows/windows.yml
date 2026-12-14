@@ -218,7 +218,7 @@ jobs:
         run: ./.github/scripts/windows-desktop-observation.ps1 -Folders
 
   windows-tools:
-    if: ${{ (inputs.scope == 'ToolingObservation' || inputs.scope == 'CombinedFrontend') && github.repository == 'KPGH-FJ/farfold' && github.actor == 'flynvn' && github.ref == 'refs/heads/codex/windows-verify-20261214' }}
+    if: ${{ (inputs.scope == 'FixtureProbe' || inputs.scope == 'ToolingObservation' || inputs.scope == 'CombinedFrontend') && github.repository == 'KPGH-FJ/farfold' && github.actor == 'flynvn' && github.ref == 'refs/heads/codex/windows-verify-20261214' }}
     runs-on: windows-2022
     timeout-minutes: 35
     defaults:
