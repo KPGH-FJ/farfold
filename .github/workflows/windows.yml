@@ -17,6 +17,8 @@ on:
             DesktopObservation,
             ObservationRetry,
             FolderObservation,
+            ToolingObservation,
+            CombinedFrontend,
           ]
 
 permissions:
@@ -213,3 +215,93 @@ jobs:
         if: ${{ inputs.scope == 'FolderObservation' }}
         shell: powershell
         run: ./.github/scripts/windows-desktop-observation.ps1 -Folders
+
+  windows-tools:
+    if: ${{ (inputs.scope == 'ToolingObservation' || inputs.scope == 'CombinedFrontend') && github.repository == 'KPGH-FJ/farfold' && github.actor == 'flynvn' && github.ref == 'refs/heads/codex/windows-verify-20261214' }}
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Allow the repository's long Windows paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 20
+          ref: refs/heads/codex/windows-tooling-20261214
+      - name: Verify the tools-only range before running the checks
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'de66f88eec743dee5f7f99d7c86ae8e714d9e282'
+          $app = 'bfbef7cfe8da8c656ea28e93cb8efd973ef64e70'
+          $tooling = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $tooling -cnotmatch '^[0-9a-f]{40}$') { exit 1 }
+          git merge-base --is-ancestor $base $tooling
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          git diff --quiet $base $tooling -- . ':(exclude)scripts/'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Write-Output "Tooling commit $tooling"
+          if ('${{ inputs.scope }}' -eq 'CombinedFrontend') {
+            git fetch --no-tags --depth=1 origin $app *> $null
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            git diff --quiet $base $app -- scripts
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            git restore --source=$app --staged --worktree -- . ':(exclude)scripts/'
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            git diff --quiet $app -- . ':(exclude)scripts/'
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            git diff --quiet $tooling -- scripts
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Write-Output "Application commit $app"
+          }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.22.3
+      - name: Prepare locked dependencies
+        run: |
+          corepack enable
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          corepack prepare pnpm@9.15.0 --activate
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          corepack pnpm install --frozen-lockfile *> $null
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Run the Windows cases with summary-only diagnostics
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'observed-tests.json'
+          $selected = @('scripts/public-check.test.mjs', 'scripts/public-worktrees.test.mjs', 'scripts/delivery-public.test.mjs',
+            'scripts/task-closeout.test.mjs', 'scripts/task-closeout-finish.test.mjs', 'scripts/acceptance-receipts.test.mjs',
+            'scripts/acceptance-receipts.seal.test.mjs', 'scripts/delivery-evidence.test.mjs')
+          $cases = $selected
+          if ('${{ inputs.scope }}' -eq 'CombinedFrontend') {
+            $cases = @()
+            corepack pnpm typecheck *> $null
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          corepack pnpm test @cases --reporter=json "--outputFile=$out" *> $null
+          $code = $LASTEXITCODE
+          $results = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+          Write-Output "RESULTS tests=$($results.numTotalTests) passed=$($results.numPassedTests) failed=$($results.numFailedTests) pending=$($results.numPendingTests) exit=$code"
+          $found = 0
+          foreach ($file in $results.testResults) {
+            $name = 'other'
+            foreach ($test in $selected) {
+              if ($file.name.Replace('\','/').EndsWith('/' + $test)) { $name = $test; $found++ }
+            }
+            $number = 0
+            foreach ($assertion in $file.assertionResults) {
+              $number++
+              if ($assertion.status -ne 'failed') { continue }
+              $message = ($assertion.failureMessages -join ' ')
+              $lines = [regex]::Matches($message,'(?:scripts[/\\])([a-z-]+(?:[.]test)?[.]mjs):([0-9]{1,4})') | ForEach-Object { $_.Groups[1].Value + '/' + $_.Groups[2].Value }
+              $categories = @('timeout','timed out','existing-hooks','invalid-hook','unsafe-json','private-acl','invalid-policy','invalid-hook','scanner-mismatch','missing-check','unverified task state','Public check blocked','Expected success','Filename too long','retained','unknown','review','ENOENT','EPERM','EACCES','expect','unsupported','local-state','permission','locked','config') | Where-Object { $message -match $_ }
+              Write-Output "FAILED $name $number $lines $categories"
+            }
+          }
+          if ($found -ne $selected.Count -or !$results.success -or $code -ne 0 -or $results.numFailedTests -ne 0) { exit 1 }
+          if ('${{ inputs.scope }}' -eq 'CombinedFrontend') {
+            corepack pnpm build *> $null
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
