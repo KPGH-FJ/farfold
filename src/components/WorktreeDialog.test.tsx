@@ -47,6 +47,7 @@ vi.mock("../runtime/worktrees", () => ({
     acknowledge: h.acknowledge,
     inspect: h.inspect,
     create: h.create,
+    withdrawCreation: vi.fn(),
     snapshot: () => h.state,
   },
 }));

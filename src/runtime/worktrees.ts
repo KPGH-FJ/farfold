@@ -27,6 +27,17 @@ import {
   type WorktreeRecycleInspection,
 } from "./worktree_types";
 
+type Creation = {
+  owner: object;
+  current: () => boolean;
+  targetPath: string;
+  branch: WorktreeCreate["branch"];
+  waitFailed: boolean;
+};
+type CreateReview = Readonly<{
+  receipt: WorktreeReply;
+  branch: WorktreeCreate["branch"];
+}>;
 export type WorktreesSnapshot = Readonly<{
   locations: readonly WorktreeLocation[];
   materials: readonly WorktreeMaterial[];
@@ -38,6 +49,7 @@ export type WorktreesSnapshot = Readonly<{
   working: boolean;
   operationId: string | null;
   operation: WorktreeReply | null;
+  createReview?: CreateReview;
   uncertain: boolean;
   error: string | null;
 }>;
@@ -67,6 +79,7 @@ let intent: {
   action: "create" | "adopt" | "archive" | "restore" | "remove" | "recover";
   recovery?: { receipt: WorktreeRecovery; targetPath: string };
   recycle?: WorktreeRecycleInspection;
+  creation?: Creation;
   allowStart: boolean;
   started: boolean;
 } | null = null;
@@ -243,6 +256,9 @@ function pollMaintenance() {
   }, 750);
 }
 function publish(change: Partial<WorktreesSnapshot>) {
+  // A review belongs only to the exact observation the user saw.
+  if (change.working || change.loading || "operation" in change)
+    change = { ...change, createReview: undefined };
   snapshot = Object.freeze({ ...snapshot, ...change });
   for (const listener of listeners) listener();
 }
@@ -266,6 +282,17 @@ function accept(reply: WorktreeReply, id: string, rechecked = false) {
     !reply.reviewed
   )
     return;
+  if (
+    intent?.id === id &&
+    intent.creation &&
+    reply.kind === "operation" &&
+    (reply.state !== "prepared" ||
+      reply.cancelRequested ||
+      reply.settled ||
+      reply.code ||
+      reply.targetPath !== intent.creation.targetPath)
+  )
+    intent.creation = undefined;
   const location = reply.kind === "operation" ? reply.location : undefined;
   const savedLocation =
     location && snapshot.locations.find((item) => item.id === location.id);
@@ -327,7 +354,8 @@ async function observe(
   command: string,
   id: string,
   parameters: object = {},
-  dispatchCurrent?: () => boolean,
+  dispatchCurrent?: (request: number) => boolean,
+  explicitCreation?: Creation,
 ): Promise<WorktreeReply | null> {
   // Retire a late prepared intent by its own ID without touching a newer UI operation.
   if (snapshot.operationId !== id) {
@@ -340,6 +368,7 @@ async function observe(
   }
   const request = ++observation;
   publish({ working: true, error: null });
+  let expired = false;
   const unconfirmed = () => {
     if (snapshot.operationId !== id || request !== observation) return;
     const old = snapshot.operation;
@@ -352,12 +381,13 @@ async function observe(
   };
   const timer = setTimeout(() => {
     if (snapshot.operationId !== id || request !== observation) return;
+    expired = true;
     if (intent?.id === id) intent.allowStart = false;
     retireRemoval(id);
     unconfirmed();
   }, 10_000);
   try {
-    if (dispatchCurrent && !dispatchCurrent()) return null;
+    if (dispatchCurrent && !dispatchCurrent(request)) return null;
     const reply = parseWorktreeReply(
       await invoke(command, { ...parameters, operationId: id }),
       id,
@@ -365,6 +395,20 @@ async function observe(
     validateIntent(reply, id);
     if (request === observation)
       accept(reply, id, command === "worktree_recheck");
+    if (
+      command === "worktree_status" &&
+      explicitCreation &&
+      !expired &&
+      request === observation &&
+      !intent?.started &&
+      canResumeCreation(explicitCreation, reply)
+    )
+      publish({
+        createReview: Object.freeze({
+          receipt: reply,
+          branch: explicitCreation.branch,
+        }),
+      });
     return reply;
   } catch {
     if (snapshot.operationId === id && request === observation)
@@ -457,8 +501,12 @@ async function reload(recoveriesOnly = false) {
     if (ticket === catalogueObservation) publish({ loading: false });
   }
 }
-async function queryOperation(command: string, id: string) {
-  const reply = await observe(command, id);
+async function queryOperation(
+  command: string,
+  id: string,
+  explicitCreation?: Creation,
+) {
+  const reply = await observe(command, id, {}, undefined, explicitCreation);
   if (
     reply?.kind === "operation" &&
     reply.reviewed &&
@@ -483,6 +531,7 @@ async function begin(
   current: () => boolean,
   recycle?: WorktreeRecycleInspection,
   recovery?: { receipt: WorktreeRecovery; targetPath: string },
+  creation?: Creation,
 ) {
   if (!current()) throw new Error(S.changed);
   const op = snapshot.operation;
@@ -515,14 +564,24 @@ async function begin(
     action,
     ...(recycle ? { recycle } : {}),
     ...(recovery ? { recovery } : {}),
+    creation,
     allowStart: true,
     started: false,
   };
   intent = local;
   const request = ++observation;
   const recycling = command === "worktree_recycle_prepare";
+  // Cancel or status may have already concluded this creation while the
+  // original prepare was still waiting. Neither a late reply nor its rejection
+  // can replace that observation. A different ID still gets its own cleanup.
+  const creationConcluded = () =>
+    local.action === "create" &&
+    snapshot.operation?.operationId === local.id &&
+    snapshot.operation.kind === "operation" &&
+    snapshot.operation.settled;
   if (recycling) holdMaintenance(local.id);
   let dispatched = false;
+  let expired = false;
   publish({
     operationId: local.id,
     operation: null,
@@ -531,6 +590,7 @@ async function begin(
     error: null,
   });
   const timer = setTimeout(() => {
+    expired = true;
     local.allowStart = false;
     if (intent === local && observation === request)
       publish({ working: false, uncertain: true, error: S.unknown });
@@ -543,10 +603,10 @@ async function begin(
         throw new Error(S.changed);
     }
     dispatched = true;
-    const reply = parseWorktreeReply(
-      await invoke(command, { ...input, operationId: local.id }),
-      local.id,
-    );
+    const raw = await invoke(command, { ...input, operationId: local.id });
+    local.creation = undefined;
+    if (creationConcluded()) return;
+    const reply = parseWorktreeReply(raw, local.id);
     if (reply.kind === "operation" && reply.action !== local.action)
       throw new Error(S.unknown);
     validateIntent(reply, local.id);
@@ -600,6 +660,24 @@ async function begin(
     }
   } catch (reason) {
     local.allowStart = false;
+    if (creationConcluded()) return;
+    // The original native prepare may finish after IPC stops waiting. Only
+    // a subsequent manual check may offer a new decision, never start here.
+    if (local.creation) {
+      if (
+        dispatched &&
+        expired &&
+        !local.started &&
+        intent === local &&
+        reason &&
+        typeof reason === "object" &&
+        "code" in reason &&
+        reason.code === "unknown" &&
+        current()
+      )
+        local.creation.waitFailed = true;
+      else local.creation = undefined;
+    }
     if (recycling && !dispatched) {
       releaseMaintenance(local.id);
       if (intent === local)
@@ -615,6 +693,33 @@ async function begin(
     if (intent === local && observation === request)
       publish({ working: false });
   }
+}
+function canResumeCreation(creation: Creation, receipt: WorktreeReply) {
+  return (
+    creation.waitFailed &&
+    creation.current() &&
+    !draftPersistence.snapshot().interactionLocked &&
+    intent?.creation === creation &&
+    intent.action === "create" &&
+    intent.id === snapshot.operationId &&
+    !intent.allowStart &&
+    snapshot.ready &&
+    !snapshot.loading &&
+    !snapshot.maintenanceLocked &&
+    !snapshot.uncertain &&
+    !snapshot.error &&
+    snapshot.operation === receipt &&
+    receipt.operationId === intent.id &&
+    receipt.kind === "operation" &&
+    receipt.action === "create" &&
+    receipt.state === "prepared" &&
+    !receipt.settled &&
+    !receipt.cancelRequested &&
+    !receipt.maintenanceActive &&
+    !receipt.code &&
+    !receipt.location &&
+    receipt.targetPath === creation.targetPath
+  );
 }
 function canConfirmRemoval(owner: object, op: WorktreeReply): boolean {
   const local = removal;
@@ -784,13 +889,74 @@ export const worktrees = {
       throw new Error(worktreeFailureMessage(reason));
     }
   },
-  async create(input: WorktreeCreate, current: () => boolean) {
+  async create(input: WorktreeCreate, current: () => boolean, owner?: object) {
     const copy = structuredClone(input);
-    const { parentPath } = worktreeDestination(
+    const { parentPath, targetPath } = worktreeDestination(
       copy.parentPath,
       copy.directoryName,
     );
-    return begin("worktree_prepare_create", { ...copy, parentPath }, current);
+    return begin(
+      "worktree_prepare_create",
+      { ...copy, parentPath },
+      current,
+      undefined,
+      undefined,
+      owner
+        ? {
+            owner,
+            targetPath,
+            current,
+            branch: Object.freeze(copy.branch),
+            waitFailed: false,
+          }
+        : undefined,
+    );
+  },
+  withdrawCreation(owner: object) {
+    if (intent?.creation?.owner !== owner) return;
+    intent.creation = undefined;
+    if (snapshot.createReview) publish({ createReview: undefined });
+  },
+  async checkCreation(id: string, owner: object) {
+    if (id !== snapshot.operationId || snapshot.working) return;
+    const creation = intent?.creation;
+    return queryOperation(
+      "worktree_status",
+      id,
+      creation?.owner === owner &&
+        creation.waitFailed &&
+        creation.current() &&
+        !snapshot.loading &&
+        !draftPersistence.snapshot().interactionLocked
+        ? creation
+        : undefined,
+    );
+  },
+  canContinueCreation(owner: object, review: CreateReview) {
+    const creation = intent?.creation;
+    return (
+      creation?.owner === owner &&
+      !intent?.started &&
+      !snapshot.working &&
+      snapshot.createReview === review &&
+      canResumeCreation(creation, review.receipt)
+    );
+  },
+  async continueCreation(owner: object, review: CreateReview) {
+    const local = intent;
+    const creation = local?.creation;
+    if (!local || !creation || !worktrees.canContinueCreation(owner, review))
+      return;
+    // Consume before publishing. A lost start response is never replayable.
+    local.started = true;
+    await observe(
+      "worktree_start",
+      local.id,
+      {},
+      (request) =>
+        canResumeCreation(creation, review.receipt) && request === observation,
+    );
+    local.creation = undefined;
   },
   adopt: (inspectionId: string, treePath: string, current: () => boolean) =>
     begin("worktree_adopt", { inspectionId, treePath }, current),
@@ -1009,7 +1175,10 @@ export const worktrees = {
       : null,
   cancel: async (expectedId = snapshot.operationId) => {
     if (expectedId !== snapshot.operationId) return null;
-    if (intent) intent.allowStart = false;
+    if (intent) {
+      intent.allowStart = false;
+      intent.creation = undefined;
+    }
     if (expectedId) retireRemoval(expectedId);
     return snapshot.operationId
       ? observe("worktree_cancel", snapshot.operationId)
@@ -1163,6 +1332,7 @@ export function useWorktrees() {
       op.kind !== "operation" ||
       op.settled ||
       (op.action === "remove" && op.state === "prepared") ||
+      state.createReview ||
       state.uncertain ||
       state.working ||
       state.loading
@@ -1172,6 +1342,7 @@ export function useWorktrees() {
       const current = worktrees.snapshot();
       if (
         current.operation === op &&
+        !current.createReview &&
         !current.uncertain &&
         !current.working &&
         !current.loading
@@ -1179,6 +1350,12 @@ export function useWorktrees() {
         void worktrees.status();
     }, 1000);
     return () => clearTimeout(timer);
-  }, [state.operation, state.uncertain, state.working, state.loading]);
+  }, [
+    state.operation,
+    state.createReview,
+    state.uncertain,
+    state.working,
+    state.loading,
+  ]);
   return state;
 }

@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-2026-12-14 按用户要求优先恢复 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。本轮从 `de66f88ee` 核对[归档工作位置](#h18)和[通知设置与测试提醒](#p47)。托管 Windows Server [安装版新建、归档及重启恢复通过](evidence/2026-12-14-windows-desktop/README.md)，测试提醒读取设置失败。用户 Windows 客户端仍待验。
+2026-12-15 优先续接 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。[Windows 11 安装版](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端) `a9afd27f4` 安装启动、中文编辑、冷开恢复草稿、选目录与添加附件通过。[初始窗口](#p46)溢出，`f40822e7d` 在同机重新安装后首启复验通过。[测试提醒](#p47)读取失败，未送达。客户端[创建工作树两次停在准备完成](#h18)，归档恢复及真实 Agent 流程待验，OpenCode 尚无已配置登录，零发送。
 
 2026-12-13（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
 
@@ -253,7 +253,7 @@
 
 **第 8 周期按既定阶段范围收口。** 在正式版核实 1,000 条历史的正常打开和完整搜索、双 Agent 实际并发任务及工作目录边界。从同一对话分别核实在途 Wi-Fi 关闭恢复、等待提问时真实整机休眠唤醒及原轮完成。安全回收沿用既有明确原件和本批保护复验。五家按具体样本或官方依赖留档。[第 8 周期回执](evidence/2026-11-15-cycle8-observation/README.md) · [五家待验条件](evidence/2026-11-15-cycle8-intake/README.md)
 
-**第 9 周期暂停。** 用户要求第 10–12 周期的 macOS 能力完成后再续 Windows。第 9 周期已核历史 Windows 原件及本机定向回归，无当前 Windows 实机结果。新的 [Windows CI 43690997618](https://github.com/KPGH-FJ/farfold/actions/runs/43690997618) 因付款或支出额度未获运行机器，零步骤。第 9 周期工作区的 Windows 目标交叉 Clippy 出现平台条件和测试代码警告，退码 101，未修。Windows 安装、升级、卸载、路径与凭据、终端进程、网页与通知仍待实机验证。[H18](#h18) · [P49 桌面证据](evidence/2026-11-15-cycle9-desktop/README.md) · [唯一计划](../plans/agent-access.md)
+**第 9 周期在 11 月 15 日暂停，12 月 14 日[恢复](../plans/active/windows-desktop.md#当前执行位置)。** 11 月 15 日用户要求第 10–12 周期的 macOS 能力完成后再续 Windows。当时已核历史 Windows 原件及本机定向回归，无该轮 Windows 实机结果。新的 [Windows CI 43690997618](https://github.com/KPGH-FJ/farfold/actions/runs/43690997618) 因付款或支出额度未获运行机器，零步骤。第 9 周期工作区的 Windows 目标交叉 Clippy 出现平台条件和测试代码警告，退码 101，当时未修。该轮 Windows 安装、升级、卸载、路径与凭据、终端进程、网页与通知待实机验证。[H18](#h18) · [P49 桌面证据](evidence/2026-11-15-cycle9-desktop/README.md) · [唯一计划](../plans/agent-access.md)
 
 **第 10 周期按既定阶段范围收口。** DimCode、Autohand、Antigravity、MiniMax、siGit 均从正常入口查历史和已有设置。MiniMax 找到原自测标题，其余本次范围返回空。Antigravity 和 Autohand 需要登录，DimCode 会话打开返回内部错误，MiniMax 原模型不一致而保留，siGit 仅确认模型选项能读取。按标识读取的认证交接已修并更新正式版，明确认证返回的同动作只在受控回归验证。本批五家的实际续答、工具审批及整家八项仍未通过。[逐家结果](evidence/2026-11-15-cycle10-macos/README.md)
 
@@ -919,6 +919,8 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 ### P46
 
+2026-12-15 Windows 11 安装版 `a9afd27f4` 在 1200×674 工作区的[普通窗口](evidence/2026-12-14-windows-desktop/README.md#初始窗口)首启和冷开均看不到设置，最大化可见。`f40822e7d` 已改为 Windows 创建主窗时按工作区收缩并居中，启动配置测试通过，同机重新安装首启可直接点击设置并返回，其他缩放另验。
+
 2026-12-13 本地 `1130b0112` 已核。[待发和审批同时出现](evidence/2026-12-12-draft-recovery/README.md#qd-19-待发和审批同时出现)已核小窗正文可滚动阅读，[命令和文件候选定位](evidence/2026-12-12-draft-recovery/README.md#qd-20-命令和文件候选定位)已核新建页顶栏。仅受控前端。
 
 2026-12-13 `9f3993159` 已核[展开待发时停止回复](evidence/2026-12-12-draft-recovery/README.md#qd-18-展开待发时停止回复)。最小窗口双展开可直接点停，另在两个短窗可完整命中停止和用量。仅离线前端，正式应用与系统缩放另验。
@@ -989,11 +991,13 @@ e32正式零发送读取同一Mistral自有历史：2段文字、1段命中、0�
 
 ### P47
 
+2026-12-15 Windows 11 安装版 `a9afd27f4` 从开始菜单启动后[读取许可失败](evidence/2026-12-14-windows-desktop/README.md#客户端测试提醒)，同会话独立查询返回 `0x80070490`。未送达，点击受阻。实际进程已提权，须核非提权进程和注册，再验许可、送达、声音、去重及点击定位。
+
 2026-12-14 基线 `de66f88ee` 的 Windows [测试提醒](../src-tauri/src/desktop_notifications/test_notification.rs)将系统读取错误合并提示，提交后的失败回调只记入诊断。共用[提醒设置](../src/runtime/desktop_notifications.ts)读成功后再刷新失败，受控用例中仍可调用保存。本批已区分启动、读取、准备、明确失败和结果未知，刷新失败后需重读成功才可写入。测试提醒只接收该次失败，未进入系统提交的超时测试不能迟发。Mac 上[前端测试](../src/runtime/notification_test.test.ts)、[偏好回归](../src/runtime/desktop_notifications.test.ts)与 51 项通知后端测试通过，含受控回调。
 
 `b0dc3d23c` 的[普通提醒](../src/runtime/desktop_notifications.ts)在同一连接连续 256 次明确读取失败后，第 257 次新请求未调用提交。本轮仅对 Windows 派发前的启动、读取设置、找不到项目和准备失败四类明确回执释放名额。未确认的提交仍可按原标识撤回，不自动重发。[受控回归](../src/runtime/desktop_notifications.test.ts)覆盖恢复、撤回与失败先后顺序及迟到回执，[事件通道测试](../src/runtime/desktop_notifications.channel.test.ts)覆盖请求过期和新请求。新提醒提交后，旧请求撤回的迟到结果不会覆盖最近的提示。Mac 上通知与用词相关的 231 项通过，系统调用使用模拟回执。未验证新代码在安装版上的实际送达。
 
-`bfbef7cfe` 的[安装版通知测试](https://github.com/KPGH-FJ/farfold/actions/runs/49216079423)在托管 Windows Server 20348 由开始菜单快捷方式启动。设置页单击测试后提示找不到项目，同一会话独立读取系统通知设置返回 `0x80070490`，未送达。该次前端任务另有工程脚本测试失败。新包 `e9b599ee6` [复测及同会话对照](evidence/2026-12-14-windows-desktop/README.md#测试提醒)仍未送达，已核到开始菜单标识。此前用户现场失败原因、Windows 客户端实际送达、声音和点击定位仍待验。
+`bfbef7cfe` 的[安装版通知测试](https://github.com/KPGH-FJ/farfold/actions/runs/49216079423)在托管 Windows Server 20348 由开始菜单快捷方式启动。设置页单击测试后提示找不到项目，同一会话独立读取系统通知设置返回 `0x80070490`，未送达。该次前端任务另有工程脚本测试失败。新包 `e9b599ee6` [复测及同会话对照](evidence/2026-12-14-windows-desktop/README.md#测试提醒)仍未送达，已核到开始菜单标识。该轮未定位此前用户现场失败原因，未核 Windows 客户端送达、声音和点击定位。
 
 2026-11-15 新正式 0.1.7 / OpenCode MiMo v2.6 Flash。网页审批、颜色提问、在途骤断三类各实际显示一次并播放声音，用户逐项确认听到了，点开均回对应位置。提问和中断有本次同 ID 系统点击回执；审批用本次用户定位及此前对应正式回执。中断新自建对话显示「连接中断，结果未知」。临时开启的提醒和声音已复原，独立持久化核三项全关。[本次正式实听原件](evidence/2026-11-15-cycle7-p47-hearing/README.md)
 
@@ -1130,6 +1134,8 @@ Pi官方未桥接MCP；Codex受NEW-24暂停；OpenCode两次免费服务失败�
 
 ### P45
 
+2026-12-15 Windows 11 安装版 `a9afd27f4` 用[微软拼音](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)选词、退格和移动光标插入中文通过。[普通窗口设置不可见](#p46)。仅覆盖此次编辑与窗口操作，完整键盘路径、系统缩放与读屏另验。
+
 2026-12-13 `89a5d69b7` 的[正式思考深度焦点与主线](evidence/2026-12-12-draft-switch/README.md#ds-30-正式思考深度焦点与主线)已核。两条原对话下移后均有焦点框，未改选，Esc 回入口。仅本次浅色窗口。
 
 2026-12-13 本地 `04f139755` 的[思考深度的键盘焦点](evidence/2026-12-12-draft-switch/README.md#ds-29-思考深度的键盘焦点)已核原版现场问题及两种主题的受控修复。[同一张卡上的多种授权范围](evidence/2026-12-12-draft-switch/README.md#ds-28-同一张卡上的多种授权范围)已核快捷键和分别点击。修复效果限受控前端。
@@ -1232,11 +1238,15 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### H18
 
+2026-12-15 Windows 11 安装版 `a9afd27f4` 通过[系统选择器选工作目录并添加文本附件](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)，原稿保留。冷开后附件核对及文件移位再放回后重试通过。客户端归档恢复及真实对话重连另验。
+
+同机[工作树准备超时](evidence/2026-12-14-windows-desktop/README.md#工作树准备超时)两次，主动核查后只可取消，实际未创建。已补同一窗口明确核查后的单次继续创建与取消后重选检查，保持未确认时禁止执行。新包复验及原分支和文件比对待做。
+
 2026-12-14 基线 `de66f88ee` 的[归档位置匹配](../src/runtime/archived_work_location.ts)只识别以斜杠开头的路径。用 Windows 盘符路径及子目录复现未识别归档或恢复副本的情况，影响草稿准备与原对话重连提示。本批支持普通和扩展盘符，保留路径分段和目录大小写。归档冲突时阻止草稿准备和发送。文件夹选择器可能去掉扩展前缀，新建和恢复已按系统预期传入所选父目录，恢复目标按原回执严格核对。Mac 上[草稿](../src/components/EmptyState.archived-draft.test.tsx)、[新建](../src/runtime/worktrees.test.ts)和[恢复](../src/runtime/worktree_recover.test.ts)受控前端分项通过。
 
 托管 Windows Server 20348 上，`bfbef7cfe` 的[未签名安装与受控卸载](https://github.com/KPGH-FJ/farfold/actions/runs/49214531983)保留两项合成数据。[通过系统选择器新建](https://github.com/KPGH-FJ/farfold/actions/runs/49217348441)含中文和空格的工作树，起点、分支和文件一致。[归档复测](https://github.com/KPGH-FJ/farfold/actions/runs/49218505430)停在无法核实工作树。前端拒绝了原生核验返回的材料类型，已按[后端原有两种归档类型](../src-tauri/src/worktrees/recycle_types.rs)修正[解析](../src/runtime/worktree_recycle_types.ts)，保留未知类型拒绝和草稿核验。对应受控用例从失败转为通过。
 
-`e9b599ee6` [新安装包](evidence/2026-12-14-windows-desktop/README.md#创建归档恢复)在同次启动及归档后正常退出再重启两种情况下，均通过新建、归档、核对位置与恢复。已修改、未跟踪、被忽略文件的摘要、分支和提交一致。另在重启核对后用同名文件夹占用原位置，恢复被拒绝。移走冲突目录并重新检查后恢复通过，两份同名文件分别保持原内容。真实对话和 Windows 客户端未覆盖。P49、H13、H14、H15 同批核对，系统通知见 [P47](#p47)。[本批验证与实机条件](../plans/active/windows-desktop.md#步骤与依赖)
+`e9b599ee6` [新安装包](evidence/2026-12-14-windows-desktop/README.md#创建归档恢复)在同次启动及归档后正常退出再重启两种情况下，均通过新建、归档、核对位置与恢复。已修改、未跟踪、被忽略文件的摘要、分支和提交一致。另在重启核对后用同名文件夹占用原位置，恢复被拒绝。移走冲突目录并重新检查后恢复通过，两份同名文件分别保持原内容。该轮未覆盖真实对话和 Windows 客户端。P49、H13、H14、H15 同批核对，系统通知见 [P47](#p47)。[本批验证与实机条件](../plans/active/windows-desktop.md#步骤与依赖)
 
 2026-12-11 读回固定源码的 Windows x64 作业，各次结果适用当次提交。
 

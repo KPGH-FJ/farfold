@@ -313,3 +313,313 @@ it("after the 15 second prepare rejection observes its late prepared owner and o
     h.invoke.mock.calls.filter(([c]) => c === "worktree_prepare_create"),
   ).toHaveLength(1);
 });
+
+vi.mock("../runtime/dialogs", () => ({
+  chooseDirectory: async () => "C:\\src",
+}));
+const confirm = "确认继续创建";
+const targetPath = "\\\\?\\C:\\trees\\测试 1215";
+const winCreate = {
+  ...input,
+  parentPath: "C:\\trees",
+  directoryName: "测试 1215",
+  branch: { ...input.branch, name: "win1215" },
+};
+async function createFromDialog(wait = 15_000, lateReply?: object) {
+  const { worktrees: w } = await setup(null);
+  const { WorktreeDialog } = await import("./WorktreeDialog");
+  let current = true;
+  const target = { isCurrent: () => current, apply: vi.fn() };
+  const render = () => {
+    h.cursor = 0;
+    return nodes(WorktreeDialog({ cwd: null, target, onClose: vi.fn() }));
+  };
+  const button = (label: string) =>
+    render().find((n) => n.type === "button" && n.props.children === label);
+  const click = async (label: string) => {
+    const found = button(label);
+    expect(found).toBeDefined();
+    expect(found!.props.disabled).not.toBe(true);
+    (found!.props.onClick as (event: object) => void)({ currentTarget: null });
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  const prepared = () => ({
+    kind: "operation",
+    operationId: w.snapshot().operationId,
+    action: "create",
+    targetPath,
+    state: "prepared",
+    settled: false,
+    maintenanceActive: false,
+    cancelRequested: false,
+  });
+  h.invoke.mockImplementation(async (command) => {
+    if (command === "worktree_inspect")
+      return {
+        inspectionId: input.inspectionId,
+        root: "C:\\src",
+        repositoryRoot: "C:\\src",
+        kind: "main",
+        head: { oid: input.branch.startOid, branch: "refs/heads/main" },
+        trees: [{ path: "C:\\src", branch: "refs/heads/main", locked: false }],
+        blockers: [],
+      };
+    if (command === "worktree_prepare_create")
+      return new Promise((resolve, reject) => {
+        setTimeout(
+          () =>
+            lateReply
+              ? resolve({ ...prepared(), ...lateReply })
+              : reject({ code: "unknown" }),
+          15_000,
+        );
+      });
+    if (command === "worktree_status") return prepared();
+    if (command === "worktree_cancel")
+      return {
+        ...prepared(),
+        state: "cancelled",
+        settled: true,
+        cancelRequested: true,
+      };
+    if (command === "worktree_start") throw { code: "unknown" };
+    throw Error(command);
+  });
+  await click(S.inspect);
+  const form = () => render().find((n) => n.props.onCreate);
+  const create = vi.spyOn(w, "create");
+  (form()!.props.onCreate as (value: typeof winCreate) => void)(
+    structuredClone(winCreate),
+  );
+  const owner = create.mock.calls[0][2]!;
+  create.mockRestore();
+  await vi.advanceTimersByTimeAsync(wait);
+  const starts = () =>
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_start");
+  return {
+    w,
+    button,
+    click,
+    prepared,
+    form,
+    render,
+    owner,
+    starts,
+    retire: () => {
+      current = false;
+    },
+  };
+}
+it("requires a fresh explicit check and a separate click for the same timed out create", async () => {
+  const { w, button, click, render, starts } = await createFromDialog();
+  expect(button(confirm)).toBeUndefined();
+  await w.status();
+  expect(button(confirm)).toBeUndefined();
+  await click(S.check);
+  expect(starts()).toEqual([]);
+  expect(button(confirm)?.props.disabled).toBe(false);
+  const labels = render().map((n) => n.props.children);
+  expect(labels).toContain(targetPath);
+  expect(labels).toContain("win1215");
+  const stale = button(confirm)!.props.onClick as () => void;
+  await w.status();
+  stale();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(starts()).toEqual([]);
+  await click(S.check);
+  const again = button(confirm)!.props.onClick as () => void;
+  await click(confirm);
+  again();
+  await vi.advanceTimersByTimeAsync(0);
+  await click(S.check);
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([
+    ["worktree_start", { operationId: w.snapshot().operationId }],
+  ]);
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_prepare_create"),
+  ).toHaveLength(1);
+});
+it("retires the consumed inspection on cancellation and rejects the previous confirmation", async () => {
+  const { button, click, form, render, starts } = await createFromDialog();
+  await click(S.check);
+  const stale = button(confirm)?.props.onClick as () => void;
+  await click(S.cancel);
+  expect(form()).toBeUndefined();
+  stale();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    render().some((n) =>
+      String(n.props.children).includes("重新选择仓库文件夹"),
+    ),
+  ).toBe(true);
+  expect(starts()).toEqual([]);
+  expect(button(S.inspect)?.props.disabled).toBe(false);
+});
+it("will not use a status requested before prepare rejected, or after the draft changes", async () => {
+  const { button, click, retire, starts } = await createFromDialog(10_000);
+  await click(S.check);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(button(confirm)).toBeUndefined();
+  await click(S.check);
+  const stale = button(confirm)!.props.onClick as () => void;
+  retire();
+  stale();
+  await vi.advanceTimersByTimeAsync(0);
+  await click(S.check);
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([]);
+});
+it.each([
+  { operationId: "wrong" },
+  { action: "adopt" },
+  { targetPath: "/wrong" },
+  { targetPath: undefined },
+  { cancelRequested: true },
+  { state: "running" },
+  { state: "unknown" },
+  { code: "unknown" },
+])(
+  "does not authorize from another or uncertain receipt %o",
+  async (change) => {
+    const { button, click, prepared, starts } = await createFromDialog();
+    h.invoke.mockResolvedValueOnce({ ...prepared(), ...change });
+    await click(S.check);
+    expect(button(confirm)).toBeUndefined();
+    expect(starts()).toEqual([]);
+  },
+);
+it("does not authorize a late check or revive a cancelled request with unknown outcome", async () => {
+  const { button, click, prepared, starts } = await createFromDialog();
+  h.invoke.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        setTimeout(() => resolve(prepared()), 11_000);
+      }),
+  );
+  await click(S.check);
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(button(confirm)).toBeUndefined();
+  h.invoke.mockRejectedValueOnce({ code: "unknown" });
+  await click(S.cancel);
+  await click(S.check);
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([]);
+});
+
+it("will not resume from a cold prepared create or the previous window's review", async () => {
+  const { w, click, button, starts, owner } = await createFromDialog();
+  await click(S.check);
+  const review = w.snapshot().createReview!;
+  await w.continueCreation({}, review);
+  await w.continueCreation(owner, { ...review });
+  expect(starts()).toEqual([]);
+  w.withdrawCreation(owner);
+  await w.continueCreation(owner, review);
+  await click(S.check);
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([]);
+  const receipt = w.snapshot().operation;
+  vi.resetModules();
+  h.slots = [];
+  const cold = await setup(receipt);
+  await cold.click(S.check);
+  expect(cold.worktrees.snapshot().createReview).toBeUndefined();
+  await cold.worktrees.continueCreation(owner, review);
+  expect(starts()).toEqual([]);
+});
+it("cannot confirm from a hidden location view or under a draft lock", async () => {
+  const { button, click, starts } = await createFromDialog();
+  await click(S.check);
+  const stale = button(confirm)!.props.onClick as () => void;
+  await click(S.manageView);
+  expect(button(confirm)).toBeUndefined();
+  stale();
+  await click(S.backToLocation);
+  h.held = true;
+  stale();
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([]);
+});
+it("withdraws before dispatch when cancellation races the start publication", async () => {
+  const { w, click, starts } = await createFromDialog();
+  await click(S.check);
+  const unsubscribe = w.subscribe(() => {
+    if (w.snapshot().working) {
+      unsubscribe();
+      void w.cancel();
+    }
+  });
+  await click(confirm);
+  expect(starts()).toEqual([]);
+  expect(w.snapshot().operation).toMatchObject({ state: "cancelled" });
+});
+it("keeps cancellation accessible while the one confirmed start is pending", async () => {
+  const { w, click, button, prepared, starts } = await createFromDialog();
+  await click(S.check);
+  let resolve!: (value: unknown) => void;
+  h.invoke.mockImplementationOnce(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  await click(confirm);
+  expect(button(S.cancel)?.props.disabled).toBe(false);
+  await click(S.cancel);
+  resolve(prepared());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(starts()).toHaveLength(1);
+  expect(w.snapshot().operation).toMatchObject({ state: "cancelled" });
+  expect(button(confirm)).toBeUndefined();
+});
+
+it.each([
+  undefined,
+  { state: "prepared" },
+  { state: "failed", settled: true, code: "targetExists" },
+  { kind: "invalid" },
+  { state: "unknown" },
+])(
+  "keeps cancellation confirmed before the old prepare completes with %o",
+  async (lateReply) => {
+    const { w, click, button, form, starts } = await createFromDialog(
+      10_000,
+      lateReply,
+    );
+    await click(S.cancel);
+    const cancelled = w.snapshot().operation;
+    expect(cancelled).toMatchObject({ state: "cancelled", settled: true });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(w.snapshot().operation).toBe(cancelled);
+    expect(w.snapshot()).toMatchObject({
+      uncertain: false,
+      error: null,
+      working: false,
+    });
+    expect(button(S.inspect)?.props.disabled).toBe(false);
+    expect(button(confirm)).toBeUndefined();
+    expect(form()).toBeUndefined();
+    expect(starts()).toEqual([]);
+  },
+);
+it("retires an inspection after confirmed native failure and keeps that newer status through prepare rejection", async () => {
+  const { w, click, button, form, prepared, starts } =
+    await createFromDialog(10_000);
+  h.invoke.mockResolvedValueOnce({
+    ...prepared(),
+    state: "failed",
+    settled: true,
+    code: "targetExists",
+  });
+  await click(S.check);
+  expect(form()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(w.snapshot()).toMatchObject({
+    operation: { state: "failed", code: "targetExists" },
+    uncertain: false,
+    error: null,
+  });
+  expect(button(S.inspect)?.props.disabled).toBe(false);
+  expect(starts()).toEqual([]);
+});

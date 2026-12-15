@@ -116,6 +116,8 @@ export const WORKTREE_STRINGS = {
   ordinary: "选择已有文件夹",
   inspect: "选择仓库文件夹",
   create: "创建工作树",
+  continueCreate: "确认继续创建",
+  reselectRepository: "如需再次创建，请重新选择仓库文件夹。",
   manage: "已有工作树",
   manageView: "管理与恢复",
   backToLocation: "返回选择位置",
