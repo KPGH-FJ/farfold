@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-2026-12-15 优先续接 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。[Windows 11 客户端](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端) `a9afd27f4` 首装启动、中文编辑、冷开恢复草稿、选目录和添加附件通过。`f40822e7d` 修复[初始窗口](#p46)溢出。[同机安装](evidence/2026-12-14-windows-desktop/README.md#同机复验) `9c3b3a34a` 后[超时核查后继续创建、工作树归档与冷开恢复](#h18)通过，准备仍慢。同包[普通账户首次安装](evidence/2026-12-14-windows-desktop/README.md#普通账户首次安装)及中文草稿冷开通过。非提权进程仍无法读取[通知设置](#p47)，待普通用户完整登录后复验。[OpenCode 2.5.1](evidence/2026-12-14-windows-desktop/README.md#opencode-准备) 内置下载中断，同版官方包安装后本机接入显示程序可用。[小米服务已保存，准备通过，首次任务认证失败](evidence/2026-12-14-windows-desktop/README.md#opencode-首次任务)。独立读取模型目录返回 HTTP 401。原请求结果未知、发送暂停，待本人核对密钥。文件产出、冷开接续与对话归档恢复未通过验收。
+2026-12-15 优先续接 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。[Windows 11 客户端](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端) `a9afd27f4` 首装启动、中文编辑、冷开恢复草稿、选目录和添加附件通过。`f40822e7d` 修复[初始窗口](#p46)溢出。[同机安装](evidence/2026-12-14-windows-desktop/README.md#同机复验) `9c3b3a34a` 后[超时核查后继续创建、工作树归档与冷开恢复](#h18)通过，准备仍慢。同包[普通账户首次安装](evidence/2026-12-14-windows-desktop/README.md#普通账户首次安装)及中文草稿冷开通过。非提权进程仍无法读取[通知设置](#p47)，待普通用户完整登录后复验。[OpenCode 2.5.1](evidence/2026-12-14-windows-desktop/README.md#opencode-准备) 内置下载中断，同版官方包安装后本机接入显示程序可用。[OpenCode 首次任务认证失败](evidence/2026-12-14-windows-desktop/README.md#opencode-首次任务)，原请求结果未知，保留且不重发。原服务模型目录复查成功。[独立样本](evidence/2026-12-14-windows-desktop/README.md#opencode-独立样本)已验真实读写、应用重启续问和对话归档恢复。[从对话打开目录失败](#h18)，Windows 提示已改源码，待新包及完整登录复验。
 
 2026-12-13（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
 
@@ -1240,9 +1240,11 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### H18
 
-2026-12-15 Windows 11 安装版 `a9afd27f4` 通过[系统选择器选工作目录并添加文本附件](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)，原稿保留。冷开后附件核对及文件移位再放回后重试通过。`9c3b3a34a` 核对附件成功，真实对话重连另验。
+2026-12-15 Windows 11 安装版 `a9afd27f4` 通过[系统选择器选工作目录并添加文本附件](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)，原稿保留。冷开后附件核对及文件移位再放回后重试通过。`9c3b3a34a` 核对附件成功。普通用户[另验真实对话冷开和续问](evidence/2026-12-14-windows-desktop/README.md#opencode-独立样本)，原工作位置和文件预览保留。
 
-同机[工作树准备超时](evidence/2026-12-14-windows-desktop/README.md#工作树准备超时)两次，主动核查后只可取消，实际未创建。已补同一窗口明确核查后的单次继续创建与取消后重选检查，保持未确认时禁止执行。`9c3b3a34a` [沿原步骤复验](evidence/2026-12-14-windows-desktop/README.md#同机复验)，准备仍超时，重新核查并确认继续后仅创建一个工作树。归档、退出重启、核查和原位恢复通过。原仓库干净，分支和提交不变，已修改、未跟踪、被忽略文件在保留位置和恢复后均与归档前 SHA-256 一致，未更改草稿。仅使用当前终端及子进程可见的便携 Git，普通启动发现 Git、真实对话归档与接续未验。
+同机[工作树准备超时](evidence/2026-12-14-windows-desktop/README.md#工作树准备超时)两次，主动核查后只可取消，实际未创建。已补同一窗口明确核查后的单次继续创建与取消后重选检查，保持未确认时禁止执行。`9c3b3a34a` [沿原步骤复验](evidence/2026-12-14-windows-desktop/README.md#同机复验)，准备仍超时，重新核查并确认继续后仅创建一个工作树。归档、退出重启、核查和原位恢复通过。原仓库干净，分支和提交不变，已修改、未跟踪、被忽略文件在保留位置和恢复后均与归档前 SHA-256 一致，未更改草稿。仅使用当前终端及子进程可见的便携 Git，普通启动发现 Git、工作树关联真实对话的归档与接续未验。
+
+同包普通用户的独立目录已验单条对话归档、恢复及原内容。两处菜单[打开工作位置失败](evidence/2026-12-14-windows-desktop/README.md#从对话打开工作位置)。系统对照随账户和登录方式而异，待普通用户完整登录。Windows 菜单和错误提示误用「访达」已改源码，未更改路径或权限。
 
 2026-12-14 基线 `de66f88ee` 的[归档位置匹配](../src/runtime/archived_work_location.ts)只识别以斜杠开头的路径。用 Windows 盘符路径及子目录复现未识别归档或恢复副本的情况，影响草稿准备与原对话重连提示。本批支持普通和扩展盘符，保留路径分段和目录大小写。归档冲突时阻止草稿准备和发送。文件夹选择器可能去掉扩展前缀，新建和恢复已按系统预期传入所选父目录，恢复目标按原回执严格核对。Mac 上[草稿](../src/components/EmptyState.archived-draft.test.tsx)、[新建](../src/runtime/worktrees.test.ts)和[恢复](../src/runtime/worktree_recover.test.ts)受控前端分项通过。
 

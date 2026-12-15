@@ -18,7 +18,9 @@
 
 下一步在普通用户完整登录的桌面核通知，分段核工作树准备和创建耗时，保留超时保护。[OpenCode 2.5.1](../../docs/evidence/2026-12-14-windows-desktop/README.md#opencode-准备) 内置下载中断，同版官方包安装后已接入本机程序。保留内置下载复验。
 
-[OpenCode 首次任务](../../docs/evidence/2026-12-14-windows-desktop/README.md#opencode-首次任务)已核 Xiaomi、`mimo-v2.6-flash` 与 Build。首发一次返回认证错误，无预期文件。单独读取模型目录返回 HTTP 401。保留结果未知的原会话，不重发。本人核对并保存原服务密钥后，先复验目录读取，再用独立样本核真实任务、文件读写、关闭重开、接续及对话归档恢复。
+[OpenCode 首次任务](../../docs/evidence/2026-12-14-windows-desktop/README.md#opencode-首次任务)已核 Xiaomi、`mimo-v2.6-flash` 与 Build。首发一次返回认证错误，无预期文件。单独读取模型目录返回 HTTP 401。保留结果未知的原会话，不重发。复查原服务已可读取模型目录。独立样本[文件产出、应用重启后续问及单条对话归档恢复](../../docs/evidence/2026-12-14-windows-desktop/README.md#opencode-独立样本)均通过。
+
+[打开工作位置](../../docs/evidence/2026-12-14-windows-desktop/README.md#从对话打开工作位置)在当前桌面下的另一普通用户失败。两个入口和失败提示已在源码区分 Windows 文件资源管理器与 macOS 访达。沿 #200 生成新包后复验两处菜单、提示及原记录。普通账户完整登录后核系统对照与实际打开的目标目录，和通知一起复验。原会话结果未知，继续保护。
 
 ## 步骤与依赖
 

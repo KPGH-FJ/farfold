@@ -938,17 +938,25 @@ it("clears every archived conversation with an in-place confirmation naming the 
   ).toBe(false);
 });
 
-it("reveals the conversation's working location in the file manager on request", async () => {
-  const render = renderer(ConversationLibrary);
-  click(button(render(libraryProps), LIBRARY.actions("first")));
-  click(button(render(libraryProps), LIBRARY.revealLocation));
-  await vi.waitFor(() =>
-    expect(h.invoke.mock.calls).toContainEqual([
-      "file_delivery_reveal_location",
-      { path: "/p" },
-    ]),
-  );
-});
+it.each([
+  ["MacIntel", "在访达中显示工作位置", "/p"],
+  ["Win32", "用文件资源管理器打开工作位置", "\\\\?\\C:\\工作 目录"],
+])(
+  "names the file manager on %s and passes the original working location",
+  async (platform, label, path) => {
+    vi.stubGlobal("navigator", { platform });
+    h.rows[0].cwd = path;
+    const render = renderer(ConversationLibrary);
+    click(button(render(libraryProps), LIBRARY.actions("first")));
+    click(button(render(libraryProps), label));
+    await vi.waitFor(() =>
+      expect(h.invoke.mock.calls).toContainEqual([
+        "file_delivery_reveal_location",
+        { path },
+      ]),
+    );
+  },
+);
 
 it("reopens with the same settings through the shared entry", () => {
   const onReopen = vi.fn();
