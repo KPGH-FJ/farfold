@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-2026-12-15 优先续接 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。[Windows 11 安装版](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端) `a9afd27f4` 安装启动、中文编辑、冷开恢复草稿、选目录与添加附件通过。[初始窗口](#p46)溢出，`f40822e7d` 在同机重新安装后首启复验通过。[测试提醒](#p47)读取失败，未送达。客户端[创建工作树两次停在准备完成](#h18)，归档恢复及真实 Agent 流程待验，OpenCode 尚无已配置登录，零发送。
+2026-12-15 优先续接 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。[Windows 11 客户端](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端) `a9afd27f4` 首装启动、中文编辑、冷开恢复草稿、选目录和添加附件通过。`f40822e7d` 修复[初始窗口](#p46)溢出。[同机安装](evidence/2026-12-14-windows-desktop/README.md#同机复验) `9c3b3a34a` 后[超时核查后继续创建、工作树归档与冷开恢复](#h18)通过，准备仍慢。[测试提醒](#p47)读取许可失败，未送达。没有已配置的代表 Agent，零发送，真实任务及对话恢复受阻。
 
 2026-12-13（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
 
@@ -919,7 +919,7 @@ Cursor 2026.11.13 的工具由其官方程序自行管理。新版正式版中�
 
 ### P46
 
-2026-12-15 Windows 11 安装版 `a9afd27f4` 在 1200×674 工作区的[普通窗口](evidence/2026-12-14-windows-desktop/README.md#初始窗口)首启和冷开均看不到设置，最大化可见。`f40822e7d` 已改为 Windows 创建主窗时按工作区收缩并居中，启动配置测试通过，同机重新安装首启可直接点击设置并返回，其他缩放另验。
+2026-12-15 Windows 11 安装版 `a9afd27f4` 在 1200×674 工作区的[普通窗口](evidence/2026-12-14-windows-desktop/README.md#初始窗口)首启和冷开均看不到设置，最大化可见。`f40822e7d` 已改为 Windows 创建主窗时按工作区收缩并居中，启动配置测试通过，同机重新安装首启和冷开均可直接操作设置，目录选择器取消后原位置不变。`9c3b3a34a` [同机重开](evidence/2026-12-14-windows-desktop/README.md#同机复验)仍可用。其他缩放另验。
 
 2026-12-13 本地 `1130b0112` 已核。[待发和审批同时出现](evidence/2026-12-12-draft-recovery/README.md#qd-19-待发和审批同时出现)已核小窗正文可滚动阅读，[命令和文件候选定位](evidence/2026-12-12-draft-recovery/README.md#qd-20-命令和文件候选定位)已核新建页顶栏。仅受控前端。
 
@@ -991,7 +991,7 @@ e32正式零发送读取同一Mistral自有历史：2段文字、1段命中、0�
 
 ### P47
 
-2026-12-15 Windows 11 安装版 `a9afd27f4` 从开始菜单启动后[读取许可失败](evidence/2026-12-14-windows-desktop/README.md#客户端测试提醒)，同会话独立查询返回 `0x80070490`。未送达，点击受阻。实际进程已提权，须核非提权进程和注册，再验许可、送达、声音、去重及点击定位。
+2026-12-15 Windows 11 安装版 `a9afd27f4` 从开始菜单启动后[读取许可失败](evidence/2026-12-14-windows-desktop/README.md#客户端测试提醒)，同会话独立查询返回 `0x80070490`。该次进程已提权。`9c3b3a34a` 从[测试终端和 Windows 搜索启动](evidence/2026-12-14-windows-desktop/README.md#同机复验)后均读取失败，通知中心无对应条目。未送达，点击受阻。须核非提权进程和注册，再验许可、送达、声音、去重及点击定位。
 
 2026-12-14 基线 `de66f88ee` 的 Windows [测试提醒](../src-tauri/src/desktop_notifications/test_notification.rs)将系统读取错误合并提示，提交后的失败回调只记入诊断。共用[提醒设置](../src/runtime/desktop_notifications.ts)读成功后再刷新失败，受控用例中仍可调用保存。本批已区分启动、读取、准备、明确失败和结果未知，刷新失败后需重读成功才可写入。测试提醒只接收该次失败，未进入系统提交的超时测试不能迟发。Mac 上[前端测试](../src/runtime/notification_test.test.ts)、[偏好回归](../src/runtime/desktop_notifications.test.ts)与 51 项通知后端测试通过，含受控回调。
 
@@ -1134,7 +1134,7 @@ Pi官方未桥接MCP；Codex受NEW-24暂停；OpenCode两次免费服务失败�
 
 ### P45
 
-2026-12-15 Windows 11 安装版 `a9afd27f4` 用[微软拼音](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)选词、退格和移动光标插入中文通过。[普通窗口设置不可见](#p46)。仅覆盖此次编辑与窗口操作，完整键盘路径、系统缩放与读屏另验。
+2026-12-15 Windows 11 安装版 `a9afd27f4` 用[微软拼音](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)选词、退格和移动光标插入中文通过。[普通窗口设置已复验](#p46)。`9c3b3a34a` 拼音确认上屏、退格复原、冷开逐字核对通过。仅覆盖此次编辑与窗口操作，完整键盘路径、系统缩放与读屏另验。
 
 2026-12-13 `89a5d69b7` 的[正式思考深度焦点与主线](evidence/2026-12-12-draft-switch/README.md#ds-30-正式思考深度焦点与主线)已核。两条原对话下移后均有焦点框，未改选，Esc 回入口。仅本次浅色窗口。
 
@@ -1238,9 +1238,9 @@ e32正式所选历史读取可Tab聚焦执行并Enter启动；匹配文字弹窗
 
 ### H18
 
-2026-12-15 Windows 11 安装版 `a9afd27f4` 通过[系统选择器选工作目录并添加文本附件](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)，原稿保留。冷开后附件核对及文件移位再放回后重试通过。客户端归档恢复及真实对话重连另验。
+2026-12-15 Windows 11 安装版 `a9afd27f4` 通过[系统选择器选工作目录并添加文本附件](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)，原稿保留。冷开后附件核对及文件移位再放回后重试通过。`9c3b3a34a` 核对附件成功，真实对话重连另验。
 
-同机[工作树准备超时](evidence/2026-12-14-windows-desktop/README.md#工作树准备超时)两次，主动核查后只可取消，实际未创建。已补同一窗口明确核查后的单次继续创建与取消后重选检查，保持未确认时禁止执行。新包复验及原分支和文件比对待做。
+同机[工作树准备超时](evidence/2026-12-14-windows-desktop/README.md#工作树准备超时)两次，主动核查后只可取消，实际未创建。已补同一窗口明确核查后的单次继续创建与取消后重选检查，保持未确认时禁止执行。`9c3b3a34a` [沿原步骤复验](evidence/2026-12-14-windows-desktop/README.md#同机复验)，准备仍超时，重新核查并确认继续后仅创建一个工作树。归档、退出重启、核查和原位恢复通过。原仓库干净，分支和提交不变，已修改、未跟踪、被忽略文件在保留位置和恢复后均与归档前 SHA-256 一致，未更改草稿。仅使用当前终端及子进程可见的便携 Git，普通启动发现 Git、真实对话归档与接续未验。
 
 2026-12-14 基线 `de66f88ee` 的[归档位置匹配](../src/runtime/archived_work_location.ts)只识别以斜杠开头的路径。用 Windows 盘符路径及子目录复现未识别归档或恢复副本的情况，影响草稿准备与原对话重连提示。本批支持普通和扩展盘符，保留路径分段和目录大小写。归档冲突时阻止草稿准备和发送。文件夹选择器可能去掉扩展前缀，新建和恢复已按系统预期传入所选父目录，恢复目标按原回执严格核对。Mac 上[草稿](../src/components/EmptyState.archived-draft.test.tsx)、[新建](../src/runtime/worktrees.test.ts)和[恢复](../src/runtime/worktree_recover.test.ts)受控前端分项通过。
 
