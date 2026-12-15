@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-2026-12-15 优先续接 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。[Windows 11 客户端](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端) `a9afd27f4` 首装启动、中文编辑、冷开恢复草稿、选目录和添加附件通过。`f40822e7d` 修复[初始窗口](#p46)溢出。[同机安装](evidence/2026-12-14-windows-desktop/README.md#同机复验) `9c3b3a34a` 后[超时核查后继续创建、工作树归档与冷开恢复](#h18)通过，准备仍慢。[测试提醒](#p47)读取许可失败，未送达。没有已配置的代表 Agent，零发送，真实任务及对话恢复受阻。
+2026-12-15 优先续接 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。[Windows 11 客户端](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端) `a9afd27f4` 首装启动、中文编辑、冷开恢复草稿、选目录和添加附件通过。`f40822e7d` 修复[初始窗口](#p46)溢出。[同机安装](evidence/2026-12-14-windows-desktop/README.md#同机复验) `9c3b3a34a` 后[超时核查后继续创建、工作树归档与冷开恢复](#h18)通过，准备仍慢。同包[普通账户首次安装](evidence/2026-12-14-windows-desktop/README.md#普通账户首次安装)及中文草稿冷开通过。非提权进程仍无法读取[通知设置](#p47)，待普通用户完整登录后复验。[OpenCode 2.5.1](evidence/2026-12-14-windows-desktop/README.md#opencode-准备) 内置下载中断，同版官方包安装后本机接入显示程序可用。小米服务待本人填写基础地址及密钥，零发送，真实任务及对话恢复待验。
 
 2026-12-13（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
 
@@ -991,7 +991,9 @@ e32正式零发送读取同一Mistral自有历史：2段文字、1段命中、0�
 
 ### P47
 
-2026-12-15 Windows 11 安装版 `a9afd27f4` 从开始菜单启动后[读取许可失败](evidence/2026-12-14-windows-desktop/README.md#客户端测试提醒)，同会话独立查询返回 `0x80070490`。该次进程已提权。`9c3b3a34a` 从[测试终端和 Windows 搜索启动](evidence/2026-12-14-windows-desktop/README.md#同机复验)后均读取失败，通知中心无对应条目。未送达，点击受阻。须核非提权进程和注册，再验许可、送达、声音、去重及点击定位。
+2026-12-15 Windows 11 安装版 `a9afd27f4` 从开始菜单启动后[读取许可失败](evidence/2026-12-14-windows-desktop/README.md#客户端测试提醒)，同会话独立查询返回 `0x80070490`。该次进程已提权。`9c3b3a34a` 从[测试终端和 Windows 搜索启动](evidence/2026-12-14-windows-desktop/README.md#同机复验)后均读取失败，通知中心无对应条目。未送达，点击受阻。
+
+同包[普通账户首次安装及快捷方式冷开](evidence/2026-12-14-windows-desktop/README.md#普通账户首次安装)均确认进程未提权，两次测试仍读取失败。该用户快捷方式目标与应用标识正确，`Get-StartApps` 未列出 Farfold，独立读取仍返回 `0x80070490`。仅在原桌面加载该用户配置。待普通用户完整登录桌面核开始菜单索引、应用注册及许可，再验送达、声音、去重和点击定位。
 
 2026-12-14 基线 `de66f88ee` 的 Windows [测试提醒](../src-tauri/src/desktop_notifications/test_notification.rs)将系统读取错误合并提示，提交后的失败回调只记入诊断。共用[提醒设置](../src/runtime/desktop_notifications.ts)读成功后再刷新失败，受控用例中仍可调用保存。本批已区分启动、读取、准备、明确失败和结果未知，刷新失败后需重读成功才可写入。测试提醒只接收该次失败，未进入系统提交的超时测试不能迟发。Mac 上[前端测试](../src/runtime/notification_test.test.ts)、[偏好回归](../src/runtime/desktop_notifications.test.ts)与 51 项通知后端测试通过，含受控回调。
 
@@ -1134,7 +1136,7 @@ Pi官方未桥接MCP；Codex受NEW-24暂停；OpenCode两次免费服务失败�
 
 ### P45
 
-2026-12-15 Windows 11 安装版 `a9afd27f4` 用[微软拼音](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)选词、退格和移动光标插入中文通过。[普通窗口设置已复验](#p46)。`9c3b3a34a` 拼音确认上屏、退格复原、冷开逐字核对通过。仅覆盖此次编辑与窗口操作，完整键盘路径、系统缩放与读屏另验。
+2026-12-15 Windows 11 安装版 `a9afd27f4` 用[微软拼音](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)选词、退格和移动光标插入中文通过。[普通窗口设置已复验](#p46)。`9c3b3a34a` 拼音确认上屏、退格复原、冷开逐字核对通过。[新普通账户](evidence/2026-12-14-windows-desktop/README.md#普通账户首次安装)也通过中文编辑和快捷方式冷开恢复。仅覆盖此次编辑与窗口操作，完整键盘路径、系统缩放与读屏另验。
 
 2026-12-13 `89a5d69b7` 的[正式思考深度焦点与主线](evidence/2026-12-12-draft-switch/README.md#ds-30-正式思考深度焦点与主线)已核。两条原对话下移后均有焦点框，未改选，Esc 回入口。仅本次浅色窗口。
 
