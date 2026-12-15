@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-2026-12-15 优先续接 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。[Windows 11 客户端](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端) `a9afd27f4` 首装启动、中文编辑、冷开恢复草稿、选目录和添加附件通过。`f40822e7d` 修复[初始窗口](#p46)溢出。[同机安装](evidence/2026-12-14-windows-desktop/README.md#同机复验) `9c3b3a34a` 后[超时核查后继续创建、工作树归档与冷开恢复](#h18)通过，准备仍慢。同包[普通账户首次安装](evidence/2026-12-14-windows-desktop/README.md#普通账户首次安装)及中文草稿冷开通过。非提权进程仍无法读取[通知设置](#p47)，待普通用户完整登录后复验。[OpenCode 2.5.1](evidence/2026-12-14-windows-desktop/README.md#opencode-准备) 内置下载中断，同版官方包安装后本机接入显示程序可用。小米服务待本人填写基础地址及密钥，零发送，真实任务及对话恢复待验。
+2026-12-15 优先续接 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。[Windows 11 客户端](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端) `a9afd27f4` 首装启动、中文编辑、冷开恢复草稿、选目录和添加附件通过。`f40822e7d` 修复[初始窗口](#p46)溢出。[同机安装](evidence/2026-12-14-windows-desktop/README.md#同机复验) `9c3b3a34a` 后[超时核查后继续创建、工作树归档与冷开恢复](#h18)通过，准备仍慢。同包[普通账户首次安装](evidence/2026-12-14-windows-desktop/README.md#普通账户首次安装)及中文草稿冷开通过。非提权进程仍无法读取[通知设置](#p47)，待普通用户完整登录后复验。[OpenCode 2.5.1](evidence/2026-12-14-windows-desktop/README.md#opencode-准备) 内置下载中断，同版官方包安装后本机接入显示程序可用。[小米服务已保存，准备通过，首次任务认证失败](evidence/2026-12-14-windows-desktop/README.md#opencode-首次任务)。独立读取模型目录返回 HTTP 401。原请求结果未知、发送暂停，待本人核对密钥。文件产出、冷开接续与对话归档恢复未通过验收。
 
 2026-12-13（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
 
