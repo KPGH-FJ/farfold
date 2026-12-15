@@ -20,7 +20,7 @@
 
 [OpenCode 首次任务](../../docs/evidence/2026-12-14-windows-desktop/README.md#opencode-首次任务)已核 Xiaomi、`mimo-v2.6-flash` 与 Build。首发一次返回认证错误，无预期文件。单独读取模型目录返回 HTTP 401。保留结果未知的原会话，不重发。复查原服务已可读取模型目录。独立样本[文件产出、应用重启后续问及单条对话归档恢复](../../docs/evidence/2026-12-14-windows-desktop/README.md#opencode-独立样本)均通过。
 
-[打开工作位置](../../docs/evidence/2026-12-14-windows-desktop/README.md#从对话打开工作位置)在当前桌面下的另一普通用户失败。两个入口和失败提示已在源码区分 Windows 文件资源管理器与 macOS 访达。沿 #200 生成新包后复验两处菜单、提示及原记录。普通账户完整登录后核系统对照与实际打开的目标目录，和通知一起复验。原会话结果未知，继续保护。
+[打开工作位置](../../docs/evidence/2026-12-14-windows-desktop/README.md#从对话打开工作位置)在当前桌面下的另一普通用户失败。`d3dbd865c` [同机复验](../../docs/evidence/2026-12-14-windows-desktop/README.md#工作位置文案同机复验)两处菜单和失败提示已修正。重装后保留原稿、两轮历史和结果文件，无新发送。打开目录和测试提醒仍失败。下一步在普通账户完整登录的桌面核系统对照、目标目录、通知送达和点击定位。原会话结果未知，继续保护。
 
 ## 步骤与依赖
 
