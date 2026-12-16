@@ -8,7 +8,7 @@
 
 [#200](https://github.com/KPGH-FJ/farfold/pull/200) `d3dbd865c` 已验两处菜单文案，打开与通知仍失败。普通用户完整登录后核系统对照、目标目录及送达。分段测工作树，复验内置下载。首次认证失败原请求未知，禁止重发。
 
-**[AC-INFRA-03](../docs/specs/infra-journeys.md#ac-infra-03) 与 ARCH-34。** 12/16 新增隐藏要求。`1c1c98d18` 已过 `node scripts/check-alpha-presentation.mjs` 五例。按[分端结果](../docs/status.md#内测判断)补同候选真实首答、历史、查找、复制、导出和阅读位置。
+**[AC-INFRA-03](../docs/specs/infra-journeys.md#ac-infra-03) 与 ARCH-34。** 12/16 新增隐藏要求。`1c1c98d18` 已过 `node scripts/check-alpha-presentation.mjs` 五例。Mac 组合已核历史与新附件。按[分端结果](../docs/status.md#内测判断)补新 Windows 包、同候选首答、查找、复制、导出和阅读位置。
 
 - [P01](active/P01.md#当前执行位置) 续步骤 4、5 的存储与权限组合。[切换与发送](active/draft-switch.md#当前执行位置)沿 #198 复验音频、发送时来源失效、首发服务变化、真实提问和停止中关闭。
 - [NEW-24](../docs/status.md#arch-08) 仅核 Codex App Server 正式新建与原 ID 冷开的零发送权限读回，受影响的新真实发送继续暂停。Claude 按原登录及官方服务授权条件纳入。[外部依赖](../docs/status.md#第-12-周期待配合)只暂停对应路径。
