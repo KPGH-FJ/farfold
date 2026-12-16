@@ -16,7 +16,7 @@
 
 ## 本轮分候选实测
 
-2026-12-16，基线 `4245798c2`。两个产品草稿分开打包、安装和复验。各自的预览与受测提交同树，Mac arm64 七项本地工程检查通过。Windows x64 两份未签名安装器分别核过来源、包内程序和按用户安装卸载作业，作业均未启动应用。待原普通用户完整登录，核对安装、实际运行身份和窗口，再按[专项](../../plans/active/windows-desktop.md#当前执行位置)分别操作。工程重跑按 PR 当前预览和尝试号查原件。
+2026-12-16，基线 `4245798c2`。两个产品草稿分开打包、安装和复验。各自的预览与受测提交同树，macOS 27.0 arm64 七项本地工程检查通过。两次安装均为 0.1.7，实际任务沿用 OpenCode 2.4.3、小米 MiMo v2.6 Flash 和原有推理设置。Windows x64 两份未签名安装器分别核过来源、包内程序和按用户安装卸载作业，作业均未启动应用。待原普通用户完整登录，核对安装、实际运行身份和窗口，再按[专项](../../plans/active/windows-desktop.md#当前执行位置)分别操作。工程重跑按 PR 当前预览和尝试号查原件。
 
 **[#202 回答呈现](https://github.com/KPGH-FJ/farfold/pull/202)。** `59b287fe0`，[预览工程](https://github.com/KPGH-FJ/farfold/actions/runs/49826806112)通过，Windows 原生工程按范围跳过。[Windows 安装作业](https://github.com/KPGH-FJ/farfold/actions/runs/49826859375)与 Mac 0.1.7 同源码树。修复包装通知中的思考泄露，保留顶层普通诊断，[五类对照和混合事件](https://github.com/KPGH-FJ/farfold/blob/59b287fe0a8328be65d47ab1682d2928e0f6207e/docs/evidence/2026-12-16-alpha/README.md#通知中的思考事件)分别通过 15 项和 118 项。
 
