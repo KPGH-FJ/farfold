@@ -938,6 +938,39 @@ describe("last desktop reminder diagnostic", () => {
     expect(f.submit).toHaveBeenCalledTimes(2);
   });
 
+  it("does not let a skipped foreground event hide a later submission timeout", async () => {
+    const f = fixture();
+    const current = deferred<string>();
+    f.submit
+      .mockRejectedValueOnce("WINDOWS_NOTIFICATION_NOT_FOUND")
+      .mockReturnValueOnce(current.promise);
+    await f.notifications.load();
+    f.notifications.observe(f.s, approval, true);
+    applyPermissionRequest(f.s, approval);
+    await settle();
+    expect(f.notifications.snapshot().submissionError).toBe(
+      NOTIFICATION_STRINGS.notSubmitted(NOTIFICATION_STRINGS.windowsNotFound),
+    );
+    f.notifications.observe(f.s, question, true);
+    applyElicitation(f.s, question);
+    await settle();
+    expect(f.notifications.diagnostic().backendAttempt?.sequence).toBe(2);
+    f.background.mockReturnValue(false);
+    const skipped = { ...approval, requestId: "approval-3" };
+    f.notifications.observe(f.s, skipped, true);
+    applyPermissionRequest(f.s, skipped);
+    await settle();
+    const latest = f.notifications.diagnostic();
+    expect(latest.frontend.phase).toBe("skipped");
+    current.reject(new Error("unconfirmed"));
+    await settle();
+    expect(f.submit).toHaveBeenCalledTimes(2);
+    expect(f.notifications.diagnostic()).toEqual(latest);
+    expect(f.notifications.snapshot().submissionError).toBe(
+      NOTIFICATION_STRINGS.submitError,
+    );
+  });
+
   it("does not attach an older rejection to a newer submitted candidate", async () => {
     const f = fixture();
     let rejectOld!: (error: unknown) => void;

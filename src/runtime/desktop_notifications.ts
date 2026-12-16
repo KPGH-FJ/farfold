@@ -308,6 +308,7 @@ export class DesktopNotifications {
   private loading: Promise<void> | null = null;
   private revision = 0;
   private sequence = 0;
+  private lastWindowsFailureSequence = 0;
   private readonly rendererNonce = Array.from(
     crypto.getRandomValues(new Uint8Array(16)),
     (byte) => byte.toString(16).padStart(2, "0"),
@@ -533,6 +534,7 @@ export class DesktopNotifications {
     }
     const revision = this.revision;
     void (async () => {
+      let submittedSequence: number | undefined;
       try {
         // Let the synchronous event projection publish its pending card first.
         await Promise.resolve();
@@ -570,6 +572,7 @@ export class DesktopNotifications {
           return;
         }
         const sequence = ++this.sequence;
+        submittedSequence = sequence;
         record("submitting", "none", currentBackground, {
           rendererNonce: this.rendererNonce,
           sequence,
@@ -622,6 +625,7 @@ export class DesktopNotifications {
           this.pendingAttempts.delete(attempt);
           record("suppressed", "suppressed", undefined, undefined, false);
           if (this.lastDiagnostic === candidate && this.revision === revision) {
+            this.lastWindowsFailureSequence = sequence;
             this.publish({
               submissionError: NOTIFICATION_STRINGS.notSubmitted(
                 WINDOWS_BEFORE_DISPATCH[
@@ -650,9 +654,11 @@ export class DesktopNotifications {
           this.publish({ submissionError: null });
       } catch {
         record("unconfirmed", "unconfirmed", undefined, undefined, false);
-        // Preserve the generic warning unless it would replace a newer error.
+        // A foreground skip changes the diagnostic without submitting anything.
+        // Only protect a Windows error from an older submission.
         if (
-          this.lastDiagnostic === candidate ||
+          submittedSequence === undefined ||
+          submittedSequence >= this.lastWindowsFailureSequence ||
           this.state.submissionError === null
         )
           this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
