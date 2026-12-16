@@ -8,6 +8,8 @@
 
 ## 当前执行位置
 
+12/16 接续见[中文附件与查找对照](../../docs/evidence/2026-12-14-windows-desktop/README.md#中文附件与查找对照)及本节末尾。旧包两处菜单文案已验。普通用户完整登录后先核系统侧目录与提醒，再验应用两个入口和通知，另核新呈现安装版。以下按版本保留。
+
 2026-12-14，Codex 负责普通 Git 附属工作树 `codex/windows-desktop-20261214`，基线 `de66f88ee`。[工作位置](../../docs/status.md#h18)与[通知](../../docs/status.md#p47)的受控回归通过。托管安装版已完成[同次及跨重启恢复、原位置占用保护](../../docs/evidence/2026-12-14-windows-desktop/README.md)，测试提醒读取失败。
 
 2026-12-15，[#200](https://github.com/KPGH-FJ/farfold/pull/200) 已同步 #201 合入后的主线 `077230256`。[Windows 11 客户端](../../docs/evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)已安装 `a9afd27f4`，中文编辑、冷开恢复草稿、选目录和添加附件通过。初始窗口两次溢出，通知未送达，OpenCode 无已配置登录，零发送。已推送窗口修复 `f40822e7d`，[同版本重新安装](https://github.com/KPGH-FJ/farfold/actions/runs/49462246231)后首启和冷开设置可用。原稿、工作位置及附件引用保留。
