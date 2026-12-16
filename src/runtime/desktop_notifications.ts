@@ -573,6 +573,9 @@ export class DesktopNotifications {
         }
         const sequence = ++this.sequence;
         submittedSequence = sequence;
+        // A skipped event owns the latest diagnostic, but has no submission.
+        const isCurrentSubmission = () =>
+          this.sequence === sequence && this.revision === revision;
         record("submitting", "none", currentBackground, {
           rendererNonce: this.rendererNonce,
           sequence,
@@ -581,7 +584,7 @@ export class DesktopNotifications {
         const withdrawalUnknown = () => {
           if (failedBeforeDispatch) return;
           record("unconfirmed", "unconfirmed", undefined, undefined, false);
-          if (this.lastDiagnostic === candidate && this.revision === revision)
+          if (isCurrentSubmission())
             this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
         };
         const attempt = {
@@ -624,7 +627,7 @@ export class DesktopNotifications {
           failedBeforeDispatch = true;
           this.pendingAttempts.delete(attempt);
           record("suppressed", "suppressed", undefined, undefined, false);
-          if (this.lastDiagnostic === candidate && this.revision === revision) {
+          if (isCurrentSubmission()) {
             this.lastWindowsFailureSequence = sequence;
             this.publish({
               submissionError: NOTIFICATION_STRINGS.notSubmitted(
@@ -647,7 +650,7 @@ export class DesktopNotifications {
         record(submitted, submitted, undefined, undefined, false);
         if (
           submitted === "submitted" &&
-          this.lastDiagnostic === candidate &&
+          isCurrentSubmission() &&
           this.state.submissionError &&
           this.state.submissionError !== NOTIFICATION_STRINGS.submitError
         )

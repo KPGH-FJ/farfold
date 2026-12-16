@@ -971,6 +971,58 @@ describe("last desktop reminder diagnostic", () => {
     );
   });
 
+  it.each(["rejected", "submitted", "withdrawal unknown"])(
+    "uses the last actual submission after a foreground skip (%s)",
+    async (outcome) => {
+      const f = fixture();
+      const current = deferred<string>();
+      f.submit
+        .mockRejectedValueOnce("WINDOWS_NOTIFICATION_SETTINGS")
+        .mockReturnValueOnce(current.promise);
+      await f.notifications.load();
+      f.notifications.observe(f.s, approval, true);
+      applyPermissionRequest(f.s, approval);
+      await settle();
+      expect(f.notifications.snapshot().submissionError).toBeTruthy();
+
+      f.notifications.observe(f.s, question, true);
+      applyElicitation(f.s, question);
+      await settle();
+      expect(f.notifications.diagnostic().backendAttempt?.sequence).toBe(2);
+      f.background.mockReturnValue(false);
+      const skipped = { ...approval, requestId: "foreground-3" };
+      f.notifications.observe(f.s, skipped, true);
+      applyPermissionRequest(f.s, skipped);
+      await settle();
+      const latest = f.notifications.diagnostic();
+      expect(latest.frontend.phase).toBe("skipped");
+      if (outcome === "rejected")
+        current.reject("WINDOWS_NOTIFICATION_NOT_FOUND");
+      else if (outcome === "submitted") current.resolve("submitted");
+      else {
+        f.withdraw.mockResolvedValueOnce({ state: "unknown" });
+        f.s.connectionId = "replacement";
+        f.notifications.checkSuccess();
+        expect(f.withdraw).toHaveBeenCalledExactlyOnceWith(
+          f.submit.mock.calls[1][3],
+          2,
+        );
+      }
+      await settle();
+      expect(f.submit).toHaveBeenCalledTimes(2);
+      expect(f.notifications.diagnostic()).toEqual(latest);
+      expect(f.notifications.snapshot().submissionError).toBe(
+        outcome === "rejected"
+          ? NOTIFICATION_STRINGS.notSubmitted(
+              NOTIFICATION_STRINGS.windowsNotFound,
+            )
+          : outcome === "submitted"
+            ? null
+            : NOTIFICATION_STRINGS.submitError,
+      );
+    },
+  );
+
   it("does not attach an older rejection to a newer submitted candidate", async () => {
     const f = fixture();
     let rejectOld!: (error: unknown) => void;
