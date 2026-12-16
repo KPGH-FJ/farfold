@@ -260,6 +260,7 @@ export function new24Authorization(statusText) {
 export function readTaskContext(root, knownTasks, selected, statusText) {
   const plans = readExecutionPlans(root, knownTasks);
   const byTask = new Map();
+  const expanded = new Set();
   for (const { id } of selected) {
     const route = routes[id];
     const matchingPlans = plans.filter((plan) => plan.ids.includes(id));
@@ -289,6 +290,8 @@ export function readTaskContext(root, knownTasks, selected, statusText) {
         );
     }
     for (const plan of matchingPlans) {
+      if (expanded.has(plan.path)) continue;
+      expanded.add(plan.path);
       navigation.push(
         "",
         `任务级执行计划：${plan.path}#当前执行位置（计划内链接相对该文件）`,

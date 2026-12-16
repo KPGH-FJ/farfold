@@ -5,7 +5,11 @@ import {
   readTaskContext,
   renderDeliveryContext,
 } from "./task-delivery-context.mjs";
-import { readTaskScenarios } from "./task-scenarios.mjs";
+import {
+  markdownContentLines,
+  markdownSection,
+  readTaskScenarios,
+} from "./task-scenarios.mjs";
 import {
   parseTaskReference,
   renderTaskRequirements,
@@ -46,13 +50,26 @@ export function readTaskRequirements(args) {
     statusText,
   );
   const selection = selectTaskRequirements(reference, ids, packages);
+  // Use the plan's opening paragraph once, even when several IDs share a handoff.
+  const plan = "plans/agent-access.md";
+  const scope = markdownSection(
+    [...markdownContentLines(readFileSync(resolve(root, plan), "utf8"))],
+    "## 当前接续",
+    plan,
+  )
+    .join("\n")
+    .trim()
+    .split(/\n\s*\n/, 1)[0];
+  if (!scope) throw new Error(`缺少当前接续说明：${plan}`);
   return (
+    `当前接续（${plan}#当前接续）：${scope}\n\n` +
     renderTaskRequirements(
       selection,
       readTaskScenarios(root, reference.tasks).byTask,
       readTaskContext(root, reference.tasks, selection.tasks, statusText)
         .byTask,
-    ) + renderDeliveryContext()
+    ) +
+    renderDeliveryContext()
   );
 }
 

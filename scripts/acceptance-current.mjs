@@ -12,6 +12,11 @@ export const currentAcceptanceHeadings = {
 const heading = "## 现行产品验收";
 const header = ["ID", "对象", "结果", "原因", "证据"];
 const statuses = ["通过", "失败", "未测", "待补证", "受阻", "后置"];
+const failureReasons = [
+  "Farfold 实现缺陷",
+  "外部协议实现缺陷",
+  "新要求尚未实现",
+];
 const reasons = [
   "Farfold 实现缺陷",
   "外部能力缺失",
@@ -239,7 +244,7 @@ function readAxis(axis, lines, agents, files) {
       );
     }
     assert.ok(statuses.includes(status), "unknown current acceptance result");
-    const reason = reasons.find(
+    const reason = (status === "失败" ? failureReasons : reasons).find(
       (item) => detail === item || detail.startsWith(`${item}，`),
     );
     if (status === "通过") {
@@ -249,7 +254,7 @@ function readAxis(axis, lines, agents, files) {
     } else if (["失败", "受阻", "待补证"].includes(status)) {
       const allowed =
         status === "失败"
-          ? ["Farfold 实现缺陷", "外部协议实现缺陷"]
+          ? failureReasons
           : reasons.filter((item) => item !== "已批准后置");
       assert.ok(
         allowed.includes(reason),
