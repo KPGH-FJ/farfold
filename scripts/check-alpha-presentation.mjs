@@ -103,6 +103,62 @@ try {
     marker,
     reply,
   );
+
+  for (const [label, sentinel, update] of [
+    [
+      "content metadata",
+      "PrivateExplanationSentinel",
+      {
+        content: {
+          type: "text",
+          text: "MetadataThoughtBody",
+          _meta: { explanation: "PrivateExplanationSentinel" },
+        },
+      },
+    ],
+    [
+      "event extension",
+      "PrivateReasoningSentinel",
+      {
+        content: { type: "text", text: "ExtensionThoughtBody" },
+        extraReasoning: "PrivateReasoningSentinel",
+      },
+    ],
+    [
+      "resource link",
+      "PrivateLinkSentinel",
+      {
+        content: {
+          type: "resource_link",
+          uri: "https://example.org/link",
+          name: "PrivateLinkSentinel",
+        },
+      },
+    ],
+  ]) {
+    const sample = freshThreadState(label, "fixture", "/fixture", "fixture");
+    const normal = `思考后的答复 ${label}`;
+    applyUpdate(sample, { sessionUpdate: "agent_thought_chunk", ...update });
+    applyUpdate(sample, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: normal },
+    });
+    assert.ok(JSON.stringify(sample.items).includes(sentinel), label);
+    for (const [surface, output] of [
+      ["conversation", render(sample, false)],
+      ["search mode", render(sample, true)],
+      ["Markdown export", transcriptMarkdown(sample, "Example", "Fixture")],
+    ]) {
+      check(`${label} ${surface}`, output, sentinel, normal);
+      if (
+        update.content.type === "text" &&
+        output.includes(update.content.text)
+      ) {
+        console.log(`FAIL ${label} ${surface} thought body exposed`);
+        process.exitCode = 1;
+      }
+    }
+  }
 } finally {
   await server.close();
 }
