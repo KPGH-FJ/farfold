@@ -94,7 +94,7 @@ import { MessageContent } from "./MessageContent";
 import { ArtifactPane } from "./ArtifactPane";
 import { threads } from "../runtime/sessions";
 import { MessageCopyButton, RawBlock, ToolStep } from "./thread-items";
-import { freshThreadState } from "../runtime/session_projection";
+import { applyUpdate, freshThreadState } from "../runtime/session_projection";
 import { THREAD_VIEW_STRINGS as T } from "../runtime/thread_view_strings";
 
 type Element = ReactElement<Record<string, unknown>>;
@@ -666,6 +666,54 @@ it("provides each user and restored Agent message's own text to its copy action"
     "Earlier question",
     "Earlier **answer**",
   ]);
+});
+
+it("copies only the intact streamed answer after hidden thoughts without moving a paused reader", async () => {
+  render();
+  scroll.scrollTop = 120;
+  render().onScroll();
+  for (const content of [
+    {
+      type: "text",
+      text: "private-thought",
+      _meta: { explanation: "private-detail" },
+    },
+    {
+      type: "resource_link",
+      name: "private-name",
+      uri: "file:///fixture/notes.md",
+    },
+  ]) {
+    applyUpdate(thread, { sessionUpdate: "agent_thought_chunk", content });
+    const { tree, latest } = render();
+    expect(
+      tree.some(
+        (node) => node.type === MessageCopyButton || node.type === RawBlock,
+      ),
+    ).toBe(false);
+    expect(latest).toBeDefined();
+    expect(scroll.scrollTop).toBe(120);
+  }
+  const chunks = ["请思", "考下一步。"];
+  for (const text of chunks) {
+    applyUpdate(thread, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text },
+    });
+    scroll.scrollHeight += 20;
+    render();
+    expect(scroll.scrollTop).toBe(120);
+  }
+  const actions = render().tree.filter(
+    (node) => node.type === MessageCopyButton,
+  );
+  expect(actions.map((node) => node.props.text)).toEqual([chunks.join("")]);
+  unmount();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  renderCopy(actions[0].props.text as string).click();
+  await Promise.resolve();
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(chunks.join(""));
 });
 
 it("copies exact message text and acknowledges only a successful clipboard write", async () => {
