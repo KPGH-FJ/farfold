@@ -365,3 +365,15 @@ it.each(["live", "failed history"])(
     );
   },
 );
+
+it("gives a failed ordinary update precedence over notification-shaped extensions", () => {
+  const state = freshThreadState("extension", "fixture", cwd, sessionId);
+  const event = {
+    ...messages[0],
+    kind: "notification",
+    method: "session/update",
+    params: { update: { sessionUpdate: "agent_thought_chunk" } },
+  };
+  applyFailedHistoryEvent(state, event, vi.fn(), vi.fn());
+  expect(view(state, true)).toContain("ordinary-diagnostic");
+});

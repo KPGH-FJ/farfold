@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**先看[唯一活动计划](../plans/agent-access.md#当前接续)确认当前阶段和停止条件。** 本页截至 2026-12-16 记录源码、测试和证据缺口。System 和交付工具已入主线。两个草稿分支已分别同步 `a11835bbd`，产品改动均未合入，仍缺同候选实机证据。本轮仅获准恢复本机、分别验收和收尾 #202 与 #200，主线复验交接后停止。继续遵守[现行授权与限制](../AGENTS.md#当前有效的授权与限制)，不沿用已用过的单次许可，不发包。
+**先看[唯一活动计划](../plans/agent-access.md#当前接续)确认当前阶段和停止条件。** 本页截至 2026-12-16 记录源码、测试和证据缺口。System 和交付工具已入主线。两个草稿交接时分别基于 `a11835bbd`，产品改动均未合入，仍缺同候选实机证据。本轮仅获准恢复本机、分别验收和收尾 #202 与 #200，主线复验交接后停止。继续遵守[现行授权与限制](../AGENTS.md#当前有效的授权与限制)，不沿用已用过的单次许可，不发包。
 
 **本机查询。** [#205](https://github.com/KPGH-FJ/farfold/pull/205) 合入后，`4245798c2` 的桌面检出误扫五份未跟踪旧规格，ARCH-34 查询在 AC-PREP-01 缺原编号处失败。同提交干净检出正常。保全并校验旧稿后仅移出这五份。两处文档检查、ARCH-34、H18 与 P47、P49、NEW-24（B、C、K）和基础设施索引均通过，除检出位置外输出一致。沿用[现行导航](README.md#行为规格)，将有效条件归入[接入](specs/conversation-continuity.md#ac-access-01)、[整理](specs/conversation-continuity.md#ac-continuity-03)、[工具](specs/conversation-continuity.md#ac-tools-01)及[预览](specs/request-control.md#ac-material-04)。这次查询复验不计作产品实测。
 
@@ -139,6 +139,8 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 <!-- task-current: ARCH-34 -->
 
 ### ARCH-34
+
+**本分支复验。** 已复现并修正[通知中的思考事件](evidence/2026-12-16-alpha/README.md#通知中的思考事件)，仅有受控回归，候选仍待双端安装验证。下列版本按原证据保留。
 
 按[现行呈现要求](../PRODUCT.md#7-能力呈现原则)及 [AC-INFRA-03](specs/infra-journeys.md#ac-infra-03)，保留下层事件，对用户隐藏可识别的原始思考。回答、工具、计划、审批及思考强度选择照常保留。旧版按原设计可以展开思考。
 

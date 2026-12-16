@@ -284,7 +284,9 @@ export function pushRawSessionEvent(s: ThreadState, event: unknown): void {
     s,
     event,
     envelope?.update?.sessionUpdate === "agent_thought_chunk" ||
-      (envelope?.kind === "notification" && isThoughtNotification(envelope))
+      (envelope?.kind === "notification" &&
+        !Object.hasOwn(envelope, "update") &&
+        isThoughtNotification(envelope))
       ? "agent_thought_chunk"
       : undefined,
   );
