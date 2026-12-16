@@ -22,6 +22,8 @@
 
 [打开工作位置](../../docs/evidence/2026-12-14-windows-desktop/README.md#从对话打开工作位置)在当前桌面下的另一普通用户失败。`d3dbd865c` [同机复验](../../docs/evidence/2026-12-14-windows-desktop/README.md#工作位置文案同机复验)两处菜单和失败提示已修正。重装后保留原稿、两轮历史和结果文件，无新发送。打开目录和测试提醒仍失败。下一步在普通账户完整登录的桌面核系统对照、目标目录、通知送达和点击定位。原会话结果未知，继续保护。
 
+12/16，Codex 沿用同一工作树和用户管理的 Windows 11 环境。`d3dbd865c` [已验官方目录刷新、原对话续问和默认快捷方式冷开](../../docs/evidence/2026-12-14-windows-desktop/README.md#安装版目录刷新与接续)。本机代理下单独下载并核对归档成功。继续保留已有 OpenCode 和原未知结果。具备不影响现有登记的环境后，从内置入口复验下载、校验、安装和准备。工作树准备耗时、完整登录下的目录打开与通知仍待验。受限原件留在本机，保留工作树待同批交付。
+
 ## 步骤与依赖
 
 1. 用[路径测试](../../src/runtime/archived_work_location.test.ts)和[重连测试](../../src/components/ArchivedWorkLocation.integration.test.tsx)核盘符、扩展路径、子目录与相似目录。区分唯一归档、冲突和恢复副本，不替换原工作位置、不自动发送。保留网络路径及设备路径拒绝。用选择器返回的普通盘符路径、扩展路径和盘根分别[新建](../../src/runtime/worktrees.test.ts)和[恢复](../../src/runtime/worktree_recover.test.ts)，核真实目录和分支、回执以及原有工作保护。

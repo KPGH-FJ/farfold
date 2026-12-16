@@ -2,6 +2,8 @@
 
 ## 当前结论
 
+2026-12-16 在 Windows 11 普通账户复验 `d3dbd865c`。[官方目录刷新、OpenCode 原对话续问及普通快捷方式冷开](evidence/2026-12-14-windows-desktop/README.md#安装版目录刷新与接续)通过。独立下载经代理取得完整的 OpenCode 归档并核对摘要，内置安装仍待复验。代理只用于一次启动。原结果未知项保持不动，目录打开和通知仍待普通用户完整登录。
+
 2026-12-15 优先续接 [Windows 第 9 周期](../plans/active/windows-desktop.md#当前执行位置)。[Windows 11 客户端](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端) `a9afd27f4` 首装启动、中文编辑、冷开恢复草稿、选目录和添加附件通过。`f40822e7d` 修复[初始窗口](#p46)溢出。[同机安装](evidence/2026-12-14-windows-desktop/README.md#同机复验) `9c3b3a34a` 后[超时核查后继续创建、工作树归档与冷开恢复](#h18)通过，准备仍慢。同包[普通账户首次安装](evidence/2026-12-14-windows-desktop/README.md#普通账户首次安装)及中文草稿冷开通过。非提权进程仍无法读取[通知设置](#p47)，待普通用户完整登录后复验。[OpenCode 2.5.1](evidence/2026-12-14-windows-desktop/README.md#opencode-准备) 内置下载中断，同版官方包安装后本机接入显示程序可用。[OpenCode 首次任务认证失败](evidence/2026-12-14-windows-desktop/README.md#opencode-首次任务)，原请求结果未知，保留且不重发。原服务模型目录复查成功。[独立样本](evidence/2026-12-14-windows-desktop/README.md#opencode-独立样本)已验真实读写、应用重启续问和对话归档恢复。`d3dbd865c` [同机复验](evidence/2026-12-14-windows-desktop/README.md#工作位置文案同机复验)重装后原稿、历史和结果文件保留，Windows 菜单及提示已修正。[打开目录](#h18)和[通知](#p47)仍失败，待普通账户完整登录复验。
 
 2026-12-13（北京时间）只读核对远端主线、GitHub 作业和本机正式应用身份。下列结果各限当时提交、二进制和样本。接手时先看[唯一活动计划](../plans/agent-access.md)，再从[任务当前结论](#按任务维护的最新结论)或 `corepack pnpm docs:task <原ID>` 查原条件、适用证据和缺口。
