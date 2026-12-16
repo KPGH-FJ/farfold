@@ -30,6 +30,34 @@ describe("delivery scope", () => {
   );
 
   it.each([
+    "archive-member-cases.json",
+    "storage-restore-v1.json",
+    "xlsx-basic.xlsx",
+    "pptx/author-two-slide-layout-theme.pptx",
+    "mcp-http-url-cases.json",
+  ])("checks both native suites for the embedded test fixture %s", (file) => {
+    expect(
+      classifyDeliveryPaths(["src/runtime/fixtures/" + file]),
+    ).toMatchObject({
+      frontend: true,
+      macNative: true,
+      windowsNative: true,
+      product: false,
+    });
+  });
+
+  it("keeps frontend-only fixtures out of Cargo and installation checks", () => {
+    expect(
+      classifyDeliveryPaths(["src/runtime/fixtures/line-diff/oracle.json"]),
+    ).toMatchObject({
+      frontend: true,
+      macNative: false,
+      windowsNative: false,
+      product: false,
+    });
+  });
+
+  it.each([
     "src-tauri/src/lib.rs",
     "src-tauri/src/file_delivery_commands.rs",
     "src-tauri/src/desktop_notifications.rs",

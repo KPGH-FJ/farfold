@@ -8,7 +8,16 @@ const macPackagingInputs = new Set([
   "scripts/qoder-history-sdk/package.json",
   "scripts/qoder-history-sdk/package-lock.json",
 ]);
+// These frontend fixtures are also embedded by Rust tests on both platforms.
+const sharedNativeFixtures = new Set([
+  "src/runtime/fixtures/archive-member-cases.json",
+  "src/runtime/fixtures/storage-restore-v1.json",
+  "src/runtime/fixtures/xlsx-basic.xlsx",
+  "src/runtime/fixtures/pptx/author-two-slide-layout-theme.pptx",
+  "src/runtime/fixtures/mcp-http-url-cases.json",
+]);
 const nativeInput = (path) =>
+  sharedNativeFixtures.has(path) ||
   macPackagingInputs.has(path) ||
   /^(?:src-tauri\/|\.cargo\/|rust-toolchain(?:\.toml)?$)/.test(path);
 const agentInstructions = /(?:^|\/)AGENTS(?:\.override)?\.md$/;
