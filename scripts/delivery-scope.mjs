@@ -20,12 +20,31 @@ const testOnly =
 const nativeTests =
   /^(?:src-tauri\/(?:test-fixtures|testdata|examples|src\/platform_tests)\/|src-tauri\/src\/(?:.*\/)?(?:tests|(?:.*_)?test_support)\.rs$)/;
 const fileAccess = "src-tauri/src/file_access/";
+const macInitializeProbe =
+  "src-tauri/src/acp_client/installed_initialize_probe.rs";
+// Only these peers are loaded exclusively by cfg(test) modules.
+const acpTestPeers = new Set(
+  [
+    "history_search/claude_peer.mjs",
+    "history_search/peer.py",
+    "session_fork/point_peer.py",
+    "session_tools/peer.py",
+    "session_tool_changes/peer.py",
+    "session_tool_recovery/peer.py",
+    "skill_management/independent_peer.py",
+    "skill_management/mcp_add_peer.py",
+    "skill_management/mcp_peer.py",
+    "skill_management/mcp_remove_peer.py",
+    "skill_management/skill_preference_remove_peer.py",
+  ].map((file) => "src-tauri/src/acp_client/" + file),
+);
 
 // The build script, per-platform Tauri config and explicit cfg(unix) or
 // cfg(target_os = "macos") declarations are the only grounds for exclusion.
 // An unfamiliar name, including one containing a platform, stays shared.
 const macOnly = new Set([
   ...macPackagingInputs,
+  macInitializeProbe,
   "src-tauri/Info.plist",
   "src-tauri/tauri.macos.conf.json",
   "src-tauri/icons/icon.icns",
@@ -34,6 +53,10 @@ const macOnly = new Set([
   "src-tauri/src/acp_client/codex_daily/owner.rs",
   "src-tauri/src/acp_client/codex_daily/short_text.rs",
   "src-tauri/src/acp_client/process_stdio.rs",
+  "src-tauri/src/acp_client/qoder_history/locations.mjs",
+  "src-tauri/src/acp_client/qoder_history/locations.rs",
+  "src-tauri/src/acp_client/qoder_history/project_lookup.rs",
+  "src-tauri/src/acp_client/qoder_history/read.mjs",
   "src-tauri/src/acp_client/qoder_history/read.rs",
   "src-tauri/src/acp_client/qoder_history/source.rs",
   "src-tauri/src/acp_client/session_discovery_qoder.rs",
@@ -41,7 +64,11 @@ const macOnly = new Set([
   "src-tauri/src/browser_sharing/helper_io/unix.rs",
   "src-tauri/src/browser_sharing/mach_channel.rs",
   "src-tauri/src/browser_sharing/transport_multi.rs",
+  "src-tauri/src/browser_sharing/transport_multi_hub.rs",
+  "src-tauri/src/browser_sharing/transport_multi_start.rs",
   "src-tauri/src/browser_sharing/transport_uds.rs",
+  "src-tauri/src/browser_sharing/transport_uds_http.rs",
+  "src-tauri/src/browser_sharing/transport_uds_output.rs",
   "src-tauri/src/browser_sharing/transport_uds_start.rs",
   "src-tauri/src/browser_workspace/native.rs",
   "src-tauri/src/desktop_notifications/native.rs",
@@ -291,6 +318,8 @@ export function classifyDeliveryPaths(paths) {
     windowsWorktreeTests.has(path) ||
     sharedFileAccessTests.has(path) ||
     nativeTests.test(path) ||
+    path === macInitializeProbe ||
+    acpTestPeers.has(path) ||
     path.startsWith("src/runtime/fixtures/") ||
     path ===
       "src-tauri/src/browser_workspace/fixtures/native-directory-observation.json" ||

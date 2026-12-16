@@ -60,6 +60,14 @@ describe("delivery scope", () => {
     "scripts/stage-qoder-history-sdk.mjs",
     "scripts/qoder-history-sdk/package.json",
     "scripts/qoder-history-sdk/package-lock.json",
+    "src-tauri/src/browser_sharing/transport_multi_hub.rs",
+    "src-tauri/src/browser_sharing/transport_multi_start.rs",
+    "src-tauri/src/browser_sharing/transport_uds_http.rs",
+    "src-tauri/src/browser_sharing/transport_uds_output.rs",
+    "src-tauri/src/acp_client/qoder_history/locations.mjs",
+    "src-tauri/src/acp_client/qoder_history/locations.rs",
+    "src-tauri/src/acp_client/qoder_history/read.mjs",
+    "src-tauri/src/acp_client/qoder_history/project_lookup.rs",
     "src-tauri/src/macos_quit.rs",
     "src-tauri/src/desktop_notifications/native.rs",
     "src-tauri/src/app_menu.rs",
@@ -95,6 +103,56 @@ describe("delivery scope", () => {
       });
     },
   );
+
+  it("runs the installed initialize probe only as a Mac test", () => {
+    expect(
+      classifyDeliveryPaths([
+        "src-tauri/src/acp_client/installed_initialize_probe.rs",
+      ]),
+    ).toMatchObject({
+      macNative: true,
+      windowsNative: false,
+      product: false,
+      governance: true,
+    });
+  });
+
+  it.each([
+    "history_search/claude_peer.mjs",
+    "history_search/peer.py",
+    "session_fork/point_peer.py",
+    "session_tools/peer.py",
+    "session_tool_changes/peer.py",
+    "session_tool_recovery/peer.py",
+    "skill_management/independent_peer.py",
+    "skill_management/mcp_add_peer.py",
+    "skill_management/mcp_peer.py",
+    "skill_management/mcp_remove_peer.py",
+    "skill_management/skill_preference_remove_peer.py",
+  ])(
+    "checks the ACP test peer %s on both platforms without installation",
+    (file) => {
+      expect(
+        classifyDeliveryPaths(["src-tauri/src/acp_client/" + file]),
+      ).toMatchObject({
+        macNative: true,
+        windowsNative: true,
+        product: false,
+        governance: true,
+      });
+    },
+  );
+
+  it("keeps production readers and unclassified peers in scope", () => {
+    for (const file of [
+      "history_search/claude_read.mjs",
+      "session_tools/other_peer.py",
+    ]) {
+      expect(
+        classifyDeliveryPaths(["src-tauri/src/acp_client/" + file]),
+      ).toMatchObject({ macProduct: true, windowsProduct: true });
+    }
+  });
 
   it("distinguishes user-facing test notifications from test fixtures", () => {
     expect(
