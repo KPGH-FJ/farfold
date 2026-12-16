@@ -45,7 +45,21 @@ function git(...args) {
 function changeScope(base, head) {
   if (!/^[a-f0-9]{40}$/.test(base ?? ""))
     throw new Error("Supply the full base SHA.");
-  const paths = git("diff", "--name-only", "--no-renames", "-z", base, head)
+  // Match delivery-pr's complete base-to-preview diff, including both
+  // paths of moves and changes hidden by local Git preferences.
+  const paths = git(
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-relative",
+    "--ignore-submodules=none",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    base,
+    head,
+    "--",
+  )
     .split("\0")
     .filter(Boolean);
   return classifyDeliveryPaths(paths);
