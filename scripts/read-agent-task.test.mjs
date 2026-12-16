@@ -34,6 +34,15 @@ describe("task intake from the repository", () => {
     expect(output).not.toContain("受影响的新真实发送继续暂停");
   });
 
+  it("shows a shared plan once without losing either original task", () => {
+    const pair = readTaskRequirements(["P47", "H18"]);
+    expect(pair).toContain("## P47 ");
+    expect(pair).toContain("## H18 ");
+    const plan = "任务级执行计划：plans/active/windows-desktop.md#当前执行位置";
+    expect(pair.split(plan)).toHaveLength(2);
+    expect(readTaskRequirements(["H18"])).toContain(plan);
+  });
+
   it("routes retained-program rollback and removal evidence for ARCH-06", () => {
     const output = readTaskRequirements(["ARCH-06"]);
     expect(output).toContain(

@@ -8,6 +8,8 @@
 
 ## 当前执行位置
 
+12/16 接续以本节末尾与[内测判断](../../docs/status.md#内测判断)为准。旧包[中文附件与查找对照](../../docs/evidence/2026-12-16-alpha/README.md#双端观察)已做，新呈现需另核受测版本。以下按版本保留。
+
 2026-12-14，Codex 负责普通 Git 附属工作树 `codex/windows-desktop-20261214`，基线 `de66f88ee`。[工作位置](../../docs/status.md#h18)与[通知](../../docs/status.md#p47)的受控回归通过。托管安装版已完成[同次及跨重启恢复、原位置占用保护](../../docs/evidence/2026-12-14-windows-desktop/README.md)，测试提醒读取失败。
 
 2026-12-15，[#200](https://github.com/KPGH-FJ/farfold/pull/200) 已同步 #201 合入后的主线 `077230256`。[Windows 11 客户端](../../docs/evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)已安装 `a9afd27f4`，中文编辑、冷开恢复草稿、选目录和添加附件通过。初始窗口两次溢出，通知未送达，OpenCode 无已配置登录，零发送。已推送窗口修复 `f40822e7d`，[同版本重新安装](https://github.com/KPGH-FJ/farfold/actions/runs/49462246231)后首启和冷开设置可用。原稿、工作位置及附件引用保留。
@@ -20,7 +22,9 @@
 
 [OpenCode 首次任务](../../docs/evidence/2026-12-14-windows-desktop/README.md#opencode-首次任务)已核 Xiaomi、`mimo-v2.6-flash` 与 Build。首发一次返回认证错误，无预期文件。单独读取模型目录返回 HTTP 401。保留结果未知的原会话，不重发。复查原服务已可读取模型目录。独立样本[文件产出、应用重启后续问及单条对话归档恢复](../../docs/evidence/2026-12-14-windows-desktop/README.md#opencode-独立样本)均通过。
 
-[打开工作位置](../../docs/evidence/2026-12-14-windows-desktop/README.md#从对话打开工作位置)在当前桌面下的另一普通用户失败。两个入口和失败提示已在源码区分 Windows 文件资源管理器与 macOS 访达。沿 #200 生成新包后复验两处菜单、提示及原记录。普通账户完整登录后核系统对照与实际打开的目标目录，和通知一起复验。原会话结果未知，继续保护。
+[打开工作位置](../../docs/evidence/2026-12-14-windows-desktop/README.md#从对话打开工作位置)在当前桌面下的另一普通用户失败。`d3dbd865c` [同机复验](../../docs/evidence/2026-12-14-windows-desktop/README.md#工作位置文案同机复验)两处菜单和失败提示已修正。重装后保留原稿、两轮历史和结果文件，无新发送。打开目录和测试提醒仍失败。下一步在普通账户完整登录的桌面核系统对照、目标目录、通知送达和点击定位。原会话结果未知，继续保护。
+
+12/16，Codex 沿用同一工作树和用户管理的 Windows 11 环境。`d3dbd865c` [已验官方目录刷新、原对话续问和默认快捷方式冷开](../../docs/evidence/2026-12-14-windows-desktop/README.md#安装版目录刷新与接续)。本机代理下单独下载并核对归档成功。继续保留已有 OpenCode 和原未知结果。具备不影响现有登记的环境后，从内置入口复验下载、校验、安装和准备。工作树准备耗时、完整登录下的目录打开与通知仍待验。受限原件留在本机，保留工作树待同批交付。
 
 ## 步骤与依赖
 

@@ -17,7 +17,7 @@ corepack pnpm acceptance:index --agent codex-acp --requirement NEW-24
 
 ## 产品验收口径
 
-按 [产品契约 §3](../PRODUCT.md#3-当前接入完成标准)和[场景规格](README.md#行为规格)定验收。每份回执绑定候选、原任务、观察条件、覆盖范围与原件。按实际结果记录通过、失败、未测或阻塞，并区分 Farfold 缺陷、外部能力缺失、外部实现偏差、缺少验证条件和已批准后置。
+按 [产品契约 §3](../PRODUCT.md#3-当前接入完成标准)和[场景规格](README.md#行为规格)定验收。每份回执绑定候选、原任务、观察条件、覆盖范围与原件。按平台记录通过、失败、未测、待补证、受阻或后置。失败需有证据，原因可选「Farfold 实现缺陷」「外部协议实现缺陷」或「新要求尚未实现」。最后一项只用于失败，保留旧要求下的实测结果。待补证需附已有观察，外部能力缺失、缺少验证条件和已批准后置分别说明。
 
 | 验收对象             | 证据和可宣称范围                                                                                                                                                                                                   |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -140,7 +140,9 @@ corepack pnpm --silent task:closeout:finish "$private_dir" --apply="$approved_di
 
 ## 工程检查
 
-用实际合并预览与其基线之间的差异确定交付范围。重命名同时考虑新旧路径；混合改动合并各路径的要求。先核对源码模块声明、平台编译条件与 [Actions 实际作业](../.github/workflows/delivery.yml)，有分歧时记录缺跑的检查和受影响场景，补齐相应证据后再送审。
+单次提交与父提交比较，整批 PR 用实际基线与合并预览比较。重命名同时核对新旧路径，混合改动取并集。核对模块声明、编译条件、系统调用和[范围规则](../scripts/delivery-scope.mjs)。`macNative`、`windowsNative` 选择原生工程检查，`macProduct`、`windowsProduct` 选择安装版操作。共用 Rust、打包输入通常两端都跑两类验证。仅改共用前端行为时跑前端工程并在两端实测，原生作业可跳过。测试专用模块仍跑适用工程检查。
+
+发现漏选时记录原因、平台、场景和候选。可确定的工程风险在同一候选补规则和回归，核对[实际作业](../.github/workflows/delivery.yml)。个别安装场景在[本地交付记录](#可选本地交付资料校验)的 `review.additionalInstalled` 数组补入如 `{"platform":"windows-x64","caseId":"draft","reason":"共用草稿恢复受影响"}` 的条目。沿用 `review.base` 和 `review.head`，补交同平台同 `caseId` 的有效回执。补选只增加要求，不改变 CI 作业。
 
 | 改动                         | 工程检查                                                                                            | 正式应用与实际验证                                                        | 独立复核与时点                                                       |
 | ---------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------- |
@@ -152,16 +154,18 @@ corepack pnpm --silent task:closeout:finish "$private_dir" --apply="$approved_di
 | 纯测试改动                   | 真正执行受影响的测试及工程检查；例如 `worktrees/tests.rs` 由 `cfg(test)` 声明，两平台跑相应工程检查 | 仅测试变化无需重装                                                        | 送最终批准前核对用例实际运行及原门槛                                 |
 | 检查工具、研发要求或交付规则 | 跑针对性正反例，核对工作流和适用工程作业；规则变更还须读回生效规则                                  | 依与产品行为或安装输入的实际关系确定                                      | 送最终批准前独立核对有效要求与保护；规则变更另需既有授权             |
 
-对已提交且干净的候选，可直接生成工程回执。`base_commit` 取本次实际基线的完整 SHA。输出使用工作区外或已忽略的路径，文件名须尚未占用。
+在干净的已提交候选上先看范围，再按上表分端执行。各终端先把 `base_commit` 设为实际基线完整 SHA，回执变量指向工作区外或已忽略的未占用路径。
 
 ```sh
-node scripts/delivery-check.mjs affected /tmp/farfold-affected.json "$base_commit"
-node scripts/delivery-check.mjs stable /tmp/farfold-stable.json
+node scripts/delivery-check.mjs scope "$base_commit"
+node scripts/delivery-check.mjs affected "$affected_receipt" "$base_commit"
+# 稳定 macOS 产品批次
+node scripts/delivery-check.mjs stable "$stable_receipt"
 ```
 
 `affected` 校验差异及其路径规则选中的格式和任务文档，执行配套工具测试。根目录的 `AGENTS.md`、`PRODUCT.md`、`README.md` 和 `INTERNAL-USE.md` 属于文档结构覆盖，当前不在 `affected` 的格式路径里。改到这些文件时可用 `corepack pnpm exec prettier --check AGENTS.md PRODUCT.md README.md INTERNAL-USE.md` 核对格式。前端或原生代码有变化时运行相应套件。`stable` 运行 [AGENTS.md](../AGENTS.md) 约定的七项，适用于稳定功能批，记录提交、执行平台、每项退出状态与耗时。工作区有其他批次时直接运行本批受影响检查，通过 PR 的干净环境校验提交。等待适用平台、设备或外部条件时记录范围。
 
-Windows x64 上使用 `node scripts/delivery-check.mjs affected-windows <未占用的回执路径> <基线完整SHA>`。工程检查先构建进程测试夹具，再运行精确选择的工作树用例。前置检查已有失败时，本次拒绝并记录失败与已跑的定向结果。清除前置失败后，仍须完整 Windows 套件通过才能交付。Windows 工程、安装程序生命周期与正式应用操作分别记录。
+若 `windowsNative` 为真，在 Windows x64 的 PowerShell 执行 `node scripts/delivery-check.mjs affected-windows "$windows_receipt" "$base_commit"`。先核格式、Clippy、进程测试夹具及四个精确工作树用例。前置检查失败时保留原失败和定向结果，修复后仍须完整 Windows 套件通过。按实际作业记录执行或跳过的原因，工程通过、安装生命周期、正式应用操作和发包授权分别判断。
 
 macOS 和 Windows 桌面应用直接链接 Rust 库。打包生成桌面程序与平台所需资源，应用专用 Rust 库只输出桌面链接所需的形式。
 
@@ -173,9 +177,9 @@ macOS 和 Windows 桌面应用直接链接 Rust 库。打包生成桌面程序�
 
 开始观察时，记录器将产品契约、所选要求的完成条件与适用性、共同规则、所有工作包的条件和关联场景文件的摘要纳入本案依赖。为覆盖跨包依赖与没有固定工作包的 NEW 条目，任一工作包条件变动都需复核。复用时在当前候选按原案例的编号顺序运行 `node scripts/record-installed-case.mjs basis P01 NEW-24`（编号仅作示例），独立重算 `acceptance-basis`，纳入 `currentDependencies`。此命令只读取依据。结束时先保留前后观察与界面读回，再按同一要求复核。依据改变或缺失时不签封，保留原观察并按新依据另开一次。单独更新要求表的进度不影响复核。旧版已签封回执沿原版本验证，尚未签封且缺少依据摘要的观察不能补造摘要。
 
-只选已授权、归属明确的样本。先定义要观察的实际行为。Agent 用正常界面操作，在操作后读回结果。正式安装或 Agent 版本无法核对时先保留缺口。昼夜时间由工具记录 UTC，操作说明可用当地时间。
+只选已授权、归属明确的样本。先定义要观察的实际行为。Agent 用正常界面操作，在操作后读回结果。正式安装或 Agent 版本无法核对时先保留缺口。工具按 UTC 记录时间，操作说明可用当地时间。
 
-在 macOS 正式 Farfold 运行时，以下入口从实际安装读取版本、可执行文件摘要、签名身份、进程和平台。可选的 Codex 对话摘要须来自已核实的自有样本。它仅定位一条官方记录，并输出版本和证据摘要。
+先在干净的候选提交上核对构建，再在各端正式应用中观察。下列前两行用于 macOS arm64，读取实际安装的版本、可执行文件摘要、签名身份、进程和平台。可选的 Codex 对话摘要限已核实的自有样本，仅定位一条官方记录并输出版本和证据摘要。两端共用后续案例入口，分别在本机新建受限目录。
 
 ```sh
 node scripts/record-delivery-build.mjs /tmp/farfold-build.json
@@ -188,9 +192,18 @@ corepack pnpm acceptance:check output/private/owned-run/receipt.json
 
 案例用 `agentId`、`caseId`、`binarySha256`、`productCommit`、`conditions` 和 `observations`。`conditions` 的元素形如 `{ "id": "P01", "excerpt": "不自动发送" }`，其正文从原条件读取。`observations` 是命名布尔值，例如 `{ "send-disabled": true }`。`threadSha256` 可选。未指定时，从实际 Agent 取 `observedAgentVersion` 并填入案例。`productCommit` 填安装候选的来源，无法核清时如实标记。计划复用时显式设 `reviewBy`。
 
-产品变更在干净的候选提交上运行 macOS arm64 构建记录命令。构建记录核对应用实际启动的可执行文件、arm64 架构、显示版本、构建版本及随包发布清单。报告包含可执行文件和发布清单的摘要、显示版本、源码提交与源码树。按仓库安装约定替换唯一正式应用，再采集安装摘要。构建报告与安装回执的二进制摘要须一致，源码树须与 GitHub 候选一致。来源未核实的旧试点可以保留其原观察结论。
+macOS 构建记录核对启动程序、arm64 架构、显示版本、构建版本及随包发布清单，绑定程序与清单摘要、版本、源码提交与源码树。核实无活动工作、正常保存退出和数据保留后，按仓库约定更新唯一正式应用，再采集安装摘要。各平台安装版的版本与程序摘要须匹配本平台构建，源码树须与受测预览一致。来源未核实的旧试点仅保留原观察。
 
 GitHub Actions 的 [macOS arm64 package verification](../.github/workflows/macos-package.yml) 可以按指定分支运行同一打包命令，检查精确检出的提交、应用标识和本地签名，只保留构建报告。它提供托管 macOS 的打包证据。正式安装、原数据保护与用户操作继续取实际设备回执。
+
+Windows x64 的 `lifecycle_dir` 指向[同次 InstallLifecycle 作业](../.github/workflows/windows.yml)解压后含 `build-selection.json` 的 `windows-install-raw` 目录，`installer` 指向同一安装包的本地绝对路径，`build_receipt` 为新回执。首行在对应的干净提交上核对构建输入、安装包和 NSIS 包内主程序摘要。该作业不启动应用。第二行在普通用户完整登录、未提升权限的 Windows 桌面执行，核对当前用户安装登记和唯一可见的 Farfold 主窗口进程。
+
+```powershell
+node scripts/record-delivery-build.mjs "$build_receipt" --windows "$lifecycle_dir" "$installer"
+node scripts/observe-installed-app.mjs "$installer"
+```
+
+Windows 案例填写完整 `productCommit`、`observedAgentVersion`、`installerPath` 和构建回执中的 `installerSha256`、`binarySha256`、`bundleVersion`，不传 `threadSha256`。用上面的 `begin`、`finish`、`acceptance:check` 记录同一进程、安装包和实际界面结果。重启前后分别开案，关联同一样本。缺少任一适用平台、版本或程序不符、缺少有效观察时不能用 PR 描述补齐。
 
 `ui.json` 只包含 `startedAt`、`finishedAt` 和相同字段名的 `observations`，时间取实际读回窗口的 ISO UTC 毫秒值。原始观察私有保存，公开摘要只保留范围与结果。此工具记录 Agent 从界面读回的观察，并校验运行前后的输入身份；独审仍需查原始观察和因果边界。Codex 当前分项示例见[正式版试点](evidence/2026-11-24-development-delivery/README.md)。
 
@@ -233,7 +246,7 @@ test -n "$preview_commit" &&
 gh pr checks "$pr_number"
 ```
 
-读实际运行的摘要和 `delivery-checks-<attempt>` 回执，确认摘要中的 `base`、`head`、`tested` 及回执中的 `base`、`head` 对应本次基线、候选与受测预览。Windows 改动另核对 Windows 工程作业、`delivery-windows-<attempt>` 回执及专项结果。回执有保留期限，供复核使用时保存原件所在位置。
+读实际运行的摘要和 `delivery-checks-<attempt>` 回执，确认摘要中的 `base`、`head`、`tested` 及回执中的 `base`、`head` 对应本次基线、候选与受测预览。`delivery-pr.mjs` 按合并预览重算范围。`windowsNative` 为真时另核同次成功的 Windows 作业和 `delivery-windows-<attempt>` 回执，逐项核对候选、平台、命令和四个精确用例的结果。回执有保留期限，保存原件所在位置。Draft 阶段单列尚不能执行的最终核验。
 
 ### 送批前检查
 

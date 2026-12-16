@@ -73,6 +73,22 @@ const read = (table, summary = desktop) =>
   });
 
 describe("current product acceptance", () => {
+  it("counts an unmet new requirement only as an evidenced failure", () => {
+    const row = (status, reason, link = evidence("controlled")) => {
+      const rows = [...infraRows];
+      rows[2] = `| AC-INFRA-03 | 呈现 | ${status} | ${reason} | ${link} |`;
+      return source({ infrastructure: rows });
+    };
+    const detail = "新要求尚未实现，旧版有意展示";
+    const failed = read(row("失败", detail)).infrastructure;
+    expect(failed.results).toMatchObject({ 失败: 1, 未测: 9 });
+    expect(failed.rows[2].reason).toBe("新要求尚未实现");
+    expect(() => read(row("失败", detail, "—"))).toThrow(/evidence/);
+    for (const status of ["待补证", "受阻", "后置", "通过", "未测"])
+      expect(() => read(row(status, detail))).toThrow();
+    expect(read(row("通过", "—")).infrastructure.rows[2].status).toBe("待补证");
+  });
+
   it.each([
     ["an HTML comment", "<!--", "-->"],
     ["a fenced example", "```markdown", "```"],

@@ -2,13 +2,13 @@
 
 ## 当前接续
 
-**第 1 阶段，确定 [Private Alpha](../PRODUCT.md#当前内测交付条件) 范围。** 开工后第 7–10 个工作日首次判断能否邀请。首批平台、推荐组合和发包待负责人确认。[当前阻断](../docs/status.md#内测判断)是原始思考可见，修复与 Windows 专项并行。
+**第 1 阶段，确定 [Private Alpha](../PRODUCT.md#当前内测交付条件) 范围。** 第 7–10 个工作日首次判断，平台、推荐组合和发包待负责人确认。按[用户影响](../docs/status.md#内测判断)排序，Mac 可先完成，Windows 同轮独立发现、修复、复验。先记两端预期、差异和最早操作。共用逻辑修一次，双端复测，系统与环境分开对照。
 
-优先续接 [Windows 第 9 周期](active/windows-desktop.md#当前执行位置)。12/15 已验安装、工作树恢复与 OpenCode 文件产出、冷开续问及归档恢复。续验工作树耗时、目录打开与通知。[当前状态](../docs/status.md#当前结论)保留 macOS 余项。
+[Windows 第 9 周期](active/windows-desktop.md#当前执行位置)与 macOS 并行。`9c3b3a34a` 已验工作树恢复、OpenCode 文件产出、重启续问及归档恢复。
 
-用 [#200](https://github.com/KPGH-FJ/farfold/pull/200) 新包，在普通用户完整登录后核两处菜单的目录与通知，分段测工作树准备，复验内置下载。OpenCode 首次认证失败的原请求仍未知，禁止重发。
+[#200](https://github.com/KPGH-FJ/farfold/pull/200) `d3dbd865c` 已验两处菜单文案，打开与通知仍失败。普通用户完整登录后核系统对照、目标目录及送达。分段测工作树，复验内置下载。首次认证失败原请求未知，禁止重发。
 
-**共用体验先修 [AC-INFRA-03](../docs/specs/infra-journeys.md#ac-infra-03)。** 用 `node scripts/check-alpha-presentation.mjs` 复现并复测文本和资源型思考泄露。保留事件归属、答复和任务控制。再核安装版历史、查找、复制、导出及阅读位置。
+**[AC-INFRA-03](../docs/specs/infra-journeys.md#ac-infra-03) 与 ARCH-34。** 12/16 新增隐藏要求。`1c1c98d18` 已过 `node scripts/check-alpha-presentation.mjs` 五例。按[分端结果](../docs/status.md#内测判断)补同候选真实首答、历史、查找、复制、导出和阅读位置。
 
 - [P01](active/P01.md#当前执行位置) 续步骤 4、5 的存储与权限组合。[切换与发送](active/draft-switch.md#当前执行位置)沿 #198 复验音频、发送时来源失效、首发服务变化、真实提问和停止中关闭。
 - [NEW-24](../docs/status.md#arch-08) 仅核 Codex App Server 正式新建与原 ID 冷开的零发送权限读回，受影响的新真实发送继续暂停。Claude 按原登录及官方服务授权条件纳入。[外部依赖](../docs/status.md#第-12-周期待配合)只暂停对应路径。
