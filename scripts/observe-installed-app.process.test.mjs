@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  processIdentity,
-  windowsProcessIdentity,
-} from "./observe-installed-app.mjs";
+import { processIdentity } from "./observe-installed-app.mjs";
 
 const executable = "/Applications/Farfold.app/Contents/MacOS/farfold";
 const appPid = 100;
@@ -74,43 +71,5 @@ describe("formal Farfold process identity", () => {
     expect(() => processIdentity(inode, read)).toThrow(
       "Running Farfold does not match the installed executable.",
     );
-  });
-});
-
-describe("per-user Windows NSIS desktop", () => {
-  const app = {
-    pid: 70,
-    started: "2026-10-25T00:00:00.000Z",
-    path: "C:\\Local user\\Farfold\\farfold.exe",
-  };
-  const snapshot = {
-    desktop: true,
-    apps: [app],
-    install: '"C:\\Local user\\Farfold"',
-    binary: "farfold.exe",
-    version: "0.1.7",
-  };
-  it("binds the exact visible process to its registration", () => {
-    expect(windowsProcessIdentity(snapshot)).toEqual({
-      running: { pid: app.pid, started: app.started },
-      installedPath: app.path,
-      version: snapshot.version,
-    });
-  });
-  it.each([
-    { desktop: false },
-    { apps: [] },
-    { apps: [app, app] },
-    { apps: [{ ...app, pid: 0 }] },
-    { apps: [{ ...app, started: "" }] },
-    { apps: [{ ...app, path: "D:\\Other\\farfold.exe" }] },
-    { binary: "different.exe" },
-    { version: "not-a-version" },
-    {
-      install: '"..\\Farfold"',
-      apps: [{ ...app, path: "..\\Farfold\\farfold.exe" }],
-    },
-  ])("rejects missing, ambiguous or mismatched observations %j", (change) => {
-    expect(() => windowsProcessIdentity({ ...snapshot, ...change })).toThrow();
   });
 });

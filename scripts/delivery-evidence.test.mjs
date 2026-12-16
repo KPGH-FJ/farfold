@@ -15,18 +15,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  canonicalJson,
-  planRevalidation,
-  validateReceipt,
-} from "./acceptance-receipts.mjs";
-import {
-  requiredAffectedCommands,
-  requiredWindowsAffectedCommands,
-  windowsAffectedTests,
-  stableChecks,
-} from "./delivery-check.mjs";
-import { classifyDeliveryPaths } from "./delivery-scope.mjs";
+import { planRevalidation, validateReceipt } from "./acceptance-receipts.mjs";
+import { requiredAffectedCommands, stableChecks } from "./delivery-check.mjs";
 import { receiptRoot } from "./receipt-directory.fixture.mjs";
 import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
 
@@ -52,14 +42,10 @@ function fixture({
   mode = "fresh",
   platform = "macos-arm64",
   candidate = defaultCandidate,
-  rootDir = receiptRoot(roots),
-  installedPath,
 } = {}) {
   const { base, head, merge, headTree, mergeTree } = candidate;
-  const windows = platform.startsWith("windows-");
-  const directory = windows ? "output/windows" : "output";
-  const file = (name) => directory + "/" + name;
-  mkdirSync(join(rootDir, directory), { recursive: true });
+  const rootDir = receiptRoot(roots);
+  mkdirSync(join(rootDir, "output"));
   function writeJson(path, value) {
     const bytes = JSON.stringify(value);
     writeFileSync(join(rootDir, path), bytes);
@@ -73,27 +59,11 @@ function fixture({
       bundleId: "ai.farfold.desktop",
       version: "0.1.7",
       binarySha256,
-      installedPath:
-        installedPath ??
-        (windows
-          ? "C:\\Synthetic\\Farfold\\farfold.exe"
-          : "/Applications/Farfold.app"),
+      installedPath: "/Applications/Farfold.app",
     },
     observedAgentVersion: "sample-v1",
   };
-  const identity = {
-    platform,
-    kernel: "synthetic",
-    app: context.app,
-    installerSha256: "b".repeat(64),
-    running: { pid: 42, started: "2026-10-23T23:59:00Z" },
-  };
-  const inputs = windows
-    ? {
-        installation: digest(canonicalJson(identity)),
-        installerSha256: identity.installerSha256,
-      }
-    : { installation: "private-fingerprint-fixture" };
+  const inputs = { installation: "private-fingerprint-fixture" };
   const manifest = {
     schemaVersion: 1,
     runId: "expiry-control",
@@ -130,16 +100,16 @@ function fixture({
       },
     ],
   };
-  const manifestSha256 = writeJson(file("manifest.json"), manifest);
+  const manifestSha256 = writeJson("output/manifest.json", manifest);
   const original = "Synthetic draft guard observation";
-  const originalPath = file("private-ui-observation.txt");
+  const originalPath = "output/private-ui-observation.txt";
   writeFileSync(join(rootDir, originalPath), original);
   const finishedAt = "2026-10-24T00:02:00Z";
   const receipt = {
     schemaVersion: 1,
     runId: manifest.runId,
     manifest: {
-      path: file("manifest.json"),
+      path: "output/manifest.json",
       sha256: manifestSha256,
       visibility: "private",
     },
@@ -178,47 +148,22 @@ function fixture({
     inputsAfter: inputs,
     finishedAt,
   };
-  if (windows) {
-    const attempt = receipt.attempts[0];
-    const observed = {
-      startedAt: attempt.startedAt,
-      finishedAt,
-      observations: { ui: true },
-    };
-    attempt.evidence = [
-      ["ui.json", "installed-ui", observed],
-      [
-        "before.json",
-        "os-observation",
-        { ...identity, observedAt: manifest.preparedAt },
-      ],
-      ["after.json", "os-observation", { ...identity, observedAt: finishedAt }],
-    ].map(([name, source, value]) => ({
-      path: file(name),
-      sha256: writeJson(file(name), value),
-      visibility: "private",
-      level: "installed",
-      source,
-    }));
-  }
-  const receiptSha256 = writeJson(file("receipt.json"), receipt);
+  const receiptSha256 = writeJson("output/receipt.json", receipt);
   const buildReport = {
     schemaVersion: 1,
     sourceCommit: head,
     sourceTree: headTree,
     binarySha256,
     platform: context.platform,
-    bundleVersion: context.app.version,
-    ...(windows ? { installerSha256: identity.installerSha256 } : {}),
     builtAt: "2026-10-23T23:45:00Z",
   };
   const build = {
-    path: file("build.json"),
-    sha256: writeJson(file("build.json"), buildReport),
+    path: "output/build.json",
+    sha256: writeJson("output/build.json", buildReport),
   };
   const entry = {
     mode,
-    path: file("receipt.json"),
+    path: "output/receipt.json",
     sha256: receiptSha256,
     productCommit: head,
     binarySha256,
@@ -238,8 +183,8 @@ function fixture({
     stable: {
       required: true,
       reason: "App paths changed",
-      report: file("stable.json"),
-      sha256: writeJson(file("stable.json"), {
+      report: "output/stable.json",
+      sha256: writeJson("output/stable.json", {
         mode: "stable",
         platform: "darwin-arm64",
         inputsStable: true,
@@ -264,7 +209,7 @@ function fixture({
     concerns: [],
   };
   function bindCapture({ reviewed = true } = {}) {
-    const path = file("current-inputs.json");
+    const path = "output/current-inputs.json";
     entry.revalidation = { path, sha256: writeJson(path, capture) };
     if (reviewed)
       record.review.revalidations = [
@@ -287,7 +232,6 @@ function fixture({
     options,
     entry,
     receipt,
-    identity,
     manifest,
     capture,
     bindCapture,
@@ -371,151 +315,6 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
     await expect(
       validateLocalDeliveryRecord(f.record, f.options),
     ).rejects.toThrow("macOS arm64 installed evidence");
-  });
-
-  it.each([
-    ["a different version", { bundleVersion: "0.1.8" }],
-    ["a different program", { binarySha256: "e".repeat(64) }],
-    ["a different installer", { installerSha256: "f".repeat(64) }],
-    ["a Mac build", { platform: "macos-arm64" }],
-  ])("rejects Windows observations for %s", async (_name, mismatch) => {
-    const f = fixture({ platform: "windows-x64" });
-    f.entry.build.sha256 = f.writeJson(f.entry.build.path, {
-      ...f.buildReport,
-      ...mismatch,
-    });
-    await expect(
-      validateLocalDeliveryRecord(f.record, f.options),
-    ).rejects.toThrow("build record must match");
-  });
-
-  it("rejects Mac paths in evidence labelled as Windows", async () => {
-    const f = fixture({
-      platform: "windows-x64",
-      installedPath: "/Applications/Farfold.app",
-    });
-    await expect(
-      validateLocalDeliveryRecord(f.record, f.options),
-    ).rejects.toThrow("Windows Farfold executable");
-  });
-
-  it.each([
-    [
-      "missing observations",
-      (f, attempt) => {
-        attempt.observations = [];
-      },
-      "matching installed observations",
-    ],
-    [
-      "missing process proof",
-      (f, attempt) => {
-        attempt.evidence.pop();
-      },
-      "before and after observations",
-    ],
-    [
-      "a changed process",
-      (f, attempt) => {
-        const ref = attempt.evidence[2];
-        ref.sha256 = f.writeJson(ref.path, {
-          ...f.identity,
-          running: { ...f.identity.running, pid: 43 },
-          observedAt: attempt.finishedAt,
-        });
-      },
-      "Windows process identity",
-    ],
-    [
-      "a changed UI original",
-      (f, attempt) => {
-        const ref = attempt.evidence[0];
-        ref.sha256 = f.writeJson(ref.path, {
-          startedAt: attempt.startedAt,
-          finishedAt: attempt.finishedAt,
-          observations: { ui: false },
-        });
-      },
-      "Windows UI originals",
-    ],
-  ])(
-    "rejects Windows evidence with %s even after resealing",
-    async (_name, change, message) => {
-      const f = fixture({ platform: "windows-x64" });
-      change(f, f.receipt.attempts[0]);
-      f.entry.sha256 = f.writeJson(f.entry.path, f.receipt);
-      await expect(
-        validateLocalDeliveryRecord(f.record, f.options),
-      ).rejects.toThrow(message);
-    },
-  );
-
-  it("adds an installed platform and exact case through the existing candidate review without waiving Mac evidence", async () => {
-    const f = fixture();
-    const extra = {
-      platform: "windows-x64",
-      caseId: "draft",
-      reason: "Cross-platform recovery risk",
-    };
-    f.record.review.additionalInstalled = [extra];
-    await expect(
-      validateLocalDeliveryRecord(f.record, f.options),
-    ).rejects.toThrow("native Windows installed evidence");
-    const windows = fixture({
-      platform: "windows-x64",
-      rootDir: f.options.rootDir,
-    });
-    f.record.installed.receipts.push(windows.entry);
-    const summary = await validateLocalDeliveryRecord(f.record, f.options);
-    expect(summary.installed.receipts.map((item) => item.platform)).toEqual([
-      "macos-arm64",
-      "windows-x64",
-    ]);
-    expect(JSON.stringify(summary)).not.toContain(extra.reason);
-    extra.caseId = "different";
-    await expect(
-      validateLocalDeliveryRecord(f.record, f.options),
-    ).rejects.toThrow("matching platform and case");
-    extra.caseId = "draft";
-    f.record.installed.receipts.shift();
-    await expect(
-      validateLocalDeliveryRecord(f.record, f.options),
-    ).rejects.toThrow("macOS arm64 installed evidence");
-  });
-
-  it.each([
-    { reason: " " },
-    { caseId: "" },
-    { platform: "Windows" },
-    { required: false },
-  ])("rejects invalid supplement %o", async (fields) => {
-    const f = fixture();
-    f.record.review.additionalInstalled = [
-      {
-        platform: "macos-arm64",
-        caseId: "draft",
-        reason: "Shared draft",
-        ...fields,
-      },
-    ];
-    await expect(
-      validateLocalDeliveryRecord(f.record, f.options),
-    ).rejects.toThrow("Supplemental verification");
-  });
-
-  it("applies extra evidence to a tooling-only candidate and binds it to the reviewed head", async () => {
-    const f = fixture({ platform: "windows-x64" });
-    f.options.scope = classifyDeliveryPaths(["scripts/check-design.mjs"]);
-    f.record.review.additionalInstalled = [
-      { platform: "windows-x64", caseId: "draft", reason: "Desktop behavior" },
-    ];
-    f.record.stable = { required: false, reason: "Windows only" };
-    const accepted = await validateLocalDeliveryRecord(f.record, f.options);
-    expect(accepted.installed.required).toBe(true);
-    f.record.review.head = "0".repeat(40);
-    await expect(
-      validateLocalDeliveryRecord(f.record, f.options),
-    ).rejects.toThrow("independent review");
   });
 
   it("accepts historical evidence when current inputs and dependencies match and the review binds the updated capture", async () => {
@@ -769,8 +568,6 @@ function runDeliveryCli({
   installed = true,
   objects = "present",
   currentPr,
-  windowsJob = "success",
-  windowsReport,
   ownerRequest,
   previewTree,
   reviewBy,
@@ -778,16 +575,6 @@ function runDeliveryCli({
   const candidate = createPreview({ adds, removes, diverged, ownerRequest });
   const { base, head, merge, headTree, mergeTree, remote } = candidate;
   const f = fixture({ reviewBy, candidate });
-  const scope = classifyDeliveryPaths([...adds, ...removes]);
-  if (product && installed && scope.windowsProduct) {
-    const windows = fixture({
-      reviewBy,
-      candidate,
-      platform: "windows-x64",
-      rootDir: f.options.rootDir,
-    });
-    f.record.installed.receipts.push(windows.entry);
-  }
   if (!product)
     f.record.stable = { required: false, reason: "No product changes" };
   if (!product || !installed) {
@@ -862,16 +649,6 @@ function runDeliveryCli({
       },
     "actions/runs/1/attempts/1/jobs": {
       jobs: [
-        ...(scope.windowsNative
-          ? [
-              {
-                name: "Windows affected engineering checks",
-                head_sha: head,
-                status: "completed",
-                conclusion: windowsJob,
-              },
-            ]
-          : []),
         {
           name: "Farfold delivery check",
           head_sha: head,
@@ -881,33 +658,14 @@ function runDeliveryCli({
       ],
     },
     "branches/main": { commit: { sha: base }, protected: true },
-    windows: {
-      mode: "affected-windows",
-      platform: "win32-x64",
-      base,
-      head: merge,
-      inputsStable: true,
-      results: requiredWindowsAffectedCommands(base, merge).map((command) => ({
-        command,
-        exitCode: 0,
-      })),
-      tests: windowsAffectedTests.map((name) => ({
-        name,
-        passed: 1,
-        failed: 0,
-        ignored: 0,
-      })),
-      ...windowsReport,
-    },
     report: {
       mode: "affected",
       base,
       head: merge,
       inputsStable: true,
-      results: requiredAffectedCommands(scope, base, merge).map((command) => ({
-        command,
-        exitCode: 0,
-      })),
+      results: requiredAffectedCommands({ frontend: product }, base, merge).map(
+        (command) => ({ command, exitCode: 0 }),
+      ),
     },
   };
   if (ownerRequest) {
@@ -952,12 +710,7 @@ const [method, path] = process.argv.slice(2);
 console.error("synthetic-private-delivery");
 if (method === "run" && path === "download") {
   const dir = process.argv[process.argv.indexOf("--dir") + 1];
-  const name = process.argv[process.argv.indexOf("--name") + 1];
-  if (name === "delivery-windows-1") {
-    writeFileSync(join(dir, "delivery-windows.json"), JSON.stringify(results.windows));
-  } else if (name === "delivery-checks-1") {
-    writeFileSync(join(dir, "delivery-checks.json"), JSON.stringify(results.report));
-  } else process.exit(8);
+  writeFileSync(join(dir, "delivery-checks.json"), JSON.stringify(results.report));
 } else {
   const key = method === "pr" ? (existsSync("gh-pr-read") ? "currentPr" : "pr") : path.split("/").slice(3).join("/");
   if (method === "pr") writeFileSync("gh-pr-read", "");
@@ -1033,62 +786,8 @@ it.skipIf(process.platform === "win32")(
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
       decision: "local-evidence-verified",
-      scope: {
-        frontend: true,
-        macProduct: true,
-        windowsProduct: true,
-        windowsNative: false,
-      },
+      scope: { frontend: true, macProduct: true },
     });
-  },
-);
-
-it.skipIf(process.platform === "win32")(
-  "requires both CI artifacts and both installations for a common native change",
-  () => {
-    const result = runDeliveryCli({ adds: ["src-tauri/src/lib.rs"] });
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({
-      scope: {
-        macNative: true,
-        windowsNative: true,
-        macProduct: true,
-        windowsProduct: true,
-      },
-      evidence: {
-        installed: {
-          receipts: [{ platform: "macos-arm64" }, { platform: "windows-x64" }],
-        },
-      },
-    });
-  },
-);
-
-it.skipIf(process.platform === "win32").each([
-  ["skipped job", { windowsJob: "skipped" }, "required Windows job"],
-  ["wrong preview", { windowsReport: { head } }, "CI report differs"],
-  [
-    "wrong platform",
-    { windowsReport: { platform: "darwin-arm64" } },
-    "CI report differs",
-  ],
-  [
-    "missing exact tests",
-    { windowsReport: { tests: [] } },
-    "CI report differs",
-  ],
-  ["missing commands", { windowsReport: { results: [] } }, "CI report differs"],
-])(
-  "rejects successful aggregate with Windows %s",
-  (_name, options, message) => {
-    const result = runDeliveryCli({
-      adds: ["src-tauri/src/lib.rs"],
-      ...options,
-    });
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(message);
   },
 );
 

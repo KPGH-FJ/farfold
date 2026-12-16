@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, realpath, writeFile } from "node:fs/promises";
-import { posix as path } from "node:path";
+import path from "node:path";
 import {
   canonicalJson,
   publicReceiptSummary,
@@ -14,18 +14,15 @@ import {
 } from "./agent-task-reference.mjs";
 import { readTaskScenarios } from "./task-scenarios.mjs";
 import { validProductScope } from "./acceptance-current.mjs";
-import { checkPrivatePath, writeWindowsReceipt } from "./private-evidence.mjs";
+import { checkPrivatePath } from "./private-evidence.mjs";
 import { observeInstalledApp } from "./observe-installed-app.mjs";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const source = "installed-ui";
 const level = "installed";
 const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
-// Sealed references always use forward slashes, even on Windows.
-const write = async (file, value) =>
-  process.platform === "win32"
-    ? writeWindowsReceipt(await realpath("."), file, jsonText(value))
-    : writeFile(file, jsonText(value), { flag: "wx", mode: 0o600 });
+const write = (file, value) =>
+  writeFile(file, jsonText(value), { flag: "wx", mode: 0o600 });
 const timestamp = (value) =>
   typeof value === "string" &&
   /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) &&
@@ -33,12 +30,7 @@ const timestamp = (value) =>
 
 function inputs(snapshot) {
   const { observedAt, ...identity } = snapshot;
-  return {
-    installation: sha256(canonicalJson(identity)),
-    ...(snapshot.platform === "windows-x64"
-      ? { installerSha256: snapshot.installerSha256 }
-      : {}),
-  };
+  return { installation: sha256(canonicalJson(identity)) };
 }
 
 // Include the rules shared by all scenarios in a related file. A progress
@@ -84,16 +76,7 @@ async function begin(dir, specFile) {
       "Invalid observed access path.",
     );
   }
-  const before = await observeInstalledApp(
-    spec.threadSha256,
-    spec.installerPath,
-  );
-  if (before.platform === "windows-x64") {
-    assert.match(spec.productCommit, /^[0-9a-f]{40}$/);
-    assert.match(spec.installerSha256, /^[0-9a-f]{64}$/);
-    assert.equal(before.installerSha256, spec.installerSha256);
-    assert.equal(before.app.version, spec.bundleVersion);
-  }
+  const before = await observeInstalledApp(spec.threadSha256);
   assert.equal(
     before.app.binarySha256,
     spec.binarySha256,
@@ -245,10 +228,7 @@ async function finish(dir, uiFile) {
     Object.values(ui.observations).every((value) => typeof value === "boolean"),
     "Only Boolean UI observations may be stored.",
   );
-  const after = await observeInstalledApp(
-    before.rollout?.threadSha256,
-    before.installerPath,
-  );
+  const after = await observeInstalledApp(before.rollout?.threadSha256);
   assert.ok(
     Date.parse(ui.startedAt) >= Date.parse(before.observedAt) &&
       Date.parse(ui.finishedAt) >= Date.parse(ui.startedAt) &&

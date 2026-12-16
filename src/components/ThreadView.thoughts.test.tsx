@@ -206,6 +206,79 @@ it("separates thoughts from live and replayed messages, diagnostics and search h
   expect(JSON.stringify(visible.hits)).not.toContain("private-");
 });
 
+it("keeps plans, updated tools and approval visible and stops only the interrupted conversation", () => {
+  const state = freshThreadState("main", "fixture", cwd, sessionId);
+  const peer = freshThreadState("peer", "fixture", cwd, "other");
+  state.connectionId = "main-connection";
+  state.running = true;
+  peer.running = true;
+  const receive = (event: unknown) => applySessionEvent(state, event, true);
+  const update = (update: unknown) => receive({ sessionId, update });
+  const peerChunk = (s: string) =>
+    applySessionEvent(peer, { ...answer(text(s)), sessionId: "other" }, true);
+
+  receive(thoughts[0]);
+  update({
+    sessionUpdate: "plan",
+    entries: [{ content: "核对样本", status: "in_progress" }],
+  });
+  const toolCallId = "read";
+  update({
+    sessionUpdate: "tool_call",
+    toolCallId,
+    kind: "read",
+    status: "pending",
+  });
+  receive(thoughts[1]);
+  peerChunk("另一条");
+  update({
+    sessionUpdate: "tool_call_update",
+    toolCallId,
+    title: "读取进展",
+    status: "in_progress",
+  });
+  receive({ kind: "toolActivity", toolCallIds: [toolCallId] });
+  receive(answer(text(reply)));
+  receive({
+    kind: "permissionRequest",
+    requestId: "confirm",
+    toolCall: { toolCallId: "write", title: "允许写入样本", kind: "edit" },
+    options: [
+      { optionId: "yes", name: "同意本次", kind: "allow_once" },
+      { optionId: "no", name: "拒绝本次", kind: "reject_once" },
+    ],
+  });
+  receive(thoughts[2]);
+  const waiting = view(state, true);
+  expect(waiting).toMatch(
+    /核对样本.*读取进展.*请思考下一步.*允许写入样本.*同意本次.*拒绝本次/s,
+  );
+  expect(waiting).not.toMatch(/private-|另一条|步骤结果未知/);
+
+  receive({ kind: "turnEnd", stopReason: "cancelled" });
+  peerChunk("回复");
+  expect(state).toMatchObject({
+    running: false,
+    pendingPermissions: [],
+    items: [
+      { kind: "thought", text: "private-body" },
+      { kind: "plan", entries: [{ status: "in_progress" }] },
+      { kind: "tool", call: { toolCallId, status: "in_progress" } },
+      { kind: "thought", content: thoughts[1].update.content },
+      { kind: "agent", text: reply },
+      { kind: "thought", text: "private-more" },
+      { kind: "settled", status: "stopped" },
+    ],
+  });
+  const stopped = view(state, true);
+  expect(stopped).toMatch(/核对样本.*步骤结果未知.*请思考下一步.*回复已停止/s);
+  expect(stopped).not.toMatch(/private-|另一条|允许写入样本/);
+  expect(peer).toMatchObject({
+    running: true,
+    items: [{ kind: "agent", text: "另一条回复", streaming: true }],
+  });
+});
+
 it("keeps failed history envelopes intact without exposing the thought or hiding ordinary diagnostics", () => {
   const state = freshThreadState("failed", "fixture", cwd, sessionId);
   const apply = vi.fn();

@@ -1,6 +1,6 @@
 # 第 12 周期 Codex 草稿保护交付试点
 
-2026 年 11 月 24 日，在[活动计划第 12 周期](../../../plans/agent-access.md#当前接续--macos-第12周期)选了 Codex 结果未知后的草稿和发送保护。通过 `docs:task P01 ARCH-08 NEW-24 --package B,C,K` 核对要求、当前证据、源码入口和未完成项。`acceptance:index` 以 `codex-acp` 和 `NEW-24` 筛选已收录证据。原产品结论见[当前认证与接入结论](../../status.md#arch-08)。
+2026 年 11 月 24 日，在[当时的活动计划第 12 周期](https://github.com/KPGH-FJ/farfold/blob/db061567a163e50c65eeb8030b4013be0ecd573c/plans/agent-access.md?plain=1#L38-L44)选了 Codex 结果未知后的草稿和发送保护。通过 `docs:task P01 ARCH-08 NEW-24 --package B,C,K` 核对要求、当前证据、源码入口和未完成项。`acceptance:index` 以 `codex-acp` 和 `NEW-24` 筛选已收录证据。原产品结论见[当前认证与接入结论](../../status.md#arch-08)。
 
 ## 实际结果
 

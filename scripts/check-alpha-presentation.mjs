@@ -22,7 +22,7 @@ try {
   );
   const { transcriptMarkdown } = await load("runtime/conversation_export.ts");
   const thought = "PrivateThoughtSentinel";
-  const answer = "VisibleReplySentinel";
+  const answer = "请思考下一步 VisibleReplySentinel";
   const thread = freshThreadState("fixture", "fixture", "/fixture", "fixture");
   function chunk(sessionUpdate, text) {
     applyUpdate(thread, { sessionUpdate, content: { type: "text", text } });

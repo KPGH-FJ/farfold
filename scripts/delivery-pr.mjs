@@ -7,15 +7,8 @@ import { fileURLToPath } from "node:url";
 import { readJsonInput } from "./acceptance-receipts.mjs";
 import { readCodexReview } from "./delivery-pr-review.mjs";
 import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
-import {
-  classifyDeliveryPaths,
-  supplementInstalledScope,
-} from "./delivery-scope.mjs";
-import {
-  requiredAffectedCommands,
-  requiredWindowsAffectedCommands,
-  windowsAffectedTests,
-} from "./delivery-check.mjs";
+import { classifyDeliveryPaths } from "./delivery-scope.mjs";
+import { requiredAffectedCommands } from "./delivery-check.mjs";
 
 const checkName = "Farfold delivery check";
 const sha = /^[a-f0-9]{40}$/;
@@ -234,12 +227,8 @@ async function main(args) {
     sha.test(integration.tree?.sha ?? ""),
     "GitHub did not return the tree of the tested merge preview.",
   );
-  const pathsScope = classifyDeliveryPaths(
+  const scope = classifyDeliveryPaths(
     readChangedPaths(pr, base, head, integration),
-  );
-  const scope = supplementInstalledScope(
-    pathsScope,
-    record?.review?.additionalInstalled,
   );
   let evidence;
   if (record) {
@@ -257,7 +246,7 @@ async function main(args) {
       base,
       head,
       merge,
-      scope: pathsScope,
+      scope,
       sourceTrees,
       freshSince: pr.createdAt,
     });
@@ -292,66 +281,42 @@ async function main(args) {
     check?.status === "completed" && check.conclusion === "success",
     "The delivery check did not pass for this run.",
   );
-  // A successful aggregate job alone cannot prove the Windows job ran.
-  // Require the exact, privacy-filtered reports from this attempt.
-  for (const windows of scope.windowsNative ? [false, true] : [false]) {
-    if (windows) {
-      assert.ok(
-        jobs.some(
-          (job) =>
-            job.name === "Windows affected engineering checks" &&
-            job.head_sha === head &&
-            job.status === "completed" &&
-            job.conclusion === "success",
+  const directory = mkdtempSync(join(tmpdir(), "farfold-delivery-"));
+  try {
+    execFileSync(
+      "gh",
+      [
+        "run",
+        "download",
+        String(run.id),
+        "--name",
+        `delivery-checks-${run.run_attempt}`,
+        "--dir",
+        directory,
+      ],
+      { stdio: "pipe" },
+    );
+    const report = await readJsonInput(join(directory, "delivery-checks.json"));
+    assert.ok(
+      report.mode === "affected" &&
+        report.head === merge &&
+        report.base === base &&
+        report.inputsStable &&
+        Array.isArray(report.results) &&
+        report.results.every(({ exitCode }) => exitCode === 0),
+      "The CI report does not match the current synthetic merge commit and base.",
+    );
+    assert.ok(
+      requiredAffectedCommands(scope, base, merge).every((command) =>
+        report.results.some(
+          (result) =>
+            JSON.stringify(result.command) === JSON.stringify(command),
         ),
-        "The required Windows job did not pass for this run.",
-      );
-    }
-    const artifact = windows ? "delivery-windows" : "delivery-checks";
-    const directory = mkdtempSync(join(tmpdir(), "farfold-delivery-"));
-    try {
-      execFileSync(
-        "gh",
-        [
-          "run",
-          "download",
-          String(run.id),
-          "--name",
-          artifact + "-" + run.run_attempt,
-          "--dir",
-          directory,
-        ],
-        { stdio: "pipe" },
-      );
-      const report = await readJsonInput(join(directory, artifact + ".json"));
-      const commands = windows
-        ? requiredWindowsAffectedCommands(base, merge)
-        : requiredAffectedCommands(scope, base, merge);
-      assert.deepEqual(
-        report,
-        {
-          mode: windows ? "affected-windows" : "affected",
-          head: merge,
-          base,
-          inputsStable: true,
-          results: commands.map((command) => ({ command, exitCode: 0 })),
-          ...(windows
-            ? {
-                platform: "win32-x64",
-                tests: windowsAffectedTests.map((name) => ({
-                  name,
-                  passed: 1,
-                  failed: 0,
-                  ignored: 0,
-                })),
-              }
-            : {}),
-        },
-        "The CI report differs from the required candidate, commands or test results.",
-      );
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
+      ),
+      "The CI report does not include all checks required for this scope.",
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
   const branch = gh("api", "repos/{owner}/{repo}/branches/main");
   assert.equal(
@@ -443,8 +408,6 @@ try {
   // assertions can include source excerpts, absolute paths or entire diffs.
   const message = String(error.message).split("\n")[0];
   const category = [
-    "The required Windows job did not pass for this run.",
-    "The CI report differs from the required candidate, commands or test results.",
     "Publication verification failed. Check local hooks and review inputs.",
     "Could not fetch the exact delivery commits.",
     "Local merge object differs from the GitHub merge preview.",

@@ -1,6 +1,6 @@
 # Farfold 研发效能评测
 
-指标汇入现有[开发进度与投入日报](https://chatgpt.com/space/page_13808ef153d481919c3370054a5bcf85)。日报优先读共用基础设施、实际基础可用路径、已承诺官方能力和差异化能力。历史 S1–S8 正式整项及固定复测小项沿各自原口径保留。研发优先级沿[活动计划](../../plans/agent-access.md)，验收结论沿[状态和原件](../status.md)，工程和实机证据按[研发交付](../development-delivery.md)记录。
+仅在获授权汇报时将已核指标汇入现有[开发进度与投入日报](https://chatgpt.com/space/page_13808ef153d481919c3370054a5bcf85)。日报优先读共用基础设施、实际基础可用路径、已承诺官方能力和差异化能力。历史 S1–S8 正式整项及固定复测小项沿各自原口径保留。研发优先级沿[活动计划](../../plans/agent-access.md)，验收结论沿[状态和原件](../status.md)，工程和实机证据按[研发交付](../development-delivery.md)记录。
 
 ## 口径与来源
 
@@ -37,7 +37,7 @@ node scripts/harness-evaluation.mjs \
   --github
 ```
 
-现行日报给同一命令追加 `--current YYYY-MM-DD=完整提交 SHA` 和已读回的 `--task` 文件。`--roster` 保留为历史查询。首次建立现行口径时，累计和历史各取各自原件，新增显示「基线」。提交前用以下两条命令分别读本地现行状态和初始实测。
+现行日报给同一命令追加 `--current YYYY-MM-DD=完整提交 SHA` 和已读回的 `--task` 文件。`--roster` 保留为历史查询。首次建立现行口径时，累计和历史各取各自原件，新增显示「基线」。以下示例分别读取本地现行状态和 12 月 11 日的历史样本，不构成提交门槛。
 
 ```sh
 corepack pnpm acceptance:index --axis infrastructure
@@ -46,7 +46,7 @@ node scripts/harness-evaluation.mjs \
   --task docs/evidence/2026-12-11-infra-baseline/summary.json
 ```
 
-把输出更新到现有日报的「Harness 研发效能」段。同一窗口用实际来源重算，JSON 用 `--format json` 供趋势图和下期复算。GitHub 当日列出的合入 SHA 在该窗口去重。跨日合计时，扩大查询窗口重新去重。局部通过或产品窄例继续进入原验收证据。日结没有已核来源时保留「缺测」。
+命令只生成日报片段，不授权发布。同一窗口用实际来源重算，JSON 用 `--format json` 供趋势图和下期复算。GitHub 当日列出的合入 SHA 在该窗口去重。跨日合计时，扩大查询窗口重新去重。局部通过或产品窄例继续进入原验收证据。日结没有已核来源时保留「缺测」。
 
 任务已有的证据摘要可以加 `harnessEvaluation` 字段，调用时重复传 `--task 路径`。正式签封回执保留原样。使用同目录的已有任务摘要或其原有补充位置，便于独审回到原件。每个实际执行范围用一个稳定 `runId`，升级或追加回访输入时交最新摘要。相同摘要重复传入只计一次，同一标识下出现不同摘要需先核实。以下是执行开始时的 JSON 示例。
 
