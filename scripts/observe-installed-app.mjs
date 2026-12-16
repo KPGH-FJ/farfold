@@ -140,7 +140,146 @@ async function observeRollout(threadDigest) {
   };
 }
 
-export async function observeInstalledApp(threadDigest) {
+// Read only this desktop's shell identity, visible Farfold processes and the
+// per-user NSIS registration. Never collect command lines or account names.
+const windowsQuery = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$self = [Security.Principal.WindowsIdentity]::GetCurrent()
+if ([Security.Principal.WindowsPrincipal]::new($self).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 1 }
+$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+if ($session -le 0) { exit 1 }
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall\Farfold')
+$desktop = $false
+$apps = @()
+foreach ($item in (Get-CimInstance Win32_Process -Property Handle,ProcessId,Name -Filter "SessionId=$session AND (Name='farfold.exe' OR Name='explorer.exe')")) {
+  $process = [Diagnostics.Process]::GetProcessById($item.ProcessId)
+  $owner = Invoke-CimMethod -InputObject $item -MethodName GetOwnerSid
+  if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $self.User.Value) { exit 1 }
+  if ($item.Name -eq 'explorer.exe') { $desktop = $true; continue }
+  if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
+    $apps += @{ pid = $process.Id; path = $process.MainModule.FileName; started = $process.StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture) }
+  }
+}
+@{ desktop = $desktop; apps = $apps; binary = $key.GetValue('MainBinaryName')
+  install = $key.GetValue('InstallLocation'); version = $key.GetValue('DisplayVersion')
+} | ConvertTo-Json -Compress -Depth 4
+`;
+
+function queryWindows() {
+  const result = spawnSync(
+    path.join(
+      process.env.SystemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    ),
+    ["-NoProfile", "-NonInteractive", "-Command", windowsQuery],
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 15000,
+      windowsHide: true,
+    },
+  );
+  if (result.status !== 0)
+    throw new Error("Windows desktop identity unavailable.");
+  return JSON.parse(result.stdout);
+}
+
+const localPath = (file) =>
+  typeof file === "string" &&
+  /^[A-Za-z]:\\[^<>:"|?*\x00-\x1f/]+$/u.test(file) &&
+  path.win32.normalize(file) === file;
+
+export function windowsProcessIdentity({
+  desktop,
+  apps,
+  install,
+  version,
+  binary,
+}) {
+  if (desktop !== true || !Array.isArray(apps) || apps.length !== 1)
+    throw new Error(
+      "Expected one running Farfold window on the current desktop.",
+    );
+  const [{ pid, started, path: installedPath }] = apps;
+  if (
+    !Number.isSafeInteger(pid) ||
+    pid <= 0 ||
+    typeof started !== "string" ||
+    !Number.isFinite(Date.parse(started)) ||
+    !localPath(installedPath) ||
+    binary !== "farfold.exe" ||
+    path.win32.basename(installedPath) !== binary ||
+    install !== '"' + path.win32.dirname(installedPath) + '"' ||
+    typeof version !== "string" ||
+    !/^\d+\.\d+\.\d+$/.test(version)
+  )
+    throw new Error(
+      "Running Farfold does not match the per-user installation.",
+    );
+  return { installedPath, version, running: { pid, started } };
+}
+
+async function observeWindowsApp(installerPath) {
+  if (!localPath(installerPath) || !/\.exe$/i.test(installerPath))
+    throw new Error("Supply the original local Windows installer.");
+  const before = windowsProcessIdentity(queryWindows());
+  const { installedPath, version, running } = before;
+  const manifest = path.join(
+    path.dirname(installedPath),
+    "release-manifest.json",
+  );
+  const files = [installedPath, installerPath, manifest];
+  if (
+    installedPath.toLowerCase() === installerPath.toLowerCase() ||
+    files.some((file) => realpathSync(file) !== file)
+  )
+    throw new Error("Linked Windows package path.");
+  const chunks = [];
+  const evidence = [
+    await readStable(installedPath, 1024 ** 3),
+    await readStable(installerPath, 1024 ** 3),
+    await readStable(manifest, 64 * 1024, (chunk) => chunks.push(chunk)),
+  ];
+  if (
+    JSON.parse(Buffer.concat(chunks).toString("utf8")).version !== version ||
+    JSON.stringify(windowsProcessIdentity(queryWindows())) !==
+      JSON.stringify(before) ||
+    files.some(
+      (file, i) =>
+        realpathSync(file) !== file ||
+        !sameFile(statSync(file), evidence[i].stat),
+    )
+  )
+    throw new Error(
+      "Installed Windows package changed or has the wrong version.",
+    );
+  return {
+    observedAt: new Date().toISOString(),
+    platform: "windows-x64",
+    kernel: release(),
+    app: { bundleId, version, binarySha256: evidence[0].sha256, installedPath },
+    installerPath,
+    installerSha256: evidence[1].sha256,
+    running,
+    rollout: null,
+  };
+}
+
+export async function observeInstalledApp(threadDigest, installerPath) {
+  if (
+    process.platform === "win32" &&
+    process.arch === "x64" &&
+    threadDigest === undefined
+  )
+    return observeWindowsApp(installerPath);
+  if (installerPath !== undefined)
+    throw new Error(
+      "Windows installer observations require native Windows x64 without a thread override.",
+    );
   if (
     process.platform !== "darwin" ||
     (threadDigest !== undefined && !/^[a-f0-9]{64}$/.test(threadDigest))
@@ -190,10 +329,30 @@ if (
 ) {
   try {
     if (process.argv.length > 3)
-      throw new Error("Supply at most one owned thread SHA-256.");
-    console.log(
-      JSON.stringify(await observeInstalledApp(process.argv[2]), null, 2),
-    );
+      throw new Error(
+        "Supply only one installer path or owned thread SHA-256.",
+      );
+    if (process.platform === "win32") {
+      const { app, installerSha256, platform, observedAt } =
+        await observeInstalledApp(undefined, process.argv[2]);
+      console.log(
+        JSON.stringify(
+          {
+            platform,
+            observedAt,
+            version: app.version,
+            binarySha256: app.binarySha256,
+            installerSha256,
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      console.log(
+        JSON.stringify(await observeInstalledApp(process.argv[2]), null, 2),
+      );
+    }
   } catch (error) {
     // Do not print child-process output, rollout JSON, or account paths.
     console.error(

@@ -9,16 +9,181 @@ import {
 } from "./delivery-check.mjs";
 
 describe("delivery scope", () => {
-  it("requires frontend engineering and installed evidence for the public wordmark", () => {
-    expect(classifyDeliveryPaths(["public/brand/wordmark.svg"])).toEqual({
+  it.each([
+    "public/brand/wordmark.svg",
+    "public/agents/claude-acp.png",
+    "assets/app-icon.svg",
+  ])(
+    "keeps the existing Mac installation check for an isolated image %s",
+    (path) => {
+      expect(classifyDeliveryPaths([path])).toEqual({
+        frontend: true,
+        native: false,
+        product: true,
+        governance: false,
+        macNative: false,
+        windowsNative: false,
+        macProduct: true,
+        windowsProduct: false,
+      });
+    },
+  );
+
+  it.each([
+    "src-tauri/src/lib.rs",
+    "src-tauri/src/file_delivery_commands.rs",
+    "src-tauri/src/desktop_notifications.rs",
+    "src-tauri/src/acp_client/mod.rs",
+    "src-tauri/tauri.conf.json",
+    "src-tauri/build.rs",
+    "src-tauri/Cargo.lock",
+  ])("requires both native suites and installations for %s", (path) => {
+    expect(classifyDeliveryPaths([path])).toMatchObject({
+      macNative: true,
+      windowsNative: true,
+      macProduct: true,
+      windowsProduct: true,
+    });
+  });
+
+  it.each([
+    "public/behavior.js",
+    "src/components/WorktreeDialog.tsx",
+    "src/runtime/worktrees.ts",
+    "src/components/ThreadView.tsx",
+    "src/runtime/session_projection.ts",
+    "src/runtime/reported_details.ts",
+    "src/styles-content.css",
+  ])("checks both installations without forcing Cargo for %s", (path) => {
+    expect(classifyDeliveryPaths([path])).toMatchObject({
       frontend: true,
-      native: false,
-      product: true,
-      governance: false,
       macNative: false,
       windowsNative: false,
       macProduct: true,
+      windowsProduct: true,
+    });
+  });
+
+  it.each([
+    "scripts/stage-qoder-history-sdk.mjs",
+    "scripts/qoder-history-sdk/package.json",
+    "scripts/qoder-history-sdk/package-lock.json",
+    "src-tauri/src/browser_sharing/transport_multi_hub.rs",
+    "src-tauri/src/browser_sharing/transport_multi_start.rs",
+    "src-tauri/src/browser_sharing/transport_uds_http.rs",
+    "src-tauri/src/browser_sharing/transport_uds_output.rs",
+    "src-tauri/src/acp_client/qoder_history/locations.mjs",
+    "src-tauri/src/acp_client/qoder_history/locations.rs",
+    "src-tauri/src/acp_client/qoder_history/read.mjs",
+    "src-tauri/src/acp_client/qoder_history/project_lookup.rs",
+    "src-tauri/src/macos_quit.rs",
+    "src-tauri/src/desktop_notifications/native.rs",
+    "src-tauri/src/app_menu.rs",
+    "src-tauri/src/supervisor/macos.rs",
+    "src-tauri/src/browser_workspace/native.rs",
+    "src-tauri/native/AppQuit.m",
+    "src-tauri/tauri.macos.conf.json",
+  ])("keeps platform-specific Mac builds isolated for %s", (path) => {
+    expect(classifyDeliveryPaths([path])).toMatchObject({
+      macNative: true,
+      windowsNative: false,
+      macProduct: true,
       windowsProduct: false,
+    });
+  });
+
+  it.each([
+    "src-tauri/src/acp_client/auth_route/tests.rs",
+    "src-tauri/src/test_support.rs",
+    "src-tauri/src/platform_tests.rs",
+    "src-tauri/test-fixtures/audio-input/expected.json",
+    "src-tauri/examples/windows_process_fixture.rs",
+    "src-tauri/src/browser_workspace/windows/production_test_support.rs",
+    "src-tauri/src/agent_install/windows_tar/tests.rs",
+  ])(
+    "keeps test-only modules and fixtures out of installations for %s",
+    (path) => {
+      expect(classifyDeliveryPaths([path])).toMatchObject({
+        native: true,
+        windowsNative: true,
+        product: false,
+        governance: true,
+      });
+    },
+  );
+
+  it("runs the installed initialize probe only as a Mac test", () => {
+    expect(
+      classifyDeliveryPaths([
+        "src-tauri/src/acp_client/installed_initialize_probe.rs",
+      ]),
+    ).toMatchObject({
+      macNative: true,
+      windowsNative: false,
+      product: false,
+      governance: true,
+    });
+  });
+
+  it.each([
+    "history_search/claude_peer.mjs",
+    "history_search/peer.py",
+    "session_fork/point_peer.py",
+    "session_tools/peer.py",
+    "session_tool_changes/peer.py",
+    "session_tool_recovery/peer.py",
+    "skill_management/independent_peer.py",
+    "skill_management/mcp_add_peer.py",
+    "skill_management/mcp_peer.py",
+    "skill_management/mcp_remove_peer.py",
+    "skill_management/skill_preference_remove_peer.py",
+  ])(
+    "checks the ACP test peer %s on both platforms without installation",
+    (file) => {
+      expect(
+        classifyDeliveryPaths(["src-tauri/src/acp_client/" + file]),
+      ).toMatchObject({
+        macNative: true,
+        windowsNative: true,
+        product: false,
+        governance: true,
+      });
+    },
+  );
+
+  it("keeps production readers and unclassified peers in scope", () => {
+    for (const file of [
+      "history_search/claude_read.mjs",
+      "session_tools/other_peer.py",
+    ]) {
+      expect(
+        classifyDeliveryPaths(["src-tauri/src/acp_client/" + file]),
+      ).toMatchObject({ macProduct: true, windowsProduct: true });
+    }
+  });
+
+  it("distinguishes user-facing test notifications from test fixtures", () => {
+    expect(
+      classifyDeliveryPaths([
+        "src-tauri/src/desktop_notifications/test_notification.rs",
+        "src/runtime/notification_test.ts",
+      ]),
+    ).toMatchObject({
+      frontend: true,
+      macNative: true,
+      windowsNative: true,
+      macProduct: true,
+      windowsProduct: true,
+    });
+    expect(
+      classifyDeliveryPaths([
+        "src/runtime/fixtures/line-diff/oracle.json",
+        "src-tauri/src/browser_workspace/fixtures/native-directory-observation.json",
+      ]),
+    ).toMatchObject({
+      frontend: true,
+      native: true,
+      product: false,
     });
   });
 
@@ -141,6 +306,9 @@ describe("delivery scope", () => {
   });
 
   it.each([
+    "src-tauri/tauri.windows.conf.json",
+    "src-tauri/native/NodeLauncher.rs",
+    "src-tauri/src/browser_workspace/windows/mod.rs",
     "src-tauri/src/browser_sharing/channel/windows.rs",
     "src-tauri/src/browser_sharing/helper_io/windows.rs",
     "src-tauri/src/browser_sharing/helper_io/windows_input.rs",
@@ -229,11 +397,13 @@ describe("delivery scope", () => {
       macNative: true,
       windowsNative: true,
       macProduct: true,
-      windowsProduct: false,
+      windowsProduct: true,
     });
   });
 
   it.each([
+    "src-tauri/src/auth/windows_vault.rs",
+    "src-tauri/src/agent_install/windows_tar.rs",
     "src-tauri/src/desktop_notifications/windows_payload.rs",
     "src-tauri/src/file_access/ads_records.rs",
     "src-tauri/src/file_access/directory_page.rs",
@@ -302,9 +472,9 @@ describe("delivery scope", () => {
       classifyDeliveryPaths(["src-tauri/src/worktrees/example_windows.rs"]),
     ).toMatchObject({
       macNative: true,
-      windowsNative: false,
+      windowsNative: true,
       macProduct: true,
-      windowsProduct: false,
+      windowsProduct: true,
     });
   });
 
@@ -327,7 +497,7 @@ describe("delivery scope", () => {
       macNative: true,
       windowsNative: true,
       macProduct: true,
-      windowsProduct: false,
+      windowsProduct: true,
     });
   });
 });
