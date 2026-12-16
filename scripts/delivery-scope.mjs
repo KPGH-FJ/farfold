@@ -2,8 +2,15 @@ import assert from "node:assert/strict";
 
 const frontendInput =
   /^(?:src\/|public\/|assets\/|(?:package\.json|pnpm-lock\.yaml|index\.html)$|(?:tsconfig|vite|vitest)\.)/;
-const nativeInput =
-  /^(?:src-tauri\/|\.cargo\/|rust-toolchain(?:\.toml)?$|scripts\/stage-qoder-history-sdk\.mjs$)/;
+// The macOS beforeBuildCommand installs bundled dependencies from both manifests.
+const macPackagingInputs = new Set([
+  "scripts/stage-qoder-history-sdk.mjs",
+  "scripts/qoder-history-sdk/package.json",
+  "scripts/qoder-history-sdk/package-lock.json",
+]);
+const nativeInput = (path) =>
+  macPackagingInputs.has(path) ||
+  /^(?:src-tauri\/|\.cargo\/|rust-toolchain(?:\.toml)?$)/.test(path);
 const agentInstructions = /(?:^|\/)AGENTS(?:\.override)?\.md$/;
 const checkPolicy =
   /^(?:\.github\/|\.agents\/skills\/|scripts\/|plans\/|PRODUCT\.md$|docs\/(?:specs\/|(?:development-delivery|agent-access-requirements)\.md$)|\.(?:gitattributes|gitignore|prettierignore|npmrc)$|(?:package\.json|pnpm-lock\.yaml)$|(?:tsconfig|vite|vitest)\.)/;
@@ -18,7 +25,7 @@ const fileAccess = "src-tauri/src/file_access/";
 // cfg(target_os = "macos") declarations are the only grounds for exclusion.
 // An unfamiliar name, including one containing a platform, stays shared.
 const macOnly = new Set([
-  "scripts/stage-qoder-history-sdk.mjs",
+  ...macPackagingInputs,
   "src-tauri/Info.plist",
   "src-tauri/tauri.macos.conf.json",
   "src-tauri/icons/icon.icns",
@@ -270,14 +277,14 @@ export function classifyDeliveryPaths(paths) {
     (path) => !agentInstructions.test(path),
   );
   const frontend = implementationPaths.some((path) => frontendInput.test(path));
-  const native = implementationPaths.some((path) => nativeInput.test(path));
+  const native = implementationPaths.some(nativeInput);
   const macNative = implementationPaths.some(
-    (path) => nativeInput.test(path) && !isWindowsOnly(path),
+    (path) => nativeInput(path) && !isWindowsOnly(path),
   );
   // Shared Rust and packaging inputs affect both native builds. Shared
   // frontend behavior affects both installations without forcing Cargo.
   const windowsNative = implementationPaths.some(
-    (path) => nativeInput.test(path) && !isMacOnly(path),
+    (path) => nativeInput(path) && !isMacOnly(path),
   );
   const isTest = (path) =>
     windowsPlatformTests.has(path) ||
@@ -293,7 +300,7 @@ export function classifyDeliveryPaths(paths) {
       testOnly.test(path));
   const productPaths = implementationPaths.filter(
     (path) =>
-      (frontendInput.test(path) || nativeInput.test(path)) &&
+      (frontendInput.test(path) || nativeInput(path)) &&
       !isTest(path) &&
       !path.startsWith("vitest."),
   );

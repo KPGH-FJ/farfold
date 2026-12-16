@@ -57,6 +57,9 @@ describe("delivery scope", () => {
   });
 
   it.each([
+    "scripts/stage-qoder-history-sdk.mjs",
+    "scripts/qoder-history-sdk/package.json",
+    "scripts/qoder-history-sdk/package-lock.json",
     "src-tauri/src/macos_quit.rs",
     "src-tauri/src/desktop_notifications/native.rs",
     "src-tauri/src/app_menu.rs",
