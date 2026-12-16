@@ -650,7 +650,12 @@ export class DesktopNotifications {
           this.publish({ submissionError: null });
       } catch {
         record("unconfirmed", "unconfirmed", undefined, undefined, false);
-        this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
+        // Preserve the generic warning unless it would replace a newer error.
+        if (
+          this.lastDiagnostic === candidate ||
+          this.state.submissionError === null
+        )
+          this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
       }
     })();
   }

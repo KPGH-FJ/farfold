@@ -877,6 +877,67 @@ describe("last desktop reminder diagnostic", () => {
     expect(latest.frontend.phase).toBe("submitted");
   });
 
+  it("keeps the latest Windows settings error when an older submission times out", async () => {
+    const f = fixture();
+    const old = deferred<string>();
+    f.submit
+      .mockReturnValueOnce(old.promise)
+      .mockRejectedValueOnce("WINDOWS_NOTIFICATION_NOT_FOUND");
+    await f.notifications.load();
+
+    f.notifications.observe(f.s, approval, true);
+    applyPermissionRequest(f.s, approval);
+    await settle();
+    expect(f.notifications.diagnostic()).toMatchObject({
+      frontend: { kind: "approval", phase: "submitting" },
+      backendAttempt: { sequence: 1 },
+    });
+
+    f.notifications.observe(f.s, question, true);
+    applyElicitation(f.s, question);
+    await settle();
+    const latest = f.notifications.diagnostic();
+    expect(latest).toMatchObject({
+      frontend: { kind: "question", phase: "suppressed" },
+      backendAttempt: { sequence: 2 },
+    });
+    const expected = NOTIFICATION_STRINGS.notSubmitted(
+      NOTIFICATION_STRINGS.windowsNotFound,
+    );
+    expect(f.notifications.snapshot().submissionError).toBe(expected);
+
+    old.reject("提醒提交结果尚未确认，不会自动重试");
+    await settle();
+    expect(f.submit).toHaveBeenCalledTimes(2);
+    expect(f.notifications.diagnostic()).toEqual(latest);
+    expect(f.notifications.snapshot().submissionError).toBe(expected);
+  });
+
+  it("reports an unknown outcome when the current submission follows a settings failure", async () => {
+    const f = fixture();
+    f.submit
+      .mockRejectedValueOnce("WINDOWS_NOTIFICATION_NOT_FOUND")
+      .mockRejectedValueOnce(new Error("unconfirmed"));
+    await f.notifications.load();
+    f.notifications.observe(f.s, approval, true);
+    applyPermissionRequest(f.s, approval);
+    await settle();
+    expect(f.notifications.snapshot().submissionError).toBe(
+      NOTIFICATION_STRINGS.notSubmitted(NOTIFICATION_STRINGS.windowsNotFound),
+    );
+    f.notifications.observe(f.s, question, true);
+    applyElicitation(f.s, question);
+    await settle();
+    expect(f.notifications.diagnostic()).toMatchObject({
+      frontend: { kind: "question", phase: "unconfirmed" },
+      backendAttempt: { sequence: 2 },
+    });
+    expect(f.notifications.snapshot().submissionError).toBe(
+      NOTIFICATION_STRINGS.submitError,
+    );
+    expect(f.submit).toHaveBeenCalledTimes(2);
+  });
+
   it("does not attach an older rejection to a newer submitted candidate", async () => {
     const f = fixture();
     let rejectOld!: (error: unknown) => void;

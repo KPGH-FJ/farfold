@@ -423,7 +423,7 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 ### H18
 
-本候选保留 [#200 原包源码](https://github.com/KPGH-FJ/farfold/pull/200)的[准备和防重](../src/runtime/worktrees.ts)、[归档位置匹配](../src/runtime/archived_work_location.ts)、[启动窗口](../src-tauri/src/lib.rs)、[菜单](../src/runtime/library_strings.ts)和[提醒反馈](../src/runtime/desktop_notifications.ts)。与 `d3dbd865c` 的产品路径一致，合入新的工程工具不补足普通用户完整登录证据。
+本候选保留 [#200 原包源码](https://github.com/KPGH-FJ/farfold/pull/200)的[准备和防重](../src/runtime/worktrees.ts)、[归档位置匹配](../src/runtime/archived_work_location.ts)、[启动窗口](../src-tauri/src/lib.rs)、[菜单](../src/runtime/library_strings.ts)和[提醒反馈](../src/runtime/desktop_notifications.ts)。接续提交 `30fcc37ea` 与 `d3dbd865c` 的产品路径一致。后续仅适配 [P47](#p47) 提示先后顺序，原包不能证明新提示的实际表现。
 
 [Windows 场景](specs/infra-journeys.md#ac-windows-01)的以下产品修正只在 [#200](https://github.com/KPGH-FJ/farfold/pull/200) 分支。证据截至 `0546029e5`，安装包按[版本索引](evidence/2026-12-14-windows-desktop/README.md)区分。
 
@@ -437,6 +437,8 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 <!-- task-current: P47 -->
 
 ### P47
+
+**本候选的受控回归。** 在 `30fcc37ea` 上先送入一项等待中的提醒，第二项明确未提交并提示找不到 Windows 设置。第一项随后超时，具体提示被较早的未知结果覆盖。保留较新错误后，[两种顺序](../src/runtime/desktop_notifications.test.ts)和原有回归通过。当前提交仍可显示自己的未知结果，旧请求不重发。未核实机送达。
 
 **Windows 仍失败。** [#200 安装包对照](evidence/2026-12-14-windows-desktop/README.md#测试提醒)中，托管 Windows Server 和 Windows 11 都有读取设置失败。普通用户 `9c3b3a34a` 未提权，仍返回 `0x80070490`。重装 `d3dbd865c` 后静音测试仍读取失败，未送达，点击定位受阻。仅辅助登录。候选的[失败分类与重试回归](https://github.com/KPGH-FJ/farfold/blob/0546029e5f586e20b2a2aaf8872b79410e578f21/src/runtime/desktop_notifications.test.ts)只覆盖受控输入。普通用户完整登录后仍需分开核开始菜单索引、注册、许可、实际送达、声音、去重及点击目标。[Windows 场景](specs/infra-journeys.md#ac-windows-01) · [关联历史](#p49)
 
