@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
 import {
   chmod,
   copyFile,
@@ -31,7 +33,7 @@ afterEach(async () => {
   await Promise.all(temp.splice(0).map((dir) => rm(dir, { recursive: true })));
 });
 
-async function fixture() {
+async function fixture(windows = false) {
   const root = await mkdtemp(path.join(tmpdir(), "farfold-observation-"));
   temp.push(root);
   const local = (file) => path.join(root, file);
@@ -53,7 +55,14 @@ async function fixture() {
     agentId: "sample-agent",
     caseId: "sample-case",
     binarySha256,
-    productCommit: marker,
+    productCommit: windows ? "a".repeat(40) : marker,
+    ...(windows
+      ? {
+          bundleVersion: "0.1.7",
+          installerSha256: "c".repeat(64),
+          installerPath: "C:\\Synthetic\\setup.exe",
+        }
+      : {}),
     observedAgentVersion: "1.0",
     conditions: [
       { id: "P01", excerpt: tasks.get("P01").completion.slice(0, 8) },
@@ -69,9 +78,19 @@ async function fixture() {
     bundleId: "ai.farfold.desktop",
     version: "0.1.7",
     binarySha256,
-    installedPath: marker,
+    installedPath: windows ? "C:\\Synthetic\\Farfold\\farfold.exe" : marker,
   };
-  const snapshot = { platform: "darwin-arm64", kernel: "synthetic", app };
+  const snapshot = windows
+    ? {
+        platform: "windows-x64",
+        kernel: "synthetic",
+        app,
+        running: { pid: 30, started: at(0) },
+        installerSha256: "c".repeat(64),
+        installerPath: "C:\\Synthetic\\setup.exe",
+        rollout: null,
+      }
+    : { platform: "darwin-arm64", kernel: "synthetic", app };
   // Replace the observer in this child only. No access to the installed app.
   await writeFile(
     local("fixture.mjs"),
@@ -121,6 +140,107 @@ async function fixture() {
 }
 
 describe.skipIf(!process.getuid)("private installed receipt", () => {
+  it("seals portable Windows evidence only with matching setup, image, version and actual UI readback", async () => {
+    const { read, write, record, validate, local } = await fixture(true);
+    const original = await read("spec.json");
+    for (const change of [
+      { installerSha256: "a".repeat(64) },
+      { binarySha256: "d".repeat(64) },
+      { bundleVersion: "0.1.8" },
+      { productCommit: "unbound" },
+      { observations: {} },
+    ]) {
+      await write("spec.json", { ...original, ...change });
+      expect(record("begin").status).toBe(1);
+    }
+    await write("spec.json", original);
+    expect(record("begin").status).toBe(0);
+    const ui = await read("ui.json");
+    await write("ui.json", { ...ui, observations: {} });
+    expect(record("finish").status).toBe(1);
+    await expect(lstat(local(run + "/receipt.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await write("ui.json", ui);
+    expect(record("finish").status).toBe(0);
+    expect(validate().status).toBe(0);
+    const receipt = await read(run + "/receipt.json");
+    expect(receipt.inputsAfter.installerSha256).toBe(original.installerSha256);
+    expect(receipt.attempts[0].evidence.map(({ path }) => path)).toEqual(
+      ["ui-observation", "before", "after"].map(
+        (name) => run + "/" + name + ".json",
+      ),
+    );
+    // Reopen the recorder's actual sealed files on the reviewing host.
+    const base = "1".repeat(40),
+      merge = "2".repeat(40),
+      sourceTree = "3".repeat(40);
+    const {
+      productCommit: head,
+      binarySha256,
+      installerSha256,
+      bundleVersion,
+    } = original;
+    const bind = async (path) => ({
+      path,
+      sha256: createHash("sha256")
+        .update(await readFile(local(path)))
+        .digest("hex"),
+    });
+    await write("build.json", {
+      schemaVersion: 1,
+      platform: "windows-x64",
+      sourceCommit: head,
+      sourceTree,
+      binarySha256,
+      installerSha256,
+      bundleVersion,
+      builtAt: at(0),
+    });
+    const entry = {
+      mode: "fresh",
+      ...(await bind(run + "/receipt.json")),
+      productCommit: head,
+      binarySha256,
+      requirementIds: ["P01"],
+      build: await bind("build.json"),
+    };
+    const delivery = await validateLocalDeliveryRecord(
+      {
+        base,
+        head,
+        review: {
+          base,
+          head,
+          verdict: "approved",
+          reviewer: "fixture",
+          summary: "Synthetic test only",
+        },
+        stable: { required: false, reason: "Windows-only fixture" },
+        installed: {
+          required: true,
+          reason: "Installed observation",
+          receipts: [entry],
+        },
+      },
+      {
+        base,
+        head,
+        merge,
+        rootDir: local("."),
+        freshSince: at(0),
+        now: at(6),
+        scope: { product: true, macProduct: false, windowsProduct: true },
+        sourceTrees: { [head]: sourceTree, [merge]: sourceTree },
+      },
+    );
+    expect(delivery.installed.receipts[0]).toMatchObject({
+      platform: "windows-x64",
+      sourceTree,
+      binarySha256,
+    });
+    expect(JSON.stringify(delivery)).not.toContain("Synthetic");
+  });
   it.each(["PRODUCT.md", "docs/specs/sample.md", taskReferencePath])(
     "retains both observations without sealing if %s changes the case",
     async (file) => {

@@ -4,7 +4,7 @@
 
 ## 12 月 16 日五类对照
 
-[原始对照](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/docs/evidence/2026-12-16-alpha/README.md)中的 Linux x64 旧组件样本（树 `57caa22b0`）退出 1。普通会话和查找都露出思考，普通导出未见，正常答复均在。原平台选择对照亦保留在该提交，工具接续见 [#204](https://github.com/KPGH-FJ/farfold/pull/204)，未合入时仍按实际影响人工补验 Windows。
+[原始对照](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/docs/evidence/2026-12-16-alpha/README.md)中的 Linux x64 旧组件样本（树 `57caa22b0`）退出 1。普通会话和查找都露出思考，普通导出未见，正常答复均在。原平台选择对照亦保留在该提交，工具接续见 [#204](https://github.com/KPGH-FJ/farfold/pull/204)，当前按[交付范围](../../development-delivery.md#四种差异的实算)核对两端安装证据。
 
 [旧组件](https://github.com/KPGH-FJ/farfold/blob/7d73a5877889d9203cf6e92bfd5d5bf863515f82/src/components/ThreadView.tsx#L1028)与主线 `077230256` 的产品代码相同，原设计允许展开思考。现行隐藏要求下，旧版失败，原因是新要求尚未实现。Mac arm64 受控对照对每类 `agent_thought_chunk` 使用独有标记，随后送入不同的正常答复。单元格依次为普通会话、查找模式、普通 Markdown 导出是否含原始思考标记。
 
@@ -16,7 +16,7 @@
 | 事件扩展   | 初始无、有、无   | 无、无、无         |
 | 资源链接名 | 初始无、有、无   | 无、无、无         |
 
-[候选检查脚本](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/scripts/check-alpha-presentation.mjs)改前退出 1，改后退出 0，正常答复与原事件均保留。「初始无」只查静态标记，不能证明手动展开后仍无。另有[诊断、回放与复制回归](https://github.com/KPGH-FJ/farfold/blob/870cbd14151814cb2127b922a25c8d16d5e2fcf7/src/components/ThreadView.thoughts.test.tsx)及[认证失败、双任务与取消等待的合成用例](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/src/runtime/sessions.alpha-workflows.test.ts)。脚本与用例均属于产品候选。
+[候选检查脚本](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/scripts/check-alpha-presentation.mjs)改前退出 1，改后退出 0，正常答复与原事件均保留。「初始无」只查静态标记，不能证明手动展开后仍无。另有[诊断与回放回归](https://github.com/KPGH-FJ/farfold/blob/870cbd14151814cb2127b922a25c8d16d5e2fcf7/src/components/ThreadView.thoughts.test.tsx)、[流式回答复制回归](https://github.com/KPGH-FJ/farfold/blob/870cbd14151814cb2127b922a25c8d16d5e2fcf7/src/components/ThreadView.reading.test.tsx#L671)及[认证失败、双任务与取消等待的合成用例](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/src/runtime/sessions.alpha-workflows.test.ts)。脚本与用例均属于产品候选。
 
 [本候选检查脚本](../../../scripts/check-alpha-presentation.mjs)在每个普通答复中保留“思考”一词。[组件回归](../../../src/components/ThreadView.thoughts.test.tsx)另对照计划、工具更新、审批、中止、未定工具结果与另一会话。受控事件覆盖范围与安装观察分列。
 

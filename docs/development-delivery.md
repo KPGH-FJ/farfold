@@ -119,18 +119,18 @@ corepack pnpm --silent task:closeout:finish "$private_dir" --apply="$approved_di
 
 ### 四种差异的实算
 
-下表以 `077230256` 为主线，对照 [#202 的分类器](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/scripts/delivery-scope.mjs)。后者尚未合入。“安装”列指本地校验选中的证据范围。表中为路径分类结果，四类均适用通用检查，未据此认定工程或实机通过。
+下表对照整合前的 `65d793933` 与本树的[范围脚本](../scripts/delivery-scope.mjs)。“安装”指本地校验要求的安装版证据。四类都跑通用检查。路径分类不证明工程或实机通过。
 
-| 输入                                                                                                                      | 主线额外工程 / 安装 | #202 额外工程 / 安装 | 独立复核要点                                                                                                        |
-| ------------------------------------------------------------------------------------------------------------------------- | ------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [窗口修复](https://github.com/KPGH-FJ/farfold/commit/f40822e7de71b6ef0a30479fe89ba91ddaa4bc98)单改 `src-tauri/src/lib.rs` | Mac 原生 / Mac      | 双端原生 / 双端      | 共用启动函数含 `cfg!(windows)`，主线漏选 Windows。补 Windows 原生工程和普通用户小屏首启、冷开，保留 Mac 启动回归。  |
-| 共用前端行为，如单改 `src/components/ThreadView.tsx`                                                                      | 前端 / Mac          | 前端 / 双端          | 无原生作业，仍须在受影响的两端验证呈现、查找等实际操作。                                                            |
-| 单改 `public/brand/wordmark.svg`                                                                                          | 前端 / Mac          | 前端 / 双端          | 路径规则将静态资源算作产品输入。[侧栏](../src/components/Sidebar.tsx)实际引用两张横版图。核资源用途，保留现有检查。 |
-| 只改 `docs/README.md`                                                                                                     | 无 / 无             | 无 / 无              | 核格式、文档结构、工具测试、实际命令和引用，无需重装。                                                              |
+| 输入                                                                                                                      | 整合前额外工程 / 安装 | 本树额外工程 / 安装 | 独立复核要点                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------- | ---------------------------------------------------------------------------------------------------- |
+| [窗口修复](https://github.com/KPGH-FJ/farfold/commit/f40822e7de71b6ef0a30479fe89ba91ddaa4bc98)单改 `src-tauri/src/lib.rs` | Mac 原生 / Mac        | 双端原生 / 双端     | 该例的共用启动函数含 `cfg!(windows)`。核普通用户 Windows 小屏首启、冷开及 Mac 启动回归。             |
+| 共用前端行为，如单改 `src/components/ThreadView.tsx`                                                                      | 前端 / Mac            | 前端 / 双端         | 无原生作业，仍须在两端验证呈现、查找等实际操作。                                                     |
+| 单改 `public/brand/wordmark.svg`                                                                                          | 前端 / Mac            | 前端 / Mac          | [侧栏](../src/components/Sidebar.tsx)实际引用两张横版图。查资源用途，影响 Windows 时补该端安装验证。 |
+| 只改 `docs/README.md`                                                                                                     | 无 / 无               | 无 / 无             | 核格式、文档结构、工具测试、实际命令和引用，无需重装。                                               |
 
-**如何补漏。** 窗口例中，主线 `affected-windows` 遇到 `windowsNative: false` 会拒跑。此时按[原生命令清单](../scripts/delivery-check.mjs)在同候选 Windows x64 逐项执行 `requiredWindowsAffectedCommands` 的命令，核实四项精确用例和完整套件，另取安装实测，注明手工补验。不要添加无关文件触发作业。单例和整批需分开看，[#200 整批](https://github.com/KPGH-FJ/farfold/actions/runs/49722861011)另含通知等 Windows 文件，实际运行了 Windows 作业。[#202 整批](https://github.com/KPGH-FJ/farfold/actions/runs/49723985354)该作业跳过。
+**静态资源待决定。** [#202 原分类器](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/scripts/delivery-scope.mjs)单改字标也要求双端安装原件。是否固定为双端交付条件仍待决定。仅改 `public/` 或 `assets/` 下[分类器](../scripts/delivery-scope.mjs)列出的静态图片时保留前端工程和 Mac 安装要求。若影响 Windows，人工补验该端。共用前端脚本仍需双端安装验证。
 
-**候选规则的影响。** #202 扩大共用原生、前端与资源的选择，增加 Windows 采集、工程回执核对和本地补选。按其可选资料校验，即使只改字标，缺 Windows 安装原件也会卡住整份资料。是否把这类资源变动固定为双端交付条件仍待决定。本树不提供这些新参数，也未改变远端保护。
+**如何补漏。** 记录候选、原因、平台和场景，按实际影响补验。已确认的工程漏选在同一候选修正规则并补回归，核对实际作业。若 `windowsNative: false` 导致 `affected-windows` 拒跑，按[原生命令清单](../scripts/delivery-check.mjs)在同候选 Windows x64 逐项执行 `requiredWindowsAffectedCommands` 的命令，核实四项精确用例和完整套件，另取适用安装实测，注明手工补验。不要添加无关文件触发作业。安装场景可在[本地资料](#可选本地交付资料校验)补选。单例和整批分开看，旧 [#200 整批](https://github.com/KPGH-FJ/farfold/actions/runs/49722861011)另含通知等 Windows 文件，实际运行了 Windows 作业。旧 [#202 整批](https://github.com/KPGH-FJ/farfold/actions/runs/49723985354)该作业跳过。
 
 ### 工程命令与回执
 
@@ -175,7 +175,16 @@ corepack pnpm acceptance:check output/private/owned-run/receipt.json
 
 **Windows x64。** [Windows 验证](../.github/workflows/windows.yml)需手动选择。`Full` 包含工程与未签名安装包构建。`InstallLifecycle` 独立生成指定安装包、验证按用户安装和卸载后数据保留，全程不启动应用。正式操作另核普通用户完整登录、非提升权限、同包安装登记、包内与实际运行的主程序、真实窗口、场景和可观察结果。菜单用词、系统实际打开目标目录、系统实际送达通知分别判定。
 
-本树[正式观察器](../scripts/observe-installed-app.mjs)只支持 macOS。Windows 需保留同候选的原始安装及操作证据供独审，缺少可核身份或实际结果时保留缺口。[#202 的 Windows 构建与采集工具](https://github.com/KPGH-FJ/farfold/pull/202)尚未合入，受控回归不证明普通用户实机采集成功。
+在与该作业相同的干净提交上执行首行。`lifecycle_dir` 指向本次 `InstallLifecycle` 原件解压后含 `build-selection.json` 的目录，`installer` 为同次未签名安装包的本地绝对路径，`build_receipt` 指向新回执。核对构建输入、版本、安装包和 NSIS 包内主程序摘要。人工核实作业、尝试号和两份制品来源，脚本仅凭文件无法确认同次来源。
+
+```powershell
+node scripts/record-delivery-build.mjs "$build_receipt" --windows "$lifecycle_dir" "$installer"
+node scripts/observe-installed-app.mjs "$installer"
+```
+
+第二行在已获准的普通用户桌面安装并正常启动后执行。[观察器](../scripts/observe-installed-app.mjs)核当前用户安装登记、桌面进程和唯一带可见主窗口的 Farfold 进程。完整登录须另核，辅助登录、受控测试或脚本通过均不能证明普通用户实机通过。
+
+Windows 案例按上方通用字段填完整 `productCommit`、实际 `observedAgentVersion`，另填 `installerPath` 和构建回执中的 `installerSha256`、`binarySha256`、`bundleVersion`，不传 `threadSha256`。在本机受限新目录沿用上方 `begin`、`finish` 和 `acceptance:check`，保留同一进程、安装包的前后观察及界面原件供独审。平台、版本、程序或实际结果无法核清时保留缺口。
 
 ### 何时补验
 
@@ -208,12 +217,14 @@ test -n "$preview_commit" &&
 gh pr checks "$pr_number"
 ```
 
-读实际运行摘要的 `base`、`head`、`tested`，分别对应基线、PR 分支和受测预览。`delivery-checks-<attempt>` 回执的 `head` 应等于受测预览。选中 Windows 时另核同次 `delivery-windows-<attempt>` 的基线、预览、平台、命令及四个精确用例的结果。作业制品配置保留 14 天，及时保留复核原件及位置。
+读实际运行摘要的 `base`、`head`、`tested`，分别对应基线、PR 分支和受测预览。`delivery-pr.mjs` 按基线到预览的差异重算范围，核 `delivery-checks-<attempt>`。若 `windowsNative` 为真，另查该次 `Windows affected engineering checks` 作业成功并核 `delivery-windows-<attempt>`。两份回执的 `base`、`head` 须对应基线和受测预览，逐项核命令与退出状态，Windows 另核 `win32-x64` 及四个精确用例各通过一项、无失败或忽略。
+
+按运行号和尝试号人工核对本次实际作业、上传记录与回执原件。脚本按名称下载及比对内容，不能单独证明原件来自同一次尝试。工程制品保留 14 天，及时保留原件及位置。
 
 ### 送批前检查
 
 1. **独立复核同一候选。** 审查人核对差异、原要求、发现及处理。纯导航看指引、命令和原件。任务工具看正反例、权限和工具作业。产品批需查看[工程检查](#工程检查)和受限端各适用平台的安装身份、构建来源与操作结果。已启动的代码与安全审查都须完成，核机器人评论及实际发现。工程通过不表示二者已结束。
-2. **即时读回。** 仅用于已 Ready 的 PR。用独审和受测预览的完整 SHA 执行下列命令。脚本只读访问 GitHub，必要时在本机取得预览对象和作业回执。核对本地钩子、当前标题正文与公开范围、PR 与预览双亲、机器人两项状态、交付汇总及主工程回执，最后复查候选与审查状态。主线脚本不会单独下载 Windows 回执，也不会代办批准。
+2. **即时读回。** 仅用于已 Ready 的 PR。用独审和受测预览的完整 SHA 执行下列命令。脚本只读访问 GitHub，必要时在本机取得预览对象和作业回执。核对本地钩子、当前标题正文与公开范围、PR 与预览双亲、机器人两项状态、交付汇总及适用工程回执，最后复查候选与审查状态。脚本不会代办批准。
 
    ```sh
    node scripts/delivery-pr.mjs --owner-request "$pr_number" "$base_commit" "$head_commit" "$preview_commit"
@@ -234,7 +245,8 @@ gh pr checks "$pr_number"
 按[本地记录校验器](../scripts/delivery-evidence.mjs)填写。核对字段与摘要不会自动证明审查人独立或场景覆盖完整。
 
 - `base` 和 `head` 用完整 SHA。`review` 填同一基线和候选、`reviewer`、`summary` 及真实 `verdict`，校验只接受 `approved`。
-- `stable.required` 跟随 `macProduct`，`installed.required` 跟随 `product`，各写 `reason`。纯文档时二者为假且 `installed.receipts` 为空数组。稳定验证适用时交 `stable.report` 与 `stable.sha256`，核 Mac arm64 在候选 `head` 上的七项结果。
+- `stable.required` 跟随路径判定的 `macProduct`，`installed.required` 跟随含补选的 `product`，各写 `reason`。纯文档无补选时二者为假且 `installed.receipts` 为空数组。稳定验证适用时交 `stable.report` 与 `stable.sha256`，核 Mac arm64 在候选 `head` 上的七项结果。
+- 补验安装场景时在 `review.additionalInstalled` 数组加条目，如 `{"platform":"windows-x64","caseId":"draft","reason":"共用草稿恢复受影响"}`，提交同平台、同 `caseId` 的有效回执。补选任一平台（含 macOS）只增加安装要求，不改变 CI 作业或原有 `stable` 要求。
 - 各适用平台的 `installed.receipts` 填 `{ path, sha256, productCommit, binarySha256, requirementIds, mode, build }`，`build` 为构建记录的 `{ path, sha256 }`。安装须来自 `head` 或受测预览，构建源码树须等于预览树，回执须覆盖所列原要求。`reuse` 另附 `revalidation: { path, sha256 }`，并在 `review.revalidations` 逐项绑定 `receiptSha256` 与 `revalidationSha256`。见[补验](#何时补验)。
 
 ### 合入及主线读回
