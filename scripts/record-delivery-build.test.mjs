@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -16,6 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   publicBuildRecord,
   verifyPackagedIdentity,
+  verifyWindowsBuild,
 } from "./record-delivery-build.mjs";
 
 const sdkName = "@qoder-ai/qoder-agent-sdk";
@@ -525,5 +527,109 @@ it("only projects typed package evidence and refuses embedded diagnostics in ver
     expect(() => publicBuildRecord({ ...report, [key]: marker })).toThrow(
       "Invalid package identity field",
     );
+  }
+});
+
+it("binds the Windows lifecycle to the actual setup and post-NSIS program, rejecting mixed records", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "farfold-nsis-")));
+  const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const write = (id, value) => {
+    const bytes = JSON.stringify(value);
+    writeFileSync(join(dir, id + ".json"), bytes);
+    return digest(bytes);
+  };
+  try {
+    const git = (...args) =>
+      execFileSync("git", args, { encoding: "utf8" }).trim();
+    const sourceHead = git("rev-parse", "HEAD");
+    const { identifier, version } = JSON.parse(
+      git("show", sourceHead + ":src-tauri/tauri.conf.json"),
+    );
+    const origin = { sourceHead, scope: "InstallLifecycle" };
+    const setup = join(dir, "setup.exe");
+    writeFileSync(setup, "synthetic-installer");
+    const installerSha256 = digest("synthetic-installer");
+    const binarySha256 = digest("synthetic-nsis");
+    const inputsAfterSha256 = write("inputs-after", { synthetic: true });
+    const selected = {
+      ...origin,
+      identifier,
+      version,
+      installerSha256,
+      inputsAfterSha256,
+      inputsBeforeSha256: write("inputs-before", { synthetic: true }),
+      bundledMainImageSha256: binarySha256,
+      mainImageSha256: digest("pre-nsis"),
+      definitions: {
+        PRODUCTNAME: "Farfold",
+        BUNDLEID: identifier,
+        VERSION: version,
+        MAINBINARYNAME: "farfold",
+        ARCH: "x64",
+        INSTALLMODE: "currentUser",
+      },
+      installer: "synthetic-private-path",
+    };
+    const life = {
+      ...origin,
+      inputsAfterSha256,
+      passed: true,
+      AppOrAgentLaunchRequested: false,
+      selectionSha256: write("build-selection", selected),
+      startedAtUtc: "2026-10-24T00:00:02.0000000Z",
+    };
+    const build = {
+      ...origin,
+      passed: true,
+      sourceInputsStable: true,
+      naturalBuildExitCode: 0,
+      preprocessNaturalExitCode: 0,
+      finishedAtUtc: "2026-10-24T00:00:01.0123456Z",
+    };
+    const images = {
+      main: { sha256: binarySha256 },
+      expectedBundledMainSha256: binarySha256,
+    };
+    const verify = () => verifyWindowsBuild(dir, setup, sourceHead);
+    write("lifecycle.result", life);
+    write("build.result", build);
+    write("installed-images", images);
+    expect(await verify()).toEqual({
+      schemaVersion: 1,
+      platform: "windows-x64",
+      sourceCommit: sourceHead,
+      sourceTree: git("rev-parse", "HEAD^{tree}"),
+      binarySha256,
+      installerSha256,
+      bundleVersion: version,
+      builtAt: "2026-10-24T00:00:01.012Z",
+    });
+    for (const [file, record, change] of [
+      ["build.result", build, { sourceHead: "0".repeat(40) }],
+      ["build.result", build, { sourceInputsStable: false }],
+      ["lifecycle.result", life, { passed: false }],
+      ["lifecycle.result", life, { selectionSha256: digest("other") }],
+      [
+        "installed-images",
+        images,
+        { main: { sha256: selected.mainImageSha256 } },
+      ],
+    ]) {
+      write(file, { ...record, ...change });
+      await expect(verify()).rejects.toThrow();
+      write(file, record);
+    }
+    writeFileSync(setup, "other-installer");
+    await expect(verify()).rejects.toThrow();
+    writeFileSync(setup, "synthetic-installer");
+    const selectionSha256 = write("build-selection", {
+      ...selected,
+      version: "9999.0.1",
+      definitions: { ...selected.definitions, VERSION: "9999.0.1" },
+    });
+    write("lifecycle.result", { ...life, selectionSha256 });
+    await expect(verify()).rejects.toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

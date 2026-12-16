@@ -1,6 +1,6 @@
 # 第 12 周期逐家验收缺口
 
-2026-11-20 接续前盘点。macOS 正式版 `72e971df5`，21 家、168 项。各节记录当前八项状态和仍缺的实测，证据和本轮增量集中在[逐家验收表](../2026-11-15-cycle12-continuation/acceptance-roster.json)与[当前状态](../../status.md)。验收条件见[产品契约](../../../PRODUCT.md#3-当前接入完成标准)，执行顺序沿[活动计划](../../../plans/agent-access.md#当前接续--macos-第12周期)。
+2026-11-20 接续前盘点。macOS 正式版 `72e971df5`，21 家、168 项。各节记录当前八项状态和仍缺的实测，证据和本轮增量集中在[逐家验收表](../2026-11-15-cycle12-continuation/acceptance-roster.json)与[当前状态](../../status.md)。验收条件见[产品契约](../../../PRODUCT.md#3-当前接入完成标准)，执行顺序沿[当时的活动计划](https://github.com/KPGH-FJ/farfold/blob/74ed685a28c040371780ac702a128942e59cf74f/plans/agent-access.md?plain=1#L38-L44)。
 
 Gemini CLI 与 Antigravity 全家暂缓。Copilot 的真实翻页等出现「加载更多」。标注等官方的具体路径、fast-agent 指定原对话发送及原 Grok 对话按当前边界保留。此前从正常入口取得并且当前仍适用的证据原样复用。
 

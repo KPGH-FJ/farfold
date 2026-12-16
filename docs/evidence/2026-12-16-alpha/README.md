@@ -1,0 +1,27 @@
+# ARCH-34 版本与呈现证据
+
+按 [AC-INFRA-03](../../specs/infra-journeys.md#ac-infra-03) 复核 2026-12-16 的[候选记录](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/docs/evidence/2026-12-16-alpha/README.md)与 [#202 正文](https://github.com/KPGH-FJ/farfold/pull/202)。本页为版本索引，原始观察留在受限环境。System 整理未重跑产品测试。
+
+## 12 月 16 日五类对照
+
+[旧组件](https://github.com/KPGH-FJ/farfold/blob/7d73a5877889d9203cf6e92bfd5d5bf863515f82/src/components/ThreadView.tsx#L1028)与主线 `077230256` 的产品代码相同，原设计允许展开思考。现行隐藏要求下，旧版失败，原因是新要求尚未实现。Mac arm64 受控对照对每类 `agent_thought_chunk` 使用独有标记，随后送入不同的正常答复。单元格依次为普通会话、查找模式、普通 Markdown 导出是否含原始思考标记。
+
+| 输入       | 旧版 `7d73a5877` | 新呈现 `1c1c98d18` |
+| ---------- | ---------------- | ------------------ |
+| 文本       | 有、有、无       | 无、无、无         |
+| 内嵌资源   | 初始无、有、无   | 无、无、无         |
+| 块元数据   | 初始无、有、无   | 无、无、无         |
+| 事件扩展   | 初始无、有、无   | 无、无、无         |
+| 资源链接名 | 初始无、有、无   | 无、无、无         |
+
+[候选检查脚本](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/scripts/check-alpha-presentation.mjs)改前退出 1，改后退出 0，正常答复与原事件均保留。「初始无」只查静态标记，不能证明手动展开后仍无。另有[诊断、回放与复制回归](https://github.com/KPGH-FJ/farfold/blob/870cbd14151814cb2127b922a25c8d16d5e2fcf7/src/components/ThreadView.thoughts.test.tsx)及[认证失败、双任务与取消等待的合成用例](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/src/runtime/sessions.alpha-workflows.test.ts)。脚本与用例均属于产品候选。
+
+## 双端观察
+
+- **#202 的包。** `6c2d1f5de` 所在预览 `864dc2037` 的[工程检查](https://github.com/KPGH-FJ/farfold/actions/runs/49723985354)通过，Windows 原生作业跳过。[macOS arm64 打包](https://github.com/KPGH-FJ/farfold/actions/runs/49723985355)通过，版本 0.1.7。下述两端操作都没有使用这个包。
+- **Mac 本机组合。** 0.1.8 `e788b4135`，树 `41c710c62`，程序摘要前缀 `14be44ca587f`。在试用线 `cc2c79232` 上加入 [`1c1c98d18` 的呈现改动](https://github.com/KPGH-FJ/farfold/commit/1c1c98d18b8673355ef668eefc392ea94eba82d4)及检查。两提交相对各自父提交的 `src/` 稳定补丁标识均为 `ac62f664d2ecb05631053f9aa2fa7801ae61c1a1`，整树不同。
+- **Mac 历史与新任务。** 自有 OpenCode 历史的 9 个可展开思考块变为 0，原 5 条回答与工具仍在。OpenCode 2.4.3 以原配置发送中文稿及合成数字附件，协议一次派发，4.042 秒至助手文本事件，7.12 秒内观察到 738 和已完成。冷开同一对话读回 6 条答复，零重发。前者为协议间隔，后者为界面观察上界，缺首块实际可见时点。
+- **Mac 两次查找。** 固定提交记录首轮仅 1 个会话已加载。[PR 正文](https://github.com/KPGH-FJ/farfold/pull/202)另报冻结后补验 2 个已加载会话，指定旧思考片段零命中，普通结果能定位，整段复制与普通导出保留首尾且未匹配该片段，来回切换保持阅读位置，工具与技术详情可展开。新一轮是否收到思考未核实，拼音仅产生拉丁字母，中文稿改用粘贴。
+- **Windows 11 x64。** [#200 原包](../2026-12-14-windows-desktop/README.md#中文附件与查找对照) `d3dbd865c` 仍可展开思考。第四轮未冷开，未安装 #202 新呈现。
+
+新呈现仍缺同候选两端实测。复验需用确实收到可识别思考的样本核对原回答、工具和各呈现出口，分开记录发送、首块可见与重启后的结果。结论见 [ARCH-34](../../status.md#arch-34)。

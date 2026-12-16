@@ -2,72 +2,62 @@
 
 ## 接手任务
 
-从[唯一活动计划](../plans/agent-access.md)选定本批结果，在[当前状态](status.md)确认已通过范围、已知问题和依赖。用原 ID 读取具体条件和证据链接。例如第 12 周期 Codex：
+先查[唯一活动计划](../plans/agent-access.md)、[授权和暂停条件](../AGENTS.md#当前有效的授权与限制)及[版本现状](status.md#当前结论)。下列操作只适用于已获准的阶段和对象。核实本地变更、远端基线、候选及已有 PR 归属，按[任务类型](maintenance/spec-and-execution.md#选择研发路径)选记录深度。复杂任务链接规格、执行位置与证据。
 
-```sh
-corepack pnpm docs:task P01 ARCH-08 NEW-24 --package B,C,K
-corepack pnpm acceptance:index --agent codex-acp --requirement NEW-24
-```
-
-当前 Codex 路径的源码入口随任务输出。其他路径按[架构说明](architecture.md)定位。打开链接核对原件。索引中的历史记录和未收录状态分别以当时材料、当前状态及正式回执解释。接手前查看 `git status`、当前提交和正式版本，核对已有工作归属。只交付本批路径。
-
-按[三类研发路径](maintenance/spec-and-execution.md#选择研发路径)决定记录深度。复杂任务的 PR 关联当前规格、任务级执行记录及场景证据。重新核对候选或完成交付时，在执行记录写接续位置，在状态页更新证据改变的产品结论。只有全局执行顺序或出口改变时才调整活动计划。
-
-在现有任务证据摘要中汇入可归属的[效能观察](maintenance/harness-evaluation.md)，由同一日报生成命令复算。正式验收、局部分项和工程检查仍各按实际范围留证。审批等待与用户实际协助时间分别记录。
+- 开始工作先核[公开前检查与任务收尾](#公开前检查与任务收尾)。准备候选看[工程检查](#工程检查)和[正式应用回执](#正式应用回执)。
+- 开 PR 看[责任与接续](#pr-责任与接续)。独立审查、送批与主线读回按[独立复核和合入](#独立复核和合入)处理。只处理本批差异。
 
 ## 产品验收口径
 
-按 [产品契约 §3](../PRODUCT.md#3-当前接入完成标准)和[场景规格](README.md#行为规格)定验收。每份回执绑定候选、原任务、观察条件、覆盖范围与原件。按实际结果记录通过、失败、未测或阻塞，并区分 Farfold 缺陷、外部能力缺失、外部实现偏差、缺少验证条件和已批准后置。
-
-| 验收对象             | 证据和可宣称范围                                                                                                                                                                                                   |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 共用基础设施         | 复用已有场景规格、受控用例、隔离桌面和正式操作证据。按高频场景记录实际用户动作和可核的结果，覆盖启动、新建、发送、切换、并发、审批、停止、恢复、成果及长期使用。                                                   |
-| 正式可用的接入路径   | 用正式应用正常入口验证该接法的实际基础能力。标记 Agent、安装版本、平台、账号与服务条件。共用机制可复用适用证据，厂商服务、权限、协议和生命周期差异需该路径实际验证。从[目录](agent-first-release.md)查已确认范围。 |
-| 已承诺的官方条件能力 | 核同安装声明与真实可见结果。找列表、读正文、续接原会话及重新接回在途任务分别读回。声明和实测不一致时保留两份原件。                                                                                                 |
-| 差异化功能           | 按该功能的规格、授权和真实依赖验收，已有能力继续跑适用回归。                                                                                                                                                       |
-
-`acceptance:index` 定位证据及其口径，`acceptance:check` 核回执，`acceptance:revalidate` 结合当前输入及依赖判断旧证据是否可进入复核。实际结果须读回原件，待复验和缺少证据均保持原状态。原 S1–S8 和 168 格保留在历史口径。现有局部证据可作为新基线的已知范围，由复核确认实际覆盖。重新分类的历史成果不计为当天新增通过。
+按[契约 §3](../PRODUCT.md#3-当前接入完成标准)和[场景规格](README.md#行为规格)，逐项记录原要求、源码及构建、平台、安装与服务条件、用户操作、观察结果、覆盖边界和证据。区分通过、失败、未测、待补证、受阻和已批准后置。失败须有可复核的反例，说明实现缺陷、外部协议偏差或新要求尚未实现。缺验证条件、外部能力缺失和已有观察待补原件分别说明。保留旧要求下的结果。
 
 ```sh
+corepack pnpm docs:task NEW-24 --package B,C,K
 corepack pnpm acceptance:index --axis infrastructure
 corepack pnpm acceptance:index --axis official --agent codex-acp
 corepack pnpm acceptance:index --standard S7
 ```
 
-新增回执可填写 `productScope: { axis, id }`，将观察关联到单个现行对象。原任务 ID 及完成条件仍按实际覆盖填写，原 S1–S8 回执沿历史口径读取。
+`acceptance:index` 定位证据，`acceptance:check` 核回执，`acceptance:revalidate` 判断复用条件。新增回执可用 `productScope: { axis, id }` 关联单个现行对象，原编号与完成条件仍按实际覆盖填写。S1–S8 和 168 格只解释当时范围。索引命中、重新分类均不算新增通过。
 
-ACP 优先使用脱敏的官方协议记录回放标准、未声明和声明不符的能力，以及不同会话的事件和权限。断线、重复、迟到、结果未知等难稳定出现的分支可用合成夹具。记录协议及 Agent 来源、覆盖、脱敏方式和当时的输入顺序。回放结果计在受控证据，真实厂商操作沿原授权另验。保留数据、凭据、权限、恢复兼容性、任务归属及已知缺陷的现有有效回归。
+共用机制按相同适用范围复用。协议回放优先使用脱敏官方记录，断线、重复、迟到等异常可用合成夹具，记来源、脱敏、输入顺序与覆盖。工程、回放、隔离桌面、正式安装和真实 Agent 分别取证。每条正式路径核真实服务、权限、协议及生命周期，承诺的条件能力核同安装声明和实际结果，差异化功能依自身规格及授权验收。保留数据、凭据、权限、恢复兼容性、任务归属和已知缺陷回归。
+
+### 邀请内测的交付判断
+
+按[内测条件](../PRODUCT.md#当前内测交付条件)逐个平台、候选和推荐组合判断。让未参与开发的人按随包说明从安装走到[双任务、使用成果和重启继续](specs/infra-journeys.md)。记录首次受阻、求助、重复准备和耗时。按每节底线核对必需项与实际触发的条件项。真实派发、并行、审批与停止须有真实任务证据。持续改善与探索单列，若发现影响承诺范围的严重故障或共用风险，暂停所有受影响路径。
+
+交回版本、平台、组合、通过和缺口、限制与最短复验步骤，核对安装包来源、安装和恢复说明、反馈接收人与停止发放办法。缩小范围须经负责人决定并复验剩余承诺。合入、日期届满或单端通过均不授权发包。获准试用后只收集用户同意提供的必要反馈，排除原对话、凭据和私人路径。按影响、频率和恢复成本处理，修复后回到原任务复验。
 
 ### 性能和投入基线
 
-先从真实应用取基线。固定候选、设备、系统、窗口及负载，分别记录启动至可操作、首屏、输入、切换、审批、停止与完整应用的进程资源和回落。发送按本地反馈、IPC 与外部派发、模型首内容、界面可见和任务终态取时间，量不到的边界保留缺测。资源记录 CPU、RSS 和进程归属，系统托管的渲染进程未能可靠归属时注明。
+在实际桌面固定候选、设备、系统、窗口和负载。测启动至可操作、首屏、输入、切换、审批和停止。发送要分别取本地反馈、IPC、外部派发、模型首内容、界面可见与终态时间。记录主进程、渲染进程、预览及外部 Agent 的 CPU、RSS 与空闲回落，归属不明或量不到的分段记为未知。远程桌面传输另计。
 
-负载按代表性选择。并行任务可选 1、2、4 条，留存对话可选 1、8、20 条，历史可选短历史、150 轮或 1,000 条消息。持续运行可选短时及 30–60 分钟。按高频风险选择组合和样本量。基线稳定后，再做同机同行及优化前后对照，并由稳定数据提出具体阈值。保留 `sessions.performance.test.ts` 等状态层测量，读数只覆盖各自的测试环境。
-
-日报先读共用场景、正式可用路径、已承诺官方能力和高频操作性能变化，再汇入每项交付可归属的时间、Token、返工与人工介入。对应数据未采集或无法归属时保留未知。
+并行可选 1、2、4 条，留存对话可选 1、8、20 条，历史可选短历史、150 轮或 1,000 条消息，负载可选短时及 30–60 分钟。按风险选样本，同机对照，给出样本量、中位数、慢样本和失败次数，少量样本列原读数。稳定后再提阈值。`sessions.performance.test.ts` 读数只代表状态层。若评估 Tauri 升级，固定其他变量，分开测依赖、调度与前端优化，核查兼容性和适用安全修复。
 
 ## 公开前检查与任务收尾
 
 公开资料限于源码、工程说明、合成样例和审查过的结论。只给出测试对象和版本、方法、统计、真实结果、未覆盖项与匿名证据编号。受限索引在本机按编号关联原件、角色、原始摘要和公开副本摘要。不得以公开替代件核销旧摘要，真实原件缺失时保留验收缺口。合成样本明确标注来源。
 
-**每棵树都要验证。** 在已审查的仓库根目录执行下列入口。新克隆、增加工作树、切换分支、移动检出或更新检查程序后都要重新验证。用 `git config --show-origin --show-scope --get-all core.hooksPath` 和 `git rev-parse --git-path hooks` 在本机查看生效来源。配置存在不等于三个钩子都能运行。
+**每棵树都要验证。** 新克隆、增加工作树、切换分支、移动检出或更新检查程序后，先审查归属、权限、Git 配置、任务入口、检查器和三个钩子模板。仅在可信仓库根目录执行。
 
 ```sh
+git config --show-origin --show-scope --get-all core.hooksPath
+git rev-parse --git-path hooks
 corepack pnpm --silent task:closeout start
 ```
 
-先确认本树可由当前任务管理并审查入口。显式的 `start` 是首次使用步骤。先核对主检出目录或链接检出的双向登记。仅当未见锁或未结束的 Git 操作、公共配置文件直接且唯一启用单树配置、有效来源一致时，它才复用 `privacy:install` 和 `privacy:status` 的已提交检查器，有锁、操作进行中或配置为共享、继承、来源不明确时只做状态核验。自动入口必须同时核对成功退出和 JSON 中的 `ready: true`，此时任务刚开始，收尾决定仍为 `retain`。错误、缺失或旧检出不支持该命令时停止外发。原生创建工作树可能复制配置，不能据此跳过首次使用检查。没有该入口的旧版由管理方单独核准处理，禁止借用另一棵树放行。
+`start` 核主检出或链接工作树的双向登记。未发现锁和未结束操作、公共配置直接且唯一启用单树配置并与生效来源一致时，安装并核验当前树的钩子。其他情况只查状态。必须同时成功退出且返回 `ready: true`。开始时 `decision: retain`，不代表可以回收。原生新树复制了配置仍须验证。入口缺失、来源不明、安装或检查失败时停止提交、推送和送审。请管理方核实或恢复后逐树复验，禁止绕过钩子、借另一树放行或仅跑远端检查。
 
-安装器在 Git 公共目录的 `farfold-public-hooks-v2` 下保存三个固定入口，在 `versions` 下按已提交的程序对象分别保存核验副本。每次按当前工作树 HEAD 选取程序并比对内容，不从其他树加载，也不覆盖旧版。三个 Git 入口都直接调用检查函数，只有成功退出且明确返回通过才继续。启用 `extensions.worktreeConfig` 时只设置当前工作树的 `core.hooksPath`。默认共享配置下会设置本仓库的共享钩子，先确认同库工作树都适用。共享设置需要变更时，先由仓库管理方完成影响评估并取得授权，另行运行 `corepack pnpm --silent privacy:install && corepack pnpm --silent privacy:status`，逐树复验。安装不改全局配置，不代开工作树配置扩展。Git 可能把既有配置复制给新树，安装器仅迁移能验证同库登记、路径、入口和程序内容的旧项目配置。找不到旧来源、配置文件是链接、存在多重配置或外部钩子时保留现场并停止。
+安装器在 Git 公共目录 `farfold-public-hooks-v2` 保存三个固定入口，`versions` 按程序对象保留核验副本。按本树 HEAD 选取并比对，不覆盖旧版。核对 HEAD、暂存区和实际文件，修改检查程序时仍以旧版核暂存对象及提交，新版重新安装并验证后才能推送或送审。待推送分支和标签须携带当前核验版本，不同版本分开处理。
 
-安装前先审查检出的任务入口、检查程序和三个可执行的钩子模板。任务入口核对已提交程序的对象标识，要求检查明确返回成功。安装和交付时核 HEAD、暂存区和实际文件。修改检查程序时，先按旧版规则完整暂存和提交，仍由已安装的旧程序检查。新提交须重新安装并验证后才可推送或送审。每个待推送的分支或标签目标都须携带当前已核验的版本。分开处理不同版本。只有受信任的本机检出和 Git 配置适用此流程。
+启用 `extensions.worktreeConfig` 时只设置本树的 `core.hooksPath`。共享设置变更须由管理方评估同库影响并获授权，单独执行 `corepack pnpm --silent privacy:install && corepack pnpm --silent privacy:status`，再逐树复验。安装不改全局配置，不代开工作树配置扩展。只迁移路径、入口、内容与同库登记均可核验的旧项目配置。来源缺失、配置链接、多重配置或外部钩子均保留并停止。
 
-**任务必须按检查结果执行。** 人工、Agent 和自动 PR 流程都要检查退出状态。安装或核验失败、来源不明、入口不可执行、当前树或已安装程序缺失或不一致时，停止提交、推送和送审。先在本机恢复经核准的版本并复验。禁止忽略安装错误、跳过钩子或只跑远端范围检查。以下各步分别执行，带有示意变量的命令须先核实当前分支、目标和内容。
+**公开检查逐步执行。** 只有在动作已获授权时使用，核对实际目标、完整基线和 HEAD。每一步均须检查成功退出。
 
-1. 按任务范围暂存，运行 `corepack pnpm --silent privacy:check && git commit`。Git 分别检查暂存对象和提交说明。
-2. 用完整基线、当前 HEAD 和本机受限的拟公开标题及正文文件运行 `corepack pnpm --silent privacy:review "$base_sha" "$head_sha" "$draft_file"`。通过后才可执行 `corepack pnpm --silent privacy:status && git push origin "HEAD:refs/heads/$branch"`。推送钩子检查每个目标引用、首次外发的全部提交、改名前后内容、删除行和注释标签。恢复分支保留在本机。二进制、归档、链接和超过 4 MiB 的单文件先在受限端复核，只交付可核的公开替代件。
-3. 将同一条 `privacy:review` 与创建、更新 PR 或启动自动审查的动作通过 `&&` 串接，失败时不得执行后续动作。核对拟公开评论、失败输出及制品。送批前的 `delivery-pr.mjs --owner-request` 另核本地钩子、当前标题、正文和候选范围。Actions 使用独立的 `range` 检查，不能阻止此前的公开推送。网页、直接 API、其他机器、未安装的检出及绕过钩子的操作均不受本机钩子自动保护。Git 自身可能在错误中打印目标地址，原始命令输出留在本机。
-4. 旧材料整改只在受限端处理。独立保存原件、前后关系和索引，逐项核对可恢复。若删除差异仍会公开原文，停止公开交付。替换当前副本不会清除历史、缓存、旧克隆或制品。
+1. 只暂存本批路径，执行 `corepack pnpm --silent privacy:check && git commit`。钩子另核暂存对象与提交说明。
+2. 把拟公开标题与正文写入本机受限的 `draft_file`，执行 `corepack pnpm --silent privacy:review "$base_sha" "$head_sha" "$draft_file"`。通过后才可执行 `corepack pnpm --silent privacy:status && git push origin "HEAD:refs/heads/$branch"`。逐个核推送引用、全部新提交、重命名前后、删除行和注释标签。恢复分支留在本机。二进制、归档、链接和超过 4 MiB 的单文件先在受限端复核，只交付可核的公开替代件。
+3. 创建、更新 PR 或启动自动审查前，把同一条 `privacy:review` 与实际动作通过 `&&` 串接。另核拟公开评论、失败输出及制品。Git 错误可能含目标地址，原始输出留在本机。Actions 的 `range` 检查发生在推送后。本机钩子不覆盖网页、直接 API、其他机器或未安装的检出。
+4. 旧材料整改仅在受限端进行。独立保存原件、前后关系和索引并验证可恢复。若删除差异仍公开原文，停止公开交付。更换当前副本不能清除历史、缓存、旧克隆或制品。
 
 **已有钩子。** 不覆盖已有入口。由钩子管理方核准并完成串接。外部管理器可以保留原有独立检查，项目仅认可可逐字节核验的组合入口。用 `corepack pnpm --silent privacy:prepare-chain` 在 Git 公共目录准备 `farfold-public-hooks-v2`，不改配置。使用默认 Git 钩子目录时，管理方可在隔离库先验证以下组合，再按原授权配置。
 
@@ -121,87 +111,98 @@ corepack pnpm --silent task:closeout:finish "$private_dir" --apply="$approved_di
 
 ## 工程检查
 
-用实际合并预览与其基线之间的差异确定交付范围。重命名同时考虑新旧路径；混合改动合并各路径的要求。先核对源码模块声明、平台编译条件与 [Actions 实际作业](../.github/workflows/delivery.yml)，有分歧时记录缺跑的检查和受影响场景，补齐相应证据后再送审。
+**按实际影响判断。** 单提交与父提交比较，PR 用实际基线与合并预览比较。重命名算新旧路径，混合改动取并集。可先在 Mac 实现，Windows 同轮独立复现。共用逻辑回共用层修，平台接口在对应平台修，涉及两层时分开定位。无需另找一台电脑重复安装，不免除受影响平台的验证。
 
-| 改动                         | 工程检查                                                                                            | 正式应用与实际验证                                                        | 独立复核与时点                                                       |
-| ---------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| 普通文档                     | `affected` 覆盖差异、适用格式、文档结构和工具测试；执行受影响的文档命令并核对输出                   | 无产品行为变化时无需重装                                                  | 送最终批准前复核指引、命令和原件                                     |
-| 文档和任务读取工具           | 按工具变更执行 `affected`、正反例和实际任务读回；核对工作流的工具作业及所选平台作业                 | 如差异只影响研发工具，无需重装                                            | 送最终批准前独立复核解析、旧输入兼容性和原件                         |
-| 开发中的小增量               | 当次执行受影响检查；已知失败组合、权限、数据及高风险接口提前专项验证                                | 同一稳定功能批可合并安排适用平台实测                                      | 提交和草稿 PR 可记录进度；功能批送最终批准前核对候选、独审与适用实测 |
-| 稳定功能批                   | macOS 产品范围执行 `stable` 七项；适用 Windows 范围核对其完整工程结果                               | 对应平台的正式应用回执，按场景覆盖原要求；有真实 Agent 条件的另核实际结果 | 冻结候选后核对工程、独审和适用回执，齐备后送最终批准                 |
-| 平台专属改动                 | 核对模块声明并运行对应平台作业；Windows 专属按 `affected-windows`                                   | 对应平台产品路径需要该平台实机证据；共用变更再核其余受影响平台            | 送最终批准前核对平台选择及证据来源                                   |
-| 纯测试改动                   | 真正执行受影响的测试及工程检查；例如 `worktrees/tests.rs` 由 `cfg(test)` 声明，两平台跑相应工程检查 | 仅测试变化无需重装                                                        | 送最终批准前核对用例实际运行及原门槛                                 |
-| 检查工具、研发要求或交付规则 | 跑针对性正反例，核对工作流和适用工程作业；规则变更还须读回生效规则                                  | 依与产品行为或安装输入的实际关系确定                                      | 送最终批准前独立核对有效要求与保护；规则变更另需既有授权             |
+- [范围脚本](../scripts/delivery-scope.mjs)按路径分类。[交付工作流](../.github/workflows/delivery.yml)只用 `frontend`、`macNative`、`windowsNative` 选工程作业。`macProduct`、`windowsProduct` 用于[可选本地资料校验](#可选本地交付资料校验)，不会自动执行安装或用户操作。
+- 人工核对编译条件、实际调用、打包输入及用户影响。小增量先验相关路径，前移已知失败组合和高风险接口。稳定功能批集中核适用工程检查、同候选独审及各受影响平台的实机原件，真实 Agent 场景另查授权与结果。缺一端证据时记录缺口，不能把另一端通过扩成整批通过。
+- 拟发平台分别按[内测交付判断](#邀请内测的交付判断)认定。共用风险可能同时阻断多端。同一 PR 缺适用证据就暂缓送批。是否拆分交付或调整要求交负责人决定。
 
-对已提交且干净的候选，可直接生成工程回执。`base_commit` 取本次实际基线的完整 SHA。输出使用工作区外或已忽略的路径，文件名须尚未占用。
+### 四种差异的实算
+
+下表对照整合前的 `65d793933` 与本树的[范围脚本](../scripts/delivery-scope.mjs)。“安装”指本地校验要求的安装版证据。四类都跑通用检查。路径分类不证明工程或实机通过。
+
+| 输入                                                                                                                      | 整合前额外工程 / 安装 | 本树额外工程 / 安装 | 独立复核要点                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------- | ---------------------------------------------------------------------------------------------------- |
+| [窗口修复](https://github.com/KPGH-FJ/farfold/commit/f40822e7de71b6ef0a30479fe89ba91ddaa4bc98)单改 `src-tauri/src/lib.rs` | Mac 原生 / Mac        | 双端原生 / 双端     | 该例的共用启动函数含 `cfg!(windows)`。核普通用户 Windows 小屏首启、冷开及 Mac 启动回归。             |
+| 共用前端行为，如单改 `src/components/ThreadView.tsx`                                                                      | 前端 / Mac            | 前端 / 双端         | 无原生作业，仍须在两端验证呈现、查找等实际操作。                                                     |
+| 单改 `public/brand/wordmark.svg`                                                                                          | 前端 / Mac            | 前端 / Mac          | [侧栏](../src/components/Sidebar.tsx)实际引用两张横版图。查资源用途，影响 Windows 时补该端安装验证。 |
+| 只改 `docs/README.md`                                                                                                     | 无 / 无               | 无 / 无             | 核格式、文档结构、工具测试、实际命令和引用，无需重装。                                               |
+
+**静态资源待决定。** [#202 原分类器](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/scripts/delivery-scope.mjs)单改字标也要求双端安装原件。是否固定为双端交付条件仍待决定。仅改 `public/` 或 `assets/` 下[分类器](../scripts/delivery-scope.mjs)列出的静态图片时保留前端工程和 Mac 安装要求。若影响 Windows，人工补验该端。共用前端脚本仍需双端安装验证。
+
+**如何补漏。** 记录候选、原因、平台和场景，按实际影响补验。已确认的工程漏选在同一候选修正规则并补回归，核对实际作业。若 `windowsNative: false` 导致 `affected-windows` 拒跑，按[原生命令清单](../scripts/delivery-check.mjs)在同候选 Windows x64 逐项执行 `requiredWindowsAffectedCommands` 的命令，核实四项精确用例和完整套件，另取适用安装实测，注明手工补验。不要添加无关文件触发作业。安装场景可在[本地资料](#可选本地交付资料校验)补选。单例和整批分开看，旧 [#200 整批](https://github.com/KPGH-FJ/farfold/actions/runs/49722861011)另含通知等 Windows 文件，实际运行了 Windows 作业。旧 [#202 整批](https://github.com/KPGH-FJ/farfold/actions/runs/49723985354)该作业跳过。
+
+### 工程命令与回执
+
+在干净且已提交的候选上，把 `base_commit` 设为实际基线完整 SHA，输出变量指向工作区外或已忽略的未占用路径。范围命令只比较提交，工作中未提交的增量直接执行受影响检查。
 
 ```sh
-node scripts/delivery-check.mjs affected /tmp/farfold-affected.json "$base_commit"
-node scripts/delivery-check.mjs stable /tmp/farfold-stable.json
+node scripts/delivery-check.mjs scope "$base_commit"
+node scripts/delivery-check.mjs affected "$affected_receipt" "$base_commit"
+# 稳定 macOS 产品批次
+node scripts/delivery-check.mjs stable "$stable_receipt"
 ```
 
-`affected` 校验差异及其路径规则选中的格式和任务文档，执行配套工具测试。根目录的 `AGENTS.md`、`PRODUCT.md`、`README.md` 和 `INTERNAL-USE.md` 属于文档结构覆盖，当前不在 `affected` 的格式路径里。改到这些文件时可用 `corepack pnpm exec prettier --check AGENTS.md PRODUCT.md README.md INTERNAL-USE.md` 核对格式。前端或原生代码有变化时运行相应套件。`stable` 运行 [AGENTS.md](../AGENTS.md) 约定的七项，适用于稳定功能批，记录提交、执行平台、每项退出状态与耗时。工作区有其他批次时直接运行本批受影响检查，通过 PR 的干净环境校验提交。等待适用平台、设备或外部条件时记录范围。
-
-Windows x64 上使用 `node scripts/delivery-check.mjs affected-windows <未占用的回执路径> <基线完整SHA>`。工程检查先构建进程测试夹具，再运行精确选择的工作树用例。前置检查已有失败时，本次拒绝并记录失败与已跑的定向结果。清除前置失败后，仍须完整 Windows 套件通过才能交付。Windows 工程、安装程序生命周期与正式应用操作分别记录。
-
-macOS 和 Windows 桌面应用直接链接 Rust 库。打包生成桌面程序与平台所需资源，应用专用 Rust 库只输出桌面链接所需的形式。
+- `affected` 核差异、选中路径的格式和 `docs:check`。无前端改动时运行 `corepack pnpm test scripts`，有前端时改跑类型检查、完整测试和前端构建。选中 Mac 原生时再跑 Rust 三项。根目录文档另用 `corepack pnpm exec prettier --check AGENTS.md PRODUCT.md README.md INTERNAL-USE.md`。任务解析和交付工具改动另验真实入口、正反例、旧输入兼容及权限边界。纯测试要确认相关用例确实执行，单改测试无需重装。
+- `stable` 记录候选、实际平台、耗时和退出状态。稳定 Mac 产品批交 Mac arm64 回执。[七项命令](../scripts/delivery-check.mjs)包括 pnpm 的 `format:check`、`typecheck`、`test`、`build` 和 Cargo 的格式、Clippy、测试。PR 的受影响作业不能代替这份回执。
+- 选中 Windows 原生时在 Windows x64 执行 `node scripts/delivery-check.mjs affected-windows "$windows_receipt" "$base_commit"`。核差异、格式、全目标 Clippy、进程夹具构建、四个指定工作树用例各实跑一项及完整 Rust 套件。前置失败时完整套件延后，保留失败和定向结果，修复后完整重验。
 
 ## 工作树桌面验证
 
-在 macOS arm64 上可从待测 Git 工作树构建无包候选，从正常产品入口验证适用的自有离线场景。用真实窗口的辅助功能读回、截图、退出结果和现有应用日志形成证据。在证据里写原任务、场景、源码与二进制身份、实际应用与数据边界。隔离候选禁止外部 Agent 进程及网络。需要正式安装及真实第三方 Agent 的场景沿现有正式入口取回执。需要协议交互的受控测试使用适用的独立环境及夹具。 [运行及隔离说明](maintenance/worktree-desktop.md) · [P01 实例](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复)
+macOS arm64 以[工作树桌面手册](maintenance/worktree-desktop.md)运行无包候选，只用本轮私有数据和合成样本，禁用外部 Agent 与网络。记录任务、源码与二进制、窗口和数据边界，留存辅助功能读回、截图、日志及退出结果。[P01 示例](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复)仅证明对应离线场景。协议夹具用独立环境，真实厂商交互另查授权。
 
 ## 正式应用回执
 
-开始观察时，记录器将产品契约、所选要求的完成条件与适用性、共同规则、所有工作包的条件和关联场景文件的摘要纳入本案依赖。为覆盖跨包依赖与没有固定工作包的 NEW 条目，任一工作包条件变动都需复核。复用时在当前候选按原案例的编号顺序运行 `node scripts/record-installed-case.mjs basis P01 NEW-24`（编号仅作示例），独立重算 `acceptance-basis`，纳入 `currentDependencies`。此命令只读取依据。结束时先保留前后观察与界面读回，再按同一要求复核。依据改变或缺失时不签封，保留原观察并按新依据另开一次。单独更新要求表的进度不影响复核。旧版已签封回执沿原版本验证，尚未签封且缺少依据摘要的观察不能补造摘要。
+每个平台分别核源码提交与源码树、平台与版本、构建和安装的程序摘要、实际进程、用户入口及结果。只用已授权且归属明确的样本。候选构建须与受测合并预览同树。旧试用组合只证明自身的实际覆盖。重启前后分案并关联原样本，不能把旧包、打包作业和不同源码组合拼成一份同版实测。
 
-只选已授权、归属明确的样本。先定义要观察的实际行为。Agent 用正常界面操作，在操作后读回结果。正式安装或 Agent 版本无法核对时先保留缺口。昼夜时间由工具记录 UTC，操作说明可用当地时间。
-
-在 macOS 正式 Farfold 运行时，以下入口从实际安装读取版本、可执行文件摘要、签名身份、进程和平台。可选的 Codex 对话摘要须来自已核实的自有样本。它仅定位一条官方记录，并输出版本和证据摘要。
+**macOS arm64。** 在干净的候选提交上运行首行，它会实际打包。构建报告核架构、显示及构建版本、发布清单、Qoder 资源和本地签名。替换唯一正式应用前，先核候选源码、工程检查、应用身份、架构、签名、归档与独立复核均通过，按[应用保护要求](../AGENTS.md#应用数据与候选)确认没有活动工作、正常保存退出和数据保留。安装中断或失败时保留现场，不自动重试、还原或启动。更新成功后，在实际进程中执行后续步骤。变量指向本机受限的构建输出和案例文件，`output/private/owned-run` 需换为本次新目录。
 
 ```sh
-node scripts/record-delivery-build.mjs /tmp/farfold-build.json
-node scripts/observe-installed-app.mjs [owned-Codex-thread-SHA256]
-node scripts/record-installed-case.mjs begin output/private/owned-run /path/to/case.json
-# 通过真实界面操作并读回。将观察时间和已核对的布尔值写入 ui.json。
-node scripts/record-installed-case.mjs finish output/private/owned-run /path/to/ui.json
+node scripts/record-delivery-build.mjs "$build_receipt"
+node scripts/observe-installed-app.mjs
+node scripts/record-installed-case.mjs begin output/private/owned-run "$case_file"
+# 在真实界面操作，读回结果后写入 ui_file
+node scripts/record-installed-case.mjs finish output/private/owned-run "$ui_file"
 corepack pnpm acceptance:check output/private/owned-run/receipt.json
 ```
 
-案例用 `agentId`、`caseId`、`binarySha256`、`productCommit`、`conditions` 和 `observations`。`conditions` 的元素形如 `{ "id": "P01", "excerpt": "不自动发送" }`，其正文从原条件读取。`observations` 是命名布尔值，例如 `{ "send-disabled": true }`。`threadSha256` 可选。未指定时，从实际 Agent 取 `observedAgentVersion` 并填入案例。`productCommit` 填安装候选的来源，无法核清时如实标记。计划复用时显式设 `reviewBy`。
+- 案例填 `agentId`、`caseId`、`binarySha256`、`productCommit`、`conditions`、`observations`。条件如 `{ "id": "P01", "excerpt": "不自动发送" }`，片段须来自原条件。预期观察如 `{ "send-disabled": true }`。计划复用时设 `reviewBy`。来源无法核清时如实标注，不能认作候选验收。
+- 由实际程序取 `observedAgentVersion`。可选的 `threadSha256` 只用于已核实的自有 Codex 记录，也可作为 `observe-installed-app.mjs` 的单一参数，从该记录读版本和摘要。界面文件只含 `startedAt`、`finishedAt`（UTC ISO 毫秒）和同名布尔值 `observations`。核实际观察窗口及操作因果，脚本只比对输入与所填结果。见[正式版试点](evidence/2026-11-24-development-delivery/README.md)。
+- `begin` 将产品契约、所选原要求及适用性、共同规则、全部工作包条件和相关场景文件纳入 `acceptance-basis`。仅进度变化不影响依据。`finish` 保存实际观察并复核。输入或依据变动时保留旧观察，另开新案。旧签封按原版本核验，不补造缺失摘要。
+- [macOS 打包工作流](../.github/workflows/macos-package.yml)支持手动运行，也会因指定打包路径的 PR 变更触发。仅保留构建报告，不含用户安装及操作。
 
-产品变更在干净的候选提交上运行 macOS arm64 构建记录命令。构建记录核对应用实际启动的可执行文件、arm64 架构、显示版本、构建版本及随包发布清单。报告包含可执行文件和发布清单的摘要、显示版本、源码提交与源码树。按仓库安装约定替换唯一正式应用，再采集安装摘要。构建报告与安装回执的二进制摘要须一致，源码树须与 GitHub 候选一致。来源未核实的旧试点可以保留其原观察结论。
+**Windows x64。** [Windows 验证](../.github/workflows/windows.yml)需手动选择。`Full` 包含工程与未签名安装包构建。`InstallLifecycle` 独立生成指定安装包、验证按用户安装和卸载后数据保留，全程不启动应用。正式操作另核普通用户完整登录、非提升权限、同包安装登记、包内与实际运行的主程序、真实窗口、场景和可观察结果。菜单用词、系统实际打开目标目录、系统实际送达通知分别判定。
 
-GitHub Actions 的 [macOS arm64 package verification](../.github/workflows/macos-package.yml) 可以按指定分支运行同一打包命令，检查精确检出的提交、应用标识和本地签名，只保留构建报告。它提供托管 macOS 的打包证据。正式安装、原数据保护与用户操作继续取实际设备回执。
+在与该作业相同的干净提交上执行首行。`lifecycle_dir` 指向本次 `InstallLifecycle` 原件解压后含 `build-selection.json` 的目录，`installer` 为同次未签名安装包的本地绝对路径，`build_receipt` 指向新回执。核对构建输入、版本、安装包和 NSIS 包内主程序摘要。人工核实作业、尝试号和两份制品来源，脚本仅凭文件无法确认同次来源。
 
-`ui.json` 只包含 `startedAt`、`finishedAt` 和相同字段名的 `observations`，时间取实际读回窗口的 ISO UTC 毫秒值。原始观察私有保存，公开摘要只保留范围与结果。此工具记录 Agent 从界面读回的观察，并校验运行前后的输入身份；独审仍需查原始观察和因果边界。Codex 当前分项示例见[正式版试点](evidence/2026-11-24-development-delivery/README.md)。
+```powershell
+node scripts/record-delivery-build.mjs "$build_receipt" --windows "$lifecycle_dir" "$installer"
+node scripts/observe-installed-app.mjs "$installer"
+```
+
+第二行在已获准的普通用户桌面安装并正常启动后执行。[观察器](../scripts/observe-installed-app.mjs)核当前用户安装登记、桌面进程和唯一带可见主窗口的 Farfold 进程。完整登录须另核，辅助登录、受控测试或脚本通过均不能证明普通用户实机通过。
+
+Windows 案例按上方通用字段填完整 `productCommit`、实际 `observedAgentVersion`，另填 `installerPath` 和构建回执中的 `installerSha256`、`binarySha256`、`bundleVersion`，不传 `threadSha256`。在本机受限新目录沿用上方 `begin`、`finish` 和 `acceptance:check`，保留同一进程、安装包的前后观察及界面原件供独审。平台、版本、程序或实际结果无法核清时保留缺口。
 
 ### 何时补验
 
-- 候选代码变更时按影响补检查和审查。基线变更时重新评估实际合并预览，确认工程结果、独立审查及实机证据是否仍适用。
-- 工程因环境问题重试时重新核对本次运行。审查输入和结论仍适用时可复用原审查，在 PR 写明依据。更新 PR 正文中的验收摘要通常不改变工程输入。新提交后按 GitHub 显示核对旧批准是否失效。
-- 二进制、适用实机条件或证据变化时重新评估对应场景。审查撤回、证据到期或出现新不确定性时补齐所需结果。
-- 打开 PR 并冻结候选后，新执行的回执使用 `mode: "fresh"`，复用既有回执使用 `mode: "reuse"`。超过已声明的 `reviewBy` 时补验。新回执可以省略复用期限。
-- 复用时从实际环境重新采集输入和适用依赖摘要，将其写进本次复验记录。字段为 `base`、`head`、`receiptSha256`、`capturedAt`、`currentInputs`、`currentDependencies`、`missingEvidence`、`concerns`。`currentDependencies` 逐项写 `dependencyId` 和当前 `fingerprint`。通过 `corepack pnpm acceptance:revalidate <receipt.json> <changes.json>` 单独查询时，将依赖列表传入 `changes` 字段。
-- 本地交付资料校验重算每案复验结论。`revalidate` 要求补验。`reuse-candidate` 还须由本次独立复核绑定原回执和复验记录摘要。原失败、结果未知、证据不可复核或新的不确定性继续留证。
+- 候选、基线、合并预览、二进制、环境、原件、审查或适用条件改变时按影响补验。失败、过期、撤回、未知和新疑点分别记录。工程重跑核对实际运行，复用独审说明输入未变的依据，新提交后核 GitHub 批准状态。
+- [本地资料校验](#可选本地交付资料校验)中，PR 创建后新准备的签封用 `mode: "fresh"`，可省复用期限。复用用 `mode: "reuse"`，超过 `reviewBy` 时补验。按原案例编号顺序运行只读的 `node scripts/record-installed-case.mjs basis P01 NEW-24`（示例），重算 `acceptance-basis`。其他依赖和输入从实际环境重新采集。
+- 复验记录填 `base`、`head`、`receiptSha256`、`capturedAt`、`currentInputs`、`currentDependencies`、`missingEvidence` 和 `concerns`。每个依赖填 `dependencyId` 与 `fingerprint`。用 `corepack pnpm acceptance:revalidate <receipt.json> <changes.json>` 单查时依赖列表放在 `changes`。`revalidate` 需补验，`reuse-candidate` 还须本次独审绑定原回执与复验记录摘要。
 
 ## PR 责任与接续
 
-日常 GitHub 开发使用有 Write 权限的 `flynvn`。开始前在开发环境运行 `gh api user --jq .login`，并用 `git remote get-url --push origin`、`git config --get-all credential.https://github.com.helper` 核对实际 HTTPS 推送路由，或核对 SSH 身份。Git 提交作者只说明提交元数据。缺少开发凭据时集中交接所需登录或配置，保护账号凭据及原工作。仓库管理、规则变更和最终批准由 `KPGH-FJ` 完成，管理员操作沿明确授权执行。
+开发使用有 Write 权限的 `flynvn`。用 `gh api user --jq .login`、`git remote get-url --push origin`、`git config --get-all credential.https://github.com.helper` 核 HTTPS 身份与路由，或核实际 SSH 身份。提交作者不能证明推送身份。缺凭据时由用户处理登录。管理与规则变更由 `KPGH-FJ` 依明确授权执行。
 
-先用 `gh pr list --head <branch> --state open` 查找本分支已有 PR，用 `gh pr view` 核对仓库、作者、目标分支和候选。继续使用同一任务和候选的现有 PR。已有 PR 由最终审批者创建时，保留原候选、分支和证据，由 `flynvn` 接续可独立批准的 PR，并互相记录出处。需要新 PR 时用 `gh pr create --draft`。按下列时点核对可执行的交付动作。
-
-| 时点         | 责任与条件                                                                                                                                 |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| 提交或开草稿 | 开发者执行当前增量受影响检查，记录已跑结果、已知失败、证据和待补项。草稿可以保留待补验证。                                                 |
-| 转 Ready     | 开发者整理一个可独立审查的候选和 PR 摘要，标明适用检查、实机安排与缺口。保留模板首行“请暂缓批准”。Ready 可能同时触发自动审查和所有者通知。 |
-| 送最终批准   | 开发者完成[送批前检查](#送批前检查)，在 PR 正文更新首行，请 `KPGH-FJ` 最终核验并批准当前候选。                                             |
-| 合入及读回   | 有合入权限者在 GitHub 读到当前批准和必需检查通过后按原生流程合入。交付负责人读回实际提交、远端 `main` 包含关系与该 SHA 的推送作业。        |
-
-按 [PR 模板](../.github/pull_request_template.md)保留一份当前交付摘要，写明任务、实际变化、候选、工程和独立审查结果、适用实机及剩余项。摘要更新在 PR 正文完成，原件按原范围保留。仓库当前状态只在证据改变结论时更新。
+1. 先用 `gh pr list --head <branch> --state open` 与 `gh pr view` 核仓库、作者、目标及候选。同一任务继续原 PR。若最终审批者是作者，保留原分支和证据，由 `flynvn` 接续可独立批准的 PR，互记出处。
+2. 新建用 `gh pr create --draft`。按[模板](../.github/pull_request_template.md)汇总本批指引、实际结果、证据入口与待补项。草稿可记录缺口。转 Ready 前整理可独立审查的候选，正文首行保留“请暂缓批准”。Ready 可能同时触发所有者通知与自动审查。通知不代表审查结束。
+3. [送批前检查](#送批前检查)完成后再请 `KPGH-FJ` 最终核验批准。有合入权限且获准操作后按[主线读回](#合入及主线读回)处理。
 
 ## 独立复核和合入
 
-**GitHub 自动强制。** 用 `gh api repos/KPGH-FJ/farfold/rules/branches/main` 读回[当前生效的主线规则](https://github.com/KPGH-FJ/farfold/rules?ref=main)。主线要求通过 PR、一份批准且含 [Code Owner](../.github/CODEOWNERS) `KPGH-FJ` 的批准，以及 GitHub Actions 发出的严格 `Farfold delivery check`。更新候选后核对旧批准的撤销与当前状态。工作流验证实际合并预览的两个父提交，汇总对应范围的工程结果。规则变更经用户授权，并在验证替代门槛后退役原限制。
+**GitHub 自动强制。** 用 `gh api repos/KPGH-FJ/farfold/rules/branches/main` 复核[生效规则](https://github.com/KPGH-FJ/farfold/rules?ref=main)。2026-12-16 读回规则集 `27971261` 要求通过 PR、至少一份批准且须 [Code Owner](../.github/CODEOWNERS) `KPGH-FJ` 批准、严格的 GitHub Actions `Farfold delivery check`。新提交撤销旧批准。主线禁止删除和非快进。规则变更需授权，先验证替代保护。
+
+[交付工作流](../.github/workflows/delivery.yml)核发布范围，PR 核合并预览双亲，主线推送核推送前后提交。按[工程范围](#工程检查)汇总应跑和应跳过的作业。独立复核、稳定七项、安装原件和自动审查发现的处理由人核实。可选资料校验与单独打包工作流均未列为主线必需检查。
 
 **送最终审批前人工核验。** 令 `pr_number` 为当前 PR 编号。读回当前基线、候选和 GitHub 合并预览，并核对预览的两个父提交依次为基线和候选。
 
@@ -214,24 +215,22 @@ test -n "$preview_commit" &&
 gh pr checks "$pr_number"
 ```
 
-读实际运行的摘要和 `delivery-checks-<attempt>` 回执，确认摘要中的 `base`、`head`、`tested` 及回执中的 `base`、`head` 对应本次基线、候选与受测预览。Windows 改动另核对 Windows 工程作业、`delivery-windows-<attempt>` 回执及专项结果。回执有保留期限，供复核使用时保存原件所在位置。
+读实际运行摘要的 `base`、`head`、`tested`，分别对应基线、PR 分支和受测预览。`delivery-pr.mjs` 按基线到预览的差异重算范围，核 `delivery-checks-<attempt>`。若 `windowsNative` 为真，另查该次 `Windows affected engineering checks` 作业成功并核 `delivery-windows-<attempt>`。两份回执的 `base`、`head` 须对应基线和受测预览，逐项核命令与退出状态，Windows 另核 `win32-x64` 及四个精确用例各通过一项、无失败或忽略。
+
+按运行号和尝试号人工核对本次实际作业、上传记录与回执原件。脚本按名称下载及比对内容，不能单独证明原件来自同一次尝试。工程制品保留 14 天，及时保留原件及位置。
 
 ### 送批前检查
 
-转 Ready 前在 PR 正文首行保留“请暂缓批准”，使用自拟正文时也要写。GitHub 会按 CODEOWNERS 请求审查，开发者无法用本地脚本延后这一通知。[#184](https://github.com/KPGH-FJ/farfold/pull/184) 转 Ready 和请求所有者审查同在北京时间 12:02:29。[批准](https://github.com/KPGH-FJ/farfold/pull/184#pullrequestreview-6310486288)发生在 12:04:24，[自动代码和安全审查](https://github.com/KPGH-FJ/farfold/pull/184#issuecomment-7643987285)分别到 12:05:03 和 12:05:57 才完成。两项进度在机器人评论里，工程检查通过时可能仍在运行。
-
-1. **先查原件。** 独立复核核对当前差异、适用要求和发现处理。适用实机由独立复核在受限环境核对原条件、操作结果、安装身份与构建来源。核对稳定七项等适用工程回执。自动审查已启动时，等本次代码和安全审查都结束，逐项核实并处理发现。输入和结论仍适用时说明复用依据。需补充时可用 `@codex review`。
-2. **发起前即时读回。** 从本次独审和实际受测预览记录取三个完整 SHA，在已核实的仓库根目录执行下方命令。它只读核对当前 PR、预览双亲、交付作业及其工程回执、Codex 机器人对当前候选的两项状态，再复查审查与候选有无变化。它不会请求或代办批准。
+1. **独立复核同一候选。** 审查人核对差异、原要求、发现及处理。纯导航看指引、命令和原件。任务工具看正反例、权限和工具作业。产品批需查看[工程检查](#工程检查)和受限端各适用平台的安装身份、构建来源与操作结果。已启动的代码与安全审查都须完成，核机器人评论及实际发现。工程通过不表示二者已结束。
+2. **即时读回。** 仅用于已 Ready 的 PR。用独审和受测预览的完整 SHA 执行下列命令。脚本只读访问 GitHub，必要时在本机取得预览对象和作业回执。核对本地钩子、当前标题正文与公开范围、PR 与预览双亲、机器人两项状态、交付汇总及适用工程回执，最后复查候选与审查状态。脚本不会代办批准。
 
    ```sh
    node scripts/delivery-pr.mjs --owner-request "$pr_number" "$base_commit" "$head_commit" "$preview_commit"
    ```
 
-3. **核实后一次送批。** 命令返回 `manual-verification-required` 时，对照输出与上述原件。自动审查发现字段为 `null` 时仍须人工确认。公开摘要只列必要范围、结果和可查位置。已核齐后才将 PR 首行改为“请 KPGH-FJ 批准”并写明候选和送批时间，再向所有者汇总一次。任何输入变化，恢复暂缓提示并按影响补验。合入前读回批准的候选和时间。若批准早于自动审查结束，如实记录并让所有者在结果齐备后确认。
+3. **人工确认。** 返回 `manual-verification-required` 后逐项核上述原件，发现字段为 `null` 仍要查原审查。齐备后把首行改为“请 KPGH-FJ 批准”，写候选和送批时间，一次汇总。变更时恢复暂缓并按影响补验。合入前读回批准的候选与时间，若早于审查完成，须请所有者在结果齐备后确认。
 
-脚本报错、状态不明或仍有未处理发现时先保持暂缓，沿原件查明原因。若官方确认本次未启动自动审查或评论格式改变，人工核对当前预览、工程回执及实际启动的审查和处理结果，在 PR 写明依据。仅凭评论尚未出现不能判作未启动。主线自动强制范围见上文。
-
-应用同一流程时，导航改动可在指引、真实命令与原件独审后送批。文档连同任务解析工具改动还须验证正反例、读取原条件与权限边界、核对当前工具作业。产品行为改动则把小增量的受影响检查纳入同一候选链，待批次依赖闭合后集中运行适用工程检查（稳定 macOS 功能批七项）及适用平台实机，再附同候选的独立复核送批。#167 和 #168 的公开材料给出了受控环境、工程检查与审批，两份正文均仍列正式安装和真实 Agent 待验。两项都随 `4022d7e91` 进入主线。公开材料不足以核实审批前是否另查了受限实机原件。产品改动的合入时点沿用当前要求，调整须由所有者明确裁决。 [#167](https://github.com/KPGH-FJ/farfold/pull/167) · [#168](https://github.com/KPGH-FJ/farfold/pull/168) · [实际合入](https://github.com/KPGH-FJ/farfold/commit/4022d7e9131f6e44a5e23c52ac7d41d05cfbea1e)
+脚本报错、状态不明或有未处理发现时保持暂缓。若官方确认未启动自动审查或评论格式改变，人工核当前预览、回执及实际启动的审查与处理结果，在 PR 写明依据。评论尚未出现不能当成未启动。
 
 ### 可选本地交付资料校验
 
@@ -241,36 +240,16 @@ gh pr checks "$pr_number"
 (cd "$trusted_main_checkout" && node scripts/delivery-pr.mjs "$pr_number" "$delivery_record")
 ```
 
-以下纯文档记录使用测试 SHA 和虚构审查人，只用于验证字段。实际交付填写完整基线和候选 SHA，并如实记录独立审查。
+按[本地记录校验器](../scripts/delivery-evidence.mjs)填写。核对字段与摘要不会自动证明审查人独立或场景覆盖完整。
 
-```json
-{
-  "base": "1111111111111111111111111111111111111111",
-  "head": "2222222222222222222222222222222222222222",
-  "review": {
-    "base": "1111111111111111111111111111111111111111",
-    "head": "2222222222222222222222222222222222222222",
-    "reviewer": "fixture-reviewer",
-    "verdict": "approved",
-    "summary": "测试夹具中的独立审查字段。"
-  },
-  "stable": {
-    "required": false,
-    "reason": "只修订 Markdown 导航，适用受影响检查。"
-  },
-  "installed": {
-    "required": false,
-    "reason": "只修订 Markdown 导航，无产品或安装输入变化。",
-    "receipts": []
-  }
-}
-```
-
-`stable.required` 跟随 macOS 产品范围；适用时提供 `stable.report` 与 `stable.sha256`，回执须是候选 `head` 在 macOS arm64 上通过的七项结果。`installed.required` 跟随任一平台的产品范围；为各适用平台列出 `{ path, sha256, productCommit, binarySha256, requirementIds, mode, build }`，`build` 为构建记录的 `{ path, sha256 }`。安装回执须与候选 `head` 或 `tested` 预览的构建相符，构建的源码树须与受测合并预览相同，回执须覆盖所列原要求。`fresh` 回执要在本次 PR 创建后准备。`reuse` 另附 `revalidation: { path, sha256 }`，并在 `review.revalidations` 逐项绑定 `receiptSha256` 与 `revalidationSha256`，按上面的[补验规则](#何时补验)复核复用范围和期限。
+- `base` 和 `head` 用完整 SHA。`review` 填同一基线和候选、`reviewer`、`summary` 及真实 `verdict`，校验只接受 `approved`。
+- `stable.required` 跟随路径判定的 `macProduct`，`installed.required` 跟随含补选的 `product`，各写 `reason`。纯文档无补选时二者为假且 `installed.receipts` 为空数组。稳定验证适用时交 `stable.report` 与 `stable.sha256`，核 Mac arm64 在候选 `head` 上的七项结果。
+- 补验安装场景时在 `review.additionalInstalled` 数组加条目，如 `{"platform":"windows-x64","caseId":"draft","reason":"共用草稿恢复受影响"}`，提交同平台、同 `caseId` 的有效回执。补选任一平台（含 macOS）只增加安装要求，不改变 CI 作业或原有 `stable` 要求。
+- 各适用平台的 `installed.receipts` 填 `{ path, sha256, productCommit, binarySha256, requirementIds, mode, build }`，`build` 为构建记录的 `{ path, sha256 }`。安装须来自 `head` 或受测预览，构建源码树须等于预览树，回执须覆盖所列原要求。`reuse` 另附 `revalidation: { path, sha256 }`，并在 `review.revalidations` 逐项绑定 `receiptSha256` 与 `revalidationSha256`。见[补验](#何时补验)。
 
 ### 合入及主线读回
 
-GitHub 读回当前候选的批准和必需工程检查后，按已有权限使用原生合入。已启用且实测适用时可用 Auto-merge。令 `pr_number` 为本次 PR 编号。先从 GitHub 读回已合入提交，再核对当前远端包含关系和该提交的 `push` 运行。
+GitHub 读回当前候选的批准和必需工程检查后，按已有权限使用原生合入。2026-12-16 读回仓库 Auto-merge 未启用。令 `pr_number` 为本次 PR 编号。先从 GitHub 读回已合入提交，再核对当前远端包含关系和该提交的 `push` 运行。
 
 ```sh
 merged_commit=$(gh pr view "$pr_number" --repo KPGH-FJ/farfold \
@@ -283,18 +262,16 @@ test -n "$merged_commit" &&
     --jq '[.workflow_runs[] | {id,head_sha,status,conclusion,html_url}]'
 ```
 
-比较结果 `identical` 或 `ahead` 且 `behind_by: 0` 表明远端 `main` 包含该提交。按实测范围逐个读回作业（`gh run view <run-id> --json headSha,event,status,conclusion,jobs,url`）；其他适用工作流也按同一提交核对。
+比较结果 `identical` 或 `ahead` 且 `behind_by: 0` 表明远端 `main` 包含该提交。按实测范围逐个读回作业（`gh run view <run-id> --json headSha,event,status,conclusion,jobs,url`）。其他适用工作流也按同一提交核对。
 
 - **通过。** 保存 `push` 运行链接及适用作业结果，更新当前状态，并按[单项回收](#单项回收)完成本机收尾或登记保留原因、接手人与复查时间。
-- **失败。** 记录失败作业、输入和日志，调查并按影响补验或修复；重跑须分别记录尝试，保留原失败。
+- **失败。** 记录失败作业、输入和日志，调查并按影响补验或修复。重跑须分别记录尝试，保留原失败。
 - **排队或运行中。** 按运行号继续核对，阶段结果保持待定。
 - **取消。** 保留本次未完成结论。若后续主线运行覆盖相同范围，核对其实际基线、提交与作业后另报结果。
-- **未触发或无法核实。** 查询成功但结果为空时，核对事件、工作流触发条件和 GitHub 状态；查询失败或记录不可读时保留错误。两种情况分别说明缺失原因和下一项检查。
+- **未触发或无法核实。** 查询成功但结果为空时，核对事件、工作流触发条件和 GitHub 状态。查询失败或记录不可读时保留错误。两种情况分别说明缺失原因和下一项检查。
 
-PR 预览与主线 `push` 是两次运行。历史交付以当次回执和规则解释，保留原件和对应 Git 提交。 [过渡修复](https://github.com/KPGH-FJ/farfold/pull/39) · [历史规则切换](https://github.com/KPGH-FJ/farfold/pull/38) · [历史正式合入](https://github.com/KPGH-FJ/farfold/pull/40)
-
-2026-11-24，仓库所有者在原研发交付会话中明确授权把该 GitHub 仓库设为公开，原会话保留执行及无登录访问核验。该授权范围为仓库可见性。
+PR 预览与主线 `push` 是两次运行。仓库公开可见的授权只涉及仓库可见性，不能推定任何原件或制品可外发。
 
 ## 交付耗时和返工
 
-保留开工、可验收、独审、合入时间，区分实际检查与外部等待。独审首次结果和返修轮数来自实际审查回执。记录需要用户补充、配合点击或排障的次数与时间。工程回执记录检查耗时与起止磁盘余量，Actions 回执记录检查运行时间。缺少 Token、付费、资源峰值或人工分钟的实测时记未知。多次同类任务完成后再比较交付质量和用时。
+在本批已有证据摘要中记录开工、可验收、独审与合入时间。按[效能观察](maintenance/harness-evaluation.md)从回执计算检查耗时、独审首次结果和返修轮数。区分外部等待、审批、实际协助和排障。Token、付费、磁盘余量、资源峰值及人工分钟缺实测时记未知，按同类任务比较。

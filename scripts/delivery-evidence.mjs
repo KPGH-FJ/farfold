@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { resolve, win32 } from "node:path";
+import { createHash } from "node:crypto";
 import {
+  canonicalJson,
   planRevalidation,
   readJsonInput,
   validateReceipt,
 } from "./acceptance-receipts.mjs";
 import { stableChecks } from "./delivery-check.mjs";
 import {
-  assertEvidenceScope,
+  supplementInstalledScope,
   assertInstalledEvidencePlatforms,
   isEvidencePlatform,
 } from "./delivery-scope.mjs";
@@ -167,6 +169,10 @@ async function verifyInstalledBuild(
       build.sourceCommit === entry.productCommit &&
       build.binarySha256 === entry.binarySha256 &&
       build.platform === manifest.context.platform &&
+      build.bundleVersion === manifest.context.app.version &&
+      (!build.platform.startsWith("windows-") ||
+        (digest.test(build.installerSha256) &&
+          build.installerSha256 === manifest.inputs.installerSha256)) &&
       dated(build.builtAt) &&
       Date.parse(build.builtAt) <= Date.parse(manifest.preparedAt),
     "The build record must match the sealed installation and predate test preparation.",
@@ -182,6 +188,81 @@ async function verifyInstalledBuild(
     "Installed build source tree differs from the tested merge preview.",
   );
   return { buildSha256: entry.build.sha256, sourceTree: build.sourceTree };
+}
+
+// The Windows lifecycle job does not launch the app. Bind the actual
+// process snapshots and UI values from record-installed-case to its build.
+async function verifyWindowsObservation(receipt, manifest, rootDir) {
+  const { app, platform } = manifest.context;
+  assert.ok(
+    /^[a-z]:\\(?:[^\\/:*?"<>|]+\\)+farfold\.exe$/i.test(app.installedPath) &&
+      win32.normalize(app.installedPath) === app.installedPath,
+    "Expected the installed Windows Farfold executable.",
+  );
+  for (const { caseId } of manifest.expectedCases) {
+    const attempt = receipt.attempts.findLast((item) => item.caseId === caseId);
+    const snapshots = attempt.evidence.filter(
+      (ref) => ref.source === "os-observation",
+    );
+    assert.ok(
+      snapshots.length === 2 && snapshots[0].sha256 !== snapshots[1].sha256,
+      "Windows evidence requires distinct before and after observations.",
+    );
+    for (const [index, ref] of snapshots.entries()) {
+      const { observedAt, ...identity } = await reviewedJson(
+        ref.path,
+        ref.sha256,
+        rootDir,
+      );
+      const installation = createHash("sha256")
+        .update(canonicalJson(identity))
+        .digest("hex");
+      assert.ok(
+        dated(observedAt) &&
+          (index === 0
+            ? Date.parse(observedAt) >= Date.parse(manifest.preparedAt) &&
+              Date.parse(observedAt) <= Date.parse(attempt.startedAt)
+            : Date.parse(observedAt) >= Date.parse(attempt.finishedAt) &&
+              Date.parse(observedAt) <= Date.parse(receipt.finishedAt)) &&
+          installation === manifest.inputs.installation &&
+          identity.platform === platform &&
+          typeof identity.kernel === "string" &&
+          identity.kernel.trim() &&
+          identity.installerSha256 === manifest.inputs.installerSha256 &&
+          digest.test(identity.installerSha256) &&
+          canonicalJson(identity.app) === canonicalJson(app) &&
+          Number.isSafeInteger(identity.running?.pid) &&
+          identity.running.pid > 0 &&
+          dated(identity.running.started) &&
+          Date.parse(identity.running.started) <= Date.parse(observedAt),
+        "Windows process identity or observation window differs from the sealed installation.",
+      );
+    }
+    const observations = attempt.observations.filter(
+      (item) => item.source === "installed-ui",
+    );
+    assert.ok(
+      observations.length,
+      "A Windows installed UI observation is required.",
+    );
+    const indexes = new Set(
+      observations.flatMap((item) => item.evidenceIndexes),
+    );
+    for (const index of indexes) {
+      const ref = attempt.evidence[index];
+      const ui = await reviewedJson(ref.path, ref.sha256, rootDir);
+      assert.ok(
+        ui.startedAt === attempt.startedAt &&
+          ui.finishedAt === attempt.finishedAt &&
+          observations
+            .filter((item) => item.evidenceIndexes.includes(index))
+            .every(
+              (item) => ui.observations?.[item.observationId] === item.value,
+            ),
+        "Windows UI originals differ from the observed case.",
+      );
+    }
+  }
 }
 
 async function verifyInstalledReceipt(
@@ -239,6 +320,15 @@ async function verifyInstalledReceipt(
     isEvidencePlatform(manifest.context.platform),
     "Installed evidence must identify the actual macOS arm64 or native Windows platform.",
   );
+  if (manifest.context.platform === "macos-arm64") {
+    assert.equal(
+      manifest.context.app.installedPath,
+      "/Applications/Farfold.app",
+      "Expected the formal macOS application.",
+    );
+  } else {
+    await verifyWindowsObservation(receipt, manifest, rootDir);
+  }
   if (installedRequired) {
     assert.ok(
       [head, merge].includes(entry.productCommit),
@@ -290,6 +380,7 @@ async function verifyInstalledReceipt(
     binarySha256: entry.binarySha256,
     platform: manifest.context.platform,
     requirementIds: entry.requirementIds,
+    caseIds: report.cases.map(({ caseId }) => caseId),
     preparedAt: manifest.preparedAt,
     finishedAt: receipt.finishedAt,
     reviewBy: manifest.reviewBy ?? null,
@@ -321,7 +412,6 @@ export async function validateLocalDeliveryRecord(
     "The delivery record does not match this base and candidate.",
   );
   const { review, stable, installed } = record;
-  assertEvidenceScope(scope);
   assert.ok(
     review?.verdict === "approved" &&
       review.base === base &&
@@ -332,9 +422,13 @@ export async function validateLocalDeliveryRecord(
       review.summary.trim(),
     "An independent review of this exact base and head must be recorded.",
   );
+  const installedScope = supplementInstalledScope(
+    scope,
+    review.additionalInstalled,
+  );
   for (const [name, claim, required] of [
     ["stable", stable, scope.macProduct],
-    ["installed", installed, scope.product],
+    ["installed", installed, installedScope.product],
   ]) {
     assert.ok(
       claim?.required === required,
@@ -357,7 +451,7 @@ export async function validateLocalDeliveryRecord(
         base,
         head,
         merge,
-        installedRequired: scope.product,
+        installedRequired: installedScope.product,
         sourceTrees,
         review,
         now,
@@ -366,7 +460,16 @@ export async function validateLocalDeliveryRecord(
       }),
     );
   }
-  assertInstalledEvidencePlatforms(scope, receipts);
+  assertInstalledEvidencePlatforms(installedScope, receipts);
+  for (const { platform, caseId } of review.additionalInstalled ?? []) {
+    assert.ok(
+      receipts.some(
+        (receipt) =>
+          receipt.platform === platform && receipt.caseIds.includes(caseId),
+      ),
+      "Additional installed verification needs a matching platform and case.",
+    );
+  }
   return {
     base,
     head,
@@ -375,6 +478,9 @@ export async function validateLocalDeliveryRecord(
       required: scope.macProduct,
       sha256: scope.macProduct ? stable.sha256 : null,
     },
-    installed: { required: scope.product, receipts },
+    installed: {
+      required: installedScope.product,
+      receipts: receipts.map(({ caseIds, ...summary }) => summary),
+    },
   };
 }

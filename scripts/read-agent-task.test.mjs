@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { readTaskRequirements } from "./read-agent-task.mjs";
 
@@ -32,6 +33,35 @@ describe("task intake from the repository", () => {
     expect(output).not.toContain("重核每份已选程序的可卸载状态");
     expect(output).not.toContain("现行授权与阻断");
     expect(output).not.toContain("受影响的新真实发送继续暂停");
+  });
+
+  it("reads the current scope before historical requirements and shared handoffs", () => {
+    const plan = readFileSync(
+      new URL("../plans/agent-access.md", import.meta.url),
+      "utf8",
+    ).replace(/\r\n/g, "\n");
+    const scope = plan.split("## 当前接续\n")[1].trim().split("\n\n")[0];
+    const output = readTaskRequirements(["H18", "P47", "H18"]);
+    expect(
+      output.startsWith(`当前接续（plans/agent-access.md#当前接续）：${scope}`),
+    ).toBe(true);
+    expect(output.split(scope)).toHaveLength(2);
+    expect(
+      output.split("任务级执行计划：plans/active/windows-desktop.md"),
+    ).toHaveLength(2);
+    expect(output.split("## H18 ")).toHaveLength(2);
+    expect(output).toContain("## 工作包 N：");
+    expect(output).toContain("## 工作包 J：");
+    expect(output.split("## 工作包 K：")).toHaveLength(2);
+  });
+
+  it("shows a shared plan once without losing either original task", () => {
+    const pair = readTaskRequirements(["P47", "H18"]);
+    expect(pair).toContain("## P47 ");
+    expect(pair).toContain("## H18 ");
+    const plan = "任务级执行计划：plans/active/windows-desktop.md#当前执行位置";
+    expect(pair.split(plan)).toHaveLength(2);
+    expect(readTaskRequirements(["H18"])).toContain(plan);
   });
 
   it("routes retained-program rollback and removal evidence for ARCH-06", () => {
