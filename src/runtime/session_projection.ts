@@ -264,14 +264,27 @@ export function pushRaw(s: ThreadState, update: unknown, label?: string): void {
   appendRaw(s, update, label);
 }
 
+type UpdateEnvelope = { update?: { sessionUpdate?: unknown } };
+
+// Reserved host fields can make the transport wrap a session update as a
+// notification. Inspect only that protocol slot, never arbitrary diagnostics.
+function isThoughtNotification(value: unknown): boolean {
+  const notice = value as { method?: unknown; params?: UpdateEnvelope } | null;
+  return (
+    notice?.method === "session/update" &&
+    notice.params?.update?.sessionUpdate === "agent_thought_chunk"
+  );
+}
+
 /** Failed projection keeps the exact envelope. Only the session event route
  * can identify its update, unlike arbitrary JSON in an opaque diagnostic. */
 export function pushRawSessionEvent(s: ThreadState, event: unknown): void {
-  const envelope = event as { update?: { sessionUpdate?: unknown } } | null;
+  const envelope = event as (UpdateEnvelope & { kind?: unknown }) | null;
   pushRaw(
     s,
     event,
-    envelope?.update?.sessionUpdate === "agent_thought_chunk"
+    envelope?.update?.sessionUpdate === "agent_thought_chunk" ||
+      (envelope?.kind === "notification" && isThoughtNotification(envelope))
       ? "agent_thought_chunk"
       : undefined,
   );
@@ -279,7 +292,12 @@ export function pushRawSessionEvent(s: ThreadState, event: unknown): void {
 
 /** Out-of-band notifications are retained without declaring a message boundary. */
 export function pushNotification(s: ThreadState, update: unknown): void {
-  appendRaw(s, update, "notification", true);
+  appendRaw(
+    s,
+    update,
+    isThoughtNotification(update) ? "agent_thought_chunk" : "notification",
+    true,
+  );
 }
 
 /** Original history displays a stopped reply without settling any live work. */

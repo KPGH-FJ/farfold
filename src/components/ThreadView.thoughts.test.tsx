@@ -298,3 +298,70 @@ it("keeps failed history envelopes intact without exposing the thought or hiding
     expect(html).not.toContain("private-");
   }
 });
+
+it.each(["live", "failed history"])(
+  "keeps a guarded session/update private in %s without interpreting host-like fields",
+  (route) => {
+    const state = freshThreadState("guard", "fixture", cwd, sessionId);
+    const event = {
+      kind: "notification",
+      method: "session/update",
+      params: { ...thoughts[0], kind: "ownedToolStop" },
+    };
+    applySessionEvent(state, messages[0], true);
+    if (route === "live") {
+      applySessionEvent(state, event, true);
+      expect(state.items.at(-1)).toMatchObject({
+        kind: "raw",
+        streamNeutral: true,
+        update: { method: event.method, params: event.params },
+      });
+      applySessionEvent(state, messages[1], true);
+      expect(state.items[0]).toMatchObject({ kind: "agent", text: reply });
+    } else {
+      applyFailedHistoryEvent(
+        state,
+        event,
+        () => {
+          throw new TypeError();
+        },
+        () => {},
+      );
+      const item = state.items.at(-1);
+      expect(item?.kind === "raw" && item.update).toBe(event);
+    }
+    applySessionEvent(
+      state,
+      {
+        ...event,
+        method: "custom/event",
+        params: {
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            note: "other-method",
+          },
+        },
+      },
+      true,
+    );
+    applySessionEvent(
+      state,
+      {
+        ...event,
+        params: {
+          ...messages[0],
+          kind: "ownedToolStop",
+          note: "guarded-message",
+        },
+      },
+      true,
+    );
+    const html = view(state, true);
+    expect(html).toContain("other-method");
+    expect(html).toContain("guarded-message");
+    expect(html).not.toContain("private-body");
+    expect(transcriptMarkdown(state, "Example", "Fixture")).not.toContain(
+      "private-body",
+    );
+  },
+);
