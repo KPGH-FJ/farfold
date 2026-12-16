@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readJsonInput } from "./acceptance-receipts.mjs";
 
 const runner = ["corepack", "pnpm", "tauri", "build", "--ci"];
 const target = "aarch64-apple-darwin";
@@ -304,18 +305,83 @@ export function publicBuildRecord(record) {
   return { schemaVersion, platform, qoderHistoryResourceFiles, ...fields };
 }
 
-async function main([output, ...extra]) {
-  assert.ok(
-    output && !extra.length,
-    "Use record-delivery-build.mjs <new-build-report.json>.",
+// The hosted InstallLifecycle job never starts the app. Bind its installer
+// and post-NSIS image to the checkout without treating them as UI evidence.
+export async function verifyWindowsBuild(directory, installer, sourceCommit) {
+  assert.match(sourceCommit, /^[a-f0-9]{40}$/);
+  const sourceTree = git("rev-parse", "--verify", sourceCommit + "^{tree}");
+  assert.match(sourceTree, /^[a-f0-9]{40}$/);
+  const config = JSON.parse(
+    git("show", sourceCommit + ":src-tauri/tauri.conf.json"),
   );
+  const read = (name, digest) =>
+    readJsonInput(join(directory, name + ".json"), digest);
+  const { value: selected, sha256 } = await read("build-selection", true);
+  const build = await read("build.result");
+  const lifecycle = await read("lifecycle.result");
+  const images = await read("installed-images");
+  for (const item of [selected, build, lifecycle]) {
+    assert.equal(item.sourceHead, sourceCommit);
+    assert.equal(item.scope, "InstallLifecycle");
+  }
+  assert.equal(lifecycle.selectionSha256, sha256);
+  assert.equal(build.passed, true);
+  assert.equal(build.naturalBuildExitCode, 0);
+  assert.equal(build.preprocessNaturalExitCode, 0);
+  assert.equal(build.sourceInputsStable, true);
+  assert.equal(lifecycle.passed, true);
+  assert.equal(lifecycle.AppOrAgentLaunchRequested, false);
+  assert.equal(lifecycle.inputsAfterSha256, selected.inputsAfterSha256);
+  const initial = await read("inputs-before", true);
+  const final = await read("inputs-after", true);
+  assert.equal(initial.sha256, selected.inputsBeforeSha256);
+  assert.equal(final.sha256, selected.inputsAfterSha256);
+  assert.deepEqual(initial.value, final.value);
+  assert.equal(selected.identifier, "ai.farfold.desktop");
+  assert.equal(selected.identifier, config.identifier);
+  assert.equal(selected.version, config.version);
+  assert.match(selected.version, /^\d{1,6}(?:\.\d{1,6}){2}$/);
+  assert.equal(selected.definitions.PRODUCTNAME, "Farfold");
+  assert.equal(selected.definitions.BUNDLEID, selected.identifier);
+  assert.equal(selected.definitions.VERSION, selected.version);
+  assert.equal(selected.definitions.MAINBINARYNAME, "farfold");
+  assert.equal(selected.definitions.ARCH, "x64");
+  assert.equal(selected.definitions.INSTALLMODE, "currentUser");
+  const binarySha256 = selected.bundledMainImageSha256;
+  assert.match(binarySha256, /^[0-9a-f]{64}$/);
+  assert.equal(images.main.sha256, binarySha256);
+  assert.equal(images.expectedBundledMainSha256, binarySha256);
+  const before = lstatSync(installer);
+  assert.ok(before.isFile() && before.size > 0 && before.size <= 1024 ** 3);
+  assert.equal(realpathSync(installer), resolve(installer));
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(installer)) hash.update(chunk);
+  assert.deepEqual(stamp(lstatSync(installer)), stamp(before));
+  const installerSha256 = hash.digest("hex");
+  assert.equal(installerSha256, selected.installerSha256);
+  assert.match(
+    build.finishedAtUtc,
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,7}Z$/,
+  );
+  const builtAt = new Date(build.finishedAtUtc).toISOString();
+  assert.ok(Date.parse(builtAt) <= Date.parse(lifecycle.startedAtUtc));
+  return {
+    schemaVersion: 1,
+    platform: "windows-x64",
+    sourceCommit,
+    sourceTree,
+    binarySha256,
+    installerSha256,
+    bundleVersion: selected.version,
+    builtAt,
+  };
+}
+
+async function recordMacBuild(source) {
   assert.ok(
     process.platform === "darwin" && process.arch === "arm64",
     "This build recorder packages the macOS arm64 candidate.",
   );
-  const report = resolve(output);
-  assert.ok(!existsSync(report), "Build report already exists.");
-  const source = sourceIdentity();
   const config = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
   const platformConfigPath = "src-tauri/tauri.macos.conf.json";
   const platformConfig = existsSync(platformConfigPath)
@@ -401,7 +467,7 @@ async function main([output, ...extra]) {
     source,
     "Committed source changed during the build.",
   );
-  const result = publicBuildRecord({
+  return publicBuildRecord({
     schemaVersion: 1,
     ...source,
     ...identity,
@@ -409,6 +475,21 @@ async function main([output, ...extra]) {
     platform: "macos-arm64",
     builtAt: new Date().toISOString(),
   });
+}
+
+async function main([output, ...extra]) {
+  const windows = extra.length === 3 && extra[0] === "--windows";
+  assert.ok(
+    output && (!extra.length || windows),
+    "Use record-delivery-build.mjs <new-build-report.json> [--windows <lifecycle-dir> <installer.exe>].",
+  );
+  const report = resolve(output);
+  assert.ok(!existsSync(report), "Build report already exists.");
+  const source = sourceIdentity();
+  const result = windows
+    ? await verifyWindowsBuild(extra[1], extra[2], source.sourceCommit)
+    : await recordMacBuild(source);
+  if (windows) assert.deepEqual(sourceIdentity(), source);
   writeFileSync(report, `${JSON.stringify(result, null, 2)}\n`, {
     flag: "wx",
     mode: 0o600,

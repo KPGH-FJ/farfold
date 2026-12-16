@@ -18,7 +18,103 @@ describe("delivery scope", () => {
       macNative: false,
       windowsNative: false,
       macProduct: true,
+      windowsProduct: true,
+    });
+  });
+
+  it.each([
+    "src-tauri/src/lib.rs",
+    "src-tauri/src/file_delivery_commands.rs",
+    "src-tauri/src/desktop_notifications.rs",
+    "src-tauri/src/acp_client/mod.rs",
+    "src-tauri/tauri.conf.json",
+    "src-tauri/build.rs",
+    "src-tauri/Cargo.lock",
+  ])("requires both native suites and installations for %s", (path) => {
+    expect(classifyDeliveryPaths([path])).toMatchObject({
+      macNative: true,
+      windowsNative: true,
+      macProduct: true,
+      windowsProduct: true,
+    });
+  });
+
+  it.each([
+    "src/components/WorktreeDialog.tsx",
+    "src/runtime/worktrees.ts",
+    "src/components/ThreadView.tsx",
+    "src/runtime/session_projection.ts",
+    "src/runtime/reported_details.ts",
+    "src/styles-content.css",
+  ])("checks both installations without forcing Cargo for %s", (path) => {
+    expect(classifyDeliveryPaths([path])).toMatchObject({
+      frontend: true,
+      macNative: false,
+      windowsNative: false,
+      macProduct: true,
+      windowsProduct: true,
+    });
+  });
+
+  it.each([
+    "src-tauri/src/macos_quit.rs",
+    "src-tauri/src/desktop_notifications/native.rs",
+    "src-tauri/src/app_menu.rs",
+    "src-tauri/src/supervisor/macos.rs",
+    "src-tauri/src/browser_workspace/native.rs",
+    "src-tauri/native/AppQuit.m",
+    "src-tauri/tauri.macos.conf.json",
+  ])("keeps platform-specific Mac builds isolated for %s", (path) => {
+    expect(classifyDeliveryPaths([path])).toMatchObject({
+      macNative: true,
+      windowsNative: false,
+      macProduct: true,
       windowsProduct: false,
+    });
+  });
+
+  it.each([
+    "src-tauri/src/acp_client/auth_route/tests.rs",
+    "src-tauri/src/test_support.rs",
+    "src-tauri/src/platform_tests.rs",
+    "src-tauri/test-fixtures/audio-input/expected.json",
+    "src-tauri/examples/windows_process_fixture.rs",
+    "src-tauri/src/browser_workspace/windows/production_test_support.rs",
+    "src-tauri/src/agent_install/windows_tar/tests.rs",
+  ])(
+    "keeps test-only modules and fixtures out of installations for %s",
+    (path) => {
+      expect(classifyDeliveryPaths([path])).toMatchObject({
+        native: true,
+        windowsNative: true,
+        product: false,
+        governance: true,
+      });
+    },
+  );
+
+  it("distinguishes user-facing test notifications from test fixtures", () => {
+    expect(
+      classifyDeliveryPaths([
+        "src-tauri/src/desktop_notifications/test_notification.rs",
+        "src/runtime/notification_test.ts",
+      ]),
+    ).toMatchObject({
+      frontend: true,
+      macNative: true,
+      windowsNative: true,
+      macProduct: true,
+      windowsProduct: true,
+    });
+    expect(
+      classifyDeliveryPaths([
+        "src/runtime/fixtures/line-diff/oracle.json",
+        "src-tauri/src/browser_workspace/fixtures/native-directory-observation.json",
+      ]),
+    ).toMatchObject({
+      frontend: true,
+      native: true,
+      product: false,
     });
   });
 
@@ -141,6 +237,9 @@ describe("delivery scope", () => {
   });
 
   it.each([
+    "src-tauri/tauri.windows.conf.json",
+    "src-tauri/native/NodeLauncher.rs",
+    "src-tauri/src/browser_workspace/windows/mod.rs",
     "src-tauri/src/browser_sharing/channel/windows.rs",
     "src-tauri/src/browser_sharing/helper_io/windows.rs",
     "src-tauri/src/browser_sharing/helper_io/windows_input.rs",
@@ -229,11 +328,13 @@ describe("delivery scope", () => {
       macNative: true,
       windowsNative: true,
       macProduct: true,
-      windowsProduct: false,
+      windowsProduct: true,
     });
   });
 
   it.each([
+    "src-tauri/src/auth/windows_vault.rs",
+    "src-tauri/src/agent_install/windows_tar.rs",
     "src-tauri/src/desktop_notifications/windows_payload.rs",
     "src-tauri/src/file_access/ads_records.rs",
     "src-tauri/src/file_access/directory_page.rs",
@@ -302,9 +403,9 @@ describe("delivery scope", () => {
       classifyDeliveryPaths(["src-tauri/src/worktrees/example_windows.rs"]),
     ).toMatchObject({
       macNative: true,
-      windowsNative: false,
+      windowsNative: true,
       macProduct: true,
-      windowsProduct: false,
+      windowsProduct: true,
     });
   });
 
@@ -327,7 +428,7 @@ describe("delivery scope", () => {
       macNative: true,
       windowsNative: true,
       macProduct: true,
-      windowsProduct: false,
+      windowsProduct: true,
     });
   });
 });

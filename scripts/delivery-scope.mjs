@@ -2,16 +2,67 @@ import assert from "node:assert/strict";
 
 const frontendInput =
   /^(?:src\/|public\/|assets\/|(?:package\.json|pnpm-lock\.yaml|index\.html)$|(?:tsconfig|vite|vitest)\.)/;
-const nativeInput = /^(?:src-tauri\/|rust-toolchain(?:\.toml)?$)/;
+const nativeInput =
+  /^(?:src-tauri\/|\.cargo\/|rust-toolchain(?:\.toml)?$|scripts\/stage-qoder-history-sdk\.mjs$)/;
 const agentInstructions = /(?:^|\/)AGENTS(?:\.override)?\.md$/;
 const checkPolicy =
   /^(?:\.github\/|\.agents\/skills\/|scripts\/|plans\/|PRODUCT\.md$|docs\/(?:specs\/|(?:development-delivery|agent-access-requirements)\.md$)|\.(?:gitattributes|gitignore|prettierignore|npmrc)$|(?:package\.json|pnpm-lock\.yaml)$|(?:tsconfig|vite|vitest)\.)/;
 const testOnly =
   /(?:\.(?:test|spec)(?:[.-]|$)|(?:^|\/)(?:tests|__tests__)\/|_tests\.rs$)/;
+// Rust's cfg(test) parents include paths without a *_tests.rs suffix.
+const nativeTests =
+  /^(?:src-tauri\/(?:test-fixtures|testdata|examples|src\/platform_tests)\/|src-tauri\/src\/(?:.*\/)?(?:tests|(?:.*_)?test_support)\.rs$)/;
 const fileAccess = "src-tauri/src/file_access/";
+
+// The build script, per-platform Tauri config and explicit cfg(unix) or
+// cfg(target_os = "macos") declarations are the only grounds for exclusion.
+// An unfamiliar name, including one containing a platform, stays shared.
+const macOnly = new Set([
+  "scripts/stage-qoder-history-sdk.mjs",
+  "src-tauri/Info.plist",
+  "src-tauri/tauri.macos.conf.json",
+  "src-tauri/icons/icon.icns",
+  "src-tauri/src/app_menu.rs",
+  "src-tauri/src/acp_client/browser_helper_owner.rs",
+  "src-tauri/src/acp_client/codex_daily/owner.rs",
+  "src-tauri/src/acp_client/codex_daily/short_text.rs",
+  "src-tauri/src/acp_client/process_stdio.rs",
+  "src-tauri/src/acp_client/qoder_history/read.rs",
+  "src-tauri/src/acp_client/qoder_history/source.rs",
+  "src-tauri/src/acp_client/session_discovery_qoder.rs",
+  "src-tauri/src/browser_sharing/channel/unix.rs",
+  "src-tauri/src/browser_sharing/helper_io/unix.rs",
+  "src-tauri/src/browser_sharing/mach_channel.rs",
+  "src-tauri/src/browser_sharing/transport_multi.rs",
+  "src-tauri/src/browser_sharing/transport_uds.rs",
+  "src-tauri/src/browser_sharing/transport_uds_start.rs",
+  "src-tauri/src/browser_workspace/native.rs",
+  "src-tauri/src/desktop_notifications/native.rs",
+  "src-tauri/src/worktrees/recovery_artifact_unix.rs",
+  "src-tauri/src/file_access/unix.rs",
+  "src-tauri/src/macos_quit.rs",
+  "src-tauri/src/shell_env/unix.rs",
+  "src-tauri/src/supervisor/macos.rs",
+  "src-tauri/tests/browser_mach_queued_exec.rs",
+]);
+
+function isMacOnly(path) {
+  return (
+    macOnly.has(path) ||
+    path.startsWith("src-tauri/src/browser_sharing/mach_channel/") ||
+    /^src-tauri\/native\/(?:tests\/|(?:AppQuit|AudioPreview|BrowserWorkspace|DesktopNotifications|InterfaceScale)\.[hm]$)/.test(
+      path,
+    )
+  );
+}
 
 // Windows-only module declarations and their children in dedicated directories.
 const windowsPlatformModules = new Set([
+  "src-tauri/tauri.windows.conf.json",
+  "src-tauri/icons/icon.ico",
+  "src-tauri/native/NodeLauncher.rs",
+  "src-tauri/native/WindowsCommonControls.manifest",
+  "src-tauri/native/windows-installer-hooks.nsh",
   "src-tauri/src/browser_sharing/channel/windows.rs",
   "src-tauri/src/browser_sharing/helper_io/windows.rs",
   "src-tauri/src/browser_sharing/helper_io/windows_input.rs",
@@ -22,11 +73,20 @@ const windowsPlatformModules = new Set([
   "src-tauri/src/windows_process.rs",
 ]);
 const windowsModuleDirectories = [
+  "src-tauri/src/browser_workspace/windows/",
+  "src-tauri/src/platform_tests/",
+  "src-tauri/examples/windows_process_fixture/",
   "src-tauri/src/file_access/windows/",
   "src-tauri/src/windows_process/",
 ];
 // Some test-only modules have no test suffix or sit outside those directories.
 const windowsPlatformTests = new Set([
+  "src-tauri/examples/windows_process_fixture.rs",
+  "src-tauri/src/acp_client/dependency_environment_windows_tests.rs",
+  "src-tauri/src/browser_sharing/windows_native_screenshot_tests.rs",
+  "src-tauri/src/node_runtime/windows_tests.rs",
+  "src-tauri/src/program_launch/windows_tests.rs",
+  "src-tauri/src/pty/windows_tests.rs",
   "src-tauri/src/browser_sharing/helper_io/windows_input_tests.rs",
   fileAccess + "security_test_fixture.rs",
   "src-tauri/src/windows_pipe_tests.rs",
@@ -137,6 +197,9 @@ const windowsWorktreeTests = new Set(
 );
 // These modules have Windows production behavior and are also built for macOS tests.
 const windowsProductionWithSharedTests = new Set([
+  "src-tauri/src/agent_install/windows_tar.rs",
+  "src-tauri/src/auth/windows_vault.rs",
+  "src-tauri/src/browser_workspace/screenshot_guard.rs",
   "src-tauri/src/desktop_notifications/windows_payload.rs",
   // Direct modules declared cfg(any(windows, test)) in file_access.rs.
   ...[
@@ -180,31 +243,6 @@ const sharedFileAccessTests = new Set(
     "security_records_tests.rs",
   ].map((file) => fileAccess + file),
 );
-// Shared parents of Windows modules and shared test entry points.
-const sharedWindowsWorktreePaths = new Set(
-  [
-    "checkout.rs",
-    "create.rs",
-    "git.rs",
-    "git_content_stream.rs",
-    "git_content_stream_tests.rs",
-    "manager.rs",
-    "material_links_tests.rs",
-    "material_owner.rs",
-    "material_scan.rs",
-    "mod.rs",
-    "preparation_manager.rs",
-    "recovery_artifact.rs",
-    "recovery_pack.rs",
-    "recycle.rs",
-    "removal.rs",
-    "tests.rs",
-  ].map((file) => worktrees + file),
-);
-const sharedWorktreeTestModules = new Set(
-  ["git_content_stream.rs", "tests.rs"].map((file) => worktrees + file),
-);
-
 function isWindowsOnly(path) {
   return (
     windowsPlatformModules.has(path) ||
@@ -236,34 +274,34 @@ export function classifyDeliveryPaths(paths) {
   const macNative = implementationPaths.some(
     (path) => nativeInput.test(path) && !isWindowsOnly(path),
   );
-  const windowsNative = paths.some(
-    (path) =>
-      isWindowsOnly(path) ||
-      windowsProductionWithSharedTests.has(path) ||
-      sharedFileAccessTests.has(path) ||
-      sharedWindowsWorktreePaths.has(path),
+  // Shared Rust and packaging inputs affect both native builds. Shared
+  // frontend behavior affects both installations without forcing Cargo.
+  const windowsNative = implementationPaths.some(
+    (path) => nativeInput.test(path) && !isMacOnly(path),
   );
   const isTest = (path) =>
     windowsPlatformTests.has(path) ||
     windowsWorktreeTests.has(path) ||
     sharedFileAccessTests.has(path) ||
-    sharedWorktreeTestModules.has(path) ||
+    nativeTests.test(path) ||
+    path.startsWith("src/runtime/fixtures/") ||
+    path ===
+      "src-tauri/src/browser_workspace/fixtures/native-directory-observation.json" ||
+    path === worktrees + "git_content_stream.rs" ||
     (path !== windowsDirectoryBudget &&
       (path.startsWith("src/") || path.startsWith("src-tauri/")) &&
       testOnly.test(path));
-  const macProduct = implementationPaths.some(
+  const productPaths = implementationPaths.filter(
     (path) =>
       (frontendInput.test(path) || nativeInput.test(path)) &&
-      !isWindowsOnly(path) &&
-      !windowsProductionWithSharedTests.has(path) &&
       !isTest(path) &&
       !path.startsWith("vitest."),
   );
-  const windowsProduct = paths.some(
+  const macProduct = productPaths.some(
     (path) =>
-      (isWindowsOnly(path) && !isTest(path)) ||
-      windowsProductionWithSharedTests.has(path),
+      !isWindowsOnly(path) && !windowsProductionWithSharedTests.has(path),
   );
+  const windowsProduct = productPaths.some((path) => !isMacOnly(path));
   const product = macProduct || windowsProduct;
   const governance = paths.some(
     (path) =>
@@ -294,6 +332,31 @@ export function assertEvidenceScope(scope) {
       scope.product === (scope.macProduct || scope.windowsProduct),
     "Platform-specific product scope is unavailable or inconsistent.",
   );
+}
+
+// A reviewed exception can require more installed scenarios. It never
+// changes the CI job selection, which is computed from the committed paths.
+export function supplementInstalledScope(scope, additional = []) {
+  assertEvidenceScope(scope);
+  assert.ok(Array.isArray(additional), "Expected additional installed cases.");
+  const expanded = { ...scope };
+  for (const item of additional) {
+    assert.ok(
+      isEvidencePlatform(item?.platform) &&
+        typeof item.caseId === "string" &&
+        item.caseId.trim() &&
+        typeof item.reason === "string" &&
+        item.reason.trim() &&
+        Object.keys(item).every((key) =>
+          ["platform", "caseId", "reason"].includes(key),
+        ),
+      "Supplemental verification requires a platform, case and reason.",
+    );
+    expanded.product = true;
+    if (item.platform === "macos-arm64") expanded.macProduct = true;
+    else expanded.windowsProduct = true;
+  }
+  return expanded;
 }
 
 export function assertInstalledEvidencePlatforms(scope, receipts) {
