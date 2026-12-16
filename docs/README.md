@@ -23,6 +23,8 @@
 | [入口拆分记录](maintenance/2026-10-17-plan-entrypoint-split.json)   | 本批短计划、要求迁移和读取工具校验               |
 | [上批整理记录](maintenance/2026-10-17-documentation-alignment.json) | 原文归档、旧入口校正与保护校验                   |
 
+**准备内测时**，从[交付条件](../PRODUCT.md#当前内测交付条件)看承诺，从[内测判断](status.md#内测判断)查阻断，再沿[唯一活动计划](../plans/agent-access.md#当前接续)接手。场景开头区分内测底线、持续改善和探索。原编号仍由 `docs:task` 读取，工作与证据按[内测判断方法](development-delivery.md#邀请内测的交付判断)交回。
+
 ## 代码与资产
 
 - `src/`：React 应用；`components/` 是统一界面，`runtime/` 是客户端状态与 IPC，不是 Agent 执行器。

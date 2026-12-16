@@ -19,9 +19,15 @@ Farfold 开发使用本 Git 仓库。需要隔离现有工作、并行实施或�
 
 ### 范围、暂缓与撤销
 
-- 保留[当前 21 家目录](docs/agent-first-release.md#当前保留的-21-项)。按[现行契约](PRODUCT.md#3-当前接入完成标准)核共用基础设施、实际正式可用路径、已承诺官方能力和差异化规格。151 条原编号、原题、完成条件、工作包共同条件及 X/Z 边界和历史八项证据均保留。[活动计划](plans/agent-access.md)先完成适用的 macOS 能力，随后依既有安排续接 Windows 第 9 周期实机。签名、公证、公开分发与更新渠道待用户认可能力。
+- 保留[当前 21 家目录](docs/agent-first-release.md#当前保留的-21-项)。按[现行契约](PRODUCT.md#3-当前接入完成标准)核共用基础设施、实际正式可用路径、已承诺官方能力和差异化规格。151 条原编号、原题、完成条件、工作包共同条件及 X/Z 边界和历史八项证据均保留。按 2026-12-14 用户指令，[活动计划](plans/agent-access.md)优先续接 Windows 第 9 周期开发与实机验证，保留 macOS 余项。签名、公证、公开分发与更新渠道待用户认可能力。
 - Gemini CLI 与 Antigravity 的实际登录、授权，以及旁白实听与准确播报暂缓，原要求保留。两家恢复实测时由用户本人完成官方登录。Claude 订阅与 Console 真实登录及托管 Messages 的交接按[现行分项](docs/status.md#第-12-周期待配合)核条件。独立工作继续。
 - 原整组六条旅程门槛已撤销，已有产品能力和数据保留。当前不要求另一台电脑安装验证。
+
+### 本轮交付与自主改进
+
+先读[内测交付条件](PRODUCT.md#当前内测交付条件)、[内测现状](docs/status.md#内测判断)与[当前接续](plans/agent-access.md#当前接续)。优先消除妨碍普通用户独立工作的阻断。真实双任务是内测目标，四任务、完整横测与新接入实验不能拖住首批。当前目录、正式可用声明、内测推荐范围分别查证。Windows 专项按原记录接续，跨平台共用阻断与之并行，首批平台尚待确认。
+
+沿已授权路径自主使用、复现、修复和同条件复测。用同条件观察说明用户等待、操作和风险的变化。未改善或缺测均如实记录。产品范围变更、重大架构替换、新的数据用途、付费来源、对外邀请及发包由负责人决定。研究不扩大权限。
 
 ### 真实 Agent 与指定例外
 
@@ -48,8 +54,8 @@ Farfold 开发使用本 Git 仓库。需要隔离现有工作、并行实施或�
 1. 普通 ACP 用官方 Rust `agent-client-protocol`，通过 `initialize` 核兼容性。产品契约明定的官方接法按同一官方连接核对能力与身份。只执行 registry 条目或用户显式配置的命令，禁止从项目目录发现启动配置。外部 Agent 不校验程序二进制 SHA、不锁版本（registry 条目自带的下载归档 sha256 除外）、不 `env_clear`、不改 HOME、不代写 Agent 配置。
 2. Thread、Composer、审批与 Settings 共用一套实现；界面只由 `agentCapabilities`、`configOptions`、`authMethods` 及接入层已核的官方服务能力驱动，禁止 Agent 专属面板和写死分支。Agent 专属协议、进程和能力解释归 `acp_client`。已批准的 Codex 例外由[接入层](src-tauri/src/acp_client/codex_daily/mod.rs)处理官方连接；[元数据模块](src-tauri/src/meta_store/codex_app_server.rs)限原索引的来源、已确认设置和窄范围发送保护。为其他接法扩权或新增专属存储前，核对契约和明确授权。
 3. 按[产品契约 §5](PRODUCT.md#5-术语表ui-用词--工程词)的完整术语表及 UI 禁用词查 `src/runtime/strings.ts`、组件文案和直接展示的后端错误。集中字符串测试随 `corepack pnpm test` 执行，适用的安装版错误路径另验。
-4. 按 `authMethods` 认证，`agent` 型调用 `authenticate`，`terminal` 型使用内嵌 PTY。Farfold 托管密钥只存 Keychain，选择服务时经用户选定的官方环境或认证、配置接口交付。保存 API 不自动分发。禁止秘密进入数据库、启动诊断配置、日志或提交。
-5. 自有对话索引（`agent_id`、`cwd`、`native_session_id`、标题、置顶、归档）、设置和 LifeModel 数据归 `meta_store`。安装缓存和专用页面数据按契约范围处理。禁止重建请求或事件账本、会话绑定一致性表和 locator/generation 体系。原始协议事件及未知 envelope 原样进入事件总线，UI 只作归一化呈现。
+4. 按 `authMethods` 认证，`agent` 型调用 `authenticate`，`terminal` 型使用内嵌 PTY。Farfold 托管密钥只存系统安全存储（macOS 钥匙串、Windows 凭据管理器），选择服务时经用户选定的官方环境或认证、配置接口交付。保存 API 不自动分发。禁止秘密进入数据库、启动诊断配置、日志或提交。
+5. 自有对话索引（`agent_id`、`cwd`、`native_session_id`、标题、置顶、归档）、设置和 LifeModel 数据归 `meta_store`。安装缓存和专用页面数据按契约范围处理。禁止重建请求或事件账本、会话绑定一致性表和 locator/generation 体系。原始协议事件及未知 envelope 原样进入事件总线。UI 依[呈现原则](PRODUCT.md#7-能力呈现原则)隐藏可识别的原始思考，保留正文与工作状态。改动时另跑 `node scripts/check-alpha-presentation.mjs`，将失败写入当前状态。
 6. 阶段 1–5 的旧三个 adapter、`runtime_registry`、`codex_installation`、`managed_provider`、`interaction_registry`、三个专属 Panel 及其 `runtime/*` 模块和专属测试不得恢复。禁止兼容层、占位及注释墓碑。[历史删除总账](docs/archive/plans/2026-10-06-before-product-development.md)
 7. 不新增 `env`、`VITE_*` 或 QA/shadow 开关。测试钩子在测试文件内完成。单片文件最多 1,500 行，超出拆模块。新增依赖须存在至少 7 天，禁止 floating `latest` 或 `>=`。
 

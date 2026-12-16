@@ -8,6 +8,8 @@
 
 ## 当前执行位置
 
+2026-12-16 续接 [#198](https://github.com/KPGH-FJ/farfold/pull/198) 合入后的主线。正式 macOS 分项已核两份长稿原编辑行、键盘重新聚焦后的输入落点和 DOCX 换版取消与重新确认。下一步沿[现行结果](../../docs/status.md#内测判断)复验音频、发送时来源失效、首发服务变化、真实提问和停止期间关闭连接。保护未知工作。下列记录保留各自当时的验证位置。
+
 2026-12-14 以 #197 同树基线续验。复核发现中转列表隐藏编辑框时可能丢失上翻位置，提问中也存在未表示的组合约束和拒绝快捷键误触。已补[编辑位置与提问回归](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-44-隐藏与重显编辑框和提问校验)。执行者沿现有 Git 工作树保管受限观察，完成工程检查、独审与正式对照后再交接，合入复验后按交付规则回收。
 
 [#188](https://github.com/KPGH-FJ/farfold/pull/188) 的 `8e986fb37` 与 [#189](https://github.com/KPGH-FJ/farfold/pull/189) 的 `61e63ca48` 均已[合入并复验](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-12-同步主线后复验)。原提交已完成[正式首发](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)和[两条待发的重启与继续](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续)。[附件六组](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-05-带附件的待发恢复)完成受控复验。[保存期间失效](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-06-待发保存期间文件失效)在 `e6dbe3db0` 完成九组原生联测。`5e1571814` 的[正式恢复](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)已完成。[#191](https://github.com/KPGH-FJ/farfold/pull/191) 已合入 `55a384bc6`，[主线检查](https://github.com/KPGH-FJ/farfold/actions/runs/49030605078)通过。保留原结果未知的工作。另在独立增量 `f52f2d4dc` 完成[切回审批倒计时](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-13-切回原审批时的撤销倒计时)受控复验。[同编号并发审批](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-14-两条对话的同编号审批)五组受控复验通过。
