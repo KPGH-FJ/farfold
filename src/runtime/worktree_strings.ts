@@ -118,6 +118,7 @@ export const WORKTREE_STRINGS = {
   create: "创建工作树",
   continueCreate: "确认继续创建",
   reselectRepository: "如需再次创建，请重新选择仓库文件夹。",
+  createCheckTimedOut: "创建前的检查超时。",
   manage: "已有工作树",
   manageView: "管理与恢复",
   backToLocation: "返回选择位置",

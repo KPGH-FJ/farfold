@@ -440,6 +440,49 @@ it("requires a fresh explicit check and a separate click for the same timed out 
     h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_prepare_create"),
   ).toHaveLength(1);
 });
+it("keeps a settled timeout with a possible target open for review", async () => {
+  const { button, click, prepared, render, starts } = await createFromDialog();
+  h.invoke.mockResolvedValueOnce({
+    ...prepared(),
+    state: "unknown",
+    settled: true,
+    code: "waitExpired",
+  });
+  await click(S.check);
+  const labels = render().map((n) => n.props.children);
+  expect(labels).toContain(targetPath);
+  expect(labels).toContain(S.errors.waitExpired);
+  expect(labels).not.toContain(S.reselectRepository);
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([]);
+});
+it("distinguishes a failed create check from a timeout with an unknown outcome", async () => {
+  const { button, click, prepared, form, render, starts } =
+    await createFromDialog();
+  const receipt = { ...prepared(), code: "waitExpired", targetPath: undefined };
+  const labels = () => render().map((n) => n.props.children);
+  h.invoke.mockResolvedValueOnce({ ...receipt, state: "unknown" });
+  await click(S.check);
+  expect(labels()).toContain(S.errors.waitExpired);
+  for (let check = 0; check < 2; check++) {
+    h.invoke.mockResolvedValueOnce({
+      ...receipt,
+      state: "failed",
+      settled: true,
+    });
+    await click(S.check);
+    expect(labels()).toContain(S.states.failed);
+    expect(labels()).toContain(S.reselectRepository);
+    expect(labels()).not.toContain(S.errors.waitExpired);
+    expect(labels()).toContain("创建前的检查超时。");
+    expect(form()).toBeUndefined();
+    expect(button(confirm)).toBeUndefined();
+  }
+  expect(starts()).toEqual([]);
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_prepare_create"),
+  ).toHaveLength(1);
+});
 it("retires the consumed inspection on cancellation and rejects the previous confirmation", async () => {
   const { button, click, form, render, starts } = await createFromDialog();
   await click(S.check);

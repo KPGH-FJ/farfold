@@ -256,7 +256,11 @@ export function WorktreeDialog({
               maintenanceAction ||
               operation.action === "recover")
               ? S.cancelRequested
-              : worktreeErrorMessage(operation.code, operation.action)}
+              : unsuccessfulCreate &&
+                  operation.state === "failed" &&
+                  operation.code === "waitExpired"
+                ? S.createCheckTimedOut
+                : worktreeErrorMessage(operation.code, operation.action)}
           </p>
         )}
         {operation.targetPath &&
