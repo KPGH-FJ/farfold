@@ -176,7 +176,7 @@ public sealed class DesktopImage {
     static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind, IntPtr buffer, int capacity, out int length);
 
     static bool SameUser(SafeProcessHandle process, SecurityIdentifier expected) {
-        const int TOKEN_QUERY = 8, TokenUser = 1;
+        const int TOKEN_QUERY = 8, TokenUser = 1, TokenElevation = 20;
         SafeAccessTokenHandle token;
         if (!OpenProcessToken(process, TOKEN_QUERY, out token)) throw new UnauthorizedAccessException();
         using (token) {
@@ -188,7 +188,9 @@ public sealed class DesktopImage {
                 int length;
                 if (!GetTokenInformation(token, TokenUser, buffer, capacity, out length) ||
                     length < IntPtr.Size || length > capacity) throw new UnauthorizedAccessException();
-                return expected.Equals(new SecurityIdentifier(Marshal.ReadIntPtr(buffer)));
+                if (!expected.Equals(new SecurityIdentifier(Marshal.ReadIntPtr(buffer)))) return false;
+                return GetTokenInformation(token, TokenElevation, buffer, capacity, out length) &&
+                    length == sizeof(int) && Marshal.ReadInt32(buffer) == 0;
             } finally { Marshal.FreeHGlobal(buffer); }
         }
     }
@@ -196,7 +198,7 @@ public sealed class DesktopImage {
     public readonly DateTime Started;
     public readonly string VisiblePath;
 
-    public DesktopImage(int pid, int session, string name, SecurityIdentifier user, DateTime before) {
+    public DesktopImage(int pid, int session, string name, SecurityIdentifier user, DateTime before, string expectedPath) {
         const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, SYNCHRONIZE = 0x100000;
         const uint WAIT_TIMEOUT = 258;
         using (var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, false, pid))
@@ -213,6 +215,7 @@ public sealed class DesktopImage {
             int length = image.Capacity;
             if (!QueryFullProcessImageName(handle, 0, image, ref length) ||
                 !String.Equals(Path.GetFileName(image.ToString()), name, StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(image.ToString(), expectedPath, StringComparison.OrdinalIgnoreCase) ||
                 !SameUser(handle, user)) throw new UnauthorizedAccessException();
             if (String.Equals(name, "farfold.exe", StringComparison.OrdinalIgnoreCase) &&
                 process.MainWindowHandle != IntPtr.Zero) VisiblePath = image.ToString();
@@ -221,19 +224,24 @@ public sealed class DesktopImage {
     }
 }
 '@
+$install = $key.GetValue('InstallLocation')
+if ($install -isnot [string] -or $install -notmatch '^"[^"]+"$') { exit 1 }
+$appPath = [IO.Path]::Combine($install.Substring(1, $install.Length - 2), 'farfold.exe')
+$shellPath = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'), 'explorer.exe')
 $desktop = $false
 $apps = @()
 $before = [DateTime]::UtcNow
 foreach ($item in (Get-CimInstance Win32_Process -Property ProcessId,SessionId,Name -Filter "SessionId=$session AND (Name='farfold.exe' OR Name='explorer.exe')")) {
   if ($item.SessionId -ne $session -or $item.ProcessId -le 0 -or $item.Name -notin @('explorer.exe','farfold.exe')) { exit 1 }
-  $image = [DesktopImage]::new($item.ProcessId, $session, $item.Name, $self.User, $before)
+  $expected = if ($item.Name -eq 'explorer.exe') { $shellPath } else { $appPath }
+  $image = [DesktopImage]::new($item.ProcessId, $session, $item.Name, $self.User, $before, $expected)
   if ($item.Name -eq 'explorer.exe') { $desktop = $true; continue }
   if ($null -ne $image.VisiblePath) {
     $apps += @{ pid = $item.ProcessId; path = $image.VisiblePath; started = $image.Started.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ', [Globalization.CultureInfo]::InvariantCulture) }
   }
 }
 @{ desktop = $desktop; apps = $apps; binary = $key.GetValue('MainBinaryName')
-  install = $key.GetValue('InstallLocation'); version = $key.GetValue('DisplayVersion')
+  install = $install; version = $key.GetValue('DisplayVersion')
 } | ConvertTo-Json -Compress -Depth 4
 `;
 
