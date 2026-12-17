@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorktreeOperation } from "./worktree_types";
+import {
+  removalArchive,
+  removalRecovery,
+} from "./worktree_remove.test-fixtures";
 const h = vi.hoisted(() => ({ invoke: vi.fn(), id: "" }));
 vi.mock("./sessions", () => ({ threads: { pauseQueuesForExit: vi.fn() } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
@@ -706,3 +710,110 @@ it("never promotes an unregistered location from an unknown creation", async () 
     locations: [],
   });
 });
+
+it.each([
+  "wrong target",
+  "wrong owner",
+  "wrong repository",
+  "wrong action",
+  "premature row",
+  "missing row",
+  "storage conflict",
+  "archive check",
+  "recovery check",
+])("never publishes a conflicting creation catalogue: %s", async (scenario) => {
+  const baseline = {
+    locations: [{ ...location, path: "/trees/existing" }],
+    materials: [],
+    archives: [removalArchive],
+    recoveries: [removalRecovery],
+    operation: null,
+  };
+  h.invoke.mockResolvedValueOnce(baseline);
+  const s = await store();
+  await s.create(input, () => true);
+  const before = s.snapshot();
+  const row = { ...location, id: h.id, revision: 0 };
+  const reported =
+    scenario === "wrong target" ? { ...row, path: "/other" } : row;
+  const listed = {
+    ...reported,
+    ...(scenario === "wrong owner" ? { ownership: "existing" } : {}),
+    ...(scenario === "wrong repository" ? { repositoryRoot: "/other" } : {}),
+  };
+  const updates: string[][] = [];
+  const stop = s.subscribe(() => {
+    updates.push(s.snapshot().locations.map((entry) => entry.id));
+  });
+  h.invoke.mockResolvedValueOnce({
+    ...baseline,
+    locations: scenario === "missing row" ? [] : [listed],
+    operation:
+      scenario === "premature row"
+        ? reply("running")
+        : {
+            ...reply("ready"),
+            location: reported,
+            ...(scenario === "wrong action" ? { action: "adopt" } : {}),
+            targetPath: location.path,
+            ...([
+              "storage conflict",
+              "archive check",
+              "recovery check",
+            ].includes(scenario)
+              ? { code: "storageUnknown" }
+              : {}),
+          },
+  });
+  if (scenario === "archive check")
+    await expect(s.checkArchive(before.archives[0])).rejects.toThrow();
+  else if (scenario === "recovery check")
+    await s.checkRecovery(before.recoveries[0]);
+  else await s.load();
+  stop();
+  expect(updates.length).toBeGreaterThan(0);
+  for (const ids of updates) expect(ids).toEqual([location.id]);
+  expect(s.snapshot().error).toBeTruthy();
+  expect(s.snapshot().operation).toBe(before.operation);
+  await s.status();
+  expect(s.snapshot().operation).toEqual(reply("ready"));
+  expect(
+    h.invoke.mock.calls.filter(([c]) => c === "worktree_start"),
+  ).toHaveLength(1);
+});
+
+it.each(["missing", "changed", "unknown", "verified"] as const)(
+  "keeps newer %s catalogue observations alongside an older creation receipt",
+  async (availability) => {
+    h.id = location.id;
+    const current = {
+      ...location,
+      availability,
+      revision: 2,
+      branch: availability === "verified" ? null : "refs/heads/other",
+      headOid: "b".repeat(40),
+    };
+    const operation =
+      availability === "missing"
+        ? {
+            ...reply("unknown", true),
+            code: "recheckRequired",
+            location: { ...location, availability: "unknown" },
+          }
+        : { ...reply("ready"), cancelRequested: true };
+    h.invoke.mockResolvedValueOnce({
+      locations: [current],
+      materials: [],
+      recoveries: [],
+      archives: [],
+      operation,
+    });
+    const s = await store();
+    expect(s.snapshot()).toMatchObject({
+      locations: [current],
+      operation,
+      error: null,
+    });
+    expect(h.invoke.mock.calls).toEqual([["worktree_list"]]);
+  },
+);

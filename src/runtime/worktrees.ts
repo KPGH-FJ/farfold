@@ -20,6 +20,7 @@ import {
   type WorktreeRecovery,
   type WorktreeCreate,
   type WorktreeLocation,
+  type WorktreeList,
   type WorktreeMaterial,
   type WorktreeReply,
   type WorktreeArchive,
@@ -278,6 +279,66 @@ function matchesPreparedCreation(receipt: WorktreeReply, targetPath: string) {
     receipt.targetPath === targetPath
   );
 }
+// A catalogue is published to subscribers immediately. Validate its creation
+// receipt before publishing any row, including on archive and recovery checks.
+function validateCreationResult(
+  reply: WorktreeReply,
+  catalogue?: readonly WorktreeLocation[],
+) {
+  if (reply.kind !== "operation" || reply.action !== "create") return;
+  const { operationId: id, location } = reply;
+  const listed = catalogue?.find((item) => item.id === id);
+  const saved = snapshot.locations.find((item) => item.id === id);
+  const target = intent?.id === id ? intent.createTarget : undefined;
+  // A later location check may change the branch, HEAD and availability.
+  // Only the native identity and the selected destination must stay fixed.
+  const row = location ?? listed;
+  if (!row) return;
+  // A live create cannot add a row before completion. After a failed
+  // recheck, unknown can still carry the saved row in the catalogue alone.
+  if (
+    !location &&
+    target !== undefined &&
+    !(reply.state === "unknown" && reply.settled)
+  )
+    throw new Error(S.unknown);
+  if (
+    row.id !== id ||
+    row.ownership !== "created" ||
+    (target !== undefined && row.path !== target) ||
+    (reply.targetPath !== undefined && row.path !== reply.targetPath) ||
+    [saved, listed].some(
+      (other) =>
+        other &&
+        (row.path !== other.path ||
+          row.repositoryRoot !== other.repositoryRoot ||
+          row.ownership !== other.ownership),
+    ) ||
+    (location && catalogue && !listed) ||
+    (location && reply.state === "ready" && reply.code !== undefined) ||
+    (location &&
+      reply.state !== "ready" &&
+      !(reply.state === "unknown" && (catalogue ? listed : saved)))
+  )
+    throw new Error(S.unknown);
+}
+function checkedCatalogue({
+  operation,
+  locations,
+  materials,
+  archives,
+  recoveries,
+}: WorktreeList) {
+  if (operation) {
+    if (
+      operation.action === "create" ||
+      (intent?.id === operation.operationId && intent.action === "create")
+    )
+      validateIntent(operation, operation.operationId);
+    validateCreationResult(operation, locations);
+  }
+  return { locations, materials, archives, recoveries };
+}
 function accept(reply: WorktreeReply, id: string, rechecked = false) {
   if (snapshot.operationId !== id) return;
   const old = snapshot.operation;
@@ -308,24 +369,7 @@ function accept(reply: WorktreeReply, id: string, rechecked = false) {
   const location = reply.kind === "operation" ? reply.location : undefined;
   const savedLocation =
     location && snapshot.locations.find((item) => item.id === location.id);
-  if (reply.kind === "operation" && reply.action === "create" && location) {
-    // Native completion uses the operation ID as the new location ID and
-    // may omit targetPath. Keep the selected target after retiring start.
-    const target = intent?.id === id ? intent.createTarget : undefined;
-    if (
-      (reply.state === "ready" && reply.code !== undefined) ||
-      location.id !== id ||
-      location.ownership !== "created" ||
-      (target !== undefined && location.path !== target) ||
-      (reply.targetPath !== undefined && location.path !== reply.targetPath) ||
-      (savedLocation &&
-        (location.path !== savedLocation.path ||
-          location.repositoryRoot !== savedLocation.repositoryRoot ||
-          location.ownership !== savedLocation.ownership)) ||
-      (reply.state !== "ready" && !(reply.state === "unknown" && savedLocation))
-    )
-      throw new Error(S.unknown);
-  }
+  validateCreationResult(reply);
   publish({
     operation: reply,
     uncertain: reply.kind === "unknownOperation" || reply.state === "unknown",
@@ -511,13 +555,7 @@ async function reload(recoveriesOnly = false) {
       // without replacing the archive object owning a separate deletion decision.
       publish({ recoveries: result.recoveries });
     } else {
-      publish({
-        locations: result.locations,
-        materials: result.materials,
-        archives: result.archives,
-        recoveries: result.recoveries,
-        ready: true,
-      });
+      publish({ ...checkedCatalogue(result), ready: true });
       if (!snapshot.operationId && result.operation) {
         publish({ operationId: result.operation.operationId });
         accept(result.operation, result.operation.operationId);
@@ -1172,12 +1210,7 @@ export const worktrees = {
         !sameRecoveryProof(next, recovery)
       )
         throw new Error(S.changed);
-      publish({
-        recoveries: result.recoveries,
-        archives: result.archives,
-        locations: result.locations,
-        materials: result.materials,
-      });
+      publish(checkedCatalogue(result));
       if (result.operation?.operationId === id)
         accept(result.operation, id, true);
     } catch (reason) {
@@ -1255,13 +1288,7 @@ export const worktrees = {
             found.retainedPath !== archive.retainedPath)
       )
         throw new Error(S.changed);
-      publish({
-        locations: result.locations,
-        archives: result.archives,
-        recoveries: result.recoveries,
-        materials: result.materials,
-        ready: true,
-      });
+      publish({ ...checkedCatalogue(result), ready: true });
       if (result.operation?.operationId === snapshot.operationId)
         accept(result.operation, result.operation.operationId, true);
     } catch (reason) {
