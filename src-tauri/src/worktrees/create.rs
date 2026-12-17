@@ -197,13 +197,18 @@ pub(super) fn add(intent: &Intent, cancel: &AtomicBool) -> Result<()> {
     }
 }
 pub(super) fn verify(intent: &Intent) -> Result<Snapshot> {
+    verified_observation(intent).map(|(snapshot, _)| snapshot)
+}
+pub(super) fn verified_observation(
+    intent: &Intent,
+) -> Result<(Snapshot, super::read_context::Reader)> {
     intent.source.check()?;
     inspect::same(&intent.parent, &intent.parent_stamp)?;
     inspect::same(
         &intent.target,
         intent.target_stamp.as_ref().ok_or(error("unknown"))?,
     )?;
-    let actual = inspect::snapshot(Path::new(&intent.target))?;
+    let (actual, scope) = inspect::observe(Path::new(&intent.target))?;
     if actual.root != intent.target
         || actual.common_dir != intent.source.common_dir
         || actual.common_stamp != intent.source.common_stamp
@@ -216,5 +221,5 @@ pub(super) fn verify(intent: &Intent) -> Result<Snapshot> {
     {
         return Err(error("changed"));
     }
-    Ok(actual)
+    Ok((actual, scope))
 }

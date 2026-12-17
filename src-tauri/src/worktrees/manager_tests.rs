@@ -289,7 +289,7 @@ fn stale_recheck_cannot_replace_acknowledgement_or_reconstruct_a_lost_link() {
     let reviewed = op(cold.acknowledge(&s, OP).unwrap());
     let before = s.worktree_raw().unwrap();
     assert_eq!(
-        cold.refresh_location(&s, OP, Some(&prior))
+        cold.refresh_location(&s, OP, Some((&prior, None)))
             .unwrap_err()
             .code,
         "changed"

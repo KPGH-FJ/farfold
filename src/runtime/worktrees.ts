@@ -441,13 +441,20 @@ async function observe(
     }
   }
   const request = ++observation;
-  const ticket = catalogueObservation;
-  const original = snapshot.operation;
+  // Reopening the dialog can load another copy of the same parsed receipt.
+  // Preserve that wait, but retire it on a new request or any changed proof.
+  const proof = () =>
+    command === "worktree_recheck"
+      ? JSON.stringify([
+          snapshot.operation,
+          snapshot.locations.find((row) => row.id === id),
+        ])
+      : null;
+  const original = proof();
   const current = () =>
     snapshot.operationId === id &&
     observation === request &&
-    (command !== "worktree_recheck" ||
-      (ticket === catalogueObservation && snapshot.operation === original));
+    proof() === original;
   publish({ working: true, error: null });
   let expired = false;
   const unconfirmed = () => {
@@ -499,7 +506,7 @@ async function observe(
       current() &&
       (reason as { code?: unknown } | null)?.code === "unknown"
     )
-      void readLateRecheck(request);
+      void readLateRecheck(current);
     return null;
   } finally {
     clearTimeout(timer);
@@ -541,7 +548,7 @@ function readCatalogue(before: string | null, request: number) {
 }
 // After an IPC timeout the original native check may still save its result.
 // Observe only that cold creation. Never repeat Git or resume a creation.
-async function readLateRecheck(request: number) {
+async function readLateRecheck(current: () => boolean) {
   const old = snapshot.operation;
   if (
     old?.kind !== "operation" ||
@@ -557,19 +564,8 @@ async function readLateRecheck(request: number) {
   const id = old.operationId;
   const saved = snapshot.locations.find((row) => row.id === id);
   if (!saved || saved.ownership !== "created") return;
-  // A manual refresh can return fresh objects with the same parsed fields.
-  // Compare only these bounded receipts, never infer identity from a path.
-  const proof = () =>
-    JSON.stringify([
-      snapshot.operation,
-      snapshot.locations.find((row) => row.id === id),
-    ]);
-  const previous = proof();
   const owns = () =>
-    request === observation &&
-    snapshot.operationId === id &&
-    (!snapshot.error || snapshot.error === S.checkFailed) &&
-    proof() === previous;
+    current() && (!snapshot.error || snapshot.error === S.checkFailed);
   for (const delay of [2000, 4000, 8000, 16000, 30000]) {
     await new Promise((resolve) => setTimeout(resolve, delay));
     if (!owns()) return;
@@ -604,7 +600,8 @@ async function readLateRecheck(request: number) {
       checkedCatalogue(result);
       accept(op, id);
       return;
-    } catch {
+    } catch (reason) {
+      if ((reason as { code?: unknown } | null)?.code === "busy") continue;
       // Keep the last proof and explicit refresh available.
       return;
     }
@@ -615,6 +612,7 @@ async function reload(recoveriesOnly = false) {
   const before = snapshot.operationId,
     request = observation;
   const ticket = ++catalogueObservation;
+  const receipt = snapshot.operation;
   const owns = () =>
     before === snapshot.operationId &&
     request === observation &&
@@ -629,7 +627,7 @@ async function reload(recoveriesOnly = false) {
         timer = setTimeout(() => reject(new Error(S.loadFailed)), 10_000);
       }),
     ]);
-    if (!owns() || snapshot.working) return;
+    if (!owns() || snapshot.working || snapshot.operation !== receipt) return;
     if (read.operationId !== before || read.observation !== request) {
       // The joined read predates the current operation. Keep old proof and
       // require a fresh explicit catalogue read, never promote its late result.
@@ -649,7 +647,8 @@ async function reload(recoveriesOnly = false) {
         accept(result.operation, result.operation.operationId);
     }
   } catch {
-    if (owns()) publish({ error: S.loadFailed });
+    if (owns() && snapshot.operation === receipt)
+      publish({ error: S.loadFailed });
   } finally {
     clearTimeout(timer);
     if (ticket === catalogueObservation) publish({ loading: false });

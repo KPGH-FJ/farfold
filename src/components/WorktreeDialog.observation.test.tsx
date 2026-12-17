@@ -855,3 +855,51 @@ it("keeps watching if a manual refresh still sees the same cold record", async (
     h.invoke.mock.calls.filter(([c]) => c !== "worktree_list"),
   ).toHaveLength(1);
 });
+it.each([false, true])(
+  "reopening on the same cold record before the IPC deadline keeps the result (lost: %s)",
+  async (lost) => {
+    const { worktrees: w } = await checkCold(() => completed, lost);
+    await vi.advanceTimersByTimeAsync(1_000);
+    h.invoke.mockResolvedValueOnce({ ...catalogue(cold), locations: [saved] });
+    await w.load();
+    expect(w.snapshot().uncertain).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(w.snapshot()).toMatchObject({
+      operation: ready,
+      locations: [verified],
+      uncertain: false,
+      error: null,
+    });
+    expect(
+      h.invoke.mock.calls.filter(([c]) => c !== "worktree_list"),
+    ).toHaveLength(1);
+  },
+);
+it("an older read that finishes after the recheck cannot downgrade the verified location", async () => {
+  const { worktrees: w } = await checkCold(() => completed, false);
+  h.invoke.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    return { ...catalogue(cold), locations: [saved] };
+  });
+  const reading = w.load();
+  await vi.advanceTimersByTimeAsync(8_000);
+  await reading;
+  expect(w.snapshot()).toMatchObject({
+    operation: ready,
+    locations: [verified],
+    loading: false,
+    uncertain: false,
+  });
+});
+it("still reads the result if the first catalogue request was busy", async () => {
+  const { worktrees: w } = await checkCold(() => completed);
+  h.invoke.mockRejectedValueOnce({ code: "busy" });
+  await vi.advanceTimersByTimeAsync(13_000);
+  expect(w.snapshot()).toMatchObject({ operation: ready, uncertain: false });
+  expect(h.invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "worktree_list",
+    "worktree_recheck",
+    "worktree_list",
+    "worktree_list",
+  ]);
+});
