@@ -1074,10 +1074,11 @@ describe("last desktop reminder diagnostic", () => {
       frontend: { kind: "question", phase: "submitted" },
       backendAttempt: { sequence: 2 },
     });
-    // Preserve the pre-existing generic submission-error behavior.
+    // The unresolved attempt is older than the last successful submission.
     expect(f.notifications.snapshot().submissionError).toBe(
-      NOTIFICATION_STRINGS.submitError,
+      "有提醒的提交结果尚未确认，不会自动重试。",
     );
+    expect(f.submit).toHaveBeenCalledTimes(2);
   });
 
   it("does not overwrite a newer candidate when an older preference read resolves", async () => {

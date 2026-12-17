@@ -2,18 +2,18 @@
 
 ## 当前结论
 
-**先看[唯一活动计划](../plans/agent-access.md#当前接续)确认当前阶段和停止条件。** 本页截至 2026-12-17 记录源码、测试和证据缺口。System 和交付工具已入主线。两个草稿交接时分别基于 `a11835bbd`，产品改动均未合入，仍缺同候选实机证据。本轮仅获准恢复本机、分别验收和收尾 #202 与 #200，主线复验交接后停止。继续遵守[现行授权与限制](../AGENTS.md#当前有效的授权与限制)，不沿用已用过的单次许可，不发包。
+**先看[唯一活动计划](../plans/agent-access.md#当前接续)确认当前阶段和停止条件。** 本页截至 2026-12-17 记录源码、测试和证据缺口。System 和交付工具已入主线。两个草稿已从交接基线 `a11835bbd` 同步到 `afbfb8de4`，产品改动均未合入，仍缺同候选实机证据。本轮仅获准恢复本机、分别验收和收尾 #202 与 #200，主线复验交接后停止。继续遵守[现行授权与限制](../AGENTS.md#当前有效的授权与限制)，不沿用已用过的单次许可，不发包。
 
 **本机查询。** [#205](https://github.com/KPGH-FJ/farfold/pull/205) 合入后，`4245798c2` 的桌面检出误扫五份未跟踪旧规格，ARCH-34 查询在 AC-PREP-01 缺原编号处失败。同提交干净检出正常。保全并校验旧稿后仅移出这五份。两处文档检查、ARCH-34、H18 与 P47、P49、NEW-24（B、C、K）和基础设施索引均通过，除检出位置外输出一致。沿用[现行导航](README.md#行为规格)，将有效条件归入[接入](specs/conversation-continuity.md#ac-access-01)、[整理](specs/conversation-continuity.md#ac-continuity-03)、[工具](specs/conversation-continuity.md#ac-tools-01)及[预览](specs/request-control.md#ac-material-04)。这次查询复验不计作产品实测。
 
 ### 正式应用与最近功能基线
 
-| 对象                                                              | 已核事实                                                                                                                                                                                         | 不能据此认定                                                                 |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| System 合入前的主线基线 · `077230256`                             | 0.1.7。含 [#198](https://github.com/KPGH-FJ/farfold/pull/198) 的草稿、键盘、提问和审批改动，以及 [#201](https://github.com/KPGH-FJ/farfold/pull/201) 的 Windows 工程工具修正。仍可展开原始思考。 | 未含 #200、#202 或 Mac 试用线的产品改动。                                    |
-| [#200](https://github.com/KPGH-FJ/farfold/pull/200) · `5d6ade187` | 草稿。Mac 启动、中文草稿与附件冷开通过。工作树创建与重查成功，归档被未发送内容保护拦下。后台提醒已提交，送达未证。                                                                               | [P49](#p49) 普通用户两处目录打开正确。归档预检、首次静音测试及点击定位失败。 |
-| [#202](https://github.com/KPGH-FJ/farfold/pull/202) · `59b287fe0` | 草稿。Mac 样本原有的思考入口未显示，普通答复保留。已测实时首答、切换、查找、复制、导出、停止及冷开。                                                                                             | [ARCH-34](#arch-34) Windows 仅验旧对话续答。两端未触发真实计划和审批。       |
-| Mac 本地试用 · `e788b4135`                                        | 0.1.8 arm64。在 `cc2c79232` 的本地发现与接入改动上叠加新呈现，原历史 9 个思考入口变为 0，回答保留，中文附件任务和冷开有证。[组合与证据](evidence/2026-12-16-alpha/README.md#双端观察)            | 本轮已按原提交还原并核对全包。旧读位断言有失败，组合观察不归入任一草稿。     |
+| 对象                                                              | 已核事实                                                                                                                                                                                         | 不能据此认定                                                                         |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| System 合入前的主线基线 · `077230256`                             | 0.1.7。含 [#198](https://github.com/KPGH-FJ/farfold/pull/198) 的草稿、键盘、提问和审批改动，以及 [#201](https://github.com/KPGH-FJ/farfold/pull/201) 的 Windows 工程工具修正。仍可展开原始思考。 | 未含 #200、#202 或 Mac 试用线的产品改动。                                            |
+| [#200](https://github.com/KPGH-FJ/farfold/pull/200) · `208463b6b` | 草稿。Windows 两处目录、第四轮冷开、工作树归档恢复及实时横幅定位有证。Mac 草稿与附件冷开通过。                                                                                                   | [P47](#p47) Windows 通知中心点击未定位。Mac 归档被保护拦下，完成提醒未见横幅、未响。 |
+| [#202](https://github.com/KPGH-FJ/farfold/pull/202) · `33de3653a` | 草稿。Mac 旧历史隐藏思考，CodeBuddy 审批卡拒绝有证。Windows 续答一次，未见原始思考。                                                                                                             | [ARCH-34](#arch-34) 两端首发属前版。未见真实计划，拒绝后工具步骤仍未知。             |
+| Mac 本地试用 · `e788b4135`                                        | 0.1.8 arm64。在 `cc2c79232` 的本地发现与接入改动上叠加新呈现，原历史 9 个思考入口变为 0，回答保留，中文附件任务和冷开有证。[组合与证据](evidence/2026-12-16-alpha/README.md#双端观察)            | 本轮已按原提交还原并核对全包。旧读位断言有失败，组合观察不归入任一草稿。             |
 
 - **主线已合入的 Mac 实测。** [#198](https://github.com/KPGH-FJ/farfold/pull/198) 的 `37f4872bc` 与合入 `de66f88ee` 同树。0.1.7 实测两份长稿、键盘重新聚焦、DOCX 换版取消与明确重确认。旧 [QD-45](evidence/2026-12-12-draft-recovery/README.md#qd-45-正式长稿切回与键盘重新聚焦) 键盘失败已在该候选复验通过。音频、发送时来源拒绝、首发服务变化、真实提问和停止中的连接仍缺相应实测。
 - **历史接入分项。** Mac 0.1.7 `623dca820` 的 [OpenCode 2.4.3 / 小米准备与冷恢复](evidence/2026-12-11-p01-formal-prepared/README.md#正式安装操作)、[OpenCode / Big Pickle 暂停待发和 Pi 1.7.0 / OpenRouter 原 ID 续答](https://github.com/KPGH-FJ/farfold/pull/42)分属不同配置。更早的 [OpenCode 2.2.7 / 小米续发](evidence/2026-11-18-cycle12-opencode-paused-queue/README.md)又属另一安装。
@@ -23,11 +23,11 @@
 
 [#203](https://github.com/KPGH-FJ/farfold/pull/203) 独立合入 System。`65d793933` 的[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/49748121189)工具和汇总通过，前端和原生作业按范围跳过。干净主线核过 151 个入口、16 个工作包和独立只读接手。应用源码与 `077230256` 相同。
 
-[#204](https://github.com/KPGH-FJ/farfold/pull/204) 从 #202 独立合入[交付工具](development-delivery.md#四种差异的实算)。`a11835bbd` 的[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/49755352734)工具与汇总通过，产品作业按范围跳过，应用源码不变。窗口启动、共用前端已补选 Windows。单改字标保留前端工程及 Mac 安装要求，按影响补验 Windows。是否固定要求两端仍待决定。本轮[普通用户完整登录](evidence/2026-12-14-windows-desktop/README.md#普通用户完整登录)后，两个包的进程归属查询均报不支持，未取得正式 Windows 回执。
+[#204](https://github.com/KPGH-FJ/farfold/pull/204) 从 #202 独立合入[交付工具](development-delivery.md#四种差异的实算)。`a11835bbd` 的[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/49755352734)工具与汇总通过，产品作业按范围跳过，应用源码不变。窗口启动、共用前端已补选 Windows。单改字标保留前端工程及 Mac 安装要求，按影响补验 Windows。是否固定要求两端仍待决定。本轮[普通用户完整登录](evidence/2026-12-14-windows-desktop/README.md#普通用户完整登录)后，两包初次采集均报进程归属查询不支持。后续用修正后的观察器分案核验。
 
 [#205](https://github.com/KPGH-FJ/farfold/pull/205) 合入后，`4245798c2` 的[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/49760699599)通过。两份草稿的原工程预览均以该提交为基线。[本轮分候选实测](evidence/README.md#本轮分候选实测)区分工程、安装和实机结论。未获批准，不得合入。
 
-[#206](https://github.com/KPGH-FJ/farfold/pull/206) 仅合入文档。`afbfb8de4` 的[主线检查](https://github.com/KPGH-FJ/farfold/actions/runs/49925447861)通过。此前实测仅覆盖各自受测提交。#200 后续修正 `a55e6825f` 涉及 Windows 首次静音测试、点击提示和[归档与恢复预检](evidence/2026-12-14-windows-desktop/README.md#工作树预检)，安装版待复验。
+[#206](https://github.com/KPGH-FJ/farfold/pull/206) 仅合入文档。`afbfb8de4` 的[主线检查](https://github.com/KPGH-FJ/farfold/actions/runs/49925447861)通过。此前实测仅覆盖各自受测提交。#200 后续修正 `a55e6825f` 涉及 Windows 首次静音测试、点击提示和[归档与恢复预检](evidence/2026-12-14-windows-desktop/README.md#工作树预检)，见[双端实测](evidence/2026-12-14-windows-desktop/README.md#修正后双端实测)。
 
 以下两项为上一轮 `a11835bbd` 基线的交接记录，分别对应 #202 的 `efbf3fa8f` 和 #200 的 `276f499c1`。
 
@@ -60,7 +60,7 @@
 | ----------- | ----------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | AC-INFRA-01 | 仅 macOS 隔离冷启与输入基线 `c5e27d925`，内测安装待验 | 通过   | —                                                                                                                                                        | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                                                                                                                     |
 | AC-INFRA-02 | 新稿、Agent 准备及取消                                | 待补证 | 缺少验证条件，已核 #193 取消选目录后原稿保留、重新准备零发送；准备中取消与异常分支未测                                                                   | [installed](evidence/2026-12-12-draft-switch/README.md#ds-21-正式取消目录与首发)                                                                                               |
-| AC-INFRA-03 | 主线首发、真实派发及回答呈现                          | 失败   | 新要求尚未实现，主线 `077230256` 同呈现代码的受控对照可展开原始思考。#202 已记录 Mac 首答和 Windows 续答，Windows 新建首发未验。#193 的单次派发仍有效    | [controlled](evidence/2026-12-16-alpha/README.md#12-月-16-日五类对照)、[real-agent](evidence/2026-12-12-draft-switch/README.md#ds-21-正式取消目录与首发)                       |
+| AC-INFRA-03 | 主线首发、真实派发及回答呈现                          | 失败   | 新要求尚未实现，主线 `077230256` 同呈现代码的受控对照可展开原始思考。#202 前版两端首发及新版 Windows 续答另计。#193 的单次派发仍有效                     | [controlled](evidence/2026-12-16-alpha/README.md#12-月-16-日五类对照)、[real-agent](evidence/2026-12-12-draft-switch/README.md#ds-21-正式取消目录与首发)                       |
 | AC-INFRA-04 | 切换原对话、未发输入及阅读位置                        | 待补证 | 缺少验证条件，已核 #187 切回编辑及 QD-45 侧栏长稿，原键盘回焦失败在 [#198](https://github.com/KPGH-FJ/farfold/pull/198) 正式复测通过。双流长历史联合待验 | [installed](evidence/2026-12-12-draft-switch/README.md#ds-09-同候选正式复验与合入)、[installed](evidence/2026-12-12-draft-recovery/README.md#qd-45-正式长稿切回与键盘重新聚焦) |
 | AC-INFRA-05 | 实际并发及跨请求隔离                                  | 待补证 | 缺少验证条件，已核 #193 同家双流及正文归属；并发键入、待回应与断线隔离及同候选跨 Agent 并发未测                                                          | [real-agent](evidence/2026-12-12-draft-switch/README.md#ds-24-正式双对话与单侧停止)                                                                                            |
 | AC-INFRA-06 | 审批、提问定位及实际结果                              | 待补证 | 缺少验证条件，已核 #193 单请求拒绝与切回，步骤结果仍未知；实际批准及多请求对照未测                                                                       | [real-agent](evidence/2026-12-12-draft-switch/README.md#ds-23-正式审批拒绝与切回)                                                                                              |
@@ -105,7 +105,7 @@
 | NEW-24 / P08权限 | 已补作用时点说明及已识别命令的发送保护。官方连接已有零发送的文件范围、工具网络、审批与冷恢复分项。                                                                       | 同一官方连接的普通发送、实际工作中的文件与网络权限及恢复仍待实测。受影响的新真实发送继续暂停。 |
 | 认证与服务       | [账号、服务与登录](#arch-08)、[卸载保护](#h04)分开记录。                                                                                                                 | 测试成功不能证明真实对话获得所选服务，未确认身份不得换源重试。                                 |
 | 对话与文件       | [草稿](#p01)、[历史](#p33)、[并发](#h08)、[停止](#arch-44)、[工具](#p18)、[返工](#p22)均有分项。                                                                         | 仍需逐场景核原 ID、位置、配置、文件版本、真实结果与冷开。                                      |
-| 平台             | [工作位置](#h18)、[小屏](#p46)、[通知](#p47)、[中文附件](#p49)均有 #200 对照。                                                                                           | 正式身份采集失败，真实升级迁移与修正后安装版待验。                                             |
+| 平台             | [工作位置](#h18)、[小屏](#p46)、[通知](#p47)、[中文附件](#p49)均有 #200 对照。                                                                                           | 首次身份采集失败。真实升级迁移与部分提醒仍待验。                                               |
 | 历史口径         | [29 家原台账](evidence/2026-11-06-cycle-01/agent-conditions.json)和 [21 家 S1–S8](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)保留失败、未测和限制。 | 168 格有记录、整家 0/21 只属旧口径。正式可用按实际路径判断。                                   |
 
 ## 第 12 周期待配合
@@ -146,7 +146,9 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 按[现行呈现要求](../PRODUCT.md#7-能力呈现原则)及 [AC-INFRA-03](specs/infra-journeys.md#ac-infra-03)，保留下层事件，对用户隐藏可识别的原始思考。回答、工具、计划、审批及思考强度选择照常保留。旧版按原设计可以展开思考。
 
-**本轮 #202 `59b287fe0`。** [Mac 安装观察](evidence/README.md#本轮分候选实测)中，旧呈现有思考入口的样本在新包不再显示入口。计时样本 6.001 秒首次读到正文。已核工具、停止、查找、复制、导出与冷开，真实计划和审批未触发。[Windows 续答](evidence/README.md#本轮分候选实测)确认含思考，采样时未见原始思考。未验新建首发。以下为前次对照。
+**#202 `33de3653a`。** [Mac 历史与 Windows 续答](evidence/README.md#本轮分候选实测)均未见原始思考。Mac 独立 CodeBuddy 样本收到实际命令审批并拒绝，厂商记录取消，界面工具步骤仍未知，不重发。两端真实计划及 Windows 审批仍缺证。
+
+**本轮 #202 `59b287fe0`。** [Mac 安装观察](evidence/README.md#本轮分候选实测)中，旧呈现有思考入口的样本在新包不再显示入口。计时样本 6.001 秒首次读到正文。已核工具、停止、查找、复制、导出与冷开，真实计划和审批未触发。[Windows 续答](evidence/README.md#本轮分候选实测)确认含思考，采样时未见原始思考。后用同包补验新建首发，冷开零重发。以下为前次对照。
 
 [交接时的草稿 `efbf3fa8f`](https://github.com/KPGH-FJ/farfold/pull/202) 保留原实现，补了正常回答含“思考”的[五类对照](https://github.com/KPGH-FJ/farfold/blob/efbf3fa8fad7719e9da7152c39c2054a52ee7faa/scripts/check-alpha-presentation.mjs)与[混合事件回归](https://github.com/KPGH-FJ/farfold/blob/efbf3fa8fad7719e9da7152c39c2054a52ee7faa/src/components/ThreadView.thoughts.test.tsx)。本地 15 个对照通过，仍缺实时和重开两端实测。下列保留整合时的原始版本对照与当时的复验要求。
 
@@ -426,6 +428,8 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 ### P49
 
+**#200 `208463b6b`。** [第四轮冷开](evidence/2026-12-14-windows-desktop/README.md#修正后双端实测)保留中文问题、路径、内容和答复，零重发。原消息文件列表为空，未证实独立附件对象恢复。
+
 **本轮 #200 `5d6ade187` 与 #202 `59b287fe0`。** 两包分别在[完整登录桌面](evidence/2026-12-14-windows-desktop/README.md#普通用户完整登录)冷开原对话。原标识、第四轮中文问题、附件路径和内容、答复均对得上，加载时零重发。原附件类型未证实。另一条首次认证失败且结果未知的请求不得重发。
 
 **旧版实测。** [#200](https://github.com/KPGH-FJ/farfold/pull/200) Windows 11 x64 安装版 `d3dbd865c`（证据提交 `0546029e5`）仅辅助登录。成功样本已核[三轮历史冷开](evidence/2026-12-14-windows-desktop/README.md#安装版目录刷新与接续)。[第四轮中文附件](evidence/2026-12-14-windows-desktop/README.md#中文附件与查找对照)拼音、切回、预览与回答 738 有证，**第四轮冷开未验**。另一条[首次认证失败](evidence/2026-12-14-windows-desktop/README.md#opencode-首次任务)的请求仍为结果未知，保留且禁止重发。
@@ -444,6 +448,8 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 [Windows 场景](specs/infra-journeys.md#ac-windows-01)的以下产品修正只在 [#200](https://github.com/KPGH-FJ/farfold/pull/200) 分支。旧版证据截至 `0546029e5`，安装包按[版本索引](evidence/2026-12-14-windows-desktop/README.md)区分。
 
+**#200 `208463b6b`。** [Windows 两处目录及工作树](evidence/2026-12-14-windows-desktop/README.md#修正后双端实测)已核。首次预检被保护拦下，临时选定合成源仓库后归档、冷开及原位恢复成功，三类文件一致。Mac 只核到保护阻止归档，未验恢复。
+
 **本轮 #200 `5d6ade187`。** [本轮 Mac 实测](evidence/README.md#本轮分候选实测)中，工作树只创建一次，重开后重新核查成功。未发送内容保护阻断归档，未完成恢复。Windows 两处菜单均打开目标目录，超时后核实未启动、明确继续一次，仅创建一树。[归档预检](evidence/2026-12-14-windows-desktop/README.md#工作树预检)失败，未移动，未验恢复。
 
 **旧版对照**
@@ -458,6 +464,8 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 <!-- task-current: P47 -->
 
 ### P47
+
+**#200 `208463b6b`。** [Windows 实时横幅](evidence/2026-12-14-windows-desktop/README.md#修正后双端实测)点击定位成功，通知中心历史点击未定位。已有设置项不能验证首次缺项。Mac 静音测试入历史，完成提醒请求带声音，系统因共享显示器静音，未见横幅，点击未验。新提交成功后旧提交迟到且结果未知的提示仅作受控核查，双端未实测。
 
 **Windows `5d6ade187`。** [系统对照与应用提醒](evidence/2026-12-14-windows-desktop/README.md#系统对照与应用提醒)分开核对。首次静音测试受阻。系统建立设置项后，两次真实任务提醒进入通知中心，点击未定位。声音、完整去重和撤回未证实。修正后的首次静音测试待新包复验。
 
@@ -487,7 +495,7 @@ macOS 正式版的 [显示及点击](evidence/2026-11-10-notification-and-select
 
 ### P46
 
-[#200 Windows 11 小屏](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)在 `a9afd27f4` 复现 1200×674 普通窗口底部不可见，`f40822e7d` 同机重装与冷开均能进入设置。本轮 `5d6ade187` 在相同可用区重装启动后底部设置可见。其他缩放未验，主线尚未包含修正。
+[#200 Windows 11 小屏](evidence/2026-12-14-windows-desktop/README.md#windows-11-客户端)在 `a9afd27f4` 复现 1200×674 普通窗口底部不可见，`f40822e7d` 同机重装与冷开均能进入设置。本轮 `5d6ade187` 在相同可用区重装启动后底部设置可见。`208463b6b` 小屏重装与冷开均能操作设置。其他缩放未验，主线尚未包含修正。
 
 Mac 正式版在 1920×994、应用缩放 150% 下修改栏宽到 570 后，切换及冷开均保持。900×620、150% 的收起和搜索回焦有证，宽窗实测深色、跟随当时浅色系统及恢复纸白。[栏宽回执](evidence/2026-11-15-cycle7-final-validation/README.md) · [最小窗](evidence/2026-11-15-cycle7-p47-p46/README.md) · [新版主题](evidence/2026-11-15-cycle7-final-validation/README.md) · [重启主题](evidence/2026-11-13-cycle7/interaction-followup.json)
 

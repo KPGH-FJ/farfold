@@ -37,7 +37,7 @@ export const NOTIFICATION_STRINGS = {
   systemSoundDisabled: "系统当前未允许通知声音。",
   loadError: "提醒设置未能读取，桌面提醒保持关闭。请重试读取。",
   saveError: "提醒设置未能保存，仍使用之前的选择。",
-  submitError: "上次提醒的提交结果未确认，不会自动重试。",
+  submitError: "有提醒的提交结果尚未确认，不会自动重试。",
   reading: "正在读取…",
   saving: "正在保存…",
   enabled: "已开启",
