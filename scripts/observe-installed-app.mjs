@@ -140,25 +140,96 @@ async function observeRollout(threadDigest) {
   };
 }
 
-// Read only this desktop's shell identity, visible Farfold processes and the
-// per-user NSIS registration. Never collect command lines or account names.
+// CIM only selects candidates. Some Windows desktops cannot implement
+// Win32_Process.GetOwnerSid even for the current user's own processes.
+// Keep token data in the child. No user names, command lines or output assembly.
 const windowsQuery = String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $self = [Security.Principal.WindowsIdentity]::GetCurrent()
-if ([Security.Principal.WindowsPrincipal]::new($self).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 1 }
+if ($null -eq $self.User -or [Security.Principal.WindowsPrincipal]::new($self).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 1 }
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 if ($session -le 0) { exit 1 }
 $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall\Farfold')
+if ($null -eq $key) { exit 1 }
+Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public sealed class DesktopImage {
+    [DllImport("kernel32.dll")]
+    static extern SafeProcessHandle OpenProcess(int access, bool inherit, int pid);
+    [DllImport("kernel32.dll")]
+    static extern uint WaitForSingleObject(SafeProcessHandle process, uint milliseconds);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool QueryFullProcessImageName(SafeProcessHandle process, int flags, StringBuilder path, ref int length);
+    [DllImport("kernel32.dll")]
+    static extern bool GetProcessTimes(SafeProcessHandle process, out long start, out long end, out long kernel, out long user);
+    [DllImport("advapi32.dll")]
+    static extern bool OpenProcessToken(SafeProcessHandle process, int access, out SafeAccessTokenHandle token);
+    [DllImport("advapi32.dll")]
+    static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind, IntPtr buffer, int capacity, out int length);
+
+    static bool SameUser(SafeProcessHandle process, SecurityIdentifier expected) {
+        const int TOKEN_QUERY = 8, TokenUser = 1;
+        SafeAccessTokenHandle token;
+        if (!OpenProcessToken(process, TOKEN_QUERY, out token)) throw new UnauthorizedAccessException();
+        using (token) {
+            // TOKEN_USER starts with a SID pointer. Keep its backing buffer
+            // alive until SecurityIdentifier has copied and compared the SID.
+            int capacity = 2 * IntPtr.Size + SecurityIdentifier.MaxBinaryLength;
+            IntPtr buffer = Marshal.AllocHGlobal(capacity);
+            try {
+                int length;
+                if (!GetTokenInformation(token, TokenUser, buffer, capacity, out length) ||
+                    length < IntPtr.Size || length > capacity) throw new UnauthorizedAccessException();
+                return expected.Equals(new SecurityIdentifier(Marshal.ReadIntPtr(buffer)));
+            } finally { Marshal.FreeHGlobal(buffer); }
+        }
+    }
+
+    public readonly DateTime Started;
+    public readonly string VisiblePath;
+
+    public DesktopImage(int pid, int session, string name, SecurityIdentifier user, DateTime before) {
+        const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, SYNCHRONIZE = 0x100000;
+        const uint WAIT_TIMEOUT = 258;
+        using (var handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, false, pid))
+        using (var process = Process.GetProcessById(pid)) {
+            long created, end, kernel, cpu;
+            if (handle.IsInvalid || process.SessionId != session ||
+                !GetProcessTimes(handle, out created, out end, out kernel, out cpu))
+                throw new InvalidOperationException();
+            Started = DateTime.FromFileTimeUtc(created);
+            // Reject a recycled PID before querying its token. A process that
+            // exits during the PID-based window lookup also invalidates this pass.
+            if (Started >= before) throw new InvalidOperationException();
+            var image = new StringBuilder(32768);
+            int length = image.Capacity;
+            if (!QueryFullProcessImageName(handle, 0, image, ref length) ||
+                !String.Equals(Path.GetFileName(image.ToString()), name, StringComparison.OrdinalIgnoreCase) ||
+                !SameUser(handle, user)) throw new UnauthorizedAccessException();
+            if (String.Equals(name, "farfold.exe", StringComparison.OrdinalIgnoreCase) &&
+                process.MainWindowHandle != IntPtr.Zero) VisiblePath = image.ToString();
+            if (WaitForSingleObject(handle, 0) != WAIT_TIMEOUT) throw new InvalidOperationException();
+        }
+    }
+}
+'@
 $desktop = $false
 $apps = @()
-foreach ($item in (Get-CimInstance Win32_Process -Property Handle,ProcessId,Name -Filter "SessionId=$session AND (Name='farfold.exe' OR Name='explorer.exe')")) {
-  $process = [Diagnostics.Process]::GetProcessById($item.ProcessId)
-  $owner = Invoke-CimMethod -InputObject $item -MethodName GetOwnerSid
-  if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $self.User.Value) { exit 1 }
+$before = [DateTime]::UtcNow
+foreach ($item in (Get-CimInstance Win32_Process -Property ProcessId,SessionId,Name -Filter "SessionId=$session AND (Name='farfold.exe' OR Name='explorer.exe')")) {
+  if ($item.SessionId -ne $session -or $item.ProcessId -le 0 -or $item.Name -notin @('explorer.exe','farfold.exe')) { exit 1 }
+  $image = [DesktopImage]::new($item.ProcessId, $session, $item.Name, $self.User, $before)
   if ($item.Name -eq 'explorer.exe') { $desktop = $true; continue }
-  if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
-    $apps += @{ pid = $process.Id; path = $process.MainModule.FileName; started = $process.StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture) }
+  if ($null -ne $image.VisiblePath) {
+    $apps += @{ pid = $item.ProcessId; path = $image.VisiblePath; started = $image.Started.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ', [Globalization.CultureInfo]::InvariantCulture) }
   }
 }
 @{ desktop = $desktop; apps = $apps; binary = $key.GetValue('MainBinaryName')
@@ -166,15 +237,13 @@ foreach ($item in (Get-CimInstance Win32_Process -Property Handle,ProcessId,Name
 } | ConvertTo-Json -Compress -Depth 4
 `;
 
-function queryWindows() {
-  const result = spawnSync(
-    path.join(
-      process.env.SystemRoot,
-      "System32",
-      "WindowsPowerShell",
-      "v1.0",
-      "powershell.exe",
-    ),
+export function readWindowsProcess(
+  previous,
+  run = spawnSync,
+  root = process.env.SystemRoot,
+) {
+  const result = run(
+    path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-Command", windowsQuery],
     {
       encoding: "utf8",
@@ -183,9 +252,12 @@ function queryWindows() {
       windowsHide: true,
     },
   );
-  if (result.status !== 0)
+  if (result.error || result.signal || result.status !== 0)
     throw new Error("Windows desktop identity unavailable.");
-  return JSON.parse(result.stdout);
+  const current = windowsProcessIdentity(JSON.parse(result.stdout));
+  if (previous && JSON.stringify(current) !== JSON.stringify(previous))
+    throw new Error("Installed Windows process changed during observation.");
+  return current;
 }
 
 const localPath = (file) =>
@@ -209,6 +281,7 @@ export function windowsProcessIdentity({
     !Number.isSafeInteger(pid) ||
     pid <= 0 ||
     typeof started !== "string" ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/.test(started) ||
     !Number.isFinite(Date.parse(started)) ||
     !localPath(installedPath) ||
     binary !== "farfold.exe" ||
@@ -226,7 +299,7 @@ export function windowsProcessIdentity({
 async function observeWindowsApp(installerPath) {
   if (!localPath(installerPath) || !/\.exe$/i.test(installerPath))
     throw new Error("Supply the original local Windows installer.");
-  const before = windowsProcessIdentity(queryWindows());
+  const before = readWindowsProcess();
   const { installedPath, version, running } = before;
   const manifest = path.join(
     path.dirname(installedPath),
@@ -244,10 +317,9 @@ async function observeWindowsApp(installerPath) {
     await readStable(installerPath, 1024 ** 3),
     await readStable(manifest, 64 * 1024, (chunk) => chunks.push(chunk)),
   ];
+  readWindowsProcess(before);
   if (
     JSON.parse(Buffer.concat(chunks).toString("utf8")).version !== version ||
-    JSON.stringify(windowsProcessIdentity(queryWindows())) !==
-      JSON.stringify(before) ||
     files.some(
       (file, i) =>
         realpathSync(file) !== file ||
@@ -264,7 +336,12 @@ async function observeWindowsApp(installerPath) {
     app: { bundleId, version, binarySha256: evidence[0].sha256, installedPath },
     installerPath,
     installerSha256: evidence[1].sha256,
-    running,
+    // Compare all seven FILETIME digits above; retain the existing UTC
+    // millisecond format required by the installed evidence schema.
+    running: {
+      pid: running.pid,
+      started: new Date(running.started).toISOString(),
+    },
     rollout: null,
   };
 }
