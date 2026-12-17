@@ -130,7 +130,9 @@ describe("per-user Windows NSIS desktop", () => {
       );
       expect(query).toContain("GetTokenInformation(token, TokenUser,");
       expect(query).toContain("expected.Equals(new SecurityIdentifier(");
-      expect(query).toContain("GetTokenInformation(token, TokenElevation,");
+      expect(query).toContain(
+        "GetTokenInformation(token, TokenElevation, buffer, sizeof(int), out length)",
+      );
       expect(query).toContain("Marshal.ReadInt32(buffer) == 0");
       expect(query).toContain("GetFolderPath('Windows'), 'explorer.exe'");
       expect(query).toContain("$install.Length - 2), 'farfold.exe'");

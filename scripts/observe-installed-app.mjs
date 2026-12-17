@@ -189,7 +189,9 @@ public sealed class DesktopImage {
                 if (!GetTokenInformation(token, TokenUser, buffer, capacity, out length) ||
                     length < IntPtr.Size || length > capacity) throw new UnauthorizedAccessException();
                 if (!expected.Equals(new SecurityIdentifier(Marshal.ReadIntPtr(buffer)))) return false;
-                return GetTokenInformation(token, TokenElevation, buffer, capacity, out length) &&
+                // TOKEN_ELEVATION is one DWORD. The fixed-size query can
+                // reject the larger buffer length used for TokenUser above.
+                return GetTokenInformation(token, TokenElevation, buffer, sizeof(int), out length) &&
                     length == sizeof(int) && Marshal.ReadInt32(buffer) == 0;
             } finally { Marshal.FreeHGlobal(buffer); }
         }
