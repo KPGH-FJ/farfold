@@ -1,5 +1,7 @@
 //! Optional, content-free desktop reminders. Submission is not proof of delivery.
 //! The system receives only a digest of an existing index row, never its path.
+mod approval;
+pub use approval::ForegroundApproval;
 mod diagnostic;
 mod test_notification;
 mod tickets;
@@ -182,6 +184,7 @@ fn requests_permission(previous: &Preference, enabled: bool, success_enabled: bo
 #[derive(Default)]
 pub struct DesktopNotifications {
     tickets: Tickets,
+    view: approval::View,
     pending: Mutex<VecDeque<String>>,
     changes: tokio::sync::Mutex<()>,
     revision: AtomicU64,
@@ -377,6 +380,22 @@ fn presentation_gate(
     }
 }
 // Shared by the initial gate and both platforms' final submission gates.
+fn submission_window(
+    kind: NoticeKind,
+    visible: Option<bool>,
+    focused: Option<bool>,
+    verified: Option<bool>,
+) -> Result<(), Reason> {
+    match (kind, verified) {
+        (_, None) => presentation_gate(kind, visible, focused),
+        (NoticeKind::Approval, Some(true)) if visible == Some(true) && focused == Some(true) => {
+            Ok(())
+        }
+        (NoticeKind::Approval, Some(true)) => presentation_gate(kind, visible, focused),
+        _ => Err(Reason::TargetUnconfirmed),
+    }
+}
+
 fn preference_gate(
     store: &MetaStore,
     kind: NoticeKind,
@@ -437,7 +456,12 @@ fn may_submit_locked(
     // Capture the same queries used by the gate, never a later diagnostic read.
     let visible = window.is_visible().ok();
     let focused = window.is_focused().ok();
-    let gate = presentation_gate(kind, visible, focused);
+    let gate = submission_window(
+        kind,
+        visible,
+        focused,
+        ticket.approval.as_ref().map(|p| p.current(app)),
+    );
     state.diagnostic.update(attempt, |d| {
         d.window_visible = visible;
         d.window_focused = focused;
@@ -448,8 +472,23 @@ fn may_submit_locked(
     gate.is_ok()
 }
 #[tauri::command]
+pub fn desktop_notification_view(
+    app: AppHandle,
+    webview: tauri::Webview,
+    view_nonce: String,
+    view_key: Option<String>,
+) -> bool {
+    webview.label() == "main"
+        && app
+            .state::<DesktopNotifications>()
+            .view
+            .update(view_nonce, view_key)
+}
+#[tauri::command]
 pub async fn desktop_notification_submit(
     app: AppHandle,
+    webview: tauri::Webview,
+    foreground_approval: Option<ForegroundApproval>,
     kind: NoticeKind,
     sequence: u64,
     target_key: String,
@@ -458,7 +497,7 @@ pub async fn desktop_notification_submit(
     let state = app.state::<DesktopNotifications>();
     let attempt = state.diagnostic.begin(&renderer_nonce, sequence);
     let revision = state.revision.load(Ordering::SeqCst);
-    let ticket = match state.tickets.claim(&renderer_nonce, sequence) {
+    let mut ticket = match state.tickets.claim(&renderer_nonce, sequence) {
         Ok(ticket) => ticket,
         Err(rejection) => {
             diagnostic_stop(
@@ -475,6 +514,17 @@ pub async fn desktop_notification_submit(
             return Ok(Submission::Suppressed);
         }
     };
+    if let Some(proof) = foreground_approval {
+        let admitted = kind == NoticeKind::Approval
+            && webview.label() == "main"
+            && approval::Permit::new(proof, &target_key, revision).is_some_and(|permit| {
+                permit.current(&app) && state.tickets.bind_approval(&mut ticket, permit)
+            });
+        if !admitted {
+            diagnostic_stop(&app, &attempt, Stage::Backend, Reason::TargetUnconfirmed);
+            return Ok(Submission::Suppressed);
+        }
+    }
     if !may_submit(&app, &ticket, kind, revision, &attempt) {
         return Ok(Submission::Suppressed);
     }

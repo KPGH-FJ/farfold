@@ -16,7 +16,7 @@ import { HistoryReadStatus } from "./HistoryReadStatus";
 import { PromptAdmissionStatus } from "./PromptAdmissionStatus";
 import { ProgramStatusNotice } from "./ProgramStatusNotice";
 import { LoadedSearchJump, type LoadedSearchRequest } from "./LoadedSearchJump";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BrowserWorkspaceState } from "../runtime/browser_workspace";
 import { ownerForRememberedPages } from "../runtime/browser_remembered";
 import { browserSurfaceGuard } from "../runtime/browser_surface";
@@ -24,7 +24,10 @@ import {
   canMarkConversationRead,
   useVisibleConversation,
 } from "../runtime/conversation_read_state";
-import { NOTIFICATION_STRINGS as NOTICES } from "../runtime/desktop_notifications";
+import {
+  NOTIFICATION_STRINGS as NOTICES,
+  registerNotificationView,
+} from "../runtime/desktop_notifications";
 import {
   ArrowLeftIcon,
   MagnifyingGlassIcon,
@@ -76,6 +79,11 @@ import { fileDelivery } from "../runtime/file_delivery";
 import { uiError } from "../runtime/ui_error";
 
 export type ThreadNavigationFocus = { key: string; target?: HTMLElement };
+
+function NotificationView({ sessionKey }: { sessionKey: string }) {
+  useLayoutEffect(() => registerNotificationView(sessionKey), [sessionKey]);
+  return null;
+}
 
 export function ThreadPage({
   onManualOpen,
@@ -264,6 +272,28 @@ export function ThreadPage({
       success: closeDialog,
       failure: (reason) => setError(uiError(reason, LIBRARY.error)),
     });
+  const threadActive =
+    active &&
+    !menu &&
+    !rename &&
+    !moving &&
+    !deleting &&
+    !deletionNotice &&
+    !exported &&
+    !forkVisible;
+  const notificationKey =
+    threadActive &&
+    thread?.key === viewKey &&
+    !thread.openError &&
+    !thread.reconnecting &&
+    !thread.unrecoverable &&
+    row &&
+    row.nativeSessionId === thread.nativeSessionId &&
+    row.agentId === thread.agentId &&
+    row.cwd === thread.cwd &&
+    !row.archived
+      ? viewKey
+      : null;
   const header = (
     <>
       <header className="workspace-topbar thread-topbar">
@@ -358,6 +388,7 @@ export function ThreadPage({
           <DotsThreeIcon size={22} />
         </button>
       </header>
+      {notificationKey && <NotificationView sessionKey={notificationKey} />}
       <HistoryReadStatus target={viewKey} active={active} />
       <PromptAdmissionStatus thread={thread} active={active} />
       <ProgramStatusNotice thread={thread} active={active} />
@@ -413,16 +444,7 @@ export function ThreadPage({
               row?.archived === false &&
               row.configOptions != null
             }
-            active={
-              active &&
-              !menu &&
-              !rename &&
-              !moving &&
-              !deleting &&
-              !deletionNotice &&
-              !exported &&
-              !forkVisible
-            }
+            active={threadActive}
             agents={agents.cards}
             onGoSettings={onGoSettings}
             onOpened={onOpened}

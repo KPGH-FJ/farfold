@@ -80,6 +80,7 @@ let intent: {
   recovery?: { receipt: WorktreeRecovery; targetPath: string };
   recycle?: WorktreeRecycleInspection;
   creation?: Creation;
+  createTarget?: string;
   allowStart: boolean;
   started: boolean;
 } | null = null;
@@ -304,18 +305,27 @@ function accept(reply: WorktreeReply, id: string, rechecked = false) {
     !matchesPreparedCreation(reply, intent.creation.targetPath)
   )
     intent.creation = undefined;
-  // A cold reload can retain the previous result as unknown until rechecked.
-  if (
-    reply.kind === "operation" &&
-    reply.action === "create" &&
-    reply.state !== "ready" &&
-    reply.state !== "unknown" &&
-    reply.location
-  )
-    throw new Error(S.unknown);
   const location = reply.kind === "operation" ? reply.location : undefined;
   const savedLocation =
     location && snapshot.locations.find((item) => item.id === location.id);
+  if (reply.kind === "operation" && reply.action === "create" && location) {
+    // Native completion uses the operation ID as the new location ID and
+    // may omit targetPath. Keep the selected target after retiring start.
+    const target = intent?.id === id ? intent.createTarget : undefined;
+    if (
+      (reply.state === "ready" && reply.code !== undefined) ||
+      location.id !== id ||
+      location.ownership !== "created" ||
+      (target !== undefined && location.path !== target) ||
+      (reply.targetPath !== undefined && location.path !== reply.targetPath) ||
+      (savedLocation &&
+        (location.path !== savedLocation.path ||
+          location.repositoryRoot !== savedLocation.repositoryRoot ||
+          location.ownership !== savedLocation.ownership)) ||
+      (reply.state !== "ready" && !(reply.state === "unknown" && savedLocation))
+    )
+      throw new Error(S.unknown);
+  }
   publish({
     operation: reply,
     uncertain: reply.kind === "unknownOperation" || reply.state === "unknown",
@@ -585,6 +595,7 @@ async function begin(
     ...(recycle ? { recycle } : {}),
     ...(recovery ? { recovery } : {}),
     creation: creation?.owner ? creation : undefined,
+    createTarget: creation?.targetPath,
     allowStart: true,
     started: false,
   };

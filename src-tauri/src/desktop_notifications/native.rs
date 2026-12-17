@@ -23,7 +23,7 @@ type DiagnosticReply = unsafe extern "C" fn(*const c_char, i32, bool, bool, bool
 unsafe extern "C" {
     fn ff_notifications_initialize(
         click: unsafe extern "C" fn(*const c_char),
-        foreground: unsafe extern "C" fn() -> i32,
+        foreground: unsafe extern "C" fn(*const c_char) -> i32,
     ) -> bool;
     fn ff_notifications_set_diagnostic(reply: DiagnosticReply);
     fn ff_notifications_settings(request: bool, context: *mut c_void, reply: SettingsReply)
@@ -52,12 +52,24 @@ pub(super) fn initialize(app: &AppHandle) {
     unsafe { ff_notifications_set_diagnostic(observed) };
 }
 
-unsafe extern "C" fn foreground() -> i32 {
+unsafe extern "C" fn foreground(identifier: *const c_char) -> i32 {
     let Some(window) = APP.get().and_then(|app| app.get_webview_window("main")) else {
         return 2;
     };
+    // Only an exact, already dispatched approval gets a second foreground
+    // check. Keep view/connection/request data out of the macOS payload.
+    let permit = (!identifier.is_null())
+        .then(|| unsafe { CStr::from_ptr(identifier) }.to_str().ok())
+        .flatten()
+        .and_then(|id| {
+            window
+                .state::<DesktopNotifications>()
+                .tickets
+                .take_presentation(id)
+        });
     match super::diagnostic::window_gate(window.is_visible().ok(), window.is_focused().ok()) {
         Ok(()) => 0,
+        Err(Reason::WindowFocused) if permit.is_some_and(|p| p.current(window.app_handle())) => 0,
         Err(Reason::WindowFocused) => 1,
         Err(_) => 2,
     }
@@ -266,6 +278,7 @@ pub(super) async fn submit(
             .state::<DesktopNotifications>()
             .diagnostic
             .attach_notice(&context.attempt, &context.id);
+        gate.tickets.mark_presentation(&ticket, &context.id);
         let pointer = Box::into_raw(context);
         let started = ticket.dispatch(|| unsafe {
             ff_notifications_submit(

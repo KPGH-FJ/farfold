@@ -31,7 +31,7 @@ const reply = (
   settled,
   cancelRequested: false,
   ...(state === "prepared" ? { targetPath: location.path } : {}),
-  ...(state === "ready" ? { location } : {}),
+  ...(state === "ready" ? { location: { ...location, id: h.id } } : {}),
 });
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -385,7 +385,7 @@ it("rejects wrong IDs and null statuses without declaring no side effect", async
   expect(s.snapshot().uncertain).toBe(true);
 });
 it("cold prepared intents are only displayed, never started", async () => {
-  h.id = "prior";
+  h.id = location.id;
   h.invoke.mockResolvedValueOnce({
     locations: [location],
     materials: [],
@@ -398,7 +398,7 @@ it("cold prepared intents are only displayed, never started", async () => {
   expect(h.invoke.mock.calls).toEqual([["worktree_list"]]);
 });
 it("keeps a cold unknown location for recheck and accepts its verified result", async () => {
-  h.id = "prior";
+  h.id = location.id;
   const saved = { ...location, availability: "unknown" };
   const operation = {
     ...reply("unknown", true),
@@ -599,7 +599,7 @@ it("explicit recheck may invalidate a formerly ready location", async () => {
   await expect(s.create(input, () => true)).rejects.toThrow();
 });
 it("failed fresh location check reads back saved unavailability without applying", async () => {
-  h.id = "prior";
+  h.id = location.id;
   h.invoke.mockResolvedValueOnce({
     locations: [location],
     materials: [],
@@ -625,7 +625,7 @@ it("failed fresh location check reads back saved unavailability without applying
   expect(s.snapshot().locations).toEqual([changed]);
 });
 it("confirmed forgetting clears the associated result and old observations cannot resurrect it", async () => {
-  h.id = "prior";
+  h.id = location.id;
   h.invoke.mockResolvedValueOnce({
     locations: [location],
     materials: [],
@@ -657,4 +657,52 @@ it("fixed backend failure codes reach safe descriptions while arbitrary failures
   await expect(s.refs("expired")).rejects.toThrow(S.errors.inspectionExpired);
   h.invoke.mockRejectedValueOnce({ code: "bare", secret: "untrusted" });
   await expect(s.inspect("/repo")).rejects.toThrow(S.unavailable);
+});
+it.each([
+  { location: { id: "different" } },
+  { location: { path: "/trees/other" } },
+  { location: { ownership: "existing" } },
+  { targetPath: "/trees/other" },
+  { targetPath: "/trees/other", location: { path: "/trees/other" } },
+  { code: "storageUnknown" },
+])("rejects inconsistent completed create receipts %o", async (change) => {
+  const s = await store();
+  await s.create(input, () => true);
+  h.invoke.mockResolvedValueOnce({
+    ...reply("ready"),
+    targetPath: location.path,
+    ...change,
+    location: {
+      ...location,
+      id: h.id,
+      ...("location" in change ? change.location : {}),
+    },
+  });
+  await s.status();
+  expect(s.snapshot()).toMatchObject({
+    uncertain: true,
+    operation: { state: "running" },
+    locations: [],
+  });
+  await expect(s.create(input, () => true)).rejects.toThrow();
+  h.invoke.mockResolvedValueOnce(reply("ready"));
+  await s.recheck();
+  expect(s.snapshot().locations).toEqual([{ ...location, id: h.id }]);
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_start"),
+  ).toHaveLength(1);
+});
+it("never promotes an unregistered location from an unknown creation", async () => {
+  const s = await store();
+  await s.create(input, () => true);
+  h.invoke.mockResolvedValueOnce({
+    ...reply("unknown", true),
+    code: "recheckRequired",
+    location: { ...location, id: h.id },
+  });
+  await s.status();
+  expect(s.snapshot()).toMatchObject({
+    uncertain: true,
+    locations: [],
+  });
 });

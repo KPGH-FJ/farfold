@@ -6,7 +6,7 @@ import type { ThreadState } from "./session_types";
 import { hasActiveCompaction } from "./compaction_activity";
 
 export const NOTIFICATION_STRINGS = {
-  hint: "在你离开 Farfold 时，提醒新的批准请求、提问和工作异常。提醒不包含对话内容。",
+  hint: "离开 Farfold 时，提醒新的批准请求、提问和工作异常。查看对话时，也提醒其他对话的新批准请求。提醒不包含对话内容。",
   successHint:
     "在你离开 Farfold 时，提醒已正常完成且没有待确认步骤的工作。提醒不包含对话内容。",
   systemHint: "是否实际显示仍由系统通知设置和专注模式决定。",
@@ -29,7 +29,7 @@ export const NOTIFICATION_STRINGS = {
   systemOptionsUnknown: "横幅和声音的具体设置请在系统通知设置中查看。",
   navigationHint: "点击提醒可回到对应对话，不会自动连接或发送消息。",
   runningNavigationHint:
-    "Farfold 运行时，可尝试点击弹出的横幅回到对应对话。点击通知中心的提醒可能无法定位，请从对话列表手动打开。退出后，点击提醒不会重新打开 Farfold。点击提醒不会自动连接或发送消息。",
+    "Farfold 运行时，可尝试点击弹出的横幅回到对应对话。点击通知中心的提醒可能无法定位，请从对话列表手动打开。退出后不支持通过提醒定位原对话。点击提醒不会自动连接或发送消息。",
   coldConversation: "这段对话尚未打开。你可以继续查看，消息不会自动发送。",
   unreadableConversationSettings: "原对话设置暂时无法读取，已保留原记录。",
   openConversation: "查看这段对话",
@@ -128,6 +128,7 @@ export interface DesktopNotificationDiagnostic {
 interface Notice {
   kind: NoticeKind;
   requestId?: string;
+  ownedApproval?: boolean;
 }
 export type NotificationPermission =
   "not_determined" | "denied" | "authorized" | "provisional" | "unknown";
@@ -185,6 +186,46 @@ interface PreferenceState extends NotificationPreference {
   error: string | null;
   submissionError: string | null;
 }
+interface ForegroundApproval {
+  viewNonce: string;
+  connectionId: string;
+  requestId: string;
+}
+type RegisteredView = {
+  key: string;
+  nonce: string;
+  registered: Promise<boolean>;
+};
+let activeView: RegisteredView | undefined;
+
+/** Only a mounted active conversation can own the foreground exception. */
+export function registerNotificationView(key: string) {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  const sync = async (viewKey: string | null) => {
+    try {
+      return (
+        (await invoke("desktop_notification_view", {
+          viewNonce: nonce,
+          viewKey,
+        })) === true
+      );
+    } catch {
+      return false;
+    }
+  };
+  const view = { key, nonce, registered: sync(key) };
+  activeView = view;
+  desktopNotifications.checkSuccess();
+  return () => {
+    if (activeView !== view) return;
+    activeView = undefined;
+    desktopNotifications.checkSuccess();
+    void sync(null);
+  };
+}
+
 interface NotificationPort {
   read(): Promise<unknown>;
   save(
@@ -197,6 +238,7 @@ interface NotificationPort {
     sequence: number,
     targetKey: string,
     rendererNonce: string,
+    foregroundApproval?: ForegroundApproval,
   ): Promise<unknown>;
   withdraw(rendererNonce: string, sequence: number): Promise<unknown>;
   background(): boolean;
@@ -228,11 +270,19 @@ function noticeFor(
   const e = event as Record<string, unknown>;
   const requestId = typeof e.requestId === "string" ? e.requestId : null;
   if (e.kind === "permissionRequest") {
+    const owner = e.owner as Record<string, unknown> | undefined;
+    const ownedApproval =
+      !!owner &&
+      owner.requestId === requestId &&
+      owner.connectionId === s.connectionId &&
+      owner.sessionId === s.nativeSessionId &&
+      !Object.hasOwn(e, "update") &&
+      !s.connectionLost;
     return requestId &&
       !s.pendingPermissions.some((p) => p.requestId === requestId) &&
       Array.isArray(e.options) &&
       e.options.length > 0
-      ? { kind: "approval", requestId }
+      ? { kind: "approval", requestId, ownedApproval }
       : null;
   }
   if (e.kind === "elicitation") {
@@ -467,10 +517,6 @@ export class DesktopNotifications {
   ): void {
     const connection = s.connectionId;
     const session = s.nativeSessionId;
-    const relevant = () =>
-      s.connectionId === connection &&
-      s.nativeSessionId === session &&
-      stillRelevant();
     // Remember decisions after submission too: unresolved tool work can remain
     // active after repeated end/error receipts. New rounds/connections get their
     // own decision. This bounded memory never stores or persists Agent content.
@@ -525,10 +571,39 @@ export class DesktopNotifications {
       };
       candidate.backendAttempt = backendAttempt;
     };
-    // An event seen in the foreground is not a new event when focus later moves.
     const observedBackground = this.port.background();
+    const view =
+      !observedBackground &&
+      source === "agent" &&
+      notice.kind === "approval" &&
+      notice.ownedApproval &&
+      activeView?.key !== s.key
+        ? activeView
+        : undefined;
+    const proof =
+      view && connection && notice.requestId
+        ? {
+            viewNonce: view.nonce,
+            connectionId: connection,
+            requestId: notice.requestId,
+          }
+        : undefined;
+    const relevant = () =>
+      (!view ||
+        (activeView === view &&
+          !s.connectionLost &&
+          s.pendingPermissions.some(
+            (p) =>
+              p.requestId === notice.requestId &&
+              !p.decision &&
+              p.options.length > 0,
+          ))) &&
+      s.connectionId === connection &&
+      s.nativeSessionId === session &&
+      stillRelevant();
+    // An event seen in the foreground is not a new event when focus later moves.
     record("observed", "none", observedBackground);
-    if (!observedBackground) {
+    if (!observedBackground && !proof) {
       record("skipped", "foreground");
       return;
     }
@@ -539,6 +614,10 @@ export class DesktopNotifications {
         // Let the synchronous event projection publish its pending card first.
         await Promise.resolve();
         if (!this.state.ready && !this.state.error) await this.load();
+        if (view && !(await view.registered)) {
+          record("skipped", "foreground");
+          return;
+        }
         const reason: DiagnosticReason | null = !this.state.ready
           ? "not_ready"
           : !this.enabledFor(notice.kind)
@@ -556,7 +635,7 @@ export class DesktopNotifications {
         }
         const currentBackground = this.port.background();
         record("observed", "none", currentBackground);
-        if (!currentBackground) {
+        if (!currentBackground && !proof) {
           record("skipped", "foreground");
           return;
         }
@@ -617,6 +696,7 @@ export class DesktopNotifications {
             sequence,
             s.key,
             this.rendererNonce,
+            ...(proof ? ([proof] as const) : []),
           );
         } catch (error) {
           if (
@@ -674,12 +754,13 @@ const desktopNotifications = new DesktopNotifications({
   read: () => invoke("desktop_notifications_get"),
   save: (enabled, sound, successEnabled) =>
     invoke("desktop_notifications_set", { enabled, sound, successEnabled }),
-  submit: (kind, sequence, targetKey, rendererNonce) =>
+  submit: (kind, sequence, targetKey, rendererNonce, foregroundApproval) =>
     invoke("desktop_notification_submit", {
       kind,
       sequence,
       targetKey,
       rendererNonce,
+      ...(foregroundApproval ? { foregroundApproval } : {}),
     }),
   withdraw: (rendererNonce, sequence) =>
     invoke("desktop_notification_withdraw", { rendererNonce, sequence }),

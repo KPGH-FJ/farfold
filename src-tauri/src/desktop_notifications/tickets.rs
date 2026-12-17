@@ -21,6 +21,9 @@ struct Key {
 }
 struct Record {
     key: Key,
+    approval: Option<super::approval::Permit>,
+    #[cfg(target_os = "macos")]
+    notice: Option<String>,
     phase: Arc<Mutex<Phase>>,
 }
 #[derive(Default)]
@@ -58,6 +61,7 @@ impl Withdrawal {
 }
 #[derive(Debug)]
 pub(super) struct Ticket {
+    pub(super) approval: Option<super::approval::Permit>,
     phase: Arc<Mutex<Phase>>,
 }
 impl Ticket {
@@ -140,9 +144,71 @@ impl Tickets {
         let phase = Arc::new(Mutex::new(Phase::Pending));
         book.records.push_back(Record {
             key,
+            approval: None,
+            #[cfg(target_os = "macos")]
+            notice: None,
             phase: phase.clone(),
         });
-        Ok(Ticket { phase })
+        Ok(Ticket {
+            phase,
+            approval: None,
+        })
+    }
+    /// Use the existing bounded tickets. A second IPC sequence cannot
+    /// upgrade the same foreground request into another system submission.
+    pub(super) fn bind_approval(
+        &self,
+        ticket: &mut Ticket,
+        permit: super::approval::Permit,
+    ) -> bool {
+        let Ok(mut book) = self.0.lock() else {
+            return false;
+        };
+        if !ticket.pending()
+            || book.records.iter().any(|record| {
+                record
+                    .approval
+                    .as_ref()
+                    .is_some_and(|p| p.same_request(&permit))
+            })
+        {
+            return false;
+        }
+        let Some(record) = book
+            .records
+            .iter_mut()
+            .find(|r| Arc::ptr_eq(&r.phase, &ticket.phase))
+        else {
+            return false;
+        };
+        record.approval = Some(permit.clone());
+        ticket.approval = Some(permit);
+        true
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) fn mark_presentation(&self, ticket: &Ticket, notice: &str) {
+        if ticket.approval.is_some()
+            && let Ok(mut book) = self.0.lock()
+            && let Some(record) = book
+                .records
+                .iter_mut()
+                .find(|r| Arc::ptr_eq(&r.phase, &ticket.phase))
+        {
+            record.notice = Some(notice.into());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) fn take_presentation(&self, notice: &str) -> Option<super::approval::Permit> {
+        let mut book = self.0.lock().ok()?;
+        let record = book
+            .records
+            .iter_mut()
+            .find(|r| r.notice.as_deref() == Some(notice))?;
+        record.notice = None;
+        if *record.phase.lock().ok()? != Phase::DispatchStarted {
+            return None;
+        }
+        record.approval.clone()
     }
     pub(super) fn withdraw(&self, renderer: &str, sequence: u64) -> Withdrawal {
         if !valid(renderer, sequence) {
@@ -176,6 +242,9 @@ impl Tickets {
         if book.make_room().is_ok() {
             book.records.push_back(Record {
                 key,
+                approval: None,
+                #[cfg(target_os = "macos")]
+                notice: None,
                 phase: Arc::new(Mutex::new(Phase::Withdrawn)),
             });
         }

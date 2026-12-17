@@ -59,7 +59,7 @@ it("limits click guidance to a live banner and offers manual navigation when the
     const html = render();
     expect(html).toMatch(/Farfold 运行时.*可尝试点击.*横幅.*对应对话/);
     expect(html).toMatch(/通知中心.*可能无法定位.*对话列表.*手动打开/);
-    expect(html).toContain("退出后，点击提醒不会重新打开 Farfold");
+    expect(html).toContain("退出后不支持通过提醒定位原对话");
     expect(html).toContain("不会自动连接或发送消息");
     expect(html).toContain("可尝试点击横幅返回这里");
     expect(html).not.toContain("点击提醒可回到对应对话");

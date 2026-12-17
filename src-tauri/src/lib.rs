@@ -385,6 +385,7 @@ pub fn run() {
                 worktree_commands::worktree_forget,
                 desktop_notifications::desktop_notifications_get,
                 desktop_notifications::desktop_notifications_set,
+                desktop_notifications::desktop_notification_view,
                 desktop_notifications::desktop_notification_submit,
                 desktop_notifications::desktop_notification_test,
                 interface_scale::interface_scale_apply,
