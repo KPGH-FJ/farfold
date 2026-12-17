@@ -250,3 +250,25 @@ fn forwards_owned_media_string_storage_without_an_extra_value_clone() {
     // already pass. It does not assert a user-visible failure or memory saving.
     assert_eq!(observed.storage_preserved, vec![true, true]);
 }
+
+#[test]
+fn thought_extensions_retain_the_raw_event_and_only_invalidate_matching_approval() {
+    for field in ["terminal_output", "terminal_output_delta"] {
+        let thought = json!({"sessionId":SESSION, "update":{
+            "sessionUpdate":"agent_thought_chunk", "toolCallId":"owned-tool",
+            "content":{"type":"text","text":"PRIVATE-THOUGHT"},
+            "_meta":{(field):{"terminal_id":"owned-terminal","data":"PRIVATE-OUTPUT"}}
+        }});
+        for live in [true, false] {
+            let observed = forward(std::slice::from_ref(&thought), live, true);
+            assert_eq!(
+                observed.values,
+                vec![
+                    thought.clone(),
+                    json!({"kind":"toolOutput","toolCallId":"owned-tool",
+                       "terminalId":"owned-terminal","suppressed":true})
+                ]
+            );
+        }
+    }
+}

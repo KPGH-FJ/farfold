@@ -166,3 +166,46 @@ it("keeps initial gaps and upstream truncation visible even before any text", ()
   });
   expect(paneCards(s)[0]).not.toMatchObject({ outputIncomplete: true });
 });
+
+it.each([true, false])(
+  "never turns thought metadata into terminal details (live=%s)",
+  (live) => {
+    const s = subject();
+    const id = "fixture-terminal";
+    const toolCallId = "reported-tool";
+    applyUpdate(s, {
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      kind: "execute",
+      content: [{ type: "terminal", terminalId: id }],
+    });
+    const output = { kind: "toolOutput", toolCallId, terminalId: id };
+    const details = () =>
+      transcriptMarkdown(s, "Output", "Fixture", {
+        includeLoadedToolDetails: true,
+      });
+    const before = details();
+    for (const field of ["terminal_output", "terminal_output_delta"]) {
+      applySessionEvent(
+        s,
+        {
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            toolCallId,
+            content: { type: "text", text: "PRIVATE-THOUGHT" },
+            _meta: { [field]: { terminal_id: id, data: "PRIVATE-OUTPUT" } },
+          },
+        },
+        live,
+      );
+      applySessionEvent(s, { ...output, suppressed: true }, live);
+      expect(call(s).terminalOutput).toBeUndefined();
+      expect(details()).toBe(before);
+    }
+    applySessionEvent(s, { ...output, data: "PUBLIC-OUTPUT" }, live);
+    applySessionEvent(s, { ...output, suppressed: true }, live);
+    expect(paneCards(s)[0]).toMatchObject({ output: "PUBLIC-OUTPUT" });
+    expect(details()).toContain("PUBLIC-OUTPUT");
+    expect(details()).not.toContain("PRIVATE-");
+  },
+);

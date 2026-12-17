@@ -490,7 +490,6 @@ export const STRINGS = {
   },
   thread: {
     you: "你",
-    thinking: "思考过程",
     needYou: "需要你",
     approve: "批准",
     approveRemember: "批准并记住",

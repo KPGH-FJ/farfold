@@ -38,6 +38,7 @@ import {
   completeElicitation,
   applyElicitation,
   pushRaw,
+  pushRawSessionEvent,
   pushNotification,
   isKnownConfigUpdate,
 } from "./session_projection";
@@ -399,7 +400,7 @@ export function applySessionEvent(
       // History preparation still fails at its original transaction boundary;
       // no working/unknown/receipt/permission owner is retired by this fallback.
       if (!live || !(error instanceof TypeError)) throw error;
-      pushRaw(s, e);
+      pushRawSessionEvent(s, e);
       effects?.emit();
       return;
     }

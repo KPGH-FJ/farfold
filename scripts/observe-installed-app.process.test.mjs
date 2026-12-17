@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   processIdentity,
+  readWindowsProcess,
   windowsProcessIdentity,
 } from "./observe-installed-app.mjs";
 
@@ -80,7 +81,7 @@ describe("formal Farfold process identity", () => {
 describe("per-user Windows NSIS desktop", () => {
   const app = {
     pid: 70,
-    started: "2026-10-25T00:00:00.000Z",
+    started: "2026-10-25T00:00:00.0001234Z",
     path: "C:\\Local user\\Farfold\\farfold.exe",
   };
   const snapshot = {
@@ -97,12 +98,97 @@ describe("per-user Windows NSIS desktop", () => {
       version: snapshot.version,
     });
   });
+  const root = "C:\\Windows";
+  const success = { status: 0, stdout: JSON.stringify(snapshot) };
+  it("checks every desktop candidate before filtering out Explorer and windowless helpers", () => {
+    const read = (_program, args, options) => {
+      expect(args.slice(0, 3)).toEqual([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+      ]);
+      expect(options).toMatchObject({
+        timeout: 15000,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const query = args[3];
+      expect(query).toContain(
+        "IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
+      );
+      expect(query).toContain(
+        "SessionId=$session AND (Name='farfold.exe' OR Name='explorer.exe')",
+      );
+      expect(query).not.toMatch(
+        /Invoke-CimMethod|CommandLine|GetOwner\b|\.User\.Value|OutputAssembly|Get-Process/i,
+      );
+      expect(query).toContain(
+        "OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, false, pid)",
+      );
+      expect(query).toContain(
+        "OpenProcessToken(process, TOKEN_QUERY, out token)",
+      );
+      expect(query).toContain("GetTokenInformation(token, TokenUser,");
+      expect(query).toContain("expected.Equals(new SecurityIdentifier(");
+      expect(query).toContain(
+        "GetTokenInformation(token, TokenElevation, buffer, sizeof(int), out length)",
+      );
+      expect(query).toContain("Marshal.ReadInt32(buffer) == 0");
+      expect(query).toContain("GetFolderPath('Windows'), 'explorer.exe'");
+      expect(query).toContain("$install.Length - 2), 'farfold.exe'");
+      expect(query).toContain("String.Equals(image.ToString(), expectedPath,");
+      expect(query).toContain("process.SessionId != session");
+      expect(query).toContain("Started >= before");
+      expect(query).toMatch(
+        /!SameUser\(handle, user\)[\s\S]*process\.MainWindowHandle[\s\S]*WaitForSingleObject\(handle, 0\) != WAIT_TIMEOUT/,
+      );
+      expect(query).toMatch(
+        /\[DesktopImage\]::new\([^\n]+\$self\.User[^\n]+\)\s+if \(\$item\.Name -eq 'explorer\.exe'\)/,
+      );
+      return success;
+    };
+    expect(readWindowsProcess(undefined, read, root)).toEqual(
+      windowsProcessIdentity(snapshot),
+    );
+  });
+
+  it.each([
+    { status: 1 },
+    { status: null },
+    { error: new Error("unavailable") },
+    { signal: "SIGTERM" },
+  ])(
+    "rejects a failed or interrupted native check even with plausible stdout (%j)",
+    (failure) => {
+      expect(() =>
+        readWindowsProcess(undefined, () => ({ ...success, ...failure }), root),
+      ).toThrow("Windows desktop identity unavailable.");
+    },
+  );
+
+  it("rejects a recycled PID even when it starts in the same millisecond", () => {
+    const first = readWindowsProcess(undefined, () => success, root);
+    expect(readWindowsProcess(first, () => success, root)).toEqual(first);
+    const second = { ...app, started: "2026-10-25T00:00:00.0001235Z" };
+    expect(Date.parse(second.started)).toBe(Date.parse(app.started));
+    expect(() =>
+      readWindowsProcess(
+        first,
+        () => ({
+          status: 0,
+          stdout: JSON.stringify({ ...snapshot, apps: [second] }),
+        }),
+        root,
+      ),
+    ).toThrow("Installed Windows process changed during observation.");
+  });
   it.each([
     { desktop: false },
     { apps: [] },
     { apps: [app, app] },
     { apps: [{ ...app, pid: 0 }] },
     { apps: [{ ...app, started: "" }] },
+    { apps: [{ ...app, started: "2026-10-25T00:00:00.000Z" }] },
     { apps: [{ ...app, path: "D:\\Other\\farfold.exe" }] },
     { binary: "different.exe" },
     { version: "not-a-version" },

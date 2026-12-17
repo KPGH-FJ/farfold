@@ -458,7 +458,7 @@ export function ThreadView({
     .find((item) => item.kind === "settled");
   const roundResults = settledRoundResults(thread);
   const streamTail =
-    lastItem && "text" in lastItem
+    lastItem && lastItem.kind !== "thought" && "text" in lastItem
       ? `${lastItem.text.length}:${"attachments" in lastItem ? (lastItem.attachments?.length ?? 0) : 0}`
       : lastItem?.kind === "tool"
         ? lastItem.call.status
@@ -1026,16 +1026,7 @@ export function ThreadView({
                     </div>
                   );
                 case "thought":
-                  return (
-                    <SearchDisclosure
-                      key={first.id}
-                      data-thought-item={first.id}
-                      className={`thinking-block${thread.running && first.streaming ? " streaming" : ""}`}
-                    >
-                      <summary>{STRINGS.thread.thinking}</summary>
-                      <p data-find-block>{first.text}</p>
-                    </SearchDisclosure>
-                  );
+                  return null;
                 case "plan":
                   return (
                     <div key={first.id}>
