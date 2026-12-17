@@ -62,6 +62,7 @@ import { ATTACHMENT_REVIEW } from "./attachment_review_strings";
 import { BROWSER_SHARING_STRINGS } from "./browser_sharing_strings";
 import { CREDENTIAL_IMPACT_STRINGS } from "./credential_impact_strings";
 import { NOTIFICATION_STRINGS } from "./desktop_notifications";
+import { NOTIFICATION_TEST } from "./notification_test";
 import { DIAGNOSTIC_STRINGS } from "./diagnostics";
 import { ERROR_STRINGS } from "./error_strings";
 import { EXIT_IMPACT } from "./exit_impact";
@@ -166,6 +167,7 @@ describe("strings", () => {
       BROWSER_SHARING_STRINGS,
       CREDENTIAL_IMPACT_STRINGS,
       NOTIFICATION_STRINGS,
+      NOTIFICATION_TEST,
       DIAGNOSTIC_STRINGS,
       ERROR_STRINGS,
       EXIT_IMPACT,

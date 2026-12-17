@@ -6,7 +6,7 @@ use super::{
     diagnostic::{Attempt, Reason, Stage},
     test_notification::{
         NOT_SUBMITTED, WINDOWS_NOT_FOUND, WINDOWS_PREPARE, WINDOWS_REJECTED, WINDOWS_SETTINGS,
-        WINDOWS_START, WindowsTest, permission_error,
+        WINDOWS_START, WindowsTest, permission_error, submission_settings,
     },
 };
 use std::collections::VecDeque;
@@ -134,6 +134,7 @@ pub(super) async fn submit(
 ) -> Result<bool, String> {
     let owned = app.clone();
     let queued_attempt = attempt.clone();
+    let may_probe = target.may_probe_missing_setting(kind);
     let (target, on_failure) = target.into_parts();
     let test = on_failure.map(|channel| Arc::new(WindowsTest::new(channel)));
     let worker_test = test.clone();
@@ -149,13 +150,18 @@ pub(super) async fn submit(
             let notifier = notifier().inspect_err(|_| {
                 super::diagnostic_stop(&app, &attempt, Stage::Native, Reason::NativeUnavailable);
             })?;
-            let system = system(&notifier).inspect_err(|_| {
-                super::diagnostic_stop(&app, &attempt, Stage::Native, Reason::SystemReadFailed);
-            })?;
+            let system =
+                submission_settings(system(&notifier), may_probe, sound).inspect_err(|_| {
+                    super::diagnostic_stop(&app, &attempt, Stage::Native, Reason::SystemReadFailed);
+                })?;
             app.state::<DesktopNotifications>()
                 .diagnostic
-                .update(&attempt, |d| d.system(system));
-            if !system.allowed() {
+                .update(&attempt, |d| {
+                    d.system(system.unwrap_or_else(SystemSettings::unknown))
+                });
+            if let Some(system) = system
+                && !system.allowed()
+            {
                 super::diagnostic_stop(&app, &attempt, Stage::Native, Reason::SystemNotAllowed);
                 if kind == NoticeKind::Test {
                     return Err(permission_error(system.permission).into());

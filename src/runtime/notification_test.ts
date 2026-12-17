@@ -4,6 +4,8 @@ import { WINDOWS_NOTIFICATION_ERRORS } from "./desktop_notifications";
 export const NOTIFICATION_TEST = {
   title: "测试桌面提醒",
   description: "发送一条测试提醒，点击后回到这里。不会更改对话或任务状态。",
+  runningDescription:
+    "发送一条测试提醒，不会更改对话或任务状态。Farfold 运行时，可尝试点击横幅返回这里。通知中心的提醒可能无法打开设置。",
   send: "发送测试提醒",
   sending: "正在发送测试提醒…",
   again: "再发一条测试提醒",
@@ -11,6 +13,8 @@ export const NOTIFICATION_TEST = {
   soundOff: "当前声音已关闭，这条测试提醒不会请求响铃。",
   unavailable: "请先完成提醒设置的读取或保存，再发送测试提醒。",
   submitted: "已交给系统，请查看是否收到。点击提醒可回到这里。",
+  runningSubmitted:
+    "已交给系统，请查看是否收到。可点「重新检查系统通知」查看当前许可。",
   suppressed: "本次测试提醒未发送，提醒设置或窗口状态可能已变化。",
   permission: "系统尚未允许通知。请在提醒设置中检查许可后再测试。",
   notRequested: "请先开启一种桌面提醒，按系统提示允许通知后再测试。",
@@ -85,7 +89,7 @@ export class NotificationTest {
     this.state = state;
     this.changed(state);
   }
-  async send(allowed: boolean) {
+  async send(allowed: boolean, clickRequiresRunning = false) {
     if (!this.alive || this.active) return;
     if (!allowed) {
       this.publish({ phase: "failed", message: NOTIFICATION_TEST.unavailable });
@@ -111,7 +115,12 @@ export class NotificationTest {
       if (!this.alive || this.active !== attempt || rejected) return;
       this.publish(
         result === "submitted"
-          ? { phase: "submitted", message: NOTIFICATION_TEST.submitted }
+          ? {
+              phase: "submitted",
+              message: clickRequiresRunning
+                ? NOTIFICATION_TEST.runningSubmitted
+                : NOTIFICATION_TEST.submitted,
+            }
           : result === "suppressed"
             ? { phase: "suppressed", message: NOTIFICATION_TEST.suppressed }
             : { phase: "unknown", message: NOTIFICATION_TEST.unknown },

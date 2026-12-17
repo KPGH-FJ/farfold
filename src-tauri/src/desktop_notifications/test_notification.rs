@@ -55,6 +55,33 @@ pub(super) fn permission_error(permission: Permission) -> &'static str {
     }
 }
 
+// On Windows the setting can be absent until the first Show. Only an
+// explicit silent test may probe it. None never grants permission.
+pub(super) fn submission_settings(
+    read: Result<SystemSettings, String>,
+    may_probe: bool,
+    sound: bool,
+) -> Result<Option<SystemSettings>, String> {
+    match read {
+        Err(reason) if may_probe && !sound && reason == WINDOWS_NOT_FOUND => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+#[cfg(any(windows, test))]
+impl NoticeTarget {
+    pub(super) fn may_probe_missing_setting(&self, kind: NoticeKind) -> bool {
+        kind == NoticeKind::Test
+            && matches!(
+                self,
+                Self::Test {
+                    missing_setting: true,
+                    ..
+                }
+            )
+    }
+}
+
 // Only one side can win the race between the final dispatch and the
 // timeout. A stalled system Show never holds up the timeout handler.
 #[cfg(any(windows, test))]
@@ -105,25 +132,34 @@ pub async fn desktop_notification_test(
         return Ok(Submission::Suppressed);
     }
     // Permission requests remain exclusively in the existing explicit enable flow.
-    let system = native::settings(&app, false).await.map_err(|reason| {
+    let read = native::settings(&app, false).await;
+    let system = submission_settings(read, cfg!(windows), preference.sound).map_err(|reason| {
         diagnostic_stop(&app, &attempt, Stage::Backend, Reason::SystemReadFailed);
         test_error(&reason, SYSTEM_UNAVAILABLE)
     })?;
-    state.diagnostic.update(&attempt, |d| d.system(system));
-    if !system.allowed() {
+    state.diagnostic.update(&attempt, |d| {
+        d.system(system.unwrap_or_else(SystemSettings::unknown))
+    });
+    if let Some(system) = system
+        && !system.allowed()
+    {
         diagnostic_stop(&app, &attempt, Stage::Backend, Reason::SystemNotAllowed);
         return Err(permission_error(system.permission).into());
     }
     if !may_submit(&app, &ticket, NoticeKind::Test, revision, &attempt) {
         return Ok(Submission::Suppressed);
     }
-    let sound = preference.sound && system.system_sound != Some(false);
+    let sound = preference.sound && system.is_some_and(|s| s.system_sound != Some(false));
     state
         .diagnostic
         .update(&attempt, |d| d.sound_requested = Some(sound));
     let submitted = native::submit(
         &app,
-        NoticeTarget::Test(on_failure),
+        NoticeTarget::Test {
+            on_failure,
+            #[cfg(any(windows, test))]
+            missing_setting: system.is_none(),
+        },
         NoticeKind::Test,
         sound,
         revision,
@@ -145,6 +181,13 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn test_message_does_not_guarantee_windows_notification_center_navigation() {
+        let body = NoticeKind::Test.body();
+        assert!(body.contains("测试提醒"));
+        assert_eq!(body.contains("点击返回提醒设置"), !cfg!(windows));
+    }
+
+    #[test]
     fn only_explicit_denial_reports_missing_permission() {
         assert_eq!(permission_error(Permission::Denied), PERMISSION_REQUIRED);
         assert_eq!(permission_error(Permission::Unknown), SYSTEM_UNAVAILABLE);
@@ -152,6 +195,55 @@ mod tests {
             permission_error(Permission::NotDetermined),
             "NOTIFICATION_TEST_NOT_REQUESTED"
         );
+    }
+
+    #[test]
+    fn only_a_silent_windows_test_can_reach_show_with_a_missing_setting() {
+        let missing = || Err(WINDOWS_NOT_FOUND.to_owned());
+        let first = submission_settings(missing(), true, false).unwrap();
+        assert!(first.is_none());
+        let test = |missing_setting| NoticeTarget::Test {
+            on_failure: tauri::ipc::Channel::new(|_| panic!("no failure event")),
+            missing_setting,
+        };
+        let target = test(first.is_none());
+        let probe = target.may_probe_missing_setting(NoticeKind::Test);
+        assert!(probe);
+        assert!(
+            submission_settings(missing(), probe, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(submission_settings(missing(), probe, true).is_err());
+        assert!(submission_settings(missing(), false, false).is_err());
+        assert!(!test(false).may_probe_missing_setting(NoticeKind::Test));
+        assert!(!target.may_probe_missing_setting(NoticeKind::Success));
+        assert!(
+            !NoticeTarget::Conversation(target_digest("row"))
+                .may_probe_missing_setting(NoticeKind::Test)
+        );
+        for code in [
+            WINDOWS_SETTINGS,
+            WINDOWS_START,
+            UNCONFIRMED,
+            "WINDOWS_NOTIFICATION_NOT_FOUND: extra",
+        ] {
+            assert!(submission_settings(Err(code.into()), probe, false).is_err());
+        }
+        for permission in [
+            Permission::Unknown,
+            Permission::Denied,
+            Permission::Authorized,
+        ] {
+            let settings = SystemSettings {
+                permission,
+                ..SystemSettings::unknown()
+            };
+            let result = submission_settings(Ok(settings), probe, false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.allowed(), permission == Permission::Authorized);
+        }
     }
 
     #[test]
@@ -184,7 +276,11 @@ mod tests {
             sender.send(response).unwrap();
             Ok(())
         });
-        let (digest, failure) = NoticeTarget::Test(control).into_parts();
+        let (digest, failure) = NoticeTarget::Test {
+            on_failure: control,
+            missing_setting: false,
+        }
+        .into_parts();
         assert_eq!(digest, target());
         let (other, silent) = NoticeTarget::Conversation(target_digest("row")).into_parts();
         assert_ne!(digest, other);

@@ -17,7 +17,7 @@ export const NOTIFICATION_STRINGS = {
     "无法启动 Windows 桌面提醒。请从开始菜单重新打开 Farfold 后再检查。",
   windowsSettings: "无法读取 Windows 通知设置。请在系统设置中检查通知后重试。",
   windowsNotFound:
-    "读取通知设置时，Windows 提示找不到所需项目。请从开始菜单打开已安装的 Farfold，再检查系统通知。",
+    "Windows 找不到通知设置项。若「提醒声音」已开启，请先暂时关闭「需要你时提醒」和「工作完成时提醒」，再关闭「提醒声音」。发送按钮不可用时，请先重新检查。点「发送测试提醒」，再点「重新检查系统通知」，按需恢复原设置。",
   notSubmitted: (reason: string) => `上次提醒未提交。${reason}`,
   windowsPrepare: "未能准备好 Windows 桌面提醒。请重新打开 Farfold 后再试。",
   permissionPending: "开启提醒时，系统会询问是否允许 Farfold 通知。",
@@ -29,7 +29,7 @@ export const NOTIFICATION_STRINGS = {
   systemOptionsUnknown: "横幅和声音的具体设置请在系统通知设置中查看。",
   navigationHint: "点击提醒可回到对应对话，不会自动连接或发送消息。",
   runningNavigationHint:
-    "仅在 Farfold 仍运行时支持点击提醒回到对话；退出后不会通过提醒重新打开应用。",
+    "Farfold 运行时，可尝试点击弹出的横幅回到对应对话。点击通知中心的提醒可能无法定位，请从对话列表手动打开。退出后，点击提醒不会重新打开 Farfold。点击提醒不会自动连接或发送消息。",
   coldConversation: "这段对话尚未打开。你可以继续查看，消息不会自动发送。",
   unreadableConversationSettings: "原对话设置暂时无法读取，已保留原记录。",
   openConversation: "查看这段对话",

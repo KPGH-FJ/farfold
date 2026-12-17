@@ -147,10 +147,36 @@ it("ignores Windows failure callbacks for prior tests and after disposal", async
   expect(f.test.state.phase).toBe("submitted");
 });
 
+it("guides a manual silent test and recheck only when Windows cannot find the settings item", async () => {
+  const f = fixture(
+    vi.fn().mockRejectedValue("WINDOWS_NOTIFICATION_NOT_FOUND"),
+  );
+  await f.test.send(true);
+  expect(f.test.state.phase).toBe("failed");
+  expect(f.test.state.message).toMatch(
+    /Windows.*找不到.*提醒声音.*先暂时关闭「需要你时提醒」和「工作完成时提醒」.*再关闭「提醒声音」/,
+  );
+  expect(f.test.state.message).toMatch(
+    /发送按钮不可用.*先重新检查.*发送测试提醒.*重新检查系统通知.*按需恢复/,
+  );
+  expect(f.test.state.message).not.toContain("开始菜单");
+  expect(f.submit).toHaveBeenCalledOnce();
+});
+
+it("offers a manual recheck after a running-only submission without promising navigation", async () => {
+  const f = fixture();
+  await f.test.send(true, true);
+  expect(f.test.state.phase).toBe("submitted");
+  expect(f.test.state.message).toMatch(
+    /已交给系统.*查看是否收到.*重新检查系统通知/,
+  );
+  expect(f.test.state.message).not.toContain("点击提醒可回到这里");
+  expect(f.submit).toHaveBeenCalledOnce();
+});
+
 it.each([
   ["WINDOWS_NOTIFICATION_START", "启动"],
   ["WINDOWS_NOTIFICATION_SETTINGS", "读取"],
-  ["WINDOWS_NOTIFICATION_NOT_FOUND", "开始菜单"],
   ["WINDOWS_NOTIFICATION_REJECTED", "未能显示"],
   ["WINDOWS_NOTIFICATION_PREPARE", "准备"],
 ])("gives a fixed Windows next step for %s", async (code, expected) => {
@@ -158,6 +184,7 @@ it.each([
   await f.test.send(true);
   expect(f.test.state.phase).toBe("failed");
   expect(f.test.state.message).toContain(expected);
+  expect(f.test.state.message).not.toContain("提醒声音");
   expect(f.submit).toHaveBeenCalledOnce();
 });
 

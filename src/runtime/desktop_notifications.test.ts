@@ -99,6 +99,34 @@ describe("desktop reminder preferences", () => {
       error: null,
     });
   });
+  it("keeps sound on until explicitly disabled after both reminder switches are off", async () => {
+    const f = fixture();
+    const unknown = (enabled: boolean, sound: boolean, success: boolean) => ({
+      ...saved(enabled, sound, success),
+      permission: "unknown",
+      clickRequiresRunning: true,
+      systemAlert: null,
+      systemSound: null,
+    });
+    f.read.mockResolvedValueOnce(unknown(true, true, true));
+    f.save.mockImplementation(async (...args) => unknown(...args));
+    await f.notifications.load();
+    await f.notifications.setEnabled(false);
+    await f.notifications.setSuccessEnabled(false);
+    expect(f.notifications.snapshot().sound).toBe(true);
+    await f.notifications.setSound(false);
+    expect(f.save.mock.calls).toEqual([
+      [false, true, true],
+      [false, true, false],
+      [false, false, false],
+    ]);
+    expect(f.notifications.snapshot()).toMatchObject({
+      sound: false,
+      permission: "unknown",
+      error: null,
+    });
+    expect(f.submit).not.toHaveBeenCalled();
+  });
   it("reports denied system permission without showing enabled and does not auto retry", async () => {
     const f = fixture(false);
     await f.notifications.load();

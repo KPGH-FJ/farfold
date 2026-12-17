@@ -227,6 +227,9 @@ impl NoticeKind {
             Self::Question => "有一个问题需要你回答。请回到 Farfold 查看。",
             Self::Interrupted => "有一项工作需要你检查。请回到 Farfold 查看。",
             Self::Success => "有一项工作已完成。请回到 Farfold 查看。",
+            #[cfg(windows)]
+            Self::Test => "这是一条测试提醒。请回到 Farfold 查看提醒设置。",
+            #[cfg(not(windows))]
             Self::Test => "这是一条测试提醒。点击返回提醒设置。",
         }
     }
@@ -251,13 +254,17 @@ pub enum Submission {
 // event, conversation identifier or system error crosses that channel.
 enum NoticeTarget {
     Conversation(String),
-    Test(tauri::ipc::Channel<()>),
+    Test {
+        on_failure: tauri::ipc::Channel<()>,
+        #[cfg(any(windows, test))]
+        missing_setting: bool,
+    },
 }
 impl NoticeTarget {
     fn into_parts(self) -> (String, Option<tauri::ipc::Channel<()>>) {
         match self {
             Self::Conversation(digest) => (digest, None),
-            Self::Test(channel) => (test_notification::target(), Some(channel)),
+            Self::Test { on_failure, .. } => (test_notification::target(), Some(on_failure)),
         }
     }
 }
