@@ -4,7 +4,7 @@
 
 ## 当前执行位置
 
-**本轮限原草稿验收。** [#200 整合候选](https://github.com/KPGH-FJ/farfold/pull/200) `276f499c1` 仅在原分支。按[本轮顺序](../agent-access.md#当前接续)，先核最新主线、同候选安装身份、设备和登录权限。按[Windows 场景](../../docs/specs/infra-journeys.md#ac-windows-01)核对原目录、菜单、通知与原任务。下列实机观察均属 [#200](https://github.com/KPGH-FJ/farfold/pull/200) 的 Windows 11 样本，证据提交 `0546029e5`。与 #202 呈现候选和本地 Mac 试用分开。
+**本轮限原草稿验收。** [#200 整合候选](https://github.com/KPGH-FJ/farfold/pull/200)已从交接版 `276f499c1` 接续到 `5d6ade187`。[本轮安装记录](../../docs/evidence/README.md#本轮分候选实测)包含 Mac 分项与 Windows 安装作业，仍缺普通用户桌面实测。按[本轮顺序](../agent-access.md#当前接续)，先核最新主线、同候选安装身份、设备和登录权限。按[Windows 场景](../../docs/specs/infra-journeys.md#ac-windows-01)核对原目录、菜单、通知与原任务。下列旧版实机观察均属 [#200](https://github.com/KPGH-FJ/farfold/pull/200) 的 Windows 11 样本，证据提交 `0546029e5`。与 #202 呈现候选和本地 Mac 试用分开。
 
 - [工作树](../../docs/status.md#h18)在 `9c3b3a34a` 核过工作树创建与恢复，另验普通目录真实任务。准备仍慢。内置下载中断，独立下载成功不覆盖该入口。保留首次认证失败的未知请求，禁止重发。
 - `d3dbd865c` 两处菜单用词通过，实际打开目录失败，[通知](../../docs/status.md#p47)读取失败、未送达，点击未验。需要普通用户完整登录桌面，对照系统和应用两个入口，分开核目标目录、提醒设置、送达与点击。
