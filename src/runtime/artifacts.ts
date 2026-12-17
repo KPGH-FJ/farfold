@@ -128,9 +128,11 @@ export function appendToolOutput(
   const item = s.items.find(
     (i) => i.kind === "tool" && i.call.toolCallId === event.toolCallId,
   );
-  if (item?.kind !== "tool" || typeof event.data !== "string") return false;
+  if (item?.kind !== "tool") return false;
   if (event.source === "reported") {
     if (
+      event.suppressed === true ||
+      typeof event.data !== "string" ||
       typeof event.sequence !== "number" ||
       !Number.isSafeInteger(event.sequence) ||
       event.sequence <= 0 ||
@@ -158,6 +160,10 @@ export function appendToolOutput(
     )
   )
     return false;
+  // The matched signal invalidates stale approval without inventing even
+  // an empty terminal result in the transcript or detailed export.
+  if (event.suppressed === true) return event.data === undefined;
+  if (typeof event.data !== "string") return false;
   const tail = outputTail((item.call.terminalOutput ?? "") + event.data);
   item.call.terminalOutput = tail.output;
   item.call.terminalOutputTruncated =
