@@ -12,7 +12,10 @@ import {
 } from "./session_recovery";
 import type { OpenResult } from "./session_open_types";
 import type { ThreadState } from "./session_types";
-import { applyHistoricalReplyStopped, pushRaw } from "./session_projection";
+import {
+  applyHistoricalReplyStopped,
+  pushRawSessionEvent,
+} from "./session_projection";
 import { isProgramStatusNotification } from "./program_status";
 import { isMessageUsageNotification } from "./message_usage";
 
@@ -37,14 +40,14 @@ export function applyFailedHistoryEvent(
       (kind) => (update as { sessionUpdate?: unknown }).sessionUpdate === kind,
     )
   ) {
-    pushRaw(state, event);
+    pushRawSessionEvent(state, event);
     emit();
     return;
   }
   try {
     apply(event);
   } catch {
-    pushRaw(state, event);
+    pushRawSessionEvent(state, event);
     emit();
   }
 }

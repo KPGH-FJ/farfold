@@ -134,6 +134,8 @@ corepack pnpm --silent task:closeout:finish "$private_dir" --apply="$approved_di
 
 ### 工程命令与回执
 
+[回答呈现](specs/infra-journeys.md#ac-infra-03)受影响时可运行 `node scripts/check-alpha-presentation.mjs` 对照五类输入的普通会话、查找与 Markdown 导出，另核混合事件、回放和复制。静态标记不能证明实机操作。
+
 在干净且已提交的候选上，把 `base_commit` 设为实际基线完整 SHA，输出变量指向工作区外或已忽略的未占用路径。范围命令只比较提交，工作中未提交的增量直接执行受影响检查。
 
 ```sh

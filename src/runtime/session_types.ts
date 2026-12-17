@@ -162,6 +162,8 @@ export type ThreadItem = (
       kind: "thought";
       id: string;
       messageId?: string;
+      /** Opaque non-text block, never a message attachment or diagnostic. */
+      content?: unknown;
       text: string;
       streaming: boolean;
       time: number;

@@ -3,7 +3,7 @@ import {
   hasReadableMessages,
   sameOfficialAttachment,
 } from "./message_attachments";
-import { pushRaw, wasObservedMessage } from "./session_projection";
+import { pushRawSessionEvent, wasObservedMessage } from "./session_projection";
 import {
   historyProjectionFailure,
   requireReadableProjectedHistory,
@@ -259,7 +259,7 @@ export class HistoryReplayProjection {
       return "consumed";
     if (this.failed) {
       if (isMessageUsageNotification(event)) return "consumed";
-      pushRaw(state, event);
+      pushRawSessionEvent(state, event);
       return "consumed";
     }
     try {
@@ -272,7 +272,7 @@ export class HistoryReplayProjection {
       // consumed means raw ownership, not a successful history projection.
       this.failed = true;
       this.failure = error;
-      pushRaw(state, event);
+      pushRawSessionEvent(state, event);
       return "consumed";
     }
   }

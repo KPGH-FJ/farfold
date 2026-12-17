@@ -71,7 +71,7 @@ Farfold 用 [React 19](../package.json) 实现共用工作台。[Tauri 入口](.
 
 **事件与结果。** [通道交付](../src-tauri/src/acp_client/delivery_flow.rs)先通知、再逐项取出确认。[入口限流](../src-tauri/src/acp_client/ingress_permit.rs)按逻辑积压控制，不保证实际内存或界面绘制时间。[工具输出](../src-tauri/src/acp_client/reported_output.rs)从已核扩展附加通用呈现，[成果状态](../src/runtime/artifacts.ts)在内存保留有界尾部。后台任务按可核实的[工具来源](../src/runtime/async_task_location.ts)定位。停止请求、本地进程[结束回执](../src/runtime/session_process_ended.ts)、外部工具和原任务结果分开。macOS 选定的 fast-agent 接法可使用[逐次审批的工具终端](../src-tauri/src/acp_client/pump/tool_terminal/mod.rs)，权限见[契约 §11](../PRODUCT.md#11-共享网页与真实文件交付2026-10-03-新授权)。
 
-**思考内容。** 主线基线 `077230256` 把 `agent_thought_chunk` 投影为 `thought`，对话视图仍通过可展开的 `SearchDisclosure` 显示文本。[技术详情](../src/components/TranscriptDiagnostics.tsx)还处理未归类的原始项。这与[现行隐藏要求](specs/infra-journeys.md#ac-infra-03)有差距。[#202](https://github.com/KPGH-FJ/farfold/pull/202) 已修改投影、渲染和详情过滤，所测版本和缺口见 [ARCH-34](status.md#arch-34)。接手先核差异，不把候选当主线。
+**思考内容。** 主线随 #202 合入的呈现逻辑沿 [事件投影](../src/runtime/session_projection.ts) 识别 `agent_thought_chunk`，保留事件、顺序和会话归属。[历史回放](../src/runtime/history_replay_projection.ts)保留原始项。[对话视图](../src/components/ThreadView.tsx)和[技术详情](../src/components/TranscriptDiagnostics.tsx)排除已识别的思考，普通答复提及“思考”仍显示。旧版 `077230256` 可展开思考。按 [AC-INFRA-03](specs/infra-journeys.md#ac-infra-03) 分别核[受控与安装结果](status.md#arch-34)。
 
 ## 文件输入、成果和意见
 

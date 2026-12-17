@@ -90,10 +90,11 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { ThreadView } from "./ThreadView";
+import { MessageContent } from "./MessageContent";
 import { ArtifactPane } from "./ArtifactPane";
 import { threads } from "../runtime/sessions";
 import { MessageCopyButton, RawBlock, ToolStep } from "./thread-items";
-import { freshThreadState } from "../runtime/session_projection";
+import { applyUpdate, freshThreadState } from "../runtime/session_projection";
 import { THREAD_VIEW_STRINGS as T } from "../runtime/thread_view_strings";
 
 type Element = ReactElement<Record<string, unknown>>;
@@ -290,10 +291,28 @@ it("restores the reader's position when a sidebar switch remounts the same conve
   expect(scroll.scrollTop).toBe(1400);
 });
 
-it.each(["sidebar switch", "library switch"])(
-  "keeps a visible message at the same height when an earlier tool folds after a %s",
-  (navigation) => {
-    const id = "message-after-tool";
+it.each([
+  ["sidebar switch", "tool"],
+  ["library switch", "tool"],
+  ["sidebar switch", "thought"],
+  ["library switch", "thought"],
+])(
+  "keeps the visible reply anchored after a %s when the preceding %s loses height",
+  (navigation, preceding) => {
+    const id = "visible-reply";
+    const text = "A reply with a readable line";
+    if (preceding === "thought") {
+      thread.items.push({
+        kind: "thought",
+        id: "thought",
+        text: "Private reasoning",
+        streaming: false,
+        time: 0,
+      });
+    }
+    thread.items.push({ kind: "agent", id, text, streaming: false, time: 1 });
+    // Only the visible reply participates in the mock viewport. Actual
+    // thought visibility is tested by check-alpha-presentation.mjs.
     vi.stubGlobal("CSS", { escape: (value: string) => value });
     function viewport(messageTop: number) {
       const transcript = {
@@ -342,7 +361,19 @@ it.each(["sidebar switch", "library switch"])(
 
     const folded = viewport(550);
     scroll = folded.transcript;
-    render();
+    const reopened = render();
+    const reply = reopened.tree.find(
+      (node) => node.props["data-loaded-message"] === id,
+    );
+    expect(reply).toBeDefined();
+    const content = nodes(reply!.props.children as ReactNode);
+    expect(
+      content.find((node) => node.type === MessageContent)?.props.text,
+    ).toBe(text);
+    expect(
+      content.find((node) => node.type === MessageCopyButton)?.props.text,
+    ).toBe(text);
+    expect(reopened.latest).toBeDefined();
     expect(folded.message.getBoundingClientRect().top).toBe(originalTop);
     expect(scroll.scrollTop).toBe(400);
   },
@@ -355,13 +386,22 @@ it.each([
   ["library", 0, 1400],
   ["sidebar", 1000, 34],
 ] as const)(
-  "keeps a folded thought visible and paused after a %s switch with %i px below it and %i px scrolled into it",
+  "restores a legacy folded anchor without losing the reply after a %s switch with %i px below it and %i px scrolled into it",
   (route, remaining, depth) => {
+    // The mock viewport retains a legacy anchor. The user-facing check is
+    // the reply and scroll position, independent of thought rendering.
     const id = "thought-1";
     thread.items.push({
       kind: "thought",
       id,
       text: "A long thought",
+      streaming: false,
+      time: 0,
+    });
+    thread.items.push({
+      kind: "agent",
+      id: "reply-1",
+      text: "Visible reply",
       streaming: false,
       time: 0,
     });
@@ -419,9 +459,10 @@ it.each([
     const reopened = render();
     expect(scroll.scrollTop).toBe(Math.min(1000, bottom));
     expect(
-      reopened.tree.find((row) => row.props.className === "thinking-block")
-        ?.props["data-thought-item"],
-    ).toBe(id);
+      reopened.tree.some(
+        (row) => row.props["data-loaded-message"] === "reply-1",
+      ),
+    ).toBe(true);
     reopened.onScroll();
     if (remaining === 0) {
       // The folded summary is at the bottom. A second switch now captures
@@ -444,7 +485,7 @@ it.each([
     expect(scroll.scrollTop).toBe(Math.min(1000, bottom));
     expect(paused.latest).toBeDefined();
     (paused.latest!.props.onClick as () => void)();
-    thread.items[1] = {
+    thread.items[2] = {
       kind: "agent",
       id: "after",
       text: "new reply continues",
@@ -625,6 +666,54 @@ it("provides each user and restored Agent message's own text to its copy action"
     "Earlier question",
     "Earlier **answer**",
   ]);
+});
+
+it("copies only the intact streamed answer after hidden thoughts without moving a paused reader", async () => {
+  render();
+  scroll.scrollTop = 120;
+  render().onScroll();
+  for (const content of [
+    {
+      type: "text",
+      text: "private-thought",
+      _meta: { explanation: "private-detail" },
+    },
+    {
+      type: "resource_link",
+      name: "private-name",
+      uri: "file:///fixture/notes.md",
+    },
+  ]) {
+    applyUpdate(thread, { sessionUpdate: "agent_thought_chunk", content });
+    const { tree, latest } = render();
+    expect(
+      tree.some(
+        (node) => node.type === MessageCopyButton || node.type === RawBlock,
+      ),
+    ).toBe(false);
+    expect(latest).toBeDefined();
+    expect(scroll.scrollTop).toBe(120);
+  }
+  const chunks = ["请思", "考下一步。"];
+  for (const text of chunks) {
+    applyUpdate(thread, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text },
+    });
+    scroll.scrollHeight += 20;
+    render();
+    expect(scroll.scrollTop).toBe(120);
+  }
+  const actions = render().tree.filter(
+    (node) => node.type === MessageCopyButton,
+  );
+  expect(actions.map((node) => node.props.text)).toEqual([chunks.join("")]);
+  unmount();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  renderCopy(actions[0].props.text as string).click();
+  await Promise.resolve();
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(chunks.join(""));
 });
 
 it("copies exact message text and acknowledges only a successful clipboard write", async () => {

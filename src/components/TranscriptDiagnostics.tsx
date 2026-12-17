@@ -15,6 +15,11 @@ export function transcriptDiagnostics(
 ) {
   const entries = [];
   for (const item of items) {
+    if (
+      item.kind === "thought" ||
+      (item.kind === "raw" && item.label === "agent_thought_chunk")
+    )
+      continue;
     if (item.kind === "raw") {
       entries.push(
         <RawBlock
