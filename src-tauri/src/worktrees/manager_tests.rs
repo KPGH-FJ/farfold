@@ -278,6 +278,36 @@ fn cold_old_location_and_material_ids_cannot_start_new_filesystem_work() {
     assert!(!r._dir.path().join("illegal-material").exists());
 }
 #[test]
+fn stale_recheck_cannot_replace_acknowledgement_or_reconstruct_a_lost_link() {
+    let r = Repo::new();
+    let s = store();
+    let m = Worktrees::default();
+    let view = m.inspect(&s, r.root.to_str().unwrap()).unwrap();
+    m.adopt(&s, OP, &view.inspection_id, &view.root).unwrap();
+    let cold = Worktrees::default();
+    let prior = cold.list(&s).unwrap().operation.unwrap();
+    let reviewed = op(cold.acknowledge(&s, OP).unwrap());
+    let before = s.worktree_raw().unwrap();
+    assert_eq!(
+        cold.refresh_location(&s, OP, Some(&prior))
+            .unwrap_err()
+            .code,
+        "changed"
+    );
+    assert_eq!(s.worktree_raw().unwrap(), before);
+    assert_eq!(op(cold.status(&s, OP).unwrap()), reviewed);
+
+    // Old versions could clear the operation link but leave a valid listing.
+    let (raw, mut doc) = storage::read(&s).unwrap();
+    doc.operation.as_mut().unwrap().status.location = None;
+    let unlinked = storage::save(&s, &raw, &doc).unwrap();
+    let reopened = Worktrees::default();
+    let still_unknown = op(reopened.recheck(&s, OP).unwrap());
+    assert_eq!(still_unknown.state, "unknown");
+    assert!(still_unknown.location.is_none());
+    assert_eq!(s.worktree_raw().unwrap(), Some(unlinked));
+}
+#[test]
 fn cancellation_before_prepare_retires_the_exact_fresh_id_with_a_confirmed_no_start_receipt() {
     let r = Repo::new();
     let s = store();

@@ -441,10 +441,17 @@ async function observe(
     }
   }
   const request = ++observation;
+  const ticket = catalogueObservation;
+  const original = snapshot.operation;
+  const current = () =>
+    snapshot.operationId === id &&
+    observation === request &&
+    (command !== "worktree_recheck" ||
+      (ticket === catalogueObservation && snapshot.operation === original));
   publish({ working: true, error: null });
   let expired = false;
   const unconfirmed = () => {
-    if (snapshot.operationId !== id || request !== observation) return;
+    if (!current()) return;
     const old = snapshot.operation;
     publish({
       working: false,
@@ -454,7 +461,7 @@ async function observe(
     });
   };
   const timer = setTimeout(() => {
-    if (snapshot.operationId !== id || request !== observation) return;
+    if (!current()) return;
     expired = true;
     if (intent?.id === id) intent.allowStart = false;
     retireRemoval(id);
@@ -467,8 +474,7 @@ async function observe(
       id,
     );
     validateIntent(reply, id);
-    if (request === observation)
-      accept(reply, id, command === "worktree_recheck");
+    if (current()) accept(reply, id, command === "worktree_recheck");
     if (
       command === "worktree_status" &&
       explicitCreation &&
@@ -484,10 +490,16 @@ async function observe(
         }),
       });
     return reply;
-  } catch {
-    if (snapshot.operationId === id && request === observation)
-      retireRemoval(id);
+  } catch (reason) {
+    if (current()) retireRemoval(id);
     unconfirmed();
+    if (
+      command === "worktree_recheck" &&
+      expired &&
+      current() &&
+      (reason as { code?: unknown } | null)?.code === "unknown"
+    )
+      void readLateRecheck(request);
     return null;
   } finally {
     clearTimeout(timer);
@@ -508,16 +520,7 @@ async function refreshRemovalCatalogue(id: string, request: number) {
   )
     await reload(true);
 }
-async function reload(recoveriesOnly = false) {
-  if (snapshot.working) return;
-  const before = snapshot.operationId,
-    request = observation;
-  const ticket = ++catalogueObservation;
-  const owns = () =>
-    before === snapshot.operationId &&
-    request === observation &&
-    ticket === catalogueObservation;
-  publish({ loading: true, error: null });
+function readCatalogue(before: string | null, request: number) {
   // Keep the actual read single-flight even after an observer stops waiting.
   // A timeout is not proof that the native mutex/SQLite read has ended.
   if (!catalogueRead) {
@@ -534,7 +537,90 @@ async function reload(recoveriesOnly = false) {
     };
     void read.promise.then(release, release);
   }
-  const read = catalogueRead;
+  return catalogueRead;
+}
+// After an IPC timeout the original native check may still save its result.
+// Observe only that cold creation. Never repeat Git or resume a creation.
+async function readLateRecheck(request: number) {
+  const old = snapshot.operation;
+  if (
+    old?.kind !== "operation" ||
+    old.action !== "create" ||
+    !old.settled ||
+    old.state !== "unknown" ||
+    old.reviewed ||
+    old.cancelRequested ||
+    !old.location ||
+    old.location.id !== old.operationId
+  )
+    return;
+  const id = old.operationId;
+  const saved = snapshot.locations.find((row) => row.id === id);
+  if (!saved || saved.ownership !== "created") return;
+  // A manual refresh can return fresh objects with the same parsed fields.
+  // Compare only these bounded receipts, never infer identity from a path.
+  const proof = () =>
+    JSON.stringify([
+      snapshot.operation,
+      snapshot.locations.find((row) => row.id === id),
+    ]);
+  const previous = proof();
+  const owns = () =>
+    request === observation &&
+    snapshot.operationId === id &&
+    (!snapshot.error || snapshot.error === S.checkFailed) &&
+    proof() === previous;
+  for (const delay of [2000, 4000, 8000, 16000, 30000]) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    if (!owns()) return;
+    if (snapshot.loading || catalogueRead) continue;
+    try {
+      const result = await readCatalogue(id, observation).promise;
+      if (!owns()) return;
+      if (snapshot.loading) continue;
+      const op = result.operation;
+      if (
+        op?.operationId !== id ||
+        op.action !== "create" ||
+        op.reviewed ||
+        op.cancelRequested
+      )
+        return;
+      if (op.state === "unknown" && op.settled && op.code === old.code)
+        continue;
+      const location = op.location;
+      const row = result.locations.find((item) => item.id === id);
+      if (
+        op.state !== "ready" ||
+        !location ||
+        !row ||
+        location.revision <= Math.max(saved.revision, old.location.revision) ||
+        row.revision !== location.revision ||
+        row.availability !== "verified" ||
+        row.branch !== location.branch ||
+        row.headOid !== location.headOid
+      )
+        return;
+      checkedCatalogue(result);
+      accept(op, id);
+      return;
+    } catch {
+      // Keep the last proof and explicit refresh available.
+      return;
+    }
+  }
+}
+async function reload(recoveriesOnly = false) {
+  if (snapshot.working) return;
+  const before = snapshot.operationId,
+    request = observation;
+  const ticket = ++catalogueObservation;
+  const owns = () =>
+    before === snapshot.operationId &&
+    request === observation &&
+    ticket === catalogueObservation;
+  publish({ loading: true, error: null });
+  const read = readCatalogue(before, request);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([

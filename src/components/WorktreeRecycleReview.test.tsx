@@ -143,6 +143,17 @@ it("unsent/active blockers cannot be waived and render their fixed reason", asyn
   click(S.confirmArchive);
   expect(h.recycle).not.toHaveBeenCalled();
 });
+it("explains where to review unassigned work without offering to bypass protection", async () => {
+  h.inspect.mockRejectedValueOnce({ code: "unknownDrafts" });
+  render();
+  await settle();
+  const html = renderToStaticMarkup(render());
+  expect(html).toContain("新对话");
+  expect(html).toContain("文件意见");
+  expect(button(S.confirmArchive).props.disabled).toBe(true);
+  click(S.confirmArchive);
+  expect(h.recycle).not.toHaveBeenCalled();
+});
 it("rechecking requires a new acknowledgement and does not apply a new ticket via an old enabled button", async () => {
   render();
   await settle();

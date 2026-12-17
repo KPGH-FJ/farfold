@@ -79,9 +79,9 @@ function nodes(value: ReactNode): Element[] {
   });
   return out;
 }
-async function setup(value: unknown) {
+async function setup(value: unknown, locations: unknown[] = []) {
   h.invoke.mockImplementation(async (command) => {
-    if (command === "worktree_list") return catalogue(value);
+    if (command === "worktree_list") return { ...catalogue(value), locations };
     // Model the real IPC admission reply when both ORIGINAL Work closures
     // still own their slots. This is not a native-thread execution test.
     if (command === "worktree_recheck") throw { code: "busy" };
@@ -665,4 +665,193 @@ it("retires an inspection after confirmed native failure and keeps that newer st
   });
   expect(button(S.inspect)?.props.disabled).toBe(false);
   expect(starts()).toEqual([]);
+});
+
+const saved = {
+  id,
+  path: "/trees/original",
+  repositoryRoot: "/source",
+  ownership: "created",
+  headOid: "a".repeat(40),
+  branch: "refs/heads/original",
+  revision: 2,
+  availability: "unknown",
+};
+const creation = {
+  kind: "operation",
+  operationId: id,
+  action: "create",
+  state: "unknown",
+  settled: true,
+  maintenanceActive: false,
+  cancelRequested: false,
+};
+const cold = { ...creation, code: "recheckRequired", location: saved };
+const verified = { ...saved, revision: 3, availability: "verified" };
+const ready = { ...creation, state: "ready", location: verified };
+const completed = { ...catalogue(ready), locations: [verified] };
+
+async function checkCold(read: () => unknown, lost = true) {
+  const view = await setup(cold, [saved]);
+  h.invoke.mockImplementation(async (command) => {
+    if (command === "worktree_list") return read();
+    if (command !== "worktree_recheck") throw Error(command);
+    await new Promise((resolve) => setTimeout(resolve, lost ? 15_000 : 12_000));
+    if (lost) throw { code: "unknown" };
+    return ready;
+  });
+  await view.click(S.check);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(view.worktrees.snapshot()).toMatchObject({
+    operation: cold,
+    working: false,
+    uncertain: true,
+    error: S.checkFailed,
+  });
+  return view;
+}
+it.each([false, true])(
+  "shows a late verified result without a second action (lost reply: %s)",
+  async (lost) => {
+    let done = false;
+    const { worktrees: w } = await checkCold(
+      () => (done ? completed : { ...catalogue(cold), locations: [saved] }),
+      lost,
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    if (lost)
+      expect(w.snapshot()).toMatchObject({
+        operation: cold,
+        error: S.checkFailed,
+      });
+    done = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(w.snapshot()).toMatchObject({
+      operation: ready,
+      locations: [verified],
+      working: false,
+      loading: false,
+      uncertain: false,
+      error: null,
+    });
+    const calls = h.invoke.mock.calls;
+    expect(calls.filter(([c]) => c !== "worktree_list")).toEqual([
+      ["worktree_recheck", { operationId: id }],
+    ]);
+    if (!lost) expect(calls).toHaveLength(2);
+    const count = calls.length;
+    await vi.runAllTimersAsync();
+    expect(calls).toHaveLength(count);
+    expect(h.held).toBe(false);
+  },
+);
+it.each([
+  ["old revision", { ...verified, revision: 2 }],
+  ["different destination", { ...verified, path: "/trees/other" }],
+  ["different repository", { ...verified, repositoryRoot: "/other" }],
+  ["different owner", { ...verified, ownership: "existing" }],
+])("does not promote a late catalogue with %s", async (_, location) => {
+  const { worktrees: w } = await checkCold(() => ({
+    ...catalogue({ ...ready, location }),
+    locations: [location],
+  }));
+  await vi.runAllTimersAsync();
+  expect(w.snapshot()).toMatchObject({
+    operation: cold,
+    locations: [saved],
+    uncertain: true,
+  });
+});
+it("stops reading an unchanged catalogue and leaves the manual refresh usable", async () => {
+  const { worktrees: w, click } = await checkCold(() => ({
+    ...catalogue(cold),
+    locations: [saved],
+  }));
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(h.invoke.mock.calls.length).toBeLessThanOrEqual(8);
+  expect(w.snapshot()).toMatchObject({ uncertain: true, error: S.checkFailed });
+  h.invoke.mockResolvedValueOnce(completed);
+  await click(S.refresh);
+  expect(w.snapshot().uncertain).toBe(false);
+});
+it("a late list cannot replace a later decision for the same operation", async () => {
+  let finish!: (value: unknown) => void;
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const { worktrees: w } = await checkCold(() => pending);
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(h.invoke.mock.calls.at(-1)).toEqual(["worktree_list"]);
+  const newer = {
+    ...cold,
+    code: "changed",
+    location: { ...saved, revision: 4, availability: "changed" },
+  };
+  h.invoke.mockResolvedValueOnce(newer);
+  await w.recheck();
+  finish(completed);
+  await vi.runAllTimersAsync();
+  expect(w.snapshot()).toMatchObject({
+    operation: newer,
+    locations: [newer.location],
+    uncertain: true,
+  });
+});
+it("does not replace an intervening manual refresh with a timeout", async () => {
+  const { worktrees: w, click } = await checkCold(() => completed);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await click(S.refresh);
+  await vi.runAllTimersAsync();
+  expect(h.invoke.mock.calls).toHaveLength(3);
+  expect(w.snapshot()).toMatchObject({
+    operation: ready,
+    uncertain: false,
+    error: null,
+  });
+});
+it.each([
+  [
+    "different operation",
+    { ...completed, operation: { ...ready, operationId: "other" } },
+  ],
+  [
+    "cancelled",
+    { ...completed, operation: { ...ready, cancelRequested: true } },
+  ],
+  ["missing row", { ...completed, locations: [] }],
+  ["stale row", { ...completed, locations: [saved] }],
+  [
+    "changed head",
+    { ...completed, locations: [{ ...verified, headOid: "b".repeat(40) }] },
+  ],
+  [
+    "changed target",
+    { ...completed, operation: { ...ready, targetPath: "/trees/unrelated" } },
+  ],
+])("rejects mismatched evidence after timeout: %s", async (_, result) => {
+  const { worktrees: w } = await checkCold(() => result);
+  await vi.runAllTimersAsync();
+  expect(w.snapshot()).toMatchObject({
+    operation: cold,
+    locations: [saved],
+    uncertain: true,
+  });
+  expect(h.invoke.mock.calls).toHaveLength(3);
+});
+it("keeps watching if a manual refresh still sees the same cold record", async () => {
+  const { worktrees: w, click } = await checkCold(() => completed);
+  await vi.advanceTimersByTimeAsync(5_000);
+  h.invoke.mockResolvedValueOnce({ ...catalogue(cold), locations: [saved] });
+  await click(S.refresh);
+  expect(w.snapshot().uncertain).toBe(true);
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(w.snapshot()).toMatchObject({
+    operation: ready,
+    uncertain: false,
+    error: null,
+  });
+  expect(
+    h.invoke.mock.calls.filter(([c]) => c !== "worktree_list"),
+  ).toHaveLength(1);
 });

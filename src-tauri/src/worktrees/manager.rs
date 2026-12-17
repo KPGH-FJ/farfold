@@ -859,6 +859,19 @@ impl Worktrees {
         Ok(reply)
     }
     pub fn check_location(&self, store: &MetaStore, id: &str) -> Result<Location> {
+        match self.refresh_location(store, id, None)? {
+            (_, Some(failure)) => Err(failure),
+            (location, None) => Ok(location),
+        }
+    }
+    // A failed observation is still a saved revision. An admission, ownership
+    // or storage error, in contrast, cannot supply a new observation.
+    fn refresh_location(
+        &self,
+        store: &MetaStore,
+        id: &str,
+        recheck: Option<&Operation>,
+    ) -> Result<(Location, Option<Failure>)> {
         let _permit = self.0.admission.activity().map_err(|_| error("busy"))?;
         let _global = managed_update::activity().map_err(|_| error("busy"))?;
         let saved = {
@@ -874,6 +887,17 @@ impl Worktrees {
                 .cloned()
                 .ok_or(error("missing"))?
         };
+        if let Some(op) = recheck
+            && (op.operation_id != id
+                || !op.location.as_ref().is_some_and(|l| {
+                    l.id == id
+                        && l.path == saved.location.path
+                        && l.repository_root == saved.location.repository_root
+                        && l.ownership == saved.location.ownership
+                }))
+        {
+            return Err(error("changed"));
+        }
         let checked = (|| {
             saved.identity.check()?;
             let (s, scope) = inspect::observe(Path::new(&saved.location.path))?;
@@ -914,10 +938,29 @@ impl Worktrees {
             }
         }
         let location = entry.location.clone();
+        if let Some(expected) = recheck {
+            // Save the observation and its operation together. Only an explicit
+            // recheck of this unchanged receipt can confirm the operation.
+            let status = &mut next.operation.as_mut().ok_or(error("changed"))?.status;
+            if status != expected {
+                return Err(error("changed"));
+            }
+            status.location = Some(location.clone());
+            match &checked {
+                Ok(_) => {
+                    status.state = "ready".into();
+                    status.reviewed = false;
+                    status.code = None;
+                }
+                Err(e) => {
+                    status.state = "unknown".into();
+                    status.code = Some(e.code.into());
+                }
+            }
+        }
         i.save(store, next)?;
         drop(i);
-        checked?;
-        Ok(location)
+        Ok((location, checked.err()))
     }
     pub fn forget(&self, store: &MetaStore, id: &str, revision: u64) -> Result<Forgotten> {
         let _permit = self.0.admission.activity().map_err(|_| error("busy"))?;
@@ -1008,30 +1051,8 @@ impl Worktrees {
                     create::verify(&intent)?;
                 }
             }
-            let checked = self.check_location(store, &l.id);
-            let mut i = self.lock()?;
-            let mut next = i.doc.clone();
-            if let Some(saved) = next
-                .operation
-                .as_mut()
-                .filter(|s| s.status.operation_id == id)
-            {
-                match checked {
-                    Ok(l) => {
-                        saved.status.state = "ready".into();
-                        saved.status.reviewed = false;
-                        saved.status.location = Some(l);
-                        saved.status.code = None;
-                    }
-                    Err(e) => {
-                        saved.status.state = "unknown".into();
-                        saved.status.code = Some(e.code.into());
-                        saved.status.location = None;
-                    }
-                }
-                i.save(store, next)?;
-                return Ok(i.reply(id));
-            }
+            self.refresh_location(store, &l.id, Some(&op))?;
+            return self.status(store, id);
         }
         Ok(Reply::Operation(op))
     }

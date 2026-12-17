@@ -229,7 +229,8 @@ export const WORKTREE_STRINGS = {
     maintenanceBusy: "正在维护工作文件，请先核查这次操作。",
     draftChanged: "未发送内容在检查后发生变化，请重新检查影响。",
     unsentWork: "相关位置还有未发送内容，请先保留并处理。",
-    unknownDrafts: "未能核实未发送内容，请先恢复读取后再继续。",
+    unknownDrafts:
+      "无法确认未发送内容是否与此位置有关。请先核对「新对话」中保留的草稿和文件意见，以及各对话的待发消息。",
     notOwned: "此位置不属于由这里创建的工作树，不能通过这里归档。",
     notLinked: "只能归档另行创建的工作树，不能移动仓库主目录。",
     archived: "此工作树已归档，请从已归档清单恢复原位置。",
