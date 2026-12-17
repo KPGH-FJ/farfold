@@ -28,7 +28,7 @@ import {
 } from "./worktree_types";
 
 type Creation = {
-  owner: object;
+  owner: object | undefined;
   current: () => boolean;
   targetPath: string;
   branch: WorktreeCreate["branch"];
@@ -262,6 +262,21 @@ function publish(change: Partial<WorktreesSnapshot>) {
   snapshot = Object.freeze({ ...snapshot, ...change });
   for (const listener of listeners) listener();
 }
+// A live prepare must prove the exact destination before either start path.
+// Older catalogue entries may lack a target and remain readable for review.
+function matchesPreparedCreation(receipt: WorktreeReply, targetPath: string) {
+  return (
+    receipt.kind === "operation" &&
+    receipt.action === "create" &&
+    receipt.state === "prepared" &&
+    !receipt.settled &&
+    !receipt.cancelRequested &&
+    !receipt.maintenanceActive &&
+    !receipt.code &&
+    !receipt.location &&
+    receipt.targetPath === targetPath
+  );
+}
 function accept(reply: WorktreeReply, id: string, rechecked = false) {
   if (snapshot.operationId !== id) return;
   const old = snapshot.operation;
@@ -286,13 +301,18 @@ function accept(reply: WorktreeReply, id: string, rechecked = false) {
     intent?.id === id &&
     intent.creation &&
     reply.kind === "operation" &&
-    (reply.state !== "prepared" ||
-      reply.cancelRequested ||
-      reply.settled ||
-      reply.code ||
-      reply.targetPath !== intent.creation.targetPath)
+    !matchesPreparedCreation(reply, intent.creation.targetPath)
   )
     intent.creation = undefined;
+  // A cold reload can retain the previous result as unknown until rechecked.
+  if (
+    reply.kind === "operation" &&
+    reply.action === "create" &&
+    reply.state !== "ready" &&
+    reply.state !== "unknown" &&
+    reply.location
+  )
+    throw new Error(S.unknown);
   const location = reply.kind === "operation" ? reply.location : undefined;
   const savedLocation =
     location && snapshot.locations.find((item) => item.id === location.id);
@@ -564,7 +584,7 @@ async function begin(
     action,
     ...(recycle ? { recycle } : {}),
     ...(recovery ? { recovery } : {}),
-    creation,
+    creation: creation?.owner ? creation : undefined,
     allowStart: true,
     started: false,
   };
@@ -622,7 +642,9 @@ async function begin(
     }
     if (
       command !== "worktree_adopt" &&
-      (reply.kind !== "operation" || reply.state !== "prepared")
+      (reply.kind !== "operation" ||
+        reply.state !== "prepared" ||
+        (creation && !matchesPreparedCreation(reply, creation.targetPath)))
     ) {
       // Preparing must never publish a fabricated successful checkout.
       local.allowStart = false;
@@ -710,15 +732,7 @@ function canResumeCreation(creation: Creation, receipt: WorktreeReply) {
     !snapshot.error &&
     snapshot.operation === receipt &&
     receipt.operationId === intent.id &&
-    receipt.kind === "operation" &&
-    receipt.action === "create" &&
-    receipt.state === "prepared" &&
-    !receipt.settled &&
-    !receipt.cancelRequested &&
-    !receipt.maintenanceActive &&
-    !receipt.code &&
-    !receipt.location &&
-    receipt.targetPath === creation.targetPath
+    matchesPreparedCreation(receipt, creation.targetPath)
   );
 }
 function canConfirmRemoval(owner: object, op: WorktreeReply): boolean {
@@ -901,15 +915,13 @@ export const worktrees = {
       current,
       undefined,
       undefined,
-      owner
-        ? {
-            owner,
-            targetPath,
-            current,
-            branch: Object.freeze(copy.branch),
-            waitFailed: false,
-          }
-        : undefined,
+      {
+        owner,
+        targetPath,
+        current,
+        branch: Object.freeze(copy.branch),
+        waitFailed: false,
+      },
     );
   },
   withdrawCreation(owner: object) {

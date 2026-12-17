@@ -13,6 +13,8 @@ mod native;
 #[cfg(windows)]
 #[path = "desktop_notifications/windows.rs"]
 mod native;
+#[cfg(windows)]
+mod windows_activation;
 #[cfg(any(windows, test))]
 mod windows_payload;
 use crate::meta_store::MetaStore;

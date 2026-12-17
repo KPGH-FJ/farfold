@@ -30,6 +30,7 @@ const reply = (
   state,
   settled,
   cancelRequested: false,
+  ...(state === "prepared" ? { targetPath: location.path } : {}),
   ...(state === "ready" ? { location } : {}),
 });
 function deferred<T>() {
@@ -88,6 +89,7 @@ it("knows one ID before prepare, starts it once, and reaches a rechecked result"
 it.each([
   ["C:\\工作 目录", "\\\\?\\C:\\工作 目录"],
   ["\\\\?\\D:\\工作 目录", "\\\\?\\D:\\工作 目录"],
+  ["c:/工作 目录/Case", "\\\\?\\C:\\工作 目录\\Case"],
   ["C:\\", "\\\\?\\C:\\"],
   ["\\\\?\\D:\\", "\\\\?\\D:\\"],
 ])(
@@ -95,7 +97,14 @@ it.each([
   async (selected, parentPath) => {
     const s = await store();
     const selection = { ...input, parentPath: selected };
-    await s.create(selection, () => true);
+    h.invoke.mockImplementationOnce(async (_command, args) => {
+      h.id = args.operationId;
+      return {
+        ...reply("prepared"),
+        targetPath: parentPath.replace(/\\$/, "") + "\\new",
+      };
+    });
+    await s.create(selection, () => true, {});
     expect(selection.parentPath).toBe(selected);
     expect(h.invoke).toHaveBeenCalledWith("worktree_prepare_create", {
       ...input,
@@ -105,6 +114,85 @@ it.each([
     expect(h.invoke.mock.calls.filter(([c]) => c === "worktree_start")).toEqual(
       [["worktree_start", { operationId: h.id }]],
     );
+  },
+);
+it.each([
+  { targetPath: "/trees/other" },
+  { targetPath: undefined },
+  { cancelRequested: true },
+  { code: "unknown" },
+  { location: { ...location, path: "/trees/other" } },
+  { state: "failed", settled: true, location },
+  { state: "cancelled", settled: true, cancelRequested: true, location },
+])(
+  "does not start or publish a location from a conflicting create preparation %o",
+  async (change) => {
+    const s = await store();
+    const owner = {};
+    h.invoke.mockImplementationOnce(async (_command, args) => {
+      h.id = args.operationId;
+      return { ...reply("prepared"), ...change };
+    });
+    await s.create(input, () => true, owner);
+    expect(h.invoke.mock.calls.map(([command]) => command)).toEqual([
+      "worktree_list",
+      "worktree_prepare_create",
+    ]);
+    expect(s.snapshot()).toMatchObject({
+      operationId: h.id,
+      operation: null,
+      uncertain: true,
+      working: false,
+      locations: [],
+    });
+    await expect(s.create(input, () => true)).rejects.toThrow();
+    h.invoke.mockResolvedValueOnce(reply("prepared"));
+    await s.checkCreation(h.id, owner);
+    expect(s.snapshot().createReview).toBeUndefined();
+    await s.cancel();
+    expect(h.invoke.mock.calls.slice(2)).toEqual([
+      ["worktree_status", { operationId: h.id }],
+      ["worktree_cancel", { operationId: h.id }],
+    ]);
+    expect(s.snapshot().operation).toEqual(reply("cancelled"));
+  },
+);
+it.each(["prepared", "running", "cancelling", "failed", "cancelled"] as const)(
+  "does not add a location from a %s create status",
+  async (state) => {
+    const s = await store();
+    h.invoke.mockImplementationOnce(async (_command, args) => {
+      h.id = args.operationId;
+      return { ...reply("prepared"), location };
+    });
+    await s.create(input, () => true);
+    h.invoke.mockResolvedValueOnce({ ...reply(state), location });
+    await s.status();
+    expect(s.snapshot()).toMatchObject({
+      uncertain: true,
+      operationId: h.id,
+      locations: [],
+    });
+    expect(h.invoke.mock.calls.map(([command]) => command)).toEqual([
+      "worktree_list",
+      "worktree_prepare_create",
+      "worktree_status",
+    ]);
+  },
+);
+it.each(["C:\\资料\\new", "\\\\?\\C:\\资料\\New", "\\\\?\\D:\\资料\\new"])(
+  "does not normalize a mismatched native create target %s",
+  async (targetPath) => {
+    const s = await store();
+    h.invoke.mockImplementationOnce(async (_command, args) => {
+      h.id = args.operationId;
+      return { ...reply("prepared"), targetPath };
+    });
+    await s.create({ ...input, parentPath: "c:/资料" }, () => true);
+    expect(h.invoke.mock.calls.some(([c]) => c === "worktree_start")).toBe(
+      false,
+    );
+    expect(s.snapshot()).toMatchObject({ uncertain: true, operationId: h.id });
   },
 );
 it.each([
@@ -303,11 +391,44 @@ it("cold prepared intents are only displayed, never started", async () => {
     materials: [],
     recoveries: [],
     archives: [],
-    operation: reply("prepared"),
+    operation: { ...reply("prepared"), targetPath: undefined },
   });
   const s = await store();
   expect(s.snapshot().operation).toMatchObject({ state: "prepared" });
   expect(h.invoke.mock.calls).toEqual([["worktree_list"]]);
+});
+it("keeps a cold unknown location for recheck and accepts its verified result", async () => {
+  h.id = "prior";
+  const saved = { ...location, availability: "unknown" };
+  const operation = {
+    ...reply("unknown", true),
+    code: "recheckRequired",
+    location: saved,
+  };
+  h.invoke.mockResolvedValueOnce({
+    locations: [saved],
+    materials: [],
+    recoveries: [],
+    archives: [],
+    operation,
+  });
+  const s = await store();
+  expect(s.snapshot()).toMatchObject({
+    uncertain: true,
+    operation,
+    locations: [saved],
+  });
+  h.invoke.mockResolvedValueOnce(reply("ready"));
+  await s.recheck();
+  expect(s.snapshot()).toMatchObject({
+    uncertain: false,
+    operation: reply("ready"),
+    locations: [location],
+  });
+  expect(h.invoke.mock.calls).toEqual([
+    ["worktree_list"],
+    ["worktree_recheck", { operationId: h.id }],
+  ]);
 });
 it("checks exact saved location before use and never accepts a changed path", async () => {
   const s = await store();

@@ -8,6 +8,7 @@ use super::{
         NOT_SUBMITTED, WINDOWS_NOT_FOUND, WINDOWS_PREPARE, WINDOWS_REJECTED, WINDOWS_SETTINGS,
         WINDOWS_START, WindowsTest, permission_error, submission_settings,
     },
+    windows_payload::{APP_ID, ClickId},
 };
 use std::collections::VecDeque;
 use std::sync::{
@@ -27,13 +28,12 @@ use windows::{
     core::{HSTRING, IInspectable},
 };
 
-const APP_ID: &str = "ai.farfold.desktop";
 const GROUP: &str = "farfold-work";
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-struct Apartment(bool);
+pub(super) struct Apartment(bool);
 impl Apartment {
-    fn enter() -> Result<Self, String> {
+    pub(super) fn enter() -> Result<Self, String> {
         match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
             Ok(()) => Ok(Self(true)),
             // The Tauri main thread may already have an STA. Preserve that
@@ -52,6 +52,9 @@ impl Drop for Apartment {
 }
 
 struct Notice {
+    click: ClickId,
+    app: AppHandle,
+    target: String,
     id: u64,
     tag: String,
     toast: ToastNotification,
@@ -64,13 +67,39 @@ impl Drop for Notice {
         let _ = self.toast.RemoveFailed(self.failed);
     }
 }
-fn notices() -> &'static Mutex<VecDeque<Notice>> {
-    static NOTICES: OnceLock<Mutex<VecDeque<Notice>>> = OnceLock::new();
-    NOTICES.get_or_init(Default::default)
+fn notices() -> &'static Mutex<Option<VecDeque<Notice>>> {
+    static NOTICES: OnceLock<Mutex<Option<VecDeque<Notice>>>> = OnceLock::new();
+    NOTICES.get_or_init(|| Mutex::new(Some(VecDeque::new())))
+}
+fn open() -> bool {
+    notices().lock().is_ok_and(|list| list.is_some())
+}
+pub(super) fn clicked(click: ClickId) {
+    // Claim once under the lock. Never call WinRT or the UI while holding it.
+    let Some(notice) = notices()
+        .lock()
+        .ok()
+        .and_then(|mut list| click.claim(list.as_mut()?, |notice| notice.click))
+    else {
+        return;
+    };
+    notice
+        .app
+        .state::<DesktopNotifications>()
+        .diagnostic
+        .observe_notice(&notice.tag, |d| d.clicked = true);
+    let app = notice.app.clone();
+    let target = notice.target.clone();
+    let _ = notice.app.run_on_main_thread(move || {
+        if open() {
+            super::activate(&app, &target)
+        }
+    });
 }
 fn forget(id: u64) {
     // Release the map before unsubscribing: callbacks may be synchronous.
-    let removed = notices().lock().ok().and_then(|mut values| {
+    let removed = notices().lock().ok().and_then(|mut list| {
+        let values = list.as_mut()?;
         values
             .iter()
             .position(|n| n.id == id)
@@ -106,7 +135,7 @@ fn system(notifier: &ToastNotifier) -> Result<SystemSettings, String> {
 }
 
 pub(super) fn initialize(_app: &AppHandle) {
-    // No notification, registration or authorization prompt on application start.
+    super::windows_activation::register();
 }
 pub(super) async fn settings(_app: &AppHandle, _request: bool) -> Result<SystemSettings, String> {
     // Enabling is still an explicit application preference. Windows users grant
@@ -168,10 +197,14 @@ pub(super) async fn submit(
                 }
                 return Ok(false);
             }
+            let mut nonce = [0; 16];
+            getrandom::fill(&mut nonce).map_err(|_| WINDOWS_PREPARE)?;
+            let click = ClickId(nonce);
             let xml = XmlDocument::new().map_err(|_| WINDOWS_PREPARE)?;
             xml.LoadXml(&HSTRING::from(super::windows_payload::toast_xml(
                 kind.body(),
                 sound,
+                click,
             )))
             .map_err(|_| WINDOWS_PREPARE)?;
             let toast =
@@ -193,21 +226,10 @@ pub(super) async fn submit(
             toast
                 .SetNotificationMirroring(NotificationMirroring::Disabled)
                 .map_err(|_| WINDOWS_PREPARE)?;
-            let clicked_app = app.clone();
-            let clicked_target = target.clone();
-            let clicked_notice = tag.clone();
             let activated = toast
                 .Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
                     move |_, _| {
-                        clicked_app
-                            .state::<DesktopNotifications>()
-                            .diagnostic
-                            .observe_notice(&clicked_notice, |d| d.clicked = true);
-                        let app = clicked_app.clone();
-                        let target = clicked_target.clone();
-                        let _ =
-                            clicked_app.run_on_main_thread(move || super::activate(&app, &target));
-                        forget(id);
+                        clicked(click);
                         Ok(())
                     },
                 ))
@@ -222,6 +244,7 @@ pub(super) async fn submit(
                 .Failed(
                     &TypedEventHandler::<ToastNotification, ToastFailedEventArgs>::new(
                         move |_, _| {
+                            forget(id);
                             failed_app
                                 .state::<DesktopNotifications>()
                                 .diagnostic
@@ -229,13 +252,15 @@ pub(super) async fn submit(
                             if let Some(test) = &failed_test {
                                 test.failed();
                             }
-                            forget(id);
                             Ok(())
                         },
                     ),
                 )
                 .map_err(|_| WINDOWS_PREPARE)?;
             let notice = Notice {
+                click,
+                app: app.clone(),
+                target: target.clone(),
                 id,
                 tag: tag.clone(),
                 toast: toast.clone(),
@@ -264,18 +289,20 @@ pub(super) async fn submit(
             notices()
                 .lock()
                 .map_err(|_| WINDOWS_PREPARE)?
+                .as_mut()
+                .ok_or(WINDOWS_PREPARE)?
                 .push_back(notice);
             let submitted = ticket.dispatch(|| {
-                if test.as_ref().is_some_and(|t| !t.claim()) {
+                if !open() || test.as_ref().is_some_and(|t| !t.claim()) {
                     forget(id);
                     return Ok(false);
                 }
                 state.diagnostic.show_notice(&attempt, &tag, || {
                     if notifier.Show(&toast).is_err() {
+                        forget(id);
                         if let Some(test) = &test {
                             test.failed();
                         }
-                        forget(id);
                         return Err(WINDOWS_REJECTED.into());
                     }
                     // Accepted by the system API, never described as visible or delivered.
@@ -283,7 +310,8 @@ pub(super) async fn submit(
                 })
             });
             if matches!(submitted, Some(Ok(true))) {
-                let evicted = notices().lock().ok().and_then(|mut values| {
+                let evicted = notices().lock().ok().and_then(|mut list| {
+                    let values = list.as_mut()?;
                     if values.len() > 128 {
                         values.pop_front()
                     } else {
@@ -291,8 +319,12 @@ pub(super) async fn submit(
                     }
                 });
                 if let Some(old) = evicted {
-                    remove(&notifier, &old);
+                    remove(&notifier, &old.toast, &old.tag);
                 }
+            }
+            // Show may have raced shutdown after the last admission check.
+            if !open() && matches!(submitted, Some(Ok(true))) {
+                remove(&notifier, &toast, &tag);
             }
             submitted.unwrap_or_else(|| {
                 // Withdrawal won after registration but before Show. Remove
@@ -326,11 +358,11 @@ pub(super) async fn submit(
     }
 }
 
-fn remove(notifier: &ToastNotifier, notice: &Notice) {
-    let _ = notifier.Hide(&notice.toast);
+fn remove(notifier: &ToastNotifier, toast: &ToastNotification, tag: &str) {
+    let _ = notifier.Hide(toast);
     if let Ok(history) = ToastNotificationManager::History() {
         let _ = history.RemoveGroupedTagWithId(
-            &HSTRING::from(&notice.tag),
+            &HSTRING::from(tag),
             &HSTRING::from(GROUP),
             &HSTRING::from(APP_ID),
         );
@@ -338,17 +370,20 @@ fn remove(notifier: &ToastNotifier, notice: &Notice) {
 }
 
 pub(super) fn shutdown() {
+    // Invalidate callbacks even if WinRT cannot remove the visible items.
+    let removed = notices()
+        .lock()
+        .ok()
+        .and_then(|mut list| list.take())
+        .unwrap_or_default();
+    super::windows_activation::revoke();
     let Ok(_apartment) = Apartment::enter() else {
         return;
     };
     let Ok(notifier) = notifier() else {
         return;
     };
-    let removed = notices()
-        .lock()
-        .map(|mut values| std::mem::take(&mut *values))
-        .unwrap_or_default();
     for notice in removed {
-        remove(&notifier, &notice);
+        remove(&notifier, &notice.toast, &notice.tag);
     }
 }
