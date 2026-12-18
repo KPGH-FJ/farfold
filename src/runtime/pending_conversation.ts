@@ -11,9 +11,10 @@ import { SENDING_STRINGS } from "./sending_strings";
 
 export interface PendingAttempt {
   draftKey: string;
+  submitted: ComposerDraft;
   snapshot: ComposerDraft;
   target: PendingConversation;
-  clearOnAccepted: boolean;
+  unchangedAtTarget: boolean;
   retainRejectedInput?: () => void;
   configurationCurrent?: () => boolean;
   state: ThreadState;
@@ -40,7 +41,6 @@ export async function rememberPendingConversation(
     serviceRevision: state.serviceContext,
   };
   const configurationCurrent = captureDraftConfiguration(state);
-  const clearOnAccepted = composerDrafts.read(draftKey) === submitted;
   composerDrafts.update(draftKey, (draft) => ({
     ...draft,
     sendPending: true,
@@ -48,9 +48,10 @@ export async function rememberPendingConversation(
   }));
   const attempt = {
     draftKey,
+    submitted,
     snapshot: composerDrafts.read(draftKey),
     target,
-    clearOnAccepted,
+    unchangedAtTarget: current === submitted,
     configurationCurrent,
     retainRejectedInput:
       draftKey === "new"
@@ -88,12 +89,11 @@ export function finishPendingConversation(
     attempt.retainRejectedInput?.();
   if (
     outcome === "accepted" &&
-    attempt.clearOnAccepted &&
-    // Undoing typing keeps the exact pending target and attachment list.
-    // Replacing an attachment, even with the same file, is a new input.
+    // A text edit can span the service check and target save. Compare with
+    // the submitted input, keeping a replacement even for the same file.
     current.sendPending &&
-    current.text === attempt.snapshot.text &&
-    current.attachments === attempt.snapshot.attachments
+    current.text === attempt.submitted.text &&
+    current.attachments === attempt.submitted.attachments
   ) {
     composerDrafts.clear(attempt.draftKey);
   } else {

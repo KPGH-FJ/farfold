@@ -36,6 +36,7 @@ import {
   PromptRequestOwner,
   returnFirstPromptDraft,
   firstPromptConfigurationCurrent,
+  captureFirstPromptDelivery,
 } from "./prompt_admission";
 type SendAdmission = PromptAdmission | { status: "queued" };
 export interface PromptHooks {
@@ -213,6 +214,9 @@ export async function drainPrompt(
       if (!hooks.pendingRouteChange(s)) break;
     }
     const content = wirePromptBlocks(blocks);
+    const settleEditor = firstPrompt
+      ? captureFirstPromptDelivery(s, submission)
+      : undefined;
     let owner!: PromptRequestOwner;
     owner = new PromptRequestOwner(
       s,
@@ -225,7 +229,10 @@ export async function drainPrompt(
       () => {
         submission.deliveryConfirmed = true;
         // A matching ending can follow an already-returned, unknown admission.
-        if (s.promptSubmission !== submission) admit();
+        if (s.promptSubmission !== submission) {
+          admit();
+          settleEditor?.();
+        }
       },
     );
     hooks.owners.set(s, owner);
@@ -249,10 +256,10 @@ export async function drainPrompt(
     if (hooks.thread(key) !== s) return result;
     if (
       result.status === "accepted" ||
-      (result.status === "unknown" && receivedEnding())
+      (result.status === "unknown" && submission.deliveryConfirmed)
     ) {
-      // The result channel can beat the admission reply. A real ending proves
-      // delivery, even if the later admission reply was lost; it proves no success.
+      // A settled item alone can also represent an unconfirmed failure.
+      // Only an owned terminal reason can replace a lost admission reply.
       // An owned error ending can beat this admission reply. Delivery is
       // confirmed, but its settled round must not become running again.
       if (!receivedEnding()) owner.accepted();
@@ -311,7 +318,7 @@ export async function drainPrompt(
   } catch (error) {
     if (hooks.thread(key) !== s) return { status: "unknown" };
     if (!submission.dispatched && !canPrepare()) return rejectPreparation();
-    if (submission.dispatched && receivedEnding()) {
+    if (submission.dispatched && submission.deliveryConfirmed) {
       admit();
       return { status: "accepted" };
     }

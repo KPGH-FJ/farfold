@@ -8,6 +8,7 @@ import { threads, normalizeConfigOptions, type PromptBlock } from "./sessions";
 import { applyConfigCheck } from "./config_check";
 import { ownsConfigurationPause } from "./configuration_pause";
 import { sendNewConversation } from "./new_conversation";
+import { emitOpeningHeader } from "./session_open_test_fixture";
 import { applyConnectionLost } from "./session_projection";
 import {
   composerDrafts,
@@ -312,6 +313,161 @@ it("does not turn an unknown first-message result into a retryable editor draft"
 });
 
 it.each([
+  "same",
+  "later edit",
+  "same independent text",
+  "unknown result",
+  "malformed reason",
+  "malformed before",
+  "malformed during save",
+  "transport before",
+  "transport during save",
+  "transport after",
+  "lost admission",
+] as const)(
+  "settles the first editor on a matching late delivery only (%s)",
+  async (mode) => {
+    const agentId = "first-late-" + mode.replaceAll(" ", "-");
+    const nativeSessionId = "first";
+    const cwd = "/fixture";
+    const text = "send once";
+    let channel!: { onmessage(event: unknown): void };
+    const end = {
+      kind: "turnEnd",
+      promptReceiptId: 71,
+      stopReason: "end_turn",
+    };
+    const transport = mode.startsWith("transport");
+    const missingProof = transport || mode.startsWith("malformed");
+    const unconfirmed = () =>
+      channel.onmessage(
+        transport
+          ? {
+              kind: "turnEnd",
+              promptReceiptId: 71,
+              error: "controlled transport error",
+            }
+          : { ...end, stopReason: ["end_turn"] },
+      );
+    let duringSave = false;
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "settings_set" && duringSave) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (duringSave && state.uncertainPrompt && !state.promptSubmission) {
+          duringSave = false;
+          unconfirmed();
+        }
+      }
+      if (command === "session_open") {
+        channel = args.channel;
+        const opening = {
+          cwd,
+          nativeSessionId,
+          connectionId: "connection-" + agentId,
+          resumed: false,
+          configOptions: [],
+          service: null,
+          configCheck: {
+            status: "ready",
+            issues: [],
+            current: { choices: [] },
+          },
+        };
+        emitOpeningHeader(args, opening);
+        return opening;
+      }
+      if (command === "session_prompt") {
+        args.admissionChannel.onmessage({ receiptId: 71, phase: "offered" });
+        if (mode.endsWith(" before")) unconfirmed();
+        if (mode.endsWith(" during save")) {
+          duringSave = true;
+          composerDrafts.update("new", (d) => ({ ...d, text: text + "!" }));
+          composerDrafts.update("new", (d) => ({ ...d, text }));
+        }
+        if (mode === "lost admission") throw new Error("lost acknowledgement");
+        return { status: "unknown" };
+      }
+      if (command === "session_touch")
+        return {
+          id: args.expectedSessionKey,
+          agentId,
+          cwd,
+          nativeSessionId,
+          title: args.title,
+        };
+      return localCommand(command, args);
+    });
+    const state = await threads.open({ agentId, cwd });
+    composerDrafts.update("new", () => ({
+      text,
+      attachments: [],
+      sendPending: true,
+    }));
+    const attempt = await rememberPendingConversation(
+      "new",
+      composerDrafts.read("new"),
+      state,
+    );
+    const blocks: PromptBlock[] = [{ type: "text", text }];
+    await sendNewConversation(state.key, blocks, attempt);
+    expect(state.uncertainPrompt).toBe(blocks);
+    finishPendingConversation(attempt, "unknown");
+    expect(duringSave).toBe(false);
+    channel.onmessage({ ...end, promptReceiptId: 72 });
+    channel.onmessage({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "reply" },
+      },
+    });
+    expect(composerDrafts.read("new").pendingConversation).toBe(attempt.target);
+    if (mode === "later edit")
+      composerDrafts.update("new", (d) => ({ ...d, text: "next" }));
+    if (mode === "same independent text") {
+      composerDrafts.clear("new");
+      composerDrafts.update("new", () => ({ text, attachments: [] }));
+    }
+    if (mode === "malformed reason" || mode === "transport after")
+      unconfirmed();
+    else if (!missingProof)
+      channel.onmessage({
+        ...end,
+        resultUnconfirmed: mode === "unknown result",
+      });
+    await draftPersistence.flush();
+    const saved = parseDraftSnapshot(settings.get(DRAFT_STORAGE_KEY))!;
+    for (const current of [
+      composerDrafts.read("new"),
+      new Map(saved.composers).get("new"),
+    ]) {
+      if (missingProof) {
+        expect(state.uncertainPrompt).toBe(blocks);
+        expect(state.queued).toContain(blocks);
+        expect(current?.pendingConversation).toEqual(attempt.target);
+        expect(current?.sendPending).toBe(true);
+        continue;
+      }
+      expect(current?.pendingConversation).toBeUndefined();
+      expect(current?.sendPending).toBeFalsy();
+      expect(current?.text ?? "").toBe(
+        mode === "later edit"
+          ? "next"
+          : mode === "same independent text"
+            ? text
+            : "",
+      );
+    }
+    if (mode === "unknown result") {
+      expect(state.historicalOutcomeUnknown).toBe(true);
+      expect(state.queuePaused).toBeTruthy();
+    }
+    expect(
+      mock.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+    ).toHaveLength(1);
+  },
+);
+
+it.each([
   ["send_wait_limit", P.full],
   ["send_wait_payload", P.payload],
   ["send_wait_cancelled", P.cancelled],
@@ -404,6 +560,9 @@ it.each(["unrecognized_PRIVATE_MARKER", "constructor", "__proto__"])(
 
 it.each([
   "undo typing",
+  "undo before target",
+  "undo across target",
+  "replaced before target",
   "replaced attachment",
   "independent draft",
   "unknown",
@@ -420,25 +579,30 @@ it.each([
     };
     const first = { text: "First message", attachments: [attachment] };
     composerDrafts.update("new", () => ({ ...first, sendPending: true }));
-    const attempt = await rememberPendingConversation(
-      "new",
-      composerDrafts.read("new"),
-      state,
-    );
+    const submitted = composerDrafts.read("new");
+    const type = (text: string) =>
+      composerDrafts.update("new", (draft) => ({ ...draft, text }));
+    const replaceAttachment = () =>
+      composerDrafts.update("new", (draft) => ({
+        ...draft,
+        attachments: [{ ...attachment, id: "new" }],
+      }));
+    if (scenario === "undo before target" || scenario === "undo across target")
+      type("Later");
+    if (scenario === "undo before target") type(first.text);
+    if (scenario === "replaced before target") replaceAttachment();
+    const attempt = await rememberPendingConversation("new", submitted, state);
     mock.invoke.mockImplementation(async (command, args) => {
       if (command === "draft_attachment_check") return null;
       if (command !== "session_prompt") return localCommand(command, args);
-      composerDrafts.update("new", (draft) => ({ ...draft, text: "Later" }));
-      composerDrafts.update("new", (draft) => ({ ...draft, text: first.text }));
+      if (scenario !== "undo before target") {
+        if (scenario !== "undo across target") type("Later");
+        type(first.text);
+      }
       if (scenario === "independent draft") {
         composerDrafts.clear("new");
         composerDrafts.update("new", () => first);
-      } else if (scenario === "replaced attachment") {
-        composerDrafts.update("new", (draft) => ({
-          ...draft,
-          attachments: [{ ...attachment, id: "new" }],
-        }));
-      }
+      } else if (scenario === "replaced attachment") replaceAttachment();
       return { status: scenario === "unknown" ? "unknown" : "accepted" };
     });
     await sendNewConversation(
@@ -461,13 +625,23 @@ it.each([
     const saved = Object.fromEntries(
       parseDraftSnapshot(settings.get(DRAFT_STORAGE_KEY))!.composers,
     );
-    if (scenario === "undo typing") {
-      expect(composerDrafts.hasContent("new")).toBe(false);
+    if (
+      scenario === "undo typing" ||
+      scenario === "undo before target" ||
+      scenario === "undo across target"
+    ) {
+      expect(state.identity).toBe("established");
+      expect(state.queued).toEqual([]);
+      expect(state.uncertainPrompt).toBeNull();
+      expect.soft(composerDrafts.hasContent("new")).toBe(false);
       expect(saved.new).toBeUndefined();
     } else {
       expect(saved.new.text).toBe(first.text);
       expect(saved.new.attachments[0].id).toBe(
-        scenario === "replaced attachment" ? "new" : "first",
+        scenario === "replaced attachment" ||
+          scenario === "replaced before target"
+          ? "new"
+          : "first",
       );
       expect(Boolean(saved.new.sendPending)).toBe(scenario === "unknown");
     }
@@ -789,6 +963,7 @@ it.each([false, true])(
 it.each([
   "exact",
   "edited",
+  "undo before target",
   "dispatched",
   "repeated queue entry",
   "save refused",
@@ -810,11 +985,15 @@ it.each([
       ],
       sendPending: true,
     }));
-    const attempt = await rememberPendingConversation(
-      "new",
-      composerDrafts.read("new"),
-      state,
-    );
+    const submitted = composerDrafts.read("new");
+    if (scenario === "undo before target") {
+      composerDrafts.update("new", (draft) => ({ ...draft, text: "Later" }));
+      composerDrafts.update("new", (draft) => ({
+        ...draft,
+        text: submitted.text,
+      }));
+    }
+    const attempt = await rememberPendingConversation("new", submitted, state);
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     let refuseSave = false;
@@ -838,7 +1017,10 @@ it.each([
     const sending = sendNewConversation(state.key, blocks, attempt).catch(
       (error: unknown) => error,
     );
-    const returns = scenario !== "edited" && scenario !== "dispatched";
+    const returns =
+      scenario !== "edited" &&
+      scenario !== "undo before target" &&
+      scenario !== "dispatched";
     try {
       const dispatched = scenario === "dispatched";
       await vi.waitFor(() =>

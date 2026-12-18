@@ -403,6 +403,7 @@ it.each(["before open", "restoring settings"])(
 
 it.each([
   "stay",
+  "undo before target",
   "return",
   "retry",
   "obsolete",
@@ -497,6 +498,17 @@ it.each([
         pauseAutomaticConnection("A");
         editor.render();
         allowAutomaticConnection("A");
+      } else if (route === "undo before target") {
+        for (const value of [input.text + "!", input.text]) {
+          const area = editor
+            .render()
+            .find((node) => node.type === "textarea")!;
+          expect(area.props.disabled).toBe(false);
+          (area.props.onChange as Function)({ target: { value } });
+          expect(composerDrafts.read("new").text).toBe(value);
+        }
+        expect(composerDrafts.read("new").sendPending).toBe(true);
+        expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
       } else if (route !== "stay") {
         props.active = false;
         editor.render();
@@ -558,6 +570,8 @@ it.each([
         expect.objectContaining({ state }),
       );
       expect(props.onStarted).toHaveBeenCalledExactlyOnceWith(state.key);
+      if (route === "stay" || route === "undo before target")
+        expect(composerDrafts.hasContent("new")).toBe(false);
     } finally {
       release();
       editor.unmount();
