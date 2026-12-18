@@ -43,12 +43,14 @@ export function visibleShortcutOptions(
   return visible;
 }
 
+// A held key can follow focus onto a newly enabled or different action.
 // Space activates a native button on release, so recheck after scrolling
 // even if the action was still in view on keydown.
 export function guardApprovalKey(event: KeyboardEvent<HTMLButtonElement>) {
   if (
     (event.key === "Enter" || event.key === " ") &&
-    !visiblePart(event.currentTarget.querySelector("span:first-child"))
+    (event.repeat ||
+      !visiblePart(event.currentTarget.querySelector("span:first-child")))
   )
     event.preventDefault();
 }
