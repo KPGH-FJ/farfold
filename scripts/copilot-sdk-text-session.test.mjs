@@ -142,6 +142,8 @@ const start = {
 };
 
 describe("Copilot text outcome attribution", () => {
+  const question = { text: turn.text, messageId: turn.messageId };
+
   it("requires a matching preparation diagnostic and terminal idle without any turn activity", () => {
     expect(liveTextResult([preparationError, idle], turn)).toEqual({
       kind: "preTurnPreparationFailed",
@@ -179,14 +181,14 @@ describe("Copilot text outcome attribution", () => {
       events: [start, root, reply, end, laterFailure],
     };
     expect(readTextHistory(page, target)).toEqual([
-      { text: turn.text, result: { kind: "reply", text: "回执" } },
+      { ...question, result: { kind: "reply", text: "回执" } },
     ]);
     expect(
       readTextHistory(
         { ...page, events: [start, root, reply, end, preparationError] },
         target,
       ),
-    ).toEqual([{ text: turn.text, result: { kind: "unknown" } }]);
+    ).toEqual([{ ...question, result: { kind: "unknown" } }]);
   });
 
   it("requires the caller ID, official root, matching reply and actual end", () => {
@@ -269,6 +271,75 @@ describe("Copilot text outcome attribution", () => {
     ).toEqual({ kind: "unknown" });
   });
 
+  it.each([0, 1, 2, 4, 5])(
+    "does not credit a model cancellation outside the abort at index %i",
+    (index) => {
+      const events = liveStopped.filter((e) => e !== modelStopped);
+      events.splice(index, 0, modelStopped);
+      expect(
+        liveTextResult(events, { ...turn, stopAcknowledged: true }),
+      ).toEqual({ kind: "unknown" });
+    },
+  );
+
+  it.each([
+    ["loop", { ...modelStopped, id: "loop", parentId: "loop" }],
+    ["later end", { ...modelStopped, parentId: "finish" }],
+    ["earlier event", { ...modelStopped, parentId: "preceding" }],
+    [
+      "other idle",
+      modelStopped,
+      { ...abortedIdle, data: { aborted: true, turnId: "1" } },
+    ],
+    ["idle before end", modelStopped, abortedIdle, true],
+  ])(
+    "does not credit a conflicting live stop (%s)",
+    (_, call, settled = abortedIdle, early = false) => {
+      const finish = { ...stoppedEnd, id: "finish" };
+      const events = [
+        { type: "session.info", id: "preceding" },
+        root,
+        turnStart,
+        abortEvent,
+        call,
+        ...(early ? [settled, finish] : [finish, settled]),
+      ];
+      expect(
+        liveTextResult(events, { ...turn, stopAcknowledged: true }),
+      ).toEqual({ kind: "unknown" });
+    },
+  );
+
+  it.each(["clientTurnId", "originatingMessageId"])(
+    "keeps the current stop when an unrelated success gives another %s",
+    (key) => {
+      const unrelated = {
+        ...modelStopped,
+        data: { turnId: "0", outcome: "success", [key]: "other" },
+      };
+      const events = [
+        root,
+        turnStart,
+        abortEvent,
+        unrelated,
+        { ...modelStopped, parentId: "aborted" },
+        stoppedEnd,
+      ];
+      expect(
+        liveTextResult([...events, abortedIdle], {
+          ...turn,
+          stopAcknowledged: true,
+        }),
+      ).toEqual({ kind: "cancelled" });
+      expect(
+        readTextHistory(
+          { events: [start, ...events], hasMore: false, cursorStatus: "ok" },
+          target,
+        )?.[0].result,
+      ).toEqual({ kind: "cancelled" });
+    },
+  );
+
   it("keeps an explicitly conflicting Copilot abort unknown after cold read", () => {
     const succeeded = {
       ...modelStopped,
@@ -280,7 +351,7 @@ describe("Copilot text outcome attribution", () => {
     };
     const read = (events) =>
       readTextHistory({ events, hasMore: false, cursorStatus: "ok" }, target);
-    const stopped = { text: turn.text, result: { kind: "cancelled" } };
+    const stopped = { ...question, result: { kind: "cancelled" } };
 
     expect(read([start, root, turnStart, abortEvent, stoppedEnd])).toEqual([
       stopped,
@@ -313,7 +384,7 @@ describe("Copilot text outcome attribution", () => {
     ).toEqual([stopped]);
     expect(
       read([start, root, turnStart, abortEvent, succeeded, stoppedEnd]),
-    ).toEqual([{ text: turn.text, result: { kind: "unknown" } }]);
+    ).toEqual([{ ...question, result: { kind: "unknown" } }]);
     expect(
       liveTextResult(
         [
@@ -328,6 +399,371 @@ describe("Copilot text outcome attribution", () => {
         { ...turn, stopAcknowledged: true },
       ),
     ).toEqual({ kind: "unknown" });
+  });
+
+  async function loadSnapshot(events) {
+    const wire = [];
+    const request = vi.fn(async () => ({
+      events,
+      cursorStatus: "ok",
+      hasMore: false,
+    }));
+    let history;
+    await serveCopilotText(
+      [
+        { method: "initialize", params: { protocolVersion: 1 } },
+        {
+          method: "session/load",
+          params: {
+            cwd: target.directory,
+            sessionId: target.sessionId,
+            mcpServers: [],
+          },
+        },
+      ].map((frame, id) => JSON.stringify({ jsonrpc: "2.0", id, ...frame })),
+      (frame) => wire.push(frame),
+      {
+        target,
+        read: async (original, source) => {
+          history = await CopilotTextSession.readHistory(
+            { request },
+            original,
+            source,
+          );
+          return history;
+        },
+      },
+    );
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "sessions.readPersistedEvents",
+      { sessionId: target.sessionId, max: 512 },
+    );
+    expect(wire.at(-1).result).toBeDefined();
+    const native = "_farfold/session/native_event";
+    expect(
+      wire.filter((f) => f.method === native).map((f) => f.params.event),
+    ).toEqual(events);
+    const frames = wire.filter((f) => f.method && f.method !== native);
+    expect(frames.every((f) => f.params.sessionId === target.sessionId)).toBe(
+      true,
+    );
+    return { history, frames };
+  }
+
+  const outcome = "_farfold/session/history_outcome";
+  const anotherQuestion = {
+    type: "user.message",
+    data: {
+      ...root.data,
+      clientTurnId: "other-caller",
+      messageId: "other",
+      interactionId: "other-interaction",
+    },
+  };
+
+  it.each(["first", "last"])(
+    "keeps a confirmed stop on the %s of two identical questions at load",
+    async (position) => {
+      const stopped = [root, turnStart, abortEvent, stoppedEnd];
+      // A reused turnId alone cannot bind the interruption to another root.
+      const answered = [
+        anotherQuestion,
+        { ...reply, data: { ...reply.data, originatingMessageId: "other" } },
+        end,
+      ];
+      const first = position === "first";
+      const { history, frames } = await loadSnapshot([
+        start,
+        ...(first ? stopped : answered),
+        ...(first ? answered : stopped),
+      ]);
+      expect(history.map(({ result }) => result.kind)).toEqual(
+        first ? ["cancelled", "reply"] : ["reply", "cancelled"],
+      );
+      const user = "user_message_chunk";
+      const agent = "agent_message_chunk";
+      expect(
+        frames.map((f) => f.params.update?.sessionUpdate ?? f.method),
+      ).toEqual(
+        first ? [user, outcome, user, agent] : [user, agent, user, outcome],
+      );
+      expect(frames[first ? 1 : 3].params).toEqual({
+        sessionId: target.sessionId,
+        userMessageId: turn.messageId,
+        stopReason: "aborted",
+      });
+      expect(
+        [frames[0], frames[2]].map((f) => f.params.update.messageId),
+      ).toEqual(first ? [turn.messageId, "other"] : ["other", turn.messageId]);
+      expect(frames[first ? 3 : 1].params.update.content.text).toBe(
+        reply.data.content,
+      );
+    },
+  );
+
+  it("keeps an ambiguous or contradictory interruption unknown", async () => {
+    const withData = (event, data) => ({
+      ...event,
+      data: { ...event.data, ...data },
+    });
+    const repeated = withData(anotherQuestion, { interactionId: "owned" });
+    for (const chain of [
+      [
+        withData(turnStart, { originatingMessageId: "other" }),
+        abortEvent,
+        stoppedEnd,
+      ],
+      [turnStart, withData(abortEvent, { turnId: "1" }), stoppedEnd],
+      [turnStart, withData(abortEvent, { clientTurnId: "wrong" }), stoppedEnd],
+      [turnStart, abortEvent, withData(stoppedEnd, { interactionId: "other" })],
+      [turnStart, abortEvent, { ...stoppedEnd, parentId: "other" }],
+      [
+        turnStart,
+        { ...abortEvent, id: turnStart.id },
+        { ...stoppedEnd, parentId: turnStart.id },
+      ],
+      [turnStart, abortEvent, { type: "tool.execution_start" }, stoppedEnd],
+      [turnStart, abortEvent, stoppedEnd, repeated],
+      [repeated, turnStart, abortEvent, stoppedEnd],
+    ]) {
+      const { history, frames } = await loadSnapshot([start, root, ...chain]);
+      expect(history.every((row) => row.result.kind === "unknown")).toBe(true);
+      expect(frames.some((f) => f.method === outcome)).toBe(false);
+    }
+  });
+
+  it.each([
+    "previous reply",
+    "future event",
+    "duplicate start",
+    "duplicate root",
+    "cycle through question",
+  ])("refuses to resume an abort linked to a %s", async (fault) => {
+    const question = { ...root, id: "question" };
+    const begin = { ...turnStart, parentId: question.id };
+    const finish = { ...stoppedEnd, id: "finish" };
+    const prior = {
+      ...reply,
+      id: "prior",
+      data: { ...reply.data, originatingMessageId: "other" },
+    };
+    const events = [
+      start,
+      anotherQuestion,
+      prior,
+      end,
+      question,
+      begin,
+      abortEvent,
+      finish,
+    ];
+    if (fault === "previous reply") begin.parentId = prior.id;
+    if (fault === "future event") {
+      begin.parentId = "later";
+      events.push({ ...idle, id: "later" });
+    }
+    if (fault === "duplicate start") prior.id = begin.id;
+    if (fault === "duplicate root") prior.id = question.id;
+    if (fault === "cycle through question") question.parentId = finish.id;
+    const { history, frames } = await loadSnapshot(events);
+    expect(history[0].result.kind).toBe("reply");
+    expect(history[1].result.kind).toBe("unknown");
+    expect(frames.some((f) => f.method === outcome)).toBe(false);
+    const request = vi.fn(async () => ({
+      events,
+      cursorStatus: "ok",
+      hasMore: false,
+    }));
+    await expect(
+      CopilotTextSession.resume({ request }, target),
+    ).rejects.toThrow("outcome not confirmed");
+    expect(request.mock.calls.map(([name]) => name)).toEqual([
+      "sessions.readPersistedEvents",
+    ]);
+  });
+
+  it.each(["interactionId", "clientTurnId"])(
+    "does not project text with a foreign %s onto an interrupted turn",
+    async (key) => {
+      const conflict = {
+        ...reply,
+        data: { ...reply.data, [key]: "unrelated" },
+      };
+      const { history, frames } = await loadSnapshot([
+        start,
+        root,
+        turnStart,
+        abortEvent,
+        conflict,
+        stoppedEnd,
+      ]);
+      expect(history[0].result.kind).toBe("unknown");
+      expect(history[0].partialText).toBeUndefined();
+      expect(frames.map((f) => f.params.update?.content.text)).toEqual([
+        root.data.content,
+      ]);
+    },
+  );
+
+  it("keeps a linked stop after a valid earlier turn even when the user event references its predecessor", async () => {
+    const question = { ...root, id: "question", parentId: "prior-end" };
+    const events = [
+      start,
+      anotherQuestion,
+      { ...reply, data: { ...reply.data, originatingMessageId: "other" } },
+      { ...end, id: "prior-end" },
+      question,
+      { ...turnStart, parentId: question.id },
+      abortEvent,
+      { ...stoppedEnd, id: "finish" },
+    ];
+    const { history, frames } = await loadSnapshot(events);
+    expect(history.map((h) => h.result.kind)).toEqual(["reply", "cancelled"]);
+    expect(frames.filter((f) => f.method === outcome)).toHaveLength(1);
+  });
+
+  it.each(["question", "finish"])(
+    "rejects an unlinked question pointing to %s",
+    async (parentId) => {
+      const { history, frames } = await loadSnapshot([
+        start,
+        { ...root, id: "question", parentId },
+        turnStart,
+        abortEvent,
+        { ...stoppedEnd, id: "finish" },
+      ]);
+      expect(history[0].result.kind).toBe("unknown");
+      expect(frames.some((f) => f.method === outcome)).toBe(false);
+    },
+  );
+
+  it.each(["interactionId", "clientTurnId", "originatingMessageId"])(
+    "never credits a live model cancellation with another %s",
+    (key) => {
+      const foreign = {
+        ...modelStopped,
+        data: { ...modelStopped.data, [key]: "another" },
+      };
+      expect(
+        liveTextResult(
+          liveStopped.map((e) => (e === modelStopped ? foreign : e)),
+          { ...turn, stopAcknowledged: true },
+        ),
+      ).toEqual({ kind: "unknown" });
+    },
+  );
+
+  it("does not accept a cyclic or foreign stop chain", async () => {
+    const previous = { ...anotherQuestion, id: "earlier-user-event" };
+    for (const [begin, finish] of [
+      [turnStart, { ...stoppedEnd, id: abortEvent.id }],
+      [turnStart, { ...stoppedEnd, id: turnStart.id }],
+      [{ ...turnStart, parentId: previous.id }, stoppedEnd],
+      [{ ...turnStart, parentId: abortEvent.id }, stoppedEnd],
+    ]) {
+      const { history, frames } = await loadSnapshot([
+        start,
+        previous,
+        root,
+        begin,
+        abortEvent,
+        finish,
+      ]);
+      expect(history.at(-1).result.kind).toBe("unknown");
+      expect(frames.some((f) => f.method === outcome)).toBe(false);
+    }
+  });
+
+  it.each(["interactionId", "clientTurnId", "originatingMessageId", "turnId"])(
+    "preserves independently owned text despite a conflicting %s on the ending",
+    async (key) => {
+      const owned = {
+        ...reply,
+        data: {
+          ...reply.data,
+          interactionId: root.data.interactionId,
+          clientTurnId: turn.clientTurnId,
+        },
+      };
+      const finish = {
+        ...stoppedEnd,
+        data: { ...stoppedEnd.data, [key]: "other" },
+      };
+      const events = [start, root, turnStart, abortEvent, owned, finish];
+      const { history, frames } = await loadSnapshot(events);
+      expect(history[0]).toMatchObject({
+        result: { kind: "unknown" },
+        partialText: reply.data.content,
+      });
+      expect(frames.map((frame) => frame.params.update?.content.text)).toEqual([
+        root.data.content,
+        reply.data.content,
+      ]);
+      const request = vi.fn(async () => ({
+        events,
+        cursorStatus: "ok",
+        hasMore: false,
+      }));
+      await expect(
+        CopilotTextSession.resume({ request }, target),
+      ).rejects.toThrow("outcome not confirmed");
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps attributable text separate from a conflicting abort and refuses resume", async () => {
+    const events = [start, root, turnStart, abortEvent, reply, stoppedEnd];
+    const { history, frames } = await loadSnapshot(events);
+    expect(history[0].result.kind).toBe("unknown");
+    expect(frames.map((frame) => frame.params.update?.content.text)).toEqual([
+      root.data.content,
+      reply.data.content,
+    ]);
+    const request = vi.fn(async () => ({
+      events,
+      cursorStatus: "ok",
+      hasMore: false,
+    }));
+    await expect(
+      CopilotTextSession.resume({ request }, target),
+    ).rejects.toThrow("outcome not confirmed");
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "sessions.readPersistedEvents",
+    ]);
+    expect(liveTextResult([...events.slice(1), idle], turn)).toEqual({
+      kind: "unknown",
+    });
+    const wrong = {
+      ...reply,
+      data: { ...reply.data, originatingMessageId: "wrong" },
+    };
+    const foreign = await loadSnapshot([
+      start,
+      root,
+      turnStart,
+      abortEvent,
+      wrong,
+      stoppedEnd,
+    ]);
+    expect(
+      foreign.frames.map((frame) => frame.params.update?.content.text),
+    ).toEqual([root.data.content]);
+  });
+
+  it("preserves exact user IDs even when unsuitable for stop markers", async () => {
+    for (const messageId of ["é".repeat(64), "é".repeat(65), "  ", "a\nb"]) {
+      const { frames } = await loadSnapshot([
+        start,
+        { ...root, data: { ...root.data, messageId } },
+        turnStart,
+        abortEvent,
+        stoppedEnd,
+      ]);
+      expect(frames[0].params.update.messageId).toBe(messageId);
+      expect(frames.filter((f) => f.method === outcome)).toHaveLength(
+        messageId === "é".repeat(64) ? 1 : 0,
+      );
+    }
   });
 
   it("cold-reads only the original owned session, rejects partial history and isolates roots", () => {
@@ -350,8 +786,12 @@ describe("Copilot text outcome attribution", () => {
       events: [start, root, reply, end, another, end, another401],
     };
     expect(readTextHistory(page, target)).toEqual([
-      { text: turn.text, result: { kind: "reply", text: "回执" } },
-      { text: "第二条", result: { kind: "serviceAuthenticationFailed" } },
+      { ...question, result: { kind: "reply", text: "回执" } },
+      {
+        messageId: "next",
+        text: "第二条",
+        result: { kind: "serviceAuthenticationFailed" },
+      },
     ]);
     expect(readTextHistory({ ...page, hasMore: true }, target)).toBeNull();
     expect(
