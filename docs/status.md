@@ -160,6 +160,8 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 **重开时的停止提示候选。** 主 Agent 从 `c8460c544` 独立修复 [AC-INFRA-08](specs/infra-journeys.md#ac-infra-08)。在 Copilot 官方文本 SDK 的[合成快照](../scripts/copilot-sdk-text-session.test.mjs)中，首轮已确认用户中断，下一轮同文并正常答复。旧加载丢失两个提问标识及停止结果，合成一条提问。现按原会话、当前连接和原提问标识恢复提示。隔离浏览器用实际文本读取、提取的原生校验和[历史投影](../src/runtime/session_history_stop.test.ts)复核，首轮显示停止，第二轮独立显示答复。父节点自指或归属冲突时不显示停止。中断与回复矛盾时保留可归属文字，结果未知，拒绝续接。仅读取内存样本，未验安装版和真实服务。沿用 Pi 原有来源限制，不改变 [OpenCode 缺回执的结论](evidence/2026-12-12-draft-switch/README.md#ds-25-停止后重开两条原对话)。
 
+补核 `1d4989daf` 的归属冲突。隔离重开七组保留原草稿、附件、结果未知的首项及后续待发。修前指向前轮回答、重复编号和循环也可能显示已停止，冲突文字可挂到本轮。修后只有原轮有据的一组显示停止；能归属的正文可读，冲突文字不投到该轮。实时停止另核本次中断到结束之间的模型取消及随后空闲，旧轮回执或冲突标识不能代用。冷开仍按原生历史可提供的证据判断。扩大到 13 组后，四组只有结束标识冲突时也保留归属已核的正文，结果仍未知，不能续接。以上限受控输入、提取校验函数与浏览器，未核正式安装及真实发送。
+
 **已合入。** [#198](https://github.com/KPGH-FJ/farfold/pull/198) `37f4872bc` 修复了 [QD-45](evidence/2026-12-12-draft-recovery/README.md#qd-45-正式长稿切回与键盘重新聚焦) 的键盘重新聚焦错误。Mac 0.1.7 两份长稿编辑行可见且落点正确，经列表或相邻按钮键盘返回仍在第 65 行末。DOCX 换版后取消保留原文，明确重确认才保存新版。音频及发送时来源失效未实测。
 
 **范围。** [AC-REQUEST-05](specs/request-control.md#ac-request-05) · [AC-REQUEST-06](specs/request-control.md#ac-request-06) 分别验未准备和已准备的草稿。[重启后保持暂停](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续) · [两条带附件待发重启后继续](evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)核过主动继续且每条实答一次。附件外部实际读取未证。[带附件待发六组受控恢复](evidence/2026-12-12-draft-recovery/README.md#qd-05-带附件的待发恢复) · [保存期间文件失效](evidence/2026-12-12-draft-recovery/README.md#qd-06-待发保存期间文件失效) · [正式版重开和移除附件](evidence/2026-12-12-draft-recovery/README.md#qd-07-正式版重开和移除附件) · [先写稿再选位置](evidence/2026-12-12-draft-switch/README.md)分属受控或安装样本。

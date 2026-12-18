@@ -310,7 +310,60 @@ function hasToolActivity(events) {
   );
 }
 
-function completedAbort(events, root, userEvents) {
+function matchesTurn(data, root) {
+  return (
+    (data.turnId === undefined || data.turnId === root.turnId) &&
+    (data.clientTurnId === undefined ||
+      data.clientTurnId === root.clientTurnId) &&
+    (data.interactionId === undefined ||
+      data.interactionId === root.interactionId) &&
+    (data.originatingMessageId === undefined ||
+      data.originatingMessageId === root.messageId)
+  );
+}
+
+// Index just this read. Duplicate event IDs or forward edges cannot
+// establish ownership. An older prefix may be absent from the SDK page.
+function stopLineage(page) {
+  const positions = new Map();
+  const questions = new Map();
+  for (const [index, event] of page.entries()) {
+    if (validId(event?.id))
+      positions.set(event.id, positions.has(event.id) ? -1 : index);
+    if (event?.type === "user.message") questions.set(event.data, index);
+  }
+  const ordered = [];
+  for (const [i, event] of page.entries()) {
+    const parent = positions.get(event?.parentId);
+    ordered.push(
+      parent === undefined || (parent >= 0 && parent < i && ordered[parent]),
+    );
+  }
+  return (root, start, abort, end, extra = []) => {
+    const first = questions.get(root);
+    if (!ordered[first]) return false;
+    for (const event of [page[first], start, abort, end, ...extra]) {
+      if (event.id !== undefined && page[positions.get(event.id)] !== event)
+        return false;
+    }
+    // A turn may have intermediate events after its question. A start
+    // pointing around the question to another turn cannot confirm a stop.
+    for (const event of [start, ...extra]) {
+      let index =
+        event.id === undefined ? page.indexOf(event) : positions.get(event.id);
+      if (!ordered[index]) return false;
+      while (index > first && page[index].parentId != null) {
+        index = positions.get(page[index].parentId);
+        if (index === undefined || index < first) return false;
+        if (index > first && !matchesTurn(page[index].data ?? {}, root))
+          return false;
+      }
+    }
+    return true;
+  };
+}
+
+function completedAbort(events, root, linked, live = false) {
   const starts = events.filter(
     (event) => event?.type === "assistant.turn_start",
   );
@@ -321,6 +374,29 @@ function completedAbort(events, root, userEvents) {
   const [end] = ends;
   const abortIndex = events.indexOf(abort);
   const endIndex = events.indexOf(end);
+  const calls = events
+    .slice(abortIndex + 1, endIndex)
+    .filter(
+      (event) =>
+        event?.type === "model.call_finished" &&
+        event.data?.turnId === root?.turnId &&
+        event.data &&
+        matchesTurn(event.data, root),
+    );
+  // History can omit model events. A live cancellation must also have
+  // evidence inside this abort, followed by the matching idle.
+  const proof = [];
+  if (live) {
+    const cancelled = calls.find((call) => call.data.outcome === "cancelled");
+    const settled = events.at(-1);
+    if (
+      !cancelled ||
+      settled?.type !== "session.idle" ||
+      !matchesTurn(settled.data, root)
+    )
+      return false;
+    proof.push(cancelled, settled);
+  }
   return (
     validId(root?.turnId) &&
     validId(root.interactionId) &&
@@ -338,75 +414,71 @@ function completedAbort(events, root, userEvents) {
     end.parentId === abort.id &&
     (end.id === undefined ||
       (validId(end.id) && end.id !== start.id && end.id !== abort.id)) &&
-    (start.parentId === undefined ||
-      (start.parentId !== start.id &&
-        start.parentId !== abort.id &&
-        start.parentId !== end.id &&
-        (!userEvents?.has(start.parentId) ||
-          userEvents.get(start.parentId) === root))) &&
-    [start, abort, end].every(
-      ({ data }) =>
-        (data.turnId === undefined || data.turnId === root.turnId) &&
-        (data.clientTurnId === undefined ||
-          data.clientTurnId === root.clientTurnId) &&
-        (data.interactionId === undefined ||
-          data.interactionId === root.interactionId) &&
-        (data.originatingMessageId === undefined ||
-          data.originatingMessageId === root.messageId),
-    ) &&
+    [start, abort, end].every(({ data }) => matchesTurn(data, root)) &&
+    linked(root, start, abort, end, proof) &&
     events.indexOf(start) < abortIndex &&
     abortIndex < endIndex &&
-    // Persisted history can omit model events. An explicit success in the
-    // abort-to-end sequence contradicts a stopped result for this turn.
-    !records(
-      events.slice(abortIndex + 1, endIndex),
-      "model.call_finished",
-    ).some(
-      (call) =>
-        call?.turnId === root.turnId &&
-        (call.interactionId === undefined ||
-          call.interactionId === root.interactionId) &&
-        call.outcome === "success",
-    ) &&
+    !calls.some((call) => call.data.outcome === "success") &&
     !hasToolActivity(events) &&
     records(events, "assistant.message").length === 0 &&
     records(events, "session.error").length === 0
   );
 }
 
-function classify(events, root, wireModel) {
+function ownsMessage(data, root) {
+  return (
+    data?.originatingMessageId === root.messageId &&
+    data.turnId === root.turnId &&
+    matchesTurn(data, root)
+  );
+}
+
+function attributableText(events, root, wireModel) {
+  const messages = records(events, "assistant.message");
+  const reply = messages[0];
   if (
     !validId(root?.messageId) ||
     !validId(root.turnId) ||
-    hasToolActivity(events)
+    hasToolActivity(events) ||
+    records(events, "session.error").length !== 0 ||
+    messages.length !== 1 ||
+    !ownsMessage(reply, root)
   )
-    return unknown;
-  const owned = (data) =>
-    data?.originatingMessageId === root.messageId &&
-    data?.turnId === root.turnId;
-  const endings = records(events, "assistant.turn_end");
-  if (endings.length !== 1 || endings[0]?.turnId !== root.turnId)
-    return unknown;
-
-  const messages = records(events, "assistant.message");
-  const errors = records(events, "session.error");
-  if (messages.length === 0 && errors.length === 1 && owned(errors[0])) {
-    // An unattributed, generic or late provider diagnostic stays unknown.
-    return errors[0].statusCode === 401 &&
-      errors[0].errorType === "authentication"
-      ? { kind: "serviceAuthenticationFailed" }
-      : unknown;
-  }
-  if (errors.length > 0 || messages.length !== 1 || !owned(messages[0]))
-    return unknown;
-  const reply = messages[0];
-  return reply.model === wireModel &&
+    return;
+  if (
+    reply.model === wireModel &&
     typeof reply.content === "string" &&
     reply.content.trim() &&
     Array.isArray(reply.toolRequests) &&
     reply.toolRequests.length === 0
-    ? { kind: "reply", text: reply.content }
-    : unknown;
+  )
+    return reply.content;
+}
+
+function classify(events, root, wireModel) {
+  const endings = records(events, "assistant.turn_end");
+  if (
+    !validId(root?.messageId) ||
+    !validId(root.turnId) ||
+    hasToolActivity(events) ||
+    endings.length !== 1 ||
+    endings[0]?.turnId !== root.turnId ||
+    !matchesTurn(endings[0], root)
+  )
+    return unknown;
+  const errors = records(events, "session.error");
+  if (errors.length > 0) {
+    // An unattributed, generic or late provider diagnostic stays unknown.
+    return errors.length === 1 &&
+      records(events, "assistant.message").length === 0 &&
+      ownsMessage(errors[0], root) &&
+      errors[0].statusCode === 401 &&
+      errors[0].errorType === "authentication"
+      ? { kind: "serviceAuthenticationFailed" }
+      : unknown;
+  }
+  const text = attributableText(events, root, wireModel);
+  return text ? { kind: "reply", text } : unknown;
 }
 
 export function liveTextResult(
@@ -435,9 +507,8 @@ export function liveTextResult(
       completedAbort(
         events.slice(events.findIndex((event) => event?.data === root) + 1),
         root,
-      ) &&
-      records(events, "model.call_finished").some(
-        (call) => call?.turnId === root.turnId && call?.outcome === "cancelled",
+        stopLineage(events),
+        true,
       )
       ? { kind: "cancelled" }
       : unknown;
@@ -472,7 +543,6 @@ export function readTextHistory(
   const history = [];
   const ids = new Set();
   const turnOwners = new Map();
-  const userEvents = new Map();
   const recordedMessageIds = new Set(
     records(page.events, "user.message").map((root) => root?.messageId),
   );
@@ -498,8 +568,6 @@ export function readTextHistory(
     )
       return null;
     ids.add(root.messageId);
-    if (validId(event.id))
-      userEvents.set(event.id, userEvents.has(event.id) ? null : root);
     // An abort may identify a turn only by these two fields. Neither
     // adjacency nor equal prompt text distinguishes a reused pair.
     let turnKey;
@@ -510,22 +578,23 @@ export function readTextHistory(
     segment = { root, events: [], turnKey };
   }
   if (segment) history.push(segment);
+  const linked = stopLineage(page.events);
   return history.map(({ root, events, turnKey }) => {
     const question = { messageId: root.messageId, text: root.content };
     if (
       turnOwners.get(turnKey) === root &&
-      completedAbort(events, root, userEvents)
+      completedAbort(events, root, linked)
     )
       return { ...question, result: { kind: "cancelled" } };
-    const result = classify(events, root, wireModel);
     if (!events.some((event) => event?.type === "abort"))
-      return { ...question, result };
+      return { ...question, result: classify(events, root, wireModel) };
     // Even attributable text is not proof of an ordinary ending when a
     // conflicting abort remains. Keep the text readable, never resume it.
+    const partialText = attributableText(events, root, wireModel);
     return {
       ...question,
       result: unknown,
-      ...(result.kind === "reply" && { partialText: result.text }),
+      ...(partialText && { partialText }),
     };
   });
 }
