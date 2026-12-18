@@ -176,10 +176,10 @@ export function useDraftSendIntent(view: DraftSendView) {
     const current = latest.current;
     current.requireCurrent();
     if (
-      view.ready &&
-      (!current.ready ||
-        view.prepared !== current.prepared ||
-        connectionId !== current.prepared?.connectionId)
+      view.selection !== current.selection ||
+      view.ready !== current.ready ||
+      view.prepared !== current.prepared ||
+      connectionId !== current.prepared?.connectionId
     )
       return false;
     if (

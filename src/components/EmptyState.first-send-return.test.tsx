@@ -734,3 +734,90 @@ it.each(["same", "batched", "edited", "left"])(
     }
   },
 );
+
+it("does not send an unprepared submission through a model picked during its file check", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  h.enabled = true;
+  props.active = true;
+  newConversationChoice.config = {};
+  h.selections.set("A", { service: null, config: {} });
+  const state = freshThreadState("model-choice", "A", "/work", "native");
+  state.configOptions = [
+    {
+      id: "model",
+      name: "model",
+      type: "select",
+      currentValue: "current-A",
+      options: ["current-A", "other"].map((value) => ({ value, name: value })),
+    },
+  ];
+  h.live = state;
+  h.open.mockResolvedValue(state);
+  h.setConfig.mockImplementation(async (_key, id, value) => {
+    state.configOptions = state.configOptions.map((option) =>
+      option.id === id ? { ...option, currentValue: value } : option,
+    );
+  });
+  const input = {
+    text: "Keep my draft",
+    attachments: [
+      {
+        id: "file",
+        kind: "file" as const,
+        name: "keep.txt",
+        uri: "file:///fixture/keep.txt",
+        deliveryMode: "location" as const,
+      },
+    ],
+  };
+  composerDrafts.update("new", () => input);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => (release = resolve));
+  let checks = 0;
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "draft_attachment_check" && ++checks === 1) await pending;
+    return null;
+  });
+  const editor = mountEditor();
+  const pendingWrites: boolean[] = [];
+  const flush = vi
+    .spyOn(draftPersistence, "flush")
+    .mockImplementation(async () => {
+      pendingWrites.push(Boolean(composerDrafts.read("new").sendPending));
+    });
+  const dispatch = vi.spyOn(sending, "sendNewConversation").mockResolvedValue();
+  try {
+    editor.render();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composer().props.thread).toBeNull();
+    editor.enter();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checks).toBe(1);
+    modelPicker();
+    await vi.advanceTimersByTimeAsync(251);
+    expect(composer().props.thread).toBe(state);
+    editor.render();
+    const apply = modelPicker().props.onApply as (
+      value: unknown,
+    ) => Promise<void>;
+    await apply({ service: null, modelValue: "other" });
+    (modelPicker().props.onClose as () => void)();
+    editor.render();
+    expect(newConversationChoice.config.model).toBe("other");
+    release();
+    await vi.advanceTimersByTimeAsync(300);
+    editor.render();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(composerDrafts.read("new")).toMatchObject(input);
+    expect(composerDrafts.read("new").sendPending).toBeFalsy();
+    expect(pendingWrites).not.toContain(true);
+    editor.enter();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(dispatch).toHaveBeenCalledOnce();
+  } finally {
+    editor.unmount();
+    dispatch.mockRestore();
+    flush.mockRestore();
+  }
+});

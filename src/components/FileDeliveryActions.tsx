@@ -15,6 +15,11 @@ import { FileCopyJobsStatus } from "./FileCopyJobsStatus";
 import { TEXT_BLOCK_STRINGS as T } from "../runtime/text_block_strings";
 import { FILE_DELIVERY_STRINGS as S } from "../runtime/file_delivery_strings";
 import {
+  FILE_OPEN_STRINGS as F,
+  withdrawnNotice,
+} from "../runtime/file_open_strings";
+import { sameReadingFile } from "../runtime/preview_reading_position";
+import {
   MAX_INLINE_TEXT_BYTES,
   supportsTextFilePreview,
 } from "../runtime/text_block_preview";
@@ -32,6 +37,22 @@ export interface FileDeliveryActionsProps {
   identity: string;
   onOpenHtml?: (file: VerifiedFile) => void;
   onOpenFile?: OpenFilePreview;
+}
+
+interface FileSelection {
+  selected: string | null;
+  // Keep the last target for rechecking even after its actions are revoked.
+  target: VerifiedFile | null;
+  file: VerifiedFile | null;
+}
+
+function recheckFailure(error: unknown) {
+  const code =
+    error && typeof error === "object" && "code" in error ? error.code : null;
+  if (code === "pending") return S.checkWaitExpired;
+  if (code === "busy") return S.checkBusy;
+  if (code === "tooLarge") return T.failures.tooLarge;
+  return withdrawnNotice(code) ?? F.withdrawn.unavailable;
 }
 
 /** Arguments to write/edit tools are not evidence of a reported output file. */
@@ -57,14 +78,24 @@ export function FileDeliveryControls({
   onOpenFile,
 }: FileDeliveryActionsProps) {
   const candidate = reportedArtifactPath(card);
-  const [selected, setSelected] = useState<string | null>(null);
-  const currentSelection = useRef(selected);
-  const [file, setVerified] = useState<VerifiedFile | null>(null);
-  const currentFile = useRef<VerifiedFile | null>(null);
-  const setFile = (next: VerifiedFile | null) => {
-    currentFile.current = next;
-    setVerified(next);
+  const [selection, publishSelection] = useState<FileSelection>({
+    selected: null,
+    target: null,
+    file: null,
+  });
+  const { selected, target, file } = selection;
+  const currentSelection = useRef(selection);
+  const ownsSelection = () => currentSelection.current === selection;
+  const setSelection = (next: FileSelection) => {
+    currentSelection.current = next;
+    publishSelection(next);
   };
+  const setFile = (next: VerifiedFile | null) =>
+    setSelection({
+      selected: currentSelection.current.selected,
+      target: next ?? currentSelection.current.target,
+      file: next,
+    });
   const [preview, setPreview] = useState<TextPreview | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -125,8 +156,6 @@ export function FileDeliveryControls({
     }
   };
 
-  const ownsSelection = () =>
-    currentSelection.current === selected && currentFile.current === file;
   const verify = () => {
     if (!ownsSelection()) return;
     return run(S.checking, async (token) => {
@@ -134,6 +163,23 @@ export function FileDeliveryControls({
       setPreview(null);
       const path = selected ?? candidate;
       if (!path || !workingDirectory.trim()) throw new Error(S.missingRoot);
+      if (target) {
+        try {
+          const check = await fileDelivery.checkRevision(target, "content");
+          if (!current(token)) return;
+          if (check?.kind !== "verified" || !check.file)
+            setError(F.withdrawn.unavailable);
+          else if (
+            check.file.path !== target.path ||
+            !sameReadingFile(target, check.file)
+          )
+            setError(F.withdrawn.redirected);
+          else setFile(check.file);
+        } catch (cause) {
+          if (current(token)) setError(recheckFailure(cause));
+        }
+        return;
+      }
       const next = selected
         ? await fileDelivery.inspectSelected(path)
         : await fileDelivery.inspect(workingDirectory, path);
@@ -150,9 +196,7 @@ export function FileDeliveryControls({
       });
       // No inspect after cancellation, a changed selection or an unmounted view.
       if (!current(token) || typeof path !== "string") return;
-      currentSelection.current = path;
-      setSelected(path);
-      setFile(null);
+      setSelection({ selected: path, file: null, target: null });
       setPreview(null);
       const next = await fileDelivery.inspectSelected(path);
       if (current(token)) setFile(next);
@@ -162,7 +206,7 @@ export function FileDeliveryControls({
     action: (value: VerifiedFile) => Promise<string | void>,
     message: string,
   ) => {
-    if (!file || currentFile.current !== file) return;
+    if (!file || !ownsSelection()) return;
     const value = file;
     return run(S.deliveryPending, async (token) => {
       const outcome = await action(value);
@@ -171,7 +215,7 @@ export function FileDeliveryControls({
   };
 
   const copy = () => {
-    if (!file || currentFile.current !== file) return;
+    if (!file || !ownsSelection()) return;
     const value = file;
     return run(S.deliveryPending, async (token) => {
       const destination = await save({
@@ -226,7 +270,7 @@ export function FileDeliveryControls({
         : null
       : candidate && relativeVerifiedFilePath(file.root, file.resolvedPath));
   const read = () => {
-    if (!file || currentFile.current !== file) return;
+    if (!file || !ownsSelection()) return;
     if (!inline) {
       if (
         panePath &&
@@ -300,7 +344,7 @@ export function FileDeliveryControls({
         hidden={!toolsOpen}
         style={{ flexWrap: "wrap" }}
       >
-        {candidate && !selected && onOpenFile && !file && (
+        {candidate && !selected && onOpenFile && !target && (
           <button
             type="button"
             className="btn btn-ghost"
@@ -336,7 +380,7 @@ export function FileDeliveryControls({
               disabled={disabled}
               onClick={() => {
                 if (
-                  currentFile.current !== file ||
+                  !ownsSelection() ||
                   !mounted.current ||
                   !activeRef.current ||
                   busy.current !== null
