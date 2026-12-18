@@ -207,9 +207,18 @@ it.each([
         },
       ],
     ]);
+    const retired = desktopNotificationDiagnostic();
+    expect(retired).toMatchObject({
+      frontend: { kind, phase: "suppressed", reason: "not_pending" },
+      backendAttempt: {
+        rendererNonce: calls[0][1].rendererNonce,
+        sequence: calls[0][1].sequence,
+      },
+    });
     release("suppressed");
     await settle();
-    expect(desktopNotificationDiagnostic().frontend.phase).toBe("suppressed");
+    expect(desktopNotificationDiagnostic()).toEqual(retired);
+    expect(sent()).toHaveLength(1);
   },
 );
 

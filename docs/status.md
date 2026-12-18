@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**先看[唯一活动计划](../plans/agent-access.md#当前接续)确认当前阶段和停止条件。** 2026-12-17，主线 `c8460c544` 已合入 [#202 回答呈现](#arch-34)，[#200 Windows 修复](https://github.com/KPGH-FJ/farfold/pull/200)仍是草稿。表中列已测版本，预览与缺口查对应 PR 和[分候选实测](evidence/README.md#本轮分候选实测)。沿用[现行授权与限制](../AGENTS.md#当前有效的授权与限制)，单次许可不复用。
+**先看[唯一活动计划](../plans/agent-access.md#当前接续)确认当前阶段和停止条件。** 2026-12-18，主线 `c8460c544` 已合入 [#202](#arch-34)，首批内测前的基础体验开发已开工。[#207](https://github.com/KPGH-FJ/farfold/pull/207) 与 #200 均为独立草稿。暂缓邀请时继续修复可控缺口。表中列已测版本，当前候选、预览与缺口查各 PR 和[12 月 16–17 日分候选实测](evidence/README.md#本轮分候选实测)。沿用[现行授权与限制](../AGENTS.md#当前有效的授权与限制)，单次许可不复用。
 
 **本机查询。** [#205](https://github.com/KPGH-FJ/farfold/pull/205) 合入后，`4245798c2` 的桌面检出误扫五份未跟踪旧规格，ARCH-34 查询在 AC-PREP-01 缺原编号处失败。同提交干净检出正常。保全并校验旧稿后仅移出这五份。两处文档检查、ARCH-34、H18 与 P47、P49、NEW-24（B、C、K）和基础设施索引均通过，除检出位置外输出一致。沿用[现行导航](README.md#行为规格)，将有效条件归入[接入](specs/conversation-continuity.md#ac-access-01)、[整理](specs/conversation-continuity.md#ac-continuity-03)、[工具](specs/conversation-continuity.md#ac-tools-01)及[预览](specs/request-control.md#ac-material-04)。这次查询复验不计作产品实测。
 
@@ -456,6 +456,10 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 <!-- task-current: P47 -->
 
 ### P47
+
+**撤回原因复核。** 主 Agent 在 #200 原分支接续 `d117b6363`。同一次提醒已确认撤回后，迟到的普通抑制回执会覆盖原因，撤回时新偏好也可能盖掉提交时偏好。[审批和提问](../src/runtime/desktop_notifications.channel.test.ts)、[完成](../src/runtime/desktop_notifications.success.test.ts)及[相反回执顺序](../src/runtime/desktop_notifications.test.ts)合计 9 项原先失败。另 4 项复现撤回请求失败时已知提交或抑制又显示为未知、或遗留本次临时警告。修后提醒前端四份测试 137 项通过。同一尝试保留已确认的结果和原偏好，未改系统派发。
+
+[撤回顺序](../src-tauri/src/desktop_notifications/tickets.rs)用受控等待分别核检查中、检查后派发前和无撤回，派发闭包调用 0、0、1 次。已派发后系统拒绝也不会变成未派发。实机 `bba215a84` 已送达点击后拒绝，不能证明同一次审批在系统检查期间失效、尚未派发的提醒撤回且未重发。此项仍缺实机证据，独立 Mac 用户归档及系统未抑制时的展示、声音和点击待环境恢复。
 
 [#200 受测版本](https://github.com/KPGH-FJ/farfold/pull/200)分开核对。Windows 正常退出后无旧条目可点，退出后点击未验，当前不支持冷启动定位。旧包缺审批、提问和意外中断样本，后续审批与点击结果按原 PR 分版核对。
 

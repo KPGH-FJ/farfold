@@ -660,11 +660,23 @@ export class DesktopNotifications {
           sequence,
         });
         let failedBeforeDispatch = false;
+        let submitted: unknown;
+        let withdrawalWarning: PreferenceState | undefined;
         const withdrawalUnknown = () => {
-          if (failedBeforeDispatch) return;
+          if (
+            failedBeforeDispatch ||
+            submitted === "submitted" ||
+            submitted === "suppressed"
+          )
+            return;
           record("unconfirmed", "unconfirmed", undefined, undefined, false);
-          if (isCurrentSubmission())
+          if (
+            isCurrentSubmission() &&
+            this.state.submissionError !== NOTIFICATION_STRINGS.submitError
+          ) {
             this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
+            withdrawalWarning = this.state;
+          }
         };
         const attempt = {
           current: relevant,
@@ -681,15 +693,21 @@ export class DesktopNotifications {
                     : null;
                 // A failed withdrawal cannot make a definitive pre-dispatch
                 // error unknown. alreadySubmitted still awaits the submit receipt.
-                if (failedBeforeDispatch) return;
-                if (state === "withdrawn") record("suppressed", "not_pending");
+                if (failedBeforeDispatch || submitted === "submitted") return;
+                if (state === "withdrawn")
+                  record(
+                    "suppressed",
+                    "not_pending",
+                    undefined,
+                    undefined,
+                    false,
+                  );
                 else if (state !== "alreadySubmitted") withdrawalUnknown();
               })
               .catch(withdrawalUnknown);
           },
         };
         this.pendingAttempts.add(attempt);
-        let submitted: unknown;
         try {
           submitted = await this.port.submit(
             notice.kind,
@@ -727,12 +745,21 @@ export class DesktopNotifications {
           throw new Error("unconfirmed notification receipt");
         // Retain the actual gate-time preferences, not choices made while the
         // operating system's asynchronous submission was in flight.
-        record(submitted, submitted, undefined, undefined, false);
+        // Only an exact withdrawal can set not_pending after submission.
+        // Its matching generic suppression adds no further detail.
         if (
-          submitted === "submitted" &&
+          submitted !== "suppressed" ||
+          candidate.frontend.reason !== "not_pending"
+        )
+          record(submitted, submitted, undefined, undefined, false);
+        // Clear only this attempt's still-current provisional warning.
+        // A separate unknown result must remain visible after another success.
+        if (
           isCurrentSubmission() &&
-          this.state.submissionError &&
-          this.state.submissionError !== NOTIFICATION_STRINGS.submitError
+          (this.state === withdrawalWarning ||
+            (submitted === "submitted" &&
+              this.state.submissionError &&
+              this.state.submissionError !== NOTIFICATION_STRINGS.submitError))
         )
           this.publish({ submissionError: null });
       } catch {

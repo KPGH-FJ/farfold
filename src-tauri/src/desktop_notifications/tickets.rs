@@ -401,23 +401,78 @@ mod tests {
         }
         assert!(tickets.0.lock().unwrap().watermarks.is_empty());
     }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SettingsRead {
+        InProgress,
+        Returned,
+    }
+
+    // The test controls both sides of a simulated settings read. Keep the
+    // final dispatch gate under test even when a withdrawal is already known.
+    fn controlled_settings_dispatch(withdraw_at: Option<SettingsRead>) -> (Option<()>, usize) {
+        use super::super::SystemSettings;
+        use SettingsRead::{InProgress, Returned};
+
+        let timeout = std::time::Duration::from_secs(10);
+        let tickets = Tickets::default();
+        let ticket = tickets.claim(RENDERER, 1).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let pause = |step| {
+                entered_tx.send((step, ticket.pending())).unwrap();
+                resume_rx.recv_timeout(timeout).unwrap();
+            };
+            let read_settings = || {
+                pause(InProgress);
+                SystemSettings::from_native(3, true, true)
+            };
+            let settings = read_settings();
+            assert!(settings.allowed());
+            pause(Returned);
+            let mut calls = 0;
+            let result = ticket.dispatch(|| calls += 1);
+            done_tx.send((result, calls)).unwrap();
+        });
+        let mut pending = true;
+        for step in [InProgress, Returned] {
+            assert_eq!(entered_rx.recv_timeout(timeout).unwrap(), (step, pending));
+            if withdraw_at == Some(step) {
+                assert_eq!(
+                    tickets.withdraw(RENDERER, 1).state,
+                    WithdrawalState::Withdrawn
+                );
+                pending = false;
+            }
+            resume_tx.send(()).unwrap();
+        }
+        let result = done_rx.recv_timeout(timeout).unwrap();
+        worker.join().unwrap();
+        result
+    }
+
     #[test]
     fn withdrawal_during_settings_wait_blocks_the_actual_dispatch_after_resume() {
-        let tickets = Arc::new(Tickets::default());
-        let ticket = tickets.claim(RENDERER, 1).unwrap();
-        assert!(ticket.pending());
-        let (resume_tx, resume_rx) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            resume_rx.recv().unwrap();
-            ticket.dispatch(|| panic!("withdrawn settings wait must not reach native submit"))
-        });
         assert_eq!(
-            tickets.withdraw(RENDERER, 1).state,
-            WithdrawalState::Withdrawn
+            controlled_settings_dispatch(Some(SettingsRead::InProgress)),
+            (None, 0)
         );
-        resume_tx.send(()).unwrap();
-        assert!(worker.join().unwrap().is_none());
     }
+
+    #[test]
+    fn withdrawal_after_settings_return_still_blocks_dispatch() {
+        assert_eq!(
+            controlled_settings_dispatch(Some(SettingsRead::Returned)),
+            (None, 0)
+        );
+    }
+
+    #[test]
+    fn authorized_settings_without_withdrawal_dispatch_once() {
+        assert_eq!(controlled_settings_dispatch(None), (Some(()), 1));
+    }
+
     #[test]
     fn observer_drop_does_not_prevent_withdrawing_the_queued_execution_owner() {
         let tickets = Tickets::default();

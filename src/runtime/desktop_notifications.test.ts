@@ -811,6 +811,54 @@ describe("last desktop reminder diagnostic", () => {
     expect(f.background).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["withdrawal first", "suppression first"])(
+    "keeps an exact withdrawal and the original preferences (%s)",
+    async (order) => {
+      const f = fixture();
+      const submission = deferred<string>();
+      const withdrawal = deferred<{ state: string }>();
+      f.submit.mockReturnValueOnce(submission.promise);
+      f.withdraw.mockReturnValueOnce(withdrawal.promise);
+      await f.notifications.load();
+      f.notifications.observe(f.s, approval, true);
+      applyPermissionRequest(f.s, approval);
+      await settle();
+      const pending = f.notifications.diagnostic();
+      expect(pending.frontend.phase).toBe("submitting");
+      f.s.pendingPermissions = [];
+      f.notifications.checkSuccess();
+      expect(f.withdraw).toHaveBeenCalledExactlyOnceWith(
+        f.submit.mock.calls[0][3],
+        f.submit.mock.calls[0][1],
+      );
+      await f.notifications.setEnabled(false);
+      if (order === "suppression first") {
+        submission.resolve("suppressed");
+        await settle();
+        expect(f.notifications.diagnostic().frontend).toMatchObject({
+          phase: "suppressed",
+          reason: "suppressed",
+        });
+        withdrawal.resolve({ state: "withdrawn" });
+      } else {
+        withdrawal.resolve({ state: "withdrawn" });
+        await settle();
+        submission.resolve("suppressed");
+      }
+      await settle();
+      expect(f.notifications.snapshot().enabled).toBe(false);
+      expect(f.notifications.diagnostic()).toEqual({
+        ...pending,
+        frontend: {
+          ...pending.frontend,
+          phase: "suppressed",
+          reason: "not_pending",
+        },
+      });
+      expect(f.submit).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each(["withdrawal first", "failure first"])(
     "keeps a definite Windows failure when retirement races it (%s)",
     async (order) => {
@@ -1219,3 +1267,48 @@ it("rechecks Windows permission after a failed save without reusing an older rea
     error: null,
   });
 });
+
+it.each([
+  ["submitted", "submit first"],
+  ["submitted", "withdrawal first"],
+  ["suppressed", "submit first"],
+  ["suppressed", "withdrawal first"],
+])(
+  "keeps the known %s receipt when withdrawal fails (%s)",
+  async (receipt, order) => {
+    const f = fixture();
+    const submission = deferred<string>();
+    const withdrawal = deferred<{ state: string }>();
+    f.submit.mockReturnValueOnce(submission.promise);
+    f.withdraw.mockReturnValueOnce(withdrawal.promise);
+    await f.notifications.load();
+    f.notifications.observe(f.s, approval, true);
+    applyPermissionRequest(f.s, approval);
+    await settle();
+    f.s.connectionId = "replacement";
+    f.notifications.checkSuccess();
+    expect(f.withdraw).toHaveBeenCalledExactlyOnceWith(
+      f.submit.mock.calls[0][3],
+      1,
+    );
+    if (order === "submit first") {
+      submission.resolve(receipt);
+      await settle();
+      withdrawal.reject(new Error("fixture failed"));
+    } else {
+      withdrawal.resolve({ state: "unknown" });
+      await settle();
+      expect(f.notifications.snapshot().submissionError).toBe(
+        NOTIFICATION_STRINGS.submitError,
+      );
+      submission.resolve(receipt);
+    }
+    await settle();
+    expect(f.notifications.diagnostic()).toMatchObject({
+      frontend: { phase: receipt, reason: receipt },
+      backendAttempt: { sequence: 1 },
+    });
+    expect(f.notifications.snapshot().submissionError).toBeNull();
+    expect(f.submit).toHaveBeenCalledTimes(1);
+  },
+);
