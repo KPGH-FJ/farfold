@@ -147,9 +147,12 @@ fn snapshot(saved: &SavedArchive, path: &str) -> Result<inspect::Snapshot> {
     inspect::same(path, &i.root_stamp)?;
     inspect::same(&i.git_dir, &i.git_stamp)?;
     inspect::same(&i.common_dir, &i.common_stamp)?;
-    let s = inspect::snapshot(Path::new(path))?;
+    // Keep checkout identity and index in the same observation. Every
+    // preview, confirmation and pre-move check opens a fresh reader.
+    let (s, reader) = inspect::observe(Path::new(path))?;
     validate_snapshot_identity(saved, path, &s)?;
-    let index = git::read(Path::new(path), &["ls-files", "--stage", "-z"])?;
+    let index = reader.read(Path::new(path), &["ls-files", "--stage", "-z"])?;
+    reader.matches(&s)?;
     validate_snapshot(saved, path, s, &index)
 }
 fn validate_snapshot(

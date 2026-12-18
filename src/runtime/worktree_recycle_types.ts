@@ -1,3 +1,4 @@
+import type { WorktreeReply } from "./worktree_types";
 export type WorktreeArchive = Readonly<{
   id: string;
   revision: number;
@@ -168,4 +169,21 @@ export function parseWorktreeRecycleInspection(
         baseline.agentSetup === null ? null : sha(baseline.agentSetup),
     }),
   });
+}
+
+export function confirmedRecycleCancellation(
+  view: WorktreeRecycleInspection | undefined,
+  reply: WorktreeReply,
+) {
+  return (
+    !!view &&
+    reply.kind === "operation" &&
+    reply.action === view.action &&
+    reply.originalPath === view.originalPath &&
+    reply.retainedPath === view.retainedPath &&
+    reply.state === "cancelled" &&
+    reply.code === "cancelled" &&
+    reply.settled &&
+    !reply.maintenanceActive
+  );
 }

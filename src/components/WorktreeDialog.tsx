@@ -144,6 +144,17 @@ export function WorktreeDialog({
     (operation.action === "archive" ||
       operation.action === "restore" ||
       operation.action === "remove");
+  const timedOutAction =
+    state.recycleTimedOut &&
+    !state.uncertain &&
+    !state.maintenanceLocked &&
+    operation?.kind === "operation" &&
+    operation.operationId === state.operationId &&
+    operation.settled &&
+    operation.state === "cancelled" &&
+    (operation.action === "archive" || operation.action === "restore")
+      ? operation.action
+      : null;
   const operationLabel =
     operation?.kind !== "operation"
       ? S.unknownId
@@ -170,7 +181,9 @@ export function WorktreeDialog({
                 : operation.state === "failed"
                   ? S.recycleFailed
                   : operation.state === "cancelled"
-                    ? S.recycleCancelled
+                    ? timedOutAction
+                      ? S.recycleTimeout[timedOutAction]
+                      : S.recycleCancelled
                     : operation.state === "cancelling"
                       ? S.states.cancelling
                       : S.recycleRunning;
@@ -251,16 +264,18 @@ export function WorktreeDialog({
       <>
         {operation.code && (
           <p>
-            {operation.code === "cancelled" &&
-            (operation.state !== "cancelled" ||
-              maintenanceAction ||
-              operation.action === "recover")
-              ? S.cancelRequested
-              : unsuccessfulCreate &&
-                  operation.state === "failed" &&
-                  operation.code === "waitExpired"
-                ? S.createCheckTimedOut
-                : worktreeErrorMessage(operation.code, operation.action)}
+            {timedOutAction
+              ? S.recycleAgain[timedOutAction]
+              : operation.code === "cancelled" &&
+                  (operation.state !== "cancelled" ||
+                    maintenanceAction ||
+                    operation.action === "recover")
+                ? S.cancelRequested
+                : unsuccessfulCreate &&
+                    operation.state === "failed" &&
+                    operation.code === "waitExpired"
+                  ? S.createCheckTimedOut
+                  : worktreeErrorMessage(operation.code, operation.action)}
           </p>
         )}
         {operation.targetPath &&

@@ -14,6 +14,8 @@ import {
   parseWorktreeLocation,
   parseWorktreeRefs,
   parseWorktreeReply,
+  sameRecoveryProof,
+  confirmedRecycleCancellation,
   parseWorktreeRecycleInspection,
   parseWorktreeRemoveInspection,
   type WorktreeRemoveInspection,
@@ -51,6 +53,7 @@ export type WorktreesSnapshot = Readonly<{
   operationId: string | null;
   operation: WorktreeReply | null;
   createReview?: CreateReview;
+  recycleTimedOut?: boolean;
   uncertain: boolean;
   error: string | null;
 }>;
@@ -80,6 +83,7 @@ let intent: {
   action: "create" | "adopt" | "archive" | "restore" | "remove" | "recover";
   recovery?: { receipt: WorktreeRecovery; targetPath: string };
   recycle?: WorktreeRecycleInspection;
+  expiredRecycle?: boolean;
   creation?: Creation;
   createTarget?: string;
   allowStart: boolean;
@@ -101,28 +105,6 @@ function retireRemoval(id: string) {
     removal.allowed = false;
     removal.confirming = false;
   }
-}
-const recoveryProofKeys = [
-  "id",
-  "archiveId",
-  "archiveRevision",
-  "originalPath",
-  "retainedPath",
-  "repositoryRoot",
-  "headOid",
-  "branch",
-  "path",
-  "bundleBytes",
-  "bundleSha256",
-  "manifestSha256",
-  "rootsSha256",
-  "contentSha256",
-  "rootCount",
-  "objectCount",
-  "objectFormat",
-] as const;
-function sameRecoveryProof(a: WorktreeRecovery, b: WorktreeRecovery) {
-  return recoveryProofKeys.every((key) => a[key] === b[key]);
 }
 /** This failure is raised only before the native operation is prepared. */
 export class InvalidWorktreeDestination extends Error {
@@ -372,6 +354,11 @@ function accept(reply: WorktreeReply, id: string, rechecked = false) {
   validateCreationResult(reply);
   publish({
     operation: reply,
+    recycleTimedOut:
+      intent?.id === id &&
+      intent.expiredRecycle === true &&
+      !intent.started &&
+      confirmedRecycleCancellation(intent.recycle, reply),
     uncertain: reply.kind === "unknownOperation" || reply.state === "unknown",
     ...(location &&
     (!savedLocation || savedLocation.revision <= location.revision)
@@ -733,18 +720,25 @@ async function begin(
     snapshot.operation?.operationId === local.id &&
     snapshot.operation.kind === "operation" &&
     snapshot.operation.settled;
+  let recycleDeadline = false;
   if (recycling) holdMaintenance(local.id);
   let dispatched = false;
   let expired = false;
   publish({
     operationId: local.id,
     operation: null,
+    recycleTimedOut: false,
     working: true,
     uncertain: false,
     error: null,
   });
   const timer = setTimeout(() => {
     expired = true;
+    recycleDeadline =
+      recycling &&
+      local.allowStart &&
+      intent === local &&
+      observation === request;
     local.allowStart = false;
     if (intent === local && observation === request)
       publish({ working: false, uncertain: true, error: S.unknown });
@@ -793,6 +787,12 @@ async function begin(
       return;
     }
     if (intent !== local || !local.allowStart || !current()) {
+      // Only this window knows why a late preparation had to be withdrawn.
+      local.expiredRecycle =
+        recycleDeadline &&
+        observation === request &&
+        intent === local &&
+        current();
       local.allowStart = false;
       await observe("worktree_cancel", local.id);
       return;
@@ -1318,6 +1318,7 @@ export const worktrees = {
     if (expectedId !== snapshot.operationId) return null;
     if (intent) {
       intent.allowStart = false;
+      intent.expiredRecycle = false;
       intent.creation = undefined;
     }
     if (expectedId) retireRemoval(expectedId);

@@ -870,3 +870,33 @@ it("checks a previously missing location without silently applying it to the dra
   expect(props.target!.apply).not.toHaveBeenCalled();
   expect(props.onClose).not.toHaveBeenCalled();
 });
+
+it.each(["archive", "restore"] as const)(
+  "gives a confirmed %s timeout its own next step",
+  (action) => {
+    h.state.operationId = "moving";
+    h.state.operation = {
+      kind: "operation",
+      operationId: "moving",
+      action,
+      maintenanceActive: false,
+      state: "cancelled",
+      settled: true,
+      cancelRequested: true,
+      code: "cancelled",
+      originalPath: "/tree",
+      retainedPath: "/keep/tree",
+    };
+    h.state.recycleTimedOut = true;
+    const html = renderToStaticMarkup(render());
+    expect(html).toContain(
+      action === "archive" ? "归档准备超时" : "恢复准备超时",
+    );
+    expect(html).toContain(
+      action === "archive"
+        ? "重新选择“归档并保留文件”"
+        : "重新选择“恢复原位置”",
+    );
+    expect(html).not.toContain(S.cancelRequested);
+  },
+);

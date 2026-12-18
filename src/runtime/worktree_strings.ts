@@ -96,6 +96,14 @@ export const WORKTREE_STRINGS = {
   recycleRetry: "重新检查影响",
   recyclePreparing: "正在准备文件维护…",
   recycleRunning: "正在处理工作文件…",
+  recycleTimeout: {
+    archive: "归档准备超时，未移动文件",
+    restore: "恢复准备超时，未移动文件",
+  },
+  recycleAgain: {
+    archive: "如需归档，请重新选择“归档并保留文件”，核对影响后再确认。",
+    restore: "如需恢复，请重新选择“恢复原位置”，核对影响后再确认。",
+  },
   recycleCancelled: "此次文件维护已取消，请核查实际位置。",
   recycleFailed: "未完成此次文件维护，请查看原因。",
   recycleUnknown:
