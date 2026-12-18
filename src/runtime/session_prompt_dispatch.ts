@@ -10,6 +10,7 @@ import {
   titleFromBlocks,
   promptText,
   promptRejectionItem,
+  attachmentRejectionNotice,
 } from "./prompt_blocks";
 import {
   canContinueQueue,
@@ -301,7 +302,8 @@ export async function drainPrompt(
           result.reason === "send_wait_limit" ||
             result.reason === "send_wait_payload" ||
             result.reason === "send_wait_timeout" ||
-            result.reason === "unavailable",
+            result.reason === "unavailable" ||
+            attachmentRejectionNotice(result.reason) !== null,
         );
       }
     }

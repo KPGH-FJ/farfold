@@ -89,7 +89,11 @@ export function finishPendingConversation(
   if (
     outcome === "accepted" &&
     attempt.clearOnAccepted &&
-    current === attempt.snapshot
+    // Undoing typing keeps the exact pending target and attachment list.
+    // Replacing an attachment, even with the same file, is a new input.
+    current.sendPending &&
+    current.text === attempt.snapshot.text &&
+    current.attachments === attempt.snapshot.attachments
   ) {
     composerDrafts.clear(attempt.draftKey);
   } else {

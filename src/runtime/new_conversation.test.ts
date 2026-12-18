@@ -403,6 +403,78 @@ it.each(["unrecognized_PRIVATE_MARKER", "constructor", "__proto__"])(
 );
 
 it.each([
+  "undo typing",
+  "replaced attachment",
+  "independent draft",
+  "unknown",
+] as const)(
+  "settles only the same accepted first draft after undo (%s)",
+  async (scenario) => {
+    const state = permissionDraft("undo-" + scenario);
+    const attachment = {
+      id: "first",
+      kind: "file" as const,
+      name: "first.txt",
+      uri: "file:///controlled/first.txt",
+      deliveryMode: "location" as const,
+    };
+    const first = { text: "First message", attachments: [attachment] };
+    composerDrafts.update("new", () => ({ ...first, sendPending: true }));
+    const attempt = await rememberPendingConversation(
+      "new",
+      composerDrafts.read("new"),
+      state,
+    );
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "draft_attachment_check") return null;
+      if (command !== "session_prompt") return localCommand(command, args);
+      composerDrafts.update("new", (draft) => ({ ...draft, text: "Later" }));
+      composerDrafts.update("new", (draft) => ({ ...draft, text: first.text }));
+      if (scenario === "independent draft") {
+        composerDrafts.clear("new");
+        composerDrafts.update("new", () => first);
+      } else if (scenario === "replaced attachment") {
+        composerDrafts.update("new", (draft) => ({
+          ...draft,
+          attachments: [{ ...attachment, id: "new" }],
+        }));
+      }
+      return { status: scenario === "unknown" ? "unknown" : "accepted" };
+    });
+    await sendNewConversation(
+      state.key,
+      [
+        { type: "text", text: first.text },
+        { type: "resource_link", name: attachment.name, uri: attachment.uri },
+      ],
+      attempt,
+    );
+    finishPendingConversation(
+      attempt,
+      state.uncertainPrompt ? "unknown" : "accepted",
+    );
+    await draftPersistence.flush();
+    expect(
+      mock.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+    ).toHaveLength(1);
+    expect(composerDrafts.preserved()).toEqual([]);
+    const saved = Object.fromEntries(
+      parseDraftSnapshot(settings.get(DRAFT_STORAGE_KEY))!.composers,
+    );
+    if (scenario === "undo typing") {
+      expect(composerDrafts.hasContent("new")).toBe(false);
+      expect(saved.new).toBeUndefined();
+    } else {
+      expect(saved.new.text).toBe(first.text);
+      expect(saved.new.attachments[0].id).toBe(
+        scenario === "replaced attachment" ? "new" : "first",
+      );
+      expect(Boolean(saved.new.sendPending)).toBe(scenario === "unknown");
+    }
+  },
+);
+
+it.each([
   "next draft",
   "edited before target",
   "attachment removed",

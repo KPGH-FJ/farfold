@@ -48,6 +48,8 @@
 
 [候选 #207](https://github.com/KPGH-FJ/farfold/pull/207) 已修正[首发中断](evidence/2026-12-12-draft-switch/README.md#首发中断后恢复)后恢复会误发的问题。独立准备期间换模型，旧附件检查返回后也不再沿新选择提交。仅有受控回归，现行主线和拟交付包的结论分开。
 
+[首发被明确拒绝](../src/components/Composer.first-send-retry.test.tsx)后切回，`76e24c986` 移除不受支持的附件仍发不出纯文字。隔离编辑器模拟同一连接明确拒绝，现保留原稿及附件、下一稿和另一对话的文字。移除后再次点击只提交下一稿一次。配置、询问和权限暂停不解除。另核等待时改字又撤回，原稿[已被接纳](../src/runtime/new_conversation.test.ts)后不再留下可重复发送的副本。替换附件、另建同文稿或结果未知均保留。未发真实请求。
+
 **文字预览候选。** 在 `c8460c544` 的[受控对照](../src/components/OpenedFileView.selection.test.tsx)中，改选无法解码的文件后，旧文件迟到没有覆盖当前错误。但首次解码、读取、分段或后续文件操作失败后重试会丢失原目标，四例都显示了另一文件。现按原目标复核，改指或无法确认读取权限时撤下，原目标恢复后可重试。[旧版警告](../src/components/OpenedFileView.revision-review.test.tsx)不再被另存结果覆盖，[原文件的定位与另存回调](../src/components/FileDeliveryActions.test.tsx)在改选后失效。均为模拟文件接口。
 
 在 `33e14e2b1` 的[成果卡](../src/components/FileDeliveryActions.test.tsx)上重新核实已改指的链接，报告路径和手选路径都会接受另一文件。读取失败时还会出现不核原目标的打开入口。现保留原目标作为复核限制，撤下正文及打开、另存等操作。同目标更新可用，换目标须明确重选。七项新增组件回归由失败转为通过。

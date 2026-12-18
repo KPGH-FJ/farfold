@@ -40,6 +40,17 @@ export function promptRejectionNotice(result: PromptAdmission): string | null {
       return P.cancelled;
     case "send_wait_timeout":
       return P.timeout;
+    case "permission_scope_unverified":
+      return C.permissionScopeUnverified;
+  }
+  return attachmentRejectionNotice(result.reason);
+}
+
+/** Only these definite input rejections can be corrected by editing attachments. */
+export function attachmentRejectionNotice(
+  reason: PromptAdmission["reason"],
+): string | null {
+  switch (reason) {
     case "image_transport_unsupported":
       return WORKSPACE_STRINGS.imageUnsupported;
     case "image_model_unsupported":
@@ -55,13 +66,11 @@ export function promptRejectionNotice(result: PromptAdmission): string | null {
     audio_format_unsupported: AUDIO_INPUT.unsupported,
     audio_duration_limit: AUDIO_INPUT.durationLimit,
   };
-  if (result.reason && Object.hasOwn(audioReasons, result.reason))
-    return audioReasons[result.reason as keyof typeof audioReasons];
-  if (result.reason === "permission_scope_unverified")
-    return C.permissionScopeUnverified;
-  return result.reason === "embedded_context_unsupported"
+  if (reason && Object.hasOwn(audioReasons, reason))
+    return audioReasons[reason as keyof typeof audioReasons];
+  return reason === "embedded_context_unsupported"
     ? S.capabilityUnsupported
-    : result.reason === "embedded_context_unknown"
+    : reason === "embedded_context_unknown"
       ? S.capabilityUnknown
       : null;
 }
