@@ -130,6 +130,7 @@ export function Composer({
   prepareActionLabel,
   onRequireFolder,
   sendRequest,
+  firstSendInterrupted,
   placeholder,
   workContext,
   workLocation,
@@ -174,6 +175,7 @@ export function Composer({
   /** One-shot send trigger: each new value runs the send path once when
    *  `canSend`; requests that arrive while it cannot send are dropped. */
   sendRequest?: number;
+  firstSendInterrupted?: boolean;
   placeholder?: string;
   workContext?: { agentId: string; cwd: string };
   workLocation?: string | null;
@@ -586,7 +588,7 @@ export function Composer({
     queueEditing,
     embedContext,
     sendRequest,
-    acceptSendRequest: active && !textOnly,
+    acceptSendRequest: active && !textOnly && !firstSendInterrupted,
     isCurrentDraft: () => liveKey.current === storageKey,
     isCurrentSelection: () => liveErrorContext.current === errorContext,
     onBegin: () => {

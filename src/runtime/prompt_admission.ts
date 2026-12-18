@@ -26,7 +26,7 @@ function currentSubmission(thread: ThreadState) {
 type FirstPromptDraft = {
   blocks: NonNullable<ThreadState["promptSubmission"]>["blocks"];
   attempt: PendingAttempt;
-  returnDraft: () => void;
+  settle: (outcome: "accepted" | "rejected") => void;
 };
 const firstPromptDrafts = new WeakMap<ThreadState, FirstPromptDraft>();
 
@@ -35,6 +35,25 @@ export function holdFirstPromptDraft(owner: FirstPromptDraft): () => void {
   firstPromptDrafts.set(state, owner);
   return () => {
     if (firstPromptDrafts.get(state) === owner) firstPromptDrafts.delete(state);
+  };
+}
+
+/** Capture only the original offer. The editor can outlive the IPC reply,
+ * and a later send must never inherit this request's confirmation. */
+export function captureFirstPromptDelivery(
+  thread: ThreadState,
+  submission: NonNullable<ThreadState["promptSubmission"]>,
+) {
+  const owner = firstPromptDrafts.get(thread);
+  if (
+    !owner ||
+    owner.blocks !== submission.blocks ||
+    owner.attempt.connectionId !== submission.connectionId
+  )
+    return;
+  return () => {
+    if (thread.connectionId === submission.connectionId)
+      owner.settle("accepted");
   };
 }
 
@@ -75,7 +94,7 @@ export function returnFirstPromptDraft(
     return;
   if (reason === "exit") {
     // Quitting cannot turn an edited, in-flight input into a known rejection.
-    if (!attempt.clearOnAccepted || editor !== attempt.snapshot) return;
+    if (!attempt.unchangedAtTarget || editor !== attempt.snapshot) return;
     attempt.returnedToEditor = true;
     thread.promptSubmission = undefined;
   }
@@ -85,7 +104,7 @@ export function returnFirstPromptDraft(
   // rejection. Only an explicit new send may release this empty pause.
   if (reason === "retryable" && !thread.queued.length)
     pauseQueue(thread, "failed");
-  owner.returnDraft();
+  owner.settle("rejected");
 }
 
 export function pauseQueueForExit(

@@ -229,7 +229,17 @@ export function applySessionEvent(
     const owner = endingOwner;
     if (!s.running && !s.uncertainPrompt && !s.connectionOutcomeUnknown) return;
     effects?.clearStop();
-    if (s.uncertainPrompt) {
+    const delivered =
+      owner &&
+      typeof e.stopReason === "string" &&
+      [
+        "end_turn",
+        "max_tokens",
+        "max_turn_requests",
+        "refusal",
+        "cancelled",
+      ].includes(e.stopReason);
+    if (delivered && s.uncertainPrompt) {
       removeQueued(s, s.uncertainPrompt);
       s.uncertainPrompt = null;
     }
@@ -243,15 +253,7 @@ export function applySessionEvent(
         live && owner && e.failedWorkCloseAvailable === true ? true : undefined,
     });
     if (owner) {
-      if (
-        [
-          "end_turn",
-          "max_tokens",
-          "max_turn_requests",
-          "refusal",
-          "cancelled",
-        ].includes(String(e.stopReason))
-      ) {
+      if (delivered) {
         // A known terminal reason confirms delivery before IPC settles.
         owner.confirmDelivery();
         owner.end();

@@ -84,6 +84,7 @@ type ReadResult =
 export function useDraftApiSource(selection: ServiceChoice | null): {
   label?: string;
   notice: string | null;
+  unavailable?: boolean;
   retry?: () => void;
 } {
   const [result, setResult] = useState<ReadResult | null>(null);
@@ -123,14 +124,15 @@ export function useDraftApiSource(selection: ServiceChoice | null): {
     return {
       label: W.savedSource,
       notice: STRINGS.service.loadFailed,
+      unavailable: true,
       retry: () => setRetry((value) => value + 1),
     };
   const { credential } = result;
+  const unavailable =
+    !credential || !serviceSelectionIsCurrent(selection, [credential]);
   return {
     label: credential?.label ?? STRINGS.service.unavailable,
-    notice:
-      credential && serviceSelectionIsCurrent(selection, [credential])
-        ? null
-        : R.selectionReview,
+    unavailable,
+    notice: unavailable ? R.selectionReview : null,
   };
 }

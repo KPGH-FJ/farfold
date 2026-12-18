@@ -6,6 +6,8 @@ import {
   modelPicker,
   nodes,
   props,
+  render,
+  picker,
 } from "./EmptyState.selection.test-harness";
 import { DRAFT_STRINGS } from "../runtime/draft_storage";
 import { DocumentComposerAttachments } from "./DocumentComposerAttachments";
@@ -20,6 +22,12 @@ import { freshThreadState } from "../runtime/session_projection";
 import { beginComposerPendingSend } from "./composer_pending_send";
 import { worktrees } from "../runtime/worktrees";
 import { removalArchive } from "../runtime/worktree_remove.test-fixtures";
+import { STRINGS } from "../runtime/strings";
+import { observeAuthentication } from "../runtime/authentication";
+import {
+  allowAutomaticConnection,
+  pauseAutomaticConnection,
+} from "../runtime/connection_intent";
 import * as sending from "../runtime/new_conversation";
 
 vi.mock("../runtime/browser_surface", async (original) => ({
@@ -70,11 +78,17 @@ it.each([
   "stay",
   "return",
   "before-picker",
+  "initial-disconnect",
+  "prepared-disconnect",
+  "late-folder",
+  "reconnect",
+  "reselect",
+  "reauthenticate",
   "resubmit",
   "removed",
   "current-failure",
 ])(
-  "keeps first-send intent only while visible during attachment checks (%s)",
+  "keeps first-send intent only across uninterrupted attachment and preparation checks (%s)",
   async (route) => {
     vi.useFakeTimers();
     vi.stubGlobal("requestAnimationFrame", () => 0);
@@ -108,11 +122,15 @@ it.each([
     const pending = new Promise<void>((resolve) => (release = resolve));
     let finishRetry!: () => void;
     const retry = new Promise<void>((resolve) => (finishRetry = resolve));
+    const beforePick =
+      route === "before-picker" || route === "initial-disconnect";
+    if (route === "late-folder")
+      h.chooseDirectory.mockReturnValueOnce(pending.then(() => state.cwd));
     const checks: string[] = [];
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "draft_attachment_check") {
         checks.push(h.open.mock.calls.length ? "prepared" : "initial");
-        if (checks.length === (route === "before-picker" ? 1 : 2)) {
+        if (checks.length === (beforePick ? 1 : 2)) {
           await pending;
           if (route === "removed" || route === "current-failure")
             throw { code: "unreadable" };
@@ -135,17 +153,28 @@ it.each([
     try {
       editor.enter();
       await vi.advanceTimersByTimeAsync(0);
-      if (route === "before-picker") {
+      if (beforePick || route === "late-folder") {
         expect(checks).toEqual(["initial"]);
-        props.active = false;
-        editor.render();
-        props.active = true;
+        const picking = route === "late-folder";
+        expect(h.chooseDirectory).toHaveBeenCalledTimes(picking ? 1 : 0);
+        if (route === "before-picker") {
+          props.active = false;
+          editor.render();
+          props.active = true;
+        } else {
+          pauseAutomaticConnection("A");
+          editor.render();
+          allowAutomaticConnection("A");
+        }
         editor.render();
         pendingWrites.length = 0;
         release();
         await vi.advanceTimersByTimeAsync(300);
         expect(pendingWrites).not.toContain(true);
-        expect(h.chooseDirectory).not.toHaveBeenCalled();
+        expect(h.chooseDirectory).toHaveBeenCalledTimes(picking ? 1 : 0);
+        editor.render();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(newConversationChoice.cwd).toBeNull();
         expect(h.open).not.toHaveBeenCalled();
         expect(dispatch).not.toHaveBeenCalled();
         expect(composerDrafts.read("new")).toMatchObject(input);
@@ -154,13 +183,71 @@ it.each([
       }
       expect(h.chooseDirectory).toHaveBeenCalledOnce();
       editor.render();
+      if (
+        route === "reconnect" ||
+        route === "reselect" ||
+        route === "reauthenticate"
+      ) {
+        if (route === "reauthenticate") {
+          observeAuthentication("A", state.cwd, "AUTH_REQUIRED");
+          try {
+            expect(composer().props.disabled).toBe(true);
+          } finally {
+            observeAuthentication("A", state.cwd);
+          }
+        } else {
+          pauseAutomaticConnection("A");
+          expect(composer().props.disabled).toBe(true);
+          if (route === "reselect") {
+            (picker().props.onPick as (id: string) => void)("A");
+          } else {
+            const retry = render().find(
+              (node) =>
+                node.type === "button" &&
+                node.props.children === STRINGS.service.retry,
+            )!;
+            (retry.props.onClick as () => void)();
+          }
+        }
+        release();
+        editor.render();
+        await vi.advanceTimersByTimeAsync(300);
+        editor.render();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(h.open).toHaveBeenCalledOnce();
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(checks).toEqual(["initial"]);
+        expect(composerDrafts.read("new")).toMatchObject(input);
+        expect(composerDrafts.read("new").sendPending).toBeFalsy();
+        expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
+        editor.enter();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+          state.key,
+          [
+            { type: "text", text: input.text },
+            {
+              type: "resource_link",
+              name: attachment.name,
+              uri: attachment.uri,
+            },
+          ],
+          expect.objectContaining({ state }),
+        );
+        return;
+      }
+      editor.render();
       await vi.advanceTimersByTimeAsync(300);
       editor.render();
       await vi.advanceTimersByTimeAsync(0);
       expect(h.open).toHaveBeenCalledOnce();
       expect(checks).toEqual(["initial", "prepared"]);
       expect(dispatch).not.toHaveBeenCalled();
-      if (route !== "stay" && route !== "current-failure") {
+      if (route === "prepared-disconnect") {
+        pauseAutomaticConnection("A");
+        editor.render();
+        allowAutomaticConnection("A");
+      } else if (route !== "stay" && route !== "current-failure") {
         props.active = false;
         editor.render();
         props.active = true;
@@ -202,7 +289,7 @@ it.each([
         finishRetry();
         await vi.advanceTimersByTimeAsync(300);
       }
-      if (route === "return") {
+      if (route === "return" || route === "prepared-disconnect") {
         expect(dispatch).not.toHaveBeenCalled();
         expect(props.onStarted).not.toHaveBeenCalled();
         expect(pendingWrites).not.toContain(true);
@@ -316,10 +403,14 @@ it.each(["before open", "restoring settings"])(
 
 it.each([
   "stay",
+  "undo before target",
   "return",
   "retry",
   "obsolete",
   "invalid-retry",
+  "service-disconnect",
+  "service-failed",
+  "service-unavailable",
   "after-handoff",
   "invalid-after",
 ])(
@@ -391,7 +482,34 @@ it.each([
         handed,
       );
       expect(dispatch).not.toHaveBeenCalled();
-      if (route !== "stay") {
+      const serviceFailure =
+        route === "service-failed" || route === "service-unavailable";
+      if (serviceFailure) {
+        if (route === "service-failed")
+          h.credentials.mockRejectedValueOnce(new Error("fixture"));
+        else h.credentials.mockResolvedValueOnce([]);
+        for (const listener of h.credentialListeners) listener();
+        await vi.advanceTimersByTimeAsync(0);
+        editor.render();
+        expect(composer().props.disabled).toBe(true);
+        for (const listener of h.credentialListeners) listener();
+        await vi.advanceTimersByTimeAsync(0);
+      } else if (route === "service-disconnect") {
+        pauseAutomaticConnection("A");
+        editor.render();
+        allowAutomaticConnection("A");
+      } else if (route === "undo before target") {
+        for (const value of [input.text + "!", input.text]) {
+          const area = editor
+            .render()
+            .find((node) => node.type === "textarea")!;
+          expect(area.props.disabled).toBe(false);
+          (area.props.onChange as Function)({ target: { value } });
+          expect(composerDrafts.read("new").text).toBe(value);
+        }
+        expect(composerDrafts.read("new").sendPending).toBe(true);
+        expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
+      } else if (route !== "stay") {
         props.active = false;
         editor.render();
         props.active = true;
@@ -433,7 +551,11 @@ it.each([
         return;
       }
       expect(newConversationChoice.reviewRequired).toBeFalsy();
-      if (route === "return") {
+      if (
+        route === "return" ||
+        route === "service-disconnect" ||
+        serviceFailure
+      ) {
         expect(dispatch).not.toHaveBeenCalled();
         expect(props.onStarted).not.toHaveBeenCalled();
         expect(composerDrafts.read("new")).toMatchObject(input);
@@ -448,6 +570,8 @@ it.each([
         expect.objectContaining({ state }),
       );
       expect(props.onStarted).toHaveBeenCalledExactlyOnceWith(state.key);
+      if (route === "stay" || route === "undo before target")
+        expect(composerDrafts.hasContent("new")).toBe(false);
     } finally {
       release();
       editor.unmount();
@@ -457,7 +581,7 @@ it.each([
   },
 );
 
-it.each(["empty", "retry", "restored", "edit", "return", "operation"])(
+it.each(["empty", "retry", "restored", "edit", "return", "operation", "lock"])(
   "waits for the first folder catalogue without reviving a cancelled send (%s)",
   async (route) => {
     vi.useFakeTimers();
@@ -506,6 +630,10 @@ it.each(["empty", "retry", "restored", "edit", "return", "operation"])(
         props.active = false;
         editor.render();
         props.active = true;
+      }
+      if (route === "lock") {
+        const release = draftPersistence.acquireInteractionLock();
+        release();
       }
       if (route === "edit")
         composerDrafts.update("new", (draft) => ({
@@ -620,3 +748,90 @@ it.each(["same", "batched", "edited", "left"])(
     }
   },
 );
+
+it("does not send an unprepared submission through a model picked during its file check", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  h.enabled = true;
+  props.active = true;
+  newConversationChoice.config = {};
+  h.selections.set("A", { service: null, config: {} });
+  const state = freshThreadState("model-choice", "A", "/work", "native");
+  state.configOptions = [
+    {
+      id: "model",
+      name: "model",
+      type: "select",
+      currentValue: "current-A",
+      options: ["current-A", "other"].map((value) => ({ value, name: value })),
+    },
+  ];
+  h.live = state;
+  h.open.mockResolvedValue(state);
+  h.setConfig.mockImplementation(async (_key, id, value) => {
+    state.configOptions = state.configOptions.map((option) =>
+      option.id === id ? { ...option, currentValue: value } : option,
+    );
+  });
+  const input = {
+    text: "Keep my draft",
+    attachments: [
+      {
+        id: "file",
+        kind: "file" as const,
+        name: "keep.txt",
+        uri: "file:///fixture/keep.txt",
+        deliveryMode: "location" as const,
+      },
+    ],
+  };
+  composerDrafts.update("new", () => input);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => (release = resolve));
+  let checks = 0;
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "draft_attachment_check" && ++checks === 1) await pending;
+    return null;
+  });
+  const editor = mountEditor();
+  const pendingWrites: boolean[] = [];
+  const flush = vi
+    .spyOn(draftPersistence, "flush")
+    .mockImplementation(async () => {
+      pendingWrites.push(Boolean(composerDrafts.read("new").sendPending));
+    });
+  const dispatch = vi.spyOn(sending, "sendNewConversation").mockResolvedValue();
+  try {
+    editor.render();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composer().props.thread).toBeNull();
+    editor.enter();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checks).toBe(1);
+    modelPicker();
+    await vi.advanceTimersByTimeAsync(251);
+    expect(composer().props.thread).toBe(state);
+    editor.render();
+    const apply = modelPicker().props.onApply as (
+      value: unknown,
+    ) => Promise<void>;
+    await apply({ service: null, modelValue: "other" });
+    (modelPicker().props.onClose as () => void)();
+    editor.render();
+    expect(newConversationChoice.config.model).toBe("other");
+    release();
+    await vi.advanceTimersByTimeAsync(300);
+    editor.render();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(composerDrafts.read("new")).toMatchObject(input);
+    expect(composerDrafts.read("new").sendPending).toBeFalsy();
+    expect(pendingWrites).not.toContain(true);
+    editor.enter();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(dispatch).toHaveBeenCalledOnce();
+  } finally {
+    editor.unmount();
+    dispatch.mockRestore();
+    flush.mockRestore();
+  }
+});

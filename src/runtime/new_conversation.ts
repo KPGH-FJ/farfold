@@ -25,7 +25,7 @@ export async function sendNewConversation(
     holdFirstPromptDraft({
       blocks,
       attempt,
-      returnDraft: () => finishPendingConversation(attempt, "rejected"),
+      settle: (outcome) => finishPendingConversation(attempt, outcome),
     });
   const result = await threads.send(key, blocks).finally(() => release?.());
   if (attempt?.returnedToEditor) throw new Error(STRINGS.repair.sendFailed);

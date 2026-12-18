@@ -619,6 +619,13 @@ it("never copies after the destination picker returns to a hidden view", async (
   await drain();
   expect(h.copy).not.toHaveBeenCalled();
   expect(button(S.retry)).toBeDefined();
+  h.checkRevision.mockRejectedValueOnce({ code: "redirected" });
+  click(S.retry);
+  await drain();
+  expect(h.inspectLink).toHaveBeenCalledOnce();
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(receipt, "content");
+  expect(render().html).toContain(S.withdrawn.redirected);
+  expect(h.copy).not.toHaveBeenCalled();
 });
 
 it.each([

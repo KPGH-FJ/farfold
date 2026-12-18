@@ -229,7 +229,7 @@ it("reports an unavailable one-shot send in its original composer and never retr
   expect(notes()).not.toContain(SENDING_STRINGS.inputChanged);
 });
 
-it.each(["connection", "model", "same"])(
+it.each(["connection", "model", "lock", "same"])(
   "rechecks a prepared request when %s changes between render and its effect",
   async (change) => {
     const thread = conversation("prepared-effect");
@@ -252,7 +252,10 @@ it.each(["connection", "model", "same"])(
     view.render(() => {
       if (change === "connection") thread.connectionId = "replacement";
       else if (change === "model") choices.model = "changed";
-      else thread.configCheck = structuredClone(thread.configCheck);
+      else if (change === "lock") {
+        const release = draftPersistence.acquireInteractionLock();
+        release();
+      } else thread.configCheck = structuredClone(thread.configCheck);
     });
     await new Promise(setImmediate);
     expect(props.onSend).toHaveBeenCalledTimes(change === "same" ? 1 : 0);

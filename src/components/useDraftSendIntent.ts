@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { captureDraftConfiguration } from "../runtime/config_check";
-import type { ComposerDraft } from "../runtime/drafts";
+import { draftPersistence, type ComposerDraft } from "../runtime/drafts";
 import type { PromptBlock } from "../runtime/sessions";
 import type { ThreadState } from "../runtime/session_types";
 type DraftInput = Pick<ComposerDraft, "text" | "attachments">;
@@ -17,6 +17,7 @@ export interface DraftSendIntent {
   selection?: string;
   input: DraftInput;
   prepareAfterSave?: boolean;
+  interrupted: () => boolean;
 }
 
 interface DraftSendView {
@@ -38,7 +39,7 @@ interface DraftSendView {
     blocks: PromptBlock[],
     submitted: ComposerDraft,
   ) => Promise<void | false>;
-  pickProject: (onPick: (selection: string) => void) => Promise<boolean>;
+  pickProject: (onPick: (selection: string) => boolean) => Promise<boolean>;
   requestSend: () => void;
   folderCancelled: (value: boolean) => void;
 }
@@ -52,8 +53,9 @@ export function usePreparedSend(
 ) {
   const { draft, prepared, pair, selection } = view;
   const connectionId = prepared?.connectionId;
+  const waiting = view.pending.current;
   const configurationCurrent =
-    view.ready && prepared && view.pending.current
+    view.ready && prepared && waiting
       ? captureDraftConfiguration(prepared)
       : undefined;
   const [request, setRequest] = useState<{
@@ -61,6 +63,7 @@ export function usePreparedSend(
     draft: ComposerDraft;
     prepared: ThreadState;
     configurationCurrent: () => boolean;
+    interrupted: () => boolean;
     connectionId: typeof connectionId;
     pair: string;
     selection?: string;
@@ -75,6 +78,7 @@ export function usePreparedSend(
     request.connectionId === connectionId &&
     request.pair === pair &&
     request.selection === selection &&
+    !request.interrupted() &&
     request.configurationCurrent();
   useEffect(() => {
     if (request && !current) setRequest(null);
@@ -82,7 +86,13 @@ export function usePreparedSend(
   const sendOrPickFolder = useDraftSendIntent({
     ...view,
     requestSend: () => {
-      if (!prepared || !configurationCurrent?.()) return;
+      if (
+        !prepared ||
+        !waiting ||
+        waiting.interrupted() ||
+        !configurationCurrent?.()
+      )
+        return;
       setRequest((previous) => ({
         id: (previous?.id ?? 0) + 1,
         draft,
@@ -91,6 +101,7 @@ export function usePreparedSend(
         pair,
         selection,
         configurationCurrent,
+        interrupted: waiting.interrupted,
       }));
     },
   });
@@ -117,7 +128,8 @@ export function useDraftSendIntent(view: DraftSendView) {
   latest.current = view;
   const connectionId = view.prepared?.connectionId;
   const { text, attachments } = draft;
-  if (!active) pending.current = null;
+  if (!active || error || pending.current?.interrupted())
+    pending.current = null;
   useEffect(() => {
     const armed = pending.current;
     if (!armed) return;
@@ -139,9 +151,6 @@ export function useDraftSendIntent(view: DraftSendView) {
     if (pending.current && !sameDraftInput(pending.current.input, draft))
       pending.current = null;
   }, [pending, text, attachments]);
-  useEffect(() => {
-    if (error) pending.current = null;
-  }, [pending, error]);
   useEffect(() => {
     const armed = pending.current;
     if (!armed?.prepareAfterSave || draft.sendPending) return;
@@ -167,10 +176,10 @@ export function useDraftSendIntent(view: DraftSendView) {
     const current = latest.current;
     current.requireCurrent();
     if (
-      view.ready &&
-      (!current.ready ||
-        view.prepared !== current.prepared ||
-        connectionId !== current.prepared?.connectionId)
+      view.selection !== current.selection ||
+      view.ready !== current.ready ||
+      view.prepared !== current.prepared ||
+      connectionId !== current.prepared?.connectionId
     )
       return false;
     if (
@@ -185,6 +194,7 @@ export function useDraftSendIntent(view: DraftSendView) {
     if (current.cwd && current.ready)
       return (await current.send(blocks, submitted)) !== false;
     const armed: DraftSendIntent = {
+      interrupted: draftPersistence.captureInteractionInterruption(),
       from: pair,
       to: current.cwd ? pair : null,
       selection: current.selection,
@@ -202,7 +212,9 @@ export function useDraftSendIntent(view: DraftSendView) {
     // The picker starts preparation on success. Starting it here would
     // invalidate the open picker when the draft revision changes.
     const picked = await current.pickProject((choice) => {
+      if (pending.current !== armed || armed.interrupted()) return false;
       armed.selection = choice;
+      return true;
     });
     if (!picked && pending.current === armed && armed.to === null) {
       pending.current = null;

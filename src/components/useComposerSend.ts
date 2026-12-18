@@ -75,10 +75,18 @@ export function useComposerSend({
   setSendError: (notice: UiNotice | null) => void;
   setSendFailure: (error: unknown) => void;
 }) {
-  // Leaving the start page cancels a first send even if attachment checks
-  // finish after the same editor becomes active again.
-  const checking = useRef<{ cancelled: boolean } | null>(null);
-  if (checking.current && (!acceptSendRequest || draftKey !== "new")) {
+  // An editor can stay mounted across a new connection, including one
+  // prepared independently while the first attachment check is pending.
+  const checking = useRef<{
+    cancelled: boolean;
+    thread: ThreadState | null;
+  } | null>(null);
+  if (
+    checking.current &&
+    (!acceptSendRequest ||
+      draftKey !== "new" ||
+      checking.current.thread !== thread)
+  ) {
     checking.current.cancelled = true;
     checking.current = null;
     busy.current = false;
@@ -86,7 +94,8 @@ export function useComposerSend({
   const configChanged = useSendConfigNotice(input, errorContext);
   const send = async () => {
     if (!canSend || busy.current) return;
-    const attempt = onSend && draftKey === "new" ? { cancelled: false } : null;
+    const attempt =
+      onSend && draftKey === "new" ? { cancelled: false, thread } : null;
     checking.current = attempt;
     busy.current = true;
     setSendError(null);
@@ -219,6 +228,10 @@ export function useComposerSend({
   };
   // The prepared thread can receive a new configuration or connection in
   // place between render and this effect, before send() takes its snapshot.
+  const requestInterrupted =
+    sendRequest && draftKey === "new"
+      ? draftPersistence.captureInteractionInterruption()
+      : undefined;
   const requestConnection = thread?.connectionId;
   const requestConfiguration =
     sendRequest && draftKey === "new" && thread?.identity === "draft"
@@ -238,6 +251,7 @@ export function useComposerSend({
       return;
     if (
       canSend &&
+      !requestInterrupted?.() &&
       requestConnection === thread?.connectionId &&
       requestConfiguration?.() !== false
     ) {

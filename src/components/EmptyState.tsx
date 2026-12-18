@@ -363,10 +363,19 @@ export function EmptyState({
       locationOwner.current.retire();
     },
   });
+  const needsPreparation =
+    needsAuthentication ||
+    !(preparationComplete && currentAgent && candidateSelected);
+  const firstSendInterrupted =
+    needsPreparation ||
+    apiSource.unavailable ||
+    !connectionAllowed ||
+    selectionNeedsReview ||
+    Boolean(draft?.connectionLost || draft?.openError || draft?.sourceError);
   const { requireCurrentService, checkFirstSend } = useDraftServiceCheck({
     service,
     pair,
-    active,
+    active: active && !firstSendInterrupted,
     selectionEpoch,
     current: () => mounted.current && currentPair.current === pair,
     review: () => {
@@ -646,7 +655,7 @@ export function EmptyState({
   ]);
   const selection = (path: string | null) =>
     JSON.stringify([agentId, service, selectionEpoch.current, path]);
-  const pickProject = async (onPick?: (choice: string) => void) => {
+  const pickProject = async (onPick?: (choice: string) => boolean) => {
     if (
       !mounted.current ||
       !activeRef.current ||
@@ -671,7 +680,7 @@ export function EmptyState({
     try {
       const picked = await chooseDirectory(cwd ?? undefined);
       if (!picked || !isCurrent()) return false;
-      onPick?.(selection(picked));
+      if (onPick && !onPick(selection(picked))) return false;
       setDraftError(null);
       failedPairRef.current = null;
       setFolder(picked);
@@ -882,6 +891,7 @@ export function EmptyState({
     prepared: draft,
     configurationCheckRequired,
     error:
+      firstSendInterrupted ||
       draftError !== null ||
       sendingPaused ||
       Boolean(work.error) ||
@@ -949,9 +959,6 @@ export function EmptyState({
           ? STRINGS.empty.opening
           : modelReadError);
 
-  const needsPreparation =
-    needsAuthentication ||
-    !(preparationComplete && currentAgent && candidateSelected);
   const pickAgent = (id: string) => {
     if (
       !activeRef.current ||
@@ -1289,6 +1296,7 @@ export function EmptyState({
         onGoSettings={openRepair}
         onSend={sendOrPickFolder}
         sendRequest={sendRequest}
+        firstSendInterrupted={firstSendInterrupted}
         onRequireFolder={() => void pickProject()}
         onRecoverPending={async (target) => {
           preparationIntent.current = null;
