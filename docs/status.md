@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**先看[唯一活动计划](../plans/agent-access.md#当前接续)确认当前阶段和停止条件。** 2026-12-18，主线 `c8460c544` 已合入 [#202](#arch-34)，首批内测前的基础体验开发已开工。#200 仍是独立草稿。表中列已测版本，当前候选、预览与缺口查各 PR 和[分候选实测](evidence/README.md#本轮分候选实测)。沿用[现行授权与限制](../AGENTS.md#当前有效的授权与限制)，单次许可不复用。
+**先看[唯一活动计划](../plans/agent-access.md#当前接续)确认当前阶段和停止条件。** 2026-12-18，主线 `c8460c544` 已合入 [#202](#arch-34)，首批内测前的基础体验开发已开工。[#207](#首发与成果预览候选) 与 #200 均为独立草稿。暂缓邀请时继续修复可控缺口。表中列已测版本，当前候选、预览与缺口查各 PR 和[12 月 16–17 日分候选实测](evidence/README.md#本轮分候选实测)。沿用[现行授权与限制](../AGENTS.md#当前有效的授权与限制)，单次许可不复用。
 
 **本机查询。** [#205](https://github.com/KPGH-FJ/farfold/pull/205) 合入后，`4245798c2` 的桌面检出误扫五份未跟踪旧规格，ARCH-34 查询在 AC-PREP-01 缺原编号处失败。同提交干净检出正常。保全并校验旧稿后仅移出这五份。两处文档检查、ARCH-34、H18 与 P47、P49、NEW-24（B、C、K）和基础设施索引均通过，除检出位置外输出一致。沿用[现行导航](README.md#行为规格)，将有效条件归入[接入](specs/conversation-continuity.md#ac-access-01)、[整理](specs/conversation-continuity.md#ac-continuity-03)、[工具](specs/conversation-continuity.md#ac-tools-01)及[预览](specs/request-control.md#ac-material-04)。这次查询复验不计作产品实测。
 
@@ -43,6 +43,8 @@
 [现行验收表](#现行产品验收) · [任务结论](#按任务维护的最新结论) · [权限与待配合](#第-12-周期待配合) · [Windows 证据索引](evidence/2026-12-14-windows-desktop/README.md)
 
 ### 首发与成果预览候选
+
+候选 `562bfe555` 与预览 `237b25162` 同树。基线 `c8460c544`。[第 1 次](https://github.com/KPGH-FJ/farfold/actions/runs/50237361549/attempts/1) Mac 工程步骤失败，Windows 9 条命令通过，含 4 个指定用例。[第 2 次](https://github.com/KPGH-FJ/farfold/actions/runs/50237361549/attempts/2) Mac 8 条命令通过，Windows 原生步骤失败。两次汇总均失败，失败命令及原因未知。不得跨次拼接。未验该候选正式安装及真实发送。
 
 [候选 #207](https://github.com/KPGH-FJ/farfold/pull/207) 已修正[首发中断](evidence/2026-12-12-draft-switch/README.md#首发中断后恢复)后恢复会误发的问题。独立准备期间换模型，旧附件检查返回后也不再沿新选择提交。仅有受控回归，现行主线和拟交付包的结论分开。
 
