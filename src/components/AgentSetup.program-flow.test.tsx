@@ -136,6 +136,9 @@ import { AgentAuthSection } from "./AgentAuthSection";
 import { AgentConnectionPicker } from "./AgentConnectionPicker";
 import { AgentAccountHeading } from "./AgentAccountHeading";
 import { AgentSetupNavigation } from "./AgentSetupNavigation";
+import { AgentInstallOptions } from "./AgentInstallOptions";
+import { R5_PROGRAM_STRINGS as Program } from "../runtime/r5_program_strings";
+import { ACCESS_STRINGS as A } from "../runtime/access_strings";
 import { AgentPrerequisites } from "./AgentPrerequisites";
 import { ProgramManager } from "./ProgramManager";
 import { CONNECTION_STRINGS as R } from "../runtime/r5_auth_strings";
@@ -403,4 +406,149 @@ it("preserves an active account operation while blocking program connection and 
   );
   expect(h.authJob).toBe(owned);
   expect(h.begin).not.toHaveBeenCalled();
+});
+
+it("updates the open first-use dialog from local scanning to a direct program without any installation step", async () => {
+  props.intent = "use";
+  props.progress = { step: 0, choice: "existing" };
+  props.card = {
+    ...props.card,
+    status: "none",
+    custom: false,
+    installable: true,
+    localScanComplete: false,
+  };
+  props.agents.scanning = true;
+  props.agents.install = vi.fn();
+  let view = await settled();
+  expect(
+    view.setup.some((node) => node.props.children === A.checkingLocal),
+  ).toBe(true);
+  expect(button(view.setup, A.install)).toBeUndefined();
+  expect(view.setup.some((node) => node.type === AgentInstallOptions)).toBe(
+    false,
+  );
+  const path = "/fixture/.local/bin/existing";
+  props.card = {
+    ...props.card,
+    status: "discovered",
+    discoveredPath: path,
+    registerable: true,
+    localScanComplete: true,
+  };
+  view = await settled();
+  expect(
+    view.setup.some(
+      (node) => node.props.children === Program.prepareDependencies,
+    ),
+  ).toBe(false);
+  (
+    view.setup.find((node) => node.type === AgentPrerequisites)!.props
+      .onChange as (ready: boolean) => void
+  )(true);
+  view = await settled();
+  expect(view.setup.some((node) => node.props.children === path)).toBe(true);
+  expect(button(view.setup, A.install)).toBeUndefined();
+  expect(view.setup.some((node) => node.type === AgentInstallOptions)).toBe(
+    false,
+  );
+  expect(button(view.setup, A.connect)?.props.disabled).toBe(false);
+  await click(button(view.setup, A.connect));
+  view = await settled();
+  expect(props.agents.connect).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ discoveredPath: path }),
+    "/work",
+    undefined,
+    expect.anything(),
+  );
+  expect(props.agents.install).not.toHaveBeenCalled();
+  expect(button(view.setup, P.nextAccount)?.props.disabled).toBe(false);
+  await click(button(view.setup, P.nextAccount));
+  await settled();
+  expect(props.progress.choice).toBe("existing");
+  expect(props.progress.selection?.service).toBeFalsy();
+  expect(h.begin).not.toHaveBeenCalled();
+  expect(h.prepare).not.toHaveBeenCalled();
+  props.agents.statuses = {
+    [props.card.id]: [
+      {
+        agentId: props.card.id,
+        cwd: "/work",
+        purpose: "preparation",
+        state: "ready",
+        agentName: props.card.name,
+        agentVersion: null,
+        authMethods: [],
+      },
+    ],
+  };
+  view = await settled();
+  const existing = button(view.setup, R.existingContinue);
+  expect(existing?.props.disabled).toBe(false);
+  await click(existing);
+  await settled();
+  expect(h.prepare).toHaveBeenCalledWith(
+    expect.objectContaining({
+      agentId: props.card.id,
+      cwd: "/work",
+      readOptionsOnly: true,
+      service: null,
+      config: {},
+    }),
+  );
+  expect(h.begin).not.toHaveBeenCalled();
+  expect(props.agents.connect).toHaveBeenCalledOnce();
+  expect(props.onStart).not.toHaveBeenCalled();
+});
+
+it("offers each detected path for an explicit first connection without selecting the first one", async () => {
+  const other = "/other/location/agent";
+  props.card = {
+    ...props.card,
+    status: "discovered",
+    custom: false,
+    installable: true,
+    registerable: true,
+    localScanComplete: true,
+    discoveredPath: "/first/agent",
+    discoveredAlternatives: [
+      { agentId: props.card.id, path: other, version: "2.0" },
+    ],
+  };
+  let view = await settled();
+  (
+    view.setup.find((node) => node.type === AgentPrerequisites)!.props
+      .onChange as (ready: boolean) => void
+  )(true);
+  view = await settled();
+  const choices = view.setup.filter(
+    (node) => node.type === "button" && node.props.children === A.connect,
+  );
+  expect(choices).toHaveLength(2);
+  expect(choices[1].props["aria-label"]).toContain(other);
+  expect(props.agents.connect).not.toHaveBeenCalled();
+  await click(choices[1]);
+  expect(props.agents.connect).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ discoveredPath: other }),
+    "/work",
+    undefined,
+    expect.anything(),
+  );
+});
+
+it("allows a failed local scan to be retried without downloading from a cached directory", async () => {
+  props.card = {
+    ...props.card,
+    status: "none",
+    installable: true,
+    custom: false,
+    localScanComplete: false,
+  };
+  props.agents.errors.__scan = "failed";
+  props.agents.rescan = vi.fn();
+  const view = await settled();
+  expect(button(view.setup, A.install)).toBeUndefined();
+  await click(button(view.setup, A.refresh));
+  expect(props.agents.rescan).toHaveBeenCalledOnce();
+  expect(props.agents.connect).not.toHaveBeenCalled();
 });

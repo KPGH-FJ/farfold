@@ -12,6 +12,8 @@ import { AgentDetails, declaredCapabilities } from "./AgentDetails";
 import type { AgentCardModel, AgentsState } from "../runtime/agents";
 import { AGENT_REDESIGN as U } from "../runtime/agent_redesign_strings";
 import { AGENT_DETAIL_STRINGS as D } from "../runtime/agent_detail_strings";
+import { STRINGS } from "../runtime/strings";
+import { ACCESS_STRINGS as A } from "../runtime/access_strings";
 import { ERROR_STRINGS } from "../runtime/error_strings";
 
 const base: AgentCardModel = {
@@ -137,4 +139,29 @@ it("scopes a previous folder failure to its location without changing the ready 
   expect(markup).toContain(D.chooseDirectoryInConversation);
   expect(markup).toContain("开始新对话");
   expect(markup).not.toContain(ERROR_STRINGS.workDirectoryUnavailable);
+});
+
+it("avoids presenting an unselected local version as the active connection", () => {
+  const candidate: AgentCardModel = {
+    ...base,
+    status: "discovered",
+    source: null,
+    registerable: true,
+    discoveredPath: "/first",
+    localScanComplete: true,
+  };
+  expect(html(candidate)).toContain(STRINGS.agents.localVersion(base.version!));
+  expect(html(candidate)).not.toContain(
+    STRINGS.agents.connectionVersion(base.version!),
+  );
+  candidate.discoveredAlternatives = [
+    { agentId: base.id, path: "/second", version: "2" },
+  ];
+  expect(html(candidate)).toContain(A.chooseLocal);
+  expect(html(candidate)).not.toContain(
+    STRINGS.agents.localVersion(base.version!),
+  );
+  candidate.localScanComplete = false;
+  expect(html(candidate)).not.toContain(A.chooseLocal);
+  expect(html(candidate)).toContain(A.checkingLocal);
 });

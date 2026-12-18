@@ -15,6 +15,7 @@ import type { AgentSetupProgress } from "./AgentSetup";
 export function useInstallationReview(
   progress: AgentSetupProgress,
   onProgress: (next: AgentSetupProgress) => void,
+  card?: { localScanComplete?: boolean; programEnv?: string | null },
 ) {
   const [info, setInfo] = useState<PreparationInfo | null>(null);
   const [valid, setValid] = useState(true);
@@ -24,6 +25,9 @@ export function useInstallationReview(
     const current = live.current;
     return !current.info ||
       !current.valid ||
+      (card?.localScanComplete &&
+        card.programEnv &&
+        current.info.dependencies.some((item) => item.status === "failed")) ||
       current.progress.installationInputInvalid
       ? null
       : reviewedInstallationInput(

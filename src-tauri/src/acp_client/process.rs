@@ -134,12 +134,18 @@ fn process_completion(
     (exit.as_ref().is_some_and(Result::is_ok) && !group_active).then_some(ReapedProcess)
 }
 
+enum StartFailure {
+    Spawn,
+    LocalProgramChanged,
+}
+
 #[derive(Clone)]
 pub(crate) struct ProcessControl {
     pub pid: Arc<AtomicU32>,
     pub(crate) identity: Arc<OnceLock<super::browser_process::Identity>>,
     started: Arc<AtomicBool>,
-    start_failed: Arc<AtomicBool>,
+    start_failure: Arc<OnceLock<StartFailure>>,
+    check_discovered_program: bool,
     stdout_incomplete: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
     done: watch::Sender<Option<Result<(), String>>>,
@@ -161,12 +167,17 @@ impl ProcessControl {
             pid: Arc::new(AtomicU32::new(0)),
             identity: Arc::new(OnceLock::new()),
             started: Arc::new(AtomicBool::new(false)),
-            start_failed: Arc::new(AtomicBool::new(false)),
+            start_failure: Arc::new(OnceLock::new()),
+            check_discovered_program: false,
             stdout_incomplete: Arc::new(AtomicBool::new(false)),
             stop: watch::channel(false).0,
             done: watch::channel(None).0,
             prompt_escrow: PromptEscrow::default(),
         }
+    }
+    pub(super) fn require_discovered_program(mut self) -> Self {
+        self.check_discovered_program = true;
+        self
     }
     pub(crate) fn review_mcp_launch(
         mut self,
@@ -208,7 +219,13 @@ impl ProcessControl {
         self.stdout_incomplete.load(Ordering::SeqCst)
     }
     pub fn start_failed(&self) -> bool {
-        self.start_failed.load(Ordering::SeqCst)
+        self.start_failure.get().is_some()
+    }
+    pub(super) fn local_program_changed(&self) -> bool {
+        matches!(
+            self.start_failure.get(),
+            Some(StartFailure::LocalProgramChanged)
+        )
     }
     pub async fn closed(&self) -> Result<(), String> {
         if !self.started.load(Ordering::SeqCst) {
@@ -400,6 +417,18 @@ fn spawn_process_in(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // Connection cleanup and environment preparation may have taken time.
+    // Recheck the selected canonical path, including on a cold start. Windows
+    // prepare_command wraps the target, so check the original SDK command.
+    if control.check_discovered_program
+        && !config
+            .command()
+            .to_str()
+            .is_some_and(|path| crate::agent_discovery::current_discovery_path(path).is_ok())
+    {
+        let _ = control.start_failure.set(StartFailure::LocalProgramChanged);
+        return Err(agent_client_protocol::Error::internal_error());
+    }
     #[cfg(target_os = "macos")]
     let launch = stdio::spawn(command);
     #[cfg(not(target_os = "macos"))]
@@ -409,7 +438,7 @@ fn spawn_process_in(
         // precedes OS spawn; other platforms retain their existing post-spawn
         // conversion. An old log's childStarted=false is not a no-child proof.
         control.diagnostics.spawn_failed(&error);
-        control.start_failed.store(true, Ordering::SeqCst);
+        let _ = control.start_failure.set(StartFailure::Spawn);
         agent_client_protocol::Error::into_internal_error(error)
     })?;
     #[cfg(target_os = "macos")]

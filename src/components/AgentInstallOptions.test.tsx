@@ -327,3 +327,29 @@ it("does not treat pending or failed declaration reads as deletion of the saved 
   expect(nodes.some((node) => node.props.children === S.changed)).toBe(true);
   expect(progress.installationInput?.values.model).toBe("provider:original");
 });
+
+it("blocks first component installation for a failed explicit choice but allows missing tools", () => {
+  h.cursor = 0;
+  const first = useInstallationReview(progress, changed, {
+    localScanComplete: true,
+    programEnv: "FIXTURE_COMMAND",
+  });
+  const item = {
+    id: "fixture",
+    name: "Example",
+    sourceUrl: "",
+    installable: false,
+    managedLocation: "",
+    checkCommand: "",
+  };
+  first.onInfoChange({
+    links: [],
+    dependencies: [{ ...item, status: "failed" }],
+  });
+  expect(first.read()).toBeNull();
+  first.onInfoChange({
+    links: [],
+    dependencies: [{ ...item, status: "missing" }],
+  });
+  expect(first.read()).toBeUndefined();
+});

@@ -331,6 +331,37 @@ it("uses the shared reviewed installation action and respects its missing-input 
   expect(agents.install).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["version", { registryVersion: "0.0.36" }],
+  ["entry", { registryId: "replacement" }],
+  ["availability", { installable: false }],
+  ["platform", { platformAvailable: false }],
+] as const)("invalidates an update when the catalog %s changes", (_, next) => {
+  card.registryId = "original";
+  card.registryVersion = "0.0.35";
+  card.platformAvailable = true;
+  const onInstall = vi.fn(async () => true);
+  (button(S.componentUpdate, { onInstall }).props.onClick as () => void)();
+  const prior = review({ onInstall });
+  expect(prior.props.valid).toBe(true);
+  card = { ...card, ...next };
+  const refreshed = review({ onInstall });
+  expect(refreshed.props.valid).toBe(false);
+  (prior.props.onConfirm as () => void)();
+  (refreshed.props.onConfirm as () => void)();
+  expect(onInstall).not.toHaveBeenCalled();
+});
+
+it("keeps local selection valid when only the catalog changes", async () => {
+  card.registryVersion = "0.0.35";
+  (choose("candidate")!.props.onClick as () => void)();
+  card = { ...card, registryVersion: null, installable: false };
+  expect(review().props.valid).toBe(true);
+  confirmChange();
+  expect(select).toHaveBeenCalledExactlyOnceWith(card.id, "candidate");
+  await settled();
+});
+
 it("shows downloaded bytes for this installation and retains its original cancellation target", () => {
   card.status = "installed";
   agents.busy[card.id] = "install";
@@ -908,4 +939,97 @@ it("offers cancellation while downloading and withdraws it when the program is b
       stage === "download" || stage === "prepare",
     );
   }
+});
+
+it("keeps managed installation behind explicit review when local programs are available", () => {
+  card = {
+    ...card,
+    status: "discovered",
+    programEnv: null,
+    programPath: null,
+    registerable: true,
+    localScanComplete: true,
+  };
+  inventory.items = [
+    {
+      ...record("external", "2.0", false),
+      programOnly: false,
+      selected: false,
+    },
+  ];
+  const onInstall = vi.fn(async () => true);
+  const options = {
+    onInstall,
+    showHeading: false,
+    installOptions: <div>Installation options</div>,
+  };
+  const view = render(options);
+  expect(
+    view.some((node) => node.props.children === S.installationsEmpty),
+  ).toBe(false);
+  expect(view.some((node) => node.props.children === R.currentProgram)).toBe(
+    false,
+  );
+  const manage = view.find(
+    (node) => node.props.className === "program-installation-management",
+  )!;
+  expect(manage.props.open).not.toBe(true);
+  const content = elements(manage.props.children as ReactNode);
+  expect(
+    content.some((node) => node.props.children === "Installation options"),
+  ).toBe(true);
+  const update = content.find(
+    (node) =>
+      node.type === "button" && node.props.children === STRINGS.install.update,
+  )!;
+  expect(update.props.disabled).toBe(false);
+  (update.props.onClick as () => void)();
+  expect(onInstall).not.toHaveBeenCalled();
+  confirmChange(options);
+  expect(onInstall).toHaveBeenCalledOnce();
+  expect(select).not.toHaveBeenCalled();
+});
+
+it.each(["none", "discovered"] as const)(
+  "keeps the guide but hides manual program selection before registration (%s)",
+  (status) => {
+    card = {
+      ...card,
+      status,
+      source: null,
+      programPath: null,
+      installGuide: "https://example.test/guide",
+    };
+    inventory.items = [];
+    expect(button(STRINGS.install.chooseProgram)).toBeUndefined();
+    expect(button(R.officialGuide)).toBeDefined();
+    card.installable = false;
+    expect(button(STRINGS.install.chooseProgram)).toBeUndefined();
+    expect(button(R.officialGuide)).toBeDefined();
+    expect(render().some((node) => node.type === "details")).toBe(false);
+  },
+);
+
+it("shows the guide beside an unregistered companion without calling its inventory empty", () => {
+  card = {
+    ...card,
+    status: "discovered",
+    source: null,
+    installable: false,
+    installGuide: "https://example.test/guide",
+  };
+  inventory.items = [{ ...record("external", "1.0", false), selected: false }];
+  const view = render();
+  expect(
+    view.some((node) => node.props.children === S.installationsEmpty),
+  ).toBe(false);
+  const guide = view.findIndex(
+    (node) => node.props.children === R.officialGuide,
+  );
+  const management = view.findIndex((node) => node.type === "details");
+  expect(guide).toBeGreaterThanOrEqual(0);
+  expect(guide).toBeLessThan(management);
+  expect(
+    view.filter((node) => node.props.children === R.officialGuide),
+  ).toHaveLength(1);
 });

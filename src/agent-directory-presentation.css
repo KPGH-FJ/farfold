@@ -510,7 +510,15 @@ dialog.agent-detail-dialog::backdrop {
 }
 .agent-program-path > span {
   color: var(--ink-2);
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+.agent-program-path > span,
+.agent-program-path > strong {
   overflow-wrap: anywhere;
+}
+.agent-program-path > button {
+  margin-inline-start: auto;
 }
 @media (max-height: 580px) {
   dialog.agent-setup-surface.agent-setup-dialog[data-agent-redesign][open] {

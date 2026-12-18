@@ -4,12 +4,12 @@
 //! - Registry candidates get a private `npm install` under
 //!   `app_data/agent-installations/<encoded-id>/install-*`; binary distributions are downloaded
 //!   (sha256-verified when the registry entry carries one) and unpacked.
-//! - `register_discovered`: a binary the user already installed becomes the
+//! - `prepare_discovered`: a binary the user already installed becomes the
 //!   launch target verbatim — `{command, args, env}` only, never rewritten.
 //!
 //! Updates and selections initialize a candidate using the shared ACP client,
-//! confirm process cleanup, then atomically select it. Initial registration
-//! remains separate from establishing a connection.
+//! confirm process cleanup, then atomically select it. First use of a discovered program
+//! follows the same checks before establishing the normal connection.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use tauri::{AppHandle, Manager};
 use crate::acp_client::registry_release;
 use crate::agent_catalog::{AgentDef, AgentLaunch, RegistryAgent, def_for};
 use crate::agent_discovery::{
-    candidate_dirs, discover_def, probe_version, validate_executable_path,
+    candidate_dirs, current_discovery_path, discover_def, probe_version, validate_executable_path,
 };
 use crate::install_job::Job;
 use crate::meta_store::{AgentRow, MetaStore};
@@ -29,6 +29,8 @@ use crate::node_runtime;
 
 mod archive;
 mod cleanup;
+#[cfg(all(test, target_os = "macos"))]
+mod local_connection_tests;
 mod raw_executable;
 #[cfg(any(windows, test))]
 mod windows_tar;
@@ -140,7 +142,54 @@ struct PreparedInstallation {
     staging: tempfile::TempDir,
 }
 
+/// None uses the previous registration or the existing non-companion route.
+/// A reviewed component without an installed program stays unselected.
+struct FirstProgram {
+    name: &'static str,
+    selected: Option<(String, std::path::PathBuf)>,
+}
+
+impl FirstProgram {
+    fn review(agent_id: &str, previous: Option<&AgentRow>) -> Result<Option<Self>, String> {
+        if previous.is_some() {
+            return Ok(None);
+        }
+        let Some(declaration) = crate::acp_client::companion::first_program_declaration(agent_id)
+        else {
+            return Ok(None);
+        };
+        let path = crate::acp_client::companion::first_program(declaration)?;
+        Self::from_path(declaration.program_env, path).map(Some)
+    }
+
+    fn from_path(name: &'static str, path: Option<std::path::PathBuf>) -> Result<Self, String> {
+        let selected = path
+            .map(|path| {
+                let invalid = "所选程序不可用，请检查路径和执行权限后重试。";
+                if !path.is_absolute() {
+                    return Err(invalid.to_string());
+                }
+                let spelling = path.to_str().ok_or(invalid)?;
+                let canonical = validate_executable_path(spelling).map_err(|_| invalid)?;
+                Ok((spelling.to_owned(), canonical))
+            })
+            .transpose()?;
+        Ok(Self { name, selected })
+    }
+
+    fn environment(self) -> Result<Vec<(String, String)>, String> {
+        let Some((spelling, canonical)) = self.selected else {
+            return Ok(vec![]);
+        };
+        if validate_executable_path(&spelling).ok().as_ref() != Some(&canonical) {
+            return Err("所选程序的位置已变化，请重新检查。".into());
+        }
+        Ok(vec![(self.name.into(), spelling)])
+    }
+}
+
 struct ReviewedInstallation {
+    first_program: Option<FirstProgram>,
     entry: RegistryAgent,
     launch: AgentLaunch,
     args: Vec<String>,
@@ -164,6 +213,7 @@ fn review_installation(
         input,
     )?;
     Ok(ReviewedInstallation {
+        first_program: FirstProgram::review(agent_id, previous.as_ref())?,
         entry,
         launch,
         args,
@@ -182,6 +232,7 @@ fn prepare_from_registry(
     job.check()?;
     let def = def_for(agent_id);
     let ReviewedInstallation {
+        first_program,
         entry,
         launch,
         args: startup_args,
@@ -249,17 +300,7 @@ fn prepare_from_registry(
             )
         }
     };
-    let mut env: Vec<(String, String)> = declared_env.into_iter().collect();
-    let existing = previous
-        .as_ref()
-        .map(|row| row.env.clone())
-        .unwrap_or_else(|| def.as_ref().map(discovered_cli_env).unwrap_or_default());
-    for (name, value) in existing {
-        env.retain(|(key, _)| key != &name);
-        env.push((name, value));
-    }
-
-    let row = AgentRow {
+    let mut row = AgentRow {
         id: agent_id.to_string(),
         name: previous
             .as_ref()
@@ -271,7 +312,7 @@ fn prepare_from_registry(
         source: "registry".to_string(),
         command,
         args,
-        env,
+        env: declared_env.into_iter().collect(),
         version: Some(entry.version.clone()),
         handshake: None,
         created_at: previous
@@ -280,12 +321,40 @@ fn prepare_from_registry(
             .unwrap_or_else(now_millis),
         updated_at: now_millis(),
     };
+    if let Some(program) = first_program {
+        apply_first_program(&mut row, program)?;
+    } else {
+        let existing = previous
+            .as_ref()
+            .map(|row| row.env.clone())
+            .unwrap_or_else(|| def.as_ref().map(discovered_cli_env).unwrap_or_default());
+        for (name, value) in existing {
+            row.env.retain(|(key, _)| key != &name);
+            row.env.push((name, value));
+        }
+    }
     job.check()?;
     Ok(PreparedInstallation {
         row,
         previous,
         staging,
     })
+}
+
+// An unverified release retains its registry declaration. An Agent ID
+// alone cannot authorize an extra launch environment override.
+fn apply_first_program(row: &mut AgentRow, program: FirstProgram) -> Result<(), String> {
+    if crate::acp_client::recipes::verified_for(row)
+        .iter()
+        .any(|dep| dep.program_env == program.name)
+    {
+        for (name, value) in program.environment()? {
+            row.env
+                .retain(|(key, _)| !crate::shell_env::EnvNames::current().matches(key, &name));
+            row.env.push((name, value));
+        }
+    }
+    Ok(())
 }
 
 /// All install/program-selection paths use the same candidate lifecycle. The
@@ -308,16 +377,47 @@ pub(crate) async fn check_and_select_program(
     job: Arc<Job>,
     program: Option<crate::installations::ProgramReceipt>,
 ) -> Result<AgentRow, String> {
-    job.check()?;
-    job.report("check", None, None);
     let manager = app.state::<crate::acp_client::manager::AcpManager>();
     let store = app.state::<MetaStore>();
+    let catalog = app.state::<crate::agent_catalog::AgentCatalog>();
+    check_candidate(
+        (&manager, &store, &catalog),
+        candidate,
+        previous,
+        staging,
+        job,
+        program,
+    )
+    .await
+}
+
+async fn check_candidate(
+    services: (
+        &crate::acp_client::manager::AcpManager,
+        &MetaStore,
+        &crate::agent_catalog::AgentCatalog,
+    ),
+    candidate: AgentRow,
+    previous: Option<AgentRow>,
+    staging: Option<tempfile::TempDir>,
+    job: Arc<Job>,
+    program: Option<crate::installations::ProgramReceipt>,
+) -> Result<AgentRow, String> {
+    let (manager, store, catalog) = services;
+    let local =
+        (previous.is_none() && candidate.source == "discovered").then(|| catalog.local_check());
+    job.check()?;
+    if let Some(check) = &local {
+        check(&candidate.id, Some(&candidate.command))?;
+        current_discovery_path(&candidate.command)?;
+    }
+    job.report("check", None, None);
     let diagnostics = manager.startup_diagnostics(&candidate.id);
     if staging.is_some() {
         diagnostics.cleanup(crate::acp_client::startup_diagnostics::Cleanup::Pending);
     }
     if let Err(error) = manager
-        .probe_launch_diagnosed(&candidate, &store, job.cancelled(), diagnostics.clone())
+        .probe_launch_diagnosed(&candidate, store, job.cancelled(), diagnostics.clone())
         .await
     {
         if let Some(staging) = staging {
@@ -355,6 +455,10 @@ pub(crate) async fn check_and_select_program(
         .run(move |store| {
             let mut staging = staging;
             let result = job.commit(|| {
+                if let Some(check) = &local {
+                    check(&candidate.id, Some(&candidate.command))?;
+                    current_discovery_path(&candidate.command)?;
+                }
                 job.report("activate", None, None);
                 let root = staging.as_ref().map(|directory| directory.path());
                 match program.as_ref() {
@@ -388,36 +492,26 @@ pub(crate) async fn check_and_select_program(
     Ok(selected)
 }
 
-/// Register a binary the user already installed as the launch target
-/// (source=`discovered`). Only defs whose binary speaks ACP directly may
-/// register this way; adapter-based agents prepare a registry candidate first.
-pub fn register_discovered(
-    agent_id: &str,
-    path: &str,
-    store: &MetaStore,
-) -> Result<AgentRow, String> {
-    let def = def_for(agent_id).ok_or_else(|| format!("unknown agent id: {agent_id}"))?;
-    let args = def.binary_args.clone().ok_or_else(|| {
-        format!(
-            "{} connects through its adapter — install it from the registry instead",
-            def.display_name
-        )
-    })?;
-    let resolved = validate_executable_path(path)?;
-    let row = AgentRow {
+/// Prepare only. The shared candidate check owns activation after a
+/// successful initialize and confirmed cleanup of the probe process.
+fn prepare_discovered(agent_id: &str, path: &str) -> Result<AgentRow, String> {
+    let def = def_for(agent_id).ok_or("找不到此 Agent，请重新扫描。")?;
+    let args = def.binary_args.ok_or("此 Agent 需要先安装接入组件。")?;
+    let resolved = current_discovery_path(path)?;
+    let version = probe_version(&resolved);
+    current_discovery_path(path)?;
+    Ok(AgentRow {
         id: def.id.to_string(),
         name: def.display_name.to_string(),
         source: "discovered".to_string(),
-        command: resolved.to_string_lossy().into_owned(),
+        command: path.into(),
         args,
         env: vec![],
-        version: probe_version(&resolved),
+        version,
         handshake: None,
         created_at: now_millis(),
         updated_at: now_millis(),
-    };
-    store.insert_agent(&row)?;
-    Ok(row)
+    })
 }
 
 /// Register a user-supplied command as a custom agent (source=`custom`).
@@ -464,15 +558,28 @@ pub async fn agent_register(
     agent_id: String,
     path: String,
 ) -> Result<AgentRow, String> {
-    let activity = crate::managed_update::activity()?;
-    let _guard = crate::install_job::configuration_guard(&agent_id).await;
-    release_connections(&app, &agent_id).await?;
-    register_local_program(activity, move || {
-        let _guard = _guard;
+    let lease = crate::install_job::begin(&agent_id, tauri::ipc::Channel::new(|_| Ok(())))?;
+    tauri::async_runtime::spawn(async move {
+        let _guard = lease.job.configuration(&agent_id).await?;
+        let catalog = app.state::<crate::agent_catalog::AgentCatalog>();
+        let check = catalog.local_check();
+        check(&agent_id, Some(&path))?;
         let store = app.state::<MetaStore>();
-        register_discovered(&agent_id, &path, &store)
+        let candidate = store
+            .run(move |store| {
+                if store.get_agent(&agent_id)?.is_some() {
+                    return Err("程序设置已变化，请重新检查后选择。".into());
+                }
+                prepare_discovered(&agent_id, &path)
+            })
+            .await?;
+        lease.job.check()?;
+        check(&candidate.id, Some(&candidate.command))?;
+        release_connections(&app, &candidate.id).await?;
+        check_and_select(&app, candidate, None, None, lease.job.clone()).await
     })
     .await
+    .map_err(|_| "未能完成本机程序检查，请重试。".to_string())?
 }
 
 /// Register a user-supplied `{command, args, env}` as a custom agent.
@@ -508,6 +615,43 @@ async fn register_local_program(
     .map_err(|_| "无法添加 Agent，请重试".to_string())?
 }
 
+/// A download reviewed on a first-use card must not become an update
+/// while waiting for the configuration lock or for the release lookup.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FirstInstall {
+    registry_version: String,
+    local_path: Option<String>,
+}
+
+impl FirstInstall {
+    fn matches_review(&self, review: &ReviewedInstallation) -> Result<(), String> {
+        let mismatch = review.first_program.as_ref().is_some_and(|program| {
+            let target = program
+                .selected
+                .as_ref()
+                .and_then(|(_, target)| target.to_str());
+            target != self.local_path.as_deref()
+        });
+        if mismatch || self.registry_version != review.entry.version {
+            return Err(crate::agent_discovery::LOCAL_PROGRAM_CHANGED.into());
+        }
+        Ok(())
+    }
+
+    fn check(
+        &self,
+        catalog: &crate::agent_catalog::AgentCatalog,
+        agent_id: &str,
+        registered: bool,
+    ) -> Result<(), String> {
+        if registered {
+            return Err(crate::agent_discovery::LOCAL_PROGRAM_CHANGED.into());
+        }
+        catalog.local_check()(agent_id, self.local_path.as_deref())
+    }
+}
+
 /// Install `agent_id` from the ACP registry (npx private install or binary
 /// archive download) and write the agents row.
 #[tauri::command]
@@ -516,6 +660,7 @@ pub async fn agent_install(
     agent_id: String,
     progress: tauri::ipc::Channel<crate::install_job::Progress>,
     installation_input: Option<crate::acp_client::installation_parameters::InstallationInput>,
+    first_install: Option<FirstInstall>,
 ) -> Result<AgentRow, String> {
     let lease = crate::install_job::begin(&agent_id, progress)?;
     tauri::async_runtime::spawn(async move {
@@ -523,16 +668,23 @@ pub async fn agent_install(
         let review_app = app.clone();
         let review_id = agent_id.clone();
         let review_job = lease.job.clone();
-        let reviewed = tauri::async_runtime::spawn_blocking(move || {
+        let (reviewed, first_install) = tauri::async_runtime::spawn_blocking(move || {
             let store = review_app.state::<MetaStore>();
             let catalog = review_app.state::<crate::agent_catalog::AgentCatalog>();
             review_job.report("prepare", None, None);
             review_job.check()?;
             let reviewed =
                 review_installation(&catalog, &store, &review_id, installation_input.as_ref())?;
+            if let Some(first) = &first_install {
+                first.check(&catalog, &review_id, reviewed.previous.is_some())?;
+                first.matches_review(&reviewed)?;
+            }
             registry_release::verify(&review_id, &reviewed.entry, &reviewed.launch)?;
+            if let Some(first) = &first_install {
+                first.check(&catalog, &review_id, store.get_agent(&review_id)?.is_some())?;
+            }
             review_job.check()?;
-            Ok::<_, String>(reviewed)
+            Ok::<_, String>((reviewed, first_install))
         })
         .await
         .map_err(|_| "安装准备未完成，请重试")??;
@@ -547,6 +699,15 @@ pub async fn agent_install(
                 .app_data_dir()
                 .map_err(|_| "无法读取安装目录")?;
             prepare_job.check()?;
+            if let Some(first) = &first_install {
+                let catalog = prepare_app.state::<crate::agent_catalog::AgentCatalog>();
+                let store = prepare_app.state::<MetaStore>();
+                first.check(&catalog, &agent_id, store.get_agent(&agent_id)?.is_some())?;
+                let (entry, launch) = catalog.installation_entry(&agent_id)?;
+                if entry != reviewed.entry || launch != reviewed.launch {
+                    return Err(crate::agent_discovery::LOCAL_PROGRAM_CHANGED.into());
+                }
+            }
             let node = if matches!(reviewed.launch, AgentLaunch::Npx { .. }) {
                 Some(
                     prepare_app
@@ -812,6 +973,113 @@ mod tests {
     }
 
     #[test]
+    fn first_program_env_needs_the_reviewed_component_and_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let mut row =
+            crate::acp_client::recipes::tests::official_row(root.path(), "pi", "pi-acp", "0.0.34");
+        let key = "PI_ACP_PI_COMMAND";
+        let path = existing_program();
+        let choice = || FirstProgram::from_path(key, Some(path.clone().into())).unwrap();
+        let original = row.env.clone();
+        row.version = Some("unknown".into());
+        apply_first_program(&mut row, choice()).unwrap();
+        assert_eq!(row.env, original);
+        row.version = Some("0.0.34".into());
+        apply_first_program(&mut row, choice()).unwrap();
+        assert!(row.env.contains(&(key.into(), path)));
+    }
+
+    #[test]
+    fn first_install_rechecks_local_choice_and_registration_after_waiting() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = crate::agent_catalog::AgentCatalog::new(root.path().into());
+        let install = FirstInstall {
+            local_path: None,
+            registry_version: "1.0".into(),
+        };
+        assert!(install.check(&catalog, "opencode", false).is_err());
+        catalog.publish_local(vec![]);
+        assert!(install.check(&catalog, "opencode", false).is_ok());
+        assert!(install.check(&catalog, "opencode", true).is_err());
+        let path = existing_program();
+        catalog.publish_local(vec![crate::agent_discovery::DiscoveredBinary {
+            agent_id: "opencode".into(),
+            path: path.clone(),
+            version: None,
+        }]);
+        assert!(install.check(&catalog, "opencode", false).is_err());
+        let explicit = FirstInstall {
+            registry_version: "1.0".into(),
+            local_path: Some(path),
+        };
+        assert!(explicit.check(&catalog, "opencode", false).is_ok());
+        catalog.publish_local(vec![]);
+        assert!(explicit.check(&catalog, "opencode", false).is_err());
+    }
+
+    #[test]
+    fn first_program_rejects_broken_choices_and_keeps_registered_settings() {
+        let declaration = crate::acp_client::companion::first_program_declaration("pi").unwrap();
+        let key = declaration.program_env;
+        let root = tempfile::tempdir().unwrap();
+        for path in [
+            std::path::PathBuf::new(),
+            "pi".into(),
+            "./pi".into(),
+            root.path().into(),
+            root.path().join("missing"),
+        ] {
+            assert!(FirstProgram::from_path(key, Some(path)).is_err());
+        }
+        assert!(
+            FirstProgram::from_path(key, None)
+                .unwrap()
+                .environment()
+                .unwrap()
+                .is_empty()
+        );
+        let program = existing_program();
+        let old = AgentRow {
+            id: "pi".into(),
+            name: "Pi".into(),
+            source: "registry".into(),
+            command: program.clone(),
+            args: vec![],
+            env: vec![(key.into(), program.clone())],
+            version: None,
+            handshake: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert!(FirstProgram::review("pi", Some(&old)).unwrap().is_none());
+        let selected = FirstProgram::from_path(key, Some(program.into())).unwrap();
+        assert_eq!(selected.environment().unwrap(), old.env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_program_preserves_alias_and_rejects_redirection_during_install() {
+        let root = tempfile::tempdir().unwrap();
+        let alias = root.path().join("Alias with spaces");
+        let target = root.path().join("pi");
+        let other = root.path().join("pi2");
+        for program in [&target, &other] {
+            std::fs::write(program, b"synthetic fixture, never executed").unwrap();
+            crate::process_platform::set_executable(program).unwrap();
+        }
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let review = || FirstProgram::from_path("PI_ACP_PI_COMMAND", Some(alias.clone())).unwrap();
+        assert_eq!(
+            review().environment().unwrap()[0].1,
+            alias.to_str().unwrap()
+        );
+        let pending = review();
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+        assert!(pending.environment().is_err());
+    }
+
+    #[test]
     fn cancelled_install_preserves_previous_program_and_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let store = MetaStore::open(&dir.path().join("store.sqlite3")).unwrap();
@@ -822,6 +1090,7 @@ mod tests {
         old.id = "codex".into();
         store.insert_agent(&old).unwrap();
         let reviewed = ReviewedInstallation {
+            first_program: None,
             entry: RegistryAgent::default(),
             launch: AgentLaunch::Npx {
                 package: "not-executed".into(),
@@ -996,19 +1265,17 @@ mod tests {
     }
 
     #[test]
-    fn register_discovered_requires_binary_capable_def() {
-        let store = store();
+    fn prepare_discovered_requires_binary_capable_def() {
         let program = existing_program();
-        assert!(register_discovered("codex", &program, &store).is_err());
-        assert!(register_discovered("nope", &program, &store).is_err());
-        assert!(register_discovered("opencode", "/definitely/missing", &store).is_err());
+        assert!(prepare_discovered("codex", &program).is_err());
+        assert!(prepare_discovered("nope", &program).is_err());
+        assert!(prepare_discovered("opencode", "/definitely/missing").is_err());
     }
 
     #[test]
-    fn register_discovered_opencode_writes_row() {
-        let store = store();
+    fn prepare_discovered_opencode_uses_its_native_arguments() {
         let program = existing_program();
-        let row = register_discovered("opencode", &program, &store).unwrap();
+        let row = prepare_discovered("opencode", &program).unwrap();
         assert_eq!(row.source, "discovered");
         assert_eq!(row.args, vec!["acp".to_string()]);
         assert_eq!(row.command, program);

@@ -667,6 +667,17 @@ impl AcpManager {
         let process = ProcessControl::new(diagnostics.clone())
             .with_prompt_admission(self.prompt_admission.clone())
             .review_mcp_launch(browser_launch);
+        let process = if sdk.is_none()
+            && !managed_copilot
+            && !single_session_worker
+            && agent.source == "discovered"
+            && crate::agent_catalog::def_for(&agent.id)
+                .is_some_and(|def| def.binary_args.as_ref() == Some(&agent.args))
+        {
+            process.require_discovered_program()
+        } else {
+            process
+        };
         #[cfg(target_os = "macos")]
         let process = process.restrict_inherited_connections(single_session_worker);
         let sessions: SessionMap = SessionMap::default();
@@ -1094,6 +1105,13 @@ impl AcpManager {
                 if failure == InitializeFailure::Ended && startup_process.start_failed() {
                     failure = InitializeFailure::StartFailed;
                 }
+                let code = if failure == InitializeFailure::StartFailed
+                    && startup_process.local_program_changed()
+                {
+                    crate::agent_discovery::LOCAL_PROGRAM_CHANGED
+                } else {
+                    failure.code()
+                };
                 diagnostics.outcome(match failure {
                     InitializeFailure::Failed => Outcome::Failed,
                     InitializeFailure::Timeout => Outcome::Timeout,
@@ -1103,9 +1121,9 @@ impl AcpManager {
                 let _ = life.close_for(true, None, CloseReason::StartupFailed);
                 logging::error(
                     "acp_client",
-                    format_args!("connect failed: {agent_label}: {}", failure.code()),
+                    format_args!("connect failed: {agent_label}: {code}"),
                 );
-                return Err(failure.code().into());
+                return Err(code.into());
             }
         };
 

@@ -181,7 +181,7 @@ export function AgentSetup({
   const entrySelection = useRef(structuredClone(selection));
   const entryProgress = useRef(structuredClone(setupProgress));
   const [confirmExit, setConfirmExit] = useState(false);
-  const installation = useInstallationReview(setupProgress, onProgress);
+  const installation = useInstallationReview(setupProgress, onProgress, card);
   const setChoice = (
     value: AgentSetupProgress["choice"],
     authMethodId?: string,
@@ -639,7 +639,7 @@ export function AgentSetup({
     };
   }, [card.id, card.status, revision]);
 
-  const connect = async (reconnect = false) => {
+  const connect = async (reconnect = false, targetCard = card) => {
     if (!reconnect && (busy || authBusy || operationPending)) return;
     const installInput = needsProgramInstall ? installation.read() : undefined;
     if (
@@ -660,7 +660,7 @@ export function AgentSetup({
       if (reconnect) await agents.reconnect(card, target);
       else
         await agents.connect(
-          card,
+          targetCard,
           target,
           installInput ?? undefined,
           preparationOwner,
@@ -913,7 +913,7 @@ export function AgentSetup({
             intent,
             managementEntry,
             onRemoveAgent: () => setRemoving(true),
-            onConnect: () => connect(),
+            onConnect: (target) => connect(false, target),
             importControl,
           })}
         <fieldset

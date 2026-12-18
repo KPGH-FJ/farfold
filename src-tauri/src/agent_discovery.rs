@@ -15,6 +15,9 @@ use serde::Serialize;
 use crate::agent_catalog::{AgentDef, builtin_defs};
 use crate::shell_env;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod nvm;
+
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bound on `--version` output we bother parsing.
 const VERSION_OUTPUT_CAP: usize = 64 * 1024;
@@ -35,16 +38,15 @@ fn home_dir() -> Option<PathBuf> {
 /// the standard install locations, deduplicated, existing dirs only.
 pub fn candidate_dirs() -> Vec<PathBuf> {
     let env = shell_env::command_env();
-    let mut dirs: Vec<PathBuf> = env
-        .get("PATH")
-        .map(|path| {
-            std::env::split_paths(path)
-                .filter(|entry| !entry.as_os_str().is_empty())
-                .collect()
-        })
+    candidate_dirs_from(env.get("PATH").map(String::as_str), home_dir().as_deref())
+}
+
+fn candidate_dirs_from(path: Option<&str>, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = path
+        .map(|path| std::env::split_paths(path).collect())
         .unwrap_or_default();
 
-    if let Some(home) = home_dir() {
+    if let Some(home) = home.filter(|home| home.is_absolute()) {
         for extra in [".opencode/bin", ".local/bin", ".npm-global/bin"] {
             dirs.push(home.join(extra));
         }
@@ -67,7 +69,9 @@ pub fn candidate_dirs() -> Vec<PathBuf> {
     }
 
     let mut seen = std::collections::HashSet::new();
-    dirs.retain(|dir| dir.is_dir() && seen.insert(dir.clone()));
+    // An empty or relative PATH entry must never turn the working directory
+    // into a source of launch commands, even for an optional version probe.
+    dirs.retain(|dir| dir.is_absolute() && dir.is_dir() && seen.insert(dir.clone()));
     dirs
 }
 
@@ -122,7 +126,9 @@ pub fn find_binary(binary: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         let path = PathBuf::from(binary);
         return is_executable(&path).then_some(path);
     }
-    dirs.iter().find_map(|dir| binary_in(dir, binary))
+    dirs.iter()
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| binary_in(dir, binary))
 }
 
 fn parse_version_output(output: &str) -> Option<String> {
@@ -145,7 +151,11 @@ fn parse_version_output(output: &str) -> Option<String> {
 
 /// Run `<binary> --version` with a hard timeout; output is capped.
 pub fn probe_version(binary: &Path) -> Option<String> {
-    version_output(binary, VERSION_TIMEOUT, || Ok(()))
+    probe_version_for(binary, VERSION_TIMEOUT)
+}
+
+fn probe_version_for(binary: &Path, timeout: Duration) -> Option<String> {
+    version_output(binary, timeout, || Ok(()))
         .ok()
         .flatten()
         .and_then(|output| parse_version_output(&output))
@@ -201,10 +211,11 @@ pub(crate) fn version_output(
     check: impl Fn() -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     check()?;
+    let environment = crate::shell_env::command_env();
+    #[cfg(target_os = "macos")]
+    let environment = nvm::for_local_program(binary, environment)?;
     let mut command = Command::new(binary);
-    command
-        .arg("--version")
-        .envs(crate::shell_env::command_env());
+    command.arg("--version").envs(environment);
     let pending =
         crate::process_platform::prepare_command(&mut command).map_err(|_| "无法准备程序检查")?;
     let child = command
@@ -321,33 +332,28 @@ pub(crate) fn version_output(
     }
 }
 
-/// Probe every catalog def's `discovery_binary` across `candidate_dirs()`.
-/// Returns one entry per found binary (PATH order decides which copy wins).
-pub fn discover() -> Vec<DiscoveredBinary> {
-    let dirs = candidate_dirs();
-    let deadline = Instant::now() + Duration::from_secs(20);
+/// Find executable paths in search order. Inventory retains alternate installs.
+pub(crate) fn discover_paths(dirs: &[PathBuf]) -> Vec<DiscoveredBinary> {
     let mut found = Vec::new();
     for def in builtin_defs() {
         let mut seen = std::collections::HashSet::new();
-        for dir in &dirs {
+        for dir in dirs {
             let Some(path) = binary_in(dir, def.discovery_binary) else {
                 continue;
             };
             let Ok(path) = path.canonicalize() else {
                 continue;
             };
+            let Some(value) = path.to_str() else {
+                continue;
+            };
             if !seen.insert(path.clone()) {
                 continue;
             }
-            let version = if Instant::now() < deadline {
-                probe_version(&path)
-            } else {
-                None
-            };
             found.push(DiscoveredBinary {
                 agent_id: def.id.into(),
-                path: path.to_string_lossy().into_owned(),
-                version,
+                path: value.to_owned(),
+                version: None,
             });
             if seen.len() >= 16 {
                 break;
@@ -357,16 +363,40 @@ pub fn discover() -> Vec<DiscoveredBinary> {
     found
 }
 
+pub(crate) fn probe_versions(found: &mut [DiscoveredBinary], started: Instant) {
+    let deadline = started + Duration::from_secs(20);
+    for entry in found {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if let Ok(path) = current_discovery_path(&entry.path) {
+            entry.version = probe_version_for(&path, VERSION_TIMEOUT.min(remaining));
+        }
+    }
+}
+
 pub fn discover_def(def: &AgentDef, dirs: &[PathBuf]) -> Option<DiscoveredBinary> {
     let path = find_binary(def.discovery_binary, dirs)?;
     Some(DiscoveredBinary {
         agent_id: def.id.to_string(),
-        path: path.to_string_lossy().into_owned(),
+        path: path.to_str()?.to_owned(),
         version: probe_version(&path),
     })
 }
 
-/// Validation for `agent_add_custom` / `register_discovered`: the path must be
+pub(crate) const LOCAL_PROGRAM_CHANGED: &str = "AGENT_LOCAL_PROGRAM_CHANGED";
+
+/// Scanning publishes canonical targets. If a new link redirects the
+/// path, the user must choose again before we run a different program.
+pub(crate) fn current_discovery_path(path: &str) -> Result<PathBuf, String> {
+    validate_executable_path(path)
+        .ok()
+        .filter(|resolved| resolved == Path::new(path))
+        .ok_or_else(|| LOCAL_PROGRAM_CHANGED.into())
+}
+
+/// Validation for `agent_add_custom` / `prepare_discovered`: the path must be
 /// an existing executable file. Returns the normalized absolute path.
 pub fn validate_executable_path(raw: &str) -> Result<PathBuf, String> {
     if raw.trim().is_empty() {
@@ -389,6 +419,50 @@ pub fn validate_executable_path(raw: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_scan_never_looks_in_the_working_directory_via_relative_path_entries() {
+        let path = std::env::join_paths([".", "", ".."]).unwrap();
+        let dirs = candidate_dirs_from(path.to_str(), None);
+        assert!(dirs.iter().all(|dir| dir.is_absolute()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_scan_finder_path_falls_back_to_home_and_keeps_alternate_installs() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("Home With Spaces");
+        let user = home.join(".opencode/bin");
+        let other = home.join(".local/bin");
+        let preferred = home.join("cli");
+        for dir in [&user, &other, &preferred] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for path in [user.join("opencode"), other.join("opencode")] {
+            std::fs::write(&path, b"fixture, never executed").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        symlink(other.join("opencode"), preferred.join("opencode")).unwrap();
+        let paths = |path| {
+            let dirs = candidate_dirs_from(Some(path), Some(&home))
+                .into_iter()
+                .filter(|dir| dir.starts_with(&home))
+                .collect::<Vec<_>>();
+            discover_paths(&dirs)
+                .into_iter()
+                .map(|entry| {
+                    assert_eq!(entry.agent_id, "opencode");
+                    assert!(entry.version.is_none());
+                    PathBuf::from(entry.path)
+                })
+                .collect::<Vec<_>>()
+        };
+        let local = user.join("opencode").canonicalize().unwrap();
+        let alternate = other.join("opencode").canonicalize().unwrap();
+        assert_eq!(paths("/usr/bin:/bin"), [local.clone(), alternate.clone()]);
+        assert_eq!(paths(preferred.to_str().unwrap()), [alternate, local]);
+    }
 
     #[test]
     fn nvm_discovery_keeps_multiple_installs_in_numeric_version_order() {
