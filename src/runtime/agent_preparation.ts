@@ -273,6 +273,8 @@ export class AgentPreparation {
       this.ownsConnection(attempt) &&
       attempt.admission?.status === "accepted" &&
       attempt.thread.running &&
+      !attempt.thread.stopping &&
+      !attempt.thread.stopUnconfirmed &&
       !testEnding(attempt)
     )
       return this.port.cancel(attempt.thread.key);
@@ -668,6 +670,9 @@ export class AgentPreparation {
       return;
     }
     const end = testEnding(attempt);
+    // applyTurnEnd clears stopUnconfirmed. A later timeout belongs to the
+    // next prompt, even though it still prevents preparing another test.
+    const stopUnconfirmed = !end && thread.stopUnconfirmed;
     const reply = thread.items
       .slice(
         attempt.base,
@@ -681,9 +686,9 @@ export class AgentPreparation {
       this.publish({
         ...common,
         phase:
-          thread.stopUnconfirmed ||
+          stopUnconfirmed ||
           unconfirmedTestEnd(attempt, end) ||
-          thread.uncertainPrompt ||
+          (!end && thread.uncertainPrompt) ||
           thread.connectionLost
             ? "unknown"
             : (!end && outstanding(thread)) || attempt.sending
@@ -695,7 +700,7 @@ export class AgentPreparation {
       thread.connectionLost ||
       thread.sourceError ||
       attempt.admission?.status === "unknown" ||
-      thread.stopUnconfirmed
+      stopUnconfirmed
     ) {
       this.publish({ ...common, phase: "unknown", error: S.testUnknown });
     } else if (
@@ -768,11 +773,14 @@ export class AgentPreparation {
     }
     if (attempt) {
       attempt.cancelled = true;
-      this.publish({
-        phase:
-          outstanding(attempt.thread) || attempt.sending ? "stopping" : "stale",
-        error: null,
-      });
+      // An unconfirmed stop or admission can stay outstanding without
+      // another cancel or thread event to correct the displayed phase.
+      if (
+        this.ownsConnection(attempt) &&
+        (attempt.sending || outstanding(attempt.thread))
+      )
+        this.observe();
+      else this.publish({ phase: "stale", error: null });
       if (!attempt.sending)
         void this.cancelTest(attempt)?.then(() => {
           if (this.attempt === attempt) this.observe();
@@ -790,10 +798,7 @@ export class AgentPreparation {
       });
     }
   };
-  stop = (): void => {
-    this.invalidate();
-    if (this.attempt) this.observe();
-  };
+  stop = (): void => this.invalidate();
 }
 
 const preparations = new Map<string, AgentPreparation>();

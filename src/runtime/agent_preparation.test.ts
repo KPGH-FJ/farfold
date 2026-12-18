@@ -601,6 +601,9 @@ describe("real Agent preparation request ownership", () => {
     f.admission.resolve({ status: "unknown" });
     await sending;
     expect(f.controller.getSnapshot().phase).toBe("unknown");
+    f.controller.invalidate(false);
+    expect(f.controller.getSnapshot().phase).toBe("unknown");
+    expect(f.port.cancel).not.toHaveBeenCalled();
     expect(f.controller.canPrepare()).toBe(false);
     await f.controller.prepare(f.input, true);
     await f.controller.start();
@@ -695,17 +698,90 @@ describe("real Agent preparation request ownership", () => {
       const f = await acceptedTest();
       const thread = f.state();
       f.controller.stop();
+      // The cancel acknowledgement cannot refresh the phase after invalidation.
+      await f.port.cancel.mock.results[0].value;
       applyTurnEnd(thread, { error });
       // The current prompt owner received turnEnd without a known stopReason.
       thread.connectionOutcomeUnknown = true;
       f.emit(thread.key);
       expect(f.controller.getSnapshot().phase).toBe("unknown");
+      f.controller.invalidate(false);
+      expect.soft(f.controller.getSnapshot().phase).toBe("unknown");
+      f.controller.invalidate();
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: "unknown",
+        threadKey: thread.key,
+      });
       expect(f.controller.canPrepare()).toBe(false);
+      await f.controller.prepare(f.input, true);
+      expect(f.port.open).toHaveBeenCalledTimes(1);
       expect(f.controller.verified("program1")).toBe(false);
       expect(f.port.cancel).toHaveBeenCalledTimes(1);
       expect(f.port.send).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("does not repeat a pending or unconfirmed stop on invalidation", async () => {
+    const f = await acceptedTest();
+    const thread = f.state();
+    f.controller.stop();
+    f.controller.invalidate(false);
+    expect(f.controller.getSnapshot().phase).toBe("stopping");
+    expect.soft(f.port.cancel).toHaveBeenCalledTimes(1);
+
+    thread.stopping = false;
+    thread.stopUnconfirmed = true;
+    f.emit(thread.key);
+    expect(f.controller.getSnapshot().phase).toBe("unknown");
+    f.controller.invalidate();
+    expect(f.controller.getSnapshot().phase).toBe("unknown");
+    expect(f.controller.canPrepare()).toBe(false);
+    expect(f.port.cancel).toHaveBeenCalledExactlyOnceWith(thread.key);
+
+    f.end("cancelled");
+    expect(f.controller.getSnapshot().phase).toBe("cancelled");
+    expect(f.controller.canPrepare()).toBe(true);
+  });
+
+  it("keeps a confirmed test stop separate from a later uncertain admission", async () => {
+    const f = await acceptedTest();
+    const thread = f.state();
+    f.controller.stop();
+    f.end("cancelled");
+    expect(f.controller.getSnapshot().phase).toBe("cancelled");
+
+    thread.roundItemBase = thread.items.length;
+    thread.uncertainPrompt = [{ type: "text", text: "Next request" }];
+    thread.connectionOutcomeUnknown = true;
+    f.emit(thread.key);
+    expect(f.controller.getSnapshot().phase).toBe("cancelled");
+    expect(f.controller.canPrepare()).toBe(false);
+    expect(f.port.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the test receipt when stopping a later turn times out", async () => {
+    const f = await acceptedTest();
+    const thread = f.state();
+    f.text();
+    f.end();
+    expect(f.controller.getSnapshot().phase).toBe("passed");
+
+    thread.roundItemBase = thread.items.length;
+    thread.running = true;
+    thread.stopUnconfirmed = true;
+    f.emit(thread.key);
+    expect(f.controller.getSnapshot()).toMatchObject({
+      phase: "passed",
+      reply: "FARFOLD-challenge",
+    });
+    expect(f.controller.verified("program1")).toBe(true);
+    expect(f.controller.canPrepare()).toBe(false);
+    f.controller.invalidate(false);
+    expect(f.controller.getSnapshot().phase).toBe("stale");
+    expect(f.controller.verified("program1")).toBe(false);
+    expect(f.controller.canPrepare()).toBe(false);
+    expect(f.port.cancel).not.toHaveBeenCalled();
+  });
 
   it.each(["invalidate", "stop"] as const)(
     "does not expose or stop a later turn awaiting a reply on %s",

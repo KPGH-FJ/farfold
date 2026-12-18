@@ -259,6 +259,7 @@ impl MetaStore {
         expected: Option<&AgentRow>,
         previous_launch: &serde_json::Value,
         installations: &serde_json::Value,
+        recheck: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let mut connection = self.lock()?;
         mcp_pending::ensure_agent_ready(&connection, &candidate.id)?;
@@ -277,6 +278,9 @@ impl MetaStore {
         if current.as_ref() != expected {
             return Err("程序设置已变化，请重新检查后选择".into());
         }
+        // An alias can change while waiting for inventory or SQLite locks.
+        // Only check the reviewed path here. Never re-enter the store.
+        recheck()?;
         if current.is_some() {
             replace_agent_launch_row(&transaction, candidate)?;
         } else {
@@ -946,6 +950,7 @@ mod tests {
                     Some(&old),
                     &serde_json::json!({"command":old.command}),
                     &serde_json::json!([{"path":"/fixture/new-install"}]),
+                    || Ok(()),
                 )
                 .is_err()
         );
@@ -978,7 +983,8 @@ mod tests {
                     &candidate,
                     Some(&old),
                     &serde_json::Value::Null,
-                    &serde_json::json!([])
+                    &serde_json::json!([]),
+                    || panic!("stale candidates must be rejected first"),
                 )
                 .is_err()
         );

@@ -83,6 +83,7 @@ async fn discovered_opencode_connects_with_existing_models_without_installation(
         None,
         lease.job.clone(),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -257,6 +258,7 @@ async fn incompatible_first_program_leaves_another_local_choice_available() {
         None,
         lease.job.clone(),
         None,
+        None,
     )
     .await;
     assert!(first.is_err());
@@ -272,6 +274,7 @@ async fn incompatible_first_program_leaves_another_local_choice_available() {
         None,
         None,
         lease.job.clone(),
+        None,
         None,
     )
     .await

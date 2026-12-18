@@ -137,6 +137,7 @@ fn install_binary_agent(
 }
 
 struct PreparedInstallation {
+    first_program: Option<FirstProgram>,
     row: AgentRow,
     previous: Option<AgentRow>,
     staging: tempfile::TempDir,
@@ -177,14 +178,21 @@ impl FirstProgram {
         Ok(Self { name, selected })
     }
 
-    fn environment(self) -> Result<Vec<(String, String)>, String> {
-        let Some((spelling, canonical)) = self.selected else {
-            return Ok(vec![]);
-        };
-        if validate_executable_path(&spelling).ok().as_ref() != Some(&canonical) {
+    fn recheck(&self) -> Result<(), String> {
+        if let Some((spelling, canonical)) = &self.selected
+            && validate_executable_path(spelling).ok().as_ref() != Some(canonical)
+        {
             return Err("所选程序的位置已变化，请重新检查。".into());
         }
-        Ok(vec![(self.name.into(), spelling)])
+        Ok(())
+    }
+
+    fn environment(&self) -> Result<Vec<(String, String)>, String> {
+        self.recheck()?;
+        let Some((spelling, _)) = &self.selected else {
+            return Ok(vec![]);
+        };
+        Ok(vec![(self.name.into(), spelling.clone())])
     }
 }
 
@@ -321,8 +329,8 @@ fn prepare_from_registry(
             .unwrap_or_else(now_millis),
         updated_at: now_millis(),
     };
-    if let Some(program) = first_program {
-        apply_first_program(&mut row, program)?;
+    let first_program = if let Some(program) = first_program {
+        apply_first_program(&mut row, program)?
     } else {
         let existing = previous
             .as_ref()
@@ -332,9 +340,11 @@ fn prepare_from_registry(
             row.env.retain(|(key, _)| key != &name);
             row.env.push((name, value));
         }
-    }
+        None
+    };
     job.check()?;
     Ok(PreparedInstallation {
+        first_program,
         row,
         previous,
         staging,
@@ -343,7 +353,10 @@ fn prepare_from_registry(
 
 // An unverified release retains its registry declaration. An Agent ID
 // alone cannot authorize an extra launch environment override.
-fn apply_first_program(row: &mut AgentRow, program: FirstProgram) -> Result<(), String> {
+fn apply_first_program(
+    row: &mut AgentRow,
+    program: FirstProgram,
+) -> Result<Option<FirstProgram>, String> {
     if crate::acp_client::recipes::verified_for(row)
         .iter()
         .any(|dep| dep.program_env == program.name)
@@ -353,8 +366,11 @@ fn apply_first_program(row: &mut AgentRow, program: FirstProgram) -> Result<(), 
                 .retain(|(key, _)| !crate::shell_env::EnvNames::current().matches(key, &name));
             row.env.push((name, value));
         }
+        if program.selected.is_some() {
+            return Ok(Some(program));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// All install/program-selection paths use the same candidate lifecycle. The
@@ -387,6 +403,7 @@ pub(crate) async fn check_and_select_program(
         staging,
         job,
         program,
+        None,
     )
     .await
 }
@@ -402,6 +419,7 @@ async fn check_candidate(
     staging: Option<tempfile::TempDir>,
     job: Arc<Job>,
     program: Option<crate::installations::ProgramReceipt>,
+    first_program: Option<FirstProgram>,
 ) -> Result<AgentRow, String> {
     let (manager, store, catalog) = services;
     let local =
@@ -416,10 +434,16 @@ async fn check_candidate(
     if staging.is_some() {
         diagnostics.cleanup(crate::acp_client::startup_diagnostics::Cleanup::Pending);
     }
-    if let Err(error) = manager
-        .probe_launch_diagnosed(&candidate, store, job.cancelled(), diagnostics.clone())
-        .await
-    {
+    let probe = async {
+        if let Some(choice) = &first_program {
+            choice.recheck()?;
+        }
+        manager
+            .probe_launch_diagnosed(&candidate, store, job.cancelled(), diagnostics.clone())
+            .await
+    }
+    .await;
+    if let Err(error) = probe {
         if let Some(staging) = staging {
             if manager.candidate_pending(&candidate.id).unwrap_or(true)
                 || !diagnostics.candidate_files_releasable()
@@ -460,22 +484,14 @@ async fn check_candidate(
                     current_discovery_path(&candidate.command)?;
                 }
                 job.report("activate", None, None);
-                let root = staging.as_ref().map(|directory| directory.path());
-                match program.as_ref() {
-                    Some(program) => crate::installations::commit_candidate_with_program(
-                        store,
-                        &candidate,
-                        previous.as_ref(),
-                        root,
-                        Some(program),
-                    ),
-                    None => crate::installations::commit_candidate(
-                        store,
-                        &candidate,
-                        previous.as_ref(),
-                        root,
-                    ),
-                }?;
+                crate::installations::commit_candidate_with_program(
+                    store,
+                    &candidate,
+                    previous.as_ref(),
+                    staging.as_ref().map(|directory| directory.path()),
+                    program.as_ref(),
+                    || first_program.as_ref().map_or(Ok(()), FirstProgram::recheck),
+                )?;
                 if let Some(staging) = staging.take() {
                     let _ = staging.keep();
                     diagnostics.cleanup(crate::acp_client::startup_diagnostics::Cleanup::Retained);
@@ -727,12 +743,18 @@ pub async fn agent_install(
         })
         .await
         .map_err(|_| "安装准备未完成，请重试")??;
-        check_and_select(
-            &app,
+        check_candidate(
+            (
+                &app.state::<crate::acp_client::manager::AcpManager>(),
+                &app.state::<MetaStore>(),
+                &app.state::<crate::agent_catalog::AgentCatalog>(),
+            ),
             prepared.row,
             prepared.previous,
             Some(prepared.staging),
             lease.job.clone(),
+            None,
+            prepared.first_program,
         )
         .await
     })
@@ -982,10 +1004,11 @@ mod tests {
         let choice = || FirstProgram::from_path(key, Some(path.clone().into())).unwrap();
         let original = row.env.clone();
         row.version = Some("unknown".into());
-        apply_first_program(&mut row, choice()).unwrap();
+        assert!(apply_first_program(&mut row, choice()).unwrap().is_none());
         assert_eq!(row.env, original);
         row.version = Some("0.0.34".into());
-        apply_first_program(&mut row, choice()).unwrap();
+        let selected = apply_first_program(&mut row, choice()).unwrap().unwrap();
+        selected.recheck().unwrap();
         assert!(row.env.contains(&(key.into(), path)));
     }
 
@@ -1074,9 +1097,32 @@ mod tests {
             alias.to_str().unwrap()
         );
         let pending = review();
+        let mut row =
+            crate::acp_client::recipes::tests::official_row(root.path(), "pi", "pi-acp", "0.0.34");
+        let selected = apply_first_program(&mut row, review()).unwrap().unwrap();
+        selected.recheck().unwrap();
+        // Recreating the alias to the same program is still a valid choice.
         std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        selected.recheck().unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        assert!(selected.recheck().is_err());
         std::os::unix::fs::symlink(&other, &alias).unwrap();
         assert!(pending.environment().is_err());
+        assert!(selected.recheck().is_err());
+        let store = MetaStore::open(&root.path().join("meta.db")).unwrap();
+        let result = crate::installations::commit_candidate_with_program(
+            &store,
+            &row,
+            None,
+            None,
+            None,
+            || selected.recheck(),
+        );
+        assert_eq!(result, selected.recheck());
+        assert!(store.get_agent(&row.id).unwrap().is_none());
+        assert!(store.get_setting("installPrevious.pi").unwrap().is_none());
+        assert!(store.get_setting("installations.v1").unwrap().is_none());
     }
 
     #[test]
