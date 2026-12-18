@@ -286,6 +286,15 @@ function validId(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 256;
 }
 
+function validStopMarkerId(value) {
+  return (
+    validId(value) &&
+    value.trim().length > 0 &&
+    !/\p{Cc}/u.test(value) &&
+    Buffer.byteLength(value) <= 128
+  );
+}
+
 function records(events, type) {
   return events
     .filter((event) => event?.type === type)
@@ -301,7 +310,7 @@ function hasToolActivity(events) {
   );
 }
 
-function completedAbort(events, root) {
+function completedAbort(events, root, userEvents) {
   const starts = events.filter(
     (event) => event?.type === "assistant.turn_start",
   );
@@ -323,9 +332,28 @@ function completedAbort(events, root) {
     abort.data?.reason === "user_initiated" &&
     abort.parentId === start.id &&
     validId(abort.id) &&
+    abort.id !== start.id &&
     ends.length === 1 &&
     end.data?.turnId === root.turnId &&
     end.parentId === abort.id &&
+    (end.id === undefined ||
+      (validId(end.id) && end.id !== start.id && end.id !== abort.id)) &&
+    (start.parentId === undefined ||
+      (start.parentId !== start.id &&
+        start.parentId !== abort.id &&
+        start.parentId !== end.id &&
+        (!userEvents?.has(start.parentId) ||
+          userEvents.get(start.parentId) === root))) &&
+    [start, abort, end].every(
+      ({ data }) =>
+        (data.turnId === undefined || data.turnId === root.turnId) &&
+        (data.clientTurnId === undefined ||
+          data.clientTurnId === root.clientTurnId) &&
+        (data.interactionId === undefined ||
+          data.interactionId === root.interactionId) &&
+        (data.originatingMessageId === undefined ||
+          data.originatingMessageId === root.messageId),
+    ) &&
     events.indexOf(start) < abortIndex &&
     abortIndex < endIndex &&
     // Persisted history can omit model events. An explicit success in the
@@ -415,6 +443,7 @@ export function liveTextResult(
       : unknown;
   if (idle[0].aborted !== undefined && idle[0].aborted !== false)
     return unknown;
+  if (events.some((event) => event?.type === "abort")) return unknown;
   return classify(events, root, wireModel);
 }
 
@@ -442,6 +471,8 @@ export function readTextHistory(
 
   const history = [];
   const ids = new Set();
+  const turnOwners = new Map();
+  const userEvents = new Map();
   const recordedMessageIds = new Set(
     records(page.events, "user.message").map((root) => root?.messageId),
   );
@@ -467,15 +498,36 @@ export function readTextHistory(
     )
       return null;
     ids.add(root.messageId);
-    segment = { root, events: [] };
+    if (validId(event.id))
+      userEvents.set(event.id, userEvents.has(event.id) ? null : root);
+    // An abort may identify a turn only by these two fields. Neither
+    // adjacency nor equal prompt text distinguishes a reused pair.
+    let turnKey;
+    if (validId(root.turnId) && validId(root.interactionId)) {
+      turnKey = JSON.stringify([root.turnId, root.interactionId]);
+      turnOwners.set(turnKey, turnOwners.has(turnKey) ? null : root);
+    }
+    segment = { root, events: [], turnKey };
   }
   if (segment) history.push(segment);
-  return history.map(({ root, events }) => ({
-    text: root.content,
-    result: completedAbort(events, root)
-      ? { kind: "cancelled" }
-      : classify(events, root, wireModel),
-  }));
+  return history.map(({ root, events, turnKey }) => {
+    const question = { messageId: root.messageId, text: root.content };
+    if (
+      turnOwners.get(turnKey) === root &&
+      completedAbort(events, root, userEvents)
+    )
+      return { ...question, result: { kind: "cancelled" } };
+    const result = classify(events, root, wireModel);
+    if (!events.some((event) => event?.type === "abort"))
+      return { ...question, result };
+    // Even attributable text is not proof of an ordinary ending when a
+    // conflicting abort remains. Keep the text readable, never resume it.
+    return {
+      ...question,
+      result: unknown,
+      ...(result.kind === "reply" && { partialText: result.text }),
+    };
+  });
 }
 
 const maxEvents = 512;
@@ -592,10 +644,13 @@ export class CopilotTextSession {
       for (const event of page.events) events.push(event);
       if (!page.hasMore) {
         const history = readTextHistory({ ...page, events }, target);
-        if (history && source) {
-          for (const event of events) {
-            if (typeof event?.type === "string") source(event);
-          }
+        if (!history) return null;
+        // Resume checks consume only the original text and result. Message
+        // IDs and partial text belong to the read-only display projection.
+        if (!source)
+          return history.map(({ text, result }) => ({ text, result }));
+        for (const event of events) {
+          if (typeof event?.type === "string") source(event);
         }
         return history;
       }
@@ -783,7 +838,7 @@ export async function serveCopilotText(
     },
   ];
 
-  function update(role, text) {
+  function update(role, text, messageId) {
     write({
       jsonrpc: "2.0",
       method: "session/update",
@@ -792,6 +847,7 @@ export async function serveCopilotText(
         update: {
           sessionUpdate:
             role === "user" ? "user_message_chunk" : "agent_message_chunk",
+          ...(messageId !== undefined && { messageId }),
           content: { type: "text", text },
         },
       },
@@ -854,8 +910,24 @@ export async function serveCopilotText(
         );
       sessionId = params.sessionId;
       for (const row of history) {
-        update("user", row.text);
+        update("user", row.text, row.messageId);
         if (row.result.kind === "reply") update("agent", row.result.text);
+        else if (row.result.kind === "unknown" && row.partialText)
+          update("agent", row.partialText);
+        if (
+          row.result.kind === "cancelled" &&
+          validStopMarkerId(row.messageId)
+        ) {
+          write({
+            jsonrpc: "2.0",
+            method: "_farfold/session/history_outcome",
+            params: {
+              sessionId,
+              userMessageId: row.messageId,
+              stopReason: "aborted",
+            },
+          });
+        }
       }
       return { configOptions };
     }

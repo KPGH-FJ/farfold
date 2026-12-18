@@ -24,7 +24,10 @@ pub(super) fn stopped_history_event(
         return None;
     }
     let message_id = params.get("userMessageId")?.as_str()?;
-    if message_id.is_empty() || message_id.len() > 128 || message_id.chars().any(char::is_control) {
+    if message_id.trim().is_empty()
+        || message_id.len() > 128
+        || message_id.chars().any(char::is_control)
+    {
         return None;
     }
     Some(json!({
@@ -340,6 +343,31 @@ pub async fn agent_sdk_conversation_select(
 mod tests {
     use super::*;
     use crate::meta_store::SessionRow;
+
+    #[test]
+    fn stopped_history_needs_exact_session_and_message_evidence() {
+        let method = "_farfold/session/history_outcome";
+        let params =
+            serde_json::json!({"sessionId":"s","userMessageId":"root","stopReason":"aborted"});
+        assert_eq!(
+            stopped_history_event(method, &params, "s", "opened").unwrap(),
+            serde_json::json!({"kind":"historicalReplyStopped","nativeSessionId":"s","connectionId":"opened","userMessageId":"root"})
+        );
+        assert!(stopped_history_event("session/update", &params, "s", "opened").is_none());
+        assert!(stopped_history_event(method, &params, "other", "opened").is_none());
+        for (field, value) in [
+            ("stopReason", "unknown"),
+            ("other", "extra"),
+            ("userMessageId", ""),
+            ("userMessageId", "  "),
+            ("userMessageId", "a\nb"),
+            ("userMessageId", &"界".repeat(43)),
+        ] {
+            let mut changed = params.clone();
+            changed[field] = serde_json::json!(value);
+            assert!(stopped_history_event(method, &changed, "s", "opened").is_none());
+        }
+    }
 
     #[test]
     fn retains_copilot_program_required_by_old_sdk_conversation_after_clearing_choice() {

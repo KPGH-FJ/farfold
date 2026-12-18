@@ -75,3 +75,70 @@ it.each(["text only", "earlier turn", "matching turn"] as const)(
     );
   },
 );
+
+it.each([true, false])(
+  "separates identical questions with no first reply and scopes the stop to its owner (%s)",
+  (stopped) => {
+    const input = {
+      agentId: "sample",
+      cwd: "/fixture",
+      nativeSessionId: "original",
+    };
+    const connectionId = "opened";
+    const replay = new SessionOpenReplay(input);
+    replay.push({
+      kind: "sessionOpening",
+      openToken: replay.token,
+      cwd: input.cwd,
+      sessionId: input.nativeSessionId,
+      connectionId,
+    });
+    const text = "Read this";
+    for (const messageId of ["root", "next"]) {
+      replay.push({
+        update: {
+          sessionUpdate: "user_message_chunk",
+          messageId,
+          content: { type: "text", text },
+        },
+      });
+      if (messageId === "root" && stopped)
+        replay.push({
+          kind: "historicalReplyStopped",
+          connectionId,
+          nativeSessionId: input.nativeSessionId,
+          userMessageId: messageId,
+        });
+    }
+    replay.push({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Second reply" },
+      },
+    });
+    expect(
+      replay.receiveMarker({
+        kind: "session_history_complete",
+        openToken: replay.token,
+      }),
+    ).toBe(true);
+    const state = replay.accept(
+      {
+        cwd: input.cwd,
+        nativeSessionId: input.nativeSessionId,
+        connectionId,
+        resumed: true,
+        configOptions: [],
+        warnings: [],
+      },
+      null,
+    );
+    expect(state.items).toMatchObject([
+      { kind: "user", messageId: "root", text },
+      ...(stopped ? [{ kind: "notice", message: STRINGS.thread.stopped }] : []),
+      { kind: "user", messageId: "next", text },
+      { kind: "agent", text: "Second reply" },
+    ]);
+    expect(state.queued).toEqual([]);
+  },
+);
