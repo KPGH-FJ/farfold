@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({
   pending: [] as (() => void)[],
   required: false,
   authJob: null as unknown,
+  policy: vi.fn(),
+  directory: vi.fn(async () => "/work"),
   methods: vi.fn(),
   begin: vi.fn(),
   prepare: vi.fn(),
@@ -57,7 +59,9 @@ vi.mock("react", async (original) => ({
   },
 }));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => "/work"),
+  invoke: vi.fn(async (command: string) =>
+    command === "app_default_working_directory" ? h.directory() : "/work",
+  ),
   Channel: class {},
 }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -107,7 +111,10 @@ vi.mock("../runtime/agent_preparation", async (original) => ({
   }),
 }));
 vi.mock("../runtime/work_policy", () => ({
-  useWorkPolicy: (cwd: string) => ({ cwd, ready: true, enabled: () => true }),
+  useWorkPolicy: (cwd: string | null) => {
+    h.policy(cwd);
+    return { cwd, ready: true, enabled: () => true };
+  },
 }));
 vi.mock("../runtime/credentials", () => ({
   getServiceCapabilities: async () => ({
@@ -550,5 +557,90 @@ it("allows a failed local scan to be retried without downloading from a cached d
   expect(button(view.setup, A.install)).toBeUndefined();
   await click(button(view.setup, A.refresh));
   expect(props.agents.rescan).toHaveBeenCalledOnce();
+  expect(props.agents.connect).not.toHaveBeenCalled();
+});
+
+function discoverWithoutDirectory() {
+  props.cwd = undefined;
+  props.intent = "use";
+  props.progress = { step: 0, choice: "existing" };
+  props.card = {
+    ...props.card,
+    custom: false,
+    status: "discovered",
+    discoveredPath: "/fixture/existing",
+    registerable: true,
+    localScanComplete: true,
+  };
+}
+
+async function readyProgram() {
+  let view = await settled();
+  (
+    view.setup.find((node) => node.type === AgentPrerequisites)!.props
+      .onChange as (ready: boolean) => void
+  )(true);
+  view = await settled();
+  expect(button(view.setup, A.connect)?.props.disabled).toBe(false);
+  return view;
+}
+
+it("keeps the recovered location for setup after connecting from the directory error", async () => {
+  discoverWithoutDirectory();
+  h.directory
+    .mockRejectedValueOnce(new Error("not ready"))
+    .mockResolvedValueOnce("/recovered");
+  const view = await readyProgram();
+  expect(h.policy).toHaveBeenLastCalledWith(null);
+  await click(button(view.setup, A.connect));
+  await settled();
+  expect(props.agents.connect).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: props.card.id }),
+    "/recovered",
+    undefined,
+    expect.anything(),
+  );
+  expect(h.policy).toHaveBeenLastCalledWith("/recovered");
+});
+
+it("does not connect in the old directory when a location replaces a pending retry", async () => {
+  discoverWithoutDirectory();
+  let resolve!: (value: string) => void;
+  h.directory.mockRejectedValueOnce(new Error("not ready")).mockReturnValueOnce(
+    new Promise<string>((done) => {
+      resolve = done;
+    }),
+  );
+  const view = await readyProgram();
+  const pending = click(button(view.setup, A.connect));
+  await settled();
+  props.cwd = "/chosen";
+  await settled();
+  resolve("/retired");
+  await pending;
+  await settled();
+  expect(props.agents.connect).not.toHaveBeenCalled();
+  expect(h.policy).toHaveBeenLastCalledWith("/chosen");
+});
+
+it("shares a pending directory lookup without retrying when a palette covers setup", async () => {
+  discoverWithoutDirectory();
+  let resolve!: (value: string) => void;
+  h.directory.mockReturnValueOnce(
+    new Promise<string>((done) => {
+      resolve = done;
+    }),
+  );
+  const view = await readyProgram();
+  await click(button(view.setup, A.connect));
+  expect(h.directory).toHaveBeenCalledOnce();
+  props.active = false;
+  await settled();
+  props.active = true;
+  await settled();
+  resolve("/original");
+  await settled();
+  expect(h.directory).toHaveBeenCalledOnce();
+  expect(h.policy).toHaveBeenLastCalledWith("/original");
   expect(props.agents.connect).not.toHaveBeenCalled();
 });
