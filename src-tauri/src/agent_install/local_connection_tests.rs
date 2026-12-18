@@ -286,3 +286,60 @@ async fn incompatible_first_program_leaves_another_local_choice_available() {
     );
     assert!(!cwd.join("agent-installations").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_selection_changed_at_activation_cannot_write_a_registration() {
+    for rescan in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let store = MetaStore::open(&cwd.join("meta.sqlite3")).unwrap();
+        let program = crate::platform_tests::python_peer(&cwd, "opencode", PEER);
+        let candidate = prepare_discovered("opencode", program.to_str().unwrap()).unwrap();
+        let catalog = Arc::new(AgentCatalog::new(cwd.clone()));
+        catalog.publish_local(discover_paths(std::slice::from_ref(&cwd)));
+        let probe = Connections(AcpManager::new(cwd.join("logs"), cwd.clone()));
+        let changed = catalog.clone();
+        // Progress fires after the probe and the last check outside the
+        // transaction. Invalidate just this selection without a timer.
+        let channel = tauri::ipc::Channel::new(move |body| {
+            if body.deserialize::<serde_json::Value>()?["stage"] == "activate" {
+                if rescan {
+                    changed.publish_local(Vec::new());
+                } else {
+                    redirect_to_marker(&program);
+                }
+            }
+            Ok(())
+        });
+        let lease = crate::install_job::begin("test-local-activation", channel).unwrap();
+        let result = check_candidate(
+            (&probe.0, &store, &catalog),
+            candidate,
+            None,
+            None,
+            lease.job.clone(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err(),
+            crate::agent_discovery::LOCAL_PROGRAM_CHANGED
+        );
+        if rescan {
+            assert!(catalog.discovered_cached().unwrap().is_empty());
+        } else {
+            assert!(cwd.join("opencode").is_symlink());
+        }
+        assert!(!cwd.join("replacement-ran").try_exists().unwrap());
+        assert!(!probe.0.candidate_pending("opencode").unwrap());
+        assert!(store.get_agent("opencode").unwrap().is_none());
+        assert!(
+            store
+                .get_setting("installPrevious.opencode")
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.get_setting("installations.v1").unwrap().is_none());
+    }
+}

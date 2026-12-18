@@ -424,11 +424,15 @@ async fn check_candidate(
     let (manager, store, catalog) = services;
     let local =
         (previous.is_none() && candidate.source == "discovered").then(|| catalog.local_check());
+    let check_local = move |row: &AgentRow| -> Result<(), String> {
+        if let Some(check) = &local {
+            check(&row.id, Some(&row.command))?;
+            current_discovery_path(&row.command)?;
+        }
+        Ok(())
+    };
     job.check()?;
-    if let Some(check) = &local {
-        check(&candidate.id, Some(&candidate.command))?;
-        current_discovery_path(&candidate.command)?;
-    }
+    check_local(&candidate)?;
     job.report("check", None, None);
     let diagnostics = manager.startup_diagnostics(&candidate.id);
     if staging.is_some() {
@@ -479,10 +483,7 @@ async fn check_candidate(
         .run(move |store| {
             let mut staging = staging;
             let result = job.commit(|| {
-                if let Some(check) = &local {
-                    check(&candidate.id, Some(&candidate.command))?;
-                    current_discovery_path(&candidate.command)?;
-                }
+                check_local(&candidate)?;
                 job.report("activate", None, None);
                 crate::installations::commit_candidate_with_program(
                     store,
@@ -490,7 +491,11 @@ async fn check_candidate(
                     previous.as_ref(),
                     staging.as_ref().map(|directory| directory.path()),
                     program.as_ref(),
-                    || first_program.as_ref().map_or(Ok(()), FirstProgram::recheck),
+                    || {
+                        // A rescan or path change can also happen while waiting for the write locks.
+                        check_local(&candidate)?;
+                        first_program.as_ref().map_or(Ok(()), FirstProgram::recheck)
+                    },
                 )?;
                 if let Some(staging) = staging.take() {
                     let _ = staging.keep();
