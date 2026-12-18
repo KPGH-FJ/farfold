@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
   publicDeliveryReport,
+  publicStep,
   requiredAffectedCommands,
   requiredWindowsAffectedCommands,
   windowsAffectedTests,
@@ -54,7 +55,75 @@ it("uses only exact successful report paths and the complete publication range",
   ).toHaveLength(3);
   expect(workflow).toContain("fetch-depth: 0");
   expect(workflow).toContain('guard range "$base" "$GITHUB_SHA"');
-  expect(workflow).toMatch(/public affected-windows .*\*> \$null/);
+  const windows = step("Run Windows native suite and exact worktree controls");
+  expect(windows).toContain(
+    "'scripts/delivery-check.mjs', 'public', 'affected-windows'",
+  );
+  expect(windows).toContain("$start.RedirectStandardOutput = $true");
+  expect(windows).toContain("$start.RedirectStandardError = $true");
+  expect(windows).toContain(
+    "$child.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)",
+  );
+  expect(windows).toContain("$child.StandardOutput.ReadLine()");
+  expect(windows).toContain("$null = $discard.GetAwaiter().GetResult()");
+  expect(windows).toContain("exit $child.ExitCode");
+  const allowed = workflow.match(/allowed='\^(.+)\$'/)?.[1];
+  expect(allowed).toBeTruthy();
+  expect(windows).toContain(
+    `if ($row -cmatch '\\A${allowed}\\z') { Write-Output $row }`,
+  );
+  expect(workflow.split("set -o pipefail")).toHaveLength(3);
+});
+
+it("assigns fixed step numbers without serializing command arguments or untrusted errors", () => {
+  const mac = requiredAffectedCommands(
+    { frontend: true, native: true },
+    marker,
+    marker,
+  );
+  const windows = requiredWindowsAffectedCommands(marker, marker);
+  const step = (command, extra = {}) =>
+    publicStep({
+      command,
+      elapsedMs: 23,
+      signal: null,
+      error: null,
+      exitCode: 0,
+      ...extra,
+    });
+  expect(mac.map((command) => step(command))).toEqual(
+    ["01", "03", "04", "05", "06", "07", "08", "09"].map(
+      (id) => `step=${id} ms=23 exit=0`,
+    ),
+  );
+  expect(windows.map((command) => step(command))).toEqual(
+    ["01", "07", "08", "10", "11", "12", "13", "14", "09"].map(
+      (id) => `step=${id} ms=23 exit=0`,
+    ),
+  );
+  expect(
+    step(["corepack", "pnpm", "exec", "prettier", "--check", marker], {
+      exitCode: 23,
+    }),
+  ).toBe("step=02 ms=23 exit=23");
+  expect(step(["corepack", "pnpm", "test", "scripts"])).toBe(
+    "step=05 ms=23 exit=0",
+  );
+  expect(step(windows[2], { signal: marker, exitCode: null })).toBe(
+    "step=08 ms=23 exit=signal",
+  );
+  expect(step(windows[2], { error: marker, exitCode: null })).toBe(
+    "step=08 ms=23 exit=error",
+  );
+  expect(step(windows[4], { exactFailed: true })).toBe(
+    "step=11 ms=23 exit=invalid",
+  );
+  expect(step(windows[4], { exitCode: 101, exactFailed: true })).toBe(
+    "step=11 ms=23 exit=101",
+  );
+  expect(step([marker], { exitCode: marker, elapsedMs: marker })).not.toContain(
+    marker,
+  );
 });
 
 it("retains successful Windows controls without retaining runner or test diagnostics", () => {
@@ -177,6 +246,7 @@ it.skipIf(process.platform === "win32")(
       expect(log).not.toContain(marker);
       expect(log).not.toContain(root);
       expect(result.status === 0).toBe(ok);
+      return result;
     }
     mock("");
     check(
@@ -192,7 +262,12 @@ it.skipIf(process.platform === "win32")(
       "-c",
       step("Run task and receipt tooling checks"),
     ];
-    check(run, true);
+    const ok = check(run, true);
+    expect(ok.stdout.trim().split("\n")).toEqual(
+      ["01", "02", "03", "05"].map((id) =>
+        expect.stringMatching(new RegExp("^step=" + id + " ms=[0-9]+ exit=0$")),
+      ),
+    );
     const scanner = join(repo, "scripts/public-check.mjs");
     const saved = readFileSync(scanner);
     for (const contents of [
@@ -224,7 +299,19 @@ it.skipIf(process.platform === "win32")(
     rmSync(output);
     for (const fail of ["install", "test", "exec"]) {
       mock(fail);
-      check(run, false);
+      const result = check(run, false);
+      if (fail === "install") expect(result.stdout).toBe("");
+      else {
+        const id = fail === "exec" ? "02" : "05";
+        expect(result.stdout).toMatch(
+          new RegExp("^step=" + id + " ms=[0-9]+ exit=1$", "m"),
+        );
+        expect(result.status).toBe(1);
+        expect(
+          check(["bash", "-e", "-c", step("Run affected checks")], false)
+            .stdout,
+        ).toMatch(new RegExp("^step=" + id + " ms=[0-9]+ exit=1$", "m"));
+      }
       expect(existsSync(output)).toBe(false);
     }
     expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).not.toContain(marker);
@@ -253,6 +340,28 @@ it.skipIf(process.platform === "win32")(
       ],
       false,
     );
+    writeFileSync(
+      join(repo, "scripts/delivery-check.mjs"),
+      [
+        "console.log('#< CLIXML');",
+        'console.log(\'<Objs><S S="warning">' + marker + "</S></Objs>');",
+        "console.log('::warning::" + marker + "');",
+        "console.error('step=08 ms=50 exit=0');",
+        "console.log('step=08 ms=42 exit=101 " + marker + "');",
+        "console.log('step=15 ms=42 exit=101');",
+        "console.log('step=08 ms=42 exit=101');",
+        "process.exitCode=2;",
+      ].join("\n"),
+    );
+    for (const name of [
+      "Run task and receipt tooling checks",
+      "Run affected checks",
+    ]) {
+      const rejected = check(["bash", "-e", "-c", step(name)], false);
+      expect(rejected.stdout).toBe("step=08 ms=42 exit=101\n");
+      expect(rejected.status).toBe(1);
+      expect(existsSync(output)).toBe(false);
+    }
   },
 );
 
