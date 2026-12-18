@@ -113,6 +113,7 @@ import { FILE_OPEN_STRINGS as S } from "../runtime/file_open_strings";
 import { FILE_DELIVERY_STRINGS as D } from "../runtime/file_delivery_strings";
 import { TEXT_BLOCK_STRINGS as T } from "../runtime/text_block_strings";
 import { fileCopyJobs } from "../runtime/file_copy_jobs";
+import { FILE_COPY_STRINGS as C } from "../runtime/file_copy_strings";
 import { VISUAL_PREVIEW_STRINGS as V } from "../runtime/visual_preview";
 import type { PdfPreviewCandidate } from "./VisualFilePreview";
 import type { ImagePreviewCandidate } from "./visual_file_replacement";
@@ -894,5 +895,37 @@ it.each([
       });
       expect(button(S.feedback)?.props.disabled).toBe(false);
     }
+  },
+);
+
+it.each(["pending", "busy"] as const)(
+  "keeps the %s version warning through a separate file action",
+  async (code) => {
+    vi.useFakeTimers();
+    await ready();
+    h.checkRevision.mockRejectedValueOnce({ code });
+    click(S.refresh);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(render().html).toContain(S.revisionNotices[code]);
+    const destination = deferred<string>();
+    h.save.mockReturnValueOnce(destination.promise);
+    const copy = vi
+      .spyOn(fileCopyJobs, "begin")
+      .mockRejectedValueOnce({ code: "busy" });
+    click(T.save);
+    const saving = render().html;
+    destination.resolve("/picked/result.md");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copy).toHaveBeenCalledOnce();
+    const result = render().html;
+    expect(result).toContain("Real disk content");
+    expect(result).toContain(C.failures.busy);
+    expect(result).toContain(S.revisionNotices[code]);
+    expect(saving).toContain(S.revisionNotices[code]);
+    h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: receipt });
+    click(S.refresh);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(render().html).not.toContain(S.revisionNotices[code]);
+    expect(render().html).not.toContain(C.failures.busy);
   },
 );

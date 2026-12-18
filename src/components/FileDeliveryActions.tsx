@@ -58,6 +58,7 @@ export function FileDeliveryControls({
 }: FileDeliveryActionsProps) {
   const candidate = reportedArtifactPath(card);
   const [selected, setSelected] = useState<string | null>(null);
+  const currentSelection = useRef(selected);
   const [file, setVerified] = useState<VerifiedFile | null>(null);
   const currentFile = useRef<VerifiedFile | null>(null);
   const setFile = (next: VerifiedFile | null) => {
@@ -124,8 +125,11 @@ export function FileDeliveryControls({
     }
   };
 
-  const verify = () =>
-    run(S.checking, async (token) => {
+  const ownsSelection = () =>
+    currentSelection.current === selected && currentFile.current === file;
+  const verify = () => {
+    if (!ownsSelection()) return;
+    return run(S.checking, async (token) => {
       setFile(null);
       setPreview(null);
       const path = selected ?? candidate;
@@ -135,7 +139,7 @@ export function FileDeliveryControls({
         : await fileDelivery.inspect(workingDirectory, path);
       if (current(token)) setFile(next);
     });
-
+  };
   const choose = () =>
     run(S.choosePending, async (token) => {
       const path = await open({
@@ -146,6 +150,7 @@ export function FileDeliveryControls({
       });
       // No inspect after cancellation, a changed selection or an unmounted view.
       if (!current(token) || typeof path !== "string") return;
+      currentSelection.current = path;
       setSelected(path);
       setFile(null);
       setPreview(null);
@@ -157,7 +162,7 @@ export function FileDeliveryControls({
     action: (value: VerifiedFile) => Promise<string | void>,
     message: string,
   ) => {
-    if (!file) return;
+    if (!file || currentFile.current !== file) return;
     const value = file;
     return run(S.deliveryPending, async (token) => {
       const outcome = await action(value);
@@ -166,7 +171,7 @@ export function FileDeliveryControls({
   };
 
   const copy = () => {
-    if (!file) return;
+    if (!file || currentFile.current !== file) return;
     const value = file;
     return run(S.deliveryPending, async (token) => {
       const destination = await save({
@@ -300,7 +305,15 @@ export function FileDeliveryControls({
             type="button"
             className="btn btn-ghost"
             disabled={disabled}
-            onClick={() => onOpenFile(candidate)}
+            onClick={() => {
+              if (
+                ownsSelection() &&
+                mounted.current &&
+                activeRef.current &&
+                busy.current === null
+              )
+                onOpenFile(candidate);
+            }}
           >
             {S.open}
           </button>

@@ -219,6 +219,10 @@ export function useComposerSend({
   };
   // The prepared thread can receive a new configuration or connection in
   // place between render and this effect, before send() takes its snapshot.
+  const requestInterrupted =
+    sendRequest && draftKey === "new"
+      ? draftPersistence.captureInteractionInterruption()
+      : undefined;
   const requestConnection = thread?.connectionId;
   const requestConfiguration =
     sendRequest && draftKey === "new" && thread?.identity === "draft"
@@ -238,6 +242,7 @@ export function useComposerSend({
       return;
     if (
       canSend &&
+      !requestInterrupted?.() &&
       requestConnection === thread?.connectionId &&
       requestConfiguration?.() !== false
     ) {

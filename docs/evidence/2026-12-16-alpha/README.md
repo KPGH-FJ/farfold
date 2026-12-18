@@ -2,6 +2,10 @@
 
 按 [AC-INFRA-03](../../specs/infra-journeys.md#ac-infra-03) 复核 2026-12-16 的[候选记录](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/docs/evidence/2026-12-16-alpha/README.md)与 [#202 正文](https://github.com/KPGH-FJ/farfold/pull/202)。本页为版本索引，原始观察留在受限环境。System 整理未重跑产品测试。
 
+## 合入与实测范围
+
+[#202 的分项记录](https://github.com/KPGH-FJ/farfold/pull/202)对应候选 `22f9589d7`，与合入提交 `c8460c544` 同树。Mac arm64 和 Windows x64 的首发、续答、冷开及查找等观察未见可识别的原始思考，普通答复保留。两端各有拒绝审批，Mac 另有计划更新。参见 [ARCH-34](../../status.md#arch-34) 的版本与未覆盖项。
+
 ## 12 月 16 日五类对照
 
 [原始对照](https://github.com/KPGH-FJ/farfold/blob/6c2d1f5defcf227e57ef68661b36d8e4c11b4b89/docs/evidence/2026-12-16-alpha/README.md)中的 Linux x64 旧组件样本（树 `57caa22b0`）退出 1。普通会话和查找都露出思考，普通导出未见，正常答复均在。原平台选择对照亦保留在该提交，工具接续见 [#204](https://github.com/KPGH-FJ/farfold/pull/204)，当前按[交付范围](../../development-delivery.md#四种差异的实算)核对两端安装证据。

@@ -875,3 +875,48 @@ it.each(["choose", "copy", "snapshot"] as const)(
     }
   },
 );
+
+it.each([S.reveal, T.save])(
+  "retires the previous %s action when another file replaces it",
+  async (label) => {
+    await checkFile();
+    const old = button(label)!.props.onClick as () => void;
+    h.open.mockResolvedValue("/outside/chosen.md");
+    click(S.choose);
+    await vi.waitFor(() => expect(text()).toContain("chosen.md"));
+    h.save.mockResolvedValue("/delivery/copy.md");
+    old();
+    expect(h.reveal).not.toHaveBeenCalled();
+    expect(h.save).not.toHaveBeenCalled();
+    click(label);
+    const target = await h.inspectSelected.mock.results[0].value;
+    await vi.waitFor(() =>
+      label === S.reveal
+        ? expect(h.reveal).toHaveBeenCalledExactlyOnceWith(target)
+        : expect(h.copy).toHaveBeenCalledExactlyOnceWith(
+            target,
+            "/delivery/copy.md",
+          ),
+    );
+  },
+);
+
+it.each([S.inspectAgain, S.open])(
+  "ignores the old %s callback once a new file is selected",
+  async (label) => {
+    h.onOpenFile = vi.fn();
+    if (label === S.inspectAgain) await checkFile();
+    const old = button(label)!.props.onClick as () => void;
+    h.open.mockResolvedValue("/outside/chosen.md");
+    click(S.choose);
+    await vi.waitFor(() => expect(text()).toContain("chosen.md"));
+    h.inspect.mockClear();
+    old();
+    expect(h.inspect).not.toHaveBeenCalled();
+    expect(h.onOpenFile).not.toHaveBeenCalled();
+    click(S.open);
+    expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith("/outside/chosen.md", {
+      selectedFile: await h.inspectSelected.mock.results[0].value,
+    });
+  },
+);

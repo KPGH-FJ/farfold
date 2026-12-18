@@ -139,6 +139,20 @@ type Operation = {
   fileAction?: { file: VerifiedFile; revoked: boolean };
 };
 
+// A verified text target outlives decoding. Retrying must recheck that
+// target even when no content was available to display.
+function isTextTarget(file: VerifiedFile) {
+  return (
+    supportsTextFilePreview(file.name) &&
+    !visualFileKind(file.name) &&
+    !isHtml(file)
+  );
+}
+function textTarget(view: View) {
+  if (view.withdrawnFile) return view.withdrawnFile;
+  return view.file && isTextTarget(view.file) ? view.file : undefined;
+}
+
 /** A transient disk-file view. Mount/selection follows an explicit user click. */
 export function OpenedFileView({
   threadKey,
@@ -325,7 +339,7 @@ export function OpenedFileView({
             : {
                 identity,
                 phase: "paused",
-                withdrawnFile: previous.withdrawnFile,
+                withdrawnFile: textTarget(previous),
               }
           : previous,
       );
@@ -387,12 +401,7 @@ export function OpenedFileView({
     }
     const previous = latestView.current;
     const textReceipt =
-      previous.identity === identity
-        ? (previous.withdrawnFile ??
-          (previous.block || previous.text !== undefined
-            ? previous.file
-            : undefined))
-        : undefined;
+      previous.identity === identity ? textTarget(previous) : undefined;
     const oldVisual = preserve ? previous.visual : undefined;
     const oldDocument =
       preserve && previous.file && isDocument(previous.file)
@@ -437,6 +446,9 @@ export function OpenedFileView({
       inspected = file;
       if (preservedSource && !sameReadingFile(preservedSource, file))
         throw new Error(S.revisionNotices.redirected);
+      // The view can be hidden before the first protected read settles.
+      if (!textReceipt && isTextTarget(file))
+        setView({ identity, phase: "loading", withdrawnFile: file });
       if (isHtml(file)) {
         setView({ identity, phase: "ready", file, note: S.html });
         currentProps.current.onOpenHtml(file);
@@ -582,10 +594,10 @@ export function OpenedFileView({
               failureMessage === D.checkBusy
             ? "busy"
             : undefined;
-      const withdrawn =
-        textReceipt && withdrawnNotice(code === "changed" ? "changing" : code);
+      const withdrawn = withdrawnNotice(code === "changed" ? "changing" : code);
       const shown = latestView.current;
       if (
+        textReceipt &&
         withdrawn &&
         mounted.current &&
         currentProps.current.identity === identity &&
@@ -622,12 +634,23 @@ export function OpenedFileView({
         ownsHiddenBlock ||
         (ownsOfficeRefresh && code !== "cancelled" && !operation.current)
       ) {
-        if (textReceipt && (withdrawn || previous.withdrawnFile)) {
+        const readTarget =
+          textReceipt ?? (inlineRead || blockAttempt ? inspected : undefined);
+        // Decoding can fail after the original target has been verified again.
+        // In that case its explicit open and save actions are usable.
+        const decodeFailed =
+          inspected &&
+          (failureMessage === D.unsupportedText || code === "unsupportedText");
+        if (
+          readTarget &&
+          (withdrawn ||
+            (textReceipt && previous.withdrawnFile && !decodeFailed))
+        ) {
           setView({
             identity,
             phase: "failed",
-            withdrawnFile: textReceipt,
-            note: withdrawn || openFailureNotice(error),
+            withdrawnFile: readTarget,
+            note: withdrawn ?? openFailureNotice(error),
           });
           return false;
         }
@@ -651,6 +674,7 @@ export function OpenedFileView({
                 workbookRecovery:
                   workbookRecovery ??
                   (workbookSelection ? previous.workbookRecovery : undefined),
+                actionNote: undefined,
                 note: previous.block
                   ? `${S.revisionNotices.refreshFailed} ${T.failures[textBlockFailure(error)]}`
                   : previous.file && isPresentation(previous.file)
@@ -677,17 +701,18 @@ export function OpenedFileView({
                 supportsTextFilePreview(inspected.name) &&
                 (expectedFile ||
                   inspected.size > MAX_INLINE_TEXT_BYTES ||
-                  failureMessage === D.unsupportedText)
+                  decodeFailed)
               ? {
                   identity,
                   phase: "ready",
                   file: inspected,
+                  textCheckPaused: Boolean(readWait),
                   note: openFailureNotice(error),
                 }
               : {
                   identity,
                   phase: "failed",
-                  withdrawnFile: textReceipt,
+                  withdrawnFile: readTarget,
                   note: openFailureNotice(error),
                 };
         // An earlier check may have withdrawn this snapshot while the read ran.
@@ -774,7 +799,7 @@ export function OpenedFileView({
     operation.current = owner;
     setView((latest) =>
       showsFile(latest)
-        ? { ...latest, pending: true, note: undefined }
+        ? { ...latest, pending: true, actionNote: undefined }
         : latest,
     );
     try {
@@ -782,7 +807,7 @@ export function OpenedFileView({
       if (valid())
         setView((latest) =>
           showsFile(latest)
-            ? { ...latest, pending: false, note: note ?? source.note }
+            ? { ...latest, pending: false, actionNote: note ?? undefined }
             : latest,
         );
     } catch {
@@ -793,8 +818,7 @@ export function OpenedFileView({
             ? {
                 identity,
                 phase: "failed",
-                withdrawnFile:
-                  source.text !== undefined || source.block ? file : undefined,
+                withdrawnFile: textTarget(source),
                 note: S.actionFailed,
               }
             : latest,
@@ -849,7 +873,11 @@ export function OpenedFileView({
     (fragmentReadFailed ? S.revisionNotices.refreshFailed : undefined);
   const file = shown.file;
   const locationActions =
-    shown.phase === "failed" && !file && !expectedFile && !selectedFile;
+    shown.phase === "failed" &&
+    !file &&
+    !shown.withdrawnFile &&
+    !expectedFile &&
+    !selectedFile;
   const workbookRecovery = shown.workbookRecovery;
   const disabled =
     !active ||
@@ -1070,8 +1098,7 @@ export function OpenedFileView({
       const notice = withdrawnNotice(code);
       const current = latestView.current;
       const ownsShownText =
-        current.file === target.file &&
-        (current.text !== undefined || Boolean(current.block));
+        current.file === target.file && textTarget(current) === target.file;
       if (
         !notice ||
         current.identity !== target.identity ||
@@ -1108,7 +1135,9 @@ export function OpenedFileView({
         file,
         phase: shown.phase,
         pending: shown.pending,
-        note: previewNote,
+        note:
+          shown.actionNote ??
+          (shown.phase !== "ready" ? previewNote : undefined),
         disabled,
         toolsOpen,
         hideActions:
@@ -1172,6 +1201,11 @@ export function OpenedFileView({
               }
             : undefined,
       })}
+      {shown.phase === "ready" && previewNote && (
+        <p className="artifact-provenance" role="status">
+          {previewNote}
+        </p>
+      )}
       {revisionNotice && (
         <p className="artifact-provenance" role="status">
           {S.revisionNotices[revisionNotice]}
