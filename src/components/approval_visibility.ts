@@ -1,3 +1,4 @@
+import { isActivationKey } from "./button_activation";
 import type { KeyboardEvent } from "react";
 import type {
   PendingPermission,
@@ -48,7 +49,7 @@ export function visibleShortcutOptions(
 // even if the action was still in view on keydown.
 export function guardApprovalKey(event: KeyboardEvent<HTMLButtonElement>) {
   if (
-    (event.key === "Enter" || event.key === " ") &&
+    isActivationKey(event.key) &&
     (event.repeat ||
       !visiblePart(event.currentTarget.querySelector("span:first-child")))
   )

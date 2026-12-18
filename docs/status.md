@@ -243,7 +243,7 @@ macOS [正式双对话与单侧停止](evidence/2026-12-12-draft-switch/README.m
 
 ### P42
 
-2026-12-18 [提问与审批](specs/infra-journeys.md#ac-infra-06)候选。隔离浏览器中，校验期间按住回车或空格，焦点移到提交按钮后，修前两者均误交一次。修后仍聚焦，按住不提交，松开再按各确认一次。[表单与链接](../src/components/ElicitationCard.keyboard.test.tsx)和[审批选项](../src/components/ThreadView.shortcuts.test.tsx)另核按住、正常按键和遮挡。未核双端安装、真实请求及系统提醒。
+2026-12-18 [提问与审批](specs/infra-journeys.md#ac-infra-06)候选。隔离浏览器中，校验期间按住回车或空格，焦点移到提交按钮后，修前两者均误交一次。修后仍聚焦，按住不提交，松开再按各确认一次。[表单与链接](../src/components/ElicitationCard.keyboard.test.tsx)和[审批选项](../src/components/ThreadView.shortcuts.test.tsx)另核按住、正常按键和遮挡。另核打开中的审批。`6f4a9e6b5` 在[弹窗](../src/components/WorkspaceDialog.test.tsx)接收之前按住的回车、空格或退出键时可能误取消。修后关闭和取消按钮五组受控操作均待松开重新按键才取消。反过来，主动用回车关闭审批后继续按住，焦点已返回[输入框或操作按钮](../src/components/Composer.ime.test.tsx)。隔离浏览器四组修前分别误发、误发、误停或进入准备，修后均保留草稿，松开再按才触发原动作。另三组核待发移除、已核对与命令选择，修后长按不会触发移除、解除发送保护或改写命令。未核双端安装、真实请求及系统提醒。
 
 2026-12-13 `f4b5fb46d` 和 `a3ad46362` 已核[重启后的未知结果](evidence/2026-12-12-draft-switch/README.md#ds-26-重启后的未知结果)。离线 9 组，三组同名原对话均定位正确。[正式更新与未知筛选](evidence/2026-12-12-draft-switch/README.md#ds-27-正式更新与未知筛选)另核上版只见标题的自有样本，现有标记并可筛选。选定暖对话的键盘入场、返回原行和草稿保持已有正式分项。975f 新增一条后台文字加 PNG 的正式未读结果。其他任务/状态筛选、全局键盘定位与让用户返回实际原请求的组合按原条件核验。[旧操作](evidence/2026-11-03-conversation-controls/control-formal-summary.json) · [正式增量](evidence/2026-11-13-cycle7-final/README.md)
 

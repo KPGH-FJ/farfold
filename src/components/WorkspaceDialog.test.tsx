@@ -126,3 +126,47 @@ it("wraps Tab in both directions without focusing disabled or collapsed controls
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["Enter", " ", "Escape"])(
+  "does not let a held %j dismiss a newly focused request",
+  (key) => {
+    const dialog = {};
+    class Control {
+      constructor(
+        readonly tagName: string,
+        readonly owner = dialog,
+      ) {}
+      closest(selector: string) {
+        return selector === "dialog" ? this.owner : null;
+      }
+    }
+    vi.stubGlobal("HTMLElement", Control);
+    try {
+      const node = WorkspaceDialog({
+        title: "Opening",
+        onClose: vi.fn(),
+        children: null,
+      }) as ReactElement<{ onKeyDown(event: unknown): void }>;
+      function press(target: Control, repeat: boolean) {
+        const preventDefault = vi.fn();
+        node.props.onKeyDown({
+          key,
+          target,
+          repeat,
+          currentTarget: dialog,
+          nativeEvent: { isComposing: false },
+          preventDefault,
+        });
+        return preventDefault;
+      }
+      const button = new Control("BUTTON");
+      expect(press(button, true)).toHaveBeenCalledOnce();
+      expect(press(button, false)).not.toHaveBeenCalled();
+      expect(press(new Control("BUTTON", {}), true)).not.toHaveBeenCalled();
+      if (key !== "Escape")
+        expect(press(new Control("TEXTAREA"), true)).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
