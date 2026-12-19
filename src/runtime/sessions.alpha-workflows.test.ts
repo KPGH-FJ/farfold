@@ -86,6 +86,68 @@ function chunk(channel: Channel, text: string) {
     },
   });
 }
+it("retains the local attachment when capacity opens after its file disappeared", async () => {
+  let restored = false;
+  transport((args, channel) => {
+    if (restored || args.content.length === 1) {
+      const receiptId = restored ? 12 : 10;
+      args.admissionChannel.onmessage({ receiptId, phase: "offered" });
+      channel.onmessage({
+        kind: "turnEnd",
+        promptReceiptId: receiptId,
+        stopReason: "end_turn",
+      });
+      return { status: "accepted" };
+    }
+    args.admissionChannel.onmessage({ receiptId: 11, phase: "waiting" });
+    return { status: "rejected", reason: "attachment_unavailable" };
+  });
+  const state = await threads.open({ agentId: "waiting-file", cwd: "/owned" });
+  const original = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation((name, args) =>
+    name === "draft_attachment_check"
+      ? Promise.resolve(null)
+      : original(name, args),
+  );
+  await threads.send(state.key, [{ type: "text", text: "Earlier work" }]);
+  expect(state.identity).toBe("established");
+  const input: PromptBlock[] = [
+    { type: "text", text: "Use the selected file" },
+    {
+      type: "resource_link",
+      name: "owned.txt",
+      uri: "file:///owned/owned.txt",
+    },
+  ];
+  const before = structuredClone(input);
+  const key = "session:" + state.key;
+  composerDrafts.update(key, () => ({
+    text: "Independent draft",
+    attachments: [],
+  }));
+  await threads.send(state.key, input);
+  await draftPersistence.flush();
+  expect(state.queued).toEqual([before]);
+  expect(state.queuePaused).toBeTruthy();
+  expect(state.uncertainPrompt).toBeNull();
+  expect(state.items.filter((item) => item.kind === "user")).toHaveLength(1);
+  expect(
+    state.items.some(
+      (item) => item.kind === "notice" && item.message.includes("附件"),
+    ),
+  ).toBe(true);
+  expect(composerDrafts.read(key).text).toBe("Independent draft");
+  expect(threads.canContinueQueue(state)).toBe(true);
+  restored = true;
+  await draftPersistence.flush();
+  expect(calls("session_prompt")).toHaveLength(2);
+  await threads.continueQueue(state.key);
+  expect(calls("session_prompt")).toHaveLength(3);
+  expect(calls("session_prompt")[2][1].content).toEqual(before);
+  expect(state.queued).toEqual([]);
+  expect(composerDrafts.read(key).text).toBe("Independent draft");
+});
+
 it("keeps a conversation's API failure after a passed probe and a successful second service on the same model", async () => {
   const target = { agentId: "api-recovery", cwd: "/api-recovery" };
   const first = { id: "first", model: "shared-model", revision: "r1" };

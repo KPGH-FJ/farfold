@@ -121,7 +121,16 @@ function blob(path, hash, mode) {
   const data = run(["cat-file", "blob", hash]);
   // Preserve the exact, reviewed negative fixture in both sides of an old diff.
   // Never cache an exemption for another path, even if the blob is identical.
-  if (receiptTest) {
+  if (path === "src-tauri/src/acp_client/session_commands.rs") {
+    // One exact Rust binding filters an optional input. Keep scanning both
+    // operands, all other lines, and the same blob under any other path.
+    const binding = "    let native_session_id";
+    const value = "native_session_id.filter(|id| !id.is_empty())";
+    const lines = data.split("\n");
+    const index = lines.indexOf(`${binding} = ${value};`);
+    if (index !== -1) lines[index] = `${binding} = (${value});`;
+    text(lines.join("\n"));
+  } else if (receiptTest) {
     const sample = [
       "f.receipt.attempts[0].context.apiKey",
       "=",

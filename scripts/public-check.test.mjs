@@ -232,3 +232,49 @@ test("missing hook is not reported as enabled", () => {
   rmSync(join(repo, "scripts/public-hooks/commit-msg"));
   rejected(cmd("install"));
 });
+
+const sessionCommandSource = "src-tauri/src/acp_client/session_commands.rs";
+const binding = "    let native_session_id" + " = ";
+const emptyFilter = binding + "native_session_id.filter(|id| !id.is_empty());";
+test(
+  "the exact empty session filter is checked as Rust on both sides of a change",
+  multiplePushes,
+  () => {
+    stage(sessionCommandSource, emptyFilter + "\n");
+    ok(save());
+    const prev = ok(git("rev-parse", "HEAD"));
+    stage(sessionCommandSource, "fn example() {}\n");
+    ok(save());
+    ok(cmd("range", prev, ok(git("rev-parse", "HEAD"))));
+  },
+);
+test.each([
+  ["another path", "src/other.rs", emptyFilter],
+  ["literal value", sessionCommandSource, binding + '"' + marker + '";'],
+  ["suffix", sessionCommandSource, emptyFilter + " // " + marker],
+  [
+    "different filter",
+    sessionCommandSource,
+    emptyFilter.replace("is_empty", "is_other"),
+  ],
+  [
+    "adjacent value",
+    sessionCommandSource,
+    emptyFilter + "\n" + binding + marker + ";",
+  ],
+  [
+    "encoded value",
+    sessionCommandSource,
+    emptyFilter + "\n" + binding + "%41".repeat(15),
+  ],
+  ["second occurrence", sessionCommandSource, emptyFilter + "\n" + emptyFilter],
+])("the empty session filter never exempts %s", (_kind, path, data) => {
+  stage(path, data);
+  rejected(save());
+});
+test("the empty session filter never authorizes an identical blob at a second path", () => {
+  stage(sessionCommandSource, emptyFilter + "\n");
+  ok(cmd("staged"));
+  stage("src-tauri/src/second.rs", emptyFilter + "\n");
+  rejected(cmd("staged"));
+});

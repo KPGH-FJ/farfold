@@ -47,6 +47,17 @@ afterEach(() => vi.restoreAllMocks());
 it.each([
   "before",
   "during",
+  "after wait",
+  "after wait without ending",
+  "after wait with active work",
+  "after wait failure during save",
+  "after wait tasks during save",
+  "after wait compaction during save",
+  "after wait disconnect during save",
+  "after wait disconnect with tasks during save",
+  "after wait disconnect with compaction during save",
+  "after wait late disconnect",
+  "after wait on replaced connection",
   "unconfirmed",
   "superseded",
   "active tool",
@@ -80,7 +91,8 @@ it.each([
     s.openError = null;
     s.connectionId = "first";
     s.configCheck = { status: "ready", issues: [], current: { choices: [] } };
-    if (route !== "unconfirmed") await archiveActivity.finish(row.id);
+    if (route !== "unconfirmed" && route !== "after wait without ending")
+      await archiveActivity.finish(row.id);
     await archiveActivity.finish("other");
     const head = [
       { type: "text" as const, text: "Queued link" },
@@ -98,6 +110,14 @@ it.each([
     let interrupted: unknown;
     const { receiveAsyncTasks } = await import("./async_tasks");
     const { receiveCompactionActivity } = await import("./compaction_activity");
+    const waited = route.startsWith("after wait");
+    const channel = threads as unknown as {
+      applyChannelEvent(key: string, event: unknown): void;
+    };
+    const disconnect = () =>
+      channel.applyChannelEvent(s.key, { kind: "connectionLost" });
+    const lost = route.includes("disconnect");
+    const lateDisconnect = route === "after wait late disconnect";
     h.invoke.mockImplementation(async (name, args) => {
       if (
         name === "settings_set" &&
@@ -106,17 +126,22 @@ it.each([
         args.value.activity[row.id]?.ended &&
         route.endsWith("during save")
       ) {
-        if (route === "failure during save") {
+        if (lost || route.endsWith("tasks during save"))
+          interrupted = structuredClone(args.value);
+        if (route === "after wait disconnect during save") {
+          changedDuringSave = true;
+          disconnect();
+          return persist(name, args);
+        }
+        if (route.endsWith("failure during save")) {
           changedDuringSave = true;
           throw new Error("fixture write failed");
         }
-        if (route === "tasks during save")
-          interrupted = structuredClone(args.value);
         const target = {
           connectionId: s.connectionId,
           sessionId: s.nativeSessionId,
         };
-        changedDuringSave = route.startsWith("tasks")
+        changedDuringSave = route.includes("tasks")
           ? receiveAsyncTasks(s, {
               ...target,
               kind: "asyncTasks",
@@ -130,6 +155,7 @@ it.each([
               uncertain: true,
               compactionIds: [],
             });
+        if (lost) disconnect();
         if (route === "tasks and edit during save") {
           const key = "session:" + row.id;
           drafts.composerDrafts.update(key, (d) => ({
@@ -142,23 +168,35 @@ it.each([
       if (name === "draft_attachment_check") {
         checks++;
         if (route === "before") throw { code: "unreadable" };
-        if (checks === 2 && route !== "unknown") {
+        if (!waited && checks === 2 && route !== "unknown") {
           if (route === "active tool") s.activeToolCallIds = ["active"];
           if (route === "unknown history") s.historicalOutcomeUnknown = true;
           if (route === "superseded") await archiveActivity.begin(row.id);
           throw { code: "unreadable" };
         }
       }
+      if (name === "session_prompt" && waited) {
+        args.admissionChannel.onmessage({ receiptId: 5, phase: "waiting" });
+        if (route === "after wait with active work")
+          s.activeToolCallIds = ["active"];
+        if (route === "after wait on replaced connection")
+          s.connectionId = "next";
+        return { status: "rejected", reason: "attachment_unavailable" };
+      }
       if (name === "session_prompt") throw new Error("unconfirmed");
       return persist(name, args);
     });
     await threads.continueQueue(s.key);
     await archiveActivity.flush();
+    if (lateDisconnect) {
+      disconnect();
+      await archiveActivity.flush();
+    }
     expect(changedDuringSave).toBe(route.endsWith("during save"));
     expect(checks).toBe(route === "before" ? 1 : 2);
     expect(
       h.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
-    ).toHaveLength(route === "unknown" ? 1 : 0);
+    ).toHaveLength(waited || route === "unknown" ? 1 : 0);
     expect(s.queued).toEqual([head]);
     expect(archiveEligible(row, undefined, 7, now + 8 * day)).toBe(false);
     const late = route.endsWith("after save");
@@ -167,9 +205,6 @@ it.each([
     const finished = route.startsWith("finished");
     if (late) {
       expect(archiveActivity.get(row.id)?.ended).toBe(true);
-      const channel = threads as unknown as {
-        applyChannelEvent(key: string, event: unknown): void;
-      };
       const target = {
         sessionId: unrelated ? "another" : s.nativeSessionId,
         connectionId: route.startsWith("foreign")
@@ -222,6 +257,7 @@ it.each([
         !foreign && !finished,
       );
     }
+    const beforeRemoval = disk;
     if (route === "unknown") {
       expect(s.uncertainPrompt).toBe(head);
       threads.abandonUncertainPrompt(row.id, head, false);
@@ -232,7 +268,12 @@ it.each([
     await archiveActivity.flush();
     expect(s.queued).toEqual([]);
     const eligible =
-      route === "before" || route === "during" || foreign || finished;
+      route === "before" ||
+      route === "during" ||
+      route === "after wait" ||
+      lateDisconnect ||
+      foreign ||
+      finished;
     if (late) {
       expect(archiveEligible(row, s, 7, now + 8 * day)).toBe(eligible);
       expect(archiveActivity.get("other")?.ended).toBe(true);
@@ -253,7 +294,36 @@ it.each([
     expect(cold.archiveEligible(row, undefined, 7, now + 8 * day)).toBe(
       eligible,
     );
-    if (route === "tasks during save") {
+    if (lost) {
+      const otherWork = route.includes("tasks") || route.includes("compaction");
+      expect(s.connectionLost).toBe(true);
+      expect(s.connectionOutcomeUnknown).toBe(otherWork);
+      expect(s.queuePaused).toBe("unavailable");
+      expect(cold.drafts.draftQueues.hasUnconfirmedOutcome(row.id)).toBe(
+        otherWork,
+      );
+      disk = beforeRemoval;
+      vi.resetModules();
+      const restored = await load();
+      expect(restored.drafts.draftQueues.read(row.id)).toMatchObject({
+        blocks: [head],
+        uncertainIndex: null,
+      });
+      const state = restored.threads.markOpenFailed(
+        row.id,
+        row.agentId,
+        row.cwd,
+        row.nativeSessionId,
+        "fixture",
+      );
+      expect(state.uncertainPrompt).toBeNull();
+      expect(state.historicalOutcomeUnknown).toBe(otherWork);
+      expect(state.queuePaused).toBe("stopped");
+      expect(restored.archiveEligible(row, undefined, 7, now + 8 * day)).toBe(
+        false,
+      );
+    }
+    if (route.endsWith("tasks during save") || (lost && !lateDisconnect)) {
       // A restart may see the saved attempt before the late activity
       // receipt has withdrawn the prior ending.
       expect(interrupted).toMatchObject({
