@@ -314,6 +314,7 @@ it("does not turn an unknown first-message result into a retryable editor draft"
 it.each([
   ["send_wait_limit", P.full],
   ["send_wait_payload", P.payload],
+  ["attachment_unavailable", P.attachmentUnavailable],
   ["send_wait_cancelled", P.cancelled],
   [
     "send_wait_timeout",
@@ -344,16 +345,23 @@ it.each([
       composerDrafts.read("new"),
       state,
     );
+    let restored = false;
     mock.invoke.mockImplementation(async (command, args) =>
       command === "session_prompt"
-        ? { status: "rejected", reason }
+        ? restored
+          ? { status: "accepted" }
+          : { status: "rejected", reason }
         : command === "draft_attachment_check"
           ? null
           : localCommand(command, args),
     );
-    await expect(sendNewConversation(state.key, blocks)).rejects.toThrow(
-      message,
-    );
+    await expect(
+      sendNewConversation(
+        state.key,
+        blocks,
+        reason === "attachment_unavailable" ? attempt : undefined,
+      ),
+    ).rejects.toThrow(message);
     finishPendingConversation(attempt, "rejected");
     expect(composerDrafts.read("new")).toMatchObject({
       text: "Keep this input",
@@ -361,6 +369,8 @@ it.each([
       sendPending: false,
     });
     expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
+    if (reason === "attachment_unavailable")
+      expect(state.queuePaused).toBe("failed");
     expect(state.identity).toBe("draft");
     expect(state.uncertainPrompt).toBeNull();
     expect(state.queued).toEqual([]);
@@ -380,6 +390,21 @@ it.each([
       { uri: attachment.uri, embed: false },
       "session_prompt",
     ]);
+    if (reason === "attachment_unavailable") {
+      restored = true;
+      composerDrafts.update("new", (draft) => ({
+        ...draft,
+        sendPending: true,
+      }));
+      const draft = composerDrafts.read("new");
+      const retry = await rememberPendingConversation("new", draft, state);
+      await sendNewConversation(state.key, blocks, retry);
+      expect(state.identity).toBe("established");
+      expect(
+        mock.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+      ).toHaveLength(2);
+      finishPendingConversation(retry, "accepted");
+    }
   },
 );
 

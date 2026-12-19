@@ -47,6 +47,13 @@ afterEach(() => vi.restoreAllMocks());
 it.each([
   "before",
   "during",
+  "after wait",
+  "after wait without ending",
+  "after wait with active work",
+  "after wait failure during save",
+  "after wait tasks during save",
+  "after wait compaction during save",
+  "after wait on replaced connection",
   "unconfirmed",
   "superseded",
   "active tool",
@@ -80,7 +87,8 @@ it.each([
     s.openError = null;
     s.connectionId = "first";
     s.configCheck = { status: "ready", issues: [], current: { choices: [] } };
-    if (route !== "unconfirmed") await archiveActivity.finish(row.id);
+    if (route !== "unconfirmed" && route !== "after wait without ending")
+      await archiveActivity.finish(row.id);
     await archiveActivity.finish("other");
     const head = [
       { type: "text" as const, text: "Queued link" },
@@ -98,6 +106,7 @@ it.each([
     let interrupted: unknown;
     const { receiveAsyncTasks } = await import("./async_tasks");
     const { receiveCompactionActivity } = await import("./compaction_activity");
+    const waited = route.startsWith("after wait");
     h.invoke.mockImplementation(async (name, args) => {
       if (
         name === "settings_set" &&
@@ -106,17 +115,17 @@ it.each([
         args.value.activity[row.id]?.ended &&
         route.endsWith("during save")
       ) {
-        if (route === "failure during save") {
+        if (route.endsWith("failure during save")) {
           changedDuringSave = true;
           throw new Error("fixture write failed");
         }
-        if (route === "tasks during save")
+        if (route.endsWith("tasks during save"))
           interrupted = structuredClone(args.value);
         const target = {
           connectionId: s.connectionId,
           sessionId: s.nativeSessionId,
         };
-        changedDuringSave = route.startsWith("tasks")
+        changedDuringSave = route.includes("tasks")
           ? receiveAsyncTasks(s, {
               ...target,
               kind: "asyncTasks",
@@ -142,12 +151,20 @@ it.each([
       if (name === "draft_attachment_check") {
         checks++;
         if (route === "before") throw { code: "unreadable" };
-        if (checks === 2 && route !== "unknown") {
+        if (!waited && checks === 2 && route !== "unknown") {
           if (route === "active tool") s.activeToolCallIds = ["active"];
           if (route === "unknown history") s.historicalOutcomeUnknown = true;
           if (route === "superseded") await archiveActivity.begin(row.id);
           throw { code: "unreadable" };
         }
+      }
+      if (name === "session_prompt" && waited) {
+        args.admissionChannel.onmessage({ receiptId: 5, phase: "waiting" });
+        if (route === "after wait with active work")
+          s.activeToolCallIds = ["active"];
+        if (route === "after wait on replaced connection")
+          s.connectionId = "next";
+        return { status: "rejected", reason: "attachment_unavailable" };
       }
       if (name === "session_prompt") throw new Error("unconfirmed");
       return persist(name, args);
@@ -158,7 +175,7 @@ it.each([
     expect(checks).toBe(route === "before" ? 1 : 2);
     expect(
       h.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
-    ).toHaveLength(route === "unknown" ? 1 : 0);
+    ).toHaveLength(waited || route === "unknown" ? 1 : 0);
     expect(s.queued).toEqual([head]);
     expect(archiveEligible(row, undefined, 7, now + 8 * day)).toBe(false);
     const late = route.endsWith("after save");
@@ -232,7 +249,11 @@ it.each([
     await archiveActivity.flush();
     expect(s.queued).toEqual([]);
     const eligible =
-      route === "before" || route === "during" || foreign || finished;
+      route === "before" ||
+      route === "during" ||
+      route === "after wait" ||
+      foreign ||
+      finished;
     if (late) {
       expect(archiveEligible(row, s, 7, now + 8 * day)).toBe(eligible);
       expect(archiveActivity.get("other")?.ended).toBe(true);
@@ -253,7 +274,7 @@ it.each([
     expect(cold.archiveEligible(row, undefined, 7, now + 8 * day)).toBe(
       eligible,
     );
-    if (route === "tasks during save") {
+    if (route.endsWith("tasks during save")) {
       // A restart may see the saved attempt before the late activity
       // receipt has withdrawn the prior ending.
       expect(interrupted).toMatchObject({

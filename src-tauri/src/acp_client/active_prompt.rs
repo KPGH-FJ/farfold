@@ -128,6 +128,26 @@ pub(super) fn observed_sink(
     })
 }
 
+async fn recheck_waiting_locations(
+    blocks: &[ContentBlock],
+    permit: &Permit,
+    deadline: Instant,
+) -> Result<(), String> {
+    for block in blocks {
+        if let ContentBlock::ResourceLink(link) = block
+            && link.uri.starts_with("file:")
+        {
+            permit.check_reserved(deadline).map_err(failure)?;
+            let checked = crate::draft_attachment::recheck_location(&link.uri).await;
+            // A confirmed cancellation during I/O takes precedence. No
+            // admission mutex is held while the filesystem is consulted.
+            permit.check_reserved(deadline).map_err(failure)?;
+            checked.map_err(|_| "FAILED: PROMPT_ATTACHMENT_UNAVAILABLE")?;
+        }
+    }
+    Ok(())
+}
+
 impl AcpManager {
     pub(super) fn prompt_snapshot(
         &self,
@@ -226,6 +246,20 @@ impl AcpManager {
             phase: Phase::Preparing,
         })
         .map_err(|_| failure(Failure::Unavailable))?;
+        // The frontend checked before joining this queue. Recheck only
+        // requests that waited, before holding the cwd gate or entering the
+        // session pump. A late file result cannot extend the offer deadline.
+        if phase == Phase::Waiting {
+            match tokio::time::timeout_at(
+                request.deadline,
+                recheck_waiting_locations(&blocks, &permit, request.deadline),
+            )
+            .await
+            {
+                Ok(result) => result?,
+                Err(_) => return Err(deadline_failure(&guard, request.deadline)),
+            }
+        }
         let granted = Granted {
             permit,
             owner: guard.owner().clone(),

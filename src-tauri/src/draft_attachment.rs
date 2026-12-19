@@ -126,6 +126,11 @@ async fn check_uri(uri: String, embed: bool) -> Result<Option<String>, Attachmen
         })?
 }
 
+/// Check location-only links without copying their bytes into a prompt.
+pub(crate) async fn recheck_location(uri: &str) -> Result<(), AttachmentCheckFailure> {
+    check_uri(uri.to_owned(), false).await.map(|_| ())
+}
+
 #[tauri::command]
 pub async fn draft_attachment_check(
     webview: tauri::Webview,

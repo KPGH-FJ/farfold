@@ -38,6 +38,8 @@ export function promptRejectionNotice(result: PromptAdmission): string | null {
       return P.payload;
     case "send_wait_cancelled":
       return P.cancelled;
+    case "attachment_unavailable":
+      return P.attachmentUnavailable;
     case "send_wait_timeout":
       return P.timeout;
     case "image_transport_unsupported":

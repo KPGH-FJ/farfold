@@ -38,6 +38,7 @@ export interface PromptAdmission {
     | "send_wait_payload"
     | "send_wait_cancelled"
     | "send_wait_timeout"
+    | "attachment_unavailable"
     | "work_disabled"
     | "unavailable"
     | "uncertain"

@@ -179,12 +179,14 @@ export async function drainPrompt(
       (block) =>
         block.type === "resource_link" && block.uri.startsWith("file:"),
     );
-    const canOffer = () =>
+    const sameDestination = () =>
       canPrepare() &&
       hooks.routeCurrent(s) &&
       s.connectionId === submission.connectionId &&
       (!firstPrompt || firstPromptConfigurationCurrent(s, blocks)) &&
-      !composerDrafts.read(`queue-edit:${key}`).queueEdit &&
+      !composerDrafts.read(`queue-edit:${key}`).queueEdit;
+    const canOffer = () =>
+      sameDestination() &&
       canDispatch({ ...s, running: false, submitting: false });
     for (;;) {
       const changing = hooks.pendingRouteChange(s);
@@ -296,9 +298,28 @@ export async function drainPrompt(
                 ? "failed"
                 : "unavailable",
         );
+        // This exact native reply also proves the local link failed before
+        // offer. A save failure must not turn that refusal into an unknown send.
+        if (
+          result.reason === "attachment_unavailable" &&
+          localLinks.length &&
+          previouslyIdle &&
+          retainPriorEnding &&
+          !owner.isOffered()
+        ) {
+          await retainPriorEnding(
+            () =>
+              s.promptSubmission === submission &&
+              !receivedEnding() &&
+              sameDestination() &&
+              canRetainEnding() &&
+              canContinueQueue({ ...s, submitting: false }),
+          ).catch(() => undefined);
+        }
         return reject(
           result.reason,
-          result.reason === "send_wait_limit" ||
+          result.reason === "attachment_unavailable" ||
+            result.reason === "send_wait_limit" ||
             result.reason === "send_wait_payload" ||
             result.reason === "send_wait_timeout" ||
             result.reason === "unavailable",
