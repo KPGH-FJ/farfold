@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +15,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
   publicDeliveryReport,
+  publicStep,
   requiredAffectedCommands,
   requiredWindowsAffectedCommands,
   windowsAffectedTests,
@@ -54,7 +56,169 @@ it("uses only exact successful report paths and the complete publication range",
   ).toHaveLength(3);
   expect(workflow).toContain("fetch-depth: 0");
   expect(workflow).toContain('guard range "$base" "$GITHUB_SHA"');
-  expect(workflow).toMatch(/public affected-windows .*\*> \$null/);
+  const windows = step("Run Windows native suite and exact worktree controls");
+  expect(windows).toContain(
+    "'scripts/delivery-check.mjs', 'public', 'affected-windows'",
+  );
+  expect(windows).toContain("$start.RedirectStandardOutput = $true");
+  expect(windows).toContain("$start.RedirectStandardError = $true");
+  expect(windows).toContain(
+    "$child.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)",
+  );
+  expect(windows).toContain("$child.StandardOutput.ReadLine()");
+  expect(windows).toContain("$null = $discard.GetAwaiter().GetResult()");
+  expect(windows).toContain("exit $child.ExitCode");
+  const allowed = workflow.match(/allowed='\^(.+)\$'/)?.[1];
+  expect(allowed).toBeTruthy();
+  expect(windows).toContain(
+    `if ($row -cmatch '\\A${allowed}\\z') { Write-Output $row }`,
+  );
+  expect(workflow.split("set -o pipefail")).toHaveLength(3);
+});
+
+// Each subprocess scenario has its own fixture and the normal Vitest deadline.
+// Never let unrelated startup costs accumulate against a single case.
+const shellTest = it.skipIf(process.platform === "win32");
+for (const [scenario, status, stage, outcome = "error"] of [
+  ["first Node succeeds", 0, null],
+  ["first Node fails", 2, null],
+  ["missing Python", 1, "15"],
+  ["missing Node", 1, "16"],
+  ["Python rejects the version", 7, "15", "7"],
+  ["wrong checkout", 1, "17", "1"],
+]) {
+  shellTest(
+    "filters Windows diagnostics and preserves exit status: " + scenario,
+    ({ skip }) => {
+      const root = mkdtempSync(join(tmpdir(), "farfold-node-selection-"));
+      roots.push(root);
+      const dirs = ["first", "second"].map((name) => join(root, name));
+      for (const dir of dirs) mkdirSync(dir);
+      symlinkSync(process.execPath, join(dirs[0], "node.exe"));
+      writeFileSync(join(dirs[1], "node.exe"), "#!/bin/sh\nexit 99\n", {
+        mode: 0o700,
+      });
+      mkdirSync(join(root, "scripts"));
+      // Only synthetic prerequisites are visible to the workflow block.
+      const preflight = join(root, "preflight");
+      mkdirSync(preflight);
+      const windows = step(
+        "Run Windows native suite and exact worktree controls",
+      );
+      const script = join(root, "check.ps1");
+      const paths =
+        scenario === "missing Python"
+          ? dirs
+          : scenario === "missing Node"
+            ? [preflight]
+            : [preflight, ...dirs];
+      writeFileSync(
+        join(preflight, "python.exe"),
+        "#!/bin/sh\nexit " + (status === 7 ? 7 : 0) + "\n",
+        { mode: 0o700 },
+      );
+      writeFileSync(
+        join(preflight, "git"),
+        "#!/bin/sh\necho " + (stage === "17" ? marker : '"$GITHUB_SHA"') + "\n",
+        { mode: 0o700 },
+      );
+      writeFileSync(
+        script,
+        "$ErrorActionPreference = 'Stop'\n$env:PATH = '" +
+          paths.join(":").replaceAll("'", "''") +
+          "'\n" +
+          windows,
+      );
+      writeFileSync(
+        join(root, "scripts/delivery-check.mjs"),
+        [
+          "console.log('#< CLIXML');",
+          'console.log(\'<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><S S="warning">' +
+            marker +
+            "</S></Objs>');",
+          "console.error('" + marker + "'.repeat(16000));",
+          "console.log('step=08 ms=1 exit=0 " + marker + "');",
+          "console.log('step=08 ms=42 exit=" + status + "');",
+          "process.exitCode=" + status + ";",
+        ].join("\n"),
+      );
+      const result = spawnSync(
+        "pwsh",
+        ["-NoProfile", "-NonInteractive", "-File", script],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            RUNNER_TEMP: root,
+            DELIVERY_BASE: "a".repeat(40),
+            GITHUB_SHA: "b".repeat(40),
+          },
+          encoding: "utf8",
+          timeout: 15000,
+        },
+      );
+      if (result.error?.code === "ENOENT")
+        return skip("PowerShell is unavailable");
+      expect(result.status).toBe(status);
+      if (stage)
+        expect(result.stdout.trim()).toMatch(
+          new RegExp("^step=" + stage + " ms=[0-9]+ exit=" + outcome + "$"),
+        );
+      else expect(result.stdout.trim()).toBe("step=08 ms=42 exit=" + status);
+      expect(result.stderr).toBe("");
+    },
+  );
+}
+
+it("assigns fixed step numbers without serializing command arguments or untrusted errors", () => {
+  const mac = requiredAffectedCommands(
+    { frontend: true, native: true },
+    marker,
+    marker,
+  );
+  const windows = requiredWindowsAffectedCommands(marker, marker);
+  const step = (command, extra = {}) =>
+    publicStep({
+      command,
+      elapsedMs: 23,
+      signal: null,
+      error: null,
+      exitCode: 0,
+      ...extra,
+    });
+  expect(mac.map((command) => step(command))).toEqual(
+    ["01", "03", "04", "05", "06", "07", "08", "09"].map(
+      (id) => `step=${id} ms=23 exit=0`,
+    ),
+  );
+  expect(windows.map((command) => step(command))).toEqual(
+    ["01", "07", "08", "10", "11", "12", "13", "14", "09"].map(
+      (id) => `step=${id} ms=23 exit=0`,
+    ),
+  );
+  expect(
+    step(["corepack", "pnpm", "exec", "prettier", "--check", marker], {
+      exitCode: 23,
+    }),
+  ).toBe("step=02 ms=23 exit=23");
+  expect(step(["corepack", "pnpm", "test", "scripts"])).toBe(
+    "step=05 ms=23 exit=0",
+  );
+  expect(step(windows[2], { signal: marker, exitCode: null })).toBe(
+    "step=08 ms=23 exit=signal",
+  );
+  expect(step(windows[2], { error: marker, exitCode: null })).toBe(
+    "step=08 ms=23 exit=error",
+  );
+  expect(step(windows[4], { exactFailed: true })).toBe(
+    "step=11 ms=23 exit=invalid",
+  );
+  expect(step(windows[4], { exitCode: 101, exactFailed: true })).toBe(
+    "step=11 ms=23 exit=101",
+  );
+  expect(step([marker], { exitCode: marker, elapsedMs: marker })).not.toContain(
+    marker,
+  );
 });
 
 it("retains successful Windows controls without retaining runner or test diagnostics", () => {
@@ -92,92 +256,100 @@ it("retains successful Windows controls without retaining runner or test diagnos
   expect(publish).toThrow();
 });
 
-it.skipIf(process.platform === "win32")(
-  "runs the workflow's shell blocks on isolated commits, with noisy success, dependency, test and diff failures",
-  () => {
-    const root = mkdtempSync(join(tmpdir(), "farfold-public-checks-"));
-    roots.push(root);
-    const repo = join(root, "repo");
-    mkdirSync(repo);
-    for (const name of ["docs", "scripts"]) mkdirSync(join(repo, name));
-    for (const name of [
-      "delivery-check",
-      "delivery-check-environment",
-      "delivery-scope",
-      "public-check",
-      "public-task",
-    ]) {
-      const file = "scripts/" + name + ".mjs";
-      copyFileSync(file, join(repo, file));
-    }
-    cpSync("scripts/public-hooks", join(repo, "scripts/public-hooks"), {
-      recursive: true,
+function shellFixture() {
+  const root = mkdtempSync(join(tmpdir(), "farfold-public-checks-"));
+  roots.push(root);
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  for (const name of ["docs", "scripts"]) mkdirSync(join(repo, name));
+  for (const name of [
+    "delivery-check",
+    "delivery-check-environment",
+    "delivery-scope",
+    "public-check",
+    "public-task",
+  ]) {
+    const file = "scripts/" + name + ".mjs";
+    copyFileSync(file, join(repo, file));
+  }
+  cpSync("scripts/public-hooks", join(repo, "scripts/public-hooks"), {
+    recursive: true,
+  });
+  const env = {
+    ...process.env,
+    PATH: root + ":" + process.env.PATH,
+    RUNNER_TEMP: root,
+    GITHUB_EVENT_NAME: "push",
+    PR_HEAD: "",
+    GITHUB_OUTPUT: join(root, "out"),
+    GITHUB_STEP_SUMMARY: join(root, "summary"),
+  };
+  for (const key of Object.keys(env)) if (/^GIT_/.test(key)) delete env[key];
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "user.name=Synthetic",
+        "-c",
+        "user.email=synthetic@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd: repo, env, stdio: "pipe", encoding: "utf8" },
+    ).trim();
+  git("init", "--quiet");
+  const commit = () => {
+    git("add", "--all");
+    git("commit", "--quiet", "-m", "synthetic");
+    env.GITHUB_SHA = git("rev-parse", "HEAD");
+  };
+  commit();
+  env.DELIVERY_BASE = env.PUSH_BASE = env.GITHUB_SHA;
+  const path = join(repo, "docs", marker + ".md");
+  writeFileSync(path, "Synthetic fixture.\n");
+  commit();
+  const command = join(root, "corepack");
+  const mock = (fail) =>
+    writeFileSync(
+      command,
+      [
+        "#!/bin/sh",
+        "echo " + marker,
+        'echo "$PWD $*" >&2',
+        'if [ -n "$GITHUB_STEP_SUMMARY" ]; then echo ' +
+          marker +
+          ' >> "$GITHUB_STEP_SUMMARY"; fi',
+        'if [ "$2" = "' + fail + '" ]; then exit 1; fi',
+        "exit 0",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+  const output = join(root, "delivery-checks.json");
+  function check(args, ok) {
+    const result = spawnSync(args[0], args.slice(1), {
+      cwd: repo,
+      env,
+      encoding: "utf8",
     });
-    const env = {
-      ...process.env,
-      PATH: root + ":" + process.env.PATH,
-      RUNNER_TEMP: root,
-      GITHUB_EVENT_NAME: "push",
-      PR_HEAD: "",
-      GITHUB_OUTPUT: join(root, "out"),
-      GITHUB_STEP_SUMMARY: join(root, "summary"),
-    };
-    for (const key of Object.keys(env)) if (/^GIT_/.test(key)) delete env[key];
-    const git = (...args) =>
-      execFileSync(
-        "git",
-        [
-          "-c",
-          "core.hooksPath=/dev/null",
-          "-c",
-          "user.name=Synthetic",
-          "-c",
-          "user.email=synthetic@example.invalid",
-          "-c",
-          "commit.gpgsign=false",
-          ...args,
-        ],
-        { cwd: repo, env, stdio: "pipe", encoding: "utf8" },
-      ).trim();
-    git("init", "--quiet");
-    const commit = () => {
-      git("add", "--all");
-      git("commit", "--quiet", "-m", "synthetic");
-      env.GITHUB_SHA = git("rev-parse", "HEAD");
-    };
-    commit();
-    env.DELIVERY_BASE = env.PUSH_BASE = env.GITHUB_SHA;
-    const path = join(repo, "docs", marker + ".md");
-    writeFileSync(path, "Synthetic fixture.\n");
-    commit();
-    const command = join(root, "corepack");
-    const mock = (fail) =>
-      writeFileSync(
-        command,
-        [
-          "#!/bin/sh",
-          "echo " + marker,
-          'echo "$PWD $*" >&2',
-          'if [ -n "$GITHUB_STEP_SUMMARY" ]; then echo ' +
-            marker +
-            ' >> "$GITHUB_STEP_SUMMARY"; fi',
-          'if [ "$2" = "' + fail + '" ]; then exit 1; fi',
-          "exit 0",
-        ].join("\n"),
-        { mode: 0o700 },
-      );
-    const output = join(root, "delivery-checks.json");
-    function check(args, ok) {
-      const result = spawnSync(args[0], args.slice(1), {
-        cwd: repo,
-        env,
-        encoding: "utf8",
-      });
-      const log = result.stdout + result.stderr;
-      expect(log).not.toContain(marker);
-      expect(log).not.toContain(root);
-      expect(result.status === 0).toBe(ok);
-    }
+    const log = result.stdout + result.stderr;
+    expect(log).not.toContain(marker);
+    expect(log).not.toContain(root);
+    expect(result.status === 0).toBe(ok);
+    return result;
+  }
+  const run = ["bash", "-e", "-c", step("Run task and receipt tooling checks")];
+  writeFileSync(env.GITHUB_STEP_SUMMARY, "");
+  return { root, repo, env, output, run, check, mock, commit, path };
+}
+
+shellTest(
+  "runs the scope and tooling steps and retains only the public receipt",
+  () => {
+    const { root, env, output, run, check, mock } = shellFixture();
     mock("");
     check(
       ["bash", "-e", "-c", step("Identify candidate and its changed paths")],
@@ -186,27 +358,12 @@ it.skipIf(process.platform === "win32")(
     expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain(
       "macNative=false\nwindowsNative=false\nfrontend=false",
     );
-    const run = [
-      "bash",
-      "-e",
-      "-c",
-      step("Run task and receipt tooling checks"),
-    ];
-    check(run, true);
-    const scanner = join(repo, "scripts/public-check.mjs");
-    const saved = readFileSync(scanner);
-    for (const contents of [
-      "",
-      "// incomplete",
-      "export function runPublicCheck() {}",
-    ]) {
-      writeFileSync(scanner, contents);
-      check(
-        ["bash", "-e", "-c", step("Identify candidate and its changed paths")],
-        false,
-      );
-    }
-    writeFileSync(scanner, saved);
+    const ok = check(run, true);
+    expect(ok.stdout.trim().split("\n")).toEqual(
+      ["01", "02", "03", "05"].map((id) =>
+        expect.stringMatching(new RegExp("^step=" + id + " ms=[0-9]+ exit=0$")),
+      ),
+    );
     const artifact = readFileSync(output, "utf8");
     expect(artifact).not.toContain(root);
     expect(artifact).not.toContain(marker);
@@ -221,13 +378,60 @@ it.skipIf(process.platform === "win32")(
         env.GITHUB_SHA,
       ).map((command) => ({ command, exitCode: 0 })),
     });
-    rmSync(output);
+    expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toBe(
+      `base=${env.DELIVERY_BASE}\nhead=${env.GITHUB_SHA}\ntested=${env.GITHUB_SHA}\n`,
+    );
+  },
+);
+
+shellTest("rejects missing and incomplete publication checks", () => {
+  const { repo, check, mock, env, output } = shellFixture();
+  mock("");
+  const scanner = join(repo, "scripts/public-check.mjs");
+  for (const contents of [
+    "",
+    "// incomplete",
+    "export function runPublicCheck() {}",
+  ]) {
+    writeFileSync(scanner, contents);
+    check(
+      ["bash", "-e", "-c", step("Identify candidate and its changed paths")],
+      false,
+    );
+    expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toBe("");
+    expect(existsSync(output)).toBe(false);
+  }
+});
+
+shellTest(
+  "preserves dependency, test and formatting failures without uploads",
+  () => {
+    const { output, run, check, mock, env } = shellFixture();
     for (const fail of ["install", "test", "exec"]) {
       mock(fail);
-      check(run, false);
+      const result = check(run, false);
+      if (fail === "install") expect(result.stdout).toBe("");
+      else {
+        const id = fail === "exec" ? "02" : "05";
+        expect(result.stdout).toMatch(
+          new RegExp("^step=" + id + " ms=[0-9]+ exit=1$", "m"),
+        );
+        expect(result.status).toBe(1);
+        expect(
+          check(["bash", "-e", "-c", step("Run affected checks")], false)
+            .stdout,
+        ).toMatch(new RegExp("^step=" + id + " ms=[0-9]+ exit=1$", "m"));
+      }
       expect(existsSync(output)).toBe(false);
     }
     expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).not.toContain(marker);
+  },
+);
+
+shellTest(
+  "rejects a failed diff and malformed scope without an artifact",
+  () => {
+    const { output, check, mock, path, commit, env } = shellFixture();
     mock("");
     writeFileSync(path, marker + "  \n");
     commit();
@@ -253,6 +457,36 @@ it.skipIf(process.platform === "win32")(
       ],
       false,
     );
+  },
+);
+
+shellTest(
+  "filters noisy command output without losing a failed pipeline",
+  () => {
+    const { repo, check, output, mock } = shellFixture();
+    mock("");
+    writeFileSync(
+      join(repo, "scripts/delivery-check.mjs"),
+      [
+        "console.log('#< CLIXML');",
+        'console.log(\'<Objs><S S="warning">' + marker + "</S></Objs>');",
+        "console.log('::warning::" + marker + "');",
+        "console.error('step=08 ms=50 exit=0');",
+        "console.log('step=08 ms=42 exit=101 " + marker + "');",
+        "console.log('step=15 ms=42 exit=101');",
+        "console.log('step=08 ms=42 exit=101');",
+        "process.exitCode=2;",
+      ].join("\n"),
+    );
+    for (const name of [
+      "Run task and receipt tooling checks",
+      "Run affected checks",
+    ]) {
+      const rejected = check(["bash", "-e", "-c", step(name)], false);
+      expect(rejected.stdout).toBe("step=08 ms=42 exit=101\n");
+      expect(rejected.status).toBe(1);
+      expect(existsSync(output)).toBe(false);
+    }
   },
 );
 

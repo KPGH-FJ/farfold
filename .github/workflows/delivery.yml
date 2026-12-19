@@ -79,7 +79,15 @@ jobs:
             echo 'Dependency setup failed. Check the locked install locally.' >&2
             exit 1
           fi
-          if ! node scripts/delivery-check.mjs public affected "$RUNNER_TEMP/delivery-checks.json" "$DELIVERY_BASE" >/dev/null 2>&1; then
+          set -o pipefail
+          allowed='^step=(0[0-9]|1[0-4]) ms=[0-9]{1,9} exit=(-?[0-9]{1,10}|error|signal|invalid|deferred)$'
+          if ! node scripts/delivery-check.mjs public affected "$RUNNER_TEMP/delivery-checks.json" "$DELIVERY_BASE" 2>/dev/null |
+            {
+              LC_ALL=C
+              while IFS= read -r line; do
+                if [[ "$line" =~ $allowed ]]; then printf '%s\n' "$line"; fi
+              done
+            }; then
             echo 'Engineering checks failed. Recheck the candidate locally.' >&2
             exit 1
           fi
@@ -123,7 +131,15 @@ jobs:
             echo 'Dependency setup failed. Check the locked install locally.' >&2
             exit 1
           fi
-          if ! node scripts/delivery-check.mjs public affected "$RUNNER_TEMP/delivery-checks.json" "$DELIVERY_BASE" >/dev/null 2>&1; then
+          set -o pipefail
+          allowed='^step=(0[0-9]|1[0-4]) ms=[0-9]{1,9} exit=(-?[0-9]{1,10}|error|signal|invalid|deferred)$'
+          if ! node scripts/delivery-check.mjs public affected "$RUNNER_TEMP/delivery-checks.json" "$DELIVERY_BASE" 2>/dev/null |
+            {
+              LC_ALL=C
+              while IFS= read -r line; do
+                if [[ "$line" =~ $allowed ]]; then printf '%s\n' "$line"; fi
+              done
+            }; then
             echo 'Engineering checks failed. Recheck the candidate locally.' >&2
             exit 1
           fi
@@ -165,17 +181,50 @@ jobs:
         env:
           DELIVERY_BASE: ${{ needs.scope.outputs.base }}
         run: |
+          $timer = [System.Diagnostics.Stopwatch]::StartNew()
+          $stage = '15'
           try {
             Remove-Item Env:GITHUB_OUTPUT, Env:GITHUB_STEP_SUMMARY, Env:GITHUB_ENV, Env:GITHUB_STATE, Env:GITHUB_PATH -ErrorAction SilentlyContinue
             $fixturePython = (Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
             & $fixturePython -c "import sys; assert sys.version_info >= (3, 9)" *> $null
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) {
+              $status = $LASTEXITCODE
+              Write-Output ("step=15 ms={0} exit={1}" -f $timer.ElapsedMilliseconds, $status)
+              exit $status
+            }
+            $stage = '17'
+            $timer.Restart()
             $head = (git rev-parse HEAD 2>$null).Trim()
-            if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { exit 1 }
-            node scripts/delivery-check.mjs public affected-windows (Join-Path $env:RUNNER_TEMP 'delivery-windows.json') $env:DELIVERY_BASE *> $null
-            exit $LASTEXITCODE
+            if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) {
+              Write-Output ("step=17 ms={0} exit=1" -f $timer.ElapsedMilliseconds)
+              exit 1
+            }
+            $stage = '16'
+            $timer.Restart()
+            # Treat Node output as plain text, never as PowerShell streams.
+            $start = [System.Diagnostics.ProcessStartInfo]::new()
+            $start.FileName = @(Get-Command node.exe -CommandType Application -ErrorAction Stop)[0].Source
+            $start.WorkingDirectory = (Get-Location).Path
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            foreach ($arg in @('scripts/delivery-check.mjs', 'public', 'affected-windows', (Join-Path $env:RUNNER_TEMP 'delivery-windows.json'), $env:DELIVERY_BASE)) {
+              $start.ArgumentList.Add($arg)
+            }
+            $child = [System.Diagnostics.Process]::Start($start)
+            try {
+              $discard = $child.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)
+              while ($null -ne ($row = $child.StandardOutput.ReadLine())) {
+                if ($row -cmatch '\Astep=(0[0-9]|1[0-4]) ms=[0-9]{1,9} exit=(-?[0-9]{1,10}|error|signal|invalid|deferred)\z') { Write-Output $row }
+              }
+              $child.WaitForExit()
+              $null = $discard.GetAwaiter().GetResult()
+              exit $child.ExitCode
+            } finally {
+              $child.Dispose()
+            }
           } catch {
-            Write-Output 'Windows checks failed. Recheck the candidate locally.'
+            Write-Output ("step={0} ms={1} exit=error" -f $stage, $timer.ElapsedMilliseconds)
             exit 1
           }
       - name: Keep Windows engineering results

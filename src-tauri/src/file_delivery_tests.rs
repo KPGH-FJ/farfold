@@ -82,8 +82,31 @@ fn redirected_symlink_invalidates_receipt() {
     let other = root.path().join("other.md");
     fs::write(&other, "# Report\nhello\n").unwrap();
     fs::remove_file(&alias).unwrap();
-    symlink(other, &alias).unwrap();
+    symlink(&other, &alias).unwrap();
     assert!(matches!(read_text(&file), Err(DeliveryError::Changed)));
+    File::create(&other)
+        .unwrap()
+        .set_len(MAX_TEXT_BYTES + 1)
+        .unwrap();
+    assert!(matches!(read_text(&file), Err(DeliveryError::Changed)));
+}
+
+#[test]
+fn a_different_target_is_rejected_before_applying_its_preview_size_limit() {
+    let (root, _path, mut file) = fixture();
+    let other = root.path().join("other.md");
+    File::create(&other)
+        .unwrap()
+        .set_len(MAX_TEXT_BYTES + 1)
+        .unwrap();
+    let direct = inspect(root.path(), &other).unwrap();
+    assert!(matches!(read_text(&direct), Err(DeliveryError::TooLarge)));
+    file.path = direct.path;
+    assert!(matches!(read_text(&file), Err(DeliveryError::Changed)));
+    assert!(matches!(
+        capture_expected(&file, 0),
+        Err(DeliveryError::Changed)
+    ));
 }
 
 #[test]

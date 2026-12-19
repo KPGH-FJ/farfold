@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -128,3 +129,82 @@ it("keeps prior results without certifying an interrupted run or overwriting it"
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.each([
+  ["success", 0, {}, "0"],
+  ["empty", 4, { stdout: "running 0 tests\r\n" }, "invalid"],
+  [
+    "ignored",
+    5,
+    {
+      stdout:
+        "running 1 test\r\ntest result: ok. 0 passed; 0 failed; 1 ignored;\r\n",
+    },
+    "invalid",
+  ],
+  ["failed", 6, { status: 101, stdout: "hidden" }, "101"],
+  ["signal", 7, { status: null, signal: "hidden" }, "signal"],
+  ["unavailable", 2, { status: null, error: { code: "hidden" } }, "error"],
+])(
+  "limits Windows public diagnostics and preserves suite gating on %s",
+  (kind, index, change, status) => {
+    const root = mkdtempSync(join(tmpdir(), "farfold-steps-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const file = join(root, "checks.json");
+      const head = "b".repeat(40);
+      const ok = kind === "success";
+      vi.stubGlobal("process", {
+        ...process,
+        platform: "win32",
+        arch: "x64",
+        env: { ...process.env, GITHUB_SHA: head },
+        exitCode: 0,
+      });
+      execFileSync.mockImplementation((program, [action]) => {
+        if (program === "rustc") return "rustc 1.96.0";
+        if (action === "rev-parse") return head;
+        if (action === "status") return "";
+        if (action === "diff") return "src-tauri/src/agent_install.rs\0";
+        throw new Error("Unexpected command");
+      });
+      let call = 0;
+      spawnSync.mockImplementation((_program, args, opts) => {
+        expect(opts.stdio).toEqual(
+          args.includes("--exact") ? ["ignore", "pipe", "ignore"] : "ignore",
+        );
+        return {
+          status: 0,
+          signal: null,
+          stdout:
+            "hidden\r\nrunning 1 test\r\ntest result: ok. 1 passed; 0 failed; 0 ignored;\r\n",
+          ...(call++ === index ? change : {}),
+        };
+      });
+      runDeliveryChecks(["public", "affected-windows", file, "a".repeat(40)]);
+      expect(process.exitCode).toBe(ok ? 0 : 1);
+      expect(call).toBe(ok ? 9 : 8);
+      const ids = ["01", "07", "08", "10", "11", "12", "13", "14", "09"];
+      expect(log.mock.calls).toEqual(
+        ids.map((id, i) => {
+          const code = i === index ? status : !ok && i === 8 ? "deferred" : "0";
+          return [
+            expect.stringMatching(
+              new RegExp("^step=" + id + " ms=[0-9]+ exit=" + code + "$"),
+            ),
+          ];
+        }),
+      );
+      if (ok) {
+        const raw = readFileSync(file, "utf8");
+        expect(raw).not.toContain("hidden");
+        expect(JSON.parse(raw).tests).toHaveLength(4);
+      } else expect(existsSync(file)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      log.mockRestore();
+      vi.resetAllMocks();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

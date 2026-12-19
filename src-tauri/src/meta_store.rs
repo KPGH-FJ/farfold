@@ -259,6 +259,7 @@ impl MetaStore {
         expected: Option<&AgentRow>,
         previous_launch: &serde_json::Value,
         installations: &serde_json::Value,
+        recheck: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let mut connection = self.lock()?;
         mcp_pending::ensure_agent_ready(&connection, &candidate.id)?;
@@ -277,6 +278,9 @@ impl MetaStore {
         if current.as_ref() != expected {
             return Err("程序设置已变化，请重新检查后选择".into());
         }
+        // An alias can change while waiting for inventory or SQLite locks.
+        // Only check the reviewed path here. Never re-enter the store.
+        recheck()?;
         if current.is_some() {
             replace_agent_launch_row(&transaction, candidate)?;
         } else {
@@ -317,12 +321,22 @@ impl MetaStore {
         Ok(())
     }
 
-    /// Publish declarations only for the launch configuration that was initialized.
-    /// A cancelled caller's queued database job cannot repopulate a newer launch.
+    #[cfg(test)]
     pub fn set_agent_handshake(
         &self,
         expected: &AgentRow,
         handshake: &serde_json::Value,
+    ) -> Result<(), String> {
+        self.set_agent_handshake_checked(expected, handshake, || Ok(()))
+    }
+
+    /// Publish declarations only for the launch configuration that was initialized.
+    /// A cancelled caller's queued database job cannot repopulate a newer launch.
+    pub(crate) fn set_agent_handshake_checked(
+        &self,
+        expected: &AgentRow,
+        handshake: &serde_json::Value,
+        recheck: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let mut connection = self.lock()?;
         let transaction = connection
@@ -330,8 +344,8 @@ impl MetaStore {
             .map_err(|_| "无法保存 Agent 连接信息")?;
         let current: Option<(String, String, String)> = transaction
             .query_row(
-                "SELECT command, args, env FROM agents WHERE id = ?1",
-                params![expected.id],
+                "SELECT command, args, env FROM agents WHERE id = ?1 AND source = ?2",
+                params![expected.id, expected.source],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
@@ -348,6 +362,8 @@ impl MetaStore {
         if command != expected.command || args != expected.args || env != expected_env {
             return Err("Agent 程序设置已变化，请重新连接".into());
         }
+        // The path may change while queued for the connection or SQLite write lock.
+        recheck()?;
         transaction
             .execute(
                 "UPDATE agents SET handshake = ?2, updated_at = ?3 WHERE id = ?1",
@@ -946,6 +962,7 @@ mod tests {
                     Some(&old),
                     &serde_json::json!({"command":old.command}),
                     &serde_json::json!([{"path":"/fixture/new-install"}]),
+                    || Ok(()),
                 )
                 .is_err()
         );
@@ -978,7 +995,8 @@ mod tests {
                     &candidate,
                     Some(&old),
                     &serde_json::Value::Null,
-                    &serde_json::json!([])
+                    &serde_json::json!([]),
+                    || panic!("stale candidates must be rejected first"),
                 )
                 .is_err()
         );
@@ -1048,12 +1066,13 @@ mod tests {
 
     #[test]
     fn access_regression_late_handshake_cannot_overwrite_changed_launch() {
-        for field in ["command", "args", "env"] {
+        for field in ["command", "args", "env", "source"] {
             let store = store();
             let first = agent("existing-agent-id");
             store.insert_agent(&first).unwrap();
             let mut replacement = first.clone();
             match field {
+                "source" => replacement.source = "custom".into(),
                 "command" => replacement.command = "/another/program".into(),
                 "args" => replacement.args.push("--new-launch".into()),
                 "env" => replacement

@@ -11,14 +11,16 @@ import { SENDING_STRINGS } from "./sending_strings";
 
 export interface PendingAttempt {
   draftKey: string;
+  submitted: ComposerDraft;
   snapshot: ComposerDraft;
   target: PendingConversation;
-  clearOnAccepted: boolean;
+  unchangedAtTarget: boolean;
   retainRejectedInput?: () => void;
   configurationCurrent?: () => boolean;
   state: ThreadState;
   connectionId?: string;
   returnedToEditor?: true;
+  waitingCancelled?: true;
 }
 
 /** Save the actual opened target before any first-message dispatch. */
@@ -40,7 +42,6 @@ export async function rememberPendingConversation(
     serviceRevision: state.serviceContext,
   };
   const configurationCurrent = captureDraftConfiguration(state);
-  const clearOnAccepted = composerDrafts.read(draftKey) === submitted;
   composerDrafts.update(draftKey, (draft) => ({
     ...draft,
     sendPending: true,
@@ -48,9 +49,10 @@ export async function rememberPendingConversation(
   }));
   const attempt = {
     draftKey,
+    submitted,
     snapshot: composerDrafts.read(draftKey),
     target,
-    clearOnAccepted,
+    unchangedAtTarget: current === submitted,
     configurationCurrent,
     retainRejectedInput:
       draftKey === "new"
@@ -88,8 +90,11 @@ export function finishPendingConversation(
     attempt.retainRejectedInput?.();
   if (
     outcome === "accepted" &&
-    attempt.clearOnAccepted &&
-    current === attempt.snapshot
+    // A text edit can span the service check and target save. Compare with
+    // the submitted input, keeping a replacement even for the same file.
+    current.sendPending &&
+    current.text === attempt.submitted.text &&
+    current.attachments === attempt.submitted.attachments
   ) {
     composerDrafts.clear(attempt.draftKey);
   } else {

@@ -229,7 +229,7 @@ it("reports an unavailable one-shot send in its original composer and never retr
   expect(notes()).not.toContain(SENDING_STRINGS.inputChanged);
 });
 
-it.each(["connection", "model", "same"])(
+it.each(["connection", "model", "lock", "same"])(
   "rechecks a prepared request when %s changes between render and its effect",
   async (change) => {
     const thread = conversation("prepared-effect");
@@ -252,7 +252,10 @@ it.each(["connection", "model", "same"])(
     view.render(() => {
       if (change === "connection") thread.connectionId = "replacement";
       else if (change === "model") choices.model = "changed";
-      else thread.configCheck = structuredClone(thread.configCheck);
+      else if (change === "lock") {
+        const release = draftPersistence.acquireInteractionLock();
+        release();
+      } else thread.configCheck = structuredClone(thread.configCheck);
     });
     await new Promise(setImmediate);
     expect(props.onSend).toHaveBeenCalledTimes(change === "same" ? 1 : 0);
@@ -1256,3 +1259,109 @@ describe.each(["document", "audio"])("a changed %s", (kind) => {
     },
   );
 });
+
+it.each(["edited", "rejected", "undo", "attachment", "late"])(
+  "accepts one explicit edit while a first-send file check is still pending (%s)",
+  async (outcome) => {
+    vi.useFakeTimers();
+    const old = deferred<null>();
+    const retry = deferred<null>();
+    const check = vi
+      .fn()
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValue(retry.promise);
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "draft_attachment_check" ? check() : null,
+    );
+    const thread = conversation("edited");
+    thread.identity = "draft";
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    keys.add("new");
+    const file = {
+      id: "file",
+      kind: "file" as const,
+      name: "keep.txt",
+      uri: "file:///fixture/keep.txt",
+      deliveryMode: "location" as const,
+    };
+    composerDrafts.update("new", () => ({
+      text: "Original",
+      attachments: [file],
+    }));
+    const view = mount({
+      thread,
+      draftKey: "new",
+      imageEnabled: false,
+      onGoSettings() {},
+      onSend,
+    });
+    try {
+      view.send();
+      await vi.advanceTimersByTimeAsync(0);
+      view.send();
+      const attachment =
+        outcome === "attachment"
+          ? {
+              ...file,
+              id: "second",
+              name: "next.txt",
+              uri: "file:///fixture/next.txt",
+            }
+          : file;
+      const text =
+        outcome === "undo" || outcome === "attachment" ? "Original" : "Edited";
+      if (outcome === "undo")
+        composerDrafts.update("new", (draft) => ({ ...draft, text: "Edited" }));
+      composerDrafts.update("new", (draft) =>
+        outcome === "attachment"
+          ? { ...draft, attachments: [attachment] }
+          : { ...draft, text },
+      );
+      view.render();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(check).toHaveBeenCalledOnce();
+      expect(onSend).not.toHaveBeenCalled();
+      view.send();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(check).toHaveBeenCalledTimes(2);
+      if (outcome === "rejected") old.reject(new Error("old read failed"));
+      else if (outcome !== "late") old.resolve(null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onSend).not.toHaveBeenCalled();
+      expect(composerDrafts.read("new")).toMatchObject({
+        text,
+        attachments: [attachment],
+      });
+      view.send();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(check).toHaveBeenCalledTimes(2);
+      retry.resolve(null);
+      await vi.advanceTimersByTimeAsync(0);
+      if (outcome === "late") {
+        expect(onSend).toHaveBeenCalledOnce();
+        composerDrafts.update("new", () => ({
+          text: "Next draft",
+          attachments: [],
+        }));
+        old.reject(new Error("late failure"));
+        await vi.advanceTimersByTimeAsync(0);
+        view.render();
+        expect(h.notices).toEqual([]);
+        expect(composerDrafts.read("new").text).toBe("Next draft");
+        expect(composerDrafts.read("new").sendPending).toBeFalsy();
+      }
+      expect(onSend).toHaveBeenCalledExactlyOnceWith(
+        [
+          { type: "text", text },
+          { type: "resource_link", name: attachment.name, uri: attachment.uri },
+        ],
+        expect.objectContaining({ text, attachments: [attachment] }),
+      );
+    } finally {
+      old.resolve(null);
+      retry.resolve(null);
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+    }
+  },
+);

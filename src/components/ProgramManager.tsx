@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -66,6 +72,10 @@ export function useProgramInventory(
     refresh,
     card.status,
     card.version,
+    card.discoveredPath,
+    card.localVersion,
+    JSON.stringify(card.discoveredAlternatives),
+    card.localScanComplete,
     card.programEnv,
     card.programPath,
     busy,
@@ -103,6 +113,7 @@ export function ProgramManager({
   agents,
   inventory,
   onInstall,
+  installOptions,
   installDisabled = false,
   showHeading = true,
   sharedProgressVisible = false,
@@ -115,6 +126,7 @@ export function ProgramManager({
   agents: AgentsState;
   inventory: ProgramInventory;
   onInstall?: () => Promise<unknown>;
+  installOptions?: ReactNode;
   installDisabled?: boolean;
   showHeading?: boolean;
   sharedProgressVisible?: boolean;
@@ -200,15 +212,25 @@ export function ProgramManager({
         ? S.prepared
         : R.preparationRequired;
   const otherItems = items.filter((item) => item.id !== current?.id);
-  const changeScope = JSON.stringify([
-    card.id,
-    card.status,
-    card.programEnv,
-    card.programPath,
-    items,
-    locked,
-    installDisabled,
-  ]);
+  const scopeFor = (update = false) =>
+    JSON.stringify([
+      card.id,
+      card.status,
+      card.programEnv,
+      card.programPath,
+      items,
+      locked,
+      installDisabled,
+      update
+        ? [
+            card.registryId,
+            card.registryVersion,
+            card.installable,
+            card.platformAvailable,
+          ]
+        : null,
+    ]);
+  const changeScope = scopeFor(change?.update);
   const latestChangeScope = useRef(changeScope);
   latestChangeScope.current = changeScope;
   const reviewChange = (
@@ -218,7 +240,7 @@ export function ProgramManager({
   ) => {
     if (locked || (update && installDisabled)) return;
     setChange({
-      scope: changeScope,
+      scope: scopeFor(update),
       current: current
         ? `${current.version ?? S.unknownVersion} · ${current.path}`
         : (card.programPath ?? card.name),
@@ -228,8 +250,9 @@ export function ProgramManager({
     });
   };
 
-  const externalSetup =
-    card.status === "none" && !card.installable && !card.registerable;
+  const registered = card.status === "installed" || card.status === "connected";
+  const canSelectProgram = registered && !!card.programEnv;
+  const externalSetup = !registered && !card.installable && !card.registerable;
   const officialUrl =
     card.installGuide ?? card.presentation?.sourceUrl ?? card.sourceUrl;
   const officialGuide = officialUrl && (
@@ -333,9 +356,7 @@ export function ProgramManager({
           {!item.selected && appliesToLaunch && (
             <button
               className="btn btn-primary"
-              disabled={
-                locked || card.status === "none" || card.status === "discovered"
-              }
+              disabled={locked || !registered}
               onClick={() =>
                 reviewChange(
                   `${item.version ?? S.unknownVersion} · ${item.path}`,
@@ -422,21 +443,32 @@ export function ProgramManager({
       )}
     </div>
   );
+  const refreshButton = (
+    <button
+      className="btn btn-text"
+      disabled={!!busy || inventory.loading}
+      onClick={() => {
+        void refresh();
+        if (listError) void readAgentList();
+      }}
+    >
+      {S.retry}
+    </button>
+  );
+  const compact =
+    !showHeading &&
+    card.status === "discovered" &&
+    card.registerable &&
+    !inventory.error &&
+    !listError;
   return (
     <section className="program-manager" aria-label={S.manage}>
-      <div className="program-manager-heading s-head-row">
-        {showHeading && <h3 className="s-h">{R.currentProgram}</h3>}
-        <button
-          className="btn btn-text"
-          disabled={!!busy || inventory.loading}
-          onClick={() => {
-            void refresh();
-            if (listError) void readAgentList();
-          }}
-        >
-          {S.retry}
-        </button>
-      </div>
+      {!compact && (
+        <div className="program-manager-heading s-head-row">
+          {showHeading && <h3 className="s-h">{R.currentProgram}</h3>}
+          {refreshButton}
+        </div>
+      )}
       {(error || inventory.error || agents.errors[card.id] || listError) && (
         <div role="alert" className="ac-error">
           {error ?? inventory.error ?? agents.errors[card.id] ?? listError}
@@ -499,8 +531,10 @@ export function ProgramManager({
           </div>
         )}
       {!current &&
+        otherItems.length === 0 &&
         card.status !== "installed" &&
         card.status !== "connected" &&
+        !card.registerable &&
         !inventory.loading &&
         !inventory.error && <p className="auth-note">{S.installationsEmpty}</p>}
       {current && (
@@ -509,7 +543,7 @@ export function ProgramManager({
         </div>
       )}
       {externalSetup && officialGuide}
-      {(!externalSetup || otherItems.length > 0 || card.programEnv) && (
+      {(!externalSetup || otherItems.length > 0) && (
         <details className="program-installation-management">
           <summary>{R.manageInstallations}</summary>
           {!!otherItems.length && (
@@ -517,7 +551,9 @@ export function ProgramManager({
               {otherItems.map((item) => renderInstallation(item))}
             </div>
           )}
+          {installOptions}
           <div className="ac-actions program-actions">
+            {compact && refreshButton}
             {card.installable && (
               <button
                 className="btn btn-ghost"
@@ -531,7 +567,7 @@ export function ProgramManager({
               </button>
             )}
             {!externalSetup && officialGuide}
-            {card.programEnv && (
+            {canSelectProgram && (
               <button
                 className="btn btn-ghost"
                 disabled={locked}
@@ -556,7 +592,7 @@ export function ProgramManager({
                 {STRINGS.install.chooseProgram}
               </button>
             )}
-            {card.programEnv && card.bundledProgram && card.programPath && (
+            {canSelectProgram && card.bundledProgram && card.programPath && (
               <button
                 className="btn btn-text"
                 disabled={locked}

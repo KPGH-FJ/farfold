@@ -221,7 +221,7 @@ fn mcp_pending_protects_owner_program_and_two_record_restore_keeps_guard() {
     assert_eq!(store.set_agent_env(&agent.id, &[]).unwrap_err(), BLOCKED);
     assert_eq!(
         store
-            .commit_agent_candidate(&agent, Some(&agent), &json!({}), &json!([]))
+            .commit_agent_candidate(&agent, Some(&agent), &json!({}), &json!([]), || Ok(()))
             .unwrap_err(),
         BLOCKED
     );

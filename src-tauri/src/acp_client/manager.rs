@@ -432,7 +432,7 @@ impl AcpManager {
         let result = tokio::select! {
             biased;
             _ = cancel => { diagnostics.outcome(Outcome::Cancelled); Err("检查已取消，原设置保持不变".into()) },
-            result = self.connect_launch_owned(candidate, cwd, store, true, None, None, Some(diagnostics.clone()), None, None, sdk, None) => result.map(|_| ()),
+            result = self.connect_launch_owned(candidate, cwd, store, true, None, None, Some(diagnostics.clone()), None, None, sdk, None, None) => result.map(|_| ()),
         };
         let connection = self.lock()?.get(&key).cloned();
         if let Some(connection) = connection {
@@ -509,6 +509,7 @@ impl AcpManager {
             None,
             None,
             None,
+            None,
         )
         .await
     }
@@ -530,8 +531,19 @@ impl AcpManager {
             super::service_connection::ServiceContext,
             super::copilot_sdk::launch::Launch,
         )>,
+        selected: Option<&AgentRow>,
     ) -> Result<AgentConnectionStatus, String> {
+        // Environment, identity and spawn must use the same executable.
+        // Keep the exact registration separately for the handshake transaction.
+        let pinned = selected
+            .and_then(|row| super::service_connection::selected_alias_target(row, agent))
+            .map(|target| {
+                let mut launch = agent.clone();
+                launch.command = target.to_owned();
+                launch
+            });
         self.connect_process(
+            pinned.as_ref().unwrap_or(agent),
             agent,
             cwd,
             store,
@@ -560,6 +572,7 @@ impl AcpManager {
     ) -> Result<AgentConnectionStatus, String> {
         self.connect_process(
             agent,
+            agent,
             cwd,
             store,
             false,
@@ -579,6 +592,7 @@ impl AcpManager {
     async fn connect_process(
         &self,
         agent: &AgentRow,
+        registered: &AgentRow,
         cwd: &Path,
         store: &MetaStore,
         candidate: bool,
@@ -667,6 +681,15 @@ impl AcpManager {
         let process = ProcessControl::new(diagnostics.clone())
             .with_prompt_admission(self.prompt_admission.clone())
             .review_mcp_launch(browser_launch);
+        let direct = sdk.is_none()
+            && !managed_copilot
+            && !single_session_worker
+            && crate::agent_discovery::is_direct_program(agent);
+        let process = if direct {
+            process.require_discovered_program(&registered.command)
+        } else {
+            process
+        };
         #[cfg(target_os = "macos")]
         let process = process.restrict_inherited_connections(single_session_worker);
         let sessions: SessionMap = SessionMap::default();
@@ -1094,6 +1117,13 @@ impl AcpManager {
                 if failure == InitializeFailure::Ended && startup_process.start_failed() {
                     failure = InitializeFailure::StartFailed;
                 }
+                let code = if failure == InitializeFailure::StartFailed
+                    && startup_process.local_program_changed()
+                {
+                    crate::agent_discovery::LOCAL_PROGRAM_CHANGED
+                } else {
+                    failure.code()
+                };
                 diagnostics.outcome(match failure {
                     InitializeFailure::Failed => Outcome::Failed,
                     InitializeFailure::Timeout => Outcome::Timeout,
@@ -1103,9 +1133,9 @@ impl AcpManager {
                 let _ = life.close_for(true, None, CloseReason::StartupFailed);
                 logging::error(
                     "acp_client",
-                    format_args!("connect failed: {agent_label}: {}", failure.code()),
+                    format_args!("connect failed: {agent_label}: {code}"),
                 );
-                return Err(failure.code().into());
+                return Err(code.into());
             }
         };
 
@@ -1150,10 +1180,23 @@ impl AcpManager {
         }
         let handshake_json = init_response.public_json();
         if !candidate && service.is_none() && sdk.is_none() && !single_session_worker {
-            let handshake_agent = agent.clone();
+            let expected = registered.clone();
+            let target = direct.then(|| agent.command.clone());
             store
-                .run(move |s| s.set_agent_handshake(&handshake_agent, &handshake_json))
+                .run(move |s| {
+                    s.set_agent_handshake_checked(&expected, &handshake_json, || {
+                        if let Some(command) = target {
+                            crate::agent_discovery::check_program(
+                                Path::new(&command),
+                                &expected.command,
+                            )?;
+                        }
+                        Ok(())
+                    })
+                })
                 .await?;
+        } else if direct {
+            crate::agent_discovery::check_program(Path::new(&agent.command), &registered.command)?;
         }
 
         // The entry was reserved before spawn — fill the handshake cell and

@@ -80,6 +80,7 @@ export type OpenedView = {
   office?: PreparedOfficePreview;
   workbookRecovery?: WorkbookRefreshRecovery;
   note?: string;
+  actionNote?: string;
   pending?: boolean;
   textCheckPaused?: boolean;
 };

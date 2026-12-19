@@ -28,6 +28,7 @@ fn reviewed(previous: AgentRow) -> ReviewedInstallation {
     .unwrap();
     let launch = crate::agent_catalog::registry_launch(&entry).unwrap();
     ReviewedInstallation {
+        first_program: None,
         entry,
         launch,
         args: vec!["exec".into(), "--output-format".into(), "acp-daemon".into()],

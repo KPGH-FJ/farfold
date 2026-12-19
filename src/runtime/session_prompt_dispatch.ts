@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { beginSuccessDesktopNotification } from "./desktop_notifications";
 import { acceptedSessionIndex } from "./accepted_session_index";
 import { archiveActivity } from "./archive_activity";
+import { unconfirmedCompactionOutcome } from "./compaction_activity";
 import { composerDrafts, draftPersistence } from "./drafts";
 import { validateQueuedAttachments } from "./draft_attachments";
 import {
@@ -10,6 +11,7 @@ import {
   titleFromBlocks,
   promptText,
   promptRejectionItem,
+  attachmentRejectionNotice,
 } from "./prompt_blocks";
 import {
   canContinueQueue,
@@ -21,6 +23,7 @@ import {
 import { nextItemId, sealStreams } from "./session_projection";
 import { forgetSessionIdentity } from "./session_identity_types";
 import { STRINGS } from "./strings";
+import { PROMPT_ADMISSION } from "./prompt_admission_strings";
 import { uiError } from "./ui_error";
 import {
   hasActiveWork,
@@ -33,8 +36,10 @@ import {
 } from "./stop_confirmation";
 import {
   PromptRequestOwner,
+  captureWaitingEditor,
   returnFirstPromptDraft,
   firstPromptConfigurationCurrent,
+  captureFirstPromptDelivery,
 } from "./prompt_admission";
 type SendAdmission = PromptAdmission | { status: "queued" };
 export interface PromptHooks {
@@ -144,6 +149,21 @@ export async function drainPrompt(
     if (interactionInterrupted() && !s.queuePaused) pauseQueue(s, "stopped");
     return reject("unavailable");
   };
+  const withdrawPendingDisplay = (
+    result: PromptAdmission,
+    returnedToEditor = false,
+  ) => {
+    hooks.owners.get(s)?.end();
+    hooks.stop.clear(key);
+    s.stopping = false;
+    s.stopUnconfirmed = false;
+    s.items = s.items.filter((entry) => entry !== item);
+    const notice = promptRejectionItem(result, nextItemId);
+    if (notice) {
+      if (returnedToEditor) notice.message = PROMPT_ADMISSION.cancelledToEditor;
+      s.items.push(notice);
+    }
+  };
   let admitted = false;
   const admit = () => {
     if (admitted) return;
@@ -179,12 +199,14 @@ export async function drainPrompt(
       (block) =>
         block.type === "resource_link" && block.uri.startsWith("file:"),
     );
-    const canOffer = () =>
+    const sameDestination = () =>
       canPrepare() &&
       hooks.routeCurrent(s) &&
       s.connectionId === submission.connectionId &&
       (!firstPrompt || firstPromptConfigurationCurrent(s, blocks)) &&
-      !composerDrafts.read(`queue-edit:${key}`).queueEdit &&
+      !composerDrafts.read(`queue-edit:${key}`).queueEdit;
+    const canOffer = () =>
+      sameDestination() &&
       canDispatch({ ...s, running: false, submitting: false });
     for (;;) {
       const changing = hooks.pendingRouteChange(s);
@@ -212,6 +234,9 @@ export async function drainPrompt(
       if (!hooks.pendingRouteChange(s)) break;
     }
     const content = wirePromptBlocks(blocks);
+    const settleEditor = firstPrompt
+      ? captureFirstPromptDelivery(s, submission)
+      : undefined;
     let owner!: PromptRequestOwner;
     owner = new PromptRequestOwner(
       s,
@@ -224,7 +249,10 @@ export async function drainPrompt(
       () => {
         submission.deliveryConfirmed = true;
         // A matching ending can follow an already-returned, unknown admission.
-        if (s.promptSubmission !== submission) admit();
+        if (s.promptSubmission !== submission) {
+          admit();
+          settleEditor?.();
+        }
       },
     );
     hooks.owners.set(s, owner);
@@ -248,10 +276,10 @@ export async function drainPrompt(
     if (hooks.thread(key) !== s) return result;
     if (
       result.status === "accepted" ||
-      (result.status === "unknown" && receivedEnding())
+      (result.status === "unknown" && submission.deliveryConfirmed)
     ) {
-      // The result channel can beat the admission reply. A real ending proves
-      // delivery, even if the later admission reply was lost; it proves no success.
+      // A settled item alone can also represent an unconfirmed failure.
+      // Only an owned terminal reason can replace a lost admission reply.
       // An owned error ending can beat this admission reply. Delivery is
       // confirmed, but its settled round must not become running again.
       if (!receivedEnding()) owner.accepted();
@@ -264,14 +292,41 @@ export async function drainPrompt(
         s.uncertainPrompt = blocks;
         s.connectionOutcomeUnknown = true;
         pauseQueue(s, "uncertain");
+        const editor = firstPrompt
+          ? captureWaitingEditor(s, blocks)
+          : undefined;
+        owner.onLateWaitingCancellation = () => {
+          if (
+            !submission.connectionId ||
+            !owner.hasCurrentWaitingCancellation() ||
+            s.uncertainPrompt !== blocks ||
+            s.queued[0] !== blocks ||
+            s.running ||
+            s.promptSubmission ||
+            submission.deliveryConfirmed ||
+            (editor && !editor.current())
+          )
+            return;
+          const otherWorkUnknown =
+            owner.unconfirmedToolExit || unconfirmedCompactionOutcome(s);
+          if (editor && otherWorkUnknown) return;
+          withdrawPendingDisplay(
+            {
+              status: "rejected",
+              reason: "send_wait_cancelled",
+            },
+            !!editor,
+          );
+          s.uncertainPrompt = null;
+          s.connectionOutcomeUnknown = otherWorkUnknown;
+          if (s.queuePaused === "uncertain" && !otherWorkUnknown)
+            pauseQueue(s, "stopped");
+          editor?.restore();
+        };
       } else {
         // Rejected admission proves this prompt never began; no completion
         // can arrive to settle a stop requested while its reply was pending.
-        hooks.owners.get(s)?.end();
-        hooks.stop.clear(key);
-        s.stopping = false;
-        s.stopUnconfirmed = false;
-        s.items = s.items.filter((i) => i !== item);
+        withdrawPendingDisplay(result);
         if (
           result.reason === "service_unavailable" &&
           s.connectionId === submission.connectionId &&
@@ -281,8 +336,6 @@ export async function drainPrompt(
           s.sourceError = true;
           s.openError = STRINGS.service.reconnect;
         }
-        const notice = promptRejectionItem(result, nextItemId);
-        if (notice) s.items.push(notice);
         // An intervening inquiry or configuration change owns its own pause.
         // Returning a rejected draft must not replace or release that pause.
         if (firstPrompt && s.queuePaused) return reject(result.reason);
@@ -296,12 +349,32 @@ export async function drainPrompt(
                 ? "failed"
                 : "unavailable",
         );
+        // This exact native reply also proves the local link failed before
+        // offer. A save failure must not turn that refusal into an unknown send.
+        if (
+          result.reason === "attachment_unavailable" &&
+          localLinks.length &&
+          previouslyIdle &&
+          retainPriorEnding &&
+          !owner.isOffered()
+        ) {
+          await retainPriorEnding(
+            () =>
+              s.promptSubmission === submission &&
+              !receivedEnding() &&
+              sameDestination() &&
+              canRetainEnding() &&
+              canContinueQueue({ ...s, submitting: false }),
+          ).catch(() => undefined);
+        }
         return reject(
           result.reason,
-          result.reason === "send_wait_limit" ||
+          result.reason === "attachment_unavailable" ||
+            result.reason === "send_wait_limit" ||
             result.reason === "send_wait_payload" ||
             result.reason === "send_wait_timeout" ||
-            result.reason === "unavailable",
+            result.reason === "unavailable" ||
+            attachmentRejectionNotice(result.reason) !== null,
         );
       }
     }
@@ -309,7 +382,7 @@ export async function drainPrompt(
   } catch (error) {
     if (hooks.thread(key) !== s) return { status: "unknown" };
     if (!submission.dispatched && !canPrepare()) return rejectPreparation();
-    if (submission.dispatched && receivedEnding()) {
+    if (submission.dispatched && submission.deliveryConfirmed) {
       admit();
       return { status: "accepted" };
     }

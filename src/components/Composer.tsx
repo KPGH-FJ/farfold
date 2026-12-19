@@ -1,3 +1,4 @@
+import { guardRepeatedActivation } from "./button_activation";
 import { AUDIO_INPUT } from "../runtime/audio_input";
 import { useProjectFiles } from "./useProjectFiles";
 import { ProjectFileScanNotice } from "./ProjectFileScanNotice";
@@ -130,6 +131,7 @@ export function Composer({
   prepareActionLabel,
   onRequireFolder,
   sendRequest,
+  firstSendInterrupted,
   placeholder,
   workContext,
   workLocation,
@@ -174,6 +176,7 @@ export function Composer({
   /** One-shot send trigger: each new value runs the send path once when
    *  `canSend`; requests that arrive while it cannot send are dropped. */
   sendRequest?: number;
+  firstSendInterrupted?: boolean;
   placeholder?: string;
   workContext?: { agentId: string; cwd: string };
   workLocation?: string | null;
@@ -331,11 +334,8 @@ export function Composer({
     !!onSend &&
     thread?.identity === "draft";
   const willQueue = needsQueue && !firstSendBlocked;
-  const sendLabel = queueEditing
-    ? C.saveQueued
-    : willQueue
-      ? C.addQueued
-      : STRINGS.composer.sendTitle;
+  const sendLabel = queueEditing ? C.saveQueued : STRINGS.composer.sendTitle;
+  const actionTitle = willQueue ? C.addQueued : sendActionLabel || sendLabel;
   const disabled =
     disabledProp ||
     Boolean(thread?.conversationAccess && !canSendConversationText(thread)) ||
@@ -586,7 +586,7 @@ export function Composer({
     queueEditing,
     embedContext,
     sendRequest,
-    acceptSendRequest: active && !textOnly,
+    acceptSendRequest: active && !textOnly && !firstSendInterrupted,
     isCurrentDraft: () => liveKey.current === storageKey,
     isCurrentSelection: () => liveErrorContext.current === errorContext,
     onBegin: () => {
@@ -672,6 +672,7 @@ export function Composer({
       }
       if (e.key === "Tab" || e.key === "Enter") {
         e.preventDefault();
+        if (e.key === "Enter" && e.repeat) return;
         if (slashOpen) pickSlash(pickIndex);
         else pickFile(pickIndex);
         return;
@@ -684,6 +685,7 @@ export function Composer({
     }
     if (e.key !== "Enter" || e.shiftKey) return;
     e.preventDefault();
+    if (e.repeat) return;
     if (prepareAction && disabled && (text.trim() || chips.length))
       prepareAction();
     else void doSend();
@@ -791,6 +793,7 @@ export function Composer({
         if (shortcutOpen || plusOpen) event.stopPropagation();
       }}
       onKeyDownCapture={(event) => {
+        guardRepeatedActivation(event);
         if (
           plusOpen &&
           event.key === "Escape" &&
@@ -1381,12 +1384,8 @@ export function Composer({
               <button
                 type="button"
                 className={`c-send${willQueue ? " c-send-queued" : ""}${canSend ? "" : " empty"}`}
-                title={
-                  !willQueue && sendActionLabel ? sendActionLabel : sendLabel
-                }
-                aria-label={
-                  !willQueue && sendActionLabel ? sendActionLabel : sendLabel
-                }
+                title={actionTitle}
+                aria-label={actionTitle}
                 disabled={!canSend}
                 onClick={() => void doSend()}
               >
