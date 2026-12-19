@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { draftPersistence } from "../runtime/drafts";
+import { STRINGS } from "../runtime/strings";
+import type { UiNotice } from "../runtime/ui_error";
 import { DraftLocationOwner } from "../runtime/draft_location_owner";
 import type { useWorkPolicy } from "../runtime/work_policy";
 import type { WorkLocationIntent } from "./WorktreeDialog";
@@ -59,5 +61,25 @@ export function useDraftFolderRecheck(
       setCheckingFolder(folder);
       work.retry();
     },
+  };
+}
+
+const pickerFailure = { message: STRINGS.repair.directoryFailed };
+
+/** Cancelling a retried picker must reveal any unresolved preparation error. */
+export function useDraftLocationFeedback() {
+  const [problem, setProblem] = useState<UiNotice | null>(null);
+  const [pickerFailed, setPickerFailed] = useState(false);
+  function setDraftError(error: UiNotice | null) {
+    setPickerFailed(false);
+    setProblem(error);
+  }
+  return {
+    draftError: pickerFailed ? pickerFailure : problem,
+    // An older preparation can finish while the picker still needs a retry.
+    setPreparationError: setProblem,
+    setDraftError,
+    pickerFailed,
+    setPickerFailed,
   };
 }
