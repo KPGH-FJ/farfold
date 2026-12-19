@@ -592,6 +592,9 @@ async fn pi_sdk_image_input_denials_reject_before_offering_the_prompt() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pi_sdk_passes_a_selected_local_file_as_a_reference_without_reading_it() {
+    let _checks = crate::file_read_check::tests::PRODUCTION_CHECKS
+        .lock()
+        .await;
     let f = Fixture::prepare(true);
     let cwd = f.workspace("file-reference");
     let attachment = cwd.join("notes 中文 #.txt");
@@ -628,9 +631,7 @@ async fn pi_sdk_passes_a_selected_local_file_as_a_reference_without_reading_it()
     for (index, uri) in [
         "https://fixture.invalid/notes.txt",
         "file://fixture.invalid/notes.txt",
-        "file:////fixture.invalid/notes.txt",
         "file:///fixture/%00.txt",
-        "file:///fixture/%0A.txt",
         "file:notes.txt",
         "file:///fixture/notes.txt?",
     ]
@@ -645,14 +646,60 @@ async fn pi_sdk_passes_a_selected_local_file_as_a_reference_without_reading_it()
             {"type":"resource_link","name":"notes.txt","uri":uri}
         ]))
         .unwrap();
-        f.manager
+        let submitted = f
+            .manager
             .session_prompt(&f.agent.id, &cwd, &opened.session_id, unsupported)
-            .await
-            .unwrap_or_else(|error| panic!("Could not run {uri}: {error}"));
-        let result = events.until(|event| event["kind"] == "turnEnd").await;
-        assert!(result.last().unwrap()["error"].is_string(), "{result:?}");
+            .await;
+        if uri.starts_with("file:") {
+            assert_eq!(
+                submitted.unwrap_err(),
+                "FAILED: PROMPT_ATTACHMENT_UNAVAILABLE"
+            );
+        } else {
+            submitted.unwrap();
+            let result = events.until(|event| event["kind"] == "turnEnd").await;
+            assert!(result.last().unwrap()["error"].is_string(), "{result:?}");
+        }
         assert!(!cwd.join("fixture-prompts.txt").exists());
     }
+}
+
+// The app can now reject a local reference before Pi sees it. Exercise the
+// worker's own validation too, without looking up malformed fixture paths.
+#[test]
+fn pi_worker_rejects_unsupported_references_independently() {
+    let f = Fixture::prepare(false);
+    let cwd = f.workspace("unsupported-worker-references");
+    let mut args = f.agent.args.clone();
+    assert_eq!(args[2], include_str!("pi_sdk/worker.mjs"));
+    args[2].push_str(
+        r#"
+const check = (await import("node:assert/strict")).default;
+for (const uri of [
+  "https://fixture.invalid/notes.txt",
+  "file://fixture.invalid/notes.txt",
+  "file:////fixture.invalid/notes.txt",
+  "file:///fixture/%00.txt",
+  "file:///fixture/%0A.txt",
+  "file:notes.txt",
+  "file:///fixture/notes.txt?",
+]) {
+  check.throws(() => promptInput([
+    {type:"text", text:"fixture-text-unsupported"},
+    {type:"resource_link", name:"notes.txt", uri}
+  ]), e => e instanceof ProtocolError && e.code === -32602);
+}
+process.stdout.write("checked");
+"#,
+    );
+    let result = Command::new(&f.agent.command)
+        .args(args)
+        .current_dir(&cwd)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(result.stdout, b"checked");
+    assert!(!cwd.join("fixture-prompts.txt").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

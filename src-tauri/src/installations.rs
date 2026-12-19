@@ -155,23 +155,26 @@ fn append_receipt(
     Ok(())
 }
 
-/// The caller has checked the candidate and still owns its configuration lock.
-/// Keep receipt updates serialized across Agents, then commit all metadata in
-/// one SQLite transaction without changing any credentials or session records.
+#[cfg(test)]
 pub(crate) fn commit_candidate(
     store: &MetaStore,
     candidate: &AgentRow,
     expected: Option<&AgentRow>,
     root: Option<&Path>,
 ) -> Result<(), String> {
-    commit_candidate_with_program(store, candidate, expected, root, None)
+    commit_candidate_with_program(store, candidate, expected, root, None, || Ok(()))
 }
+
+/// The caller has checked the candidate and still owns its configuration lock.
+/// Keep receipt updates serialized across Agents, then commit all metadata in
+/// one SQLite transaction without changing any credentials or session records.
 pub(crate) fn commit_candidate_with_program(
     store: &MetaStore,
     candidate: &AgentRow,
     expected: Option<&AgentRow>,
     root: Option<&Path>,
     program: Option<&ProgramReceipt>,
+    recheck: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let _lock = MUTATION.lock().map_err(|_| "程序清单暂时不可用")?;
     let mut items = read(store)?;
@@ -208,6 +211,7 @@ pub(crate) fn commit_candidate_with_program(
         expected,
         &previous,
         &serde_json::to_value(items).map_err(|_| "无法保存程序清单")?,
+        recheck,
     )
 }
 fn program_path(row: &AgentRow) -> Option<&str> {
@@ -1160,8 +1164,15 @@ mod tests {
             node_launch: None,
             release: None,
         };
-        commit_candidate_with_program(&store, &candidate, Some(&old), Some(&root), Some(&receipt))
-            .unwrap();
+        commit_candidate_with_program(
+            &store,
+            &candidate,
+            Some(&old),
+            Some(&root),
+            Some(&receipt),
+            || Ok(()),
+        )
+        .unwrap();
         let selected_row = store.get_agent(&old.id).unwrap().unwrap();
         assert_eq!(selected_row.command, old.command);
         assert_eq!(selected_row.env, candidate.env);
@@ -1219,8 +1230,15 @@ mod tests {
             release: None,
         };
         assert!(
-            commit_candidate_with_program(&store, &old, Some(&old), Some(&root), Some(&receipt))
-                .is_err()
+            commit_candidate_with_program(
+                &store,
+                &old,
+                Some(&old),
+                Some(&root),
+                Some(&receipt),
+                || Ok(())
+            )
+            .is_err()
         );
         assert_eq!(store.get_agent(&old.id).unwrap().unwrap().env, newer.env);
         assert!(store.get_setting(KEY).unwrap().is_none());

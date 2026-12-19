@@ -22,6 +22,7 @@ import {
   useSavedPreparedConversation,
 } from "./usePreparedComposerOwner";
 import {
+  useDraftLocationFeedback,
   useDraftFolderRecheck,
   useDraftWorkLocation,
 } from "./useDraftWorkLocation";
@@ -35,7 +36,6 @@ import { NEW_CONVERSATION_PICKER_STRINGS } from "../runtime/new_conversation_pic
 import { selectedDraftConfiguration } from "../runtime/session_open_input";
 import { createPortal } from "react-dom";
 import { chooseDirectory } from "../runtime/dialogs";
-import type { UiNotice } from "../runtime/ui_error";
 import {
   configurationApplyNotice,
   configurationPreparationNotice,
@@ -48,7 +48,6 @@ import {
   NewConversationAgentDialog,
   NewConversationAgentSuggestions,
   NewConversationModelDialog,
-  welcomeAgentSuggestions,
   newConversationPreparationError,
   type NewConversationModelChoice,
 } from "./NewConversationPickers";
@@ -113,8 +112,10 @@ import { authActive } from "../runtime/auth_activity";
 import { newDraftRepairRequest } from "../runtime/agent_repair";
 import { CaretDownIcon } from "@phosphor-icons/react";
 import { ERROR_STRINGS } from "../runtime/error_strings";
+
 export function EmptyState({
   agents,
+  discovery,
   initialAgentId = null,
   initialAgentRevision = 0,
   initialSelection,
@@ -131,9 +132,7 @@ export function EmptyState({
   onRestoreDraft,
   availableFeedbackOwners,
 }: EmptyStateProps) {
-  const [folder, setFolder] = useState<string | null>(
-    newConversationChoice.cwd,
-  );
+  const [folder, setFolder] = useState(newConversationChoice.cwd);
   const cwd = folder;
   useEffect(() => {
     newConversationChoice.cwd = folder;
@@ -155,9 +154,7 @@ export function EmptyState({
   const currentReadiness = useRef(preparedForConversation);
   currentReadiness.current = preparedForConversation;
   useEffect(() => onProjectChange(cwd), [cwd, onProjectChange]);
-  const [agentId, setAgentId] = useState<string | null>(
-    newConversationChoice.agentId,
-  );
+  const [agentId, setAgentId] = useState(newConversationChoice.agentId);
   const connectionAllowed = useAutomaticConnectionAllowed(agentId);
   const currentAgents = useRef(agents);
   currentAgents.current = agents;
@@ -175,9 +172,6 @@ export function EmptyState({
   const currentAgent = agents.find((agent) => agent.id === agentId);
   const candidateSelected = isCurrentCandidate(agentId);
   const hasReadyAgent = agents.some((card) => preparedForConversation(card.id));
-  const welcomeSuggestions = hasReadyAgent
-    ? []
-    : welcomeAgentSuggestions(agents);
   const initialCandidatePresentable = isCurrentCandidate(initialAgentId);
   const [service, setService] = useState<ServiceChoice | null>(
     newConversationChoice.service,
@@ -189,7 +183,8 @@ export function EmptyState({
   }, [agentId, service]);
   const [draftRevision, setDraftRevision] = useState(0);
   const [draftKey, setDraftKey] = useState<string | null>(null);
-  const [draftError, setDraftError] = useState<UiNotice | null>(null);
+  const feedback = useDraftLocationFeedback();
+  const { draftError, setDraftError, pickerFailed, setPickerFailed } = feedback;
   const recoverFolder =
     folderCheck.rechecking ||
     work.error === unavailable ||
@@ -363,10 +358,19 @@ export function EmptyState({
       locationOwner.current.retire();
     },
   });
+  const needsPreparation =
+    needsAuthentication ||
+    !(preparationComplete && currentAgent && candidateSelected);
+  const firstSendInterrupted =
+    needsPreparation ||
+    apiSource.unavailable ||
+    !connectionAllowed ||
+    selectionNeedsReview ||
+    Boolean(draft?.connectionLost || draft?.openError || draft?.sourceError);
   const { requireCurrentService, checkFirstSend } = useDraftServiceCheck({
     service,
     pair,
-    active,
+    active: active && !firstSendInterrupted,
     selectionEpoch,
     current: () => mounted.current && currentPair.current === pair,
     review: () => {
@@ -490,7 +494,7 @@ export function EmptyState({
         return;
       }
       setOpening(true);
-      setDraftError(null);
+      feedback.setPreparationError(null);
       // Archiving pauses the open. The current service check still matters
       // until the user leaves or another preparation takes its place.
       const ownsServiceCheck = () =>
@@ -566,7 +570,7 @@ export function EmptyState({
             !(error instanceof DraftArchiveBlockedError)
           ) {
             failedPairRef.current = pair;
-            setDraftError(configurationPreparationNotice(error));
+            feedback.setPreparationError(configurationPreparationNotice(error));
           }
         })
         .finally(() => {
@@ -646,7 +650,7 @@ export function EmptyState({
   ]);
   const selection = (path: string | null) =>
     JSON.stringify([agentId, service, selectionEpoch.current, path]);
-  const pickProject = async (onPick?: (choice: string) => void) => {
+  const pickProject = async (onPick?: (choice: string) => boolean) => {
     if (
       !mounted.current ||
       !activeRef.current ||
@@ -670,8 +674,9 @@ export function EmptyState({
     setPicking(true);
     try {
       const picked = await chooseDirectory(cwd ?? undefined);
+      if (!picked && isCurrent()) setPickerFailed(false);
       if (!picked || !isCurrent()) return false;
-      onPick?.(selection(picked));
+      if (onPick && !onPick(selection(picked))) return false;
       setDraftError(null);
       failedPairRef.current = null;
       setFolder(picked);
@@ -680,8 +685,7 @@ export function EmptyState({
       );
       return true;
     } catch {
-      if (isCurrent())
-        setDraftError({ message: STRINGS.repair.directoryFailed });
+      if (isCurrent()) setPickerFailed(true);
       return false;
     } finally {
       if (owner.owns(token)) owner.retire();
@@ -882,6 +886,7 @@ export function EmptyState({
     prepared: draft,
     configurationCheckRequired,
     error:
+      firstSendInterrupted ||
       draftError !== null ||
       sendingPaused ||
       Boolean(work.error) ||
@@ -928,6 +933,7 @@ export function EmptyState({
       ? newConversationPreparationError(draftError)
       : null;
   const note =
+    (pickerFailed ? draftError : null) ??
     (selectionNeedsReview ? R.selectionReview : null) ??
     (needsAuthentication
       ? A[service ? "apiAuthRequired" : "authRequired"]
@@ -949,9 +955,6 @@ export function EmptyState({
           ? STRINGS.empty.opening
           : modelReadError);
 
-  const needsPreparation =
-    needsAuthentication ||
-    !(preparationComplete && currentAgent && candidateSelected);
   const pickAgent = (id: string) => {
     if (
       !activeRef.current ||
@@ -1262,7 +1265,8 @@ export function EmptyState({
       )}
       {!hasReadyAgent && !composerTarget && (
         <NewConversationAgentSuggestions
-          cards={welcomeSuggestions}
+          cards={agents}
+          discovery={discovery}
           needsAuth={(id) => authenticationRequired(authentication, id, null)}
           onPrepare={onGoSettings}
         />
@@ -1277,7 +1281,7 @@ export function EmptyState({
         workContext={
           agentId && requestCwd ? { agentId, cwd: requestCwd } : undefined
         }
-        active={active}
+        active={active && (!cwd || !picking)}
         draftKey="new"
         errorContextKey={pair}
         imageEnabled={imageOk}
@@ -1289,6 +1293,7 @@ export function EmptyState({
         onGoSettings={openRepair}
         onSend={sendOrPickFolder}
         sendRequest={sendRequest}
+        firstSendInterrupted={firstSendInterrupted}
         onRequireFolder={() => void pickProject()}
         onRecoverPending={async (target) => {
           preparationIntent.current = null;
@@ -1331,7 +1336,7 @@ export function EmptyState({
         placeholder={W.startPlaceholder}
         controls={controls}
         note={note}
-        noteAction={draftError !== null}
+        noteAction={draftError !== null && !pickerFailed}
         autofocus={active}
         fit
       />
@@ -1411,6 +1416,7 @@ export function EmptyState({
           type="button"
           className="btn btn-ghost"
           onClick={() => {
+            if (pickerFailed) return void pickProject();
             if (agentId) allowAutomaticConnection(agentId);
             preparationIntent.current = { pair };
             failedPairRef.current = null;

@@ -595,12 +595,18 @@ impl Permit {
     pub(super) fn belongs_to(&self, gate: &Arc<Admission>) -> bool {
         Arc::ptr_eq(&self._slot.gate, gate)
     }
-    pub(super) fn commit_prompt(
+    // Take the same lock and apply the same checks before local file work
+    // and at the final offer. Only commit_prompt may change the reservation.
+    fn reserved_state(
         &self,
         deadline: tokio::time::Instant,
-    ) -> Result<OfferedSlot, Failure> {
-        let gate = &self._slot.gate;
-        let mut s = gate.state.lock().map_err(|_| Failure::Unavailable)?;
+    ) -> Result<std::sync::MutexGuard<'_, State>, Failure> {
+        let s = self
+            ._slot
+            .gate
+            .state
+            .lock()
+            .map_err(|_| Failure::Unavailable)?;
         if s.closed {
             return Err(Failure::Closed);
         }
@@ -621,6 +627,17 @@ impl Permit {
         if tokio::time::Instant::now() >= deadline {
             return Err(Failure::Timeout);
         }
+        Ok(s)
+    }
+    pub(super) fn check_reserved(&self, deadline: tokio::time::Instant) -> Result<(), Failure> {
+        self.reserved_state(deadline).map(drop)
+    }
+    pub(super) fn commit_prompt(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<OfferedSlot, Failure> {
+        let gate = &self._slot.gate;
+        let mut s = self.reserved_state(deadline)?;
         s.entries
             .get_mut(&self._slot.id)
             .expect("same locked entry")

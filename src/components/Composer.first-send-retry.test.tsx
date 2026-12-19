@@ -8,6 +8,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { ownsConfigurationPause } from "../runtime/configuration_pause";
 import { Composer } from "./Composer";
+import { DocumentComposerAttachments } from "./DocumentComposerAttachments";
+import { STRINGS } from "../runtime/strings";
 import {
   composerDrafts,
   draftPersistence,
@@ -38,18 +40,29 @@ vi.mock(
 type Props = ComponentProps<typeof Composer>;
 // Retain the controls from a real Composer render, as in Composer.work.test.tsx.
 function editor(
-  props: Pick<Props, "thread" | "active" | "draftKey" | "onSend">,
+  props: Pick<
+    Props,
+    "thread" | "active" | "draftKey" | "onSend" | "embedContext"
+  >,
 ) {
   let input!: {
     value: string;
     onChange: (event: { target: { value: string } }) => void;
   };
   let send!: { disabled: boolean; onClick: () => void };
+  let remove!: (id: string) => void;
   function visit(node: ReactNode) {
     Children.forEach(node, (child) => {
       if (!isValidElement<{ children?: ReactNode; className?: string }>(child))
         return;
       if (child.type === "textarea") input = child.props as typeof input;
+      if (
+        child.type === DocumentComposerAttachments &&
+        isValidElement<ComponentProps<typeof DocumentComposerAttachments>>(
+          child,
+        )
+      )
+        remove = child.props.onRemove;
       if (
         child.type === "button" &&
         child.props.className?.startsWith("c-send")
@@ -67,10 +80,12 @@ function editor(
     visit(tree);
     return tree;
   }
-  renderToStaticMarkup(<Capture />);
+  const markup = renderToStaticMarkup(<Capture />);
   return {
     input,
     send,
+    remove,
+    markup,
     type: (value: string) => input.onChange({ target: { value } }),
   };
 }
@@ -93,6 +108,10 @@ it.each([
   "inquiry",
   "configuration",
   "configuration-failed",
+  "embedded_context_unsupported",
+  "embedded_context_unknown",
+  "permission_scope_unverified",
+  "attachment-configuration",
 ] as const)(
   "allows only explicit retries of a known rejected first send after switching back (%s)",
   async (outcome) => {
@@ -102,7 +121,24 @@ it.each([
     const rows: unknown[] = [];
     let reply!: (result: PromptAdmission) => void;
     const prompts: unknown[] = [];
+    const withFile =
+      outcome === "embedded_context_unsupported" ||
+      outcome === "embedded_context_unknown" ||
+      outcome === "permission_scope_unverified" ||
+      outcome === "attachment-configuration";
+    const file = {
+      id: "first-file",
+      name: "notes.txt",
+      uri: "file:///synthetic/notes.txt",
+      kind: "file" as const,
+      deliveryMode: "text" as const,
+    };
+    const resource = { uri: file.uri, mimeType: "text/plain", text: "notes" };
     invoke.mockImplementation(async (command, args) => {
+      if (command === "draft_attachment_check") {
+        expect(args).toEqual({ uri: file.uri, embed: true });
+        return resource.text;
+      }
       if (command === "settings_get")
         return args.key === "autoArchiveDays" ? 30 : null;
       if (command === "settings_set" && args.key === DRAFT_STORAGE_KEY)
@@ -167,9 +203,20 @@ it.each([
       }
     };
     const first = (active = true) =>
-      editor({ thread: a, draftKey: "new", active, onSend });
+      editor({
+        thread: a,
+        draftKey: "new",
+        active,
+        onSend,
+        embedContext: withFile,
+      });
     const other = () => editor({ thread: b, active: true });
     first().type("A original");
+    if (withFile)
+      composerDrafts.update("new", (draft) => ({
+        ...draft,
+        attachments: [file],
+      }));
     expect(first().send.disabled).toBe(false);
     first().send.onClick();
     await vi.waitFor(() => expect(prompts).toHaveLength(1));
@@ -177,7 +224,9 @@ it.each([
     first(false);
     other().type("B unsent");
     const configPause =
-      outcome === "configuration" || outcome === "configuration-failed";
+      outcome === "configuration" ||
+      outcome === "configuration-failed" ||
+      outcome === "attachment-configuration";
     const independent = outcome === "inquiry" || configPause;
     if (outcome === "inquiry")
       event({ kind: "elicitationUnavailable", params: {} });
@@ -194,16 +243,25 @@ it.each([
         : {
             status: "rejected",
             reason:
-              outcome === "configuration-failed"
-                ? "failed"
-                : independent
-                  ? "send_wait_timeout"
-                  : outcome,
+              outcome === "attachment-configuration"
+                ? "embedded_context_unsupported"
+                : outcome === "configuration-failed"
+                  ? "failed"
+                  : independent
+                    ? "send_wait_timeout"
+                    : outcome,
           },
     );
     await vi.waitFor(() => expect(a.submitting).toBe(false));
     await draftPersistence.flush();
     expect(other().input.value).toBe("B unsent");
+    if (withFile) {
+      const rejected = first();
+      expect(rejected.markup).toContain(file.name);
+      expect(rejected.markup).not.toContain(STRINGS.repair.continueQueue);
+      rejected.remove(file.id);
+      await draftPersistence.flush();
+    }
     const returned = first();
     expect(returned.input.value).toBe("A next");
     const snapshot = parseDraftSnapshot(saved)!;
@@ -212,7 +270,10 @@ it.each([
     expect(drafts["session:b"].text).toBe("B unsent");
     const original = {
       sessionId: outcome,
-      content: [{ type: "text", text: "A original" }],
+      content: [
+        { type: "text", text: "A original" },
+        ...(withFile ? [{ type: "resource", resource }] : []),
+      ],
     };
     expect(prompts).toEqual([original]);
     if (outcome === "unknown") {
@@ -225,7 +286,11 @@ it.each([
     expect(drafts.new.sendPending).toBe(false);
     const [[key]] = composerDrafts.preserved();
     expect(drafts[key].text).toBe("A original");
-    if (independent) {
+    if (withFile) {
+      expect(drafts[key].attachments).toMatchObject([file]);
+      expect(drafts.new.attachments).toEqual([]);
+    }
+    if (independent || outcome === "permission_scope_unverified") {
       expect(a.queuePaused).toBe("unavailable");
       expect(ownsConfigurationPause(a)).toBe(configPause);
       expect(returned.send.disabled).toBe(true);

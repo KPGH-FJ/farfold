@@ -110,7 +110,7 @@ export function DraftStartup({ children }: { children: ReactNode }) {
     setBackendWorktreeReview(false);
     setActivityReview(null);
     setCancellingExit(null);
-    threads.pauseQueuesForExit(confirmActivity);
+    const recheckCancellations = threads.pauseQueuesForExit(confirmActivity);
     exitInteraction.current ??= draftPersistence.acquireInteractionLock();
     const checkActivity = !confirmActivity && restartingExit.current !== token;
     const needsReview = () => {
@@ -140,6 +140,7 @@ export function DraftStartup({ children }: { children: ReactNode }) {
         });
         if (currentExit.current !== token || saveAttempt.current !== attempt)
           return;
+        recheckCancellations?.();
         if (!draftPersistence.isSaved(draftPersistence.revision())) {
           await draftPersistence.flush();
         } else if (setupStorage.hasPending()) {

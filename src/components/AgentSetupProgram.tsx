@@ -79,13 +79,60 @@ export function agentSetupProgram({
   managementEntry?: boolean;
   /** Opens the unified removal flow; the dialog itself confirms. */
   onRemoveAgent: () => void;
-  onConnect: () => Promise<void>;
+  onConnect: (target?: AgentCardModel) => Promise<void>;
   importControl: ReactNode;
 }) {
+  if (!registered && card.localScanComplete === false && !progress) {
+    const retry =
+      !agents.scanning && (agents.errors.__scan || agents.loadError);
+    return (
+      <div className="agent-program">
+        <p className="auth-note" role="status">
+          {retry ? S.retryLocal : S.checkingLocal}
+        </p>
+        {retry && (
+          <div className="agent-program-actions">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => void agents.rescan()}
+            >
+              {S.refresh}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+  const localPrograms =
+    !registered && card.registerable && card.discoveredPath
+      ? [
+          { path: card.discoveredPath, version: card.localVersion },
+          ...(card.discoveredAlternatives ?? []),
+        ]
+      : [];
+  const multiple = localPrograms.length > 1;
+  const companion =
+    !registered && card.status === "discovered" && !card.registerable;
   const canAdd = card.registerable || card.installable;
+  // The local choices are actionable above. Avoid repeating them as
+  // disabled version-switch entries before any program is registered.
+  const managedInventory = localPrograms.length
+    ? {
+        ...inventory,
+        items: inventory.items.filter(
+          (item) =>
+            item.source !== "external" ||
+            item.programOnly ||
+            item.managedRoot ||
+            !localPrograms.some((program) => program.path === item.path),
+        ),
+      }
+    : inventory;
   const hasInventory =
     registered ||
-    inventory.items.length > 0 ||
+    managedInventory.items.length > 0 ||
+    (localPrograms.length > 0 && card.installable) ||
     !!card.programEnv ||
     !!inventory.error;
   const guide =
@@ -99,31 +146,72 @@ export function agentSetupProgram({
     operationPending ||
     dependenciesMissing ||
     (needsProgramInstall && !installation.ready);
+  const installOptions = card.installable && (
+    <AgentInstallOptions
+      {...installation.fieldProps}
+      disabled={busy || authBusy || operationPending}
+    />
+  );
+  const connectButton = (path?: string) => (
+    <button
+      type="button"
+      className={dependenciesMissing ? "btn btn-ghost" : "btn btn-primary"}
+      disabled={blocked}
+      aria-label={path ? S.connectLocal(path) : undefined}
+      onClick={() => {
+        if (!blocked)
+          void onConnect(path ? { ...card, discoveredPath: path } : card).catch(
+            () => undefined,
+          );
+      }}
+    >
+      {card.registerable ? S.connect : S.install}
+    </button>
+  );
   return (
     <>
       {(card.installable || !registered || progress) && (
         <div className="agent-program">
-          {card.installable && (
-            <AgentInstallOptions
-              {...installation.fieldProps}
-              disabled={busy || authBusy || operationPending}
-            />
+          {companion && <p className="auth-note">{S.companionHint}</p>}
+          {localPrograms.length === 0 ? (
+            installOptions
+          ) : (
+            <>
+              <p className="auth-note">
+                {multiple ? S.chooseLocal : S.useLocal}
+              </p>
+              {localPrograms.map(({ path, version }) => (
+                <div key={path} className="agent-program-path">
+                  {version && <strong>{version}</strong>}
+                  <span>{path}</span>
+                  {multiple && !progress && connectButton(path)}
+                </div>
+              ))}
+            </>
           )}
-          {!registered && card.registerable && card.discoveredPath && (
-            <div className="agent-program-path">
-              {card.localVersion && <strong>{card.localVersion}</strong>}
-              <span>{card.discoveredPath}</span>
-            </div>
-          )}
-          {!registered && dependenciesMissing && (
-            <p className="auth-note">{R.prepareDependencies}</p>
-          )}
+          {!registered &&
+            dependenciesMissing &&
+            installation.fieldProps.loaded && (
+              <p className="auth-note">{R.prepareDependencies}</p>
+            )}
           {!registered && !canAdd && (
             <p className="auth-note">
               {installationUnavailableLabel(card.platformAvailable)}
             </p>
           )}
           <div className="agent-program-actions">
+            {!registered && card.localScanComplete && !progress && (
+              <button
+                type="button"
+                className="btn btn-text"
+                disabled={
+                  busy || authBusy || operationPending || agents.scanning
+                }
+                onClick={() => void agents.rescan()}
+              >
+                {S.refresh}
+              </button>
+            )}
             {!registered && !hasInventory && guide && (
               <ProgramGuide key={guide} url={guide} />
             )}
@@ -141,21 +229,7 @@ export function agentSetupProgram({
                 )}
               </div>
             ) : (
-              !registered &&
-              canAdd && (
-                <button
-                  type="button"
-                  className={
-                    dependenciesMissing ? "btn btn-ghost" : "btn btn-primary"
-                  }
-                  disabled={blocked}
-                  onClick={() => {
-                    if (!blocked) void onConnect().catch(() => undefined);
-                  }}
-                >
-                  {card.registerable ? S.connect : S.install}
-                </button>
-              )
+              !registered && !multiple && canAdd && connectButton()
             )}
           </div>
         </div>
@@ -169,7 +243,9 @@ export function agentSetupProgram({
             active={active}
             card={card}
             agents={agents}
-            inventory={inventory}
+            inventory={managedInventory}
+            installOptions={localPrograms.length ? installOptions : undefined}
+            showHeading={localPrograms.length ? false : undefined}
             sharedProgressVisible={!!progress}
             prerequisitesReady={prerequisitesReady}
             onConnect={() => onConnect()}

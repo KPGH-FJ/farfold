@@ -61,33 +61,44 @@ it.each([false, undefined])(
   },
 );
 
-it("does not hand an earlier ready send to a replacement at the same location", async () => {
-  const draft = { text: "keep", attachments: [] };
-  const view = {
-    pending: { current: null },
-    pair: "A:/same",
-    cwd: "/same",
-    active: true,
-    ready: true,
-    error: false,
-    draft,
-    requireCurrent: vi.fn(),
-    retireLocation: vi.fn(),
-    prepare: vi.fn(),
-    send: vi.fn().mockResolvedValue(undefined),
-    pickProject: vi.fn(),
-    requestSend: vi.fn(),
-    folderCancelled: vi.fn(),
-    prepared: { connectionId: "first" },
-  };
-  const previous = render(view);
-  const current = render({ ...view, prepared: { connectionId: "first" } });
-  const blocks = [{ type: "text" as const, text: draft.text }];
-  expect(await previous(blocks, draft)).toBe(false);
-  expect(view.send).not.toHaveBeenCalled();
-  expect(await current(blocks, draft)).toBe(true);
-  expect(view.send).toHaveBeenCalledExactlyOnceWith(blocks, draft);
-});
+it.each(["replacement", "prepared separately", "reselected"])(
+  "does not forward an earlier send to another choice at the same location (%s)",
+  async (change) => {
+    const draft = { text: "keep", attachments: [] };
+    const view = {
+      pending: { current: null },
+      pair: "A:/same",
+      cwd: "/same",
+      active: true,
+      ready: true,
+      error: false,
+      draft,
+      requireCurrent: vi.fn(),
+      retireLocation: vi.fn(),
+      prepare: vi.fn(),
+      send: vi.fn().mockResolvedValue(undefined),
+      pickProject: vi.fn(),
+      requestSend: vi.fn(),
+      folderCancelled: vi.fn(),
+      prepared: { connectionId: "first" },
+    };
+    const previous = render({
+      ...view,
+      selection: "original",
+      ...(change === "prepared separately" && { ready: false, prepared: null }),
+    });
+    const current = render({
+      ...view,
+      selection: change === "reselected" ? "new" : "original",
+      ...(change === "replacement" && { prepared: { connectionId: "first" } }),
+    });
+    const blocks = [{ type: "text" as const, text: draft.text }];
+    expect(await previous(blocks, draft)).toBe(false);
+    expect(view.send).not.toHaveBeenCalled();
+    expect(await current(blocks, draft)).toBe(true);
+    expect(view.send).toHaveBeenCalledExactlyOnceWith(blocks, draft);
+  },
+);
 
 it.each([false, true])(
   "a folderless send keeps its one-shot only while file delivery intent is unchanged (changed: %s)",

@@ -75,18 +75,30 @@ export function useComposerSend({
   setSendError: (notice: UiNotice | null) => void;
   setSendFailure: (error: unknown) => void;
 }) {
-  // Leaving the start page cancels a first send even if attachment checks
-  // finish after the same editor becomes active again.
-  const checking = useRef<{ cancelled: boolean } | null>(null);
-  if (checking.current && (!acceptSendRequest || draftKey !== "new")) {
+  // An editor can stay mounted across a new connection, including one
+  // prepared independently while the first attachment check is pending.
+  const checking = useRef<{
+    cancelled: boolean;
+    thread: ThreadState | null;
+  } | null>(null);
+  if (
+    checking.current &&
+    (!acceptSendRequest ||
+      draftKey !== "new" ||
+      checking.current.thread !== thread)
+  ) {
     checking.current.cancelled = true;
     checking.current = null;
     busy.current = false;
   }
+  const reading = useRef<{ attempt: object; input: ComposerDraft } | null>(
+    null,
+  );
   const configChanged = useSendConfigNotice(input, errorContext);
   const send = async () => {
     if (!canSend || busy.current) return;
-    const attempt = onSend && draftKey === "new" ? { cancelled: false } : null;
+    const attempt =
+      onSend && draftKey === "new" ? { cancelled: false, thread } : null;
     checking.current = attempt;
     busy.current = true;
     setSendError(null);
@@ -147,10 +159,12 @@ export function useComposerSend({
         reportUnsent();
         return;
       }
+      if (attempt && files) reading.current = { attempt, input };
       const prepared = await prepareDraftAttachments(
         submitted.attachments,
         embedContext,
       );
+      if (reading.current?.attempt === attempt) reading.current = null;
       // Returning to the same draft can start a retry before this read settles.
       if (files && !files.current()) return;
       const payload = attachmentPromptBlocks(
@@ -213,12 +227,17 @@ export function useComposerSend({
       }
       if (isCurrentDraft() && isCurrentSelection()) setSendFailure(error);
     } finally {
+      if (reading.current?.attempt === attempt) reading.current = null;
       if (checking.current === attempt) checking.current = null;
       if (!attempt?.cancelled && isCurrentDraft()) busy.current = false;
     }
   };
   // The prepared thread can receive a new configuration or connection in
   // place between render and this effect, before send() takes its snapshot.
+  const requestInterrupted =
+    sendRequest && draftKey === "new"
+      ? draftPersistence.captureInteractionInterruption()
+      : undefined;
   const requestConnection = thread?.connectionId;
   const requestConfiguration =
     sendRequest && draftKey === "new" && thread?.identity === "draft"
@@ -238,6 +257,7 @@ export function useComposerSend({
       return;
     if (
       canSend &&
+      !requestInterrupted?.() &&
       requestConnection === thread?.connectionId &&
       requestConfiguration?.() !== false
     ) {
@@ -252,5 +272,23 @@ export function useComposerSend({
       setSendError({ message: SENDING_STRINGS.inputChanged });
     }
   }, [sendRequest, draftKey, errorContext, acceptSendRequest, canSend]);
-  return { send, configChanged };
+  // Only an explicit send of a changed draft can replace an outstanding file
+  // read. A prepared send request, a double click or a pending save cannot.
+  const submit = () => {
+    const previous = checking.current;
+    if (
+      canSend &&
+      previous &&
+      reading.current?.attempt === previous &&
+      reading.current.input !== input &&
+      composerDrafts.read(draftKey) === input &&
+      isCurrentDraft() &&
+      isCurrentSelection()
+    ) {
+      previous.cancelled = true;
+      busy.current = false;
+    }
+    return send();
+  };
+  return { send: submit, configChanged };
 }

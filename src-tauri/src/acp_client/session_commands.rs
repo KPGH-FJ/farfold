@@ -599,6 +599,7 @@ fn prompt_failure_admission(error: &str) -> PromptAdmission {
         "FAILED: PROMPT_QUEUE_PAYLOAD" => "send_wait_payload",
         "FAILED: PROMPT_QUEUE_CANCELLED" => "send_wait_cancelled",
         "FAILED: PROMPT_QUEUE_TIMEOUT" => "send_wait_timeout",
+        "FAILED: PROMPT_ATTACHMENT_UNAVAILABLE" => "attachment_unavailable",
         "FAILED: PROMPT_QUEUE_UNAVAILABLE" => "unavailable",
         "UNAVAILABLE" | "FAILED: SESSION_UNAVAILABLE" => "unavailable",
         "FAILED:PROMPT_EMBEDDED_CONTEXT_UNKNOWN" => "embedded_context_unknown",
@@ -673,7 +674,15 @@ fn send_wait_timeout_serialization_requires_exact_unsent_native_code() {
         serde_json::to_value(prompt_failure_admission("FAILED: PROMPT_QUEUE_CANCELLED")).unwrap(),
         serde_json::json!({"status":"rejected","reason":"send_wait_cancelled"})
     );
+    assert_eq!(
+        serde_json::to_value(prompt_failure_admission(
+            "FAILED: PROMPT_ATTACHMENT_UNAVAILABLE"
+        ))
+        .unwrap(),
+        serde_json::json!({"status":"rejected","reason":"attachment_unavailable"})
+    );
     for error in [
+        "PROMPT_ATTACHMENT_UNAVAILABLE",
         "PROMPT_QUEUE_TIMEOUT",
         "session prompt deadline elapsed",
         "lost reply",

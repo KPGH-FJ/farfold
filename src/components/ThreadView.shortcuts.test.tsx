@@ -435,6 +435,7 @@ it.each(["Enter", " "])(
       const event = {
         key,
         currentTarget: targets[index],
+        repeat: false,
         preventDefault: vi.fn(),
       };
       if (
@@ -448,6 +449,9 @@ it.each(["Enter", " "])(
       button.props.onKeyDown?.(event);
       button.props.onKeyUp?.(event);
       expect(event.preventDefault).not.toHaveBeenCalled();
+      const held = { ...event, repeat: true, preventDefault: vi.fn() };
+      button.props.onKeyDown?.(held);
+      expect(held.preventDefault).toHaveBeenCalledOnce();
       clipped.add("request");
       button.props.onKeyDown?.({ ...event, key: "Tab" });
       expect(event.preventDefault).not.toHaveBeenCalled();

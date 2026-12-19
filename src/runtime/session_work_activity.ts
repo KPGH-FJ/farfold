@@ -7,6 +7,8 @@ export function receiveWorkActivity(
   thread: ThreadState,
   event: Record<string, unknown>,
   activityConnectionId?: string,
+  promptOwner?: () =>
+    import("./prompt_admission").PromptRequestOwner | undefined,
 ): boolean {
   if (event.kind === "compactionActivity")
     return receiveCompactionActivity(thread, event);
@@ -28,8 +30,13 @@ export function receiveWorkActivity(
     return true;
   }
   // Process exit ends local activity, but is not a successful tool result.
-  if (event.reason === "process_ended" && thread.activeToolCallIds.length > 0)
+  if (event.reason === "process_ended" && thread.activeToolCallIds.length > 0) {
     thread.connectionOutcomeUnknown = true;
+    // The last tool update can precede connectionLost on another channel.
+    // A waiting input's cancellation cannot settle that earlier work.
+    const owner = promptOwner?.();
+    if (owner) owner.unconfirmedToolExit = true;
+  }
   thread.activeToolCallIds = event.toolCallIds.filter(
     (id): id is string => typeof id === "string",
   );

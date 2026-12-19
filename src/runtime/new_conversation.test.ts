@@ -8,6 +8,7 @@ import { threads, normalizeConfigOptions, type PromptBlock } from "./sessions";
 import { applyConfigCheck } from "./config_check";
 import { ownsConfigurationPause } from "./configuration_pause";
 import { sendNewConversation } from "./new_conversation";
+import { emitOpeningHeader } from "./session_open_test_fixture";
 import { applyConnectionLost } from "./session_projection";
 import {
   composerDrafts,
@@ -20,6 +21,7 @@ import { STRINGS } from "./strings";
 import { PROMPT_ADMISSION as P } from "./prompt_admission_strings";
 import {
   rememberPendingConversation,
+  abandonPendingConversation,
   finishPendingConversation,
 } from "./pending_conversation";
 const settings = new Map<string, unknown>();
@@ -312,8 +314,164 @@ it("does not turn an unknown first-message result into a retryable editor draft"
 });
 
 it.each([
+  "same",
+  "later edit",
+  "same independent text",
+  "unknown result",
+  "malformed reason",
+  "malformed before",
+  "malformed during save",
+  "transport before",
+  "transport during save",
+  "transport after",
+  "lost admission",
+] as const)(
+  "settles the first editor on a matching late delivery only (%s)",
+  async (mode) => {
+    const agentId = "first-late-" + mode.replaceAll(" ", "-");
+    const nativeSessionId = "first";
+    const cwd = "/fixture";
+    const text = "send once";
+    let channel!: { onmessage(event: unknown): void };
+    const end = {
+      kind: "turnEnd",
+      promptReceiptId: 71,
+      stopReason: "end_turn",
+    };
+    const transport = mode.startsWith("transport");
+    const missingProof = transport || mode.startsWith("malformed");
+    const unconfirmed = () =>
+      channel.onmessage(
+        transport
+          ? {
+              kind: "turnEnd",
+              promptReceiptId: 71,
+              error: "controlled transport error",
+            }
+          : { ...end, stopReason: ["end_turn"] },
+      );
+    let duringSave = false;
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "settings_set" && duringSave) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (duringSave && state.uncertainPrompt && !state.promptSubmission) {
+          duringSave = false;
+          unconfirmed();
+        }
+      }
+      if (command === "session_open") {
+        channel = args.channel;
+        const opening = {
+          cwd,
+          nativeSessionId,
+          connectionId: "connection-" + agentId,
+          resumed: false,
+          configOptions: [],
+          service: null,
+          configCheck: {
+            status: "ready",
+            issues: [],
+            current: { choices: [] },
+          },
+        };
+        emitOpeningHeader(args, opening);
+        return opening;
+      }
+      if (command === "session_prompt") {
+        args.admissionChannel.onmessage({ receiptId: 71, phase: "offered" });
+        if (mode.endsWith(" before")) unconfirmed();
+        if (mode.endsWith(" during save")) {
+          duringSave = true;
+          composerDrafts.update("new", (d) => ({ ...d, text: text + "!" }));
+          composerDrafts.update("new", (d) => ({ ...d, text }));
+        }
+        if (mode === "lost admission") throw new Error("lost acknowledgement");
+        return { status: "unknown" };
+      }
+      if (command === "session_touch")
+        return {
+          id: args.expectedSessionKey,
+          agentId,
+          cwd,
+          nativeSessionId,
+          title: args.title,
+        };
+      return localCommand(command, args);
+    });
+    const state = await threads.open({ agentId, cwd });
+    composerDrafts.update("new", () => ({
+      text,
+      attachments: [],
+      sendPending: true,
+    }));
+    const attempt = await rememberPendingConversation(
+      "new",
+      composerDrafts.read("new"),
+      state,
+    );
+    const blocks: PromptBlock[] = [{ type: "text", text }];
+    await sendNewConversation(state.key, blocks, attempt);
+    expect(state.uncertainPrompt).toBe(blocks);
+    finishPendingConversation(attempt, "unknown");
+    expect(duringSave).toBe(false);
+    channel.onmessage({ ...end, promptReceiptId: 72 });
+    channel.onmessage({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "reply" },
+      },
+    });
+    expect(composerDrafts.read("new").pendingConversation).toBe(attempt.target);
+    if (mode === "later edit")
+      composerDrafts.update("new", (d) => ({ ...d, text: "next" }));
+    if (mode === "same independent text") {
+      composerDrafts.clear("new");
+      composerDrafts.update("new", () => ({ text, attachments: [] }));
+    }
+    if (mode === "malformed reason" || mode === "transport after")
+      unconfirmed();
+    else if (!missingProof)
+      channel.onmessage({
+        ...end,
+        resultUnconfirmed: mode === "unknown result",
+      });
+    await draftPersistence.flush();
+    const saved = parseDraftSnapshot(settings.get(DRAFT_STORAGE_KEY))!;
+    for (const current of [
+      composerDrafts.read("new"),
+      new Map(saved.composers).get("new"),
+    ]) {
+      if (missingProof) {
+        expect(state.uncertainPrompt).toBe(blocks);
+        expect(state.queued).toContain(blocks);
+        expect(current?.pendingConversation).toEqual(attempt.target);
+        expect(current?.sendPending).toBe(true);
+        continue;
+      }
+      expect(current?.pendingConversation).toBeUndefined();
+      expect(current?.sendPending).toBeFalsy();
+      expect(current?.text ?? "").toBe(
+        mode === "later edit"
+          ? "next"
+          : mode === "same independent text"
+            ? text
+            : "",
+      );
+    }
+    if (mode === "unknown result") {
+      expect(state.historicalOutcomeUnknown).toBe(true);
+      expect(state.queuePaused).toBeTruthy();
+    }
+    expect(
+      mock.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+    ).toHaveLength(1);
+  },
+);
+
+it.each([
   ["send_wait_limit", P.full],
   ["send_wait_payload", P.payload],
+  ["attachment_unavailable", P.attachmentUnavailable],
   ["send_wait_cancelled", P.cancelled],
   [
     "send_wait_timeout",
@@ -344,16 +502,23 @@ it.each([
       composerDrafts.read("new"),
       state,
     );
+    let restored = false;
     mock.invoke.mockImplementation(async (command, args) =>
       command === "session_prompt"
-        ? { status: "rejected", reason }
+        ? restored
+          ? { status: "accepted" }
+          : { status: "rejected", reason }
         : command === "draft_attachment_check"
           ? null
           : localCommand(command, args),
     );
-    await expect(sendNewConversation(state.key, blocks)).rejects.toThrow(
-      message,
-    );
+    await expect(
+      sendNewConversation(
+        state.key,
+        blocks,
+        reason === "attachment_unavailable" ? attempt : undefined,
+      ),
+    ).rejects.toThrow(message);
     finishPendingConversation(attempt, "rejected");
     expect(composerDrafts.read("new")).toMatchObject({
       text: "Keep this input",
@@ -361,6 +526,8 @@ it.each([
       sendPending: false,
     });
     expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
+    if (reason === "attachment_unavailable")
+      expect(state.queuePaused).toBe("failed");
     expect(state.identity).toBe("draft");
     expect(state.uncertainPrompt).toBeNull();
     expect(state.queued).toEqual([]);
@@ -380,6 +547,21 @@ it.each([
       { uri: attachment.uri, embed: false },
       "session_prompt",
     ]);
+    if (reason === "attachment_unavailable") {
+      restored = true;
+      composerDrafts.update("new", (draft) => ({
+        ...draft,
+        sendPending: true,
+      }));
+      const draft = composerDrafts.read("new");
+      const retry = await rememberPendingConversation("new", draft, state);
+      await sendNewConversation(state.key, blocks, retry);
+      expect(state.identity).toBe("established");
+      expect(
+        mock.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+      ).toHaveLength(2);
+      finishPendingConversation(retry, "accepted");
+    }
   },
 );
 
@@ -399,6 +581,96 @@ it.each(["unrecognized_PRIVATE_MARKER", "constructor", "__proto__"])(
     expect(
       mock.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
     ).toHaveLength(1);
+  },
+);
+
+it.each([
+  "undo typing",
+  "undo before target",
+  "undo across target",
+  "replaced before target",
+  "replaced attachment",
+  "independent draft",
+  "unknown",
+] as const)(
+  "settles only the same accepted first draft after undo (%s)",
+  async (scenario) => {
+    const state = permissionDraft("undo-" + scenario);
+    const attachment = {
+      id: "first",
+      kind: "file" as const,
+      name: "first.txt",
+      uri: "file:///controlled/first.txt",
+      deliveryMode: "location" as const,
+    };
+    const first = { text: "First message", attachments: [attachment] };
+    composerDrafts.update("new", () => ({ ...first, sendPending: true }));
+    const submitted = composerDrafts.read("new");
+    const type = (text: string) =>
+      composerDrafts.update("new", (draft) => ({ ...draft, text }));
+    const replaceAttachment = () =>
+      composerDrafts.update("new", (draft) => ({
+        ...draft,
+        attachments: [{ ...attachment, id: "new" }],
+      }));
+    if (scenario === "undo before target" || scenario === "undo across target")
+      type("Later");
+    if (scenario === "undo before target") type(first.text);
+    if (scenario === "replaced before target") replaceAttachment();
+    const attempt = await rememberPendingConversation("new", submitted, state);
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "draft_attachment_check") return null;
+      if (command !== "session_prompt") return localCommand(command, args);
+      if (scenario !== "undo before target") {
+        if (scenario !== "undo across target") type("Later");
+        type(first.text);
+      }
+      if (scenario === "independent draft") {
+        composerDrafts.clear("new");
+        composerDrafts.update("new", () => first);
+      } else if (scenario === "replaced attachment") replaceAttachment();
+      return { status: scenario === "unknown" ? "unknown" : "accepted" };
+    });
+    await sendNewConversation(
+      state.key,
+      [
+        { type: "text", text: first.text },
+        { type: "resource_link", name: attachment.name, uri: attachment.uri },
+      ],
+      attempt,
+    );
+    finishPendingConversation(
+      attempt,
+      state.uncertainPrompt ? "unknown" : "accepted",
+    );
+    await draftPersistence.flush();
+    expect(
+      mock.invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+    ).toHaveLength(1);
+    expect(composerDrafts.preserved()).toEqual([]);
+    const saved = Object.fromEntries(
+      parseDraftSnapshot(settings.get(DRAFT_STORAGE_KEY))!.composers,
+    );
+    if (
+      scenario === "undo typing" ||
+      scenario === "undo before target" ||
+      scenario === "undo across target"
+    ) {
+      expect(state.identity).toBe("established");
+      expect(state.queued).toEqual([]);
+      expect(state.uncertainPrompt).toBeNull();
+      expect.soft(composerDrafts.hasContent("new")).toBe(false);
+      expect(saved.new).toBeUndefined();
+    } else {
+      expect(saved.new.text).toBe(first.text);
+      expect(saved.new.attachments[0].id).toBe(
+        scenario === "replaced attachment" ||
+          scenario === "replaced before target"
+          ? "new"
+          : "first",
+      );
+      expect(Boolean(saved.new.sendPending)).toBe(scenario === "unknown");
+    }
   },
 );
 
@@ -717,7 +989,11 @@ it.each([false, true])(
 it.each([
   "exact",
   "edited",
+  "undo before target",
   "dispatched",
+  "cancelled",
+  "cancellation save refused",
+  "cancelled during save",
   "repeated queue entry",
   "save refused",
 ] as const)(
@@ -738,20 +1014,37 @@ it.each([
       ],
       sendPending: true,
     }));
-    const attempt = await rememberPendingConversation(
-      "new",
-      composerDrafts.read("new"),
-      state,
-    );
+    const submitted = composerDrafts.read("new");
+    if (scenario === "undo before target") {
+      composerDrafts.update("new", (draft) => ({ ...draft, text: "Later" }));
+      composerDrafts.update("new", (draft) => ({
+        ...draft,
+        text: submitted.text,
+      }));
+    }
+    const attempt = await rememberPendingConversation("new", submitted, state);
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
+    const duringSave = scenario === "cancelled during save";
+    const cancelled =
+      duringSave ||
+      scenario === "cancelled" ||
+      scenario === "cancellation save refused";
+    const dispatched = scenario === "dispatched" || cancelled;
     let refuseSave = false;
     mock.invoke.mockImplementation(async (command, args) => {
       if (command === "draft_attachment_check") {
-        if (scenario !== "dispatched") await held;
+        if (!dispatched) await held;
         return null;
       }
+      if (command === "session_prompt_cancel")
+        return { receiptId: 11, outcome: "cancelledBeforeOffer" };
       if (command === "session_prompt") {
+        if (cancelled)
+          args.admissionChannel.onmessage({
+            receiptId: 11,
+            phase: "preparing",
+          });
         await held;
         return { status: "unknown" };
       }
@@ -766,12 +1059,20 @@ it.each([
     const sending = sendNewConversation(state.key, blocks, attempt).catch(
       (error: unknown) => error,
     );
-    const returns = scenario !== "edited" && scenario !== "dispatched";
+    const returns =
+      scenario !== "edited" &&
+      scenario !== "undo before target" &&
+      scenario !== "dispatched";
     try {
-      const dispatched = scenario === "dispatched";
       await vi.waitFor(() =>
         expect(state.promptSubmission?.dispatched).toBe(dispatched),
       );
+      if (cancelled && !duringSave) {
+        await threads.cancel(state.key);
+        expect(state.promptAdmission?.notice).toBe(
+          "已取消等待，原内容已保留。",
+        );
+      }
       if (scenario === "edited")
         composerDrafts.update("new", (draft) => ({
           ...draft,
@@ -786,8 +1087,16 @@ it.each([
       await draftPersistence.flush();
       const before = structuredClone(settings.get(DRAFT_STORAGE_KEY));
       const firstWrite = mock.invoke.mock.calls.length;
-      refuseSave = scenario === "save refused";
-      threads.pauseQueuesForExit(true);
+      const refused = scenario.endsWith("save refused");
+      refuseSave = refused;
+      const recheck = threads.pauseQueuesForExit(true);
+      if (duringSave) {
+        await threads.cancel(state.key);
+        expect(state.promptAdmission?.notice).toBe(
+          "已取消等待，原内容已保留。",
+        );
+        recheck?.();
+      }
       if (refuseSave) {
         await expect(draftPersistence.flush()).rejects.toThrow();
         expect(settings.get(DRAFT_STORAGE_KEY)).toEqual(before);
@@ -803,9 +1112,7 @@ it.each([
               command === "settings_set" && args.key === DRAFT_STORAGE_KEY,
           )
           .map(([, args]) => args.value);
-        expect(writes).toEqual(
-          scenario === "save refused" ? [stored, stored] : [stored],
-        );
+        expect(writes).toEqual(refused ? [stored, stored] : [stored]);
       }
       const cold = parseDraftSnapshot(stored)!;
       const savedEditor = Object.fromEntries(cold.composers).new;
@@ -829,6 +1136,8 @@ it.each([
           text: "after return",
         }));
     } finally {
+      refuseSave = false;
+      if (scenario === "cancellation save refused") applyConnectionLost(state);
       release();
       const result = await sending;
       if (scenario !== "dispatched") expect(result).toBeInstanceOf(Error);
@@ -838,13 +1147,19 @@ it.each([
       );
     }
     if (returns) expect(composerDrafts.read("new").text).toBe("after return");
+    if (scenario === "cancellation save refused") {
+      expect(state.queued).toEqual([]);
+      expect(state.uncertainPrompt).toBeNull();
+      expect(state.connectionOutcomeUnknown).toBe(false);
+      expect(state.identity).toBe("draft");
+    }
     if (scenario === "repeated queue entry")
       expect(state.queued).toEqual([blocks]);
     expect(
       mock.invoke.mock.calls.filter(
         ([command]) => command === "session_prompt",
       ),
-    ).toHaveLength(scenario === "dispatched" ? 1 : 0);
+    ).toHaveLength(dispatched ? 1 : 0);
   },
 );
 
@@ -901,6 +1216,145 @@ it.each(["model", "effort", "option", "unchanged"])(
       ).toHaveLength(field === "unchanged" ? 1 : 0);
     } finally {
       composerDrafts.clear("new");
+    }
+  },
+);
+
+it.each(["after save", "during save", "edited", "abandoned"] as const)(
+  "returns only the original waiting first input on late cancellation (%s)",
+  async (scenario) => {
+    const retained = new Set(composerDrafts.preserved().map(([key]) => key));
+    const s = permissionDraft("late-cancel-" + scenario);
+    s.connectionId = "prepared";
+    const file = {
+      id: "first",
+      kind: "file" as const,
+      name: "owned.txt",
+      uri: "file:///controlled/owned.txt",
+      deliveryMode: "location" as const,
+    };
+    const original = { text: "Keep first message", attachments: [file] };
+    const blocks: PromptBlock[] = [
+      { type: "text", text: original.text },
+      { type: "resource_link", name: file.name, uri: file.uri },
+    ];
+    composerDrafts.update("new", () => ({ ...original, sendPending: true }));
+    const attempt = await rememberPendingConversation(
+      "new",
+      composerDrafts.read("new"),
+      s,
+    );
+    let fail!: () => void;
+    let confirm!: () => void;
+    let releaseSave: (() => void) | undefined;
+    const during = scenario === "during save";
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "draft_attachment_check") return null;
+      if (command === "session_prompt") {
+        args.admissionChannel.onmessage({ receiptId: 11, phase: "waiting" });
+        return new Promise((resolve) => {
+          fail = () => resolve({ status: "unknown" });
+        });
+      }
+      if (command === "session_prompt_cancel")
+        return new Promise((resolve) => {
+          confirm = () =>
+            resolve({ receiptId: 11, outcome: "cancelledBeforeOffer" });
+        });
+      if (
+        during &&
+        command === "settings_set" &&
+        args.key === DRAFT_STORAGE_KEY &&
+        s.uncertainPrompt === blocks &&
+        !releaseSave
+      )
+        await new Promise<void>((resolve) => {
+          releaseSave = resolve;
+        });
+      return localCommand(command, args);
+    });
+    try {
+      let failed: string | undefined;
+      const sending = sendNewConversation(s.key, blocks, attempt).then(
+        () =>
+          finishPendingConversation(
+            attempt,
+            s.uncertainPrompt ? "unknown" : "accepted",
+          ),
+        (error: Error) => {
+          failed = error.message;
+          finishPendingConversation(
+            attempt,
+            s.uncertainPrompt ? "unknown" : "rejected",
+          );
+        },
+      );
+      await vi.waitFor(() => expect(fail).toBeDefined());
+      if (scenario === "edited")
+        composerDrafts.update("new", (d) => ({
+          ...d,
+          text: "New input",
+          attachments: [],
+        }));
+      const cancel = threads.cancel(s.key);
+      await vi.waitFor(() => expect(confirm).toBeDefined());
+      fail();
+      if (during) await vi.waitFor(() => expect(releaseSave).toBeDefined());
+      else await sending;
+      expect(s.uncertainPrompt).toBe(blocks);
+      if (scenario === "abandoned") {
+        abandonPendingConversation("new", attempt.target);
+        composerDrafts.update("new", () => ({
+          text: "Separate draft",
+          attachments: [],
+        }));
+      }
+      confirm();
+      await cancel;
+      releaseSave?.();
+      await sending;
+      await draftPersistence.flush();
+      const current = composerDrafts.read("new");
+      if (scenario === "abandoned") {
+        expect(current.text).toBe("Separate draft");
+        expect(s.queued).toEqual([blocks]);
+        expect(s.queuePaused).toBeTruthy();
+      } else {
+        if (during) expect(failed).toBe(P.cancelledToEditor);
+        expect(
+          s.items.filter(
+            (item) =>
+              item.kind === "notice" && item.message === P.cancelledToEditor,
+          ),
+        ).toHaveLength(1);
+        expect(s.uncertainPrompt).toBeNull();
+        expect(s.queued).toEqual([]);
+        expect(s.items.some((i) => i.kind === "user")).toBe(false);
+        expect(current.sendPending).toBe(false);
+        expect(current.pendingConversation).toBeUndefined();
+        expect(current).toMatchObject(
+          scenario === "edited"
+            ? { text: "New input", attachments: [] }
+            : original,
+        );
+        const saved = composerDrafts
+          .preserved()
+          .filter(([key]) => !retained.has(key))
+          .map(([, draft]) => draft);
+        expect(saved).toHaveLength(scenario === "edited" ? 1 : 0);
+        if (scenario === "edited") expect(saved[0]).toMatchObject(original);
+        const cold = parseDraftSnapshot(settings.get(DRAFT_STORAGE_KEY))!;
+        expect(Object.fromEntries(cold.queues)[s.key]).toBeUndefined();
+        expect(Object.fromEntries(cold.composers).new.text).toBe(current.text);
+      }
+      expect(
+        mock.invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+      ).toHaveLength(1);
+    } finally {
+      releaseSave?.();
+      composerDrafts.clear("new");
+      for (const [key] of composerDrafts.preserved())
+        if (!retained.has(key)) composerDrafts.clear(key);
     }
   },
 );

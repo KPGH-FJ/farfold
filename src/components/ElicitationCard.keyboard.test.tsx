@@ -8,6 +8,7 @@ import { permissionShortcut } from "../runtime/permission_shortcuts";
 
 type Key = {
   key: string;
+  repeat?: boolean;
   currentTarget: object;
   target?: object;
   preventDefault: () => void;
@@ -117,6 +118,14 @@ for (const mode of ["form", "url"] as const) {
         button.onKeyDown?.(e);
         button.onKeyUp?.(e);
         button.onKeyDown?.(e);
+        expect(e.preventDefault).not.toHaveBeenCalled();
+        // Validation can transfer focus to this button while a key is held.
+        const held = { ...e, repeat: true, preventDefault: vi.fn() };
+        button.onKeyDown?.(held);
+        expect(held.preventDefault).toHaveBeenCalledOnce();
+        button.onKeyDown?.({ ...held, key: "Tab" });
+        expect(held.preventDefault).toHaveBeenCalledOnce();
+        button.onKeyDown?.({ ...e, repeat: false });
         expect(e.preventDefault).not.toHaveBeenCalled();
         // Scrolling between press and release leaves only the top of the label.
         clip = 12;

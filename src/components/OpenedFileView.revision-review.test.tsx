@@ -113,6 +113,7 @@ import { FILE_OPEN_STRINGS as S } from "../runtime/file_open_strings";
 import { FILE_DELIVERY_STRINGS as D } from "../runtime/file_delivery_strings";
 import { TEXT_BLOCK_STRINGS as T } from "../runtime/text_block_strings";
 import { fileCopyJobs } from "../runtime/file_copy_jobs";
+import { FILE_COPY_STRINGS as C } from "../runtime/file_copy_strings";
 import { VISUAL_PREVIEW_STRINGS as V } from "../runtime/visual_preview";
 import type { PdfPreviewCandidate } from "./VisualFilePreview";
 import type { ImagePreviewCandidate } from "./visual_file_replacement";
@@ -273,9 +274,11 @@ it.each([null, "/picked/result.md"])(
 
     check.reject({ code: "missing" });
     await vi.advanceTimersByTimeAsync(0);
+    expect(button(S.retry)?.props.disabled).toBe(true);
     dialog.resolve(destination);
     await vi.advanceTimersByTimeAsync(0);
 
+    expect(button(S.retry)?.props.disabled).toBe(false);
     expect(copy).not.toHaveBeenCalled();
     expect(render().html).not.toContain("Real disk content");
     expect(render().html).toContain(S.withdrawn.missing);
@@ -333,6 +336,84 @@ it("waits for another explicit recheck after a manual check returns pending", as
   await vi.advanceTimersByTimeAsync(0);
   expect(h.checkRevision).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+  ["pending", true],
+  ["busy", true],
+  ["pending", false],
+  ["verified", true],
+  ["verified", false],
+] as const)(
+  "honours revoked access during a newer refresh after hiding inline text (%s, revoked first %s)",
+  async (outcome, revokedFirst) => {
+    vi.useFakeTimers();
+    await ready();
+    const next = { ...receipt, version: "review-v2", sha256: "review-sha2" };
+    const read = deferred<{ file: typeof receipt; text: string }>();
+    const manual = deferred<unknown>();
+    h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
+    h.readText.mockReturnValueOnce(read.promise);
+    await vi.advanceTimersByTimeAsync(5000);
+    render();
+    expect(h.readText).toHaveBeenLastCalledWith(next);
+    render({ ...props, active: false });
+    render();
+    render({ ...props, active: true });
+    h.checkRevision.mockReturnValueOnce(manual.promise);
+    expect(button(S.refresh)?.props.disabled).toBeFalsy();
+    click(S.refresh);
+    expect(h.checkRevision).toHaveBeenLastCalledWith(receipt, "content");
+    expect(render().html).toContain(S.loading);
+    const revoke = () => read.reject("文件已无法读取，请检查位置和访问权限");
+    const settle = () => {
+      if (outcome !== "verified") return manual.reject({ code: outcome });
+      const fresh = { ...receipt, version: "review-v3", sha256: "review-sha3" };
+      h.readText.mockResolvedValueOnce({
+        file: fresh,
+        text: "Fresh after review",
+      });
+      manual.resolve({ kind: "verified", file: fresh });
+    };
+    if (revokedFirst) revoke();
+    else settle();
+    await vi.advanceTimersByTimeAsync(0);
+    const interim = render().html;
+    if (revokedFirst) {
+      expect(interim).not.toContain("Real disk content");
+      expect(button(S.retry)?.props.disabled).toBe(true);
+      for (const label of [T.openLocation, T.revealLocation]) {
+        const action = button(label);
+        if (action) expect(action.props.disabled).toBe(true);
+      }
+      settle();
+    } else {
+      if (outcome === "verified")
+        expect(interim).toContain("Fresh after review");
+      revoke();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const current = render().html;
+    expect(current).not.toContain("Real disk content");
+    if (outcome === "verified") {
+      expect(current).toContain("Fresh after review");
+      expect(button(S.open)).toBeDefined();
+      return;
+    }
+    expect(current).toContain(S.withdrawn.unreadable);
+    expect(button(S.open)).toBeUndefined();
+    expect(button(T.save)).toBeUndefined();
+    expect(button(S.feedback)).toBeUndefined();
+    expect(button(S.retry)?.props.disabled).toBe(false);
+    const fresh = { ...receipt, version: "retry-v4", sha256: "retry-sha4" };
+    h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: fresh });
+    h.readText.mockResolvedValueOnce({ file: fresh, text: "Verified retry" });
+    click(S.retry);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.checkRevision).toHaveBeenLastCalledWith(receipt, "content");
+    expect(h.inspectLink).toHaveBeenCalledOnce();
+    expect(render().html).toContain("Verified retry");
+  },
+);
 
 it.each([
   ["automatic first", "missing", "pending"],
@@ -894,5 +975,37 @@ it.each([
       });
       expect(button(S.feedback)?.props.disabled).toBe(false);
     }
+  },
+);
+
+it.each(["pending", "busy"] as const)(
+  "keeps the %s version warning through a separate file action",
+  async (code) => {
+    vi.useFakeTimers();
+    await ready();
+    h.checkRevision.mockRejectedValueOnce({ code });
+    click(S.refresh);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(render().html).toContain(S.revisionNotices[code]);
+    const destination = deferred<string>();
+    h.save.mockReturnValueOnce(destination.promise);
+    const copy = vi
+      .spyOn(fileCopyJobs, "begin")
+      .mockRejectedValueOnce({ code: "busy" });
+    click(T.save);
+    const saving = render().html;
+    destination.resolve("/picked/result.md");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copy).toHaveBeenCalledOnce();
+    const result = render().html;
+    expect(result).toContain("Real disk content");
+    expect(result).toContain(C.failures.busy);
+    expect(result).toContain(S.revisionNotices[code]);
+    expect(saving).toContain(S.revisionNotices[code]);
+    h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: receipt });
+    click(S.refresh);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(render().html).not.toContain(S.revisionNotices[code]);
+    expect(render().html).not.toContain(C.failures.busy);
   },
 );
