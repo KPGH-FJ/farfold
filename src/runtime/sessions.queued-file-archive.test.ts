@@ -53,6 +53,10 @@ it.each([
   "after wait failure during save",
   "after wait tasks during save",
   "after wait compaction during save",
+  "after wait disconnect during save",
+  "after wait disconnect with tasks during save",
+  "after wait disconnect with compaction during save",
+  "after wait late disconnect",
   "after wait on replaced connection",
   "unconfirmed",
   "superseded",
@@ -107,6 +111,13 @@ it.each([
     const { receiveAsyncTasks } = await import("./async_tasks");
     const { receiveCompactionActivity } = await import("./compaction_activity");
     const waited = route.startsWith("after wait");
+    const channel = threads as unknown as {
+      applyChannelEvent(key: string, event: unknown): void;
+    };
+    const disconnect = () =>
+      channel.applyChannelEvent(s.key, { kind: "connectionLost" });
+    const lost = route.includes("disconnect");
+    const lateDisconnect = route === "after wait late disconnect";
     h.invoke.mockImplementation(async (name, args) => {
       if (
         name === "settings_set" &&
@@ -115,12 +126,17 @@ it.each([
         args.value.activity[row.id]?.ended &&
         route.endsWith("during save")
       ) {
+        if (lost || route.endsWith("tasks during save"))
+          interrupted = structuredClone(args.value);
+        if (route === "after wait disconnect during save") {
+          changedDuringSave = true;
+          disconnect();
+          return persist(name, args);
+        }
         if (route.endsWith("failure during save")) {
           changedDuringSave = true;
           throw new Error("fixture write failed");
         }
-        if (route.endsWith("tasks during save"))
-          interrupted = structuredClone(args.value);
         const target = {
           connectionId: s.connectionId,
           sessionId: s.nativeSessionId,
@@ -139,6 +155,7 @@ it.each([
               uncertain: true,
               compactionIds: [],
             });
+        if (lost) disconnect();
         if (route === "tasks and edit during save") {
           const key = "session:" + row.id;
           drafts.composerDrafts.update(key, (d) => ({
@@ -171,6 +188,10 @@ it.each([
     });
     await threads.continueQueue(s.key);
     await archiveActivity.flush();
+    if (lateDisconnect) {
+      disconnect();
+      await archiveActivity.flush();
+    }
     expect(changedDuringSave).toBe(route.endsWith("during save"));
     expect(checks).toBe(route === "before" ? 1 : 2);
     expect(
@@ -184,9 +205,6 @@ it.each([
     const finished = route.startsWith("finished");
     if (late) {
       expect(archiveActivity.get(row.id)?.ended).toBe(true);
-      const channel = threads as unknown as {
-        applyChannelEvent(key: string, event: unknown): void;
-      };
       const target = {
         sessionId: unrelated ? "another" : s.nativeSessionId,
         connectionId: route.startsWith("foreign")
@@ -239,6 +257,7 @@ it.each([
         !foreign && !finished,
       );
     }
+    const beforeRemoval = disk;
     if (route === "unknown") {
       expect(s.uncertainPrompt).toBe(head);
       threads.abandonUncertainPrompt(row.id, head, false);
@@ -252,6 +271,7 @@ it.each([
       route === "before" ||
       route === "during" ||
       route === "after wait" ||
+      lateDisconnect ||
       foreign ||
       finished;
     if (late) {
@@ -274,7 +294,36 @@ it.each([
     expect(cold.archiveEligible(row, undefined, 7, now + 8 * day)).toBe(
       eligible,
     );
-    if (route.endsWith("tasks during save")) {
+    if (lost) {
+      const otherWork = route.includes("tasks") || route.includes("compaction");
+      expect(s.connectionLost).toBe(true);
+      expect(s.connectionOutcomeUnknown).toBe(otherWork);
+      expect(s.queuePaused).toBe("unavailable");
+      expect(cold.drafts.draftQueues.hasUnconfirmedOutcome(row.id)).toBe(
+        otherWork,
+      );
+      disk = beforeRemoval;
+      vi.resetModules();
+      const restored = await load();
+      expect(restored.drafts.draftQueues.read(row.id)).toMatchObject({
+        blocks: [head],
+        uncertainIndex: null,
+      });
+      const state = restored.threads.markOpenFailed(
+        row.id,
+        row.agentId,
+        row.cwd,
+        row.nativeSessionId,
+        "fixture",
+      );
+      expect(state.uncertainPrompt).toBeNull();
+      expect(state.historicalOutcomeUnknown).toBe(otherWork);
+      expect(state.queuePaused).toBe("stopped");
+      expect(restored.archiveEligible(row, undefined, 7, now + 8 * day)).toBe(
+        false,
+      );
+    }
+    if (route.endsWith("tasks during save") || (lost && !lateDisconnect)) {
       // A restart may see the saved attempt before the late activity
       // receipt has withdrawn the prior ending.
       expect(interrupted).toMatchObject({
