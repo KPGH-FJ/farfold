@@ -289,12 +289,20 @@ async fn incompatible_first_program_leaves_another_local_choice_available() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn local_selection_changed_at_activation_cannot_write_a_registration() {
-    for rescan in [false, true] {
+    for (rescan, switching) in [(false, false), (true, false), (false, true)] {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().canonicalize().unwrap();
         let store = MetaStore::open(&cwd.join("meta.sqlite3")).unwrap();
         let program = crate::platform_tests::python_peer(&cwd, "opencode", PEER);
         let candidate = prepare_discovered("opencode", program.to_str().unwrap()).unwrap();
+        let previous = switching.then(|| {
+            let mut original = candidate.clone();
+            let saved = cwd.join("saved-program");
+            fs::copy(&program, &saved).unwrap();
+            original.command = saved.to_str().unwrap().into();
+            store.insert_agent(&original).unwrap();
+            store.get_agent(&original.id).unwrap().unwrap()
+        });
         let catalog = Arc::new(AgentCatalog::new(cwd.clone()));
         catalog.publish_local(discover_paths(std::slice::from_ref(&cwd)));
         let probe = Connections(AcpManager::new(cwd.join("logs"), cwd.clone()));
@@ -315,7 +323,7 @@ async fn local_selection_changed_at_activation_cannot_write_a_registration() {
         let result = check_candidate(
             (&probe.0, &store, &catalog),
             candidate,
-            None,
+            previous.clone(),
             None,
             lease.job.clone(),
             None,
@@ -333,7 +341,7 @@ async fn local_selection_changed_at_activation_cannot_write_a_registration() {
         }
         assert!(!cwd.join("replacement-ran").try_exists().unwrap());
         assert!(!probe.0.candidate_pending("opencode").unwrap());
-        assert!(store.get_agent("opencode").unwrap().is_none());
+        assert_eq!(store.get_agent("opencode").unwrap(), previous);
         assert!(
             store
                 .get_setting("installPrevious.opencode")
@@ -342,4 +350,31 @@ async fn local_selection_changed_at_activation_cannot_write_a_registration() {
         );
         assert!(store.get_setting("installations.v1").unwrap().is_none());
     }
+}
+
+#[test]
+fn redirected_program_cannot_receive_a_late_handshake() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let store = MetaStore::open(&cwd.join("meta.sqlite3")).unwrap();
+    let program = crate::platform_tests::python_peer(&cwd, "opencode", PEER);
+    let row = prepare_discovered("opencode", program.to_str().unwrap()).unwrap();
+    store.insert_agent(&row).unwrap();
+    let original = json!({"protocolVersion":1});
+    let validate = || crate::agent_discovery::current_discovery_path(&row.command).map(|_| ());
+    store
+        .set_agent_handshake_checked(&row, &original, validate)
+        .unwrap();
+    let late = store.set_agent_handshake_checked(&row, &json!({"late": true}), || {
+        redirect_to_marker(&program);
+        validate()
+    });
+    assert_eq!(
+        late.unwrap_err(),
+        crate::agent_discovery::LOCAL_PROGRAM_CHANGED
+    );
+    let saved = store.get_agent(&row.id).unwrap().unwrap();
+    assert_eq!(saved.command, row.command);
+    assert_eq!(saved.handshake, Some(original));
+    assert!(!cwd.join("replacement-ran").try_exists().unwrap());
 }

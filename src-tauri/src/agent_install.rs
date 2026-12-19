@@ -427,6 +427,10 @@ async fn check_candidate(
     let check_local = move |row: &AgentRow| -> Result<(), String> {
         if let Some(check) = &local {
             check(&row.id, Some(&row.command))?;
+        }
+        // Existing selections and rollbacks need no fresh inventory scan,
+        // but must still point to the executable that passed the probe.
+        if local.is_some() || crate::agent_discovery::is_direct_program(row) {
             current_discovery_path(&row.command)?;
         }
         Ok(())

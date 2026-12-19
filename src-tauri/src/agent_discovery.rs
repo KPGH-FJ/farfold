@@ -396,6 +396,12 @@ pub(crate) fn current_discovery_path(path: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| LOCAL_PROGRAM_CHANGED.into())
 }
 
+pub(crate) fn is_direct_program(row: &crate::meta_store::AgentRow) -> bool {
+    row.source == "discovered"
+        && crate::agent_catalog::def_for(&row.id)
+            .is_some_and(|def| def.binary_args.as_ref() == Some(&row.args))
+}
+
 /// Validation for `agent_add_custom` / `prepare_discovered`: the path must be
 /// an existing executable file. Returns the normalized absolute path.
 pub fn validate_executable_path(raw: &str) -> Result<PathBuf, String> {

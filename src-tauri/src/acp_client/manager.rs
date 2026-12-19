@@ -667,13 +667,11 @@ impl AcpManager {
         let process = ProcessControl::new(diagnostics.clone())
             .with_prompt_admission(self.prompt_admission.clone())
             .review_mcp_launch(browser_launch);
-        let process = if sdk.is_none()
+        let direct = sdk.is_none()
             && !managed_copilot
             && !single_session_worker
-            && agent.source == "discovered"
-            && crate::agent_catalog::def_for(&agent.id)
-                .is_some_and(|def| def.binary_args.as_ref() == Some(&agent.args))
-        {
+            && crate::agent_discovery::is_direct_program(agent);
+        let process = if direct {
             process.require_discovered_program()
         } else {
             process
@@ -1168,10 +1166,19 @@ impl AcpManager {
         }
         let handshake_json = init_response.public_json();
         if !candidate && service.is_none() && sdk.is_none() && !single_session_worker {
-            let handshake_agent = agent.clone();
+            let expected = agent.clone();
             store
-                .run(move |s| s.set_agent_handshake(&handshake_agent, &handshake_json))
+                .run(move |s| {
+                    s.set_agent_handshake_checked(&expected, &handshake_json, || {
+                        if direct {
+                            crate::agent_discovery::current_discovery_path(&expected.command)?;
+                        }
+                        Ok(())
+                    })
+                })
                 .await?;
+        } else if direct {
+            crate::agent_discovery::current_discovery_path(&agent.command)?;
         }
 
         // The entry was reserved before spawn — fill the handshake cell and

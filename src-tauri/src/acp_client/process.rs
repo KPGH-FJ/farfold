@@ -421,10 +421,10 @@ fn spawn_process_in(
     // Recheck the selected canonical path, including on a cold start. Windows
     // prepare_command wraps the target, so check the original SDK command.
     if control.check_discovered_program
-        && !config
+        && config
             .command()
             .to_str()
-            .is_some_and(|path| crate::agent_discovery::current_discovery_path(path).is_ok())
+            .is_none_or(|path| crate::agent_discovery::current_discovery_path(path).is_err())
     {
         let _ = control.start_failure.set(StartFailure::LocalProgramChanged);
         return Err(agent_client_protocol::Error::internal_error());
