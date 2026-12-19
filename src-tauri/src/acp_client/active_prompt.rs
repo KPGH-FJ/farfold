@@ -87,16 +87,16 @@ pub(super) fn production() -> Arc<Admission> {
     .expect("valid active prompt policy")
 }
 pub(super) fn failure(error: Failure) -> String {
-    format!(
-        "FAILED: {}",
-        match error {
-            Failure::Full => "PROMPT_QUEUE_FULL",
-            Failure::Payload => "PROMPT_QUEUE_PAYLOAD",
-            Failure::Cancelled => "PROMPT_QUEUE_CANCELLED",
-            Failure::Timeout => "PROMPT_QUEUE_TIMEOUT",
-            Failure::Closed | Failure::Invalid | Failure::Unavailable => "PROMPT_QUEUE_UNAVAILABLE",
-        }
-    )
+    format!("FAILED: {}", failure_code(error))
+}
+fn failure_code(error: Failure) -> &'static str {
+    match error {
+        Failure::Full => "PROMPT_QUEUE_FULL",
+        Failure::Payload => "PROMPT_QUEUE_PAYLOAD",
+        Failure::Cancelled => "PROMPT_QUEUE_CANCELLED",
+        Failure::Timeout => "PROMPT_QUEUE_TIMEOUT",
+        Failure::Closed | Failure::Invalid | Failure::Unavailable => "PROMPT_QUEUE_UNAVAILABLE",
+    }
 }
 
 fn deadline_failure(guard: &RequestGuard, deadline: Instant) -> String {
@@ -128,24 +128,49 @@ pub(super) fn observed_sink(
     })
 }
 
-async fn recheck_waiting_locations(
-    blocks: &[ContentBlock],
-    permit: &Permit,
-    deadline: Instant,
-) -> Result<(), String> {
-    for block in blocks {
-        if let ContentBlock::ResourceLink(link) = block
-            && link.uri.starts_with("file:")
-        {
-            permit.check_reserved(deadline).map_err(failure)?;
-            let checked = crate::draft_attachment::recheck_location(&link.uri).await;
-            // A confirmed cancellation during I/O takes precedence. No
-            // admission mutex is held while the filesystem is consulted.
-            permit.check_reserved(deadline).map_err(failure)?;
-            checked.map_err(|_| "FAILED: PROMPT_ATTACHMENT_UNAVAILABLE")?;
-        }
+impl Granted {
+    pub(super) fn location_deadline(&self) -> Instant {
+        self.deadline
+            .min(Instant::now() + crate::file_read_check::CHECK_WAIT)
     }
-    Ok(())
+
+    pub(super) async fn recheck_locations(
+        &self,
+        blocks: &[ContentBlock],
+        until: Instant,
+    ) -> Result<(), &'static str> {
+        let check_wait = || {
+            self.permit
+                .check_reserved(self.deadline)
+                .map_err(failure_code)?;
+            // If a timer and a late success are both ready, timeout_at can
+            // return that success. Check the batch deadline on both sides.
+            if Instant::now() >= until {
+                return Err("PROMPT_ATTACHMENT_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        for block in blocks {
+            if let ContentBlock::ResourceLink(link) = block
+                && link
+                    .uri
+                    .get(..5)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+            {
+                check_wait()?;
+                let checked = tokio::time::timeout_at(
+                    until,
+                    crate::draft_attachment::recheck_location(&link.uri),
+                )
+                .await;
+                check_wait()?;
+                if !matches!(checked, Ok(Ok(()))) {
+                    return Err("PROMPT_ATTACHMENT_UNAVAILABLE");
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl AcpManager {
@@ -246,20 +271,8 @@ impl AcpManager {
             phase: Phase::Preparing,
         })
         .map_err(|_| failure(Failure::Unavailable))?;
-        // The frontend checked before joining this queue. Recheck only
-        // requests that waited, before holding the cwd gate or entering the
-        // session pump. A late file result cannot extend the offer deadline.
-        if phase == Phase::Waiting {
-            match tokio::time::timeout_at(
-                request.deadline,
-                recheck_waiting_locations(&blocks, &permit, request.deadline),
-            )
-            .await
-            {
-                Ok(result) => result?,
-                Err(_) => return Err(deadline_failure(&guard, request.deadline)),
-            }
-        }
+        // A cancellation in the progress callback must not enter the pump.
+        permit.check_reserved(request.deadline).map_err(failure)?;
         let granted = Granted {
             permit,
             owner: guard.owner().clone(),
@@ -271,7 +284,14 @@ impl AcpManager {
             deadline: request.deadline,
             receipt_id,
         };
-        // This entire wait is OUTSIDE the existing canonical-cwd work gate.
+        // Preserve early rejection after a capacity wait, before the cwd gate
+        // and before the pump can save configuration or touch the index.
+        if phase == Phase::Waiting {
+            granted
+                .recheck_locations(&blocks, granted.location_deadline())
+                .await
+                .map_err(|reason| format!("FAILED: {reason}"))?;
+        }
         // The same absolute deadline covers queue + cwd gate + pump checks.
         let dispatch = tokio::time::timeout_at(
             request.deadline,

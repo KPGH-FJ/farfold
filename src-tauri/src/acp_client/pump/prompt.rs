@@ -217,6 +217,13 @@ pub(super) async fn send(
     if ctx.terminals.is_some_and(tool_terminal::Session::blocked) {
         return Err("上次命令仍未确认结束，请先检查".into());
     }
+    // A first save may create the conversation index. If the file was lost
+    // at the directory gate, reject it before creating an empty conversation.
+    // Share a single file-check window across both sides of that save.
+    let location_deadline = grant.location_deadline();
+    if !model_guard.is_established() {
+        grant.recheck_locations(&blocks, location_deadline).await?;
+    }
     let lease = ctx.ops.life.work()?;
     let saved_config = model_guard.record();
     if config_store
@@ -234,6 +241,9 @@ pub(super) async fn send(
         return Err("SERVICE_UNAVAILABLE".into());
     }
     super::super::session_tool_recovery::require_ready(config_store, ctx.session_id).await?;
+    // Directory admission and the configuration writes can both outlive
+    // the composer's check. Drain changes after this last asynchronous step.
+    grant.recheck_locations(&blocks, location_deadline).await?;
     restore_config::drain(
         inbox,
         ctx,
