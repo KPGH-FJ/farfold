@@ -1001,6 +1001,7 @@ async fn a_file_moved_during_capacity_wait_never_reaches_the_peer() {
     checked(|s| {
         Box::pin(async move {
             let mut c = s.open(0, "attachment-c", "empty").await;
+            let before_wait = s.store.list_sessions().unwrap();
             let file = s.cwd.join("owned file.txt");
             let moved = s.cwd.join("moved.txt");
             std::fs::write(&file, b"owned").unwrap();
@@ -1052,6 +1053,7 @@ async fn a_file_moved_during_capacity_wait_never_reaches_the_peer() {
                     assert_ne!(event.phase, Phase::Offered);
                 }
                 assert_eq!(gate.counts().0, 1);
+                assert_eq!(s.store.list_sessions().unwrap(), before_wait);
                 std::fs::rename(&moved, &file).unwrap();
             }
             // Once repaired, only a new explicit request may use the same location.
@@ -1091,6 +1093,71 @@ async fn a_file_moved_during_capacity_wait_never_reaches_the_peer() {
                 .await
                 .unwrap();
             terminal(&mut c).await;
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_moved_at_the_cwd_gate_is_rejected_even_without_a_capacity_wait() {
+    let _checks = crate::file_read_check::tests::PRODUCTION_CHECKS
+        .lock()
+        .await;
+    checked(|s| {
+        Box::pin(async move {
+            let c = s.open(0, "attachment-gate", "empty").await;
+            assert!(s.store.list_sessions().unwrap().is_empty());
+            let file = s.cwd.join("selected.txt");
+            std::fs::write(&file, b"owned").unwrap();
+            let uri = tauri::Url::from_file_path(&file).unwrap();
+            let blocks = serde_json::from_value(json!([
+                {"type":"text","text":"use my selection"},
+                {"type":"resource_link","name":"selected.txt","uri":uri.as_str()}
+            ]))
+            .unwrap();
+            let (entered, ready) = tokio::sync::oneshot::channel();
+            let (release, receive) = tokio::sync::oneshot::channel();
+            let held = crate::work_policy::admit(&s.store, &c.agent, &s.cwd, || async move {
+                entered.send(()).unwrap();
+                receive.await.unwrap();
+                Ok(())
+            });
+            tokio::pin!(held);
+            tokio::select! {
+                result = ready => result.unwrap(),
+                result = &mut held => panic!("gate ended early: {result:?}"),
+            }
+            let (request, mut progress) =
+                s.request(&c, "gate-file", Instant::now() + Duration::from_secs(20));
+            let pending = s.manager.admit_prompt(Input {
+                agent: &c.agent,
+                cwd: &s.cwd,
+                session: &c.session,
+                blocks,
+                request,
+                store: &s.store,
+            });
+            tokio::pin!(pending);
+            // With free capacity both updates precede the wait for this directory.
+            for _ in 0..2 {
+                tokio::select! {
+                    event = progress.recv() => assert_eq!(event.unwrap().phase, Phase::Preparing),
+                    result = &mut pending => panic!("bypassed the gate: {result:?}"),
+                }
+            }
+            std::fs::rename(file, s.cwd.join("moved.txt")).unwrap();
+            release.send(()).unwrap();
+            held.await.unwrap();
+            assert_eq!(
+                pending.await.unwrap_err(),
+                "FAILED: PROMPT_ATTACHMENT_UNAVAILABLE"
+            );
+            while let Ok(event) = progress.try_recv() {
+                assert_ne!(event.phase, Phase::Offered);
+            }
+            assert_eq!(s.manager.prompt_admission.counts(), (0, 0, 0));
+            assert_eq!(s.lives[0].work.load(Ordering::SeqCst), 0);
+            assert!(s.store.list_sessions().unwrap().is_empty());
         })
     })
     .await;

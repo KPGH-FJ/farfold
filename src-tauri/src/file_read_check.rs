@@ -13,7 +13,7 @@ const WAIT_EXPIRED: &str =
 const CHECK_BUSY: &str =
     "已有文件检查尚未结束，本次未开始新检查。请稍后重试；仍无响应时，保存工作后退出重开。";
 const MAX_IN_FLIGHT: usize = 2;
-const CHECK_WAIT: Duration = Duration::from_secs(15);
+pub(crate) const CHECK_WAIT: Duration = Duration::from_secs(15);
 static ADMISSION: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
 /// Classifies only this module's fixed outer failures, without changing admission

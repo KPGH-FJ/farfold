@@ -10,4 +10,4 @@
 
 ## 内测准备判断
 
-负责人已选 [#207](https://github.com/KPGH-FJ/farfold/pull/207)、[#208](https://github.com/KPGH-FJ/farfold/pull/208)、[#210](https://github.com/KPGH-FJ/farfold/pull/210)、[#211](https://github.com/KPGH-FJ/farfold/pull/211) 组成验收候选。Mac 和 Windows 分别验，先核 OpenCode，Pi 作对照。#200、#209、[#212](https://github.com/KPGH-FJ/farfold/pull/212) 和[等待期间的附件复核](../docs/status.md#目录改名重连与待发保护)分开交付。稳定后按[内测条件](../PRODUCT.md#当前内测交付条件)核独立安装、双任务、审批、精确停止、成果修改和隔天续做。分平台交回通过项、阻断、恢复条件和未测项。缺少独立用户时保留缺口。
+负责人已选 [#207](https://github.com/KPGH-FJ/farfold/pull/207)、[#208](https://github.com/KPGH-FJ/farfold/pull/208)、[#210](https://github.com/KPGH-FJ/farfold/pull/210)、[#211](https://github.com/KPGH-FJ/farfold/pull/211)、[#212](https://github.com/KPGH-FJ/farfold/pull/212)、[#213](https://github.com/KPGH-FJ/farfold/pull/213)、[#214](https://github.com/KPGH-FJ/farfold/pull/214) 组成验收候选。Mac 和 Windows 分别验，先核 OpenCode，Pi 作对照。#200、#209 分开交付。主 Agent 负责本批[附件复核](../docs/status.md#目录改名重连与待发保护)，组合在 [#215](https://github.com/KPGH-FJ/farfold/pull/215) 单独复验。各原草稿、旧版回执及本组合的适用范围分别核对。稳定后按[内测条件](../PRODUCT.md#当前内测交付条件)核独立安装、双任务、审批、精确停止、成果修改和隔天续做。分平台交回通过项、阻断、恢复条件和未测项。缺少独立用户时保留缺口。
