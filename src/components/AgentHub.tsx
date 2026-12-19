@@ -570,6 +570,7 @@ export function AgentHub({
   const statusFor = (card: AgentCardModel) =>
     agentStatus({
       card,
+      localScanFailed: !!agents.errors.__scan,
       progressLabel: programStatus(card)?.label,
       accountInProgress: accountInProgress(card),
       configuring: configuring(card),
@@ -584,9 +585,13 @@ export function AgentHub({
       return configuring(card) ? C.resume : S.resumeLogin;
     if (canStart(card)) return S.start;
     if (readRequired(card)) return "核对设置";
-    if (card.status === "discovered") return "接入本机程序";
+    if (card.localScanComplete === false) return S.prepare;
+    if (card.status === "discovered") {
+      if (card.registerable) return "接入本机程序";
+      return card.installable ? S.viewInstall : S.viewAccess;
+    }
     if (added(card)) return "继续接入";
-    return card.installable || card.registerable ? "接入" : "查看接入方式";
+    return card.installable || card.registerable ? "接入" : S.viewAccess;
   }
   function openPrimary(card: AgentCardModel, opener: HTMLElement | null) {
     if (programStatus(card)) viewProgress(card, 0, opener);

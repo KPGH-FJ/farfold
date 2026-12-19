@@ -369,6 +369,41 @@ pub enum DirectoryRefresh {
     Unavailable,
 }
 
+/// Read the paths and their freshness together. A rescan retains the
+/// previous inventory for registered programs while locating the next set.
+#[derive(Clone, Default)]
+struct DiscoverySnapshot {
+    programs: Option<Vec<DiscoveredBinary>>,
+    locating: bool,
+}
+
+// Display the same first choice as preparation. An invalid explicit override
+// must never make a different PATH entry look like the selected program.
+fn prioritize_companion(
+    paths: &mut Vec<DiscoveredBinary>,
+    id: &str,
+    selected: Option<&std::path::Path>,
+) {
+    let selected = selected
+        .filter(|path| path.is_absolute())
+        .and_then(|path| path.to_str())
+        .and_then(|raw| crate::agent_discovery::validate_executable_path(raw).ok())
+        .and_then(|path| path.into_os_string().into_string().ok());
+    paths.retain(|item| {
+        item.agent_id != id || selected.as_ref().is_some_and(|path| path != &item.path)
+    });
+    if let Some(path) = selected {
+        paths.insert(
+            0,
+            DiscoveredBinary {
+                agent_id: id.into(),
+                path,
+                version: None,
+            },
+        );
+    }
+}
+
 /// The agent catalog as managed state: builtin defs plus the registry with
 /// a 3h TTL in-memory and on-disk cache (`app_data/registry-cache.json`),
 /// and the latest local-discovery result (`catalog_scan` is the only
@@ -376,7 +411,8 @@ pub enum DirectoryRefresh {
 pub struct AgentCatalog {
     app_data_dir: PathBuf,
     registry: std::sync::Mutex<Option<(u64, Vec<RegistryAgent>)>>,
-    discovered: std::sync::Mutex<Option<Vec<DiscoveredBinary>>>,
+    discovered: std::sync::Arc<std::sync::Mutex<DiscoverySnapshot>>,
+    scan: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AgentCatalog {
@@ -384,14 +420,65 @@ impl AgentCatalog {
         Self {
             app_data_dir,
             registry: std::sync::Mutex::new(None),
-            discovered: std::sync::Mutex::new(None),
+            discovered: Default::default(),
+            scan: Default::default(),
         }
     }
 
     /// Cached discovery result from the last `catalog_scan` (empty before
     /// the first scan of this app run — callers treat `None` as "unknown").
     pub fn discovered_cached(&self) -> Option<Vec<DiscoveredBinary>> {
-        self.discovered.lock().ok()?.clone()
+        self.discovery().programs.clone()
+    }
+
+    // A first connection can outlive a rescan. Re-read the live list on
+    // the store worker as well, without retaining the catalog lock over ACP.
+    pub(crate) fn local_check(
+        &self,
+    ) -> impl Fn(&str, Option<&str>) -> Result<(), String> + Send + 'static + use<> {
+        let discovered = self.discovered.clone();
+        move |agent_id, path| {
+            let snapshot = discovered.lock().unwrap_or_else(|error| error.into_inner());
+            let changed = crate::agent_discovery::LOCAL_PROGRAM_CHANGED;
+            let programs = snapshot
+                .programs
+                .as_ref()
+                .filter(|_| !snapshot.locating)
+                .ok_or(changed)?;
+            let mut found = programs
+                .iter()
+                .filter(|program| program.agent_id == agent_id);
+            let matches = match path {
+                Some(expected) => found.any(|program| program.path == expected),
+                None => found.next().is_none(),
+            };
+            matches.then_some(()).ok_or_else(|| changed.into())
+        }
+    }
+
+    fn discovery(&self) -> std::sync::MutexGuard<'_, DiscoverySnapshot> {
+        self.discovered
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Mark the previous result stale before queuing work. Only one worker
+    /// may publish paths, enrich their versions and refresh the directory.
+    fn begin_scan(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let permit = self
+            .scan
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| "正在检查本机程序，请稍后再试")?;
+        self.discovery().locating = true;
+        Ok(permit)
+    }
+
+    pub(crate) fn publish_local(&self, programs: Vec<DiscoveredBinary>) {
+        *self.discovery() = DiscoverySnapshot {
+            programs: Some(programs),
+            locating: false,
+        };
     }
 
     /// Keep the newest successfully decoded cache, even after its TTL expires
@@ -437,10 +524,43 @@ impl AgentCatalog {
 
     /// Probe binaries and refresh the official directory. Local discoveries
     /// stay available even when the directory could not be fetched.
-    fn refresh_blocking(&self) -> DirectoryRefresh {
-        self.refresh_with(crate::agent_discovery::discover(), || {
-            fetch_registry(REGISTRY_URL, REGISTRY_REQUEST_TIMEOUT)
-        })
+    fn refresh_blocking(&self, notify: impl Fn(&'static str, usize)) -> DirectoryRefresh {
+        let dirs = crate::agent_discovery::candidate_dirs();
+        let started = std::time::Instant::now();
+        let mut paths = crate::agent_discovery::discover_paths(&dirs);
+        for def in builtin_defs() {
+            if let Some(declaration) =
+                crate::acp_client::companion::first_program_declaration(def.id)
+            {
+                let path = crate::acp_client::companion::first_program(declaration)
+                    .ok()
+                    .flatten();
+                prioritize_companion(&mut paths, def.id, path.as_deref());
+            }
+        }
+        self.scan_with(
+            paths,
+            |found| crate::agent_discovery::probe_versions(found, started),
+            || fetch_registry(REGISTRY_URL, REGISTRY_REQUEST_TIMEOUT),
+            notify,
+        )
+    }
+
+    fn scan_with(
+        &self,
+        mut found: Vec<DiscoveredBinary>,
+        versions: impl FnOnce(&mut [DiscoveredBinary]),
+        fetch: impl FnOnce() -> Result<Vec<RegistryAgent>, String>,
+        notify: impl Fn(&'static str, usize),
+    ) -> DirectoryRefresh {
+        let count = found.len();
+        // A version is informational. Direct connections need only the paths.
+        self.publish_local(found.clone());
+        notify("local", count);
+        versions(&mut found);
+        let outcome = self.refresh_with(found, fetch);
+        notify("complete", count);
+        outcome
     }
 
     fn refresh_with(
@@ -448,9 +568,7 @@ impl AgentCatalog {
         found: Vec<DiscoveredBinary>,
         fetch: impl FnOnce() -> Result<Vec<RegistryAgent>, String>,
     ) -> DirectoryRefresh {
-        if let Ok(mut discovered) = self.discovered.lock() {
-            *discovered = Some(found);
-        }
+        self.publish_local(found);
         match fetch() {
             Ok(agents) => DirectoryRefresh::Updated {
                 fetched_at: self.store_registry(agents),
@@ -537,6 +655,11 @@ pub struct CatalogEntry {
     pub install_launch: Option<AgentLaunch>,
     /// Local binary probe result, when found.
     pub discovered: Option<DiscoveredBinary>,
+    /// Only direct launchers can use a local program in place of a download.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_scan_complete: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub discovered_alternatives: Vec<DiscoveredBinary>,
     /// The registered agent row (`discovered`|`registry`|`custom`), if any.
     pub registered: Option<AgentRow>,
     /// Registry-published version, when reachable or retained in the cache.
@@ -555,7 +678,7 @@ pub struct CatalogEntry {
 
 fn catalog_entries(
     registered: &[AgentRow],
-    discovered: &[DiscoveredBinary],
+    discovered: &DiscoverySnapshot,
     registry: &[RegistryAgent],
 ) -> Vec<CatalogEntry> {
     let definitions = builtin_defs();
@@ -564,6 +687,13 @@ fn catalog_entries(
         .map(|def| {
             let entry = registry.iter().find(|entry| entry.id == def.registry_id);
             let launch = entry.and_then(registry_launch);
+            let mut matches = discovered
+                .programs
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|found| found.agent_id == def.id);
+            let direct = def.binary_args.is_some();
             CatalogEntry {
                 agent_id: def.id.into(),
                 display_name: def.display_name.into(),
@@ -583,10 +713,15 @@ fn catalog_entries(
                     .and_then(|entry| entry.icon.clone())
                     .filter(|url| url.starts_with("https://")),
                 registry_version: entry.map(|entry| entry.version.clone()),
-                discovered: discovered
-                    .iter()
-                    .find(|found| found.agent_id == def.id)
-                    .cloned(),
+                discovered: matches.next().cloned(),
+                local_scan_complete: (direct
+                    || crate::acp_client::companion::first_program_declaration(def.id).is_some())
+                .then_some(!discovered.locating && discovered.programs.is_some()),
+                discovered_alternatives: if direct {
+                    matches.cloned().collect()
+                } else {
+                    vec![]
+                },
                 registered: registered.iter().find(|row| row.id == def.id).cloned(),
                 // Existing local discovery has its own official invocation;
                 // registry packaging does not change whether it speaks the protocol.
@@ -631,6 +766,8 @@ fn catalog_entries(
             platform_available: registry_platform_available(entry),
             install_launch: launch,
             discovered: None,
+            local_scan_complete: None,
+            discovered_alternatives: vec![],
             registry_version: Some(entry.version.clone()),
             install_guide: source_url
                 .clone()
@@ -646,7 +783,7 @@ fn catalog_entries(
 
 fn current_catalog_entries(
     registered: &[AgentRow],
-    discovered: &[DiscoveredBinary],
+    discovered: &DiscoverySnapshot,
     registry: &[RegistryAgent],
 ) -> Vec<CatalogEntry> {
     let current = registry
@@ -657,23 +794,25 @@ fn current_catalog_entries(
     catalog_entries(registered, discovered, &current)
 }
 
-/// Probe binaries and refresh the registry cache in the background, then
-/// tell the UI to re-read `catalog_list`. This is the only path that
-/// touches the filesystem or the network.
+/// Publish local paths first, then notify again after optional version
+/// probes and the registry refresh. The worker owns the scan through both
+/// phases even if its original caller stops waiting.
 #[tauri::command]
 pub async fn catalog_scan(app: AppHandle) -> Result<DirectoryRefresh, String> {
+    let permit = app.state::<AgentCatalog>().begin_scan()?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
         let catalog = app.state::<AgentCatalog>();
-        let outcome = catalog.refresh_blocking();
-        crate::ui_transport::emit_event(
-            &app,
-            "catalog:updated",
-            serde_json::json!({ "found": catalog.discovered_cached().map_or(0, |entries| entries.len()) }),
-        );
-        outcome
+        catalog.refresh_blocking(|phase, found| {
+            crate::ui_transport::emit_event(
+                &app,
+                "catalog:updated",
+                serde_json::json!({ "phase": phase, "found": found }),
+            );
+        })
     })
     .await
-    .map_err(|error| format!("catalog scan failed: {error}"))
+    .map_err(|_| "未能完成检查，请重新扫描".to_owned())
 }
 
 /// The merged catalog: defs + registered rows + the last scan's discovery
@@ -685,8 +824,8 @@ pub async fn catalog_list(app: AppHandle) -> Result<Vec<CatalogEntry>, String> {
         let store = app.state::<MetaStore>();
         let catalog = app.state::<AgentCatalog>();
         let registered = store.list_agents()?;
-        let discovered = catalog.discovered_cached().unwrap_or_default();
         let registry = catalog.agents_cached().unwrap_or_default();
+        let discovered = catalog.discovery().clone();
         let mut entries = current_catalog_entries(&registered, &discovered, &registry);
         for entry in &mut entries {
             entry.rollback_available = store
@@ -698,6 +837,9 @@ pub async fn catalog_list(app: AppHandle) -> Result<Vec<CatalogEntry>, String> {
     .await
     .map_err(|error| format!("catalog list failed: {error}"))?
 }
+
+#[cfg(test)]
+mod local_scan_tests;
 
 #[cfg(test)]
 mod tests {
@@ -732,10 +874,14 @@ mod tests {
             updated_at: 0,
         };
         let entry_for = |row: &AgentRow| {
-            catalog_entries(std::slice::from_ref(row), &[], &registry)
-                .into_iter()
-                .find(|entry| entry.agent_id == row.id)
-                .unwrap()
+            catalog_entries(
+                std::slice::from_ref(row),
+                &DiscoverySnapshot::default(),
+                &registry,
+            )
+            .into_iter()
+            .find(|entry| entry.agent_id == row.id)
+            .unwrap()
         };
         assert_eq!(entry_for(&row).program_env.as_deref(), Some("AUTOHAND_CMD"));
 
@@ -786,7 +932,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let original = serde_json::to_value(&registered).unwrap();
-        let entries = current_catalog_entries(&registered, &[], &registry);
+        let entries =
+            current_catalog_entries(&registered, &DiscoverySnapshot::default(), &registry);
         assert_eq!(entries.len(), builtin_defs().len() + 2);
         assert!(entries.iter().all(|entry| entry.first_batch_visible));
         assert!(entries.iter().any(|entry| entry.registry_id == "qoder"));
@@ -835,7 +982,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let entries = catalog_entries(&[], &[], &registry);
+        let entries = catalog_entries(&[], &DiscoverySnapshot::default(), &registry);
         let codex = entries
             .iter()
             .find(|entry| entry.agent_id == "codex")
@@ -868,7 +1015,7 @@ mod tests {
                 }}}
             }]))
             .unwrap();
-            let entries = catalog_entries(&[], &[], &registry);
+            let entries = catalog_entries(&[], &DiscoverySnapshot::default(), &registry);
             let entry = entries
                 .iter()
                 .find(|entry| entry.registry_id == id)
@@ -894,7 +1041,7 @@ mod tests {
                 "sha256": "10f7aca02d265750f43ec6948a63757ea372b1ef52b5c116f55b79d382769ae7"
             }}}
         }])).unwrap();
-        let entries = catalog_entries(&[], &[], &registry);
+        let entries = catalog_entries(&[], &DiscoverySnapshot::default(), &registry);
         let card = entries
             .iter()
             .find(|entry| entry.registry_id == "goose")
@@ -999,7 +1146,7 @@ mod tests {
             serde_json::to_value(&retained[0]).unwrap()["distribution"]["uvx"],
             declaration
         );
-        let entries = catalog_entries(&[], &[], &retained);
+        let entries = catalog_entries(&[], &DiscoverySnapshot::default(), &retained);
         let entry = entries
             .iter()
             .find(|entry| entry.registry_id == "uvx-example")
@@ -1077,7 +1224,7 @@ mod tests {
                 .unwrap_err(),
             "Farfold 当前尚不能安装此条目，请查看官方说明或添加已安装的程序"
         );
-        let entries = catalog_entries(&[], &[], &registry);
+        let entries = catalog_entries(&[], &DiscoverySnapshot::default(), &registry);
         for id in ["unknown", "codex-acp"] {
             let entry = entries
                 .iter()
@@ -1102,7 +1249,7 @@ mod tests {
             {"id":"current-platform","name":"Current platform","distribution":{"binary":{(registry_platform()):{"archive":"https://example.test/agent.zip","cmd":current_command}}}},
             {"id":"../escape","name":"Invalid path","distribution":{"npx":{"package":"example@1"}}}
         ])).unwrap();
-        let entries = catalog_entries(&[], &[], &registry);
+        let entries = catalog_entries(&[], &DiscoverySnapshot::default(), &registry);
         assert_eq!(entries.len(), 6);
         assert_eq!(
             entries

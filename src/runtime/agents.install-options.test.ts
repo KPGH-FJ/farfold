@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { AgentCardModel, AgentRow } from "./agents";
+import type { AgentCardModel, AgentRow, CatalogEntry } from "./agents";
 import {
   captureProgramAuthentication,
   currentAuthenticationRequired,
@@ -8,6 +8,8 @@ import {
 
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
+  listen: vi.fn(),
+  effects: [] as (() => (() => void) | void)[],
   states: [] as unknown[],
   cursor: 0,
   refs: [] as { current: unknown }[],
@@ -17,7 +19,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: h.invoke,
   Channel: class {},
 }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: h.listen }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useState: (initial: unknown) => {
@@ -35,11 +37,12 @@ vi.mock("react", async (original) => ({
   },
   useCallback: (callback: unknown) => callback,
   useMemo: (read: () => unknown) => read(),
-  useEffect: () => {},
+  useEffect: (effect: () => (() => void) | void) => h.effects.push(effect),
   useRef: (current: unknown) => (h.refs[h.refCursor++] ??= { current }),
 }));
 vi.mock("./sessions", () => ({ threads: {} }));
-import { preparationConnection, useAgents } from "./agents";
+import { preparationProgram } from "./agent_preparation";
+import { preparationConnection, toAgentCard, useAgents } from "./agents";
 
 const input = {
   declarationId: "fixture-model-v1",
@@ -55,11 +58,13 @@ const card = {
   custom: false,
 } as AgentCardModel;
 const render = () => {
+  h.effects = [];
   h.cursor = 0;
   h.refCursor = 0;
   return useAgents();
 };
 beforeEach(() => {
+  h.listen.mockReset().mockResolvedValue(() => {});
   h.states = [];
   h.refs = [];
   h.invoke.mockReset().mockImplementation(async (command: string) => {
@@ -403,3 +408,550 @@ it.each([
   await operation;
   expect(phase).toBe("activate");
 });
+
+function pendingScan() {
+  let resolve!: (result: unknown) => void;
+  const promise = new Promise<unknown>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function localProgram() {
+  const entry: CatalogEntry = {
+    agentId: "opencode",
+    displayName: "OpenCode",
+    description: "",
+    registryId: "opencode",
+    installLaunch: { kind: "binary", binary: "opencode", args: ["acp"] },
+    localScanComplete: true,
+    discovered: null,
+    registered: null,
+    registryVersion: "2.0",
+    installable: true,
+  };
+  const program = {
+    agentId: entry.agentId,
+    path: "/fixture/User With Spaces/.opencode/bin/opencode",
+    version: null,
+  };
+  const original = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation(async (name: string, args: unknown) => {
+    if (name === "catalog_list") return [structuredClone(entry)];
+    if (name === "agent_status") return [];
+    return original(name, args);
+  });
+  const actions = () =>
+    h.invoke.mock.calls
+      .map(([name]) => name)
+      .filter((name) => name.startsWith("agent_") && name !== "agent_status");
+  return { entry, program, actions };
+}
+
+it("blocks first install until local discovery and connects before directory or version results", async () => {
+  const { entry, program, actions } = localProgram();
+  entry.localScanComplete = false;
+  const agents = render();
+  const unmount = h.effects[0]();
+  await agents.refresh();
+  const pending = render().cards[0];
+  expect(pending.localScanComplete).toBe(false);
+  expect(await agents.connect(pending, "/work")).toBe(false);
+  expect(actions()).toEqual([]);
+  const scan = pendingScan();
+  h.invoke.mockImplementationOnce(() => scan.promise);
+  const done = agents.rescan();
+  entry.localScanComplete = true;
+  entry.discovered = program;
+  const event = h.listen.mock.calls.find(
+    ([name]) => name === "catalog:updated",
+  )![1];
+  event({ payload: { phase: "local", found: 1 } });
+  await vi.waitFor(() =>
+    expect(render().cards[0].localScanComplete).toBe(true),
+  );
+  const local = render().cards[0];
+  expect(render().scanning).toBe(true);
+  expect(local).toMatchObject({
+    registerable: true,
+    installable: true,
+    discoveredPath: program.path,
+    version: null,
+  });
+  expect(await agents.connect(local, "/work", input, "owner")).toBe(true);
+  expect(h.invoke).toHaveBeenCalledWith("agent_register", {
+    agentId: entry.agentId,
+    path: program.path,
+  });
+  expect(h.invoke).toHaveBeenCalledWith("agent_connect", {
+    agentId: entry.agentId,
+    cwd: "/work",
+    preparationOwner: "owner",
+  });
+  expect(actions()).toEqual(["agent_register", "agent_connect"]);
+  entry.discovered = { ...program, version: "1.0" };
+  event({ payload: { phase: "complete", found: 1 } });
+  scan.resolve({ status: "unavailable" });
+  await done;
+  expect(render().scanning).toBe(false);
+  expect(render().cards[0].localVersion).toBe("1.0");
+  expect(actions()).toEqual(["agent_register", "agent_connect"]);
+  unmount?.();
+});
+
+it("holds cached install actions during a rescan and refuses a stale install when a local program appears", async () => {
+  const { entry, program, actions } = localProgram();
+  const agents = render();
+  await agents.refresh();
+  const install = render().cards[0];
+  const scan = pendingScan();
+  h.invoke.mockImplementationOnce(() => scan.promise);
+  const done = agents.rescan();
+  expect(render().cards[0].localScanComplete).toBe(false);
+  expect(await agents.connect(install, "/work")).toBe(false);
+  expect(await agents.install(install)).toBe(false);
+  expect(actions()).toEqual([]);
+  scan.resolve({ status: "cached", fetchedAt: 1 });
+  await done;
+  entry.discovered = program;
+  expect(await agents.connect(install, "/work")).toBe(false);
+  expect(actions()).toEqual([]);
+  const local = render().cards[0];
+  entry.discovered = null;
+  expect(await agents.connect(local, "/work")).toBe(false);
+  expect(actions()).toEqual([]);
+  expect(await agents.connect(render().cards[0], "/work")).toBe(true);
+  expect(actions()).toEqual(["agent_install", "agent_connect"]);
+});
+
+it("never retries failed local registration via the registry", async () => {
+  const { entry, program, actions } = localProgram();
+  entry.discovered = program;
+  const agents = render();
+  await agents.refresh();
+  const original = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation(async (name: string, args: unknown) => {
+    if (name === "agent_register") throw new Error("missing");
+    return original(name, args);
+  });
+  expect(await agents.connect(render().cards[0], "/work")).toBe(false);
+  expect(actions()).toEqual(["agent_register"]);
+  expect(render().errors[entry.agentId]).toBeTruthy();
+});
+
+it("preserves the chosen program during discovery and still permits an explicit update", async () => {
+  const { entry, program, actions } = localProgram();
+  entry.localScanComplete = false;
+  entry.discovered = program;
+  entry.registered = {
+    id: entry.agentId,
+    name: entry.displayName,
+    source: "registry",
+    command: "/chosen/installation",
+    args: ["acp"],
+    env: [],
+    version: "1.0",
+    handshake: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const agents = render();
+  await agents.refresh();
+  const chosen = render().cards[0];
+  expect(chosen.programPath).toBe(entry.registered.command);
+  expect(await agents.connect(chosen, "/work")).toBe(true);
+  expect(actions()).toEqual(["agent_connect"]);
+  expect(await agents.install(chosen, input)).toBe(true);
+  expect(actions()).toEqual(["agent_connect", "agent_install"]);
+});
+
+it("accepts a second detected program only when the user selects it and the latest scan still lists it", async () => {
+  const { entry, program, actions } = localProgram();
+  entry.discovered = program;
+  const second = { ...program, path: "/second/program", version: "0.9" };
+  entry.discoveredAlternatives = [second];
+  const agents = render();
+  await agents.refresh();
+  const first = render().cards[0];
+  expect(first.discoveredAlternatives).toEqual([second]);
+  const chosen = { ...first, discoveredPath: second.path };
+  entry.discoveredAlternatives = [];
+  expect(await agents.connect(chosen, "/work")).toBe(false);
+  expect(actions()).toEqual([]);
+  entry.discoveredAlternatives = [second];
+  expect(await agents.connect(chosen, "/work")).toBe(true);
+  expect(h.invoke).toHaveBeenCalledWith("agent_register", {
+    agentId: entry.agentId,
+    path: second.path,
+  });
+  expect(actions()).toEqual(["agent_register", "agent_connect"]);
+});
+
+it("waits for the catalog listener before making the startup scan eligible", async () => {
+  const ready = pendingScan();
+  h.listen.mockImplementationOnce(() => ready.promise);
+  render();
+  const unmount = h.effects[0]();
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(render().loading).toBe(true);
+  ready.resolve(() => {});
+  await vi.waitFor(() => expect(render().loading).toBe(false));
+  expect(h.invoke).toHaveBeenCalledWith("catalog_list");
+  unmount?.();
+});
+
+it("keeps the local snapshot retryable if catalog event subscription failed", async () => {
+  const { entry, program } = localProgram();
+  entry.discovered = program;
+  h.listen.mockRejectedValueOnce(new Error("failed"));
+  render();
+  const unmount = h.effects[0]();
+  await vi.waitFor(() => expect(render().loading).toBe(false));
+  expect(render().cards[0].discoveredPath).toBe(program.path);
+  expect(render().loadError).toBeTruthy();
+  unmount?.();
+});
+
+it("never lets a preflight read started before a complete rescan trigger a stale download", async () => {
+  const { entry, program, actions } = localProgram();
+  const agents = render();
+  await agents.refresh();
+  const stale = pendingScan();
+  const old = structuredClone(entry);
+  h.invoke.mockImplementationOnce(() => stale.promise);
+  const pending = agents.connect(render().cards[0], "/work");
+  entry.discovered = program;
+  await agents.rescan();
+  stale.resolve([old]);
+  expect(await pending).toBe(false);
+  expect(actions()).toEqual([]);
+  expect(render().cards[0].discoveredPath).toBe(program.path);
+});
+
+it("retries a failed connection using the newly registered local program without installing or registering again", async () => {
+  const { entry, program, actions } = localProgram();
+  const original = h.invoke.getMockImplementation()!;
+  entry.discovered = program;
+  let fail = true;
+  h.invoke.mockImplementation(async (name: string, args: unknown) => {
+    if (name === "agent_register") {
+      entry.registered = {
+        id: entry.agentId,
+        name: entry.displayName,
+        source: "discovered",
+        command: program.path,
+        args: ["acp"],
+        env: [],
+        version: null,
+        handshake: null,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      return entry.registered;
+    }
+    if (name === "agent_connect" && fail) throw new Error("connection failed");
+    return original(name, args);
+  });
+  const agents = render();
+  await agents.refresh();
+  expect(await agents.connect(render().cards[0], "/work")).toBe(false);
+  expect(render().cards[0]).toMatchObject({
+    status: "installed",
+    programPath: program.path,
+  });
+  const connectionError = render().errors[entry.agentId];
+  expect(connectionError).toBeTruthy();
+  await agents.rescan();
+  expect(render().errors[entry.agentId]).toBe(connectionError);
+  fail = false;
+  expect(await agents.connect(render().cards[0], "/work")).toBe(true);
+  expect(actions()).toEqual([
+    "agent_register",
+    "agent_connect",
+    "agent_connect",
+  ]);
+});
+
+it.each(["removed", "version-only"])(
+  "checks a late preflight for the second local candidate after a rescan (%s)",
+  async (change) => {
+    const { entry, program, actions } = localProgram();
+    const second = { ...program, path: "/other/local/program" };
+    entry.discovered = program;
+    entry.discoveredAlternatives = [second];
+    const agents = render();
+    await agents.refresh();
+    const late = pendingScan();
+    const old = structuredClone(entry);
+    h.invoke.mockImplementationOnce(() => late.promise);
+    const pending = agents.connect(
+      { ...render().cards[0], discoveredPath: second.path },
+      "/work",
+    );
+    entry.discoveredAlternatives =
+      change === "removed" ? [] : [{ ...second, version: "2.0" }];
+    await agents.rescan();
+    late.resolve([old]);
+    const accepted = change === "version-only";
+    expect(await pending).toBe(accepted);
+    expect(actions()).toEqual(
+      accepted ? ["agent_register", "agent_connect"] : [],
+    );
+    if (accepted)
+      expect(h.invoke).toHaveBeenCalledWith("agent_register", {
+        agentId: entry.agentId,
+        path: second.path,
+      });
+  },
+);
+
+it("keeps the selected binary and preparation stable when other discoveries and versions arrive", () => {
+  const { entry } = localProgram();
+  const row: AgentRow = {
+    id: entry.agentId,
+    name: entry.displayName,
+    source: "discovered",
+    command: "/selected",
+    version: "1.2",
+    args: ["acp"],
+    env: [],
+    handshake: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  entry.registered = row;
+  entry.localScanComplete = false;
+  const original = toAgentCard(entry, undefined);
+  entry.localScanComplete = true;
+  entry.discovered = { agentId: row.id, path: "/first", version: "9.9" };
+  entry.discoveredAlternatives = [
+    { agentId: row.id, path: row.command, version: null },
+  ];
+  const pending = toAgentCard(entry, undefined);
+  expect(pending).toMatchObject({
+    discoveredPath: row.command,
+    version: row.version,
+    localVersion: row.version,
+  });
+  expect(preparationProgram(pending)).toBe(preparationProgram(original));
+  entry.discoveredAlternatives[0].version = row.version;
+  expect(preparationProgram(toAgentCard(entry, undefined))).toBe(
+    preparationProgram(original),
+  );
+  entry.discoveredAlternatives[0].version = "1.3";
+  const changed = toAgentCard(entry, undefined);
+  expect(changed.version).toBe("1.3");
+  expect(preparationProgram(changed)).not.toBe(preparationProgram(original));
+  entry.discoveredAlternatives = [];
+  row.version = null;
+  expect(toAgentCard(entry, undefined)).toMatchObject({
+    programPath: row.command,
+    version: null,
+    localVersion: null,
+  });
+  row.source = "registry";
+  expect(toAgentCard(entry, undefined)).toMatchObject({
+    programPath: row.command,
+    version: null,
+    localVersion: null,
+  });
+});
+
+const changedLocal = "程序或安装选项已变化，请重新扫描后再选择。";
+
+function missingSecondProgram(reason: unknown = "AGENT_LOCAL_PROGRAM_CHANGED") {
+  const fixture = localProgram();
+  const { entry, program } = fixture;
+  entry.discovered = program;
+  const second = { ...program, path: "/removed/local/program" };
+  entry.discoveredAlternatives = [second];
+  const original = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation(async (name: string, args: unknown) => {
+    if (name === "agent_register") throw reason;
+    return original(name, args);
+  });
+  return { ...fixture, second };
+}
+
+it("clears only the earlier missing-path error when the new local scan publishes the remaining program", async () => {
+  const { entry, program, second, actions } = missingSecondProgram();
+  const agents = render();
+  const unmount = h.effects[0]();
+  await agents.refresh();
+  const chosen = { ...render().cards[0], discoveredPath: second.path };
+  expect(await agents.connect(chosen, "/work")).toBe(false);
+  expect(render().errors[entry.agentId]).toBe(changedLocal);
+  await agents.refresh();
+  expect(render().errors[entry.agentId]).toBe(changedLocal);
+  h.invoke.mockRejectedValueOnce(new Error("scan failed"));
+  await agents.rescan();
+  expect(render().errors[entry.agentId]).toBe(changedLocal);
+  const scan = pendingScan();
+  h.invoke.mockImplementationOnce(() => scan.promise);
+  const done = agents.rescan();
+  expect(render().errors[entry.agentId]).toBe(changedLocal);
+  entry.discoveredAlternatives = [];
+  const event = h.listen.mock.calls.find(
+    ([name]) => name === "catalog:updated",
+  )![1];
+  event({ payload: { phase: "local", found: 1 } });
+  await vi.waitFor(() =>
+    expect(render().cards[0].localScanComplete).toBe(true),
+  );
+  expect(render().cards[0].discoveredPath).toBe(program.path);
+  expect(render().errors[entry.agentId]).toBeNull();
+  expect(render().scanning).toBe(true);
+  expect(await agents.connect(render().cards[0], "/work")).toBe(false);
+  scan.resolve({ status: "unavailable" });
+  await done;
+  expect(render().errors[entry.agentId]).toBe(changedLocal);
+  h.invoke.mockResolvedValueOnce({ status: "unavailable" });
+  await agents.rescan();
+  expect(render().errors[entry.agentId]).toBeNull();
+  expect(actions()).toEqual(["agent_register", "agent_register"]);
+  unmount?.();
+});
+
+it("retires a stale frontend path review only after an unregistered local result is confirmed", async () => {
+  const { entry, second, actions } = missingSecondProgram();
+  const agents = render();
+  await agents.refresh();
+  const choice = { ...render().cards[0], discoveredPath: second.path };
+  entry.discoveredAlternatives = [];
+  expect(await agents.connect(choice, "/work")).toBe(false);
+  expect(render().errors[entry.agentId]).toBe(changedLocal);
+  entry.localScanComplete = false;
+  await agents.rescan();
+  expect(render().errors[entry.agentId]).toBe(changedLocal);
+  entry.localScanComplete = true;
+  await agents.rescan();
+  expect(render().errors[entry.agentId]).toBeNull();
+  expect(actions()).toEqual([]);
+});
+
+it.each([
+  "AGENT_INITIALIZE_FAILED",
+  "AGENT_LOCAL_PROGRAM_CHANGED: diagnostics",
+  changedLocal,
+])(
+  "keeps unrelated errors after successful rediscovery (%s)",
+  async (reason) => {
+    const { entry, actions } = missingSecondProgram(reason);
+    const agents = render();
+    await agents.refresh();
+    expect(await agents.connect(render().cards[0], "/work")).toBe(false);
+    const error = render().errors[entry.agentId];
+    expect(error).toBeTruthy();
+    await agents.rescan();
+    expect(render().errors[entry.agentId]).toBe(error);
+    expect(actions()).toEqual(["agent_register"]);
+  },
+);
+
+it("preserves a registered program and its error when the backend no longer offers the original candidate", async () => {
+  const { entry, program, actions } = missingSecondProgram(
+    new Error("AGENT_LOCAL_PROGRAM_CHANGED"),
+  );
+  const agents = render();
+  await agents.refresh();
+  expect(await agents.connect(render().cards[0], "/work")).toBe(false);
+  expect(render().errors[entry.agentId]).toBe(changedLocal);
+  entry.registered = {
+    id: entry.agentId,
+    name: entry.displayName,
+    source: "discovered",
+    command: program.path,
+    args: ["acp"],
+    env: [],
+    version: null,
+    handshake: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  entry.discovered = null;
+  entry.discoveredAlternatives = [];
+  await agents.rescan();
+  expect(render().cards[0]).toMatchObject({
+    status: "installed",
+    programPath: program.path,
+  });
+  expect(render().errors[entry.agentId]).toBe(changedLocal);
+  expect(actions()).toEqual(["agent_register"]);
+});
+
+it("sends the first-install choice to the locked reviewer for both entry points", async () => {
+  const { entry, program } = localProgram();
+  const agents = render();
+  await agents.refresh();
+  expect(await agents.connect(render().cards[0], "/work")).toBe(true);
+  expect(h.invoke).toHaveBeenCalledWith(
+    "agent_install",
+    expect.objectContaining({
+      firstInstall: { localPath: null, registryVersion: "2.0" },
+    }),
+  );
+  h.invoke.mockClear();
+  entry.discovered = program;
+  await agents.refresh();
+  expect(await agents.install(render().cards[0], input)).toBe(true);
+  expect(h.invoke).toHaveBeenCalledWith(
+    "agent_install",
+    expect.objectContaining({
+      firstInstall: { localPath: program.path, registryVersion: "2.0" },
+      installationInput: input,
+    }),
+  );
+});
+
+it("binds a companion installation to the same scanned program and catalog release", async () => {
+  const { entry, program, actions } = localProgram();
+  entry.installLaunch = { kind: "npx", package: "fixture", args: [] };
+  entry.programEnv = "EXAMPLE_COMMAND";
+  entry.discovered = program;
+  const agents = render();
+  await agents.refresh();
+  const snapshot = render().cards[0];
+  expect(snapshot.registerable).toBe(false);
+  expect(await agents.connect(snapshot, "/work")).toBe(true);
+  expect(actions()).toEqual(["agent_install", "agent_connect"]);
+  expect(h.invoke).toHaveBeenCalledWith(
+    "agent_install",
+    expect.objectContaining({
+      firstInstall: { localPath: program.path, registryVersion: "2.0" },
+    }),
+  );
+  h.invoke.mockClear();
+  entry.registryVersion = "2.1";
+  expect(await agents.install(snapshot)).toBe(false);
+  entry.registryVersion = "2.0";
+  entry.discovered = { ...program, path: "/other/cli" };
+  expect(await agents.connect(snapshot, "/work")).toBe(false);
+  expect(actions()).toEqual([]);
+});
+
+it.each(["install", "connect"] as const)(
+  "clears the locked first download rejection only after rescan (%s)",
+  async (method) => {
+    const { entry, program } = localProgram();
+    const original = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (name: string, args: unknown) => {
+      if (name === "agent_install")
+        throw new Error("AGENT_LOCAL_PROGRAM_CHANGED");
+      if (name === "catalog_scan") return { status: "unavailable" };
+      return original(name, args);
+    });
+    const agents = render();
+    await agents.refresh();
+    const first = render().cards[0];
+    expect(
+      await (method === "connect"
+        ? agents.connect(first, "/work")
+        : agents.install(first)),
+    ).toBe(false);
+    expect(render().errors[first.id]).toBe(changedLocal);
+    entry.discovered = program;
+    await agents.rescan();
+    expect(render().errors[first.id]).toBeNull();
+  },
+);

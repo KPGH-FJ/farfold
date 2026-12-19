@@ -753,6 +753,7 @@ export const STRINGS = {
       refreshFailed: "未能刷新 Agent 列表，请重试",
       installFailed: "安装失败",
       scanFailed: "扫描失败",
+      reviewLocalProgram: "程序或安装选项已变化，请重新扫描后再选择。",
       keptInstallations: (items: string[] | string) =>
         `接入已移除；以下程序目录未能删除，仍保留在本机：${
           Array.isArray(items) ? items.join("；") : items

@@ -303,8 +303,11 @@
   color: var(--accent);
   font-weight: 520;
 }
-.workspace-welcome-browse {
-  align-self: flex-start;
+.workspace-welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 .workspace-folder-bar {
   display: flex;

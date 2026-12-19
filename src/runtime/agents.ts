@@ -14,7 +14,7 @@ import {
   hasPendingProgramAuthenticationChange,
   programAuthenticationChanged,
 } from "./authentication";
-import { uiError } from "./ui_error";
+import { isLocalProgramChanged, uiError } from "./ui_error";
 import { ERROR_STRINGS } from "./error_strings";
 import { threads } from "./sessions";
 import { hasActiveWork, hasPendingRequests } from "./session_types";
@@ -83,7 +83,10 @@ export interface CatalogEntry {
   /** Reviewed discovery scope only; registered programs remain manageable. */
   firstBatchVisible?: boolean;
   installLaunch: AgentLaunch | null;
+  /** Set only on direct-launch definitions. A cached installer is unsafe until this scan completes. */
+  localScanComplete?: boolean;
   discovered: DiscoveredBinary | null;
+  discoveredAlternatives?: DiscoveredBinary[];
   registered: AgentRow | null;
   registryVersion: string | null;
   installable: boolean;
@@ -198,12 +201,14 @@ export function agentInstall(
   agentId: string,
   onProgress: (p: InstallProgress) => void,
   installationInput?: InstallationInput,
+  firstInstall?: { localPath: string | null; registryVersion: string | null },
 ): Promise<AgentRow> {
   return runProgramCommand(
     "agent_install",
     {
       agentId,
       ...(installationInput ? { installationInput } : {}),
+      ...(firstInstall ? { firstInstall } : {}),
     },
     "prepare",
     onProgress,
@@ -419,7 +424,10 @@ export interface AgentCardModel {
   localVersion?: string | null;
   /** Login methods reported by the live connection (empty when not connected). */
   authMethods: string[];
+  /** First use waits for the local paths involved in this choice. */
+  localScanComplete?: boolean;
   discoveredPath: string | null;
+  discoveredAlternatives?: DiscoveredBinary[];
   registryVersion: string | null;
   source: AgentSource | null;
   installable: boolean;
@@ -454,14 +462,22 @@ function liveConnection(
 export function toAgentCard(
   entry: CatalogEntry,
   statuses: AgentConnectionStatus[] | undefined,
+  checkingLocal = false,
 ): AgentCardModel {
   const live = liveConnection(statuses);
   const connected = live?.state === "ready";
-  const discoveredRegisteredVersion =
-    entry.registered?.source === "discovered" &&
-    entry.discovered?.path === entry.registered.command
-      ? entry.discovered.version
-      : null;
+  // A registered binary owns its path. A different PATH entry (even the
+  // first result) must not change its version or invalidate preparation.
+  const binary = entry.installLaunch?.kind === "binary";
+  const selected = binary ? entry.registered : null;
+  const selectedLocal = selected?.source === "discovered" ? selected : null;
+  const programs = entry.discovered
+    ? [entry.discovered, ...(entry.discoveredAlternatives ?? [])]
+    : [];
+  const discovered = selected
+    ? programs.find((item) => item.path === selectedLocal?.command)
+    : entry.discovered;
+  const localVersion = discovered?.version ?? selectedLocal?.version ?? null;
   const status: AgentCardStatus = connected
     ? "connected"
     : entry.registered
@@ -481,9 +497,9 @@ export function toAgentCard(
       !connected && !!statuses?.some((item) => item.state === "failed"),
     version:
       live?.agentVersion ??
-      discoveredRegisteredVersion ??
+      (selectedLocal ? localVersion : null) ??
       entry.registered?.version ??
-      entry.discovered?.version ??
+      discovered?.version ??
       null,
     authMethods:
       liveConnection(
@@ -492,8 +508,15 @@ export function toAgentCard(
             !status.serviceContext && status.purpose !== "conversation",
         ),
       )?.authMethods ?? [],
-    localVersion: entry.discovered?.version ?? null,
-    discoveredPath: entry.discovered?.path ?? null,
+    localVersion,
+    localScanComplete:
+      connected || entry.registered
+        ? undefined
+        : entry.localScanComplete && !checkingLocal,
+    discoveredPath: selectedLocal?.command ?? discovered?.path ?? null,
+    discoveredAlternatives: selected
+      ? programs.filter((item) => item.path !== selectedLocal?.command)
+      : entry.discoveredAlternatives,
     registryVersion: entry.registryVersion,
     source: (entry.registered?.source as AgentSource | undefined) ?? null,
     installable: entry.installable,
@@ -515,8 +538,7 @@ export function toAgentCard(
           ([name]) => name === entry.programEnv,
         )?.[1] ?? null)
       : entry.registered?.command,
-    registerable:
-      entry.installLaunch?.kind === "binary" && entry.discovered !== null,
+    registerable: binary && entry.discovered !== null,
     custom: false,
     handshake: entry.registered?.handshake ?? null,
   };
@@ -615,10 +637,11 @@ export function mergeAgentCards(
   entries: CatalogEntry[],
   rows: AgentRow[],
   statuses: Record<string, AgentConnectionStatus[]>,
+  checkingLocal = false,
 ): AgentCardModel[] {
   const catalogIds = new Set(entries.map((entry) => entry.agentId));
   const cards = entries.map((entry) =>
-    toAgentCard(entry, statuses[entry.agentId]),
+    toAgentCard(entry, statuses[entry.agentId], checkingLocal),
   );
   const customs = rows
     .filter((row) => !catalogIds.has(row.id))
@@ -758,6 +781,7 @@ export function useAgents(): AgentsState {
   const programRead = useRef({
     started: 0,
     applied: 0,
+    catalog: [] as CatalogEntry[],
     selections: new Map<string, ProgramSelection>(),
   });
   const [loading, setLoading] = useState(true);
@@ -768,8 +792,14 @@ export function useAgents(): AgentsState {
     Record<string, AgentConnectionStatus[]>
   >({});
   const [busy, setBusy] = useState<Record<string, AgentBusy | null>>({});
-  const [scanning, setScanning] = useState(false);
-  const scanInProgress = useRef(false);
+  const [scanPhase, setScanPhase] = useState<"local" | "directory" | null>(
+    null,
+  );
+  const changedLocalPrograms = useRef(new Set<string>());
+  const scanInProgress = useRef<{
+    waitingForLocal: boolean;
+    previousChanges: Set<string>;
+  } | null>(null);
   const [directoryRefresh, setDirectoryRefresh] =
     useState<DirectoryRefresh | null>(null);
   const [installProgress, setInstallProgress] = useState<
@@ -784,6 +814,9 @@ export function useAgents(): AgentsState {
     const programs = programRead.current;
     // Native selection completed. Any older snapshot can still describe the former program.
     programs.applied = ++programs.started;
+    programs.catalog = programs.catalog.filter(
+      (item) => item.agentId !== agent,
+    );
     programs.selections.delete(agent);
     programAuthenticationChanged(agent);
   }, []);
@@ -802,6 +835,7 @@ export function useAgents(): AgentsState {
     if (!loaded || isObsolete()) return;
     const [snapshot, catalog] = loaded;
     programs.applied = version;
+    programs.catalog = catalog;
     const previous = programs.selections;
     const companionKeys = new Map(
       catalog.map((entry) => [entry.agentId, entry.programEnv]),
@@ -852,35 +886,76 @@ export function useAgents(): AgentsState {
     setLoadError(null);
   }, []);
 
+  const finishLocalScan = useCallback(() => {
+    const scan = scanInProgress.current;
+    if (!scan?.waitingForLocal) return;
+    scan.waitingForLocal = false;
+    // Only a new, confirmed local result resolves a prior first-use path
+    // error. A cached list read, a failed scan or a later error cannot.
+    for (const entry of programRead.current.catalog) {
+      if (
+        entry.localScanComplete &&
+        !entry.registered &&
+        scan.previousChanges.has(entry.agentId)
+      ) {
+        changedLocalPrograms.current.delete(entry.agentId);
+        setErrors((prev) => ({ ...prev, [entry.agentId]: null }));
+      }
+    }
+  }, []);
+
   const rescan = useCallback(async () => {
     if (scanInProgress.current) return;
-    scanInProgress.current = true;
-    setScanning(true);
+    // Block an already-rendered install action before catalog_scan reaches the backend.
+    scanInProgress.current = {
+      waitingForLocal: true,
+      previousChanges: new Set(changedLocalPrograms.current),
+    };
+    setScanPhase("local");
     setDirectoryRefresh(null);
     setErrors((prev) => ({ ...prev, __scan: null }));
     try {
       const outcome = await catalogScan();
       await refresh();
+      finishLocalScan();
       setDirectoryRefresh(outcome);
     } catch {
-      setErrors((prev) => ({
-        ...prev,
-        __scan: STRINGS.agents.errors.scanFailed,
-      }));
+      if (scanInProgress.current?.waitingForLocal)
+        setErrors((prev) => ({
+          ...prev,
+          __scan: STRINGS.agents.errors.scanFailed,
+        }));
+      else setLoadError(STRINGS.agents.errors.refreshFailed);
     } finally {
-      scanInProgress.current = false;
-      setScanning(false);
+      scanInProgress.current = null;
+      setScanPhase(null);
     }
-  }, [refresh]);
+  }, [finishLocalScan, refresh]);
 
   useEffect(() => {
     let cancelled = false;
-    const unlistenCatalog = listen("catalog:updated", () => {
-      void refresh().catch((reason) => {
-        if (!cancelled)
-          setLoadError(uiError(reason, STRINGS.repair.requestFailed));
-      });
-    });
+    const unlistenCatalog = listen<{ phase: "local" | "complete" }>(
+      "catalog:updated",
+      (event) => {
+        const scan = scanInProgress.current;
+        void refresh()
+          .then(() => {
+            if (
+              !cancelled &&
+              scan?.waitingForLocal &&
+              scanInProgress.current === scan &&
+              event.payload.phase === "local"
+            ) {
+              finishLocalScan();
+              setScanPhase("directory");
+            }
+          })
+          .catch((reason) => {
+            if (!cancelled)
+              setLoadError(uiError(reason, STRINGS.repair.requestFailed));
+          });
+      },
+    );
     const unlisten = listen<AgentConnectionStatus>("agent:status", (event) => {
       const status = event.payload;
       if (!status?.agentId) return;
@@ -894,10 +969,14 @@ export function useAgents(): AgentsState {
         return { ...prev, [status.agentId]: next };
       });
     });
-    // Subscribe before reading status so an idle close cannot fall in between.
-    void unlisten
-      .then(() => {
-        if (!cancelled) return refresh();
+    // Subscribe before reading status or starting discovery. A fast local
+    // result can otherwise arrive before the catalog listener is ready.
+    void Promise.allSettled([unlisten, unlistenCatalog])
+      .then(async (listeners) => {
+        if (cancelled) return;
+        await refresh();
+        if (!cancelled && listeners.some((item) => item.status === "rejected"))
+          setLoadError(STRINGS.agents.errors.refreshFailed);
       })
       .catch((reason) => {
         if (!cancelled)
@@ -908,10 +987,16 @@ export function useAgents(): AgentsState {
       });
     return () => {
       cancelled = true;
-      void unlisten.then((off) => off());
-      void unlistenCatalog.then((off) => off());
+      void unlisten.then(
+        (off) => off(),
+        () => {},
+      );
+      void unlistenCatalog.then(
+        (off) => off(),
+        () => {},
+      );
     };
-  }, [refresh]);
+  }, [finishLocalScan, refresh]);
 
   // One background scan per hook lifetime warms the catalog caches;
   // `catalog_list` itself never probes binaries or the network.
@@ -935,6 +1020,8 @@ export function useAgents(): AgentsState {
 
   const setErrorFor = useCallback(
     (agentId: string, value: string | null, cwd?: string) => {
+      changedLocalPrograms.current.delete(agentId);
+      scanInProgress.current?.previousChanges.delete(agentId);
       setErrors((prev) => ({ ...prev, [agentId]: value }));
       setFailedWorkDirectories((prev) => ({
         ...prev,
@@ -943,6 +1030,56 @@ export function useAgents(): AgentsState {
             ? (cwd ?? null)
             : null,
       }));
+    },
+    [],
+  );
+
+  const reportLocalProgramChange = useCallback(
+    (agentId: string) => {
+      setErrorFor(agentId, STRINGS.agents.errors.reviewLocalProgram);
+      changedLocalPrograms.current.add(agentId);
+    },
+    [setErrorFor],
+  );
+
+  // Setup may await a working directory before using its captured card. Confirm
+  // the user's exact action against the latest local results, never substitute
+  // a download for a vanished path or another program for an install.
+  const confirmFirstProgram = useCallback(
+    async (card: AgentCardModel, managedInstall = false) => {
+      if (!card.localScanComplete || scanInProgress.current?.waitingForLocal)
+        return false;
+      const matches = (catalog: CatalogEntry[]) => {
+        const entry = catalog.find((item) => item.agentId === card.id);
+        if (
+          !entry?.localScanComplete ||
+          entry.registered ||
+          ((managedInstall || !card.registerable) &&
+            (!entry.installable ||
+              entry.registryVersion !== card.registryVersion))
+        )
+          return false;
+        if (!card.registerable)
+          return (entry.discovered?.path ?? null) === card.discoveredPath;
+        if (entry.installLaunch?.kind !== "binary") return false;
+        return (
+          !!card.discoveredPath &&
+          (entry.discovered?.path === card.discoveredPath ||
+            !!entry.discoveredAlternatives?.some(
+              (item) => item.path === card.discoveredPath,
+            ))
+        );
+      };
+      const programs = programRead.current;
+      const before = programs.applied;
+      const latest = await catalogList();
+      // A rescan can finish while this read is in flight. Check both snapshots
+      // in that case, allowing a version-only update for the same path.
+      return (
+        !scanInProgress.current?.waitingForLocal &&
+        matches(latest) &&
+        (before === programs.applied || matches(programs.catalog))
+      );
     },
     [],
   );
@@ -965,8 +1102,15 @@ export function useAgents(): AgentsState {
         ) {
           // Already registered: connect directly. A ready conversation
           // connection does not block the preparation connection.
+        } else if (
+          card.localScanComplete !== undefined &&
+          !(await confirmFirstProgram(card))
+        ) {
+          reportLocalProgramChange(card.id);
+          return false;
         } else if (card.registerable && card.discoveredPath) {
           await agentRegister(card.id, card.discoveredPath);
+          acceptProgram(card.id);
         } else {
           setBusyFor(card.id, "install");
           const finish = beginProgramAuthenticationChange(card.id);
@@ -975,6 +1119,12 @@ export function useAgents(): AgentsState {
               card.id,
               (p) => setInstallProgress((prev) => ({ ...prev, [card.id]: p })),
               input,
+              card.localScanComplete
+                ? {
+                    localPath: card.discoveredPath,
+                    registryVersion: card.registryVersion,
+                  }
+                : undefined,
             );
             acceptProgram(card.id);
           } finally {
@@ -985,6 +1135,10 @@ export function useAgents(): AgentsState {
         await agentConnect(card.id, target, preparationOwner);
         return true;
       } catch (reason) {
+        if (card.localScanComplete && isLocalProgramChanged(reason)) {
+          reportLocalProgramChange(card.id);
+          return false;
+        }
         setErrorFor(
           card.id,
           uiError(reason, STRINGS.agents.errors.connectFailed),
@@ -998,7 +1152,15 @@ export function useAgents(): AgentsState {
         setBusyFor(card.id, null);
       }
     },
-    [acceptProgram, connectCwd, refresh, setBusyFor, setErrorFor],
+    [
+      acceptProgram,
+      confirmFirstProgram,
+      reportLocalProgramChange,
+      connectCwd,
+      refresh,
+      setBusyFor,
+      setErrorFor,
+    ],
   );
 
   /** Drop the live connection and connect again (picks up env/auth changes). */
@@ -1105,15 +1267,30 @@ export function useAgents(): AgentsState {
     setErrorFor(card.id, null);
     const finish = beginProgramAuthenticationChange(card.id);
     try {
+      if (
+        card.localScanComplete !== undefined &&
+        !(await confirmFirstProgram(card, true))
+      ) {
+        reportLocalProgramChange(card.id);
+        return false;
+      }
       await agentInstall(
         card.id,
         (p) => setInstallProgress((prev) => ({ ...prev, [card.id]: p })),
         input,
+        card.localScanComplete
+          ? {
+              localPath: card.discoveredPath,
+              registryVersion: card.registryVersion,
+            }
+          : undefined,
       );
       acceptProgram(card.id);
       return true;
     } catch (reason) {
-      setErrorFor(card.id, uiError(reason, STRINGS.install.failed));
+      if (card.localScanComplete && isLocalProgramChanged(reason))
+        reportLocalProgramChange(card.id);
+      else setErrorFor(card.id, uiError(reason, STRINGS.install.failed));
       setInstallProgress((prev) => ({
         ...prev,
         [card.id]: { stage: "stopped", bytes: null, total: null },
@@ -1180,7 +1357,12 @@ export function useAgents(): AgentsState {
     }
     return extensionTracker.current!.update([...registered.values()]);
   }, [entries, rows]);
-  const cards = mergeAgentCards(entries, rows, statuses);
+  const cards = mergeAgentCards(
+    entries,
+    rows,
+    statuses,
+    scanPhase === "local" || !!errors.__scan,
+  );
   const connectedCards = cards.filter((card) => card.status === "connected");
 
   return {
@@ -1191,7 +1373,7 @@ export function useAgents(): AgentsState {
     connectedCards,
     statuses,
     busy,
-    scanning,
+    scanning: scanPhase !== null,
     directoryRefresh,
     installProgress,
     install,

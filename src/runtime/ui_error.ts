@@ -2,6 +2,15 @@ import { STRINGS } from "./strings";
 import { ERROR_STRINGS } from "./error_strings";
 import { WORKSPACE_STRINGS } from "./workspace_strings";
 
+export function isLocalProgramChanged(reason: unknown): boolean {
+  return (
+    reason === "AGENT_LOCAL_PROGRAM_CHANGED" ||
+    (reason instanceof Error &&
+      reason.name === "Error" &&
+      reason.message === "AGENT_LOCAL_PROGRAM_CHANGED")
+  );
+}
+
 export function isSessionToolChangePending(reason: unknown): boolean {
   return (
     reason === "SESSION_TOOL_CHANGE_PENDING" ||
@@ -21,6 +30,8 @@ export function workDirectoryError(reason: unknown): string | undefined {
 
 /** Exact app-owned opening codes only; unknown objects and diagnostics stay private. */
 export function agentOpenError(reason: unknown): string | undefined {
+  if (isLocalProgramChanged(reason))
+    return STRINGS.agents.errors.reviewLocalProgram;
   if (isSessionToolChangePending(reason))
     return ERROR_STRINGS.sessionToolChangePending;
   const code =
@@ -106,7 +117,7 @@ export function uiError(reason: unknown, fallback: string): string {
       );
   }
   if (
-    /AGENT_(?:INITIALIZE_|CONNECTION_|START_|OPEN_|WORK_DIRECTORY_|INSTALL_STABLE_VERSION_)/i.test(
+    /AGENT_(?:LOCAL_PROGRAM_|INITIALIZE_|CONNECTION_|START_|OPEN_|WORK_DIRECTORY_|INSTALL_STABLE_VERSION_)/i.test(
       raw,
     )
   )

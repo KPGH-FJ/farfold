@@ -235,6 +235,31 @@ fn select_service(
     }
 }
 
+// A fresh lookup may use another name for the same selected executable.
+// The caller's canonical path is the reference. Resolving both sides could
+// silently accept a redirected selection. Never rewrite the stored row.
+pub(super) fn selected_alias_target<'a>(
+    selected: &'a AgentRow,
+    current: &AgentRow,
+) -> Option<&'a str> {
+    if current.command == selected.command
+        || !crate::agent_discovery::is_direct_program(current)
+        || selected.source != current.source
+        || selected.id != current.id
+        || selected.args != current.args
+        || selected.env != current.env
+    {
+        return None;
+    }
+    let alias = Path::new(&current.command);
+    let original = Path::new(&selected.command);
+    (alias.is_absolute()
+        && alias.file_name() == original.file_name()
+        && crate::agent_discovery::validate_executable_path(&current.command)
+            .is_ok_and(|resolved| resolved == original))
+    .then_some(selected.command.as_str())
+}
+
 impl AcpManager {
     pub(crate) async fn connect_selected(
         &self,
@@ -452,6 +477,7 @@ impl AcpManager {
                 preparation_view,
                 sdk,
                 copilot,
+                Some(agent),
             )
             .await?;
         let connection = self
@@ -661,6 +687,76 @@ pub async fn service_capabilities(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(unix)]
+    #[test]
+    fn discovered_alias_pins_only_the_original_executable() {
+        use std::{fs, os::unix::fs::symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let target = root.join("opencode");
+        let alias = root.join("link/opencode");
+        let other = root.join("other/opencode");
+        fs::create_dir(alias.parent().unwrap()).unwrap();
+        fs::create_dir(other.parent().unwrap()).unwrap();
+        for file in [&target, &other] {
+            fs::write(file, b"fixture, never run").unwrap();
+            crate::process_platform::set_executable(file).unwrap();
+        }
+        let selected = AgentRow {
+            id: "opencode".into(),
+            source: "discovered".into(),
+            name: "Fixture".into(),
+            command: target.to_str().unwrap().into(),
+            args: vec!["acp".into()],
+            env: vec![],
+            version: None,
+            handshake: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let mut stored = selected.clone();
+        stored.command = alias.to_str().unwrap().into();
+        symlink(&target, &alias).unwrap();
+        let chosen = selected_alias_target(&selected, &stored).unwrap();
+        assert_eq!(chosen, selected.command);
+        let matches = crate::agent_discovery::current_program_matches;
+        assert!(matches(Path::new(chosen), &stored.command));
+        let mut changed = stored.clone();
+        changed.env.push(("EXAMPLE".into(), "changed".into()));
+        assert!(selected_alias_target(&selected, &changed).is_none());
+
+        let store = MetaStore::open(&root.join("test.sqlite3")).unwrap();
+        store.insert_agent(&stored).unwrap();
+        let handshake = json!({"protocolVersion":1});
+        store
+            .set_agent_handshake_checked(&stored, &handshake, || {
+                assert!(matches(Path::new(chosen), &stored.command));
+                Ok(())
+            })
+            .unwrap();
+        let late = store.set_agent_handshake_checked(&stored, &json!({"late": true}), || {
+            fs::remove_file(&alias).unwrap();
+            symlink(&other, &alias).unwrap();
+            crate::agent_discovery::check_program(Path::new(chosen), &stored.command)
+        });
+        assert_eq!(
+            late.unwrap_err(),
+            crate::agent_discovery::LOCAL_PROGRAM_CHANGED
+        );
+        let saved = store.get_agent(&selected.id).unwrap().unwrap();
+        assert_eq!(saved.command, stored.command);
+        assert_eq!(saved.handshake, Some(handshake));
+        assert!(!matches(Path::new(chosen), &stored.command));
+        assert!(selected_alias_target(&selected, &stored).is_none());
+
+        // Even when both now point at the same replacement, neither is safe.
+        fs::remove_file(&target).unwrap();
+        symlink(&other, &target).unwrap();
+        assert!(selected_alias_target(&selected, &stored).is_none());
+        assert!(!matches(Path::new(chosen), &stored.command));
+        assert!(!matches(Path::new(chosen), chosen));
+    }
+
     fn identity() -> ServiceIdentity {
         ServiceIdentity {
             id: "service-a".into(),

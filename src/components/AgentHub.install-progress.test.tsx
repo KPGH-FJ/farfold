@@ -448,13 +448,13 @@ it("keeps a failed Agent's message visible after leaving, without leaking it or 
   expect(text(article().props.children as ReactNode)).toContain(
     STRINGS.install.failed,
   );
-  expect(status()).toBe("");
-  expect(text(primary().props.children as ReactNode)).toContain("接入本机程序");
+  expect(status()).toContain("还需安装接入组件");
+  expect(text(primary().props.children as ReactNode)).toContain("查看安装方式");
   expect(
     text(article("other-agent").props.children as ReactNode),
   ).not.toContain(STRINGS.install.failed);
   expect(text(primary("other-agent").props.children as ReactNode)).toContain(
-    "接入本机程序",
+    "查看安装方式",
   );
   agents.busy[card.id] = "install";
   agents.installProgress[card.id].stage = "download";
@@ -519,4 +519,43 @@ it("keeps download size and cancellation together on the program preparation pag
   const cancel = nodes(progress).find((node) => node.type === "button")!;
   (cancel.props.onClick as () => void)();
   expect(agents.cancelInstall).toHaveBeenCalledExactlyOnceWith(card.id);
+});
+
+it("updates the open detail and setup for a direct discovery while the directory is still refreshing", () => {
+  agents.busy = {};
+  agents.scanning = true;
+  agents.cards[0] = { ...card, localScanComplete: false, registerable: true };
+  expect(status()).toContain(S.checkingLocal);
+  expect(text(primary().props.children as ReactNode)).not.toContain(
+    "接入本机程序",
+  );
+  clickCard(
+    nodes(article()).find((node) =>
+      String(node.props.className).includes("agent-directory-open"),
+    )!,
+  );
+  const detail = () => render().find((node) => node.type === AgentDetails)!;
+  expect(detail().props.status).toMatchObject({
+    tone: "progress",
+    label: S.checkingLocal,
+  });
+  agents.cards[0] = { ...agents.cards[0], localScanComplete: true };
+  expect(detail().props.actionLabel).toBe("接入本机程序");
+  (detail().props.onPrepare as () => void)();
+  const setup = () => render().find((node) => node.type === AgentSetup)!;
+  expect(setup().props.card).toBe(agents.cards[0]);
+  agents.cards[0] = { ...agents.cards[0], localVersion: "2.0" };
+  expect(setup().props.card).toBe(agents.cards[0]);
+  expect(agents.connect).not.toHaveBeenCalled();
+  expect(agents.install).not.toHaveBeenCalled();
+});
+
+it("does not offer direct local connection when a companion component cannot be installed", () => {
+  agents.busy = {};
+  agents.cards[0] = { ...card, registerable: false, installable: false };
+  expect(text(primary().props.children as ReactNode)).toBe("查看接入方式");
+  clickCard(primary());
+  expect(render().some((node) => node.type === AgentSetup)).toBe(true);
+  expect(agents.connect).not.toHaveBeenCalled();
+  expect(agents.install).not.toHaveBeenCalled();
 });

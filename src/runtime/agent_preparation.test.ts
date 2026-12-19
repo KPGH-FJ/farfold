@@ -601,6 +601,9 @@ describe("real Agent preparation request ownership", () => {
     f.admission.resolve({ status: "unknown" });
     await sending;
     expect(f.controller.getSnapshot().phase).toBe("unknown");
+    f.controller.invalidate(false);
+    expect(f.controller.getSnapshot().phase).toBe("unknown");
+    expect(f.port.cancel).not.toHaveBeenCalled();
     expect(f.controller.canPrepare()).toBe(false);
     await f.controller.prepare(f.input, true);
     await f.controller.start();
@@ -645,12 +648,16 @@ describe("real Agent preparation request ownership", () => {
     expect(f.controller.verified("program1")).toBe(false);
   });
 
-  it("keeps pending approvals visible through the actual thread and permits completion after handoff", async () => {
+  async function acceptedTest() {
     const f = fixture();
     await f.controller.prepare(f.input);
     const sending = f.controller.start();
     f.admission.resolve({ status: "accepted" });
     await sending;
+    return f;
+  }
+
+  function waitForReply(f: ReturnType<typeof fixture>) {
     f.state().pendingElicitations.push({
       requestId: "question",
       toolCallId: null,
@@ -661,6 +668,11 @@ describe("real Agent preparation request ownership", () => {
       error: null,
     });
     f.emit(f.state().key);
+  }
+
+  it("keeps pending approvals visible through the actual thread and permits completion after handoff", async () => {
+    const f = await acceptedTest();
+    waitForReply(f);
     expect(f.controller.getSnapshot()).toMatchObject({
       phase: "needs_action",
       threadKey: f.state().key,
@@ -669,6 +681,188 @@ describe("real Agent preparation request ownership", () => {
     f.text();
     f.end();
     expect(f.controller.getSnapshot().phase).toBe("passed");
+  });
+
+  it("can stop the original test while it awaits a reply", async () => {
+    const f = await acceptedTest();
+    const thread = f.state();
+    waitForReply(f);
+    f.controller.stop();
+    expect(f.port.cancel).toHaveBeenCalledExactlyOnceWith(thread.key);
+    expect(thread.stopping).toBe(true);
+  });
+
+  it.each([undefined, "controlled failure"])(
+    "keeps the attempted stop unknown without an acknowledged terminal reason (%s)",
+    async (error) => {
+      const f = await acceptedTest();
+      const thread = f.state();
+      f.controller.stop();
+      // The cancel acknowledgement cannot refresh the phase after invalidation.
+      await f.port.cancel.mock.results[0].value;
+      applyTurnEnd(thread, { error });
+      // The current prompt owner received turnEnd without a known stopReason.
+      thread.connectionOutcomeUnknown = true;
+      f.emit(thread.key);
+      expect(f.controller.getSnapshot().phase).toBe("unknown");
+      f.controller.invalidate(false);
+      expect.soft(f.controller.getSnapshot().phase).toBe("unknown");
+      f.controller.invalidate();
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: "unknown",
+        threadKey: thread.key,
+      });
+      expect(f.controller.canPrepare()).toBe(false);
+      await f.controller.prepare(f.input, true);
+      expect(f.port.open).toHaveBeenCalledTimes(1);
+      expect(f.controller.verified("program1")).toBe(false);
+      expect(f.port.cancel).toHaveBeenCalledTimes(1);
+      expect(f.port.send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not repeat a pending or unconfirmed stop on invalidation", async () => {
+    const f = await acceptedTest();
+    const thread = f.state();
+    f.controller.stop();
+    f.controller.invalidate(false);
+    expect(f.controller.getSnapshot().phase).toBe("stopping");
+    expect.soft(f.port.cancel).toHaveBeenCalledTimes(1);
+
+    thread.stopping = false;
+    thread.stopUnconfirmed = true;
+    f.emit(thread.key);
+    expect(f.controller.getSnapshot().phase).toBe("unknown");
+    f.controller.invalidate();
+    expect(f.controller.getSnapshot().phase).toBe("unknown");
+    expect(f.controller.canPrepare()).toBe(false);
+    expect(f.port.cancel).toHaveBeenCalledExactlyOnceWith(thread.key);
+
+    f.end("cancelled");
+    expect(f.controller.getSnapshot().phase).toBe("cancelled");
+    expect(f.controller.canPrepare()).toBe(true);
+  });
+
+  it("keeps a confirmed test stop separate from a later uncertain admission", async () => {
+    const f = await acceptedTest();
+    const thread = f.state();
+    f.controller.stop();
+    f.end("cancelled");
+    expect(f.controller.getSnapshot().phase).toBe("cancelled");
+
+    thread.roundItemBase = thread.items.length;
+    thread.uncertainPrompt = [{ type: "text", text: "Next request" }];
+    thread.connectionOutcomeUnknown = true;
+    f.emit(thread.key);
+    expect(f.controller.getSnapshot().phase).toBe("cancelled");
+    expect(f.controller.canPrepare()).toBe(false);
+    expect(f.port.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the test receipt when stopping a later turn times out", async () => {
+    const f = await acceptedTest();
+    const thread = f.state();
+    f.text();
+    f.end();
+    expect(f.controller.getSnapshot().phase).toBe("passed");
+
+    thread.roundItemBase = thread.items.length;
+    thread.running = true;
+    thread.stopUnconfirmed = true;
+    f.emit(thread.key);
+    expect(f.controller.getSnapshot()).toMatchObject({
+      phase: "passed",
+      reply: "FARFOLD-challenge",
+    });
+    expect(f.controller.verified("program1")).toBe(true);
+    expect(f.controller.canPrepare()).toBe(false);
+    f.controller.invalidate(false);
+    expect(f.controller.getSnapshot().phase).toBe("stale");
+    expect(f.controller.verified("program1")).toBe(false);
+    expect(f.controller.canPrepare()).toBe(false);
+    expect(f.port.cancel).not.toHaveBeenCalled();
+  });
+
+  it.each(["invalidate", "stop"] as const)(
+    "does not expose or stop a later turn awaiting a reply on %s",
+    async (action) => {
+      const f = await acceptedTest();
+      const thread = f.state();
+      f.text();
+      f.end();
+      expect(f.controller.getSnapshot().phase).toBe("passed");
+
+      thread.running = true;
+      applyUpdate(thread, {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "Next request" },
+      });
+      thread.roundItemBase = thread.items.length;
+      f.text("ordinary reply");
+      waitForReply(f);
+      expect
+        .soft(f.controller.getSnapshot().reply)
+        .not.toContain("ordinary reply");
+      expect.soft(f.controller.getSnapshot().phase).not.toBe("needs_action");
+      f.controller[action]();
+      expect.soft(f.port.cancel).not.toHaveBeenCalled();
+      expect.soft(thread.stopping).toBe(false);
+      expect(thread.pendingElicitations[0]?.status).toBe("pending");
+      expect(f.controller.getSnapshot().reply).not.toContain("ordinary reply");
+    },
+  );
+
+  it.each(["replacement", "new connection", "later turn"] as const)(
+    "keeps a delayed test admission from cancelling a %s",
+    async (change) => {
+      const f = fixture();
+      await f.controller.prepare(f.input);
+      const old = f.state();
+      const sending = f.controller.start();
+      f.controller.stop();
+      if (change === "replacement") {
+        const other = freshThreadState(
+          old.key,
+          old.agentId,
+          old.cwd,
+          old.nativeSessionId,
+        );
+        other.running = true;
+        f.states.set(old.key, other);
+      } else if (change === "new connection") {
+        old.connectionId = "reopened";
+      } else {
+        f.text();
+        f.end();
+        old.running = true;
+        old.roundItemBase = old.items.length;
+      }
+      f.admission.resolve({ status: "accepted" });
+      await sending;
+      expect(f.port.cancel).not.toHaveBeenCalled();
+      expect(f.state().running).toBe(true);
+      expect(f.controller.verified("program1")).toBe(false);
+      if (change !== "later turn") expect(f.port.rename).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not stop a replacement thread with the same key", async () => {
+    const f = await acceptedTest();
+    const old = f.state();
+    const replacement = freshThreadState(
+      old.key,
+      old.agentId,
+      old.cwd,
+      old.nativeSessionId,
+    );
+    replacement.identity = "established";
+    replacement.running = true;
+    replacement.connectionId = "replacement";
+    f.states.set(old.key, replacement);
+    f.emit(old.key);
+    f.controller.stop();
+    expect(f.port.cancel).not.toHaveBeenCalled();
+    expect(replacement.stopping).toBe(false);
   });
 
   it("discards a late unprompted open after the preparation was closed", async () => {

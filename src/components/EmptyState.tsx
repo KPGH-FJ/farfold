@@ -48,7 +48,6 @@ import {
   NewConversationAgentDialog,
   NewConversationAgentSuggestions,
   NewConversationModelDialog,
-  welcomeAgentSuggestions,
   newConversationPreparationError,
   type NewConversationModelChoice,
 } from "./NewConversationPickers";
@@ -115,6 +114,7 @@ import { CaretDownIcon } from "@phosphor-icons/react";
 import { ERROR_STRINGS } from "../runtime/error_strings";
 export function EmptyState({
   agents,
+  discovery,
   initialAgentId = null,
   initialAgentRevision = 0,
   initialSelection,
@@ -175,9 +175,6 @@ export function EmptyState({
   const currentAgent = agents.find((agent) => agent.id === agentId);
   const candidateSelected = isCurrentCandidate(agentId);
   const hasReadyAgent = agents.some((card) => preparedForConversation(card.id));
-  const welcomeSuggestions = hasReadyAgent
-    ? []
-    : welcomeAgentSuggestions(agents);
   const initialCandidatePresentable = isCurrentCandidate(initialAgentId);
   const [service, setService] = useState<ServiceChoice | null>(
     newConversationChoice.service,
@@ -1262,7 +1259,8 @@ export function EmptyState({
       )}
       {!hasReadyAgent && !composerTarget && (
         <NewConversationAgentSuggestions
-          cards={welcomeSuggestions}
+          cards={agents}
+          discovery={discovery}
           needsAuth={(id) => authenticationRequired(authentication, id, null)}
           onPrepare={onGoSettings}
         />
