@@ -79,6 +79,14 @@ export function returnFirstPromptDraft(
     attempt.returnedToEditor = true;
     thread.promptSubmission = undefined;
   }
+  restoreFirstInput(thread, owner, reason);
+}
+
+function restoreFirstInput(
+  thread: ThreadState,
+  owner: FirstPromptDraft,
+  reason: "exit" | "rejected" | "retryable",
+) {
   // Retire only the exact queue occurrence before publishing an editable queue.
   removeQueued(thread, owner.blocks);
   // A background draft may keep the same connection after a definite
@@ -86,6 +94,30 @@ export function returnFirstPromptDraft(
   if (reason === "retryable" && !thread.queued.length)
     pauseQueue(thread, "failed");
   owner.returnDraft();
+}
+
+// An unknown reply releases the temporary first-send registration. Retain
+// only its original editor target while processing that request's own stop.
+export function captureWaitingEditor(
+  thread: ThreadState,
+  blocks: FirstPromptDraft["blocks"],
+) {
+  const owner = firstPromptDrafts.get(thread);
+  if (!owner || owner.blocks !== blocks) return;
+  const { attempt } = owner;
+  return {
+    current: () =>
+      attempt.draftKey === "new" &&
+      attempt.connectionId === thread.connectionId &&
+      composerDrafts.read(attempt.draftKey).pendingConversation ===
+        attempt.target &&
+      thread.queued.length === 1,
+    restore: () => {
+      thread.identity = "draft";
+      attempt.waitingCancelled = true;
+      restoreFirstInput(thread, owner, "rejected");
+    },
+  };
 }
 
 export function pauseQueueForExit(
@@ -153,6 +185,8 @@ export class PromptRequestOwner {
   private endingObserved = false;
   private offered = false;
   private cancelledBeforeOffer = false;
+  onLateWaitingCancellation?: () => void;
+  unconfirmedToolExit = false;
   private cancelRequested = false;
   private earlyCancel = false;
   private earlyStopTimer: ReturnType<typeof setTimeout> | undefined;
@@ -338,9 +372,12 @@ export class PromptRequestOwner {
             return "inactive";
           if (reply.receiptId !== receipt) throw new Error("receipt");
           if (reply.outcome === "cancelledBeforeOffer") {
-            // Keep queued blocks and attachments. drainPrompt removes only its
-            // tentative display after the matching rejected admission returns.
             if (this.offered) throw new Error("late cancellation");
+            if (
+              this.thread.connectionLost ||
+              this.thread.connectionId !== connectionId
+            )
+              return "inactive";
             this.clearEarlyStopTimer();
             this.cancelledBeforeOffer = true;
             this.unconfirmedWaitingStop = false;
@@ -349,6 +386,8 @@ export class PromptRequestOwner {
               this.thread.promptAdmission.notice = S.cancelled;
               this.thread.promptAdmission.cancelling = false;
             }
+            // The admission IPC can fail before this independent reply arrives.
+            this.onLateWaitingCancellation?.();
             this.emit();
           } else if (reply.outcome !== "cancelRequested") {
             throw new Error("unconfirmed");

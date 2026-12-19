@@ -19,6 +19,7 @@ export interface PendingAttempt {
   state: ThreadState;
   connectionId?: string;
   returnedToEditor?: true;
+  waitingCancelled?: true;
 }
 
 /** Save the actual opened target before any first-message dispatch. */
