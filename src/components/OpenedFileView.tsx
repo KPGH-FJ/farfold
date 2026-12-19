@@ -189,6 +189,20 @@ export function OpenedFileView({
   const [view, setView] = useState<View>({ identity, phase: "loading" });
   const latestView = useRef(view);
   latestView.current = view;
+  function releaseOperation(owner: Operation) {
+    if (operation.current !== owner) return;
+    operation.current = null;
+    // Revocation can show Retry before the refresh or save dialog returns.
+    // Re-enable it only for the view that was still waiting for this owner.
+    const shown = latestView.current;
+    if (
+      mounted.current &&
+      shown.identity === owner.identity &&
+      shown.phase === "failed" &&
+      shown.withdrawnFile
+    )
+      setView((latest) => (latest === shown ? { ...latest } : latest));
+  }
   const withdrawText = (source: View, note: string) => {
     const { identity, file, block, withdrawnFile } = source;
     const receipt = file ?? withdrawnFile;
@@ -590,10 +604,9 @@ export function OpenedFileView({
         mounted.current &&
         currentProps.current.identity === identity &&
         shown.identity === identity &&
-        (shown.file === textReceipt || shown.withdrawnFile === textReceipt) &&
-        (!operation.current ||
-          operation.current === owner ||
-          operation.current.fileAction?.file === textReceipt)
+        // The same receipt can still back a newer refresh. If it stalls,
+        // its fallback must not restore text whose access was revoked.
+        (shown.file === textReceipt || shown.withdrawnFile === textReceipt)
       ) {
         withdrawText(shown, withdrawn);
         return false;
@@ -715,7 +728,7 @@ export function OpenedFileView({
           setView((latest) => ({ ...latest }));
       }
       if (operation.current === owner) {
-        operation.current = null;
+        releaseOperation(owner);
         // Window visibility can invalidate publication without active=false.
         // Restore the old snapshot and release pending controls in that case.
         if (
@@ -800,7 +813,7 @@ export function OpenedFileView({
             : latest,
         );
     } finally {
-      if (operation.current === owner) operation.current = null;
+      releaseOperation(owner);
     }
   }
 
@@ -834,7 +847,7 @@ export function OpenedFileView({
       if (current(owner))
         setView({ ...view, pending: false, note: T.locationFailed });
     } finally {
-      if (operation.current === owner) operation.current = null;
+      releaseOperation(owner);
     }
   }
 
@@ -854,6 +867,8 @@ export function OpenedFileView({
   const disabled =
     !active ||
     shown.pending ||
+    (Boolean(shown.withdrawnFile) &&
+      operation.current?.identity === identity) ||
     shown.phase === "loading" ||
     Boolean(shown.block && blockStatus?.readInFlight) ||
     blockReadFlight.current?.identity === identity;
@@ -1166,8 +1181,7 @@ export function OpenedFileView({
         retry:
           shown.phase === "failed" || shown.phase === "paused"
             ? {
-                disabled:
-                  !active || blockReadFlight.current?.identity === identity,
+                disabled,
                 onClick: () => void load(),
               }
             : undefined,
