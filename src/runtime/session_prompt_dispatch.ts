@@ -356,11 +356,15 @@ export async function drainPrompt(
           localLinks.length &&
           previouslyIdle &&
           retainPriorEnding &&
-          !owner.isOffered()
+          !owner.isOffered() &&
+          s.promptSubmission === submission
         ) {
+          // A disconnect during the save must not quarantine a known refusal.
+          // Leave submitting set and let the final emit update the saved queue.
+          s.promptSubmission = undefined;
           await retainPriorEnding(
             () =>
-              s.promptSubmission === submission &&
+              !s.promptSubmission &&
               !receivedEnding() &&
               sameDestination() &&
               canRetainEnding() &&

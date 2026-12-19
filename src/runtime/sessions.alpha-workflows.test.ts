@@ -575,3 +575,73 @@ it("requires an explicit continuation after the cancellation outlives the lost a
   expect(calls("session_prompt")).toHaveLength(2);
   expect(calls("session_cancel")).toHaveLength(0);
 });
+
+it.each([
+  "confirmed",
+  "foreign",
+  "requested",
+  "lost",
+  "same ending",
+  "foreign ending",
+  "conflict",
+  "offered",
+  "background",
+] as const)(
+  "preserves the exact cancellation across quit before the send reply (%s)",
+  async (route) => {
+    const {
+      request,
+      blocks,
+      args,
+      state,
+      draft,
+      resolve,
+      reply,
+      cancel,
+      event,
+    } = await waitingConversation("quit-" + route);
+    const confirmed =
+      route === "confirmed" ||
+      route === "background" ||
+      route === "foreign ending";
+    const next: PromptBlock[] = [{ type: "text", text: "Next request" }];
+    state.queued.push(next);
+    args.admissionChannel.onmessage({
+      receiptId: 11,
+      phase: route === "offered" ? "offered" : "preparing",
+    });
+    reply({
+      receiptId: route === "foreign" ? 12 : 11,
+      outcome:
+        route === "requested" ? "cancelRequested" : "cancelledBeforeOffer",
+    });
+    await cancel;
+    if (route === "same ending" || route === "foreign ending")
+      event({
+        kind: "turnEnd",
+        promptReceiptId: route === "same ending" ? 11 : 12,
+        stopReason: "end_turn",
+      });
+    if (route === "conflict")
+      args.admissionChannel.onmessage({ receiptId: 11, phase: "offered" });
+    if (route === "lost") event({ kind: "connectionLost" });
+    if (route === "background") state.activeToolCallIds = ["active-tool"];
+    try {
+      threads.pauseQueuesForExit(true);
+      await draftPersistence.flush();
+      const saved = draftQueues.read(state.key);
+      expect(saved?.blocks).toEqual([blocks, next]);
+      expect(saved?.uncertainIndex).toBe(confirmed ? null : 0);
+      if (confirmed)
+        expect(!!saved?.outcomeUnknown).toBe(route === "background");
+      expect(composerDrafts.read(`session:${state.key}`)).toBe(draft);
+      expect(state.queuePaused).toBeTruthy();
+      expect(calls("session_prompt")).toHaveLength(1);
+    } finally {
+      resolve({ status: "unknown" });
+      await request;
+    }
+    expect(state.queued).toEqual([blocks, next]);
+    expect(calls("session_prompt")).toHaveLength(1);
+  },
+);

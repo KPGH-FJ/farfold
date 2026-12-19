@@ -38,7 +38,7 @@
 
 ### 内测判断
 
-[本轮验收范围](../plans/agent-access.md#内测准备判断)已确定。主线 `c8460c544` 上组合 #207 `e92c135af`、#208 `7a3db947f`、#210 `fe9cb2976`、#211 `24b013247`、#212 `05e70fba1`、#213 `78e91bc49`、#214 `59d55ea04`。Mac 与 Windows 分别核 OpenCode，Pi 作对照。各草稿的工程结果仍只适用各自预览。未授权邀请或发包。按[内测条件](../PRODUCT.md#当前内测交付条件)核实安装与故障恢复、不同接法复用服务和续答、同 Agent 与跨 Agent 并行、排队取消、审批停止、成果交付与次日恢复。历史 OpenCode 与 Copilot 有复用同一已选服务的[分项](#arch-08)，Pi 原配置实答不能证明托管 API 复用。当前仍缺同一候选的全程证据与分平台交付判断。
+[本轮验收范围](../plans/agent-access.md#内测准备判断)已确定。主线 `c8460c544` 上组合 #207 `e92c135af`、#208 `7a3db947f`、#210 `fe9cb2976`、#211 `24b013247`、#212 `b8224d7b1`、#213 `b742e2e85`、#214 `59d55ea04`。Mac 与 Windows 分别核 OpenCode，Pi 作对照。各草稿的工程结果仍只适用各自预览。原组合 `59dd974f4` 的 #212 `05e70fba1`、#213 `78e91bc49` 分别复现确认取消后退出、附件拒发后断线误锁待发。两处修订同验，新组合须独立核对工程及实机结果。未授权邀请或发包。按[内测条件](../PRODUCT.md#当前内测交付条件)核实安装与故障恢复、不同接法复用服务和续答、同 Agent 与跨 Agent 并行、排队取消、审批停止、成果交付与次日恢复。历史 OpenCode 与 Copilot 有复用同一已选服务的[分项](#arch-08)，Pi 原配置实答不能证明托管 API 复用。当前仍缺同一候选的全程证据与分平台交付判断。
 
 [现行验收表](#现行产品验收) · [任务结论](#按任务维护的最新结论) · [权限与待配合](#第-12-周期待配合) · [Windows 证据索引](evidence/2026-12-14-windows-desktop/README.md)
 
@@ -70,7 +70,11 @@
 
 **取消等待的迟到确认。** [#212](https://github.com/KPGH-FJ/farfold/pull/212) 的[容量等待](specs/infra-journeys.md#ac-infra-05)期间取消，若原发送先返回未知，随后同一连接和请求明确确认派发前已取消，旧版仍锁住待发。独立候选在 OpenCode、Pi 两个隔离浏览器样本中都保留了原文、附件引用和独立草稿，恢复「继续发送」，主动点击前没有再次模拟派发。另核[两条工作继续](../src/runtime/sessions.alpha-workflows.test.ts)、[原稿与改稿](../src/runtime/new_conversation.test.ts)及[不同回执、连接与后台工作](../src/runtime/sessions.alpha-workflows.test.ts)。仅请求取消或归属不明时保留未知。与 #207 共用首发逻辑，整合后须再核实际预览。Mac 和 Windows 的安装版、真实容量等待和回执顺序均待验。
 
+**确认取消后退出。** 原发送还在等文件复核，派发前取消已确认，此时保存退出曾把待发误锁为结果未知。[已有对话](../src/runtime/sessions.alpha-workflows.test.ts)保留暂停队列，附件重开仍须核对。[首发](../src/runtime/new_conversation.test.ts)只在确认退出且原输入和目标未变时归还。另核[退出保存中收到确认](../src/components/DraftStartup.test.tsx)、拒写后重试、[断线尾部事件](../src/runtime/sessions.delivery-retirement.test.ts)和回执冲突。只涉及受控回归，不代替双端实机和完整旅程。
+
 [#213](https://github.com/KPGH-FJ/farfold/pull/213) 独立候选在[等待发送](specs/infra-journeys.md#ac-infra-05)取得名额后复核本地位置附件。隔离样本使用实际排队函数和模拟接收端。等候中移走文件、改为指向目录外的链接、仅第二个附件失效，修前均到达接收端，修后均未到达。文件恢复后显式重试可用。前端模拟回执另核原稿、附件、暂停状态和检查提示。[排队保护](../src-tauri/src/acp_client/active_prompt_tests.rs) · [首发](../src/runtime/new_conversation.test.ts) · [待发](../src/runtime/sessions.alpha-workflows.test.ts)。仅检查当时的可用性，未验证同路径替换前后的内容一致性。两端安装版及真实请求仍待核。
+
+**附件拒发后断线。** 收到明确拒发后，若补存上轮结束记录时断线，重开曾误把这条待发锁为结果未知。[受控回归](../src/runtime/sessions.queued-file-archive.test.ts)核对正常保存后仍保留暂停队列，附件需核对，用户主动继续前不重发。其他任务和上下文整理的未知状态单独保留。未完成的保存按原快照保护，不能推断上一轮已结束。真实系统断线待验。
 
 ## 现行产品验收
 

@@ -10,12 +10,12 @@ import { openDeliveryConsumer } from "./session_open_delivery";
 import { openingInquiries } from "./opening_inquiries";
 import { drainPrompt } from "./session_prompt_dispatch";
 import { sendConversationText } from "./conversation_text_send";
-import { pauseQueueForExit, persistedQueue } from "./prompt_admission";
 import {
+  pausePromptQueues,
+  persistedQueue,
   retirePromptSubmission,
   type PromptRequestOwner,
 } from "./prompt_admission";
-import { canReceiveConnectionTail } from "./connection_close";
 import { ProcessEndedChannel } from "./session_process_ended";
 import {
   createSessionIndexReader,
@@ -55,14 +55,12 @@ import type {
   WorkspaceAccessResult,
 } from "./workspace_access_types";
 import { configChangeBusy } from "./protected_config";
-import { hasOwnedAsyncTasks, type AsyncTask } from "./async_tasks";
+import type { AsyncTask } from "./async_tasks";
 import { stopAsyncTask } from "./async_task_actions";
-import { hasActiveCompaction } from "./compaction_activity";
 import { hasActiveFork } from "./session_fork_activity";
 import { SessionForks } from "./session_fork";
 import type { HistoryForkPoint } from "./history_fork_point";
 import { threadNeedsAttention } from "./thread_attention";
-import { unfinishedStoppedToolCallIds } from "./stopped_tool_results";
 import { failedWorkTarget, WorkConnectionClosures } from "./stopped_work_close";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { checkDesktopNotifications } from "./desktop_notifications";
@@ -270,26 +268,6 @@ class ThreadsStore {
 
   getSnapshot = (): ThreadsSnapshot => this.snapshot;
 
-  // The running state stays live. A cold start cannot infer a result for
-  // owned work interrupted before its exact terminal receipt was observed.
-  private hasUnfinishedOwnedWork(state: ThreadState): boolean {
-    if (!state.connectionId || !canReceiveConnectionTail(state)) return false;
-    // Background work may start after the foreground turn has ended.
-    if (hasOwnedAsyncTasks(state) || hasActiveCompaction(state)) return true;
-    if (
-      !state.historyUnavailable &&
-      state.running &&
-      this.promptOwners.get(state)?.isOffered()
-    )
-      return true;
-    return (
-      state.activeToolCallIds.length > 0 &&
-      (!state.historyUnavailable ||
-        state.historyUnavailable.toolActivityConnectionId ===
-          state.connectionId)
-    );
-  }
-
   private emit(key?: string, preserveQueues = false): void {
     checkDesktopNotifications();
     for (const state of preserveQueues
@@ -298,18 +276,12 @@ class ThreadsStore {
         ? [this.thread(key)]
         : this.threads.values()) {
       if (!state) continue;
-      const { blocks, uncertainIndex } = persistedQueue(state);
+      const saved = persistedQueue(state, this.promptOwners.get(state));
       draftQueues.write(
         state.key,
-        blocks,
-        uncertainIndex,
-        Boolean(
-          state.historicalOutcomeUnknown ||
-          state.connectionOutcomeUnknown ||
-          state.stopUnconfirmed ||
-          this.hasUnfinishedOwnedWork(state) ||
-          unfinishedStoppedToolCallIds(state).size > 0,
-        ),
+        saved.blocks,
+        saved.uncertainIndex,
+        saved.outcomeUnknown,
       );
     }
     this.notifications.flush(key);
@@ -1078,9 +1050,13 @@ class ThreadsStore {
     this.emit();
   }
 
-  pauseQueuesForExit(confirmed = false): void {
-    for (const s of this.threads.values()) pauseQueueForExit(s, confirmed);
-    this.emit();
+  pauseQueuesForExit(confirmed = false): void | (() => void) {
+    return pausePromptQueues(
+      this.threads.values(),
+      this.promptOwners,
+      confirmed,
+      () => this.emit(),
+    );
   }
 
   beginQueueEdit(
