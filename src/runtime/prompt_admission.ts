@@ -1,3 +1,6 @@
+import { hasOwnedAsyncTasks } from "./async_tasks";
+import { unfinishedStoppedToolCallIds } from "./stopped_tool_results";
+import { hasActiveCompaction } from "./compaction_activity";
 import { canReceiveConnectionTail } from "./connection_close";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ThreadState } from "./session_types";
@@ -79,6 +82,14 @@ export function returnFirstPromptDraft(
     attempt.returnedToEditor = true;
     thread.promptSubmission = undefined;
   }
+  restoreFirstInput(thread, owner, reason);
+}
+
+function restoreFirstInput(
+  thread: ThreadState,
+  owner: FirstPromptDraft,
+  reason: "exit" | "rejected" | "retryable",
+) {
   // Retire only the exact queue occurrence before publishing an editable queue.
   removeQueued(thread, owner.blocks);
   // A background draft may keep the same connection after a definite
@@ -88,15 +99,80 @@ export function returnFirstPromptDraft(
   owner.returnDraft();
 }
 
+// An unknown reply releases the temporary first-send registration. Retain
+// only its original editor target while processing that request's own stop.
+export function captureWaitingEditor(
+  thread: ThreadState,
+  blocks: FirstPromptDraft["blocks"],
+) {
+  const owner = firstPromptDrafts.get(thread);
+  if (!owner || owner.blocks !== blocks) return;
+  const { attempt } = owner;
+  return {
+    current: () =>
+      attempt.draftKey === "new" &&
+      attempt.connectionId === thread.connectionId &&
+      composerDrafts.read(attempt.draftKey).pendingConversation ===
+        attempt.target &&
+      thread.queued.length === 1,
+    restore: () => {
+      thread.identity = "draft";
+      attempt.waitingCancelled = true;
+      restoreFirstInput(thread, owner, "rejected");
+    },
+  };
+}
+
+/** The exit save can outlast a cancellation. Recheck only the original
+ * first sends in this confirmed exit, without pausing unrelated work again. */
+export function pausePromptQueues(
+  states: Iterable<ThreadState>,
+  owners: WeakMap<ThreadState, PromptRequestOwner>,
+  confirmed: boolean,
+  emit: () => void,
+) {
+  const pending = new Map<
+    ThreadState,
+    NonNullable<ThreadState["promptSubmission"]>
+  >();
+  for (const state of states) {
+    pauseQueueForExit(state, confirmed, owners.get(state));
+    const submission = currentSubmission(state);
+    if (confirmed && state.identity === "draft" && submission?.dispatched)
+      pending.set(state, submission);
+  }
+  emit();
+  if (!pending.size) return;
+  return () => {
+    for (const [state, submission] of pending) {
+      if (
+        submission !== currentSubmission(state) ||
+        state.identity !== "draft" ||
+        !owners.get(state)?.cancelledSubmission(submission)
+      )
+        continue;
+      returnFirstPromptDraft(state, submission, "exit");
+      if (!state.promptSubmission) emit();
+    }
+  };
+}
+
 export function pauseQueueForExit(
   thread: ThreadState,
   confirmed: boolean,
+  owner?: PromptRequestOwner,
 ): void {
   if (thread.queued.length)
     pauseQueue(thread, thread.uncertainPrompt ? "uncertain" : "stopped");
   const submission = currentSubmission(thread);
-  if (!confirmed || !submission || submission.dispatched) return;
-  // A confirmed quit can revoke local preparation before it reaches IPC.
+  if (!confirmed || !submission) return;
+  // After IPC starts, return the exact first draft only with an independent
+  // pre-offer receipt. Keep a live established submission until IPC settles.
+  if (
+    submission.dispatched &&
+    (thread.identity !== "draft" || !owner?.cancelledSubmission(submission))
+  )
+    return;
   if (thread.identity === "draft")
     returnFirstPromptDraft(thread, submission, "exit");
   else thread.promptSubmission = undefined;
@@ -120,9 +196,30 @@ export function retirePromptSubmission(thread: ThreadState): void {
   }
 }
 
+// The running state stays live. A cold start cannot infer a result for
+// owned work interrupted before its exact terminal receipt was observed.
+function hasUnfinishedOwnedWork(
+  state: ThreadState,
+  owner?: PromptRequestOwner,
+): boolean {
+  if (!state.connectionId || !canReceiveConnectionTail(state)) return false;
+  // Background work may start after the foreground turn has ended.
+  if (hasOwnedAsyncTasks(state) || hasActiveCompaction(state)) return true;
+  if (!state.historyUnavailable && state.running && owner?.isOffered())
+    return true;
+  return (
+    state.activeToolCallIds.length > 0 &&
+    (!state.historyUnavailable ||
+      state.historyUnavailable.toolActivityConnectionId === state.connectionId)
+  );
+}
+
 /** Keep the live queue intact until IPC settles, while excluding a confirmed
  * delivery from recovery. An unknown outcome still quarantines its exact input. */
-export function persistedQueue(thread: ThreadState) {
+export function persistedQueue(
+  thread: ThreadState,
+  owner?: PromptRequestOwner,
+) {
   const submission = currentSubmission(thread);
   const deliveredIndex = submission?.deliveryConfirmed
     ? thread.queued.indexOf(submission.blocks)
@@ -134,13 +231,31 @@ export function persistedQueue(thread: ThreadState) {
           ...thread.queued.slice(0, deliveredIndex),
           ...thread.queued.slice(deliveredIndex + 1),
         ];
+  // An established queue can recover paused as soon as cancellation is
+  // proven. First sends stay paired with the editor until that handback.
+  const cancelled =
+    thread.identity === "established" &&
+    submission &&
+    owner?.cancelledSubmission(submission);
   const uncertain =
     thread.uncertainPrompt ??
-    (canReceiveConnectionTail(thread) && !submission?.deliveryConfirmed
+    (canReceiveConnectionTail(thread) &&
+    !submission?.deliveryConfirmed &&
+    !cancelled
       ? submission?.blocks
       : undefined);
   const index = uncertain ? blocks.indexOf(uncertain) : -1;
-  return { blocks, uncertainIndex: index < 0 ? null : index };
+  return {
+    blocks,
+    uncertainIndex: index < 0 ? null : index,
+    outcomeUnknown: Boolean(
+      thread.historicalOutcomeUnknown ||
+      thread.connectionOutcomeUnknown ||
+      thread.stopUnconfirmed ||
+      hasUnfinishedOwnedWork(thread, owner) ||
+      unfinishedStoppedToolCallIds(thread).size > 0,
+    ),
+  };
 }
 
 /** Exactly one current local send. No message history or global request map. */
@@ -153,6 +268,10 @@ export class PromptRequestOwner {
   private endingObserved = false;
   private offered = false;
   private cancelledBeforeOffer = false;
+  private conflictingOffer = false;
+  private readonly submission: ThreadState["promptSubmission"];
+  onLateWaitingCancellation?: () => void;
+  unconfirmedToolExit = false;
   private cancelRequested = false;
   private earlyCancel = false;
   private earlyStopTimer: ReturnType<typeof setTimeout> | undefined;
@@ -167,6 +286,7 @@ export class PromptRequestOwner {
     readonly confirmDelivery: () => void,
   ) {
     this.connectionId = thread.connectionId;
+    this.submission = currentSubmission(thread);
     thread.promptAdmission = { phase: "preparing", cancelling: false };
     this.channel.onmessage = (value) => this.receive(value);
   }
@@ -183,12 +303,8 @@ export class PromptRequestOwner {
       return;
     if (this.receipt !== null && this.receipt !== p.receiptId) return;
     this.receipt = Number(p.receiptId);
-    if (p.phase === "offered" && this.cancelledBeforeOffer) {
-      if (this.thread.promptAdmission)
-        this.thread.promptAdmission.notice = S.unconfirmed;
-      this.emit();
-      return;
-    }
+    if (p.phase === "offered" && this.cancelledBeforeOffer)
+      return this.conflict();
     if (p.phase === "offered") this.accepted();
     else if (!this.offered && this.thread.promptAdmission) {
       this.thread.promptAdmission.phase = p.phase as "waiting" | "preparing";
@@ -196,14 +312,41 @@ export class PromptRequestOwner {
     }
     if (this.cancelRequested && !this.cancelling) void this.cancel(false);
   }
+  private conflict(): void {
+    this.conflictingOffer = true;
+    if (this.thread.promptAdmission)
+      this.thread.promptAdmission.notice = S.unconfirmed;
+    this.emit();
+  }
   hasCurrentWaitingCancellation(): boolean {
-    // Only a matching receipt can set cancelledBeforeOffer. Retiring or
-    // replacing its connection also retires this proof for the pending send.
+    if (!this.cancelledBeforeOffer || this.conflictingOffer) return false;
+    // The first draft may already have been handed back at confirmed quit.
+    // A later disconnect cannot quarantine an input no longer in the queue.
+    const held = firstPromptDrafts.get(this.thread);
+    if (
+      held?.attempt.returnedToEditor &&
+      held.blocks === this.submission?.blocks &&
+      held.attempt.connectionId === this.connectionId
+    )
+      return true;
+    // Any still-pending input requires the original live owner.
     return (
-      this.cancelledBeforeOffer &&
+      !this.thread.connectionLost &&
       !this.ended &&
       this.current() &&
       this.connectionId === this.thread.connectionId
+    );
+  }
+  cancelledSubmission(
+    submission: NonNullable<ThreadState["promptSubmission"]>,
+  ): boolean {
+    return (
+      this.submission === submission &&
+      !!this.connectionId &&
+      !this.thread.running &&
+      !submission.deliveryConfirmed &&
+      this.thread.queued[0] === submission.blocks &&
+      this.hasCurrentWaitingCancellation()
     );
   }
   accepted(): void {
@@ -249,12 +392,15 @@ export class PromptRequestOwner {
   ending(receipt: unknown): boolean {
     if (
       this.ended ||
-      this.cancelledBeforeOffer ||
       !Number.isSafeInteger(receipt) ||
       Number(receipt) <= 0 ||
       (this.receipt !== null && this.receipt !== receipt)
     )
       return false;
+    if (this.cancelledBeforeOffer) {
+      this.conflict();
+      return false;
+    }
     this.receipt = Number(receipt);
     this.accepted();
     this.endingObserved = true;
@@ -338,9 +484,12 @@ export class PromptRequestOwner {
             return "inactive";
           if (reply.receiptId !== receipt) throw new Error("receipt");
           if (reply.outcome === "cancelledBeforeOffer") {
-            // Keep queued blocks and attachments. drainPrompt removes only its
-            // tentative display after the matching rejected admission returns.
             if (this.offered) throw new Error("late cancellation");
+            if (
+              this.thread.connectionLost ||
+              this.thread.connectionId !== connectionId
+            )
+              return "inactive";
             this.clearEarlyStopTimer();
             this.cancelledBeforeOffer = true;
             this.unconfirmedWaitingStop = false;
@@ -349,6 +498,8 @@ export class PromptRequestOwner {
               this.thread.promptAdmission.notice = S.cancelled;
               this.thread.promptAdmission.cancelling = false;
             }
+            // The admission IPC can fail before this independent reply arrives.
+            this.onLateWaitingCancellation?.();
             this.emit();
           } else if (reply.outcome !== "cancelRequested") {
             throw new Error("unconfirmed");

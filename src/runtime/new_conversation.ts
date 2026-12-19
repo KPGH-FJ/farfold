@@ -1,5 +1,6 @@
 import { threads, type PromptBlock } from "./sessions";
 import { STRINGS } from "./strings";
+import { PROMPT_ADMISSION } from "./prompt_admission_strings";
 import { promptRejectionNotice } from "./prompt_blocks";
 import { holdFirstPromptDraft } from "./prompt_admission";
 import {
@@ -28,6 +29,8 @@ export async function sendNewConversation(
       returnDraft: () => finishPendingConversation(attempt, "rejected"),
     });
   const result = await threads.send(key, blocks).finally(() => release?.());
+  if (attempt?.waitingCancelled)
+    throw new Error(PROMPT_ADMISSION.cancelledToEditor);
   if (attempt?.returnedToEditor) throw new Error(STRINGS.repair.sendFailed);
   const state = threads.thread(key);
   if (state?.identity === "established") return;

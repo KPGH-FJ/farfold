@@ -202,7 +202,7 @@ export function applySessionEvent(
     if (!receiveForkActivity(s, e)) return;
   } else if (
     !updateEnvelope &&
-    receiveWorkActivity(s, e, activityConnectionId)
+    receiveWorkActivity(s, e, activityConnectionId, effects?.promptOwner)
   ) {
     effects?.finishActivity();
   } else if (kind === "permissionState") {

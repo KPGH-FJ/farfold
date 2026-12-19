@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { beginSuccessDesktopNotification } from "./desktop_notifications";
 import { acceptedSessionIndex } from "./accepted_session_index";
 import { archiveActivity } from "./archive_activity";
+import { unconfirmedCompactionOutcome } from "./compaction_activity";
 import { composerDrafts, draftPersistence } from "./drafts";
 import { validateQueuedAttachments } from "./draft_attachments";
 import {
@@ -21,6 +22,7 @@ import {
 import { nextItemId, sealStreams } from "./session_projection";
 import { forgetSessionIdentity } from "./session_identity_types";
 import { STRINGS } from "./strings";
+import { PROMPT_ADMISSION } from "./prompt_admission_strings";
 import { uiError } from "./ui_error";
 import {
   hasActiveWork,
@@ -33,6 +35,7 @@ import {
 } from "./stop_confirmation";
 import {
   PromptRequestOwner,
+  captureWaitingEditor,
   returnFirstPromptDraft,
   firstPromptConfigurationCurrent,
 } from "./prompt_admission";
@@ -143,6 +146,21 @@ export async function drainPrompt(
     if (firstPrompt) s.identity = "draft";
     if (interactionInterrupted() && !s.queuePaused) pauseQueue(s, "stopped");
     return reject("unavailable");
+  };
+  const withdrawPendingDisplay = (
+    result: PromptAdmission,
+    returnedToEditor = false,
+  ) => {
+    hooks.owners.get(s)?.end();
+    hooks.stop.clear(key);
+    s.stopping = false;
+    s.stopUnconfirmed = false;
+    s.items = s.items.filter((entry) => entry !== item);
+    const notice = promptRejectionItem(result, nextItemId);
+    if (notice) {
+      if (returnedToEditor) notice.message = PROMPT_ADMISSION.cancelledToEditor;
+      s.items.push(notice);
+    }
   };
   let admitted = false;
   const admit = () => {
@@ -264,14 +282,41 @@ export async function drainPrompt(
         s.uncertainPrompt = blocks;
         s.connectionOutcomeUnknown = true;
         pauseQueue(s, "uncertain");
+        const editor = firstPrompt
+          ? captureWaitingEditor(s, blocks)
+          : undefined;
+        owner.onLateWaitingCancellation = () => {
+          if (
+            !submission.connectionId ||
+            !owner.hasCurrentWaitingCancellation() ||
+            s.uncertainPrompt !== blocks ||
+            s.queued[0] !== blocks ||
+            s.running ||
+            s.promptSubmission ||
+            submission.deliveryConfirmed ||
+            (editor && !editor.current())
+          )
+            return;
+          const otherWorkUnknown =
+            owner.unconfirmedToolExit || unconfirmedCompactionOutcome(s);
+          if (editor && otherWorkUnknown) return;
+          withdrawPendingDisplay(
+            {
+              status: "rejected",
+              reason: "send_wait_cancelled",
+            },
+            !!editor,
+          );
+          s.uncertainPrompt = null;
+          s.connectionOutcomeUnknown = otherWorkUnknown;
+          if (s.queuePaused === "uncertain" && !otherWorkUnknown)
+            pauseQueue(s, "stopped");
+          editor?.restore();
+        };
       } else {
         // Rejected admission proves this prompt never began; no completion
         // can arrive to settle a stop requested while its reply was pending.
-        hooks.owners.get(s)?.end();
-        hooks.stop.clear(key);
-        s.stopping = false;
-        s.stopUnconfirmed = false;
-        s.items = s.items.filter((i) => i !== item);
+        withdrawPendingDisplay(result);
         if (
           result.reason === "service_unavailable" &&
           s.connectionId === submission.connectionId &&
@@ -281,8 +326,6 @@ export async function drainPrompt(
           s.sourceError = true;
           s.openError = STRINGS.service.reconnect;
         }
-        const notice = promptRejectionItem(result, nextItemId);
-        if (notice) s.items.push(notice);
         // An intervening inquiry or configuration change owns its own pause.
         // Returning a rejected draft must not replace or release that pause.
         if (firstPrompt && s.queuePaused) return reject(result.reason);

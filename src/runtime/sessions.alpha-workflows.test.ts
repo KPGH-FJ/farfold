@@ -17,7 +17,7 @@ import { AgentPreparation } from "./agent_preparation";
 import { authenticationRequired, useAuthentication } from "./authentication";
 import type { ThreadState, PromptBlock } from "./session_types";
 import type { PromptAdmission } from "./queue";
-import { draftPersistence, composerDrafts } from "./drafts";
+import { draftPersistence, composerDrafts, draftQueues } from "./drafts";
 import { emitOpeningHeader } from "./session_open_test_fixture";
 
 afterEach(async () => {
@@ -168,10 +168,16 @@ it("keeps a conversation's API failure after a passed probe and a successful sec
 });
 
 // The transport supplies the wait state independently of the host's capacity.
-it.each(["same Agent", "different Agents"])(
-  "cancels only a waiting request while two conversations keep streaming (%s)",
-  async (kind) => {
-    const agentId = kind === "same Agent" ? "one" : "two";
+it.each([
+  ["same Agent", false],
+  ["different Agents", false],
+  ["same Agent", true],
+  ["different Agents", true],
+] as const)(
+  "cancels only a waiting request while two conversations keep streaming (%s, admission lost first %s)",
+  async (kind, late) => {
+    const agentId =
+      (kind === "same Agent" ? "one" : "two") + (late ? "-late" : "");
     const cwd = "/fixture";
     let waiting!: Prompt;
     let release!: (result: PromptAdmission) => void;
@@ -193,7 +199,7 @@ it.each(["same Agent", "different Agents"])(
     const a = await threads.open({ agentId, cwd });
     await threads.send(a.key, [{ type: "text", text: "work A" }]);
     const b = await threads.open({
-      agentId: kind === "same Agent" ? agentId : "third",
+      agentId: kind === "same Agent" ? agentId : late ? "third-late" : "third",
       cwd,
     });
     await threads.send(b.key, [{ type: "text", text: "work B" }]);
@@ -223,9 +229,30 @@ it.each(["same Agent", "different Agents"])(
     });
     chunk(channel(a), "A1");
     chunk(channel(b), "B1");
-    await threads.cancel(state.key);
-    release({ status: "rejected", reason: "send_wait_cancelled" });
-    await request;
+    if (late) {
+      expect(state.identity).toBe("draft");
+      const invoke = h.invoke.getMockImplementation()!;
+      let confirm!: () => void;
+      h.invoke.mockImplementation((command, args) =>
+        command === "session_prompt_cancel"
+          ? new Promise((resolve) => {
+              confirm = () =>
+                resolve({ receiptId: 11, outcome: "cancelledBeforeOffer" });
+            })
+          : invoke(command, args),
+      );
+      const cancel = threads.cancel(state.key);
+      await vi.waitFor(() => expect(confirm).toBeDefined());
+      release({ status: "unknown" });
+      await request;
+      expect(state.uncertainPrompt).toBe(blocks);
+      confirm();
+      await cancel;
+    } else {
+      await threads.cancel(state.key);
+      release({ status: "rejected", reason: "send_wait_cancelled" });
+      await request;
+    }
     expect(calls("session_prompt_cancel").map(([, args]) => args)).toEqual([
       expect.objectContaining({
         promptToken: waiting.promptToken,
@@ -269,5 +296,290 @@ it.each(["same Agent", "different Agents"])(
     expect(
       calls("session_prompt").map(([, args]) => args.connectionId),
     ).toEqual([a.connectionId, b.connectionId, state.connectionId]);
+  },
+);
+
+async function waitingConversation(name: string, lost = false) {
+  const blocks: PromptBlock[] = [
+    { type: "text", text: "Waiting work" },
+    {
+      type: "resource_link",
+      uri: "https://example.com/owned",
+      name: "owned public link",
+    },
+  ];
+  let args!: Prompt;
+  let resolve!: (result: PromptAdmission) => void;
+  let reply!: (value: { receiptId: number; outcome: string }) => void;
+  const channel = transport(async (input) => {
+    if (args) return { status: "accepted" };
+    args = input;
+    input.admissionChannel.onmessage({ phase: "waiting", receiptId: 11 });
+    const result = await new Promise<PromptAdmission>((done) => {
+      resolve = done;
+    });
+    if (lost) throw new Error("lost admission reply");
+    return result;
+  });
+  const invoke = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation((command, params) =>
+    command === "session_prompt_cancel"
+      ? new Promise((done) => {
+          reply = done;
+        })
+      : invoke(command, params),
+  );
+  const state = await threads.open({ agentId: "one", cwd: "/fixture/" + name });
+  state.identity = "established";
+  const draftKey = "session:" + state.key;
+  composerDrafts.update(draftKey, () => ({
+    text: "Independent draft",
+    attachments: [],
+  }));
+  const draft = composerDrafts.read(draftKey);
+  const request = threads.send(state.key, blocks);
+  await vi.waitFor(() => expect(args).toBeDefined());
+  const cancel = threads.cancel(state.key);
+  await vi.waitFor(() => expect(reply).toBeDefined());
+  return {
+    state,
+    blocks,
+    args,
+    request,
+    cancel,
+    resolve,
+    reply,
+    draft,
+    event: (value: unknown) => channel(state).onmessage(value),
+  };
+}
+
+it.each([
+  {
+    receiptId: 11,
+    outcome: "cancelledBeforeOffer",
+    disconnect: false,
+    confirmed: true,
+  },
+  {
+    receiptId: 12,
+    outcome: "cancelledBeforeOffer",
+    disconnect: false,
+    confirmed: false,
+  },
+  {
+    receiptId: 11,
+    outcome: "cancelRequested",
+    disconnect: false,
+    confirmed: false,
+  },
+  {
+    receiptId: 11,
+    outcome: "cancelledBeforeOffer",
+    disconnect: true,
+    confirmed: false,
+  },
+] as const)(
+  "applies a late waiting cancellation only to the same undelivered input: %o",
+  async ({ receiptId, outcome, disconnect, confirmed }) => {
+    const { request, blocks, state, draft, resolve, reply, cancel, event } =
+      await waitingConversation(`reply-${receiptId}-${outcome}-${disconnect}`);
+    resolve({ status: "unknown" });
+    await expect(request).resolves.toEqual({ status: "unknown" });
+    expect(state.uncertainPrompt).toBe(blocks);
+    if (disconnect) event({ kind: "connectionLost" });
+    reply({ receiptId, outcome });
+    await cancel;
+    expect(calls("session_prompt")).toHaveLength(1);
+    expect(calls("session_prompt_cancel")).toHaveLength(1);
+    expect(calls("session_cancel")).toHaveLength(0);
+    expect(state.queued).toEqual([blocks]);
+    expect(composerDrafts.read(`session:${state.key}`)).toBe(draft);
+    if (confirmed) {
+      expect(state).toMatchObject({
+        submitting: false,
+        running: false,
+        connectionOutcomeUnknown: false,
+        uncertainPrompt: null,
+        promptAdmission: null,
+        queuePaused: "stopped",
+      });
+      expect(state.items.some((item) => item.kind === "user")).toBe(false);
+      expect(
+        state.items.filter(
+          (item) =>
+            item.kind === "notice" &&
+            item.message === "已取消等待，原内容已保留。",
+        ),
+      ).toHaveLength(1);
+    } else {
+      expect(state.uncertainPrompt).toBe(blocks);
+      expect(state.queuePaused).toBe("uncertain");
+    }
+  },
+);
+
+it.each([
+  "kept",
+  "removed",
+  "replaced connection",
+  "offered",
+  "compaction",
+  "tool",
+] as const)(
+  "does not let a late waiting cancellation override %s work",
+  async (scenario) => {
+    const { request, blocks, state, args, resolve, reply, cancel, event } =
+      await waitingConversation(scenario);
+    resolve({ status: "unknown" });
+    await request;
+    if (scenario === "kept" || scenario === "removed") {
+      threads.abandonUncertainPrompt(state.key, blocks, scenario === "kept");
+    } else if (scenario === "replaced connection") {
+      state.connectionId = "new-connection";
+    } else if (scenario === "offered") {
+      args.admissionChannel.onmessage({ phase: "offered", receiptId: 11 });
+    } else if (scenario === "tool") {
+      event({ kind: "toolActivity", toolCallIds: ["pending-tool"] });
+      expect(state.activeToolCallIds).toHaveLength(1);
+      event({ kind: "toolActivity", toolCallIds: [], reason: "process_ended" });
+      event({
+        kind: "compactionActivity",
+        connectionId: state.connectionId,
+        sessionId: state.nativeSessionId,
+        compactionIds: [],
+        uncertain: false,
+        reason: "process_ended",
+      });
+    } else {
+      event({
+        kind: "compactionActivity",
+        connectionId: state.connectionId,
+        sessionId: state.nativeSessionId,
+        compactionIds: [],
+        uncertain: true,
+        reason: "process_ended",
+      });
+      expect(state.compactionActivity?.processEnded).toBe(true);
+    }
+    const draft = composerDrafts.read(`session:${state.key}`);
+    reply({ receiptId: 11, outcome: "cancelledBeforeOffer" });
+    await cancel;
+    if (scenario === "tool" || scenario === "compaction") {
+      expect(state.uncertainPrompt).toBeNull();
+      expect(draftQueues.read(state.key)?.outcomeUnknown).toBe(true);
+      event({ kind: "connectionLost" });
+    }
+    expect(state.connectionOutcomeUnknown).toBe(true);
+    expect(threads.canContinueQueue(state)).toBe(false);
+    expect(composerDrafts.read(`session:${state.key}`)).toBe(draft);
+    expect(calls("session_prompt")).toHaveLength(1);
+    if (scenario === "kept" || scenario === "removed") {
+      expect(state.queued).toHaveLength(0);
+      expect(state.uncertainPrompt).toBeNull();
+    } else {
+      expect(state.queued).toEqual([blocks]);
+      if (scenario === "offered" || scenario === "replaced connection")
+        expect(state.uncertainPrompt).toBe(blocks);
+    }
+  },
+);
+it("requires an explicit continuation after the cancellation outlives the lost admission IPC", async () => {
+  const { request, blocks, state, args, resolve, reply, cancel, event } =
+    await waitingConversation("explicit", true);
+  event({ kind: "toolActivity", toolCallIds: ["background"] });
+  event({ kind: "toolActivity", toolCallIds: [] });
+  const next: PromptBlock[] = [{ type: "text", text: "Next queued input" }];
+  await threads.send(state.key, next);
+  resolve({ status: "unknown" });
+  await request;
+  expect(draftQueues.read(state.key)?.uncertainIndex).toBe(0);
+  reply({ receiptId: 11, outcome: "cancelledBeforeOffer" });
+  await cancel;
+  await draftPersistence.flush();
+  expect(threads.canContinueQueue(state)).toBe(true);
+  expect(state.queuePaused).toBe("stopped");
+  expect(state.queued).toEqual([blocks, next]);
+  expect(draftQueues.read(state.key)?.uncertainIndex).toBeNull();
+  expect(draftQueues.read(state.key)?.outcomeUnknown).not.toBe(true);
+  expect(calls("session_prompt")).toHaveLength(1);
+  const retry = threads.continueQueue(state.key);
+  await vi.waitFor(() => expect(calls("session_prompt")).toHaveLength(2));
+  const retried = calls("session_prompt")[1][1];
+  expect(retried.content).toEqual(blocks);
+  expect(retried.promptToken).not.toBe(args.promptToken);
+  await retry;
+  expect(state.queued).toEqual([next]);
+  expect(calls("session_prompt")).toHaveLength(2);
+  expect(calls("session_cancel")).toHaveLength(0);
+});
+
+it.each([
+  "confirmed",
+  "foreign",
+  "requested",
+  "lost",
+  "same ending",
+  "foreign ending",
+  "conflict",
+  "offered",
+  "background",
+] as const)(
+  "preserves the exact cancellation across quit before the send reply (%s)",
+  async (route) => {
+    const {
+      request,
+      blocks,
+      args,
+      state,
+      draft,
+      resolve,
+      reply,
+      cancel,
+      event,
+    } = await waitingConversation("quit-" + route);
+    const confirmed =
+      route === "confirmed" ||
+      route === "background" ||
+      route === "foreign ending";
+    const next: PromptBlock[] = [{ type: "text", text: "Next request" }];
+    state.queued.push(next);
+    args.admissionChannel.onmessage({
+      receiptId: 11,
+      phase: route === "offered" ? "offered" : "preparing",
+    });
+    reply({
+      receiptId: route === "foreign" ? 12 : 11,
+      outcome:
+        route === "requested" ? "cancelRequested" : "cancelledBeforeOffer",
+    });
+    await cancel;
+    if (route === "same ending" || route === "foreign ending")
+      event({
+        kind: "turnEnd",
+        promptReceiptId: route === "same ending" ? 11 : 12,
+        stopReason: "end_turn",
+      });
+    if (route === "conflict")
+      args.admissionChannel.onmessage({ receiptId: 11, phase: "offered" });
+    if (route === "lost") event({ kind: "connectionLost" });
+    if (route === "background") state.activeToolCallIds = ["active-tool"];
+    try {
+      threads.pauseQueuesForExit(true);
+      await draftPersistence.flush();
+      const saved = draftQueues.read(state.key);
+      expect(saved?.blocks).toEqual([blocks, next]);
+      expect(saved?.uncertainIndex).toBe(confirmed ? null : 0);
+      if (confirmed)
+        expect(!!saved?.outcomeUnknown).toBe(route === "background");
+      expect(composerDrafts.read(`session:${state.key}`)).toBe(draft);
+      expect(state.queuePaused).toBeTruthy();
+      expect(calls("session_prompt")).toHaveLength(1);
+    } finally {
+      resolve({ status: "unknown" });
+      await request;
+    }
+    expect(state.queued).toEqual([blocks, next]);
+    expect(calls("session_prompt")).toHaveLength(1);
   },
 );
