@@ -145,7 +145,7 @@ pub(crate) struct ProcessControl {
     pub(crate) identity: Arc<OnceLock<super::browser_process::Identity>>,
     started: Arc<AtomicBool>,
     start_failure: Arc<OnceLock<StartFailure>>,
-    check_discovered_program: bool,
+    discovered_program: Option<String>,
     stdout_incomplete: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
     done: watch::Sender<Option<Result<(), String>>>,
@@ -168,15 +168,15 @@ impl ProcessControl {
             identity: Arc::new(OnceLock::new()),
             started: Arc::new(AtomicBool::new(false)),
             start_failure: Arc::new(OnceLock::new()),
-            check_discovered_program: false,
+            discovered_program: None,
             stdout_incomplete: Arc::new(AtomicBool::new(false)),
             stop: watch::channel(false).0,
             done: watch::channel(None).0,
             prompt_escrow: PromptEscrow::default(),
         }
     }
-    pub(super) fn require_discovered_program(mut self) -> Self {
-        self.check_discovered_program = true;
+    pub(super) fn require_discovered_program(mut self, registered: &str) -> Self {
+        self.discovered_program = Some(registered.to_owned());
         self
     }
     pub(crate) fn review_mcp_launch(
@@ -420,11 +420,8 @@ fn spawn_process_in(
     // Connection cleanup and environment preparation may have taken time.
     // Recheck the selected canonical path, including on a cold start. Windows
     // prepare_command wraps the target, so check the original SDK command.
-    if control.check_discovered_program
-        && config
-            .command()
-            .to_str()
-            .is_none_or(|path| crate::agent_discovery::current_discovery_path(path).is_err())
+    if let Some(registered) = &control.discovered_program
+        && !crate::agent_discovery::current_program_matches(config.command(), registered)
     {
         let _ = control.start_failure.set(StartFailure::LocalProgramChanged);
         return Err(agent_client_protocol::Error::internal_error());

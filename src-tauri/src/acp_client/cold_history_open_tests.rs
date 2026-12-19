@@ -392,6 +392,7 @@ async fn ready_startup_wakes_next_opener_outside_connection_and_activity_locks()
                 None,
                 None,
                 None,
+                None,
             )
             .await
     });

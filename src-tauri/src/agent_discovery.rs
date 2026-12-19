@@ -402,6 +402,25 @@ pub(crate) fn is_direct_program(row: &crate::meta_store::AgentRow) -> bool {
             .is_some_and(|def| def.binary_args.as_ref() == Some(&row.args))
 }
 
+pub(crate) fn check_program(command: &Path, registered: &str) -> Result<(), String> {
+    if current_program_matches(command, registered) {
+        Ok(())
+    } else {
+        Err(LOCAL_PROGRAM_CHANGED.into())
+    }
+}
+
+/// Check both the actual launch target and the registration if it used
+/// an equivalent alias. Neither may redirect to another executable.
+pub(crate) fn current_program_matches(command: &Path, registered: &str) -> bool {
+    let Some(path) = command.to_str() else {
+        return false;
+    };
+    current_discovery_path(path).is_ok()
+        && (registered == path
+            || validate_executable_path(registered).is_ok_and(|target| target == command))
+}
+
 /// Validation for `agent_add_custom` / `prepare_discovered`: the path must be
 /// an existing executable file. Returns the normalized absolute path.
 pub fn validate_executable_path(raw: &str) -> Result<PathBuf, String> {

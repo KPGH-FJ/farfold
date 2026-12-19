@@ -785,6 +785,7 @@ async fn rotated_selected_api_rejects_next_prompt_on_the_old_process() {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
