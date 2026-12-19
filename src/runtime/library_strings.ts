@@ -1,3 +1,4 @@
+import { usesWindowsUI } from "./platform_shortcuts";
 import { STRINGS } from "./strings";
 
 export function attentionLabel(total: number, unknown: number) {
@@ -121,7 +122,11 @@ export const LIBRARY = {
   exportEmpty: "这段对话还没有可导出的内容。",
   exportNotLoaded: "这段对话的内容还没有载入，请先打开后再导出。",
   exported: (destination: string) => `已导出到 ${destination}`,
-  revealLocation: "在访达中显示工作位置",
+  get revealLocation() {
+    return usesWindowsUI()
+      ? "用文件资源管理器打开工作位置"
+      : "在访达中显示工作位置";
+  },
   reopenSame: "用相同设置再开一段",
   deleteAction: "删除…",
   deleteSelected: "删除所选…",

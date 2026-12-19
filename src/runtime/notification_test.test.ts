@@ -49,6 +49,7 @@ it("does not send while preference reading/saving has not succeeded", async () =
   expect(f.test.state.message).toBe(S.unavailable);
 });
 it.each([
+  ["NOTIFICATION_TEST_NOT_REQUESTED", S.notRequested],
   ["NOTIFICATION_TEST_PERMISSION_REQUIRED", S.permission],
   ["NOTIFICATION_TEST_PREFERENCE_UNAVAILABLE", S.preference],
   ["NOTIFICATION_TEST_SYSTEM_UNAVAILABLE", S.system],
@@ -117,3 +118,134 @@ it.each(["resolve", "reject"])(
     expect(f.changed).toHaveBeenCalledTimes(states);
   },
 );
+
+it.each(["before", "after", "timeout"])(
+  "keeps an explicit Windows failure %s the submission reply",
+  async (when) => {
+    const pending = deferred<unknown>();
+    const f = fixture(vi.fn().mockReturnValue(pending.promise));
+    const sending = f.test.send(true);
+    const fail = f.submit.mock.calls[0][1];
+    if (when === "before") fail();
+    if (when === "timeout") pending.reject("NOTIFICATION_TEST_UNCONFIRMED");
+    else pending.resolve("submitted");
+    await sending;
+    if (when !== "before") fail();
+    expect(f.test.state).toEqual({ phase: "failed", message: S.rejected });
+    expect(f.submit).toHaveBeenCalledOnce();
+  },
+);
+
+it("ignores Windows failure callbacks for prior tests and after disposal", async () => {
+  const f = fixture();
+  await f.test.send(true);
+  await f.test.send(true);
+  f.submit.mock.calls[0][1]();
+  expect(f.test.state.phase).toBe("submitted");
+  f.test.release();
+  f.submit.mock.calls[1][1]();
+  expect(f.test.state.phase).toBe("submitted");
+});
+
+it("guides a manual silent test and recheck only when Windows cannot find the settings item", async () => {
+  const f = fixture(
+    vi.fn().mockRejectedValue("WINDOWS_NOTIFICATION_NOT_FOUND"),
+  );
+  await f.test.send(true);
+  expect(f.test.state.phase).toBe("failed");
+  expect(f.test.state.message).toMatch(
+    /Windows.*找不到.*提醒声音.*先暂时关闭「需要你时提醒」和「工作完成时提醒」.*再关闭「提醒声音」/,
+  );
+  expect(f.test.state.message).toMatch(
+    /发送按钮不可用.*先重新检查.*发送测试提醒.*重新检查系统通知.*按需恢复/,
+  );
+  expect(f.test.state.message).not.toContain("开始菜单");
+  expect(f.submit).toHaveBeenCalledOnce();
+});
+
+it("offers a manual recheck after a running-only submission without promising navigation", async () => {
+  const f = fixture();
+  await f.test.send(true, true);
+  expect(f.test.state.phase).toBe("submitted");
+  expect(f.test.state.message).toMatch(
+    /已交给系统.*查看是否收到.*重新检查系统通知/,
+  );
+  expect(f.test.state.message).not.toContain("点击提醒可回到这里");
+  expect(f.submit).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["WINDOWS_NOTIFICATION_START", "启动"],
+  ["WINDOWS_NOTIFICATION_SETTINGS", "读取"],
+  ["WINDOWS_NOTIFICATION_REJECTED", "未能显示"],
+  ["WINDOWS_NOTIFICATION_PREPARE", "准备"],
+])("gives a fixed Windows next step for %s", async (code, expected) => {
+  const f = fixture(vi.fn().mockRejectedValue(code));
+  await f.test.send(true);
+  expect(f.test.state.phase).toBe("failed");
+  expect(f.test.state.message).toContain(expected);
+  expect(f.test.state.message).not.toContain("提醒声音");
+  expect(f.submit).toHaveBeenCalledOnce();
+});
+
+it("routes the content-free failure through the submitted Tauri channel and disposes it", async () => {
+  const callbacks = new Map<number, (input: unknown) => void>();
+  const invoke = vi.fn(
+    async (_cmd: string, _args: Record<string, unknown>) => "submitted",
+  );
+  vi.stubGlobal("window", {
+    __TAURI_INTERNALS__: {
+      invoke,
+      transformCallback(callback: (input: unknown) => void) {
+        callbacks.set(7, callback);
+        return 7;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+    },
+  });
+  const test = new NotificationTest(vi.fn());
+  try {
+    await test.send(true);
+    expect(invoke).toHaveBeenCalledOnce();
+    const [command, args] = invoke.mock.calls[0];
+    expect(command).toBe("desktop_notification_test");
+    expect(JSON.parse(JSON.stringify(args))).toEqual({
+      rendererNonce: expect.stringMatching(/^[0-9a-f]{32}$/),
+      sequence: 1,
+      onFailure: "__CHANNEL__:7",
+    });
+    const deliver = callbacks.get(7)!;
+    deliver({ index: 0, message: "private detail" });
+    expect(test.state.phase).toBe("submitted");
+    deliver({ index: 1, message: null });
+    expect(test.state).toEqual({ phase: "failed", message: S.rejected });
+    deliver({ index: 2, end: true });
+    expect(callbacks.size).toBe(0);
+  } finally {
+    test.release();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("allows an immediate explicit retry after Failed even while Show is returning", async () => {
+  const first = deferred<unknown>();
+  const next = deferred<unknown>();
+  const f = fixture(
+    vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(next.promise),
+  );
+  const sending = f.test.send(true);
+  f.submit.mock.calls[0][1]();
+  const retry = f.test.send(true);
+  expect(f.submit).toHaveBeenCalledTimes(2);
+  first.resolve("submitted");
+  await sending;
+  expect(f.test.state.phase).toBe("pending");
+  next.resolve("submitted");
+  await retry;
+  expect(f.test.state.phase).toBe("submitted");
+});

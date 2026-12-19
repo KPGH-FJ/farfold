@@ -400,6 +400,11 @@ pub async fn file_delivery_reveal(webview: Webview, file: VerifiedFile) -> Resul
     .map_err(|_| display_error(DeliveryError::Unavailable))?
 }
 
+#[cfg(windows)]
+const REVEAL_LOCATION_ERROR: &str = "无法用文件资源管理器打开该位置，请重试";
+#[cfg(not(windows))]
+const REVEAL_LOCATION_ERROR: &str = "无法在访达中显示该位置，请重试";
+
 /// Show a conversation's working directory in the file manager. The path is
 /// a recorded session cwd — only an existing absolute directory is accepted.
 #[tauri::command]
@@ -414,10 +419,10 @@ pub async fn file_delivery_reveal_location(webview: Webview, path: String) -> Re
             return Err("这个工作位置已不存在，请检查后再试".to_owned());
         }
         tauri_plugin_opener::open_path(target, None::<&str>)
-            .map_err(|_| "无法在访达中显示该位置，请重试".to_owned())
+            .map_err(|_| REVEAL_LOCATION_ERROR.to_owned())
     })
     .await
-    .map_err(|_| "无法在访达中显示该位置，请重试".to_owned())?
+    .map_err(|_| REVEAL_LOCATION_ERROR.to_owned())?
 }
 
 #[cfg(test)]

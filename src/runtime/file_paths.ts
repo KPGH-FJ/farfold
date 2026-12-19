@@ -51,11 +51,16 @@ export function isLocalProgramPath(path: string): boolean {
       .slice(1)
       .split("/")
       .some((p) => !p || p === "." || p === "..");
-  const drive = /^(?:[a-z]:[\\/]|\\\\\?\\[a-z]:\\)/i.exec(path);
-  if (!drive) return false;
-  const tail = path.slice(drive[0].length);
-  if (path.startsWith("\\\\?\\") && tail.includes("/")) return false;
-  return tail.split(/[\\/]/).every((part) => {
+  return localDrivePathComponents(path) !== null;
+}
+
+/** The native catalogue can include the extended drive prefix. Fold only
+ * the drive letter and preserve directory case for case-sensitive folders. */
+export function localDrivePathComponents(path: string): string[] | null {
+  const drive = /^(?:\\\\\?\\)?([a-z]):[\\/]/i.exec(path);
+  if (!drive || (path.startsWith("\\\\?\\") && path.includes("/"))) return null;
+  const parts = path.slice(drive[0].length).split(/[\\/]/);
+  const valid = parts.every((part) => {
     const stem = part.split(".")[0].toUpperCase();
     return (
       !!part &&
@@ -63,10 +68,11 @@ export function isLocalProgramPath(path: string): boolean {
       part !== ".." &&
       part.length <= 255 &&
       !/[.: ]$/.test(part) &&
-      !/[:/\\?*"<>|]/.test(part) &&
+      !/[:/\\?*"<>|\p{Cc}]/u.test(part) &&
       !/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$/.test(stem)
     );
   });
+  return valid ? [drive[1].toUpperCase() + ":\\", ...parts] : null;
 }
 
 export function fileBasename(path: string): string {

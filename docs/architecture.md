@@ -71,7 +71,7 @@ Farfold 用 [React 19](../package.json) 实现共用工作台。[Tauri 入口](.
 
 **事件与结果。** [通道交付](../src-tauri/src/acp_client/delivery_flow.rs)先通知、再逐项取出确认。[入口限流](../src-tauri/src/acp_client/ingress_permit.rs)按逻辑积压控制，不保证实际内存或界面绘制时间。[工具输出](../src-tauri/src/acp_client/reported_output.rs)从已核扩展附加通用呈现，[成果状态](../src/runtime/artifacts.ts)在内存保留有界尾部。后台任务按可核实的[工具来源](../src/runtime/async_task_location.ts)定位。停止请求、本地进程[结束回执](../src/runtime/session_process_ended.ts)、外部工具和原任务结果分开。macOS 选定的 fast-agent 接法可使用[逐次审批的工具终端](../src-tauri/src/acp_client/pump/tool_terminal/mod.rs)，权限见[契约 §11](../PRODUCT.md#11-共享网页与真实文件交付2026-10-03-新授权)。
 
-**思考内容。** 本候选沿 [事件投影](../src/runtime/session_projection.ts) 识别 `agent_thought_chunk`，保留事件、顺序和会话归属。[历史回放](../src/runtime/history_replay_projection.ts)保留原始项。[对话视图](../src/components/ThreadView.tsx)和[技术详情](../src/components/TranscriptDiagnostics.tsx)排除已识别的思考，普通答复提及“思考”仍显示。合入前的主线仍能展开思考。按 [AC-INFRA-03](specs/infra-journeys.md#ac-infra-03) 分别核[受控与安装结果](status.md#arch-34)。
+**思考内容。** 主线随 #202 合入的呈现逻辑沿 [事件投影](../src/runtime/session_projection.ts) 识别 `agent_thought_chunk`，保留事件、顺序和会话归属。[历史回放](../src/runtime/history_replay_projection.ts)保留原始项。[对话视图](../src/components/ThreadView.tsx)和[技术详情](../src/components/TranscriptDiagnostics.tsx)排除已识别的思考，普通答复提及“思考”仍显示。旧版 `077230256` 可展开思考。按 [AC-INFRA-03](specs/infra-journeys.md#ac-infra-03) 分别核[受控与安装结果](status.md#arch-34)。
 
 ## 文件输入、成果和意见
 
@@ -158,4 +158,4 @@ Markdown导出仅覆盖当前已加载的可读消息；资料包按实际选取
 | 网页       | [原生内容视图](../src-tauri/native/BrowserWorkspace.m)                                         | [独立 WebView2](../src-tauri/src/browser_workspace/windows/mod.rs)                                                             |
 | 通知       | [系统通知](../src-tauri/native/DesktopNotifications.m)                                         | [Toast](../src-tauri/src/desktop_notifications/windows.rs)，点击回调依赖运行中的应用                                           |
 
-基线主窗按配置创建。[工作位置菜单](../src/runtime/library_strings.ts)和[打开错误](../src-tauri/src/file_delivery_commands.rs)在 `077230256` 仍用“访达”。[#200](https://github.com/KPGH-FJ/farfold/pull/200) 的 Windows 窗口适配、工作树、通知和菜单修改属于另一候选。文案、系统实际打开和通知送达分别查[平台证据](status.md#p49)与[验收场景](specs/infra-journeys.md#ac-windows-01)。
+本候选由[启动上下文](../src-tauri/src/lib.rs)在 Windows 配置主窗居中和防溢出，保留 Mac 默认行为。主线 `077230256` 的两端菜单均称“访达”。本候选[工作位置菜单](../src/runtime/library_strings.ts)和[打开错误](../src-tauri/src/file_delivery_commands.rs)按平台命名，打开方式不变。[通知反馈](../src-tauri/src/desktop_notifications/test_notification.rs)按准备、许可和提交结果区分。文案、实际打开、提醒送达及点击分别查[平台证据](status.md#p49)和[验收场景](specs/infra-journeys.md#ac-windows-01)。

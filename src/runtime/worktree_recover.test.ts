@@ -5,7 +5,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
 vi.mock("./sessions", () => ({ threads: { pauseQueuesForExit: vi.fn() } }));
 vi.mock("./setup_storage", () => ({ setupStorage: { flush: vi.fn() } }));
 const path = "/new/restored";
-function op(state = "prepared") {
+function op(state = "prepared", targetPath = path) {
   return {
     kind: "operation",
     operationId: h.id,
@@ -14,15 +14,15 @@ function op(state = "prepared") {
     state,
     settled: ["ready", "failed", "cancelled", "unknown"].includes(state),
     cancelRequested: false,
-    targetPath: path,
+    targetPath,
     recovery,
     ...(state === "ready"
       ? {
           location: {
             id: "recovered",
             revision: 1,
-            path,
-            repositoryRoot: path,
+            path: targetPath,
+            repositoryRoot: targetPath,
             headOid: recovery.headOid,
             branch: "refs/heads/recovery/root-0001",
             ownership: "existing",
@@ -91,6 +91,106 @@ it("explicit new-directory recovery starts only its own prepared intent, keeps b
   });
   expect(w.snapshot().recoveries).toEqual([r]);
   expect(w.snapshot().archives).toEqual([]);
+});
+it.each([
+  [
+    "C:\\用户 资料\\原文",
+    "\\\\?\\C:\\用户 资料\\原文",
+    "\\\\?\\C:\\用户 资料\\原文\\新 副本",
+  ],
+  ["\\\\?\\D:\\资料", "\\\\?\\D:\\资料", "\\\\?\\D:\\资料\\新 副本"],
+  ["c:/资料/Case", "\\\\?\\C:\\资料\\Case", "\\\\?\\C:\\资料\\Case\\新 副本"],
+  ["C:\\", "\\\\?\\C:\\", "\\\\?\\C:\\新 副本"],
+  ["\\\\?\\D:\\", "\\\\?\\D:\\", "\\\\?\\D:\\新 副本"],
+])(
+  "starts recovery only for the native destination selected at %s",
+  async (selected, parentPath, target) => {
+    const { w, r } = await setup();
+    h.invoke.mockImplementation(async (command, args) => {
+      if (command === "worktree_recover_prepare") {
+        h.id = args.operationId;
+        return op("prepared", target);
+      }
+      if (command === "worktree_start") return op("ready", target);
+      throw Error(command);
+    });
+    await w.recover(r, selected, "新 副本", () => true);
+    expect(w.snapshot().uncertain).toBe(false);
+    expect(h.invoke).toHaveBeenCalledWith("worktree_recover_prepare", {
+      operationId: h.id,
+      recoveryId: r.id,
+      expectedRevision: r.revision,
+      parentPath,
+      directoryName: "新 副本",
+    });
+    expect(h.invoke.mock.calls.filter(([c]) => c === "worktree_start")).toEqual(
+      [["worktree_start", { operationId: h.id }]],
+    );
+    expect(w.snapshot().locations[0]).toMatchObject({
+      path: target,
+      repositoryRoot: target,
+      ownership: "existing",
+    });
+    expect(w.snapshot().recoveries[0]).toBe(r);
+  },
+);
+it.each([
+  "C:\\资料\\restored",
+  "\\\\?\\C:\\资料/restored",
+  "\\\\?\\C:\\资料\\Restored",
+  "\\\\?\\C:\\资料\\other",
+  "\\\\?\\D:\\资料\\restored",
+])(
+  "keeps a different Windows recovery receipt unconfirmed at %s",
+  async (target) => {
+    const { w, r } = await setup();
+    h.invoke.mockImplementation(async (command, args) => {
+      if (command === "worktree_recover_prepare") {
+        h.id = args.operationId;
+        return op("prepared", target);
+      }
+      throw Error(command);
+    });
+    await w.recover(r, "C:\\资料", "restored", () => true);
+    expect(w.snapshot().uncertain).toBe(true);
+    expect(w.snapshot().locations).toEqual([]);
+    expect(w.snapshot().recoveries[0]).toBe(r);
+    expect(h.invoke.mock.calls.some(([c]) => c === "worktree_start")).toBe(
+      false,
+    );
+  },
+);
+it.each([
+  ["C:", "restored"],
+  ["\\\\?\\C:", "restored"],
+  ["C:\\..\\资料", "restored"],
+  ["\\\\?\\C:\\资料/项目", "restored"],
+  ["\\\\server\\share", "restored"],
+  ["\\\\?\\UNC\\server\\share", "restored"],
+  ["\\\\.\\C:\\资料", "restored"],
+  ["C:\\资料", "NUL.txt"],
+  ["C:\\资料", "other:stream"],
+  ["C:\\资料", "a\\b"],
+])(
+  "rejects unsupported Windows recovery selection %s / %s before prepare",
+  async (parentPath, name) => {
+    const { w, r } = await setup();
+    expect(() => w.recover(r, parentPath, name, () => true)).toThrow();
+    expect(
+      h.invoke.mock.calls.some(([c]) => c === "worktree_recover_prepare"),
+    ).toBe(false);
+  },
+);
+it("distinguishes a local destination refusal from stale recovery authority", async () => {
+  const { w, r } = await setup();
+  const { InvalidWorktreeDestination } = await import("./worktrees");
+  expect(() => w.recover(r, "C:\\资料", "NUL.txt", () => true)).toThrow(
+    InvalidWorktreeDestination,
+  );
+  expect(() =>
+    w.recover({ ...r }, "C:\\资料", "restored", () => true),
+  ).not.toThrow(InvalidWorktreeDestination);
+  expect(w.snapshot().operationId).toBeNull();
 });
 it("closed/replaced owner gets exact cancellation after late prepared, never a start", async () => {
   const { w, r } = await setup();

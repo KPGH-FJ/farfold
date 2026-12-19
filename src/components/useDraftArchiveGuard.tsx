@@ -1,5 +1,6 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
 import {
+  findArchivedWorkLocation,
   findWorkLocationGuidance,
   useWorkLocationGuidance,
 } from "../runtime/archived_work_location";
@@ -35,22 +36,25 @@ export function useDraftArchiveGuard(
     const state = worktrees.snapshot();
     const guidance = findWorkLocationGuidance(state, cwd);
     const fresh = guidance?.kind === "archive";
-    // A refresh does not erase a successfully received catalogue association.
-    const retained = findWorkLocationGuidance(
-      { ...state, loading: false, error: null },
-      cwd,
-    );
-    if (fresh || retained?.kind === "archive") owner.blocked = true;
-    else if (
-      state.ready &&
-      !state.loading &&
-      !state.error &&
-      !state.archives.some(
+    // Conflicting entries cannot select a destination, but each is still
+    // evidence against preparing or sending in this folder. A failed
+    // refresh cannot lift a previously observed barrier.
+    const matches =
+      fresh ||
+      state.archives.some(
         (archive) =>
-          findWorkLocationGuidance({ ...state, archives: [archive] }, cwd)
-            ?.kind === "archive",
-      )
-    )
+          findArchivedWorkLocation(
+            {
+              ready: state.ready,
+              loading: false,
+              error: null,
+              archives: [archive],
+            },
+            cwd,
+          ) !== null,
+      );
+    if (matches) owner.blocked = true;
+    else if (state.ready && !state.loading && !state.error)
       owner.blocked = false;
     const checking = Boolean(cwd && !state.ready);
     return {

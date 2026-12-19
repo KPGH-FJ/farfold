@@ -859,6 +859,19 @@ impl Worktrees {
         Ok(reply)
     }
     pub fn check_location(&self, store: &MetaStore, id: &str) -> Result<Location> {
+        match self.refresh_location(store, id, None)? {
+            (_, Some(failure)) => Err(failure),
+            (location, None) => Ok(location),
+        }
+    }
+    // A failed observation is still a saved revision. An admission, ownership
+    // or storage error, in contrast, cannot supply a new observation.
+    fn refresh_location(
+        &self,
+        store: &MetaStore,
+        id: &str,
+        recheck: Option<(&Operation, Option<&Intent>)>,
+    ) -> Result<(Location, Option<Failure>)> {
         let _permit = self.0.admission.activity().map_err(|_| error("busy"))?;
         let _global = managed_update::activity().map_err(|_| error("busy"))?;
         let saved = {
@@ -874,9 +887,29 @@ impl Worktrees {
                 .cloned()
                 .ok_or(error("missing"))?
         };
+        if let Some((op, _)) = recheck
+            && (op.operation_id != id
+                || !op.location.as_ref().is_some_and(|l| {
+                    l.id == id
+                        && l.path == saved.location.path
+                        && l.repository_root == saved.location.repository_root
+                        && l.ownership == saved.location.ownership
+                }))
+        {
+            return Err(error("changed"));
+        }
+        // For a Windows creation the branch, commit and saved identity must
+        // describe one observation. Keep its reader alive through the save.
+        let verified = recheck
+            .and_then(|(_, intent)| intent)
+            .map(create::verified_observation)
+            .transpose()?;
         let checked = (|| {
             saved.identity.check()?;
-            let (s, scope) = inspect::observe(Path::new(&saved.location.path))?;
+            let (s, scope) = match verified {
+                Some(observation) => observation,
+                None => inspect::observe(Path::new(&saved.location.path))?,
+            };
             if !saved.identity.matches(&s)
                 || s.head.is_none()
                 || !s
@@ -914,10 +947,29 @@ impl Worktrees {
             }
         }
         let location = entry.location.clone();
+        if let Some((expected, _)) = recheck {
+            // Save the observation and its operation together. Only an explicit
+            // recheck of this unchanged receipt can confirm the operation.
+            let status = &mut next.operation.as_mut().ok_or(error("changed"))?.status;
+            if status != expected {
+                return Err(error("changed"));
+            }
+            status.location = Some(location.clone());
+            match &checked {
+                Ok(_) => {
+                    status.state = "ready".into();
+                    status.reviewed = false;
+                    status.code = None;
+                }
+                Err(e) => {
+                    status.state = "unknown".into();
+                    status.code = Some(e.code.into());
+                }
+            }
+        }
         i.save(store, next)?;
         drop(i);
-        checked?;
-        Ok(location)
+        Ok((location, checked.err()))
     }
     pub fn forget(&self, store: &MetaStore, id: &str, revision: u64) -> Result<Forgotten> {
         let _permit = self.0.admission.activity().map_err(|_| error("busy"))?;
@@ -971,67 +1023,42 @@ impl Worktrees {
         // Only a previously saved location has a captured identity. Unknown material is retained
         // for explicit review/adoption; matching path alone never proves this operation succeeded.
         if let Some(l) = &op.location {
+            #[cfg(not(windows))]
+            let intent = None;
             #[cfg(windows)]
-            {
-                let intent = {
-                    let inner = self.lock()?;
-                    let saved = inner
-                        .doc
-                        .operation
-                        .as_ref()
-                        .filter(|s| s.status.operation_id == id)
-                        .ok_or(error("unknown"))?;
-                    match &saved.request {
-                        Request::Adopt { .. } => None,
-                        Request::Create(input) => {
-                            let intent = saved.intent.as_ref().ok_or(error("unknown"))?;
-                            if intent.input != *input
-                                || !intent.dispatched
-                                || intent.target != l.path
-                                || intent.target_stamp.is_none()
-                                || !inner.doc.locations.iter().any(|entry| {
-                                    entry.location.id == l.id
-                                        && entry.location.path == intent.target
-                                        && entry.location.ownership == "created"
-                                        && Some(&entry.identity.root_stamp)
-                                            == intent.target_stamp.as_ref()
-                                })
-                            {
-                                return Err(error("unknown"));
-                            }
-                            Some(intent.clone())
+            let intent = {
+                let inner = self.lock()?;
+                let saved = inner
+                    .doc
+                    .operation
+                    .as_ref()
+                    .filter(|s| s.status.operation_id == id)
+                    .ok_or(error("unknown"))?;
+                match &saved.request {
+                    Request::Adopt { .. } => None,
+                    Request::Create(input) => {
+                        let intent = saved.intent.as_ref().ok_or(error("unknown"))?;
+                        if intent.input != *input
+                            || !intent.dispatched
+                            || intent.target != l.path
+                            || intent.target_stamp.is_none()
+                            || !inner.doc.locations.iter().any(|entry| {
+                                entry.location.id == l.id
+                                    && entry.location.path == intent.target
+                                    && entry.location.ownership == "created"
+                                    && Some(&entry.identity.root_stamp)
+                                        == intent.target_stamp.as_ref()
+                            })
+                        {
+                            return Err(error("unknown"));
                         }
-                        _ => return Err(error("unknown")),
+                        Some(intent.clone())
                     }
-                };
-                if let Some(intent) = intent {
-                    create::verify(&intent)?;
+                    _ => return Err(error("unknown")),
                 }
-            }
-            let checked = self.check_location(store, &l.id);
-            let mut i = self.lock()?;
-            let mut next = i.doc.clone();
-            if let Some(saved) = next
-                .operation
-                .as_mut()
-                .filter(|s| s.status.operation_id == id)
-            {
-                match checked {
-                    Ok(l) => {
-                        saved.status.state = "ready".into();
-                        saved.status.reviewed = false;
-                        saved.status.location = Some(l);
-                        saved.status.code = None;
-                    }
-                    Err(e) => {
-                        saved.status.state = "unknown".into();
-                        saved.status.code = Some(e.code.into());
-                        saved.status.location = None;
-                    }
-                }
-                i.save(store, next)?;
-                return Ok(i.reply(id));
-            }
+            };
+            self.refresh_location(store, &l.id, Some((&op, intent.as_ref())))?;
+            return self.status(store, id);
         }
         Ok(Reply::Operation(op))
     }

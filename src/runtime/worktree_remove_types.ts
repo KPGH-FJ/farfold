@@ -384,3 +384,26 @@ export function parseWorktreeRemoval(
     ...(v.targetPath === undefined ? {} : { targetPath: text(v.targetPath) }),
   });
 }
+
+const recoveryProofKeys = [
+  "id",
+  "archiveId",
+  "archiveRevision",
+  "originalPath",
+  "retainedPath",
+  "repositoryRoot",
+  "headOid",
+  "branch",
+  "path",
+  "bundleBytes",
+  "bundleSha256",
+  "manifestSha256",
+  "rootsSha256",
+  "contentSha256",
+  "rootCount",
+  "objectCount",
+  "objectFormat",
+] as const;
+export function sameRecoveryProof(a: WorktreeRecovery, b: WorktreeRecovery) {
+  return recoveryProofKeys.every((key) => a[key] === b[key]);
+}

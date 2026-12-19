@@ -6,11 +6,13 @@ import {
 } from "../runtime/notification_test";
 
 export function NotificationTestControl({
+  clickRequiresRunning,
   ready,
   saving,
   error,
   sound,
 }: {
+  clickRequiresRunning: boolean;
   ready: boolean;
   saving: boolean;
   error: string | null;
@@ -37,7 +39,7 @@ export function NotificationTestControl({
       <div className="general-setting-row">
         <div>
           <strong>{S.title}</strong>
-          <p>{S.description}</p>
+          <p>{clickRequiresRunning ? S.runningDescription : S.description}</p>
           <p>{sound ? S.soundOn : S.soundOff}</p>
         </div>
         <button
@@ -45,7 +47,9 @@ export function NotificationTestControl({
           className="btn btn-secondary"
           disabled={!allowed}
           aria-disabled={busy || undefined}
-          onClick={() => void owner.current?.send(Boolean(allowed))}
+          onClick={() =>
+            void owner.current?.send(allowed, clickRequiresRunning)
+          }
         >
           {busy ? S.sending : state.phase === "unknown" ? S.again : S.send}
         </button>

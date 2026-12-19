@@ -21,6 +21,9 @@ struct Key {
 }
 struct Record {
     key: Key,
+    approval: Option<super::approval::Permit>,
+    #[cfg(target_os = "macos")]
+    notice: Option<String>,
     phase: Arc<Mutex<Phase>>,
 }
 #[derive(Default)]
@@ -58,6 +61,7 @@ impl Withdrawal {
 }
 #[derive(Debug)]
 pub(super) struct Ticket {
+    pub(super) approval: Option<super::approval::Permit>,
     phase: Arc<Mutex<Phase>>,
 }
 impl Ticket {
@@ -140,9 +144,71 @@ impl Tickets {
         let phase = Arc::new(Mutex::new(Phase::Pending));
         book.records.push_back(Record {
             key,
+            approval: None,
+            #[cfg(target_os = "macos")]
+            notice: None,
             phase: phase.clone(),
         });
-        Ok(Ticket { phase })
+        Ok(Ticket {
+            phase,
+            approval: None,
+        })
+    }
+    /// Use the existing bounded tickets. A second IPC sequence cannot
+    /// upgrade the same foreground request into another system submission.
+    pub(super) fn bind_approval(
+        &self,
+        ticket: &mut Ticket,
+        permit: super::approval::Permit,
+    ) -> bool {
+        let Ok(mut book) = self.0.lock() else {
+            return false;
+        };
+        if !ticket.pending()
+            || book.records.iter().any(|record| {
+                record
+                    .approval
+                    .as_ref()
+                    .is_some_and(|p| p.same_request(&permit))
+            })
+        {
+            return false;
+        }
+        let Some(record) = book
+            .records
+            .iter_mut()
+            .find(|r| Arc::ptr_eq(&r.phase, &ticket.phase))
+        else {
+            return false;
+        };
+        record.approval = Some(permit.clone());
+        ticket.approval = Some(permit);
+        true
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) fn mark_presentation(&self, ticket: &Ticket, notice: &str) {
+        if ticket.approval.is_some()
+            && let Ok(mut book) = self.0.lock()
+            && let Some(record) = book
+                .records
+                .iter_mut()
+                .find(|r| Arc::ptr_eq(&r.phase, &ticket.phase))
+        {
+            record.notice = Some(notice.into());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) fn take_presentation(&self, notice: &str) -> Option<super::approval::Permit> {
+        let mut book = self.0.lock().ok()?;
+        let record = book
+            .records
+            .iter_mut()
+            .find(|r| r.notice.as_deref() == Some(notice))?;
+        record.notice = None;
+        if *record.phase.lock().ok()? != Phase::DispatchStarted {
+            return None;
+        }
+        record.approval.clone()
     }
     pub(super) fn withdraw(&self, renderer: &str, sequence: u64) -> Withdrawal {
         if !valid(renderer, sequence) {
@@ -176,6 +242,9 @@ impl Tickets {
         if book.make_room().is_ok() {
             book.records.push_back(Record {
                 key,
+                approval: None,
+                #[cfg(target_os = "macos")]
+                notice: None,
                 phase: Arc::new(Mutex::new(Phase::Withdrawn)),
             });
         }
@@ -332,23 +401,78 @@ mod tests {
         }
         assert!(tickets.0.lock().unwrap().watermarks.is_empty());
     }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SettingsRead {
+        InProgress,
+        Returned,
+    }
+
+    // The test controls both sides of a simulated settings read. Keep the
+    // final dispatch gate under test even when a withdrawal is already known.
+    fn controlled_settings_dispatch(withdraw_at: Option<SettingsRead>) -> (Option<()>, usize) {
+        use super::super::SystemSettings;
+        use SettingsRead::{InProgress, Returned};
+
+        let timeout = std::time::Duration::from_secs(10);
+        let tickets = Tickets::default();
+        let ticket = tickets.claim(RENDERER, 1).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let pause = |step| {
+                entered_tx.send((step, ticket.pending())).unwrap();
+                resume_rx.recv_timeout(timeout).unwrap();
+            };
+            let read_settings = || {
+                pause(InProgress);
+                SystemSettings::from_native(3, true, true)
+            };
+            let settings = read_settings();
+            assert!(settings.allowed());
+            pause(Returned);
+            let mut calls = 0;
+            let result = ticket.dispatch(|| calls += 1);
+            done_tx.send((result, calls)).unwrap();
+        });
+        let mut pending = true;
+        for step in [InProgress, Returned] {
+            assert_eq!(entered_rx.recv_timeout(timeout).unwrap(), (step, pending));
+            if withdraw_at == Some(step) {
+                assert_eq!(
+                    tickets.withdraw(RENDERER, 1).state,
+                    WithdrawalState::Withdrawn
+                );
+                pending = false;
+            }
+            resume_tx.send(()).unwrap();
+        }
+        let result = done_rx.recv_timeout(timeout).unwrap();
+        worker.join().unwrap();
+        result
+    }
+
     #[test]
     fn withdrawal_during_settings_wait_blocks_the_actual_dispatch_after_resume() {
-        let tickets = Arc::new(Tickets::default());
-        let ticket = tickets.claim(RENDERER, 1).unwrap();
-        assert!(ticket.pending());
-        let (resume_tx, resume_rx) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            resume_rx.recv().unwrap();
-            ticket.dispatch(|| panic!("withdrawn settings wait must not reach native submit"))
-        });
         assert_eq!(
-            tickets.withdraw(RENDERER, 1).state,
-            WithdrawalState::Withdrawn
+            controlled_settings_dispatch(Some(SettingsRead::InProgress)),
+            (None, 0)
         );
-        resume_tx.send(()).unwrap();
-        assert!(worker.join().unwrap().is_none());
     }
+
+    #[test]
+    fn withdrawal_after_settings_return_still_blocks_dispatch() {
+        assert_eq!(
+            controlled_settings_dispatch(Some(SettingsRead::Returned)),
+            (None, 0)
+        );
+    }
+
+    #[test]
+    fn authorized_settings_without_withdrawal_dispatch_once() {
+        assert_eq!(controlled_settings_dispatch(None), (Some(()), 1));
+    }
+
     #[test]
     fn observer_drop_does_not_prevent_withdrawing_the_queued_execution_owner() {
         let tickets = Tickets::default();
