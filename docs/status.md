@@ -50,6 +50,8 @@
 
 **取消等待的迟到确认。** [容量等待](specs/infra-journeys.md#ac-infra-05)期间取消，若原发送先返回未知，随后同一连接和请求明确确认派发前已取消，旧版仍锁住待发。独立候选在 OpenCode、Pi 两个隔离浏览器样本中都保留了原文、附件引用和独立草稿，恢复「继续发送」，主动点击前没有再次模拟派发。另核[两条工作继续](../src/runtime/sessions.alpha-workflows.test.ts)、[原稿与改稿](../src/runtime/new_conversation.test.ts)及[不同回执、连接与后台工作](../src/runtime/sessions.alpha-workflows.test.ts)。仅请求取消或归属不明时保留未知。与 #207 共用首发逻辑，整合后须再核实际预览。Mac 和 Windows 的安装版、真实容量等待和回执顺序均待验。
 
+**确认取消后退出。** 原发送还在等文件复核，派发前取消已确认，此时保存退出曾把待发误锁为结果未知。[已有对话](../src/runtime/sessions.alpha-workflows.test.ts)保留暂停队列，附件重开仍须核对。[首发](../src/runtime/new_conversation.test.ts)只在确认退出且原输入和目标未变时归还。另核[退出保存中收到确认](../src/components/DraftStartup.test.tsx)、拒写后重试、[断线尾部事件](../src/runtime/sessions.delivery-retirement.test.ts)和回执冲突。只涉及受控回归，不代替双端实机和完整旅程。
+
 ## 现行产品验收
 
 按[产品契约](../PRODUCT.md#3-当前接入完成标准)分别记录[共用场景](specs/infra-journeys.md)、接入路径、已承诺官方能力与差异化能力。每行限所列对象、原件版本和样本。旧分项可作基线。缺证、受阻、未测和已批准后置各自保留，不能据此计算整项通过率或真实失败率。

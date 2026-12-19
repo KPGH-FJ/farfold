@@ -719,6 +719,9 @@ it.each([
   "exact",
   "edited",
   "dispatched",
+  "cancelled",
+  "cancellation save refused",
+  "cancelled during save",
   "repeated queue entry",
   "save refused",
 ] as const)(
@@ -746,13 +749,26 @@ it.each([
     );
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
+    const duringSave = scenario === "cancelled during save";
+    const cancelled =
+      duringSave ||
+      scenario === "cancelled" ||
+      scenario === "cancellation save refused";
+    const dispatched = scenario === "dispatched" || cancelled;
     let refuseSave = false;
     mock.invoke.mockImplementation(async (command, args) => {
       if (command === "draft_attachment_check") {
-        if (scenario !== "dispatched") await held;
+        if (!dispatched) await held;
         return null;
       }
+      if (command === "session_prompt_cancel")
+        return { receiptId: 11, outcome: "cancelledBeforeOffer" };
       if (command === "session_prompt") {
+        if (cancelled)
+          args.admissionChannel.onmessage({
+            receiptId: 11,
+            phase: "preparing",
+          });
         await held;
         return { status: "unknown" };
       }
@@ -769,10 +785,15 @@ it.each([
     );
     const returns = scenario !== "edited" && scenario !== "dispatched";
     try {
-      const dispatched = scenario === "dispatched";
       await vi.waitFor(() =>
         expect(state.promptSubmission?.dispatched).toBe(dispatched),
       );
+      if (cancelled && !duringSave) {
+        await threads.cancel(state.key);
+        expect(state.promptAdmission?.notice).toBe(
+          "已取消等待，原内容已保留。",
+        );
+      }
       if (scenario === "edited")
         composerDrafts.update("new", (draft) => ({
           ...draft,
@@ -787,8 +808,16 @@ it.each([
       await draftPersistence.flush();
       const before = structuredClone(settings.get(DRAFT_STORAGE_KEY));
       const firstWrite = mock.invoke.mock.calls.length;
-      refuseSave = scenario === "save refused";
-      threads.pauseQueuesForExit(true);
+      const refused = scenario.endsWith("save refused");
+      refuseSave = refused;
+      const recheck = threads.pauseQueuesForExit(true);
+      if (duringSave) {
+        await threads.cancel(state.key);
+        expect(state.promptAdmission?.notice).toBe(
+          "已取消等待，原内容已保留。",
+        );
+        recheck?.();
+      }
       if (refuseSave) {
         await expect(draftPersistence.flush()).rejects.toThrow();
         expect(settings.get(DRAFT_STORAGE_KEY)).toEqual(before);
@@ -804,9 +833,7 @@ it.each([
               command === "settings_set" && args.key === DRAFT_STORAGE_KEY,
           )
           .map(([, args]) => args.value);
-        expect(writes).toEqual(
-          scenario === "save refused" ? [stored, stored] : [stored],
-        );
+        expect(writes).toEqual(refused ? [stored, stored] : [stored]);
       }
       const cold = parseDraftSnapshot(stored)!;
       const savedEditor = Object.fromEntries(cold.composers).new;
@@ -830,6 +857,8 @@ it.each([
           text: "after return",
         }));
     } finally {
+      refuseSave = false;
+      if (scenario === "cancellation save refused") applyConnectionLost(state);
       release();
       const result = await sending;
       if (scenario !== "dispatched") expect(result).toBeInstanceOf(Error);
@@ -839,13 +868,19 @@ it.each([
       );
     }
     if (returns) expect(composerDrafts.read("new").text).toBe("after return");
+    if (scenario === "cancellation save refused") {
+      expect(state.queued).toEqual([]);
+      expect(state.uncertainPrompt).toBeNull();
+      expect(state.connectionOutcomeUnknown).toBe(false);
+      expect(state.identity).toBe("draft");
+    }
     if (scenario === "repeated queue entry")
       expect(state.queued).toEqual([blocks]);
     expect(
       mock.invoke.mock.calls.filter(
         ([command]) => command === "session_prompt",
       ),
-    ).toHaveLength(scenario === "dispatched" ? 1 : 0);
+    ).toHaveLength(dispatched ? 1 : 0);
   },
 );
 
