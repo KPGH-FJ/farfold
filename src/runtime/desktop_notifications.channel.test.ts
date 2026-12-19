@@ -13,6 +13,7 @@ import {
   desktopNotificationDiagnostic,
   registerNotificationView,
   DesktopNotifications,
+  NOTIFICATION_STRINGS,
 } from "./desktop_notifications";
 import type { ThreadState } from "./session_types";
 
@@ -156,20 +157,25 @@ describe("production channel desktop reminder flow", () => {
 });
 
 it.each([
-  ["approval", "resolved"],
-  ["question", "resolved"],
-  ["approval", "owner-retired"],
-  ["question", "owner-retired"],
+  ["approval", "resolved", "suppressed"],
+  ["question", "resolved", "suppressed"],
+  ["approval", "owner-retired", "suppressed"],
+  ["question", "owner-retired", "suppressed"],
+  ["approval", "resolved", "timeout"],
+  ["question", "owner-retired", "malformed"],
 ])(
-  "withdraws in-flight %s when %s through the actual channel/store",
-  async (kind, action) => {
+  "withdraws in-flight %s when %s through the actual channel/store (%s)",
+  async (kind, action, result) => {
     const s = state();
-    let release!: (value: string) => void;
+    let release!: () => void;
     const normal = invoke.getMockImplementation()!;
     invoke.mockImplementation((command: string, ...args: unknown[]) => {
       if (command === "desktop_notification_submit")
-        return new Promise((r) => {
-          release = r;
+        return new Promise((resolve, reject) => {
+          release = () =>
+            result === "timeout"
+              ? reject(new Error("fixture timeout"))
+              : resolve(result === "malformed" ? null : "suppressed");
         });
       if (command === "desktop_notification_withdraw")
         return Promise.resolve({ state: "withdrawn" });
@@ -215,7 +221,7 @@ it.each([
         sequence: calls[0][1].sequence,
       },
     });
-    release("suppressed");
+    release();
     await settle();
     expect(desktopNotificationDiagnostic()).toEqual(retired);
     expect(sent()).toHaveLength(1);
@@ -443,5 +449,74 @@ it.each(["preference off", "browser", "interrupted", "pending decision"])(
     } finally {
       done();
     }
+  },
+);
+
+it.each(["new success", "saved sound", "still current"])(
+  "keeps an older unresolved result when retiring a different timeout after a settings failure (%s)",
+  async (route) => {
+    const { applyPermissionRequest } = await import("./session_projection");
+    let failFirst!: () => void;
+    const submit = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            failFirst = () => reject(new Error("missing reply"));
+          }),
+      )
+      .mockRejectedValueOnce("WINDOWS_NOTIFICATION_SETTINGS");
+    if (route === "new success") submit.mockResolvedValueOnce("submitted");
+    submit.mockRejectedValueOnce(new Error("timeout"));
+    const withdraw = vi.fn().mockResolvedValue({ state: "withdrawn" });
+    const notices = new DesktopNotifications({
+      background: () => true,
+      read: () => invoke("desktop_notifications_get"),
+      save: async () => ({
+        ...(await invoke("desktop_notifications_get")),
+        sound: true,
+      }),
+      submit,
+      withdraw,
+    });
+    await notices.load();
+    async function ask(id: string) {
+      const thread = state();
+      const event = permission(id);
+      notices.observe(thread, event, true);
+      applyPermissionRequest(thread, event);
+      await settle();
+      return thread;
+    }
+    await ask("old");
+    await ask("settings");
+    const settingsError = NOTIFICATION_STRINGS.notSubmitted(
+      NOTIFICATION_STRINGS.windowsSettings,
+    );
+    expect(notices.snapshot().submissionError).toBe(settingsError);
+    if (route === "new success") await ask("success");
+    if (route === "saved sound") await notices.setSound(true);
+    if (route !== "still current")
+      expect(notices.snapshot().submissionError).toBeNull();
+    const last = await ask("timeout");
+    const latest = notices.diagnostic();
+    failFirst();
+    await settle();
+    expect(notices.diagnostic()).toEqual(latest);
+    expect(notices.snapshot().submissionError).toBe(
+      NOTIFICATION_STRINGS.submitError,
+    );
+    last.pendingPermissions = [];
+    notices.checkSuccess();
+    await settle();
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(
+      latest.backendAttempt?.rendererNonce,
+      latest.backendAttempt?.sequence,
+    );
+    expect(notices.snapshot().submissionError).toBe(
+      route === "still current"
+        ? settingsError
+        : NOTIFICATION_STRINGS.submitError,
+    );
   },
 );

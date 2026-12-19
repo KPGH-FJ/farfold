@@ -457,6 +457,8 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 ### P47
 
+**同次撤回与提交超时。** 主 Agent 在 #200 接续 `f7f6ce88e`。已明确撤回同一提醒时，迟到的提交超时或无效回执不再覆盖未派发原因。反向顺序只撤下该次的未知提示，保留其他未确认结果和适用的具体失败。仅超时、撤回未知或已开始派发均不能证明撤回。[前端消息通道](../src/runtime/desktop_notifications.channel.test.ts)及[回执顺序](../src/runtime/desktop_notifications.test.ts)使用模拟系统接口。未改系统派发，实机缺证仍保留。
+
 **撤回原因复核。** 主 Agent 在 #200 原分支接续 `d117b6363`。同一次提醒已确认撤回后，迟到的普通抑制回执会覆盖原因，撤回时新偏好也可能盖掉提交时偏好。[审批和提问](../src/runtime/desktop_notifications.channel.test.ts)、[完成](../src/runtime/desktop_notifications.success.test.ts)及[相反回执顺序](../src/runtime/desktop_notifications.test.ts)合计 9 项原先失败。另 4 项复现撤回请求失败时已知提交或抑制又显示为未知、或遗留本次临时警告。修后提醒前端四份测试 137 项通过。同一尝试保留已确认的结果和原偏好，未改系统派发。
 
 [撤回顺序](../src-tauri/src/desktop_notifications/tickets.rs)用受控等待分别核检查中、检查后派发前和无撤回，派发闭包调用 0、0、1 次。已派发后系统拒绝也不会变成未派发。实机 `bba215a84` 已送达点击后拒绝，不能证明同一次审批在系统检查期间失效、尚未派发的提醒撤回且未重发。此项仍缺实机证据，独立 Mac 用户归档及系统未抑制时的展示、声音和点击待环境恢复。

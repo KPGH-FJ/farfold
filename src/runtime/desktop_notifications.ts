@@ -179,6 +179,11 @@ export function notificationPermissionLabel(
       return NOTIFICATION_STRINGS.permissionUnknown;
   }
 }
+interface MissingReplies {
+  count: number;
+  prior: string | null;
+}
+
 interface PreferenceState extends NotificationPreference {
   enabled: boolean;
   ready: boolean;
@@ -359,6 +364,9 @@ export class DesktopNotifications {
   private revision = 0;
   private sequence = 0;
   private lastWindowsFailureSequence = 0;
+  // One visible warning can cover several missing replies. Keep only the
+  // count and the message it obscured, never notification payloads or keys.
+  private missingReplies?: MissingReplies;
   private readonly rendererNonce = Array.from(
     crypto.getRandomValues(new Uint8Array(16)),
     (byte) => byte.toString(16).padStart(2, "0"),
@@ -395,8 +403,30 @@ export class DesktopNotifications {
     };
   };
   private publish(next: Partial<PreferenceState>) {
+    if (
+      next.submissionError !== undefined &&
+      next.submissionError !== NOTIFICATION_STRINGS.submitError
+    )
+      this.missingReplies = undefined;
     this.state = { ...this.state, ...next };
     this.listeners.forEach((listener) => listener());
+  }
+  private missingReply(previous?: MissingReplies) {
+    const group = (this.missingReplies ??= {
+      count: 0,
+      prior: this.state.submissionError,
+    });
+    // Two missing replies on the same attempt share one warning. After a
+    // preference save or a newer definite error, its old group is retired.
+    if (previous === group) return group;
+    group.count++;
+    if (group.count === 1)
+      this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
+    return group;
+  }
+  private clearMissingReply(group?: MissingReplies) {
+    if (!group || this.missingReplies !== group) return;
+    if (--group.count === 0) this.publish({ submissionError: group.prior });
   }
   load = (force = false): Promise<void> => {
     if ((this.state.ready && !force) || this.state.saving)
@@ -610,6 +640,8 @@ export class DesktopNotifications {
     const revision = this.revision;
     void (async () => {
       let submittedSequence: number | undefined;
+      let withdrawn = false;
+      let warning: MissingReplies | undefined;
       try {
         // Let the synchronous event projection publish its pending card first.
         await Promise.resolve();
@@ -661,22 +693,16 @@ export class DesktopNotifications {
         });
         let failedBeforeDispatch = false;
         let submitted: unknown;
-        let withdrawalWarning: PreferenceState | undefined;
         const withdrawalUnknown = () => {
           if (
+            withdrawn ||
             failedBeforeDispatch ||
             submitted === "submitted" ||
             submitted === "suppressed"
           )
             return;
           record("unconfirmed", "unconfirmed", undefined, undefined, false);
-          if (
-            isCurrentSubmission() &&
-            this.state.submissionError !== NOTIFICATION_STRINGS.submitError
-          ) {
-            this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
-            withdrawalWarning = this.state;
-          }
+          if (isCurrentSubmission()) warning = this.missingReply(warning);
         };
         const attempt = {
           current: relevant,
@@ -694,7 +720,10 @@ export class DesktopNotifications {
                 // A failed withdrawal cannot make a definitive pre-dispatch
                 // error unknown. alreadySubmitted still awaits the submit receipt.
                 if (failedBeforeDispatch || submitted === "submitted") return;
-                if (state === "withdrawn")
+                if (state === "withdrawn") {
+                  // Only this invocation's withdrawal proves the ticket
+                  // never crossed the native dispatch gate. A timeout cannot.
+                  withdrawn = true;
                   record(
                     "suppressed",
                     "not_pending",
@@ -702,7 +731,8 @@ export class DesktopNotifications {
                     undefined,
                     false,
                   );
-                else if (state !== "alreadySubmitted") withdrawalUnknown();
+                  this.clearMissingReply(warning);
+                } else if (state !== "alreadySubmitted") withdrawalUnknown();
               })
               .catch(withdrawalUnknown);
           },
@@ -725,16 +755,18 @@ export class DesktopNotifications {
           failedBeforeDispatch = true;
           this.pendingAttempts.delete(attempt);
           record("suppressed", "suppressed", undefined, undefined, false);
-          if (isCurrentSubmission()) {
-            this.lastWindowsFailureSequence = sequence;
-            this.publish({
-              submissionError: NOTIFICATION_STRINGS.notSubmitted(
-                WINDOWS_BEFORE_DISPATCH[
-                  error as keyof typeof WINDOWS_BEFORE_DISPATCH
-                ],
-              ),
-            });
+          if (!isCurrentSubmission()) {
+            this.clearMissingReply(warning);
+            return;
           }
+          this.lastWindowsFailureSequence = sequence;
+          this.publish({
+            submissionError: NOTIFICATION_STRINGS.notSubmitted(
+              WINDOWS_BEFORE_DISPATCH[
+                error as keyof typeof WINDOWS_BEFORE_DISPATCH
+              ],
+            ),
+          });
           return;
         }
         if (submitted === "submitted" || submitted === "suppressed")
@@ -752,26 +784,28 @@ export class DesktopNotifications {
           candidate.frontend.reason !== "not_pending"
         )
           record(submitted, submitted, undefined, undefined, false);
-        // Clear only this attempt's still-current provisional warning.
-        // A separate unknown result must remain visible after another success.
-        if (
-          isCurrentSubmission() &&
-          (this.state === withdrawalWarning ||
-            (submitted === "submitted" &&
-              this.state.submissionError &&
-              this.state.submissionError !== NOTIFICATION_STRINGS.submitError))
-        )
-          this.publish({ submissionError: null });
+        // A newer success retires an older concrete error, but not an
+        // unrelated missing reply. A suppression is not a success.
+        if (submitted === "submitted" && isCurrentSubmission()) {
+          if (this.missingReplies) this.missingReplies.prior = null;
+          else if (this.state.submissionError)
+            this.publish({ submissionError: null });
+        }
+        this.clearMissingReply(warning);
       } catch {
+        if (withdrawn) return;
         record("unconfirmed", "unconfirmed", undefined, undefined, false);
         // A foreground skip changes the diagnostic without submitting anything.
-        // Only protect a Windows error from an older submission.
+        // Protect a newer concrete failure only while it is still active,
+        // including when temporarily covered by another missing reply.
         if (
           submittedSequence === undefined ||
           submittedSequence >= this.lastWindowsFailureSequence ||
-          this.state.submissionError === null
+          (this.missingReplies
+            ? this.missingReplies.prior === null
+            : this.state.submissionError === null)
         )
-          this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
+          warning = this.missingReply(warning);
       }
     })();
   }

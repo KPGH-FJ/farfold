@@ -1312,3 +1312,176 @@ it.each([
     expect(f.submit).toHaveBeenCalledTimes(1);
   },
 );
+
+const warning = NOTIFICATION_STRINGS.submitError;
+const settingsError = NOTIFICATION_STRINGS.notSubmitted(
+  NOTIFICATION_STRINGS.windowsSettings,
+);
+const submissionError = (f: ReturnType<typeof fixture>) =>
+  f.notifications.snapshot().submissionError;
+async function projectApproval(
+  f: ReturnType<typeof fixture>,
+  requestId = approval.requestId,
+) {
+  const event = { ...approval, requestId };
+  f.notifications.observe(f.s, event, true);
+  applyPermissionRequest(f.s, event);
+  await settle();
+}
+
+async function projectQuestion(f: ReturnType<typeof fixture>) {
+  f.notifications.observe(f.s, question, true);
+  applyElicitation(f.s, question);
+  await settle();
+}
+
+it.each([
+  ["withdrawal first", "withdrawn"],
+  ["timeout first", "withdrawn"],
+  ["withdrawal first", "alreadySubmitted"],
+  ["timeout first", "alreadySubmitted"],
+  ["withdrawal first", "unknown"],
+  ["timeout first", "unknown"],
+] as const)(
+  "preserves a matching withdrawal through a missing submit reply (%s, %s)",
+  async (order, state) => {
+    const f = fixture();
+    const submission = deferred<string>();
+    const withdrawal = deferred<{ state: string }>();
+    f.submit.mockReturnValueOnce(submission.promise);
+    f.withdraw.mockReturnValueOnce(withdrawal.promise);
+    await f.notifications.load();
+    await projectApproval(f);
+    f.s.pendingPermissions = [];
+    f.notifications.checkSuccess();
+    expect(f.withdraw).toHaveBeenCalledExactlyOnceWith(
+      f.submit.mock.calls[0][3],
+      f.submit.mock.calls[0][1],
+    );
+    if (order === "timeout first") {
+      submission.reject(new Error("fixture timeout"));
+      await settle();
+      expect(f.notifications.diagnostic().frontend.phase).toBe("unconfirmed");
+      expect(submissionError(f)).toBe(warning);
+      withdrawal.resolve({ state });
+    } else {
+      withdrawal.resolve({ state });
+      await settle();
+      submission.reject(new Error("fixture timeout"));
+    }
+    await settle();
+    f.notifications.checkSuccess();
+    expect(f.submit).toHaveBeenCalledTimes(1);
+    expect(f.withdraw).toHaveBeenCalledTimes(1);
+    expect(f.notifications.diagnostic()).toMatchObject({
+      frontend:
+        state === "withdrawn"
+          ? { phase: "suppressed", reason: "not_pending" }
+          : { phase: "unconfirmed", reason: "unconfirmed" },
+      backendAttempt: { sequence: 1 },
+    });
+    expect(submissionError(f)).toBe(state === "withdrawn" ? null : warning);
+  },
+);
+
+it.each([
+  "other unknown",
+  "settings failure",
+  "later success",
+  "later failure",
+  "two withdrawn",
+  "reloaded",
+] as const)(
+  "clears only the missing reply for the withdrawn attempt (%s)",
+  async (route) => {
+    const f = fixture();
+    const answer = deferred<{ state: string }>();
+    const extra = deferred<{ state: string }>();
+    const windows = "WINDOWS_NOTIFICATION_SETTINGS";
+    const prior = [
+      "settings failure",
+      "other unknown",
+      "later success",
+    ].includes(route);
+    if (prior)
+      f.submit.mockRejectedValueOnce(
+        route === "other unknown" ? new Error("unknown") : windows,
+      );
+    f.submit.mockRejectedValueOnce(new Error("timeout"));
+    if (route === "later failure") f.submit.mockRejectedValueOnce(windows);
+    if (route === "two withdrawn")
+      f.submit.mockRejectedValueOnce(new Error("timeout"));
+    f.withdraw
+      .mockReturnValueOnce(answer.promise)
+      .mockReturnValueOnce(extra.promise);
+    await f.notifications.load();
+    if (prior) {
+      await projectQuestion(f);
+      expect(submissionError(f)).toBe(
+        route === "other unknown" ? warning : settingsError,
+      );
+    }
+    await projectApproval(f);
+    expect(submissionError(f)).toBe(warning);
+    f.s.pendingPermissions = [];
+    f.notifications.checkSuccess();
+    const index = prior ? 1 : 0;
+    expect(f.withdraw).toHaveBeenCalledExactlyOnceWith(
+      f.submit.mock.calls[index][3],
+      f.submit.mock.calls[index][1],
+    );
+    const another = route.startsWith("later") || route === "two withdrawn";
+    if (another) await projectApproval(f, "next-approval");
+    if (route === "reloaded") await f.notifications.load(true);
+    const latest = f.notifications.diagnostic();
+    answer.resolve({ state: "withdrawn" });
+    await settle();
+    if (another) expect(f.notifications.diagnostic()).toEqual(latest);
+    if (route === "two withdrawn") {
+      expect(submissionError(f)).toBe(warning);
+      f.s.pendingPermissions = [];
+      f.notifications.checkSuccess();
+      extra.resolve({ state: "withdrawn" });
+      await settle();
+    }
+    expect(submissionError(f)).toBe(
+      route === "other unknown"
+        ? warning
+        : route === "settings failure" || route === "later failure"
+          ? settingsError
+          : null,
+    );
+  },
+);
+
+it.each(["new error", "saved preference", "later success"])(
+  "reports missing submit after an inconclusive withdrawal and %s",
+  async (route) => {
+    const f = fixture();
+    const a = deferred<string>();
+    f.submit.mockReturnValueOnce(a.promise);
+    await f.notifications.load();
+    await projectApproval(f);
+    f.s.pendingPermissions = [];
+    f.notifications.checkSuccess();
+    await settle();
+    expect(submissionError(f)).toBe(warning);
+    if (route === "saved preference") await f.notifications.setEnabled(false);
+    else {
+      f.submit.mockRejectedValueOnce("WINDOWS_NOTIFICATION_SETTINGS");
+      await projectQuestion(f);
+      if (route === "later success") {
+        await projectApproval(f, "next-approval");
+      }
+    }
+    const latest = f.notifications.diagnostic();
+    const before = submissionError(f);
+    if (route === "new error") expect(before).toBe(settingsError);
+    else expect(before).toBeNull();
+    a.reject(new Error("timeout"));
+    await settle();
+    expect(submissionError(f)).toBe(route === "new error" ? before : warning);
+    if (route !== "saved preference")
+      expect(f.notifications.diagnostic()).toEqual(latest);
+  },
+);
