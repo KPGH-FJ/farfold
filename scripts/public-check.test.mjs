@@ -93,6 +93,58 @@ afterEach(() => {
 // the default limit. Keep every hook, rejection and peer-state assertion.
 const multiplePushes = process.platform === "win32" ? { timeout: 30_000 } : {};
 
+const connectionSource = "src-tauri/src/acp_client/service_connection.rs";
+const field = "conversation_id" + ": ";
+const selection = "conversation.then(super::manager::next_connection_id),";
+const assignment = "            " + field + selection;
+test(
+  "only the known Rust field expression is code, including in a removed line",
+  multiplePushes,
+  () => {
+    stage(connectionSource, assignment + "\n");
+    ok(save());
+    const previous = ok(git("rev-parse", "HEAD"));
+    stage(connectionSource, "fn example() {}\n");
+    ok(save());
+    ok(cmd("range", previous, ok(git("rev-parse", "HEAD"))));
+  },
+);
+test.each([
+  ["other source", "src/other.rs", assignment],
+  ["same field with a value", connectionSource, field + marker],
+  [
+    "same spelling as a value",
+    connectionSource,
+    field + selection.split(".")[0],
+  ],
+  [
+    "other session",
+    connectionSource,
+    assignment + "\n" + "sessionId: " + marker,
+  ],
+  [
+    "another copy of the line",
+    connectionSource,
+    assignment + "\n" + assignment,
+  ],
+  ["same line with a suffix", connectionSource, assignment + marker],
+  ["adjacent value", connectionSource, assignment + "\n" + field + marker],
+  [
+    "encoded value",
+    connectionSource,
+    assignment + "\n" + field + "%41".repeat(15),
+  ],
+])("protects %s near a connection expression", (_case, name, data) => {
+  stage(name, data);
+  rejected(save());
+});
+test("a checked Rust expression does not exempt a second path with the same blob", () => {
+  stage(connectionSource, assignment + "\n");
+  ok(cmd("staged"));
+  stage("src-tauri/src/second.rs", assignment + "\n");
+  rejected(cmd("staged"));
+});
+
 test(
   "ordinary code, public aggregate and a discoverable synthetic input can be published",
   multiplePushes,

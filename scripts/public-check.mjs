@@ -128,6 +128,15 @@ function blob(path, hash, mode) {
       '"private-value";',
     ].join(" ");
     text(data.replace(sample, ""));
+  } else if (path === "src-tauri/src/acp_client/service_connection.rs") {
+    // This Rust field constructs a fresh ID. Only the exact source line is
+    // an expression. Keep inspecting its contents and never cache by hash.
+    const field = "            conversation_id";
+    const call = "conversation.then(super::manager::next_connection_id)";
+    const lines = data.split("\n");
+    const index = lines.indexOf(`${field}: ${call},`);
+    if (index !== -1) lines[index] = `${field}: (${call}),`;
+    text(lines.join("\n"));
   } else {
     text(data);
     checked.add(hash);
