@@ -484,7 +484,7 @@ it.each([
   },
 );
 
-it.each(["accepted", "cancelled", "unknown"] as const)(
+it.each(["accepted", "cancelled", "unknown", "offered then unknown"] as const)(
   "counts only later messages while a follow-up is being submitted (%s)",
   async (outcome) => {
     vi.stubGlobal("requestAnimationFrame", vi.fn());
@@ -567,13 +567,16 @@ it.each(["accepted", "cancelled", "unknown"] as const)(
     thread.connectionId = "changed";
     expect(view()).toContain("queue-summary");
     thread.connectionId = "live";
-    if (outcome === "accepted") {
+    if (outcome === "accepted" || outcome === "offered then unknown") {
       offer();
       const offered = view();
       expect(offered).not.toContain(P.waiting);
       expect.soft(offered.includes("queue-summary")).toBe(false);
       expect(offered).toContain("Follow up");
-      settle({ status: "accepted" });
+      // A dispatch notification alone cannot consume a protected message.
+      expect(thread.queued[0]).toBe(head);
+      expect(submission.deliveryConfirmed).toBe(false);
+      settle({ status: outcome === "accepted" ? "accepted" : "unknown" });
     } else if (outcome === "cancelled") {
       await threads.cancel(thread.key);
       settle({ status: "rejected", reason: "send_wait_cancelled" });
@@ -583,8 +586,11 @@ it.each(["accepted", "cancelled", "unknown"] as const)(
     const finished = view();
     expect(finished).toContain("Follow up");
     expect(finished.includes("queue-summary")).toBe(outcome !== "accepted");
-    if (outcome === "unknown")
+    if (outcome === "unknown" || outcome === "offered then unknown") {
+      expect(thread.uncertainPrompt).toBe(head);
+      expect(threads.canContinueQueue(thread)).toBe(false);
       expect(finished).toContain(STRINGS.repair.reviewUncertain);
+    }
     if (outcome === "cancelled")
       expect(finished).toContain(STRINGS.repair.continueQueue);
     expect(
