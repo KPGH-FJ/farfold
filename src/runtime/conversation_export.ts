@@ -1,6 +1,7 @@
 import {
   toolActivityState,
   type Attachment,
+  type ThreadItem,
   type ThreadState,
   type ToolCallView,
 } from "./session_types";
@@ -10,6 +11,10 @@ import { THREAD_VIEW_STRINGS as T } from "./thread_view_strings";
 import { EXPORT_STRINGS as E } from "./export_strings";
 import { checkedMessageContentOrder } from "./message_content_order";
 import { unfinishedStoppedToolCallIds } from "./stopped_tool_results";
+
+/** Filter at the original ordinal so attachment and tool references stay stable. */
+export const isExportableItem = (item: ThreadItem) =>
+  item.kind !== "user" || !item.deliveryPending;
 
 export interface TranscriptExportOptions {
   sourceLocations?: "reported" | "omit";
@@ -229,6 +234,7 @@ export function transcriptMarkdown(
   const out: string[] = [];
   const stoppedToolCalls = unfinishedStoppedToolCallIds(thread);
   for (const [itemOrdinal, item] of thread.items.entries()) {
+    if (!isExportableItem(item)) continue;
     switch (item.kind) {
       case "user":
       case "agent": {

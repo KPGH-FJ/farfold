@@ -1,11 +1,15 @@
-import {
-  useOpenedFileFeedback,
-  type FileFeedbackLocation,
-} from "./useOpenedFileFeedback";
+import { useOpenedFileFeedback } from "./useOpenedFileFeedback";
 import type { OpenedView as View } from "./opened_file_support";
-import type { InlineReadingPositions } from "./reading_preferences";
 import {
   awaitingTextReceipt,
+  previewRevisionTarget,
+  previewWithdrawal,
+  busyPreview,
+  loadingPreview,
+  openFailureDetails,
+  retainedPreviewNotice,
+  type OpenedFileOperation as Operation,
+  type OpenedFileViewProps,
   inlineReadFailureCode,
   isHtml,
   isWorkbook,
@@ -17,15 +21,8 @@ import {
   extension,
 } from "./opened_file_support";
 import { MAX_IMAGE_BYTES } from "../runtime/image_bytes";
-import type { AttachmentPdfPreviewTarget } from "../runtime/attachment_search_source";
 import { ATTACHMENT_SEARCH_STRINGS } from "../runtime/attachment_search_strings";
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ReadingMarkdown, type MarkdownRange } from "./ReadingMarkdown";
 import { fileDelivery, type VerifiedFile } from "../runtime/file_delivery";
 import {
@@ -52,9 +49,6 @@ import {
   visualAreaFeedbackTargetMatches,
   type VisualAreaFeedbackSource,
 } from "../runtime/visual_feedback_target";
-import { pptxFailure } from "../runtime/pptx_strings";
-import { workbookFailure } from "../runtime/workbook_strings";
-import { documentFailure } from "../runtime/document_strings";
 import {
   MAX_INLINE_TEXT_BYTES,
   readTextBlock,
@@ -76,10 +70,7 @@ import { WorkbookFilePreview } from "./WorkbookFilePreview";
 import { DocxFilePreview } from "./DocxFilePreview";
 import { PptxFilePreview } from "./PptxFilePreview";
 import { useFileRevisionMonitor } from "./useFileRevisionMonitor";
-import type {
-  PreviewReadingPosition,
-  PreviewReadingPositionRef,
-} from "../runtime/preview_reading_position";
+import type { PreviewReadingPosition } from "../runtime/preview_reading_position";
 import type { PreviewContentStatus } from "../runtime/preview_capture";
 import {
   prepareOfficePreview,
@@ -106,38 +97,7 @@ import {
   type VisualPreviewReadiness,
 } from "../runtime/visual_feedback";
 
-export interface OpenedFileViewProps {
-  feedbackDestination?: FileFeedbackDestination;
-  onReviewDraft?: () => void;
-  feedbackLocation?: FileFeedbackLocation;
-  /** The original conversation owns unsent feedback, including after refresh. */
-  threadKey: string;
-  /** Exact local file selected by the user; never an inferred artifact body. */
-  path: string;
-  /** Verified target supplied by the delivery card's large-file handoff. */
-  expectedFile?: VerifiedFile;
-  selectedFile?: VerifiedFile;
-  workingDirectory: string;
-  active: boolean;
-  /** Changes for an explicit new selection, including the same path in another task. */
-  selectionKey?: string;
-  /** Caller-owned current-file location, never an opinion or selection. */
-  readingPosition?: PreviewReadingPositionRef;
-  pdfSearchTarget?: AttachmentPdfPreviewTarget;
-  onOpenHtml: (file: VerifiedFile) => void;
-  headerActions?: ReactNode;
-  fileNavigator?: ReactNode;
-  inlinePositions?: InlineReadingPositions;
-  onBack?: () => void;
-}
-
-type Operation = {
-  identity: string;
-  kind?: "refresh" | "file-action";
-  valid?: () => boolean;
-  parser?: AbortController;
-  fileAction?: { file: VerifiedFile; revoked: boolean };
-};
+export type { OpenedFileViewProps } from "./opened_file_support";
 
 // A verified text target outlives decoding. Retrying must recheck that
 // target even when no content was available to display.
@@ -317,6 +277,7 @@ export function OpenedFileView({
     currentProps.current.active &&
     currentProps.current.identity === owner.identity &&
     operation.current === owner &&
+    !owner.revoked &&
     (owner.valid?.() ?? true);
 
   useLayoutEffect(() => {
@@ -422,6 +383,11 @@ export function OpenedFileView({
         ? previous.file
         : undefined;
     const preservedSource = oldVisual?.file ?? oldDocument;
+    const previewTarget =
+      previous.identity === identity
+        ? previewRevisionTarget(previous)
+        : undefined;
+    const receipt = textReceipt ?? previewTarget;
     if (preserve && !valid && previous.file && isWorkbook(previous.file))
       workbookRangeRevision.current++;
     if (preserve && previous.file && isOfficePreview(previous.file))
@@ -430,11 +396,11 @@ export function OpenedFileView({
     setView(
       preserve
         ? { ...previous, pending: true }
-        : { identity, phase: "loading", withdrawnFile: textReceipt },
+        : loadingPreview(identity, receipt),
     );
     try {
       let file = verified;
-      const expected = textReceipt ?? expectedFile ?? selectedFile;
+      const expected = receipt ?? expectedFile ?? selectedFile;
       if (!file && expected) {
         const check = await fileDelivery.checkRevision(expected, "content");
         if (check?.kind !== "verified" || !check.file)
@@ -475,6 +441,8 @@ export function OpenedFileView({
           setView({ identity, phase: "ready", file, note: V.limit });
         } else {
           try {
+            if (!preserve)
+              setView(loadingPreview(identity, previewTarget ?? file));
             const visual = await fileDelivery.readVisual(file);
             if (!readCurrent()) return false;
             if (!sameFile(visual.file, file)) throw new Error("File changed");
@@ -523,7 +491,8 @@ export function OpenedFileView({
                   : undefined,
             });
           } catch (error) {
-            if (preserve) throw error;
+            if (preserve || (previewTarget && inlineReadFailureCode(error)))
+              throw error;
             if (current(owner))
               setView({ identity, phase: "ready", file, note: V.failed });
           }
@@ -591,13 +560,26 @@ export function OpenedFileView({
       applied = true;
       return true;
     } catch (error) {
-      const failureMessage = error instanceof Error ? error.message : error;
-      const code =
-        error && typeof error === "object" && "code" in error
-          ? error.code
-          : inlineRead
-            ? inlineReadFailureCode(failureMessage)
-            : undefined;
+      const { code, failureMessage } = openFailureDetails(error, inlineRead);
+      // A parser error after verification can keep the last usable preview.
+      // If verification itself fails, never fall back to the unbound link.
+      if (previewTarget) {
+        if (!mounted.current || currentProps.current.identity !== identity)
+          return false;
+        if (!inspected && (code === "busy" || failureMessage === D.checkBusy)) {
+          if (current(owner)) setView(busyPreview(previous));
+          return false;
+        }
+        const notice = previewWithdrawal(
+          code,
+          failureMessage,
+          Boolean(inspected),
+        );
+        if (notice || !preserve) {
+          withdrawText(previous, notice ?? openFailureNotice(error));
+          return false;
+        }
+      }
       const readWait =
         code === "pending" ||
         code === "readPending" ||
@@ -623,14 +605,6 @@ export function OpenedFileView({
         withdrawText(shown, withdrawn);
         return false;
       }
-      const retainedPreviewFailure =
-        oldDocument && failureMessage !== S.revisionNotices.redirected
-          ? documentFailure(error)
-          : typeof failureMessage === "string" &&
-              (failureMessage === S.revisionNotices.redirected ||
-                Object.values(V).includes(failureMessage as never))
-            ? failureMessage
-            : undefined;
       const ownsOfficeRefresh =
         officeRefresh.current?.owner === owner &&
         mounted.current &&
@@ -690,25 +664,18 @@ export function OpenedFileView({
                 actionNote: undefined,
                 note: previous.block
                   ? `${S.revisionNotices.refreshFailed} ${T.failures[textBlockFailure(error)]}`
-                  : previous.file && isPresentation(previous.file)
-                    ? pptxFailure(error)
-                    : previous.file && isWorkbook(previous.file)
-                      ? workbookFailure(error)
-                      : preservedSource
-                        ? valid
-                          ? retainedPreviewFailure
-                          : [
-                              S.revisionNotices.refreshFailed,
-                              retainedPreviewFailure,
-                            ]
-                              .filter(Boolean)
-                              .join(" ")
-                        : textReceipt && !valid
-                          ? S.revisionNotices[
-                              readWait ??
-                                (code === "tooLarge" ? code : "refreshFailed")
-                            ]
-                          : previous.note,
+                  : previewTarget
+                    ? retainedPreviewNotice(
+                        error,
+                        previewTarget,
+                        Boolean(valid),
+                      )
+                    : textReceipt && !valid
+                      ? S.revisionNotices[
+                          readWait ??
+                            (code === "tooLarge" ? code : "refreshFailed")
+                        ]
+                      : previous.note,
               }
             : inspected &&
                 supportsTextFilePreview(inspected.name) &&
@@ -730,10 +697,10 @@ export function OpenedFileView({
                 };
         // An earlier check may have withdrawn this snapshot while the read ran.
         setView((latest) =>
-          textReceipt &&
+          receipt &&
           latest.identity === identity &&
           latest.phase === "failed" &&
-          latest.withdrawnFile === textReceipt
+          latest.withdrawnFile === receipt
             ? latest
             : failedView,
         );
@@ -824,6 +791,8 @@ export function OpenedFileView({
             : latest,
         );
     } catch {
+      if (valid() && previewRevisionTarget(source))
+        return withdrawText(source, S.actionFailed);
       // A failed action invalidates every old receipt, including the displayed text.
       if (valid())
         setView((latest) =>
@@ -849,6 +818,7 @@ export function OpenedFileView({
       view.identity !== identity ||
       view.phase !== "failed" ||
       view.file ||
+      previewRevisionTarget(view) ||
       expectedFile ||
       selectedFile ||
       operation.current
@@ -1110,16 +1080,32 @@ export function OpenedFileView({
       Boolean(shown.block && blockStatus?.readInFlight) ||
       blockReadFlight.current?.identity === identity,
     onFailure: (target, code) => {
-      const notice = withdrawnNotice(code);
       const current = latestView.current;
+      const ownsPreview = previewRevisionTarget(current) === target.file;
+      // Busy starts no check. Staging can time out after successful verification.
+      if (
+        ownsPreview &&
+        (code === "busy" || (code === "pending" && officeRefreshUncertain()))
+      )
+        return false;
+      const notice = ownsPreview
+        ? previewWithdrawal(code, undefined, false)
+        : withdrawnNotice(code);
       const ownsShownText =
         current.file === target.file && textTarget(current) === target.file;
       if (
         !notice ||
         current.identity !== target.identity ||
-        (!ownsShownText && awaitingTextReceipt(current) !== target.file)
+        (!ownsShownText &&
+          !ownsPreview &&
+          awaitingTextReceipt(current) !== target.file)
       )
         return false;
+      const owner = operation.current;
+      if (ownsPreview && owner?.identity === target.identity) {
+        owner.revoked = true;
+        owner.parser?.abort();
+      }
       withdrawText(current, notice);
       return true;
     },
@@ -1206,7 +1192,10 @@ export function OpenedFileView({
               }
             : undefined,
         act,
-        actOnLocation: locationActions ? actOnLocation : undefined,
+        actOnLocation:
+          locationActions && !previewRevisionTarget(shown)
+            ? actOnLocation
+            : undefined,
         retry:
           shown.phase === "failed" || shown.phase === "paused"
             ? {

@@ -1,5 +1,6 @@
 import { guardRepeatedActivation } from "./button_activation";
 import { AUDIO_INPUT } from "../runtime/audio_input";
+import { primaryShortcutHeld } from "../runtime/platform_shortcuts";
 import { useProjectFiles } from "./useProjectFiles";
 import { ProjectFileScanNotice } from "./ProjectFileScanNotice";
 import { useComposerFileDrop } from "./useComposerFileDrop";
@@ -26,6 +27,7 @@ import { WorkspaceAccessControl } from "./WorkspaceAccessControl";
 import { DangerConfirmDialog } from "./DangerConfirm";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
 import { QueuedMessagePreview, queuedMessageKey } from "./QueuedMessagePreview";
+import { firstVisibleQueueIndex } from "../runtime/prompt_admission";
 import { QueueEditCopyAction } from "./QueueEditCopyAction";
 import {
   closeQueueEditor,
@@ -191,9 +193,7 @@ export function Composer({
   const input = useComposerDraft(storageKey);
   const editingKey = queueEditorKey(thread?.key ?? "");
   const editingDraft = useComposerDraft(editingKey);
-  const [queueEditOpen, setQueueEditOpen] = useState(
-    Boolean(editingDraft.queueEdit),
-  );
+  const [queueEditOpen, setQueueEditOpen] = useState(!!editingDraft.queueEdit);
   const draftSave = useDraftSaveStatus();
   const { text, attachments: chips } = input;
   const setText = (value: string | ((text: string) => string), at = -1) => {
@@ -267,9 +267,7 @@ export function Composer({
     setUncertainReview(null);
     setUncertainError(null);
     if (!composerDrafts.read(storageKey).sendPending) busy.current = false;
-    setQueueEditOpen(
-      Boolean(composerDrafts.read(queueEditorKey(thread?.key ?? "")).queueEdit),
-    );
+    setQueueEditOpen(Boolean(composerDrafts.read(editingKey).queueEdit));
   }, [storageKey, thread?.key]);
   useEffect(() => {
     if (!active) {
@@ -317,6 +315,8 @@ export function Composer({
       ? STRINGS.repair.retryStop
       : STRINGS.composer.stopTitle;
   const queued = thread?.queued ?? [];
+  const skip = firstVisibleQueueIndex(thread, storageKey);
+  const count = queued.length - skip;
   const continuation = thread && captureQueueContinuation(thread);
   const needsQueue =
     !textOnly &&
@@ -642,9 +642,10 @@ export function Composer({
     autogrow();
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Legacy WebKit can dispatch compositionend before its confirming keydown;
-    // that key still reports 229 even though isComposing has already cleared.
+    // WebKit can report 229 on the confirming keydown after compositionend.
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey && primaryShortcutHeld(e))
+      return e.preventDefault();
     if (slashOpen || mentionOpen) {
       if (e.key === "Tab" && mentionOpen) {
         if (!e.shiftKey) {
@@ -694,6 +695,7 @@ export function Composer({
   const noteDetail = note && typeof note === "object" ? note.detail : undefined;
   const canSendNewDraft = canSend && !willQueue && !queueEditing && !textOnly;
   const historyNote = composerHistoricalRequestNote(thread, canSendNewDraft);
+  const firstPaused = firstSendBlocked && (!skip || thread?.queuePaused);
   const notes: [string | null | undefined, boolean, string?][] = [
     [composerPermissionNote(thread), false],
     [imageNotice, false],
@@ -721,7 +723,7 @@ export function Composer({
       false,
     ],
     [noteMessage, noteAction, noteDetail],
-    [firstSendBlocked && !stopPending ? C.stopSendingPaused : null, false],
+    [firstPaused && !stopPending ? C.stopSendingPaused : null, false],
     [queued.length ? null : historyNote, false],
   ];
   const [openNote, showAction, openNoteDetail] = notes.find(
@@ -964,14 +966,14 @@ export function Composer({
           </div>
         </WorkspaceDialog>
       )}
-      {queued.length > 0 && (
-        <p className="queue-summary">
-          {STRINGS.composer.queued(queued.length)}
-        </p>
+      {count > 0 && (
+        <p className="queue-summary">{STRINGS.composer.queued(count)}</p>
       )}
-      {queued.length > 0 && (
+      {count > 0 && (
         <ol className="queue-items">
           {queued.map((blocks, i) => {
+            if (i < skip) return null;
+            const position = i + 1 - skip;
             const saving = threads.queueSaving(blocks);
             const locked =
               saving ||
@@ -980,8 +982,8 @@ export function Composer({
               (thread?.submitting && i === 0);
             return (
               <li key={queuedMessageKey(blocks)} className="queued">
-                <span className="q-tag" aria-label={`待发第 ${i + 1} 条`}>
-                  {i + 1}
+                <span className="q-tag" aria-label={`待发第 ${position} 条`}>
+                  {position}
                 </span>
                 <QueuedMessagePreview blocks={blocks} />
                 {saving && <span role="status">{C.savingQueued}</span>}
@@ -1099,7 +1101,7 @@ export function Composer({
           </footer>
         </WorkspaceDialog>
       )}
-      {queued.length > 0 && (
+      {count > 0 && (
         <div className="auth-note" style={{ marginTop: -4 }}>
           <span>
             {thread?.uncertainPrompt

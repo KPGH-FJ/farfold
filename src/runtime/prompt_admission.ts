@@ -70,6 +70,69 @@ export function firstPromptConfigurationCurrent(
   );
 }
 
+/** The first-send editor, queue head and optimistic row can all represent
+ * one waiting input. Keep all three intact for delivery and recovery. */
+export function firstPromptDisplay(thread?: ThreadState | null) {
+  if (
+    !thread?.submitting ||
+    thread.identity !== "draft" ||
+    thread.connectionLost ||
+    thread.connectionOutcomeUnknown ||
+    thread.uncertainPrompt
+  )
+    return;
+  const owner = firstPromptDrafts.get(thread);
+  const submission = currentSubmission(thread);
+  if (
+    !owner ||
+    !submission?.item ||
+    !submission.connectionId ||
+    owner.attempt.connectionId !== submission.connectionId ||
+    owner.attempt.draftKey !== "new" ||
+    owner.blocks !== submission.blocks ||
+    thread.queued[0] !== owner.blocks
+  )
+    return;
+  // A live offer can precede the admission reply. Show the normal message
+  // immediately, but its protected queue head still isn't another send.
+  const offered =
+    thread.running ||
+    thread.promptAdmission?.phase === "offered" ||
+    submission.deliveryConfirmed;
+  return {
+    item: offered ? undefined : submission.item,
+    blocks: owner.blocks,
+    input: owner.attempt.unchangedAtTarget ? owner.attempt.snapshot : undefined,
+  };
+}
+
+/** The current message remains at the head until admission settles.
+ * Hide that row only while the same submission is present in the transcript.
+ * Keep queue indices and every recovery action tied to their original blocks. */
+export function firstVisibleQueueIndex(
+  thread: ThreadState | null | undefined,
+  draftKey: string,
+) {
+  if (draftKey === "new") return firstPromptDisplay(thread) ? 1 : 0;
+  if (
+    !thread?.submitting ||
+    thread.identity !== "established" ||
+    draftKey !== `session:${thread.key}` ||
+    thread.connectionLost ||
+    thread.connectionOutcomeUnknown ||
+    thread.queuePaused ||
+    thread.uncertainPrompt
+  )
+    return 0;
+  const submission = currentSubmission(thread);
+  return submission?.connectionId &&
+    submission.item &&
+    thread.queued[0] === submission.blocks &&
+    thread.items[thread.roundItemBase - 1] === submission.item
+    ? 1
+    : 0;
+}
+
 export function returnFirstPromptDraft(
   thread: ThreadState,
   submission: NonNullable<ThreadState["promptSubmission"]>,

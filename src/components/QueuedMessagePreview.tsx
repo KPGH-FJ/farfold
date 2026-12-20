@@ -2,6 +2,23 @@ import { basename, type PromptBlock } from "../runtime/sessions";
 import { AUDIO_INPUT } from "../runtime/audio_input";
 import { COMPOSER_CONTROLS as C } from "../runtime/composer_strings";
 import { STRINGS } from "../runtime/strings";
+import { useComposerDraft } from "../runtime/drafts";
+import type { firstPromptDisplay } from "../runtime/prompt_admission";
+
+export function WaitingFirstMessage({
+  prompt,
+}: {
+  prompt: NonNullable<ReturnType<typeof firstPromptDisplay>>;
+}) {
+  // A later edit, even one with equal text, is independent of the held input.
+  if (useComposerDraft("new") === prompt.input) return null;
+  return (
+    <div className="queued" data-copy-exclude>
+      <span className="q-tag">{C.originalInput}</span>
+      <QueuedMessagePreview blocks={prompt.blocks} fullLabel={C.originalFull} />
+    </div>
+  );
+}
 
 const identities = new WeakMap<readonly PromptBlock[], number>();
 let nextIdentity = 0;
@@ -17,8 +34,10 @@ export function queuedMessageKey(blocks: readonly PromptBlock[]) {
 
 export function QueuedMessagePreview({
   blocks,
+  fullLabel = C.queuedFull,
 }: {
   blocks: readonly PromptBlock[];
+  fullLabel?: (summary: string) => string;
 }) {
   const text = blocks
     .map((block) => {
@@ -55,7 +74,7 @@ export function QueuedMessagePreview({
           list.scrollTop += row.top - bounds.top;
       }}
     >
-      <summary aria-label={C.queuedFull(summary)}>{summary}</summary>
+      <summary aria-label={fullLabel(summary)}>{summary}</summary>
       <div className="queue-message-full" tabIndex={0}>
         {text}
       </div>

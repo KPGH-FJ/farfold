@@ -610,6 +610,40 @@ it("provides one complete copy action when an ordinary notification interrupts a
   ]);
 });
 
+it("shows both equal user rows but excludes just the unconfirmed row from conversation copy", () => {
+  const delivered = {
+    kind: "user" as const,
+    id: "past",
+    text: "Same",
+    attachments: [],
+    time: 0,
+    streaming: false,
+  };
+  const current: Extract<(typeof thread.items)[number], { kind: "user" }> = {
+    ...delivered,
+    id: "current",
+    deliveryPending: true,
+  };
+  thread.items.push(delivered, current);
+  const copyExclusions = () =>
+    render()
+      .tree.filter((node) => node.props.className === "workspace-message-user")
+      .map((node) => [
+        node.props["data-loaded-message"],
+        node.props["data-delivery-pending"],
+        node.props["data-copy-exclude"],
+      ]);
+  expect(copyExclusions()).toEqual([
+    ["past", undefined, undefined],
+    ["current", true, undefined],
+  ]);
+  delete current.deliveryPending;
+  expect(copyExclusions()).toEqual([
+    ["past", undefined, undefined],
+    ["current", undefined, undefined],
+  ]);
+});
+
 it("does not move a hidden conversation even through a previously captured return action", () => {
   render();
   scroll.scrollTop = 100;

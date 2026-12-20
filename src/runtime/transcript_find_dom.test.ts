@@ -87,6 +87,31 @@ it("returns nested registered fields in document order without joining parent te
   ]);
   expect(matches(root, "beforehit")).toHaveLength(0);
 });
+it("still finds a visible pending user row but skips excluded copy feedback", () => {
+  const body = text("pending");
+  const root = element(
+    "DIV",
+    [],
+    [
+      element(
+        "DIV",
+        ["data-delivery-pending"],
+        [
+          element("SPAN", ["data-find-block"], [body]),
+          element(
+            "SPAN",
+            ["data-find-block", "data-copy-exclude"],
+            [text("pending")],
+          ),
+        ],
+      ),
+    ],
+  );
+  expect(matches(root, "pending").map((range) => range.startContainer)).toEqual(
+    [body],
+  );
+});
+
 it("finds nested explicit attachment fields while omitting generated attachment labels and controls", () => {
   const root = element(
     "DIV",

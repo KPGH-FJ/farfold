@@ -784,11 +784,11 @@ it.each([
     fileFeedbackDrafts.update(props.threadKey, file.resolvedPath, opinion);
 
     h.readVisual.mockResolvedValueOnce(replacement);
-    if (trigger === "automatic") {
-      h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
-    } else {
-      h.inspectLink.mockResolvedValueOnce(next);
+    h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
+    if (trigger === "manual") {
       click(S.refresh);
+      expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
+      expect(h.inspectLink).toHaveBeenCalledOnce();
     }
     await vi.advanceTimersByTimeAsync(5000);
     expect(h.readVisual.mock.calls).toEqual([[file], [next]]);
@@ -905,11 +905,11 @@ it.each([
     };
     const replacement = { ...old, file: next, data: nextData };
     h.readVisual.mockResolvedValueOnce(replacement);
+    h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
     if (trigger === "manual") {
-      h.inspectLink.mockResolvedValueOnce(next);
       click(S.refresh);
-    } else {
-      h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
+      expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
+      expect(h.inspectLink).toHaveBeenCalledOnce();
     }
     await vi.advanceTimersByTimeAsync(5000);
     if (outcome === "over limit") {

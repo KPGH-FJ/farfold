@@ -927,7 +927,7 @@ class ThreadsStore {
     if (sourceDraft) this.pendingQueueHandoffs.add(blocks);
     else if (releasePause) s.queuePaused = null;
     const releaseDraft = sourceDraft
-      ? composerDrafts.holdForQueue(sourceDraft.key, sourceDraft.value)
+      ? composerDrafts.holdForQueue(sourceDraft, blocks)
       : undefined;
     s.queued.push(blocks);
     this.emit();

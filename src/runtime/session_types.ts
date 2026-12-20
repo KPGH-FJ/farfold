@@ -138,6 +138,8 @@ export type ThreadItem = (
   | {
       kind: "user";
       id: string;
+      /** Local projection only. An unknown admission can outlive the submission. */
+      deliveryPending?: true;
       /** Official message identity, kept only in the current view. */
       messageId?: string;
       historyForkPoint?: import("./history_fork_point").OwnedHistoryForkPoint;
@@ -343,6 +345,8 @@ export interface ThreadState extends ReportedDetailsOwner {
   /** Exact local queue entry until the send invocation settles. */
   promptSubmission?: {
     blocks: PromptBlock[];
+    /** Exact optimistic row, for presentation only while admission is pending. */
+    item?: Extract<ThreadItem, { kind: "user" }>;
     connectionId?: string;
     dispatched: boolean;
     deliveryConfirmed: boolean;
@@ -430,6 +434,15 @@ export interface ThreadState extends ReportedDetailsOwner {
   draftTitlePlaceholder?: string;
   /** In-memory current webpage decision; never serialized as Agent history. */
   browserReadRequestId?: string | null;
+}
+
+/** Cross-conversation results describe messages, not local send attempts. */
+export function isSearchableMessage(
+  item: ThreadItem,
+): item is Extract<ThreadItem, { kind: "user" | "agent" }> {
+  return (
+    item.kind === "agent" || (item.kind === "user" && !item.deliveryPending)
+  );
 }
 
 export function recordUnconfirmedHistoricalOutcome(state: ThreadState): void {

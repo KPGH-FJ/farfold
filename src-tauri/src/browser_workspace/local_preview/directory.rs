@@ -52,7 +52,16 @@ impl DirectoryPreview {
         let relative = entry
             .strip_prefix(original_root)
             .or_else(|_| entry.strip_prefix(&root))
-            .map_err(|_| DENIED)?;
+            .ok();
+        // Windows sessions can have a verbatim drive path while the picker
+        // returns a plain drive path. Compare the same canonical components
+        // without resolving the entry or changing the root used for I/O.
+        #[cfg(windows)]
+        let relative = relative.or_else(|| {
+            let ordinary = root.to_str()?.strip_prefix(r"\\?\")?;
+            entry.strip_prefix(ordinary).ok()
+        });
+        let relative = relative.ok_or(DENIED)?;
         let relative = relative.to_str().ok_or(INVALID)?;
         #[cfg(windows)]
         let relative_storage = relative.replace('\\', "/");

@@ -1,4 +1,6 @@
 export const COMPOSER_CONTROLS = {
+  originalInput: "原消息",
+  originalFull: (summary: string) => `查看或收起原消息全文：${summary}`,
   addQueued: "加入待发",
   queuedShort: "待发",
   queuedFull: (summary: string) => `查看或收起待发全文：${summary}`,
