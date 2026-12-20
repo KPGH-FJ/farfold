@@ -13,7 +13,11 @@ vi.mock("../runtime/work_policy", () => ({
   useWorkPolicy: () => ({ ready: true, enabled: () => true }),
 }));
 
-function editor(Composer: typeof ComposerComponent, thread: ThreadState) {
+function editor(
+  Composer: typeof ComposerComponent,
+  thread: ThreadState,
+  draftKey?: string,
+) {
   let input!: {
     value: string;
     disabled: boolean;
@@ -21,6 +25,7 @@ function editor(Composer: typeof ComposerComponent, thread: ThreadState) {
   };
   let send!: { disabled: boolean; onClick: () => void };
   let resume: typeof send | undefined;
+  let review: typeof send | undefined;
   const edits: boolean[] = [];
   const removals: boolean[] = [];
   function visit(node: ReactNode) {
@@ -52,11 +57,21 @@ function editor(Composer: typeof ComposerComponent, thread: ThreadState) {
         child.props.children === STRINGS.repair.continueQueue
       )
         resume = child.props as typeof send;
+      if (
+        child.type === "button" &&
+        child.props.children === STRINGS.repair.reviewUncertain
+      )
+        review = child.props as typeof send;
       visit(child.props.children);
     });
   }
   function Capture() {
-    const tree = Composer({ thread, imageEnabled: false, onGoSettings() {} });
+    const tree = Composer({
+      thread,
+      draftKey,
+      imageEnabled: false,
+      onGoSettings() {},
+    });
     visit(tree);
     return tree;
   }
@@ -68,6 +83,7 @@ function editor(Composer: typeof ComposerComponent, thread: ThreadState) {
     input,
     send,
     resume,
+    review,
     type: (value: string) => input.onChange({ target: { value } }),
   };
 }
@@ -77,6 +93,178 @@ afterEach(() => {
   invoke.mockReset().mockResolvedValue(null);
   vi.resetModules();
 });
+
+it.each([
+  "original",
+  "cleared text",
+  "edited",
+  "reverted",
+  "replacement",
+  "resend",
+  "save refused",
+  "late ending",
+  "late cancel",
+  "after save",
+  "discard",
+] as const)(
+  "keeps one copy of an unknown follow-up across the final save (%s)",
+  async (scenario) => {
+    const { Composer } = await import("./Composer");
+    const { threads } = await import("../runtime/sessions");
+    const {
+      composerDrafts,
+      draftPersistence,
+      draftTextEdit,
+      parseDraftSnapshot,
+    } = await import("../runtime/drafts");
+    const { DRAFT_STORAGE_KEY } = await import("../runtime/draft_storage");
+    const a = threads.markOpenFailed("a:/p:a", "a", "/p", "a", "fixture");
+    const b = threads.markOpenFailed("a:/p:b", "a", "/p", "b", "fixture");
+    a.openError = b.openError = null;
+    a.connectionId = "owned";
+    const key = "session:" + a.key;
+    const source = scenario === "resend" ? "resend:" + a.key : key;
+    const body = "Original";
+    const original = {
+      text: body,
+      attachments:
+        scenario === "cleared text"
+          ? []
+          : [
+              {
+                id: "file",
+                kind: "file" as const,
+                name: "note.txt",
+                uri: "file:///p/note.txt",
+                deliveryMode: "location" as const,
+              },
+            ],
+    };
+    let disk: unknown;
+    let saving = false;
+    let refuse = scenario === "save refused";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "session_prompt_cancel")
+        return { receiptId: 11, outcome: "cancelledBeforeOffer" };
+      if (command === "session_prompt") {
+        args.admissionChannel.onmessage({ receiptId: 11, phase: "waiting" });
+        return { status: "unknown" };
+      }
+      if (command === "settings_set" && args.key === DRAFT_STORAGE_KEY) {
+        const queue = args.value.queues[a.key];
+        if (!saving && queue?.outcomeUnknown && queue.uncertainIndex === 0) {
+          saving = true;
+          await gate;
+        }
+        if (saving && refuse) throw "FARFOLD_STORAGE:busy:fixture";
+        disk = structuredClone(args.value);
+      }
+      return command === "session_index_list" ? [] : null;
+    });
+    await draftPersistence.load();
+    composerDrafts.update(key, () => original);
+    if (source !== key)
+      composerDrafts.update(source, () => structuredClone(original));
+    const selection = draftTextEdit(original);
+    editor(Composer, a, source).send.onClick();
+    try {
+      await vi.waitFor(() => expect(saving).toBe(true));
+      editor(Composer, b).type("Other");
+      if (scenario === "after save") {
+        release();
+        await vi.waitFor(() => expect(composerDrafts.read(key).text).toBe(""));
+      }
+      if (scenario === "cleared text") editor(Composer, a).type("");
+      if (scenario === "edited") editor(Composer, a).type("Later");
+      if (scenario === "reverted") {
+        editor(Composer, a).type("Later");
+        editor(Composer, a).type(body);
+      }
+      if (scenario === "replacement") {
+        composerDrafts.clear(key);
+        composerDrafts.update(key, () => structuredClone(original));
+      }
+      expect(editor(Composer, a).review?.disabled).toBe(false);
+      const held = a.queued[0];
+      threads.abandonUncertainPrompt(a.key, held, scenario !== "discard");
+      expect(() => threads.abandonUncertainPrompt(a.key, held, true)).toThrow();
+      expect(a.connectionOutcomeUnknown).toBe(true);
+      expect(threads.canContinueQueue(a)).toBe(false);
+      await threads.continueQueue(a.key);
+      if (scenario === "late cancel") {
+        await threads.cancel(a.key);
+        expect(
+          invoke.mock.calls.filter(
+            ([command]) => command === "session_prompt_cancel",
+          ),
+        ).toHaveLength(1);
+      }
+      if (scenario === "late ending") {
+        (
+          threads as unknown as {
+            applyChannelEvent(key: string, event: unknown, live: boolean): void;
+          }
+        ).applyChannelEvent(
+          a.key,
+          { kind: "turnEnd", promptReceiptId: 11, stopReason: "end_turn" },
+          true,
+        );
+        expect(a.items.some((item) => item.kind === "settled")).toBe(true);
+      }
+    } finally {
+      release();
+    }
+    if (refuse) {
+      await vi.waitFor(() =>
+        expect(draftPersistence.snapshot().error).toBeTruthy(),
+      );
+      expect(composerDrafts.read(key).text).toBe(body);
+      refuse = false;
+    }
+    await vi.waitFor(() =>
+      expect(composerDrafts.read(source).sendPending).toBeFalsy(),
+    );
+    await draftPersistence.flush();
+    await new Promise(setImmediate);
+    const now = composerDrafts.read(key);
+    const saved = new Map(parseDraftSnapshot(disk)!.composers).get(key);
+    if (source !== key) expect(composerDrafts.hasContent(source)).toBe(false);
+    const independent = scenario === "replacement" || scenario === "resend";
+    const expected =
+      scenario === "edited"
+        ? "Later\n\nOriginal"
+        : independent
+          ? "Original\n\nOriginal"
+          : scenario === "discard"
+            ? ""
+            : body;
+    expect(now.text).toBe(expected);
+    expect(saved?.text ?? "").toBe(expected);
+    const count =
+      scenario === "discard"
+        ? 0
+        : independent
+          ? 2
+          : original.attachments.length;
+    expect(now.attachments).toHaveLength(count);
+    expect(saved?.attachments ?? []).toHaveLength(count);
+    if (count)
+      expect(now.attachments.at(-1)).toMatchObject({
+        name: "note.txt",
+        recovered: true,
+      });
+    if (scenario === "original") expect(draftTextEdit(now)).toBe(selection);
+    expect(a.queued).toEqual([]);
+    expect(editor(Composer, b).input.value).toBe("Other");
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+    ).toHaveLength(1);
+  },
+);
 
 it.each(
   [false, true].flatMap((paused) => [

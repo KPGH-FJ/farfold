@@ -42,6 +42,8 @@
 
 ### 目录改名、重连与待发保护
 
+**已有对话的跟进稿。** [受控回归](../src/components/Composer.queue-refusal.test.tsx)复现发送结果不明时，在保存完成前选择「保留到输入框并放弃重试」会重复正文与附件，先清空文字再保留还可能丢稿。现按原待发归属恢复一次，保留后写的新稿，附件仍需核对。切回、拒写后重试和迟到回执均未触发补发。本项仅验合成样本与保存快照，未验双端安装版。
+
 [#167](https://github.com/KPGH-FJ/farfold/pull/167) 和 [#168](https://github.com/KPGH-FJ/farfold/pull/168) 已合入 `4022d7e91`。原目录改名、旧名改为链接时，已有工作或未知结果须保留原身份、草稿、附件和暂停的待发，不能把历史带到另一位置。受控浏览器、真实目录与临时 SQLite 核过等待期间输入、原名恢复和零发送。[前端回归](../src/runtime/sessions.history-queue-recovery.test.ts) · [保存中失效与重开](#p01)
 
 [真实断线和待发](evidence/2026-11-19-cycle12-disconnect-pair-queue/README.md)只覆盖当时样本。未见正式版把目录改名、真实重连中继续编辑、附件变化和旧结果未知放在同一自有样本的回执。[完整重读](specs/conversation-continuity.md#ac-continuity-01) · [待发](specs/request-control.md#ac-request-02) · [未知结果](specs/request-control.md#ac-request-04)

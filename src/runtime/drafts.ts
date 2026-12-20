@@ -109,7 +109,11 @@ const queueEditPrefills = new WeakMap<
 >();
 // Follow ordinary edits only while this exact submission owns the pending
 // input. Clearing or replacing the draft breaks the chain even for equal text.
-type QueueHandoff = { key: string; submitted?: ComposerDraft };
+type QueueHandoff = {
+  key: string;
+  blocks: PromptBlock[];
+  submitted?: ComposerDraft;
+};
 const queueHandoffDrafts = new WeakMap<ComposerDraft, QueueHandoff>();
 
 function queueSource(key: string, draft: ComposerDraft) {
@@ -426,8 +430,11 @@ export const composerDrafts = {
   },
   /** During a queue write the editor stays visible. On rollback, report
    * whether it still contains the original input from that submission. */
-  holdForQueue(key: string, draft: ComposerDraft): () => boolean {
-    const handoff: QueueHandoff = { key, submitted: draft };
+  holdForQueue(
+    { key, value: draft }: { key: string; value: ComposerDraft },
+    blocks: PromptBlock[],
+  ): () => boolean {
+    const handoff: QueueHandoff = { key, blocks, submitted: draft };
     queueHandoffDrafts.set(draft, handoff);
     return () => {
       const originalInEditor =
@@ -435,6 +442,35 @@ export const composerDrafts = {
       delete handoff.submitted;
       return originalInEditor;
     };
+  },
+  /** An unknown result can be reviewed before the last queue save returns.
+   * Retire only that handoff so its late cleanup cannot clear the kept input. */
+  keepQueuedInput(
+    key: string,
+    blocks: PromptBlock[],
+    recover: (draft: ComposerDraft) => ComposerDraft,
+  ) {
+    this.update(key, (current) => {
+      const owner = queueHandoffDrafts.get(current);
+      if (owner?.key !== key || owner.blocks !== blocks || !owner.submitted)
+        return recover(current);
+      const submitted = owner.submitted;
+      const sameText = current.text === submitted.text;
+      const kept = recover({
+        ...current,
+        sendPending: false,
+        text: sameText ? "" : current.text,
+        // Recreate the original attachments with their recovery checks.
+        attachments: current.attachments.filter(
+          (file) => !submitted.attachments.includes(file),
+        ),
+      });
+      if (sameText) {
+        kept.text = current.text;
+        textEdits.set(kept, draftTextEdit(current));
+      }
+      return kept;
+    });
   },
   prefillQueueEdit(key: string, draft: ComposerDraft) {
     if (!draft.queueEdit) return;

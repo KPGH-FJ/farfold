@@ -54,7 +54,7 @@ export function removeUncertainInput(
   )
     throw new Error(STRINGS.repair.uncertainChanged);
   if (keep)
-    composerDrafts.update(`session:${thread.key}`, (draft) =>
+    composerDrafts.keepQueuedInput(`session:${thread.key}`, original, (draft) =>
       keepPromptAsDraft(draft, original),
     );
   removeQueued(thread, original);
