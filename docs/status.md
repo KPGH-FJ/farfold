@@ -324,6 +324,8 @@ Mac 正式 `699b` 已在 Goose 自有对话选择明确历史节点，官方分�
 - 11 月 22 日，0.171.0 独立临时对话沿原账号、原模型只读实答，工具网络关闭。旧 ACP 2.9.0 没有把完整权限交给客户端。[新授权短测](evidence/2026-11-22-cycle12-codex-startup-and-route/README.md#用户批准的新短测) · [官方回执缺口](evidence/2026-11-22-cycle12-codex-startup-and-route/README.md#正常入口还缺的官方回执) · [同连接、路由与诊断](evidence/2026-11-22-cycle12-codex-startup-and-route/README.md#新版账号只读与路由)
 - [准备页检查](evidence/2026-11-22-cycle12-codex-formal-setup/README.md)与[正式 App Server 新建及同 ID 冷开](evidence/2026-11-22-cycle12-codex-daily-storage/README.md)均为零发送。后者沿独立 Codex 目录、原账号和工作区，每次由同一官方连接核到 OpenAI 6 Astra / Ultra、文件只读、工具网络关闭和用户审批。普通发送、在途实际权限、停止、重启续答与统一 Responses 未整体验收。原 ACP 历史及索引保留。
 
+**Pi 独立程序的版本要求。** [#215](https://github.com/KPGH-FJ/farfold/pull/215)（`0183f1e0f`）在 Windows 准备 pi-acp 0.0.36 时先遇到 [npm 安装问题](https://github.com/KPGH-FJ/farfold/pull/216)，未走到独立程序安装。在隔离样本中，原准备规则也未识别此版本的要求。按官方 [0.0.36](https://github.com/svkozak/pi-acp/blob/v0.0.36/README.md#prerequisites) 核 Pi 0.99.0 起，保留 [0.0.34](https://github.com/svkozak/pi-acp/blob/v0.0.34/README.md#prerequisites) 的 Pi 0.81.0 起。两种登记入口与清单不符、未知版本及非官方来源的保护见[安装回归](../src-tauri/src/dependency_install_tests.rs)。版本对照只覆盖准备条件。实际安装、Pi 自有服务配置、真实回复和续接分别待验。
+
 **其他接法的历史分项。** 仅覆盖各自安装与所选配置。
 
 - 11 月 21 日 [OpenCode 与 Copilot](evidence/2026-11-21-cycle12-s1-s2-restore/README.md) 复用小米 Messages 及 Atria Responses 取得实答，原配置冷开零自动发送。[Goose 401 后原对话明确恢复](evidence/2026-11-22-cycle12-goose-recovery-and-codex-readonly/README.md#goose-原失败对话恢复) · [API 兼容性](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md) · [Kilo 服务覆盖条件](evidence/2026-11-22-cycle12-codex-kilo-service-route/README.md#kilo-同一进程的最终地址)。Kilo 未证实际请求地址绑定，Dirac 合成密钥有持久化风险。

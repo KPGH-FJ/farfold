@@ -349,7 +349,7 @@ pub(crate) struct Recipe {
     component_binary: Option<&'static str>,
     component_bin: Option<&'static str>,
     verified_component_version: Option<&'static str>,
-    pub dependencies: &'static [DependencyDeclaration],
+    dependencies: fn(Option<&str>) -> &'static [DependencyDeclaration],
 }
 
 pub(crate) const AMP_DEPENDENCIES: &[DependencyDeclaration] = &[DependencyDeclaration {
@@ -381,27 +381,43 @@ pub(crate) const AMP_DEPENDENCIES: &[DependencyDeclaration] = &[DependencyDeclar
     public_sdk_import: false,
 }];
 
-const PI_DEPENDENCIES: &[DependencyDeclaration] = &[DependencyDeclaration {
-    id: "pi-cli",
-    name: "Pi",
-    binary: "pi",
-    program_env: "PI_ACP_PI_COMMAND",
-    command_delivery: DependencyCommandDelivery::AbsolutePath,
-    reject_cwd_name_collision: false,
-    home_bin_dir: Some(".local/bin"),
+const fn pi_program(support: SupportRequirement) -> DependencyDeclaration {
+    DependencyDeclaration {
+        id: "pi-cli",
+        name: "Pi",
+        binary: "pi",
+        program_env: "PI_ACP_PI_COMMAND",
+        command_delivery: DependencyCommandDelivery::AbsolutePath,
+        reject_cwd_name_collision: false,
+        home_bin_dir: Some(".local/bin"),
+        source_url: support.source_url,
+        distribution: DependencyDistribution::Npm {
+            package: "@earendil-works/pi-coding-agent",
+            bin: "pi",
+        },
+        support: Some(support),
+        // The same official package publishes its SDK as an ES module root export.
+        // The package's current manifest, not the bridge version, supplies the path.
+        public_sdk_import: true,
+    }
+}
+
+const PI_034: &[DependencyDeclaration] = &[pi_program(SupportRequirement {
+    component_version: "0.0.34",
+    range: ">=0.81.0",
     source_url: "https://raw.githubusercontent.com/svkozak/pi-acp/v0.0.34/README.md",
-    distribution: DependencyDistribution::Npm {
-        package: "@earendil-works/pi-coding-agent",
-        bin: "pi",
-    },
-    support: Some(SupportRequirement {
-        component_version: "0.0.34",
-        range: ">=0.81.0",
-        source_url: "https://raw.githubusercontent.com/svkozak/pi-acp/v0.0.34/README.md",
-    }),
-    // The same official package publishes its SDK as an ES module root export.
-    // The package's current manifest, not the bridge version, supplies the path.
-    public_sdk_import: true,
+})];
+const PI_036: &[DependencyDeclaration] = &[pi_program(SupportRequirement {
+    component_version: "0.0.36",
+    range: ">=0.99.0",
+    source_url: "https://raw.githubusercontent.com/svkozak/pi-acp/v0.0.36/README.md",
+})];
+
+// Diagnostics for an unrecognised release still describe the companion. Keep
+// a versioned requirement so support_for fails closed for an unknown manifest.
+const PI_GENERAL: &[DependencyDeclaration] = &[DependencyDeclaration {
+    source_url: "https://github.com/svkozak/pi-acp",
+    ..PI_034[0]
 }];
 
 const AUTOHAND_DEPENDENCIES: &[DependencyDeclaration] = &[DependencyDeclaration {
@@ -434,7 +450,7 @@ const RECIPES: &[Recipe] = &[
         component_binary: Some("amp-acp"),
         component_bin: None,
         verified_component_version: None,
-        dependencies: AMP_DEPENDENCIES,
+        dependencies: |_| AMP_DEPENDENCIES,
     },
     Recipe {
         agent_ids: &["pi", "registry:pi-acp"],
@@ -442,7 +458,11 @@ const RECIPES: &[Recipe] = &[
         component_binary: None,
         component_bin: None,
         verified_component_version: None,
-        dependencies: PI_DEPENDENCIES,
+        dependencies: |version| match version {
+            Some("0.0.34") => PI_034,
+            Some("0.0.36") => PI_036,
+            _ => PI_GENERAL,
+        },
     },
     Recipe {
         agent_ids: &["registry:autohand"],
@@ -450,7 +470,7 @@ const RECIPES: &[Recipe] = &[
         component_binary: None,
         component_bin: Some("autohand-acp"),
         verified_component_version: Some("0.2.1"),
-        dependencies: AUTOHAND_DEPENDENCIES,
+        dependencies: |_| AUTOHAND_DEPENDENCIES,
     },
 ];
 
@@ -461,7 +481,7 @@ pub(crate) fn recipe(agent_id: &str) -> Option<&'static Recipe> {
 }
 
 pub(crate) fn dependencies(agent_id: &str) -> &'static [DependencyDeclaration] {
-    recipe(agent_id).map_or(&[], |recipe| recipe.dependencies)
+    recipe(agent_id).map_or(&[], |recipe| (recipe.dependencies)(None))
 }
 
 /// Inspect only the public npm manifest associated with an explicitly registered
@@ -529,11 +549,10 @@ pub(crate) fn component_version(row: &AgentRow) -> Option<String> {
 }
 
 pub(crate) fn declared_for(row: &AgentRow) -> &'static [DependencyDeclaration] {
-    if registered_version(row).is_some() {
-        dependencies(&row.id)
-    } else {
-        &[]
-    }
+    let Some(version) = registered_version(row) else {
+        return &[];
+    };
+    recipe(&row.id).map_or(&[], |recipe| (recipe.dependencies)(version.as_deref()))
 }
 
 pub(crate) fn public_sdk_package(row: &AgentRow) -> Option<(&'static str, &'static str)> {
