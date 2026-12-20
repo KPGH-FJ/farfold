@@ -89,7 +89,11 @@ function render() {
     context,
     enabled,
     items: d.composerDrafts.read("new").attachments,
-    onRemove: () => {},
+    onRemove: (id) =>
+      d.composerDrafts.update("new", (draft) => ({
+        ...draft,
+        attachments: draft.attachments.filter((item) => item.id !== id),
+      })),
     onSaved: h.saved,
   });
   for (const effect of h.effects.splice(0)) effect();
@@ -391,4 +395,130 @@ it("the same durable retry path preserves DOCX text, source, continuous layout a
   expect(h.writes.at(-1)).toMatchObject({
     composers: { new: { attachments: [{ documentText: docxApproved }] } },
   });
+});
+
+function undoRemoval() {
+  return render().find(
+    (node) => node.type === "button" && node.props.children === "撤销移除",
+  )?.props.onClick as (() => void) | undefined;
+}
+
+function removeChip(id: string) {
+  const chips = render().find(
+    (node) =>
+      typeof node.type === "function" &&
+      node.type.name === "ComposerAttachments",
+  )!;
+  (chips.props.onRemove as (id: string) => void)(id);
+}
+
+function removeRecovered(attachment: DraftAttachment) {
+  d.composerDrafts.update("new", (draft) => ({
+    ...draft,
+    attachments: [attachment],
+  }));
+  removeChip(attachment.id);
+  expect(d.composerDrafts.read("new").attachments).toEqual([]);
+  const undo = undoRemoval();
+  expect(undo).toBeDefined();
+  return undo!;
+}
+
+it.each(["loading", "ready"])(
+  "cannot undo a recovered file removal over its %s re-import",
+  async (stage) => {
+    const { addPickedAttachments } =
+      await import("../runtime/composer_attachment_import");
+    const { attachmentPromptBlocks } =
+      await import("../runtime/draft_attachments");
+    const undo = removeRecovered({
+      ...original,
+      recovered: true,
+      deliveryMode: "location",
+    });
+    h.invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    const report = vi.fn();
+    const importing = addPickedAttachments(
+      "new",
+      ["/owned/report.xlsx"],
+      false,
+      report,
+    );
+    if (stage === "ready") await importing;
+    const current = d.composerDrafts.read("new");
+    expect(current.attachments[0].loading).toBe(stage === "loading");
+    expect(current.attachments[0].id).not.toBe(original.id);
+    expect.soft(undoRemoval()).toBeUndefined();
+    // A click dispatched by the previous render must stay safe too.
+    undo();
+    expect.soft(d.composerDrafts.read("new")).toBe(current);
+    await importing;
+    expect(report).not.toHaveBeenCalled();
+    await d.draftPersistence.flush();
+    const draft = d.composerDrafts.read("new");
+    expect(
+      attachmentPromptBlocks(draft.text, draft.attachments, false),
+    ).toEqual([
+      { type: "text", text: "KEEP_BODY" },
+      { type: "resource_link", uri: original.uri, name: original.name },
+    ]);
+    expect(h.writes.at(-1)).toMatchObject({
+      composers: { new: { attachments: [{ id: current.attachments[0].id }] } },
+    });
+  },
+);
+
+it.each(["other-folder", "clipboard"])(
+  "keeps undo for distinct %s attachments with identical names",
+  (kind) => {
+    const item: DraftAttachment =
+      kind === "clipboard"
+        ? { id: "pasted", kind: "image", name: "image.png", recovered: true }
+        : { ...original, recovered: true };
+    removeRecovered(item);
+    const added = {
+      ...item,
+      recovered: false,
+      id: "added",
+      uri: item.uri ? "file:///other/report.xlsx" : undefined,
+    };
+    d.composerDrafts.update("new", (draft) => ({
+      ...draft,
+      attachments: [added],
+    }));
+    undoRemoval()!();
+    expect(d.composerDrafts.read("new").attachments).toEqual([item, added]);
+    expect(undoRemoval()).toBeUndefined();
+  },
+);
+
+it.each([false, true])(
+  "a second removal retires the old undo even when the new attachment is recovered=%s",
+  (recovered) => {
+    const undo = removeRecovered({ ...original, recovered: true });
+    const second = {
+      ...original,
+      id: "second",
+      uri: "file:///other/report.xlsx",
+      recovered,
+    };
+    d.composerDrafts.update("new", (draft) => ({
+      ...draft,
+      attachments: [second],
+    }));
+    removeChip(second.id);
+    undo();
+    expect(d.composerDrafts.read("new").attachments).toEqual([]);
+    if (recovered) {
+      undoRemoval()!();
+      expect(d.composerDrafts.read("new").attachments).toEqual([second]);
+    } else expect(undoRemoval()).toBeUndefined();
+  },
+);
+
+it("retires the undo action when its composer leaves the page", () => {
+  const undo = removeRecovered({ ...original, recovered: true });
+  for (const slot of h.slots) slot.cleanup?.();
+  undo();
+  expect(d.composerDrafts.read("new").attachments).toEqual([]);
 });

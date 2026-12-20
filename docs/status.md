@@ -155,6 +155,8 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 ### P01
 
+**恢复后的附件。** 移除恢复的附件，再从同一位置重新加入文件，旧的撤销操作曾让草稿保存两份。重新加入的文件开始读取时即撤下旧操作，迟到的点击也核对当前附件。同名不同位置的文件、没有文件位置的粘贴图片仍可单独撤销。[输入框回归](../src/components/DocumentComposerAttachments.save.test.tsx)与离线界面样本覆盖重新加入和保存，沿用[文件选择与拖入](specs/request-control.md#ac-material-01)的重复处理规则。两端安装版和系统拖入待验。
+
 **已合入。** [#198](https://github.com/KPGH-FJ/farfold/pull/198) `37f4872bc` 修复了 [QD-45](evidence/2026-12-12-draft-recovery/README.md#qd-45-正式长稿切回与键盘重新聚焦) 的键盘重新聚焦错误。Mac 0.1.7 两份长稿编辑行可见且落点正确，经列表或相邻按钮键盘返回仍在第 65 行末。DOCX 换版后取消保留原文，明确重确认才保存新版。音频及发送时来源失效未实测。
 
 **范围。** [AC-REQUEST-05](specs/request-control.md#ac-request-05) · [AC-REQUEST-06](specs/request-control.md#ac-request-06) 分别验未准备和已准备的草稿。[重启后保持暂停](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续) · [两条带附件待发重启后继续](evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)核过主动继续且每条实答一次。附件外部实际读取未证。[带附件待发六组受控恢复](evidence/2026-12-12-draft-recovery/README.md#qd-05-带附件的待发恢复) · [保存期间文件失效](evidence/2026-12-12-draft-recovery/README.md#qd-06-待发保存期间文件失效) · [正式版重开和移除附件](evidence/2026-12-12-draft-recovery/README.md#qd-07-正式版重开和移除附件) · [先写稿再选位置](evidence/2026-12-12-draft-switch/README.md)分属受控或安装样本。

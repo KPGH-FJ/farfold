@@ -38,6 +38,16 @@ type Selection = {
   pdf?: PdfInputRequest;
   pdfScopeRequired: boolean;
 };
+// Re-importing the same file assigns a new ID before classification finishes.
+// Match the importer's URI check without merging unrelated clipboard items.
+const alreadyAttached = (
+  items: readonly DraftAttachment[],
+  removed: DraftAttachment,
+) =>
+  items.some(
+    (item) =>
+      item.id === removed.id || (!!removed.uri && item.uri === removed.uri),
+  );
 const isSpreadsheet = (attachment: DraftAttachment) =>
   attachment.documentText?.local?.format === "xlsx" ||
   /\.xlsx$/i.test(attachment.name) ||
@@ -102,6 +112,17 @@ export function DocumentComposerAttachments({
     attachment: DraftAttachment;
     index: number;
   } | null>(null);
+  const latestRemoval = useRef<typeof removed>(null);
+  useEffect(
+    () => () => {
+      latestRemoval.current = null;
+    },
+    [],
+  );
+  const rememberRemoval = (next: typeof removed) => {
+    latestRemoval.current = next;
+    setRemoved(next);
+  };
   const undoButton = useRef<HTMLButtonElement>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [result, setResult] = useState<Review | null>(null);
@@ -343,7 +364,7 @@ export function DocumentComposerAttachments({
     removed?.draftKey === draftKey &&
     removed.context === context &&
     removed.generation === composerDrafts.generation(draftKey) &&
-    !items.some((item) => item.id === removed.attachment.id);
+    !alreadyAttached(items, removed.attachment);
   useEffect(() => {
     if (
       canUndo &&
@@ -358,7 +379,7 @@ export function DocumentComposerAttachments({
     const attachment = from.attachments[index];
     if (!attachment || (attachment.recovered && !removable)) return;
     onRemove(id);
-    setRemoved(
+    rememberRemoval(
       attachment.recovered && !attachment.loading
         ? {
             draftKey,
@@ -374,6 +395,7 @@ export function DocumentComposerAttachments({
     const draft = composerDrafts.read(draftKey);
     if (
       !removed ||
+      removed !== latestRemoval.current ||
       !canUndo ||
       !live.current.enabled ||
       live.current.draftKey !== draftKey ||
@@ -382,13 +404,13 @@ export function DocumentComposerAttachments({
       draft.sendPending ||
       draft.pendingConversation ||
       draftPersistence.snapshot().interactionLocked ||
-      draft.attachments.some((item) => item.id === removed.attachment.id)
+      alreadyAttached(draft.attachments, removed.attachment)
     )
       return;
     const attachments = [...draft.attachments];
     attachments.splice(removed.index, 0, removed.attachment);
     composerDrafts.update(draftKey, () => ({ ...draft, attachments }));
-    setRemoved(null);
+    rememberRemoval(null);
   };
   const candidate = (item: DraftAttachment) =>
     item.kind === "file" &&
