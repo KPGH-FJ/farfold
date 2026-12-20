@@ -79,6 +79,10 @@ pub(crate) fn create(
     {
         return Err("程序入口不在本次安装目录中".into());
     }
+    let argument = entry.as_path();
+    #[cfg(windows)]
+    let argument = Path::new(crate::node_runtime::script_argument(argument, None)?);
+    let bytes = launcher_bytes(&node, argument)?;
     let launcher = root.join(LAUNCHER_NAME);
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
@@ -86,8 +90,7 @@ pub(crate) fn create(
         .create_new(true)
         .open(&launcher)
         .map_err(|_| "无法创建程序启动文件")?;
-    file.write_all(&launcher_bytes(&node, &entry)?)
-        .map_err(|_| "无法保存程序启动文件")?;
+    file.write_all(&bytes).map_err(|_| "无法保存程序启动文件")?;
     file.sync_all().map_err(|_| "无法完成程序保存")?;
     crate::process_platform::set_executable(&launcher).map_err(|_| "无法设置程序执行权限")?;
     Ok((
@@ -184,9 +187,22 @@ fn verified_launch_files(
     {
         return Err("程序安装内容已变化，请重新检查；原选择保持不变".into());
     }
-    let expected = launcher_bytes(&node, &entry)?;
-    if read_bounded(&launcher, expected.len()).map_err(|_| "无法读取程序启动文件")? != expected
-    {
+    // Old Windows launchers embedded the canonical script path. It is the
+    // longer of the two exact encodings, so the bounded read catches suffixes
+    // on either one. Never rewrite an existing launcher or its receipt.
+    let canonical = launcher_bytes(&node, &entry)?;
+    let actual = read_bounded(&launcher, canonical.len()).map_err(|_| "无法读取程序启动文件")?;
+    let matches = actual == canonical;
+    #[cfg(windows)]
+    let matches = matches
+        || (entry.as_os_str() == std::ffi::OsStr::new(&launch.entrypoint)
+            && node.as_os_str() == std::ffi::OsStr::new(&launch.node)
+            && actual
+                == launcher_bytes(
+                    &node,
+                    Path::new(crate::node_runtime::script_argument(&entry, None)?),
+                )?);
+    if !matches {
         return Err("程序启动文件已变化，请重新安装；原选择保持不变".into());
     }
     Ok((launcher, node, manifest))

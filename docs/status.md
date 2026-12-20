@@ -79,6 +79,8 @@
 | gemini/acp           | Gemini CLI 普通 ACP                                      | 后置   | 已批准后置，实际登录与授权暂停                                                         | —                                                                                                  |
 | antigravity-acp/acp  | Antigravity 普通 ACP                                     | 后置   | 已批准后置，实际登录与授权暂停                                                         | —                                                                                                  |
 
+**Windows 启动 Pi。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 的 `f043b1115` 已完成 pi-acp 0.0.36 的 npm 安装，随后连接结束。Windows 上用 Node 22.20.0 运行自有模块，普通盘符路径成功，同一文件的扩展路径在解析时失败。本候选只对核实为同一本地文件的[新安装脚本](../src-tauri/src/node_runtime/windows_tests.rs)和[配套程序启动器](../src-tauri/src/program_launch/windows_tests.rs)调整传参，保留原选择。仍需复验安装版[准备](specs/infra-journeys.md#ac-infra-02)和[真实首答](specs/infra-journeys.md#ac-infra-03)。
+
 未列路径可查[逐家历史记录](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)，不计作通过或失败。OpenCode 与 Pi 见[正式应用基线](#正式应用与最近功能基线)。[21 家及能力范围](agent-first-release.md#当前保留的-21-项)
 
 ### 已承诺官方能力

@@ -30,6 +30,38 @@ pub(super) fn owned_path(path: &Path, root: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+// Node's ESM loader can fail in realpathSync on a verbatim drive path.
+// Change only the script argument, after proving the ordinary spelling
+// opens the same local regular file as the selected (and inspected) entry.
+#[cfg(windows)]
+pub(crate) fn script_argument<'a>(
+    entry: &'a Path,
+    inspected: Option<&File>,
+) -> Result<&'a str, &'static str> {
+    use crate::file_access::{PinnedPath, same_object};
+
+    let selected = PinnedPath::regular(entry).map_err(|_| INVALID)?;
+    let text = entry.to_str().ok_or(INVALID)?;
+    let plain = text.strip_prefix(r"\\?\").unwrap_or(text);
+    if selected.path.strip_prefix(r"\\?\") != Some(plain)
+        || Path::new(plain)
+            .canonicalize()
+            .map_err(|_| INVALID)?
+            .as_os_str()
+            != std::ffi::OsStr::new(&selected.path)
+    {
+        return Err(INVALID);
+    }
+    let reopened = File::open(plain).map_err(|_| INVALID)?;
+    if !same_object(selected.file(), &reopened).map_err(|_| INVALID)?
+        || inspected.is_some_and(|file| !same_object(selected.file(), file).unwrap_or(false))
+    {
+        return Err(INVALID);
+    }
+    selected.verify().map_err(|_| INVALID)?;
+    Ok(plain)
+}
+
 pub(super) fn launch(node: PathBuf, entry: PathBuf) -> Result<NpmLaunch, String> {
     // Check before opening so a directory, socket or FIFO is never read as a bin.
     if !entry.symlink_metadata().map_err(|_| INVALID)?.is_file() {
@@ -69,9 +101,13 @@ pub(super) fn launch(node: PathBuf, entry: PathBuf) -> Result<NpmLaunch, String>
     } else {
         // Text/script entries keep the existing absolute, selected Node launch;
         // neither the extension nor an arbitrary shebang selects another shell.
+        #[cfg(windows)]
+        let argument = script_argument(&entry, Some(&file))?.to_owned();
+        #[cfg(unix)]
+        let argument = entry.to_string_lossy().into_owned();
         Ok(NpmLaunch {
             command: node,
-            prefix_args: vec![entry.to_string_lossy().into_owned()],
+            prefix_args: vec![argument],
         })
     }
 }

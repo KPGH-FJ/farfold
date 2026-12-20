@@ -16,6 +16,8 @@ use crate::agent_discovery::find_binary;
 use crate::shell_env;
 
 mod npm_entry;
+#[cfg(windows)]
+pub(crate) use npm_entry::script_argument;
 
 const NODE_DIST_VERSION: &str = "v22.20.0";
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

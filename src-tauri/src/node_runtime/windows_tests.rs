@@ -61,7 +61,7 @@ fn bundled_layout_and_npm_command_use_the_selected_node_and_js_entry() {
 
 #[test]
 fn npm_pe_entry_runs_directly_and_text_entry_keeps_the_selected_node() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::test_support::tempdir().unwrap();
     let node = directory.path().join("node.exe");
     let entry = directory.path().join("installed-agent.exe");
     std::fs::copy(crate::windows_process::helper_executable().unwrap(), &entry).unwrap();
@@ -70,9 +70,80 @@ fn npm_pe_entry_runs_directly_and_text_entry_keeps_the_selected_node() {
     assert!(native.prefix_args.is_empty());
     let text = directory.path().join("entry-without-extension");
     std::fs::write(&text, "#!/usr/bin/env node\n// synthetic script\n").unwrap();
-    let script = npm_entry::launch(node.clone(), text.clone()).unwrap();
+    let script = npm_entry::launch(node.clone(), text.canonicalize().unwrap()).unwrap();
     assert_eq!(script.command, node);
     assert_eq!(script.prefix_args, [text.to_string_lossy()]);
+}
+
+#[test]
+fn node_script_requires_the_exact_local_regular_file_that_was_inspected() {
+    let directory = crate::test_support::tempdir().unwrap();
+    let plain = directory.path().join("entry.js");
+    let other = directory.path().join("other.js");
+    for path in [&plain, &other] {
+        std::fs::write(path, "// same contents").unwrap();
+    }
+    let entry = plain.canonicalize().unwrap();
+    let inspected = std::fs::File::open(&entry).unwrap();
+    let argument =
+        |path: &Path| npm_entry::script_argument(path, Some(&inspected)).map(str::to_owned);
+    assert_eq!(argument(&entry).unwrap(), plain.to_str().unwrap());
+    assert_eq!(argument(&plain).unwrap(), plain.to_str().unwrap());
+    assert!(argument(&other.canonicalize().unwrap()).is_err());
+    assert!(npm_entry::script_argument(directory.path(), None).is_err());
+    let alias = format!(r"{}\.\entry.js", directory.path().display());
+    assert_eq!(Path::new(&alias).canonicalize().unwrap(), entry);
+    assert!(npm_entry::script_argument(Path::new(&alias), None).is_err());
+    for invalid in [
+        r"\\?\UNC\server\share\entry.js",
+        r"\\.\C:\entry.js",
+        r"\\?\Volume{00000000-0000-0000-0000-000000000000}\entry.js",
+        r"\\?\C:\entry.js:stream",
+        r"\\?\C:\entry.js.",
+        r"\\?\C:\NUL",
+        r"C:entry.js",
+    ] {
+        assert!(npm_entry::script_argument(Path::new(invalid), None).is_err());
+    }
+}
+
+#[test]
+fn selected_node_opens_the_same_esm_file_directly_and_through_the_program_launcher() {
+    let node = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join("node.exe"))
+        .find(|path| path.is_file())
+        .expect("the Windows runner must provide Node")
+        .canonicalize()
+        .unwrap();
+    for name in ["entry.mjs", "index.js"] {
+        let directory = crate::test_support::tempdir().unwrap();
+        let root = directory.path().join("中文 sample");
+        let package = root.join("node_modules").join("fixture");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("package.json"), r#"{"type":"module"}"#).unwrap();
+        let entry = package.join(name);
+        std::fs::write(
+            &entry,
+            "import process from 'node:process'; process.stdout.write(process.argv[2]);",
+        )
+        .unwrap();
+        let canonical = entry.canonicalize().unwrap();
+        let installed = npm_entry::launch(node.clone(), canonical.clone()).unwrap();
+        assert_eq!(installed.command, node);
+        assert_eq!(installed.prefix_args, [entry.to_str().unwrap()]);
+        let (launcher, receipt) =
+            crate::program_launch::create(&root, &node, &canonical, "fixture").unwrap();
+        assert_eq!(receipt.node, node.to_str().unwrap());
+        assert_eq!(receipt.entrypoint, canonical.to_str().unwrap());
+        let mut direct = Command::new(&installed.command);
+        direct.args(installed.prefix_args);
+        for mut command in [direct, Command::new(launcher)] {
+            let output = command.arg("738").current_dir(&root).output().unwrap();
+            assert!(output.status.success(), "{name}");
+            assert_eq!(output.stdout, b"738");
+        }
+    }
 }
 
 #[test]
