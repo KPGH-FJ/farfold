@@ -48,6 +48,42 @@ export function firstPromptConfigurationCurrent(
   );
 }
 
+/** The first-send editor, queue head and optimistic row can all represent
+ * one waiting input. Keep all three intact for delivery and recovery. */
+export function firstPromptDisplay(thread?: ThreadState | null) {
+  if (
+    !thread?.submitting ||
+    thread.identity !== "draft" ||
+    thread.connectionLost ||
+    thread.connectionOutcomeUnknown ||
+    thread.uncertainPrompt
+  )
+    return;
+  const owner = firstPromptDrafts.get(thread);
+  const submission = currentSubmission(thread);
+  if (
+    !owner ||
+    !submission?.item ||
+    !submission.connectionId ||
+    owner.attempt.connectionId !== submission.connectionId ||
+    owner.attempt.draftKey !== "new" ||
+    owner.blocks !== submission.blocks ||
+    thread.queued[0] !== owner.blocks
+  )
+    return;
+  // A live offer can precede the admission reply. Show the normal message
+  // immediately, but its protected queue head still isn't another send.
+  const offered =
+    thread.running ||
+    thread.promptAdmission?.phase === "offered" ||
+    submission.deliveryConfirmed;
+  return {
+    item: offered ? undefined : submission.item,
+    blocks: owner.blocks,
+    input: owner.attempt.clearOnAccepted ? owner.attempt.snapshot : undefined,
+  };
+}
+
 export function returnFirstPromptDraft(
   thread: ThreadState,
   submission: NonNullable<ThreadState["promptSubmission"]>,

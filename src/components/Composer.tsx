@@ -25,6 +25,7 @@ import { WorkspaceAccessControl } from "./WorkspaceAccessControl";
 import { DangerConfirmDialog } from "./DangerConfirm";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
 import { QueuedMessagePreview, queuedMessageKey } from "./QueuedMessagePreview";
+import { firstPromptDisplay } from "../runtime/prompt_admission";
 import { QueueEditCopyAction } from "./QueueEditCopyAction";
 import {
   closeQueueEditor,
@@ -188,9 +189,7 @@ export function Composer({
   const input = useComposerDraft(storageKey);
   const editingKey = queueEditorKey(thread?.key ?? "");
   const editingDraft = useComposerDraft(editingKey);
-  const [queueEditOpen, setQueueEditOpen] = useState(
-    Boolean(editingDraft.queueEdit),
-  );
+  const [queueEditOpen, setQueueEditOpen] = useState(!!editingDraft.queueEdit);
   const draftSave = useDraftSaveStatus();
   const { text, attachments: chips } = input;
   const setText = (value: string | ((text: string) => string), at = -1) => {
@@ -264,9 +263,7 @@ export function Composer({
     setUncertainReview(null);
     setUncertainError(null);
     if (!composerDrafts.read(storageKey).sendPending) busy.current = false;
-    setQueueEditOpen(
-      Boolean(composerDrafts.read(queueEditorKey(thread?.key ?? "")).queueEdit),
-    );
+    setQueueEditOpen(Boolean(composerDrafts.read(editingKey).queueEdit));
   }, [storageKey, thread?.key]);
   useEffect(() => {
     if (!active) {
@@ -314,6 +311,8 @@ export function Composer({
       ? STRINGS.repair.retryStop
       : STRINGS.composer.stopTitle;
   const queued = thread?.queued ?? [];
+  const skip = storageKey === "new" && firstPromptDisplay(thread) ? 1 : 0;
+  const count = queued.length - skip;
   const continuation = thread && captureQueueContinuation(thread);
   const needsQueue =
     !textOnly &&
@@ -692,6 +691,7 @@ export function Composer({
   const noteDetail = note && typeof note === "object" ? note.detail : undefined;
   const canSendNewDraft = canSend && !willQueue && !queueEditing && !textOnly;
   const historyNote = composerHistoricalRequestNote(thread, canSendNewDraft);
+  const firstPaused = firstSendBlocked && (!skip || thread?.queuePaused);
   const notes: [string | null | undefined, boolean, string?][] = [
     [composerPermissionNote(thread), false],
     [imageNotice, false],
@@ -719,7 +719,7 @@ export function Composer({
       false,
     ],
     [noteMessage, noteAction, noteDetail],
-    [firstSendBlocked && !stopPending ? C.stopSendingPaused : null, false],
+    [firstPaused && !stopPending ? C.stopSendingPaused : null, false],
     [queued.length ? null : historyNote, false],
   ];
   const [openNote, showAction, openNoteDetail] = notes.find(
@@ -961,14 +961,14 @@ export function Composer({
           </div>
         </WorkspaceDialog>
       )}
-      {queued.length > 0 && (
-        <p className="queue-summary">
-          {STRINGS.composer.queued(queued.length)}
-        </p>
+      {count > 0 && (
+        <p className="queue-summary">{STRINGS.composer.queued(count)}</p>
       )}
-      {queued.length > 0 && (
+      {count > 0 && (
         <ol className="queue-items">
           {queued.map((blocks, i) => {
+            if (i < skip) return null;
+            const position = i + 1 - skip;
             const saving = threads.queueSaving(blocks);
             const locked =
               saving ||
@@ -977,8 +977,8 @@ export function Composer({
               (thread?.submitting && i === 0);
             return (
               <li key={queuedMessageKey(blocks)} className="queued">
-                <span className="q-tag" aria-label={`待发第 ${i + 1} 条`}>
-                  {i + 1}
+                <span className="q-tag" aria-label={`待发第 ${position} 条`}>
+                  {position}
                 </span>
                 <QueuedMessagePreview blocks={blocks} />
                 {saving && <span role="status">{C.savingQueued}</span>}
@@ -1096,7 +1096,7 @@ export function Composer({
           </footer>
         </WorkspaceDialog>
       )}
-      {queued.length > 0 && (
+      {count > 0 && (
         <div className="auth-note" style={{ marginTop: -4 }}>
           <span>
             {thread?.uncertainPrompt

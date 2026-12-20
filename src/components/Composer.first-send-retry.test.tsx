@@ -23,6 +23,10 @@ import {
 import { emitOpeningHeader } from "../runtime/session_open_test_fixture";
 import { freshThreadState, threads } from "../runtime/sessions";
 import type { PromptAdmission } from "../runtime/queue";
+import { PROMPT_ADMISSION as P } from "../runtime/prompt_admission_strings";
+import { COMPOSER_CONTROLS as C } from "../runtime/composer_strings";
+import { PromptAdmissionStatus } from "./PromptAdmissionStatus";
+import { ThreadView } from "./ThreadView";
 
 const invoke = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 vi.mock("@tauri-apps/api/core", () => ({ invoke, Channel: class {} }));
@@ -44,6 +48,7 @@ function editor(
     value: string;
     onChange: (event: { target: { value: string } }) => void;
   };
+  let removeWaitingNeighbour!: { disabled: boolean; onClick: () => void };
   let send!: { disabled: boolean; onClick: () => void };
   function visit(node: ReactNode) {
     Children.forEach(node, (child) => {
@@ -55,6 +60,8 @@ function editor(
         child.props.className?.startsWith("c-send")
       )
         send = child.props as typeof send;
+      if (child.type === "button" && child.props.className === "q-x")
+        removeWaitingNeighbour = child.props as typeof removeWaitingNeighbour;
       visit(child.props.children);
     });
   }
@@ -72,6 +79,7 @@ function editor(
     input,
     send,
     type: (value: string) => input.onChange({ target: { value } }),
+    removeWaitingNeighbour,
   };
 }
 
@@ -240,5 +248,232 @@ it.each([
     ]);
     expect(other().input.value).toBe("B unsent");
     expect(composerDrafts.read(key).text).toBe("A original");
+  },
+);
+
+it.each([
+  "cancel",
+  "edit then offer",
+  "cancel unconfirmed",
+  "cancel confirmed",
+] as const)(
+  "shows a first send waiting for capacity once (%s)",
+  async (outcome) => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    const requests: string[] = [];
+    let opened = 0;
+    let settle!: (result: PromptAdmission) => void;
+    let lateOffer!: () => void;
+    let preparing!: () => void;
+    invoke.mockClear().mockImplementation(async (command, args) => {
+      if (command === "session_open") {
+        const result = {
+          cwd: args.cwd,
+          nativeSessionId: "wait-" + ++opened,
+          connectionId: "connection-" + opened,
+          resumed: false,
+          configOptions: [],
+          warnings: [],
+        };
+        emitOpeningHeader(args, result);
+        return result;
+      }
+      if (command === "session_prompt") {
+        const receiptId = requests.push(args.sessionId);
+        const offer = () =>
+          args.admissionChannel.onmessage({ receiptId, phase: "offered" });
+        if (receiptId < 3) {
+          offer();
+          return { status: "accepted" };
+        }
+        lateOffer = offer;
+        preparing = () =>
+          args.admissionChannel.onmessage({ receiptId, phase: "preparing" });
+        args.admissionChannel.onmessage({ receiptId, phase: "waiting" });
+        return new Promise<PromptAdmission>((resolve) => {
+          settle = resolve;
+        });
+      }
+      if (command === "session_prompt_cancel")
+        return {
+          receiptId: 3,
+          outcome:
+            outcome === "cancel unconfirmed"
+              ? "unknown"
+              : "cancelledBeforeOffer",
+        };
+      if (command === "agent_work_get")
+        return { cwd: args.cwd, enabled: {}, locationEnabled: true };
+      return command === "session_index_list" ? [] : null;
+    });
+    await draftPersistence.load();
+    const choice = {
+      agentId: "opencode",
+      cwd: "/synthetic/wait-" + outcome,
+      service: null,
+    };
+    Object.assign(newConversationChoice, { ...choice, config: {} });
+    const a = await threads.open(choice);
+    await threads.send(a.key, [{ type: "text", text: "work A" }]);
+    const b = await threads.open(choice);
+    await threads.send(b.key, [{ type: "text", text: "work B" }]);
+    const thread = await threads.open(choice);
+    const props: Props = {
+      thread,
+      draftKey: "new",
+      active: true,
+      imageEnabled: false,
+      onGoSettings() {},
+      onSend: async (blocks, submitted) => {
+        const attempt = await rememberPendingConversation(
+          "new",
+          submitted,
+          thread,
+        );
+        try {
+          await sendNewConversation(thread.key, blocks, attempt);
+          finishPendingConversation(
+            attempt,
+            thread.uncertainPrompt ? "unknown" : "accepted",
+          );
+        } catch (error) {
+          finishPendingConversation(
+            attempt,
+            thread.uncertainPrompt ? "unknown" : "rejected",
+          );
+          throw error;
+        }
+      },
+    };
+    const view = () =>
+      renderToStaticMarkup(
+        <>
+          <PromptAdmissionStatus thread={thread} active />
+          <ThreadView
+            thread={thread}
+            draftComposerRef={() => {}}
+            active
+            agents={[]}
+            onGoSettings={() => {}}
+            onOpened={() => {}}
+          />
+          <Composer {...props} />
+        </>,
+      );
+    const original = {
+      text: "waiting C",
+      attachments: [
+        {
+          id: "c",
+          name: "sample.txt",
+          uri: "file:///synthetic/sample.txt",
+          kind: "file" as const,
+        },
+      ],
+    };
+    composerDrafts.update("new", () => original);
+    editor(props).send.onClick();
+    await vi.waitFor(() =>
+      expect(thread.promptAdmission?.phase).toBe("waiting"),
+    );
+    const blocks = thread.queued[0];
+    expect([a.running, b.running, thread.running]).toEqual([true, true, false]);
+    const waiting = view();
+    expect(waiting).toContain(P.waiting);
+    expect(waiting).toContain(P.cancel);
+    expect(waiting).toContain(original.attachments[0].name);
+    expect(waiting).toContain(original.text);
+    expect.soft(waiting.includes("workspace-message-user")).toBe(false);
+    expect.soft(waiting.includes("queue-summary")).toBe(false);
+    expect.soft(waiting.includes("queue-items")).toBe(false);
+    expect.soft(waiting.includes(C.stopSendingPaused)).toBe(false);
+    expect(editor(props).send.disabled).toBe(true);
+    expect(thread.queued[0]).toBe(blocks);
+    if (outcome !== "cancel") {
+      editor(props).type("replacement draft");
+      const edited = view();
+      expect(edited).toContain(original.text);
+      expect(edited).toContain(C.originalFull(original.text));
+      expect(edited).toContain("replacement draft");
+      expect(edited).not.toContain("workspace-message-user");
+      expect(edited).not.toContain("queue-summary");
+      expect.soft(edited.split(P.waiting).length).toBe(2);
+      preparing();
+      const preparingView = view();
+      expect(preparingView).toContain(P.preparing);
+      expect.soft(preparingView.includes(P.waiting)).toBe(false);
+      if (outcome !== "edit then offer") {
+        await threads.cancel(thread.key);
+        const cancelling = view();
+        expect(cancelling).toContain(
+          outcome === "cancel confirmed" ? P.cancelled : P.unconfirmed,
+        );
+        expect(cancelling).toContain(original.text);
+        expect(cancelling).not.toContain(P.waiting);
+        expect(editor(props).send.disabled).toBe(true);
+        settle({ status: "unknown" });
+        await vi.waitFor(() => expect(thread.submitting).toBe(false));
+        if (outcome === "cancel confirmed") {
+          expect(thread.queued).toEqual([]);
+          expect(composerDrafts.read("new").text).toBe("replacement draft");
+        } else {
+          expect(thread.uncertainPrompt).toBe(blocks);
+          expect(composerDrafts.read("new").sendPending).toBe(true);
+          expect(view()).toContain("queue-summary");
+        }
+        expect(requests).toHaveLength(3);
+        return;
+      }
+      lateOffer();
+      const offered = view();
+      expect(thread.running).toBe(true);
+      expect(thread.queued[0]).toBe(blocks);
+      expect(offered).toContain("workspace-message-user");
+      expect(offered).not.toContain(P.waiting);
+      expect.soft(offered.includes("queue-summary")).toBe(false);
+      expect.soft(offered.includes("queue-items")).toBe(false);
+      expect.soft(offered.includes(C.stopSendingPaused)).toBe(false);
+      settle({ status: "accepted" });
+      await vi.waitFor(() =>
+        expect(composerDrafts.read("new").sendPending).toBe(false),
+      );
+      expect(thread.queued).toEqual([]);
+      expect(composerDrafts.read("new").text).toBe("replacement draft");
+      expect(view()).not.toContain(P.waiting);
+      expect(requests).toHaveLength(3);
+      return;
+    }
+
+    // Neither a distinct queue occurrence nor a different row with the same
+    // payload belongs to this admission. Only their visible numbering changes.
+    const other = structuredClone(blocks);
+    await threads.send(thread.key, other);
+    const first = thread.items.find((item) => item.kind === "user")!;
+    thread.items.push({ ...first, id: "same-content-other-row" });
+    const adjacent = view();
+    expect(adjacent).toContain('data-loaded-message="same-content-other-row"');
+    expect(adjacent).not.toContain('data-loaded-message="' + first.id + '"');
+    expect(adjacent).toContain('aria-label="待发第 1 条"');
+    expect(adjacent).not.toContain('aria-label="待发第 2 条"');
+    thread.items.pop();
+    const remove = editor(props).removeWaitingNeighbour;
+    expect(remove.disabled).toBe(false);
+    remove.onClick();
+    expect(thread.queued).toHaveLength(1);
+    expect(thread.queued[0]).toBe(blocks);
+    await threads.cancel(thread.key);
+    settle({ status: "rejected", reason: "send_wait_cancelled" });
+    await vi.waitFor(() => expect(thread.submitting).toBe(false));
+    lateOffer();
+    await draftPersistence.flush();
+    expect(composerDrafts.read("new")).toMatchObject({
+      ...original,
+      sendPending: false,
+    });
+    expect(thread.queued).toEqual([]);
+    expect(view()).not.toContain("workspace-message-user");
+    expect(view()).not.toContain(P.waiting);
+    expect(requests).toEqual(["wait-1", "wait-2", "wait-3"]);
+    expect([a.running, b.running, thread.running]).toEqual([true, true, false]);
   },
 );

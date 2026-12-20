@@ -343,6 +343,8 @@ export interface ThreadState extends ReportedDetailsOwner {
   /** Exact local queue entry until the send invocation settles. */
   promptSubmission?: {
     blocks: PromptBlock[];
+    /** Exact optimistic row, for presentation only while admission is pending. */
+    item?: Extract<ThreadItem, { kind: "user" }>;
     connectionId?: string;
     dispatched: boolean;
     deliveryConfirmed: boolean;

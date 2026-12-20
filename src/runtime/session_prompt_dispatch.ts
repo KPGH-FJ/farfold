@@ -103,6 +103,7 @@ export async function drainPrompt(
     streaming: false,
     time: Date.now(),
   };
+  s.promptSubmission.item = item;
   s.items.push(item);
   s.roundItemBase = s.items.length;
   delete s.ownedTerminalStop;

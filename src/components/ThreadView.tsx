@@ -1,4 +1,6 @@
 import { ThreadApproval } from "./ThreadApproval";
+import { firstPromptDisplay } from "../runtime/prompt_admission";
+import { WaitingFirstMessage } from "./QueuedMessagePreview";
 import { visibleShortcutOptions } from "./approval_visibility";
 import { DecisionLine } from "./PermissionDecisionLine";
 import { permissionDecision } from "../runtime/permission_options";
@@ -572,6 +574,7 @@ export function ThreadView({
   ]);
 
   const permissions = thread.pendingPermissions;
+  const waiting = draftComposerRef ? firstPromptDisplay(thread) : undefined;
   const blocks = itemBlocks(thread.items);
   const forkableItems = onForkFromMessage && historyForkableItems(thread);
   const stoppedToolCalls = unfinishedStoppedToolCallIds(thread);
@@ -934,6 +937,10 @@ export function ThreadView({
               }
               switch (first.kind) {
                 case "user":
+                  if (first === waiting?.item)
+                    return (
+                      <WaitingFirstMessage key={first.id} prompt={waiting} />
+                    );
                   return (
                     <div
                       key={first.id}
