@@ -2,7 +2,11 @@
 
 ## 当前结论
 
-**先看[唯一活动计划](../plans/agent-access.md#当前接续)确认当前阶段和停止条件。** 2026-12-17，主线 `afbfb8de4` 已含 System、交付工具及入口修订。下列两个产品 PR 尚未合入。表中列已测版本，当前候选、预览与缺口查各 PR 和[分候选实测](evidence/README.md#本轮分候选实测)。沿用[现行授权与限制](../AGENTS.md#当前有效的授权与限制)，单次许可不复用。
+**先核[活动计划](../plans/agent-access.md#当前接续)和[现行授权](../AGENTS.md#当前有效的授权与限制)。** 2026-12-20 核对的主线 `c8460c544` 已合入 [#202](#arch-34)。下列版本分开判断。旧失败和旧草稿的状态只描述当时输入。当前候选以实际 PR、合并预览和[对应证据](evidence/README.md#本轮分候选实测)为准。
+
+- **Windows 实装。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 十项组合 `f043b1115`，0.1.7。[同次双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/50572650848)与[安装及卸载保留数据检查](https://github.com/KPGH-FJ/farfold/actions/runs/50582958492)通过。普通用户安装后实测 OpenCode 生成网页和邀请函，网页改到 11 点后可展开。两项追加工作重叠，只停一项后另一项完成。另有等待稿取消和保存退出观察。Pi 在连接检查时退出。正式案例原件不足，隔天恢复、Pi 同模型对照及独立用户操作待验。
+- **拟更新。** [19 项范围](../plans/agent-access.md#到期接回与边界)尚未正式整合或安装。项目网页、Pi 启动、未发稿保护和重复读取等有各自工程证据。在原 18 项隔离副本中模拟 Windows 与 Mac 审批按键，按住主键切换输入框再按回车及重复键，四组均使后一份草稿误入待发。仅叠加 [#230](https://github.com/KPGH-FJ/farfold/pull/230) 的输入框改动后四组均未误入队，仍待含 #210 的实际组合预览和双端复验。不得把原版 Pi 的失败算在新组合，也不得把单支成功算作新版可用。
+- **单独推进。** #200 的归档、提醒，#209 的历史停止回放、#227 的网页读取说明及 #229 的附件撤销均独立核。Mac 保留原有 0.1.8 试用版。旧系统和试用结果见下表。
 
 **本机查询。** [#205](https://github.com/KPGH-FJ/farfold/pull/205) 合入后，`4245798c2` 的桌面检出误扫五份未跟踪旧规格，ARCH-34 查询在 AC-PREP-01 缺原编号处失败。同提交干净检出正常。保全并校验旧稿后仅移出这五份。两处文档检查、ARCH-34、H18 与 P47、P49、NEW-24（B、C、K）和基础设施索引均通过，除检出位置外输出一致。沿用[现行导航](README.md#行为规格)，将有效条件归入[接入](specs/conversation-continuity.md#ac-access-01)、[整理](specs/conversation-continuity.md#ac-continuity-03)、[工具](specs/conversation-continuity.md#ac-tools-01)及[预览](specs/request-control.md#ac-material-04)。这次查询复验不计作产品实测。
 
@@ -20,6 +24,8 @@
 - **早期 0.1.8 试用。** 本地提交 `cc2c79232` 的状态记录中，`97de77bed` 镜像程序（摘要前缀 `888e612d1649`）有 OpenCode 首答、读写、停止、冷开与续答，重开未重现停止标记。该镜像缺 Qoder 历史补充组件，未公证，系统默认评估未通过。之后恢复同源完整构建（`7c777ab6f690`）。原始回执仅限本机，不能替代拟交付包的检查。
 
 ### 远端主线工程检查
+
+[#202](https://github.com/KPGH-FJ/farfold/pull/202) 已合入 `c8460c544`，与获批头 `22f9589d7` 同树。[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/50047912297)的工具、受影响工程、Windows 工程及汇总均通过。
 
 [#203](https://github.com/KPGH-FJ/farfold/pull/203) 独立合入 System。`65d793933` 的[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/49748121189)工具和汇总通过，前端和原生作业按范围跳过。干净主线核过 151 个入口、16 个工作包和独立只读接手。应用源码与 `077230256` 相同。
 
@@ -52,13 +58,13 @@
 
 ### 共用基础设施
 
-[01](specs/infra-journeys.md#ac-infra-01) 的通过只限旧隔离桌面冷启和首次输入，未覆盖本次内测包的普通用户安装。03 的失败按主线在新要求下的可见行为记录，[候选修正](#arch-34)另计。
+[01](specs/infra-journeys.md#ac-infra-01) 的通过只限旧隔离桌面冷启和首次输入，未覆盖本次内测包的普通用户安装。03 的旧失败和[已合入的修正](#arch-34)分版保留。
 
 | ID          | 对象                                                  | 结果   | 原因                                                                                                                                                     | 证据                                                                                                                                                                           |
 | ----------- | ----------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | AC-INFRA-01 | 仅 macOS 隔离冷启与输入基线 `c5e27d925`，内测安装待验 | 通过   | —                                                                                                                                                        | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                                                                                                                     |
 | AC-INFRA-02 | 新稿、Agent 准备及取消                                | 待补证 | 缺少验证条件，已核 #193 取消选目录后原稿保留、重新准备零发送；准备中取消与异常分支未测                                                                   | [installed](evidence/2026-12-12-draft-switch/README.md#ds-21-正式取消目录与首发)                                                                                               |
-| AC-INFRA-03 | 主线首发、真实派发及回答呈现                          | 失败   | 新要求尚未实现，主线 `077230256` 同呈现代码的受控对照可展开原始思考。#202 前版两端首发及新版 Windows 续答另计。#193 的单次派发仍有效                     | [controlled](evidence/2026-12-16-alpha/README.md#12-月-16-日五类对照)、[real-agent](evidence/2026-12-12-draft-switch/README.md#ds-21-正式取消目录与首发)                       |
+| AC-INFRA-03 | 首发、真实派发及回答呈现                              | 待补证 | 缺少验证条件，旧主线 `077230256` 可展开原始思考的失败已由 #202 修正。#193 的单次派发仍有效。拟推荐组合待验                                               | [controlled](evidence/2026-12-16-alpha/README.md#12-月-16-日五类对照)、[real-agent](evidence/2026-12-12-draft-switch/README.md#ds-21-正式取消目录与首发)                       |
 | AC-INFRA-04 | 切换原对话、未发输入及阅读位置                        | 待补证 | 缺少验证条件，已核 #187 切回编辑及 QD-45 侧栏长稿，原键盘回焦失败在 [#198](https://github.com/KPGH-FJ/farfold/pull/198) 正式复测通过。双流长历史联合待验 | [installed](evidence/2026-12-12-draft-switch/README.md#ds-09-同候选正式复验与合入)、[installed](evidence/2026-12-12-draft-recovery/README.md#qd-45-正式长稿切回与键盘重新聚焦) |
 | AC-INFRA-05 | 实际并发及跨请求隔离                                  | 待补证 | 缺少验证条件，已核 #193 同家双流及正文归属；并发键入、待回应与断线隔离及同候选跨 Agent 并发未测                                                          | [real-agent](evidence/2026-12-12-draft-switch/README.md#ds-24-正式双对话与单侧停止)                                                                                            |
 | AC-INFRA-06 | 审批、提问定位及实际结果                              | 待补证 | 缺少验证条件，已核 #193 单请求拒绝与切回，步骤结果仍未知；实际批准及多请求对照未测                                                                       | [real-agent](evidence/2026-12-12-draft-switch/README.md#ds-23-正式审批拒绝与切回)                                                                                              |
@@ -148,9 +154,10 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 按[现行呈现要求](../PRODUCT.md#7-能力呈现原则)及 [AC-INFRA-03](specs/infra-journeys.md#ac-infra-03)，保留下层事件，对用户隐藏可识别的原始思考。回答、工具、计划、审批及思考强度选择照常保留。
 
-- **主线按新要求失败。** `077230256` 的对话组件仍渲染思考详情。与该产品代码一致的 `7d73a5877` 在[五类对照](evidence/2026-12-16-alpha/README.md#12-月-16-日五类对照)中，查找模式全部暴露原文。旧设计验收不追改。
-- **[#202 在途](https://github.com/KPGH-FJ/farfold/pull/202)。** `1c1c98d18` 的普通会话、查找与 Markdown 导出 15 项通过，`870cbd141` 补回放和异常用例。`efbf3fa8f` 保留[普通答复对照](https://github.com/KPGH-FJ/farfold/blob/efbf3fa8fad7719e9da7152c39c2054a52ee7faa/scripts/check-alpha-presentation.mjs)与[混合事件回归](https://github.com/KPGH-FJ/farfold/blob/efbf3fa8fad7719e9da7152c39c2054a52ee7faa/src/components/ThreadView.thoughts.test.tsx)。后续[包装通知泄露及普通诊断误隐藏](https://github.com/KPGH-FJ/farfold/blob/59b287fe0a8328be65d47ab1682d2928e0f6207e/docs/evidence/2026-12-16-alpha/README.md#通知中的思考事件)已修正并受控复验。
-- **[安装观察](evidence/README.md#本轮分候选实测)。** `59b287fe0` 两端首发与 `33de3653a` 后续操作分开核对。Mac 拒绝后的工具步骤仍未知，保留且不重发。两端真实计划、Windows 审批拒绝和同候选各出口仍待验。
+- **旧主线按新要求失败。** `077230256` 的对话组件仍渲染思考详情。与该产品代码一致的 `7d73a5877` 在[五类对照](evidence/2026-12-16-alpha/README.md#12-月-16-日五类对照)中，查找模式全部暴露原文。旧设计验收不追改。
+- **[#202 早期候选](https://github.com/KPGH-FJ/farfold/pull/202)。** `1c1c98d18` 的普通会话、查找与 Markdown 导出 15 项通过，`870cbd141` 补回放和异常用例。`efbf3fa8f` 保留[普通答复对照](https://github.com/KPGH-FJ/farfold/blob/efbf3fa8fad7719e9da7152c39c2054a52ee7faa/scripts/check-alpha-presentation.mjs)与[混合事件回归](https://github.com/KPGH-FJ/farfold/blob/efbf3fa8fad7719e9da7152c39c2054a52ee7faa/src/components/ThreadView.thoughts.test.tsx)。后续[包装通知泄露及普通诊断误隐藏](https://github.com/KPGH-FJ/farfold/blob/59b287fe0a8328be65d47ab1682d2928e0f6207e/docs/evidence/2026-12-16-alpha/README.md#通知中的思考事件)已修正并受控复验。
+- **[安装观察](evidence/README.md#本轮分候选实测)。** `59b287fe0` 两端首发与 `33de3653a` 后续操作分开核对。Mac 拒绝后的工具步骤仍未知，保留且不重发。这两个版本缺两端真实计划、Windows 审批拒绝和同候选各出口。
+- **[已合入的修正](https://github.com/KPGH-FJ/farfold/pull/202)。** `22f9589d7` 有双端首发、续答、冷开、查找、复制、导出及拒绝审批分项，抽验未显示原始思考。Mac 另有真实计划更新，Windows 所测 OpenCode 接法无标准计划输出。未知结果仍不重发。
 - **复验边界。** [Mac 0.1.8 本地组合](evidence/2026-12-16-alpha/README.md#双端观察)历史隐藏有证，新一轮是否含思考未知。[Windows 原包](#p49)仍可展开。按同候选两端实际首发与冷开复验可确认含思考的事件，核正文、步骤次序、查找、诊断、复制、导出和首块可见时点。工具中止与拒绝另见 [ARCH-44](#arch-44) 和 [Kilo 原失败](evidence/2026-11-18-cycle12-kilo-stop-display/README.md)。
 
 <!-- /task-current -->
@@ -252,7 +259,7 @@ macOS [正式双对话与单侧停止](evidence/2026-12-12-draft-switch/README.m
 
 ### P12
 
-[两端查找对照](evidence/2026-12-16-alpha/README.md#双端观察)中，Mac 0.1.8 试用组合未命中旧思考独有片段，普通短语可定位。Windows `d3dbd865c` 会话查找会展开思考。新要求及未合入修正见 [ARCH-34](#arch-34)。
+[两端查找对照](evidence/2026-12-16-alpha/README.md#双端观察)中，Mac 0.1.8 试用组合未命中旧思考独有片段，普通短语可定位。Windows `d3dbd865c` 会话查找会展开思考。新要求及已合入修正见 [ARCH-34](#arch-34)。
 
 旧 Mac 正式 `24e92` 核过 Goose 历史中文命中、工具内容展开、键盘切换及焦点恢复。12 月 9 日浏览器回归另用 1,000 条合成消息核按钮回绕和取消。[正式回执](evidence/2026-11-13-cycle7/README.md) · [流式与回绕证据](evidence/2026-11-13-cycle7/previous-progress.json)。完整语料、更多对象及正式压力仍待验。
 
