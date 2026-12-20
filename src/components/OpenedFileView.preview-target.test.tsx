@@ -373,3 +373,76 @@ it.each(["manual", "automatic"])(
     expect(h.checkRevision).toHaveBeenLastCalledWith(file, "content");
   },
 );
+
+it.each([
+  ["pdf", "busy", true],
+  ["png", "busy", false],
+  ["pdf", "verified", false],
+  ["png", "verified", true],
+] as const)(
+  "does not restore revoked %s on a later %s reply after reopening (ready: %s)",
+  async (extension, reply, isReady) => {
+    vi.useFakeTimers();
+    const file = target(extension);
+    const pdf = extension === "pdf";
+    const preview = {
+      file,
+      mimeType: pdf ? "application/pdf" : "image/png",
+      data: btoa(pdf ? "%PDF-1" : "image"),
+    };
+    h.inspectLink.mockResolvedValueOnce(file);
+    h.readVisual.mockResolvedValueOnce(preview);
+    await ready({ ...props, path: file.path });
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    h.checkRevision
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    function refresh(markReady = true) {
+      if (markReady) {
+        const node = render().nodes.find((n) => n.props.preview === preview)!;
+        (node.props.onReadiness as (value: unknown) => void)({
+          source: preview,
+          location: pdf
+            ? { kind: "pdf", page: 1, pageCount: 1 }
+            : { kind: "image" },
+        });
+      }
+      expect(button(S.refresh)!.props.disabled).toBeFalsy();
+      click(S.refresh);
+      render();
+    }
+    refresh();
+    expect(h.checkRevision).toHaveBeenCalledOnce();
+    render({ ...props, active: false });
+    render({ ...props, active: true });
+    refresh(isReady);
+    expect(h.checkRevision.mock.calls).toEqual([
+      [file, "content"],
+      [file, "content"],
+    ]);
+    first.reject(Object.assign(new Error("denied"), { code: "unreadable" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(render().html).toContain(S.withdrawn.unreadable);
+    expect(button(S.open)).toBeUndefined();
+    if (reply === "busy")
+      second.reject(Object.assign(new Error("busy"), { code: "busy" }));
+    else second.resolve({ kind: "verified", file });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(render().html).toContain(S.withdrawn.unreadable);
+    expect(render().html).not.toContain("data-visual-version");
+    expect(button(S.open)).toBeUndefined();
+    expect(button(S.retry)!.props.disabled).toBeFalsy();
+    expect(h.readVisual).toHaveBeenCalledOnce();
+    expect(button(S.save)).toBeUndefined();
+    const next = { ...file, version: "v2", sha256: "b".repeat(64) };
+    h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
+    h.readVisual.mockResolvedValueOnce({ ...preview, file: next });
+    click(S.retry);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.checkRevision).toHaveBeenLastCalledWith(file, "content");
+    expect(h.readVisual).toHaveBeenCalledTimes(2);
+    expect(render().html).toContain('data-visual-version="v2"');
+    expect(h.inspectLink).toHaveBeenCalledOnce();
+  },
+);
