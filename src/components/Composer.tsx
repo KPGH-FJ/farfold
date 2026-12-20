@@ -25,7 +25,7 @@ import { WorkspaceAccessControl } from "./WorkspaceAccessControl";
 import { DangerConfirmDialog } from "./DangerConfirm";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
 import { QueuedMessagePreview, queuedMessageKey } from "./QueuedMessagePreview";
-import { firstPromptDisplay } from "../runtime/prompt_admission";
+import { firstVisibleQueueIndex } from "../runtime/prompt_admission";
 import { QueueEditCopyAction } from "./QueueEditCopyAction";
 import {
   closeQueueEditor,
@@ -311,7 +311,7 @@ export function Composer({
       ? STRINGS.repair.retryStop
       : STRINGS.composer.stopTitle;
   const queued = thread?.queued ?? [];
-  const skip = storageKey === "new" && firstPromptDisplay(thread) ? 1 : 0;
+  const skip = firstVisibleQueueIndex(thread, storageKey);
   const count = queued.length - skip;
   const continuation = thread && captureQueueContinuation(thread);
   const needsQueue =

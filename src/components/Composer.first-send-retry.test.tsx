@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { ownsConfigurationPause } from "../runtime/configuration_pause";
 import { Composer } from "./Composer";
+import { STRINGS } from "../runtime/strings";
 import {
   composerDrafts,
   draftPersistence,
@@ -480,5 +481,114 @@ it.each([
     expect(view()).not.toContain(P.waiting);
     expect(requests).toEqual(["wait-1", "wait-2", "wait-3"]);
     expect([a.running, b.running, thread.running]).toEqual([true, true, false]);
+  },
+);
+
+it.each(["accepted", "cancelled", "unknown"] as const)(
+  "counts only later messages while a follow-up is being submitted (%s)",
+  async (outcome) => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    const thread = threads.markOpenFailed(
+      "a:/p:" + outcome,
+      "a",
+      "/p",
+      outcome,
+      "fixture",
+    );
+    thread.openError = null;
+    thread.connectionId = "live";
+    let settle!: (result: PromptAdmission) => void;
+    let offer!: () => void;
+    invoke.mockClear().mockImplementation(async (command, args) => {
+      if (command === "session_prompt") {
+        const phase = (phase: string) =>
+          args.admissionChannel.onmessage({ receiptId: 11, phase });
+        offer = () => phase("offered");
+        phase("waiting");
+        return new Promise<PromptAdmission>((resolve) => {
+          settle = resolve;
+        });
+      }
+      if (command === "session_prompt_cancel")
+        return { receiptId: 11, outcome: "cancelledBeforeOffer" };
+      return command === "session_index_list" ? [] : null;
+    });
+    const props = { thread, active: true, draftKey: "session:" + thread.key };
+    const view = () =>
+      renderToStaticMarkup(
+        <>
+          <PromptAdmissionStatus thread={thread} active />
+          <ThreadView
+            thread={thread}
+            active
+            agents={[]}
+            onGoSettings={() => {}}
+            onOpened={() => {}}
+          />
+        </>,
+      );
+    editor(props).type("Follow up");
+    editor(props).send.onClick();
+    await vi.waitFor(() =>
+      expect(thread.promptAdmission?.phase).toBe("waiting"),
+    );
+    const head = thread.queued[0];
+    const waiting = view();
+    expect(waiting).toContain(P.waiting);
+    expect(waiting).toContain("Follow up");
+    expect.soft(waiting.includes("queue-summary")).toBe(false);
+    expect.soft(waiting.includes("queue-items")).toBe(false);
+    expect.soft(waiting.includes(STRINGS.composer.queuedTail)).toBe(false);
+
+    // A similar message behind it really is queued. Actions use its actual index.
+    const later = structuredClone(head);
+    thread.queued.push(later);
+    const adjacent = view();
+    expect(adjacent).toContain('aria-label="待发第 1 条"');
+    expect.soft(adjacent.includes('aria-label="待发第 2 条"')).toBe(false);
+    const remove = editor(props).removeWaitingNeighbour;
+    expect(remove.disabled).toBe(false);
+    remove.onClick();
+    expect(thread.queued).toHaveLength(1);
+    expect(thread.queued[0]).toBe(head);
+    const submission = thread.promptSubmission!;
+    const original = submission.item;
+    submission.item = undefined;
+    expect(view()).toContain("queue-summary");
+    submission.item = structuredClone(original);
+    expect(view()).toContain("queue-summary");
+    submission.item = original;
+    thread.queuePaused = "stopped";
+    expect(view()).toContain(STRINGS.repair.queuePaused);
+    thread.queuePaused = null;
+    thread.queued[0] = later;
+    expect(view()).toContain("queue-summary");
+    thread.queued[0] = head;
+    thread.connectionId = "changed";
+    expect(view()).toContain("queue-summary");
+    thread.connectionId = "live";
+    if (outcome === "accepted") {
+      offer();
+      const offered = view();
+      expect(offered).not.toContain(P.waiting);
+      expect.soft(offered.includes("queue-summary")).toBe(false);
+      expect(offered).toContain("Follow up");
+      settle({ status: "accepted" });
+    } else if (outcome === "cancelled") {
+      await threads.cancel(thread.key);
+      settle({ status: "rejected", reason: "send_wait_cancelled" });
+    } else settle({ status: "unknown" });
+    await vi.waitFor(() => expect(thread.submitting).toBe(false));
+    await draftPersistence.flush();
+    const finished = view();
+    expect(finished).toContain("Follow up");
+    expect(finished.includes("queue-summary")).toBe(outcome !== "accepted");
+    if (outcome === "unknown")
+      expect(finished).toContain(STRINGS.repair.reviewUncertain);
+    if (outcome === "cancelled")
+      expect(finished).toContain(STRINGS.repair.continueQueue);
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+    ).toHaveLength(1);
   },
 );

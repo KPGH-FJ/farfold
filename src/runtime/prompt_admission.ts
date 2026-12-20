@@ -84,6 +84,33 @@ export function firstPromptDisplay(thread?: ThreadState | null) {
   };
 }
 
+/** The current message remains at the head until admission settles.
+ * Hide that row only while the same submission is present in the transcript.
+ * Keep queue indices and every recovery action tied to their original blocks. */
+export function firstVisibleQueueIndex(
+  thread: ThreadState | null | undefined,
+  draftKey: string,
+) {
+  if (draftKey === "new") return firstPromptDisplay(thread) ? 1 : 0;
+  if (
+    !thread?.submitting ||
+    thread.identity !== "established" ||
+    draftKey !== `session:${thread.key}` ||
+    thread.connectionLost ||
+    thread.connectionOutcomeUnknown ||
+    thread.queuePaused ||
+    thread.uncertainPrompt
+  )
+    return 0;
+  const submission = currentSubmission(thread);
+  return submission?.connectionId &&
+    submission.item &&
+    thread.queued[0] === submission.blocks &&
+    thread.items[thread.roundItemBase - 1] === submission.item
+    ? 1
+    : 0;
+}
+
 export function returnFirstPromptDraft(
   thread: ThreadState,
   submission: NonNullable<ThreadState["promptSubmission"]>,
