@@ -4,7 +4,7 @@
 
 ## 当前执行位置
 
-**待开工。** 仅在[全局计划](../agent-access.md#当前接续)选定后恢复。[首发](../../docs/specs/infra-journeys.md#ac-infra-03)和[待发恢复](../../docs/specs/request-control.md#ac-request-02)均需保持原对话、输入、选区和发送意图。未确认的任务不能重发或强行关闭。
+**已接回。** 按[全局计划](../agent-access.md#当前接续)核对在途修复与缺口。[首发](../../docs/specs/infra-journeys.md#ac-infra-03)和[待发恢复](../../docs/specs/request-control.md#ac-request-02)均需保持原对话、输入、选区和发送意图。未确认的任务不能重发或强行关闭。
 
 - 已有[正式首发](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)、[双对话单侧停止](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-24-正式双对话与单侧停止)和[带附件待发重开](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)分项。重开时[停止提示缺失](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-25-停止后重开两条原对话)须有能归属原轮的官方终态才能判定。
 - [#198](https://github.com/KPGH-FJ/farfold/pull/198) 已合入。`37f4872bc` 的正式 macOS 复验确认侧栏切回和键盘返回时插入位置正确，DOCX 取消及重新确认分项通过。`5d5b8784e` 的[键盘重新聚焦失败](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-45-正式长稿切回与键盘重新聚焦)发生在后续光标修正之前。按[版本和操作范围](../../docs/status.md#当前结论)核后续结果，保留[提问受控回归](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-44-隐藏与重显编辑框和提问校验)。
