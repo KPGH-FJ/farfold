@@ -5,8 +5,8 @@
 **先核[活动计划](../plans/agent-access.md#当前接续)和[现行授权](../AGENTS.md#当前有效的授权与限制)。** 2026-12-20 核对的主线 `c8460c544` 已合入 [#202](#arch-34)。下列版本分开判断。旧失败和旧草稿的状态只描述当时输入。当前候选以实际 PR、合并预览和[对应证据](evidence/README.md#本轮分候选实测)为准。
 
 - **Windows 实装。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 十项组合 `f043b1115`，0.1.7。[同次双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/50572650848)与[安装及卸载保留数据检查](https://github.com/KPGH-FJ/farfold/actions/runs/50582958492)通过。普通用户安装后实测 OpenCode 生成网页和邀请函，网页改到 11 点后可展开。两项追加工作重叠，只停一项后另一项完成。另有等待稿取消和保存退出观察。Pi 在连接检查时退出。正式案例原件不足，隔天恢复、Pi 同模型对照及独立用户操作待验。
-- **拟更新。** [18 项范围](../plans/agent-access.md#到期接回与边界)尚未正式整合或安装。项目网页、Pi 启动、未发稿保护和重复读取等有各自工程证据。不得把原版 Pi 的失败算在新组合，也不得把单支成功算作新版可用。
-- **单独推进。** #200 的归档、提醒，#209 的历史停止回放及 #227 的网页读取说明均独立核。Mac 保留原有 0.1.8 试用版。旧系统和试用结果见下表。
+- **拟更新。** [19 项范围](../plans/agent-access.md#到期接回与边界)尚未正式整合或安装。项目网页、Pi 启动、未发稿保护和重复读取等有各自工程证据。在原 18 项隔离副本中模拟 Windows 与 Mac 审批按键，按住主键切换输入框再按回车及重复键，四组均使后一份草稿误入待发。仅叠加 [#230](https://github.com/KPGH-FJ/farfold/pull/230) 的输入框改动后四组均未误入队，仍待含 #210 的实际组合预览和双端复验。不得把原版 Pi 的失败算在新组合，也不得把单支成功算作新版可用。
+- **单独推进。** #200 的归档、提醒，#209 的历史停止回放、#227 的网页读取说明及 #229 的附件撤销均独立核。Mac 保留原有 0.1.8 试用版。旧系统和试用结果见下表。
 
 **本机查询。** [#205](https://github.com/KPGH-FJ/farfold/pull/205) 合入后，`4245798c2` 的桌面检出误扫五份未跟踪旧规格，ARCH-34 查询在 AC-PREP-01 缺原编号处失败。同提交干净检出正常。保全并校验旧稿后仅移出这五份。两处文档检查、ARCH-34、H18 与 P47、P49、NEW-24（B、C、K）和基础设施索引均通过，除检出位置外输出一致。沿用[现行导航](README.md#行为规格)，将有效条件归入[接入](specs/conversation-continuity.md#ac-access-01)、[整理](specs/conversation-continuity.md#ac-continuity-03)、[工具](specs/conversation-continuity.md#ac-tools-01)及[预览](specs/request-control.md#ac-material-04)。这次查询复验不计作产品实测。
 
