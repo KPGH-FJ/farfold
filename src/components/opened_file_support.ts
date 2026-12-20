@@ -109,6 +109,7 @@ export type OpenedFileOperation = {
   revoked?: boolean;
   valid?: () => boolean;
   parser?: AbortController;
+  previewTarget?: VerifiedFile;
   fileAction?: { file: VerifiedFile; revoked: boolean };
 };
 

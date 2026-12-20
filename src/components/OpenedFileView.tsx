@@ -154,8 +154,15 @@ export function OpenedFileView({
     const receipt = file ?? withdrawnFile;
     if (!receipt) return;
     const owner = operation.current;
-    if (owner?.identity === identity && owner.fileAction?.file === receipt)
-      owner.fileAction.revoked = true;
+    if (owner?.identity === identity) {
+      if (owner.fileAction?.file === receipt) owner.fileAction.revoked = true;
+      // A hidden read may withdraw the receipt a later refresh still uses.
+      // Invalidate that refresh before it can publish or restore this preview.
+      if (owner.previewTarget === receipt) {
+        owner.revoked = true;
+        owner.parser?.abort();
+      }
+    }
     setView((latest) =>
       latest.identity === identity &&
       ((latest.file === receipt && latest.block === block) ||
@@ -364,6 +371,7 @@ export function OpenedFileView({
       previous.identity === identity
         ? previewRevisionTarget(previous)
         : undefined;
+    owner.previewTarget = previewTarget;
     const receipt = textReceipt ?? previewTarget;
     if (preserve && !valid && previous.file && isWorkbook(previous.file))
       workbookRangeRevision.current++;
