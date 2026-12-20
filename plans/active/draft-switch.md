@@ -4,7 +4,7 @@
 
 ## 当前执行位置
 
-**已开工。** 依[全局计划](../agent-access.md#当前接续)从主线 `c8460c544` 复核。[首发](../../docs/specs/infra-journeys.md#ac-infra-03)和[待发恢复](../../docs/specs/request-control.md#ac-request-02)均需保持原对话、输入、选区和发送意图。未确认的任务不能重发或强行关闭。
+**已接回。** 按[全局计划](../agent-access.md#当前接续)核对在途修复与缺口。[首发](../../docs/specs/infra-journeys.md#ac-infra-03)和[待发恢复](../../docs/specs/request-control.md#ac-request-02)均需保持原对话、输入、选区和发送意图。未确认的任务不能重发或强行关闭。
 
 - 用户在首发准备期间遇到中断，恢复后应保留原稿，直到再次明确发送。[受控反例与复验](../../docs/evidence/2026-12-12-draft-switch/README.md#首发中断后恢复)覆盖附件校验、迟到目录、连接与服务恢复、维护锁。正常准备等待和已记录目标仍按原行为处理。双端安装与真实 Agent 待验。
 - 已有[正式首发](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-11-正式首发与冷开)、[双对话单侧停止](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-24-正式双对话与单侧停止)和[带附件待发重开](../../docs/evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)分项。重开时[停止提示缺失](../../docs/evidence/2026-12-12-draft-switch/README.md#ds-25-停止后重开两条原对话)须有能归属原轮的官方终态才能判定。
