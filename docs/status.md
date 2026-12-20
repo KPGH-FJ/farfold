@@ -42,7 +42,7 @@
 
 ### 目录改名、重连与待发保护
 
-**首发等待。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 的 `f043b1115` 在 Windows [双任务](specs/infra-journeys.md#ac-infra-05)期间，同一条首发在输入框、正文和[待发队列](specs/request-control.md#ac-request-02)重复显示，取消后只有一份草稿。本候选的[受控回归](../src/components/Composer.first-send-retry.test.tsx)核对了等待与取消、改稿后保留原消息、接纳后恢复正文，以及同文的另一条待发。未改变派发和恢复规则，安装版待复验。
+**首发等待。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 的 `f043b1115` 在 Windows [双任务](specs/infra-journeys.md#ac-infra-05)期间，同一条首发在输入框、正文和[待发队列](specs/request-control.md#ac-request-02)重复显示，取消后只有一份草稿。本候选的[受控回归](../src/components/Composer.first-send-retry.test.tsx)核对了等待与取消、改稿后保留原消息且整段复制时跳过该预览、接纳后恢复正文，以及同文的另一条待发。未改变派发和恢复规则，安装版待复验。
 
 [#167](https://github.com/KPGH-FJ/farfold/pull/167) 和 [#168](https://github.com/KPGH-FJ/farfold/pull/168) 已合入 `4022d7e91`。原目录改名、旧名改为链接时，已有工作或未知结果须保留原身份、草稿、附件和暂停的待发，不能把历史带到另一位置。受控浏览器、真实目录与临时 SQLite 核过等待期间输入、原名恢复和零发送。[前端回归](../src/runtime/sessions.history-queue-recovery.test.ts) · [保存中失效与重开](#p01)
 

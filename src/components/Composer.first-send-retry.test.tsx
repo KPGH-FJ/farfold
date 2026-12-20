@@ -394,6 +394,7 @@ it.each([
       const edited = view();
       expect(edited).toContain(original.text);
       expect(edited).toContain(C.originalFull(original.text));
+      expect(edited).toContain('<div class="queued" data-copy-exclude="true">');
       expect(edited).toContain("replacement draft");
       expect(edited).not.toContain("workspace-message-user");
       expect(edited).not.toContain("queue-summary");
@@ -439,7 +440,11 @@ it.each([
       );
       expect(thread.queued).toEqual([]);
       expect(composerDrafts.read("new").text).toBe("replacement draft");
-      expect(view()).not.toContain(P.waiting);
+      const accepted = view();
+      expect(accepted).not.toContain(P.waiting);
+      expect(accepted).not.toContain(C.originalFull(original.text));
+      expect(accepted).toContain("workspace-message-user");
+      expect(accepted).toContain(original.text);
       expect(requests).toHaveLength(3);
       return;
     }

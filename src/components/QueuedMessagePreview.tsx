@@ -13,7 +13,7 @@ export function WaitingFirstMessage({
   // A later edit, even one with equal text, is independent of the held input.
   if (useComposerDraft("new") === prompt.input) return null;
   return (
-    <div className="queued">
+    <div className="queued" data-copy-exclude>
       <span className="q-tag">{C.originalInput}</span>
       <QueuedMessagePreview blocks={prompt.blocks} fullLabel={C.originalFull} />
     </div>
