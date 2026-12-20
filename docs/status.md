@@ -268,6 +268,8 @@ Mac `24e92` 区分 2 条已加载与 8 条未加载，所选中文命中定位�
 
 ### P35
 
+本批[受控发送与导出回归](../src/runtime/sessions.alpha-workflows.test.ts)核到首发等待时，原稿和附件位置能进入 Markdown，资料包还会列出该附件。现在导出和[复制整段对话](../src/runtime/readable_transcript.test.ts)均排除尚未确认送达的本地消息，保留同文历史和已确认消息。已显示的正文仍可[在对话内查找](../src/runtime/transcript_find_dom.test.ts)。仅验前端合成样本，未验双端安装版或系统剪贴板。
+
 [呈现与导出对照](evidence/2026-12-16-alpha/README.md)中，#202 的五类合成思考标记均未进入普通 Markdown。Mac 本机组合另验复制与导出未命中指定片段。未与全部历史逐段比对。
 
 旧 Mac 正式分项包括 [OpenCode Markdown 落盘](evidence/2026-11-15-cycle7-acceptance/README.md) · [Goose 选定 PNG 打包](evidence/2026-11-13-cycle7/README.md) · [Mistral 图片与清单核合](evidence/2026-11-13-cycle7/mistral-media-summary.json) · [写满、取消及来源变化](evidence/2026-11-13-cycle7/previous-progress.json)。文件导出不能当作可恢复的 Agent 会话。12 月 9 日浏览器样本只用模拟剪贴板。完整历史字节和跨平台归档仍未验。

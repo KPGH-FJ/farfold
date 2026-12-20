@@ -97,6 +97,7 @@ export async function drainPrompt(
   const text = promptText(blocks);
   const item: ThreadItem = {
     kind: "user",
+    deliveryPending: true,
     id: nextItemId(),
     text,
     attachments: [],
@@ -152,7 +153,8 @@ export async function drainPrompt(
     if (s.uncertainPrompt === blocks) s.uncertainPrompt = null;
     s.identity = "established";
     hooks.retireDraft(s);
-    if (needsTitle && !s.title) s.title = titleFromBlocks(blocks);
+    if (needsTitle && !s.title && !item.deliveryPending)
+      s.title = titleFromBlocks(blocks);
     if (firstPrompt || needsTitle)
       acceptedSessionIndex.save(s, hooks.refreshIndex);
   };
@@ -223,6 +225,7 @@ export async function drainPrompt(
       },
       () => {
         submission.deliveryConfirmed = true;
+        delete item.deliveryPending;
         // A matching ending can follow an already-returned, unknown admission.
         if (s.promptSubmission !== submission) admit();
       },
@@ -246,6 +249,7 @@ export async function drainPrompt(
         ? { status: "rejected", reason: "send_wait_cancelled" }
         : reported;
     if (hooks.thread(key) !== s) return result;
+    if (result.status === "accepted") delete item.deliveryPending;
     if (
       result.status === "accepted" ||
       (result.status === "unknown" && receivedEnding())

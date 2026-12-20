@@ -92,6 +92,20 @@ it("includes displayed text, attachment descriptions, and expanded steps but no 
     expect(result).not.toContain(value);
 });
 
+it("leaves visible pending text and its attachments out of whole-conversation copy", () => {
+  const message = () => [
+    element("P", ["Same"]),
+    element("FIGURE", ["note.txt"]),
+  ];
+  const root = element("DIV", [
+    element("DIV", message()),
+    element("DIV", message(), { "data-delivery-pending": "true" }),
+  ]);
+  const result = copy(root);
+  expect(result.match(/Same/g)).toHaveLength(1);
+  expect(result.match(/note\.txt/g)).toHaveLength(1);
+});
+
 it("excludes hidden content and preserves code whitespace and visible table columns", () => {
   const root = element("DIV", [
     element("P", ["hidden attribute"], { hidden: "" }),

@@ -1,5 +1,6 @@
 import type { Attachment, ThreadItem } from "./session_types";
 import {
+  isExportableItem,
   transcriptMarkdown,
   type TranscriptExportSource,
 } from "./conversation_export";
@@ -125,6 +126,7 @@ export function captureConversationExport(
       });
   };
   thread.items.forEach((item, itemOrdinal) => {
+    if (!isExportableItem(item)) return;
     if (item.kind === "user" || item.kind === "agent") {
       item.attachments?.forEach((a, attachmentOrdinal) =>
         attachment(a, {

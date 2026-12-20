@@ -138,6 +138,8 @@ export type ThreadItem = (
   | {
       kind: "user";
       id: string;
+      /** Local projection only. An unknown admission can outlive the submission. */
+      deliveryPending?: true;
       /** Official message identity, kept only in the current view. */
       messageId?: string;
       historyForkPoint?: import("./history_fork_point").OwnedHistoryForkPoint;

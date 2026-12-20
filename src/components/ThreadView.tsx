@@ -938,6 +938,7 @@ export function ThreadView({
                     <div
                       key={first.id}
                       data-loaded-message={first.id}
+                      data-delivery-pending={first.deliveryPending}
                       tabIndex={-1}
                       className="workspace-message-user"
                     >

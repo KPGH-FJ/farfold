@@ -12,6 +12,12 @@ vi.mock("react", async (original) => ({
     snapshot(),
 }));
 
+import {
+  captureConversationExport,
+  hasExportableContent,
+} from "./conversation_archive_snapshot";
+import { transcriptMarkdown } from "./conversation_export";
+
 import { threads } from "./sessions";
 import { AgentPreparation } from "./agent_preparation";
 import { authenticationRequired, useAuthentication } from "./authentication";
@@ -165,6 +171,138 @@ it("keeps a conversation's API failure after a passed probe and a successful sec
     { connectionId: "c2", text: "independent work" },
     { connectionId: "c3", text: testPrompt },
   ]);
+});
+
+const localInput = (): PromptBlock[] => [
+  { type: "text", text: "HeldBody" },
+  {
+    type: "resource_link",
+    uri: "file:///synthetic/HeldFolder/HeldFile.txt",
+    name: "HeldFile.txt",
+  },
+];
+
+async function pendingExport(agentId: string, first = false) {
+  let args!: Prompt;
+  let resolve!: (value: PromptAdmission) => void;
+  const channel = transport((input) => {
+    args = input;
+    return new Promise<PromptAdmission>((release) => {
+      resolve = release;
+    });
+  });
+  const state = await threads.open({ agentId, cwd: "/synthetic" });
+  state.identity = first ? "draft" : "established";
+  state.title = first ? "" : "Earlier work";
+  const original = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation((name, input) =>
+    name === "draft_attachment_check"
+      ? Promise.resolve(null)
+      : original(name, input),
+  );
+  return {
+    state,
+    capture: () =>
+      captureConversationExport(state, state.title || "Title", "Agent"),
+    event: (value: unknown) => channel(state).onmessage(value),
+    send: async (phase: "waiting" | "offered") => {
+      const request = threads.send(state.key, localInput());
+      await vi.waitFor(() => expect(args).toBeDefined());
+      args.admissionChannel.onmessage({ receiptId: 11, phase });
+      return { request, resolve };
+    },
+  };
+}
+
+it("cannot export a waiting first message and a cancelled draft cannot leak through a frozen snapshot", async () => {
+  const { state, capture, send } = await pendingExport("export-cancel", true);
+  const { request, resolve } = await send("waiting");
+  expect(state.items).toMatchObject([
+    { kind: "user", text: "HeldBody", attachments: [{ name: "HeldFile.txt" }] },
+  ]);
+  expect(hasExportableContent(state)).toBe(false);
+  expect(capture).toThrow(expect.objectContaining({ code: "empty" }));
+  expect(transcriptMarkdown(state, "Title", "Agent")).not.toContain("Held");
+  state.items.push({
+    kind: "agent",
+    id: "loaded",
+    text: "Loaded",
+    streaming: false,
+    time: 0,
+    attachments: [{ name: "Loaded.txt", text: "Original" }],
+  });
+  const frozen = capture();
+  await threads.cancel(state.key);
+  resolve({ status: "rejected", reason: "send_wait_cancelled" });
+  await request;
+  expect(JSON.stringify(frozen)).not.toContain("Held");
+  expect(frozen.candidates).toMatchObject([
+    { origin: { itemOrdinal: 1, role: "agent" }, displayName: "Loaded.txt" },
+  ]);
+  expect(JSON.stringify(capture())).not.toContain("Held");
+});
+
+it("exports the original same-text message during an offer and both only after acceptance", async () => {
+  const { state, capture, send } = await pendingExport("export-duplicate");
+  state.items.push({
+    kind: "user",
+    id: "delivered",
+    text: "HeldBody",
+    streaming: false,
+    time: 0,
+    attachments: [],
+  });
+  const { request, resolve } = await send("offered");
+  const frozen = capture();
+  resolve({ status: "accepted" });
+  await request;
+  for (const body of [
+    frozen.markdown,
+    frozen.archiveMarkdown,
+    frozen.detailedMarkdown,
+    frozen.detailedArchiveMarkdown,
+  ]) {
+    expect(body.match(/HeldBody/g)).toHaveLength(1);
+    expect(body).not.toMatch(/HeldFolder|HeldFile/);
+  }
+  expect(frozen.candidates).toEqual([]);
+  const confirmed = capture();
+  expect(confirmed.markdown.match(/HeldBody/g)).toHaveLength(2);
+  expect(confirmed.candidates).toMatchObject([
+    {
+      origin: { itemOrdinal: 1 },
+      source: { kind: "local", path: "/synthetic/HeldFolder/HeldFile.txt" },
+    },
+  ]);
+});
+
+it("keeps unknown delivery out of exports after admission cleanup until its own typed ending", async () => {
+  const { state, capture, event, send } = await pendingExport("export-late");
+  const { request, resolve } = await send("offered");
+  resolve({ status: "unknown" });
+  await request;
+  expect(state.promptSubmission).toBeUndefined();
+  expect(state.items.some((item) => item.kind === "user")).toBe(true);
+  event({ kind: "turnEnd", promptReceiptId: 999, stopReason: "end_turn" });
+  expect(hasExportableContent(state)).toBe(false);
+  event({ kind: "turnEnd", promptReceiptId: 11, stopReason: "end_turn" });
+  expect(capture().markdown).toContain("HeldBody");
+  expect(capture().candidates).toHaveLength(1);
+});
+
+it("does not expose an unconfirmed first prompt through an automatic export title after a transport error", async () => {
+  const { state, event, send } = await pendingExport("export-title", true);
+  const { request, resolve } = await send("offered");
+  event({
+    kind: "turnEnd",
+    promptReceiptId: 11,
+    error: "owned transport error",
+  });
+  resolve({ status: "unknown" });
+  await request;
+  expect(transcriptMarkdown(state, state.title ?? "", "Agent")).not.toContain(
+    "Held",
+  );
 });
 
 // The transport supplies the wait state independently of the host's capacity.
