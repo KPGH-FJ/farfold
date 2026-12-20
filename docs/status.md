@@ -38,7 +38,11 @@
 
 ### 内测判断
 
-[本轮验收范围](../plans/agent-access.md#内测准备判断)已确定。主线 `c8460c544` 上组合 #207 `e92c135af`、#208 `7a3db947f`、#210 `fe9cb2976`、#211 `24b013247`、#212 `b8224d7b1`、#213 `20bb16f11`、#214 `59d55ea04`。Mac 与 Windows 分别核 OpenCode，Pi 作对照。各草稿的工程结果仍只适用各自预览。原组合 `59dd974f4` 的 #212 `05e70fba1`、#213 `78e91bc49` 分别复现确认取消后退出、附件拒发后断线误锁待发。两处修订在前版组合 `c1983e41e` 同验。该版 #213 `b742e2e85` 仍有同一目录等待期间文件失效的缺口。新组合须独立核对工程及实机结果。未授权邀请或发包。按[内测条件](../PRODUCT.md#当前内测交付条件)核实安装与故障恢复、不同接法复用服务和续答、同 Agent 与跨 Agent 并行、排队取消、审批停止、成果交付与次日恢复。历史 OpenCode 与 Copilot 有复用同一已选服务的[分项](#arch-08)，Pi 原配置实答不能证明托管 API 复用。当前仍缺同一候选的全程证据与分平台交付判断。
+[本轮验收范围](../plans/agent-access.md#内测准备判断)已确定。主线 `c8460c544` 上组合 #207 `e92c135af`、#208 `7a3db947f`、#210 `fe9cb2976`、#211 `24b013247`、#212 `b8224d7b1`、#213 `20bb16f11`、#214 `59d55ea04`、#216 `a26df12a4`、#217 `5d51fea6f`、#218 `f39ad9848`。Mac 与 Windows 分别核 OpenCode，Pi 作对照。各草稿的工程结果仍只适用各自预览。原组合 `59dd974f4` 的 #212 `05e70fba1`、#213 `78e91bc49` 分别复现确认取消后退出、附件拒发后断线误锁待发。两处修订在前版组合 `c1983e41e` 同验。该版 #213 `b742e2e85` 仍有同一目录等待期间文件失效的缺口。新组合须独立核对工程及实机结果。单次安装验收不授权邀请或对外发包。按[内测条件](../PRODUCT.md#当前内测交付条件)核实安装与故障恢复、不同接法复用服务和续答、同 Agent 与跨 Agent 并行、排队取消、审批停止、成果交付与次日恢复。历史 OpenCode 与 Copilot 有复用同一已选服务的[分项](#arch-08)，Pi 原配置实答不能证明托管 API 复用。当前仍缺同一候选的全程证据与分平台交付判断。
+
+**Windows 前版分项。** 七项组合 `0183f1e0f` 的[一次安装验证](https://github.com/KPGH-FJ/farfold/actions/runs/50563728594)及普通用户实机观察分开记录。OpenCode 2.5.1 使用小米 MiMo v2.6 Flash 完成单页活动安排和邀请函。修改时间后邀请函未变。两项在途时取消带附件的额外请求，重开后原稿可找回，附件复核通过，未见新增对话。一次并行检查中第二项继续执行但相对路径读取失败。另用无需文件的任务确认只停一项，另一项正确完成。同日重开沿原对话正确续答。未核服务端零误发、真实审批、跨接法并发及隔天续做。
+
+**前版仍有缺口。** 停止当时有提示，重开仅有工具失败。OpenCode 2.5.1 的[历史回放](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/acp/replay.ts#L43-L60)未转发整轮停止标记，不能据工具失败补写。另有[应用内网页空白](#p23)、项目入口未打开和 [Pi 准备失败](#接入路径)。本轮加入的三项仅覆盖 Windows 安装路径、网页窗口层级与 Pi 程序要求，正式效果及原有旅程仍按新组合另核。
 
 [现行验收表](#现行产品验收) · [任务结论](#按任务维护的最新结论) · [权限与待配合](#第-12-周期待配合) · [Windows 证据索引](evidence/2026-12-14-windows-desktop/README.md)
 
@@ -100,6 +104,8 @@
 | AC-INFRA-10 | 长历史、并行与长时资源观测                            | 待补证 | 缺少验证条件，已核隔离候选冷启、纯稿和主进程短时读数；长负载、完整进程资源及同机同行待验                                                                 | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                                                                                                                     |
 
 ### 接入路径
+
+**Windows 准备 Pi。** [#215](https://github.com/KPGH-FJ/farfold/pull/215)（`0183f1e0f`）的普通用户安装版在安装 pi-acp 0.0.36 时失败，尚未进入 Pi 真实任务。用 npm 10.9.3 的同一目录解析函数对照，普通盘符路径解析成功，同一目录的扩展路径引发递归溢出。本批仅在核实同一安装目录后调整传给 npm 的路径写法。见[两条安装入口的回归用例](../src-tauri/src/node_runtime/windows_tests.rs)和[准备与取消](specs/infra-journeys.md#ac-infra-02)。正式安装复验、Pi 程序兼容性及真实续答仍待核对，旧配置的结果仅适用于下列原样本。
 
 | ID                   | 对象                                                     | 结果   | 原因                                                                                   | 证据                                                                                               |
 | -------------------- | -------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -369,6 +375,8 @@ Mac 正式 `699b` 已在 Goose 自有对话选择明确历史节点，官方分�
 - 11 月 21 日，旧入口 1.13.1 [单次实答](evidence/2026-11-21-cycle12-s1-s2-restore/README.md#codex-单次首答与实际权限)，6 Astra / Ultra，实际工作区可写，严格只读未通过。
 - 11 月 22 日，0.171.0 独立临时对话沿原账号、原模型只读实答，工具网络关闭。旧 ACP 2.9.0 没有把完整权限交给客户端。[新授权短测](evidence/2026-11-22-cycle12-codex-startup-and-route/README.md#用户批准的新短测) · [官方回执缺口](evidence/2026-11-22-cycle12-codex-startup-and-route/README.md#正常入口还缺的官方回执) · [同连接、路由与诊断](evidence/2026-11-22-cycle12-codex-startup-and-route/README.md#新版账号只读与路由)
 - [准备页检查](evidence/2026-11-22-cycle12-codex-formal-setup/README.md)与[正式 App Server 新建及同 ID 冷开](evidence/2026-11-22-cycle12-codex-daily-storage/README.md)均为零发送。后者沿独立 Codex 目录、原账号和工作区，每次由同一官方连接核到 OpenAI 6 Astra / Ultra、文件只读、工具网络关闭和用户审批。普通发送、在途实际权限、停止、重启续答与统一 Responses 未整体验收。原 ACP 历史及索引保留。
+
+**Pi 独立程序的版本要求。** [#215](https://github.com/KPGH-FJ/farfold/pull/215)（`0183f1e0f`）在 Windows 准备 pi-acp 0.0.36 时先遇到 [npm 安装问题](https://github.com/KPGH-FJ/farfold/pull/216)，未走到独立程序安装。在隔离样本中，原准备规则也未识别此版本的要求。按官方 [0.0.36](https://github.com/svkozak/pi-acp/blob/v0.0.36/README.md#prerequisites) 核 Pi 0.99.0 起，保留 [0.0.34](https://github.com/svkozak/pi-acp/blob/v0.0.34/README.md#prerequisites) 的 Pi 0.81.0 起。两种登记入口与清单不符、未知版本及非官方来源的保护见[安装回归](../src-tauri/src/dependency_install_tests.rs)。版本对照只覆盖准备条件。实际安装、Pi 自有服务配置、真实回复和续接分别待验。
 
 **其他接法的历史分项。** 仅覆盖各自安装与所选配置。
 
@@ -671,6 +679,10 @@ Mac 正式 `699b` 的 DOCX 返工只发送原版本对应的意见。重读后�
 <!-- task-current: P23 -->
 
 ### P23
+
+**Windows 内嵌网页。** [#215](https://github.com/KPGH-FJ/farfold/pull/215)（`0183f1e0f`）普通用户安装版使用 OpenCode 2.5.1 修改单文件 HTML 后，外部浏览器刷新可见新时间且能展开详情。应用内预览重开仍空白。预览窗口位于主页面之后，预览区内外的系统命中检查均指向主页面。此结论限该 Windows 样本，不能由截图成功推断页面能用。
+
+本批为每个 Windows 网页分配独立子窗口，只在显示所选页时调整层级。[窗口测试](../src-tauri/src/browser_workspace/windows/host/tests.rs)核对移动、切页、收起和关闭后的命中位置。[原生回归](../src-tauri/src/browser_workspace/windows/production_test_support.rs)检查受控网页显示时的实际区域和内外命中。[内嵌预览](specs/infra-journeys.md#ac-infra-09)仍需核对真实控件、输入焦点和同版安装结果。多文件项目选入口的问题另查。
 
 2026-11-13：原公开页加载、地址/文字快照、标签切换与关闭分项保持。正式ab540的Goose经单次许可取得W3C页的标题、地址、可见文字、位置及截图，原调用与返回已核合；取消读取不返回页面内容。仅本样本，其他来源、失败及保护原条件仍开放。 [本批正式摘要](evidence/2026-11-12-cycle6/formal-summary.json)；[此前进度与原链接](evidence/2026-11-12-cycle6/previous-browser-progress.json)。
 
