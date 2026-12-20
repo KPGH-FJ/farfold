@@ -258,6 +258,8 @@ macOS [正式双对话与单侧停止](evidence/2026-12-12-draft-switch/README.m
 
 ### P32
 
+**查找待发内容。** 已有对话中的一条跟进还在等待或送达结果不明时，跨对话正文查找曾把它列为用户消息，所选附件列表也会列出它的文件。本项依赖 [#222](https://github.com/KPGH-FJ/farfold/pull/222) 的送达确认。两处均跳过尚未确认的本地消息，保留旧的同文消息和同名附件，收到本轮确认后才纳入查找。当前对话内查找及待发管理不变。[发送与取消](../src/runtime/sessions.alpha-workflows.test.ts) · [正文范围](../src/runtime/loaded_search.test.ts) · [附件范围](../src/runtime/attachment_search.test.ts)。仅核合成样本，双端安装版待验。
+
 [两端对照](evidence/2026-12-16-alpha/README.md#双端观察)记录 Mac 试用线 1 条及 2 条已加载会话的不同观察，Windows 原包仅加载 1 条。两端都不能证明全部历史检索。另见 [ARCH-34](#arch-34)。
 
 Mac `24e92` 区分 2 条已加载与 8 条未加载，所选中文命中定位原消息。[已加载正文](evidence/2026-11-13-cycle7/README.md) · [官方历史与附件](evidence/2026-11-13-cycle7/previous-progress.json) · [Mistral 只读文字](evidence/2026-11-13-cycle7/preview-media-summary.json)。来源未确认时读到正文不能确认服务恢复。输入法尾键有受控 WebKit 回归，物理输入法、所有来源及系统压力未覆盖。

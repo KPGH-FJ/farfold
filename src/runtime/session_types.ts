@@ -434,6 +434,15 @@ export interface ThreadState extends ReportedDetailsOwner {
   browserReadRequestId?: string | null;
 }
 
+/** Cross-conversation results describe messages, not local send attempts. */
+export function isSearchableMessage(
+  item: ThreadItem,
+): item is Extract<ThreadItem, { kind: "user" | "agent" }> {
+  return (
+    item.kind === "agent" || (item.kind === "user" && !item.deliveryPending)
+  );
+}
+
 export function recordUnconfirmedHistoricalOutcome(state: ThreadState): void {
   state.historicalOutcomeUnknown = true;
   state.historicalOutcomeRestored = undefined;

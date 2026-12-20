@@ -18,6 +18,14 @@ import {
 } from "./conversation_archive_snapshot";
 import { transcriptMarkdown } from "./conversation_export";
 
+import {
+  loadedSearchHitIsCurrent,
+  searchLoadedConversations,
+} from "./loaded_search";
+import {
+  attachmentSearchCandidates,
+  attachmentSearchSourceCurrent,
+} from "./attachment_search_source";
 import { threads } from "./sessions";
 import { AgentPreparation } from "./agent_preparation";
 import { authenticationRequired, useAuthentication } from "./authentication";
@@ -213,6 +221,66 @@ async function pendingExport(agentId: string, first = false) {
     },
   };
 }
+
+it.each(["cancelled", "accepted", "unknown"] as const)(
+  "search keeps the prior identical message and attachment while a follow-up is %s",
+  async (outcome) => {
+    const { state, send, event } = await pendingExport("search-" + outcome);
+    const earlier = {
+      kind: "user" as const,
+      id: "previous",
+      text: "HeldBody",
+      streaming: false,
+      time: 0,
+      attachments: [
+        { name: "HeldFile.txt", uri: "file:///synthetic/earlier/HeldFile.txt" },
+      ],
+    };
+    state.items.push(earlier);
+    const keys = [state.key];
+    const states = new Map([[state.key, state]]);
+    const check = async (ids: string[]) => {
+      const result = await searchLoadedConversations(keys, states, "HeldBody", {
+        yieldControl: async () => {},
+        parseMarkdown: async (value) => [value],
+      });
+      const { candidates } = attachmentSearchCandidates(keys, states);
+      expect.soft(result.matches).toBe(ids.length);
+      expect.soft(result.hits.map((h) => h.itemId)).toEqual(ids);
+      expect.soft(candidates.map((c) => c.itemId)).toEqual(ids);
+      expect(
+        result.hits.every((h) => loadedSearchHitIsCurrent(h, states)),
+      ).toBe(true);
+      expect(
+        candidates.every((c) => attachmentSearchSourceCurrent(c, states)),
+      ).toBe(true);
+      expect(candidates[0].path).toBe("/synthetic/earlier/HeldFile.txt");
+    };
+    const { request, resolve } = await send("waiting");
+    const next = state.items.find(
+      (item) => item.kind === "user" && item !== earlier,
+    )!;
+    await check([earlier.id]);
+    if (outcome === "cancelled") {
+      await threads.cancel(state.key);
+      resolve({ status: "rejected", reason: "send_wait_cancelled" });
+      await request;
+      await check([earlier.id]);
+      return;
+    }
+    resolve({ status: outcome });
+    await request;
+    if (outcome === "unknown") {
+      event({ kind: "turnEnd", promptReceiptId: 999, stopReason: "end_turn" });
+      await check([earlier.id]);
+      event({ kind: "turnEnd", promptReceiptId: 11, stopReason: "end_turn" });
+    }
+    await check([earlier.id, next.id]);
+    expect(attachmentSearchCandidates(keys, states).candidates[1].path).toBe(
+      "/synthetic/HeldFolder/HeldFile.txt",
+    );
+  },
+);
 
 it("cannot export a waiting first message and a cancelled draft cannot leak through a frozen snapshot", async () => {
   const { state, capture, send } = await pendingExport("export-cancel", true);

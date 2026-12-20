@@ -1,6 +1,11 @@
 import { localResourcePath, type VerifiedFile } from "./file_delivery";
 import { documentMediaFormat } from "./document_media_type";
-import type { Attachment, ThreadItem, ThreadState } from "./session_types";
+import {
+  isSearchableMessage,
+  type Attachment,
+  type ThreadItem,
+  type ThreadState,
+} from "./session_types";
 
 type Message = Extract<ThreadItem, { kind: "user" | "agent" }>;
 export interface AttachmentSearchCandidate {
@@ -45,7 +50,7 @@ export function attachmentSearchCandidates(
       continue;
     }
     for (const item of thread.items) {
-      if (item.kind !== "user" && item.kind !== "agent") continue;
+      if (!isSearchableMessage(item)) continue;
       item.attachments?.forEach((attachment, attachmentIndex) => {
         if (candidates.length >= 1000) {
           omitted++;
@@ -111,6 +116,7 @@ export function attachmentSearchSourceCurrent(
     thread.agentId === owner.agentId &&
     thread.nativeSessionId === owner.nativeSessionId &&
     thread.items.filter((i) => i.id === candidate.itemId).length === 1 &&
+    isSearchableMessage(owner.item) &&
     thread.items.includes(owner.item) &&
     owner.item.attachments?.[candidate.attachmentIndex] === owner.attachment &&
     owner.attachment.uri === owner.uri &&
