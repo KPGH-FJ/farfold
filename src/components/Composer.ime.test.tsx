@@ -103,6 +103,96 @@ it.each([{ metaKey: true }, { ctrlKey: true }, { altKey: true }])(
   },
 );
 
+it.each(
+  [
+    { platform: "Win32", ctrlKey: true, metaKey: false },
+    { platform: "MacIntel", ctrlKey: false, metaKey: true },
+  ].flatMap((keys) =>
+    [true, false].flatMap((altKey) =>
+      ["send", "queue edit", "prepare", "command"].map((action) => ({
+        ...keys,
+        altKey,
+        action,
+      })),
+    ),
+  ),
+)(
+  "keeps approval Enter in the editor from triggering $action on $platform (Alt=$altKey)",
+  async ({ platform, ctrlKey, metaKey, altKey, action }) => {
+    vi.stubGlobal("navigator", { platform });
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    const prepareAction = vi.fn();
+    const thread = freshThreadState("own-shortcut", "a", "/fixture", "own");
+    if (action === "command") {
+      thread.availableCommands = [{ name: "help", description: "Help" }];
+      composerDrafts.update(draftKey, () => ({ text: "/he", attachments: [] }));
+    }
+    const before = composerDrafts.read(draftKey);
+    const event = key(
+      { isComposing: false, keyCode: 13 },
+      { ctrlKey, metaKey, altKey },
+    );
+    textarea({
+      onSend,
+      prepareAction,
+      thread: action === "command" ? thread : null,
+      queueEditing: action === "queue edit",
+      editableWhenDisabled: true,
+      disabled: action === "prepare",
+    }).onKeyDown!(event);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect.soft(onSend).not.toHaveBeenCalled();
+    expect.soft(prepareAction).not.toHaveBeenCalled();
+    expect.soft(draftPersistence.flush).not.toHaveBeenCalled();
+    expect(composerDrafts.read(draftKey)).toBe(before);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  { platform: "Win32", ctrlKey: true, metaKey: false },
+  { platform: "MacIntel", ctrlKey: false, metaKey: true },
+])(
+  "queues a running conversation's draft only on a fresh ordinary Enter on $platform",
+  async ({ platform, ctrlKey, metaKey }) => {
+    vi.stubGlobal("navigator", { platform });
+    const { threads } = await import("../runtime/sessions");
+    const id = "a:/fixture:second-" + platform;
+    const thread = threads.markOpenFailed(
+      id,
+      "a",
+      "/fixture",
+      "second-" + platform,
+      "fixture",
+    );
+    thread.openError = null;
+    thread.running = true;
+    thread.connectionId = "own";
+    const storage = "session:" + id;
+    const draft = { text: "private draft", attachments: [] };
+    composerDrafts.update(storage, () => draft);
+    const send = vi.spyOn(threads, "send");
+    const area = textarea({ thread, draftKey: storage });
+    try {
+      area.onKeyDown!(
+        key({ isComposing: false, keyCode: 13 }, { ctrlKey, metaKey }),
+      );
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(send).not.toHaveBeenCalled();
+      expect(thread.queued).toEqual([]);
+      expect(composerDrafts.read(storage)).toBe(draft);
+      area.onKeyDown!(key({ isComposing: false, keyCode: 13 }));
+      await vi.waitFor(() =>
+        expect(thread.queued).toEqual([[{ type: "text", text: draft.text }]]),
+      );
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      composerDrafts.clear(storage);
+      await threads.close(id);
+    }
+  },
+);
+
 it("sends committed text on the next ordinary Enter without a timing gate", async () => {
   const onSend = vi.fn().mockResolvedValue(undefined);
   textarea({ onSend }).onKeyDown!(key({ isComposing: false, keyCode: 229 }));

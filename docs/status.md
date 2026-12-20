@@ -504,6 +504,8 @@ Mac 正式版在 1920×994、应用缩放 150% 下修改栏宽到 570 后，切�
 
 ### P44
 
+**输入框内的审批组合键。** 光标在输入框时，Windows 的 Ctrl+Enter 与 Mac 的 ⌘+Enter（含加按 Alt 或 Option）曾触发发送、加入待发、准备或选择命令。现在由输入框拦下审批组合键，原稿保留，不代替审批。普通回车和输入法确认分别核对。[输入回归](../src/components/Composer.ime.test.tsx)覆盖应用按键处理。松开主键仍按住回车时依赖 [#210](https://github.com/KPGH-FJ/farfold/pull/210) 的重复按键保护，须先纳入该保护再交付。与 #210 和 #215 十项版叠加仅做隔离验证，原实装版未含本项。两端实际键盘、切换对话及审批卡待验。
+
 正式 macOS 已核 [正式思考深度焦点与主线](evidence/2026-12-12-draft-switch/README.md#ds-30-正式思考深度焦点与主线) · [认证取消及搜索返回](evidence/2026-11-19-cycle12-draft-auth-return/README.md) · [导出原件](evidence/2026-11-15-cycle7-acceptance/README.md) · [隐私操作取消与焦点修复](evidence/2026-11-13-cycle7/interaction-followup.json) · [常用指令和历史读取焦点](evidence/2026-11-13-cycle67-closure/README.md)。没有执行数据清除。历史读取成功与失败均能保持焦点，真实长等待未完整复现。
 
 [同一张卡上的多种授权范围](evidence/2026-12-12-draft-switch/README.md#ds-28-同一张卡上的多种授权范围) · [屏外审批与快捷键](evidence/2026-12-12-draft-switch/README.md#ds-22-屏外审批与快捷键) · [编辑位置及双卡快捷键](evidence/2026-12-12-draft-switch/README.md)仅受控验证。移开焦点、切换对话或卡片失效时不得误投邻卡。WebKit 输入法尾键、模型列表回车有模拟样本，真实双流审批、物理输入法、窄屏及嵌套忙态仍缺组合证据。[旁白与缩放](#p45)

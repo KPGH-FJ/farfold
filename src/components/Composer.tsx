@@ -1,4 +1,5 @@
 import { AUDIO_INPUT } from "../runtime/audio_input";
+import { primaryShortcutHeld } from "../runtime/platform_shortcuts";
 import { useProjectFiles } from "./useProjectFiles";
 import { ProjectFileScanNotice } from "./ProjectFileScanNotice";
 import { useComposerFileDrop } from "./useComposerFileDrop";
@@ -642,9 +643,10 @@ export function Composer({
     autogrow();
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Legacy WebKit can dispatch compositionend before its confirming keydown;
-    // that key still reports 229 even though isComposing has already cleared.
+    // WebKit can report 229 on the confirming keydown after compositionend.
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey && primaryShortcutHeld(e))
+      return e.preventDefault();
     if (slashOpen || mentionOpen) {
       if (e.key === "Tab" && mentionOpen) {
         if (!e.shiftKey) {
