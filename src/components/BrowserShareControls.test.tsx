@@ -1,3 +1,4 @@
+import { Children, isValidElement, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BrowserShareControls } from "./BrowserShareControls";
@@ -52,6 +53,46 @@ it("does not expose a scope confirmation or grant while merely showing the toolb
   expect(html).toContain('aria-expanded="false"');
   expect(html).not.toContain("标题、地址和文字");
   expect(sharing.allow).not.toHaveBeenCalled();
+});
+
+it("explains the standing permission before a page is shared manually", () => {
+  const sharing = model("unshared");
+  function openDetails(node: ReactNode) {
+    Children.forEach(node, (child) => {
+      if (
+        !isValidElement<{
+          children?: ReactNode;
+          "aria-expanded"?: boolean;
+          disabled?: boolean;
+          onClick?: () => void;
+        }>(child)
+      )
+        return;
+      if (child.type === "button" && child.props["aria-expanded"] === false) {
+        expect(child.props.disabled).toBe(false);
+        child.props.onClick!();
+      }
+      openDetails(child.props.children);
+    });
+  }
+  function OpenScope() {
+    const view = BrowserShareControls({ sharing, page });
+    openDetails(view);
+    return view;
+  }
+  const html = renderToStaticMarkup(<OpenScope />);
+  expect(html).toContain('aria-expanded="true"');
+  expect(html).toContain(page.url);
+  expect(html).toContain("多次读取本页");
+  expect(html).toContain("按钮、链接和输入框");
+  expect(html).toContain("辅助功能名称");
+  expect(html).toContain("位置和可用操作");
+  expect(html).toContain("不会点击或填写");
+  expect(html).toContain("截图和操作需逐次确认");
+  expect(html).toContain("换页后失效");
+  expect(html).not.toContain("继续刚才的请求");
+  expect(sharing.allow).not.toHaveBeenCalled();
+  expect(sharing.respond).not.toHaveBeenCalled();
 });
 
 it("leaves the generic recovery action in the conversation when the toolbar cannot host it", () => {

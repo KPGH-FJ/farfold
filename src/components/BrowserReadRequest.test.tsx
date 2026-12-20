@@ -53,6 +53,12 @@ it("shows the exact page and read-only scope without fabricated page text or res
   const html = renderToStaticMarkup(<BrowserReadRequest sharing={model()} />);
   expect(html).toContain("https://example.org/research");
   expect(html).toContain("标题、地址和文字");
+  expect(html).toContain("多次读取本页");
+  expect(html).toContain("按钮、链接和输入框");
+  expect(html).toContain("辅助功能名称");
+  expect(html).toContain("位置和可用操作");
+  expect(html).toContain("截图和操作需逐次确认");
+  expect(html).toContain("换页后失效");
   expect(html).toContain("不会点击或填写");
   expect(html).toContain("允许读取并继续");
   expect(html).not.toContain("模拟");
@@ -157,6 +163,12 @@ it("keeps screenshot consent distinct from text reading", () => {
   expect(html).toContain("可见区域的截图");
   expect(html).toContain("标题、地址、可见文字和可操作位置");
   expect(html).toContain("仅允许这一次观察");
+  expect(html).toContain("辅助功能名称");
+  expect(html).toContain("位置和可用操作");
+  expect(html).toContain("按钮、链接等控件");
+  expect(html).not.toContain("输入框");
+  expect(html).toContain("已有读取许可仍按原条件生效");
+  expect(html).not.toContain("多次读取本页");
   expect(html).toContain("不会允许后续读取");
   expect(html).toContain("允许本次操作");
   findButton(BrowserReadRequest({ sharing }), "允许本次操作").props.onClick();

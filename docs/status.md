@@ -632,6 +632,8 @@ Mac 正式 `699b` 的 DOCX 返工只发送原版本对应的意见。重读后�
 
 ### P25
 
+[对话中的读取请求](../src/components/BrowserReadRequest.test.tsx)和[手动允许读取](../src/components/BrowserShareControls.test.tsx)原来只说明标题、地址和文字。有效许可下可多次读取本页，观察还可返回按钮等控件的辅助功能名称、位置和可用操作。两个入口和可独立申请的截图确认均已补充说明。截图和操作仍逐次确认，单次截图不新增后续读取权限。仅核受控界面和自有页面，未改变许可或数据范围，双端安装版待核。下列实测仍限原版本。
+
 Mac 正式 `87ac54ec2` 同一 Mistral Vibe 对话主动撤回 W3C 页面许可后，新的一次网页请求重新询问。取消只返回取消文字，无新正文或图片，原轮正常结束。[原许可及取消回执](evidence/2026-11-20-cycle12-mistral-regrant-cancel/README.md#原对话撤回后重新询问与取消) · [旧失败](evidence/2026-11-20-cycle12-mistral-programmatic-page/README.md) · [未调用对照](evidence/2026-11-20-cycle12-mistral-revoke-recheck/README.md) · [服务 503](evidence/2026-11-19-cycle12-mistral-page-revoke/README.md)分开判定。
 
 [Goose 正式版](evidence/2026-11-12-cycle6/formal-summary.json)已验连接不授予读取、一次性许可结束、撤回后重新询问及取消、切页或关闭不恢复旧许可。[OpenCode 零调用分项](evidence/2026-11-12-cycle6/opencode-summary.json) · [Mistral 及 fast-agent 单次许可](evidence/2026-11-13-cycle7/mistral-media-summary.json) · [fast-agent 原件](evidence/2026-11-13-cycle7/fast-page-summary.json)。待审批断线、更多页面及其他接法仍缺证。

@@ -1,3 +1,9 @@
+const controlDetails = "等控件的类型、名称（含辅助功能名称）、位置和可用操作。";
+const pageReadScope =
+  "还可获取按钮、链接和输入框" +
+  controlDetails +
+  "读取不会点击或填写。截图和操作需逐次确认。换页后失效。";
+
 export const BROWSER_SHARING_STRINGS = {
   permission: "读取权限",
   connect: "连接网页工具",
@@ -12,16 +18,19 @@ export const BROWSER_SHARING_STRINGS = {
   awaiting: "等待你确认读取",
   requestTitle: "需要读取这张网页",
   requestScope:
-    "允许此对话的 Agent 读取本页的标题、地址和文字，以继续刚才的请求？不会点击或填写；换页后失效。",
+    "允许此对话的 Agent 多次读取本页的标题、地址和文字，继续刚才的请求？" +
+    pageReadScope,
   manualScope:
-    "允许此对话的 Agent 读取本页的标题、地址和文字。不会点击或填写；换页后失效。",
+    "允许此对话的 Agent 多次读取本页的标题、地址和文字？" + pageReadScope,
   clickTitle: "需要点击网页位置",
   inputTitle: "需要填写网页内容",
   screenshotTitle: "需要截取当前网页",
   operationScope:
     "仅允许这一次操作。请检查页面和具体内容；换页或页面变化后需重新观察。取消或停止共享不能撤销已经交付的网站操作。",
   screenshotScope:
-    "仅允许这一次观察：向此对话的 Agent 提供本页的标题、地址、可见文字和可操作位置，以及当前可见区域的截图。不会点击或填写，也不会允许后续读取；截图无法安全提供时，本次请求会停止，不改为只返回文字。",
+    "仅允许这一次观察。向此对话的 Agent 提供本页的标题、地址、可见文字和可操作位置，以及当前可见区域的截图。还可获取按钮、链接" +
+    controlDetails +
+    "不会点击或填写。这次确认不会允许后续读取。已有读取许可仍按原条件生效。无法安全截图时停止本次请求，不改为只返回文字。",
   operationAllow: "允许本次操作",
   operationDeny: "取消本次操作",
   retained: "停止共享不会删除已提供给 Agent 的内容。",
