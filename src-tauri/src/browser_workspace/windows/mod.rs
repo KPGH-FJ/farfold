@@ -2,6 +2,7 @@
 //! Only fixed internal observation programs reach CDP; no page/App command bridge.
 mod events;
 mod geometry;
+mod host;
 mod observation;
 mod preview;
 #[cfg(test)]
@@ -153,7 +154,24 @@ impl View {
         *self.requested.borrow_mut() = Some((navigation, url.into()));
         unsafe { self.core.Navigate(&HSTRING::from(url)) }.map_err(|_| "无法打开网页".into())
     }
+    fn hide(&self) -> Result<(), String> {
+        self.visible.set(false);
+        let hidden = host::present(self.id, false);
+        unsafe { self.controller.SetIsVisible(false) }.map_err(|_| "无法隐藏网页")?;
+        hidden?;
+        Ok(())
+    }
     fn resize(&self, bounds: Bounds) -> Result<(), String> {
+        let result = self.apply_bounds(bounds);
+        // If only the outer window moved, the previous capture bounds are
+        // no longer trustworthy. Withdraw both surfaces before returning.
+        if result.is_err() && self.visible.get() {
+            let _ = self.hide();
+            self.invalidate("网页显示区域已变化，请重新观察页面");
+        }
+        result
+    }
+    fn apply_bounds(&self, bounds: Bounds) -> Result<(), String> {
         let dpi = self
             .app
             .get_webview_window("main")
@@ -180,7 +198,10 @@ impl View {
             right,
             bottom,
         };
-        unsafe { self.controller.SetBounds(rect) }.map_err(|_| "无法调整网页位置")?;
+        let local = host::resize(self.id, rect)?;
+        unsafe { self.controller.NotifyParentWindowPositionChanged() }
+            .map_err(|_| "无法调整网页位置")?;
+        unsafe { self.controller.SetBounds(local) }.map_err(|_| "无法调整网页位置")?;
         self.bounds.set(bounds);
         Ok(())
     }
@@ -189,6 +210,7 @@ impl View {
             return true;
         }
         self.closed.set(true);
+        let _ = self.hide();
         self.invalidate("网页已关闭，操作已结束");
         preview::cancel_resources(self);
         // Close detaches all event handlers/controller. A failed close remains an
@@ -368,6 +390,7 @@ async fn create_content(
                                 controller_options.SetIsInPrivateModeEnabled(!content.local())
                             }
                             .map_err(|_| "无法准备临时网页")?;
+                            let page_parent = host::create(id, hwnd)?;
                             let done_reply = callback_reply.clone();
                             let retained_environment = environment.clone();
                             let done = CreateCoreWebView2ControllerCompletedHandler::create(
@@ -445,7 +468,7 @@ async fn create_content(
                             );
                             unsafe {
                                 environment10.CreateCoreWebView2ControllerWithOptions(
-                                    hwnd,
+                                    page_parent,
                                     &controller_options,
                                     &done,
                                 )
@@ -455,6 +478,7 @@ async fn create_content(
                         })();
                         if let Err(error) = result {
                             CREATING.with(|ids| ids.borrow_mut().remove(&id));
+                            close_native_owner(id);
                             finish_create(&callback_reply, Err(error));
                         }
                         Ok(())
@@ -528,13 +552,18 @@ pub(super) async fn set_visible(
             return Err("网页已关闭".into());
         }
         let view = lookup(id)?;
-        unsafe { view.controller.SetIsVisible(false) }.map_err(|_| "无法隐藏网页")?;
-        view.visible.set(false);
+        view.hide()?;
         if visible {
             view.resize(bounds.ok_or("网页显示区域未确认，请重新打开内容栏")?)?;
             unsafe { view.controller.SetIsVisible(true) }.map_err(|_| "无法显示网页")?;
+            if !view.live() || !state.can_present(id) || host::present(id, true).is_err() {
+                let _ = view.hide();
+                return Err("无法显示网页".into());
+            }
             view.visible.set(true);
         }
+        #[cfg(test)]
+        production_test_support::check_presentation(&view)?;
         Ok(())
     })
     .await
@@ -557,7 +586,7 @@ fn close_native_owner(id: u64) -> bool {
         }
         UNFINISHED.with(|owners| owners.borrow_mut().remove(&id));
     }
-    true
+    host::close(id)
 }
 pub(super) async fn close(app: &AppHandle, id: u64) -> Result<(), String> {
     main(app, move || {
@@ -574,6 +603,7 @@ pub(super) fn close_all_on_main_thread() -> bool {
     let mut ids = CREATING.with(|ids| ids.borrow().clone());
     VIEWS.with(|views| ids.extend(views.borrow().keys().copied()));
     UNFINISHED.with(|owners| ids.extend(owners.borrow().keys().copied()));
+    ids.extend(host::ids());
     let mut closed = true;
     for id in ids {
         closed &= close_native_owner(id);

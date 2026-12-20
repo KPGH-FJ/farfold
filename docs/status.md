@@ -624,6 +624,10 @@ Mac 正式 `699b` 的 DOCX 返工只发送原版本对应的意见。重读后�
 
 ### P23
 
+**Windows 内嵌网页。** [#215](https://github.com/KPGH-FJ/farfold/pull/215)（`0183f1e0f`）普通用户安装版使用 OpenCode 2.5.1 修改单文件 HTML 后，外部浏览器刷新可见新时间且能展开详情。应用内预览重开仍空白。预览窗口位于主页面之后，预览区内外的系统命中检查均指向主页面。此结论限该 Windows 样本，不能由截图成功推断页面能用。
+
+本批为每个 Windows 网页分配独立子窗口，只在显示所选页时调整层级。[窗口测试](../src-tauri/src/browser_workspace/windows/host/tests.rs)核对移动、切页、收起和关闭后的命中位置。[原生回归](../src-tauri/src/browser_workspace/windows/production_test_support.rs)检查受控网页显示时的实际区域和内外命中。[内嵌预览](specs/infra-journeys.md#ac-infra-09)仍需核对真实控件、输入焦点和同版安装结果。多文件项目选入口的问题另查。
+
 2026-11-13：原公开页加载、地址/文字快照、标签切换与关闭分项保持。正式ab540的Goose经单次许可取得W3C页的标题、地址、可见文字、位置及截图，原调用与返回已核合；取消读取不返回页面内容。仅本样本，其他来源、失败及保护原条件仍开放。 [本批正式摘要](evidence/2026-11-12-cycle6/formal-summary.json)；[此前进度与原链接](evidence/2026-11-12-cycle6/previous-browser-progress.json)。
 
 <!-- /task-current -->
