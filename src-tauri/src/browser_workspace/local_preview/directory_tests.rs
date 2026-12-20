@@ -20,6 +20,71 @@ fn fixture() -> (tempfile::TempDir, DirectoryPreview) {
     (directory, preview)
 }
 
+#[cfg(windows)]
+#[test]
+fn project_entry_from_the_picker_uses_the_conversation_root_on_the_same_drive() {
+    let temp = crate::test_support::tempdir().unwrap();
+    let plain = temp.path().join("阅读 room");
+    fs::create_dir_all(plain.join("pages")).unwrap();
+    let canonical = plain.canonicalize().unwrap();
+    let page = plain.join("pages").join("index.html");
+    fs::write(&page, "<script src='app.js'></script>").unwrap();
+    fs::write(plain.join("pages/app.js"), "document.title='page';").unwrap();
+    let canonical_page = page.canonicalize().unwrap();
+    // The session uses canonicalize(), while the native picker simplifies the path.
+    assert!(page.strip_prefix(&canonical).is_err());
+    let original = DirectoryPreview::select(&plain, &page).unwrap();
+    for root in [&canonical, &plain] {
+        for entry in [&page, &canonical_page] {
+            let preview = DirectoryPreview::select(root, entry).unwrap();
+            assert_eq!(preview.entry_path(), "/pages/index.html");
+            assert_eq!(preview.storage_identifier(), original.storage_identifier());
+            assert_eq!(
+                preview.read_resource("/pages/app.js").unwrap().bytes,
+                b"document.title='page';"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn project_picker_rejects_siblings_traversal_and_hidden_entries_with_a_canonical_root() {
+    let temp = crate::test_support::tempdir().unwrap();
+    let plain = temp.path().join("site");
+    let other = temp.path().join("site-other");
+    // A string-prefix bug would mistake the sibling for this real child.
+    fs::create_dir_all(plain.join("-other")).unwrap();
+    fs::create_dir(&other).unwrap();
+    let root = plain.canonicalize().unwrap();
+    for path in [
+        plain.join("index.html"),
+        plain.join("-other/index.html"),
+        other.join("index.html"),
+        plain.join(".hidden.html"),
+    ] {
+        fs::write(path, "<title>Own</title>").unwrap();
+    }
+    for path in [
+        other.join("index.html"),
+        plain.join(".hidden.html"),
+        plain.join(r"..\site\index.html"),
+        plain.join(r".\index.html"),
+    ] {
+        assert!(DirectoryPreview::select(&root, &path).is_err());
+    }
+    let mut other_drive = plain.join("index.html").to_str().unwrap().to_owned();
+    other_drive.replace_range(
+        0..1,
+        if other_drive.starts_with(['Z', 'z']) {
+            "Y"
+        } else {
+            "Z"
+        },
+    );
+    assert!(DirectoryPreview::select(&root, Path::new(&other_drive)).is_err());
+}
+
 #[test]
 fn selected_entry_and_relative_assets_are_read_with_mime_and_mandatory_policy() {
     let (dir, preview) = fixture();

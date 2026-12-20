@@ -626,6 +626,8 @@ Mac 正式 `699b` 的 DOCX 返工只发送原版本对应的意见。重读后�
 
 2026-11-13：原公开页加载、地址/文字快照、标签切换与关闭分项保持。正式ab540的Goose经单次许可取得W3C页的标题、地址、可见文字、位置及截图，原调用与返回已核合；取消读取不返回页面内容。仅本样本，其他来源、失败及保护原条件仍开放。 [本批正式摘要](evidence/2026-11-12-cycle6/formal-summary.json)；[此前进度与原链接](evidence/2026-11-12-cycle6/previous-browser-progress.json)。
 
+**P24 · Windows 项目网页入口。** [#215](https://github.com/KPGH-FJ/farfold/pull/215)（`0183f1e0f`）在工作文件夹内手动选择 HTML 后仍停在新网页，提示入口无法打开。此时还没有显示文件名。[#217](https://github.com/KPGH-FJ/farfold/pull/217) 另查网页加载后的显示。对话目录可带 Windows 扩展路径前缀，文件选择器返回普通盘符路径。两种写法混用时，原目录匹配会拒绝同一文件夹中的入口。现只补充规范目录的普通盘符写法，沿用原目录句柄和资源检查。[回归](../src-tauri/src/browser_workspace/local_preview/directory_tests.rs)覆盖同一入口、子资源、相邻目录与越界。此修复独立于试用组合，待核 Windows 原生结果与安装版选择、刷新及拒绝路径。
+
 <!-- /task-current -->
 
 <!-- task-current: P25 -->
