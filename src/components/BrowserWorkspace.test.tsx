@@ -3,12 +3,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import type { BrowserWorkspacePageClient as BrowserWorkspaceClient } from "../runtime/browser_workspace";
 import { FILE_DELIVERY_STRINGS as D } from "../runtime/file_delivery_strings";
+import { FILE_OPEN_STRINGS as F } from "../runtime/file_open_strings";
+import type { FileRevisionCheck } from "../runtime/file_delivery";
 import { BROWSER_WORKSPACE_STRINGS as S } from "../runtime/browser_workspace_strings";
 
 const h = vi.hoisted(() => ({
   chooseFile: vi.fn(),
   inspectSelected: vi.fn(),
   inspect: vi.fn(),
+  checkRevision: vi.fn(),
   openFile: vi.fn(),
   stateCursor: 0,
   refCursor: 0,
@@ -27,6 +30,7 @@ vi.mock("../runtime/file_delivery", () => ({
   fileDelivery: {
     inspectSelected: h.inspectSelected,
     inspect: h.inspect,
+    checkRevision: h.checkRevision,
     open: h.openFile,
   },
 }));
@@ -147,6 +151,7 @@ beforeEach(() => {
   h.chooseFile.mockReset();
   h.inspectSelected.mockReset();
   h.inspect.mockReset();
+  h.checkRevision.mockReset();
   h.openFile.mockReset();
   h.states = [];
   h.refs = [];
@@ -790,8 +795,7 @@ it("does not open after file verification completes for a hidden pane", async ()
   expect(backend.openHtml).not.toHaveBeenCalled();
 });
 
-it("rechecks the same local file on explicit reload and waits for old-page closure before opening its new revision", async () => {
-  const backend = client();
+async function loadedLocalPage(backend = client()) {
   const props = {
     projectDirectory: "/fixture-project",
     taskKey: "task-a",
@@ -800,22 +804,28 @@ it("rechecks the same local file on explicit reload and waits for old-page closu
     guard: new BrowserSurfaceGuard(),
   };
   await localView(props);
-  const checked = deferred<typeof htmlFile>();
+  return { backend, props };
+}
+
+it("rechecks the same local file on explicit reload and waits for old-page closure before opening its new revision", async () => {
+  const { backend, props } = await loadedLocalPage();
+  const checked = deferred<FileRevisionCheck>();
   const closed = deferred<void>();
-  h.inspect.mockReturnValueOnce(checked.promise);
+  h.checkRevision.mockReturnValueOnce(checked.promise);
   vi.mocked(backend.close).mockReturnValueOnce(closed.promise);
   const opened = deferred<Awaited<ReturnType<typeof backend.openHtml>>>();
   vi.mocked(backend.openHtml).mockReturnValueOnce(opened.promise);
   vi.mocked(requestAnimationFrame).mockClear();
   clickLabel(render(props).tree, "重新载入文件");
-  expect(h.inspect).toHaveBeenCalledWith("/fixture", "game.html");
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(htmlFile, "content");
+  expect(h.inspect).not.toHaveBeenCalled();
   expect(backend.close).not.toHaveBeenCalled();
   const next = {
     ...htmlFile,
     sha256: "fixture-new-sha",
     version: "fixture-v2",
   };
-  checked.resolve(next);
+  checked.resolve({ kind: "verified", file: next });
   await vi.waitFor(() =>
     expect(backend.close).toHaveBeenCalledWith({
       taskKey: "task-a",
@@ -848,34 +858,87 @@ it("rechecks the same local file on explicit reload and waits for old-page closu
   expect(backend.navigate).not.toHaveBeenCalled();
 });
 
-it("keeps a local page visible when rechecking its changed source fails", async () => {
-  const backend = client();
-  const props = {
-    projectDirectory: "/fixture-project",
-    taskKey: "task-a",
-    active: true,
-    client: backend,
-    guard: new BrowserSurfaceGuard(),
-  };
-  await localView(props);
-  h.inspect.mockRejectedValueOnce(new Error("missing"));
+it.each(["root", "path", "resolvedPath"])(
+  "rejects HTML reload with a changed %s",
+  async (key) => {
+    const { backend, props } = await loadedLocalPage();
+    const file = { ...htmlFile, [key]: "/fixture/other/game.html" };
+    h.inspect.mockResolvedValueOnce(file);
+    h.checkRevision.mockResolvedValueOnce({ kind: "verified", file });
+    clickLabel(render(props).tree, "重新载入文件");
+    await vi.waitFor(() =>
+      expect(render(props).html).toContain(F.withdrawn.redirected),
+    );
+    expect(h.inspect).not.toHaveBeenCalled();
+    expect(backend.close).toHaveBeenCalledOnce();
+    expect(render(props).html).not.toContain("game.html");
+    expect(backend.openHtml).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  ["missing", F.withdrawn.missing],
+  ["hint", F.withdrawn.unavailable],
+  ["redirected", F.withdrawn.redirected],
+  ["unreadable", F.withdrawn.unreadable],
+  ["busy", D.checkBusy],
+  ["unknown", F.withdrawn.unavailable],
+])("handles HTML recheck failure %s", async (code, message) => {
+  const { backend, props } = await loadedLocalPage();
+  if (code === "hint")
+    h.checkRevision.mockResolvedValueOnce({ kind: "hintUnchanged" });
+  else h.checkRevision.mockRejectedValueOnce({ code });
   clickLabel(render(props).tree, "重新载入文件");
-  await vi.waitFor(() => expect(render(props).html).toContain("未能打开 HTML"));
-  expect(render(props).html).toContain("game.html");
-  expect(backend.close).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(render(props).html).toContain(message));
+  const retained = code === "busy";
+  expect(render(props).html.includes("game.html")).toBe(retained);
+  expect(backend.close).toHaveBeenCalledTimes(retained ? 0 : 1);
   expect(backend.openHtml).toHaveBeenCalledOnce();
 });
 
+const hiddenHtml = { taskKey: "task-a", label: "local-a", visible: false };
+
+it("keeps an unconfirmed reload hidden across tab changes and busy retries", async () => {
+  const { backend, props } = await loadedLocalPage();
+  h.checkRevision.mockRejectedValueOnce({ code: "pending" });
+  clickLabel(render(props).tree, S.reloadHtml);
+  await vi.waitFor(() =>
+    expect(render(props).html).toContain(D.checkWaitExpired),
+  );
+  await vi.waitFor(() =>
+    expect(backend.setVisible).toHaveBeenLastCalledWith(hiddenHtml),
+  );
+  vi.mocked(backend.setVisible).mockClear();
+  render({ ...props, active: false });
+  h.checkRevision.mockRejectedValueOnce({ code: "busy" });
+  clickLabel(render(props).tree, S.reloadHtml);
+  await vi.waitFor(() => expect(render(props).html).toContain(D.checkBusy));
+  expect(backend.setVisible).not.toHaveBeenCalledWith(
+    expect.objectContaining({ visible: true }),
+  );
+  expect(backend.close).not.toHaveBeenCalled();
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: htmlFile });
+  clickLabel(render(props).tree, S.reloadHtml);
+  await vi.waitFor(() => expect(backend.openHtml).toHaveBeenCalledTimes(2));
+});
+
+it("hides revoked HTML until its exact close succeeds on retry", async () => {
+  const { backend, props } = await loadedLocalPage();
+  vi.mocked(backend.close).mockRejectedValueOnce(Error("fixture"));
+  h.checkRevision.mockRejectedValueOnce({ code: "unreadable" });
+  clickLabel(render(props).tree, S.reloadHtml);
+  await vi.waitFor(() => expect(props.guard.getSnapshot().failed).toBe(true));
+  expect(backend.setVisible).toHaveBeenLastCalledWith(hiddenHtml);
+  expect(render(props).html).toContain(S.closeFailed);
+  clickLabel(render(props).tree, S.retryClose);
+  await vi.waitFor(() =>
+    expect(render(props).html).toContain(F.withdrawn.unreadable),
+  );
+  expect(backend.close).toHaveBeenCalledTimes(2);
+});
+
 it("releases local HTML before showing the public URL entry, without navigating the local owner", async () => {
-  const backend = client();
-  const props = {
-    projectDirectory: "/fixture-project",
-    taskKey: "task-a",
-    active: true,
-    client: backend,
-    guard: new BrowserSurfaceGuard(),
-  };
-  await localView(props);
+  const { backend, props } = await loadedLocalPage();
   const closed = deferred<void>();
   vi.mocked(backend.close).mockReturnValueOnce(closed.promise);
   clickLabel(render(props).tree, "打开网址");
@@ -920,16 +983,11 @@ it("consumes a verified-file request once for the same visible task without reop
 });
 
 it("clears a closed old local page when the replacement open fails, and permits explicit reselection", async () => {
-  const backend = client();
-  const props = {
-    projectDirectory: "/fixture-project",
-    taskKey: "task-a",
-    active: true,
-    client: backend,
-    guard: new BrowserSurfaceGuard(),
-  };
-  await localView(props);
-  h.inspect.mockResolvedValueOnce({ ...htmlFile, version: "v2" });
+  const { backend, props } = await loadedLocalPage();
+  h.checkRevision.mockResolvedValueOnce({
+    kind: "verified",
+    file: { ...htmlFile, version: "v2" },
+  });
   vi.mocked(backend.openHtml).mockRejectedValueOnce(
     new Error("file changed after inspection"),
   );
@@ -1022,15 +1080,7 @@ it("does not let a late HTML verification clear a newer picker after leaving and
 });
 
 it("opens only the exact displayed local file receipt in the browser without reopening or navigating the embedded page", async () => {
-  const backend = client();
-  const props = {
-    projectDirectory: "/fixture-project",
-    taskKey: "task-a",
-    active: true,
-    client: backend,
-    guard: new BrowserSurfaceGuard(),
-  };
-  await localView(props);
+  const { backend, props } = await loadedLocalPage();
   const pending = deferred<void>();
   h.openFile.mockReturnValueOnce(pending.promise);
   const click = () =>
@@ -1060,18 +1110,11 @@ it("opens only the exact displayed local file receipt in the browser without reo
   expect(backend.navigate).not.toHaveBeenCalled();
   expect(backend.close).not.toHaveBeenCalled();
   expect(h.inspect).not.toHaveBeenCalled();
+  expect(h.checkRevision).not.toHaveBeenCalled();
 });
 
 it("keeps the embedded document and reports a failed browser open without substituting a new file", async () => {
-  const backend = client();
-  const props = {
-    projectDirectory: "/fixture-project",
-    taskKey: "task-a",
-    active: true,
-    client: backend,
-    guard: new BrowserSurfaceGuard(),
-  };
-  await localView(props);
+  const { backend, props } = await loadedLocalPage();
   h.openFile.mockRejectedValueOnce(new Error("file changed"));
   find(
     render(props).tree,
@@ -1083,19 +1126,12 @@ it("keeps the embedded document and reports a failed browser open without substi
   expect(render(props).html).toContain("game.html");
   expect(h.openFile).toHaveBeenCalledExactlyOnceWith(htmlFile);
   expect(h.inspect).not.toHaveBeenCalled();
+  expect(h.checkRevision).not.toHaveBeenCalled();
   expect(backend.close).not.toHaveBeenCalled();
 });
 
 it("a hidden local page cannot launch the external browser", async () => {
-  const backend = client();
-  const props = {
-    projectDirectory: "/fixture-project",
-    taskKey: "task-a",
-    active: true,
-    client: backend,
-    guard: new BrowserSurfaceGuard(),
-  };
-  await localView(props);
+  const { props } = await loadedLocalPage();
   const hidden = render({ ...props, visible: false });
   const button = find(
     hidden.tree,
@@ -1217,15 +1253,7 @@ it.each([true, false, "unknown"] as const)(
 );
 
 it("asks about this file before clearing, supports keeping it, and reports success only after the real receipt", async () => {
-  const backend = storageClient();
-  const props = {
-    taskKey: "task-a",
-    projectDirectory: "/fixture-project",
-    active: true,
-    client: backend,
-    guard: new BrowserSurfaceGuard(),
-  };
-  await localView(props);
+  const { backend, props } = await loadedLocalPage(storageClient());
   clickLabel(render(props).tree, "清除本文件存档…");
   expect(render(props).html).toContain(
     "原 HTML 文件、其他文件及外部浏览器存档不受影响",
@@ -1260,15 +1288,7 @@ it("asks about this file before clearing, supports keeping it, and reports succe
 });
 
 it("does not report deletion success when closing succeeds but clearing fails", async () => {
-  const backend = storageClient();
-  const props = {
-    taskKey: "task-a",
-    projectDirectory: "/fixture-project",
-    active: true,
-    client: backend,
-    guard: new BrowserSurfaceGuard(),
-  };
-  await localView(props);
+  const { backend, props } = await loadedLocalPage(storageClient());
   vi.mocked(backend.clearHtmlStorage).mockRejectedValueOnce(
     new Error("deletion failed"),
   );
@@ -1319,15 +1339,7 @@ it.each(["hide", "inactive", "project", "task"])(
 );
 
 it("a late clear receipt cannot show success or clear state for another task", async () => {
-  const backend = storageClient();
-  const props = {
-    taskKey: "task-a",
-    projectDirectory: "/fixture-project",
-    active: true,
-    client: backend,
-    guard: new BrowserSurfaceGuard(),
-  };
-  await localView(props);
+  const { backend, props } = await loadedLocalPage(storageClient());
   const pending = deferred<void>();
   vi.mocked(backend.clearHtmlStorage).mockReturnValueOnce(pending.promise);
   clickLabel(render(props).tree, "清除本文件存档…");

@@ -114,7 +114,7 @@ it("keeps PPTX content during manual refresh and preserves it after parsing fail
   await ready();
   const next = { ...file, version: "bad-pptx" },
     pending = deferred<unknown>();
-  h.inspectLink.mockResolvedValueOnce(next);
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
   h.prepareOffice.mockReturnValueOnce(pending.promise);
   click(S.refresh);
   await drain();
@@ -124,6 +124,7 @@ it("keeps PPTX content during manual refresh and preserves it after parsing fail
   expect(render().html).toContain('data-pptx-version="v1"');
   expect(render().html).not.toContain('data-pptx-version="bad-pptx"');
   expect(render().html).toContain(P.failed);
+  expect(render().html).toContain(S.revisionNotices.refreshFailed);
 });
 it("retains a hidden parent PPTX refresh and halts unknown reads until explicit retry", async () => {
   vi.useFakeTimers();
@@ -142,20 +143,22 @@ it("retains a hidden parent PPTX refresh and halts unknown reads until explicit 
     render();
   };
   report();
+  h.checkRevision.mockResolvedValue({ kind: "verified", file });
   const pending = deferred<unknown>();
   h.prepareOffice.mockReturnValueOnce(pending.promise);
   click(S.refresh);
   render(); // Commit the event's pending/blocked state before advancing timers.
   await vi.advanceTimersByTimeAsync(0);
-  expect(h.inspectLink).toHaveBeenCalledTimes(2);
+  expect(h.inspectLink).toHaveBeenCalledOnce();
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
   render({ ...props, active: false });
   render({ ...props, active: true });
   report();
   expect(button(S.refresh)?.props.disabled).toBe(true);
   click(S.refresh);
   await vi.advanceTimersByTimeAsync(60000);
-  expect(h.inspectLink).toHaveBeenCalledTimes(2);
-  expect(h.checkRevision).not.toHaveBeenCalled();
+  expect(h.inspectLink).toHaveBeenCalledOnce();
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
   pending.reject(new PptxError("readPending"));
   await vi.advanceTimersByTimeAsync(0);
   expect(render().html).toContain(P.readPending);
@@ -164,7 +167,7 @@ it("retains a hidden parent PPTX refresh and halts unknown reads until explicit 
   render({ ...props, active: true });
   report();
   await vi.advanceTimersByTimeAsync(60000);
-  expect(h.checkRevision).not.toHaveBeenCalled();
+  expect(h.checkRevision).toHaveBeenCalledOnce();
   expect(h.prepareOffice).toHaveBeenCalledOnce();
   h.prepareOffice.mockResolvedValueOnce({
     kind: "pptx",
@@ -198,7 +201,7 @@ it("also retains the initial inspection of a hidden manual PPTX refresh", async 
   h.inspectLink.mockResolvedValue(file);
   await ready();
   const pending = deferred<typeof file>();
-  h.inspectLink.mockReturnValueOnce(pending.promise);
+  h.checkRevision.mockReturnValueOnce(pending.promise);
   click(S.refresh);
   await drain();
   render({ ...props, active: false });
@@ -206,7 +209,8 @@ it("also retains the initial inspection of a hidden manual PPTX refresh", async 
   expect(button(S.refresh)?.props.disabled).toBe(true);
   click(S.refresh);
   await drain();
-  expect(h.inspectLink).toHaveBeenCalledTimes(2);
+  expect(h.inspectLink).toHaveBeenCalledOnce();
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
   pending.reject(Error(D.checkWaitExpired));
   await drain();
   expect(render().html).toContain(P.readPending);
@@ -290,10 +294,9 @@ it("routes a verified workbook to its snapshot preview and refreshes to the new 
   expect(h.open).not.toHaveBeenCalled();
   // The snapshot child has not yet reported a successful workbook read.
   expect(button(S.feedback)?.props.disabled).toBe(true);
-  h.inspectLink.mockResolvedValueOnce({
-    ...file,
-    version: "v2",
-    sha256: "sha-b",
+  h.checkRevision.mockResolvedValueOnce({
+    kind: "verified",
+    file: { ...file, version: "v2", sha256: "sha-b" },
   });
   click(S.refresh);
   expect(render().html).not.toContain("data-workbook-version");
@@ -327,10 +330,9 @@ it("opens only the inspected DOCX version and refreshes it without handing the f
   expect(h.open).not.toHaveBeenCalled();
   // DOCX opinions become available only after the exact preview reports ready.
   expect(button(S.feedback)?.props.disabled).toBe(true);
-  h.inspectLink.mockResolvedValueOnce({
-    ...file,
-    version: "v2",
-    sha256: "sha-b",
+  h.checkRevision.mockResolvedValueOnce({
+    kind: "verified",
+    file: { ...file, version: "v2", sha256: "sha-b" },
   });
   click(S.refresh);
   expect(render().html).not.toContain("data-document-version");
@@ -376,9 +378,11 @@ it("hands verified HTML to the browser once and does not repeat after hide and r
   expect(active.onOpenHtml).toHaveBeenCalledOnce();
   expect(h.readText).not.toHaveBeenCalled();
   expect(h.open).not.toHaveBeenCalled();
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file });
   click(S.openHtml);
   await vi.waitFor(() => expect(active.onOpenHtml).toHaveBeenCalledTimes(2));
-  expect(h.inspectLink).toHaveBeenCalledTimes(2);
+  expect(h.inspectLink).toHaveBeenCalledOnce();
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
 });
 
 it.each(["program.bin", "image.avif", "sound.FLAC"])(
@@ -1047,7 +1051,7 @@ it("keeps old-version page opinions after refresh and rejects old-source readine
   click("针对当前第 2 页");
   const old = Object.values(fileFeedbackDrafts.entries(props.threadKey))[0];
   const next = { ...visualReceipt, version: "v2", sha256: "b".repeat(64) };
-  h.inspectLink.mockResolvedValue(next);
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
   const replacement = {
     file: next,
     mimeType: "application/pdf",

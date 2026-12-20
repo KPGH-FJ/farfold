@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   cursor: 0,
   effects: [] as (() => void)[],
   inspect: vi.fn(),
+  checkRevision: vi.fn(),
   read: vi.fn(),
   block: vi.fn(),
   prepare: vi.fn(),
@@ -21,7 +22,11 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("../runtime/file_delivery", () => ({
-  fileDelivery: { inspectLink: h.inspect, readText: h.read },
+  fileDelivery: {
+    inspectLink: h.inspect,
+    checkRevision: h.checkRevision,
+    readText: h.read,
+  },
 }));
 vi.mock("../runtime/text_block_preview", async (original) => ({
   ...(await original<typeof import("../runtime/text_block_preview")>()),
@@ -245,6 +250,7 @@ beforeEach(() => {
   for (const m of [h.inspect, h.read, h.block, h.monitor, h.prepare])
     m.mockReset();
   h.inspect.mockResolvedValue(file);
+  h.checkRevision.mockReset();
   props = {
     threadKey: "docx-feedback-parent",
     path: "result.docx",
@@ -296,10 +302,11 @@ it("blocks top-level DOCX reread until the first capture receipt returns", async
   p.onStatus({ file, state: "failed", readInFlight: false, code: "invalid" });
   expect(button(S.refresh)?.props.disabled).toBe(false);
   const next = { ...file, version: "v2", sha256: "b".repeat(64) };
-  h.inspect.mockResolvedValueOnce(next);
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
   click(S.refresh);
   await vi.waitFor(() => expect(child().file).toBe(next));
-  expect(h.inspect).toHaveBeenCalledTimes(2);
+  expect(h.inspect).toHaveBeenCalledOnce();
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
   expect(h.prepare).not.toHaveBeenCalled();
 });
 it("only explicit current confirmation changes a same-text block target, retaining opinion text", async () => {
@@ -372,7 +379,7 @@ it("preserves old DOCX coordinates across replacement and joins new content once
   click("将当前意见移到此处");
   const next = { ...file, version: "v2", sha256: "b".repeat(64) };
   expect(await monitor().apply(next, () => true)).toBe("deferred");
-  h.inspect.mockResolvedValue(next);
+  h.checkRevision.mockResolvedValue({ kind: "verified", file: next });
   let complete!: (preview: unknown) => void;
   h.prepare.mockReturnValueOnce(new Promise((resolve) => (complete = resolve)));
   click(S.refresh);
@@ -424,7 +431,7 @@ it("keeps the ready DOCX and its opinion when the manually reread file is invali
   old.onOfficeTargetConfirm(retained);
   click("将当前意见移到此处");
   const next = { ...file, version: "v2", sha256: "b".repeat(64) };
-  h.inspect.mockResolvedValue(next);
+  h.checkRevision.mockResolvedValue({ kind: "verified", file: next });
   h.prepare.mockRejectedValueOnce(new DocxError("invalid"));
   click(S.refresh);
   expect(
@@ -452,7 +459,7 @@ it("keeps the ready DOCX and its opinion when the manually reread file is invali
 it("waits for the original DOCX read receipt through hide and resumes only on explicit reread", async () => {
   await ready();
   const next = { ...file, version: "v2", sha256: "b".repeat(64) };
-  h.inspect.mockResolvedValue(next);
+  h.checkRevision.mockResolvedValue({ kind: "verified", file: next });
   let fail!: (reason: DocxError) => void;
   h.prepare.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
   click(S.refresh);
@@ -479,19 +486,26 @@ it("waits for the original DOCX read receipt through hide and resumes only on ex
   expect(h.prepare).toHaveBeenCalledTimes(2);
 });
 
-it("keeps the old DOCX if a manual reread resolves the path to another file", async () => {
+it("withdraws a redirected DOCX without reading its replacement and keeps the original opinion", async () => {
   await ready();
-  h.inspect.mockResolvedValue({
-    ...file,
-    resolvedPath: "/work/redirected.docx",
-    version: "v2",
-  });
+  seed();
+  h.checkRevision.mockRejectedValueOnce({ code: "redirected" });
   click(S.refresh);
   await vi.waitFor(() =>
     expect(render().html).toContain(S.revisionNotices.redirected),
   );
-  expect(child().file).toBe(file);
+  expect(h.inspect).toHaveBeenCalledOnce();
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
+  expect(render().nodes.some((n) => n.type === DocxFilePreview)).toBe(false);
+  expect(button(S.open)).toBeUndefined();
   expect(h.prepare).not.toHaveBeenCalled();
+  expect(saved().text).toBe(" 保留原意见\n");
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file });
+  click(S.retry);
+  await vi.waitFor(() => expect(child().file).toBe(file));
+  expect(h.checkRevision).toHaveBeenLastCalledWith(file, "content");
+  expect(h.inspect).toHaveBeenCalledOnce();
+  expect(saved().text).toBe(" 保留原意见\n");
 });
 it.each([false, true])(
   "does not cancel DOCX refresh itself while interaction is blocked (hide=%s)",
@@ -625,7 +639,7 @@ it("retains a prior-version PPTX opinion on refresh and adds it once without sen
   p.onOfficeTargetConfirm(target);
   edit("  original slide text\n");
   const next = { ...pptxFile, version: "two", sha256: "b".repeat(64) };
-  h.inspect.mockResolvedValue(next);
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
   h.prepare.mockResolvedValue({
     kind: "pptx",
     file: next,

@@ -67,6 +67,10 @@
 | AC-INFRA-09 | 从实际成果定位、打开、核验及导出                      | 待补证 | 缺少验证条件，旧正式版已有返工和另存分项；拟交付候选同一用户流及文件反例待复验                                                                           | [installed](evidence/2026-11-12-cycle5-closure/README.md)                                                                                                                      |
 | AC-INFRA-10 | 长历史、并行与长时资源观测                            | 待补证 | 缺少验证条件，已核隔离候选冷启、纯稿和主进程短时读数；长负载、完整进程资源及同机同行待验                                                                 | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                                                                                                                     |
 
+**P14、P15 本地文件重读。** 合成样本复现了链接改指后，手动重读可能打开同目录另一文件。当前候选在[文件与输出](../src/components/OpenedFileView.preview-target.test.tsx)重读 Office、图片、PDF 或再次打开 HTML 时，先核原文件位置和实际目标。文件改指或无法确认读取权限时撤下内容，保留原意见和重试入口。换目标须重新选择。核实同一文件后发生可恢复的[解析失败](../src/components/OpenedFileView.docx-feedback.test.tsx)，可明确标出并保留旧版。
+
+[单文件网页重新载入](../src/components/BrowserWorkspace.test.tsx)也先核原目标。改指或失去读取权限时先隐藏再关闭，关闭失败可重试。两处检查已开始但迟迟没有结果时隐藏原内容，切回或遇到繁忙都不会自行恢复。繁忙表示本次检查未开始，保留此前已核准的可见内容并提示。以上限模拟接口，按[原条件](specs/request-control.md#ac-material-04)保留安装版和实际成果复验。
+
 ### 接入路径
 
 | ID                   | 对象                                                     | 结果   | 原因                                                                                   | 证据                                                                                               |

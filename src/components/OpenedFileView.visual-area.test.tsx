@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   cursor: 0,
   effects: [] as (() => void)[],
   inspect: vi.fn(),
+  checkRevision: vi.fn(),
   read: vi.fn(),
   block: vi.fn(),
   visual: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("../runtime/file_delivery", () => ({
   fileDelivery: {
     inspectLink: h.inspect,
+    checkRevision: h.checkRevision,
     readText: h.read,
     readVisual: h.visual,
   },
@@ -260,7 +262,14 @@ beforeEach(() => {
   h.slots = [];
   h.effects = [];
   h.cursor = 0;
-  for (const mock of [h.inspect, h.read, h.visual, h.block, h.monitor])
+  for (const mock of [
+    h.inspect,
+    h.checkRevision,
+    h.read,
+    h.visual,
+    h.block,
+    h.monitor,
+  ])
     mock.mockReset();
   h.inspect.mockResolvedValue(file);
   h.visual.mockImplementation(async (f: VerifiedFile) => preview(f));
@@ -384,7 +393,7 @@ it("candidate holds auto refresh, while explicit reread retires old callbacks", 
   seed();
   const a = announce(p);
   expect(await monitor().apply(next(), () => true)).toBe("deferred");
-  h.inspect.mockResolvedValue(next());
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next() });
   click(S.refresh);
   p.onVisualTargetConfirm(a);
   expect(saved().anchor).toBeUndefined();
