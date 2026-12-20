@@ -42,7 +42,9 @@ fn bundled_layout_and_npm_command_use_the_selected_node_and_js_entry() {
         source: "fixture",
         version: None,
     };
-    let command = runtime.npm_install_command("fixture@1.0.0", directory.path());
+    let command = runtime
+        .npm_install_command("fixture@1.0.0", directory.path())
+        .unwrap();
     assert_eq!(command.get_program(), node.as_os_str());
     assert_eq!(command.get_args().next(), Some(cli.as_os_str()));
     let path = command
@@ -87,5 +89,72 @@ fn malformed_pe_never_falls_back_to_node() {
     }] {
         std::fs::write(&entry, bytes).unwrap();
         assert!(npm_entry::launch(directory.path().join("node.exe"), entry.clone()).is_err());
+    }
+}
+
+#[test]
+fn npm_install_passes_the_same_staging_directory_as_a_dos_prefix_on_both_routes() {
+    use std::path::{Component, Prefix};
+
+    let data = tempfile::tempdir().unwrap();
+    let parent = crate::managed_paths::prepare_agent_parent(data.path(), "pi").unwrap();
+    let staging = tempfile::Builder::new()
+        .prefix("install-中文 sample-")
+        .tempdir_in(parent)
+        .unwrap();
+    let selected = staging.path();
+    let held = crate::file_access::PinnedPath::directory(selected).unwrap();
+    assert!(
+        matches!(selected.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_)))
+    );
+    let (_, node, cli) = bundled_layout(data.path());
+    let runtime = NodeRuntime {
+        node,
+        npm: NpmRunner::BundledCli { npm_cli: cli },
+        source: "fixture",
+        version: None,
+    };
+    for command in [
+        runtime.npm_install_command("pi-acp@0.0.36", selected),
+        runtime.official_npm_install_command("@scope/companion@1.0.0", selected),
+    ] {
+        let command = command.unwrap();
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args.iter().filter(|arg| **arg == "--prefix").count(), 1);
+        assert_eq!(args[2], "--prefix");
+        let prefix = Path::new(args[3]);
+        assert!(
+            matches!(prefix.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        );
+        assert_eq!(
+            prefix.canonicalize().unwrap().as_os_str(),
+            selected.as_os_str()
+        );
+        let alias = crate::file_access::PinnedPath::directory(prefix).unwrap();
+        assert_eq!(alias.identity(), held.identity());
+        assert_eq!(command.get_current_dir(), None);
+    }
+    held.verify().unwrap();
+    drop(held);
+    staging.close().unwrap();
+}
+
+#[test]
+fn npm_prefix_keeps_plain_paths_and_refuses_unverified_namespaces() {
+    let directory = tempfile::tempdir().unwrap();
+    let canonical = directory.path().canonicalize().unwrap();
+    let plain = npm_prefix(&canonical).unwrap();
+    assert_eq!(npm_prefix(plain).unwrap().as_os_str(), plain.as_os_str());
+    assert!(npm_prefix(&canonical.join("missing")).is_err());
+    for unsafe_path in [
+        r"\\?\UNC\server\share\stage",
+        r"\\?\Volume{00000000-0000-0000-0000-000000000000}\stage",
+        r"\\?\C:\stage\..\other",
+        r"\\?\C:\stage.",
+        r"\\?\C:\stage ",
+        r"\\?\C:\stage:stream",
+        r"\\?\C:\NUL",
+    ] {
+        assert!(npm_prefix(Path::new(unsafe_path)).is_err());
     }
 }
