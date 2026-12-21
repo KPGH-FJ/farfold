@@ -78,7 +78,43 @@ if (
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
   try {
-    process.stdout.write(readTaskRequirements(process.argv.slice(2)));
+    const args = process.argv.slice(2);
+    const result = readTaskRequirements(
+      args.filter((x) => !["--live", "--read-only"].includes(x)),
+    );
+    let advisory;
+    try {
+      const { lifecycle } = await import("./task-followup.mjs");
+      advisory = await lifecycle("switch", {
+        live: args.includes("--live"),
+        readOnly: args.includes("--read-only"),
+      });
+    } catch {
+      advisory = {
+        stale: true,
+        summary: ["接回检查不可用。先核主线和原任务，勿凭历史调度。"],
+      };
+    }
+    const lines = [
+      ...advisory.summary,
+      advisory.cursor,
+      ...(advisory.pending ?? []).map(
+        (job) =>
+          "待接回 " +
+          job.input.goal +
+          " " +
+          job.input.kind +
+          " " +
+          job.state +
+          " " +
+          job.owner +
+          " " +
+          (job.result ?? ""),
+      ),
+      ...(advisory.notices ?? []).map((n) => n.action),
+      advisory.stale ? "以下仅供定位旧条件，当前调度未知。" : null,
+    ];
+    process.stdout.write(lines.filter(Boolean).join("\n") + "\n\n" + result);
   } catch (error) {
     console.error(error.message);
     console.error("用法：corepack pnpm docs:task P13 NEW-24 --package B,C,K");
