@@ -27,13 +27,10 @@ export function reviewProgress(comments, head) {
   const { state } = readState(comments);
   const pair = [state.code_review, state.security_review];
   if (pair.some((r) => r?.commit_sha !== head)) return "unknown";
-  if (
-    pair.some((r) =>
-      ["pending", "queued", "in_progress", "running"].includes(r.status),
-    )
-  )
-    return "pending";
-  if (pair.some((r) => r.status !== "completed")) return "unknown";
+  const waiting = ["pending", "queued", "in_progress", "running"];
+  if (pair.some((r) => r.status !== "completed" && !waiting.includes(r.status)))
+    return "unknown";
+  if (pair.some((r) => waiting.includes(r.status))) return "pending";
   if (pair.some((r) => r.has_unresolved_findings === true)) return "findings";
   readCodexReview(comments, head);
   return "review";

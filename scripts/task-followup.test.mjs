@@ -362,7 +362,7 @@ it("does not retire pending or ambiguous bot reviews, and catches a changed atte
   const open = { ...remote, prs: [{ ...remote.prs[0], draft: false }] };
   const state = initial();
   const job = register(state.jobs, review, "lead", now);
-  const comment = (status) => {
+  const comment = (status, security = status) => {
     const part = {
       commit_sha: review.head,
       status,
@@ -374,11 +374,25 @@ it("does not retire pending or ambiguous bot reviews, and catches a changed atte
         performed_via_github_app: { slug: "chatgpt-codex-connector" },
         body:
           "<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 " +
-          JSON.stringify({ code_review: part, security_review: part }) +
+          JSON.stringify({
+            code_review: part,
+            security_review: { ...part, status: security },
+          }) +
           " -->",
       },
     ];
   };
+  for (const [code, security, expected] of [
+    ["running", "failed", "unknown"],
+    ["unexpected", "running", "unknown"],
+    ["queued", "unknown", "unknown"],
+    ["running", "completed", "pending"],
+    ["completed", "running", "pending"],
+  ]) {
+    expect(check(review, open, now, () => comment(code, security))).toBe(
+      expected,
+    );
+  }
   for (const status of ["running", "in_progress", "unexpected"]) {
     await advance(state, {
       ...step,
