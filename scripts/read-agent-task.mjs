@@ -104,12 +104,15 @@ if (
           job.input.goal +
           " " +
           job.input.kind +
+          (job.input.pr ? " #" + job.input.pr : "") +
           " " +
           job.state +
           " " +
           job.owner +
           " " +
-          (job.result ?? ""),
+          (advisory.offline?.includes(job.id)
+            ? "本次离线，仅有上次观察"
+            : (job.result ?? "")),
       ),
       ...(advisory.notices ?? []).map((n) => n.action),
       advisory.stale ? "以下仅供定位旧条件，当前调度未知。" : null,

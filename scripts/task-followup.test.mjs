@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { existsSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
@@ -287,8 +287,9 @@ it.skipIf(process.platform === "win32")(
     const cwd = create();
     const options = { cwd, encoding: "utf8", stdio: "pipe", timeout: 10000 };
     execFileSync("git", ["init", "--quiet", "--template="], options);
-    const tool = join(process.cwd(), "scripts/task-followup.mjs");
-    const evaluate = join(process.cwd(), "scripts/harness-evaluation.mjs");
+    cpSync("scripts", join(cwd, "scripts"), { recursive: true });
+    const tool = join(cwd, "scripts/task-followup.mjs");
+    const evaluate = join(cwd, "scripts/harness-evaluation.mjs");
     execFileSync(process.execPath, [tool, "init"], options);
     const args = [
       evaluate,
@@ -316,6 +317,14 @@ it.skipIf(process.platform === "win32")(
       return state;
     };
     expect(evaluateOnce()).toEqual(evaluateOnce());
+    const before = readFileSync(cursor);
+    const query = execFileSync(
+      process.execPath,
+      [join(process.cwd(), "scripts/read-agent-task.mjs"), "P01"],
+      options,
+    );
+    expect(query).toContain("未核为同库");
+    expect(readFileSync(cursor)).toEqual(before);
   },
 );
 
@@ -345,4 +354,113 @@ it("records the first verified seven-day update without replacing the original o
   const conflict = await accept({ ...reviewed, taskId: "P07" });
   expect(conflict.notices[0].action).toContain("不可用");
   expect(state.summaries[0].harnessEvaluation).toEqual(reviewed);
+});
+
+it("does not retire pending or ambiguous bot reviews, and catches a changed attempt before claiming", async () => {
+  const { run: r, attempt: a, ...rest } = input;
+  const review = { ...rest, kind: "review" };
+  const open = { ...remote, prs: [{ ...remote.prs[0], draft: false }] };
+  const state = initial();
+  const job = register(state.jobs, review, "lead", now);
+  const comment = (status) => {
+    const part = {
+      commit_sha: review.head,
+      status,
+      has_unresolved_findings: false,
+    };
+    return [
+      {
+        user: { login: "chatgpt-codex-connector[bot]" },
+        performed_via_github_app: { slug: "chatgpt-codex-connector" },
+        body:
+          "<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 " +
+          JSON.stringify({ code_review: part, security_review: part }) +
+          " -->",
+      },
+    ];
+  };
+  for (const status of ["in_progress", "unexpected"]) {
+    await advance(state, {
+      ...step,
+      remote: open,
+      request: () => comment(status),
+    });
+    expect(job.state).toBe("waiting");
+    expect(() => transition(job, "claim", "lead", now)).toThrow();
+  }
+  await advance(state, {
+    ...step,
+    remote: open,
+    request: () => comment("completed"),
+  });
+  expect(job.result).toBe("review");
+  const ci = register(state.jobs, input, "lead", now);
+  await advance(state, step);
+  expect(ci.state).toBe("ready");
+  await advance(state, {
+    ...step,
+    request: () => ({ ...run, run_attempt: 3 }),
+  });
+  expect(ci.state).toBe("superseded");
+});
+
+it("preserves urgent findings through partial, corrected and conflicting measurement imports", async () => {
+  const state = initial();
+  const row = { taskId: "P01", runId: "sample" };
+  const accept = (record) => advance(state, { now, phase: "event", record });
+  await accept(row);
+  expect(
+    (await accept({ ...row, platform: "mac", issue: { kind: "permission" } }))
+      .notices[0].kind,
+  ).toBe("event");
+  expect(state.summaries).toHaveLength(1);
+  expect(state.summaries[0].platform).toBe("mac");
+  for (const extra of [
+    { platform: "win" },
+    { harnessEvaluation: { invalid: true } },
+  ]) {
+    const issue = { kind: "draft", cause: extra.platform ?? "invalid" };
+    const result = await accept({ ...row, ...extra, issue });
+    expect(result.notices[0].kind).toBe("event");
+  }
+  expect(state.summaries[0].platform).toBe("mac");
+});
+
+it("waits independently on different PRs for the same user goal", () => {
+  const jobs = [];
+  register(jobs, input, "lead", now);
+  register(
+    jobs,
+    { ...input, pr: 43, run: 123, head: "d".repeat(40) },
+    "lead",
+    now,
+  );
+  expect(jobs).toHaveLength(2);
+  expect(() => register(jobs, { ...input, attempt: 3 }, "lead", now)).toThrow();
+});
+it("evaluates all existing follow-ups before emitting any notification regardless of file order", async () => {
+  const a = {
+    runId: "early",
+    taskId: "P01",
+    startedAt: "2026-12-01T00:00:00Z",
+    observedAt: "2026-12-01T00:01:00Z",
+    verification: { level: "desktop", at: "2026-12-01T00:01:00Z" },
+  };
+  const b = {
+    ...a,
+    runId: "later",
+    updatedAt: now,
+    rework: { reopened: false, checkedThrough: now },
+  };
+  for (const items of [
+    [a, b],
+    [b, a],
+  ]) {
+    const result = await advance(initial(), {
+      now,
+      phase: "event",
+      batch: items.map((harnessEvaluation) => ({ harnessEvaluation })),
+    });
+    expect(result.notices).toEqual([]);
+  }
 });

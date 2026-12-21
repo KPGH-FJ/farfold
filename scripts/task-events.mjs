@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { readCodexReview } from "./delivery-pr-review.mjs";
+import { reviewProgress } from "./delivery-pr-review.mjs";
 
 const sha = /^[a-f0-9]{40}$/;
 const code = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -49,7 +49,9 @@ export function register(jobs, input, owner, now) {
     !jobs.some(
       (j) =>
         active(j) &&
-        ["kind", "goal", "platform"].every((k) => j.input[k] === input[k]),
+        ["kind", "goal", "platform", "pr"].every(
+          (k) => j.input[k] === input[k],
+        ),
     ),
     "Resolve the original wait first",
   );
@@ -62,6 +64,7 @@ export function register(jobs, input, owner, now) {
 // queue dispatches a workflow, sends a prompt or authorizes an installation.
 export function observe(job, result, now) {
   if (job.state !== "waiting") return;
+  if (result === "pending") delete job.result;
   if (result === "pending" || result === "offline") return;
   assert.ok(
     [
@@ -72,9 +75,14 @@ export function observe(job, result, now) {
       "unknown",
       "due",
       "review",
+      "findings",
       "available",
     ].includes(result),
   );
+  if (result === "unknown") {
+    job.result = "unknown";
+    return;
+  }
   job.observedAt = now;
   job.result = result;
   job.state = result === "stale" ? "superseded" : "ready";
@@ -84,6 +92,7 @@ export function transition(job, command, owner, now, claim) {
   assert.equal(owner, job.owner);
   if (command === "claim") {
     assert.equal(job.state, "ready");
+    assert.notEqual(job.result, "unknown");
     job.state = "claimed";
     job.claimedAt = now;
     job.claim = randomUUID();
@@ -142,8 +151,7 @@ export function check(input, remote, now, request = api) {
       )
         return "pending";
       try {
-        readCodexReview(comments, input.head);
-        return "review";
+        return reviewProgress(comments, input.head);
       } catch {
         return "unknown";
       }

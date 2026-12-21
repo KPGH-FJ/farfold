@@ -6,7 +6,12 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { checkPrivatePath } from "./private-evidence.mjs";
-import { commonDir, readRemote, intake } from "./task-intake.mjs";
+import {
+  commonDir,
+  readRemote,
+  intake,
+  sameRepository,
+} from "./task-intake.mjs";
 import {
   register,
   observe,
@@ -116,26 +121,66 @@ function add(state, row) {
   const prior = state.summaries.find((x) => key(x) === key(row));
   if (!prior) state.summaries.push(row);
   else if (!isDeepStrictEqual(row, prior)) {
-    const a = prior.harnessEvaluation,
-      b = row.harnessEvaluation;
-    assert.ok(
-      a &&
-        !a.rework &&
-        b?.rework &&
-        Date.parse(b.updatedAt) >= Date.parse(b.rework.checkedThrough) &&
-        Date.parse(b.updatedAt) > Date.parse(a.updatedAt ?? a.observedAt),
+    assert.equal(
+      prior.harnessEvaluation?.taskId ?? prior.taskId,
+      row.harnessEvaluation?.taskId ?? row.taskId,
     );
-    assert.deepEqual(row, {
-      ...prior,
-      harnessEvaluation: { ...a, rework: b.rework, updatedAt: b.updatedAt },
-    });
-    prior.harnessEvaluation = b;
+    // Enrich a known run without replacing facts or counting it a second time.
+    const merge = (left, right) => {
+      const result = { ...left };
+      for (const [name, value] of Object.entries(right)) {
+        if (Object.hasOwn(result, name)) {
+          if (name === "updatedAt")
+            assert.ok(Date.parse(value) >= Date.parse(result[name]));
+          else assert.deepEqual(result[name], value);
+        }
+        result[name] = value;
+      }
+      return result;
+    };
+    const { harnessEvaluation: a, ...old } = prior;
+    const { harnessEvaluation: b, ...extra } = row;
+    const next = merge(old, extra);
+    if (b?.rework && !a?.rework && a)
+      assert.ok(
+        Date.parse(b.updatedAt) >= Date.parse(b.rework.checkedThrough) &&
+          Date.parse(b.updatedAt) > Date.parse(a.updatedAt ?? a.observedAt),
+      );
+    if (a || b) next.harnessEvaluation = merge(a, b ?? {});
+    Object.assign(prior, next);
+  }
+}
+
+async function collect(state, record) {
+  if (!record || record.optimization === true) return {};
+  try {
+    const row = await summary(record);
+    add(state, row);
+    return { row };
+  } catch {
+    // An incomplete or conflicting measurement must not suppress a safety signal.
+    const emergency = {
+      issue: record.issue,
+      taskId: record.harnessEvaluation?.taskId ?? record.taskId,
+      runId: record.harnessEvaluation?.runId ?? record.runId,
+    };
+    return { emergency };
   }
 }
 
 export async function advance(
   state,
-  { phase, now, remote, record, version, live = false, request, finishTask },
+  {
+    phase,
+    now,
+    remote,
+    record,
+    batch = [],
+    version,
+    live = false,
+    request,
+    finishTask,
+  },
 ) {
   if (remote)
     state.lastCheck = { main: remote.main, checkedAt: remote.checkedAt };
@@ -143,7 +188,9 @@ export async function advance(
   for (const job of state.jobs) {
     if (
       (job.state !== "waiting" &&
-        !(job.state === "ready" && job.result === "unknown")) ||
+        !(
+          job.state === "ready" && ["ci", "review"].includes(job.input.kind)
+        )) ||
       (!live && job.input.kind !== "deadline")
     )
       continue;
@@ -151,16 +198,16 @@ export async function advance(
     if (result === "offline") offline.push(job.id);
     if (
       job.state === "ready" &&
-      job.result === "unknown" &&
-      !["unknown", "offline"].includes(result)
+      result !== job.result &&
+      result !== "offline"
     ) {
       job.state = "waiting";
-      delete job.result;
       delete job.observedAt;
+      delete job.result;
     }
     observe(job, result, now);
     if (result === "failure" || result === "unknown") {
-      add(state, {
+      await collect(state, {
         taskId: job.input.goal,
         runId: job.id + "-" + result,
         issue: { kind: result === "failure" ? "engineering" : "unknown" },
@@ -171,15 +218,24 @@ export async function advance(
   if (state.enabled && record?.optimization !== true) {
     try {
       const { signals } = await import("./harness-signals.mjs");
-      const row = record ? await summary(record) : null;
-      add(state, row);
-      const records = state.summaries.slice();
+      const incomplete = [];
+      for (const item of batch) {
+        const { emergency } = await collect(state, item);
+        if (emergency) incomplete.push(emergency);
+      }
+      const { row, emergency } = await collect(state, record);
+      if (emergency) incomplete.push(emergency);
+      const records = [...state.summaries, ...incomplete];
       if (phase === "finish")
         records.push(row ?? (finishTask ? { taskId: finishTask } : {}));
       notices = signals({ now, records, phase, version }).filter(
         (item) => !state.seen.includes(item.key),
       );
       state.seen.push(...notices.map((item) => item.key));
+      if (incomplete.length)
+        notices.push({
+          action: "部分指标不可用，保留原观察并核对缺测和冲突。",
+        });
     } catch {
       notices = [{ action: "优化检查不可用，保留原始摘要，单独排查。" }];
     }
@@ -196,17 +252,17 @@ export async function advance(
 // Reuse only the summaries the operator selected for the existing report.
 // A broken or disabled screen must never change its output or exit status.
 export async function evaluateSelected(records) {
-  if (!records.length) return [];
+  if (!records.length || !sameRepository()) return [];
   const root = commonDir(process.cwd());
   if (!existsSync(join(root, dir))) return [];
   return transaction(root, "auto", async (state) => {
     if (!state.enabled) return [];
-    for (const record of records) {
-      if (record.optimization === true) continue;
-      add(state, await summary(record));
-    }
     return (
-      await advance(state, { phase: "event", now: new Date().toISOString() })
+      await advance(state, {
+        phase: "event",
+        now: new Date().toISOString(),
+        batch: records,
+      })
     ).notices;
   });
 }
@@ -215,6 +271,11 @@ export async function lifecycle(
   phase,
   { live = false, readOnly = false, finishTask } = {},
 ) {
+  if (!sameRepository())
+    return {
+      stale: true,
+      summary: ["入口与所在树未核为同库，未读写游标，未联网。"],
+    };
   let remote;
   if (live) {
     try {
@@ -316,6 +377,7 @@ if (
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
   try {
+    assert.ok(sameRepository());
     const [cmd, option, ...extra] = process.argv.slice(2);
     assert.ok(!extra.length && (!option || option === "--live"));
     const data = ["show", "scan", "init", "pause", "resume"].includes(cmd)

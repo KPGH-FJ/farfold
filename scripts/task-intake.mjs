@@ -27,6 +27,24 @@ export function commonDir(cwd) {
   );
 }
 
+export function sameRepository(cwd = process.cwd()) {
+  try {
+    if (
+      [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+      ].some((key) => Object.hasOwn(process.env, key))
+    )
+      return false;
+    return commonDir(source) === commonDir(cwd);
+  } catch {
+    return false;
+  }
+}
+
 export function referencedPRs(text) {
   const refs = new Set();
   for (const [, a, b] of text.matchAll(
@@ -196,13 +214,17 @@ export function intake({
     }
     if (related.length) summary.push("在途 " + related.join(" "));
     if (remote?.partial) summary.push("在途清单不完整，缺项须单查。");
-    if (
-      remote &&
-      [...linked].some((n) => !remote.prs.some((p) => p.number === n))
-    )
-      summary.push(
-        "计划所引 PR 未在开放列表中全部匹配，先查关闭、替代或合入结果。",
+    if (remote) {
+      const absent = [...linked].filter(
+        (n) => !remote.prs.some((p) => p.number === n),
       );
+      if (absent.length)
+        summary.push(
+          "开放清单未列 " +
+            absent.map((n) => "#" + n).join(" ") +
+            "，按原件核合入、关闭或替代。",
+        );
+    }
     return { summary: summary.filter(Boolean), stale: entryBehind > 0, base };
   } catch {
     return {
