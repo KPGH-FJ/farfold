@@ -123,6 +123,23 @@ export function DocumentComposerAttachments({
     latestRemoval.current = next;
     setRemoved(next);
   };
+  // The review dialog removes restored files directly from the same draft.
+  // Retire the earlier chip action synchronously, before a queued click can run.
+  useEffect(() => {
+    if (!removed) return;
+    let previous = composerDrafts.read(removed.draftKey).attachments;
+    return composerDrafts.subscribe(() => {
+      if (latestRemoval.current !== removed) return;
+      const current = composerDrafts.read(removed.draftKey).attachments;
+      if (current === previous) return;
+      const retained = new Set(current.map((item) => item.id));
+      if (previous.some((item) => item.recovered && !retained.has(item.id))) {
+        latestRemoval.current = null;
+        setRemoved(null);
+      }
+      previous = current;
+    });
+  }, [removed]);
   const undoButton = useRef<HTMLButtonElement>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [result, setResult] = useState<Review | null>(null);

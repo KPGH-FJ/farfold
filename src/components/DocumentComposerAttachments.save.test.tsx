@@ -49,7 +49,10 @@ vi.mock("react", async (original) => ({
     }
   },
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: h.invoke,
+  Channel: class {},
+}));
 // This narrow UI ownership test controls the conversion boundary. The complete
 // App browser receipt separately uses an actual ZIP and the real XLSX Worker.
 vi.mock("../runtime/document_input", () => ({
@@ -522,3 +525,48 @@ it("retires the undo action when its composer leaves the page", () => {
   undo();
   expect(d.composerDrafts.read("new").attachments).toEqual([]);
 });
+
+it.each(["confirmed", "cancelled", "other-draft", "added-later"])(
+  "keeps chip undo tied to the last removal when attachment review is %s",
+  async (mode) => {
+    const { captureAttachmentReview, removeReviewedAttachment } =
+      await import("../runtime/attachment_review");
+    const first = { ...original, recovered: true };
+    const second = { ...first, id: "second", uri: "file:///other/report.xlsx" };
+    const update = (key: string, attachments: DraftAttachment[]) =>
+      d.composerDrafts.update(key, (draft) => ({ ...draft, attachments }));
+    update("new", mode === "added-later" ? [first] : [first, second]);
+    update("session:other", [second]);
+    removeChip(first.id);
+    const stale = undoRemoval()!;
+    expect(stale).toBeDefined();
+    if (mode === "added-later") update("new", [second]);
+    const key = mode === "other-draft" ? "session:other" : "new";
+    const review = captureAttachmentReview(key, null);
+    expect(
+      removeReviewedAttachment(
+        review,
+        review.entries[0].id,
+        () => mode !== "cancelled",
+      ),
+    ).toBe(mode !== "cancelled");
+    const retired = mode === "confirmed" || mode === "added-later";
+    stale();
+    expect(d.composerDrafts.read("new").attachments).toEqual(
+      retired ? [] : [first, second],
+    );
+    expect(undoRemoval()).toBeUndefined();
+    expect(d.composerDrafts.read("session:other").attachments).toEqual(
+      mode === "other-draft" ? [] : [second],
+    );
+    await d.draftPersistence.flush();
+    expect(h.writes.at(-1)).toMatchObject({
+      composers: {
+        new: {
+          text: "KEEP_BODY",
+          attachments: retired ? [] : [{ id: first.id }, { id: second.id }],
+        },
+      },
+    });
+  },
+);
