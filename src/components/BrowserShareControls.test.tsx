@@ -84,6 +84,7 @@ it("explains the standing permission before a page is shared manually", () => {
   expect(html).toContain('aria-expanded="true"');
   expect(html).toContain(page.url);
   expect(html).toContain("多次读取本页");
+  expect(html).toContain("文字可能包括屏幕外或被网页隐藏的内容");
   expect(html).toContain("按钮、链接和输入框");
   expect(html).toContain("辅助功能名称");
   expect(html).toContain("位置和可用操作");
