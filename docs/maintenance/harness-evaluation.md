@@ -102,3 +102,16 @@ jq -c '
 | [OpenAI Agents SDK 实作 Notebook](https://github.com/openai/openai-cookbook/blob/05fe56240be4a27b1f6b3f424cb2e3c9bcf9980e/examples/agents_sdk/agent_improvement_loop.ipynb) | 记录真实运行，固定可重跑判据，独立评价后修复             | 本仓库命令读 Git 与原件摘要。人工或独立 Agent 判据沿交付链保留，依赖仍为项目现有工具。                                                                             |
 | [Anthropic 长任务 Harness，第 3 节与附录](https://www.anthropic.com/research/harness-design-long-running-apps)                                                              | 建设与评分分开，记录各阶段耗时和成本，对流程复杂度做对照 | 同一 Farfold 任务跨新上下文接手，现有独审做原件评分。当前计时和覆盖进入日报，成本只取实际可归属数字。                                                              |
 | [DORA 指标](https://dora.dev/guides/dora-metrics/) · [Four Keys 实现](https://github.com/dora-team/fourkeys/blob/6cc642e037a95a280ed8d3b1624dd003b647d797/METRICS.md)       | 明确纳入分母、时间窗及事件归因                           | 复用 GitHub 与现有开发证据测内部合入。生产交付继续独立。 `scripts/harness-evaluation.mjs` 实测重算 12 月 10 日新增正式整项 0 格、59 个合入 PR 对应 53 个不同提交。 |
+
+## 触发与复核
+
+沿[接回入口](task-context.md#接回与停用)运行。登记后原评测命令会检查本次 `--task` 所选摘要，提示单独输出到标准错误。也可用 `node scripts/task-followup.mjs record < "$summary"` 从原任务的脱敏摘要取 `harnessEvaluation`，保留原 runId 和 taskId。无评估附件的事件可只给这两个编号与 `issue`。不传对话、私人标识、秘密和本机路径。完成一项时可用 `finish` 代替 `record`，输入相同。首次使用按已核原件补采，不能从未分类的旧日志猜测。输出的信号只用于选下一步，在原任务记录实际结论。
+
+| 输入与执行时机                                  | 处理和去重                                                                                                                                                                                                                   |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 工程等待的失败、未知结果或摘要中的 `issue.kind` | engineering、device、misdispatch、draft、permission、wrong-file、unknown、recovery 一次即提示保护和调查。按类型及已核根因或运行号归并。                                                                                      |
+| 不同任务相同 `issue.cause`                      | 脱敏根因编号相同才提示跨任务复核，含 wait、manual、retest。一个目标反复上报仍只计一次。                                                                                                                                      |
+| 同平台、风险、模型和验收层级的独立目标          | 可补已有附件未表达的 platform、risk、model、firstUsable、reminders。用原验收耗时、完整用量、七天返工及首次结果、额外催促初筛。试行比较前后各两项，方向一致且不重叠才提示检查分母与混杂因素。样本不足继续采样，不能据此推广。 |
+| 启动、切换、交接及显式版本节点                  | 北京日期、周一所在周、任务编号和可选 version 分别去重。错过周期只补当前一次。非受控验收时间到七天回查原观察，已有覆盖的回访不重复安排。                                                                                      |
+
+`pause` 与 `resume` 只停启优化检查。优化试验摘要标 `optimization: true` 以防自触发。停用期间保留原件，恢复后从原任务补读。出现错误复用、误发、丢稿、越权或负担明显增加时暂停该试验，沿原规则接回。原日报、验收、凭据及主线保护不随信号改变。
