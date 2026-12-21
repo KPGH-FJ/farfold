@@ -674,22 +674,41 @@ describe("Copilot text outcome attribution", () => {
     }
   });
 
-  it.each(["interactionId", "clientTurnId", "originatingMessageId", "turnId"])(
-    "preserves independently owned text despite a conflicting %s on the ending",
-    async (key) => {
-      const owned = {
-        ...reply,
-        data: {
-          ...reply.data,
-          interactionId: root.data.interactionId,
-          clientTurnId: turn.clientTurnId,
-        },
-      };
+  const identityKeys = [
+    "interactionId",
+    "clientTurnId",
+    "originatingMessageId",
+    "turnId",
+  ];
+  const owned = {
+    ...reply,
+    data: {
+      ...reply.data,
+      interactionId: root.data.interactionId,
+      clientTurnId: turn.clientTurnId,
+    },
+  };
+
+  it.each(
+    identityKeys.flatMap((key) => [
+      [key, true],
+      [key, false],
+    ]),
+  )(
+    "preserves independently owned text despite a conflicting %s on the ending (abort %s)",
+    async (key, aborted) => {
       const finish = {
-        ...stoppedEnd,
-        data: { ...stoppedEnd.data, [key]: "other" },
+        ...(aborted ? stoppedEnd : end),
+        data: { ...end.data, [key]: "other" },
       };
-      const events = [start, root, turnStart, abortEvent, owned, finish];
+      const events = [
+        start,
+        root,
+        turnStart,
+        ...(aborted ? [abortEvent] : []),
+        owned,
+        finish,
+      ];
       const { history, frames } = await loadSnapshot(events);
       expect(history[0]).toMatchObject({
         result: { kind: "unknown" },
@@ -699,6 +718,9 @@ describe("Copilot text outcome attribution", () => {
         root.data.content,
         reply.data.content,
       ]);
+      expect(liveTextResult([...events.slice(1), idle], turn)).toEqual({
+        kind: "unknown",
+      });
       const request = vi.fn(async () => ({
         events,
         cursorStatus: "ok",
@@ -707,9 +729,97 @@ describe("Copilot text outcome attribution", () => {
       await expect(
         CopilotTextSession.resume({ request }, target),
       ).rejects.toThrow("outcome not confirmed");
-      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls.map(([name]) => name)).toEqual([
+        "sessions.readPersistedEvents",
+      ]);
     },
   );
+
+  it("does not infer readable text from weak or inconsistent evidence without an abort", async () => {
+    const change = (event, data) => ({
+      ...event,
+      data: { ...event.data, ...data },
+    });
+    const finish = change(end, { interactionId: "other" });
+    const question = { ...root, id: "question" };
+    const first = { ...turnStart, parentId: question.id };
+    const answer = { ...owned, id: "answer", parentId: first.id };
+    const last = { ...finish, id: "last", parentId: answer.id };
+    const read = async (...events) =>
+      loadSnapshot([start, question, ...events]);
+    const valid = await read(first, answer, last);
+    expect(valid.history[0]).toMatchObject({
+      result: { kind: "unknown" },
+      partialText: owned.data.content,
+    });
+    const weak = [];
+    for (const key of identityKeys) {
+      const incomplete = structuredClone(answer);
+      delete incomplete.data[key];
+      weak.push(incomplete, change(answer, { [key]: "foreign" }));
+    }
+    for (const chain of [
+      ...weak.map((message) => [first, message, last]),
+      [first, answer, owned, last],
+      [first, answer, last, end],
+      [first, answer],
+      [first, last, answer],
+      [first, first, answer, last],
+      [answer, last],
+      [first, answer, last, { type: "permission.requested" }],
+      [first, answer, { ...last, id: "question" }],
+      [first, { ...answer, id: first.id }, last],
+      [first, { ...answer, parentId: last.id }, last],
+      [first, { ...answer, parentId: "missing" }, last],
+      [first, answer, { ...last, parentId: last.id }],
+      [change(first, { interactionId: "other" }), answer, last],
+      [first, change(answer, { model: "other" }), last],
+      [first, change(answer, { toolRequests: [{}] }), last],
+      [first, answer, { type: "session.error", data: same }, last],
+      [first, answer, { type: "tool.execution_start" }, last],
+      [first, answer, change(last, { turnId: "another" })],
+      [first, answer, change(last, { interactionId: " " })],
+      [first, answer, change(last, { interactionId: "back\nline" })],
+      [first, answer, { ...last, data: { interactionId: "other" } }],
+      [first, answer, change(last, { interactionId: null })],
+      [first, answer, { ...last, parentId: "missing" }],
+      [first, { ...answer, parentId: answer.id }, last],
+      [
+        first,
+        { ...answer, parentId: "between" },
+        { id: "between", type: "model.call_finished", data: same },
+        last,
+      ],
+      [
+        first,
+        {
+          id: "between",
+          type: "model.call_finished",
+          data: { turnId: "other" },
+        },
+        { ...answer, parentId: "between" },
+        last,
+      ],
+      [
+        first,
+        answer,
+        last,
+        change(anotherQuestion, { interactionId: root.data.interactionId }),
+      ],
+    ]) {
+      const { history, frames } = await read(...chain);
+      expect(history[0], JSON.stringify(chain)).toEqual({
+        messageId: root.data.messageId,
+        text: root.data.content,
+        result: { kind: "unknown" },
+      });
+      expect(
+        frames.every(
+          (f) => f.params.update?.sessionUpdate === "user_message_chunk",
+        ),
+      ).toBe(true);
+    }
+  });
 
   it("keeps attributable text separate from a conflicting abort and refuses resume", async () => {
     const events = [start, root, turnStart, abortEvent, reply, stoppedEnd];

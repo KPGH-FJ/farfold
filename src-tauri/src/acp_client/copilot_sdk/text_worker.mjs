@@ -324,7 +324,7 @@ function matchesTurn(data, root) {
 
 // Index just this read. Duplicate event IDs or forward edges cannot
 // establish ownership. An older prefix may be absent from the SDK page.
-function stopLineage(page) {
+function historyLineage(page) {
   const positions = new Map();
   const questions = new Map();
   for (const [index, event] of page.entries()) {
@@ -339,16 +339,16 @@ function stopLineage(page) {
       parent === undefined || (parent >= 0 && parent < i && ordered[parent]),
     );
   }
-  return (root, start, abort, end, extra = []) => {
+  return (root, traced, related = []) => {
     const first = questions.get(root);
     if (!ordered[first]) return false;
-    for (const event of [page[first], start, abort, end, ...extra]) {
+    for (const event of [page[first], ...traced, ...related]) {
       if (event.id !== undefined && page[positions.get(event.id)] !== event)
         return false;
     }
-    // A turn may have intermediate events after its question. A start
-    // pointing around the question to another turn cannot confirm a stop.
-    for (const event of [start, ...extra]) {
+    // Trace supplied parent edges through intermediate events. Linked
+    // abort/end pairs already have their exact parent checked by the caller.
+    for (const event of traced) {
       let index =
         event.id === undefined ? page.indexOf(event) : positions.get(event.id);
       if (!ordered[index]) return false;
@@ -415,7 +415,7 @@ function completedAbort(events, root, linked, live = false) {
     (end.id === undefined ||
       (validId(end.id) && end.id !== start.id && end.id !== abort.id)) &&
     [start, abort, end].every(({ data }) => matchesTurn(data, root)) &&
-    linked(root, start, abort, end, proof) &&
+    linked(root, [start, ...proof], [abort, end]) &&
     events.indexOf(start) < abortIndex &&
     abortIndex < endIndex &&
     !calls.some((call) => call.data.outcome === "success") &&
@@ -453,6 +453,45 @@ function attributableText(events, root, wireModel) {
     reply.toolRequests.length === 0
   )
     return reply.content;
+}
+
+// A single contradictory ending cannot settle the turn. Without an
+// abort, only recover text when the reply identifies its owner on every
+// axis independently of that ending. The resume path still gets unknown.
+function hasConflictingEnd(events, root, linked) {
+  const starts = events.filter((e) => e?.type === "assistant.turn_start");
+  const ends = events.filter((e) => e?.type === "assistant.turn_end");
+  const reply = events.find((e) => e?.type === "assistant.message");
+  const [start] = starts,
+    [end] = ends;
+  if (
+    starts.length !== 1 ||
+    ends.length !== 1 ||
+    !reply?.data ||
+    !validId(start.id) ||
+    start.data?.turnId !== root.turnId ||
+    start.data?.interactionId !== root.interactionId ||
+    !matchesTurn(start.data, root) ||
+    events.indexOf(start) >= events.indexOf(reply) ||
+    events.indexOf(reply) >= events.indexOf(end) ||
+    !validStopMarkerId(end.data?.turnId)
+  )
+    return false;
+  const fields = [
+    "turnId",
+    "clientTurnId",
+    "interactionId",
+    "originatingMessageId",
+  ];
+  if (!fields.every((key) => validStopMarkerId(reply.data[key]))) return false;
+  const conflicts = fields.filter(
+    (key) => end.data[key] !== undefined && end.data[key] !== reply.data[key],
+  );
+  return (
+    conflicts.length === 1 &&
+    validStopMarkerId(end.data[conflicts[0]]) &&
+    linked(root, [start, reply, end])
+  );
 }
 
 function classify(events, root, wireModel) {
@@ -507,7 +546,7 @@ export function liveTextResult(
       completedAbort(
         events.slice(events.findIndex((event) => event?.data === root) + 1),
         root,
-        stopLineage(events),
+        historyLineage(events),
         true,
       )
       ? { kind: "cancelled" }
@@ -578,7 +617,7 @@ export function readTextHistory(
     segment = { root, events: [], turnKey };
   }
   if (segment) history.push(segment);
-  const linked = stopLineage(page.events);
+  const linked = historyLineage(page.events);
   return history.map(({ root, events, turnKey }) => {
     const question = { messageId: root.messageId, text: root.content };
     if (
@@ -586,10 +625,16 @@ export function readTextHistory(
       completedAbort(events, root, linked)
     )
       return { ...question, result: { kind: "cancelled" } };
-    if (!events.some((event) => event?.type === "abort"))
-      return { ...question, result: classify(events, root, wireModel) };
-    // Even attributable text is not proof of an ordinary ending when a
-    // conflicting abort remains. Keep the text readable, never resume it.
+    if (!events.some((event) => event?.type === "abort")) {
+      const result = classify(events, root, wireModel);
+      if (
+        result.kind !== "unknown" ||
+        turnOwners.get(turnKey) !== root ||
+        !hasConflictingEnd(events, root, linked)
+      )
+        return { ...question, result };
+    }
+    // Readable text alone cannot confirm an ending or allow resumption.
     const partialText = attributableText(events, root, wireModel);
     return {
       ...question,
