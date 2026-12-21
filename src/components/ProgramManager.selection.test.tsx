@@ -909,3 +909,91 @@ it("offers cancellation while downloading and withdraws it when the program is b
     );
   }
 });
+
+it.each(["installed", "connected"] as const)(
+  "offers a managed program before the closed list for %s without a configured program",
+  (status) => {
+    selectedId = "";
+    card = {
+      ...card,
+      status,
+      programPath: null,
+      discoveredPath: null,
+    };
+    refreshItems();
+    const rows = render({ prerequisitesReady: false });
+    expect(rows.some((n) => n.props.children === U.componentConnected)).toBe(
+      status === "connected",
+    );
+    const other = rows.find(
+      (n) =>
+        n.type === "details" &&
+        elements(n.props.children as ReactNode).some(
+          (k) => k.props.children === U.otherActions,
+        ),
+    )!;
+    expect(other.props.open).not.toBe(true);
+    expect(
+      elements(other.props.children as ReactNode).some(
+        (n) => n.props.children === S.uninstall,
+      ),
+    ).toBe(true);
+    const details = rows.find(
+      (node) => node.props.className === "program-installation-management",
+    )!;
+    const hidden = elements(details.props.children as ReactNode);
+    expect(hidden.some((node) => node.key === "candidate")).toBe(false);
+    expect(rows.filter((node) => node.key === "candidate")).toHaveLength(1);
+    expect(hidden.some((node) => node.key === "component")).toBe(true);
+    expect(hidden.some((node) => node.key === "external")).toBe(true);
+    (choose("candidate")!.props.onClick as () => void)();
+    expect(review().props.change).toMatchObject({
+      current: "尚未指定程序",
+      candidate: "0.81.0 · /programs/candidate",
+    });
+    expect(select).not.toHaveBeenCalled();
+    card.bundledProgram = true;
+    expect(review().props.valid).toBe(false);
+    confirmChange();
+    expect(select).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  [false, "/retained/path", "/retained/path"],
+  [true, null, STRINGS.install.bundledProgram],
+] as const)(
+  "keeps the configured or bundled launch when inventory contains only a selected component (%s)",
+  (bundledProgram, programPath, expected) => {
+    selectedId = "";
+    card = { ...card, bundledProgram, programPath };
+    refreshItems();
+    (choose("candidate")!.props.onClick as () => void)();
+    expect(review().props.change).toMatchObject({ current: expected });
+    expect(select).not.toHaveBeenCalled();
+  },
+);
+
+it("reviews the selected component for replacement and update even with a separately selected program", () => {
+  inventory.items.push({
+    ...record("another-component", "0.0.35", true),
+    programOnly: false,
+  });
+  const swap = button("使用这份接入组件");
+  expect(swap).toBeDefined();
+  (swap.props.onClick as () => void)();
+  expect(review().props.change).toMatchObject({
+    component: true,
+    current: "0.0.34 · /programs/component",
+    candidate: "0.0.35 · /programs/another-component",
+  });
+  const extra = { onInstall: vi.fn() };
+  (button(S.componentUpdate, extra).props.onClick as () => void)();
+  expect(review(extra).props.change).toMatchObject({
+    component: true,
+    update: true,
+    current: "0.0.34 · /programs/component",
+  });
+  expect(select).not.toHaveBeenCalled();
+  expect(extra.onInstall).not.toHaveBeenCalled();
+});

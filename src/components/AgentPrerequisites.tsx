@@ -49,12 +49,14 @@ export function AgentPrerequisites({
     onChange,
     onInstallReadyChange,
     onBusyChange,
+    onInstalled,
     onInfoChange,
   });
   callbacks.current = {
     onChange,
     onInstallReadyChange,
     onBusyChange,
+    onInstalled,
     onInfoChange,
   };
   const updateReadiness = (result: PreparationInfo) => {
@@ -157,12 +159,16 @@ export function AgentPrerequisites({
         },
         mode,
       );
-      if (ticket !== generation.current) return;
-      setInfo(result);
-      updateReadiness(result);
-      if (mode === "prepare_candidate") setNotice(S.candidateInstalled);
+      if (installing.current !== operation) return;
+      // A refresh invalidates old readiness, but a successful install still
+      // changed this Agent's inventory. A different owner must never inherit it.
+      if (ticket === generation.current) {
+        setInfo(result);
+        updateReadiness(result);
+        if (mode === "prepare_candidate") setNotice(S.candidateInstalled);
+      }
       try {
-        await onInstalled?.();
+        await callbacks.current.onInstalled?.();
       } catch (reason) {
         if (ticket === generation.current)
           setError(uiError(reason, S.refreshProgramsFailed));
@@ -223,7 +229,9 @@ export function AgentPrerequisites({
                   : "program-not-selected"
               }
             >
-              {S[item.status]}
+              {item.status === "missing" && item.canInstallCandidate
+                ? S.missingProgram
+                : S[item.status]}
             </span>
           </div>
           {item.status !== "ready" && item.installable && (

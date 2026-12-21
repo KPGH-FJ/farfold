@@ -6,6 +6,7 @@ export interface ProgramChange {
   current: string;
   candidate: string;
   update?: boolean;
+  component: boolean;
   apply: () => Promise<unknown>;
 }
 /** Uses the existing program executor only after the displayed target is confirmed. */
@@ -26,14 +27,22 @@ export function ProgramChangeReview({
 }) {
   return (
     <WorkspaceDialog
-      title={change.update ? U.updateProgram : U.changeProgram}
+      title={
+        change.component
+          ? change.update
+            ? U.updateComponent
+            : U.changeComponent
+          : change.update
+            ? U.updateProgram
+            : U.changeProgram
+      }
       busy={busy}
       onClose={onClose}
     >
       <div className="workspace-dialog-body agent-program-change">
         <dl className="agent-current-facts">
           <div>
-            <dt>{U.currentProgram}</dt>
+            <dt>{change.component ? U.currentComponent : U.currentProgram}</dt>
             <dd>{change.current}</dd>
           </div>
           <div>
@@ -41,7 +50,7 @@ export function ProgramChangeReview({
             <dd>{change.candidate}</dd>
           </div>
         </dl>
-        <p>{U.programScope}</p>
+        <p>{change.component ? U.componentScope : U.programScope}</p>
         <details>
           <summary>{U.evidenceScope}</summary>
           <p>{U.programWorking}</p>

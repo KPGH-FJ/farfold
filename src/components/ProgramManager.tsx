@@ -185,26 +185,46 @@ export function ProgramManager({
   };
   const progress = agents.installProgress[card.id];
   const companionProgramsApply = Boolean(card.programEnv);
-  const current =
-    items.find(
-      (item) => item.selected && item.programOnly === companionProgramsApply,
-    ) ?? items.find((item) => item.selected && !item.programOnly);
+  const current = items.find(
+    (item) => item.selected && item.programOnly === companionProgramsApply,
+  );
+  const component = companionProgramsApply
+    ? items.find((item) => item.selected && !item.programOnly)
+    : undefined;
   const sdkOwner = current?.sdkProgramCheck
     ? JSON.stringify([card.id, current.id, current.path, current.version])
     : null;
   const ready = card.status === "connected" || prerequisitesReady;
   const currentStatus =
     card.status === "connected"
-      ? U.programReady
+      ? companionProgramsApply && !current && !prerequisitesReady
+        ? U.componentConnected
+        : U.programReady
       : prerequisitesReady
         ? S.prepared
         : R.preparationRequired;
-  const otherItems = items.filter((item) => item.id !== current?.id);
+  // A separately installed program needs an explicit choice. Surface it
+  // without promoting a component or a discovered path to the active program.
+  const choices =
+    companionProgramsApply &&
+    (card.status === "installed" || card.status === "connected") &&
+    !prerequisitesReady &&
+    !current &&
+    !card.programPath &&
+    !card.bundledProgram &&
+    !inventory.loading &&
+    !inventory.error
+      ? items.filter((item) => item.programOnly && item.managedRoot)
+      : [];
+  const otherItems = items.filter(
+    (item) => item.id !== current?.id && !choices.includes(item),
+  );
   const changeScope = JSON.stringify([
     card.id,
     card.status,
     card.programEnv,
     card.programPath,
+    card.bundledProgram,
     items,
     locked,
     installDisabled,
@@ -214,14 +234,23 @@ export function ProgramManager({
   const reviewChange = (
     candidate: string,
     apply: ProgramChange["apply"],
-    update = false,
+    action: "select" | "component" | "update" = "select",
   ) => {
+    const update = action === "update";
     if (locked || (update && installDisabled)) return;
+    const changingComponent = companionProgramsApply && action !== "select";
+    const selected = changingComponent ? component : current;
     setChange({
       scope: changeScope,
-      current: current
-        ? `${current.version ?? S.unknownVersion} · ${current.path}`
-        : (card.programPath ?? card.name),
+      component: changingComponent,
+      current: selected
+        ? `${selected.version ?? S.unknownVersion} · ${selected.path}`
+        : changingComponent
+          ? S.unknownVersion
+          : (card.programPath ??
+            (card.bundledProgram
+              ? STRINGS.install.bundledProgram
+              : U.unspecifiedProgram)),
       candidate,
       apply,
       update,
@@ -241,6 +270,43 @@ export function ProgramManager({
     >
       {R.officialGuide}
     </button>
+  );
+  const managementActions = (item: Installation) => (
+    <>
+      {(item.sdkConversationScope || item.sdkConversations) && (
+        <button
+          className="btn btn-ghost"
+          disabled={locked}
+          onClick={() => {
+            void act("sdk", () =>
+              threads.changeDraftRoute(card.id, () =>
+                invoke<boolean | null>("agent_sdk_conversation_select", {
+                  agentId: card.id,
+                  installationId: item.sdkConversations ? null : item.id,
+                }),
+              ),
+            );
+          }}
+        >
+          {item.sdkConversations
+            ? R.sdkDisable
+            : item.sdkConversationScope === "savedApi"
+              ? R.sdkSavedApiForNew
+              : R.sdkForNew}
+        </button>
+      )}
+      {item.managedRoot && item.canUninstall && (
+        <button
+          className="btn btn-ghost"
+          disabled={locked}
+          onClick={() => {
+            if (!locked && item.canUninstall) setConfirm(item.id);
+          }}
+        >
+          {S.uninstall}
+        </button>
+      )}
+    </>
   );
   const renderInstallation = (
     item: Installation,
@@ -340,10 +406,13 @@ export function ProgramManager({
                 reviewChange(
                   `${item.version ?? S.unknownVersion} · ${item.path}`,
                   () => agents.selectInstallation(card.id, item.id),
+                  item.programOnly ? "select" : "component",
                 )
               }
             >
-              {S.select}
+              {companionProgramsApply && !item.programOnly
+                ? U.selectComponent
+                : S.select}
             </button>
           )}
           {item.sdkProgramCheck && sdkOwner && (
@@ -364,38 +433,16 @@ export function ProgramManager({
               {R.sdkProgramCheck}
             </button>
           )}
-          {(item.sdkConversationScope || item.sdkConversations) && (
-            <button
-              className="btn btn-ghost"
-              disabled={locked}
-              onClick={() => {
-                void act("sdk", () =>
-                  threads.changeDraftRoute(card.id, () =>
-                    invoke<boolean | null>("agent_sdk_conversation_select", {
-                      agentId: card.id,
-                      installationId: item.sdkConversations ? null : item.id,
-                    }),
-                  ),
-                );
-              }}
-            >
-              {item.sdkConversations
-                ? R.sdkDisable
-                : item.sdkConversationScope === "savedApi"
-                  ? R.sdkSavedApiForNew
-                  : R.sdkForNew}
-            </button>
-          )}
-          {item.managedRoot && item.canUninstall && (
-            <button
-              className="btn btn-ghost"
-              disabled={locked}
-              onClick={() => {
-                if (!locked && item.canUninstall) setConfirm(item.id);
-              }}
-            >
-              {S.uninstall}
-            </button>
+          {choices.includes(item) &&
+          (item.canUninstall ||
+            item.sdkConversationScope ||
+            item.sdkConversations) ? (
+            <details>
+              <summary>{U.otherActions}</summary>
+              {managementActions(item)}
+            </details>
+          ) : (
+            managementActions(item)
           )}
         </div>
       </div>
@@ -508,6 +555,12 @@ export function ProgramManager({
           {renderInstallation(current, true)}
         </div>
       )}
+      {choices.length > 0 && (
+        <div className="program-installations">
+          <p className="auth-note">{U.chooseInstalled}</p>
+          {choices.map((item) => renderInstallation(item))}
+        </div>
+      )}
       {externalSetup && officialGuide}
       {(!externalSetup || otherItems.length > 0 || card.programEnv) && (
         <details className="program-installation-management">
@@ -524,7 +577,7 @@ export function ProgramManager({
                 disabled={locked || installDisabled || !onInstall}
                 onClick={() => {
                   if (onInstall)
-                    reviewChange(U.candidateUpdate, onInstall, true);
+                    reviewChange(U.candidateUpdate, onInstall, "update");
                 }}
               >
                 {card.programEnv ? S.componentUpdate : STRINGS.install.update}

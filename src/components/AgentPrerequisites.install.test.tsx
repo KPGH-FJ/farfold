@@ -665,3 +665,39 @@ it("keeps missing program installation visible with diagnostic text collapsed", 
   ).toBe(true);
   expect(before).not.toHaveBeenCalled();
 });
+
+it("separates an unconfigured launch from a missing installation after preparing a candidate", async () => {
+  current = versionedProgram("unknown");
+  current.dependencies[0].status = "missing";
+  current.dependencies[0].installable = false;
+  h.invoke.mockImplementation(async () => current);
+  click(button(await settled(), S.installCandidate));
+  const nodes = await settled();
+  expect(
+    nodes.some((node) => node.props.children === "当前未找到可用程序"),
+  ).toBe(true);
+  expect(paragraphs(nodes)).toContain(S.candidateInstalled);
+  expect(ready).toHaveBeenLastCalledWith(false);
+  expect(installed).toHaveBeenCalledOnce();
+  expect(before).not.toHaveBeenCalled();
+});
+
+it("refreshes the unselected installation even if preparation changed while installing it", async () => {
+  current = versionedProgram();
+  const request = deferred<PreparationInfo>();
+  h.invoke.mockImplementation((command: string) =>
+    command === "agent_dependency_install"
+      ? request.promise
+      : Promise.resolve(current),
+  );
+  click(button(await settled(), S.installCandidate));
+  await settled();
+  props.refreshKey = "updated-program";
+  await settled();
+  request.resolve(current);
+  await settled();
+  expect(installed).toHaveBeenCalledOnce();
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "agent_preparation"),
+  ).toHaveLength(2);
+});
