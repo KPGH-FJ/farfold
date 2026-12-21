@@ -570,3 +570,51 @@ it.each(["confirmed", "cancelled", "other-draft", "added-later"])(
     });
   },
 );
+
+it.each(["unchanged", "new-file", "same-id"])(
+  "preserves a preexisting link and recovered workbook text unless the removed item returns (%s)",
+  async (mode) => {
+    const { keepPromptAsDraft } = await import("../runtime/uncertain_prompt");
+    const { workbookBlock } =
+      await import("../runtime/xlsx_draft.test-support");
+    const link: DraftAttachment = { ...original, deliveryMode: "location" };
+    const draft = keepPromptAsDraft(
+      { text: "KEEP_BODY", attachments: [link] },
+      [workbookBlock()],
+    );
+    const saved = draft.attachments[1];
+    expect(saved.uri).toBe(link.uri);
+    expect(saved.id).not.toBe(link.id);
+    expect(saved.documentText).toEqual(approved);
+    d.composerDrafts.update("new", () => draft);
+    d.composerDrafts.update("session:other", () => draft);
+    removeChip(saved.id);
+    const undo = undoRemoval();
+    expect(undo).toBeDefined();
+    if (mode !== "unchanged") {
+      const added =
+        mode === "same-id" ? saved : { ...link, id: "fresh", loading: true };
+      d.composerDrafts.update("new", (current) => ({
+        ...current,
+        attachments: [link, added],
+      }));
+      undo!();
+      expect(undoRemoval()).toBeUndefined();
+      expect(d.composerDrafts.read("new").attachments).toEqual([link, added]);
+    } else {
+      undo!();
+      undo!();
+      expect(d.composerDrafts.read("new")).toEqual(draft);
+      await d.draftPersistence.flush();
+      const snapshot = d.parseDraftSnapshot(h.writes.at(-1))!;
+      expect(new Map(snapshot.composers).get("new")).toMatchObject({
+        text: draft.text,
+        attachments: [
+          { id: link.id, deliveryMode: "location" },
+          { id: saved.id, deliveryMode: "text", documentText: approved },
+        ],
+      });
+    }
+    expect(d.composerDrafts.read("session:other")).toBe(draft);
+  },
+);

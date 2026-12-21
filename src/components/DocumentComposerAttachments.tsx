@@ -38,15 +38,17 @@ type Selection = {
   pdf?: PdfInputRequest;
   pdfScopeRequired: boolean;
 };
-// Re-importing the same file assigns a new ID before classification finishes.
-// Match the importer's URI check without merging unrelated clipboard items.
+// The same file may already have both a link and retained document text.
+// Only a later import with a new ID should supersede that choice.
 const alreadyAttached = (
   items: readonly DraftAttachment[],
   removed: DraftAttachment,
+  existingIds: ReadonlySet<string>,
 ) =>
   items.some(
     (item) =>
-      item.id === removed.id || (!!removed.uri && item.uri === removed.uri),
+      item.id === removed.id ||
+      (!!removed.uri && item.uri === removed.uri && !existingIds.has(item.id)),
   );
 const isSpreadsheet = (attachment: DraftAttachment) =>
   attachment.documentText?.local?.format === "xlsx" ||
@@ -111,6 +113,7 @@ export function DocumentComposerAttachments({
     generation: number;
     attachment: DraftAttachment;
     index: number;
+    existingIds: ReadonlySet<string>;
   } | null>(null);
   const latestRemoval = useRef<typeof removed>(null);
   useEffect(
@@ -381,7 +384,7 @@ export function DocumentComposerAttachments({
     removed?.draftKey === draftKey &&
     removed.context === context &&
     removed.generation === composerDrafts.generation(draftKey) &&
-    !alreadyAttached(items, removed.attachment);
+    !alreadyAttached(items, removed.attachment, removed.existingIds);
   useEffect(() => {
     if (
       canUndo &&
@@ -404,6 +407,16 @@ export function DocumentComposerAttachments({
             generation: composerDrafts.generation(draftKey),
             index,
             attachment,
+            existingIds: new Set(
+              from.attachments
+                .filter(
+                  (item) =>
+                    !!attachment.uri &&
+                    item.uri === attachment.uri &&
+                    item.id !== id,
+                )
+                .map((item) => item.id),
+            ),
           }
         : null,
     );
@@ -421,7 +434,11 @@ export function DocumentComposerAttachments({
       draft.sendPending ||
       draft.pendingConversation ||
       draftPersistence.snapshot().interactionLocked ||
-      alreadyAttached(draft.attachments, removed.attachment)
+      alreadyAttached(
+        draft.attachments,
+        removed.attachment,
+        removed.existingIds,
+      )
     )
       return;
     const attachments = [...draft.attachments];
