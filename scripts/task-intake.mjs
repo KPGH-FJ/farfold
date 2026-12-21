@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const source = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const sha = /^[a-f0-9]{40}$/;
+const plan = "plans/agent-access.md";
+const limits = { encoding: "utf8", stdio: "pipe", timeout: 12000 };
+function git(cwd, ...args) {
+  return execFileSync(
+    "git",
+    [
+      "--no-optional-locks",
+      "--no-replace-objects",
+      "-c",
+      "core.fsmonitor=false",
+      ...args,
+    ],
+    { ...limits, cwd },
+  ).trim();
+}
+export function commonDir(cwd) {
+  return realpathSync(
+    git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+  );
+}
+
+export function sameRepository(cwd = process.cwd()) {
+  try {
+    if (
+      [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+      ].some((key) => Object.hasOwn(process.env, key))
+    )
+      return false;
+    return commonDir(source) === commonDir(cwd);
+  } catch {
+    return false;
+  }
+}
+
+export function referencedPRs(text) {
+  const refs = new Set();
+  for (const [, a, b] of text.matchAll(
+    /(?:\/pull\/|#)([1-9]\d{0,7})(?:[–-]#?([1-9]\d{0,7}))?/g,
+  )) {
+    refs.add(Number(a));
+    if (b) {
+      if (Number(b) - Number(a) <= 100)
+        for (let n = Number(a) + 1; n < Number(b); n++) refs.add(n);
+      refs.add(Number(b));
+    }
+  }
+  return refs;
+}
+
+// Query only the known project. Never send branch names, documents, paths or task inputs.
+export function readRemote() {
+  const query =
+    'query{repository(owner:"KPGH-FJ",name:"farfold"){ref(qualifiedName:"refs/heads/main"){target{oid}} pullRequests(first:100,states:OPEN,baseRefName:"main"){pageInfo{hasNextPage} nodes{number isDraft baseRefOid headRefOid potentialMergeCommit{oid parents(first:2){nodes{oid}}}}}}}';
+  const { data, errors } = JSON.parse(
+    execFileSync(
+      "gh",
+      ["api", "--hostname", "github.com", "graphql", "-f", "query=" + query],
+      limits,
+    ),
+  );
+  assert.ok(!errors);
+  const { ref, pullRequests } = data.repository;
+  const main = ref.target.oid;
+  assert.match(main, sha);
+  const prs = pullRequests.nodes.map((row) => {
+    assert.ok(Number.isSafeInteger(row.number));
+    assert.match(row.headRefOid, sha);
+    assert.match(row.baseRefOid, sha);
+    const p = row.potentialMergeCommit;
+    const [base, head] = p?.parents.nodes ?? [];
+    return {
+      number: row.number,
+      head: row.headRefOid,
+      base: row.baseRefOid,
+      draft: row.isDraft,
+      preview:
+        base?.oid === row.baseRefOid &&
+        head?.oid === row.headRefOid &&
+        sha.test(p.oid)
+          ? p.oid
+          : null,
+    };
+  });
+  return {
+    main,
+    prs,
+    partial: pullRequests.pageInfo.hasNextPage,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export function intake({
+  cwd = process.cwd(),
+  root = source,
+  remote,
+  lastCheck,
+} = {}) {
+  try {
+    assert.equal(commonDir(root), commonDir(cwd));
+    const head = git(cwd, "rev-parse", "HEAD");
+    const reader = git(root, "rev-parse", "HEAD");
+    const branch = git(cwd, "rev-parse", "--abbrev-ref", "HEAD");
+    const base =
+      remote?.main ??
+      git(cwd, "rev-parse", "--verify", "refs/remotes/origin/main");
+    assert.ok([head, reader, base].every((s) => sha.test(s)));
+    const branchState = git(
+      cwd,
+      "rev-list",
+      "--left-right",
+      "--count",
+      base + "..." + head,
+    )
+      .split(/\s+/)
+      .map(Number);
+    const [behind, ahead] = branchState;
+    const entryBehind = Number(
+      git(root, "rev-list", "--count", reader + ".." + base),
+    );
+    const clean = !git(
+      root,
+      "status",
+      "--porcelain",
+      "--untracked-files=normal",
+      "--",
+      "AGENTS.md",
+      "plans",
+      "docs/specs",
+      "docs/status.md",
+      "docs/agent-access-requirements.md",
+      "scripts",
+    );
+    const changes = git(
+      cwd,
+      "diff",
+      "--name-only",
+      base + "..." + head,
+      "--",
+      "plans/active",
+      "docs/status.md",
+    )
+      .split("\n")
+      .filter(Boolean);
+    const summary = [
+      remote
+        ? "GitHub 核对 " + remote.checkedAt
+        : "远端未核，最近成功核对 " +
+          (lastCheck?.checkedAt ?? "未知") +
+          (lastCheck?.main ? " @ " + lastCheck.main : "") +
+          "。当前许可、候选和桌面状态未知。",
+      (remote ? "main " : "本地 origin/main ") +
+        base +
+        " · 所在树 " +
+        branch +
+        " " +
+        head +
+        " · 落后 " +
+        behind +
+        " / 独有 " +
+        ahead +
+        " · 入口 " +
+        reader,
+      entryBehind
+        ? "入口落后，暂停依赖版本的动作。请从已核主线重查。"
+        : !clean || reader !== base
+          ? "入口含本地或候选差异，仅供复核，不能授权。"
+          : "入口与基线一致，仍须核负责人最新指令和实装原件。",
+      behind
+        ? "旧树的停工与待办只作历史。按当前计划查重，保留原树本项证据。"
+        : null,
+      changes.length
+        ? "分支进度差异用 git diff " +
+          base +
+          "...HEAD -- plans/active docs/status.md 核对。"
+        : null,
+    ];
+    const basis = git(root, "show", base + ":" + plan);
+    const linked = referencedPRs(basis);
+    const related = [];
+    for (const row of remote?.prs ?? []) {
+      if (row.head !== head && !linked.has(row.number)) continue;
+      if (row.head !== head && !basis.includes("/pull/" + row.number + ")")) {
+        related.push(
+          "#" +
+            row.number +
+            "@" +
+            row.head.slice(0, 9) +
+            (row.base !== base ? "(旧基线)" : !row.preview ? "(预览未知)" : ""),
+        );
+        continue;
+      }
+      summary.push(
+        "#" +
+          row.number +
+          (row.draft ? " 草稿 " : " ") +
+          row.head +
+          " · 预览 " +
+          (row.preview ?? "未知") +
+          (row.base !== base ? " · 基线落后" : ""),
+      );
+    }
+    if (related.length) summary.push("在途 " + related.join(" "));
+    if (remote?.partial) summary.push("在途清单不完整，缺项须单查。");
+    if (remote) {
+      const absent = [...linked].filter(
+        (n) => !remote.prs.some((p) => p.number === n),
+      );
+      if (absent.length)
+        summary.push(
+          "开放清单未列 " +
+            absent.map((n) => "#" + n).join(" ") +
+            "，按原件核合入、关闭或替代。",
+        );
+    }
+    return { summary: summary.filter(Boolean), stale: entryBehind > 0, base };
+  } catch {
+    return {
+      stale: true,
+      summary: [
+        "基线或工作树关系未知。最近核实 " +
+          (remote?.checkedAt ?? lastCheck?.checkedAt ?? "未知") +
+          "。先核同库主线、当前任务和实装原件，禁止照旧记录派发。",
+      ],
+    };
+  }
+}

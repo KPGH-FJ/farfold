@@ -1,4 +1,5 @@
-// Assessment is read-only. Only the explicit "start" command can register hooks.
+// Assessment is read-only. Only "start" registers hooks. An opted-in repository
+// may also update its private follow-up cursor on start.
 // A separately authorized post-merge exit has its own entry point.
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
@@ -739,6 +740,21 @@ if (
     }
   } catch {
     result = { ready: false, decision: "retain", reasons: ["unknown"] };
+  }
+  if (result.ready === true || result.record?.checkoutId) {
+    try {
+      const { lifecycle } = await import("./task-followup.mjs");
+      result.followup = await lifecycle(
+        baseline === "start"
+          ? "start"
+          : result.decision === "review"
+            ? "finish"
+            : "switch",
+        { readOnly: baseline !== "start", finishTask: result.record?.taskRef },
+      );
+    } catch {
+      result.followup = { cursor: "接回检查不可用，手动核原任务。" };
+    }
   }
   console.log(JSON.stringify(result));
 }
