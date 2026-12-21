@@ -286,13 +286,12 @@ function validId(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 256;
 }
 
+function validHistoryId(value) {
+  return validId(value) && value.trim().length > 0 && !/\p{Cc}/u.test(value);
+}
+
 function validStopMarkerId(value) {
-  return (
-    validId(value) &&
-    value.trim().length > 0 &&
-    !/\p{Cc}/u.test(value) &&
-    Buffer.byteLength(value) <= 128
-  );
+  return validHistoryId(value) && Buffer.byteLength(value) <= 128;
 }
 
 function records(events, type) {
@@ -324,12 +323,16 @@ function matchesTurn(data, root) {
 
 // Index just this read. Duplicate event IDs or forward edges cannot
 // establish ownership. An older prefix may be absent from the SDK page.
-function historyLineage(page) {
+function historyLineage(page, earlierIds) {
+  const usableId = earlierIds ? validHistoryId : validId;
   const positions = new Map();
   const questions = new Map();
   for (const [index, event] of page.entries()) {
-    if (validId(event?.id))
-      positions.set(event.id, positions.has(event.id) ? -1 : index);
+    if (usableId(event?.id)) {
+      const duplicate = positions.has(event.id) || earlierIds?.has(event.id);
+      positions.set(event.id, duplicate ? -1 : index);
+      earlierIds?.add(event.id);
+    }
     if (event?.type === "user.message") questions.set(event.data, index);
   }
   const ordered = [];
@@ -557,6 +560,44 @@ export function liveTextResult(
   return classify(events, root, wireModel);
 }
 
+// Persisted text and stop markers use the same question boundary. Older
+// snapshots can omit optional IDs or parent edges, but a supplied edge
+// must not point into another turn or be ambiguous.
+function trustedHistoryTurn(question, events, earlierIds) {
+  // A later repeated ID cannot invalidate an already attributable reply.
+  // Reject the repeated use in this turn, including IDs on intermediate edges.
+  const linked = historyLineage([question, ...events], earlierIds);
+  const root = question.data;
+  if (
+    !validHistoryId(root.clientTurnId) ||
+    !validHistoryId(root.messageId) ||
+    !validHistoryId(root.turnId) ||
+    (root.interactionId !== undefined && !validHistoryId(root.interactionId)) ||
+    (question.parentId != null && !validHistoryId(question.parentId))
+  )
+    return false;
+  const anchors = new Map();
+  for (const event of events) {
+    if (
+      event?.type === "assistant.turn_start" &&
+      !matchesTurn(event.data ?? {}, root)
+    )
+      return false;
+    if (
+      [
+        "assistant.turn_start",
+        "assistant.message",
+        "assistant.turn_end",
+        "abort",
+      ].includes(event?.type)
+    ) {
+      if (anchors.has(event.type)) return false;
+      anchors.set(event.type, event);
+    }
+  }
+  return linked(root, [...anchors.values()]);
+}
+
 export function readTextHistory(
   page,
   { sessionId, directory, modelId, wireModel },
@@ -580,6 +621,7 @@ export function readTextHistory(
     return null;
 
   const history = [];
+  const earlierIds = new Set();
   const ids = new Set();
   const turnOwners = new Map();
   const recordedMessageIds = new Set(
@@ -594,6 +636,7 @@ export function readTextHistory(
         !recordedMessageIds.has(event.data.originatingMessageId)
       )
         continue;
+      if (!segment && validHistoryId(event?.id)) earlierIds.add(event.id);
       segment?.events.push(event);
       continue;
     }
@@ -614,12 +657,17 @@ export function readTextHistory(
       turnKey = JSON.stringify([root.turnId, root.interactionId]);
       turnOwners.set(turnKey, turnOwners.has(turnKey) ? null : root);
     }
-    segment = { root, events: [], turnKey };
+    segment = { event, root, events: [], turnKey };
   }
   if (segment) history.push(segment);
   const linked = historyLineage(page.events);
-  return history.map(({ root, events, turnKey }) => {
+  return history.map(({ event, root, events, turnKey }) => {
     const question = { messageId: root.messageId, text: root.content };
+    if (
+      !trustedHistoryTurn(event, events, earlierIds) ||
+      (event.parentId != null && !linked(root, []))
+    )
+      return { ...question, result: unknown };
     if (
       turnOwners.get(turnKey) === root &&
       completedAbort(events, root, linked)
