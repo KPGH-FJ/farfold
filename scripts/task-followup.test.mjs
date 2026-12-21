@@ -379,13 +379,14 @@ it("does not retire pending or ambiguous bot reviews, and catches a changed atte
       },
     ];
   };
-  for (const status of ["in_progress", "unexpected"]) {
+  for (const status of ["running", "in_progress", "unexpected"]) {
     await advance(state, {
       ...step,
       remote: open,
       request: () => comment(status),
     });
     expect(job.state).toBe("waiting");
+    expect(job.result).toBe(status === "unexpected" ? "unknown" : undefined);
     expect(() => transition(job, "claim", "lead", now)).toThrow();
   }
   await advance(state, {
