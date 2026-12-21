@@ -76,6 +76,15 @@ export function fileBasename(path: string): string {
   return trimmed.split(separator).pop() || trimmed || path;
 }
 
+/** Compare attachment locations only. Keep the chosen URI for reads and saves.
+ * A drive letter is case insensitive. The directory and filename may not be. */
+export function attachmentLocationKey(uri: string | undefined) {
+  return uri?.replace(
+    /^file:\/\/\/([a-z]):\//,
+    (_, drive: string) => `file:///${drive.toUpperCase()}:/`,
+  );
+}
+
 /** RFC 8089 local/drive/explicit UNC form; encode names, never their separators. */
 export function filePathUri(raw: string): string {
   if (!isAbsoluteFilePath(raw) || raw.startsWith("\\\\.\\"))

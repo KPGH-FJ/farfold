@@ -618,3 +618,54 @@ it.each(["unchanged", "new-file", "same-id"])(
     expect(d.composerDrafts.read("session:other")).toBe(draft);
   },
 );
+
+it("retires undo during re-import across drive letter case without rewriting the chosen file", async () => {
+  const { addPickedAttachments } =
+    await import("../runtime/composer_attachment_import");
+  const undo = removeRecovered({
+    ...original,
+    recovered: true,
+    uri: "file:///c:/owned/report.xlsx",
+    deliveryMode: "location",
+  });
+  h.invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+  const importing = addPickedAttachments(
+    "new",
+    ["C:/owned/report.xlsx"],
+    false,
+    vi.fn(),
+  );
+  expect.soft(undoRemoval()).toBeUndefined();
+  undo();
+  await importing;
+  await d.draftPersistence.flush();
+  expect(undoRemoval()).toBeUndefined();
+  expect(h.writes.at(-1)).toMatchObject({
+    composers: {
+      new: {
+        text: "KEEP_BODY",
+        attachments: [{ uri: "file:///C:/owned/report.xlsx" }],
+      },
+    },
+  });
+});
+
+it("keeps a preexisting companion when its drive letter is spelled differently", () => {
+  const first = {
+    ...original,
+    recovered: true,
+    uri: "file:///C:/owned/report.xlsx",
+  };
+  const second = {
+    ...first,
+    id: "companion",
+    uri: "file:///c:/owned/report.xlsx",
+  };
+  d.composerDrafts.update("new", (draft) => ({
+    ...draft,
+    attachments: [first, second],
+  }));
+  removeChip(first.id);
+  undoRemoval()!();
+  expect(d.composerDrafts.read("new").attachments).toEqual([first, second]);
+});

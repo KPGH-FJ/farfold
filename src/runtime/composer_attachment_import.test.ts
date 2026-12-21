@@ -241,3 +241,31 @@ it("deduplicates repeated chosen paths against both the current draft and this d
   expect(h.invoke).toHaveBeenCalledTimes(2);
   expect(composerDrafts.read(key).text).toBe("keep my text");
 });
+
+it("folds only a chosen drive letter and keeps the exact URI of the first choice", async () => {
+  h.invoke.mockResolvedValue(null);
+  await addPickedAttachments(key, ["c:/Facts/Note.md"], false, vi.fn());
+  await addPickedAttachments(
+    key,
+    [
+      "C:/Facts/Note.md",
+      "C:/facts/Note.md",
+      "c:/facts/Note.md",
+      "C:/Facts/note.md",
+      "D:/Facts/Note.md",
+      "/C:/Facts/Note.md",
+      "/c:/Facts/Note.md",
+    ],
+    false,
+    vi.fn(),
+  );
+  expect(composerDrafts.read(key).attachments.map((a) => a.uri)).toEqual([
+    "file:///c:/Facts/Note.md",
+    "file:///C:/facts/Note.md",
+    "file:///C:/Facts/note.md",
+    "file:///D:/Facts/Note.md",
+    "file:///C%3A/Facts/Note.md",
+    "file:///c%3A/Facts/Note.md",
+  ]);
+  expect(h.invoke).toHaveBeenCalledTimes(6);
+});
