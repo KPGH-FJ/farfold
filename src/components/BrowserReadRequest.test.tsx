@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import { BrowserReadRequest } from "./BrowserReadRequest";
 import type { BrowserSharingModel } from "../runtime/browser_sharing";
+import { BROWSER_SHARING_STRINGS as S } from "../runtime/browser_sharing_strings";
 
 function model(patch: Partial<BrowserSharingModel> = {}): BrowserSharingModel {
   return {
@@ -151,6 +152,42 @@ it("shows exact one-shot input content as inert text and approves only that pend
   findButton(BrowserReadRequest({ sharing }), "允许本次操作").props.onClick();
   expect(sharing.respond).toHaveBeenCalledWith("request-a", true);
   expect(sharing.allow).not.toHaveBeenCalled();
+});
+
+it("keeps the URL before the target and pairs only the screenshot target with the retention notice", () => {
+  const sharing = model();
+  const request = sharing.pendingRequest!;
+  const paragraphs = (
+    kind: "screenshot" | "click" | "input",
+    target: string,
+    text?: string,
+  ) => {
+    sharing.pendingRequest = { ...request, control: { kind, target, text } };
+    const html = renderToStaticMarkup(<BrowserReadRequest sharing={sharing} />);
+    return Array.from(
+      html.matchAll(/<(p|pre)\b[^>]*>([^<]*)<\/\1>/g),
+      ([, , body]) => body,
+    );
+  };
+  const target = "当前可见区域的截图、网页文字和可操作位置";
+  expect(paragraphs("screenshot", target)).toEqual([
+    S.screenshotScope,
+    request.url,
+    `${target}。${S.retained}`,
+  ]);
+  expect(paragraphs("click", "查看详情")).toEqual([
+    S.operationScope,
+    request.url,
+    "查看详情",
+    S.retained,
+  ]);
+  expect(paragraphs("input", "活动安排", "场次 2")).toEqual([
+    S.operationScope,
+    request.url,
+    "活动安排",
+    "场次 2",
+    S.retained,
+  ]);
 });
 
 it("keeps screenshot consent distinct from text reading", () => {
