@@ -61,14 +61,15 @@ export function referencedPRs(text) {
 }
 
 // Query only the known project. Never send branch names, documents, paths or task inputs.
-export function readRemote() {
+export function readRemote(timeout = limits.timeout) {
+  assert.ok(Number.isSafeInteger(timeout) && timeout > 0);
   const query =
     'query{repository(owner:"KPGH-FJ",name:"farfold"){ref(qualifiedName:"refs/heads/main"){target{oid}} pullRequests(first:100,states:OPEN,baseRefName:"main"){pageInfo{hasNextPage} nodes{number isDraft baseRefOid headRefOid potentialMergeCommit{oid parents(first:2){nodes{oid}}}}}}}';
   const { data, errors } = JSON.parse(
     execFileSync(
       "gh",
       ["api", "--hostname", "github.com", "graphql", "-f", "query=" + query],
-      limits,
+      { ...limits, timeout: Math.min(limits.timeout, timeout) },
     ),
   );
   assert.ok(!errors);

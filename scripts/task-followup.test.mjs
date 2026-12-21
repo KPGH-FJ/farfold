@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { cpSync, existsSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -477,5 +477,172 @@ it("evaluates all existing follow-ups before emitting any notification regardles
       batch: items.map((harnessEvaluation) => ({ harnessEvaluation })),
     });
     expect(result.notices).toEqual([]);
+  }
+});
+
+it("retires a superseded baseline even if conflicts prevent a new preview", () => {
+  const prs = [{ ...remote.prs[0], preview: null }];
+  expect(check(input, { ...remote, prs }, now)).toBe("unknown");
+  expect(check(input, { ...remote, main: input.head, prs }, now)).toBe("stale");
+  expect(
+    check(input, { ...remote, prs: [{ ...prs[0], head: input.base }] }, now),
+  ).toBe("stale");
+});
+
+it("wakes an active executor on the first registered change, without claiming or consuming reminders", async () => {
+  const root = create();
+  await command(root, "init");
+  const due = new Date(Date.now() + 3600000).toISOString();
+  const owner = "lead";
+  const data = {
+    owner,
+    input: {
+      kind: "deadline",
+      goal: "P01",
+      head: input.head,
+      platform: "dual",
+      due,
+    },
+  };
+  const { id } = await command(root, "watch", data);
+  const until = new Date(Date.now() + 90000).toISOString();
+  const pause = async () => {
+    await command(root, "cancel", { id, owner });
+  };
+  const { waitForChange } = await import("./task-followup.mjs");
+  const file = join(root, "output/private/task-followup/cursor.json");
+  const original = readFileSync(file, "utf8");
+  await expect(
+    waitForChange(root, { owner: "other", ids: [id], until }, false),
+  ).rejects.toThrow();
+  await expect(
+    waitForChange(root, { owner, ids: [id], until: due }, false),
+  ).rejects.toThrow();
+  expect(readFileSync(file, "utf8")).toBe(original);
+  expect(
+    (await waitForChange(root, { owner, ids: [id], until }, false, pause))
+      .reason,
+  ).toBe("changed");
+});
+
+it("detects an event that arrived before waiting without running a second operation", async () => {
+  const root = create();
+  await command(root, "init");
+  const owner = "lead";
+  const { id } = await command(root, "watch", {
+    owner,
+    input: {
+      kind: "deadline",
+      goal: "P01",
+      platform: "dual",
+      head: input.head,
+      due: now,
+    },
+  });
+  const path = join(root, "output/private/task-followup/cursor.json");
+  const prior = readFileSync(path, "utf8");
+  const { waitForChange } = await import("./task-followup.mjs");
+  const reply = await waitForChange(
+    root,
+    { owner, ids: [id], until: new Date(Date.now() + 10000).toISOString() },
+    false,
+  );
+  expect(reply.reason).toBe("changed");
+  expect(reply.jobs[0]).toMatchObject({ state: "ready", result: "due" });
+  expect(readFileSync(path, "utf8")).toBe(prior);
+});
+it("does not let a remote unknown hide a local deadline or mutate the cursor", async () => {
+  const root = create();
+  await command(root, "init");
+  const owner = "lead",
+    until = new Date(Date.now() + 30000).toISOString();
+  const ci = await command(root, "watch", { owner, input });
+  const deadline = await command(root, "watch", {
+    owner,
+    input: {
+      goal: "P01",
+      platform: "dual",
+      head: input.head,
+      kind: "deadline",
+      due: now,
+    },
+  });
+  const { waitForChange } = await import("./task-followup.mjs");
+  const wait = (...ids) => waitForChange(root, { owner, ids, until }, false);
+  expect((await wait(ci.id)).reason).toBe("unconfirmed");
+  expect((await wait(ci.id, deadline.id)).reason).toBe("changed");
+  await expect(wait(ci.id, ci.id)).rejects.toThrow();
+  const token = (await command(root, "claim", { id: deadline.id, owner }))
+    .claim;
+  const result = await wait(deadline.id);
+  expect(result.jobs[0].state).toBe("claimed");
+  expect(JSON.stringify(result)).not.toContain(token);
+  expect((await command(root, "show")).pending[0].state).toBe("waiting");
+});
+
+it("reads a cancellation or a due deadline even if the last sleep runs late", async () => {
+  const root = create();
+  await command(root, "init");
+  const owner = "lead";
+  const t = Date.now();
+  const until = new Date(t + 60000).toISOString();
+  const ids = [];
+  for (const goal of ["P01", "P02"]) {
+    const { id } = await command(root, "watch", {
+      owner,
+      input: {
+        kind: "deadline",
+        goal,
+        platform: "dual",
+        head: input.head,
+        due: new Date(t + 45000).toISOString(),
+      },
+    });
+    ids.push(id);
+  }
+  const { waitForChange } = await import("./task-followup.mjs");
+  try {
+    const result = await waitForChange(
+      root,
+      { owner, ids, until },
+      false,
+      async () => {
+        await command(root, "cancel", { owner, id: ids[0] });
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(t + 61000);
+      },
+    );
+    expect(result.reason).toBe("changed");
+    expect(result.jobs.map((j) => j.state)).toEqual(["cancelled", "ready"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops before asking for runs if the snapshot used the remaining budget", async () => {
+  const root = create();
+  await command(root, "init");
+  const owner = "lead";
+  const { id } = await command(root, "watch", { owner, input });
+  const t = Date.now(),
+    until = new Date(t + 5000).toISOString();
+  const events = await import("./task-events.mjs");
+  const intake = await import("./task-intake.mjs");
+  const { waitForChange } = await import("./task-followup.mjs");
+  const live = vi.spyOn(intake, "readRemote").mockImplementation(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t + 5100);
+    return remote;
+  });
+  const probe = vi.spyOn(events, "check").mockReturnValue("success");
+  try {
+    const result = await waitForChange(root, { owner, ids: [id], until }, true);
+    expect(result.reason).toBe("timeout");
+    expect(probe).not.toHaveBeenCalled();
+    expect(live.mock.calls[0][0]).toBeGreaterThan(0);
+    expect(live.mock.calls[0][0]).toBeLessThanOrEqual(5000);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   }
 });

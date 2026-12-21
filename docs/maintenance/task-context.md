@@ -32,6 +32,17 @@ node "$entry/scripts/read-agent-task.mjs" P01 --live --read-only
 
 - `task:closeout start`、`docs:task` 和只读交接评估自动查本机等待及[优化信号](harness-evaluation.md#触发与复核)。需要网络时在获准入口用 `node scripts/task-followup.mjs scan --live`。交接评估只预览，完成时用 `finish` 读原任务摘要。没有网络的开机仍能查本地到期、认领和中断。未托管时在下次启动补查。
 - `watch --live` 从标准输入收一个 JSON 对象，含 `owner` 和 `input`。后者为 `goal`、`platform`、完整 `head` 和 `kind`。工程用 `ci`，补 `pr`、`base`、`preview`、`run`、`attempt`。自动审查用 `review`，补前三项。到期用 `deadline` 和带毫秒的 UTC `due`。桌面恢复用 `device` 和本次 `event`，查明原用户可用、无人接管和预检允许后再将相同输入加上返回的 `id` 交给 `available`。独审者交回用原完成事件核原件，不能把自动检查当作独审。
-- 登记后立即再次查看 `show` 与实际来源，结束、取消或换版及时撤销对应跟进。执行者退出前另核外部唤醒登记、执行者和时限。这里的命令只负责查漏、识别和去重，本身不设后台服务。已获准的单次唤醒在指定会话中先执行同一 `scan --live`，无变化即返回。无实际登记就写未托管。
+- 登记后立即再次查看 `show` 与实际来源，结束、取消或换版及时撤销对应跟进。执行者退出前另核外部唤醒登记、执行者和时限。这里的命令只负责查漏、识别和去重，本身不设后台服务。已获准的定时唤醒在指定会话中先执行同一 `scan --live`，无变化即返回。无实际登记就写未托管。
 - 工程和自动审查使用 `claim --live` 再核版本与来源，其余用 `claim`。输入 `id` 和 `owner`，核对当前负责人、候选和已有处置后独占领取，完成原件核对与任务交接后用 `done` 加回本次 `claim`。未领取的等待用 `cancel` 传相同编号和主责。领取中断先核原领取者和原回执，不能抢占。操作冲突或异常残留的 busy 目录交原管理方核对，不能按超时自动解锁。已登记的发送、安装等结果未知一律先查原件。
 - 同一基线、候选、合并预览、运行号与尝试号只归入一次。工程成功信号要求核同次制品中的受测预览和命令、独审及适用实机。工程失败先查原因，结果不明的事件只提示核查。接回出错仍可直接读原任务和产品要求。暂停某一等待并不影响其他任务。
+
+### 活动执行者等待
+
+登记后立即核回读。仍在运行时，活动执行者可把已有等待放入同一次有界检查，期间转做独立工作。只从受限登记结果取 `id`，不向等待命令传认领凭证。在已核入口执行下例，`registration` 为本次 `watch` 返回的文件。
+
+```sh
+node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const job=r.pending.find(j=>j.id===r.id); if (!job) process.exit(1); console.log(JSON.stringify({owner:job.owner,ids:[job.id],until:new Date(Date.now()+900000).toISOString()}))' "$registration" |
+  node scripts/task-followup.mjs wait --live
+```
+
+同一主责可传一至八项，截止时间在未来三十分钟以内。每隔约四十五秒复核，临近到期时提前查。仅工程和审查联网，单次请求另有超时。在途无变化不要求模型反复查看。等待不持锁，不消费提示，不持久化结果。完成、换版、他人接手或取消返回 `changed`，不能判断时返回 `unconfirmed`，截止返回 `timeout`。再按原入口 `scan --live` 复核和认领。等待器中断后也按此入口查漏。没有可用执行者就保留未托管状态。进程退出、断电和桌面接管不会因登记自动恢复。
