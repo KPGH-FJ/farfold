@@ -115,6 +115,12 @@ type QueueHandoff = {
   submitted?: ComposerDraft;
 };
 const queueHandoffDrafts = new WeakMap<ComposerDraft, QueueHandoff>();
+// Only the exact selections and text edit can outlive the pending flag.
+type QueueFiles = WeakSet<DraftAttachment>;
+const queueInputs = new WeakMap<
+  PromptBlock[],
+  { key: string; generation: number; edit: object; files: QueueFiles }
+>();
 
 function queueSource(key: string, draft: ComposerDraft) {
   const handoff = queueHandoffDrafts.get(draft);
@@ -436,6 +442,12 @@ export const composerDrafts = {
   ): () => boolean {
     const handoff: QueueHandoff = { key, blocks, submitted: draft };
     queueHandoffDrafts.set(draft, handoff);
+    queueInputs.set(blocks, {
+      key,
+      generation: this.generation(key),
+      edit: draftTextEdit(draft),
+      files: new WeakSet(draft.attachments),
+    });
     return () => {
       const originalInEditor =
         matchesQueueSource(key, this.read(key)) === draft;
@@ -452,18 +464,20 @@ export const composerDrafts = {
   ) {
     this.update(key, (current) => {
       const owner = queueHandoffDrafts.get(current);
-      if (owner?.key !== key || owner.blocks !== blocks || !owner.submitted)
+      const submitted =
+        owner?.key === key && owner.blocks === blocks && owner.submitted;
+      const source = queueInputs.get(blocks);
+      if (source?.key !== key || source.generation !== this.generation(key))
         return recover(current);
-      const submitted = owner.submitted;
-      const sameText = current.text === submitted.text;
+      const sameText = submitted
+        ? current.text === submitted.text
+        : source.edit === draftTextEdit(current);
+      const files = source.files;
       const kept = recover({
         ...current,
-        sendPending: false,
+        ...(submitted && { sendPending: false }),
         text: sameText ? "" : current.text,
-        // Recreate the original attachments with their recovery checks.
-        attachments: current.attachments.filter(
-          (file) => !submitted.attachments.includes(file),
-        ),
+        attachments: current.attachments.filter((file) => !files.has(file)),
       });
       if (sameText) {
         kept.text = current.text;

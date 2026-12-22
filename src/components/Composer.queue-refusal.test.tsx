@@ -98,6 +98,14 @@ it.each([
   "original",
   "cleared text",
   "edited",
+  "removed before save",
+  "added before save",
+  "retyped after save",
+  "edited before reply",
+  "edited before save",
+  "added after save",
+  "reselected after save",
+  "replaced after save",
   "reverted",
   "replacement",
   "resend",
@@ -109,6 +117,18 @@ it.each([
 ] as const)(
   "keeps one copy of an unknown follow-up across the final save (%s)",
   async (scenario) => {
+    const addedBefore = scenario === "added before save";
+    const removedBefore =
+      scenario === "removed before save" || scenario === "retyped after save";
+    const added =
+      scenario === "added after save" || scenario === "reselected after save";
+    const editedUntilSaved =
+      addedBefore ||
+      removedBefore ||
+      scenario === "edited before reply" ||
+      scenario === "edited before save" ||
+      scenario === "replaced after save" ||
+      added;
     const { Composer } = await import("./Composer");
     const { threads } = await import("../runtime/sessions");
     const {
@@ -152,6 +172,10 @@ it.each([
         return { receiptId: 11, outcome: "cancelledBeforeOffer" };
       if (command === "session_prompt") {
         args.admissionChannel.onmessage({ receiptId: 11, phase: "waiting" });
+        if (scenario === "edited before reply") {
+          expect(editor(Composer, a).input.disabled).toBe(false);
+          editor(Composer, a).type("Later");
+        }
         return { status: "unknown" };
       }
       if (command === "settings_set" && args.key === DRAFT_STORAGE_KEY) {
@@ -180,6 +204,47 @@ it.each([
       }
       if (scenario === "cleared text") editor(Composer, a).type("");
       if (scenario === "edited") editor(Composer, a).type("Later");
+      if (editedUntilSaved) {
+        if (removedBefore) {
+          composerDrafts.update(key, (draft) => ({
+            ...draft,
+            attachments: [],
+          }));
+        } else if (addedBefore) {
+          composerDrafts.update(key, (draft) => ({
+            ...draft,
+            attachments: [
+              ...draft.attachments,
+              { ...original.attachments[0], id: "new-choice" },
+            ],
+          }));
+        } else if (scenario !== "edited before reply") {
+          expect(editor(Composer, a).input.disabled).toBe(false);
+          editor(Composer, a).type("Later");
+        }
+        release();
+        await vi.waitFor(() =>
+          expect(composerDrafts.read(key).sendPending).toBeFalsy(),
+        );
+        expect(composerDrafts.handingOff(key)).toBe(false);
+        if (scenario === "retyped after save") {
+          editor(Composer, a).type("Other text");
+          editor(Composer, a).type(body);
+        }
+        if (added) {
+          composerDrafts.update(key, (draft) => ({
+            ...draft,
+            attachments: [
+              ...(scenario === "added after save" ? draft.attachments : []),
+              { ...original.attachments[0], id: "new-choice" },
+            ],
+          }));
+        }
+        if (scenario === "replaced after save") {
+          composerDrafts.clear(key);
+          composerDrafts.update(key, () => original);
+        }
+      }
       if (scenario === "reverted") {
         editor(Composer, a).type("Later");
         editor(Composer, a).type(body);
@@ -233,11 +298,14 @@ it.each([
     const now = composerDrafts.read(key);
     const saved = new Map(parseDraftSnapshot(disk)!.composers).get(key);
     if (source !== key) expect(composerDrafts.hasContent(source)).toBe(false);
-    const independent = scenario === "replacement" || scenario === "resend";
+    const independent =
+      scenario === "replacement" ||
+      scenario === "resend" ||
+      scenario === "replaced after save";
     const expected =
-      scenario === "edited"
+      scenario.startsWith("edited") || added
         ? "Later\n\nOriginal"
-        : independent
+        : independent || scenario === "retyped after save"
           ? "Original\n\nOriginal"
           : scenario === "discard"
             ? ""
@@ -247,9 +315,13 @@ it.each([
     const count =
       scenario === "discard"
         ? 0
-        : independent
+        : independent || added || addedBefore
           ? 2
           : original.attachments.length;
+    if (added || addedBefore) {
+      expect(now.attachments[0].id).toBe("new-choice");
+      expect(saved?.attachments[0].id).toBe("new-choice");
+    }
     expect(now.attachments).toHaveLength(count);
     expect(saved?.attachments ?? []).toHaveLength(count);
     if (count)
@@ -257,7 +329,12 @@ it.each([
         name: "note.txt",
         recovered: true,
       });
-    if (scenario === "original") expect(draftTextEdit(now)).toBe(selection);
+    if (
+      scenario === "original" ||
+      addedBefore ||
+      scenario === "removed before save"
+    )
+      expect(draftTextEdit(now)).toBe(selection);
     expect(a.queued).toEqual([]);
     expect(editor(Composer, b).input.value).toBe("Other");
     expect(
