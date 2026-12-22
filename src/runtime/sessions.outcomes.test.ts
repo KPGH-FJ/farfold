@@ -1,3 +1,4 @@
+import { STRINGS } from "./strings";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke, Channel: class {} }));
@@ -1064,3 +1065,46 @@ it("rejects a missing link before marking a completed conversation active", asyn
   expect(archiveActivity.begin).not.toHaveBeenCalled();
   expect(s).toMatchObject({ queuePaused: "stopped", queued: [[localLink]] });
 });
+
+it.each(["text", "file", "neither"] as const)(
+  "keeps distinct restored drafts and warns only about matching input (%s)",
+  (match) => {
+    const id = `cold-overlap-${++serial}`;
+    const key = `a:/p:${id}`;
+    const uri = "file:///p/note.txt";
+    const original: PromptBlock[] = [
+      ...text("Original"),
+      { type: "resource_link", name: "note.txt", uri },
+    ];
+    draftQueues.write(key, [original, text("Other")], 0, true);
+    const s = threads.markOpenFailed(key, "a", "/p", id, "fixture");
+    const body = match === "text" ? "Original" : "Later";
+    const prior = match === "file" ? uri : "file:///other/note.txt";
+    composerDrafts.update(`session:${key}`, () => ({
+      text: body,
+      attachments: [
+        { id: "retained", kind: "file", uri: prior, name: "note.txt" },
+      ],
+    }));
+    threads.abandonUncertainPrompt(key, s.uncertainPrompt!, true);
+    expect(composerDrafts.read(`session:${key}`)).toMatchObject({
+      text: body + "\n\nOriginal",
+      attachments: [
+        { id: "retained", uri: prior },
+        { uri, recovered: true },
+      ],
+    });
+    expect(s.queued).toEqual([text("Other")]);
+    expect(s.queuePaused).toBe("stopped");
+    expect(invoke.mock.calls.some(([name]) => name === "session_prompt")).toBe(
+      false,
+    );
+    expect(s.items.at(-1)).toMatchObject({
+      kind: "notice",
+      message:
+        match === "neither"
+          ? STRINGS.repair.uncertainKept
+          : expect.stringContaining("重复"),
+    });
+  },
+);

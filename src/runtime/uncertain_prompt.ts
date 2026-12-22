@@ -53,9 +53,28 @@ export function removeUncertainInput(
     !thread.queued.includes(original)
   )
     throw new Error(STRINGS.repair.uncertainChanged);
+  let overlap = false;
   if (keep)
-    composerDrafts.keepQueuedInput(`session:${thread.key}`, original, (draft) =>
-      keepPromptAsDraft(draft, original),
+    composerDrafts.keepQueuedInput(
+      `session:${thread.key}`,
+      original,
+      (draft) => {
+        const kept = keepPromptAsDraft(draft, original);
+        // After a restart equal text or the same path can belong to a new
+        // draft. Mention an overlap without dropping either user's selection.
+        overlap =
+          (!!draft.text && kept.text === draft.text + "\n\n" + draft.text) ||
+          kept.attachments
+            .slice(draft.attachments.length)
+            .some((added) =>
+              draft.attachments.some(
+                (file) =>
+                  (added.uri && file.uri === added.uri) ||
+                  (!added.uri && added.data && file.data === added.data),
+              ),
+            );
+        return kept;
+      },
     );
   removeQueued(thread, original);
   thread.uncertainPrompt = null;
@@ -64,8 +83,10 @@ export function removeUncertainInput(
     kind: "notice",
     id: nextItemId(),
     time: Date.now(),
-    message: keep
-      ? STRINGS.repair.uncertainKept
-      : STRINGS.repair.uncertainAbandoned,
+    message: !keep
+      ? STRINGS.repair.uncertainAbandoned
+      : overlap
+        ? STRINGS.repair.uncertainOverlap
+        : STRINGS.repair.uncertainKept,
   });
 }

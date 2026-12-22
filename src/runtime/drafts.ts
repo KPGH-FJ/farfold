@@ -1,3 +1,10 @@
+import {
+  holdQueueInput,
+  followQueueEdit,
+  queueSource,
+  matchesQueueSource,
+  remainingQueueInput,
+} from "./draft_queue_handoff";
 import { localResourcePath } from "./file_delivery";
 import { encodeDraftAudio, decodeDraftAudio } from "./draft_audio_encoding";
 import { parseLocalAudio, type LocalAudio } from "./audio_input";
@@ -107,30 +114,6 @@ const queueEditPrefills = new WeakMap<
   NonNullable<ComposerDraft["queueEdit"]>,
   ComposerDraft
 >();
-// Follow ordinary edits only while this exact submission owns the pending
-// input. Clearing or replacing the draft breaks the chain even for equal text.
-type QueueHandoff = {
-  key: string;
-  blocks: PromptBlock[];
-  submitted?: ComposerDraft;
-};
-const queueHandoffDrafts = new WeakMap<ComposerDraft, QueueHandoff>();
-// Only the exact selections and text edit can outlive the pending flag.
-type QueueFiles = WeakSet<DraftAttachment>;
-const queueInputs = new WeakMap<
-  PromptBlock[],
-  { key: string; generation: number; edit: object; files: QueueFiles }
->();
-
-function queueSource(key: string, draft: ComposerDraft) {
-  const handoff = queueHandoffDrafts.get(draft);
-  return handoff?.key === key ? handoff.submitted : undefined;
-}
-
-function matchesQueueSource(key: string, draft: ComposerDraft) {
-  const source = queueSource(key, draft);
-  return source && sameDraftInput(draft, source) ? source : undefined;
-}
 
 const listeners = new Set<() => void>();
 const generations = new Map<string, number>();
@@ -440,20 +423,14 @@ export const composerDrafts = {
     { key, value: draft }: { key: string; value: ComposerDraft },
     blocks: PromptBlock[],
   ): () => boolean {
-    const handoff: QueueHandoff = { key, blocks, submitted: draft };
-    queueHandoffDrafts.set(draft, handoff);
-    queueInputs.set(blocks, {
+    const release = holdQueueInput(
       key,
-      generation: this.generation(key),
-      edit: draftTextEdit(draft),
-      files: new WeakSet(draft.attachments),
-    });
-    return () => {
-      const originalInEditor =
-        matchesQueueSource(key, this.read(key)) === draft;
-      delete handoff.submitted;
-      return originalInEditor;
-    };
+      draft,
+      blocks,
+      this.generation(key),
+      draftTextEdit(draft),
+    );
+    return () => release(this.read(key));
   },
   /** An unknown result can be reviewed before the last queue save returns.
    * Retire only that handoff so its late cleanup cannot clear the kept input. */
@@ -463,23 +440,16 @@ export const composerDrafts = {
     recover: (draft: ComposerDraft) => ComposerDraft,
   ) {
     this.update(key, (current) => {
-      const owner = queueHandoffDrafts.get(current);
-      const submitted =
-        owner?.key === key && owner.blocks === blocks && owner.submitted;
-      const source = queueInputs.get(blocks);
-      if (source?.key !== key || source.generation !== this.generation(key))
-        return recover(current);
-      const sameText = submitted
-        ? current.text === submitted.text
-        : source.edit === draftTextEdit(current);
-      const files = source.files;
-      const kept = recover({
-        ...current,
-        ...(submitted && { sendPending: false }),
-        text: sameText ? "" : current.text,
-        attachments: current.attachments.filter((file) => !files.has(file)),
-      });
-      if (sameText) {
+      const remaining = remainingQueueInput(
+        key,
+        current,
+        blocks,
+        this.generation(key),
+        draftTextEdit(current),
+      );
+      if (!remaining) return recover(current);
+      const kept = recover(remaining.draft);
+      if (remaining.sameText) {
         kept.text = current.text;
         textEdits.set(kept, draftTextEdit(current));
       }
@@ -569,14 +539,7 @@ export const composerDrafts = {
     const edit = textEdits.get(current);
     if (edit && !textEdits.has(next) && continuesTextEdit(current, next))
       textEdits.set(next, edit);
-    const handoff = queueHandoffDrafts.get(current);
-    if (
-      handoff?.submitted &&
-      handoff.key === key &&
-      current.sendPending &&
-      next.sendPending
-    )
-      queueHandoffDrafts.set(next, handoff);
+    followQueueEdit(key, current, next);
     if (
       !next.text &&
       next.attachments.length === 0 &&

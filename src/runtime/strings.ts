@@ -405,6 +405,8 @@ export const STRINGS = {
     uncertainDiscard: "只放弃重试",
     uncertainKept:
       "已将原内容加入输入框并放弃这条重试，尚未发送。其他待发消息仍暂停。",
+    uncertainOverlap:
+      "原消息已保留到输入框，尚未发送。发送前请检查重复的文字或附件。已放弃这条重试，其他待发消息仍暂停。",
     uncertainAbandoned:
       "已放弃这条消息的重试。执行结果仍以 Agent 的实际返回为准。",
     uncertainChanged:

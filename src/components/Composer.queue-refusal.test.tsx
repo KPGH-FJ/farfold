@@ -98,6 +98,8 @@ it.each([
   "original",
   "cleared text",
   "edited",
+  "reselected before save",
+  "reselected then discard",
   "removed before save",
   "added before save",
   "retyped after save",
@@ -117,9 +119,14 @@ it.each([
 ] as const)(
   "keeps one copy of an unknown follow-up across the final save (%s)",
   async (scenario) => {
+    const reselect =
+      scenario === "reselected before save" ||
+      scenario === "reselected then discard";
     const addedBefore = scenario === "added before save";
     const removedBefore =
-      scenario === "removed before save" || scenario === "retyped after save";
+      reselect ||
+      scenario === "removed before save" ||
+      scenario === "retyped after save";
     const added =
       scenario === "added after save" || scenario === "reselected after save";
     const editedUntilSaved =
@@ -190,7 +197,19 @@ it.each([
       return command === "session_index_list" ? [] : null;
     });
     await draftPersistence.load();
-    composerDrafts.update(key, () => original);
+    const pick = async () => {
+      const { addPickedAttachments } =
+        await import("../runtime/composer_attachment_import");
+      await addPickedAttachments(key, ["/p/note.txt"], false, (error) => {
+        throw new Error(String(error));
+      });
+    };
+    if (reselect) {
+      editor(Composer, a).type(body);
+      await pick();
+    } else composerDrafts.update(key, () => original);
+    const picked = composerDrafts.read(key).attachments[0]?.id;
+    let replacement: string | undefined;
     if (source !== key)
       composerDrafts.update(source, () => structuredClone(original));
     const selection = draftTextEdit(original);
@@ -210,6 +229,11 @@ it.each([
             ...draft,
             attachments: [],
           }));
+          if (reselect) {
+            await pick();
+            replacement = composerDrafts.read(key).attachments[0].id;
+            expect(replacement).not.toBe(picked);
+          }
         } else if (addedBefore) {
           composerDrafts.update(key, (draft) => ({
             ...draft,
@@ -255,7 +279,11 @@ it.each([
       }
       expect(editor(Composer, a).review?.disabled).toBe(false);
       const held = a.queued[0];
-      threads.abandonUncertainPrompt(a.key, held, scenario !== "discard");
+      threads.abandonUncertainPrompt(
+        a.key,
+        held,
+        scenario !== "discard" && scenario !== "reselected then discard",
+      );
       expect(() => threads.abandonUncertainPrompt(a.key, held, true)).toThrow();
       expect(a.connectionOutcomeUnknown).toBe(true);
       expect(threads.canContinueQueue(a)).toBe(false);
@@ -315,7 +343,10 @@ it.each([
     const count =
       scenario === "discard"
         ? 0
-        : independent || added || addedBefore
+        : independent ||
+            added ||
+            addedBefore ||
+            scenario === "reselected before save"
           ? 2
           : original.attachments.length;
     if (added || addedBefore) {
@@ -324,7 +355,11 @@ it.each([
     }
     expect(now.attachments).toHaveLength(count);
     expect(saved?.attachments ?? []).toHaveLength(count);
-    if (count)
+    if (reselect) {
+      expect(now.attachments[0].id).toBe(replacement);
+      expect(saved?.attachments[0].id).toBe(replacement);
+    }
+    if (count && scenario !== "reselected then discard")
       expect(now.attachments.at(-1)).toMatchObject({
         name: "note.txt",
         recovered: true,
