@@ -11,7 +11,10 @@ import {
 import { PREPARATION_STRINGS as S } from "../runtime/preparation_strings";
 import { STRINGS } from "../runtime/strings";
 import { uiError } from "../runtime/ui_error";
-import { installProgressLabel } from "../runtime/program_progress";
+import {
+  canCancelProgramInstall,
+  installProgressLabel,
+} from "../runtime/program_progress";
 
 export function AgentPrerequisites({
   agentId,
@@ -39,13 +42,18 @@ export function AgentPrerequisites({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const [stage, setStage] = useState<string | null>(null);
+  const [stage, setStage] = useState<{
+    label: string;
+    canCancel: boolean;
+  } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const generation = useRef(0);
   const installing = useRef<{
     agentId: string;
     cancelled: boolean;
+    canCancel: boolean;
+    selectionChanged: boolean;
   } | null>(null);
   const callbacks = useRef({
     onChange,
@@ -76,11 +84,15 @@ export function AgentPrerequisites({
   };
 
   useEffect(() => {
+    setError(null);
     setBusy(false);
     setCancelling(false);
     return () => {
       generation.current++;
-      if (installing.current?.agentId === agentId)
+      if (
+        installing.current?.agentId === agentId &&
+        installing.current.canCancel
+      )
         void cancelDependencyInstall(agentId).catch(() => undefined);
       installing.current = null;
       callbacks.current.onBusyChange?.(false);
@@ -89,8 +101,10 @@ export function AgentPrerequisites({
 
   useEffect(() => {
     // Discovery and version updates can arrive with the install result.
-    // Only a different selection retires that result automatically.
-    setError(null);
+    // A different selection retires the suggestion to select a candidate.
+    // Installing a missing program may itself change the selection, so
+    // keep any error from its final check with the Agent.
+    if (installing.current) installing.current.selectionChanged = true;
     setNotice(null);
   }, [agentId, selectedProgram]);
 
@@ -127,13 +141,20 @@ export function AgentPrerequisites({
     if (
       !dependency ||
       (mode === "prepare_candidate"
-        ? !dependency.canInstallCandidate
+        ? !dependency.canInstallCandidate || !!notice
         : !dependency.installable || dependency.status === "ready") ||
       installing.current
     )
       return;
     const ticket = ++generation.current;
-    const operation = { agentId, cancelled: false };
+    const operation = {
+      agentId,
+      cancelled: false,
+      canCancel: true,
+      selectionChanged: false,
+    };
+    let published = false;
+    let needsCheck = false;
     installing.current = operation;
     setBusy(true);
     setCancelling(false);
@@ -149,11 +170,16 @@ export function AgentPrerequisites({
         agentId,
         dependencyId,
         (p) => {
-          if (installing.current === operation) {
-            setStage(
-              installProgressLabel(
+          if (installing.current === operation && !published) {
+            operation.canCancel &&= canCancelProgramInstall(p);
+            if (p.stage === "ready") published = true;
+            setStage({
+              canCancel: operation.canCancel,
+              label: installProgressLabel(
                 p,
-                mode === "prepare_candidate" && p.stage === "ready"
+                mode === "prepare_candidate" &&
+                  p.stage === "ready" &&
+                  !operation.selectionChanged
                   ? S.candidateInstalled
                   : mode === "prepare_candidate" && p.stage === "check"
                     ? S.candidateChecking
@@ -161,20 +187,29 @@ export function AgentPrerequisites({
                       STRINGS.install.stages[p.stage] ??
                       S.installing),
               ),
-            );
+            });
           }
         },
         mode,
-      );
+      ).catch((reason) => {
+        // The native job reports ready only after saving. The subsequent
+        // preparation read can fail independently of that commit.
+        if (!published) throw reason;
+        return null;
+      });
       if (installing.current !== operation) return;
       // A refresh invalidates old readiness, but a successful install still
       // changed this Agent's inventory. A different owner must never inherit it.
-      if (ticket === generation.current) {
+      operation.canCancel = false;
+      setStage({ label: S.refreshingPrograms, canCancel: false });
+      if (result && ticket === generation.current) {
         setInfo(result);
         updateReadiness(result);
       }
-      setError(null);
-      if (mode === "prepare_candidate") setNotice(S.candidateInstalled);
+      needsCheck = !result;
+      setError(result ? null : S.installedCheckFailed);
+      if (mode === "prepare_candidate" && !operation.selectionChanged)
+        setNotice(S.candidateInstalled);
       try {
         await callbacks.current.onInstalled?.();
       } catch (reason) {
@@ -190,21 +225,22 @@ export function AgentPrerequisites({
         setBusy(false);
         setCancelling(false);
         callbacks.current.onBusyChange?.(false);
-        if (ticket !== generation.current) setReload((value) => value + 1);
+        if (needsCheck || ticket !== generation.current)
+          setReload((value) => value + 1);
       }
     }
   };
 
   const cancel = async () => {
     const operation = installing.current;
-    if (!operation || cancelling) return;
+    if (!operation?.canCancel || cancelling) return;
     operation.cancelled = true;
     setCancelling(true);
     try {
       await cancelDependencyInstall(agentId);
       // The install result owns completion; a sent cancellation is not completion.
     } catch (reason) {
-      if (installing.current !== operation) return;
+      if (installing.current !== operation || !operation.canCancel) return;
       setCancelling(false);
       setError(uiError(reason, S.cancelFailed));
     }
@@ -320,7 +356,7 @@ export function AgentPrerequisites({
               <div className="program-candidate-action">
                 <button
                   className="btn btn-ghost"
-                  disabled={busy}
+                  disabled={busy || !!notice}
                   onClick={() => void install(item.id, "prepare_candidate")}
                 >
                   {S.installCandidate}
@@ -348,14 +384,16 @@ export function AgentPrerequisites({
       )}
       {busy && (
         <div className="agent-setup-progress" role="status">
-          <span>{stage ?? S.installing}</span>
-          <button
-            className="btn btn-text"
-            disabled={cancelling}
-            onClick={() => void cancel()}
-          >
-            {cancelling ? S.cancelling : S.cancel}
-          </button>
+          <span>{stage?.label ?? S.installing}</span>
+          {stage?.canCancel !== false && (
+            <button
+              className="btn btn-text"
+              disabled={cancelling}
+              onClick={() => void cancel()}
+            >
+              {cancelling ? S.cancelling : S.cancel}
+            </button>
+          )}
         </div>
       )}
       {checkError && (

@@ -12,6 +12,9 @@ export const PREPARATION_STRINGS = {
   candidateInstalled:
     "新版本已安装。核对版本和路径后，点击“使用这份程序”。其他版本可在“管理程序与版本”中查看。",
   candidateChecking: "正在检查候选程序…",
+  refreshingPrograms: "正在刷新程序与版本…",
+  installedCheckFailed:
+    "程序已安装，但安装后的检查未完成。请核对当前程序与版本。",
   refreshProgramsFailed: "程序已安装，但清单刷新失败，请刷新程序与版本后查看。",
   programVersion: "程序版本",
   componentVersion: "接入组件版本",
