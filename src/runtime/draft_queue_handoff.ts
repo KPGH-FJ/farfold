@@ -20,6 +20,10 @@ const inputs = new WeakMap<
   }
 >();
 
+export function hasQueueInput(blocks: PromptBlock[]) {
+  return inputs.has(blocks);
+}
+
 export function holdQueueInput(
   key: string,
   draft: ComposerDraft,

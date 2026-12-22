@@ -402,6 +402,10 @@ export const STRINGS = {
     uncertainNote:
       "这条消息可能已经执行。这里仅移除待发副本，不会撤销操作，也不会确认执行结果。其他待发消息仍暂停。",
     uncertainKeep: "保留到输入框并放弃重试",
+    uncertainSameText: "输入框中已有这段文字，只留一份",
+    uncertainSameFile: "输入框中已有这个文件的位置，只留一份",
+    uncertainSelected:
+      "已按选择保留内容，尚未发送。已放弃这条重试，其他待发消息仍暂停。",
     uncertainDiscard: "只放弃重试",
     uncertainKept:
       "已将原内容加入输入框并放弃这条重试，尚未发送。其他待发消息仍暂停。",
