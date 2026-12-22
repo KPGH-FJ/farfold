@@ -1115,7 +1115,7 @@ class ThreadsStore {
   abandonUncertainPrompt(
     key: string,
     original: PromptBlock[],
-    keep: boolean,
+    keep: import("./uncertain_prompt").UncertainChoice,
   ): void {
     removeUncertainInput(this.thread(key), original, keep);
     this.emit(key);

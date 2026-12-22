@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { composerDrafts, useComposerDraft } from "../runtime/drafts";
 import {
   attachmentReviewCount,
@@ -71,6 +71,9 @@ export function AttachmentRecovery({
   active: boolean;
 }) {
   const draft = useComposerDraft(draftKey);
+  const reviewId = useId();
+  const locationId = (entry: AttachmentReviewEntry) =>
+    entry.savedPath ? `${reviewId}-path-${entry.id}` : undefined;
   const [review, setReview] = useState<AttachmentReview | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState<string | null>(null);
@@ -284,6 +287,7 @@ export function AttachmentRecovery({
                         <input
                           type="checkbox"
                           aria-label={`${entry.label} ${entry.group}`}
+                          aria-describedby={locationId(entry)}
                           checked={selected.has(entry.id)}
                           disabled={checking || !!entry.locked || !!removing}
                           onChange={(event) => {
@@ -300,6 +304,12 @@ export function AttachmentRecovery({
                         <span>
                           <strong>{entry.label}</strong>
                           {showGroup && <small>{entry.group}</small>}
+                          {entry.savedPath && (
+                            <small id={locationId(entry)}>
+                              {S.savedPath}{" "}
+                              <bdi dir="ltr">{entry.savedPath}</bdi>
+                            </small>
+                          )}
                           {entry.locked && <small>{entry.locked}</small>}
                         </span>
                       </label>
@@ -308,6 +318,7 @@ export function AttachmentRecovery({
                           <button
                             type="button"
                             className="btn btn-ghost"
+                            aria-describedby={locationId(entry)}
                             aria-label={
                               removing === entry.id
                                 ? S.cancel
@@ -331,6 +342,7 @@ export function AttachmentRecovery({
                             <button
                               type="button"
                               className="btn btn-ghost"
+                              aria-describedby={locationId(entry)}
                               onClick={() => remove(entry)}
                             >
                               {S.confirmRemove}

@@ -708,6 +708,12 @@ impl AcpManager {
         } else {
             super::account_launch::reviewed(agent)
         };
+        #[cfg(windows)]
+        let pi_component = if sdk.is_none() {
+            super::session_config::pi::selected_component(agent)
+        } else {
+            None
+        };
         let cline = super::session_config::registered_cline(agent);
         let cline_image_package = if sdk.is_none() && !managed_copilot {
             super::handshake::cline_text_only_image_package(agent)
@@ -996,6 +1002,10 @@ impl AcpManager {
                     } else {
                         super::session_config::Dialect::for_connection(managed_vibe, &init_response)
                     };
+                    #[cfg(windows)]
+                    if super::session_config::pi::matches_component(pi_component.as_deref(), &init_response) {
+                        ops.configuration_dialect = super::session_config::Dialect::PiAcp;
+                    }
                     ops.async_task_protocol = super::async_tasks::Protocol::from_initialize(
                         &task_agent_id, &init_response.public_json(), codebuddy_conversation,
                     );

@@ -249,6 +249,7 @@ export function applySessionEvent(
       failure: e.failure,
       usage: e.usage,
       resultUnconfirmed: e.resultUnconfirmed === true,
+      requestOutcomeUnknown: !!owner && !delivered,
       failedWorkCloseAvailable:
         live && owner && e.failedWorkCloseAvailable === true ? true : undefined,
     });

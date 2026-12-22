@@ -1,3 +1,10 @@
+import {
+  holdQueueInput,
+  followQueueEdit,
+  queueSource,
+  matchesQueueSource,
+  remainingQueueInput,
+} from "./draft_queue_handoff";
 import { localResourcePath } from "./file_delivery";
 import { encodeDraftAudio, decodeDraftAudio } from "./draft_audio_encoding";
 import { parseLocalAudio, type LocalAudio } from "./audio_input";
@@ -107,24 +114,6 @@ const queueEditPrefills = new WeakMap<
   NonNullable<ComposerDraft["queueEdit"]>,
   ComposerDraft
 >();
-// Follow ordinary edits only while this exact submission owns the pending
-// input. Clearing or replacing the draft breaks the chain even for equal text.
-type QueueHandoff = {
-  key: string;
-  blocks: PromptBlock[];
-  submitted?: ComposerDraft;
-};
-const queueHandoffDrafts = new WeakMap<ComposerDraft, QueueHandoff>();
-
-function queueSource(key: string, draft: ComposerDraft) {
-  const handoff = queueHandoffDrafts.get(draft);
-  return handoff?.key === key ? handoff.submitted : undefined;
-}
-
-function matchesQueueSource(key: string, draft: ComposerDraft) {
-  const source = queueSource(key, draft);
-  return source && sameDraftInput(draft, source) ? source : undefined;
-}
 
 const listeners = new Set<() => void>();
 const generations = new Map<string, number>();
@@ -434,14 +423,14 @@ export const composerDrafts = {
     { key, value: draft }: { key: string; value: ComposerDraft },
     blocks: PromptBlock[],
   ): () => boolean {
-    const handoff: QueueHandoff = { key, blocks, submitted: draft };
-    queueHandoffDrafts.set(draft, handoff);
-    return () => {
-      const originalInEditor =
-        matchesQueueSource(key, this.read(key)) === draft;
-      delete handoff.submitted;
-      return originalInEditor;
-    };
+    const release = holdQueueInput(
+      key,
+      draft,
+      blocks,
+      this.generation(key),
+      draftTextEdit(draft),
+    );
+    return () => release(this.read(key));
   },
   /** An unknown result can be reviewed before the last queue save returns.
    * Retire only that handoff so its late cleanup cannot clear the kept input. */
@@ -451,21 +440,16 @@ export const composerDrafts = {
     recover: (draft: ComposerDraft) => ComposerDraft,
   ) {
     this.update(key, (current) => {
-      const owner = queueHandoffDrafts.get(current);
-      if (owner?.key !== key || owner.blocks !== blocks || !owner.submitted)
-        return recover(current);
-      const submitted = owner.submitted;
-      const sameText = current.text === submitted.text;
-      const kept = recover({
-        ...current,
-        sendPending: false,
-        text: sameText ? "" : current.text,
-        // Recreate the original attachments with their recovery checks.
-        attachments: current.attachments.filter(
-          (file) => !submitted.attachments.includes(file),
-        ),
-      });
-      if (sameText) {
+      const remaining = remainingQueueInput(
+        key,
+        current,
+        blocks,
+        this.generation(key),
+        draftTextEdit(current),
+      );
+      if (!remaining) return recover(current);
+      const kept = recover(remaining.draft);
+      if (remaining.sameText) {
         kept.text = current.text;
         textEdits.set(kept, draftTextEdit(current));
       }
@@ -555,14 +539,7 @@ export const composerDrafts = {
     const edit = textEdits.get(current);
     if (edit && !textEdits.has(next) && continuesTextEdit(current, next))
       textEdits.set(next, edit);
-    const handoff = queueHandoffDrafts.get(current);
-    if (
-      handoff?.submitted &&
-      handoff.key === key &&
-      current.sendPending &&
-      next.sendPending
-    )
-      queueHandoffDrafts.set(next, handoff);
+    followQueueEdit(key, current, next, draftTextEdit);
     if (
       !next.text &&
       next.attachments.length === 0 &&

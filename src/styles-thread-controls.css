@@ -57,3 +57,12 @@
   font-size: 12px;
   line-height: 1.7;
 }
+.uncertain-prompt-preview > div + div {
+  margin-top: 12px;
+}
+.workspace-dialog-body .uncertain-prompt-preview label {
+  flex-direction: row;
+  align-items: baseline;
+  cursor: pointer;
+  margin-top: 4px;
+}

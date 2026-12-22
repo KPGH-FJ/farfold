@@ -2,6 +2,8 @@
  * 全部用户可见字符串集中在这里（PRODUCT.md §6）。
  * 新增文案一律加进本文件；禁用词由 strings.test.ts 保证。
  */
+const reviewRequest = "本次请求结果未知。请先核对对话和文件，避免重复发送。";
+
 export const STRINGS = {
   historySupplement: {
     tool: "历史工具结果",
@@ -402,9 +404,15 @@ export const STRINGS = {
     uncertainNote:
       "这条消息可能已经执行。这里仅移除待发副本，不会撤销操作，也不会确认执行结果。其他待发消息仍暂停。",
     uncertainKeep: "保留到输入框并放弃重试",
+    uncertainSameText: "输入框中已有这段文字，只留一份",
+    uncertainSameFile: "输入框中已有这个文件的位置，只留一份",
+    uncertainSelected:
+      "已按选择保留内容，尚未发送。已放弃这条重试，其他待发消息仍暂停。",
     uncertainDiscard: "只放弃重试",
     uncertainKept:
       "已将原内容加入输入框并放弃这条重试，尚未发送。其他待发消息仍暂停。",
+    uncertainOverlap:
+      "原消息已保留到输入框，尚未发送。发送前请检查重复的文字或附件。已放弃这条重试，其他待发消息仍暂停。",
     uncertainAbandoned:
       "已放弃这条消息的重试。执行结果仍以 Agent 的实际返回为准。",
     uncertainChanged:
@@ -444,6 +452,12 @@ export const STRINGS = {
       "设置尚未确认，请检查后重试。读回结果与已保存的选择不一致。",
     reconnectFailed: "重新连接失败，原内容已保留，请重试",
     requestFailed: "请求未完成，请检查 Agent 后重试",
+    unconfirmedRequest: {
+      requestFailed: reviewRequest,
+      authRequired: `当前使用方式尚未完成认证，请检查 Agent 的账号或所选服务。${reviewRequest}`,
+      requestLimit: `请求达到服务限制，请检查账号额度。${reviewRequest}`,
+      serviceFailed: `服务报告错误，请检查模型是否可用。${reviewRequest}`,
+    },
     serviceFailed: "服务未能完成请求，请检查模型是否可用后重试",
     authRequired:
       "当前使用方式尚未完成认证，请检查 Agent 的账号或所选服务后重试。",

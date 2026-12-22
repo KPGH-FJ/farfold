@@ -8,6 +8,8 @@ export interface CompletionEvent {
   failure?: unknown;
   usage?: unknown;
   resultUnconfirmed?: boolean;
+  /** Derived from the current prompt owner, not a field from the Agent. */
+  requestOutcomeUnknown?: boolean;
   failedWorkCloseAvailable?: true;
 }
 
@@ -25,18 +27,23 @@ export function completion(event: CompletionEvent): {
 } {
   const category = (event.failure as { category?: unknown } | undefined)
     ?.category;
+  const messages = event.requestOutcomeUnknown
+    ? STRINGS.repair.unconfirmedRequest
+    : STRINGS.repair;
   const failureText: Record<string, string> = {
-    access: STRINGS.repair.authRequired,
-    limit: STRINGS.repair.requestLimit,
-    service: STRINGS.repair.serviceFailed,
+    access: messages.authRequired,
+    limit: messages.requestLimit,
+    service: messages.serviceFailed,
     connection: STRINGS.thread.connectionLost,
     request: STRINGS.repair.rejected,
   };
   const error = event.failure
     ? (typeof category === "string" && failureText[category]) ||
-      STRINGS.repair.requestFailed
+      messages.requestFailed
     : event.error
-      ? (confirmedPromptError(event.error) ?? STRINGS.repair.requestFailed)
+      ? event.requestOutcomeUnknown && event.error === "AUTH_REQUIRED"
+        ? messages.authRequired
+        : (confirmedPromptError(event.error) ?? messages.requestFailed)
       : event.stopReason === "refusal"
         ? STRINGS.repair.rejected
         : event.stopReason === "max_tokens" ||

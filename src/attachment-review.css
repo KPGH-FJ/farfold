@@ -54,6 +54,9 @@
   margin-top: 2px;
   color: var(--ink-2);
 }
+.attachment-review-row bdi {
+  white-space: break-spaces;
+}
 .attachment-review-document {
   margin: 8px 0 0 24px;
 }

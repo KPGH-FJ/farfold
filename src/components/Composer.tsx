@@ -1,6 +1,7 @@
 import { guardRepeatedActivation } from "./button_activation";
-import { AUDIO_INPUT } from "../runtime/audio_input";
 import { primaryShortcutHeld } from "../runtime/platform_shortcuts";
+import { UncertainDialog } from "./UncertainDialog";
+import type { UncertainChoice } from "../runtime/uncertain_prompt";
 import { useProjectFiles } from "./useProjectFiles";
 import { ProjectFileScanNotice } from "./ProjectFileScanNotice";
 import { useComposerFileDrop } from "./useComposerFileDrop";
@@ -247,6 +248,7 @@ export function Composer({
   const [abandonPending, setAbandonPending] =
     useState<PendingConversation | null>(null);
   const [uncertainReview, setUncertainReview] = useState<{
+    interrupted: () => boolean;
     key: string;
     blocks: PromptBlock[];
   } | null>(null);
@@ -736,12 +738,14 @@ export function Composer({
   ) ?? [null, false];
   const uncertainCurrent =
     uncertainReview &&
+    !uncertainReview.interrupted() &&
     thread?.key === uncertainReview.key &&
     thread.uncertainPrompt === uncertainReview.blocks &&
     !thread.submitting &&
     thread.queued.includes(uncertainReview.blocks);
-  const abandonUncertain = (keep: boolean) => {
-    if (!uncertainReview || !uncertainCurrent) return;
+  const abandonUncertain = (keep: UncertainChoice) => {
+    if (!uncertainReview || !uncertainCurrent || uncertainReview.interrupted())
+      return;
     try {
       threads.abandonUncertainPrompt(
         uncertainReview.key,
@@ -993,10 +997,15 @@ export function Composer({
                       <button
                         type="button"
                         className="btn btn-text"
-                        disabled={thread.submitting}
+                        disabled={
+                          thread.submitting ||
+                          draftSave.interactionLocked === true
+                        }
                         onClick={() => {
                           setUncertainError(null);
                           setUncertainReview({
+                            interrupted:
+                              draftPersistence.captureInteractionInterruption(),
                             key: thread.key,
                             blocks,
                           });
@@ -1045,61 +1054,15 @@ export function Composer({
         </ol>
       )}
       {active && uncertainReview && thread?.key === uncertainReview.key && (
-        <WorkspaceDialog
-          title={STRINGS.repair.uncertainTitle}
+        <UncertainDialog
+          key={queuedMessageKey(uncertainReview.blocks)}
+          blocks={uncertainReview.blocks}
+          threadKey={thread.key}
+          current={!!uncertainCurrent}
+          uncertainError={uncertainError}
+          abandonUncertain={abandonUncertain}
           onClose={() => setUncertainReview(null)}
-        >
-          <div className="workspace-dialog-body">
-            <p>{STRINGS.repair.uncertainNote}</p>
-            <div className="uncertain-prompt-preview">
-              {uncertainReview.blocks.map((block, index) =>
-                block.type === "text" ? (
-                  <pre key={index}>{block.text}</pre>
-                ) : (
-                  <p key={index}>
-                    {block.type === "audio"
-                      ? AUDIO_INPUT.title
-                      : block.type === "image"
-                        ? STRINGS.composer.imageChip
-                        : block.type === "resource"
-                          ? basename(block.resource.uri)
-                          : block.name}
-                  </p>
-                ),
-              )}
-            </div>
-            {(!uncertainCurrent || uncertainError) && (
-              <p role="alert">
-                {uncertainError ?? STRINGS.repair.uncertainChanged}
-              </p>
-            )}
-          </div>
-          <footer>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!uncertainCurrent}
-              onClick={() => abandonUncertain(true)}
-            >
-              {STRINGS.repair.uncertainKeep}
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger"
-              disabled={!uncertainCurrent}
-              onClick={() => abandonUncertain(false)}
-            >
-              {STRINGS.repair.uncertainDiscard}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => setUncertainReview(null)}
-            >
-              {LIBRARY.cancel}
-            </button>
-          </footer>
-        </WorkspaceDialog>
+        />
       )}
       {count > 0 && (
         <div className="auth-note" style={{ marginTop: -4 }}>
