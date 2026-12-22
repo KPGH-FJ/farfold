@@ -742,3 +742,48 @@ it.each(["A%20B.txt", "%E4%B8%AD.txt"])(
     expect(saved.attachments.map((a) => a.name)).toEqual([name, picked]);
   },
 );
+
+it.each([true, false])(
+  "uses an old workbook's recorded source only for an exact path match (%s)",
+  async (matches) => {
+    const { addPickedAttachments } =
+      await import("../runtime/composer_attachment_import");
+    const { attachmentReviewEntries } =
+      await import("../runtime/attachment_review");
+    const path = "/owned/A B.xlsx";
+    const source = matches ? path : "/other/A B.xlsx";
+    const documentText = approvedWorkbook();
+    Object.assign(documentText.local!.source, {
+      root: matches ? "/owned" : "/other",
+      path: source,
+      resolvedPath: source,
+      name: "A B.xlsx",
+    });
+    const old = {
+      ...original,
+      recovered: true,
+      name: "A%20B.xlsx",
+      uri: "file:///owned/A%20B.xlsx",
+      documentText,
+    };
+    const current = () => d.composerDrafts.read("new");
+    d.composerDrafts.update("new", (draft) => ({
+      ...draft,
+      attachments: [old],
+    }));
+    const [entry] = attachmentReviewEntries(current(), null);
+    expect.soft(entry.savedPath).toBe(matches ? path : undefined);
+    if (matches) {
+      await addPickedAttachments("new", [path], false, vi.fn());
+      expect.soft(current().attachments).toEqual([old]);
+    }
+    const undo = removeRecovered(old);
+    h.invoke.mockResolvedValueOnce(null);
+    await addPickedAttachments("new", [path], false, vi.fn());
+    expect.soft(Boolean(undoRemoval())).toBe(!matches);
+    undo();
+    expect(current().attachments.map((a) => a.name)).toEqual(
+      matches ? ["A B.xlsx"] : ["A%20B.xlsx", "A B.xlsx"],
+    );
+  },
+);

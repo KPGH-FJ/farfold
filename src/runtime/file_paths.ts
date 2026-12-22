@@ -1,3 +1,5 @@
+import type { DraftAttachment } from "./drafts";
+
 /** Display and URI conversion only. Filesystem access is revalidated by Rust. */
 export function isAbsoluteFilePath(path: string): boolean {
   if (!path || path.startsWith("\\\\.\\") || /[\u0000-\u001f\u007f]/.test(path))
@@ -94,19 +96,13 @@ export function literalPickerPath(uri?: string) {
     return path;
 }
 
-type SavedAttachment = {
-  uri?: string;
-  name: string;
-  kind: string;
-  deliveryMode?: string;
-};
-
 export function ambiguousPickerName({
   uri,
   name,
   kind,
   deliveryMode,
-}: SavedAttachment) {
+  documentText,
+}: DraftAttachment) {
   if (
     kind !== "file" ||
     deliveryMode !== undefined ||
@@ -116,7 +112,13 @@ export function ambiguousPickerName({
   )
     return false;
   const path = localFileUriPath(uri);
-  return !!path && fileBasename(path) !== name;
+  // Older queue edits can have a URI-derived name and no delivery mode,
+  // but still retain the exact source of the approved document.
+  return (
+    !!path &&
+    documentText?.local?.source.path !== path &&
+    fileBasename(path) !== name
+  );
 }
 
 /** Compare only for picking and undo. Never rewrite a saved URI. */
@@ -125,7 +127,7 @@ export function pickedAttachmentKey(uri: string | undefined) {
   return attachmentLocationKey(path ? filePathUri(path) : uri);
 }
 
-export function savedAttachmentKey(item: SavedAttachment) {
+export function savedAttachmentKey(item: DraftAttachment) {
   return ambiguousPickerName(item) ? undefined : pickedAttachmentKey(item.uri);
 }
 
