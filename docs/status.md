@@ -79,7 +79,11 @@
 | gemini/acp           | Gemini CLI 普通 ACP                                      | 后置   | 已批准后置，实际登录与授权暂停                                                         | —                                                                                                  |
 | antigravity-acp/acp  | Antigravity 普通 ACP                                     | 后置   | 已批准后置，实际登录与授权暂停                                                         | —                                                                                                  |
 
-**Windows 启动 Pi。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 的 `f043b1115` 已完成 pi-acp 0.0.36 的 npm 安装，随后连接结束。Windows 上用 Node 22.20.0 运行自有模块，普通盘符路径成功，同一文件的扩展路径在解析时失败。本候选只对核实为同一本地文件的[新安装脚本](../src-tauri/src/node_runtime/windows_tests.rs)和[配套程序启动器](../src-tauri/src/program_launch/windows_tests.rs)调整传参，保留原选择。仍需复验安装版[准备](specs/infra-journeys.md#ac-infra-02)和[真实首答](specs/infra-journeys.md#ac-infra-03)。
+**Windows 启动 Pi。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 的 `f043b1115` 已完成 pi-acp 0.0.36 的 npm 安装，随后连接结束。Windows 上用 Node 22.20.0 运行自有模块，普通盘符路径成功，同一文件的扩展路径在解析时失败。原启动修复只对核实为同一本地文件的[新安装脚本](../src-tauri/src/node_runtime/windows_tests.rs)和[配套程序启动器](../src-tauri/src/program_launch/windows_tests.rs)调整传参，保留原选择。后续十九项版 `cee677c7f` 含原启动修复和 [#218](https://github.com/KPGH-FJ/farfold/pull/218) 的版本适配，Windows 已能完成[准备](specs/infra-journeys.md#ac-infra-02)，不能由此推断首答通过。
+
+**Windows 上 Pi 的工作目录。** 十九项版使用 pi-acp 0.0.36、Pi 1.10.0 和小米 MiMo v2.6 Flash，关闭思考。一次真实任务未见目标文件，显示结果未知，未重发。Pi 依据工作目录生成会话目录名，扩展盘符前缀中的问号被保留。Windows 合成样本创建该目录报 `EINVAL`，同一位置用普通盘符拼写可以创建。尚不能确认这是首答未完成的唯一原因，也无法确定上游是否收到请求。
+
+[#220](https://github.com/KPGH-FJ/farfold/pull/220) 后续候选仅在登记组件和本次握手匹配时，为 Pi 的新建、按原对话加载和带目录的分页查询使用[核实为同一目录的普通盘符路径](../src-tauri/src/acp_client/session_config/pi/windows.rs)。本地归属不变，无法核实则停止，不改旧记录。实装还需包含 #218，补验[真实首答](specs/infra-journeys.md#ac-infra-03)、成果和[重开续做](specs/infra-journeys.md#ac-infra-08)。
 
 未列路径可查[逐家历史记录](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)，不计作通过或失败。OpenCode 与 Pi 见[正式应用基线](#正式应用与最近功能基线)。[21 家及能力范围](agent-first-release.md#当前保留的-21-项)
 

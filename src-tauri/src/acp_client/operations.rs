@@ -487,6 +487,7 @@ pub(crate) async fn run(
                 _lease,
                 pump::list_sessions_on_connection(
                     &cx,
+                    ops.configuration_dialect,
                     cwd.as_deref(),
                     cursor.as_deref(),
                     all_pages,
