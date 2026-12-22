@@ -1,0 +1,903 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { existsSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import { checkPrivatePath } from "./private-evidence.mjs";
+import { checkModel } from "./task-model-check.mjs";
+import { transaction, capture } from "./task-followup.mjs";
+import {
+  register,
+  identity,
+  checkExclusive,
+  observe,
+  check,
+  recover,
+  transition,
+  pending,
+} from "./task-events.mjs";
+import {
+  operation,
+  specification,
+  artifactBytes,
+  perform,
+  save,
+  hash,
+  timestamp,
+  verify,
+  inspectInputs,
+  isProposal,
+  exact,
+} from "./task-worker.mjs";
+import {
+  candidateState,
+  Halt,
+  need,
+  home,
+  preflight,
+  sourceCheck,
+  launch,
+  unchanged,
+  toolsReady,
+  available,
+} from "./task-host-config.mjs";
+
+const on = (ctx, mode, fn) =>
+  transaction(ctx.root, mode, (s, registered) => {
+    need(registered, "queue-uninitialized");
+    return fn(s);
+  });
+const mine = (state) => state.jobs.filter((j) => j.host);
+const active = (j) =>
+  ["waiting", "ready", "claimed", "unverified"].includes(j.state);
+const held = (j) => ["claimed", "unverified"].includes(j.state);
+const busy = (s) => mine(s).some((j) => j.state === "claimed");
+const attempt = (j) => j.host.history.at(-1);
+const dataFor = (ctx, j) => {
+  const task = ctx.jobs.find((x) => operation(x) === j.host.op);
+  need(
+    task &&
+      specification(task) === j.host.spec &&
+      (j.state === "done" || identity(task.input) === j.id) &&
+      j.id === identity(j.input) &&
+      ctx.owner === j.owner,
+    "handoff-mismatch",
+  );
+  return task;
+};
+const bound = (ctx, state) => {
+  const h = state.host;
+  unchanged(ctx);
+  need(
+    h?.active && h.owner === ctx.owner && h.fingerprint === ctx.fingerprint,
+    "not-enabled",
+  );
+  return h;
+};
+const gate = (ctx, state) => {
+  const h = bound(ctx, state);
+  need(!h.paused && !h.changing, "paused");
+  need(Date.now() < Date.parse(ctx.until), "expired");
+  return h;
+};
+function environment(ctx) {
+  preflight(ctx, { inputs: false });
+  if (ctx.host === "launchd") need(launch(ctx).matched, "unmanaged");
+}
+function counts(jobs, grant) {
+  const attempts = jobs
+    .flatMap((j) => j.host.history)
+    .filter((a) => !grant || a.grant === grant);
+  return {
+    claims: attempts.length,
+    workers: attempts.filter((a) => a.pid).length,
+    modelIntents: attempts.filter((a) => a.modelIntent).length,
+    actions: attempts.filter((a) => a.startedAt).length,
+    results: jobs.filter((j) => j.host.result).length,
+  };
+}
+function beijing(t) {
+  return t
+    ? new Date(Date.parse(t) + 8 * 3600000).toISOString().replace("Z", "+08:00")
+    : null;
+}
+export async function status(ctx, doctor = false) {
+  const service =
+    ctx.host === "launchd"
+      ? launch(ctx)
+      : { matched: false, issue: "manual-only" };
+  const reasons = [];
+  const versions = toolsReady(ctx, doctor);
+  try {
+    preflight(ctx);
+  } catch (e) {
+    reasons.push(e instanceof Halt ? e.message : "input-unavailable");
+  }
+  return on(ctx, "inspect", (s) => {
+    const h = s.host ?? {},
+      jobs = mine(s),
+      now = Date.now();
+    if (!h.active) reasons.push("not-enabled");
+    if (h.paused) reasons.push("paused");
+    if (h.active && h.fingerprint !== ctx.fingerprint)
+      reasons.push("grant-changed");
+    if (ctx.host !== "launchd" || !service.matched)
+      reasons.push("no-external-host");
+    if (h.changing) reasons.push("handoff-incomplete");
+    if (
+      h.active &&
+      !h.paused &&
+      jobs.some(active) &&
+      now - Date.parse(h.lastCheck ?? h.enabledAt) > 2 * ctx.interval * 1000
+    )
+      reasons.push("missed-checks");
+    if (h.diagnostic) reasons.push(h.diagnostic);
+    return {
+      version: ctx.version,
+      owner: ctx.owner,
+      active: !!h.active,
+      paused: !!h.paused,
+      service,
+      mode: ctx.mode,
+      tools: versions,
+      freeMiB: available(ctx.cwd),
+      reasons,
+      lastCheck: beijing(h.lastCheck),
+      nextCheck:
+        h.active && !h.paused && now < Date.parse(ctx.until)
+          ? beijing(h.nextCheck)
+          : null,
+      until: beijing(ctx.until),
+      checks: h.checks ?? 0,
+      ...counts(jobs),
+      grantClaims: counts(jobs, ctx.grant).claims,
+      serviceInterval: service.matched ? ctx.interval : null,
+      removeWhenIdle:
+        !!service.matched &&
+        (!jobs.some(active) || now >= Date.parse(ctx.until)),
+      jobs: jobs.map((j) => {
+        const a = attempt(j);
+        return {
+          id: j.id,
+          goal: j.input.goal,
+          owner: j.owner,
+          platform: j.input.platform,
+          head: j.input.head,
+          state: j.state,
+          operation: j.host.op,
+          intent: j.host.intent,
+          action: j.host.action,
+          due: beijing(j.input.due),
+          revision: j.revision,
+          attempt: a?.id,
+          worker: a?.pid,
+          waitingFor: held(j)
+            ? j.state === "claimed" && Date.parse(a.deadline) > now
+              ? "worker"
+              : "owner-review"
+            : active(j)
+              ? h.paused
+                ? "resume"
+                : (j.host.issue ??
+                  (j.state === "waiting" ? j.input.kind : "tick"))
+              : undefined,
+          issue: j.host.issue,
+          result: j.host.result,
+        };
+      }),
+      external: pending(s.jobs.filter((j) => !j.host)).map((j) => ({
+        goal: j.input.goal,
+        owner: j.owner,
+        due: beijing(j.input.due),
+        state: j.state,
+        kind: j.input.kind,
+        head: j.input.head,
+      })),
+      includesLegacySchedules: false,
+    };
+  });
+}
+
+// A digest alone cannot grant access to a different operation's artifact.
+function checkPrior(s, ctx, job) {
+  if (job.action !== "readback") return;
+  const entry = mine(s).find((j) => attempt(j)?.id === job.prior);
+  need(
+    entry?.state === "done" &&
+      entry.owner === ctx.owner &&
+      entry.host.action === "regression" &&
+      entry.host.result?.verdict === "proposal-recorded" &&
+      entry.host.result.receiptSha256 === job.receipt &&
+      entry.host.result.evidence === home + "/" + job.prior + "/receipt.json" &&
+      attempt(entry).version === ctx.version &&
+      attempt(entry).grant !== ctx.grant,
+    "unverified-prior",
+  );
+  const { prior, receipt, ...original } = job;
+  const spec = { ...original, action: "regression", intent: entry.host.intent };
+  need(
+    entry.host.spec === specification(spec) &&
+      entry.host.op === operation(spec),
+    "prior-input-changed",
+  );
+}
+export async function enable(ctx) {
+  preflight(ctx);
+  sourceCheck(ctx, ctx.jobs);
+  const marker = randomUUID();
+  await on(ctx, "write", async (s) => {
+    unchanged(ctx);
+    need(!s.host?.active && !busy(s), "already-managed");
+    // Do not make old readers unusable underneath an existing owner.
+    need(!s.jobs.some((j) => active(j) && !j.host), "legacy-owner");
+    need(!s.host?.changing && !mine(s).some(held), "reconcile-first");
+    const prior = s.host;
+    const h = (s.host = {
+      active: true,
+      paused: true,
+      changing: marker,
+      version: ctx.version,
+      owner: ctx.owner,
+      fingerprint: ctx.fingerprint,
+      grant: ctx.grant,
+      enabledAt: timestamp(),
+      checks: prior?.checks ?? 0,
+    });
+    s.schema = 3;
+    for (const job of ctx.jobs) {
+      checkPrior(s, ctx, job);
+      const op = operation(job);
+      const old = mine(s).find((j) => j.host.op === op);
+      if (old) {
+        need(
+          old.owner === ctx.owner && old.host.spec === specification(job),
+          "intent-changed",
+        );
+        if (old.state === "done") {
+          const prior = await verified(ctx, old);
+          need(
+            prior && prior.receiptSha256 === old.host.result?.receiptSha256,
+            "verify-prior-result",
+          );
+          continue;
+        }
+        need(
+          ["ready", "waiting"].includes(old.state) &&
+            old.id === identity(job.input),
+          "review-original",
+        );
+        continue;
+      }
+      need(
+        !s.jobs.some(
+          (j) =>
+            j.id === identity(job.input) ||
+            (active(j) &&
+              j.input.goal === job.input.goal &&
+              j.input.platform === job.input.platform),
+        ),
+        "existing-owner",
+      );
+      const before = s.jobs.length;
+      const j = register(s.jobs, job.input, ctx.owner, timestamp());
+      need(s.jobs.length > before, "existing-event");
+      j.host = {
+        op,
+        spec: specification(job),
+        intent: job.intent,
+        action: job.action,
+        history: [],
+      };
+    }
+    for (const j of mine(s).filter(active)) dataFor(ctx, j);
+    h.nextCheck = h.enabledAt;
+  });
+  if (ctx.host === "launchd")
+    need(launch(ctx, "install").matched, "launch-unconfirmed");
+  return on(ctx, "write", (s) => {
+    const h = bound(ctx, s);
+    need(h.changing === marker, "pause-requested");
+    delete h.changing;
+    need(timestamp() < ctx.until, "expired");
+    h.paused = false;
+    return {
+      active: true,
+      managed: ctx.host === "launchd",
+      firstCheckPending: true,
+    };
+  });
+}
+
+export async function control(ctx, cmd) {
+  if (cmd === "resume") {
+    const generation = await on(ctx, "inspect", (s) => {
+      const h = bound(ctx, s);
+      need(h.paused && !h.changing, "not-paused");
+      return h.generation;
+    });
+    environment(ctx);
+    sourceCheck(ctx, []);
+    await on(ctx, "write", (s) => {
+      const h = bound(ctx, s);
+      need(
+        h.paused && h.generation === generation && !h.changing && !busy(s),
+        "reconcile-first",
+      );
+      for (const j of mine(s).filter(active)) dataFor(ctx, j);
+      h.checkFailures = 0;
+      delete h.retryAfter;
+      delete h.diagnostic;
+      h.paused = false;
+    });
+    return tick(ctx, false);
+  }
+  const marker = randomUUID();
+  const result = await on(ctx, "write", (s) => {
+    const h = bound(ctx, s);
+    h.paused = true;
+    h.generation = marker;
+    if (cmd === "disable") h.changing = marker;
+    else delete h.changing;
+    return { paused: true, inFlight: busy(s), unverified: mine(s).some(held) };
+  });
+  if (cmd === "pause" || result.unverified) return result;
+  if (ctx.host === "launchd") launch(ctx, "remove");
+  return on(ctx, "write", (s) => {
+    const h = bound(ctx, s);
+    need(
+      h.changing === marker && h.paused && !mine(s).some(held),
+      "handoff-incomplete",
+    );
+    delete h.changing;
+    h.active = false;
+    h.disabledAt = timestamp();
+    // Withdraw only this grant's unclaimed registrations. Leave the
+    // original jobs, proof and all external owners untouched.
+    const withdrawn = [];
+    for (const j of mine(s).filter(active)) {
+      dataFor(ctx, j);
+      transition(j, "cancel", ctx.owner, h.disabledAt);
+      withdrawn.push(j.id);
+    }
+    s.schema = 2;
+    h.nextCheck = null;
+    return { ...result, active: false, withdrawn };
+  });
+}
+
+export async function cancel(ctx, { id, owner, operation: op }) {
+  return on(ctx, "write", (s) => {
+    const h = bound(ctx, s);
+    const j = mine(s).find((x) => x.id === id);
+    need(
+      h.paused &&
+        owner === h.owner &&
+        j?.host.op === op &&
+        ["ready", "waiting"].includes(j.state),
+      "check-owner-or-intent",
+    );
+    transition(j, "cancel", owner, timestamp());
+    return { id, state: j.state };
+  });
+}
+
+function current(s, id, attemptId) {
+  const j = mine(s).find((j) => j.id === id);
+  need(
+    j?.state === "claimed" && attempt(j)?.id === attemptId && !!j.claim,
+    "stale-attempt",
+  );
+  return j;
+}
+
+function plan(ctx, s, observations) {
+  const h = gate(ctx, s);
+  if (busy(s)) return { reason: "in-flight" };
+  if (h.retryAfter && Date.now() < Date.parse(h.retryAfter))
+    return { reason: "backoff" };
+  if (h.checkFailures >= 3) return { reason: "review-environment" };
+  const candidates = [];
+  for (const j of mine(s).filter(active)) {
+    if (held(j)) continue;
+    const job = dataFor(ctx, j);
+    const latest = observations.get(j.id);
+    if (!latest) continue;
+    if (["unknown", "offline"].includes(latest)) {
+      j.host.issue = latest;
+      continue;
+    }
+    delete j.host.issue;
+    if (latest === "stale") {
+      j.state = "superseded";
+      j.closedAt = timestamp();
+      j.host.issue = "candidate-changed";
+      continue;
+    }
+    if (j.input.kind !== "device") {
+      if (j.state === "ready" && latest !== j.result) j.state = "waiting";
+      observe(j, latest, timestamp());
+    }
+    if (j.state !== "ready") continue;
+    if (
+      s.jobs.some(
+        (other) =>
+          other !== j &&
+          held(other) &&
+          (other.input.goal === j.input.goal ||
+            other.input.platform === j.input.platform),
+      )
+    ) {
+      j.host.issue = "owner-review";
+      continue;
+    }
+    if (j.host.retryAfter && timestamp() < j.host.retryAfter) continue;
+    if (j.host.history.length >= 3) {
+      j.host.issue = "attempt-limit";
+      continue;
+    }
+    candidates.push({ job, j });
+  }
+  if (!candidates.length) return { reason: "no-ready-work" };
+  if (
+    counts(mine(s), ctx.grant).claims >= ctx.limit ||
+    (ctx.model && counts(mine(s), ctx.grant).modelIntents >= ctx.model.calls)
+  )
+    return { reason: "budget" };
+  const { j } = candidates.sort((a, b) =>
+    (a.j.input.due ?? "~").localeCompare(b.j.input.due ?? "~"),
+  )[0];
+  checkExclusive(s.jobs, j);
+  return { id: j.id, reason: "ready" };
+}
+
+async function observations(ctx) {
+  // Only the currently delegated events are polled. No queue lock spans I/O.
+  const jobs = await on(ctx, "inspect", (s) => {
+    const h = gate(ctx, s);
+    if (busy(s) || h.checkFailures >= 3 || timestamp() < h.retryAfter)
+      return [];
+    return mine(s)
+      .filter((j) => ["waiting", "ready"].includes(j.state))
+      .map((j) => dataFor(ctx, j));
+  });
+  const now = timestamp();
+  const due = jobs.filter(
+    (j) => j.input.kind !== "deadline" || j.input.due <= now,
+  );
+  const remote = due.length ? sourceCheck(ctx, []) : undefined;
+  return new Map(
+    jobs.map((job) => {
+      const source =
+        remote && due.includes(job)
+          ? candidateState(ctx, job, remote)
+          : "current";
+      return [
+        identity(job.input),
+        source === "current" ? check(job.input, remote, now) : source,
+      ];
+    }),
+  );
+}
+
+export async function tick(ctx, dry) {
+  let obs;
+  try {
+    const blocked = await on(ctx, "inspect", (s) => {
+      const h = gate(ctx, s);
+      if (h.checkFailures >= 3) return "review-environment";
+      if (h.retryAfter && timestamp() < h.retryAfter) return "backoff";
+      return null;
+    });
+    if (blocked) return { reason: blocked };
+    environment(ctx);
+    obs = await observations(ctx);
+  } catch (e) {
+    const reason = e instanceof Halt ? e.message : "preflight-failed";
+    if (
+      !dry &&
+      !["not-enabled", "paused", "grant-changed", "expired"].includes(reason)
+    )
+      await on(ctx, "write", (s) => {
+        const h = bound(ctx, s);
+        if (h.paused) return;
+        h.diagnostic = reason;
+        h.checkFailures = Math.min((h.checkFailures ?? 0) + 1, 3);
+        h.retryAfter = new Date(
+          Date.now() + ctx.interval * 1000 * 2 ** h.checkFailures,
+        ).toISOString();
+        h.nextCheck = h.checkFailures >= 3 ? null : h.retryAfter;
+      });
+    return { reason };
+  }
+  const decision = await on(ctx, dry ? "inspect" : "write", (s) => {
+    const result = plan(ctx, s, obs);
+    if (dry) return result;
+    const h = s.host;
+    h.checks++;
+    if (!["backoff", "review-environment"].includes(result.reason)) {
+      h.checkFailures = 0;
+      delete h.retryAfter;
+      delete h.diagnostic;
+      h.lastCheck = timestamp();
+      h.nextCheck = mine(s).some(active)
+        ? new Date(
+            Math.min(Date.parse(ctx.until), Date.now() + ctx.interval * 1000),
+          ).toISOString()
+        : null;
+      if (result.reason === "budget") h.diagnostic = "budget";
+    }
+    if (!result.id) return result;
+    const j = mine(s).find((j) => j.id === result.id),
+      at = timestamp();
+    const claim = transition(j, "claim", ctx.owner, at);
+    need(
+      j.state === "claimed" && claim && claim === j.claim,
+      "claim-unconfirmed",
+    );
+    const a = {
+      id: randomUUID(),
+      claimedAt: at,
+      revision: j.revision,
+      version: ctx.version,
+      grant: ctx.grant,
+      supervisor: process.pid,
+      deadline: new Date(Date.now() + ctx.maxSeconds * 1000).toISOString(),
+    };
+    j.host.history.push(a);
+    return { ...result, attemptId: a.id };
+  });
+  if (dry || !decision.id) return decision;
+  return startWorker(ctx, decision);
+}
+
+// A separate process must reread the durable intent. A dispatch id is not a
+// claim credential. Credentials never appear in argv, status or child output.
+export async function execute(ctx, { id, attemptId }) {
+  environment(ctx);
+  const job = await on(ctx, "inspect", (s) => {
+    gate(ctx, s);
+    return dataFor(ctx, current(s, id, attemptId));
+  });
+  const remote = sourceCheck(ctx, [job]);
+  const latest = check(job.input, remote, timestamp());
+  inspectInputs(ctx, job);
+  const folder = home + "/" + attemptId;
+  await checkPrivatePath(ctx.root, folder, { directory: true, create: true });
+  const dir = join(ctx.root, folder);
+  // Recheck after all potentially slow observations, immediately before work.
+  environment(ctx);
+  let { startedAt, deadline } = await on(ctx, "write", (s) => {
+    gate(ctx, s);
+    const j = current(s, id, attemptId),
+      a = attempt(j);
+    need(
+      !a.pid &&
+        !a.startedAt &&
+        a.supervisor === process.ppid &&
+        Date.parse(a.deadline) > Date.now(),
+      "worker-changed",
+    );
+    need(
+      j.input.kind === "device"
+        ? j.result === "available"
+        : latest === j.result,
+      "source-changed",
+    );
+    if (!ctx.model) a.startedAt = timestamp();
+    a.pid = process.pid;
+    return { startedAt: a.startedAt, deadline: a.deadline };
+  });
+  const beforeModel = async () => {
+    if (isProposal(job)) {
+      environment(ctx);
+      sourceCheck(ctx, [job]);
+      await checkModel(ctx, dir);
+      environment(ctx);
+      inspectInputs(ctx, job);
+    }
+    return on(ctx, "write", (s) => {
+      checkPrior(s, ctx, job);
+      gate(ctx, s);
+      const a = attempt(current(s, id, attemptId));
+      need(
+        !a.modelIntent && a.pid === process.pid && a.deadline > timestamp(),
+        "model-gate",
+      );
+      a.modelIntent = true;
+      startedAt = a.startedAt = timestamp();
+    });
+  };
+  const answer = await perform(ctx, job, dir, beforeModel, deadline);
+  const receipt = {
+    id,
+    attemptId,
+    operation: operation(job),
+    head: job.input.head,
+    startedAt,
+    finishedAt: timestamp(),
+    answer,
+  };
+  save(join(dir, "receipt.json"), receipt);
+  return { returned: true };
+}
+
+async function artifact(ctx, j) {
+  const a = attempt(j),
+    job = ctx.jobs.find((task) => operation(task) === j.host.op);
+  assert.equal(specification(job), j.host.spec);
+  const relative = home + "/" + a.id + "/receipt.json";
+  await checkPrivatePath(ctx.root, relative);
+  const path = join(ctx.root, relative),
+    bytes = artifactBytes(path),
+    r = JSON.parse(bytes);
+  exact(r, "id attemptId operation head startedAt finishedAt answer");
+  assert.ok(
+    a.startedAt &&
+      r.startedAt === a.startedAt &&
+      r.finishedAt >= a.startedAt &&
+      r.finishedAt <= timestamp(),
+  );
+  assert.equal(r.attemptId, a.id);
+  assert.equal(r.operation, j.host.op);
+  assert.equal(r.head, j.input.head);
+  assert.equal(r.id, j.id);
+  const verdict = verify(ctx, job, r.answer);
+  return {
+    verdict,
+    evidence: relative,
+    receiptSha256: hash(bytes),
+    verifiedAt: timestamp(),
+    uncovered:
+      job.action === "agenda"
+        ? "product-and-desktop"
+        : "behavior-installation-and-approval",
+    next: isProposal(job)
+      ? "review-before-use"
+      : job.action === "agenda"
+        ? "independent-review"
+        : "review-source-delta",
+  };
+}
+async function verified(ctx, j) {
+  try {
+    return await artifact(ctx, j);
+  } catch {
+    return null;
+  }
+}
+
+async function startWorker(ctx, { id, attemptId }) {
+  const child = spawn(
+    process.execPath,
+    [join(ctx.cwd, "scripts/task-host.mjs"), "work", "--config", ctx.config],
+    {
+      cwd: ctx.cwd,
+      stdio: ["pipe", "ignore", "ignore"],
+    },
+  );
+  const exit = await new Promise((resolve) => {
+    child.once("error", () => resolve({ code: null, spawnFailed: !child.pid }));
+    child.once("close", (code) => resolve({ code }));
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify({ id, attemptId }));
+  });
+  const snapshot = await on(ctx, "inspect", (s) => current(s, id, attemptId));
+  const result = exit.code === 0 ? await verified(ctx, snapshot) : null;
+  return on(ctx, "write", async (s) => {
+    const h = bound(ctx, s),
+      j = current(s, id, attemptId),
+      a = attempt(j);
+    need(
+      j.claim === snapshot.claim && j.revision === snapshot.revision,
+      "stale-write",
+    );
+    a.exit = exit.code;
+    a.exitAt = timestamp();
+    if (exit.spawnFailed && !a.startedAt) {
+      // Only a proved failure to spawn may be retried without a new review.
+      delete j.claim;
+      j.state = "ready";
+      j.host.issue = "spawn-failed";
+      j.host.retryAfter = new Date(
+        Date.now() + ctx.interval * 1000 * 2 ** j.host.history.length,
+      ).toISOString();
+    } else if (!result || a.exitAt > a.deadline) {
+      j.state = "unverified";
+      delete j.claim;
+      j.host.issue = a.exitAt > a.deadline ? "overrun" : "check-original";
+      await capture(s, {
+        taskId: j.input.goal,
+        runId: attemptId,
+        issue: { kind: "recovery" },
+      });
+    } else {
+      // Writing the original task and closing its event are one atomic rename.
+      j.host.result = result;
+      transition(j, "done", ctx.owner, timestamp(), snapshot.claim);
+      if (!mine(s).some(active)) h.nextCheck = null;
+    }
+    return {
+      id,
+      attemptId,
+      state: j.state,
+      result: j.host.result?.verdict,
+      reason: j.host.issue,
+    };
+  });
+}
+
+export async function reconcile(ctx, data) {
+  const { id, revision, owner, outcome, attemptId } = data;
+  const snapshot = await on(ctx, "inspect", (s) => {
+    const h = bound(ctx, s);
+    need(h.paused && owner === h.owner, "pause-and-check-owner");
+    const j = mine(s).find((x) => x.id === id);
+    need(
+      j && held(j) && attempt(j).id === attemptId && j.revision === revision,
+      "stale-recovery",
+    );
+    return j;
+  });
+  const a = attempt(snapshot);
+  const job = dataFor(ctx, snapshot);
+  need(
+    ["unknown", "completed", "not-started", "revoked", "changed"].includes(
+      outcome,
+    ),
+    "check-outcome",
+  );
+  // Never infer execution from the age of a lease. A surviving PID (including
+  // PID reuse) blocks recovery even if an observer believes the job is over.
+  for (const pid of [a.supervisor, a.pid].filter(Boolean)) {
+    let absent = false;
+    try {
+      process.kill(pid, 0);
+    } catch (e) {
+      absent = e.code === "ESRCH";
+    }
+    need(absent, "worker-may-be-live");
+  }
+  const result = await verified(ctx, snapshot);
+  let proof;
+  if (outcome === "completed") {
+    need(
+      result && data.receiptSha256 === result.receiptSha256,
+      "receipt-required",
+    );
+    proof = result.receiptSha256;
+  } else if (outcome === "not-started") {
+    environment(ctx);
+    need(
+      !a.startedAt &&
+        !a.modelIntent &&
+        !existsSync(join(ctx.root, home, a.id, "receipt.json")) &&
+        data.authorized === true,
+      "cannot-prove-no-start",
+    );
+    // The original owner supplies an independent, private, per-attempt review.
+    const path = join(ctx.root, home, "review-" + a.id + ".json");
+    const bytes = artifactBytes(path);
+    const review = JSON.parse(bytes);
+    assert.deepEqual(review, {
+      id,
+      revision,
+      owner,
+      attemptId,
+      outcome,
+      authorized: true,
+      head: job.input.head,
+    });
+    proof = hash(bytes);
+    need(proof === data.receiptSha256, "review-required");
+  }
+  const latest =
+    ["ci", "review"].includes(job.input.kind) && proof
+      ? check(job.input, sourceCheck(ctx, [job]), timestamp())
+      : snapshot.result;
+  return on(ctx, "write", (s) => {
+    const h = bound(ctx, s),
+      j = mine(s).find((x) => x.id === id);
+    need(
+      h.paused &&
+        held(j) &&
+        j.revision === revision &&
+        attempt(j).id === attemptId,
+      "stale-recovery",
+    );
+    if (outcome === "not-started")
+      need(
+        timestamp() < ctx.until &&
+          !attempt(j).startedAt &&
+          !attempt(j).modelIntent,
+        "no-permission",
+      );
+    recover(
+      j,
+      { ...data, input: j.input, receiptSha256: proof },
+      timestamp(),
+      latest,
+    );
+    if (j.state === "done") j.host.result = result;
+    if (j.state === "claimed") {
+      // recover() verifies the review and invalidates the previous credential.
+      // Only a subsequent unpaused tick can start the replacement worker.
+      j.state = "ready";
+      delete j.claim;
+    }
+    if (j.state !== "unverified") delete j.host.issue;
+    return { id, state: j.state, revision: j.revision };
+  });
+}
+
+// A foreground retry request is a decision point, not another scheduler.
+// Match the exact existing operation, then look at its original artifact.
+// A required new run always needs its own approved intent.
+export async function recheck(ctx, { id, owner, operation: op }) {
+  const snapshot = await on(ctx, "inspect", (s) => {
+    gate(ctx, s);
+    const j = mine(s).find((x) => x.id === id);
+    need(
+      j?.owner === owner && owner === ctx.owner && j.host.op === op,
+      "check-owner-or-intent",
+    );
+    return j;
+  });
+  if (!held(snapshot) && snapshot.state !== "done")
+    return { reason: "use-tick" };
+  const task = dataFor(ctx, snapshot);
+  environment(ctx);
+  const remote = sourceCheck(ctx, [task]);
+  if (["ci", "review"].includes(task.input.kind)) {
+    need(
+      check(task.input, remote, timestamp()) === snapshot.result,
+      "source-changed",
+    );
+  }
+  const prior =
+    snapshot.state === "done" ? await verified(ctx, snapshot) : null;
+  return on(ctx, "write", async (s) => {
+    gate(ctx, s);
+    const j = mine(s).find((x) => x.id === id);
+    need(
+      j?.state === snapshot.state && j?.revision === snapshot.revision,
+      "state-changed",
+    );
+    if (j.state === "claimed") return { reason: "in-flight" };
+    const reusable =
+      !!prior && prior.receiptSha256 === j.host.result?.receiptSha256;
+    const record = {
+      taskId: j.input.goal,
+      runId: (reusable ? "retry-" : "proof-") + attempt(j).id,
+      ...(reusable
+        ? { decision: "reuse", cause: "already-verified" }
+        : { issue: { kind: "recovery", cause: "check-original" } }),
+    };
+    const { notices } = await capture(s, record);
+    return {
+      reason: reusable ? "read-original" : "owner-review",
+      notices,
+      result: reusable ? j.host.result : undefined,
+    };
+  });
+}
+
+// Archive only the stopped grant. A later approved release can use the same
+// common directory without replacing task history or reviving the old grant.
+export async function retire(ctx) {
+  if (ctx.host === "launchd") {
+    const service = launch(ctx);
+    need(
+      service.loaded === false && service.installed === false,
+      "unload-first",
+    );
+  }
+  return on(ctx, "write", (s) => {
+    unchanged(ctx);
+    const h = s.host;
+    need(!h?.active && !h?.changing && !mine(s).some(active), "disable-first");
+    const archive = join(ctx.root, home, "grant-" + ctx.fingerprint + ".json");
+    need(!existsSync(archive), "already-retired");
+    renameSync(ctx.config, archive);
+    return { retired: ctx.fingerprint };
+  });
+}

@@ -105,6 +105,10 @@ jq -c '
 
 ## 触发与复核
 
+[宿主](task-host.md)的 `recheck` 在明确请求重复且核实同一产物时记录一次可避免复测，回执损坏另外保留查证。普通空闲、到期、必要授权和预定复测不算故障。已确认的换项等待、人工求助、复测可沿 `record` 或 `finish` 传 `taskId`、`runId`、`decision`（分别为 `switch`、`help`、`reuse`）和已确认的 `cause`。原因未核时省略，正常决定用 `expected`。普通同因问题在处置后从新的独立任务重新累计。旧上报和自测不重复触发。
+
+`show` 的 `issues` 可在提示已读或中断后读回。以原 `taskId`、`runId` 的 JSON 输入 `node scripts/task-followup.mjs ack` 标已读，加 `owner` 登记接手。回报 `issue.handledBy` 仅记处置。复核时在原游标目录保存私有 `fix-<proofSha256>.json`，再用同一接手输入加 `proofSha256` 执行 `ack`。文件含原 `taskId`、`runId`、`kind`、`cause`、`handledBy`、`owner`，另有不同的 `reviewer`、完整 `candidate` 提交和 `regression`、`control`。两例分别含不同 `id` 及结果代号 `expected`、`before`、`after`。旧反例先失败，正常对照始终通过。工具核记录和摘要，审查人核执行原件。原件缺失或变动恢复待核提示。
+
 沿[接回入口](task-context.md#接回与停用)运行。登记后原评测命令会检查本次 `--task` 所选摘要，提示单独输出到标准错误。也可用 `node scripts/task-followup.mjs record < "$summary"` 从原任务的脱敏摘要取 `harnessEvaluation`，保留原 runId 和 taskId。无评估附件的事件可只给这两个编号与 `issue`。不传对话、私人标识、秘密和本机路径。完成一项时可用 `finish` 代替 `record`，输入相同。首次使用按已核原件补采，不能从未分类的旧日志猜测。输出的信号只用于选下一步，在原任务记录实际结论。提示已读不代表处置完成。核实修复与对照后，复用同一任务、运行、事件类型和根因编号，用 `record` 补一次 `issue.handledBy`，只传受限核验记录的脱敏代号。处置后同因新运行的严重事件重新提示保护。跨任务同因再复核共用入口。
 
 | 输入与执行时机                                  | 处理和去重                                                                                                                                                                                                                   |
