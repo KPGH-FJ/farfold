@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -372,6 +373,88 @@ export async function command(root, cmd, data = {}, live = false) {
   });
 }
 
+// Sleep outside the cursor lock. A wake-up is a hint only. The owning
+// executor still scans and claims against the actual source before acting.
+export async function waitForChange(
+  root,
+  { owner, ids, until },
+  live,
+  pause = sleep,
+) {
+  assert.match(owner, code);
+  assert.ok(Array.isArray(ids) && ids.length > 0 && ids.length <= 8);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(new Date(until).toISOString(), until);
+  const budget = Date.parse(until) - Date.now();
+  assert.ok(budget > 0 && budget <= 30 * 60_000);
+  const limit = performance.now() + budget;
+  const snapshot = () =>
+    transaction(root, "inspect", async (state) => {
+      const jobs = ids.map((id) => {
+        const job = state.jobs.find((j) => j.id === id);
+        assert.ok(job && job.owner === owner && identity(job.input) === id);
+        return job;
+      });
+      return jobs;
+    });
+  const remaining = (end) =>
+    Math.floor(Math.min(limit - performance.now(), end - Date.now()));
+  const deadline = Date.parse(until);
+  for (;;) {
+    const jobs = await snapshot();
+    const next = Math.min(
+      deadline,
+      ...jobs
+        .filter((j) => j.input.kind === "deadline")
+        .map((j) => Date.parse(j.input.due)),
+    );
+    const network = jobs.filter((j) => ["ci", "review"].includes(j.input.kind));
+    let uncertain = false;
+    if (network.length && jobs.every((j) => j.state === "waiting")) {
+      let remote;
+      const timeout = remaining(next);
+      if (live && timeout > 0) {
+        try {
+          remote = readRemote(timeout);
+        } catch {
+          /* Preserve all waits. */
+        }
+      }
+      uncertain = !remote;
+      for (const job of network) {
+        const left = remaining(next);
+        if (!remote || left <= 0) break;
+        const result = check(
+          job.input,
+          remote,
+          new Date().toISOString(),
+          undefined,
+          left,
+        );
+        if (remaining(next) <= 0) break;
+        if (result === "offline" || result === "unknown") uncertain = true;
+        observe(job, result, new Date().toISOString());
+        if (job.state !== "waiting") break;
+      }
+    }
+    // Re-read even on the last pass. Cancellations and claims during network
+    // I/O win over remote hints. Deadlines use the time after the final read.
+    const current = await snapshot();
+    const now = new Date().toISOString();
+    const visible = jobs.map((job, i) => {
+      const v = current[i].state === "waiting" ? job : current[i];
+      if (v.state === "waiting" && v.input.kind === "deadline")
+        observe(v, check(v.input, null, now), now);
+      return { id: v.id, state: v.state, result: v.result };
+    });
+    if (visible.some((j) => j.state !== "waiting"))
+      return { reason: "changed", jobs: visible };
+    if (remaining(deadline) <= 0) return { reason: "timeout", jobs: visible };
+    if (uncertain) return { reason: "unconfirmed", jobs: visible };
+    await pause(Math.max(1, Math.min(45000, remaining(next))));
+  }
+}
+
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
@@ -385,7 +468,9 @@ if (
       : JSON.parse((await import("node:fs")).readFileSync(0, "utf8"));
     console.log(
       JSON.stringify(
-        await command(commonDir(process.cwd()), cmd, data, !!option),
+        cmd === "wait"
+          ? await waitForChange(commonDir(process.cwd()), data, !!option)
+          : await command(commonDir(process.cwd()), cmd, data, !!option),
       ),
     );
   } catch {
