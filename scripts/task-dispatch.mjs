@@ -56,7 +56,7 @@ const dataFor = (ctx, j) => {
   need(
     task &&
       specification(task) === j.host.spec &&
-      identity(task.input) === j.id &&
+      (j.state === "done" || identity(task.input) === j.id) &&
       j.id === identity(j.input) &&
       ctx.owner === j.owner,
     "handoff-mismatch",
@@ -228,7 +228,11 @@ export async function enable(ctx) {
           "intent-changed",
         );
         if (old.state === "done") {
-          need(await verified(ctx, old), "verify-prior-result");
+          const prior = await verified(ctx, old);
+          need(
+            prior && prior.receiptSha256 === old.host.result?.receiptSha256,
+            "verify-prior-result",
+          );
           continue;
         }
         need(

@@ -516,3 +516,30 @@ fs.writeFileSync(value("-o"),JSON.stringify({place:"青竹厅",time:"15:30",sour
     expect(s.run("status").modelIntents).toBe(1);
   },
 );
+
+test(
+  "a completed business operation keeps its original receipt when the owner reschedules",
+  opts,
+  () => {
+    const s = make();
+    s.setup();
+    s.run("tick");
+    s.run("disable");
+    const j = s.read().jobs[0];
+    s.run("retire");
+    expect(s.run("configure", s.config, true).reason).toBe("already-retired");
+    s.config.grant = "next-grant";
+    s.job.input.due = new Date().toISOString();
+    s.setup();
+    expect(
+      s.run("recheck", { id: j.id, owner: j.owner, operation: j.host.op })
+        .reason,
+    ).toBe("read-original");
+    expect(s.run("status").actions).toBe(1);
+    s.run("disable");
+    const path = join(s.cwd, ".git", j.host.result.evidence);
+    writeFileSync(path, readFileSync(path, "utf8") + " ");
+    expect(s.run("enable", {}, true).reason).toBe("verify-prior-result");
+    expect(s.run("status").active).toBe(false);
+  },
+);

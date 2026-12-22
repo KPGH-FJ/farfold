@@ -239,7 +239,13 @@ export async function configure(base, data) {
     directory: true,
     create: !existsSync(join(base.root, home)),
   });
-  save(ctx.config, { ...data, cwd: ctx.cwd });
+  const grant = { ...data, cwd: ctx.cwd };
+  const fingerprint = hash(JSON.stringify(grant));
+  need(
+    !existsSync(join(base.root, home, "grant-" + fingerprint + ".json")),
+    "already-retired",
+  );
+  save(ctx.config, grant);
   return { configured: true, active: false, version: ctx.version };
 }
 export async function load(base) {
