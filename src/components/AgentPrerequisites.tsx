@@ -39,7 +39,7 @@ export function AgentPrerequisites({
 }) {
   const [info, setInfo] = useState<PreparationInfo | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [stage, setStage] = useState<{
@@ -172,15 +172,17 @@ export function AgentPrerequisites({
         (p) => {
           if (installing.current === operation && !published) {
             operation.canCancel &&= canCancelProgramInstall(p);
-            if (p.stage === "ready") published = true;
+            if (p.stage === "ready") {
+              published = true;
+              if (mode === "prepare_candidate" && !operation.selectionChanged)
+                setNotice(S.candidateInstalled);
+            }
             setStage({
               canCancel: operation.canCancel,
               label: installProgressLabel(
                 p,
-                mode === "prepare_candidate" &&
-                  p.stage === "ready" &&
-                  !operation.selectionChanged
-                  ? S.candidateInstalled
+                published
+                  ? S.loading
                   : mode === "prepare_candidate" && p.stage === "check"
                     ? S.candidateChecking
                     : (S.installStages[p.stage] ??
@@ -213,8 +215,10 @@ export function AgentPrerequisites({
       try {
         await callbacks.current.onInstalled?.();
       } catch (reason) {
-        if (installing.current === operation)
-          setError(uiError(reason, S.refreshProgramsFailed));
+        if (installing.current === operation) {
+          const message = uiError(reason, S.refreshProgramsFailed);
+          setError(result ? message : [S.installedCheckFailed, message]);
+        }
       }
     } catch (reason) {
       if (installing.current === operation)
@@ -401,11 +405,12 @@ export function AgentPrerequisites({
           {checkError}
         </p>
       )}
-      {error && (
-        <p className="ac-error" role="alert">
-          {error}
-        </p>
-      )}
+      {error &&
+        [error].flat().map((message, index) => (
+          <p key={index} className="ac-error" role="alert">
+            {message}
+          </p>
+        ))}
       {notice && (
         <p className="auth-note" role="status">
           {notice}

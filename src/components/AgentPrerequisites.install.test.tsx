@@ -944,3 +944,52 @@ it("does not infer publication from an activation that failed", async () => {
   expect(installed).not.toHaveBeenCalled();
   expect(button(nodes, S.install).props.disabled).toBe(false);
 });
+
+it("retires candidate guidance as soon as the selection changes during the final read", async () => {
+  current = versionedProgram();
+  const request = deferred<PreparationInfo>();
+  h.invoke.mockImplementation((cmd: string, args) => {
+    if (cmd !== "agent_dependency_install") return Promise.resolve(current);
+    args.onProgress.onmessage({ stage: "ready" });
+    return request.promise;
+  });
+  click(button(await settled(), S.installCandidate));
+  expect(
+    (await settled()).some((n) => n.props.children === S.candidateInstalled),
+  ).toBe(true);
+  props.selectedProgram = "new-selection";
+  props.refreshKey = "new-selection";
+  const switched = await settled();
+  request.resolve(current);
+  expect(paragraphs(await settled())).not.toContain(S.candidateInstalled);
+  expect(switched.some((n) => n.props.children === S.candidateInstalled)).toBe(
+    false,
+  );
+});
+
+it("keeps a failed post-install check separate from a failed list refresh", async () => {
+  const request = deferred<PreparationInfo>();
+  h.invoke.mockImplementation((cmd: string, args) => {
+    if (cmd !== "agent_dependency_install") return Promise.resolve(current);
+    args.onProgress.onmessage({ stage: "ready" });
+    return request.promise;
+  });
+  current = versionedProgram("unknown");
+  current.dependencies[0].status = "missing";
+  current.dependencies[0].installable = true;
+  installed.mockRejectedValueOnce(new Error("fixture-list"));
+  click(button(await settled(), S.install));
+  await settled();
+  current = versionedProgram("satisfied");
+  props.selectedProgram = "installed";
+  props.refreshKey = "installed";
+  await settled();
+  request.reject(new Error("fixture-check"));
+  const nodes = await settled();
+  expect
+    .soft(alerts(nodes))
+    .toEqual([S.installedCheckFailed, S.refreshProgramsFailed]);
+  click(button(nodes, S.retry));
+  expect(alerts(await settled())).toEqual([]);
+  expect(installed).toHaveBeenCalledOnce();
+});
