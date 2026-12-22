@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { intake, readRemote, describePulls } from "./task-intake.mjs";
 const main = "a".repeat(40),
@@ -82,6 +86,55 @@ it("does not use partial or offline history to retire missing items", () => {
   expect(intake({ lastCheck: { main } }).summary.join(" ")).toContain(
     "当前许可、候选和桌面状态未知",
   );
+});
+it("keeps the offline warning with and without a local main ref", () => {
+  const root = mkdtempSync(join(tmpdir(), "farfold-intake-"));
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)),
+  );
+  const git = (...args) =>
+    execFileSync("git", args, {
+      cwd: root,
+      env,
+      stdio: "pipe",
+      encoding: "utf8",
+    }).trim();
+  try {
+    git("init", "-q", "--template=");
+    mkdirSync(join(root, "plans"));
+    writeFileSync(join(root, "plans/agent-access.md"), "#42\n");
+    git("add", "plans/agent-access.md");
+    const id = git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgSign=false",
+      "commit-tree",
+      git("write-tree"),
+      "-m",
+      "preview",
+    );
+    git("update-ref", "--no-deref", "HEAD", id);
+    git("update-ref", "refs/remotes/pull/42/merge", id);
+    const lastCheck = { main: id, checkedAt: "2026-12-11T00:00:00Z" };
+    const read = () => intake({ cwd: root, root, lastCheck });
+    const missing = read();
+    expect(missing.stale).toBe(true);
+    expect(missing.base).toBeUndefined();
+    expect(missing.summary.join(" ")).toContain("禁止照旧记录派发");
+    git("update-ref", "refs/remotes/origin/main", id);
+    const local = read();
+    expect(local).toMatchObject({ stale: false, base: id });
+    for (const view of [missing, local]) {
+      const summary = view.summary.join(" ");
+      expect(summary).toContain(lastCheck.checkedAt);
+      expect(summary).toContain("当前许可、候选和桌面状态未知");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 it("retains remote evidence without guessing a plan when the main object is unavailable", () => {
   const remote = readRemote(5000, () => page([42, 43]));
