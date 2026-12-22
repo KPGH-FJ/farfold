@@ -171,9 +171,12 @@ function add(state, row) {
           Date.parse(b.updatedAt) > Date.parse(a.updatedAt ?? a.observedAt),
       );
     if (a || b) next.harnessEvaluation = merge(a, b ?? {});
-    // Incidents can be added to an older measurement. Order by initial
-    // incident intake so a later report cannot precede its handled cause.
-    if (!prior.issue && next.issue) {
+    // A new incident or its first receipt takes effect at intake. Backdating
+    // the receipt would label intervening reports as recurrences.
+    if (
+      (!prior.issue && next.issue) ||
+      (!prior.issue?.handledBy && next.issue?.handledBy)
+    ) {
       state.summaries.splice(state.summaries.indexOf(prior), 1);
       state.summaries.push(prior);
     }
@@ -256,8 +259,12 @@ export async function advance(
       const { row, emergency } = await collect(state, record);
       if (emergency) incomplete.push(emergency);
       const records = [...state.summaries, ...incomplete];
+      // Only identify the closing task. The merged incident is already in
+      // intake order and replaying a stale copy here could reopen it.
       if (phase === "finish")
-        records.push(row ?? (finishTask ? { taskId: finishTask } : {}));
+        records.push({
+          taskId: row?.harnessEvaluation?.taskId ?? row?.taskId ?? finishTask,
+        });
       notices = signals({ now, records, phase, version }).filter(
         (item) => !state.seen.includes(item.key),
       );

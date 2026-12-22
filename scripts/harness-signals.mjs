@@ -41,7 +41,7 @@ function issues(records, emit) {
     if (!urgent && !repeatOnly.includes(kind)) continue;
     const receipt = record.issue.handledBy;
     const key = JSON.stringify([kind, root]);
-    // Summary order is the original intake order, not the last scan time.
+    // Summaries are ordered by incident or first handling, never by rescan.
     // A receipt covers just the reported run. A later report with a new
     // run ID must survive the existing seen-key filter.
     if (
@@ -66,7 +66,7 @@ function issues(records, emit) {
         emit(
           "event",
           kind,
-          [root, prior],
+          [root, prior, run],
           "同一问题在处置后复发。" + immediate[kind],
         );
       else emit("event", kind, root ?? [run ?? task ?? null], immediate[kind]);

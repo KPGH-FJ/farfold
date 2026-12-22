@@ -275,7 +275,12 @@ it("separates handled issues from reminders and protects a new occurrence", () =
   expect(reported[1].action).toContain("保护");
   expect(reported[1].key).not.toBe(original[0].key);
   expect(check([fixed, next, next])).toEqual(reported);
-  expect(JSON.stringify(reported)).not.toContain("proof-1");
+  const third = { ...one, runId: "third" };
+  const both = check([fixed, next, third, next, third]);
+  expect(both.slice(0, 2)).toEqual(reported);
+  expect(both.map((r) => r.kind)).toEqual(["handled", "event", "event"]);
+  expect(both[2].action).toEqual(reported[1].action);
+  expect(JSON.stringify(both)).not.toMatch(/proof-1|second|third/);
 });
 
 it("keeps a safety alert when the handling reference is missing or ambiguous", () => {
