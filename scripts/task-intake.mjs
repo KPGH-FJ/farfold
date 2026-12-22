@@ -60,47 +60,166 @@ export function referencedPRs(text) {
   return refs;
 }
 
-// Query only the known project. Never send branch names, documents, paths or task inputs.
-export function readRemote(timeout = limits.timeout) {
-  assert.ok(Number.isSafeInteger(timeout) && timeout > 0);
-  const query =
-    'query{repository(owner:"KPGH-FJ",name:"farfold"){ref(qualifiedName:"refs/heads/main"){target{oid}} pullRequests(first:100,states:OPEN,baseRefName:"main"){pageInfo{hasNextPage} nodes{number isDraft baseRefOid headRefOid potentialMergeCommit{oid parents(first:2){nodes{oid}}}}}}}';
-  const { data, errors } = JSON.parse(
+// Query only the fixed repository. The only variable is GitHub's own cursor.
+// Do not send local branch names, task IDs or numbers extracted from a plan.
+function githubPage(timeout, cursor) {
+  const query = `query($after:String) {
+    repository(owner:"KPGH-FJ",name:"farfold") {
+      ref(qualifiedName:"refs/heads/main"){target{oid}}
+      ${cursor === null ? "recent:pullRequests(first:100,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number state}}" : ""}
+      pullRequests(first:100,states:OPEN,orderBy:{field:CREATED_AT,direction:ASC},after:$after) {
+        pageInfo{hasNextPage endCursor}
+        nodes{number isDraft baseRefName baseRefOid headRefOid potentialMergeCommit{oid parents(first:2){nodes{oid}}}}
+      }
+    }
+  }`;
+  return JSON.parse(
     execFileSync(
       "gh",
-      ["api", "--hostname", "github.com", "graphql", "-f", "query=" + query],
-      { ...limits, timeout: Math.min(limits.timeout, timeout) },
+      [
+        "api",
+        "--hostname",
+        "github.com",
+        "graphql",
+        "-f",
+        "query=" + query,
+        ...(cursor === null ? [] : ["-f", "after=" + cursor]),
+      ],
+      { ...limits, timeout },
     ),
   );
-  assert.ok(!errors);
-  const { ref, pullRequests } = data.repository;
-  const main = ref.target.oid;
-  assert.match(main, sha);
-  const prs = pullRequests.nodes.map((row) => {
-    assert.ok(Number.isSafeInteger(row.number));
-    assert.match(row.headRefOid, sha);
-    assert.match(row.baseRefOid, sha);
-    const p = row.potentialMergeCommit;
-    const [base, head] = p?.parents.nodes ?? [];
-    return {
-      number: row.number,
-      head: row.headRefOid,
-      base: row.baseRefOid,
-      draft: row.isDraft,
-      preview:
-        base?.oid === row.baseRefOid &&
-        head?.oid === row.headRefOid &&
-        sha.test(p.oid)
-          ? p.oid
-          : null,
-    };
-  });
+}
+
+export function readRemote(timeout = limits.timeout, request = githubPage) {
+  assert.ok(Number.isSafeInteger(timeout) && timeout > 0);
+  const until = performance.now() + Math.min(limits.timeout, timeout);
+  const prs = [],
+    cursors = new Set(),
+    numbers = new Set();
+  let main,
+    recent,
+    cursor = null;
+  do {
+    const remaining = Math.floor(until - performance.now());
+    assert.ok(remaining > 0);
+    const { data, errors } = request(remaining, cursor);
+    assert.ok(!errors);
+    const repo = data.repository;
+    const { ref, pullRequests } = repo;
+    if (cursor === null) {
+      main = ref.target.oid;
+      assert.match(main, sha);
+      recent = repo.recent.nodes;
+    }
+    assert.equal(ref.target.oid, main);
+    for (const row of pullRequests.nodes) {
+      assert.ok(
+        Number.isSafeInteger(row.number) &&
+          row.number > 0 &&
+          !numbers.has(row.number),
+      );
+      numbers.add(row.number);
+      assert.equal(typeof row.isDraft, "boolean");
+      assert.match(row.headRefOid, sha);
+      assert.match(row.baseRefOid, sha);
+      const p = row.potentialMergeCommit;
+      const [base, head] = p?.parents.nodes ?? [];
+      const targetsMain = row.baseRefName === "main";
+      prs.push({
+        number: row.number,
+        head: row.headRefOid,
+        base: row.baseRefOid,
+        targetsMain,
+        draft: row.isDraft,
+        preview:
+          targetsMain &&
+          base?.oid === row.baseRefOid &&
+          head?.oid === row.headRefOid &&
+          sha.test(p.oid)
+            ? p.oid
+            : null,
+      });
+    }
+    const info = pullRequests.pageInfo;
+    if (info.hasNextPage === false) break;
+    cursor = info.endCursor;
+    assert.ok(
+      info.hasNextPage === true &&
+        typeof cursor === "string" &&
+        cursor &&
+        !cursors.has(cursor),
+    );
+    cursors.add(cursor);
+  } while (true);
   return {
     main,
     prs,
-    partial: pullRequests.pageInfo.hasNextPage,
+    recent,
+    partial: false,
     checkedAt: new Date().toISOString(),
   };
+}
+
+// A plan mention determines where to look for the owner, never permission.
+// Only a positive result from the same query can classify an absent reference.
+export function describePulls(basis, remote, head) {
+  const remaining = referencedPRs(basis);
+  const summary = [],
+    related = [],
+    other = [];
+  for (const row of remote.prs) {
+    const planned = remaining.delete(row.number);
+    const detail =
+      row.head === head || basis.includes("/pull/" + row.number + ")");
+    const label =
+      "#" +
+      row.number +
+      (detail
+        ? (row.draft ? " 草稿 " : " ") +
+          row.head +
+          " · 预览 " +
+          (row.preview ?? "未知")
+        : "@" + row.head.slice(0, 9));
+    const reason =
+      row.targetsMain === false
+        ? "非主线"
+        : row.base !== remote.main
+          ? "旧基线"
+          : !row.preview
+            ? "预览未知"
+            : "";
+    const note = label + (reason ? "(" + reason + ")" : "");
+    if (!planned) other.push(note);
+    else if (detail) summary.push(note);
+    else related.push(note);
+  }
+  if (related.length) summary.push("在途 " + related.join(" "));
+  if (other.length)
+    summary.push("主线计划未关联，仅提示，不派发 " + other.join(" "));
+  if (remote.partial) summary.push("在途清单不完整，缺项须单查。");
+  else
+    for (const [state, label] of [
+      ["MERGED", "已合入，核主线结果"],
+      ["CLOSED", "已关闭，原主责核替代去向"],
+    ]) {
+      const matches = (remote.recent ?? []).filter(
+        (p) => p.state === state && remaining.delete(p.number),
+      );
+      if (matches.length)
+        summary.push(
+          label + " " + matches.map((p) => "#" + p.number).join(" "),
+        );
+    }
+  if (remaining.size)
+    summary.push(
+      "状态待核 " +
+        [...remaining].map((n) => "#" + n).join(" ") +
+        "，查原件和替代关系。",
+    );
+  summary.push(
+    "主 Agent 按当前接续查到期与独立项。原主责核归属、预览、实装与许可，条件未知只查证，不派发。",
+  );
+  return summary;
 }
 
 export function intake({
@@ -189,42 +308,10 @@ export function intake({
         : null,
     ];
     const basis = git(root, "show", base + ":" + plan);
-    const linked = referencedPRs(basis);
-    const related = [];
-    for (const row of remote?.prs ?? []) {
-      if (row.head !== head && !linked.has(row.number)) continue;
-      if (row.head !== head && !basis.includes("/pull/" + row.number + ")")) {
-        related.push(
-          "#" +
-            row.number +
-            "@" +
-            row.head.slice(0, 9) +
-            (row.base !== base ? "(旧基线)" : !row.preview ? "(预览未知)" : ""),
-        );
-        continue;
-      }
-      summary.push(
-        "#" +
-          row.number +
-          (row.draft ? " 草稿 " : " ") +
-          row.head +
-          " · 预览 " +
-          (row.preview ?? "未知") +
-          (row.base !== base ? " · 基线落后" : ""),
-      );
-    }
-    if (related.length) summary.push("在途 " + related.join(" "));
-    if (remote?.partial) summary.push("在途清单不完整，缺项须单查。");
     if (remote) {
-      const absent = [...linked].filter(
-        (n) => !remote.prs.some((p) => p.number === n),
-      );
-      if (absent.length)
-        summary.push(
-          "开放清单未列 " +
-            absent.map((n) => "#" + n).join(" ") +
-            "，按原件核合入、关闭或替代。",
-        );
+      if (reader !== base || !clean)
+        summary.push("关联按上述 main 计划核对，以下入口的候选差异仅供复核。");
+      summary.push(...describePulls(basis, remote, head));
     }
     return { summary: summary.filter(Boolean), stale: entryBehind > 0, base };
   } catch {
@@ -234,6 +321,14 @@ export function intake({
         "基线或工作树关系未知。最近核实 " +
           (remote?.checkedAt ?? lastCheck?.checkedAt ?? "未知") +
           "。先核同库主线、当前任务和实装原件，禁止照旧记录派发。",
+        ...(remote?.prs?.length
+          ? [
+              "计划关系未知，远端开放项仅提示，不派发 " +
+                remote.prs
+                  .map((p) => "#" + p.number + "@" + p.head.slice(0, 9))
+                  .join(" "),
+            ]
+          : []),
       ],
     };
   }
