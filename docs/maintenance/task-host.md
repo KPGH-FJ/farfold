@@ -62,7 +62,7 @@ node scripts/task-host.mjs status
 }
 ```
 
-- `configure` 只接受上面的固定字段。启用前由主责核实际授权与唯一执行者，编号本身不授予权限。主线模式按已核 GitHub 开放 PR 与当前合并预览，只比较明确的 Git 路径。主线、候选、预览或同次工程运行变化后重核。预览暂缺保留等待。CI、审查、设备和到期输入沿[原事件结构](task-context.md#接回与停用)，设备必须由原主责确认后执行 `available`。选择文件、发送、构建、安装、审核或合入均不在动作表内。
+- `configure` 只接受上面的固定字段。启用前由主责核实际授权与唯一执行者，编号本身不授予权限。主线模式按已核 GitHub 开放 PR 与当前合并预览执行。无模型时只比较明确的 Git 路径。另获委托才可处理下方的 P01 回归测试。主线、候选、预览或同次工程运行变化后重核。预览暂缺保留等待。CI、审查、设备和到期输入沿[原事件结构](task-context.md#接回与停用)，设备必须由原主责确认后执行 `available`。选择文件、发送、构建、安装、审核或合入均不在动作表内。
 - `isolated` 仅用于无远端的独立合成库。用 [演练脚本](../../scripts/task-host-demo.mjs) 生成 `agenda` 样本。指定来源、Git 对象和按 time、place、source 顺序序列化的正确答案摘要。无模型时由脚本处理。仅有单独的只读用量授权、账号及服务核验、同意发送合成样本时才可以配置 `model` 的 `name`、`effort`、`approval` 和整数 `calls` 及本机 `codex` 路径。该入口以只读非交互方式传入选定附件原文，核结构化回答。工具不能自行验证订阅、消费金额、原会话权限或服务真实接纳，不具备条件时保持 `null`。
 - 业务操作由原目标、平台和负责人确认的 `intent` 标识，改名、改期或重启沿用原意图。另一次明确请求另给意图与事件。每次检查最多领取一个，按授权的尝试总量和模型调用上限停止。没有轮询模型。间隔为 60 至 86400 秒。启动失败有界退避，缺少结果或耗时超限查原件，不用超时抢占。任务回执和执行者状态与等待事件在原游标内同次写回。
 
@@ -77,6 +77,36 @@ node scripts/task-host.mjs status
 ```
 
 `enable` 是正式交接点。先手工验证，另获批准后在停用的基础上按新委托配置 `host` 为 `launchd`。启用时安装用户级 `ai.farfold.task-host`，只加载当前用户的 `Library/LaunchAgents/ai.farfold.task-host.plist`。登录及间隔补查。核 `service.loaded`、`service.matched`、实载版本和首次有效检查，失败时仍须查是否残留。应用或 GitHub 不会自动推送任务给此进程。开工、换项、交回和收到外部事件时，由对应主责在同一受信入口执行 `tick`。前台复核只读用 `--dry-run`，不能据此执行。已有专属预约不接入此开关。
+
+## P01 回归测试与独立读回
+
+主责先核实[原任务](../../plans/active/P01.md)、现行授权、剩余用量、主线与实际 PR 预览。旧预约不迁移。只在固定、受审的主线专用检出使用，所选 PR 的提交对象必须可在本机只读取得。第一次只读合成样本通过后，才考虑将两个已核源码文件交给同一账号、服务、模型和推理等级的开发执行者。必须另有明确的源码范围、两次执行者启动与到期时间许可。禁止用本节处理正式对话或专属跨日事项。
+
+**第一份委托** 在上例 `main` 配置中使用单项 `jobs`，限定 `limit` 为 2，`maxSeconds` 不超过 900。两次认领仅为核实未开始后的一次恢复保留余量。`model.calls` 固定为 1，改期沿用原 `intent`。本机 `tools.codex` 是已核绝对路径。`model` 只含 `name`、`effort`、`calls`、`approval` 和 `account`。最后一项是当前用户获准账号标识的 SHA-256，只留受限端。用本机同一 CLI 官方接口核对所选账号、服务、模型与可用额度，独立核对用量许可。未能确认时不启用。执行入口在启动模型前以官方 App Server 再核一遍，未列出的模型和已耗尽的额度均停止。预检与执行是两个进程，使用同一 CLI 并显式指定官方服务。执行时另加忽略用户配置的参数。预检不证明后续连接的接纳、实际工具列表或费用。运行期间账号或服务有变动即暂停查证。不得把受限配置放入 Git。
+
+以下为一个已过期的 `jobs` 元素。`sourceBlob`、`testBlob` 分别取实际候选的 `src/components/AttachmentRecovery.tsx` 与 `src/components/AttachmentRecovery.test.tsx` 的 Git 对象编号。预览、主线或输入变化须重核授权。
+
+```json
+{
+  "action": "regression",
+  "intent": "retry-after-failure",
+  "pr": 42,
+  "preview": "dddddddddddddddddddddddddddddddddddddddd",
+  "sourceBlob": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "testBlob": "ffffffffffffffffffffffffffffffffffffffff",
+  "input": {
+    "goal": "P01",
+    "platform": "source",
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "kind": "deadline",
+    "due": "2020-01-01T00:00:00.000Z"
+  }
+}
+```
+
+按上节 `configure`、`doctor`、`enable` 后核实托管。只读 CLI 通过标准输入接收固定目标与两份指定源码，传参要求关闭子代理、应用、插件、电脑操作、命令行工具、网页搜索和记忆。`proposal-recorded` 只表示回执含一段符合形态检查的测试提案，原件在本次 `receipt.json` 的 `answer.test` 字段。先将提案当作未审文本，禁止宿主自动应用、编译或运行。主 Agent 在隔离工作树审查后才可自行整合并用原场景验收。
+
+**独立读回** 先查原件和剩余许可，停用并封存已完成的第一份委托。保持同一受限游标、版本、账号、模型、推理等级与候选输入。另给 `grant`、`intent` 和新到期时刻，动作改为 `readback`，增加 `prior` 和 `receipt`，分别取 `status` 中原任务的 `attempt` 和 `result.receiptSha256`。再次按同样入口启用。独立进程只增加原提案作为输入，必须引用原文并交回具体观察。`revision-requested` 表示仍需修订，`readback-recorded` 只记录读回意见。两种结果都要人工核验。不能据此判定功能通过、放行合并或启动下一次模型。已启动、用量未知或证据不符时保持冻结并查原件。
 
 ## 查证、停止和恢复
 

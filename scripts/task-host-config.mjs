@@ -14,11 +14,13 @@ import { checkPrivatePath } from "./private-evidence.mjs";
 import {
   code,
   exact,
+  digest,
   git,
   hash,
   inspectInputs,
+  isProposal,
   operation,
-  readArtifact,
+  artifactBytes,
   save,
   sha,
 } from "./task-worker.mjs";
@@ -94,7 +96,15 @@ export function checkConfig(ctx) {
     ids.add(id);
     ops.add(op);
     if (job.input.kind === "deadline") assert.ok(job.input.due < until);
-    if (mode === "isolated")
+    if (isProposal(job)) {
+      assert.ok(
+        mode === "main" &&
+          model &&
+          model.calls === 1 &&
+          limit === 2 &&
+          jobs.length === 1,
+      );
+    } else if (mode === "isolated")
       assert.ok(["deadline", "device"].includes(job.input.kind));
     else {
       assert.equal(job.action, "compare");
@@ -105,9 +115,19 @@ export function checkConfig(ctx) {
   }
   if (mode === "main") assert.ok(tools.gh);
   if (model !== null) {
-    exact(model, "name effort approval calls");
-    assert.equal(mode, "isolated");
-    assert.ok(jobs.every((j) => j.action === "agenda") && tools.codex);
+    exact(
+      model,
+      mode === "main"
+        ? "name effort approval calls account"
+        : "name effort approval calls",
+    );
+    if (mode === "main") assert.match(model.account, digest);
+    assert.ok(
+      tools.codex &&
+        (mode === "isolated"
+          ? jobs.every((j) => j.action === "agenda")
+          : jobs.every(isProposal)),
+    );
     assert.match(model.name, /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
     assert.match(model.approval, code);
     assert.ok(
@@ -204,7 +224,9 @@ export function candidateState(ctx, job, remote) {
     !pr.targetsMain ||
     pr.head !== job.input.head ||
     pr.base !== ctx.version ||
-    (job.input.preview && pr.preview && pr.preview !== job.input.preview)
+    ((job.preview ?? job.input.preview) &&
+      pr.preview &&
+      pr.preview !== (job.preview ?? job.input.preview))
   )
     return "stale";
   return pr.preview ? "current" : "unknown";
@@ -250,7 +272,8 @@ export async function configure(base, data) {
 }
 export async function load(base) {
   await checkPrivatePath(base.root, configFile);
-  const conf = readArtifact(base.config);
+  const bytes = artifactBytes(base.config);
+  const conf = JSON.parse(bytes);
   exact(
     conf,
     "version owner grant interval until limit maxSeconds minFreeMiB mode host tools jobs model cwd",
@@ -259,7 +282,7 @@ export async function load(base) {
   const ctx = {
     ...conf,
     ...base,
-    fingerprint: hash(readFileSync(base.config)),
+    fingerprint: hash(bytes),
   };
   checkConfig(ctx);
   return ctx;

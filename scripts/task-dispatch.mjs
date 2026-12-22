@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { checkPrivatePath } from "./private-evidence.mjs";
+import { checkModel } from "./task-model-check.mjs";
 import { transaction, capture } from "./task-followup.mjs";
 import {
   register,
@@ -18,13 +19,14 @@ import {
 import {
   operation,
   specification,
-  readArtifact,
+  artifactBytes,
   perform,
   save,
   hash,
   timestamp,
   verify,
   inspectInputs,
+  isProposal,
   exact,
 } from "./task-worker.mjs";
 import {
@@ -196,6 +198,29 @@ export async function status(ctx, doctor = false) {
   });
 }
 
+// A digest alone cannot grant access to a different operation's artifact.
+function checkPrior(s, ctx, job) {
+  if (job.action !== "readback") return;
+  const entry = mine(s).find((j) => attempt(j)?.id === job.prior);
+  need(
+    entry?.state === "done" &&
+      entry.owner === ctx.owner &&
+      entry.host.action === "regression" &&
+      entry.host.result?.verdict === "proposal-recorded" &&
+      entry.host.result.receiptSha256 === job.receipt &&
+      entry.host.result.evidence === home + "/" + job.prior + "/receipt.json" &&
+      attempt(entry).version === ctx.version &&
+      attempt(entry).grant !== ctx.grant,
+    "unverified-prior",
+  );
+  const { prior, receipt, ...original } = job;
+  const spec = { ...original, action: "regression", intent: entry.host.intent };
+  need(
+    entry.host.spec === specification(spec) &&
+      entry.host.op === operation(spec),
+    "prior-input-changed",
+  );
+}
 export async function enable(ctx) {
   preflight(ctx);
   sourceCheck(ctx, ctx.jobs);
@@ -220,6 +245,7 @@ export async function enable(ctx) {
     });
     s.schema = 3;
     for (const job of ctx.jobs) {
+      checkPrior(s, ctx, job);
       const op = operation(job);
       const old = mine(s).find((j) => j.host.op === op);
       if (old) {
@@ -540,12 +566,13 @@ export async function execute(ctx, { id, attemptId }) {
   const dir = join(ctx.root, folder);
   // Recheck after all potentially slow observations, immediately before work.
   environment(ctx);
-  const { startedAt, deadline } = await on(ctx, "write", (s) => {
+  let { startedAt, deadline } = await on(ctx, "write", (s) => {
     gate(ctx, s);
     const j = current(s, id, attemptId),
       a = attempt(j);
     need(
-      !a.startedAt &&
+      !a.pid &&
+        !a.startedAt &&
         a.supervisor === process.ppid &&
         Date.parse(a.deadline) > Date.now(),
       "worker-changed",
@@ -556,12 +583,20 @@ export async function execute(ctx, { id, attemptId }) {
         : latest === j.result,
       "source-changed",
     );
-    a.startedAt = timestamp();
+    if (!ctx.model) a.startedAt = timestamp();
     a.pid = process.pid;
     return { startedAt: a.startedAt, deadline: a.deadline };
   });
-  const beforeModel = () =>
-    on(ctx, "write", (s) => {
+  const beforeModel = async () => {
+    if (isProposal(job)) {
+      environment(ctx);
+      sourceCheck(ctx, [job]);
+      await checkModel(ctx, dir);
+      environment(ctx);
+      inspectInputs(ctx, job);
+    }
+    return on(ctx, "write", (s) => {
+      checkPrior(s, ctx, job);
       gate(ctx, s);
       const a = attempt(current(s, id, attemptId));
       need(
@@ -569,7 +604,9 @@ export async function execute(ctx, { id, attemptId }) {
         "model-gate",
       );
       a.modelIntent = true;
+      startedAt = a.startedAt = timestamp();
     });
+  };
   const answer = await perform(ctx, job, dir, beforeModel, deadline);
   const receipt = {
     id,
@@ -591,7 +628,8 @@ async function artifact(ctx, j) {
   const relative = home + "/" + a.id + "/receipt.json";
   await checkPrivatePath(ctx.root, relative);
   const path = join(ctx.root, relative),
-    r = readArtifact(path);
+    bytes = artifactBytes(path),
+    r = JSON.parse(bytes);
   exact(r, "id attemptId operation head startedAt finishedAt answer");
   assert.ok(
     a.startedAt &&
@@ -607,14 +645,17 @@ async function artifact(ctx, j) {
   return {
     verdict,
     evidence: relative,
-    receiptSha256: hash(readFileSync(path)),
+    receiptSha256: hash(bytes),
     verifiedAt: timestamp(),
     uncovered:
       job.action === "agenda"
         ? "product-and-desktop"
         : "behavior-installation-and-approval",
-    next:
-      job.action === "agenda" ? "independent-review" : "review-source-delta",
+    next: isProposal(job)
+      ? "review-before-use"
+      : job.action === "agenda"
+        ? "independent-review"
+        : "review-source-delta",
   };
 }
 async function verified(ctx, j) {
@@ -728,13 +769,15 @@ export async function reconcile(ctx, data) {
     environment(ctx);
     need(
       !a.startedAt &&
+        !a.modelIntent &&
         !existsSync(join(ctx.root, home, a.id, "receipt.json")) &&
         data.authorized === true,
       "cannot-prove-no-start",
     );
     // The original owner supplies an independent, private, per-attempt review.
     const path = join(ctx.root, home, "review-" + a.id + ".json");
-    const review = readArtifact(path);
+    const bytes = artifactBytes(path);
+    const review = JSON.parse(bytes);
     assert.deepEqual(review, {
       id,
       revision,
@@ -744,7 +787,7 @@ export async function reconcile(ctx, data) {
       authorized: true,
       head: job.input.head,
     });
-    proof = hash(readFileSync(path));
+    proof = hash(bytes);
     need(proof === data.receiptSha256, "review-required");
   }
   const latest =
@@ -762,7 +805,12 @@ export async function reconcile(ctx, data) {
       "stale-recovery",
     );
     if (outcome === "not-started")
-      need(timestamp() < ctx.until && !attempt(j).startedAt, "no-permission");
+      need(
+        timestamp() < ctx.until &&
+          !attempt(j).startedAt &&
+          !attempt(j).modelIntent,
+        "no-permission",
+      );
     recover(
       j,
       { ...data, input: j.input, receiptSha256: proof },
