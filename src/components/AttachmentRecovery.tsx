@@ -78,7 +78,26 @@ export function AttachmentRecovery({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{
+    message: string;
+    entryId?: string;
+  } | null>(null);
+  const reportError = (reason: unknown, entry?: AttachmentReviewEntry) => {
+    const message = reason instanceof Error ? reason.message : S.changed;
+    const position =
+      entry && review && review.entries.length > 1
+        ? review.entries.indexOf(entry) + 1
+        : 0;
+    setError({
+      message: position ? S.failedAt(position, message) : message,
+      entryId: entry?.id,
+    });
+  };
+  const errorId = `${reviewId}-error`;
+  const description = (entry: AttachmentReviewEntry) =>
+    [locationId(entry), error?.entryId === entry.id ? errorId : undefined]
+      .filter(Boolean)
+      .join(" ") || undefined;
   const [lastReceipt, setReceipt] = useState<{
     message: string;
     generation: WeakMap<AttachmentReview["draft"], number>;
@@ -208,20 +227,28 @@ export function AttachmentRecovery({
   const confirm = async () => {
     if (!review || checking || removing || !selected.size || !owns()) return;
     const ticket = ++attempt.current;
+    let failedEntry: AttachmentReviewEntry | undefined;
     const isCurrent = () => ticket === attempt.current && owns();
     setChecking(true);
     setError(null);
     setReceipt(null);
     try {
       if (
-        (await confirmAttachmentReview(review, selected, embed, isCurrent)) &&
+        (await confirmAttachmentReview(
+          review,
+          selected,
+          embed,
+          isCurrent,
+          (entry) => {
+            failedEntry = entry;
+          },
+        )) &&
         isCurrent()
       ) {
         refresh(S.verified(selected.size), selected);
       }
     } catch (reason) {
-      if (isCurrent())
-        setError(reason instanceof Error ? reason.message : S.changed);
+      if (isCurrent()) reportError(reason, failedEntry);
     } finally {
       if (ticket === attempt.current) setChecking(false);
     }
@@ -232,7 +259,7 @@ export function AttachmentRecovery({
       if (removeReviewedAttachment(review, entry.id, owns))
         refresh(S.removed(entry.label), afterRemoval(selected, entry.id));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : S.changed);
+      reportError(reason);
       setRemoving(null);
     }
   };
@@ -287,7 +314,7 @@ export function AttachmentRecovery({
                         <input
                           type="checkbox"
                           aria-label={`${entry.label} ${entry.group}`}
-                          aria-describedby={locationId(entry)}
+                          aria-describedby={description(entry)}
                           checked={selected.has(entry.id)}
                           disabled={checking || !!entry.locked || !!removing}
                           onChange={(event) => {
@@ -303,6 +330,14 @@ export function AttachmentRecovery({
                         />
                         <span>
                           <strong>{entry.label}</strong>
+                          {error?.entryId === entry.id && (
+                            <small
+                              className="attachment-review-error"
+                              aria-hidden="true"
+                            >
+                              {S.failedMark}
+                            </small>
+                          )}
                           {showGroup && <small>{entry.group}</small>}
                           {entry.savedPath && (
                             <small id={locationId(entry)}>
@@ -318,7 +353,7 @@ export function AttachmentRecovery({
                           <button
                             type="button"
                             className="btn btn-ghost"
-                            aria-describedby={locationId(entry)}
+                            aria-describedby={description(entry)}
                             aria-label={
                               removing === entry.id
                                 ? S.cancel
@@ -342,7 +377,7 @@ export function AttachmentRecovery({
                             <button
                               type="button"
                               className="btn btn-ghost"
-                              aria-describedby={locationId(entry)}
+                              aria-describedby={description(entry)}
                               onClick={() => remove(entry)}
                             >
                               {S.confirmRemove}
@@ -364,8 +399,8 @@ export function AttachmentRecovery({
                 ))}
               </ul>
               {error && (
-                <p role="alert" className="ac-error">
-                  {error}
+                <p role="alert" className="ac-error" id={errorId}>
+                  {error.message}
                   {selected.size > 1 && ` ${S.batchNotUpdated}`}
                 </p>
               )}

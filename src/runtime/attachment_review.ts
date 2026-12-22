@@ -298,16 +298,25 @@ function sameSavedImageBytes(
   }
 }
 
-function requireSavedImage(
+function savedImageChanged(
   original: { uri?: string; data?: string },
   checked: { data?: string },
 ) {
-  if (
+  return (
     original.uri &&
     original.data &&
     !sameSavedImageBytes(original.data, checked.data)
+  );
+}
+
+function reviewFailure(entry: AttachmentReviewEntry, error: unknown): Error {
+  if (
+    error instanceof DocumentInputError ||
+    error instanceof AudioInputError ||
+    (error instanceof DraftAttachmentCheckError && error.code !== "unreadable")
   )
-    throw new Error(S.imageChanged);
+    return error;
+  return new Error(S.unreadable(entry.label));
 }
 
 /** Validate independent copies first. Apply only to the exact still-owned input,
@@ -317,9 +326,17 @@ export async function confirmAttachmentReview(
   selected: ReadonlySet<string>,
   embed: boolean,
   isCurrent: () => boolean,
+  onFailedEntry?: (entry: AttachmentReviewEntry) => void,
 ): Promise<boolean> {
   if (!isCurrent()) return false;
   assertCurrent(review);
+  // Report the exact row separately. The caller still receives the original
+  // typed error, and a stale check can never identify a replacement row.
+  const fail = (entry: AttachmentReviewEntry, error: Error): never => {
+    assertCurrent(review);
+    onFailedEntry?.(entry);
+    throw error;
+  };
   const editable = new Map(
     review.entries
       .filter((item) => !item.locked && selected.has(item.id))
@@ -340,17 +357,11 @@ export async function confirmAttachmentReview(
       });
     } catch (error) {
       if (!isCurrent()) return false;
-      if (
-        error instanceof DocumentInputError ||
-        error instanceof AudioInputError ||
-        (error instanceof DraftAttachmentCheckError &&
-          error.code !== "unreadable")
-      )
-        throw error;
-      throw new Error(S.unreadable(entry.label));
+      return fail(entry, reviewFailure(entry, error));
     }
     if (!isCurrent()) return false;
-    if (attachment.kind === "image") requireSavedImage(attachment, checked);
+    if (attachment.kind === "image" && savedImageChanged(attachment, checked))
+      return fail(entry, new Error(S.imageChanged));
     attachments.push({ ...checked, recovered: false });
   }
   const checkedDraft = review.draft.attachments.some((_, i) =>
@@ -383,18 +394,15 @@ export async function confirmAttachmentReview(
         await validateQueuedAttachments([checked], { reparseDocuments: true });
       } catch (error) {
         if (!isCurrent()) return false;
-        if (
-          error instanceof DocumentInputError ||
-          error instanceof AudioInputError ||
-          (error instanceof DraftAttachmentCheckError &&
-            error.code !== "unreadable")
-        )
-          throw error;
-        throw new Error(S.unreadable(entry.label));
+        return fail(entry, reviewFailure(entry, error));
       }
       if (!isCurrent()) return false;
-      if (block.type === "image" && checked.type === "image")
-        requireSavedImage(block, checked);
+      if (
+        block.type === "image" &&
+        checked.type === "image" &&
+        savedImageChanged(block, checked)
+      )
+        return fail(entry, new Error(S.imageChanged));
       replacement.push(checked);
     }
     replacement.reduce(

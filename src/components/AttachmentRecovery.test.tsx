@@ -60,6 +60,16 @@ import { resourceDraftAttachment } from "../runtime/prompt_blocks";
 import { normalizeMessageAttachments } from "../runtime/message_attachments";
 import { userMessageDraftAttachments } from "../runtime/message_actions";
 import { filePathUri } from "../runtime/file_paths";
+import { AudioInputError } from "../runtime/audio_input";
+import { DocumentInputError } from "../runtime/document_input_types";
+import {
+  captureAttachmentReview,
+  confirmAttachmentReview,
+} from "../runtime/attachment_review";
+import {
+  PNG_IMAGE_TEST_DATA,
+  TestImageDecoder,
+} from "../runtime/image_fixtures.test-support";
 import { audioAttachment } from "../runtime/audio_input.test-support";
 import {
   documentAttachment,
@@ -139,6 +149,7 @@ afterEach(() => {
   composerDrafts.clear("attachment-review-ui");
   composerDrafts.clear("attachment-review-other");
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function expectNoReadOrSend() {
@@ -867,3 +878,237 @@ it("distinguishes literal legacy names without assigning decoded locations to am
   expect(rows[4]).not.toMatch(/private|\p{Bidi_Control}/u);
   expectNoReadOrSend();
 });
+
+it.each(["draft", "queue"])(
+  "identifies the unreadable row in either order without changing same-name %s files",
+  async (source) => {
+    const paths = ["C:/first/同名.txt", "C:/second/同名.txt"];
+    const files = paths.map((path, index) => ({
+      id: String(index),
+      kind: "file" as const,
+      name: "同名.txt",
+      uri: filePathUri(path),
+      deliveryMode: "location" as const,
+      recovered: true,
+    }));
+    composerDrafts.update(props.draftKey, () => ({
+      text: "Keep the draft",
+      attachments: source === "draft" ? files : [files[0]],
+    }));
+    const thread =
+      source === "queue"
+        ? restoreQueue("review-same-name", [
+            { type: "text", text: "Keep waiting" },
+            { type: "resource_link", name: files[1].name, uri: files[1].uri },
+          ])
+        : null;
+    const draft = composerDrafts.read(props.draftKey);
+    const queue = thread?.queued[0];
+    const rows = () => render().filter((node) => node.type === "li");
+    const checkbox = (index: number) =>
+      nodes(rows()[index]).find((node) => node.type === "input")!;
+    open();
+    for (const failed of [0, 1]) {
+      h.invoke.mockClear().mockImplementation(async (_, { uri }) => {
+        if (uri === files[failed].uri) throw { code: "unreadable" };
+        return null;
+      });
+      confirm();
+      await vi.waitFor(() =>
+        expect(render().some((node) => node.props.role === "alert")).toBe(true),
+      );
+      const alert = render().find((node) => node.props.role === "alert")!;
+      const message = renderToStaticMarkup(alert);
+      expect(message).toContain(`第 ${failed + 1} 个附件`);
+      expect(message).toContain("同名.txt");
+      expect(message).not.toContain("C:/");
+      expect(alert.props.id).toBeTruthy();
+      for (const index of [0, 1]) {
+        const html = renderToStaticMarkup(rows()[index]);
+        expect(html).toContain(paths[index]);
+        expect(html.includes("核对失败")).toBe(index === failed);
+        const descriptions = String(
+          checkbox(index).props["aria-describedby"],
+        ).split(" ");
+        expect(descriptions.includes(String(alert.props.id))).toBe(
+          index === failed,
+        );
+        const location = nodes(rows()[index]).find(
+          (node) => node.type === "small" && node.props.id,
+        );
+        expect(descriptions).toContain(location?.props.id);
+        expect(
+          nodes(rows()[index]).find((node) => node.type === "button")?.props[
+            "aria-describedby"
+          ],
+        ).toBe(checkbox(index).props["aria-describedby"]);
+        expect(checkbox(index).props.checked).toBe(true);
+      }
+      expect(composerDrafts.read(props.draftKey)).toBe(draft);
+      expect(thread?.queued[0]).toBe(queue);
+      expect(h.invoke).toHaveBeenCalledTimes(failed + 1);
+    }
+    (checkbox(1).props.onChange as (event: unknown) => void)({
+      currentTarget: { checked: false },
+    });
+    expect(render().some((node) => node.props.role === "alert")).toBe(false);
+    expect(renderToStaticMarkup(rows()[1])).not.toContain("核对失败");
+    expect(threads.send).not.toHaveBeenCalled();
+    expect(threads.continueQueue).not.toHaveBeenCalled();
+  },
+);
+
+it("uses the visible row number when only one box is checked and its location is hidden", async () => {
+  const uri = "file:///private/demo.txt?info=private";
+  composerDrafts.update(props.draftKey, (draft) => ({
+    ...draft,
+    attachments: [
+      draft.attachments[0],
+      { ...draft.attachments[1], name: uri, uri },
+    ],
+  }));
+  const original = composerDrafts.read(props.draftKey);
+  const inputs = open().filter((node) => node.type === "input");
+  (inputs[0].props.onChange as (event: unknown) => void)({
+    currentTarget: { checked: false },
+  });
+  h.invoke.mockRejectedValue({ code: "unreadable" });
+  confirm();
+  await vi.waitFor(() =>
+    expect(render().some((node) => node.props.role === "alert")).toBe(true),
+  );
+  const alert = render().find((node) => node.props.role === "alert")!;
+  const row = render().filter((node) => node.type === "li")[1];
+  const input = nodes(row).find((node) => node.type === "input")!;
+  expect(input.props["aria-describedby"]).toBe(alert.props.id);
+  expect(renderToStaticMarkup(alert)).toContain("第 2 个附件");
+  expect(renderToStaticMarkup(alert) + renderToStaticMarkup(row)).not.toMatch(
+    /private|file:\/\/|info=|分批/,
+  );
+  expect(composerDrafts.read(props.draftKey)).toBe(original);
+  expect(h.invoke).toHaveBeenCalledOnce();
+});
+
+it("does not mark a replacement draft when an old attachment check fails", async () => {
+  let reject!: (reason: unknown) => void;
+  h.invoke.mockReturnValue(
+    new Promise((_, fail) => {
+      reject = fail;
+    }),
+  );
+  open();
+  confirm();
+  composerDrafts.update(props.draftKey, (draft) => ({
+    ...draft,
+    attachments: draft.attachments.map((file) => ({
+      ...file,
+      id: file.id + "-again",
+    })),
+  }));
+  const replacement = composerDrafts.read(props.draftKey);
+  reject({ code: "unreadable" });
+  await vi.waitFor(() =>
+    expect(
+      render().find((node) => node.props.role === "alert")?.props.children,
+    ).toContain(S.changed),
+  );
+  expect(composerDrafts.read(props.draftKey)).toBe(replacement);
+  expect(
+    render()
+      .filter((node) => node.type === "li")
+      .every((row) => !renderToStaticMarkup(row).includes("核对失败")),
+  ).toBe(true);
+  expect(threads.send).not.toHaveBeenCalled();
+});
+
+it.each(
+  ["document", "audio", "image"].flatMap((kind) =>
+    ["draft", "queue"].map((source) => ({ kind, source })),
+  ),
+)(
+  "preserves the specific $kind failure and its $source row in the full list",
+  async ({ kind, source }) => {
+    vi.stubGlobal("Image", TestImageDecoder);
+    const file =
+      kind === "document"
+        ? documentAttachment(true)
+        : kind === "audio"
+          ? { ...audioAttachment(), recovered: true }
+          : {
+              id: "saved",
+              kind: "image" as const,
+              name: "saved.png",
+              recovered: true,
+              uri: "file:///owned/saved.png",
+              mimeType: "image/png",
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8P8/AAj+Av6xMrqrAAAAAElFTkSuQmCC",
+            };
+    const expected =
+      kind === "document"
+        ? new DocumentInputError("unreadable")
+        : kind === "audio"
+          ? new AudioInputError("unreadable")
+          : new Error(S.imageChanged);
+    composerDrafts.update(props.draftKey, (draft) => ({
+      ...draft,
+      attachments:
+        source === "draft"
+          ? [draft.attachments[0], file]
+          : [draft.attachments[0]],
+    }));
+    const thread =
+      source === "queue"
+        ? restoreQueue("review-queued-" + kind, [
+            kind === "document"
+              ? documentBlock()
+              : {
+                  type: kind === "audio" ? "audio" : "image",
+                  data: file.data!,
+                  mimeType: file.mimeType!,
+                  uri: file.uri,
+                  ...(file.kind === "audio" && { localAudio: file.localAudio }),
+                },
+          ])
+        : null;
+    const snapshot = captureAttachmentReview(props.draftKey, thread);
+    h.invoke.mockImplementation(async (cmd) => {
+      if (cmd === "draft_attachment_image")
+        return { data: PNG_IMAGE_TEST_DATA, mimeType: "image/png" };
+      throw { code: "unreadable" };
+    });
+    const rejection = confirmAttachmentReview(
+      snapshot,
+      new Set([snapshot.entries[1].id]),
+      true,
+      () => true,
+    );
+    await expect(rejection).rejects.toBeInstanceOf(expected.constructor);
+    await expect(rejection).rejects.toMatchObject({
+      message: expected.message,
+      ...("code" in expected ? { code: expected.code } : {}),
+    });
+    const first = open().find((node) => node.type === "input")!;
+    (first.props.onChange as (event: unknown) => void)({
+      currentTarget: { checked: false },
+    });
+    confirm();
+    await vi.waitFor(() =>
+      expect(render().some((node) => node.props.role === "alert")).toBe(true),
+    );
+    const alert = render().find((node) => node.props.role === "alert")!;
+    const body = renderToStaticMarkup(alert);
+    expect(body).toContain(expected.message);
+    expect(body).toContain("第 2 个附件");
+    const checkboxes = render().filter((node) => node.type === "input");
+    expect(String(checkboxes[0].props["aria-describedby"])).not.toContain(
+      alert.props.id,
+    );
+    expect(String(checkboxes[1].props["aria-describedby"])).toContain(
+      alert.props.id,
+    );
+    expect(composerDrafts.read(props.draftKey)).toBe(snapshot.draft);
+    expect(thread?.queued[0]).toBe(snapshot.queue[0]);
+    expect(threads.send).not.toHaveBeenCalled();
+    expect(threads.continueQueue).not.toHaveBeenCalled();
+  },
+);

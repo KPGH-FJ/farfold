@@ -23,6 +23,9 @@ export const ATTACHMENT_REVIEW = {
   changed: "内容已变化，请关闭后重新核对。原内容已保留。",
   imageChanged:
     "图片文件与已保存内容不同。请恢复原文件，或移除此附件后重新选择图片。",
+  failedMark: "核对失败",
+  failedAt: (position: number, message: string) =>
+    `第 ${position} 个附件核对失败。${message}`,
   unreadable: (name: string) =>
     `无法读取“${name}”。附件已保留，可恢复文件后重试。`,
 } as const;
