@@ -108,6 +108,27 @@ it("collapses attachment presentation without dropping files, expands full paths
   )();
   expect(remove).toHaveBeenCalledWith("0");
 });
+it("hides remote and direction-changing locations even in expanded attachment chips", () => {
+  const items: DraftAttachment[] = [
+    "https://example.test/note?view=private-marker",
+    "file:///p/private-marker%E2%80%AEtxt.exe",
+    "file:///p/note.txt#private-marker",
+    "file:///p/local.txt",
+  ].map((uri, i) => ({ id: String(i), kind: "file", name: uri, uri }));
+  const read = () => ComposerAttachments({ items, onRemove: vi.fn() });
+  const toggle = render(read).find(
+    (node) => node.props["aria-controls"] === "fixture-attachments",
+  )!;
+  (toggle.props.onClick as () => void)();
+  const view = render(read);
+  const text = view
+    .flatMap((node) => [node.props.children, node.props["aria-label"]])
+    .filter((x) => typeof x === "string");
+  expect(text.join(" ")).not.toMatch(/private-marker|example\.test/);
+  expect(text).toContain("file:///p/local.txt");
+  expect(items[0].uri).toContain("private-marker");
+});
+
 it("compares an extra option before calling the real config setter and keeps the confirmed value on failure", async () => {
   const thread = freshThreadState("config-redesign", "example", "/p", "s");
   thread.configOptions = [

@@ -1,4 +1,5 @@
-import { basename, type PromptBlock } from "../runtime/sessions";
+import type { PromptBlock } from "../runtime/session_types";
+import { resourceLabel } from "../runtime/attachment_labels";
 import { AUDIO_INPUT } from "../runtime/audio_input";
 import { COMPOSER_CONTROLS as C } from "../runtime/composer_strings";
 import { STRINGS } from "../runtime/strings";
@@ -48,10 +49,8 @@ export function QueuedMessagePreview({
           return AUDIO_INPUT.title;
         case "image":
           return STRINGS.composer.imageChip;
-        case "resource":
-          return `[${basename(block.resource.uri)}]`;
         default:
-          return `[${block.name}]`;
+          return `[${resourceLabel(block)}]`;
       }
     })
     .join("\n");

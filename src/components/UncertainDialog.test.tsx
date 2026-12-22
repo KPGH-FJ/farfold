@@ -27,7 +27,11 @@ const file: DraftAttachment = {
   deliveryMode: "location",
 };
 
-async function open(text: string, attachments: DraftAttachment[]) {
+async function open(
+  text: string,
+  attachments: DraftAttachment[],
+  queued: PromptBlock = link,
+) {
   const { DRAFT_STORAGE_KEY } = await import("../runtime/draft_storage");
   let disk: unknown = {
     version: 1,
@@ -39,7 +43,7 @@ async function open(text: string, attachments: DraftAttachment[]) {
     },
     queues: {
       [key]: {
-        blocks: [[original, link], [{ type: "text", text: "Next" }]],
+        blocks: [[original, queued], [{ type: "text", text: "Next" }]],
         uncertainIndex: 0,
         outcomeUnknown: true,
       },
@@ -212,3 +216,75 @@ it("never consumes a retry copy while closing or maintaining the draft store", a
   result.keep([result.blocks[0], result.blocks[1]]);
   expect((await result.saved()).attachments).toHaveLength(1);
 });
+
+it.each([
+  ["query", "https://example.test/note.txt?view=hidden-marker/"],
+  ["fragment", "https://example.test/note.txt#hidden-marker//"],
+  ["link", "https://example.test/note.txt?view=hidden-marker"],
+  ["direction", "file:///p/hidden-marker%E2%80%AEtxt.exe"],
+  ["local", "file:///p/note.txt"],
+] as const)(
+  "uses safe file labels through recovery for %s",
+  async (kind, uri) => {
+    const block: PromptBlock =
+      kind === "link" || kind === "direction"
+        ? {
+            ...link,
+            name: kind === "link" ? uri : "hidden-marker\u202Etxt.exe",
+            uri,
+          }
+        : {
+            type: "resource",
+            resource: { uri, mimeType: "text/plain", text: "body" },
+          };
+    const r = await open("Later", [], block);
+    const { QueuedMessagePreview } = await import("./QueuedMessagePreview");
+    const { ComposerAttachments } = await import("./ComposerAttachments");
+    const unsafe = /hidden-marker|\u202E|example\.test/;
+    expect.soft(r.dialog).not.toMatch(unsafe);
+    const queue = renderToStaticMarkup(
+      <QueuedMessagePreview blocks={r.blocks} />,
+    );
+    expect.soft(queue).not.toMatch(unsafe);
+    if (kind === "local") expect(r.dialog).toContain("note.txt");
+    r.keep([]);
+    const saved = await r.saved();
+    expect(saved.attachments[0].uri).toBe(uri);
+    const chips = renderToStaticMarkup(
+      <ComposerAttachments items={saved.attachments} onRemove={vi.fn()} />,
+    );
+    expect.soft(chips).not.toMatch(unsafe);
+    if (kind === "local") expect(chips).toContain("note.txt");
+    expect(r.a.queued).toEqual([[{ type: "text", text: "Next" }]]);
+    expect(r.a.queuePaused).toBeTruthy();
+  },
+);
+
+it.each([
+  ["file:///c:/owned/note.txt", true, false],
+  ["file:///c:/owned/note.txt", true, true],
+  ["file:///C:/Owned/note.txt", false, false],
+  ["file:///D:/owned/note.txt", false, false],
+  ["file:///C:/other/note.txt", false, false],
+] as const)(
+  "compares only the drive letter case while keeping %s (same %s, combine %s)",
+  async (uri, same, combine) => {
+    const queued = { ...link, uri: "file:///C:/owned/note.txt" };
+    const r = await open("Later", [{ ...file, uri }], queued);
+    expect.soft(r.dialog.includes(STRINGS.repair.uncertainSameFile)).toBe(same);
+    r.keep(combine ? [r.blocks[1]] : []);
+    const saved = await r.saved();
+    expect(saved.attachments.map((x) => x.uri)).toEqual(
+      combine ? [uri] : [uri, queued.uri],
+    );
+    expect(r.a.items.at(-1)).toMatchObject({
+      message: combine
+        ? STRINGS.repair.uncertainSelected
+        : same
+          ? STRINGS.repair.uncertainOverlap
+          : STRINGS.repair.uncertainKept,
+    });
+    expect(r.a.queued).toEqual([[{ type: "text", text: "Next" }]]);
+    expect(r.a.queuePaused).toBeTruthy();
+  },
+);

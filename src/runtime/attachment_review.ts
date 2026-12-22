@@ -30,7 +30,8 @@ import {
   type ApprovedDocumentText,
 } from "./document_input_types";
 import { resourceDocumentText } from "./prompt_blocks";
-import { fileBasename, filePathUri, localFileUriPath } from "./file_paths";
+import { fileBasename } from "./file_paths";
+import { reviewLabel, savedFilePath } from "./attachment_labels";
 
 export interface AttachmentReviewEntry {
   id: string;
@@ -68,24 +69,6 @@ function queueLocked(
     return S.editing;
   return undefined;
 }
-const bidiControl = /\p{Bidi_Control}/u;
-
-function savedFilePath(uri?: string) {
-  if (!uri) return;
-  const path = localFileUriPath(uri);
-  // URL parsing can silently rewrite relative names, separators and dot segments.
-  // A UNC share called localhost also loses its host during URL parsing.
-  // Show only an unambiguous path in the form saved by the file picker.
-  if (
-    !path ||
-    path.endsWith("/") ||
-    bidiControl.test(path) ||
-    filePathUri(path) !== uri
-  )
-    return;
-  return path;
-}
-
 function savedLocation(
   path: string | undefined,
   documentText?: ApprovedDocumentText,
@@ -94,16 +77,6 @@ function savedLocation(
   if (documentText && documentText.local?.source.path !== path) return;
   if (audio !== undefined && audio?.file.path !== path) return;
   return path;
-}
-
-// History and queue editing can copy either the full URI or its last nonempty
-// segment into the name. That segment may even be credentials or query data.
-function reviewLabel(name: string, uri?: string) {
-  if (bidiControl.test(name)) return S.file;
-  if (!uri || (name !== uri && name !== uri.split("/").filter(Boolean).at(-1)))
-    return name;
-  const path = savedFilePath(uri);
-  return path ? fileBasename(path) : S.file;
 }
 
 function blockLabel(
