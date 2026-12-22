@@ -22,6 +22,7 @@ const known = (value) =>
 function issues(records, emit) {
   const tasks = new Map();
   const handled = new Map();
+  const resolved = new Set();
   const owners = new Map();
   for (const record of records) {
     const run = record.harnessEvaluation?.runId ?? record.runId;
@@ -41,6 +42,10 @@ function issues(records, emit) {
     if (!urgent && !repeatOnly.includes(kind)) continue;
     const receipt = record.issue.handledBy;
     const key = JSON.stringify([kind, root]);
+    // Imports can replay an earlier report or its receipt after newer
+    // incidents. Neither is a new occurrence or a second fix boundary.
+    const occurrence = JSON.stringify([kind, root, run]);
+    if (resolved.has(occurrence)) continue;
     // Summaries are ordered by incident or first handling, never by rescan.
     // A receipt covers just the reported run. A later report with a new
     // run ID must survive the existing seen-key filter.
@@ -53,13 +58,19 @@ function issues(records, emit) {
       owners.get(run) === task &&
       /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(receipt)
     ) {
+      resolved.add(occurrence);
       handled.set(key, run);
+      // Recording an intervention starts a new window for recurrence only.
+      // Verification of the fix is separate and keeps its original evidence.
+      // Keep the old cause-only key for the first alert on existing cursors.
+      tasks.set(root, { ids: new Set(), window: [root, run, receipt] });
       emit(
         "handled",
         kind,
         [root, run, receipt],
         "已登记本次处置，沿原任务核实原件及回归结果。",
       );
+      continue;
     } else if (urgent) {
       const prior = handled.get(key);
       if (prior && known(run) && run !== prior)
@@ -72,16 +83,17 @@ function issues(records, emit) {
       else emit("event", kind, root ?? [run ?? task ?? null], immediate[kind]);
     }
     if (!root || !known(task) || owners.get(run) === null) continue;
-    if (!tasks.has(root)) tasks.set(root, new Set());
-    tasks.get(root).add(task);
+    if (!tasks.has(root)) tasks.set(root, { ids: new Set(), window: root });
+    tasks.get(root).ids.add(task);
   }
-  for (const [cause, ids] of tasks) {
+  for (const { window, ids } of tasks.values()) {
     if (ids.size > 1)
       emit(
         "repeat",
         "cause",
-        cause,
-        "归入原问题，核对不同任务的根因、共享入口、组件和环境，保留反例。",
+        window,
+        (Array.isArray(window) ? "同一问题在处置后复发。" : "") +
+          "归入原问题，核对不同任务的根因、共享入口、组件和环境，保留反例。",
       );
   }
 }

@@ -103,6 +103,19 @@ describe("optimization events and recurring causes", () => {
     expect(result[0]).toEqual(check([a])[0]);
     expect(check([b, a, b, incident("retest", "P03")])).toEqual(result);
   });
+  it("ignores reimported reports and fixes inside the next comparison window", () => {
+    const row = (id) => ({ ...incident("retest", id), runId: "R-" + id });
+    const done = (id) => ({
+      ...row(id),
+      issue: { ...row(id).issue, handledBy: "proof" },
+    });
+    const reports = [done("A"), done("B"), row("A"), row("C")];
+    const repeats = (rows) => check(rows).filter((x) => x.kind === "repeat");
+    expect(repeats(reports)).toEqual([]);
+    expect(repeats([...reports, done("B"), row("D")])).toMatchObject([
+      { action: expect.stringContaining("复发") },
+    ]);
+  });
   it("does not count a run attributed to two tasks twice or lose its safety alert", () => {
     const rows = ["P01", "P02"].map((taskId) => ({
       ...incident("misdispatch", taskId),
