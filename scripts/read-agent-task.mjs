@@ -110,6 +110,10 @@ if (
           " " +
           job.owner +
           " " +
+          job.input.head.slice(0, 9) +
+          (job.input.due ? " 到期 " + job.input.due : "") +
+          (job.input.run ? " " + job.input.run + "/" + job.input.attempt : "") +
+          " " +
           (advisory.offline?.includes(job.id)
             ? "本次离线，仅有上次观察"
             : (job.result ?? "")),

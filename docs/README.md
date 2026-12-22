@@ -19,12 +19,12 @@
 
 ### 原要求与证据
 
-从 [151 条原要求](agent-access-requirements.md)核现行适用性、原题、专项与工作包共同条件。以下命令均为只读查询。
+从 [151 条原要求](agent-access-requirements.md)核现行适用性、原题、专项与工作包共同条件。只读查询按下例执行。日常换项时去掉 `--read-only`，从[已核入口](maintenance/task-context.md#跨树入口)接回本机等待并处理提示。
 
 ```sh
-corepack pnpm docs:task ARCH-34
-corepack pnpm docs:task H18 P47
-corepack pnpm docs:task NEW-24 --package B,C,K
+corepack pnpm docs:task ARCH-34 --read-only
+corepack pnpm docs:task H18 P47 --read-only
+corepack pnpm docs:task NEW-24 --package B,C,K --read-only
 corepack pnpm acceptance:index --axis infrastructure
 ```
 
