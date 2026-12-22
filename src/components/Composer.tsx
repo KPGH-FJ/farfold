@@ -993,7 +993,8 @@ export function Composer({
                         type="button"
                         className="btn btn-text"
                         disabled={
-                          thread.submitting || draftSave.interactionLocked
+                          thread.submitting ||
+                          draftSave.interactionLocked === true
                         }
                         onClick={() => {
                           setUncertainError(null);
