@@ -110,7 +110,8 @@ export function transition(job, command, owner, now, claim) {
   job.closedAt = now;
 }
 
-function api(path) {
+function api(path, timeout = 10000) {
+  assert.ok(positive(timeout));
   return JSON.parse(
     execFileSync(
       "gh",
@@ -118,31 +119,35 @@ function api(path) {
       {
         stdio: "pipe",
         encoding: "utf8",
-        timeout: 10000,
+        timeout: Math.min(timeout, 10000),
         maxBuffer: 4 * 1024 * 1024,
       },
     ),
   );
 }
-export function check(input, remote, now, request = api) {
+export function check(input, remote, now, request = api, timeout) {
   identity(input);
   if (input.kind === "deadline")
     return Date.parse(input.due) <= Date.parse(now) ? "due" : "pending";
   if (input.kind === "device") return "pending";
   if (!remote) return "offline";
   const pr = remote.prs.find((x) => x.number === input.pr);
-  if (!pr || !pr.preview) return "unknown";
+  if (remote.main !== input.base) return "stale";
+  if (!pr) return "unknown";
   if (
-    remote.main !== input.base ||
     pr.head !== input.head ||
     pr.base !== input.base ||
-    pr.preview !== input.preview
+    (pr.preview && pr.preview !== input.preview)
   )
     return "stale";
+  if (!pr.preview) return "unknown";
   try {
     if (input.kind === "review") {
       if (pr.draft) return "pending";
-      const comments = request("issues/" + input.pr + "/comments?per_page=100");
+      const comments = request(
+        "issues/" + input.pr + "/comments?per_page=100",
+        timeout,
+      );
       if (comments.length >= 100) return "unknown";
       if (
         !comments.some((c) =>
@@ -156,7 +161,7 @@ export function check(input, remote, now, request = api) {
         return "unknown";
       }
     }
-    const run = request("actions/runs/" + input.run);
+    const run = request("actions/runs/" + input.run, timeout);
     if (
       run.id !== input.run ||
       run.run_attempt !== input.attempt ||
