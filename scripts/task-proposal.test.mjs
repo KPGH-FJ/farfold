@@ -1,6 +1,7 @@
 import { it, expect, afterEach } from "vitest";
 import {
   mkdirSync,
+  symlinkSync,
   rmSync,
   readFileSync,
   writeFileSync,
@@ -94,7 +95,12 @@ if(out.observation)assert.ok(input.includes("unselected attachment after retry")
 fs.appendFileSync(__dirname+"/calls","x");
 fs.writeFileSync(process.argv[process.argv.indexOf("-o")+1],JSON.stringify(out));}`,
   );
+  // Keep the stand-in ahead of any gh installed beside Node or Git.
+  symlinkSync(process.execPath, join(tool, "node"));
+  symlinkSync("/usr/bin/git", join(tool, "git"));
   Object.assign(s.config.tools, {
+    node: join(tool, "node"),
+    git: join(tool, "git"),
     gh: join(tool, "gh"),
     codex: join(tool, "codex"),
   });
@@ -125,6 +131,18 @@ fs.writeFileSync(process.argv[process.argv.indexOf("-o")+1],JSON.stringify(out))
       : 0;
   return { s, job, calls, pr, refresh, reply, proposal };
 }
+test("rejects a gh shadowed by the first tool directory", options, () => {
+  const { s, calls } = fixture();
+  const other = join(s.cwd, ".git", "other");
+  mkdirSync(other);
+  const gh = join(other, "gh");
+  writeFileSync(gh, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  const tools = { ...s.config.tools, gh };
+  expect(s.run("configure", { ...s.config, tools }, true).reason).toBe(
+    "tool-gh",
+  );
+  expect(calls()).toBe(0);
+});
 test(
   "hands off an inert test proposal to a separate read-only invocation, with no checkout edits",
   options,
