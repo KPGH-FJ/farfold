@@ -102,6 +102,8 @@ it.each([
   "reselected then discard",
   "removed before save",
   "added before save",
+  "removed and reverted",
+  "added and reverted",
   "retyped after save",
   "edited before reply",
   "edited before save",
@@ -122,10 +124,12 @@ it.each([
     const reselect =
       scenario === "reselected before save" ||
       scenario === "reselected then discard";
-    const addedBefore = scenario === "added before save";
+    const addedBefore =
+      scenario === "added before save" || scenario === "added and reverted";
     const removedBefore =
       reselect ||
       scenario === "removed before save" ||
+      scenario === "removed and reverted" ||
       scenario === "retyped after save";
     const added =
       scenario === "added after save" || scenario === "reselected after save";
@@ -245,6 +249,13 @@ it.each([
         } else if (scenario !== "edited before reply") {
           expect(editor(Composer, a).input.disabled).toBe(false);
           editor(Composer, a).type("Later");
+        }
+        if (
+          scenario === "removed and reverted" ||
+          scenario === "added and reverted"
+        ) {
+          editor(Composer, a).type("Later");
+          editor(Composer, a).type(body);
         }
         release();
         await vi.waitFor(() =>
@@ -366,7 +377,7 @@ it.each([
       });
     if (
       scenario === "original" ||
-      addedBefore ||
+      scenario === "added before save" ||
       scenario === "removed before save"
     )
       expect(draftTextEdit(now)).toBe(selection);

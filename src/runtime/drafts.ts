@@ -539,7 +539,7 @@ export const composerDrafts = {
     const edit = textEdits.get(current);
     if (edit && !textEdits.has(next) && continuesTextEdit(current, next))
       textEdits.set(next, edit);
-    followQueueEdit(key, current, next);
+    followQueueEdit(key, current, next, draftTextEdit);
     if (
       !next.text &&
       next.attachments.length === 0 &&

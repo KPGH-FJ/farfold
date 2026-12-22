@@ -1066,7 +1066,7 @@ it("rejects a missing link before marking a completed conversation active", asyn
   expect(s).toMatchObject({ queuePaused: "stopped", queued: [[localLink]] });
 });
 
-it.each(["text", "file", "neither"] as const)(
+it.each(["text", "file", "leading", "trailing", "newline", "neither"] as const)(
   "keeps distinct restored drafts and warns only about matching input (%s)",
   (match) => {
     const id = `cold-overlap-${++serial}`;
@@ -1078,7 +1078,14 @@ it.each(["text", "file", "neither"] as const)(
     ];
     draftQueues.write(key, [original, text("Other")], 0, true);
     const s = threads.markOpenFailed(key, "a", "/p", id, "fixture");
-    const body = match === "text" ? "Original" : "Later";
+    const body = {
+      text: "Original",
+      file: "Later",
+      leading: " Original",
+      trailing: "Original ",
+      newline: "Original\n",
+      neither: "Later",
+    }[match];
     const prior = match === "file" ? uri : "file:///other/note.txt";
     composerDrafts.update(`session:${key}`, () => ({
       text: body,

@@ -46,15 +46,24 @@ export function followQueueEdit(
   key: string,
   current: ComposerDraft,
   next: ComposerDraft,
+  textEdit: (draft: ComposerDraft) => object,
 ) {
   const handoff = pending.get(current);
-  if (
-    handoff?.submitted &&
-    handoff.key === key &&
-    current.sendPending &&
-    next.sendPending
-  )
+  if (!handoff?.submitted || handoff.key !== key || !current.sendPending)
+    return;
+  if (next.sendPending) {
     pending.set(next, handoff);
+    return;
+  }
+  // Returning to the submitted text during this write is still the same
+  // edit. Retyping it after the write creates an independent draft.
+  const source = inputs.get(handoff.blocks);
+  if (
+    source &&
+    current.text === handoff.submitted.text &&
+    next.text === current.text
+  )
+    source.edit = textEdit(next);
 }
 
 export function queueSource(key: string, draft: ComposerDraft) {

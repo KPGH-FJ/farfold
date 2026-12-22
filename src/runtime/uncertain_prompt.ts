@@ -8,10 +8,7 @@ import { STRINGS } from "./strings";
 
 /** Preserve the submitted input as editable user-owned input, not a retry.
  * This conversion never reads a file, calls an Agent, or replaces later typing. */
-export function keepPromptAsDraft(
-  draft: ComposerDraft,
-  blocks: readonly PromptBlock[],
-): ComposerDraft {
+function restoreParts(blocks: readonly PromptBlock[]) {
   const text: string[] = [];
   const attachments: DraftAttachment[] = [];
   for (const block of blocks) {
@@ -34,11 +31,40 @@ export function keepPromptAsDraft(
       );
     }
   }
+  return { text: text.join("\n"), attachments };
+}
+
+function appendParts(
+  draft: ComposerDraft,
+  parts: ComposerDraft,
+): ComposerDraft {
   return {
     ...draft,
-    text: [draft.text, text.join("\n")].filter(Boolean).join("\n\n"),
-    attachments: [...draft.attachments, ...attachments],
+    text: [draft.text, parts.text].filter(Boolean).join("\n\n"),
+    attachments: [...draft.attachments, ...parts.attachments],
   };
+}
+
+export function keepPromptAsDraft(
+  draft: ComposerDraft,
+  blocks: readonly PromptBlock[],
+): ComposerDraft {
+  return appendParts(draft, restoreParts(blocks));
+}
+
+// Sending trims the text. Use that comparison only for the notice. Matching
+// values cannot establish ownership after a restart.
+function overlaps(draft: ComposerDraft, parts: ComposerDraft) {
+  return (
+    (!!parts.text && draft.text.trim() === parts.text) ||
+    parts.attachments.some((added) =>
+      draft.attachments.some(
+        (file) =>
+          (added.uri && file.uri === added.uri) ||
+          (!added.uri && !file.uri && added.data && file.data === added.data),
+      ),
+    )
+  );
 }
 
 export function removeUncertainInput(
@@ -59,21 +85,9 @@ export function removeUncertainInput(
       `session:${thread.key}`,
       original,
       (draft) => {
-        const kept = keepPromptAsDraft(draft, original);
-        // After a restart equal text or the same path can belong to a new
-        // draft. Mention an overlap without dropping either user's selection.
-        overlap =
-          (!!draft.text && kept.text === draft.text + "\n\n" + draft.text) ||
-          kept.attachments
-            .slice(draft.attachments.length)
-            .some((added) =>
-              draft.attachments.some(
-                (file) =>
-                  (added.uri && file.uri === added.uri) ||
-                  (!added.uri && added.data && file.data === added.data),
-              ),
-            );
-        return kept;
+        const parts = restoreParts(original);
+        overlap = overlaps(draft, parts);
+        return appendParts(draft, parts);
       },
     );
   removeQueued(thread, original);
