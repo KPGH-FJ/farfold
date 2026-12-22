@@ -18,14 +18,18 @@ import {
   observe,
   check,
   transition,
+  checkExclusive,
+  recover,
+  targets,
   pending,
+  visibleResult,
   identity,
 } from "./task-events.mjs";
 
 const dir = "output/private/task-followup";
 const file = dir + "/cursor.json";
 const fresh = () => ({
-  schema: 1,
+  schema: 2,
   jobs: [],
   seen: [],
   summaries: [],
@@ -53,7 +57,10 @@ export async function transaction(root, mode, work) {
       prior = await readFile(join(root, file), "utf8");
     }
     const state = mode === "init" ? fresh() : JSON.parse(prior);
-    assert.equal(state.schema, 1);
+    assert.ok(state.schema === 1 || state.schema === 2);
+    // First explicit write adopts the existing cursor under the same lock.
+    // Old clients reject schema 2 instead of ignoring frozen claims.
+    if (mode === "write") state.schema = 2;
     const result = await work(state, true);
     const contents = JSON.stringify(state);
     if (write && prior !== contents) {
@@ -89,6 +96,14 @@ async function summary(record) {
     if (record.issue.cause !== undefined) {
       assert.match(record.issue.cause, code);
       out.issue.cause = record.issue.cause;
+    }
+    if (record.issue.handledBy !== undefined) {
+      for (const id of [out.issue.cause, record.issue.handledBy]) {
+        assert.match(id, code);
+        assert.doesNotMatch(id, /^(unknown|none)$/i);
+      }
+      assert.match(record.issue.handledBy, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
+      out.issue.handledBy = record.issue.handledBy;
     }
   }
   if (typeof record.firstUsable === "boolean")
@@ -131,6 +146,14 @@ function add(state, row) {
       const result = { ...left };
       for (const [name, value] of Object.entries(right)) {
         if (Object.hasOwn(result, name)) {
+          if (name === "issue") {
+            const { handledBy: a, ...issue } = result.issue;
+            const { handledBy: b, ...next } = value;
+            assert.deepEqual(issue, next);
+            if (a && b) assert.equal(a, b);
+            if (!a && b) result.issue = value;
+            continue;
+          }
           if (name === "updatedAt")
             assert.ok(Date.parse(value) >= Date.parse(result[name]));
           else assert.deepEqual(result[name], value);
@@ -148,6 +171,15 @@ function add(state, row) {
           Date.parse(b.updatedAt) > Date.parse(a.updatedAt ?? a.observedAt),
       );
     if (a || b) next.harnessEvaluation = merge(a, b ?? {});
+    // A new incident or its first receipt takes effect at intake. Backdating
+    // the receipt would label intervening reports as recurrences.
+    if (
+      (!prior.issue && next.issue) ||
+      (!prior.issue?.handledBy && next.issue?.handledBy)
+    ) {
+      state.summaries.splice(state.summaries.indexOf(prior), 1);
+      state.summaries.push(prior);
+    }
     Object.assign(prior, next);
   }
 }
@@ -161,7 +193,7 @@ async function collect(state, record) {
   } catch {
     // An incomplete or conflicting measurement must not suppress a safety signal.
     const emergency = {
-      issue: record.issue,
+      issue: { kind: record.issue?.kind, cause: record.issue?.cause },
       taskId: record.harnessEvaluation?.taskId ?? record.taskId,
       runId: record.harnessEvaluation?.runId ?? record.runId,
     };
@@ -227,8 +259,12 @@ export async function advance(
       const { row, emergency } = await collect(state, record);
       if (emergency) incomplete.push(emergency);
       const records = [...state.summaries, ...incomplete];
+      // Only identify the closing task. The merged incident is already in
+      // intake order and replaying a stale copy here could reopen it.
       if (phase === "finish")
-        records.push(row ?? (finishTask ? { taskId: finishTask } : {}));
+        records.push({
+          taskId: row?.harnessEvaluation?.taskId ?? row?.taskId ?? finishTask,
+        });
       notices = signals({ now, records, phase, version }).filter(
         (item) => !state.seen.includes(item.key),
       );
@@ -319,17 +355,34 @@ export async function command(root, cmd, data = {}, live = false) {
     }
   }
   const mode = cmd === "init" ? "init" : cmd === "show" ? "inspect" : "write";
-  return transaction(root, mode, async (state) => {
+  const response = await transaction(root, mode, async (state) => {
     const now = new Date().toISOString();
     let job, claim;
     if (cmd === "watch")
       job = register(state.jobs, data.input, data.owner, now);
-    else if (["claim", "done", "cancel", "available"].includes(cmd)) {
+    else if (
+      ["claim", "done", "cancel", "available", "recover"].includes(cmd)
+    ) {
       job = state.jobs.find((j) => j.id === data.id);
       assert.ok(job && job.id === identity(job.input));
-      if (cmd === "available") {
+      assert.equal(data.owner, job.owner);
+      if (
+        cmd === "claim" ||
+        (cmd === "recover" && data.outcome === "not-started")
+      )
+        checkExclusive(state.jobs, job);
+      if (cmd === "recover") {
+        let latest = job.result;
+        if (
+          ["ci", "review"].includes(job.input.kind) &&
+          ["completed", "not-started"].includes(data.outcome)
+        ) {
+          assert.ok(live);
+          latest = check(job.input, remote, now);
+        }
+        claim = recover(job, data, now, latest);
+      } else if (cmd === "available") {
         assert.equal(job.input.kind, "device");
-        assert.equal(data.owner, job.owner);
         assert.deepEqual(data.input, job.input);
         observe(job, "available", now);
       } else if (cmd === "claim" && ["ci", "review"].includes(job.input.kind)) {
@@ -337,7 +390,6 @@ export async function command(root, cmd, data = {}, live = false) {
         const latest = check(job.input, remote, now);
         assert.equal(job.state, "ready");
         if (latest === "stale") {
-          assert.equal(job.owner, data.owner);
           job.state = "superseded";
           job.closedAt = now;
         } else {
@@ -368,9 +420,21 @@ export async function command(root, cmd, data = {}, live = false) {
       enabled: state.enabled,
       id: job?.id,
       state: job?.state,
+      ...(job?.input.kind === "ci"
+        ? {
+            targets: targets(job),
+            ...(job.state === "done" ? { result: job.result } : {}),
+          }
+        : {}),
       claim,
     };
   });
+  if (cmd === "finish" || cmd === "scan")
+    return {
+      ...response,
+      ...intake({ remote, lastCheck: response.lastCheck }),
+    };
+  return response;
 }
 
 // Sleep outside the cursor lock. A wake-up is a hint only. The owning
@@ -445,7 +509,7 @@ export async function waitForChange(
       const v = current[i].state === "waiting" ? job : current[i];
       if (v.state === "waiting" && v.input.kind === "deadline")
         observe(v, check(v.input, null, now), now);
-      return { id: v.id, state: v.state, result: v.result };
+      return { id: v.id, state: v.state, result: visibleResult(v) };
     });
     if (visible.some((j) => j.state !== "waiting"))
       return { reason: "changed", jobs: visible };

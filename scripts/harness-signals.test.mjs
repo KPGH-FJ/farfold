@@ -262,3 +262,41 @@ describe("Beijing schedule and task follow-up", () => {
       expect(() => check([], options)).toThrow("检查时间或执行阶段无效");
   });
 });
+
+it("separates handled issues from reminders and protects a new occurrence", () => {
+  const one = { ...incident("draft"), runId: "first" };
+  const fixed = { ...one, issue: { ...one.issue, handledBy: "proof-1" } };
+  const next = { ...one, runId: "second" };
+  const original = check([one]);
+  expect(check([fixed]).map((x) => x.kind)).toEqual(["handled"]);
+  const reported = check([fixed, next]);
+  expect(reported.map((r) => r.kind)).toEqual(["handled", "event"]);
+  expect(reported[1].action).toContain("复发");
+  expect(reported[1].action).toContain("保护");
+  expect(reported[1].key).not.toBe(original[0].key);
+  expect(check([fixed, next, next])).toEqual(reported);
+  const third = { ...one, runId: "third" };
+  const both = check([fixed, next, third, next, third]);
+  expect(both.slice(0, 2)).toEqual(reported);
+  expect(both.map((r) => r.kind)).toEqual(["handled", "event", "event"]);
+  expect(both[2].action).toEqual(reported[1].action);
+  expect(JSON.stringify(both)).not.toMatch(/proof-1|second|third/);
+});
+
+it("keeps a safety alert when the handling reference is missing or ambiguous", () => {
+  const issue = { ...incident("permission"), runId: "one" };
+  for (const ref of ["none", "unknown", "private/path"]) {
+    expect(
+      check([{ ...issue, issue: { ...issue.issue, handledBy: ref } }]),
+    ).toEqual(check([issue]));
+  }
+  const later = {
+    ...issue,
+    runId: "second",
+    issue: { ...issue.issue, handledBy: "r2" },
+  };
+  expect(check([issue, later]).map((x) => x.kind)).toEqual([
+    "event",
+    "handled",
+  ]);
+});

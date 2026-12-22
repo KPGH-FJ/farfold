@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { classifyDeliveryPaths } from "./delivery-scope.mjs";
 import {
@@ -594,5 +598,102 @@ describe("Windows engineering producer requirements", () => {
         "\r\nrunning 1 test\r\n\r\ntest result: ok. 1 passed; 0 failed; 0 ignored; 5 filtered out\r\n",
       ),
     ).toEqual({ passed: 1, failed: 0, ignored: 0 });
+  });
+});
+
+describe("local pre-push scope", () => {
+  it("compares a common documentation sync and its full PR without skipping conflict resolution or delivery", () => {
+    const root = mkdtempSync(join(tmpdir(), "farfold-scope-"));
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];
+    const options = { cwd: root, env, stdio: "pipe", encoding: "utf8" };
+    const git = (...args) => execFileSync("git", args, options).trim();
+    const script = resolve("scripts/delivery-check.mjs");
+    const run = (args) =>
+      JSON.parse(execFileSync(process.execPath, [script, ...args], options));
+    try {
+      git("init", "-q");
+      git("config", "user.name", "Scope fixture");
+      git("config", "user.email", "fixture@example.invalid");
+      git("config", "commit.gpgSign", "false");
+      mkdirSync(join(root, "src"));
+      const file = (path, value) =>
+        writeFileSync(join(root, path), value + "\n");
+      const commit = (...parents) => {
+        git("add", "-A");
+        const id = git(
+          "commit-tree",
+          git("write-tree"),
+          ...parents.flatMap((p) => ["-p", p]),
+          "-m",
+          "fixture",
+        );
+        git("update-ref", "HEAD", id);
+        return id;
+      };
+      file("AGENTS.md", "initial");
+      const start = commit();
+      file("AGENTS.md", "main");
+      const main = commit(start);
+      file("AGENTS.md", "initial");
+      file("src/feature.ts", "product");
+      const previous = commit(start);
+      file("AGENTS.md", "main");
+      const sync = commit(previous, main);
+      const both = run(["scope", main, previous]);
+      expect(both).toMatchObject({
+        branch: { product: true, frontend: true },
+        increment: { product: false, governance: true },
+        incrementCount: 1,
+        sync: "check-need",
+      });
+      expect(both.branch).toEqual(run(["scope", main]));
+      expect(both.increment).toEqual(run(["scope", previous]));
+      env.GITHUB_SHA = sync;
+      expect(run(["public", "scope", main])).toEqual(both.branch);
+      expect(() => run(["public", "scope", main, previous])).toThrow();
+      expect(() => run(["scope", main, "--help"])).toThrow();
+
+      // Same final files, but this time the merge resolved a real conflict.
+      file("AGENTS.md", "branch");
+      const diverged = commit(previous);
+      file("AGENTS.md", "main");
+      commit(diverged, main);
+      expect(run(["scope", main, diverged])).toMatchObject({
+        sync: "review-resolution",
+        branch: { product: true },
+        increment: { product: false },
+      });
+      // The supplied prior head must bound the entire push, not only HEAD^.
+      expect(run(["scope", main, previous]).sync).toBeNull();
+      expect(() => run(["scope", main, sync])).toThrow();
+
+      file("AGENTS.md", "independent");
+      const docs = commit(sync);
+      expect(run(["scope", main, sync])).toMatchObject({
+        sync: null,
+        branch: { product: true },
+        increment: { product: false },
+      });
+      file("src/feature.ts", "new");
+      const advancedMain = commit(docs);
+      expect(run(["scope", main, docs])).toMatchObject({
+        sync: null,
+        increment: { product: true },
+      });
+
+      // Upstream-only product changes are not changes made by this PR.
+      file("src/feature.ts", "product");
+      file("AGENTS.md", "documentation");
+      commit(sync);
+      expect(run(["scope", advancedMain, sync])).toMatchObject({
+        fork: sync,
+        sync: null,
+        branch: { product: false },
+        increment: { product: false },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

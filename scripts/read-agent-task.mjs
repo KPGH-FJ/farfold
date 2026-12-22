@@ -101,7 +101,11 @@ if (
       ...(advisory.pending ?? []).map(
         (job) =>
           "待接回 " +
-          job.input.goal +
+          (job.targets?.length > 1
+            ? job.targets
+                .map(({ goal, platform }) => goal + "/" + platform)
+                .join("、") + "（共用工程，分别判定）"
+            : job.input.goal) +
           " " +
           job.input.kind +
           (job.input.pr ? " #" + job.input.pr : "") +
