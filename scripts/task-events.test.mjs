@@ -444,3 +444,36 @@ it(
     await expect(command(root, "init")).rejects.toThrow();
   },
 );
+
+it.each(["completed", "not-started", "unknown"])(
+  "retires offline evidence before another %s decision",
+  (outcome) => {
+    const job = register([], ci, owner, now);
+    events.observe(job, "success", now);
+    transition(job, "claim", owner, now);
+    const resume = (outcome, receiptSha256, latest) =>
+      events.recover(
+        job,
+        {
+          owner,
+          id: job.id,
+          input: ci,
+          outcome,
+          revision: job.revision,
+          receiptSha256,
+          authorized: true,
+        },
+        now,
+        latest,
+      );
+    resume("not-started", receiptSha256, "offline");
+    resume(
+      outcome,
+      outcome === "unknown" ? undefined : "bc".repeat(32),
+      outcome === "not-started" ? "success" : "offline",
+    );
+    const claim = job.claim;
+    expect(() => resume("not-started", receiptSha256, "success")).toThrow();
+    expect(job.claim).toBe(claim);
+  },
+);

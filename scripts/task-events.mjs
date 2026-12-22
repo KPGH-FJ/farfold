@@ -245,16 +245,20 @@ export function recover(job, data, now, latest) {
     ),
   );
   const verified = ["completed", "not-started"].includes(outcome);
+  if (outcome === "not-started") assert.equal(data.authorized, true);
+  const prior = job.recoveryChecks?.at(-1);
+  // Only the last unresolved check may resume after a lost connection.
+  // A new observation, a new claim or an explicit unknown supersedes it.
   if (verified) {
     assert.match(receiptSha256, /^[a-f0-9]{64}$/);
-    const seen = job.recoveryChecks?.find(
-      (x) => x.receiptSha256 === receiptSha256,
-    );
-    if (seen) {
-      assert.ok(!seen.consumed && seen.outcome === outcome);
+    if (job.recoveryChecks?.some((x) => x.receiptSha256 === receiptSha256)) {
+      assert.ok(
+        prior.receiptSha256 === receiptSha256 &&
+          !prior.consumed &&
+          prior.outcome === outcome,
+      );
     } else (job.recoveryChecks ??= []).push({ receiptSha256, outcome });
-  }
-  if (outcome === "not-started") assert.equal(data.authorized, true);
+  } else if (prior) prior.consumed = true;
 
   delete job.claim;
   if (outcome === "revoked") job.state = "cancelled";
@@ -267,8 +271,7 @@ export function recover(job, data, now, latest) {
   ) {
     job.state = "unverified";
   } else {
-    job.recoveryChecks.find((x) => x.receiptSha256 === receiptSha256).consumed =
-      true;
+    job.recoveryChecks.at(-1).consumed = true;
     if (outcome === "not-started") {
       job.state = "ready";
       return transition(job, "claim", job.owner, now);
