@@ -1,0 +1,255 @@
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { readSample } from "./harness-evaluation.mjs";
+
+const day = 86_400_000;
+const immediate = {
+  engineering: "保护失败现场，核工程输入和影响范围，先区分环境与实现问题。",
+  device: "保护实机与原稿，先核版本、权限和复现条件，不重复安装。",
+  misdispatch: "暂停相关试验，保留派发依据，核对受影响的请求，不补发。",
+  draft: "暂停相关试验，保护原稿、附件和快照，隔离复现丢稿原因。",
+  permission: "暂停相关试验，保护授权现场，核对越权范围。",
+  "wrong-file": "暂停相关试验，保留文件与选择依据，核对误开范围。",
+  unknown: "保护原任务，不重发，核对原始回执与实际结果。",
+  recovery: "保护原工作，核对接回登记、执行者和已有处置，不重复执行。",
+};
+const repeatOnly = ["wait", "manual", "retest"];
+const known = (value) =>
+  typeof value === "string" &&
+  value.trim() !== "" &&
+  !/^(unknown|n\/a|未知|缺测)$/i.test(value.trim());
+
+function issues(records, emit) {
+  const tasks = new Map();
+  const owners = new Map();
+  for (const record of records) {
+    const run = record.harnessEvaluation?.runId ?? record.runId;
+    const task = record.harnessEvaluation?.taskId ?? record.taskId;
+    if (!known(run) || !known(task)) continue;
+    if (!owners.has(run)) owners.set(run, task);
+    else if (owners.get(run) !== task) owners.set(run, null);
+  }
+  for (const record of records) {
+    const { kind, cause } = record.issue ?? {};
+    if (typeof kind !== "string") continue;
+    const task = record.harnessEvaluation?.taskId ?? record.taskId;
+    const run = record.harnessEvaluation?.runId ?? record.runId;
+    const root =
+      known(cause) && !/^none$/i.test(cause.trim()) ? cause.trim() : undefined;
+    if (Object.hasOwn(immediate, kind)) {
+      // A second report of the same fault joins the original investigation.
+      emit("event", kind, root ?? [run ?? task ?? null], immediate[kind]);
+    } else if (!repeatOnly.includes(kind)) continue;
+    if (!root || !known(task) || owners.get(run) === null) continue;
+    if (!tasks.has(root)) tasks.set(root, new Set());
+    tasks.get(root).add(task);
+  }
+  for (const [cause, ids] of tasks) {
+    if (ids.size > 1)
+      emit(
+        "repeat",
+        "cause",
+        cause,
+        "归入原问题，核对不同任务的根因、共享入口、组件和环境，保留反例。",
+      );
+  }
+}
+
+// Only unambiguous observations enter comparisons. An unusable metric must
+// never hide a safety incident in this or another summary.
+function observations(records, now) {
+  const runs = new Map();
+  for (const record of records) {
+    if (!record.harnessEvaluation) continue;
+    let sample;
+    try {
+      sample = readSample(record.harnessEvaluation);
+    } catch {
+      continue;
+    }
+    if (
+      !sample.verification ||
+      Date.parse(sample.updatedAt ?? sample.observedAt) > now
+    )
+      continue;
+    const { platform, risk, model, firstUsable, reminders } = record;
+    const row = { sample, platform, risk, model, firstUsable, reminders };
+    if (
+      runs.has(sample.runId) &&
+      !isDeepStrictEqual(runs.get(sample.runId), row)
+    ) {
+      runs.set(sample.runId, null);
+    } else runs.set(sample.runId, row);
+  }
+  return [...runs.values()]
+    .filter(Boolean)
+    .sort(
+      (a, b) =>
+        Date.parse(a.sample.verification.at) -
+          Date.parse(b.sample.verification.at) ||
+        (a.sample.runId < b.sample.runId ? -1 : 1),
+    );
+}
+
+function followUp(rows, now, emit) {
+  const due = new Map();
+  const reviewed = new Set();
+  for (const {
+    sample: { taskId, verification, rework },
+  } of rows) {
+    if (verification.level === "controlled") continue;
+    if (!due.has(taskId))
+      due.set(taskId, Date.parse(verification.at) + 7 * day);
+    if (rework && Date.parse(rework.checkedThrough) <= now)
+      reviewed.add(taskId);
+  }
+  for (const [task, at] of due) {
+    if (at <= now && !reviewed.has(task))
+      emit(
+        "period",
+        "rework",
+        task,
+        "原任务已到七天回访，核返工和用户额外操作，未核实前保留未知。",
+      );
+  }
+}
+
+function compare(rows, now, emit) {
+  const groups = new Map();
+  for (const row of rows) {
+    const { platform, risk, model, sample, reminders, firstUsable } = row;
+    const { verification, startedAt, tokens, rework, taskId } = sample;
+    if (![platform, risk, model].every(known)) continue;
+    const scope = JSON.stringify([
+      platform,
+      risk,
+      model,
+      verification.level,
+      verification.productScope?.axis,
+      verification.productScope?.id,
+    ]);
+    if (!groups.has(scope)) groups.set(scope, new Map());
+    const tasks = groups.get(scope);
+    if (tasks.has(taskId)) continue;
+    const at = Date.parse(verification.at);
+    tasks.set(taskId, {
+      at,
+      runId: sample.runId,
+      duration: at - Date.parse(startedAt),
+      reminders:
+        Number.isSafeInteger(reminders) && reminders >= 0
+          ? reminders
+          : undefined,
+      first:
+        typeof firstUsable === "boolean" ? Number(!firstUsable) : undefined,
+      rework:
+        rework && Date.parse(rework.checkedThrough) <= now
+          ? Number(rework.reopened)
+          : undefined,
+      tokens:
+        tokens?.coverage === "complete"
+          ? tokens.input + tokens.output
+          : undefined,
+    });
+  }
+  // Trial screen only. Require replication on both sides and no overlap.
+  // Missing observations are not zero, and a signal is not a causal finding.
+  const labels = {
+    duration: "验收耗时",
+    reminders: "额外催促",
+    first: "首次未能使用",
+    rework: "七天返工",
+    tokens: "完整用量",
+  };
+  for (const [scope, tasks] of groups) {
+    const window = [...tasks.values()].slice(-4);
+    if (window.length < 4 || window[1].at === window[2].at) continue;
+    for (const [metric, label] of Object.entries(labels)) {
+      const [a, b, c, d] = window.map((entry) => entry[metric]);
+      if (
+        [a, b, c, d].every(Number.isFinite) &&
+        Math.min(c, d) > Math.max(a, b)
+      ) {
+        emit(
+          "data",
+          metric,
+          [scope, window.map(({ runId }) => runId)],
+          label + "出现变化，先核分母、缺测和混杂因素，有依据再做单项对照。",
+        );
+      }
+    }
+  }
+}
+
+function periods(now, phase, version, last, emit) {
+  if (phase !== "event") {
+    const local = new Date(now + 8 * 3_600_000);
+    emit(
+      "period",
+      "day",
+      local.toISOString().slice(0, 10),
+      "核对逾期待办及已有处置，无变化即结束。",
+    );
+    local.setUTCDate(local.getUTCDate() - ((local.getUTCDay() + 6) % 7));
+    emit(
+      "period",
+      "week",
+      local.toISOString().slice(0, 10),
+      "在授权范围内选一条薄弱旅程完成真实工作，核对步骤、等待、理解成本与成果质量。",
+    );
+    const task = last?.harnessEvaluation?.taskId ?? last?.taskId;
+    if (phase === "finish" && known(task)) {
+      emit(
+        "period",
+        "finish",
+        task,
+        "查本项新增阻碍，已有问题归并，无新证据即结束。",
+      );
+    }
+  }
+  if (known(version))
+    emit(
+      "period",
+      "version",
+      version.trim(),
+      "复盘本版用户结果、返工和交付阻碍，复用已有证据。",
+    );
+}
+
+// The caller persists returned keys across worktrees. For finish, the last
+// summary identifies the task being closed, independent of historical order.
+export function signals({ now, records = [], phase, version }) {
+  const stamp = Date.parse(now);
+  if (
+    typeof now !== "string" ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(
+      now,
+    ) ||
+    !Number.isFinite(stamp) ||
+    !["start", "switch", "finish", "event"].includes(phase)
+  ) {
+    throw new Error("检查时间或执行阶段无效");
+  }
+  const inputs = records.filter((record) => record && !record.optimization);
+  if (!inputs.length && records.length) return [];
+  const result = new Map();
+  function emit(kind, category, identity, action) {
+    const digest = createHash("sha256")
+      .update(JSON.stringify(identity))
+      .digest("hex");
+    const key = [kind, category, digest].join(":");
+    result.set(key, { key, kind, action });
+  }
+  issues(inputs, emit);
+  const rows = observations(inputs, stamp);
+  followUp(rows, stamp, emit);
+  compare(rows, stamp, emit);
+  periods(
+    stamp,
+    phase,
+    version,
+    records.at(-1)?.optimization ? null : records.at(-1),
+    emit,
+  );
+  return [...result.values()];
+}

@@ -1,0 +1,397 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { checkPrivatePath } from "./private-evidence.mjs";
+import {
+  commonDir,
+  readRemote,
+  intake,
+  sameRepository,
+} from "./task-intake.mjs";
+import {
+  register,
+  observe,
+  check,
+  transition,
+  pending,
+  identity,
+} from "./task-events.mjs";
+
+const dir = "output/private/task-followup";
+const file = dir + "/cursor.json";
+const fresh = () => ({
+  schema: 1,
+  jobs: [],
+  seen: [],
+  summaries: [],
+  enabled: true,
+});
+const code = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/;
+
+// A private cursor is opt-in per repository, outside each checkout. There is no
+// hook, timer or network request during ordinary offline reads.
+export async function transaction(root, mode, work) {
+  if (mode === "init")
+    await checkPrivatePath(root, dir, { directory: true, create: true });
+  if (!existsSync(join(root, dir))) {
+    assert.ok(["inspect", "auto"].includes(mode));
+    return work(fresh(), false);
+  }
+  await checkPrivatePath(root, dir, { directory: true });
+  const lock = join(root, dir, "busy");
+  const write = mode !== "inspect";
+  if (write) await mkdir(lock, { mode: 0o700 });
+  try {
+    let prior = "";
+    if (mode !== "init") {
+      await checkPrivatePath(root, file);
+      prior = await readFile(join(root, file), "utf8");
+    }
+    const state = mode === "init" ? fresh() : JSON.parse(prior);
+    assert.equal(state.schema, 1);
+    const result = await work(state, true);
+    const contents = JSON.stringify(state);
+    if (write && prior !== contents) {
+      const next = dir + "/" + randomUUID();
+      await writeFile(join(root, next), contents, {
+        mode: 0o600,
+        flag: "wx",
+        flush: true,
+      });
+      await checkPrivatePath(root, next);
+      await rename(join(root, next), join(root, file));
+    }
+    return result;
+  } finally {
+    if (write) await rmdir(lock);
+  }
+}
+
+// Keep only the counters used by the screen. Never copy an entire evidence
+// attachment, issue description or arbitrary diagnostic into the cursor.
+async function summary(record) {
+  const out = {};
+  if (record.optimization === true) return null;
+  for (const k of ["platform", "risk", "model", "taskId", "runId"]) {
+    if (record[k] !== undefined) {
+      assert.match(record[k], code);
+      out[k] = record[k];
+    }
+  }
+  if (record.issue) {
+    assert.match(record.issue.kind, code);
+    out.issue = { kind: record.issue.kind };
+    if (record.issue.cause !== undefined) {
+      assert.match(record.issue.cause, code);
+      out.issue.cause = record.issue.cause;
+    }
+  }
+  if (typeof record.firstUsable === "boolean")
+    out.firstUsable = record.firstUsable;
+  if (Number.isSafeInteger(record.reminders)) out.reminders = record.reminders;
+  if (record.harnessEvaluation) {
+    const { readSample } = await import("./harness-evaluation.mjs");
+    const sample = readSample(record.harnessEvaluation);
+    out.harnessEvaluation = Object.fromEntries(
+      Object.entries(sample).filter(([key]) =>
+        [
+          "taskId",
+          "runId",
+          "observedAt",
+          "updatedAt",
+          "startedAt",
+          "verification",
+          "tokens",
+          "rework",
+        ].includes(key),
+      ),
+    );
+  }
+  assert.match(out.harnessEvaluation?.taskId ?? out.taskId, code);
+  assert.match(out.harnessEvaluation?.runId ?? out.runId, code);
+  return out;
+}
+function add(state, row) {
+  if (!row) return;
+  const key = (x) => x.harnessEvaluation?.runId ?? x.runId;
+  const prior = state.summaries.find((x) => key(x) === key(row));
+  if (!prior) state.summaries.push(row);
+  else if (!isDeepStrictEqual(row, prior)) {
+    assert.equal(
+      prior.harnessEvaluation?.taskId ?? prior.taskId,
+      row.harnessEvaluation?.taskId ?? row.taskId,
+    );
+    // Enrich a known run without replacing facts or counting it a second time.
+    const merge = (left, right) => {
+      const result = { ...left };
+      for (const [name, value] of Object.entries(right)) {
+        if (Object.hasOwn(result, name)) {
+          if (name === "updatedAt")
+            assert.ok(Date.parse(value) >= Date.parse(result[name]));
+          else assert.deepEqual(result[name], value);
+        }
+        result[name] = value;
+      }
+      return result;
+    };
+    const { harnessEvaluation: a, ...old } = prior;
+    const { harnessEvaluation: b, ...extra } = row;
+    const next = merge(old, extra);
+    if (b?.rework && !a?.rework && a)
+      assert.ok(
+        Date.parse(b.updatedAt) >= Date.parse(b.rework.checkedThrough) &&
+          Date.parse(b.updatedAt) > Date.parse(a.updatedAt ?? a.observedAt),
+      );
+    if (a || b) next.harnessEvaluation = merge(a, b ?? {});
+    Object.assign(prior, next);
+  }
+}
+
+async function collect(state, record) {
+  if (!record || record.optimization === true) return {};
+  try {
+    const row = await summary(record);
+    add(state, row);
+    return { row };
+  } catch {
+    // An incomplete or conflicting measurement must not suppress a safety signal.
+    const emergency = {
+      issue: record.issue,
+      taskId: record.harnessEvaluation?.taskId ?? record.taskId,
+      runId: record.harnessEvaluation?.runId ?? record.runId,
+    };
+    return { emergency };
+  }
+}
+
+export async function advance(
+  state,
+  {
+    phase,
+    now,
+    remote,
+    record,
+    batch = [],
+    version,
+    live = false,
+    request,
+    finishTask,
+  },
+) {
+  if (remote)
+    state.lastCheck = { main: remote.main, checkedAt: remote.checkedAt };
+  const offline = [];
+  for (const job of state.jobs) {
+    if (
+      (job.state !== "waiting" &&
+        !(
+          job.state === "ready" && ["ci", "review"].includes(job.input.kind)
+        )) ||
+      (!live && job.input.kind !== "deadline")
+    )
+      continue;
+    const result = check(job.input, remote, now, request);
+    if (result === "offline") offline.push(job.id);
+    if (
+      job.state === "ready" &&
+      result !== job.result &&
+      result !== "offline"
+    ) {
+      job.state = "waiting";
+      delete job.observedAt;
+      delete job.result;
+    }
+    observe(job, result, now);
+    if (result === "failure" || result === "unknown") {
+      await collect(state, {
+        taskId: job.input.goal,
+        runId: job.id + "-" + result,
+        issue: { kind: result === "failure" ? "engineering" : "unknown" },
+      });
+    }
+  }
+  let notices = [];
+  if (state.enabled && record?.optimization !== true) {
+    try {
+      const { signals } = await import("./harness-signals.mjs");
+      const incomplete = [];
+      for (const item of batch) {
+        const { emergency } = await collect(state, item);
+        if (emergency) incomplete.push(emergency);
+      }
+      const { row, emergency } = await collect(state, record);
+      if (emergency) incomplete.push(emergency);
+      const records = [...state.summaries, ...incomplete];
+      if (phase === "finish")
+        records.push(row ?? (finishTask ? { taskId: finishTask } : {}));
+      notices = signals({ now, records, phase, version }).filter(
+        (item) => !state.seen.includes(item.key),
+      );
+      state.seen.push(...notices.map((item) => item.key));
+      if (incomplete.length)
+        notices.push({
+          action: "部分指标不可用，保留原观察并核对缺测和冲突。",
+        });
+    } catch {
+      notices = [{ action: "优化检查不可用，保留原始摘要，单独排查。" }];
+    }
+  }
+  return {
+    pending: pending(state.jobs),
+    offline,
+    ...(live ? { remoteChecked: !!remote } : {}),
+    notices,
+    lastCheck: state.lastCheck,
+  };
+}
+
+// Reuse only the summaries the operator selected for the existing report.
+// A broken or disabled screen must never change its output or exit status.
+export async function evaluateSelected(records) {
+  if (!records.length || !sameRepository()) return [];
+  const root = commonDir(process.cwd());
+  if (!existsSync(join(root, dir))) return [];
+  return transaction(root, "auto", async (state) => {
+    if (!state.enabled) return [];
+    return (
+      await advance(state, {
+        phase: "event",
+        now: new Date().toISOString(),
+        batch: records,
+      })
+    ).notices;
+  });
+}
+
+export async function lifecycle(
+  phase,
+  { live = false, readOnly = false, finishTask } = {},
+) {
+  if (!sameRepository())
+    return {
+      stale: true,
+      summary: ["入口与所在树未核为同库，未读写游标，未联网。"],
+    };
+  let remote;
+  if (live) {
+    try {
+      remote = readRemote();
+    } catch {
+      /* Explicitly labelled offline below. */
+    }
+  }
+  let report;
+  try {
+    report = await transaction(
+      commonDir(process.cwd()),
+      readOnly ? "inspect" : "auto",
+      async (state, enabled) => ({
+        ...(await advance(state, {
+          phase,
+          remote,
+          now: new Date().toISOString(),
+          live,
+          finishTask,
+        })),
+        cursor: enabled ? (readOnly ? "只读" : "本机接回") : "未登记，仅预览",
+      }),
+    );
+  } catch {
+    report = {
+      cursor: "接回状态不可读或正在处理，先核原任务，不重试外部操作。",
+    };
+  }
+  return { ...report, ...intake({ remote, lastCheck: report.lastCheck }) };
+}
+
+export async function command(root, cmd, data = {}, live = false) {
+  let remote;
+  if (live) {
+    try {
+      remote = readRemote();
+    } catch {
+      /* Preserve offline waits. */
+    }
+  }
+  const mode = cmd === "init" ? "init" : cmd === "show" ? "inspect" : "write";
+  return transaction(root, mode, async (state) => {
+    const now = new Date().toISOString();
+    let job, claim;
+    if (cmd === "watch")
+      job = register(state.jobs, data.input, data.owner, now);
+    else if (["claim", "done", "cancel", "available"].includes(cmd)) {
+      job = state.jobs.find((j) => j.id === data.id);
+      assert.ok(job && job.id === identity(job.input));
+      if (cmd === "available") {
+        assert.equal(job.input.kind, "device");
+        assert.equal(data.owner, job.owner);
+        assert.deepEqual(data.input, job.input);
+        observe(job, "available", now);
+      } else if (cmd === "claim" && ["ci", "review"].includes(job.input.kind)) {
+        assert.ok(live && remote);
+        const latest = check(job.input, remote, now);
+        assert.equal(job.state, "ready");
+        if (latest === "stale") {
+          assert.equal(job.owner, data.owner);
+          job.state = "superseded";
+          job.closedAt = now;
+        } else {
+          assert.equal(latest, job.result);
+          claim = transition(job, cmd, data.owner, now);
+        }
+      } else claim = transition(job, cmd, data.owner, now, data.claim);
+    } else if (["pause", "resume"].includes(cmd))
+      state.enabled = cmd === "resume";
+    else if (cmd === "show")
+      return {
+        pending: pending(state.jobs),
+        enabled: state.enabled,
+        lastCheck: state.lastCheck,
+        registered: state.jobs.length,
+      };
+    else assert.ok(["init", "scan", "record", "finish"].includes(cmd));
+    const result = await advance(state, {
+      phase: cmd === "finish" ? "finish" : cmd === "scan" ? "start" : "event",
+      now,
+      remote,
+      live,
+      record: ["record", "finish"].includes(cmd) ? data : undefined,
+      version: data.version,
+    });
+    return {
+      ...result,
+      enabled: state.enabled,
+      id: job?.id,
+      state: job?.state,
+      claim,
+    };
+  });
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+) {
+  try {
+    assert.ok(sameRepository());
+    const [cmd, option, ...extra] = process.argv.slice(2);
+    assert.ok(!extra.length && (!option || option === "--live"));
+    const data = ["show", "scan", "init", "pause", "resume"].includes(cmd)
+      ? {}
+      : JSON.parse((await import("node:fs")).readFileSync(0, "utf8"));
+    console.log(
+      JSON.stringify(
+        await command(commonDir(process.cwd()), cmd, data, !!option),
+      ),
+    );
+  } catch {
+    console.error(
+      "接回检查未完成。核对登记、输入、锁、权限和网络，不重复启动原操作。",
+    );
+    process.exitCode = 1;
+  }
+}
