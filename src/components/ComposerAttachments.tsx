@@ -1,3 +1,7 @@
+import {
+  reviewLabel,
+  visibleAttachmentUri,
+} from "../runtime/attachment_labels";
 import { useId, useRef, useState, type ReactNode } from "react";
 import type { DraftAttachment } from "../runtime/drafts";
 import { draftImagePreview } from "../runtime/draft_images";
@@ -44,18 +48,20 @@ export function ComposerAttachments({
       <div id={id} className={`c-chips${expanded ? " expanded" : ""}`}>
         {visible.map((chip) => {
           const preview = draftImagePreview(chip);
+          const label = reviewLabel(chip.name, chip.uri);
+          const location = expanded && visibleAttachmentUri(chip.uri);
           return (
             <div key={chip.id} className="c-chip">
               {preview && <img src={preview} alt="" />}
               <span className="conversation-attachment-name">
-                <span>{chip.name}</span>
-                {expanded && chip.uri && <small>{chip.uri}</small>}
+                <span>{label}</span>
+                {location && <small>{location}</small>}
               </span>
               {action?.(chip)}
               <button
                 type="button"
                 className="x"
-                aria-label={W.removeAttachment(chip.name)}
+                aria-label={W.removeAttachment(label)}
                 onClick={() => {
                   onRemove(chip.id);
                   toggle.current?.focus();

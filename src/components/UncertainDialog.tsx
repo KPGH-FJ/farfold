@@ -2,7 +2,8 @@ import { useState } from "react";
 import { AUDIO_INPUT } from "../runtime/audio_input";
 import { LIBRARY } from "../runtime/library_strings";
 import { STRINGS } from "../runtime/strings";
-import { basename, type PromptBlock } from "../runtime/sessions";
+import type { PromptBlock } from "../runtime/session_types";
+import { resourceLabel } from "../runtime/attachment_labels";
 import { useComposerDraft } from "../runtime/drafts";
 import {
   optionalCopies,
@@ -45,9 +46,7 @@ export function UncertainDialog({
                     ? AUDIO_INPUT.title
                     : block.type === "image"
                       ? STRINGS.composer.imageChip
-                      : block.type === "resource"
-                        ? basename(block.resource.uri)
-                        : block.name}
+                      : resourceLabel(block)}
                 </p>
               )}
               {matches.has(block) && (

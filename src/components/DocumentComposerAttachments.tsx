@@ -1,3 +1,4 @@
+import { reviewLabel } from "../runtime/attachment_labels";
 import type { AudioSourceConfirmation } from "../runtime/audio_source_error";
 import { useAudioComposerAttachments } from "./useAudioComposerAttachments";
 import { useEffect, useRef, useState } from "react";
@@ -402,7 +403,10 @@ export function DocumentComposerAttachments({
     <>
       {canUndo && (
         <div className="composer-attachment-undo">
-          <span role="status">已移除 {removed.attachment.name}</span>
+          <span role="status">
+            已移除{" "}
+            {reviewLabel(removed.attachment.name, removed.attachment.uri)}
+          </span>
           <button
             type="button"
             ref={undoButton}
@@ -465,7 +469,10 @@ export function DocumentComposerAttachments({
       )}
       {selection && selection.context === context && (
         <DocumentInputReview
-          name={selection.attachment.name}
+          name={reviewLabel(
+            selection.attachment.name,
+            selection.attachment.uri,
+          )}
           result={result}
           previousText={selection.attachment.documentText?.text}
           partialSelected={partialSelected}
@@ -506,7 +513,7 @@ export function DocumentComposerAttachments({
       {view?.documentText && (
         <WorkspaceDialog title={S.savedText} onClose={() => setView(null)}>
           <div className="workspace-dialog-body document-input-review">
-            <strong>{view.name}</strong>
+            <strong>{reviewLabel(view.name, view.uri)}</strong>
             <DocumentTextDetails document={view.documentText} />
           </div>
           <footer>

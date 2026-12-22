@@ -3,7 +3,8 @@ import { composerDrafts } from "./drafts";
 import { draftPersistence } from "./draft_storage";
 import type { PromptBlock, ThreadState } from "./session_types";
 import { resourceDraftAttachment, audioDraftAttachment } from "./prompt_blocks";
-import { fileBasename, filePathUri, localFileUriPath } from "./file_paths";
+import { fileBasename, attachmentLocationKey } from "./file_paths";
+import { savedFilePath } from "./attachment_labels";
 import { hasQueueInput } from "./draft_queue_handoff";
 import { pauseQueue, removeQueued } from "./queue";
 import { nextItemId } from "./session_projection";
@@ -63,7 +64,9 @@ function overlaps(draft: ComposerDraft, parts: ComposerDraft) {
     parts.attachments.some((added) =>
       draft.attachments.some(
         (file) =>
-          (added.uri && file.uri === added.uri) ||
+          (added.uri &&
+            attachmentLocationKey(file.uri) ===
+              attachmentLocationKey(added.uri)) ||
           (!added.uri && !file.uri && added.data && file.data === added.data),
       ),
     )
@@ -99,19 +102,19 @@ export function optionalCopies(draft: ComposerDraft, blocks: PromptBlock[]) {
   const files = blocks.filter((b) => b.type !== "text");
   if (files.length !== 1 || files[0].type !== "resource_link") return choices;
   const link = files[0];
-  const local = localFileUriPath(link.uri);
+  const local = savedFilePath(link.uri);
   if (
     !local ||
     Object.keys(link).some(
       (key) => !["type", "name", "uri", "mimeType"].includes(key),
     ) ||
     !link.name ||
-    fileBasename(local) !== link.name ||
-    filePathUri(local) !== link.uri
+    fileBasename(local) !== link.name
   )
     return choices;
+  const location = attachmentLocationKey(link.uri);
   const candidates = draft.attachments.filter(
-    (f) => f.name === link.name || f.uri === link.uri,
+    (f) => f.name === link.name || attachmentLocationKey(f.uri) === location,
   );
   if (candidates.length !== 1) return choices;
   const file = candidates[0];
@@ -121,7 +124,7 @@ export function optionalCopies(draft: ComposerDraft, blocks: PromptBlock[]) {
     file.deliveryMode === "location" &&
     file.mimeType === link.mimeType &&
     file.name === link.name &&
-    file.uri === link.uri &&
+    attachmentLocationKey(file.uri) === location &&
     !file.loading &&
     file.content === undefined &&
     file.data === undefined &&

@@ -1,3 +1,4 @@
+import { reviewLabel, resourceLabel } from "./attachment_labels";
 import {
   AUDIO_INPUT,
   AudioInputError,
@@ -69,9 +70,8 @@ function blockLabel(block: PromptBlock) {
   if (block.type === "image") return S.image;
   if (block.type === "audio")
     return block.localAudio?.file.name ?? AUDIO_INPUT.title;
-  if (block.type === "resource_link") return block.name;
-  if (block.type === "resource")
-    return block.resource.uri.split("/").pop() || block.resource.uri;
+  if (block.type === "resource_link" || block.type === "resource")
+    return resourceLabel(block);
   return "";
 }
 
@@ -107,7 +107,7 @@ export function attachmentReviewEntries(
         ? [
             {
               id: draftId(index),
-              label: item.name,
+              label: reviewLabel(item.name, item.uri),
               group: S.draft,
               ...(item.kind === "audio"
                 ? { audio: item.localAudio ?? null }
