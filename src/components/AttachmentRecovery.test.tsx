@@ -57,6 +57,9 @@ import {
 import { threads } from "../runtime/sessions";
 import type { PromptBlock } from "../runtime/session_types";
 import { resourceDraftAttachment } from "../runtime/prompt_blocks";
+import { normalizeMessageAttachments } from "../runtime/message_attachments";
+import { userMessageDraftAttachments } from "../runtime/message_actions";
+import { filePathUri } from "../runtime/file_paths";
 import { audioAttachment } from "../runtime/audio_input.test-support";
 import {
   documentAttachment,
@@ -301,6 +304,106 @@ it("does not reveal untrusted locations or URI parameters in the review", () => 
     expect(renderToStaticMarkup(row)).not.toMatch(
       /private|aria-describedby|file:\/\//,
     );
+  expectNoReadOrSend();
+});
+
+it("keeps URI-derived secrets out of labels after reopening a saved historical message", async () => {
+  const account = new URL("https://example.invalid/");
+  account.username = "sample";
+  const uris = [
+    "https://example.invalid/demo.txt?auth=private/",
+    "https://example.invalid/demo.txt#private//",
+    "https://example.invalid/a?path=/private///",
+    account.href,
+    filePathUri("C:/work/demo.txt"),
+    filePathUri("/work/a?#b.txt"),
+  ];
+  const message = normalizeMessageAttachments(
+    uris.map((uri) => ({
+      type: "resource",
+      resource: { uri, text: "kept" },
+    })),
+  );
+  const attachments = userMessageDraftAttachments(message);
+  expect(attachments).toHaveLength(uris.length);
+  vi.resetModules();
+  const warm = await import("../runtime/drafts");
+  let disk: unknown = null;
+  h.invoke.mockImplementation(async (command, args) => {
+    if (command === "settings_get") return disk;
+    if (command === "settings_set")
+      disk = JSON.parse(JSON.stringify(args.value));
+  });
+  await warm.draftPersistence.load();
+  warm.composerDrafts.update("new", () => ({ text: "keep", attachments }));
+  await warm.draftPersistence.flush();
+  vi.resetModules();
+  const cold = await import("../runtime/drafts");
+  await cold.draftPersistence.load();
+  const restored = cold.composerDrafts.read("new");
+  expect(restored.attachments.map((item) => item.uri)).toEqual(uris);
+  expect(restored.attachments.every((item) => item.recovered)).toBe(true);
+  expect(
+    restored.attachments
+      .slice(0, 4)
+      .every((item) => /private|sample/.test(item.name)),
+  ).toBe(true);
+  expect(h.invoke.mock.calls.map(([command]) => command)).toEqual([
+    "settings_get",
+    "settings_set",
+    "settings_get",
+  ]);
+  h.invoke.mockClear();
+  composerDrafts.update(props.draftKey, () => restored);
+  const rows = reviewRows().map((row) => renderToStaticMarkup(row));
+  expect(rows).toHaveLength(uris.length);
+  for (const html of rows.slice(0, 4)) {
+    expect.soft(html).not.toMatch(/private|sample|example\.invalid/);
+    expect.soft(html).toContain(S.removeName(S.file, S.draft));
+  }
+  expect(rows[4]).toContain("<strong>demo.txt</strong>");
+  expect(rows[5]).toContain("<strong>a?#b.txt</strong>");
+  expect(rows[5]).toContain("/work/a?#b.txt");
+  expectNoReadOrSend();
+});
+
+it("never presents a localhost share as a local path or lets bidi controls reorder names", () => {
+  const uri = filePathUri(String.raw`\\localhost\private\demo.txt`);
+  expect(uri).toBe("file://localhost/private/demo.txt");
+  const audio = audioAttachment();
+  audio.localAudio!.file.name = "demo\u061c.wav";
+  composerDrafts.update(props.draftKey, () => ({
+    text: "Keep",
+    attachments: [
+      { id: "share", name: "demo.txt", kind: "file", recovered: true, uri },
+      { ...audio, recovered: true },
+      {
+        id: "spoof",
+        name: "demo\u202etxt.exe",
+        kind: "file",
+        recovered: true,
+        uri: filePathUri("/work/demo\u202etxt.exe"),
+      },
+    ],
+  }));
+  restoreQueue("attachment-review-bidi", [
+    { type: "resource_link", name: "ab\u2067cd", uri: "file:///work/abcd" },
+    {
+      type: "resource",
+      resource: {
+        uri: filePathUri("/work/ab\u200fcd"),
+        mimeType: "text/plain",
+        text: "saved",
+      },
+    },
+  ]);
+  const rows = reviewRows();
+  expect(rows).toHaveLength(5);
+  for (const row of rows)
+    expect
+      .soft(renderToStaticMarkup(row))
+      .not.toMatch(/private|localhost|\p{Bidi_Control}/u);
+  expect(audio.localAudio!.file.name).toBe("demo\u061c.wav");
   expectNoReadOrSend();
 });
 
