@@ -30,11 +30,14 @@ import {
   type ApprovedDocumentText,
 } from "./document_input_types";
 import { resourceDocumentText } from "./prompt_blocks";
+import { fileBasename, filePathUri, localFileUriPath } from "./file_paths";
 
 export interface AttachmentReviewEntry {
   id: string;
   label: string;
   group: string;
+  /** Saved location for display only, not a new file check. */
+  savedPath?: string;
   locked?: string;
   onlyQueuedContent?: boolean;
   /** Transient complete retained text/scope for explicit recovery inspection. */
@@ -65,13 +68,45 @@ function queueLocked(
     return S.editing;
   return undefined;
 }
-function blockLabel(block: PromptBlock) {
+function savedFilePath(uri?: string) {
+  if (!uri) return;
+  const path = localFileUriPath(uri);
+  // URL parsing can silently rewrite relative names, separators and dot segments.
+  // Show only an unambiguous path in the form saved by the file picker.
+  if (
+    !path ||
+    path.endsWith("/") ||
+    /[\u202a-\u202e\u2066-\u2069]/.test(path) ||
+    filePathUri(path) !== uri.replace(/^file:\/\/localhost\//, "file:///")
+  )
+    return;
+  return path;
+}
+
+function savedLocation(
+  path: string | undefined,
+  documentText?: ApprovedDocumentText,
+  audio?: LocalAudio | null,
+) {
+  if (documentText && documentText.local?.source.path !== path) return;
+  if (audio !== undefined && audio?.file.path !== path) return;
+  return path;
+}
+
+// A restored resource can have the URI or its last segment as a fallback
+// name. Never echo its query or fragment, including in removal receipts.
+function reviewLabel(name: string, uri?: string) {
+  if (uri && (name === uri || (/[?#]/.test(uri) && uri.endsWith(`/${name}`))))
+    return S.file;
+  return name;
+}
+
+function blockLabel(block: PromptBlock, path?: string) {
   if (block.type === "image") return S.image;
   if (block.type === "audio")
     return block.localAudio?.file.name ?? AUDIO_INPUT.title;
-  if (block.type === "resource_link") return block.name;
-  if (block.type === "resource")
-    return block.resource.uri.split("/").pop() || block.resource.uri;
+  if (block.type === "resource_link") return reviewLabel(block.name, block.uri);
+  if (block.type === "resource") return path ? fileBasename(path) : S.file;
   return "";
 }
 
@@ -107,8 +142,13 @@ export function attachmentReviewEntries(
         ? [
             {
               id: draftId(index),
-              label: item.name,
+              label: reviewLabel(item.name, item.uri),
               group: S.draft,
+              savedPath: savedLocation(
+                savedFilePath(item.uri),
+                item.documentText,
+                item.kind === "audio" ? (item.localAudio ?? null) : undefined,
+              ),
               ...(item.kind === "audio"
                 ? { audio: item.localAudio ?? null }
                 : {}),
@@ -132,14 +172,18 @@ export function attachmentReviewEntries(
       ) {
         const documentText =
           block.type === "resource" ? resourceDocumentText(block) : undefined;
+        const path = savedFilePath(
+          block.type === "resource" ? block.resource.uri : block.uri,
+        );
+        const audio =
+          block.type === "audio" ? safeAudio(block.localAudio) : undefined;
         entries.push({
           id: queueId(index, blockIndex),
-          label: blockLabel(block),
+          label: blockLabel(block, path),
           group: S.queue(index),
+          savedPath: savedLocation(path, documentText, audio),
           onlyQueuedContent: onlyContent,
-          ...(block.type === "audio"
-            ? { audio: safeAudio(block.localAudio) }
-            : {}),
+          ...(audio !== undefined ? { audio } : {}),
           locked: queueLocked(thread, blocks, index),
           ...(documentText !== undefined
             ? { documentText: structuredClone(documentText) }

@@ -5,6 +5,8 @@ export const ATTACHMENT_REVIEW = {
   draft: "当前输入",
   queue: (index: number) => `待发消息 ${index + 1}`,
   image: "图片",
+  file: "文件",
+  savedPath: "原文件位置",
   details: "只核对勾选的附件，其余附件保留待核对。",
   protected: "这条消息正在发送或发送结果尚未确认，暂时不能修改附件。",
   editing: "这条对话有尚未完成的待发编辑，请先处理编辑内容。",

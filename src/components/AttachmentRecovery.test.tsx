@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useId: () => "attachment-review",
   useState: (initial: unknown) => {
     const slot = (h.slots[h.cursor++] ??= {
       value: typeof initial === "function" ? initial() : initial,
@@ -54,6 +55,13 @@ import {
   draftQueues,
 } from "../runtime/drafts";
 import { threads } from "../runtime/sessions";
+import type { PromptBlock } from "../runtime/session_types";
+import { resourceDraftAttachment } from "../runtime/prompt_blocks";
+import { audioAttachment } from "../runtime/audio_input.test-support";
+import {
+  documentAttachment,
+  documentBlock,
+} from "../runtime/docx_draft.test-support";
 import { ATTACHMENT_REVIEW as S } from "../runtime/attachment_review_strings";
 import { DOCUMENT_INPUT_STRINGS as D } from "../runtime/document_input_strings";
 import { DocumentTextDetails } from "./DocumentTextDetails";
@@ -128,6 +136,208 @@ afterEach(() => {
   composerDrafts.clear("attachment-review-ui");
   composerDrafts.clear("attachment-review-other");
   vi.restoreAllMocks();
+});
+
+function expectNoReadOrSend() {
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(threads.send).not.toHaveBeenCalled();
+  expect(threads.continueQueue).not.toHaveBeenCalled();
+}
+
+function restoreQueue(key: string, blocks: PromptBlock[]) {
+  draftQueues.write(key, [blocks], null);
+  const thread = threads.markOpenFailed(key, "a", "/work", key, "fixture");
+  props = { ...props, thread };
+  return thread;
+}
+
+function reviewRows() {
+  return open().filter((node) => node.type === "li");
+}
+
+it("distinguishes single recovered files with the same name only inside their own review", () => {
+  const keys = [props.draftKey, "attachment-review-other"];
+  const paths = ["C:/A one/同名.txt", "C:/B two/同名.txt"];
+  const drafts = keys.map((key, index) => {
+    composerDrafts.update(key, () => ({
+      text: "Keep this draft",
+      attachments: [
+        {
+          id: "saved",
+          name: "同名.txt",
+          kind: "file",
+          recovered: true,
+          uri: `file:///${encodeURI(paths[index])}`,
+        },
+      ],
+    }));
+    return composerDrafts.read(key);
+  });
+  for (const [index, draftKey] of keys.entries()) {
+    props = { ...props, draftKey };
+    expect(render().some((node) => node.type === WorkspaceDialog)).toBe(false);
+    const rows = reviewRows();
+    expect(rows).toHaveLength(1);
+    const html = renderToStaticMarkup(rows[0]);
+    expect.soft(html).toContain(paths[index]);
+    expect(html).not.toContain(paths[1 - index]);
+    expect(html).not.toContain("file://");
+    expect(
+      nodes(rows[0]).find((node) => node.type === "input")?.props.checked,
+    ).toBe(true);
+    (button(S.later).props.onClick as () => void)();
+    expect(render().some((node) => node.type === WorkspaceDialog)).toBe(false);
+  }
+  keys.forEach((key, index) =>
+    expect(composerDrafts.read(key)).toBe(drafts[index]),
+  );
+  expectNoReadOrSend();
+});
+
+it("keeps the saved local location alongside the right draft, queued link and embedded file", () => {
+  const key = "attachment-review-locations";
+  composerDrafts.update(props.draftKey, () => ({
+    text: "Keep the draft",
+    attachments: [
+      {
+        id: "draft",
+        name: "same.txt",
+        kind: "file",
+        recovered: true,
+        uri: "file:///work/draft/same.txt",
+      },
+    ],
+  }));
+  const thread = restoreQueue(key, [
+    {
+      type: "resource_link",
+      name: "same.txt",
+      uri: "file:///work/link/same.txt",
+    },
+    {
+      type: "resource",
+      resource: {
+        uri: "file:///work/%23%2520/same.txt",
+        mimeType: "text/plain",
+        text: "saved",
+      },
+    },
+  ]);
+  const queue = structuredClone(thread.queued);
+  const rows = reviewRows();
+  expect(rows).toHaveLength(3);
+  const locations = [
+    "/work/draft/same.txt",
+    "/work/link/same.txt",
+    "/work/#%20/same.txt",
+  ];
+  rows.forEach((row, index) => {
+    const html = renderToStaticMarkup(row);
+    expect.soft(html).toContain(locations[index]);
+    expect(html).toContain(index === 0 ? S.draft : S.queue(0));
+    const children = nodes(row);
+    const input = children.find((node) => node.type === "input")!;
+    const description = input.props["aria-describedby"];
+    expect.soft(description).toBeTruthy();
+    expect(children.some((node) => node.props.id === description)).toBe(true);
+    expect(
+      children.find((node) => node.type === "button")?.props[
+        "aria-describedby"
+      ],
+    ).toBe(description);
+  });
+  expect(thread.queued).toEqual(queue);
+  expectNoReadOrSend();
+});
+
+it("does not reveal untrusted locations or URI parameters in the review", () => {
+  const key = "attachment-review-unknown";
+  const uris = [
+    "https://example.invalid/private/file.txt",
+    "file://host/private/file.txt",
+    "file:////host/private/file.txt",
+    "file:private/file.txt",
+    "file:///private/file.txt?auth=private",
+    "file:///private/file.txt#private",
+    "file:///private%FF/file.txt",
+    "file:///private%0A/file.txt",
+    "file:///private%2Fdir/file.txt",
+    "file:///x/../private/file.txt",
+    "file:///private%E2%80%AE/file.txt",
+  ];
+  const remote = {
+    type: "resource" as const,
+    resource: {
+      uri: "https://example.invalid/file.txt?auth=private",
+      mimeType: "text/plain",
+      text: "saved",
+    },
+  };
+  composerDrafts.update(props.draftKey, () => ({
+    text: "Keep",
+    attachments: [
+      ...uris.map((uri, index) => ({
+        id: String(index),
+        name: "file.txt",
+        kind: "file" as const,
+        recovered: true,
+        uri,
+      })),
+      resourceDraftAttachment(remote, { recovered: true }),
+    ],
+  }));
+  restoreQueue(key, [
+    remote,
+    {
+      type: "resource_link",
+      name: remote.resource.uri,
+      uri: remote.resource.uri,
+    },
+    { type: "image", data: "private", mimeType: "image/png" },
+  ]);
+  const rows = reviewRows();
+  expect(rows).toHaveLength(uris.length + 4);
+  for (const row of rows)
+    expect(renderToStaticMarkup(row)).not.toMatch(
+      /private|aria-describedby|file:\/\//,
+    );
+  expectNoReadOrSend();
+});
+
+it("shows file-backed media and documents only with matching saved sources", () => {
+  const audio = { ...audioAttachment(), recovered: true };
+  composerDrafts.update(props.draftKey, () => ({
+    text: "Keep",
+    attachments: [
+      audio,
+      { ...audio, id: "unknown", localAudio: null },
+      { ...audio, id: "changed", uri: "file:///other/sample.wav" },
+      { ...documentAttachment(true), uri: "file:///other/report.docx" },
+    ],
+  }));
+  restoreQueue("attachment-review-media", [
+    documentBlock(),
+    { ...documentBlock(), localDocumentText: null },
+    {
+      type: "image",
+      uri: "file:///chosen/photo.png",
+      data: "",
+      mimeType: "image/png",
+    },
+  ]);
+  const locations = reviewRows().map(
+    (row) => nodes(row).find((node) => node.type === "bdi")?.props.children,
+  );
+  expect(locations).toEqual([
+    "/chosen/sample.wav",
+    undefined,
+    undefined,
+    undefined,
+    "/owned/report.docx",
+    undefined,
+    "/chosen/photo.png",
+  ]);
+  expectNoReadOrSend();
 });
 
 it("verifies only checked attachments, keeps unselected attachments pending and never sends", async () => {
