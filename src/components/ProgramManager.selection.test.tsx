@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   Children,
@@ -845,6 +846,43 @@ it.each([true, false])(
     }
   },
 );
+
+it("preserves consecutive spaces when comparing otherwise identical program paths", () => {
+  const current = "/tools/Project A/run";
+  const candidate = "/tools/Project  A/run";
+  card.programPath = current;
+  inventory.items = [
+    { ...record("external", "1.0", false), path: current },
+    { ...record("candidate", "1.0", false), path: candidate },
+  ];
+  expect(
+    render()
+      .filter((node) => node.props.className === "installation-path")
+      .map((node) => node.props.children),
+  ).toEqual([current, candidate]);
+  (choose("candidate")!.props.onClick as () => void)();
+  expect(review().props.change).toMatchObject({
+    current: `1.0 · ${current}`,
+    candidate: `1.0 · ${candidate}`,
+  });
+  expect(select).not.toHaveBeenCalled();
+
+  // Correct text nodes alone still collapse the two paths into the same label.
+  const css = readFileSync("src/r5-program-access.css", "utf8");
+  for (const selector of [
+    ".agent-program-path > span",
+    ".installation-path",
+    ".agent-program-change dd",
+  ]) {
+    const rules = css
+      .split("}")
+      .filter((rule) => rule.split("{")[0].includes(selector));
+    expect(
+      rules.some((rule) => /white-space:\s*break-spaces/.test(rule)),
+      selector,
+    ).toBe(true);
+  }
+});
 
 it("requires a target comparison before selecting and cancellation leaves the program intact", () => {
   (choose("candidate")!.props.onClick as () => void)();
