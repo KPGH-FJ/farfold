@@ -188,6 +188,8 @@ node scripts/observe-installed-app.mjs "$installer"
 
 Windows 案例按上方通用字段填完整 `productCommit`、实际 `observedAgentVersion`，另填 `installerPath` 和构建回执中的 `installerSha256`、`binarySha256`、`bundleVersion`，不传 `threadSha256`。在本机受限新目录沿用上方 `begin`、`finish` 和 `acceptance:check`，保留同一进程、安装包的前后观察及界面原件供独审。平台、版本、程序或实际结果无法核清时保留缺口。
 
+安装前先核同一原包能否在每个案例开始和结束时按原位置读取，清理期限冲突时先取得明确决定。将实装程序、安装登记和清单原始字节分别同构建原件核对。观察器核清单版本与每次读取的稳定性，另留跨次摘要。进程重开必须另起一案，日期变化本身不能证明重开。按本次许可清理，旧案不补签。[演练](../scripts/installed-case-preflight.test.mjs)只用合成样本。
+
 ### 何时补验
 
 **组合交付。** 原 PR 逐项核基线、候选、依赖和实际覆盖。继承的改动只计一次。隔离预检与分支通过各自留证。组合须独审实际合并预览，双端必跑时在同一预览同一次运行核两端，并补适用安装与真实操作。主线变化后重算预览，按影响核交叉场景。批准仅限受审候选。获准合入且主线复验后，逐项核实已覆盖的原 PR 并按权限整理，保留未覆盖工作。

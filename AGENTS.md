@@ -2,10 +2,12 @@
 
 **先读[唯一活动计划的当前接续](plans/agent-access.md#当前接续)，再核[当前结论](docs/status.md#当前结论)。** 分清主线、未合入候选和实装。负责人已明确继续当前版本研发。先接回到期任务，保护原现场，按用户影响选择可推进项。构建、审批或跨日等待只挂起依赖项，立即转做独立工作。按[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)保留下一动作。仅在负责人暂停、目标交付并复验主线或余项均有可核阻塞且无独立动作时结束。历史记录、工具和计划不增加授权，批准仅限对应候选。
 
+开工与换项按[跨树入口](docs/maintenance/task-context.md)从已核主线查原编号和所在树差异。离线标记未知，先核主责、候选、实装与已有处置。只在原任务维护进度。
+
 ## 按问题查原件
 
 - 产品面向谁、承诺什么、哪些明确后置，读唯一产品契约 [PRODUCT.md](PRODUCT.md) 和[目录](docs/agent-first-release.md#当前保留的-21-项)。目录登记、正式可用和内测推荐分别核实。实现偏差写入状态页，契约变更交负责人决定。
-- 按[用户场景](docs/README.md#行为规格)找原编号，用 `corepack pnpm docs:task ARCH-34` 或 `corepack pnpm docs:task H18 P47` 核现行适用性、原条件、工作包和证据。NEW 需按场景[显式选包](docs/agent-access-requirements.md#开发中新发现的问题)。不从旧进度恢复任务。
+- 按[用户场景](docs/README.md#行为规格)找原编号，用 `corepack pnpm docs:task ARCH-34` 或 `corepack pnpm docs:task H18 P47` 核现行适用性、原条件、工作包和证据。NEW 需按场景[显式选包](docs/agent-access-requirements.md#开发中新发现的问题)。只读复核须加 `--read-only`，换项和在途等待用[跨树入口](docs/maintenance/task-context.md#跨树入口)。不从旧进度恢复任务。
 - [源码和测试](docs/architecture.md#源码入口与职责)说明实现。[设计原型](.design/README.md)仅作体验参考。[交付规则](docs/development-delivery.md)区分工程、受控、安装版与真实任务。按证据覆盖范围判断成败、缺证、未测和受阻。
 - 首先核本地分支、工作树、未提交变更、远端 main 和同任务 PR。对照候选提交、平台及原件，尤其是 [Windows 第四轮冷开](docs/status.md#p49)和 [ARCH-34](docs/status.md#arch-34)。输入变化、冲突、失败或存疑时按影响补核。
 
