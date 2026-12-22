@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sha = /^[a-f0-9]{40}$/;
 const plan = "plans/agent-access.md";
+const offlineWarning = "当前许可、候选和桌面状态未知。";
 const limits = { encoding: "utf8", stdio: "pipe", timeout: 12000 };
 function git(cwd, ...args) {
   return execFileSync(
@@ -280,7 +281,8 @@ export function intake({
         : "远端未核，最近成功核对 " +
           (lastCheck?.checkedAt ?? "未知") +
           (lastCheck?.main ? " @ " + lastCheck.main : "") +
-          "。当前许可、候选和桌面状态未知。",
+          "。" +
+          offlineWarning,
       (remote ? "main " : "本地 origin/main ") +
         base +
         " · 所在树 " +
@@ -321,6 +323,7 @@ export function intake({
         "基线或工作树关系未知。最近核实 " +
           (remote?.checkedAt ?? lastCheck?.checkedAt ?? "未知") +
           "。先核同库主线、当前任务和实装原件，禁止照旧记录派发。",
+        ...(remote ? [] : [offlineWarning]),
         ...(remote?.prs?.length
           ? [
               "计划关系未知，远端开放项仅提示，不派发 " +
