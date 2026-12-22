@@ -68,8 +68,10 @@
 }
 .agent-program-path > span,
 .installation-path,
-.agent-program-change dd {
+.agent-program-change dd,
+.program-removal-path {
   white-space: break-spaces;
+  overflow-wrap: anywhere;
 }
 .program-path,
 .program-dependency-details {

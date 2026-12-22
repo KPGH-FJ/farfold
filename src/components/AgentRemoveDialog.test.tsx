@@ -148,6 +148,25 @@ beforeEach(() => {
   };
 });
 
+it("shows the exact paths of removable and retained programs without listing external ones", () => {
+  const removable = "/Team  A/programs/one";
+  const retained = "/Team  A/programs/in-use";
+  props.inventory.items = [
+    { ...managedInstall, path: removable },
+    externalInstall,
+    { ...busyInstall, path: retained },
+  ];
+  const paths = render()
+    .filter((node) =>
+      String(node.props.className).split(" ").includes("program-removal-path"),
+    )
+    .map((node) => text(node.props.children as ReactNode));
+  expect(paths).toHaveLength(2);
+  expect(paths[0]).toContain(removable);
+  expect(paths[1]).toContain(retained);
+  expect(agents.remove).not.toHaveBeenCalled();
+});
+
 it("lists only Farfold-managed installs individually and forwards the chosen ones", async () => {
   const nodes = render();
   const all = text(nodes.map((node) => node.props.children as ReactNode));

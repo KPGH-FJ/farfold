@@ -873,6 +873,7 @@ it("preserves consecutive spaces when comparing otherwise identical program path
     ".agent-program-path > span",
     ".installation-path",
     ".agent-program-change dd",
+    ".program-removal-path",
   ]) {
     const rules = css
       .split("}")
