@@ -129,6 +129,8 @@ export function AttachmentRecovery({
   const attempt = useRef(0);
   const completion = useRef<HTMLParagraphElement | null>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
+  const failedInput = useRef<HTMLInputElement>(null);
+  const failureNotice = useRef<HTMLParagraphElement>(null);
   const deferred = useRef<{
     snapshot: AttachmentReview;
     selected: ReadonlySet<string>;
@@ -155,10 +157,15 @@ export function AttachmentRecovery({
     };
   }, [active, draftKey, thread, embed]);
   useEffect(() => {
-    const target = completion.current;
-    if (!active || checking || !receipt || !target) return;
+    const ref = error
+      ? error.entryId
+        ? failedInput
+        : failureNotice
+      : completion;
+    const target = ref.current;
+    if (!active || checking || (!error && !receipt) || !target) return;
     queueMicrotask(() => {
-      if (completion.current !== target || !target.isConnected) return;
+      if (ref.current !== target || !target.isConnected) return;
       const doc = target.ownerDocument;
       const dialog = target.closest("dialog");
       const focus = doc.activeElement;
@@ -169,10 +176,13 @@ export function AttachmentRecovery({
         !Array.from(doc.querySelectorAll("dialog[open]")).some(
           (open) => !open.contains(target),
         )
-      )
-        target.focus({ preventScroll: !review });
+      ) {
+        target.focus({ preventScroll: !!error || !review });
+        if (error)
+          target.scrollIntoView({ block: "center", inline: "nearest" });
+      }
     });
-  }, [active, checking, review, receipt]);
+  }, [active, checking, review, receipt, error]);
   const count = attachmentReviewCount(draft, thread);
   const show = (
     snapshot: AttachmentReview,
@@ -263,6 +273,18 @@ export function AttachmentRecovery({
       setRemoving(null);
     }
   };
+  const failure = error && (
+    <p
+      role="alert"
+      className="ac-error"
+      id={errorId}
+      ref={failureNotice}
+      tabIndex={-1}
+    >
+      {error.message}
+      {selected.size > 1 && ` ${S.batchNotUpdated}`}
+    </p>
+  );
   const showGroup = review?.entries.some((entry) => entry.group !== S.draft);
   return (
     <>
@@ -309,10 +331,16 @@ export function AttachmentRecovery({
               <ul className="attachment-review-list">
                 {review.entries.map((entry) => (
                   <li key={entry.id}>
+                    {error?.entryId === entry.id && failure}
                     <div className="attachment-review-row">
                       <label>
                         <input
                           type="checkbox"
+                          ref={
+                            error?.entryId === entry.id
+                              ? failedInput
+                              : undefined
+                          }
                           aria-label={`${entry.label} ${entry.group}`}
                           aria-describedby={description(entry)}
                           checked={selected.has(entry.id)}
@@ -398,12 +426,7 @@ export function AttachmentRecovery({
                   </li>
                 ))}
               </ul>
-              {error && (
-                <p role="alert" className="ac-error" id={errorId}>
-                  {error.message}
-                  {selected.size > 1 && ` ${S.batchNotUpdated}`}
-                </p>
-              )}
+              {!error?.entryId && failure}
               {receipt && (
                 <p
                   role="status"

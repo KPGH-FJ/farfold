@@ -8,6 +8,7 @@ import {
 } from "react";
 const h = vi.hoisted(() => ({
   cursor: 0,
+  commit: undefined as undefined | ((tree: Element[]) => void),
   slots: [] as { value?: unknown; deps?: unknown[]; cleanup?: () => void }[],
   effects: [] as (() => void)[],
   invoke: vi.fn(),
@@ -92,6 +93,7 @@ function render() {
   for (let pass = 0; pass < 5; pass++) {
     h.cursor = 0;
     const tree = nodes(AttachmentRecovery(props));
+    h.commit?.(tree);
     if (!h.effects.length) return tree;
     for (const effect of h.effects.splice(0)) effect();
   }
@@ -145,6 +147,7 @@ beforeEach(() => {
   vi.spyOn(threads, "continueQueue");
 });
 afterEach(() => {
+  h.commit = undefined;
   h.slots.forEach((slot) => slot.cleanup?.());
   composerDrafts.clear("attachment-review-ui");
   composerDrafts.clear("attachment-review-other");
@@ -1112,3 +1115,163 @@ it.each(
     expect(threads.continueQueue).not.toHaveBeenCalled();
   },
 );
+
+it.each(["lost", "confirm", "moved", "other dialog", "disconnected"])(
+  "focuses the failed attachment only while the check still owns focus (%s)",
+  async (situation) => {
+    const original = composerDrafts.read(props.draftKey);
+    const body = {};
+    const submit = {};
+    const doc = {
+      body,
+      activeElement:
+        situation === "lost" ? body : situation === "confirm" ? submit : {},
+      querySelectorAll: () =>
+        situation === "other dialog" ? [{ contains: () => false }] : [],
+    };
+    if (situation === "other dialog" || situation === "disconnected")
+      doc.activeElement = body;
+    const target = {
+      isConnected: situation !== "disconnected",
+      ownerDocument: doc,
+      closest: () => ({}),
+      focus: vi.fn(),
+      scrollIntoView: vi.fn(),
+    };
+    h.commit = (tree) => {
+      const rows = tree.filter((n) => n.type === "li");
+      for (const n of tree) {
+        const ref = n.props.ref as { current: unknown } | undefined;
+        if (!ref) continue;
+        if (n.type === "button" && n.props.children === S.confirm)
+          ref.current = submit;
+        if (
+          n.type === "input" &&
+          n.props["aria-describedby"]
+            ?.toString()
+            .includes("attachment-review-error")
+        ) {
+          expect(nodes(rows[1]).some((el) => el.props.ref === ref)).toBe(true);
+          ref.current = target;
+        }
+      }
+    };
+    h.invoke
+      .mockResolvedValueOnce("first read")
+      .mockRejectedValueOnce({ code: "unreadable" });
+    open();
+    confirm();
+    await vi.waitFor(() =>
+      expect(render().some((node) => node.props.role === "alert")).toBe(true),
+    );
+    await Promise.resolve();
+    const rows = render().filter((n) => n.type === "li");
+    expect(nodes(rows[1]).some((n) => n.props.role === "alert")).toBe(true);
+    expect(nodes(rows[0]).some((n) => n.props.role === "alert")).toBe(false);
+    const changes = situation === "lost" || situation === "confirm" ? 1 : 0;
+    expect(target.focus).toHaveBeenCalledTimes(changes);
+    expect(target.scrollIntoView).toHaveBeenCalledTimes(changes);
+    expect(composerDrafts.read(props.draftKey)).toBe(original);
+    expect(threads.send).not.toHaveBeenCalled();
+    expect(threads.continueQueue).not.toHaveBeenCalled();
+  },
+);
+
+it("retries only the failed same-name attachment, clears its failure marker and leaves the other pending without sending", async () => {
+  const paths = ["C:/first/同名.txt", "C:/second/同名.txt"];
+  const files = paths.map((path, index) => ({
+    id: String(index),
+    kind: "file" as const,
+    name: "同名.txt",
+    uri: filePathUri(path),
+    recovered: true,
+  }));
+  composerDrafts.update(props.draftKey, () => ({
+    text: "Keep the draft",
+    attachments: files,
+  }));
+  const original = composerDrafts.read(props.draftKey);
+  const rows = () => render().filter((node) => node.type === "li");
+  const checkbox = (row: Element) =>
+    nodes(row).find((node) => node.type === "input")!;
+  h.invoke
+    .mockResolvedValueOnce("first read")
+    .mockRejectedValueOnce({ code: "unreadable" });
+
+  open();
+  expect(rows().map((row) => checkbox(row).props.checked)).toEqual([
+    true,
+    true,
+  ]);
+  confirm();
+  await vi.waitFor(() =>
+    expect(render().some((node) => node.props.role === "alert")).toBe(true),
+  );
+  const alert = render().find((node) => node.props.role === "alert")!;
+  const failedRows = rows();
+  expect(failedRows).toHaveLength(2);
+  expect(alert.props.id).toBeTruthy();
+  expect(renderToStaticMarkup(alert)).toContain(S.batchNotUpdated);
+  failedRows.forEach((row, index) => {
+    const html = renderToStaticMarkup(row);
+    expect(html).toContain(paths[index]);
+    expect(html.includes(S.failedMark)).toBe(index === 1);
+    const descriptions = String(checkbox(row).props["aria-describedby"]).split(
+      " ",
+    );
+    expect(descriptions.includes(String(alert.props.id))).toBe(index === 1);
+    expect(checkbox(row).props.checked).toBe(true);
+    expect(checkbox(row).props.disabled).toBe(false);
+  });
+  expect(h.invoke.mock.calls.map(([, args]) => args.uri)).toEqual(
+    files.map((file) => file.uri),
+  );
+  expect(composerDrafts.read(props.draftKey)).toBe(original);
+  expect(composerDrafts.read(props.draftKey).attachments).toEqual(files);
+  expect(threads.send).not.toHaveBeenCalled();
+  expect(threads.continueQueue).not.toHaveBeenCalled();
+
+  (checkbox(failedRows[0]).props.onChange as (event: unknown) => void)({
+    currentTarget: { checked: false },
+  });
+  const expectFailureCleared = () => {
+    expect(render().some((node) => node.props.role === "alert")).toBe(false);
+    for (const row of rows()) {
+      const html = renderToStaticMarkup(row);
+      expect(html).not.toContain(S.failedMark);
+      expect(html).not.toContain(String(alert.props.id));
+    }
+  };
+  expectFailureCleared();
+  expect(rows().map((row) => checkbox(row).props.checked)).toEqual([
+    false,
+    true,
+  ]);
+  expect(button(S.confirm).props.disabled).toBe(false);
+  expect(composerDrafts.read(props.draftKey)).toBe(original);
+
+  h.invoke.mockClear().mockResolvedValue("retried content");
+  confirm();
+  await vi.waitFor(() => expect(status()).toBe(S.verified(1)));
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(h.invoke.mock.calls[0][1].uri).toBe(files[1].uri);
+  const updated = composerDrafts.read(props.draftKey);
+  expect(updated.text).toBe(original.text);
+  expect(updated.attachments).toHaveLength(2);
+  expect(updated.attachments[0]).toEqual(files[0]);
+  expect(updated.attachments[1]).toMatchObject({
+    ...files[1],
+    recovered: false,
+    content: "retried content",
+  });
+  expectFailureCleared();
+  const remaining = rows();
+  expect(remaining).toHaveLength(1);
+  expect(renderToStaticMarkup(remaining[0])).toContain(paths[0]);
+  expect(renderToStaticMarkup(remaining[0])).not.toContain(paths[1]);
+  expect(checkbox(remaining[0]).props.checked).toBe(false);
+  expect(checkbox(remaining[0]).props.disabled).toBe(false);
+  expect(button(S.confirm).props.disabled).toBe(true);
+  expect(threads.send).not.toHaveBeenCalled();
+  expect(threads.continueQueue).not.toHaveBeenCalled();
+});
