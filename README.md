@@ -6,7 +6,7 @@ Farfold 是面向个人用户的多 Agent 桌面工作台。用同一套界面�
 
 - [产品契约](PRODUCT.md)规定邀请内测目标、能力与后置范围。[目录中的 21 家](docs/agent-first-release.md#当前保留的-21-项)需逐路径区别已登记、已验证可用与推荐。
 - [内部使用说明](INTERNAL-USE.md)介绍操作与数据位置。[源码架构](docs/architecture.md)说明共用层、原生模块和数据流。
-- [按场景查要求与证据](docs/README.md#按任务读取)，例如 `corepack pnpm docs:task ARCH-34`。[研发交付](docs/development-delivery.md)说明工程检查、实机、独立复核和审批。
+- [按场景查要求与证据](docs/README.md#按任务读取)，例如 `corepack pnpm docs:task ARCH-34 --read-only`。[研发交付](docs/development-delivery.md)说明工程检查、实机、独立复核和审批。
 
 ## 版本与环境
 

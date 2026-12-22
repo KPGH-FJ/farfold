@@ -55,7 +55,7 @@ corepack pnpm --silent task:closeout start
 **公开检查逐步执行。** 只有在动作已获授权时使用，核对实际目标、完整基线和 HEAD。每一步均须检查成功退出。
 
 1. 只暂存本批路径，执行 `corepack pnpm --silent privacy:check && git commit`。钩子另核暂存对象与提交说明。
-2. 把拟公开标题与正文写入本机受限的 `draft_file`，执行 `corepack pnpm --silent privacy:review "$base_sha" "$head_sha" "$draft_file"`。通过后才可执行 `corepack pnpm --silent privacy:status && git push origin "HEAD:refs/heads/$branch"`。逐个核推送引用、全部新提交、重命名前后、删除行和注释标签。恢复分支留在本机。二进制、归档、链接和超过 4 MiB 的单文件先在受限端复核，只交付可核的公开替代件。
+2. 已有 PR 推送前，按[工程范围](#工程检查)核本次增量和整支影响。把拟公开标题与正文写入本机受限的 `draft_file`，执行 `corepack pnpm --silent privacy:review "$base_sha" "$head_sha" "$draft_file"`。通过后才可执行 `corepack pnpm --silent privacy:status && git push origin "HEAD:refs/heads/$branch"`。逐个核推送引用、全部新提交、重命名前后、删除行和注释标签。恢复分支留在本机。二进制、归档、链接和超过 4 MiB 的单文件先在受限端复核，只交付可核的公开替代件。
 3. 创建、更新 PR 或启动自动审查前，把同一条 `privacy:review` 与实际动作通过 `&&` 串接。另核拟公开评论、失败输出及制品。Git 错误可能含目标地址，原始输出留在本机。Actions 的 `range` 检查发生在推送后。本机钩子不覆盖网页、直接 API、其他机器或未安装的检出。
 4. 旧材料整改仅在受限端进行。独立保存原件、前后关系和索引并验证可恢复。若删除差异仍公开原文，停止公开交付。更换当前副本不能清除历史、缓存、旧克隆或制品。
 
@@ -112,6 +112,8 @@ corepack pnpm --silent task:closeout:finish "$private_dir" --apply="$approved_di
 5. 成功退出且返回 `finished` 后读回工作树和引用，保存结果。目录退出与引用事务分两步完成。中断、非零退出、`retain` 或部分完成时，保留现场，按 `treeRemoved`、`branchRemoved`、`trackingRemoved` 及实际 Git 状态逐项核实，勿重用已领取的清单或强制删除。已退出目录而引用仍在时单独记录和复核剩余引用。
 
 ## 工程检查
+
+已有 PR 先在准备好的本机提交运行 `node scripts/delivery-check.mjs scope "$main_sha" "$previous_pr_head_sha"`。两项均取刚核实的远端完整提交。分别看 `increment` 的本次变化和 `branch` 从共同祖先到当前提交的影响。仅自动同步公共文档且无交付、冲突处理或保全需要时，停止批量推送。独立文档、历史不明和人工处理逐项核实。提示不阻断命令，不改变预览检查或主线要求。
 
 **按实际影响判断。** 单提交与父提交比较，PR 用实际基线与合并预览比较。重命名算新旧路径，混合改动取并集。可先在 Mac 实现，Windows 同轮独立复现。共用逻辑回共用层修，平台接口在对应平台修，涉及两层时分开定位。无需另找一台电脑重复安装，不免除受影响平台的验证。
 
