@@ -85,19 +85,14 @@ export function attachmentLocationKey(uri: string | undefined) {
   );
 }
 
-/** For picking and undo only. Older drafts can retain spaces and Unicode in
- * local links. Require a picker round trip after escaping those characters.
- * Do not rewrite the draft or reinterpret existing escapes and separators. */
+/** Old drafts appended the path directly to file://. For picking and undo
+ * only, compare that spelling with today's picker when parsing preserves
+ * every character. A percent sign may be literal in the old filename. */
 export function pickedAttachmentKey(uri: string | undefined) {
-  if (
-    uri?.startsWith("file:///") &&
-    /[ \u0080-\u{10ffff}]/u.test(uri) &&
-    !/[\uD800-\uDFFF]/u.test(uri)
-  ) {
-    const encoded = uri.replace(/[ \u0080-\u{10ffff}]+/gu, encodeURIComponent);
-    const path = localFileUriPath(encoded);
-    if (path && filePathUri(path) === encoded)
-      return attachmentLocationKey(encoded);
+  if (uri?.startsWith("file:///") && !uri.includes("%")) {
+    const path = localFileUriPath(uri);
+    if (path && uri === (path.startsWith("/") ? "file://" : "file:///") + path)
+      return attachmentLocationKey(filePathUri(path));
   }
   return attachmentLocationKey(uri);
 }

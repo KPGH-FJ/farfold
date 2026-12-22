@@ -300,3 +300,32 @@ it("keeps the original legacy URI when picking it again but adds other names, sp
   ]);
   expect(h.invoke).toHaveBeenCalledTimes(extras.length);
 });
+
+it.each([
+  ["A%20B.txt", "A B.txt"],
+  ["%E4%B8%AD.txt", "中.txt"],
+  ["A.txt ", "A.txt "],
+])(
+  "keeps a new pick when the raw legacy spelling %s is ambiguous",
+  async (oldName, nextName) => {
+    const { filePathUri } = await import("./file_paths");
+    const original = {
+      id: "old",
+      kind: "file" as const,
+      name: oldName,
+      uri: "file:///资料/" + oldName,
+      recovered: true,
+    };
+    composerDrafts.update(key, (draft) => ({
+      ...draft,
+      attachments: [original],
+    }));
+    h.invoke.mockResolvedValue(null);
+    const next = "/资料/" + nextName;
+    await addPickedAttachments(key, [next], false, vi.fn());
+    expect(
+      composerDrafts.read(key).attachments.map((file) => file.uri),
+    ).toEqual([original.uri, filePathUri(next)]);
+    expect(h.invoke).toHaveBeenCalledOnce();
+  },
+);

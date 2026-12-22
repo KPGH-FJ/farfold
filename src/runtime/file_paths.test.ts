@@ -199,3 +199,11 @@ it.each([
 ])("leaves non-picker or indeterminate spellings untouched (%s)", (uri) => {
   expect(pickedAttachmentKey(uri)).toBe(uri);
 });
+
+it.each(["A+B", "A,B", "A;B", "A=B"])(
+  "matches unescaped local punctuation in %s without interpreting it as a separator",
+  (stem) => {
+    const path = "/青年 组/" + stem + ".xlsx";
+    expect(pickedAttachmentKey("file://" + path)).toBe(filePathUri(path));
+  },
+);
