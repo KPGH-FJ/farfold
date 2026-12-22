@@ -15,6 +15,7 @@ import { installProgressLabel } from "../runtime/program_progress";
 
 export function AgentPrerequisites({
   agentId,
+  selectedProgram,
   refreshKey,
   onChange,
   onInstallReadyChange,
@@ -24,6 +25,7 @@ export function AgentPrerequisites({
   onInfoChange,
 }: {
   agentId: string;
+  selectedProgram?: string | null;
   refreshKey?: string | number;
   onChange: (ready: boolean) => void;
   onInstallReadyChange?: (ready: boolean) => void;
@@ -33,6 +35,7 @@ export function AgentPrerequisites({
   onInfoChange?: (info: PreparationInfo | null) => void;
 }) {
   const [info, setInfo] = useState<PreparationInfo | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -42,7 +45,6 @@ export function AgentPrerequisites({
   const generation = useRef(0);
   const installing = useRef<{
     agentId: string;
-    ticket: number;
     cancelled: boolean;
   } | null>(null);
   const callbacks = useRef({
@@ -86,13 +88,18 @@ export function AgentPrerequisites({
   }, [agentId]);
 
   useEffect(() => {
-    // A program-list refresh must not detach the owner of an active install.
+    // Discovery and version updates can arrive with the install result.
+    // Only a different selection retires that result automatically.
+    setError(null);
+    setNotice(null);
+  }, [agentId, selectedProgram]);
+
+  useEffect(() => {
     if (installing.current?.agentId === agentId) return;
     const ticket = ++generation.current;
     setInfo(null);
     callbacks.current.onInfoChange?.(null);
-    setError(null);
-    setNotice(null);
+    setCheckError(null);
     callbacks.current.onChange(false);
     callbacks.current.onInstallReadyChange?.(false);
     void getAgentPreparation(agentId, reload > 0)
@@ -103,7 +110,7 @@ export function AgentPrerequisites({
       })
       .catch((reason) => {
         if (ticket === generation.current)
-          setError(uiError(reason, S.checkFailed));
+          setCheckError(uiError(reason, S.checkFailed));
       });
     return () => {
       generation.current++;
@@ -126,7 +133,7 @@ export function AgentPrerequisites({
     )
       return;
     const ticket = ++generation.current;
-    const operation = { agentId, ticket, cancelled: false };
+    const operation = { agentId, cancelled: false };
     installing.current = operation;
     setBusy(true);
     setCancelling(false);
@@ -142,7 +149,7 @@ export function AgentPrerequisites({
         agentId,
         dependencyId,
         (p) => {
-          if (ticket === generation.current) {
+          if (installing.current === operation) {
             setStage(
               installProgressLabel(
                 p,
@@ -165,16 +172,17 @@ export function AgentPrerequisites({
       if (ticket === generation.current) {
         setInfo(result);
         updateReadiness(result);
-        if (mode === "prepare_candidate") setNotice(S.candidateInstalled);
       }
+      setError(null);
+      if (mode === "prepare_candidate") setNotice(S.candidateInstalled);
       try {
         await callbacks.current.onInstalled?.();
       } catch (reason) {
-        if (ticket === generation.current)
+        if (installing.current === operation)
           setError(uiError(reason, S.refreshProgramsFailed));
       }
     } catch (reason) {
-      if (ticket === generation.current)
+      if (installing.current === operation)
         setError(uiError(reason, S.installFailed));
     } finally {
       if (installing.current === operation) {
@@ -188,19 +196,21 @@ export function AgentPrerequisites({
   };
 
   const cancel = async () => {
-    if (!installing.current || cancelling) return;
-    installing.current.cancelled = true;
+    const operation = installing.current;
+    if (!operation || cancelling) return;
+    operation.cancelled = true;
     setCancelling(true);
     try {
       await cancelDependencyInstall(agentId);
       // The install result owns completion; a sent cancellation is not completion.
     } catch (reason) {
+      if (installing.current !== operation) return;
       setCancelling(false);
       setError(uiError(reason, S.cancelFailed));
     }
   };
 
-  if (info?.dependencies.length === 0 && !error) return null;
+  if (info?.dependencies.length === 0 && !error && !notice) return null;
   const prepared = !!info?.dependencies.every(
     (item) => item.status === "ready",
   );
@@ -208,16 +218,20 @@ export function AgentPrerequisites({
     <>
       <div className="program-dependency-heading">
         {!prepared && <h4>{S.dependencies}</h4>}
-        {!busy && (error || info?.dependencies.length) && (
+        {!busy && (checkError || error || !!info?.dependencies.length) && (
           <button
             className="btn btn-text"
-            onClick={() => setReload((value) => value + 1)}
+            onClick={() => {
+              setError(null);
+              setNotice(null);
+              setReload((value) => value + 1);
+            }}
           >
             {S.retry}
           </button>
         )}
       </div>
-      {!info && !error && <p role="status">{S.loading}</p>}
+      {!info && !checkError && <p role="status">{S.loading}</p>}
       {info?.dependencies.map((item) => (
         <div className="agent-setup-program" key={item.id}>
           <div className="program-dependency-summary">
@@ -343,6 +357,11 @@ export function AgentPrerequisites({
             {cancelling ? S.cancelling : S.cancel}
           </button>
         </div>
+      )}
+      {checkError && (
+        <p className="ac-error" role="alert">
+          {checkError}
+        </p>
       )}
       {error && (
         <p className="ac-error" role="alert">
