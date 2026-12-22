@@ -1,3 +1,4 @@
+import { ERROR_STRINGS } from "./error_strings";
 import { STRINGS } from "./strings";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const invoke = vi.hoisted(() => vi.fn());
@@ -617,6 +618,109 @@ it.each(["unknown", "lost-reply"])(
     expect(s.connectionOutcomeUnknown).toBe(false);
     expect(s.identity).toBe("established");
     expect(archiveActivity.finish).toHaveBeenCalledWith(s.key);
+  },
+);
+
+it.each([
+  { error: "internal error", failedWorkCloseAvailable: true },
+  { error: "unrecognized failure", stopReason: "other" },
+  { error: "unrecognized failure", stopReason: ["end_turn"] },
+  { failure: { category: "unknown" } },
+  { error: "AUTH_REQUIRED", reason: "认证" },
+  { failure: { category: "service" }, reason: "服务" },
+  { failure: { category: "limit" }, reason: "限制" },
+  { failure: { category: "access" }, reason: "认证" },
+])(
+  "asks for verification on an unresolved owned failure %j",
+  async ({ reason, ...failure }) => {
+    const s = state();
+    const key = "session:" + s.key;
+    composerDrafts.update(key, () => ({
+      text: "keep local draft",
+      attachments: [],
+    }));
+    try {
+      await threads.send(s.key, text("First"));
+      await threads.send(s.key, text("Later"));
+      const draft = composerDrafts.read(key);
+      event(s.key, { kind: "turnEnd", ...failure });
+      const end = s.items.find((item) => item.kind === "settled");
+      expect(end?.status).toBe("failed");
+      expect(end?.error).toMatch(/结果未知.*核对.*重复发送/);
+      expect(end?.error).not.toMatch(
+        /重试|internal error|unrecognized failure/,
+      );
+      if (reason) expect(end?.error).toContain(reason);
+      expect(s.connectionOutcomeUnknown).toBe(true);
+      expect(s.queued).toEqual([text("Later")]);
+      expect(threads.canContinueQueue(s)).toBe(false);
+      expect(composerDrafts.read(key)).toBe(draft);
+      expect(
+        invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+      ).toHaveLength(1);
+    } finally {
+      composerDrafts.clear(key);
+    }
+  },
+);
+
+it.each([
+  { error: "internal error" },
+  { failure: { category: "service" } },
+  { error: "unknown", stopReason: ["end_turn"] },
+])(
+  "retains the exact unconfirmed original and later queue on a late error %j",
+  async (failure) => {
+    const s = state();
+    invoke.mockImplementation(async (command: string, args) => {
+      if (command !== "session_prompt") return null;
+      offer(args);
+      return { status: "unknown" };
+    });
+    const first: PromptBlock[] = [
+      ...text("First"),
+      {
+        type: "resource_link",
+        uri: "https://example.com/owned",
+        name: "owned public link",
+      },
+    ];
+    const later = text("Later");
+    await threads.send(s.key, first);
+    await threads.send(s.key, later);
+    event(s.key, { kind: "turnEnd", ...failure });
+    expect(s.connectionOutcomeUnknown).toBe(true);
+    expect(s.uncertainPrompt).toBe(first);
+    expect(s.queued).toEqual([first, later]);
+    expect(threads.canContinueQueue(s)).toBe(false);
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+    ).toHaveLength(1);
+  },
+);
+
+it.each([
+  [
+    { stopReason: "end_turn", failure: { category: "service" } },
+    STRINGS.repair.serviceFailed,
+  ],
+  [{ stopReason: "refusal" }, STRINGS.repair.rejected],
+  [
+    { error: "PROMPT_MODEL_SERVICE_CONNECTION_FAILED" },
+    ERROR_STRINGS.modelServiceConnectionFailed,
+  ],
+])(
+  "keeps the confirmed cause on the owned request %j",
+  async (ending, message) => {
+    const s = state();
+    await threads.send(s.key, text("First"));
+    event(s.key, { kind: "turnEnd", ...ending });
+    expect(s.items.find((item) => item.kind === "settled")?.error).toBe(
+      message,
+    );
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+    ).toHaveLength(1);
   },
 );
 

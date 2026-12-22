@@ -2,6 +2,8 @@
  * 全部用户可见字符串集中在这里（PRODUCT.md §6）。
  * 新增文案一律加进本文件；禁用词由 strings.test.ts 保证。
  */
+const reviewRequest = "本次请求结果未知。请先核对对话和文件，避免重复发送。";
+
 export const STRINGS = {
   historySupplement: {
     tool: "历史工具结果",
@@ -450,6 +452,12 @@ export const STRINGS = {
       "设置尚未确认，请检查后重试。读回结果与已保存的选择不一致。",
     reconnectFailed: "重新连接失败，原内容已保留，请重试",
     requestFailed: "请求未完成，请检查 Agent 后重试",
+    unconfirmedRequest: {
+      requestFailed: reviewRequest,
+      authRequired: `当前使用方式尚未完成认证，请检查 Agent 的账号或所选服务。${reviewRequest}`,
+      requestLimit: `请求达到服务限制，请检查账号额度。${reviewRequest}`,
+      serviceFailed: `服务报告错误，请检查模型是否可用。${reviewRequest}`,
+    },
     serviceFailed: "服务未能完成请求，请检查模型是否可用后重试",
     authRequired:
       "当前使用方式尚未完成认证，请检查 Agent 的账号或所选服务后重试。",
