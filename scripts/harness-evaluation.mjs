@@ -296,7 +296,7 @@ function performanceResults(runs, inRange, end) {
   return { observations, comparisons };
 }
 
-function readSample(sample) {
+export function readSample(sample) {
   requireKeys(
     sample,
     [
@@ -714,7 +714,7 @@ export function renderReport(report) {
   ].join("\n");
 }
 
-export function generateReport(args, now = new Date()) {
+export function generateReport(args, now = new Date(), selected) {
   if (args.length === 1 && args[0] === "--help") {
     return [
       "node scripts/harness-evaluation.mjs --from YYYY-MM-DD --through YYYY-MM-DD",
@@ -805,6 +805,7 @@ export function generateReport(args, now = new Date()) {
         attachment.manifest;
       if (attachment?.harnessEvaluation !== undefined || !receipt) {
         options.samples.push(readSample(attachment?.harnessEvaluation));
+        selected?.push(attachment);
       }
       if (receipt || attachment.harnessEvaluation?.verification?.productScope) {
         const path = relative(process.cwd(), resolve(value))
@@ -899,12 +900,20 @@ export function generateReport(args, now = new Date()) {
     : renderReport(report);
 }
 
-if (
-  process.argv[1] &&
-  pathToFileURL(process.argv[1]).href === import.meta.url
-) {
+// Finish module initialization before optional signals reuse readSample.
+async function reportSelected() {
   try {
-    console.log(generateReport(process.argv.slice(2)));
+    const selected = [];
+    console.log(generateReport(process.argv.slice(2), new Date(), selected));
+    if (selected.length) {
+      try {
+        const { evaluateSelected } = await import("./task-followup.mjs");
+        for (const item of await evaluateSelected(selected))
+          console.error(item.action);
+      } catch {
+        console.error("未能同步本地优化提示，原评测结果保留。");
+      }
+    }
   } catch (error) {
     const message =
       error.code === "ERR_ASSERTION"
@@ -913,4 +922,11 @@ if (
     console.error(`Farfold Harness 评测：${message}`);
     process.exitCode = 1;
   }
+}
+
+if (
+  process.argv[1] &&
+  pathToFileURL(process.argv[1]).href === import.meta.url
+) {
+  void reportSelected();
 }
