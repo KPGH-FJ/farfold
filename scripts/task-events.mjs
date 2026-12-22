@@ -282,24 +282,20 @@ export function recover(job, data, now, latest) {
   if (job.state !== "unverified") job.closedAt = now;
 }
 
+export function visibleResult(job) {
+  return job.state === "unverified" ? "unknown" : job.result;
+}
+
 export function pending(jobs) {
   return jobs.filter(active).map((job) => {
-    const {
-      id,
-      input,
-      owner,
-      state,
-      result,
-      registeredAt,
-      observedAt,
-      claimedAt,
-    } = job;
+    const { id, input, owner, state, registeredAt, observedAt, claimedAt } =
+      job;
     return {
       id,
       input,
       owner,
       state,
-      result: state === "unverified" ? "unknown" : result,
+      result: visibleResult(job),
       registeredAt,
       observedAt,
       claimedAt,

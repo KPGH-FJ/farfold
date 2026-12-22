@@ -22,6 +22,7 @@ import {
   recover,
   targets,
   pending,
+  visibleResult,
   identity,
 } from "./task-events.mjs";
 
@@ -501,7 +502,7 @@ export async function waitForChange(
       const v = current[i].state === "waiting" ? job : current[i];
       if (v.state === "waiting" && v.input.kind === "deadline")
         observe(v, check(v.input, null, now), now);
-      return { id: v.id, state: v.state, result: v.result };
+      return { id: v.id, state: v.state, result: visibleResult(v) };
     });
     if (visible.some((j) => j.state !== "waiting"))
       return { reason: "changed", jobs: visible };

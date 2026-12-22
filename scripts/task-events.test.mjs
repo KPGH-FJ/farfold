@@ -5,7 +5,12 @@ import {
   receiptRoot,
   privateReceiptOptions,
 } from "./receipt-directory.fixture.mjs";
-import { command, advance, transaction } from "./task-followup.mjs";
+import {
+  command,
+  advance,
+  transaction,
+  waitForChange,
+} from "./task-followup.mjs";
 import { register, transition } from "./task-events.mjs";
 import * as intake from "./task-intake.mjs";
 import * as events from "./task-events.mjs";
@@ -168,6 +173,38 @@ it(
     expect(
       (await command(root, "done", { ...data, claim: next.claim })).state,
     ).toBe("done");
+  },
+);
+
+it(
+  "wait hides the earlier CI result after an interrupted action is frozen",
+  privateReceiptOptions,
+  async () => {
+    vi.spyOn(intake, "readRemote").mockReturnValue(remote);
+    vi.spyOn(events, "check").mockReturnValue("success");
+    const { root, claim, data } = await interrupt(ci);
+    const { id } = data;
+    const wait = () =>
+      waitForChange(
+        root,
+        {
+          owner,
+          ids: [id],
+          until: new Date(Date.now() + 10000).toISOString(),
+        },
+        true,
+      );
+    expect((await wait()).jobs).toEqual([
+      { id, state: "claimed", result: "success" },
+    ]);
+    await command(root, "recover", { ...data, outcome: "unknown" });
+    const file = join(root, "output/private/task-followup/cursor.json");
+    const before = readFileSync(file);
+    const frozen = { id, state: "unverified", result: "unknown" };
+    expect((await command(root, "show")).pending[0]).toMatchObject(frozen);
+    expect(await wait()).toEqual({ reason: "changed", jobs: [frozen] });
+    expect(readFileSync(file)).toEqual(before);
+    await expect(command(root, "done", { owner, id, claim })).rejects.toThrow();
   },
 );
 
