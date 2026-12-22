@@ -21,6 +21,7 @@ const known = (value) =>
 
 function issues(records, emit) {
   const tasks = new Map();
+  const handled = new Map();
   const owners = new Map();
   for (const record of records) {
     const run = record.harnessEvaluation?.runId ?? record.runId;
@@ -36,10 +37,40 @@ function issues(records, emit) {
     const run = record.harnessEvaluation?.runId ?? record.runId;
     const root =
       known(cause) && !/^none$/i.test(cause.trim()) ? cause.trim() : undefined;
-    if (Object.hasOwn(immediate, kind)) {
-      // A second report of the same fault joins the original investigation.
-      emit("event", kind, root ?? [run ?? task ?? null], immediate[kind]);
-    } else if (!repeatOnly.includes(kind)) continue;
+    const urgent = Object.hasOwn(immediate, kind);
+    if (!urgent && !repeatOnly.includes(kind)) continue;
+    const receipt = record.issue.handledBy;
+    const key = JSON.stringify([kind, root]);
+    // Summary order is the original intake order, not the last scan time.
+    // A receipt covers just the reported run. A later report with a new
+    // run ID must survive the existing seen-key filter.
+    if (
+      root &&
+      known(receipt) &&
+      !/^none$/i.test(receipt) &&
+      known(task) &&
+      known(run) &&
+      owners.get(run) === task &&
+      /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(receipt)
+    ) {
+      handled.set(key, run);
+      emit(
+        "handled",
+        kind,
+        [root, run, receipt],
+        "已登记本次处置，沿原任务核实原件及回归结果。",
+      );
+    } else if (urgent) {
+      const prior = handled.get(key);
+      if (prior && known(run) && run !== prior)
+        emit(
+          "event",
+          kind,
+          [root, prior],
+          "同一问题在处置后复发。" + immediate[kind],
+        );
+      else emit("event", kind, root ?? [run ?? task ?? null], immediate[kind]);
+    }
     if (!root || !known(task) || owners.get(run) === null) continue;
     if (!tasks.has(root)) tasks.set(root, new Set());
     tasks.get(root).add(task);

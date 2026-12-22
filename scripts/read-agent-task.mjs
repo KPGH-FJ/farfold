@@ -101,7 +101,11 @@ if (
       ...(advisory.pending ?? []).map(
         (job) =>
           "待接回 " +
-          job.input.goal +
+          (job.targets?.length > 1
+            ? job.targets
+                .map(({ goal, platform }) => goal + "/" + platform)
+                .join("、") + "（共用工程，分别判定）"
+            : job.input.goal) +
           " " +
           job.input.kind +
           (job.input.pr ? " #" + job.input.pr : "") +
@@ -109,6 +113,10 @@ if (
           job.state +
           " " +
           job.owner +
+          " " +
+          job.input.head.slice(0, 9) +
+          (job.input.due ? " 到期 " + job.input.due : "") +
+          (job.input.run ? " " + job.input.run + "/" + job.input.attempt : "") +
           " " +
           (advisory.offline?.includes(job.id)
             ? "本次离线，仅有上次观察"
