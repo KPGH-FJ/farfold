@@ -842,3 +842,28 @@ it("retires a queue-only receipt when clearing the same empty input", async () =
   expect(composerDrafts.read(props.draftKey)).toBe(empty);
   expect(status()).toBeUndefined();
 });
+
+it("distinguishes literal legacy names without assigning decoded locations to ambiguous old links", () => {
+  const attachments = [
+    ["/青年 组/计 分表.xlsx", "计 分表.xlsx"],
+    ["/公开组/收据.txt", "收据.txt"],
+    ["/owned/A%20B.txt", "A%20B.txt"],
+    ["/owned/A%20B.txt", "A B.txt"],
+    ["/private/坏\u202e.txt", "坏\u202e.txt"],
+  ].map(([path, name], index) => ({
+    id: String(index),
+    name,
+    uri: "file://" + path,
+    kind: "file" as const,
+    recovered: true,
+  }));
+  composerDrafts.update(props.draftKey, () => ({ text: "KEEP", attachments }));
+  const rows = reviewRows().map((row) => renderToStaticMarkup(row));
+  expect.soft(rows[0]).toContain("/青年 组/计 分表.xlsx");
+  expect.soft(rows[1]).toContain("/公开组/收据.txt");
+  expect.soft(rows[2]).not.toContain("A B.txt");
+  expect.soft(rows[2]).not.toContain("aria-describedby");
+  expect.soft(rows[3]).toContain("/owned/A B.txt");
+  expect(rows[4]).not.toMatch(/private|\p{Bidi_Control}/u);
+  expectNoReadOrSend();
+});

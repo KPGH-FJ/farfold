@@ -6,7 +6,12 @@ import {
   audioInputFailure,
   audioNameCandidate,
 } from "./audio_input";
-import { pickedAttachmentKey, fileBasename, filePathUri } from "./file_paths";
+import {
+  savedAttachmentKey,
+  pickedAttachmentKey,
+  fileBasename,
+  filePathUri,
+} from "./file_paths";
 import { composerDrafts, type DraftAttachment } from "./drafts";
 import { draftPersistence } from "./draft_storage";
 import { IMAGE_BYTES_STRINGS } from "./image_bytes";
@@ -124,9 +129,7 @@ export async function addPickedAttachments(
 ): Promise<void> {
   const generation = composerDrafts.generation(key);
   const existing = new Set(
-    composerDrafts
-      .read(key)
-      .attachments.map((item) => pickedAttachmentKey(item.uri)),
+    composerDrafts.read(key).attachments.map(savedAttachmentKey),
   );
   const additions: DraftAttachment[] = paths.flatMap((path) => {
     const uri = filePathUri(path);

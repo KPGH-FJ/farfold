@@ -85,16 +85,48 @@ export function attachmentLocationKey(uri: string | undefined) {
   );
 }
 
-/** Old drafts appended the path directly to file://. For picking and undo
- * only, compare that spelling with today's picker when parsing preserves
- * every character. A percent sign may be literal in the old filename. */
+/** Old pickers appended the path directly to file://. A percent sign can
+ * be literal in that spelling. Reject any rewriting by the URI parser. */
+export function literalPickerPath(uri?: string) {
+  if (!uri?.startsWith("file:///") || uri.includes("%")) return;
+  const path = localFileUriPath(uri);
+  if (path && uri === (path.startsWith("/") ? "file://" : "file:///") + path)
+    return path;
+}
+
+type SavedAttachment = {
+  uri?: string;
+  name: string;
+  kind: string;
+  deliveryMode?: string;
+};
+
+export function ambiguousPickerName({
+  uri,
+  name,
+  kind,
+  deliveryMode,
+}: SavedAttachment) {
+  if (
+    kind !== "file" ||
+    deliveryMode !== undefined ||
+    !uri ||
+    !name.includes("%") ||
+    name !== uri.split("/").at(-1)
+  )
+    return false;
+  const path = localFileUriPath(uri);
+  return !!path && fileBasename(path) !== name;
+}
+
+/** Compare only for picking and undo. Never rewrite a saved URI. */
 export function pickedAttachmentKey(uri: string | undefined) {
-  if (uri?.startsWith("file:///") && !uri.includes("%")) {
-    const path = localFileUriPath(uri);
-    if (path && uri === (path.startsWith("/") ? "file://" : "file:///") + path)
-      return attachmentLocationKey(filePathUri(path));
-  }
-  return attachmentLocationKey(uri);
+  const path = literalPickerPath(uri);
+  return attachmentLocationKey(path ? filePathUri(path) : uri);
+}
+
+export function savedAttachmentKey(item: SavedAttachment) {
+  return ambiguousPickerName(item) ? undefined : pickedAttachmentKey(item.uri);
 }
 
 /** RFC 8089 local/drive/explicit UNC form; encode names, never their separators. */

@@ -720,3 +720,25 @@ it.each(["/owned", "C:/owned"])(
     ]);
   },
 );
+
+it.each(["A%20B.txt", "%E4%B8%AD.txt"])(
+  "keeps undo when a raw percent name %s and a different picked file share a URI",
+  async (name) => {
+    const { addPickedAttachments } =
+      await import("../runtime/composer_attachment_import");
+    const undo = removeRecovered({
+      ...original,
+      name,
+      uri: "file:///owned/" + name,
+      recovered: true,
+    });
+    h.invoke.mockResolvedValueOnce(null);
+    const picked = decodeURIComponent(name);
+    await addPickedAttachments("new", ["/owned/" + picked], false, vi.fn());
+    expect.soft(undoRemoval()).toBeDefined();
+    undo();
+    await d.draftPersistence.flush();
+    const saved = d.parseDraftSnapshot(h.writes.at(-1))!.composers[0][1];
+    expect(saved.attachments.map((a) => a.name)).toEqual([name, picked]);
+  },
+);

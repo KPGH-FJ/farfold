@@ -30,7 +30,13 @@ import {
   type ApprovedDocumentText,
 } from "./document_input_types";
 import { resourceDocumentText } from "./prompt_blocks";
-import { fileBasename, filePathUri, localFileUriPath } from "./file_paths";
+import {
+  fileBasename,
+  filePathUri,
+  localFileUriPath,
+  literalPickerPath,
+  ambiguousPickerName,
+} from "./file_paths";
 
 export interface AttachmentReviewEntry {
   id: string;
@@ -106,6 +112,26 @@ function reviewLabel(name: string, uri?: string) {
   return path ? fileBasename(path) : S.file;
 }
 
+function draftLabel(item: DraftAttachment) {
+  const path = savedFilePath(item.uri);
+  if (ambiguousPickerName(item)) return { label: path ? item.name : S.file };
+  const literal =
+    item.kind === "file" && !path ? literalPickerPath(item.uri) : undefined;
+  const confirmed =
+    literal &&
+    !literal.endsWith("/") &&
+    !bidiControl.test(literal) &&
+    fileBasename(literal) === item.name;
+  return {
+    label: confirmed ? item.name : reviewLabel(item.name, item.uri),
+    savedPath: savedLocation(
+      confirmed ? literal : path,
+      item.documentText,
+      item.kind === "audio" ? (item.localAudio ?? null) : undefined,
+    ),
+  };
+}
+
 function blockLabel(
   block: PromptBlock,
   path?: string,
@@ -153,13 +179,8 @@ export function attachmentReviewEntries(
         ? [
             {
               id: draftId(index),
-              label: reviewLabel(item.name, item.uri),
+              ...draftLabel(item),
               group: S.draft,
-              savedPath: savedLocation(
-                savedFilePath(item.uri),
-                item.documentText,
-                item.kind === "audio" ? (item.localAudio ?? null) : undefined,
-              ),
               ...(item.kind === "audio"
                 ? { audio: safeAudio(item.localAudio, item.uri) }
                 : {}),

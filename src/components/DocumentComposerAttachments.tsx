@@ -22,7 +22,7 @@ import {
   DOCUMENT_INPUT_STRINGS as S,
   documentInputFailure,
 } from "../runtime/document_input_strings";
-import { pickedAttachmentKey } from "../runtime/file_paths";
+import { savedAttachmentKey } from "../runtime/file_paths";
 import { localResourcePath } from "../runtime/file_delivery";
 import type { ApprovedDocumentText } from "../runtime/document_input_types";
 import type { DocumentSourceConfirmation } from "../runtime/document_source_error";
@@ -39,6 +39,11 @@ type Selection = {
   pdf?: PdfInputRequest;
   pdfScopeRequired: boolean;
 };
+function sameLocation(a: DraftAttachment, b: DraftAttachment) {
+  const key = savedAttachmentKey(a);
+  return !!key && key === savedAttachmentKey(b);
+}
+
 // The same file may already have both a link and retained document text.
 // Only a later import with a new ID should supersede that choice.
 const alreadyAttached = (
@@ -49,9 +54,7 @@ const alreadyAttached = (
   items.some(
     (item) =>
       item.id === removed.id ||
-      (!!removed.uri &&
-        pickedAttachmentKey(item.uri) === pickedAttachmentKey(removed.uri) &&
-        !existingIds.has(item.id)),
+      (!existingIds.has(item.id) && sameLocation(item, removed)),
   );
 const isSpreadsheet = (attachment: DraftAttachment) =>
   attachment.documentText?.local?.format === "xlsx" ||
@@ -413,11 +416,7 @@ export function DocumentComposerAttachments({
             existingIds: new Set(
               from.attachments
                 .filter(
-                  (item) =>
-                    !!attachment.uri &&
-                    pickedAttachmentKey(item.uri) ===
-                      pickedAttachmentKey(attachment.uri) &&
-                    item.id !== id,
+                  (item) => item.id !== id && sameLocation(item, attachment),
                 )
                 .map((item) => item.id),
             ),

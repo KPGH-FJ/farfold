@@ -329,3 +329,26 @@ it.each([
     expect(h.invoke).toHaveBeenCalledOnce();
   },
 );
+
+it.each(["A%20B.txt", "%E4%B8%AD.txt"])(
+  "does not skip a new choice matching a legacy URI with an ambiguous name %s",
+  async (name) => {
+    const file = {
+      id: "legacy",
+      kind: "file" as const,
+      name,
+      uri: "file:///owned/" + name,
+      recovered: true,
+    };
+    composerDrafts.update(key, (draft) => ({ ...draft, attachments: [file] }));
+    const picked = decodeURIComponent(name);
+    h.invoke.mockResolvedValue(null);
+    await addPickedAttachments(key, ["/owned/" + picked], false, vi.fn());
+    await addPickedAttachments(key, ["/owned/" + picked], false, vi.fn());
+    expect(composerDrafts.read(key).attachments.map((f) => f.name)).toEqual([
+      name,
+      picked,
+    ]);
+    expect(h.invoke).toHaveBeenCalledOnce();
+  },
+);
