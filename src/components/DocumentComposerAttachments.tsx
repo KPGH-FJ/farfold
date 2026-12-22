@@ -22,7 +22,7 @@ import {
   DOCUMENT_INPUT_STRINGS as S,
   documentInputFailure,
 } from "../runtime/document_input_strings";
-import { attachmentLocationKey } from "../runtime/file_paths";
+import { pickedAttachmentKey } from "../runtime/file_paths";
 import { localResourcePath } from "../runtime/file_delivery";
 import type { ApprovedDocumentText } from "../runtime/document_input_types";
 import type { DocumentSourceConfirmation } from "../runtime/document_source_error";
@@ -50,8 +50,7 @@ const alreadyAttached = (
     (item) =>
       item.id === removed.id ||
       (!!removed.uri &&
-        attachmentLocationKey(item.uri) ===
-          attachmentLocationKey(removed.uri) &&
+        pickedAttachmentKey(item.uri) === pickedAttachmentKey(removed.uri) &&
         !existingIds.has(item.id)),
   );
 const isSpreadsheet = (attachment: DraftAttachment) =>
@@ -416,8 +415,8 @@ export function DocumentComposerAttachments({
                 .filter(
                   (item) =>
                     !!attachment.uri &&
-                    attachmentLocationKey(item.uri) ===
-                      attachmentLocationKey(attachment.uri) &&
+                    pickedAttachmentKey(item.uri) ===
+                      pickedAttachmentKey(attachment.uri) &&
                     item.id !== id,
                 )
                 .map((item) => item.id),

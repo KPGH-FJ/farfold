@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import {
+  attachmentLocationKey,
+  pickedAttachmentKey,
   fileBasename,
   filePathUri,
   isAbsoluteFilePath,
@@ -176,4 +178,24 @@ it("opens the derived Windows locator within its working directory", async () =>
     root,
     path,
   });
+});
+
+it("matches a legacy local spelling without widening queue or message identity", () => {
+  const selected = filePathUri("C:/小组 1/📋.xlsx");
+  const old = "file:///c:/小组 1/📋.xlsx";
+  expect(pickedAttachmentKey(old)).toBe(selected);
+  expect(attachmentLocationKey(old)).not.toBe(attachmentLocationKey(selected));
+});
+
+it.each([
+  "file:///表格/../甲.xlsx",
+  "file:///表格%2F甲.xlsx",
+  "file:///表格/甲.xlsx?draft",
+  "file:///表格/甲.xlsx#part",
+  "file:///表格/甲\ud800.xlsx",
+  "file:///表格/甲%ZZ.xlsx",
+  "file://example.test/表格/甲.xlsx",
+  "https://example.test/表格/甲.xlsx",
+])("leaves non-picker or indeterminate spellings untouched (%s)", (uri) => {
+  expect(pickedAttachmentKey(uri)).toBe(uri);
 });

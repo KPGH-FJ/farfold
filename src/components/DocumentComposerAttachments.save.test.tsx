@@ -669,3 +669,54 @@ it("keeps a preexisting companion when its drive letter is spelled differently",
   undoRemoval()!();
   expect(d.composerDrafts.read("new").attachments).toEqual([first, second]);
 });
+
+it.each(["/owned", "C:/owned"])(
+  "never restores the removed legacy spelling after selecting the same workbook in %s",
+  async (root) => {
+    const { addPickedAttachments } =
+      await import("../runtime/composer_attachment_import");
+    const { filePathUri } = await import("../runtime/file_paths");
+    const selected = root + "/青年组/计分表.xlsx";
+    const other = root + "/公开组/计分表.xlsx";
+    const legacy = decodeURI(filePathUri(selected));
+    const saved = d.parseDraftSnapshot({
+      version: 1,
+      composers: {
+        new: {
+          text: "KEEP_BODY",
+          attachments: [
+            {
+              ...original,
+              name: "计分表.xlsx",
+              uri: legacy,
+              deliveryMode: "location",
+            },
+          ],
+        },
+      },
+      choice: { agentId: null, cwd: null, service: null, config: {} },
+      feedback: {},
+      queues: {},
+    })!;
+    const recovered = saved.composers[0][1].attachments[0];
+    expect(recovered).toMatchObject({ recovered: true, uri: legacy });
+    const undo = removeRecovered(recovered);
+    h.invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    const pending = addPickedAttachments(
+      "new",
+      [selected, other],
+      false,
+      vi.fn(),
+    );
+    expect.soft(undoRemoval()).toBeUndefined();
+    undo();
+    await pending;
+    await d.draftPersistence.flush();
+    const reopened = d.parseDraftSnapshot(h.writes.at(-1))!.composers[0][1];
+    expect(reopened.text).toBe("KEEP_BODY");
+    expect(reopened.attachments.map((a) => a.uri)).toEqual([
+      filePathUri(selected),
+      filePathUri(other),
+    ]);
+  },
+);

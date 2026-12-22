@@ -269,3 +269,34 @@ it("folds only a chosen drive letter and keeps the exact URI of the first choice
   ]);
   expect(h.invoke).toHaveBeenCalledTimes(6);
 });
+
+it("keeps the original legacy URI when picking it again but adds other names, spellings and locations", async () => {
+  const { filePathUri } = await import("./file_paths");
+  const path = "C:/青年组/计分表.xlsx";
+  const original = {
+    id: "saved",
+    name: "计分表.xlsx",
+    kind: "file" as const,
+    recovered: true,
+    uri: "file:///c:/青年组/计分表.xlsx",
+  };
+  composerDrafts.update(key, (draft) => ({
+    ...draft,
+    attachments: [original],
+  }));
+  h.invoke.mockResolvedValue(null);
+  const extras = [
+    "C:/公开组/计分表.xlsx",
+    "D:/青年组/计分表.xlsx",
+    "C:/青年组/计分表.XLSX",
+    "C:/青年组/%E8%AE%A1分表.xlsx",
+  ];
+  await addPickedAttachments(key, [path, ...extras], false, vi.fn());
+  const files = composerDrafts.read(key).attachments;
+  expect(files[0]).toEqual(original);
+  expect(files.map((a) => a.uri)).toEqual([
+    original.uri,
+    ...extras.map(filePathUri),
+  ]);
+  expect(h.invoke).toHaveBeenCalledTimes(extras.length);
+});
