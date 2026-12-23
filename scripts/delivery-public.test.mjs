@@ -308,21 +308,28 @@ function shellFixture() {
     env.GITHUB_SHA = git("rev-parse", "HEAD");
   };
   writeFileSync(join(repo, "scripts/probe.test.mjs"), "");
+  writeFileSync(join(repo, "scripts/noise.test.mjs"), "");
   commit();
   env.DELIVERY_BASE = env.PUSH_BASE = env.GITHUB_SHA;
   const path = join(repo, "docs", marker + ".md");
   writeFileSync(path, "Synthetic fixture.\n");
   commit();
   const command = join(root, "corepack");
-  const mock = (fail) =>
+  const mock = (fail, collection = false) =>
     writeFileSync(
       command,
       [
         "#!/bin/sh",
         "echo " + marker,
         'echo "$PWD $*" >&2',
+        "echo ' FAIL  scripts/noise.test.mjs > " + marker + "' >&2",
+        collection
+          ? "echo '⎯⎯ Failed Suites 1 ⎯⎯' >&2"
+          : "echo '⎯⎯ Failed Tests 1 ⎯⎯' >&2",
         "echo ' FAIL  scripts/private.test.mjs > " + marker + "' >&2",
-        "echo ' FAIL  scripts/probe.test.mjs > " + marker + "' >&2",
+        collection
+          ? "echo ' FAIL  scripts/probe.test.mjs [ scripts/probe.test.mjs ]' >&2"
+          : "echo ' FAIL  scripts/probe.test.mjs > " + marker + "' >&2",
         "echo 'tool-suite=999' >&2",
         'if [ -n "$GITHUB_STEP_SUMMARY" ]; then echo ' +
           marker +
@@ -408,6 +415,17 @@ shellTest("rejects missing and incomplete publication checks", () => {
 });
 
 shellTest(
+  "identifies collection failures without an assertion name or private output",
+  () => {
+    const { run, check, mock } = shellFixture();
+    mock("test", true);
+    expect(check(run, false).stdout.match(/^tool-suite=.*$/gm)).toEqual([
+      "tool-suite=2",
+    ]);
+  },
+);
+
+shellTest(
   "preserves dependency, test and formatting failures without uploads",
   () => {
     const { output, run, check, mock, env } = shellFixture();
@@ -417,7 +435,7 @@ shellTest(
       if (fail === "install") expect(result.stdout).toBe("");
       else {
         expect(result.stdout.match(/^tool-suite=.*$/gm) ?? []).toEqual(
-          fail === "test" ? ["tool-suite=1"] : [],
+          fail === "test" ? ["tool-suite=2"] : [],
         );
         const id = fail === "exec" ? "02" : "05";
         expect(result.stdout).toMatch(

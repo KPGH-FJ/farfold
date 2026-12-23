@@ -315,14 +315,18 @@ export function publicDeliveryReport(
 
 // On a scripts-only failure, only emit an ordinal from the tested commit.
 // Vitest stderr (including test names and assertion messages) stays private.
-function reportToolFailure(stderr) {
-  const files = git("ls-tree", "-r", "--name-only", "HEAD", "--", "scripts")
+function reportToolFailure(head, stderr) {
+  const files = git("ls-tree", "-r", "--name-only", head, "--", "scripts")
     .split("\n")
     .filter((path) => path.endsWith(".test.mjs"));
   const text = stripVTControlCharacters(stderr?.toString() ?? "");
-  for (const [, file] of text.matchAll(
-    /^ +FAIL +(scripts\/[a-z0-9./_-]+\.test\.mjs)(?: +>|\r?$)/gm,
-  )) {
+  const summary = text.search(/^⎯+ Failed (Tests|Suites) [1-9]\d* ⎯+\r?$/m);
+  if (summary < 0) return;
+  for (const [, file] of text
+    .slice(summary)
+    .matchAll(
+      /^ +FAIL +(scripts\/[a-z0-9./_-]+\.test\.mjs)(?: +>|(?: +\[ \1 \])?\r?$)/gm,
+    )) {
     const suite = files.indexOf(file) + 1;
     if (suite >= 1 && suite <= 999) {
       console.log("tool-suite=" + suite);
@@ -455,7 +459,8 @@ export function runDeliveryChecks(args) {
           ? { stdio: ["ignore", "ignore", "pipe"], maxBuffer: 16 * 1024 * 1024 }
           : { stdio: publish ? "ignore" : "inherit" }),
     });
-    if (tooling && result.status !== 0) reportToolFailure(result.stderr);
+    if (tooling && result.status > 0 && !result.error && !result.signal)
+      reportToolFailure(head, result.stderr);
     if (testName) {
       const stdout = result.stdout ?? "";
       if (!publish) process.stdout.write(stdout);
