@@ -195,6 +195,12 @@ it.each([
   "file:///表格/甲\ud800.xlsx",
   "file:///表格/甲%ZZ.xlsx",
   "file://example.test/表格/甲.xlsx",
+  "file://C:\\owned\\..\\a.txt",
+  "file://C:\\owned\\a%20b.txt",
+  "file://C:\\owned\\a.txt ",
+  "file://C:\\owned\\a.txt#part",
+  "file://C:relative.txt",
+  "file://\\\\host\\share\\same.txt",
   "https://example.test/表格/甲.xlsx",
 ])("leaves non-picker or indeterminate spellings untouched (%s)", (uri) => {
   expect(pickedAttachmentKey(uri)).toBe(uri);

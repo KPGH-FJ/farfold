@@ -721,6 +721,57 @@ it.each(["/owned", "C:/owned"])(
   },
 );
 
+it.each([
+  ["c:\\owned\\same.txt", "C:\\owned\\same.txt", true],
+  ["C:\\青年 组\\计分表.xlsx", "C:\\青年 组\\计分表.xlsx", true],
+  ["C:/owned/same.txt", "C:\\owned\\same.txt", true],
+  ["C:\\owned\\same.txt", "D:\\owned\\same.txt", false],
+  ["C:\\owned\\A%20B.txt", "C:\\owned\\A B.txt", false],
+] as const)(
+  "checks undo after reselecting a raw drive path %s as %s",
+  async (raw, picked, same) => {
+    const { addPickedAttachments } =
+      await import("../runtime/composer_attachment_import");
+    const { filePathUri } = await import("../runtime/file_paths");
+    // Early pickers concatenated the raw path and split the label only on "/".
+    const uri = "file://" + raw;
+    const saved = d.parseDraftSnapshot({
+      version: 1,
+      composers: {
+        new: {
+          text: "KEEP_BODY",
+          attachments: [
+            {
+              id: "old",
+              kind: "file",
+              name: raw.split("/").at(-1)!,
+              uri,
+            },
+          ],
+        },
+      },
+      choice: { agentId: null, cwd: null, service: null, config: {} },
+      feedback: {},
+      queues: {},
+    })!;
+    const old = saved.composers[0][1].attachments[0];
+    expect(old).toMatchObject({ recovered: true, uri });
+    const undo = removeRecovered(old);
+    h.invoke.mockResolvedValueOnce(null);
+    const pending = addPickedAttachments("new", [picked], false, vi.fn());
+    expect.soft(Boolean(undoRemoval())).toBe(!same);
+    await pending;
+    expect.soft(Boolean(undoRemoval())).toBe(!same);
+    undo();
+    await d.draftPersistence.flush();
+    const reopened = d.parseDraftSnapshot(h.writes.at(-1))!.composers[0][1];
+    expect(reopened.text).toBe("KEEP_BODY");
+    expect(reopened.attachments.map((a) => a.uri)).toEqual(
+      same ? [filePathUri(picked)] : [uri, filePathUri(picked)],
+    );
+  },
+);
+
 it.each(["A%20B.txt", "%E4%B8%AD.txt"])(
   "keeps undo when a raw percent name %s and a different picked file share a URI",
   async (name) => {

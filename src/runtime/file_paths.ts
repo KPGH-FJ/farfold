@@ -121,6 +121,14 @@ export function ambiguousPickerPath({
 
 /** Compare only for picking and undo. Never rewrite a saved URI. */
 export function pickedAttachmentKey(uri: string | undefined) {
+  // The first Windows picker stored "file://" plus the native drive path.
+  // Compare only a lossless drive spelling. Never reinterpret a literal "%".
+  if (uri && /^file:\/\/[a-z]:[\\/]/i.test(uri) && !uri.includes("%")) {
+    const raw = uri.slice("file://".length);
+    const drive = raw.replace(/\\/g, "/");
+    if (isLocalProgramPath(raw) && localFileUriPath(uri) === drive)
+      return attachmentLocationKey(filePathUri(drive));
+  }
   const path = literalPickerPath(uri);
   return attachmentLocationKey(path ? filePathUri(path) : uri);
 }
