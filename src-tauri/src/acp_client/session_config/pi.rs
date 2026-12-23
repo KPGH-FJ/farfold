@@ -1,4 +1,4 @@
-//! Identify the two official Pi declarations of the same thinking setting.
+//! Scope the official Pi component and its session options.
 
 use std::collections::BTreeSet;
 
@@ -7,20 +7,33 @@ use serde_json::Value;
 use super::super::{handshake::Handshake, recipes};
 use crate::meta_store::AgentRow;
 
+#[cfg(windows)]
+pub(in crate::acp_client) mod windows;
+
+pub(in crate::acp_client) fn selected_component(row: &AgentRow) -> Option<String> {
+    if !matches!(row.id.as_str(), "pi" | "registry:pi-acp") {
+        return None;
+    }
+    recipes::component_version(row)
+        .filter(|version| row.version.as_ref().is_none_or(|value| value == version))
+}
+
+pub(in crate::acp_client) fn matches_component(
+    version: Option<&str>,
+    handshake: &Handshake,
+) -> bool {
+    handshake
+        .typed
+        .agent_info
+        .as_ref()
+        .is_some_and(|info| info.name == "pi-acp" && version == Some(info.version.as_str()))
+}
+
 pub(in crate::acp_client) fn reviewed_component(
     row: &AgentRow,
     handshake: Option<&Handshake>,
 ) -> bool {
-    let Some(info) = handshake.and_then(|value| value.typed.agent_info.as_ref()) else {
-        return false;
-    };
-    matches!(row.id.as_str(), "pi" | "registry:pi-acp")
-        && info.name == "pi-acp"
-        && row
-            .version
-            .as_deref()
-            .is_none_or(|version| version == info.version)
-        && recipes::component_version(row).as_deref() == Some(info.version.as_str())
+    handshake.is_some_and(|value| matches_component(selected_component(row).as_deref(), value))
 }
 
 fn level(value: &Value) -> Option<&str> {
@@ -186,5 +199,15 @@ mod tests {
         ));
         row.source = "manual".into();
         assert!(!reviewed_component(&row, Some(&pi)));
+
+        let registry = crate::test_support::tempdir().unwrap();
+        let mut row =
+            recipes::tests::official_row(registry.path(), "registry:pi-acp", "pi-acp", "0.0.36");
+        let current = handshake("pi-acp", "0.0.36");
+        let selected = selected_component(&row);
+        assert!(matches_component(selected.as_deref(), &current));
+        assert!(!matches_component(selected.as_deref(), &pi));
+        row.version = Some("0.0.35".into());
+        assert!(!reviewed_component(&row, Some(&current)));
     }
 }

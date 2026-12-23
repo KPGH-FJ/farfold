@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   cursor: 0,
   effects: [] as (() => void)[],
   inspect: vi.fn(),
+  checkRevision: vi.fn(),
   read: vi.fn(),
   block: vi.fn(),
   prepare: vi.fn(),
@@ -20,7 +21,11 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("../runtime/file_delivery", () => ({
-  fileDelivery: { inspectLink: h.inspect, readText: h.read },
+  fileDelivery: {
+    inspectLink: h.inspect,
+    checkRevision: h.checkRevision,
+    readText: h.read,
+  },
 }));
 vi.mock("../runtime/text_block_preview", async (original) => ({
   ...(await original<typeof import("../runtime/text_block_preview")>()),
@@ -269,6 +274,7 @@ beforeEach(() => {
   for (const m of [h.inspect, h.read, h.block, h.monitor, h.prepare])
     m.mockReset();
   h.inspect.mockResolvedValue(file);
+  h.checkRevision.mockReset().mockResolvedValue({ kind: "verified", file });
   props = {
     threadKey: "workbook-feedback-parent",
     path: "result.xlsx",
@@ -347,7 +353,7 @@ it("retains the last verified workbook and opinion when manual reread fails", as
   await ready();
   seed();
   const next = { ...file, version: "v2", sha256: "b".repeat(64) };
-  h.inspect.mockResolvedValue(next);
+  h.checkRevision.mockResolvedValue({ kind: "verified", file: next });
   let fail!: (error: unknown) => void;
   h.prepare.mockImplementationOnce(
     () => new Promise((_, reject) => (fail = reject)),
@@ -360,6 +366,7 @@ it("retains the last verified workbook and opinion when manual reread fails", as
   fail(new XlsxError("invalid"));
 
   await vi.waitFor(() => expect(render().html).toContain(B.failed));
+  expect(render().html).toContain(S.revisionNotices.refreshFailed);
   expect(child().file).toBe(file);
   expect(child().interactionBlocked).toBe(false);
   expect(saved().text).toBe(" 保留原意见\n");
@@ -384,7 +391,8 @@ it("does not repeat a manually started workbook reread after hiding the view", a
   render({ ...props, active: true });
   expect(button(S.refresh)?.props.disabled).toBe(true);
   click(S.refresh);
-  expect(h.inspect).toHaveBeenCalledTimes(2);
+  expect(h.inspect).toHaveBeenCalledOnce();
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
   fail(new XlsxError("readPending"));
 
   await vi.waitFor(() => expect(render().html).toContain(B.readPending));
@@ -407,7 +415,7 @@ it("keeps the old workbook while allowing one verified replacement choice", asyn
       ],
     },
   };
-  h.inspect.mockResolvedValue(next);
+  h.checkRevision.mockResolvedValue({ kind: "verified", file: next });
   h.prepare.mockImplementationOnce(
     async (_file, _position, _signal, _valid, options) => {
       options?.onRecovery(recovery);
@@ -442,7 +450,8 @@ it("keeps the old workbook while allowing one verified replacement choice", asyn
   expect(child().replacement).toBeUndefined();
   action.onSelect("good");
   expect(h.prepare).toHaveBeenCalledTimes(2);
-  expect(h.inspect).toHaveBeenCalledTimes(2);
+  expect(h.inspect).toHaveBeenCalledOnce();
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(file, "content");
   expect(saved().text).toBe(" 保留原意见\n");
 });
 
@@ -581,7 +590,7 @@ it("defers automatic replacement while a cell candidate exists and retires it be
   const next = { ...file, version: "v2", sha256: "b".repeat(64) };
   expect(await monitor().apply(next, () => true)).toBe("deferred");
   expect(h.prepare).not.toHaveBeenCalled();
-  h.inspect.mockResolvedValue(next);
+  h.checkRevision.mockResolvedValue({ kind: "verified", file: next });
   click(S.refresh);
   p.onOfficeTargetAvailability({ source: a, available: true });
   p.onOfficeTargetConfirm({ source: a, anchor });
@@ -602,7 +611,7 @@ it("keeps old-version opinions across replacement and joins exact coordinates on
   const anchor = confirm(p, a)!;
   click("将当前意见移到此处");
   const next = { ...file, version: "v2", sha256: "b".repeat(64) };
-  h.inspect.mockResolvedValue(next);
+  h.checkRevision.mockResolvedValue({ kind: "verified", file: next });
   click(S.refresh);
   await vi.waitFor(() => expect(child().file).toBe(next));
   expect(saved()).toMatchObject({

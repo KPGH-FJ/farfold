@@ -1,4 +1,7 @@
-import { AUDIO_INPUT } from "../runtime/audio_input";
+import { guardRepeatedActivation } from "./button_activation";
+import { primaryShortcutHeld } from "../runtime/platform_shortcuts";
+import { UncertainDialog } from "./UncertainDialog";
+import type { UncertainChoice } from "../runtime/uncertain_prompt";
 import { useProjectFiles } from "./useProjectFiles";
 import { ProjectFileScanNotice } from "./ProjectFileScanNotice";
 import { useComposerFileDrop } from "./useComposerFileDrop";
@@ -25,6 +28,7 @@ import { WorkspaceAccessControl } from "./WorkspaceAccessControl";
 import { DangerConfirmDialog } from "./DangerConfirm";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
 import { QueuedMessagePreview, queuedMessageKey } from "./QueuedMessagePreview";
+import { firstVisibleQueueIndex } from "../runtime/prompt_admission";
 import { QueueEditCopyAction } from "./QueueEditCopyAction";
 import {
   closeQueueEditor,
@@ -130,6 +134,7 @@ export function Composer({
   prepareActionLabel,
   onRequireFolder,
   sendRequest,
+  firstSendInterrupted,
   placeholder,
   workContext,
   workLocation,
@@ -174,6 +179,7 @@ export function Composer({
   /** One-shot send trigger: each new value runs the send path once when
    *  `canSend`; requests that arrive while it cannot send are dropped. */
   sendRequest?: number;
+  firstSendInterrupted?: boolean;
   placeholder?: string;
   workContext?: { agentId: string; cwd: string };
   workLocation?: string | null;
@@ -188,9 +194,7 @@ export function Composer({
   const input = useComposerDraft(storageKey);
   const editingKey = queueEditorKey(thread?.key ?? "");
   const editingDraft = useComposerDraft(editingKey);
-  const [queueEditOpen, setQueueEditOpen] = useState(
-    Boolean(editingDraft.queueEdit),
-  );
+  const [queueEditOpen, setQueueEditOpen] = useState(!!editingDraft.queueEdit);
   const draftSave = useDraftSaveStatus();
   const { text, attachments: chips } = input;
   const setText = (value: string | ((text: string) => string), at = -1) => {
@@ -244,6 +248,7 @@ export function Composer({
   const [abandonPending, setAbandonPending] =
     useState<PendingConversation | null>(null);
   const [uncertainReview, setUncertainReview] = useState<{
+    interrupted: () => boolean;
     key: string;
     blocks: PromptBlock[];
   } | null>(null);
@@ -264,9 +269,7 @@ export function Composer({
     setUncertainReview(null);
     setUncertainError(null);
     if (!composerDrafts.read(storageKey).sendPending) busy.current = false;
-    setQueueEditOpen(
-      Boolean(composerDrafts.read(queueEditorKey(thread?.key ?? "")).queueEdit),
-    );
+    setQueueEditOpen(Boolean(composerDrafts.read(editingKey).queueEdit));
   }, [storageKey, thread?.key]);
   useEffect(() => {
     if (!active) {
@@ -314,6 +317,8 @@ export function Composer({
       ? STRINGS.repair.retryStop
       : STRINGS.composer.stopTitle;
   const queued = thread?.queued ?? [];
+  const skip = firstVisibleQueueIndex(thread, storageKey);
+  const count = queued.length - skip;
   const continuation = thread && captureQueueContinuation(thread);
   const needsQueue =
     !textOnly &&
@@ -331,11 +336,8 @@ export function Composer({
     !!onSend &&
     thread?.identity === "draft";
   const willQueue = needsQueue && !firstSendBlocked;
-  const sendLabel = queueEditing
-    ? C.saveQueued
-    : willQueue
-      ? C.addQueued
-      : STRINGS.composer.sendTitle;
+  const sendLabel = queueEditing ? C.saveQueued : STRINGS.composer.sendTitle;
+  const actionTitle = willQueue ? C.addQueued : sendActionLabel || sendLabel;
   const disabled =
     disabledProp ||
     Boolean(thread?.conversationAccess && !canSendConversationText(thread)) ||
@@ -586,7 +588,7 @@ export function Composer({
     queueEditing,
     embedContext,
     sendRequest,
-    acceptSendRequest: active && !textOnly,
+    acceptSendRequest: active && !textOnly && !firstSendInterrupted,
     isCurrentDraft: () => liveKey.current === storageKey,
     isCurrentSelection: () => liveErrorContext.current === errorContext,
     onBegin: () => {
@@ -642,9 +644,10 @@ export function Composer({
     autogrow();
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Legacy WebKit can dispatch compositionend before its confirming keydown;
-    // that key still reports 229 even though isComposing has already cleared.
+    // WebKit can report 229 on the confirming keydown after compositionend.
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey && primaryShortcutHeld(e))
+      return e.preventDefault();
     if (slashOpen || mentionOpen) {
       if (e.key === "Tab" && mentionOpen) {
         if (!e.shiftKey) {
@@ -672,6 +675,7 @@ export function Composer({
       }
       if (e.key === "Tab" || e.key === "Enter") {
         e.preventDefault();
+        if (e.key === "Enter" && e.repeat) return;
         if (slashOpen) pickSlash(pickIndex);
         else pickFile(pickIndex);
         return;
@@ -684,6 +688,7 @@ export function Composer({
     }
     if (e.key !== "Enter" || e.shiftKey) return;
     e.preventDefault();
+    if (e.repeat) return;
     if (prepareAction && disabled && (text.trim() || chips.length))
       prepareAction();
     else void doSend();
@@ -692,6 +697,7 @@ export function Composer({
   const noteDetail = note && typeof note === "object" ? note.detail : undefined;
   const canSendNewDraft = canSend && !willQueue && !queueEditing && !textOnly;
   const historyNote = composerHistoricalRequestNote(thread, canSendNewDraft);
+  const firstPaused = firstSendBlocked && (!skip || thread?.queuePaused);
   const notes: [string | null | undefined, boolean, string?][] = [
     [composerPermissionNote(thread), false],
     [imageNotice, false],
@@ -719,7 +725,7 @@ export function Composer({
       false,
     ],
     [noteMessage, noteAction, noteDetail],
-    [firstSendBlocked && !stopPending ? C.stopSendingPaused : null, false],
+    [firstPaused && !stopPending ? C.stopSendingPaused : null, false],
     [queued.length ? null : historyNote, false],
   ];
   const [openNote, showAction, openNoteDetail] = notes.find(
@@ -732,12 +738,14 @@ export function Composer({
   ) ?? [null, false];
   const uncertainCurrent =
     uncertainReview &&
+    !uncertainReview.interrupted() &&
     thread?.key === uncertainReview.key &&
     thread.uncertainPrompt === uncertainReview.blocks &&
     !thread.submitting &&
     thread.queued.includes(uncertainReview.blocks);
-  const abandonUncertain = (keep: boolean) => {
-    if (!uncertainReview || !uncertainCurrent) return;
+  const abandonUncertain = (keep: UncertainChoice) => {
+    if (!uncertainReview || !uncertainCurrent || uncertainReview.interrupted())
+      return;
     try {
       threads.abandonUncertainPrompt(
         uncertainReview.key,
@@ -791,6 +799,7 @@ export function Composer({
         if (shortcutOpen || plusOpen) event.stopPropagation();
       }}
       onKeyDownCapture={(event) => {
+        guardRepeatedActivation(event);
         if (
           plusOpen &&
           event.key === "Escape" &&
@@ -961,14 +970,14 @@ export function Composer({
           </div>
         </WorkspaceDialog>
       )}
-      {queued.length > 0 && (
-        <p className="queue-summary">
-          {STRINGS.composer.queued(queued.length)}
-        </p>
+      {count > 0 && (
+        <p className="queue-summary">{STRINGS.composer.queued(count)}</p>
       )}
-      {queued.length > 0 && (
+      {count > 0 && (
         <ol className="queue-items">
           {queued.map((blocks, i) => {
+            if (i < skip) return null;
+            const position = i + 1 - skip;
             const saving = threads.queueSaving(blocks);
             const locked =
               saving ||
@@ -977,8 +986,8 @@ export function Composer({
               (thread?.submitting && i === 0);
             return (
               <li key={queuedMessageKey(blocks)} className="queued">
-                <span className="q-tag" aria-label={`待发第 ${i + 1} 条`}>
-                  {i + 1}
+                <span className="q-tag" aria-label={`待发第 ${position} 条`}>
+                  {position}
                 </span>
                 <QueuedMessagePreview blocks={blocks} />
                 {saving && <span role="status">{C.savingQueued}</span>}
@@ -988,10 +997,15 @@ export function Composer({
                       <button
                         type="button"
                         className="btn btn-text"
-                        disabled={thread.submitting}
+                        disabled={
+                          thread.submitting ||
+                          draftSave.interactionLocked === true
+                        }
                         onClick={() => {
                           setUncertainError(null);
                           setUncertainReview({
+                            interrupted:
+                              draftPersistence.captureInteractionInterruption(),
                             key: thread.key,
                             blocks,
                           });
@@ -1040,63 +1054,17 @@ export function Composer({
         </ol>
       )}
       {active && uncertainReview && thread?.key === uncertainReview.key && (
-        <WorkspaceDialog
-          title={STRINGS.repair.uncertainTitle}
+        <UncertainDialog
+          key={queuedMessageKey(uncertainReview.blocks)}
+          blocks={uncertainReview.blocks}
+          threadKey={thread.key}
+          current={!!uncertainCurrent}
+          uncertainError={uncertainError}
+          abandonUncertain={abandonUncertain}
           onClose={() => setUncertainReview(null)}
-        >
-          <div className="workspace-dialog-body">
-            <p>{STRINGS.repair.uncertainNote}</p>
-            <div className="uncertain-prompt-preview">
-              {uncertainReview.blocks.map((block, index) =>
-                block.type === "text" ? (
-                  <pre key={index}>{block.text}</pre>
-                ) : (
-                  <p key={index}>
-                    {block.type === "audio"
-                      ? AUDIO_INPUT.title
-                      : block.type === "image"
-                        ? STRINGS.composer.imageChip
-                        : block.type === "resource"
-                          ? basename(block.resource.uri)
-                          : block.name}
-                  </p>
-                ),
-              )}
-            </div>
-            {(!uncertainCurrent || uncertainError) && (
-              <p role="alert">
-                {uncertainError ?? STRINGS.repair.uncertainChanged}
-              </p>
-            )}
-          </div>
-          <footer>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!uncertainCurrent}
-              onClick={() => abandonUncertain(true)}
-            >
-              {STRINGS.repair.uncertainKeep}
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger"
-              disabled={!uncertainCurrent}
-              onClick={() => abandonUncertain(false)}
-            >
-              {STRINGS.repair.uncertainDiscard}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => setUncertainReview(null)}
-            >
-              {LIBRARY.cancel}
-            </button>
-          </footer>
-        </WorkspaceDialog>
+        />
       )}
-      {queued.length > 0 && (
+      {count > 0 && (
         <div className="auth-note" style={{ marginTop: -4 }}>
           <span>
             {thread?.uncertainPrompt
@@ -1381,12 +1349,8 @@ export function Composer({
               <button
                 type="button"
                 className={`c-send${willQueue ? " c-send-queued" : ""}${canSend ? "" : " empty"}`}
-                title={
-                  !willQueue && sendActionLabel ? sendActionLabel : sendLabel
-                }
-                aria-label={
-                  !willQueue && sendActionLabel ? sendActionLabel : sendLabel
-                }
+                title={actionTitle}
+                aria-label={actionTitle}
                 disabled={!canSend}
                 onClick={() => void doSend()}
               >

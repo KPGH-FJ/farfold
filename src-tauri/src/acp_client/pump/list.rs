@@ -9,6 +9,7 @@ const LIST_UNAVAILABLE: &str = "Agent 未返回有效的对话列表，请重试
 /// capability.
 pub(crate) async fn list_sessions_on_connection(
     cx: &ConnectionTo<Agent>,
+    dialect: super::super::session_config::Dialect,
     cwd: Option<&Path>,
     initial_cursor: Option<&str>,
     all_pages: bool,
@@ -24,7 +25,8 @@ pub(crate) async fn list_sessions_on_connection(
     loop {
         let mut params = serde_json::json!({});
         if let Some(cwd) = cwd {
-            params["cwd"] = serde_json::json!(cwd);
+            // Pi filters by exact spelling, including on continuation pages.
+            params["cwd"] = serde_json::json!(dialect.wire_cwd(cwd)?);
         }
         if let Some(cursor) = &cursor {
             if !seen.insert(cursor.clone()) {

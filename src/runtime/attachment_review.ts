@@ -30,11 +30,15 @@ import {
   type ApprovedDocumentText,
 } from "./document_input_types";
 import { resourceDocumentText } from "./prompt_blocks";
+import { fileBasename } from "./file_paths";
+import { reviewLabel, savedFilePath } from "./attachment_labels";
 
 export interface AttachmentReviewEntry {
   id: string;
   label: string;
   group: string;
+  /** Saved location for display only, not a new file check. */
+  savedPath?: string;
   locked?: string;
   onlyQueuedContent?: boolean;
   /** Transient complete retained text/scope for explicit recovery inspection. */
@@ -65,19 +69,34 @@ function queueLocked(
     return S.editing;
   return undefined;
 }
-function blockLabel(block: PromptBlock) {
+function savedLocation(
+  path: string | undefined,
+  documentText?: ApprovedDocumentText,
+  audio?: LocalAudio | null,
+) {
+  if (documentText && documentText.local?.source.path !== path) return;
+  if (audio !== undefined && audio?.file.path !== path) return;
+  return path;
+}
+
+function blockLabel(
+  block: PromptBlock,
+  path?: string,
+  audio?: LocalAudio | null,
+) {
   if (block.type === "image") return S.image;
-  if (block.type === "audio")
-    return block.localAudio?.file.name ?? AUDIO_INPUT.title;
-  if (block.type === "resource_link") return block.name;
-  if (block.type === "resource")
-    return block.resource.uri.split("/").pop() || block.resource.uri;
+  if (block.type === "audio") return audio?.file.name ?? AUDIO_INPUT.title;
+  if (block.type === "resource_link") return reviewLabel(block.name, block.uri);
+  if (block.type === "resource") return path ? fileBasename(path) : S.file;
   return "";
 }
 
-function safeAudio(value: unknown) {
+function safeAudio(value: unknown, uri?: string) {
   try {
-    return parseLocalAudio(value);
+    const audio = parseLocalAudio(value);
+    // AudioInputDetails also displays the filename from this parsed copy.
+    if (audio) audio.file.name = reviewLabel(audio.file.name, uri);
+    return audio;
   } catch {
     return null;
   }
@@ -107,10 +126,15 @@ export function attachmentReviewEntries(
         ? [
             {
               id: draftId(index),
-              label: item.name,
+              label: reviewLabel(item.name, item.uri),
               group: S.draft,
+              savedPath: savedLocation(
+                savedFilePath(item.uri),
+                item.documentText,
+                item.kind === "audio" ? (item.localAudio ?? null) : undefined,
+              ),
               ...(item.kind === "audio"
-                ? { audio: item.localAudio ?? null }
+                ? { audio: safeAudio(item.localAudio, item.uri) }
                 : {}),
               locked: draftLocked(draft),
               ...(item.documentText !== undefined
@@ -132,14 +156,20 @@ export function attachmentReviewEntries(
       ) {
         const documentText =
           block.type === "resource" ? resourceDocumentText(block) : undefined;
+        const path = savedFilePath(
+          block.type === "resource" ? block.resource.uri : block.uri,
+        );
+        const audio =
+          block.type === "audio"
+            ? safeAudio(block.localAudio, block.uri)
+            : undefined;
         entries.push({
           id: queueId(index, blockIndex),
-          label: blockLabel(block),
+          label: blockLabel(block, path, audio),
           group: S.queue(index),
+          savedPath: savedLocation(path, documentText, audio),
           onlyQueuedContent: onlyContent,
-          ...(block.type === "audio"
-            ? { audio: safeAudio(block.localAudio) }
-            : {}),
+          ...(audio !== undefined ? { audio } : {}),
           locked: queueLocked(thread, blocks, index),
           ...(documentText !== undefined
             ? { documentText: structuredClone(documentText) }

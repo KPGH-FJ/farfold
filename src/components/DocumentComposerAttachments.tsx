@@ -1,3 +1,4 @@
+import { reviewLabel } from "../runtime/attachment_labels";
 import type { AudioSourceConfirmation } from "../runtime/audio_source_error";
 import { useAudioComposerAttachments } from "./useAudioComposerAttachments";
 import { useEffect, useRef, useState } from "react";
@@ -22,6 +23,7 @@ import {
   DOCUMENT_INPUT_STRINGS as S,
   documentInputFailure,
 } from "../runtime/document_input_strings";
+import { attachmentLocationKey } from "../runtime/file_paths";
 import { localResourcePath } from "../runtime/file_delivery";
 import type { ApprovedDocumentText } from "../runtime/document_input_types";
 import type { DocumentSourceConfirmation } from "../runtime/document_source_error";
@@ -38,6 +40,21 @@ type Selection = {
   pdf?: PdfInputRequest;
   pdfScopeRequired: boolean;
 };
+// The same file may already have both a link and retained document text.
+// Only a later import with a new ID should supersede that choice.
+const alreadyAttached = (
+  items: readonly DraftAttachment[],
+  removed: DraftAttachment,
+  existingIds: ReadonlySet<string>,
+) =>
+  items.some(
+    (item) =>
+      item.id === removed.id ||
+      (!!removed.uri &&
+        attachmentLocationKey(item.uri) ===
+          attachmentLocationKey(removed.uri) &&
+        !existingIds.has(item.id)),
+  );
 const isSpreadsheet = (attachment: DraftAttachment) =>
   attachment.documentText?.local?.format === "xlsx" ||
   /\.xlsx$/i.test(attachment.name) ||
@@ -101,7 +118,36 @@ export function DocumentComposerAttachments({
     generation: number;
     attachment: DraftAttachment;
     index: number;
+    existingIds: ReadonlySet<string>;
   } | null>(null);
+  const latestRemoval = useRef<typeof removed>(null);
+  useEffect(
+    () => () => {
+      latestRemoval.current = null;
+    },
+    [],
+  );
+  const rememberRemoval = (next: typeof removed) => {
+    latestRemoval.current = next;
+    setRemoved(next);
+  };
+  // The review dialog removes restored files directly from the same draft.
+  // Retire the earlier chip action synchronously, before a queued click can run.
+  useEffect(() => {
+    if (!removed) return;
+    let previous = composerDrafts.read(removed.draftKey).attachments;
+    return composerDrafts.subscribe(() => {
+      if (latestRemoval.current !== removed) return;
+      const current = composerDrafts.read(removed.draftKey).attachments;
+      if (current === previous) return;
+      const retained = new Set(current.map((item) => item.id));
+      if (previous.some((item) => item.recovered && !retained.has(item.id))) {
+        latestRemoval.current = null;
+        setRemoved(null);
+      }
+      previous = current;
+    });
+  }, [removed]);
   const undoButton = useRef<HTMLButtonElement>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [result, setResult] = useState<Review | null>(null);
@@ -343,7 +389,7 @@ export function DocumentComposerAttachments({
     removed?.draftKey === draftKey &&
     removed.context === context &&
     removed.generation === composerDrafts.generation(draftKey) &&
-    !items.some((item) => item.id === removed.attachment.id);
+    !alreadyAttached(items, removed.attachment, removed.existingIds);
   useEffect(() => {
     if (
       canUndo &&
@@ -358,7 +404,7 @@ export function DocumentComposerAttachments({
     const attachment = from.attachments[index];
     if (!attachment || (attachment.recovered && !removable)) return;
     onRemove(id);
-    setRemoved(
+    rememberRemoval(
       attachment.recovered && !attachment.loading
         ? {
             draftKey,
@@ -366,6 +412,17 @@ export function DocumentComposerAttachments({
             generation: composerDrafts.generation(draftKey),
             index,
             attachment,
+            existingIds: new Set(
+              from.attachments
+                .filter(
+                  (item) =>
+                    !!attachment.uri &&
+                    attachmentLocationKey(item.uri) ===
+                      attachmentLocationKey(attachment.uri) &&
+                    item.id !== id,
+                )
+                .map((item) => item.id),
+            ),
           }
         : null,
     );
@@ -374,6 +431,7 @@ export function DocumentComposerAttachments({
     const draft = composerDrafts.read(draftKey);
     if (
       !removed ||
+      removed !== latestRemoval.current ||
       !canUndo ||
       !live.current.enabled ||
       live.current.draftKey !== draftKey ||
@@ -382,13 +440,17 @@ export function DocumentComposerAttachments({
       draft.sendPending ||
       draft.pendingConversation ||
       draftPersistence.snapshot().interactionLocked ||
-      draft.attachments.some((item) => item.id === removed.attachment.id)
+      alreadyAttached(
+        draft.attachments,
+        removed.attachment,
+        removed.existingIds,
+      )
     )
       return;
     const attachments = [...draft.attachments];
     attachments.splice(removed.index, 0, removed.attachment);
     composerDrafts.update(draftKey, () => ({ ...draft, attachments }));
-    setRemoved(null);
+    rememberRemoval(null);
   };
   const candidate = (item: DraftAttachment) =>
     item.kind === "file" &&
@@ -402,7 +464,10 @@ export function DocumentComposerAttachments({
     <>
       {canUndo && (
         <div className="composer-attachment-undo">
-          <span role="status">已移除 {removed.attachment.name}</span>
+          <span role="status">
+            已移除{" "}
+            {reviewLabel(removed.attachment.name, removed.attachment.uri)}
+          </span>
           <button
             type="button"
             ref={undoButton}
@@ -465,7 +530,10 @@ export function DocumentComposerAttachments({
       )}
       {selection && selection.context === context && (
         <DocumentInputReview
-          name={selection.attachment.name}
+          name={reviewLabel(
+            selection.attachment.name,
+            selection.attachment.uri,
+          )}
           result={result}
           previousText={selection.attachment.documentText?.text}
           partialSelected={partialSelected}
@@ -506,7 +574,7 @@ export function DocumentComposerAttachments({
       {view?.documentText && (
         <WorkspaceDialog title={S.savedText} onClose={() => setView(null)}>
           <div className="workspace-dialog-body document-input-review">
-            <strong>{view.name}</strong>
+            <strong>{reviewLabel(view.name, view.uri)}</strong>
             <DocumentTextDetails document={view.documentText} />
           </div>
           <footer>

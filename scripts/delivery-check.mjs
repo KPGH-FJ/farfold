@@ -166,6 +166,51 @@ export function requiredWindowsAffectedCommands(base, head) {
   ];
 }
 
+// Stable across optional formatting, scripts-only runs and platform selection.
+// Never include argument text, filesystem data, error codes or signal names.
+const stepIds = new Map([
+  ["git diff", "01"],
+  ["pnpm exec", "02"],
+  ["pnpm docs:check", "03"],
+  ["pnpm typecheck", "04"],
+  ["pnpm test", "05"],
+  ["pnpm build", "06"],
+  ["cargo fmt", "07"],
+  ["cargo clippy", "08"],
+  ["cargo test", "09"],
+  ["cargo build", "10"],
+]);
+
+export function publicStep({
+  command,
+  elapsedMs,
+  exitCode,
+  signal,
+  error,
+  exactFailed,
+}) {
+  const [program, tool, action] = command;
+  const exact =
+    program === "cargo" && tool === "test"
+      ? windowsAffectedTests.indexOf(command.at(-4))
+      : -1;
+  const key = program === "corepack" ? [tool, action] : [program, tool];
+  const id =
+    exact >= 0 ? String(11 + exact) : (stepIds.get(key.join(" ")) ?? "00");
+  const ms = Number.isSafeInteger(elapsedMs) && elapsedMs >= 0 ? elapsedMs : 0;
+  const status =
+    error !== null
+      ? "error"
+      : signal !== null
+        ? "signal"
+        : !Number.isInteger(exitCode)
+          ? "error"
+          : exitCode === 0 && exactFailed
+            ? "invalid"
+            : exitCode;
+  return `step=${id} ms=${ms} exit=${status}`;
+}
+
 export function parseWindowsTestResult(output) {
   const runs = [...output.matchAll(/^running (\d+) tests?\r?$/gm)];
   const summaries = [
@@ -344,9 +389,11 @@ export function runDeliveryChecks(args) {
       command === fullWindowsSuite &&
       (results.some(commandFailed) || tests.some(exactTestFailed))
     ) {
-      console.log(
-        "[delivery] Full Windows suite deferred because earlier required checks failed.",
-      );
+      if (publish) console.log("step=09 ms=0 exit=deferred");
+      else
+        console.log(
+          "[delivery] Full Windows suite deferred because earlier required checks failed.",
+        );
       break;
     }
     const [program, ...args] = command;
@@ -404,8 +451,16 @@ export function runDeliveryChecks(args) {
       availableBytesAfter: space(),
       ...(env !== process.env ? { isolatedGitConfig: true } : {}),
     });
+    if (publish)
+      console.log(
+        publicStep({
+          ...results.at(-1),
+          exactFailed: testName !== undefined && exactTestFailed(tests.at(-1)),
+        }),
+      );
   }
   const inputsStable = !status() && git("rev-parse", "HEAD").trim() === head;
+  if (publish && !inputsStable) console.log("step=00 ms=0 exit=1");
   save(
     {
       finishedAt: new Date().toISOString(),
@@ -436,9 +491,17 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
+  const started = performance.now();
   try {
     runDeliveryChecks(process.argv.slice(2));
   } catch (error) {
+    if (
+      process.argv[2] === "public" &&
+      ["affected", "affected-windows"].includes(process.argv[3])
+    )
+      console.log(
+        `step=00 ms=${Math.round(performance.now() - started)} exit=2`,
+      );
     console.error(
       process.argv[2] === "public"
         ? "Delivery check failed. Recheck the candidate locally."

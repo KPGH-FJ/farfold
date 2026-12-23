@@ -53,6 +53,7 @@ export function readableTranscript(
       element.hidden ||
       element.getAttribute("aria-hidden") === "true" ||
       element.hasAttribute("data-copy-exclude") ||
+      element.hasAttribute("data-delivery-pending") ||
       controls.has(element.tagName)
     )
       return;

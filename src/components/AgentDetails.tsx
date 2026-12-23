@@ -70,6 +70,14 @@ export function declaredCapabilities(
   };
 }
 
+function programSummary(card: AgentCardModel) {
+  if (card.localScanComplete === false) return null;
+  if (card.status !== "discovered")
+    return card.version && STRINGS.agents.connectionVersion(card.version);
+  if (card.discoveredAlternatives?.length) return S.chooseLocal;
+  return card.version && STRINGS.agents.localVersion(card.version);
+}
+
 export function AgentDetails({
   card,
   agents,
@@ -135,7 +143,14 @@ export function AgentDetails({
   }, [card.id, card.status]);
   const verifiedProgram = agents.extensionOwners?.get(card.id);
   const connected = card.status === "connected";
-  const badge = status ?? agentStatus({ card, prepared: canStart });
+  const badge =
+    status ??
+    agentStatus({
+      card,
+      prepared: canStart,
+      localScanFailed: !!agents.errors.__scan,
+    });
+  const program = programSummary(card);
   const declared = declaredCapabilities(card);
   const promptItems = [
     declared.prompt.image && D.capabilityPromptImage,
@@ -169,9 +184,7 @@ export function AgentDetails({
         <div className="agent-detail-identity">
           <div>
             <p>{agentDirectorySource(card) ?? source}</p>
-            {card.version && (
-              <p>{STRINGS.agents.connectionVersion(card.version)}</p>
-            )}
+            {program && <p>{program}</p>}
           </div>
           <span className={`agent-hub-badge tone-${badge.tone}`}>
             {badge.label}

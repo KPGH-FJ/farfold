@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { invoke } from "@tauri-apps/api/core";
+import { useSetupDirectory } from "./useSetupDirectory";
 import { X } from "@phosphor-icons/react";
 import {
   preparationConnection,
@@ -181,7 +181,7 @@ export function AgentSetup({
   const entrySelection = useRef(structuredClone(selection));
   const entryProgress = useRef(structuredClone(setupProgress));
   const [confirmExit, setConfirmExit] = useState(false);
-  const installation = useInstallationReview(setupProgress, onProgress);
+  const installation = useInstallationReview(setupProgress, onProgress, card);
   const setChoice = (
     value: AgentSetupProgress["choice"],
     authMethodId?: string,
@@ -247,13 +247,16 @@ export function AgentSetup({
   const [capabilityError, setCapabilityError] = useState(false);
   const [revision, setRevision] = useState(0);
   const [services, setServices] = useState<Credential[]>([]);
-  const [cwd, setCwd] = useState<string | null>(entryCwd ?? null);
-  const [defaultCwd, setDefaultCwd] = useState<string | null>(null);
+  const { cwd, defaultCwd, retryDirectory, readDirectory } = useSetupDirectory(
+    card.id,
+    entryCwd,
+    active,
+    setError,
+  );
   const displayLocation =
     cwd && cwd === defaultCwd
       ? WORKSPACE_STRINGS.normalConversation
       : (locationLabel ?? cwd);
-  const [directoryRevision, retryDirectory] = useState(0);
   const [prerequisitesReady, setPrerequisitesReady] = useState(false);
   const [installPrerequisitesReady, setInstallPrerequisitesReady] =
     useState(false);
@@ -300,24 +303,6 @@ export function AgentSetup({
         selection.service?.model &&
         selectedService?.models.includes(selection.service.model)
       ));
-  useEffect(() => {
-    let current = true;
-    setCwd(entryCwd ?? null);
-    setError(null);
-    void invoke<string>("app_default_working_directory")
-      .then((value) => {
-        if (current) {
-          setDefaultCwd(value);
-          if (!entryCwd) setCwd(value);
-        }
-      })
-      .catch(() => {
-        if (current && !entryCwd) setError(S.defaultDirectoryError);
-      });
-    return () => {
-      current = false;
-    };
-  }, [entryCwd, directoryRevision]);
   useEffect(() => {
     if (
       !conversation &&
@@ -639,7 +624,7 @@ export function AgentSetup({
     };
   }, [card.id, card.status, revision]);
 
-  const connect = async (reconnect = false) => {
+  const connect = async (reconnect = false, targetCard = card) => {
     if (!reconnect && (busy || authBusy || operationPending)) return;
     const installInput = needsProgramInstall ? installation.read() : undefined;
     if (
@@ -653,14 +638,12 @@ export function AgentSetup({
     setConnecting(true);
     setError(null);
     try {
-      const target =
-        entryCwd ??
-        cwd ??
-        (await invoke<string>("app_default_working_directory"));
+      const target = cwd ?? (await readDirectory());
+      if (!target) return;
       if (reconnect) await agents.reconnect(card, target);
       else
         await agents.connect(
-          card,
+          targetCard,
           target,
           installInput ?? undefined,
           preparationOwner,
@@ -913,7 +896,7 @@ export function AgentSetup({
             intent,
             managementEntry,
             onRemoveAgent: () => setRemoving(true),
-            onConnect: () => connect(),
+            onConnect: (target) => connect(false, target),
             importControl,
           })}
         <fieldset
@@ -1074,10 +1057,8 @@ export function AgentSetup({
                 card={card}
                 busy={busy}
                 onConnect={async () => {
-                  const target =
-                    entryCwd ??
-                    cwd ??
-                    (await invoke<string>("app_default_working_directory"));
+                  const target = cwd ?? (await readDirectory());
+                  if (!target) throw new Error(S.defaultDirectoryError);
                   if (
                     !(await agents.connect(
                       card,

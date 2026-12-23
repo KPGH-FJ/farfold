@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { AgentCardModel } from "../runtime/agents";
+import type { AgentCardModel, AgentsState } from "../runtime/agents";
 import type { ServiceChoice } from "./ServicePicker";
 import type {
   DraftPreparationNavigation,
@@ -17,6 +17,15 @@ export interface EmptyStateProps {
   header?: ReactNode;
   active?: boolean;
   agents: AgentCardModel[];
+  discovery?: Pick<
+    AgentsState,
+    | "loading"
+    | "scanning"
+    | "directoryRefresh"
+    | "errors"
+    | "loadError"
+    | "rescan"
+  >;
   /** Explicit selection from Agent discovery. */
   initialAgentId?: string | null;
   initialAgentRevision?: number;

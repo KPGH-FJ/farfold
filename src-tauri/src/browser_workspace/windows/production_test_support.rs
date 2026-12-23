@@ -155,3 +155,65 @@ pub(super) fn install(view: &Rc<View>) -> Result<(), String> {
     })();
     result.map_err(|error| format!("owned P27 fixture setup HRESULT={:#x}", error.code().0))
 }
+
+// A screenshot reads the renderer even when its whole window is behind the app.
+// Use the actual P27 page and parent-client coordinates, without global input.
+pub(super) fn check_presentation(view: &View) -> Result<(), &'static str> {
+    use windows::Win32::{
+        Foundation::POINT,
+        UI::WindowsAndMessaging::{
+            CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx,
+            GetWindowInfo, GetWindowRect, WINDOWINFO,
+        },
+    };
+    if !matches!(&view.content, Content::Public(url) if url.starts_with(ORIGIN)) {
+        return Ok(());
+    }
+    let mut info = WINDOWINFO {
+        cbSize: size_of::<WINDOWINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetWindowInfo(view.parent, &mut info) }.map_err(|_| "main client bounds")?;
+    let mut zoom = 0.0;
+    unsafe { view.main_controller.ZoomFactor(&mut zoom) }.map_err(|_| "main zoom")?;
+    let px = |css: f64| (css * view.scale.get() * zoom).round() as i32;
+    let b = view.bounds.get();
+    let (left, top) = (px(b.x), px(b.y));
+    let (right, bottom) = (px(b.x + b.width), px(b.y + b.height));
+    let (x, y) = ((left + right) / 2, (top + bottom) / 2);
+    let hit = |parent, x, y| {
+        let flags = CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT;
+        let child = unsafe { ChildWindowFromPointEx(parent, POINT { x, y }, flags) };
+        (child != parent && !child.is_invalid())
+            .then_some(child)
+            .ok_or("missing content window")
+    };
+    // The P27 fixture has an 8 CSS pixel margin on the left.
+    let main = hit(view.parent, px(4.0), y)?;
+    let center = hit(view.parent, x, y)?;
+    if !view.visible.get() {
+        return (center == main)
+            .then_some(())
+            .ok_or("hidden page intercepts input");
+    }
+    let mut host = HWND::default();
+    unsafe { view.controller.ParentWindow(&mut host) }.map_err(|_| "page parent")?;
+    if center != host || main == center {
+        return Err("preview center blocked by main page");
+    }
+    let content = hit(host, x - left, y - top)?;
+    let expected = RECT {
+        left: info.rcClient.left + left,
+        top: info.rcClient.top + top,
+        right: info.rcClient.left + right,
+        bottom: info.rcClient.top + bottom,
+    };
+    for child in [host, content] {
+        let mut actual = RECT::default();
+        unsafe { GetWindowRect(child, &mut actual) }.map_err(|_| "page rectangle")?;
+        if actual != expected {
+            return Err("preview physical bounds");
+        }
+    }
+    Ok(())
+}

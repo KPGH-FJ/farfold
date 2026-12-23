@@ -15,13 +15,18 @@ const h = vi.hoisted(() => ({
   >(),
   effects: [] as (() => void)[],
   inspect: vi.fn(),
+  checkRevision: vi.fn(),
   open: vi.fn(),
   prepare: vi.fn(),
   monitor: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("../runtime/file_delivery", () => ({
-  fileDelivery: { inspectLink: h.inspect, open: h.open },
+  fileDelivery: {
+    inspectLink: h.inspect,
+    checkRevision: h.checkRevision,
+    open: h.open,
+  },
 }));
 vi.mock("../runtime/office_preview_prepare", () => ({
   prepareOfficePreview: h.prepare,
@@ -227,10 +232,10 @@ it("Office explicit reread retires invalid editing while keeping the verified wo
   await invalidRange();
   const rangeRevision = child().rangeRevision ?? 0;
   let finish!: (value: typeof file) => void;
-  h.inspect.mockImplementationOnce(
+  h.checkRevision.mockImplementationOnce(
     () =>
-      new Promise<typeof file>((resolve) => {
-        finish = resolve;
+      new Promise((resolve) => {
+        finish = (value) => resolve({ kind: "verified", file: value });
       }),
   );
   h.prepare.mockResolvedValueOnce({

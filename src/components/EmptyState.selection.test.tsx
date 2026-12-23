@@ -1443,13 +1443,14 @@ it("releases the prepared editor after recovering the original pending target wi
   }
 });
 
-it("shows onboarding with direct connect options when no Agent is mine", () => {
+it("opens an available local setup before a new install when no Agent is mine", () => {
   props.agents = [
     {
       id: "C",
       name: "Codex",
       status: "discovered",
       source: "discovered",
+      installable: true,
     } as AgentCardModel,
     {
       id: "D",

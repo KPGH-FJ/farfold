@@ -14,6 +14,7 @@ export interface AgentStatus {
 
 export interface AgentStatusInput {
   card: AgentCardModel;
+  localScanFailed?: boolean;
   /** In-flight program work label (connect/install progress). */
   progressLabel?: string | null;
   /** An account or service action is still running. */
@@ -50,8 +51,15 @@ export function agentStatus(input: AgentStatusInput): AgentStatus {
     if (card.connectionFailed) return status("error", S.problem);
     return status("ready", S.ready);
   }
+  if (card.localScanComplete === false)
+    return input.localScanFailed
+      ? status("error", S.retryLocal)
+      : status("progress", S.checkingLocal);
   if (card.status === "discovered")
-    return status("neutral", S.installedLocally);
+    return status(
+      "neutral",
+      card.registerable ? S.installedLocally : S.companionNeeded,
+    );
   if (!card.installable && !card.registerable)
     return status(
       "neutral",

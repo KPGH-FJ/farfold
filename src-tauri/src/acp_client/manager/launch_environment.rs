@@ -69,6 +69,17 @@ pub(super) async fn resolve(
             environment.insert(name.into(), String::new());
         }
     } else {
+        #[cfg(target_os = "macos")]
+        if agent.source == "discovered"
+            && !agent.env.iter().any(|(name, _)| name == "PATH")
+            && crate::agent_catalog::def_for(&agent.id)
+                .is_some_and(|def| def.binary_args.as_ref() == Some(&agent.args))
+        {
+            environment = crate::agent_discovery::nvm::for_local_program(
+                Path::new(&agent.command),
+                environment,
+            )?;
+        }
         dependency_environment::apply(agent, cwd, &mut environment)?;
     }
     Ok((environment, service_delivery, service_relay))

@@ -80,6 +80,7 @@ type Port = Pick<
 >;
 type Attempt = {
   thread: ThreadState;
+  connectionId: ThreadState["connectionId"];
   base: number;
   marker: string;
   config: string;
@@ -182,6 +183,24 @@ function configKey(config: Record<string, unknown>): string {
     Object.entries(config).sort(([a], [b]) => a.localeCompare(b)),
   );
 }
+function testEnding(attempt: Attempt) {
+  return attempt.thread.items.find(
+    (item, index) => index >= attempt.base && item.kind === "settled",
+  );
+}
+
+function unconfirmedTestEnd(
+  attempt: Attempt,
+  end: ReturnType<typeof testEnding>,
+) {
+  const { thread } = attempt;
+  return (
+    (end?.kind === "settled" && end.status === "unknown") ||
+    (thread.connectionOutcomeUnknown &&
+      (!end || thread.items.indexOf(end, attempt.base) >= thread.roundItemBase))
+  );
+}
+
 function outstanding(thread: ThreadState | undefined): boolean {
   return (
     !!thread &&
@@ -239,6 +258,28 @@ export class AgentPreparation {
       ? this.port.thread(this.snapshot.threadKey)
       : undefined;
   }
+  private ownsConnection(attempt: Attempt) {
+    return (
+      this.attempt === attempt &&
+      this.currentThread() === attempt.thread &&
+      attempt.thread.connectionId === attempt.connectionId
+    );
+  }
+
+  // This ordinary conversation can outlive the test. Its key alone cannot
+  // authorize cancellation, including when admission settles after the test.
+  private cancelTest(attempt: Attempt) {
+    if (
+      this.ownsConnection(attempt) &&
+      attempt.admission?.status === "accepted" &&
+      attempt.thread.running &&
+      !attempt.thread.stopping &&
+      !attempt.thread.stopUnconfirmed &&
+      !testEnding(attempt)
+    )
+      return this.port.cancel(attempt.thread.key);
+  }
+
   canPrepare() {
     return !this.attempt?.sending && !outstanding(this.currentThread());
   }
@@ -307,7 +348,9 @@ export class AgentPreparation {
       !thread.sourceError &&
       !thread.modelDrift &&
       !thread.configuring &&
-      configKey(selectedConfig(thread)) === this.attempt?.config
+      !!this.attempt &&
+      this.ownsConnection(this.attempt) &&
+      configKey(selectedConfig(thread)) === this.attempt.config
     );
   }
 
@@ -539,6 +582,7 @@ export class AgentPreparation {
     // Synchronous ownership prevents two clicks in the same React event batch.
     const attempt: Attempt = {
       thread,
+      connectionId: thread.connectionId,
       base: thread.items.length,
       marker: this.marker,
       config: configKey(selectedConfig(thread)),
@@ -551,6 +595,7 @@ export class AgentPreparation {
     const blocks = [{ type: "text" as const, text: this.snapshot.prompt }];
     this.publish({ phase: "submitting", reply: "", error: null });
     try {
+      if (!this.ownsConnection(attempt) || attempt.cancelled) return;
       if (thread.configCheck?.explicitModelApply) {
         const model = modelConfigOption(thread.configOptions);
         if (!model || typeof model.currentValue !== "string")
@@ -563,7 +608,7 @@ export class AgentPreparation {
         }
         if (this.attempt !== attempt || attempt.cancelled) return;
         if (
-          this.currentThread() !== thread ||
+          !this.ownsConnection(attempt) ||
           thread.configError ||
           thread.modelDrift ||
           thread.connectionLost ||
@@ -572,6 +617,7 @@ export class AgentPreparation {
           throw new Error(S.testSelectionNotApplied);
       }
       attempt.admission = await this.port.send(thread.key, blocks);
+      if (!this.ownsConnection(attempt)) return;
       if (attempt.admission.status === "accepted") {
         // This is a normal, visible conversation; only its metadata is named here.
         void this.port
@@ -594,8 +640,7 @@ export class AgentPreparation {
     } finally {
       attempt.sending = false;
       // Never send cancel before a still-pending prompt admission can dispatch.
-      if (attempt.cancelled && thread.running)
-        await this.port.cancel(thread.key);
+      if (attempt.cancelled) await this.cancelTest(attempt);
       if (this.attempt === attempt) this.observe();
     }
   }
@@ -615,7 +660,7 @@ export class AgentPreparation {
       return;
     }
     if (
-      thread !== attempt.thread ||
+      !this.ownsConnection(attempt) ||
       configKey(config) !== attempt.config ||
       thread.modelDrift ||
       (thread.configuring && !attempt.applyingModel)
@@ -624,9 +669,15 @@ export class AgentPreparation {
       this.publish({ phase: "stale", config, error: S.testSelectionChanged });
       return;
     }
-    const items = thread.items.slice(attempt.base);
-    const end = items.find((item) => item.kind === "settled");
-    const reply = items
+    const end = testEnding(attempt);
+    // applyTurnEnd clears stopUnconfirmed. A later timeout belongs to the
+    // next prompt, even though it still prevents preparing another test.
+    const stopUnconfirmed = !end && thread.stopUnconfirmed;
+    const reply = thread.items
+      .slice(
+        attempt.base,
+        end ? thread.items.indexOf(end, attempt.base) : undefined,
+      )
       .filter((item) => item.kind === "agent")
       .map((item) => (item.kind === "agent" ? item.text : ""))
       .join("");
@@ -635,11 +686,12 @@ export class AgentPreparation {
       this.publish({
         ...common,
         phase:
-          thread.stopUnconfirmed ||
-          thread.uncertainPrompt ||
+          stopUnconfirmed ||
+          unconfirmedTestEnd(attempt, end) ||
+          (!end && thread.uncertainPrompt) ||
           thread.connectionLost
             ? "unknown"
-            : outstanding(thread) || attempt.sending
+            : (!end && outstanding(thread)) || attempt.sending
               ? "stopping"
               : "cancelled",
         error: null,
@@ -648,7 +700,7 @@ export class AgentPreparation {
       thread.connectionLost ||
       thread.sourceError ||
       attempt.admission?.status === "unknown" ||
-      thread.stopUnconfirmed
+      stopUnconfirmed
     ) {
       this.publish({ ...common, phase: "unknown", error: S.testUnknown });
     } else if (
@@ -660,7 +712,7 @@ export class AgentPreparation {
         phase: "failed",
         error: this.snapshot.error ?? S.testNotAdmitted,
       });
-    } else if (hasPendingRequests(thread)) {
+    } else if (!end && hasPendingRequests(thread)) {
       this.publish({ ...common, phase: "needs_action", error: null });
     } else if (
       attempt.admission?.status === "accepted" &&
@@ -698,19 +750,16 @@ export class AgentPreparation {
     // its actual close acknowledgment instead of losing it to best-effort cleanup.
     if (discardDraft || !this.opening) ++this.revision;
     const attempt = this.attempt;
-    const end = attempt?.thread.items
-      .slice(attempt.base)
-      .find((item) => item.kind === "settled");
+    const end = attempt && testEnding(attempt);
     // applyTurnEnd always records replyReceived, even for AUTH_REQUIRED with
     // no reply; a synthetic connection-loss ending has no such receipt field.
     if (
       attempt &&
       !attempt.sending &&
-      !outstanding(attempt.thread) &&
       (attempt.admission?.status === "rejected" ||
         attempt.admission?.status === "queued" ||
         (end?.kind === "settled" &&
-          end.status !== "unknown" &&
+          !unconfirmedTestEnd(attempt, end) &&
           end.replyReceived !== undefined))
     ) {
       // A completed test keeps its conversation, but no longer owns an active
@@ -724,13 +773,18 @@ export class AgentPreparation {
     }
     if (attempt) {
       attempt.cancelled = true;
-      this.publish({
-        phase:
-          outstanding(attempt.thread) || attempt.sending ? "stopping" : "stale",
-        error: null,
-      });
-      if (!attempt.sending && attempt.thread.running)
-        void this.port.cancel(attempt.thread.key).then(() => this.observe());
+      // An unconfirmed stop or admission can stay outstanding without
+      // another cancel or thread event to correct the displayed phase.
+      if (
+        this.ownsConnection(attempt) &&
+        (attempt.sending || outstanding(attempt.thread))
+      )
+        this.observe();
+      else this.publish({ phase: "stale", error: null });
+      if (!attempt.sending)
+        void this.cancelTest(attempt)?.then(() => {
+          if (this.attempt === attempt) this.observe();
+        });
     } else {
       const thread = this.currentThread();
       if (discardDraft && thread?.identity === "draft")
@@ -744,10 +798,7 @@ export class AgentPreparation {
       });
     }
   };
-  stop = (): void => {
-    this.invalidate();
-    if (this.attempt) this.observe();
-  };
+  stop = (): void => this.invalidate();
 }
 
 const preparations = new Map<string, AgentPreparation>();

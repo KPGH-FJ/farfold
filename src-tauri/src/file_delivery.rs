@@ -404,8 +404,32 @@ pub(crate) fn attachment_bytes(
     capture(root, path, max).map(|(_, bytes)| bytes)
 }
 
+// Reject a redirected or replaced source before reading it. The caller still
+// verifies the complete bytes and the original receipt after capture.
+fn open_expected(file: &VerifiedFile, max: u64) -> Result<OpenedFile, DeliveryError> {
+    let opened = open_source_detailed(
+        Path::new(&file.root),
+        Path::new(&file.path),
+        max,
+        Some(file),
+    )
+    .map_err(|error| match error.delivery {
+        DeliveryError::OutsideRoot => DeliveryError::Changed,
+        error => error,
+    })?;
+    // Check the saved location and object stamp before reading its body. The
+    // supplied hash is only a stamp input here; capture checks actual bytes next.
+    if opened.before.size != file.size
+        || opened.resolved.file_name().and_then(|name| name.to_str()) != Some(file.name.as_str())
+        || version(&opened, &file.sha256)? != file.version
+    {
+        return Err(DeliveryError::Changed);
+    }
+    Ok(opened)
+}
+
 fn capture_expected(file: &VerifiedFile, max: u64) -> Result<Vec<u8>, DeliveryError> {
-    let (current, bytes) = capture(Path::new(&file.root), Path::new(&file.path), max)?;
+    let (current, bytes) = capture_opened(open_expected(file, max)?, max)?;
     if current != *file {
         return Err(DeliveryError::Changed);
     }

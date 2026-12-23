@@ -16,6 +16,8 @@ use crate::agent_discovery::find_binary;
 use crate::shell_env;
 
 mod npm_entry;
+#[cfg(windows)]
+pub(crate) use npm_entry::script_argument;
 
 const NODE_DIST_VERSION: &str = "v22.20.0";
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -60,8 +62,36 @@ pub struct NodeRuntime {
     pub version: Option<String>,
 }
 
+#[cfg(windows)]
+const INVALID_PREFIX: &str = "无法确认安装目录，原选择保持不变";
+
+#[cfg(windows)]
+fn npm_prefix(directory: &Path) -> Result<&Path, &'static str> {
+    // npm 10 walks up to a root with an empty basename. On a verbatim
+    // drive root dirname never changes and basename is still the drive.
+    let text = directory.to_str().ok_or(INVALID_PREFIX)?;
+    let Some(dos) = text.strip_prefix(r"\\?\") else {
+        return Ok(directory);
+    };
+    // Only a local drive whose ordinary spelling resolves back to the exact
+    // selected directory is eligible. Never rewrite UNC, devices or aliases.
+    crate::file_access::absolute(directory).map_err(|_| INVALID_PREFIX)?;
+    let plain = Path::new(dos);
+    if plain
+        .canonicalize()
+        .map_err(|_| INVALID_PREFIX)?
+        .as_os_str()
+        != directory.as_os_str()
+    {
+        return Err(INVALID_PREFIX);
+    }
+    Ok(plain)
+}
+
 impl NodeRuntime {
-    fn npm_install_command(&self, pkg_spec: &str, install_dir: &Path) -> Command {
+    fn npm_install_command(&self, pkg_spec: &str, install_dir: &Path) -> Result<Command, String> {
+        #[cfg(windows)]
+        let install_dir = npm_prefix(install_dir)?;
         let mut command = match &self.npm {
             #[cfg(unix)]
             NpmRunner::System { npm } => {
@@ -98,11 +128,15 @@ impl NodeRuntime {
             env.insert("PATH".into(), path.to_string_lossy().into_owned());
         }
         command.envs(env);
-        command
+        Ok(command)
     }
 
-    fn official_npm_install_command(&self, pkg_spec: &str, install_dir: &Path) -> Command {
-        let mut command = self.npm_install_command(pkg_spec, install_dir);
+    fn official_npm_install_command(
+        &self,
+        pkg_spec: &str,
+        install_dir: &Path,
+    ) -> Result<Command, String> {
+        let mut command = self.npm_install_command(pkg_spec, install_dir)?;
         // Only the verified named route overrides npm sources for this operation.
         // Explicit CLI flags beat inherited npm config without modifying its files.
         command.args(["--registry", "https://registry.npmjs.org"]);
@@ -113,7 +147,7 @@ impl NodeRuntime {
         {
             command.arg(format!("--@{scope}:registry=https://registry.npmjs.org"));
         }
-        command
+        Ok(command)
     }
 }
 
@@ -486,13 +520,20 @@ fn npm_install_bin(
 ) -> Result<(PathBuf, PathBuf), String> {
     std::fs::create_dir_all(install_dir)
         .map_err(|error| format!("cannot create install dir: {error}"))?;
+    // Hold the selected directory and its ancestors while npm uses the DOS
+    // spelling. All subsequent ownership checks still use the original path.
+    #[cfg(windows)]
+    let selected =
+        crate::file_access::PinnedPath::directory(install_dir).map_err(|_| INVALID_PREFIX)?;
     let mut command = if bin.is_some() {
         runtime.official_npm_install_command(pkg_spec, install_dir)
     } else {
         runtime.npm_install_command(pkg_spec, install_dir)
-    };
+    }?;
     job.run(&mut command)?;
     job.check()?;
+    #[cfg(windows)]
+    selected.verify().map_err(|_| INVALID_PREFIX)?;
 
     let package_name = package_name_of(pkg_spec);
     let package_dir = install_dir.join("node_modules").join(&package_name);
@@ -630,10 +671,12 @@ mod tests {
             source: "fixture",
             version: None,
         };
-        let official = runtime.official_npm_install_command(
-            "@earendil-works/pi-coding-agent@0.87.1",
-            Path::new("/managed/candidate"),
-        );
+        let official = runtime
+            .official_npm_install_command(
+                "@earendil-works/pi-coding-agent@0.87.1",
+                Path::new("/managed/candidate"),
+            )
+            .unwrap();
         let args: Vec<_> = official
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -643,8 +686,9 @@ mod tests {
                 .any(|args| args == ["--registry", "https://registry.npmjs.org"])
         );
         assert!(args.contains(&"--@earendil-works:registry=https://registry.npmjs.org".into()));
-        let ordinary =
-            runtime.npm_install_command("old-component@1.0.0", Path::new("/managed/old"));
+        let ordinary = runtime
+            .npm_install_command("old-component@1.0.0", Path::new("/managed/old"))
+            .unwrap();
         assert!(!ordinary.get_args().any(|arg| arg == "--registry"));
     }
 
@@ -726,7 +770,9 @@ mod tests {
             source: "system",
             version: None,
         };
-        let mut command = runtime.npm_install_command("fixture", directory.path());
+        let mut command = runtime
+            .npm_install_command("fixture", directory.path())
+            .unwrap();
         // Simulate the inherited GUI PATH only when the launch builder did not set one.
         let path = command
             .get_envs()
@@ -774,6 +820,7 @@ mod tests {
             };
             let output = runtime
                 .npm_install_command("fixture", directory.path())
+                .unwrap()
                 .output()
                 .unwrap();
             assert!(

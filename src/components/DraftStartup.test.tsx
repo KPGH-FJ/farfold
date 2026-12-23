@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   effects: [] as (() => unknown)[],
   invoke: vi.fn(),
   flush: vi.fn(),
+  pause: vi.fn(),
   draftRevision: vi.fn<() => number>(),
   draftIsSaved: vi.fn<(expectedRevision: number) => boolean>(),
   setupFlush: vi.fn(),
@@ -62,7 +63,7 @@ vi.mock("../runtime/draft_storage", () => ({
 }));
 vi.mock("../runtime/sessions", () => ({
   threads: {
-    pauseQueuesForExit: vi.fn(),
+    pauseQueuesForExit: h.pause,
     getSnapshot: () => {
       const state = freshThreadState("a", "fixture", "/owner", "a");
       state.title = "测试对话";
@@ -154,6 +155,7 @@ beforeEach(async () => {
   h.listeners.clear();
   h.invoke.mockReset().mockResolvedValue(undefined);
   h.flush.mockReset();
+  h.pause.mockReset();
   h.draftRevision.mockReset().mockReturnValue(0);
   h.draftIsSaved.mockReset().mockReturnValue(true);
   h.setupFlush.mockReset().mockResolvedValue(undefined);
@@ -1082,4 +1084,36 @@ it("waits for an Agent setup completion that starts while unread metadata is sav
     await completing?.catch(() => undefined);
     await unread.flushPending().catch(() => undefined);
   }
+});
+
+it("flushes a first draft returned by a cancellation during the final exit save", async () => {
+  h.active = true;
+  let receipt = false,
+    saved = true;
+  const recheck = vi.fn(() => {
+    if (receipt) {
+      saved = false;
+      receipt = false;
+    }
+  });
+  h.pause.mockImplementation((confirmed) => (confirmed ? recheck : undefined));
+  h.draftIsSaved.mockImplementation(() => saved);
+  h.readFlush.mockImplementationOnce(async () => {
+    receipt = true;
+  });
+  h.flush.mockImplementation(async () => {
+    saved = true;
+  });
+  h.listeners.get("app:save-before-exit")!({ payload: 84 });
+  await vi.waitFor(() => expect(h.pause).toHaveBeenCalledWith(false));
+  click(EXIT_IMPACT.exit);
+  await vi.waitFor(() =>
+    expect(h.invoke).toHaveBeenCalledWith("app_exit_after_save", {
+      token: 84,
+      confirmActivity: true,
+    }),
+  );
+  expect(receipt).toBe(false);
+  expect(saved).toBe(true);
+  expect(h.flush).toHaveBeenCalledTimes(2);
 });

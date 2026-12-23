@@ -1,3 +1,4 @@
+import { isActivationKey } from "./button_activation";
 import { useBrowserSurfaceBarrier } from "../runtime/browser_surface";
 import { useRef, type ReactNode, type RefObject } from "react";
 import { LIBRARY } from "../runtime/library_strings";
@@ -39,7 +40,21 @@ export function WorkspaceDialog({
       aria-busy={busy || undefined}
       onCancel={onCancel}
       onClick={onClick}
-      onKeyDown={wrapModalTab}
+      onKeyDown={(event) => {
+        // showModal can move a held key onto the close or cancel button.
+        const { target, key } = event;
+        if (
+          event.repeat &&
+          target instanceof HTMLElement &&
+          target.closest("dialog") === event.currentTarget &&
+          (key === "Escape" ||
+            (target.tagName === "BUTTON" && isActivationKey(key)))
+        ) {
+          event.preventDefault();
+          return;
+        }
+        wrapModalTab(event);
+      }}
     >
       <div className="workspace-dialog-title">
         <h2>{title}</h2>

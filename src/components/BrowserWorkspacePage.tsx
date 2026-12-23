@@ -1,6 +1,11 @@
 import { open as chooseFile } from "@tauri-apps/plugin-dialog";
 import { fileDelivery, type VerifiedFile } from "../runtime/file_delivery";
 import { FILE_DELIVERY_STRINGS as D } from "../runtime/file_delivery_strings";
+import {
+  FILE_OPEN_STRINGS as F,
+  withdrawnNotice,
+} from "../runtime/file_open_strings";
+import { sameReadingFile } from "../runtime/preview_reading_position";
 import { browserSurfaceGuard } from "../runtime/browser_surface";
 import { getAppliedInterfaceScale } from "../runtime/interface_scale_geometry";
 import type {
@@ -166,9 +171,18 @@ export function BrowserWorkspacePage({
   const sequence = useRef(0);
   const busy = useRef<Operation>(null);
   const mounted = useRef(true);
-  const available = useRef({ taskKey, active, visible, presentationSuspended });
-  available.current = { taskKey, active, visible, presentationSuspended };
+  const [pendingHtml, setPendingHtml] = useState<BrowserWorkspaceScope | null>(
+    null,
+  );
+  const showPage = visible && (!pendingHtml || pendingHtml !== scope.current);
+  const view = { taskKey, active, visible, showPage, presentationSuspended };
+  const available = useRef(view);
+  available.current = view;
   const localFile = useRef<VerifiedFile | null>(null);
+  const withdrawn = useRef<{
+    owner: BrowserWorkspaceScope;
+    notice: string;
+  } | null>(null);
   const choiceOwner = useRef<object | null>(null);
   const clearChoice = useRef<BrowserWorkspaceScope | null>(null);
   const consumedHtml = useRef<BrowserWorkspaceProps["htmlRequest"]>(null);
@@ -212,6 +226,8 @@ export function BrowserWorkspacePage({
 
   async function closeOwner(owner: BrowserWorkspaceScope) {
     const isCurrent = () => mounted.current && scope.current === owner;
+    const withdrawal =
+      withdrawn.current?.owner === owner ? withdrawn.current : null;
     if (isCurrent()) {
       ++sequence.current;
       busy.current = "close";
@@ -220,11 +236,20 @@ export function BrowserWorkspacePage({
       setError("");
     }
     try {
+      // A failed close must not reveal a revoked document. Even if hiding
+      // fails, still retire this exact owner through the normal close guard.
+      if (withdrawal && !owner.isRetired)
+        await owner.setVisible(false).catch(() => {});
       await owner.close();
       registrations.current.get(owner)?.release();
       registrations.current.delete(owner);
       if (isCurrent()) {
         setState(null);
+        setPendingHtml(null);
+        if (withdrawal) {
+          withdrawn.current = null;
+          setError(withdrawal.notice);
+        }
         callbacks.current.onVisibilityChange?.(false);
       }
     } catch (failure) {
@@ -269,6 +294,8 @@ export function BrowserWorkspacePage({
     busy.current = null;
     setAddress("");
     localFile.current = null;
+    setPendingHtml(null);
+    withdrawn.current = null;
     choiceOwner.current = null;
     setState(null);
     // Defer adoption until after StrictMode's discarded setup/cleanup. The
@@ -481,6 +508,7 @@ export function BrowserWorkspacePage({
           registrations.current.delete(owner);
         }
         localFile.current = html;
+        setPendingHtml(null);
         setAddress(
           "url" in target
             ? target.url
@@ -588,6 +616,7 @@ export function BrowserWorkspacePage({
     if (!active || !visible || !listening || !guard.canOpen || busy.current)
       return;
     const existing = reload ? localFile.current : null;
+    const owner = scope.current;
     if (reload && !existing) return;
     const request = ++sequence.current;
     const choice = {};
@@ -606,7 +635,12 @@ export function BrowserWorkspacePage({
     try {
       let file: VerifiedFile;
       if (existing) {
-        file = await fileDelivery.inspect(existing.root, existing.path);
+        const check = await fileDelivery.checkRevision(existing, "content");
+        if (check?.kind !== "verified" || !check.file)
+          throw { code: "unavailable" };
+        file = check.file;
+        if (file.path !== existing.path || !sameReadingFile(existing, file))
+          throw { code: "redirected" };
       } else {
         const path = await chooseFile({
           title: S.chooseHtml,
@@ -622,7 +656,37 @@ export function BrowserWorkspacePage({
       setOperation(null);
       await openTarget({ file });
     } catch (error) {
-      if (current()) setError(htmlFailure(error));
+      if (!existing) {
+        if (current()) setError(htmlFailure(error));
+        return;
+      }
+      const code =
+        error && typeof error === "object" && "code" in error
+          ? error.code
+          : null;
+      // A tab switch cancels opening, but cannot undo a failed identity
+      // check for the same retained document.
+      if (
+        mounted.current &&
+        owner &&
+        !owner.isRetired &&
+        scope.current === owner &&
+        choiceOwner.current === choice &&
+        localFile.current === existing
+      ) {
+        if (code === "pending" || code === "busy") {
+          // Busy started no new check. It cannot restore a page already hidden.
+          if (code === "pending") setPendingHtml(owner);
+          setError(code === "busy" ? D.checkBusy : D.checkWaitExpired);
+          return;
+        }
+        localFile.current = null;
+        withdrawn.current = {
+          owner,
+          notice: withdrawnNotice(code) ?? F.withdrawn.unavailable,
+        };
+        requestOwnerClose(owner);
+      }
     } finally {
       if (
         mounted.current &&
@@ -681,7 +745,7 @@ export function BrowserWorkspacePage({
     const file = localFile.current;
     if (
       !active ||
-      !visible ||
+      !available.current.showPage ||
       !guard.canOpen ||
       busy.current ||
       !file ||
@@ -891,7 +955,7 @@ export function BrowserWorkspacePage({
     )
       return;
     let cancelled = false;
-    const showing = active && visible;
+    const showing = active && showPage;
     if (showing && (owner.current || busy.current === "open")) {
       if (!trackOwner(owner).reveal()) return;
       // Showing can succeed before IPC returns; reserve layout before sending.
@@ -924,6 +988,7 @@ export function BrowserWorkspacePage({
   }, [
     active,
     visible,
+    showPage,
     hasPage,
     visibleState?.label,
     guard,
@@ -933,7 +998,7 @@ export function BrowserWorkspacePage({
   ]);
 
   useEffect(() => {
-    if (presentationSuspended || !active || !visible || !hasPage || blocked)
+    if (presentationSuspended || !active || !showPage || !hasPage || blocked)
       return;
     const owner = scope.current;
     const label = visibleState?.label;
@@ -958,7 +1023,7 @@ export function BrowserWorkspacePage({
       owner.current.phase !== "closed" &&
       available.current.taskKey === taskKey &&
       available.current.active &&
-      available.current.visible &&
+      available.current.showPage &&
       !available.current.presentationSuspended &&
       !guard.getSnapshot().blocked;
 
@@ -1026,7 +1091,7 @@ export function BrowserWorkspacePage({
     };
   }, [
     active,
-    visible,
+    showPage,
     hasPage,
     visibleState?.label,
     blocked,
@@ -1073,7 +1138,7 @@ export function BrowserWorkspacePage({
                 disabled={
                   operation !== null ||
                   blocked ||
-                  !visible ||
+                  !showPage ||
                   !localFile.current
                 }
                 onClick={() => void openInBrowser()}

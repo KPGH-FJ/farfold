@@ -16,7 +16,10 @@ impl Fixture {
         let node = directory.path().join("node with spaces.exe");
         let executable = crate::windows_process::helper_executable().unwrap();
         std::fs::copy(executable, &node).unwrap();
-        let package = directory.path().join("node_modules/fixture-package");
+        let package = directory
+            .path()
+            .join("node_modules")
+            .join("fixture-package");
         std::fs::create_dir_all(&package).unwrap();
         let entry = package.join("entry.ff-node-fixture");
         std::fs::write(&entry, "synthetic entry").unwrap();
@@ -68,12 +71,37 @@ fn generated_pe_preserves_argv_stdio_cwd_environment_and_exit_status() {
         value["args"],
         serde_json::json!(["", "& %PATH% literal", "space value", "quote\"value"])
     );
+    let argument = PathBuf::from(value["entry"].as_str().unwrap());
+    let entry = f.entry.canonicalize().unwrap();
+    assert_eq!(argument.canonicalize().unwrap(), entry);
     assert_eq!(
-        PathBuf::from(value["entry"].as_str().unwrap()),
-        f.entry.canonicalize().unwrap()
+        argument.to_str(),
+        entry.to_str().unwrap().strip_prefix(r"\\?\")
     );
+    assert_eq!(f.launch.entrypoint, entry.to_str().unwrap());
     assert_eq!(value["env"], "preserved");
     assert_eq!(value["input"], "synthetic input");
+}
+#[test]
+fn only_the_exact_original_launcher_remains_valid_for_an_existing_selection() {
+    let f = Fixture::new();
+    let verify =
+        || verified_launch_files(f.directory.path(), &f.launcher, &f.launch, &f.release, None);
+    let mut original =
+        launcher_bytes(Path::new(&f.launch.node), Path::new(&f.launch.entrypoint)).unwrap();
+    assert_ne!(std::fs::read(&f.launcher).unwrap(), original);
+    let mut alias = f.launch.clone();
+    alias.entrypoint = alias.entrypoint.strip_prefix(r"\\?\").unwrap().to_owned();
+    assert!(
+        verified_launch_files(f.directory.path(), &f.launcher, &alias, &f.release, None).is_err()
+    );
+    std::fs::write(&f.launcher, &original).unwrap();
+    assert!(verify().is_ok());
+    assert_eq!(std::fs::read(&f.launcher).unwrap(), original);
+    let offset = original.len() - 16 - f.launch.entrypoint.len();
+    original[offset] ^= 1;
+    std::fs::write(&f.launcher, &original).unwrap();
+    assert!(verify().is_err());
 }
 #[test]
 fn selection_checks_versions_and_rejects_changed_generated_pe() {

@@ -37,6 +37,23 @@ describe("explicit current attachment text search", () => {
     expect(h.services.inspect).not.toHaveBeenCalled();
     expect(h.services.read).not.toHaveBeenCalled();
   });
+  it("does not spend the file limit on unconfirmed input or read an ineligible selection", async () => {
+    const h = setup();
+    const unconfirmed = h.s.items[0];
+    if (unconfirmed.kind !== "user") throw Error();
+    unconfirmed.deliveryPending = true;
+    const selected = h.candidates[0];
+    expect(attachmentSearchSourceCurrent(selected, h.states)).toBe(false);
+    for (let i = 1; i < 1000; i++) {
+      unconfirmed.attachments.push({ ...unconfirmed.attachments[0] });
+    }
+    const listed = attachmentSearchCandidates(["saved"], h.states);
+    expect(listed.omitted).toBe(0);
+    expect(listed.candidates.map((c) => c.name)).toEqual(["file1.txt"]);
+    await h.search.start("needle", [selected], h.current);
+    expect(h.services.inspect).not.toHaveBeenCalled();
+    expect(h.services.read).not.toHaveBeenCalled();
+  });
   it.each([
     "https://host/file.txt",
     "file://host/file.txt",

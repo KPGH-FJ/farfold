@@ -4,7 +4,20 @@ export const WORKSPACE_STRINGS = {
   startTitle: "想聊点什么？",
   startSubtitle: "写下想做的事；需要处理文件时再选文件夹。",
   welcomeTitle: "先接入一个 Agent",
-  welcomeHint: "Farfold 使用你已有的 Agent 工作，账号和设置继续沿用。",
+  welcomeHint: "选择本机已有的 Agent，确认账号和模型后就能开始对话。",
+  welcomeInstall:
+    "可以沿用本机已有的 Agent，也可以从目录安装。接入后，选择服务和模型。",
+  welcomeBrowse: "浏览目录，查看各个 Agent 的安装和接入方式。",
+  welcomeFound: (name: string) =>
+    `已找到本机的 ${name}，可以直接接入，无需重新下载。`,
+  welcomeScanning: "正在查找本机程序和可安装的 Agent…",
+  welcomeNoDirectory:
+    "未能加载官方目录。请检查网络后重新扫描，也可以先写下想做的事。",
+  welcomeLocal: (name: string) => `未能加载官方目录，仍可接入本机的 ${name}。`,
+  welcomeSaved: "未能加载官方目录。可以继续设置已添加的 Agent。",
+  welcomeScanFailed: "未能完成检查，请重新扫描或浏览目录查看接入方式。",
+  welcomeCached: "官方目录未能更新，正在使用上次保存的目录。",
+  welcomeRetry: "重新扫描",
   welcomeConnect: "接入",
   browseAgents: "浏览全部 Agent",
   startPlaceholder: "你想完成什么？",

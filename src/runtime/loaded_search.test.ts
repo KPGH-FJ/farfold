@@ -143,6 +143,27 @@ describe("loaded message search from actual projected protocol events", () => {
         .matches,
     ).toBe(0);
   });
+  it("excludes unconfirmed text and its attachment before counting fields and rechecks the source on navigation", async () => {
+    const a = state("a");
+    message(a, "first", "needle", "user");
+    const current = a.items[0];
+    if (current.kind !== "user") throw Error();
+    current.attachments.push({ name: "notes.txt", text: "needle" });
+    const states = new Map([["a", a]]);
+    const search = () =>
+      searchLoadedConversations(["a"], states, "needle", immediate);
+    const prior = await search();
+    expect(prior.hits).toHaveLength(2);
+    current.deliveryPending = true;
+    for (const hit of prior.hits)
+      expect(loadedSearchHitIsCurrent(hit, states)).toBe(false);
+    await expect(search()).resolves.toMatchObject({
+      fields: 0,
+      matches: 0,
+      skippedFields: 0,
+      loaded: 1,
+    });
+  });
   it("rejects copied hits, stream changes, replaced attachment/message/thread and changed identity", async () => {
     const a = state("a");
     message(a, "one", "target");

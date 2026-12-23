@@ -6,7 +6,7 @@ import {
   audioInputFailure,
   audioNameCandidate,
 } from "./audio_input";
-import { fileBasename, filePathUri } from "./file_paths";
+import { attachmentLocationKey, fileBasename, filePathUri } from "./file_paths";
 import { composerDrafts, type DraftAttachment } from "./drafts";
 import { draftPersistence } from "./draft_storage";
 import { IMAGE_BYTES_STRINGS } from "./image_bytes";
@@ -124,12 +124,15 @@ export async function addPickedAttachments(
 ): Promise<void> {
   const generation = composerDrafts.generation(key);
   const existing = new Set(
-    composerDrafts.read(key).attachments.map((item) => item.uri),
+    composerDrafts
+      .read(key)
+      .attachments.map((item) => attachmentLocationKey(item.uri)),
   );
   const additions: DraftAttachment[] = paths.flatMap((path) => {
     const uri = filePathUri(path);
-    if (existing.has(uri)) return [];
-    existing.add(uri);
+    const location = attachmentLocationKey(uri);
+    if (existing.has(location)) return [];
+    existing.add(location);
     return [
       {
         id: crypto.randomUUID(),

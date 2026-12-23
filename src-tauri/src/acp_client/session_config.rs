@@ -23,6 +23,8 @@ pub(super) use vibe::THINKING_ID;
 pub(crate) enum Dialect {
     #[default]
     Standard,
+    #[cfg(windows)]
+    PiAcp,
     Cline,
     CodeBuddy,
     MiniMax,
@@ -31,6 +33,20 @@ pub(crate) enum Dialect {
 }
 
 impl Dialect {
+    // Only the protocol spelling changes. Local keys, history ownership
+    // and the cwd reported back to the application stay canonical.
+    pub(in crate::acp_client) fn wire_cwd(
+        self,
+        cwd: &std::path::Path,
+    ) -> Result<&std::path::Path, String> {
+        #[cfg(windows)]
+        if self == Self::PiAcp {
+            return pi::windows::verified_drive(cwd)
+                .ok_or_else(|| "AGENT_WORK_DIRECTORY_UNAVAILABLE".to_owned());
+        }
+        Ok(cwd)
+    }
+
     /// CodeBuddy's catalog can report a default without configuring the session.
     pub(crate) fn requires_explicit_model(self) -> bool {
         self == Self::CodeBuddy

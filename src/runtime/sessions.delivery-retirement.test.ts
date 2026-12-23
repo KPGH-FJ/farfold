@@ -82,7 +82,11 @@ function retired(open: any) {
       args.openToken === open.openToken,
   );
 }
-it.each(["admitted", "awaiting admission"] as const)(
+it.each([
+  "admitted",
+  "awaiting admission",
+  "cancelled while draining",
+] as const)(
   "preserves the original %s request across saves while the exit tail is pending",
   async (phase) => {
     const state = await open(`saved-tail-${phase}`);
@@ -101,8 +105,17 @@ it.each(["admitted", "awaiting admission"] as const)(
       if (command === "settings_get") return settings.get(args.key) ?? null;
       if (command === "settings_set")
         settings.set(args.key, structuredClone(args.value));
+      if (command === "session_prompt_cancel")
+        return { receiptId: 41, outcome: "cancelledBeforeOffer" };
       if (command === "session_delivery_pull") return pendingPull;
       if (command === "session_prompt") {
+        if (phase === "cancelled while draining") {
+          args.admissionChannel.onmessage({
+            phase: "preparing",
+            receiptId: 41,
+          });
+          return pendingAdmission;
+        }
         if (phase === "awaiting admission") return pendingAdmission;
         args.admissionChannel.onmessage({ phase: "offered", receiptId: 41 });
         return { status: "accepted" };
@@ -123,6 +136,12 @@ it.each(["admitted", "awaiting admission"] as const)(
       if (phase === "admitted") await sending;
       await threads.send(state.key, b);
       await threads.send(state.key, c);
+      if (phase === "cancelled while draining") {
+        await threads.cancel(state.key);
+        expect(state.promptAdmission?.notice).toBe(
+          "已取消等待，原内容已保留。",
+        );
+      }
       wire.channel.onmessage({
         farfoldDeliveryWake: { openToken: wire.openToken, queueId },
       });
@@ -130,6 +149,13 @@ it.each(["admitted", "awaiting admission"] as const)(
         connectionId: state.connectionId,
         closeReason: "unexpected",
       });
+      if (phase === "cancelled while draining") {
+        expect(state.connectionLost).toBe(true);
+        expect(state.drainingProcessExitConnectionId).toBe(state.connectionId);
+        finish();
+        await sending;
+        expect(state.uncertainPrompt).toBe(a);
+      }
       const saved =
         phase === "admitted"
           ? { blocks: [b, c], uncertainIndex: null, outcomeUnknown: true }

@@ -67,6 +67,29 @@ fn npm_installation_still_requires_the_current_verified_component() {
 }
 
 #[test]
+fn pi_install_requires_the_same_reviewed_component_as_the_manifest() {
+    for id in ["pi", "registry:pi-acp"] {
+        let data = tempfile::tempdir().unwrap();
+        let mut row = official_row(data.path(), id, "pi-acp", "0.0.36");
+        let declaration = &dependencies(id)[0];
+        let actual = recipes::component_version(&row);
+        assert_eq!(actual.as_deref(), Some("0.0.36"));
+        assert_eq!(
+            npm_requirement(declaration, &row, actual.as_deref()).unwrap(),
+            Some(">=0.99.0"),
+        );
+        assert!(npm_requirement(declaration, &row, Some("0.0.34")).is_err());
+        row.version = None;
+        assert!(npm_requirement(declaration, &row, Some("0.0.34")).is_err());
+        row.version = Some("0.0.34".into());
+        assert!(npm_requirement(declaration, &row, actual.as_deref()).is_err());
+        row.version = actual.clone();
+        row.source = "custom".into();
+        assert!(npm_requirement(declaration, &row, actual.as_deref()).is_err());
+    }
+}
+
+#[test]
 fn declared_minimum_is_preserved_and_unknown_components_fail_before_staging() {
     let data = tempfile::tempdir().unwrap();
     let row = official_row(data.path(), "registry:pi-acp", "pi-acp", "0.0.34");

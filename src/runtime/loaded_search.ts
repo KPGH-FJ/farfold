@@ -1,6 +1,11 @@
 import { createLoadedSearchParser } from "./loaded_search_worker";
 export { loadedMarkdownFields } from "./loaded_search_markdown";
-import type { Attachment, ThreadItem, ThreadState } from "./session_types";
+import {
+  isSearchableMessage,
+  type Attachment,
+  type ThreadItem,
+  type ThreadState,
+} from "./session_types";
 import { textImageParts } from "./text_image_links";
 import { searchSnippetContext } from "./search_snippet";
 import {
@@ -99,6 +104,7 @@ export function loadedSearchHitIsCurrent(
     state.cwd !== owner.cwd ||
     state.agentId !== owner.agentId ||
     state.nativeSessionId !== owner.nativeSessionId ||
+    !isSearchableMessage(owner.item) ||
     !state.items.includes(owner.item) ||
     owner.item.id !== hit.itemId
   )
@@ -191,7 +197,7 @@ export async function searchLoadedConversations(
       if (!needle) continue;
       // Item references are a query snapshot, not copies of their bodies.
       for (const item of [...thread.items]) {
-        if (item.kind !== "user" && item.kind !== "agent") continue;
+        if (!isSearchableMessage(item)) continue;
         const historical = item.time === 0;
         // Snapshot only local presentation ranges, never media payloads. Value
         // copies also detect an in-place boundary change while parsing awaits.

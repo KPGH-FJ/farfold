@@ -1,3 +1,5 @@
+import { ERROR_STRINGS } from "./error_strings";
+import { STRINGS } from "./strings";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke, Channel: class {} }));
@@ -619,6 +621,109 @@ it.each(["unknown", "lost-reply"])(
   },
 );
 
+it.each([
+  { error: "internal error", failedWorkCloseAvailable: true },
+  { error: "unrecognized failure", stopReason: "other" },
+  { error: "unrecognized failure", stopReason: ["end_turn"] },
+  { failure: { category: "unknown" } },
+  { error: "AUTH_REQUIRED", reason: "认证" },
+  { failure: { category: "service" }, reason: "服务" },
+  { failure: { category: "limit" }, reason: "限制" },
+  { failure: { category: "access" }, reason: "认证" },
+])(
+  "asks for verification on an unresolved owned failure %j",
+  async ({ reason, ...failure }) => {
+    const s = state();
+    const key = "session:" + s.key;
+    composerDrafts.update(key, () => ({
+      text: "keep local draft",
+      attachments: [],
+    }));
+    try {
+      await threads.send(s.key, text("First"));
+      await threads.send(s.key, text("Later"));
+      const draft = composerDrafts.read(key);
+      event(s.key, { kind: "turnEnd", ...failure });
+      const end = s.items.find((item) => item.kind === "settled");
+      expect(end?.status).toBe("failed");
+      expect(end?.error).toMatch(/结果未知.*核对.*重复发送/);
+      expect(end?.error).not.toMatch(
+        /重试|internal error|unrecognized failure/,
+      );
+      if (reason) expect(end?.error).toContain(reason);
+      expect(s.connectionOutcomeUnknown).toBe(true);
+      expect(s.queued).toEqual([text("Later")]);
+      expect(threads.canContinueQueue(s)).toBe(false);
+      expect(composerDrafts.read(key)).toBe(draft);
+      expect(
+        invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+      ).toHaveLength(1);
+    } finally {
+      composerDrafts.clear(key);
+    }
+  },
+);
+
+it.each([
+  { error: "internal error" },
+  { failure: { category: "service" } },
+  { error: "unknown", stopReason: ["end_turn"] },
+])(
+  "retains the exact unconfirmed original and later queue on a late error %j",
+  async (failure) => {
+    const s = state();
+    invoke.mockImplementation(async (command: string, args) => {
+      if (command !== "session_prompt") return null;
+      offer(args);
+      return { status: "unknown" };
+    });
+    const first: PromptBlock[] = [
+      ...text("First"),
+      {
+        type: "resource_link",
+        uri: "https://example.com/owned",
+        name: "owned public link",
+      },
+    ];
+    const later = text("Later");
+    await threads.send(s.key, first);
+    await threads.send(s.key, later);
+    event(s.key, { kind: "turnEnd", ...failure });
+    expect(s.connectionOutcomeUnknown).toBe(true);
+    expect(s.uncertainPrompt).toBe(first);
+    expect(s.queued).toEqual([first, later]);
+    expect(threads.canContinueQueue(s)).toBe(false);
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+    ).toHaveLength(1);
+  },
+);
+
+it.each([
+  [
+    { stopReason: "end_turn", failure: { category: "service" } },
+    STRINGS.repair.serviceFailed,
+  ],
+  [{ stopReason: "refusal" }, STRINGS.repair.rejected],
+  [
+    { error: "PROMPT_MODEL_SERVICE_CONNECTION_FAILED" },
+    ERROR_STRINGS.modelServiceConnectionFailed,
+  ],
+])(
+  "keeps the confirmed cause on the owned request %j",
+  async (ending, message) => {
+    const s = state();
+    await threads.send(s.key, text("First"));
+    event(s.key, { kind: "turnEnd", ...ending });
+    expect(s.items.find((item) => item.kind === "settled")?.error).toBe(
+      message,
+    );
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+    ).toHaveLength(1);
+  },
+);
+
 it("discarding a hot unknown retry copy does not clear execution protection or consume another queued message", async () => {
   const s = state();
   invoke.mockImplementation(async (command: string, args) => {
@@ -1064,3 +1169,53 @@ it("rejects a missing link before marking a completed conversation active", asyn
   expect(archiveActivity.begin).not.toHaveBeenCalled();
   expect(s).toMatchObject({ queuePaused: "stopped", queued: [[localLink]] });
 });
+
+it.each(["text", "file", "leading", "trailing", "newline", "neither"] as const)(
+  "keeps distinct restored drafts and warns only about matching input (%s)",
+  (match) => {
+    const id = `cold-overlap-${++serial}`;
+    const key = `a:/p:${id}`;
+    const uri = "file:///p/note.txt";
+    const original: PromptBlock[] = [
+      ...text("Original"),
+      { type: "resource_link", name: "note.txt", uri },
+    ];
+    draftQueues.write(key, [original, text("Other")], 0, true);
+    const s = threads.markOpenFailed(key, "a", "/p", id, "fixture");
+    const body = {
+      text: "Original",
+      file: "Later",
+      leading: " Original",
+      trailing: "Original ",
+      newline: "Original\n",
+      neither: "Later",
+    }[match];
+    const prior = match === "file" ? uri : "file:///other/note.txt";
+    composerDrafts.update(`session:${key}`, () => ({
+      text: body,
+      attachments: [
+        { id: "retained", kind: "file", uri: prior, name: "note.txt" },
+      ],
+    }));
+    threads.abandonUncertainPrompt(key, s.uncertainPrompt!, true);
+    expect(composerDrafts.read(`session:${key}`)).toMatchObject({
+      text: body + "\n\nOriginal",
+      attachments: [
+        { id: "retained", uri: prior },
+        { uri, recovered: true },
+      ],
+    });
+    expect(s.queued).toEqual([text("Other")]);
+    expect(s.queuePaused).toBe("stopped");
+    expect(invoke.mock.calls.some(([name]) => name === "session_prompt")).toBe(
+      false,
+    );
+    expect(s.items.at(-1)).toMatchObject({
+      kind: "notice",
+      message:
+        match === "neither"
+          ? STRINGS.repair.uncertainKept
+          : expect.stringContaining("重复"),
+    });
+  },
+);

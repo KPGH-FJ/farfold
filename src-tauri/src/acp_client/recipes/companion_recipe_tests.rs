@@ -126,3 +126,43 @@ fn an_unscoped_lookalike_does_not_gain_the_scoped_companion() {
     let row = tests::official_row(root.path(), "registry:autohand", "autohand-acp", "0.2.1");
     assert!(declared_for(&row).is_empty());
 }
+
+#[test]
+fn pi_preparation_uses_the_registered_component_requirement_and_its_source() {
+    use crate::acp_client::preparation::{preparation_with_catalog, require_dependencies};
+    for (version, range) in [
+        ("0.0.34", Some(">=0.81.0")),
+        ("0.0.36", Some(">=0.99.0")),
+        ("0.0.35", None),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = crate::agent_catalog::AgentCatalog::new(root.path().into());
+        let mut row = tests::official_row(root.path(), "pi", "pi-acp", version);
+        // An explicit missing fixture avoids probing a real Pi installation.
+        row.env.push((
+            "PI_ACP_PI_COMMAND".into(),
+            root.path().join("missing-pi").display().to_string(),
+        ));
+        let info = preparation_with_catalog(&row.id, Some(&row), root.path(), &catalog).unwrap();
+        let dependency = &info.dependencies[0];
+        let diagnostic = dependency.version_diagnostic.as_ref().unwrap();
+        let Some(range) = range else {
+            assert_eq!(dependency.source_url, "https://github.com/svkozak/pi-acp");
+            assert!(diagnostic.version_requirement.is_none());
+            assert!(!dependency.required_for_use && !diagnostic.can_install_candidate);
+            assert!(require_dependencies(&row).is_ok());
+            continue;
+        };
+        let requirement = diagnostic.version_requirement.as_ref().unwrap();
+        assert!(dependency.required_for_use && diagnostic.can_install_candidate);
+        assert_eq!(requirement.component_version, version);
+        assert_eq!(requirement.range, range);
+        assert!(
+            requirement
+                .source_url
+                .ends_with(&format!("/v{version}/README.md"))
+        );
+        assert_eq!(dependency.source_url, requirement.source_url);
+        assert!(require_dependencies(&row).is_err());
+    }
+}

@@ -26,10 +26,12 @@ import { NEW_CONVERSATION_PICKER_STRINGS as S } from "../runtime/new_conversatio
 import { STRINGS } from "../runtime/strings";
 import { emptyServiceGuidance } from "../runtime/service_capability";
 import { agentStatus } from "../runtime/agent_status";
+import { ACCESS_STRINGS as A } from "../runtime/access_strings";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { ErrorNotice } from "./ErrorNotice";
 import { useModalDialog } from "./useModalDialog";
 import { AgentLogo } from "./AgentLogo";
+import type { EmptyStateProps } from "./EmptyStateProps";
 import { usableAgents } from "./AgentPick";
 import { availableServices, type ServiceChoice } from "./ServicePicker";
 import { modelChoiceView } from "../runtime/model_choice_view";
@@ -38,34 +40,87 @@ import "../new-conversation-pickers.css";
 const welcomeAgentOrder = {
   connected: 0,
   installed: 0,
-  discovered: 1,
-  none: 2,
+  discovered: 2,
+  none: 3,
 };
 
-export function welcomeAgentSuggestions(cards: AgentCardModel[]) {
+const directLocal = (card: AgentCardModel) =>
+  card.status === "discovered" &&
+  card.registerable &&
+  card.localScanComplete !== false &&
+  !!card.discoveredPath;
+const canPrepare = (card: AgentCardModel) =>
+  card.status === "connected" ||
+  card.status === "installed" ||
+  card.registerable ||
+  card.installable;
+const welcomeRank = (card: AgentCardModel) =>
+  directLocal(card) ? 1 : canPrepare(card) ? welcomeAgentOrder[card.status] : 4;
+
+function welcomeAgentSuggestions(cards: AgentCardModel[]) {
   return cards
     .filter(
       (card) =>
         isAgentPresentable(card) &&
         (card.status !== "none" || card.installable || card.registerable),
     )
-    .sort((a, b) => welcomeAgentOrder[a.status] - welcomeAgentOrder[b.status])
+    .sort((a, b) => welcomeRank(a) - welcomeRank(b))
     .slice(0, 3);
 }
 
+function welcomeGuidance(
+  cards: AgentCardModel[],
+  discovery: EmptyStateProps["discovery"],
+): { message: string; retry?: () => Promise<void> } {
+  const local = cards.find(directLocal);
+  if (discovery?.loading || discovery?.scanning)
+    return { message: local ? W.welcomeFound(local.name) : W.welcomeScanning };
+  if (discovery?.loadError || discovery?.errors.__scan)
+    return { message: W.welcomeScanFailed, retry: discovery.rescan };
+  if (discovery?.directoryRefresh?.status === "unavailable")
+    return {
+      message: local
+        ? W.welcomeLocal(local.name)
+        : cards.some(
+              (card) =>
+                card.status === "connected" || card.status === "installed",
+            )
+          ? W.welcomeSaved
+          : W.welcomeNoDirectory,
+      retry: discovery.rescan,
+    };
+  if (discovery?.directoryRefresh?.status === "cached")
+    return { message: W.welcomeCached, retry: discovery.rescan };
+  if (local) return { message: W.welcomeFound(local.name) };
+  if (!cards.some(canPrepare)) return { message: W.welcomeBrowse };
+  return {
+    message: cards.some(
+      (card) =>
+        (card.status === "none" || card.status === "discovered") &&
+        card.installable,
+    )
+      ? W.welcomeInstall
+      : W.welcomeHint,
+  };
+}
+
 export function NewConversationAgentSuggestions({
-  cards,
+  cards: available,
+  discovery,
   needsAuth,
   onPrepare,
 }: {
   cards: AgentCardModel[];
+  discovery?: EmptyStateProps["discovery"];
   needsAuth: (id: string) => boolean;
   onPrepare: (id?: string) => void;
 }) {
+  const cards = welcomeAgentSuggestions(available);
+  const { message, retry } = welcomeGuidance(cards, discovery);
   return (
     <div className="workspace-welcome">
       <h2>{W.welcomeTitle}</h2>
-      <p>{W.welcomeHint}</p>
+      <p role="status">{message}</p>
       {cards.map((card) => (
         <button
           key={card.id}
@@ -76,18 +131,41 @@ export function NewConversationAgentSuggestions({
           <AgentLogo card={card} />
           <span>{card.name}</span>
           <small>
-            {agentStatus({ card, authRequired: needsAuth(card.id) }).label}
+            {
+              agentStatus({
+                card,
+                authRequired: needsAuth(card.id),
+                localScanFailed: !!discovery?.errors.__scan,
+              }).label
+            }
           </small>
-          <strong>{W.welcomeConnect}</strong>
+          <strong>
+            {!canPrepare(card)
+              ? A.viewAccess
+              : card.status === "discovered" && !card.registerable
+                ? A.viewInstall
+                : W.welcomeConnect}
+          </strong>
         </button>
       ))}
-      <button
-        type="button"
-        className="btn btn-text workspace-welcome-browse"
-        onClick={() => onPrepare()}
-      >
-        {W.browseAgents}
-      </button>
+      <div className="workspace-welcome-actions">
+        {retry && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => void retry()}
+          >
+            {W.welcomeRetry}
+          </button>
+        )}
+        <button
+          type="button"
+          className={cards.length || retry ? "btn btn-text" : "btn btn-ghost"}
+          onClick={() => onPrepare()}
+        >
+          {W.browseAgents}
+        </button>
+      </div>
     </div>
   );
 }

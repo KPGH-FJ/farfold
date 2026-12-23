@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
   save: vi.fn(),
   inspect: vi.fn(),
   inspectSelected: vi.fn(),
+  checkRevision: vi.fn(),
   readText: vi.fn(),
   copy: vi.fn(),
   exportText: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock("../runtime/file_delivery", () => ({
   fileDelivery: {
     inspect: h.inspect,
     inspectSelected: h.inspectSelected,
+    checkRevision: h.checkRevision,
     readText: h.readText,
     copy: h.copy,
     exportText: h.exportText,
@@ -95,6 +97,7 @@ import {
 } from "./FileDeliveryActions";
 import { TEXT_BLOCK_STRINGS as T } from "../runtime/text_block_strings";
 import { FILE_DELIVERY_STRINGS as S } from "../runtime/file_delivery_strings";
+import { FILE_OPEN_STRINGS as F } from "../runtime/file_open_strings";
 import { FILE_COPY_STRINGS as C } from "../runtime/file_copy_strings";
 import { COPY_DESTINATION_BUSY } from "../runtime/file_copy_types";
 import type { FileArtifact } from "../runtime/artifact_view";
@@ -189,6 +192,7 @@ beforeEach(() => {
     h.save,
     h.inspect,
     h.inspectSelected,
+    h.checkRevision,
     h.readText,
     h.copy,
     h.exportText,
@@ -262,6 +266,123 @@ it("opens a verified reported file in the existing file view using its resolved 
   expect(card.newText).toBe("AGENT FRAGMENT");
 });
 
+it.each(["reported", "chosen"])(
+  "keeps the original %s target through redirection and failed rechecks until explicit reselection",
+  async (source) => {
+    h.onOpenFile = vi.fn();
+    const original = {
+      ...verified,
+      path: "/work/result.md",
+      resolvedPath: "/work/original.md",
+      name: "original.md",
+    };
+    const replacement = {
+      ...original,
+      resolvedPath: "/work/other.md",
+      name: "other.md",
+      version: "changed",
+      sha256: "sha-other",
+    };
+    const direct = button(S.open)!.props.onClick as () => void;
+    if (source === "chosen") {
+      h.open.mockResolvedValueOnce(original.path);
+      h.inspectSelected.mockResolvedValueOnce(original);
+      click(S.choose);
+      await vi.waitFor(() => expect(text()).toContain(S.selectedOrigin));
+    } else {
+      h.inspect.mockResolvedValueOnce(original);
+      await checkFile();
+    }
+    h.readText.mockResolvedValueOnce({ file: original, text: "OLD CONTENT" });
+    click(S.current);
+    await vi.waitFor(() => expect(text()).toContain("OLD CONTENT"));
+    h.inspect.mockResolvedValue(replacement);
+    h.inspectSelected.mockResolvedValue(replacement);
+    h.checkRevision.mockRejectedValue({ code: "redirected" });
+    click(S.inspectAgain);
+    await vi.waitFor(() =>
+      expect(button(S.choose)?.props.disabled).toBe(false),
+    );
+    expect(text()).not.toContain("other.md");
+    expect(text()).not.toContain("OLD CONTENT");
+    expect(text()).toContain(F.withdrawn.redirected);
+    expect(button(S.open)).toBeUndefined();
+    expect(button(T.save)).toBeUndefined();
+    expect(button(S.snapshot)).toBeDefined();
+    direct();
+    expect(h.onOpenFile).not.toHaveBeenCalled();
+
+    h.open.mockResolvedValueOnce(null);
+    click(S.choose);
+    await vi.waitFor(() =>
+      expect(button(S.choose)?.props.disabled).toBe(false),
+    );
+    click(S.inspect);
+    await vi.waitFor(() => expect(text()).toContain(F.withdrawn.redirected));
+    expect(h.checkRevision).toHaveBeenCalledTimes(2);
+    expect(h.checkRevision).toHaveBeenNthCalledWith(1, original, "content");
+    expect(h.checkRevision).toHaveBeenNthCalledWith(2, original, "content");
+    expect(h.inspect).toHaveBeenCalledTimes(source === "reported" ? 1 : 0);
+    expect(h.inspectSelected).toHaveBeenCalledTimes(
+      source === "chosen" ? 1 : 0,
+    );
+
+    h.open.mockResolvedValueOnce(original.path);
+    click(S.choose);
+    await vi.waitFor(() => expect(text()).toContain("other.md"));
+    expect(text()).toContain(S.selectedOrigin);
+    click(S.open);
+    expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith(
+      replacement.resolvedPath,
+      { selectedFile: replacement },
+    );
+  },
+);
+
+it("rechecks a failed disk read against the same target and accepts its updated bytes", async () => {
+  h.onOpenFile = vi.fn();
+  const direct = button(S.open)!.props.onClick as () => void;
+  await checkFile();
+  h.readText.mockRejectedValueOnce("文件或位置已变化，请重新检查");
+  click(S.current);
+  await vi.waitFor(() => expect(text()).toContain(S.failed));
+  expect(button(S.open)).toBeUndefined();
+  direct();
+  expect(h.onOpenFile).not.toHaveBeenCalled();
+  const next = { ...verified, version: "v2", size: 42, sha256: "sha-v2" };
+  h.checkRevision.mockResolvedValueOnce({ kind: "verified", file: next });
+  await checkFile();
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(verified, "content");
+  expect(h.inspect).toHaveBeenCalledOnce();
+  expect(text()).toContain(S.reportedOrigin);
+  expect(text()).toContain(S.verified(next.name, next.size));
+  click(S.open);
+  expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith(next.resolvedPath, {
+    selectedFile: next,
+  });
+});
+
+it.each([
+  { root: "/another" },
+  { path: "/work/alias.md" },
+  { resolvedPath: "/work/other.md" },
+  null,
+])("requires a complete same-target recheck for %j", async (change) => {
+  await checkFile();
+  h.checkRevision.mockResolvedValueOnce(
+    change
+      ? { kind: "verified", file: { ...verified, ...change } }
+      : { kind: "hintUnchanged" },
+  );
+  click(S.inspectAgain);
+  await vi.waitFor(() => expect(button(S.choose)?.props.disabled).toBe(false));
+  expect(button(S.open)).toBeUndefined();
+  expect(text()).toContain(
+    change ? F.withdrawn.redirected : F.withdrawn.unavailable,
+  );
+  expect(h.inspect).toHaveBeenCalledOnce();
+});
+
 it("opens a verified chosen file in the existing file view without using the reported path", async () => {
   h.onOpenFile = vi.fn();
   h.open.mockResolvedValue("/outside/chosen.md");
@@ -293,12 +414,13 @@ it("blocks a saved in-app open callback while rechecking, inactive or unmounted"
   await checkFile();
   const action = button(S.open)!;
   const invoke = action.props.onClick as () => void;
-  const inspection = deferred<typeof verified>();
-  h.inspect.mockReturnValue(inspection.promise);
+  const inspection = deferred<{ kind: "verified"; file: typeof verified }>();
+  h.checkRevision.mockReturnValue(inspection.promise);
   click(S.inspectAgain);
+  expect(h.checkRevision).toHaveBeenCalledExactlyOnceWith(verified, "content");
   invoke();
   expect(h.onOpenFile).not.toHaveBeenCalled();
-  inspection.resolve(verified);
+  inspection.resolve({ kind: "verified", file: verified });
   await vi.waitFor(() => expect(button(S.inspectAgain)).toBeDefined());
   h.active = false;
   render();
@@ -873,5 +995,50 @@ it.each(["choose", "copy", "snapshot"] as const)(
       for (const slot of h.slots)
         if (slot.phase === "passive") slot.cleanup?.();
     }
+  },
+);
+
+it.each([S.reveal, T.save])(
+  "retires the previous %s action when another file replaces it",
+  async (label) => {
+    await checkFile();
+    const old = button(label)!.props.onClick as () => void;
+    h.open.mockResolvedValue("/outside/chosen.md");
+    click(S.choose);
+    await vi.waitFor(() => expect(text()).toContain("chosen.md"));
+    h.save.mockResolvedValue("/delivery/copy.md");
+    old();
+    expect(h.reveal).not.toHaveBeenCalled();
+    expect(h.save).not.toHaveBeenCalled();
+    click(label);
+    const target = await h.inspectSelected.mock.results[0].value;
+    await vi.waitFor(() =>
+      label === S.reveal
+        ? expect(h.reveal).toHaveBeenCalledExactlyOnceWith(target)
+        : expect(h.copy).toHaveBeenCalledExactlyOnceWith(
+            target,
+            "/delivery/copy.md",
+          ),
+    );
+  },
+);
+
+it.each([S.inspectAgain, S.open])(
+  "ignores the old %s callback once a new file is selected",
+  async (label) => {
+    h.onOpenFile = vi.fn();
+    if (label === S.inspectAgain) await checkFile();
+    const old = button(label)!.props.onClick as () => void;
+    h.open.mockResolvedValue("/outside/chosen.md");
+    click(S.choose);
+    await vi.waitFor(() => expect(text()).toContain("chosen.md"));
+    h.inspect.mockClear();
+    old();
+    expect(h.inspect).not.toHaveBeenCalled();
+    expect(h.onOpenFile).not.toHaveBeenCalled();
+    click(S.open);
+    expect(h.onOpenFile).toHaveBeenCalledExactlyOnceWith("/outside/chosen.md", {
+      selectedFile: await h.inspectSelected.mock.results[0].value,
+    });
   },
 );

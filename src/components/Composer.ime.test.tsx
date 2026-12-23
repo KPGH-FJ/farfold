@@ -17,6 +17,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
 }));
 
+import { DRAFT_STRINGS } from "../runtime/draft_storage";
 import { Composer } from "./Composer";
 import { composerDrafts, draftPersistence } from "../runtime/drafts";
 import { freshThreadState } from "../runtime/session_projection";
@@ -31,23 +32,44 @@ const defaults: ComponentProps<typeof Composer> = {
 
 // Exercise the real textarea handler and draft/send caller, without replacing
 // production hooks or sending any request to an Agent.
-function textarea(extra: Partial<ComponentProps<typeof Composer>> = {}) {
+function controls(extra: Partial<ComponentProps<typeof Composer>> = {}) {
   let tree: ReactNode;
   function Capture() {
     tree = Composer({ ...defaults, ...extra });
     return tree;
   }
   renderToStaticMarkup(<Capture />);
+  let root: ComponentProps<"div"> | undefined;
+  const buttons = new Map<string, ComponentProps<"button">>();
   let area: ReactElement<ComponentProps<"textarea">> | undefined;
   const visit = (node: ReactNode) =>
     Children.forEach(node, (child) => {
       if (!isValidElement<Record<string, unknown>>(child)) return;
+      if (
+        child.type === "div" &&
+        String(child.props.className).split(" ")[0] === "composer"
+      )
+        root = child.props as ComponentProps<"div">;
+      if (
+        child.type === "button" &&
+        child.props.children === DRAFT_STRINGS.reviewed
+      )
+        buttons.set("reviewed", child.props as ComponentProps<"button">);
+      if (child.type === "button" && typeof child.props.className === "string")
+        buttons.set(
+          child.props.className.split(" ")[0],
+          child.props as ComponentProps<"button">,
+        );
       if (child.type === "textarea")
         area = child as ReactElement<ComponentProps<"textarea">>;
       visit(child.props.children as ReactNode);
     });
   visit(tree);
-  return area!.props;
+  return { buttons, root: root!, area: area!.props };
+}
+
+function textarea(extra: Partial<ComponentProps<typeof Composer>> = {}) {
+  return controls(extra).area;
 }
 
 function key(
@@ -100,6 +122,96 @@ it.each([{ metaKey: true }, { ctrlKey: true }, { altKey: true }])(
     expect(draftPersistence.flush).not.toHaveBeenCalled();
     expect(onSend).not.toHaveBeenCalled();
     expect(event.preventDefault).not.toHaveBeenCalled();
+  },
+);
+
+it.each(
+  [
+    { platform: "Win32", ctrlKey: true, metaKey: false },
+    { platform: "MacIntel", ctrlKey: false, metaKey: true },
+  ].flatMap((keys) =>
+    [true, false].flatMap((altKey) =>
+      ["send", "queue edit", "prepare", "command"].map((action) => ({
+        ...keys,
+        altKey,
+        action,
+      })),
+    ),
+  ),
+)(
+  "keeps approval Enter in the editor from triggering $action on $platform (Alt=$altKey)",
+  async ({ platform, ctrlKey, metaKey, altKey, action }) => {
+    vi.stubGlobal("navigator", { platform });
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    const prepareAction = vi.fn();
+    const thread = freshThreadState("own-shortcut", "a", "/fixture", "own");
+    if (action === "command") {
+      thread.availableCommands = [{ name: "help", description: "Help" }];
+      composerDrafts.update(draftKey, () => ({ text: "/he", attachments: [] }));
+    }
+    const before = composerDrafts.read(draftKey);
+    const event = key(
+      { isComposing: false, keyCode: 13 },
+      { ctrlKey, metaKey, altKey },
+    );
+    textarea({
+      onSend,
+      prepareAction,
+      thread: action === "command" ? thread : null,
+      queueEditing: action === "queue edit",
+      editableWhenDisabled: true,
+      disabled: action === "prepare",
+    }).onKeyDown!(event);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect.soft(onSend).not.toHaveBeenCalled();
+    expect.soft(prepareAction).not.toHaveBeenCalled();
+    expect.soft(draftPersistence.flush).not.toHaveBeenCalled();
+    expect(composerDrafts.read(draftKey)).toBe(before);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  { platform: "Win32", ctrlKey: true, metaKey: false },
+  { platform: "MacIntel", ctrlKey: false, metaKey: true },
+])(
+  "queues a running conversation's draft only on a fresh ordinary Enter on $platform",
+  async ({ platform, ctrlKey, metaKey }) => {
+    vi.stubGlobal("navigator", { platform });
+    const { threads } = await import("../runtime/sessions");
+    const id = "a:/fixture:second-" + platform;
+    const thread = threads.markOpenFailed(
+      id,
+      "a",
+      "/fixture",
+      "second-" + platform,
+      "fixture",
+    );
+    thread.openError = null;
+    thread.running = true;
+    thread.connectionId = "own";
+    const storage = "session:" + id;
+    const draft = { text: "private draft", attachments: [] };
+    composerDrafts.update(storage, () => draft);
+    const send = vi.spyOn(threads, "send");
+    const area = textarea({ thread, draftKey: storage });
+    try {
+      area.onKeyDown!(
+        key({ isComposing: false, keyCode: 13 }, { ctrlKey, metaKey }),
+      );
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(send).not.toHaveBeenCalled();
+      expect(thread.queued).toEqual([]);
+      expect(composerDrafts.read(storage)).toBe(draft);
+      area.onKeyDown!(key({ isComposing: false, keyCode: 13 }));
+      await vi.waitFor(() =>
+        expect(thread.queued).toEqual([[{ type: "text", text: draft.text }]]),
+      );
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      composerDrafts.clear(storage);
+      await threads.close(id);
+    }
   },
 );
 
@@ -157,6 +269,16 @@ it("leaves the command picker unchanged for IME confirmation, then selects on or
   expect(composerDrafts.read(draftKey).text).toBe("/he");
   expect(confirm.preventDefault).not.toHaveBeenCalled();
 
+  for (const shiftKey of [true, false]) {
+    const held = key(
+      { isComposing: false, keyCode: 13 },
+      { repeat: true, shiftKey },
+    );
+    textarea({ thread, onSend }).onKeyDown!(held);
+    expect(composerDrafts.read(draftKey).text).toBe("/he");
+    expect(held.preventDefault).toHaveBeenCalledOnce();
+  }
+
   const select = key({ isComposing: false, keyCode: 13 });
   textarea({ thread, onSend }).onKeyDown!(select);
   expect(composerDrafts.read(draftKey).text).toBe("/help ");
@@ -164,3 +286,93 @@ it("leaves the command picker unchanged for IME confirmation, then selects on or
   expect(draftPersistence.flush).not.toHaveBeenCalled();
   expect(onSend).not.toHaveBeenCalled();
 });
+
+it.each(["send", "edit", "prepare"])(
+  "ignores a held Enter after focus returns to the %s editor",
+  (action) => {
+    const onSend = vi.fn();
+    const prepareAction = vi.fn();
+    const area = textarea({
+      onSend,
+      queueEditing: action === "edit",
+      disabled: action === "prepare",
+      editableWhenDisabled: true,
+      prepareAction,
+    });
+    const held = key({ isComposing: false, keyCode: 13 }, { repeat: true });
+    area.onKeyDown!(held);
+    expect(held.preventDefault).toHaveBeenCalledOnce();
+    expect(draftPersistence.flush).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(prepareAction).not.toHaveBeenCalled();
+    expect(composerDrafts.read(draftKey).text).toBe("ceshi");
+    const newline = key(
+      { isComposing: false, keyCode: 13 },
+      { repeat: true, shiftKey: true },
+    );
+    area.onKeyDown!(newline);
+    expect(newline.preventDefault).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["c-stop", "c-send", "c-prepare", "q-x", "reviewed"])(
+  "requires a fresh press on %s after dismissing a request",
+  (action) => {
+    const thread = freshThreadState("other", "a", "/fixture", "other");
+    thread.identity = "established";
+    thread.running = action === "c-stop";
+    if (action === "q-x") thread.queued = [[{ type: "text", text: "keep" }]];
+    if (action === "reviewed")
+      composerDrafts.update(draftKey, (draft) => ({
+        ...draft,
+        sendPending: true,
+      }));
+    const { root, buttons } = controls({
+      thread,
+      disabled: action === "c-prepare",
+      prepareAction: vi.fn(),
+      onSend: vi.fn(),
+    });
+    const button = buttons.get(action);
+    expect(button).toBeDefined();
+    class Element {
+      constructor(readonly tagName: string) {}
+    }
+    vi.stubGlobal("HTMLElement", Element);
+    const target = new Element("BUTTON");
+    const currentTarget = { contains: (node: unknown) => node === target };
+    for (const name of ["Enter", " ", "Tab"]) {
+      for (const repeat of [true, false]) {
+        const preventDefault = vi.fn();
+        const event = {
+          key: name,
+          repeat,
+          target,
+          currentTarget,
+          preventDefault,
+          nativeEvent: { isComposing: false },
+        };
+        root.onKeyDownCapture!(
+          event as unknown as KeyboardEvent<HTMLDivElement>,
+        );
+        button!.onKeyDown?.(
+          event as unknown as KeyboardEvent<HTMLButtonElement>,
+        );
+        expect(preventDefault).toHaveBeenCalledTimes(
+          Number(name !== "Tab" && repeat),
+        );
+      }
+    }
+    for (const outside of [new Element("TEXTAREA"), new Element("BUTTON")]) {
+      const preventDefault = vi.fn();
+      root.onKeyDownCapture!({
+        key: " ",
+        repeat: true,
+        target: outside,
+        currentTarget,
+        preventDefault,
+      } as unknown as KeyboardEvent<HTMLDivElement>);
+      expect(preventDefault).not.toHaveBeenCalled();
+    }
+  },
+);

@@ -137,10 +137,12 @@ pub(crate) async fn open_session_on_connection(
     {
         prefix.pi_sdk_history = true;
     }
+    let wire_cwd = ops.configuration_dialect.wire_cwd(cwd)?;
     let mut set_starting_title = false;
     let (session_id, mut response, guard, retention, identity) = match native_session_id {
         None => {
-            let mut params = super::super::transient_mcp::session_params(cwd, None, mcp.as_ref());
+            let mut params =
+                super::super::transient_mcp::session_params(wire_cwd, None, mcp.as_ref());
             super::super::pi_sdk::session_meta(
                 &mut params,
                 config_store.service_record.as_ref(),
@@ -215,7 +217,7 @@ pub(crate) async fn open_session_on_connection(
                 );
             }
             let mut params =
-                super::super::transient_mcp::session_params(cwd, Some(&id), mcp.as_ref());
+                super::super::transient_mcp::session_params(wire_cwd, Some(&id), mcp.as_ref());
             super::super::pi_sdk::session_meta(
                 &mut params,
                 config_store.service_record.as_ref(),
