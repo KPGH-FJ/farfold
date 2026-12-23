@@ -1,5 +1,12 @@
 import { it, expect, afterEach } from "vitest";
-import { readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  mkdirSync,
+} from "node:fs";
 import { join } from "node:path";
 import { receiptRoot } from "./receipt-directory.fixture.mjs";
 import { demo, sample } from "./task-host-demo.mjs";
@@ -153,15 +160,306 @@ async function abandoned(s) {
   return { id: event, attemptId: id, owner, revision };
 }
 
+function pair() {
+  const s = make();
+  const compare = (goal, pr, path) => ({
+    input: { ...s.job.input, goal },
+    intent: "inspect-" + goal,
+    action: "compare",
+    against: s.config.version,
+    paths: [path],
+    pr,
+  });
+  s.config.jobs = [
+    compare("P01", 224, "scripts/task-host.mjs"),
+    compare("P03", 232, "scripts/task-events.mjs"),
+  ];
+  return s;
+}
+
+// In the fixture's own Git common directory, exit the real tick after it
+// commits the claim, either before spawn or after the real worker returns.
+// Only this foreground process gets the test import. No timer or lock removal.
+function interrupt(s, afterWorker = false) {
+  s.setup();
+  for (const { id, input, owner } of s.read().jobs)
+    if (input.kind === "device") s.follow("available", { id, input, owner });
+  const hook = `
+    import childProcess from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    const spawn = childProcess.spawn;
+    childProcess.spawn = (file, args, options) => {
+      if (args[1] !== "work") throw Error("unexpected command");
+      if (!${afterWorker}) process.exit(86);
+      const worker = spawn(file, args, options);
+      worker.once("close", code => process.exit(code === 0 ? 86 : 87));
+      return worker;
+    };
+    syncBuiltinESMExports();`;
+  const r = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "data:text/javascript," + encodeURIComponent(hook),
+      "scripts/task-host.mjs",
+      "tick",
+    ],
+    {
+      cwd: s.cwd,
+      env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin" },
+      timeout: 20000,
+      encoding: "utf8",
+    },
+  );
+  expect(r.status, r.stderr).toBe(86);
+  const [x, y] = s.read().jobs;
+  expect(x.input.platform).toBe(y.input.platform);
+  expect(x.state).toBe("claimed");
+  const [a] = x.host.history;
+  expect(a.supervisor).toBe(r.pid);
+  expect(!!a.pid).toBe(afterWorker);
+  expect(x.host.result).toBeUndefined();
+  return x;
+}
+
 test(
-  "interruption needs owner review, no time-based takeover, unknown does not block independent work",
+  "an exited claimant does not block an independent same-platform comparison",
+  opts,
+  () => {
+    const s = pair();
+    // Exercise different candidate inputs and a real source delta.
+    const yJob = s.config.jobs[1];
+    yJob.paths = ["src/second.ts"];
+    mkdirSync(join(s.cwd, "src"));
+    writeFileSync(join(s.cwd, yJob.paths[0]), "export const value = 1;");
+    s.git("add", "src");
+    s.git("commit", "-qm", "second comparison base");
+    yJob.against = s.git("rev-parse", "HEAD");
+    writeFileSync(join(s.cwd, yJob.paths[0]), "export const value = 2;");
+    s.git("add", "src");
+    s.git("commit", "-qm", "second input");
+    yJob.input.head = s.config.version = s.git("rev-parse", "HEAD");
+    const x = interrupt(s);
+    const before = readFileSync(s.cursor);
+    expect(s.run("tick --dry-run").reason).toBe("ready");
+    expect(readFileSync(s.cursor)).toEqual(before);
+    expect(s.run("tick")).toMatchObject({
+      state: "done",
+      result: "delta-found",
+    });
+    expect(s.run("tick").reason).toBe("no-ready-work");
+    const [frozen, y] = s.read().jobs;
+    expect(frozen.state).toBe("unverified");
+    expect(frozen.host.history).toEqual(x.host.history);
+    expect(frozen.claim).toBeUndefined();
+    expect(y.input.goal).toBe("P03");
+    expect(y.state).toBe("done");
+    const receipt = JSON.parse(
+      readFileSync(join(s.cwd, ".git", y.host.result.evidence)),
+    );
+    expect(receipt.answer.different).toEqual(yJob.paths);
+    expect(s.run("status")).toMatchObject({
+      claims: 2,
+      actions: 1,
+      results: 1,
+      modelIntents: 0,
+    });
+  },
+);
+
+test(
+  "a stopped worker's existing receipt closes only its original claim",
+  opts,
+  () => {
+    const s = pair();
+    const x = interrupt(s, true);
+    const path = join(
+      s.privateDir,
+      "task-host",
+      x.host.history[0].id,
+      "receipt.json",
+    );
+    const receipt = readFileSync(path);
+    expect(s.run("tick").state).toBe("done");
+    const [completed, y] = s.read().jobs;
+    expect(completed.state).toBe("done");
+    expect(completed.host.result.receiptSha256).toBe(hash(receipt));
+    expect(completed.host.history).toEqual(x.host.history);
+    expect(y.state).toBe("done");
+    expect(s.run("status")).toMatchObject({
+      claims: 2,
+      actions: 2,
+      results: 2,
+      modelIntents: 0,
+    });
+  },
+);
+
+test(
+  "a delayed receipt cannot replace another comparison or redispatch the original",
+  opts,
+  () => {
+    const s = pair();
+    const x = interrupt(s, true);
+    const attemptId = x.host.history[0].id;
+    const path = join(s.privateDir, "task-host", attemptId, "receipt.json");
+    renameSync(path, path + ".late");
+    expect(s.run("tick").state).toBe("done");
+    const [frozen, y] = s.read().jobs;
+    expect(frozen.state).toBe("unverified");
+    renameSync(path + ".late", path);
+    expect(s.run("tick").reason).toBe("no-ready-work");
+    expect(s.read().jobs).toEqual([frozen, y]);
+    expect(s.run("work", { id: x.id, attemptId }, true).reason).toBe(
+      "stale-attempt",
+    );
+    s.run("pause");
+    const request = {
+      id: x.id,
+      owner: x.owner,
+      revision: frozen.revision,
+      attemptId,
+      outcome: "completed",
+      receiptSha256: hash(readFileSync(path)),
+    };
+    expect(s.run("recover", request).state).toBe("done");
+    expect(s.read().jobs[1]).toEqual(y);
+    expect(s.run("status")).toMatchObject({
+      claims: 2,
+      actions: 2,
+      results: 2,
+      modelIntents: 0,
+    });
+  },
+);
+
+for (const issue of [
+  "wrong diff",
+  "malformed finish",
+  "late finish",
+  "start before claim",
+]) {
+  test(
+    "an interrupted comparison cannot close on a receipt with " + issue,
+    opts,
+    async () => {
+      const s = pair(),
+        x = interrupt(s, true);
+      const path = join(
+        s.privateDir,
+        "task-host",
+        x.host.history[0].id,
+        "receipt.json",
+      );
+      const r = JSON.parse(readFileSync(path));
+      if (issue === "wrong diff") r.answer.different = s.config.jobs[0].paths;
+      if (issue === "malformed finish") r.finishedAt += "invalid";
+      if (issue === "start before claim")
+        r.startedAt = new Date(Date.parse(x.claimedAt) - 1).toISOString();
+      if (issue === "late finish" || issue === "start before claim")
+        await change(s, (state) => {
+          const a = state.jobs[0].host.history[0];
+          if (issue === "late finish")
+            a.deadline = new Date(Date.parse(r.finishedAt) - 1).toISOString();
+          else a.startedAt = r.startedAt;
+        });
+      writeFileSync(path, JSON.stringify(r));
+      expect(s.run("tick").state).toBe("done");
+      const [frozen, y] = s.read().jobs;
+      expect(frozen.state).toBe("unverified");
+      expect(frozen.host.result).toBeUndefined();
+      expect(y.state).toBe("done");
+      expect(s.run("status")).toMatchObject({
+        claims: 2,
+        actions: 2,
+        results: 1,
+      });
+    },
+  );
+}
+for (const field of ["supervisor", "pid"]) {
+  test(
+    "a live " + field + " blocks even after the deadline",
+    opts,
+    async () => {
+      const s = pair();
+      interrupt(s, true);
+      await change(s, (state) => {
+        const a = state.jobs[0].host.history[0];
+        a[field] = process.pid;
+        a.deadline = new Date(0).toISOString();
+      });
+      const before = s.read().jobs;
+      expect(s.run("tick").reason).toBe("in-flight");
+      expect(s.read().jobs).toEqual(before);
+    },
+  );
+}
+
+test(
+  "overlapping source paths stay frozen even under a different goal",
+  opts,
+  () => {
+    const s = pair();
+    s.config.jobs[1].paths = s.config.jobs[0].paths;
+    interrupt(s);
+    expect(s.run("tick").reason).toBe("no-ready-work");
+    expect(s.run("status").jobs.map((j) => j.state)).toEqual([
+      "unverified",
+      "ready",
+    ]);
+    expect(s.read().jobs[1].host.issue).toBe("owner-review");
+  },
+);
+
+for (const event of ["desktop", "installation-slot", "unspecified"]) {
+  test(
+    "a device signal never proves disjoint resources: " + event,
+    opts,
+    () => {
+      const s = pair();
+      for (const job of s.config.jobs) {
+        const { due, ...input } = job.input;
+        job.input = { ...input, kind: "device", event };
+      }
+      interrupt(s);
+      expect(s.run("tick").reason).toBe("no-ready-work");
+      expect(s.read().jobs[1].host.issue).toBe("owner-review");
+      expect(s.run("status")).toMatchObject({
+        claims: 1,
+        actions: 0,
+        results: 0,
+      });
+    },
+  );
+}
+
+test(
+  "missing worker identity after an action started never implies exit",
+  opts,
+  async () => {
+    const s = pair();
+    interrupt(s, true);
+    await change(s, (state) => {
+      delete state.jobs[0].host.history[0].pid;
+    });
+    expect(s.run("tick").reason).toBe("in-flight");
+    expect(s.run("status")).toMatchObject({ claims: 1, results: 0 });
+  },
+);
+
+test(
+  "an incomplete legacy claim needs owner review, after which a disjoint comparison can run",
   opts,
   async () => {
     const s = make();
     s.config.jobs.push({
-      ...s.job,
+      action: "compare",
+      against: s.config.version,
+      paths: ["scripts/task-events.mjs"],
+      pr: 232,
       intent: "independent",
-      input: { ...s.job.input, goal: "P03", platform: "second" },
+      input: { ...s.job.input, goal: "P03" },
     });
     s.setup();
     const intent = await abandoned(s);
@@ -175,6 +473,27 @@ test(
       "unverified",
       "done",
     ]);
+  },
+);
+
+test(
+  "relabeling the original agenda as another platform cannot free the same file",
+  opts,
+  async () => {
+    const s = make();
+    s.config.jobs.push({
+      ...s.job,
+      intent: "same-file",
+      input: { ...s.job.input, goal: "P03", platform: "second" },
+    });
+    s.setup();
+    const intent = await abandoned(s);
+    s.run("pause");
+    expect(s.run("recover", { ...intent, outcome: "unknown" }).state).toBe(
+      "unverified",
+    );
+    expect(s.run("resume").reason).toBe("no-ready-work");
+    expect(s.read().jobs[1].host.issue).toBe("owner-review");
   },
 );
 

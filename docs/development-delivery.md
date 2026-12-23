@@ -179,6 +179,18 @@ corepack pnpm acceptance:check output/private/owned-run/receipt.json
 
 **Windows x64。** [Windows 验证](../.github/workflows/windows.yml)需手动选择。`Full` 包含工程与未签名安装包构建。`InstallLifecycle` 独立生成指定安装包、验证按用户安装和卸载后数据保留，全程不启动应用。正式操作另核普通用户完整登录、非提升权限、同包安装登记、包内与实际运行的主程序、真实窗口、场景和可观察结果。菜单用词、系统实际打开目标目录、系统实际送达通知分别判定。
 
+**手动构建前查重。** 主责在同仓已审、干净的 Mac 工具检出根目录运行[Windows 构建入口](../scripts/windows-build.mjs)。先核目标完整提交、远端分支、授权次数和范围。`scope` 必填，按上述两种意图选 `Full` 或 `InstallLifecycle`。当前工作流只构建 Windows x64。
+
+```sh
+node scripts/windows-build.mjs check "$head" "$branch" "$scope"
+# 仅在 available 且已获本次许可时使用
+node scripts/windows-build.mjs dispatch "$head" "$branch" "$scope"
+```
+
+- `check` 不派发。`follow` 或 `dispatched` 沿返回的运行号及尝试号跟进。`reuse` 已核该提交、工作流版本、对应作业和制品。安装生命周期另核原始回执，不能替代下方正式构建记录、安装、启动、工程必检或复验。
+- `unknown` 或命令出错时停止新增派发，只用原参数 `check` 追查。丢失触发回复时，先由主责核实唯一原运行，再将首行 `check` 改为 `bind`，末尾追加 `"$run_id/1"`。只核登记当秒至随后五分钟内创建的同分支、同操作者候选。时钟存疑、重跑、范围未明或多义时保留原登记，不能按时间猜测。`needs-review` 先查失败、过期或移除原因及留存原件，确认不能复用且获准新建后才用 `replace`，末尾追加原 `"$run_id/$attempt"`。
+- 触发前独占登记在 Git 公共目录的 `output/private/windows-build/`。不得删登记重试。网页按钮、直接调用 gh 或 API、其他克隆、重新运行均可绕过本机互斥。操作期间不要移动分支或从别处并发触发，原运行、身份或登记不明就停止派发并查证。
+
 在与该作业相同的干净提交上执行首行。`lifecycle_dir` 指向本次 `InstallLifecycle` 原件解压后含 `build-selection.json` 的目录，`installer` 为同次未签名安装包的本地绝对路径，`build_receipt` 指向新回执。核对构建输入、版本、安装包和 NSIS 包内主程序摘要。人工核实作业、尝试号和两份制品来源，脚本仅凭文件无法确认同次来源。
 
 ```powershell
