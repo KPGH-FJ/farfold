@@ -97,8 +97,8 @@ export function optionalCopies(draft: ComposerDraft, blocks: PromptBlock[]) {
     composerDrafts.isRestoredInput(draft)
   )
     choices.add(text[0]);
-  // Compare only plain location links. Repeated names or locations cannot
-  // be distinguished safely in a review that displays just the file name.
+  // Repeated names or locations cannot establish which original to omit.
+  // Keep this choice limited to a single matching plain location link.
   const files = blocks.filter((b) => b.type !== "text");
   if (files.length !== 1 || files[0].type !== "resource_link") return choices;
   const link = files[0];

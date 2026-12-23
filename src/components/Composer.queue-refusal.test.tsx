@@ -24,6 +24,7 @@ function editor(
     onChange: (event: { target: { value: string } }) => void;
   };
   let send!: { disabled: boolean; onClick: () => void };
+  let removeAttachment!: (id: string) => void;
   let resume: typeof send | undefined;
   let review: typeof send | undefined;
   const edits: boolean[] = [];
@@ -34,6 +35,8 @@ function editor(
         !isValidElement<{
           children?: ReactNode;
           className?: string;
+          items?: unknown[];
+          onRemove?: (id: string) => void;
           disabled?: boolean;
           "aria-label"?: string;
         }>(child)
@@ -46,6 +49,8 @@ function editor(
         child.props["aria-label"] === W.removeQueued
       )
         removals.push(Boolean(child.props.disabled));
+      if (child.props.items && child.props.onRemove)
+        removeAttachment = child.props.onRemove;
       if (child.type === "textarea") input = child.props as typeof input;
       if (
         child.type === "button" &&
@@ -78,6 +83,7 @@ function editor(
   const html = renderToStaticMarkup(<Capture />);
   return {
     html,
+    removeAttachment,
     edits,
     removals,
     input,
@@ -1234,7 +1240,8 @@ it("keeps the revised meeting and the other same-name invitation across a late u
     if (cmd === "settings_get" && args.key === DRAFT_STORAGE_KEY)
       return structuredClone(disk);
     if (cmd === "settings_set" && args.key === DRAFT_STORAGE_KEY) {
-      if (!waiting && args.value.queues[id]?.uncertainIndex === 0) {
+      const queue = args.value.queues[id];
+      if (!waiting && queue?.outcomeUnknown && queue.uncertainIndex === 0) {
         waiting = true;
         await gate;
       }
@@ -1255,10 +1262,8 @@ it("keeps the revised meeting and the other same-name invitation across a late u
     const held = editor(Composer, thread);
     expect(held.input.disabled).toBe(false);
     held.type(revised);
-    composerDrafts.update(key, (d) => ({
-      ...d,
-      attachments: d.attachments.filter((item) => item.id !== old.id),
-    }));
+    held.removeAttachment(old.id);
+    expect(composerDrafts.read(key).attachments).toEqual([]);
     await pick(west);
   } finally {
     release();

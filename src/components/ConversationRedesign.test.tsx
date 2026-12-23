@@ -403,35 +403,132 @@ it("uses the supplied action for an equal explicit protected More Settings optio
   expect(setter).not.toHaveBeenCalled();
 });
 
-it("allows comparing and removing either of two same-name invitations without a fourth attachment", async () => {
-  const { filePathUri } = await import("../runtime/file_paths");
-  const name = "邀请函.txt";
-  const paths = ["/西区/" + name, "/东区/" + name];
-  const items: DraftAttachment[] = paths.map((path, index) => ({
-    id: String(index),
-    kind: "file",
-    recovered: true,
-    name,
-    uri: filePathUri(path),
-  }));
-  const onRemove = vi.fn();
-  const read = () => ComposerAttachments({ items, onRemove });
-  const toggle = render(read).find(
-    (node) => node.props["aria-controls"] === "fixture-attachments",
-  );
-  expect(toggle).toBeDefined();
-  (toggle!.props.onClick as () => void)();
-  const view = render(read);
-  const buttons = view.filter((node) => node.props.className === "x");
-  for (const [i, path] of paths.entries()) {
-    const id = buttons[i].props["aria-describedby"];
-    expect(id).toBeTruthy();
+it.each([0, 1])(
+  "compares two same-name invitations and keeps the remaining path after removing item %i",
+  async (remove) => {
+    const { filePathUri } = await import("../runtime/file_paths");
+    const { DocumentComposerAttachments } =
+      await import("./DocumentComposerAttachments");
+    const draftKey = "meeting-invitations-" + remove;
+    const name = "邀请函.txt";
+    const paths = ["/会议 A/" + name, "/会议  A/" + name];
+    const items: DraftAttachment[] = paths.map((path, index) => ({
+      id: String(index),
+      kind: "file",
+      recovered: index === 1,
+      name,
+      uri: filePathUri(path),
+    }));
+    composerDrafts.update(draftKey, () => ({
+      text: "16:00",
+      attachments: items,
+    }));
+    const read = () => {
+      const wrapper = DocumentComposerAttachments({
+        draftKey,
+        context: "meeting",
+        enabled: true,
+        items: composerDrafts.read(draftKey).attachments,
+        onRemove: (id) =>
+          composerDrafts.update(draftKey, (draft) => ({
+            ...draft,
+            attachments: draft.attachments.filter((item) => item.id !== id),
+          })),
+      });
+      const chips = nodes(wrapper).find(
+        (node) => node.type === ComposerAttachments,
+      )!;
+      return ComposerAttachments(
+        chips.props as Parameters<typeof ComposerAttachments>[0],
+      );
+    };
+    const toggle = render(read).find(
+      (node) => node.props["aria-controls"] === "fixture-attachments",
+    )!;
+    expect(toggle.props["aria-expanded"]).toBe(false);
+    (toggle.props.onClick as () => void)();
+    const view = render(read);
+    const buttons = view.filter((node) => node.props.className === "x");
+    for (const [i, path] of paths.entries()) {
+      const id = buttons[i].props["aria-describedby"];
+      expect(id).toBeTruthy();
+      expect.soft(view.find((node) => node.props.id === id)).toMatchObject({
+        type: "bdi",
+        props: {
+          dir: "ltr",
+          style: { whiteSpace: "pre-wrap" },
+          children: path,
+        },
+      });
+    }
+    (buttons[remove].props.onClick as () => void)();
+    expect(composerDrafts.read(draftKey).attachments).toEqual([
+      items[1 - remove],
+    ]);
     expect(
-      view
-        .filter((node) => node.props.id === id)
+      render(read)
+        .filter((node) => node.type === "bdi")
         .map((node) => node.props.children),
-    ).toEqual([path]);
-  }
-  (buttons[1].props.onClick as () => void)();
-  expect(onRemove.mock.calls).toEqual([["1"]]);
-});
+    ).toEqual([paths[1 - remove]]);
+  },
+);
+
+it.each(["different", "missing", "matching"] as const)(
+  "honors %s document and audio sources in expanded locations",
+  async (source) => {
+    const { documentAttachment } =
+      await import("../runtime/docx_draft.test-support");
+    const { audioAttachment } =
+      await import("../runtime/audio_input.test-support");
+    const document = documentAttachment(true);
+    const audio = audioAttachment();
+    if (source === "different") {
+      document.uri = "file:///other/report.docx";
+      audio.uri = "file:///other/sample.wav";
+    } else if (source === "missing") {
+      document.documentText = { ...document.documentText!, local: null };
+      audio.localAudio = null;
+    }
+    const items: DraftAttachment[] = [
+      {
+        id: "current",
+        kind: "file",
+        name: document.name,
+        uri: "file:///current/report.docx",
+      },
+      document,
+    ];
+    const read = () => ComposerAttachments({ items, onRemove: vi.fn() });
+    const toggle = render(read).find(
+      (node) => node.props["aria-controls"] === "fixture-attachments",
+    )!;
+    (toggle.props.onClick as () => void)();
+    const descriptions = () => {
+      const view = render(read);
+      return view
+        .filter((node) => node.props.className === "x")
+        .map((node) => {
+          const id = node.props["aria-describedby"];
+          return id && view.find((n) => n.props.id === id)?.props.children;
+        });
+    };
+    expect
+      .soft(descriptions())
+      .toEqual([
+        "/current/report.docx",
+        source === "matching" ? "/owned/report.docx" : undefined,
+      ]);
+    items.push(audio, {
+      id: "next",
+      kind: "file",
+      name: "next",
+      uri: "file:///current/next",
+    });
+    expect(descriptions().map(Boolean)).toEqual([
+      true,
+      source === "matching",
+      source === "matching",
+      true,
+    ]);
+  },
+);
