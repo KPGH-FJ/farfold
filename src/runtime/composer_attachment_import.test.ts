@@ -269,3 +269,105 @@ it("folds only a chosen drive letter and keeps the exact URI of the first choice
   ]);
   expect(h.invoke).toHaveBeenCalledTimes(6);
 });
+
+it("keeps the original legacy URI when picking it again but adds other names, spellings and locations", async () => {
+  const { filePathUri } = await import("./file_paths");
+  const path = "C:/青年组/计分表.xlsx";
+  const original = {
+    id: "saved",
+    name: "计分表.xlsx",
+    kind: "file" as const,
+    recovered: true,
+    uri: "file:///c:/青年组/计分表.xlsx",
+  };
+  composerDrafts.update(key, (draft) => ({
+    ...draft,
+    attachments: [original],
+  }));
+  h.invoke.mockResolvedValue(null);
+  const extras = [
+    "C:/公开组/计分表.xlsx",
+    "D:/青年组/计分表.xlsx",
+    "C:/青年组/计分表.XLSX",
+    "C:/青年组/%E8%AE%A1分表.xlsx",
+  ];
+  await addPickedAttachments(key, [path, ...extras], false, vi.fn());
+  const files = composerDrafts.read(key).attachments;
+  expect(files[0]).toEqual(original);
+  expect(files.map((a) => a.uri)).toEqual([
+    original.uri,
+    ...extras.map(filePathUri),
+  ]);
+  expect(h.invoke).toHaveBeenCalledTimes(extras.length);
+});
+
+it.each([
+  ["A%20B.txt", "A B.txt"],
+  ["%E4%B8%AD.txt", "中.txt"],
+  ["A.txt ", "A.txt "],
+])(
+  "keeps a new pick when the raw legacy spelling %s is ambiguous",
+  async (oldName, nextName) => {
+    const { filePathUri } = await import("./file_paths");
+    const original = {
+      id: "old",
+      kind: "file" as const,
+      name: oldName,
+      uri: "file:///资料/" + oldName,
+      recovered: true,
+    };
+    composerDrafts.update(key, (draft) => ({
+      ...draft,
+      attachments: [original],
+    }));
+    h.invoke.mockResolvedValue(null);
+    const next = "/资料/" + nextName;
+    await addPickedAttachments(key, [next], false, vi.fn());
+    expect(
+      composerDrafts.read(key).attachments.map((file) => file.uri),
+    ).toEqual([original.uri, filePathUri(next)]);
+    expect(h.invoke).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["A%20B.txt", "%E4%B8%AD.txt"])(
+  "does not skip a new choice matching a legacy URI with an ambiguous name %s",
+  async (name) => {
+    const file = {
+      id: "legacy",
+      kind: "file" as const,
+      name,
+      uri: "file:///owned/" + name,
+      recovered: true,
+    };
+    composerDrafts.update(key, (draft) => ({ ...draft, attachments: [file] }));
+    const picked = decodeURIComponent(name);
+    h.invoke.mockResolvedValue(null);
+    await addPickedAttachments(key, ["/owned/" + picked], false, vi.fn());
+    await addPickedAttachments(key, ["/owned/" + picked], false, vi.fn());
+    expect(composerDrafts.read(key).attachments.map((f) => f.name)).toEqual([
+      name,
+      picked,
+    ]);
+    expect(h.invoke).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps a new choice and the legacy file when only the directory is ambiguous", async () => {
+  const old = {
+    id: "old",
+    kind: "file" as const,
+    name: "card.txt",
+    uri: "file:///owned/A%20B/card.txt",
+    recovered: true,
+  };
+  composerDrafts.update(key, (draft) => ({ ...draft, attachments: [old] }));
+  h.invoke.mockResolvedValue(null);
+  await addPickedAttachments(key, ["/owned/A B/card.txt"], false, vi.fn());
+  await addPickedAttachments(key, ["/owned/A B/card.txt"], false, vi.fn());
+  const files = composerDrafts.read(key).attachments;
+  expect(files).toHaveLength(2);
+  expect(files[0]).toEqual(old);
+  expect(files[1].deliveryMode).toBe("location");
+  expect(h.invoke).toHaveBeenCalledOnce();
+});

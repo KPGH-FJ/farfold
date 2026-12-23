@@ -1,4 +1,4 @@
-import { reviewLabel } from "../runtime/attachment_labels";
+import { draftAttachmentDisplay } from "../runtime/attachment_labels";
 import type { AudioSourceConfirmation } from "../runtime/audio_source_error";
 import { useAudioComposerAttachments } from "./useAudioComposerAttachments";
 import { useEffect, useRef, useState } from "react";
@@ -11,7 +11,7 @@ import {
   newConversationChoice,
   type DraftAttachment,
 } from "../runtime/drafts";
-import { draftPersistence } from "../runtime/draft_storage";
+import { DRAFT_STRINGS, draftPersistence } from "../runtime/draft_storage";
 import { watchDraftSave } from "../runtime/draft_save_notice";
 import { createDocumentInputTarget } from "../runtime/document_input_draft";
 import {
@@ -23,7 +23,7 @@ import {
   DOCUMENT_INPUT_STRINGS as S,
   documentInputFailure,
 } from "../runtime/document_input_strings";
-import { attachmentLocationKey } from "../runtime/file_paths";
+import { ambiguousPickerPath, savedAttachmentKey } from "../runtime/file_paths";
 import { localResourcePath } from "../runtime/file_delivery";
 import type { ApprovedDocumentText } from "../runtime/document_input_types";
 import type { DocumentSourceConfirmation } from "../runtime/document_source_error";
@@ -40,6 +40,11 @@ type Selection = {
   pdf?: PdfInputRequest;
   pdfScopeRequired: boolean;
 };
+function sameLocation(a: DraftAttachment, b: DraftAttachment) {
+  const key = savedAttachmentKey(a);
+  return !!key && key === savedAttachmentKey(b);
+}
+
 // The same file may already have both a link and retained document text.
 // Only a later import with a new ID should supersede that choice.
 const alreadyAttached = (
@@ -50,10 +55,7 @@ const alreadyAttached = (
   items.some(
     (item) =>
       item.id === removed.id ||
-      (!!removed.uri &&
-        attachmentLocationKey(item.uri) ===
-          attachmentLocationKey(removed.uri) &&
-        !existingIds.has(item.id)),
+      (!existingIds.has(item.id) && sameLocation(item, removed)),
   );
 const isSpreadsheet = (attachment: DraftAttachment) =>
   attachment.documentText?.local?.format === "xlsx" ||
@@ -245,6 +247,10 @@ export function DocumentComposerAttachments({
     pdf: PdfInputRequest | undefined = initialPdfRequest(attachment),
   ) => {
     if (!enabled || !attachment.uri || target.current || working) return;
+    if (ambiguousPickerPath(attachment)) {
+      setError(DRAFT_STRINGS.attachmentAmbiguousLocation);
+      return;
+    }
     saveNotice.current?.retire();
     saveNotice.current = null;
     setSaved(null);
@@ -415,11 +421,7 @@ export function DocumentComposerAttachments({
             existingIds: new Set(
               from.attachments
                 .filter(
-                  (item) =>
-                    !!attachment.uri &&
-                    attachmentLocationKey(item.uri) ===
-                      attachmentLocationKey(attachment.uri) &&
-                    item.id !== id,
+                  (item) => item.id !== id && sameLocation(item, attachment),
                 )
                 .map((item) => item.id),
             ),
@@ -465,8 +467,7 @@ export function DocumentComposerAttachments({
       {canUndo && (
         <div className="composer-attachment-undo">
           <span role="status">
-            已移除{" "}
-            {reviewLabel(removed.attachment.name, removed.attachment.uri)}
+            已移除 {draftAttachmentDisplay(removed.attachment).label}
           </span>
           <button
             type="button"
@@ -530,10 +531,7 @@ export function DocumentComposerAttachments({
       )}
       {selection && selection.context === context && (
         <DocumentInputReview
-          name={reviewLabel(
-            selection.attachment.name,
-            selection.attachment.uri,
-          )}
+          name={draftAttachmentDisplay(selection.attachment).label}
           result={result}
           previousText={selection.attachment.documentText?.text}
           partialSelected={partialSelected}
@@ -574,7 +572,7 @@ export function DocumentComposerAttachments({
       {view?.documentText && (
         <WorkspaceDialog title={S.savedText} onClose={() => setView(null)}>
           <div className="workspace-dialog-body document-input-review">
-            <strong>{reviewLabel(view.name, view.uri)}</strong>
+            <strong>{draftAttachmentDisplay(view).label}</strong>
             <DocumentTextDetails document={view.documentText} />
           </div>
           <footer>

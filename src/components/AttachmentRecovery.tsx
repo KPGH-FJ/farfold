@@ -78,7 +78,26 @@ export function AttachmentRecovery({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{
+    message: string;
+    entryId?: string;
+  } | null>(null);
+  const reportError = (reason: unknown, entry?: AttachmentReviewEntry) => {
+    const message = reason instanceof Error ? reason.message : S.changed;
+    const position =
+      entry && review && review.entries.length > 1
+        ? review.entries.indexOf(entry) + 1
+        : 0;
+    setError({
+      message: position ? S.failedAt(position, message) : message,
+      entryId: entry?.id,
+    });
+  };
+  const errorId = `${reviewId}-error`;
+  const description = (entry: AttachmentReviewEntry) =>
+    [locationId(entry), error?.entryId === entry.id ? errorId : undefined]
+      .filter(Boolean)
+      .join(" ") || undefined;
   const [lastReceipt, setReceipt] = useState<{
     message: string;
     generation: WeakMap<AttachmentReview["draft"], number>;
@@ -110,6 +129,8 @@ export function AttachmentRecovery({
   const attempt = useRef(0);
   const completion = useRef<HTMLParagraphElement | null>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
+  const failedInput = useRef<HTMLInputElement>(null);
+  const failureNotice = useRef<HTMLParagraphElement>(null);
   const deferred = useRef<{
     snapshot: AttachmentReview;
     selected: ReadonlySet<string>;
@@ -136,10 +157,15 @@ export function AttachmentRecovery({
     };
   }, [active, draftKey, thread, embed]);
   useEffect(() => {
-    const target = completion.current;
-    if (!active || checking || !receipt || !target) return;
+    const ref = error
+      ? error.entryId
+        ? failedInput
+        : failureNotice
+      : completion;
+    const target = ref.current;
+    if (!active || checking || (!error && !receipt) || !target) return;
     queueMicrotask(() => {
-      if (completion.current !== target || !target.isConnected) return;
+      if (ref.current !== target || !target.isConnected) return;
       const doc = target.ownerDocument;
       const dialog = target.closest("dialog");
       const focus = doc.activeElement;
@@ -150,10 +176,13 @@ export function AttachmentRecovery({
         !Array.from(doc.querySelectorAll("dialog[open]")).some(
           (open) => !open.contains(target),
         )
-      )
-        target.focus({ preventScroll: !review });
+      ) {
+        target.focus({ preventScroll: !!error || !review });
+        if (error)
+          target.scrollIntoView({ block: "center", inline: "nearest" });
+      }
     });
-  }, [active, checking, review, receipt]);
+  }, [active, checking, review, receipt, error]);
   const count = attachmentReviewCount(draft, thread);
   const show = (
     snapshot: AttachmentReview,
@@ -208,20 +237,28 @@ export function AttachmentRecovery({
   const confirm = async () => {
     if (!review || checking || removing || !selected.size || !owns()) return;
     const ticket = ++attempt.current;
+    let failedEntry: AttachmentReviewEntry | undefined;
     const isCurrent = () => ticket === attempt.current && owns();
     setChecking(true);
     setError(null);
     setReceipt(null);
     try {
       if (
-        (await confirmAttachmentReview(review, selected, embed, isCurrent)) &&
+        (await confirmAttachmentReview(
+          review,
+          selected,
+          embed,
+          isCurrent,
+          (entry) => {
+            failedEntry = entry;
+          },
+        )) &&
         isCurrent()
       ) {
         refresh(S.verified(selected.size), selected);
       }
     } catch (reason) {
-      if (isCurrent())
-        setError(reason instanceof Error ? reason.message : S.changed);
+      if (isCurrent()) reportError(reason, failedEntry);
     } finally {
       if (ticket === attempt.current) setChecking(false);
     }
@@ -232,10 +269,22 @@ export function AttachmentRecovery({
       if (removeReviewedAttachment(review, entry.id, owns))
         refresh(S.removed(entry.label), afterRemoval(selected, entry.id));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : S.changed);
+      reportError(reason);
       setRemoving(null);
     }
   };
+  const failure = error && (
+    <p
+      role="alert"
+      className="ac-error"
+      id={errorId}
+      ref={failureNotice}
+      tabIndex={-1}
+    >
+      {error.message}
+      {selected.size > 1 && ` ${S.batchNotUpdated}`}
+    </p>
+  );
   const showGroup = review?.entries.some((entry) => entry.group !== S.draft);
   return (
     <>
@@ -282,12 +331,18 @@ export function AttachmentRecovery({
               <ul className="attachment-review-list">
                 {review.entries.map((entry) => (
                   <li key={entry.id}>
+                    {error?.entryId === entry.id && failure}
                     <div className="attachment-review-row">
                       <label>
                         <input
                           type="checkbox"
+                          ref={
+                            error?.entryId === entry.id
+                              ? failedInput
+                              : undefined
+                          }
                           aria-label={`${entry.label} ${entry.group}`}
-                          aria-describedby={locationId(entry)}
+                          aria-describedby={description(entry)}
                           checked={selected.has(entry.id)}
                           disabled={checking || !!entry.locked || !!removing}
                           onChange={(event) => {
@@ -303,6 +358,14 @@ export function AttachmentRecovery({
                         />
                         <span>
                           <strong>{entry.label}</strong>
+                          {error?.entryId === entry.id && (
+                            <small
+                              className="attachment-review-error"
+                              aria-hidden="true"
+                            >
+                              {S.failedMark}
+                            </small>
+                          )}
                           {showGroup && <small>{entry.group}</small>}
                           {entry.savedPath && (
                             <small id={locationId(entry)}>
@@ -318,7 +381,7 @@ export function AttachmentRecovery({
                           <button
                             type="button"
                             className="btn btn-ghost"
-                            aria-describedby={locationId(entry)}
+                            aria-describedby={description(entry)}
                             aria-label={
                               removing === entry.id
                                 ? S.cancel
@@ -342,7 +405,7 @@ export function AttachmentRecovery({
                             <button
                               type="button"
                               className="btn btn-ghost"
-                              aria-describedby={locationId(entry)}
+                              aria-describedby={description(entry)}
                               onClick={() => remove(entry)}
                             >
                               {S.confirmRemove}
@@ -363,12 +426,7 @@ export function AttachmentRecovery({
                   </li>
                 ))}
               </ul>
-              {error && (
-                <p role="alert" className="ac-error">
-                  {error}
-                  {selected.size > 1 && ` ${S.batchNotUpdated}`}
-                </p>
-              )}
+              {!error?.entryId && failure}
               {receipt && (
                 <p
                   role="status"

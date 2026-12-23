@@ -5,7 +5,8 @@ import {
   newConversationChoice,
   type DraftAttachment,
 } from "../runtime/drafts";
-import { draftPersistence } from "../runtime/draft_storage";
+import { ambiguousPickerPath } from "../runtime/file_paths";
+import { DRAFT_STRINGS, draftPersistence } from "../runtime/draft_storage";
 import { watchDraftSave } from "../runtime/draft_save_notice";
 import { createAudioInputTarget } from "../runtime/audio_input_draft";
 import {
@@ -77,6 +78,10 @@ export function useAudioComposerAttachments({
       !hasAudioReviewSource(attachment)
     )
       return;
+    if (ambiguousPickerPath(attachment)) {
+      setError(DRAFT_STRINGS.attachmentAmbiguousLocation);
+      return;
+    }
     if (attachment.mimeType !== "audio/wav") {
       setError(S.unsupported);
       return;

@@ -319,3 +319,17 @@ it("rejects non-WAV candidate explicitly without reading or silently changing fi
   expect(h.read).not.toHaveBeenCalled();
   expect(d.composerDrafts.read("new").attachments[0]).toBe(old);
 });
+
+it("does not read a different recording under an ambiguous legacy name", () => {
+  const old = {
+    ...original(),
+    name: "A%20B.wav",
+    uri: "file:///chosen/A%20B.wav",
+    recovered: true,
+  };
+  d.composerDrafts.update("new", (draft) => ({ ...draft, attachments: [old] }));
+  action();
+  expect(h.read).not.toHaveBeenCalled();
+  expect(alerts()).toEqual([expect.stringContaining("重新选择")]);
+  expect(d.composerDrafts.read("new").attachments).toEqual([old]);
+});

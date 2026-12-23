@@ -145,6 +145,71 @@ it("hides remote and direction-changing locations even in expanded attachment ch
   expect(items[0].uri).toContain("private-marker");
 });
 
+it.each([
+  ["A%20B.txt", "A B.txt"],
+  ["%E4%B8%AD.txt", "中.txt"],
+])(
+  "keeps the literal legacy name %s separate from a selected file sharing its URI",
+  (literal, selected) => {
+    const uri = "file:///owned/" + literal;
+    const items: DraftAttachment[] = [
+      { id: "old", kind: "file", name: literal, uri, recovered: true },
+      {
+        id: "picked",
+        kind: "file",
+        name: selected,
+        uri,
+        deliveryMode: "location",
+      },
+      {
+        id: "next",
+        kind: "file",
+        name: "附页.md",
+        uri: "file:///旁证/附页.md",
+      },
+      {
+        id: "last",
+        kind: "file",
+        name: "last.txt",
+        uri: "file:///owned/last.txt",
+      },
+    ];
+    const onRemove = vi.fn();
+    const read = () => ComposerAttachments({ items, onRemove });
+    const initial = render(read);
+    for (const name of [literal, selected]) {
+      expect(
+        initial.filter(
+          (node) => node.type === "span" && node.props.children === name,
+        ),
+      ).toHaveLength(1);
+      expect(
+        initial.filter((node) => node.props["aria-label"] === "移除 " + name),
+      ).toHaveLength(1);
+    }
+    const toggle = initial.find(
+      (node) => node.props["aria-controls"] === "fixture-attachments",
+    )!;
+    (toggle.props.onClick as () => void)();
+    const view = render(read);
+    const chips = view.filter((node) => node.props.className === "c-chip");
+    const labels = (index: number) =>
+      nodes(chips[index]).map((node) => node.props.children);
+    expect.soft(labels(0)).not.toContain(uri);
+    expect(labels(1)).toContain(uri);
+    expect(labels(2)).toContain(items[2].uri);
+    expect(onRemove).not.toHaveBeenCalled();
+    for (const item of items.slice(0, 2)) {
+      const remove = view.find(
+        (node) => node.props["aria-label"] === "移除 " + item.name,
+      )!;
+      (remove.props.onClick as () => void)();
+      expect(onRemove).toHaveBeenLastCalledWith(item.id);
+    }
+    expect(onRemove).toHaveBeenCalledTimes(2);
+  },
+);
+
 it("compares an extra option before calling the real config setter and keeps the confirmed value on failure", async () => {
   const thread = freshThreadState("config-redesign", "example", "/p", "s");
   thread.configOptions = [

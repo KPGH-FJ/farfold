@@ -1,3 +1,5 @@
+import type { DraftAttachment } from "./drafts";
+
 /** Display and URI conversion only. Filesystem access is revalidated by Rust. */
 export function isAbsoluteFilePath(path: string): boolean {
   if (!path || path.startsWith("\\\\.\\") || /[\u0000-\u001f\u007f]/.test(path))
@@ -83,6 +85,54 @@ export function attachmentLocationKey(uri: string | undefined) {
     /^file:\/\/\/([a-z]):\//,
     (_, drive: string) => `file:///${drive.toUpperCase()}:/`,
   );
+}
+
+/** Old pickers appended the path directly to file://. A percent sign can
+ * be literal in that spelling. Reject any rewriting by the URI parser. */
+export function literalPickerPath(uri?: string) {
+  if (!uri?.startsWith("file:///") || uri.includes("%")) return;
+  const path = localFileUriPath(uri);
+  if (path && uri === (path.startsWith("/") ? "file://" : "file:///") + path)
+    return path;
+}
+
+export function ambiguousPickerPath({
+  uri,
+  name,
+  kind,
+  deliveryMode,
+  documentText,
+}: DraftAttachment) {
+  if (
+    kind !== "file" ||
+    deliveryMode !== undefined ||
+    !uri ||
+    !/%[0-9a-f]{2}/i.test(uri) ||
+    name !== uri.split("/").at(-1)
+  )
+    return false;
+  const path = localFileUriPath(uri);
+  // Older queue edits can have a URI-derived name and no delivery mode,
+  // but still retain the exact source of the approved document.
+  // An encoded directory alone can also identify another file with the
+  // same name. A new pick or a verified document source resolves that case.
+  return !path || documentText?.local?.source.path !== path;
+}
+
+/** Compare only for picking and undo. Never rewrite a saved URI. */
+export function pickedAttachmentKey(uri: string | undefined) {
+  const path = literalPickerPath(uri);
+  return attachmentLocationKey(path ? filePathUri(path) : uri);
+}
+
+export function savedAttachmentKey(item: DraftAttachment) {
+  if (ambiguousPickerPath(item)) return;
+  if (
+    item.documentText &&
+    item.documentText.local?.source.path !== localFileUriPath(item.uri ?? "")
+  )
+    return;
+  return pickedAttachmentKey(item.uri);
 }
 
 /** RFC 8089 local/drive/explicit UNC form; encode names, never their separators. */
