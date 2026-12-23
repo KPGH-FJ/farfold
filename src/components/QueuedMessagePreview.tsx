@@ -1,5 +1,5 @@
 import type { PromptBlock } from "../runtime/session_types";
-import { resourceLabel } from "../runtime/attachment_labels";
+import { resourceLabel, savedLinkPath } from "../runtime/attachment_labels";
 import { AUDIO_INPUT } from "../runtime/audio_input";
 import { COMPOSER_CONTROLS as C } from "../runtime/composer_strings";
 import { STRINGS } from "../runtime/strings";
@@ -30,7 +30,12 @@ export function QueuedMessagePreview({
           return AUDIO_INPUT.title;
         case "image":
           return STRINGS.composer.imageChip;
-        default:
+        case "resource_link": {
+          const path = savedLinkPath(block.name, block.uri);
+          // Keep the summary short. The saved path belongs in the full view.
+          return `[${resourceLabel(block)}]${path ? `\n${path}` : ""}`;
+        }
+        case "resource":
           return `[${resourceLabel(block)}]`;
       }
     })

@@ -3,7 +3,9 @@ import { AUDIO_INPUT } from "../runtime/audio_input";
 import { LIBRARY } from "../runtime/library_strings";
 import { STRINGS } from "../runtime/strings";
 import type { PromptBlock } from "../runtime/session_types";
-import { resourceLabel } from "../runtime/attachment_labels";
+import { ATTACHMENT_REVIEW as A } from "../runtime/attachment_review_strings";
+import { COMPOSER_CONTROLS as C } from "../runtime/composer_strings";
+import { resourceLabel, savedLinkPath } from "../runtime/attachment_labels";
 import { useComposerDraft } from "../runtime/drafts";
 import {
   optionalCopies,
@@ -30,6 +32,22 @@ export function UncertainDialog({
   const draft = useComposerDraft("session:" + threadKey);
   const [selection, setSelection] = useState<CopySelection | null>(null);
   const matches = optionalCopies(draft, blocks);
+  const names = new Set<string>();
+  const locations = new Map<PromptBlock, string>();
+  for (const block of blocks) {
+    if (block.type !== "resource_link") continue;
+    const path = savedLinkPath(block.name, block.uri);
+    if (path) {
+      locations.set(block, path);
+      names.add(block.name);
+    }
+  }
+  const editorFiles = draft.attachments.flatMap((file) => {
+    if (file.kind !== "file" || file.documentText || !names.has(file.name))
+      return [];
+    const path = savedLinkPath(file.name, file.uri);
+    return path ? [path] : [];
+  });
   const uncertainCurrent = current && (!selection || selection.draft === draft);
   return (
     <WorkspaceDialog title={STRINGS.repair.uncertainTitle} onClose={onClose}>
@@ -48,6 +66,11 @@ export function UncertainDialog({
                       ? STRINGS.composer.imageChip
                       : resourceLabel(block)}
                 </p>
+              )}
+              {locations.has(block) && (
+                <pre>
+                  {C.queuedShort} · {locations.get(block)}
+                </pre>
               )}
               {matches.has(block) && (
                 <label>
@@ -71,6 +94,12 @@ export function UncertainDialog({
               )}
             </div>
           ))}
+          {editorFiles.length > 0 && (
+            <div>
+              <p>{A.draft}</p>
+              <pre>{editorFiles.join("\n")}</pre>
+            </div>
+          )}
         </div>
         {(!uncertainCurrent || uncertainError) && (
           <p role="alert">
