@@ -587,3 +587,147 @@ testLead(
   },
   20000,
 );
+
+async function beforeSend(legacy = false, previous = [], replacement = false) {
+  const f = sample();
+  const { state, ...target } = await f.call("check");
+  expect(state).toBe("available");
+  const { workflowId, ...key } = target;
+  const folder = join(
+    f.root,
+    "output/private/windows-build",
+    digest(JSON.stringify(key)),
+  );
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const gate = replacement ? 2 : 0;
+  if (replacement) {
+    const original = JSON.stringify({
+      target,
+      branch,
+      at: Date.now() - 86400001,
+      previous: [],
+      replace: null,
+    });
+    writeFileSync(join(folder, "0.json"), original, { mode: 0o600 });
+    writeFileSync(
+      join(folder, "1.json"),
+      JSON.stringify({ claim: digest(original), id: 47, attempt: 1 }),
+      { mode: 0o600 },
+    );
+  }
+  const intent = {
+    target,
+    branch,
+    at: Date.now() - 86400000,
+    previous,
+    priorRefs: previous.map((id) => id + "/1"),
+    replace: replacement ? "47/1" : null,
+    ...(!legacy && { gate }),
+  };
+  const data = JSON.stringify(intent);
+  writeFileSync(join(folder, gate + ".json"), data, { mode: 0o600 });
+  const ref = digest(data);
+  const review = JSON.stringify({
+    claim: ref,
+    head,
+    branch,
+    scope: full,
+    outcome: "not-sent",
+    authorized: true,
+  });
+  const proof = join(
+    f.root,
+    "output/private/windows-build",
+    "review-" + ref + ".json",
+  );
+  writeFileSync(proof, review, { mode: 0o600 });
+  return { f, folder, ref, data, proof, sha: digest(review) };
+}
+
+testLead(
+  "requires explicit authorization tied to an unopened dispatch and preserves both records",
+  async () => {
+    const { f, folder, ref, data, sha } = await beforeSend();
+    expect(await f.call("check")).toMatchObject({
+      state: "unknown",
+      pendingClaim: ref,
+    });
+    expect((await f.call()).state).toBe("unknown");
+    await expect(f.call("void", full, ref)).rejects.toThrow();
+    await expect(f.call("void", full, "0".repeat(64), sha)).rejects.toThrow();
+    f.runs.push(run(100));
+    await expect(f.call("void", full, ref, sha)).rejects.toThrow();
+    f.runs = [];
+    expect((await f.call("void", full, ref, sha)).state).toBe("voided");
+    expect(readFileSync(join(folder, "0.json"), "utf8")).toBe(data);
+    expect(
+      JSON.parse(readFileSync(join(folder, "1.json"), "utf8")),
+    ).toMatchObject({
+      claim: ref,
+      phase: "voided",
+      review: sha,
+      actor: "flynvn",
+    });
+    expect(() =>
+      writeFileSync(join(folder, "1.json"), "sending", { flag: "wx" }),
+    ).toThrow();
+    await expect(f.call("void", full, ref, sha)).rejects.toThrow();
+    expect((await f.call("check")).state).toBe("available");
+    expect(f.dispatches).toHaveLength(0);
+    expect((await f.call()).state).toBe("dispatched");
+    expect(f.dispatches).toHaveLength(1);
+  },
+);
+testLead(
+  "cannot void legacy claims or cross a durable sending record even if no run is visible",
+  async () => {
+    for (const legacy of [true, false]) {
+      const { f, folder, ref, sha } = await beforeSend(legacy);
+      if (!legacy)
+        writeFileSync(
+          join(folder, "1.json"),
+          JSON.stringify({ claim: ref, phase: "sending" }),
+          { mode: 0o600 },
+        );
+      expect((await f.call("check")).pendingClaim).toBeUndefined();
+      await expect(f.call("void", full, ref, sha)).rejects.toThrow();
+      expect((await f.call()).state).toBe("unknown");
+      expect(f.dispatches).toHaveLength(0);
+    }
+  },
+);
+
+testLead(
+  "rejects an unrelated review, a changed review and a rerun under the same run number",
+  async () => {
+    const { f, proof, ref, sha } = await beforeSend(false, [47]);
+    f.runs = [{ ...run(47), run_attempt: 2 }];
+    await expect(f.call("void", full, ref, sha)).rejects.toThrow();
+    f.runs = [run(47)];
+    await expect(f.call("void", full, ref, "e".repeat(64))).rejects.toThrow();
+    const other = JSON.stringify({
+      ...JSON.parse(readFileSync(proof, "utf8")),
+      scope: life,
+    });
+    writeFileSync(proof, other);
+    await expect(f.call("void", full, ref, digest(other))).rejects.toThrow();
+    expect((await f.call()).state).toBe("unknown");
+    expect(f.dispatches).toHaveLength(0);
+  },
+);
+
+testLead(
+  "preserves the original binding after voiding an unsent replacement",
+  async () => {
+    const { f, ref, sha } = await beforeSend(false, [47], true);
+    f.runs = [{ ...run(47), status: "completed", conclusion: "failure" }];
+    expect((await f.call("void", full, ref, sha)).state).toBe("voided");
+    expect(await f.call("check")).toMatchObject({
+      state: "needs-review",
+      id: 47,
+    });
+    f.runs = [];
+    expect(await f.call()).toMatchObject({ state: "unknown", id: 47 });
+    expect(f.dispatches).toHaveLength(0);
+  },
+);

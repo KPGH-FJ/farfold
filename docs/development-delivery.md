@@ -188,6 +188,7 @@ node scripts/windows-build.mjs check "$head" "$branch" "$scope"
 - `check` 不派发。只有输出 `available` 且已获本次许可时，才单独执行 `node scripts/windows-build.mjs dispatch "$head" "$branch" "$scope"`。请勿将查重和触发写成连续命令，`follow` 和 `reuse` 也会正常退出。
 - `follow` 或 `dispatched` 沿返回的运行号及尝试号跟进。`reuse` 已核该提交、工作流版本、对应作业和制品。安装生命周期另核原始回执，不能替代下方正式构建记录、安装、启动、工程必检或复验。
 - `unknown` 或命令出错时停止新增派发，只用原参数 `check` 追查。丢失触发回复时，先由主责核实唯一原运行，再执行 `node scripts/windows-build.mjs bind "$head" "$branch" "$scope" "$run_id/1"`。只核登记当秒至随后五分钟内创建的同分支、同操作者候选。时钟存疑、重跑、范围未明或多义时保留原登记，不能按时间猜测。
+- 仅当原进程已交回、主责独立核实尚未派发、负责人明确批准核销这一笔，且 `check` 给出对应的 `pendingClaim` 时，才可用 `node scripts/windows-build.mjs void "$head" "$branch" "$scope" "$pendingClaim" "$reviewSha256"`。原主责按授权原件提供 Git 公共目录下的私有 `output/private/windows-build/review-<pendingClaim>.json`，含 `claim`、`head`、`branch`、`scope`、`"outcome":"not-sent"`、`"authorized":true`，传入这份原件的 SHA-256。人工核对授权来源，不能用命令代替批准。核销与发送前登记争用同一个不可覆盖的位置。核销成功会保留原登记并阻止原进程再派发，本次操作不触发构建。旧登记、已有发送标记、远端有新增运行或证据不明均不核销。等待时长不作为证据。后续派发须另核次数与授权。
 - `needs-review` 先查失败、过期或移除原因及留存原件。只有确认不能复用且获准新建后，才可执行 `node scripts/windows-build.mjs replace "$head" "$branch" "$scope" "$run_id/$attempt"`。运行号与尝试号均取原运行。
 - 触发前独占登记在 Git 公共目录的 `output/private/windows-build/`。不得删登记重试。网页按钮、直接调用 gh 或 API、其他克隆、重新运行均可绕过本机互斥。操作期间不要移动分支或从别处并发触发，原运行、身份或登记不明就停止派发并查证。
 

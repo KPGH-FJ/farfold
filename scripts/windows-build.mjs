@@ -243,7 +243,8 @@ async function readBuild(api, r, installer, target) {
   }
 }
 
-// One append-only pair per authorized dispatch, shared by all worktrees.
+// An append-only claim, exclusive decision and optional binding. Earlier
+// two-record registrations have no proof of whether a POST was attempted.
 // A claim with no reply survives errors, process exit and eventual consistency.
 async function registration(root, target) {
   // Recreating a workflow with the same path must not hide a pending claim.
@@ -267,15 +268,38 @@ async function registration(root, target) {
     await checkPrivatePath(root, dir + "/" + i + ".json");
     return JSON.parse(await readFile(join(folder, i + ".json"), "utf8"));
   }
-  const claim = n ? await read(n % 2 ? n - 1 : n - 2) : null;
-  const bound = n && n % 2 === 0 ? await read(n - 1) : null;
-  if (n) assert.deepEqual(claim.target, target);
-  if (n && n % 2 === 0)
-    assert.ok(
-      valid(bound.id) &&
-        bound.attempt === 1 &&
-        bound.claim === sha256(JSON.stringify(claim)),
-    );
+  let claim = null,
+    bound = null,
+    pendingClaim;
+  for (let i = 0; i < n;) {
+    const index = i;
+    const entry = await read(i++);
+    assert.deepEqual(entry.target, target);
+    const hash = sha256(JSON.stringify(entry));
+    if (Object.hasOwn(entry, "gate")) {
+      assert.equal(entry.gate, index);
+      if (i === n) {
+        claim = entry;
+        bound = null;
+        pendingClaim = hash;
+        break;
+      }
+      const decision = await read(i++);
+      assert.equal(decision.claim, hash);
+      // A voided replacement must not conceal the previously bound run.
+      if (decision.phase === "voided") {
+        assert.equal(decision.actor, account);
+        assert.match(decision.review, /^[a-f0-9]{64}$/);
+        assert.ok(valid(decision.at));
+        continue;
+      }
+      assert.equal(decision.phase, "sending");
+    }
+    claim = entry;
+    bound = i < n ? await read(i++) : null;
+    if (bound)
+      assert.ok(valid(bound.id) && bound.attempt === 1 && bound.claim === hash);
+  }
   async function add(i, value) {
     if (!n) {
       try {
@@ -296,9 +320,39 @@ async function registration(root, target) {
   const bind = (chosen, id) => {
     assert.ok(valid(id) && !chosen.previous.includes(id));
     const link = { id, attempt: 1, claim: sha256(JSON.stringify(chosen)) };
-    return add(n + (n % 2 ? 0 : 1), link);
+    return add(chosen === claim ? n : n + 2, link);
   };
-  return { claim, bound, bind, reserve: (value) => add(n, value) };
+  // The original process and an authorized cancellation compete for exactly
+  // the same exclusive file. A resumed sender that lost cannot reach POST.
+  async function reserve(value) {
+    await add(n, value);
+    await add(n + 1, {
+      claim: sha256(JSON.stringify(value)),
+      phase: "sending",
+    });
+    const directory = await open(folder, "r");
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  }
+  return {
+    claim,
+    bound,
+    bind,
+    reserve,
+    gate: n,
+    pendingClaim,
+    voidPending: (review) =>
+      add(n, {
+        claim: pendingClaim,
+        phase: "voided",
+        actor: account,
+        at: Date.now(),
+        review,
+      }),
+  };
 }
 
 export async function windowsBuild(
@@ -306,11 +360,12 @@ export async function windowsBuild(
   [action, head, branch, scope, ref, ...extra],
   api,
 ) {
-  assert.ok(["check", "dispatch", "bind", "replace"].includes(action));
+  assert.ok(["check", "dispatch", "bind", "replace", "void"].includes(action));
   assert.ok(["Full", "InstallLifecycle"].includes(scope));
-  assert.equal(extra.length, 0);
+  assert.equal(extra.length, action === "void" ? 1 : 0);
   if (action === "bind" || action === "replace")
     assert.match(ref, /^[1-9]\d*\/[1-9]\d*$/);
+  else if (action === "void") assert.match(ref, /^[a-f0-9]{64}$/);
   else assert.equal(ref, undefined);
   assert.match(head, /^[0-9a-f]{40}$/);
   assert.match(branch, /^[a-zA-Z0-9][a-zA-Z0-9_./-]{0,159}$/);
@@ -336,7 +391,8 @@ export async function windowsBuild(
         : "install-and-uninstall-retention",
     scope,
   };
-  const { claim, bound, bind, reserve } = await registration(root, target);
+  const { claim, bound, bind, reserve, gate, pendingClaim, voidPending } =
+    await registration(root, target);
   let registered = bound?.id;
   const result = (out) => ({
     ...target,
@@ -357,6 +413,45 @@ export async function windowsBuild(
     return [...runs].sort((a, b) => b.id - a.id);
   };
   const runs = scan();
+  function verifyBranch() {
+    assert.equal(api("user").login, account);
+    const live = api("git/ref/heads/" + branch);
+    assert.equal(live.ref, "refs/heads/" + branch);
+    assert.equal(live.object.type, "commit");
+    assert.equal(live.object.sha, head);
+  }
+  if (action === "void") {
+    assert.equal(pendingClaim, ref);
+    assert.equal(claim.branch, branch);
+    assert.deepEqual(
+      runs.map((r) => r.id),
+      claim.previous,
+    );
+    assert.deepEqual(runs.map(refText), claim.priorRefs);
+    const file = "output/private/windows-build/review-" + ref + ".json";
+    await checkPrivatePath(root, file);
+    const bytes = await readFile(join(root, file));
+    assert.equal(sha256(bytes), extra[0]);
+    assert.deepEqual(JSON.parse(bytes), {
+      claim: ref,
+      head,
+      branch,
+      scope,
+      outcome: "not-sent",
+      authorized: true,
+    });
+    verifyBranch();
+    assert.deepEqual(scan().map(refText), claim.priorRefs);
+    await voidPending(extra[0]);
+    return result({ state: "voided", claim: ref });
+  }
+  if (pendingClaim) {
+    assert.notEqual(action, "bind");
+    return result({
+      state: "unknown",
+      ...(action === "check" && claim.branch === branch && { pendingClaim }),
+    });
+  }
   if (claim && !bound) {
     const candidates = runs.filter(
       (r) =>
@@ -433,17 +528,15 @@ export async function windowsBuild(
     assert.ok(review && ref === `${review.id}/${review.attempt}`);
   else if (action !== "dispatch") return result({ state: "available" });
   assert.equal(info.state, "active");
-  assert.equal(api("user").login, account);
   assert.deepEqual(scan().map(refText), runs.map(refText));
-  const live = api("git/ref/heads/" + branch);
-  assert.equal(live.ref, "refs/heads/" + branch);
-  assert.equal(live.object.type, "commit");
-  assert.equal(live.object.sha, head);
+  verifyBranch();
   const intent = {
+    gate,
     target,
     branch,
     at: Date.now(),
     previous: runs.map((r) => r.id),
+    priorRefs: runs.map(refText),
     replace: ref ?? null,
   };
   await reserve(intent);
