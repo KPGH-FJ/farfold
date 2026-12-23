@@ -160,11 +160,11 @@ it("checks the label, preserves mixed failures and diagnoses the tooling job", (
   expect(
     check({
       jobs: [{ ...scope, conclusion: "failure" }],
-      logs: () => log() + "\n" + logs(2),
+      logs: () => log() + "\n" + logs(2) + "\n" + stamp + "tool-suite=17",
     }),
   ).toMatchObject({
     state: "engineering-failed",
-    failures: [{ platform: "Ubuntu", step: "05", job: "tooling" }],
+    failures: [{ platform: "Ubuntu", step: "05", job: "tooling", suite: 17 }],
   });
   const cancelled = {
     ...front,

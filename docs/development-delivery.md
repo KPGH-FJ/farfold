@@ -113,6 +113,8 @@ corepack pnpm --silent task:closeout:finish "$private_dir" --apply="$approved_di
 
 ## 工程检查
 
+工具检查步骤 05 失败时，若识别到已跟踪的测试文件，只输出首个文件的序号 `tool-suite`。在受测预览用 `git ls-tree -r --name-only HEAD -- scripts | grep '[.]test[.]mjs$' | cat -n` 核文件，限以 `.test.mjs` 结尾的路径。无序号时不猜测用例。
+
 先用 `node scripts/delivery-pr.mjs --diagnose <PR>` 按运行和尝试核事件、实际检出与当前预览双亲。旧事件只查新记录，在途沿原运行跟进。主线运行用 `--diagnose-run <运行号> <尝试号>`。重试前在受限位置保全该次作业、注释、可得日志与制品原件，记下制品编号和摘要。诊断只摘取固定阶段与退出类别。09 是 Rust 测试，11 至 14 是 Windows 指定用例。无具体用例证据时不归因。取消且注释明确未分配运行机才按运行机问题处理。诊断会列出读取前后的 PR 基线、主线、事件及预览差异。已结束运行的失败阶段单独保留。首个作业取消时，即使查明未分配运行机，仍须标明检出未核。诊断不代替同次工程回执，不公开原日志、路径或正文。
 
 已有 PR 先在准备好的本机提交运行 `node scripts/delivery-check.mjs scope "$main_sha" "$previous_pr_head_sha"`。两项均取刚核实的远端完整提交。分别看 `increment` 的本次变化和 `branch` 从共同祖先到当前提交的影响。仅自动同步公共文档且无交付、冲突处理或保全需要时，停止批量推送。独立文档、历史不明和人工处理逐项核实。提示不阻断命令，不改变预览检查或主线要求。

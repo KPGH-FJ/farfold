@@ -307,6 +307,7 @@ function shellFixture() {
     git("commit", "--quiet", "-m", "synthetic");
     env.GITHUB_SHA = git("rev-parse", "HEAD");
   };
+  writeFileSync(join(repo, "scripts/probe.test.mjs"), "");
   commit();
   env.DELIVERY_BASE = env.PUSH_BASE = env.GITHUB_SHA;
   const path = join(repo, "docs", marker + ".md");
@@ -320,6 +321,9 @@ function shellFixture() {
         "#!/bin/sh",
         "echo " + marker,
         'echo "$PWD $*" >&2',
+        "echo ' FAIL  scripts/private.test.mjs > " + marker + "' >&2",
+        "echo ' FAIL  scripts/probe.test.mjs > " + marker + "' >&2",
+        "echo 'tool-suite=999' >&2",
         'if [ -n "$GITHUB_STEP_SUMMARY" ]; then echo ' +
           marker +
           ' >> "$GITHUB_STEP_SUMMARY"; fi',
@@ -412,6 +416,9 @@ shellTest(
       const result = check(run, false);
       if (fail === "install") expect(result.stdout).toBe("");
       else {
+        expect(result.stdout.match(/^tool-suite=.*$/gm) ?? []).toEqual(
+          fail === "test" ? ["tool-suite=1"] : [],
+        );
         const id = fail === "exec" ? "02" : "05";
         expect(result.stdout).toMatch(
           new RegExp("^step=" + id + " ms=[0-9]+ exit=1$", "m"),

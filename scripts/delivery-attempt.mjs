@@ -134,6 +134,12 @@ export function diagnoseAttempt({ run, target, jobs, logs, annotations }) {
     if (platform && job.conclusion === "failure") {
       const step = failedStep(job === scope ? scopeLog : logs(job.id));
       if (step) {
+        if (job === scope && step.step === "05") {
+          const ids = rows(scopeLog).filter((line) =>
+            /^tool-suite=[1-9][0-9]{0,2}$/.test(line),
+          );
+          if (ids.length === 1) item.suite = Number(ids[0].split("=")[1]);
+        }
         failures.push({ ...item, ...step });
         continue;
       }
