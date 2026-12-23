@@ -107,6 +107,22 @@ it("collapses attachment presentation without dropping files, expands full paths
       .onClick as () => void
   )();
   expect(remove).toHaveBeenCalledWith("0");
+  // The list stays expanded while the owner removes files. Crossing the
+  // collapse threshold must not hide the locations of older Unicode drafts.
+  for (const count of [4, 3, 2, 1]) {
+    items.shift();
+    const remaining = render(read);
+    expect(
+      remaining
+        .filter((node) => node.type === "bdi")
+        .map((node) => node.props.children),
+    ).toEqual(items.map((item) => item.uri));
+    expect(
+      remaining.filter(
+        (node) => node.props["aria-label"] === "移除 修改意见.md",
+      ),
+    ).toHaveLength(count);
+  }
 });
 it("hides remote and direction-changing locations even in expanded attachment chips", () => {
   const items: DraftAttachment[] = [

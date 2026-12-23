@@ -10,6 +10,21 @@ import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { CONVERSATION_REDESIGN as R } from "../runtime/conversation_redesign_strings";
 import "../conversation-redesign.css";
 
+// Keep the original spelling of older, unescaped Unicode links for display.
+// This does not establish file identity or make them eligible for combining.
+function legacyChipUri(item: DraftAttachment) {
+  if (
+    item.documentText ||
+    item.kind === "audio" ||
+    !item.uri ||
+    !/[^\x00-\x7f]/u.test(item.uri)
+  )
+    return;
+  const uri = visibleAttachmentUri(item.uri);
+  if (uri && decodeURIComponent(uri.split("/").at(-1)!) === item.name)
+    return uri;
+}
+
 // Retained document or audio content may no longer have the same source as
 // its attachment URI. Do not present an unrelated location as its origin.
 function chipLocation(item: DraftAttachment, showUri: boolean) {
@@ -19,7 +34,7 @@ function chipLocation(item: DraftAttachment, showUri: boolean) {
   if (item.documentText && item.documentText.local?.source.path !== path)
     return;
   if (item.kind === "audio" && item.localAudio?.file.path !== path) return;
-  return path;
+  return path ?? legacyChipUri(item);
 }
 
 /** Collapse presentation only; all attachments remain in the owner's draft. */
@@ -71,7 +86,9 @@ export function ComposerAttachments({
       <div id={id} className={`c-chips${expanded ? " expanded" : ""}`}>
         {visible.map((chip, index) => {
           const preview = draftImagePreview(chip);
-          const label = reviewLabel(chip.name, chip.uri);
+          const label = legacyChipUri(chip)
+            ? chip.name
+            : reviewLabel(chip.name, chip.uri);
           const location = expanded && chipLocation(chip, items.length > 3);
           const description = location ? id + "-" + index : undefined;
           return (
