@@ -191,7 +191,14 @@ export function describePulls(basis, remote, head) {
             : "";
     const note = label + (reason ? "(" + reason + ")" : "");
     if (!planned) other.push(note);
-    else if (detail) summary.push(note);
+    else if (detail)
+      summary.push(
+        note +
+          (row.targetsMain === false
+            ? ""
+            : " · 只读诊断 node scripts/delivery-pr.mjs --diagnose " +
+              row.number),
+      );
     else related.push(note);
   }
   if (related.length) summary.push("在途 " + related.join(" "));
@@ -200,7 +207,7 @@ export function describePulls(basis, remote, head) {
   if (remote.partial) summary.push("在途清单不完整，缺项须单查。");
   else
     for (const [state, label] of [
-      ["MERGED", "已合入，核主线结果"],
+      ["MERGED", "已合入，核主线结果与替代去向，不按旧计划重派"],
       ["CLOSED", "已关闭，原主责核替代去向"],
     ]) {
       const matches = (remote.recent ?? []).filter(

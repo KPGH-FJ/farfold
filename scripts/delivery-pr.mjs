@@ -1,3 +1,4 @@
+import { sameDelivery, diagnoseAttempt } from "./delivery-attempt.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -171,7 +172,114 @@ function automatedReview(number, head) {
   return readCodexReview(pages.flat(), head);
 }
 
+function deliveryRuns(head) {
+  const { workflow_runs: runs } = gh(
+    "api",
+    `repos/{owner}/{repo}/actions/workflows/delivery.yml/runs?event=pull_request&head_sha=${head}&per_page=30`,
+  );
+  return runs;
+}
+
+function diagnose(args) {
+  const [, number, attempt] = args;
+  const history = args[0] === "--diagnose-run";
+  assert.ok(
+    args.length === (history ? 3 : 2) &&
+      args.slice(1).every((value) => /^[1-9]\d*$/.test(value)),
+  );
+  const repo = "repos/{owner}/{repo}/";
+  const api = (path) => gh("api", repo + path);
+  let target, runs;
+  if (history) {
+    const run = api("actions/runs/" + number + "/attempts/" + attempt);
+    assert.ok(
+      run.path === ".github/workflows/delivery.yml" &&
+        run.event === "push" &&
+        run.head_branch === "main" &&
+        run.id === Number(number) &&
+        run.run_attempt === Number(attempt),
+    );
+    runs = [run];
+  } else {
+    const pr = readPullRequest(number);
+    const preview = pr.potentialMergeCommit?.oid,
+      head = pr.headRefOid;
+    assert.ok(
+      pr.state === "OPEN" &&
+        pr.baseRefName === "main" &&
+        sha.test(preview) &&
+        sha.test(head),
+    );
+    const base = api("git/ref/heads/main").object.sha;
+    const merge = api("git/commits/" + preview);
+    assert.ok(merge.sha === preview && sha.test(base));
+    assert.ok(
+      merge.parents.every((p) => typeof p.sha === "string" && sha.test(p.sha)),
+    );
+    target = { base, head, preview, parents: merge.parents.map((p) => p.sha) };
+    runs = deliveryRuns(head).filter((item) =>
+      sameDelivery(item, number, head),
+    );
+  }
+  const attempts = runs.map((run) => {
+    const { id, run_attempt: attempt } = run;
+    assert.ok(Number.isSafeInteger(id) && Number.isSafeInteger(attempt));
+    const { jobs } = api(
+      "actions/runs/" + id + "/attempts/" + attempt + "/jobs",
+    );
+    assert.ok(
+      jobs.every(
+        (job) =>
+          job.run_id === id &&
+          job.run_attempt === attempt &&
+          Number.isSafeInteger(job.id),
+      ),
+    );
+    return diagnoseAttempt({
+      run,
+      target,
+      jobs,
+      logs: (job) => {
+        try {
+          return execFileSync(
+            "gh",
+            ["api", repo + "actions/jobs/" + job + "/logs"],
+            { encoding: "utf8", stdio: "pipe", maxBuffer: 16 * 1024 * 1024 },
+          );
+        } catch {
+          return "";
+        }
+      },
+      annotations: (job) => api("check-runs/" + job + "/annotations"),
+    });
+  });
+  if (target) {
+    const after = readPullRequest(number);
+    assert.ok(
+      after.state === "OPEN" &&
+        after.baseRefName === "main" &&
+        after.headRefOid === target.head &&
+        after.potentialMergeCommit?.oid === target.preview &&
+        api("git/ref/heads/main").object.sha === target.base,
+    );
+  }
+  console.log(
+    JSON.stringify(
+      {
+        target,
+        attempts,
+        ...(!attempts.length && {
+          next: "没有匹配运行，核事件和工作流触发条件。",
+        }),
+      },
+      null,
+      2,
+    ),
+  );
+}
+
 async function main(args) {
+  if (["--diagnose", "--diagnose-run"].includes(args[0])) return diagnose(args);
   const ownerRequest = args[0] === "--owner-request";
   const [number, ...inputs] = ownerRequest ? args.slice(1) : args;
   assert.ok(
@@ -263,20 +371,10 @@ async function main(args) {
     });
   }
 
-  const { workflow_runs: runs } = gh(
-    "api",
-    `repos/{owner}/{repo}/actions/workflows/delivery.yml/runs?event=pull_request&head_sha=${head}&per_page=30`,
-  );
+  const runs = deliveryRuns(head);
   // The run's nested PR refs can be refreshed by GitHub. The per-attempt
   // artifact below preserves the base and synthetic merge actually tested.
-  const run = runs.find(
-    (item) =>
-      item.head_sha === head &&
-      item.path === ".github/workflows/delivery.yml" &&
-      item.pull_requests.some(
-        (candidate) => candidate.number === Number(number),
-      ),
-  );
+  const run = runs.find((item) => sameDelivery(item, number, head));
   assert.ok(
     run?.conclusion === "success",
     "A successful delivery workflow run for this PR and base is required.",

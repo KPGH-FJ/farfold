@@ -45,7 +45,7 @@ it("keeps the complete open inventory independent of plan mentions or the curren
   const lines = describePulls(basis, remote, old).join("\n");
   expect(remote.prs).toHaveLength(26);
   expect(lines).toMatch(/未关联.*#232.*#233/);
-  expect(lines).toMatch(/已合入.*#202/);
+  expect(lines).toMatch(/已合入.*不按旧计划重派.*#202/);
   expect(lines).not.toMatch(/在途.*#202/);
   expect(lines).toContain("不派发");
   expect(lines).toContain("主责");
