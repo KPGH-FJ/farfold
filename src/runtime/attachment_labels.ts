@@ -41,6 +41,13 @@ export function visibleAttachmentUri(uri?: string) {
   return savedFilePath(canonical) ? uri : undefined;
 }
 
+// A link label may be a saved alias. Only describe a location when the
+// original picker spelling and the stored file name agree.
+export function savedLinkPath(name: string, uri?: string) {
+  const path = savedFilePath(uri);
+  return path && fileBasename(path) === name ? path : undefined;
+}
+
 export function resourceLabel(
   block: Extract<PromptBlock, { type: "resource" | "resource_link" }>,
 ) {

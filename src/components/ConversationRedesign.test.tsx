@@ -402,3 +402,36 @@ it("uses the supplied action for an equal explicit protected More Settings optio
   );
   expect(setter).not.toHaveBeenCalled();
 });
+
+it("allows comparing and removing either of two same-name invitations without a fourth attachment", async () => {
+  const { filePathUri } = await import("../runtime/file_paths");
+  const name = "邀请函.txt";
+  const paths = ["/西区/" + name, "/东区/" + name];
+  const items: DraftAttachment[] = paths.map((path, index) => ({
+    id: String(index),
+    kind: "file",
+    recovered: true,
+    name,
+    uri: filePathUri(path),
+  }));
+  const onRemove = vi.fn();
+  const read = () => ComposerAttachments({ items, onRemove });
+  const toggle = render(read).find(
+    (node) => node.props["aria-controls"] === "fixture-attachments",
+  );
+  expect(toggle).toBeDefined();
+  (toggle!.props.onClick as () => void)();
+  const view = render(read);
+  const buttons = view.filter((node) => node.props.className === "x");
+  for (const [i, path] of paths.entries()) {
+    const id = buttons[i].props["aria-describedby"];
+    expect(id).toBeTruthy();
+    expect(
+      view
+        .filter((node) => node.props.id === id)
+        .map((node) => node.props.children),
+    ).toEqual([path]);
+  }
+  (buttons[1].props.onClick as () => void)();
+  expect(onRemove.mock.calls).toEqual([["1"]]);
+});

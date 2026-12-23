@@ -3,8 +3,8 @@ import { composerDrafts } from "./drafts";
 import { draftPersistence } from "./draft_storage";
 import type { PromptBlock, ThreadState } from "./session_types";
 import { resourceDraftAttachment, audioDraftAttachment } from "./prompt_blocks";
-import { fileBasename, attachmentLocationKey } from "./file_paths";
-import { savedFilePath } from "./attachment_labels";
+import { attachmentLocationKey } from "./file_paths";
+import { savedLinkPath } from "./attachment_labels";
 import { hasQueueInput } from "./draft_queue_handoff";
 import { pauseQueue, removeQueued } from "./queue";
 import { nextItemId } from "./session_projection";
@@ -102,14 +102,11 @@ export function optionalCopies(draft: ComposerDraft, blocks: PromptBlock[]) {
   const files = blocks.filter((b) => b.type !== "text");
   if (files.length !== 1 || files[0].type !== "resource_link") return choices;
   const link = files[0];
-  const local = savedFilePath(link.uri);
   if (
-    !local ||
+    !savedLinkPath(link.name, link.uri) ||
     Object.keys(link).some(
       (key) => !["type", "name", "uri", "mimeType"].includes(key),
-    ) ||
-    !link.name ||
-    fileBasename(local) !== link.name
+    )
   )
     return choices;
   const location = attachmentLocationKey(link.uri);

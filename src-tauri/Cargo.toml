@@ -1,6 +1,6 @@
 [package]
 name = "farfold"
-version = "0.1.7"
+version = "0.1.9"
 description = "A desktop workspace for external coding agents"
 authors = ["Farfold"]
 edition = "2024"

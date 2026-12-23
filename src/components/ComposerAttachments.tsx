@@ -1,5 +1,6 @@
 import {
   reviewLabel,
+  savedLinkPath,
   visibleAttachmentUri,
 } from "../runtime/attachment_labels";
 import { useId, useRef, useState, type ReactNode } from "react";
@@ -19,10 +20,20 @@ export function ComposerAttachments({
   onRemove: (id: string) => void;
   action?: (item: DraftAttachment) => ReactNode;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [open, setExpanded] = useState(false);
   const id = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   if (!items.length) return null;
+  // A retained unknown request can leave just two identically named files.
+  const canExpand =
+    items.length > 3 ||
+    (items.length > 1 &&
+      items.some(
+        (file, i) =>
+          savedLinkPath(file.name, file.uri) &&
+          items.some((other, j) => i !== j && other.name === file.name),
+      ));
+  const expanded = canExpand && open;
   const visible = expanded ? items : items.slice(0, 3);
   return (
     <section
@@ -31,7 +42,7 @@ export function ComposerAttachments({
     >
       <div className="conversation-attachments-heading">
         <span>{R.attachments(items.length)}</span>
-        {items.length > 3 && (
+        {canExpand && (
           <button
             ref={toggle}
             type="button"
@@ -46,22 +57,28 @@ export function ComposerAttachments({
         )}
       </div>
       <div id={id} className={`c-chips${expanded ? " expanded" : ""}`}>
-        {visible.map((chip) => {
+        {visible.map((chip, index) => {
           const preview = draftImagePreview(chip);
           const label = reviewLabel(chip.name, chip.uri);
-          const location = expanded && visibleAttachmentUri(chip.uri);
+          const location =
+            expanded &&
+            (items.length > 3
+              ? visibleAttachmentUri(chip.uri)
+              : savedLinkPath(chip.name, chip.uri));
+          const description = location ? id + "-" + index : undefined;
           return (
             <div key={chip.id} className="c-chip">
               {preview && <img src={preview} alt="" />}
               <span className="conversation-attachment-name">
                 <span>{label}</span>
-                {location && <small>{location}</small>}
+                {location && <small id={description}>{location}</small>}
               </span>
               {action?.(chip)}
               <button
                 type="button"
                 className="x"
                 aria-label={W.removeAttachment(label)}
+                aria-describedby={description}
                 onClick={() => {
                   onRemove(chip.id);
                   toggle.current?.focus();

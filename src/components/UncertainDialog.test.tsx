@@ -288,3 +288,81 @@ it.each([
     expect(r.a.queuePaused).toBeTruthy();
   },
 );
+
+it("shows which of two same-name invitations is the unknown request before an explicit decision", async () => {
+  const { filePathUri } = await import("../runtime/file_paths");
+  const name = "邀请函.txt";
+  const east = "/东区/" + name;
+  const west = "/西区/" + name;
+  const r = await open(
+    "会议改期通知，周五 16:00 见。",
+    [{ ...file, name, uri: filePathUri(west) }],
+    { ...link, name, uri: filePathUri(east) },
+  );
+  expect(r.dialog).toContain(east);
+  expect(r.dialog).toContain(west);
+  expect(r.dialog).not.toContain(STRINGS.repair.uncertainSameFile);
+  r.keep([]);
+  const saved = await r.saved();
+  expect(saved.attachments.map((a) => a.uri)).toEqual([
+    filePathUri(west),
+    filePathUri(east),
+  ]);
+});
+
+it.each([true, false])(
+  "retains separately owned equal text and links unless explicitly combined (combine=%s)",
+  async (combine) => {
+    const { filePathUri } = await import("../runtime/file_paths");
+    const name = "邀请函.txt";
+    const path = "/东区/" + name;
+    const uri = filePathUri(path);
+    const r = await open(
+      original.text,
+      [{ ...file, id: "independent", name, uri }],
+      { ...link, name, uri },
+    );
+    expect(r.dialog).toContain(STRINGS.repair.uncertainSameText);
+    expect(r.dialog).toContain(STRINGS.repair.uncertainSameFile);
+    expect(r.dialog).not.toContain("checked=");
+    r.keep(combine ? [...r.blocks] : []);
+    const saved = await r.saved();
+    expect(saved.text).toBe(
+      combine ? original.text : [original.text, original.text].join("\n\n"),
+    );
+    expect(saved.attachments.map((a) => a.uri)).toEqual(
+      combine ? [uri] : [uri, uri],
+    );
+    expect(saved.attachments[0].id).toBe("independent");
+    expect(new Set(saved.attachments.map((a) => a.id)).size).toBe(
+      combine ? 1 : 2,
+    );
+    expect(saved.attachments.every((a) => a.recovered)).toBe(true);
+    expect(r.a.queued).toEqual([[{ type: "text", text: "Next" }]]);
+    expect(r.a.queuePaused).toBeTruthy();
+  },
+);
+
+it.each([
+  "https://example.test/hidden-marker/note.txt",
+  "file:///p/note.txt?token=hidden-marker",
+  "file:///p/note.txt#hidden-marker",
+  "file:///hidden-marker%E2%80%AE/note.txt",
+  "file:///hidden-marker/not-the-same.txt",
+  "file:///hidden-marker/../p/note.txt",
+  "file://hidden-marker/p/note.txt",
+])(
+  "never reveals an untrusted saved location in the dialog or queue (%s)",
+  async (uri) => {
+    const r = await open("Later", [{ ...file, uri }], { ...link, uri });
+    const { QueuedMessagePreview } = await import("./QueuedMessagePreview");
+    const html = renderToStaticMarkup(
+      <QueuedMessagePreview blocks={r.blocks} />,
+    );
+    for (const rendered of [r.dialog, html])
+      expect(rendered).not.toMatch(/hidden-marker|\u202E/);
+    expect(r.dialog).not.toContain(STRINGS.repair.uncertainSameFile);
+    expect(r.a.uncertainPrompt).toBe(r.blocks);
+    expect((await r.saved()).attachments[0].uri).toBe(uri);
+  },
+);

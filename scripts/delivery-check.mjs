@@ -42,27 +42,86 @@ function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", stdio: "pipe" });
 }
 
-function changeScope(base, head) {
-  if (!/^[a-f0-9]{40}$/.test(base ?? ""))
-    throw new Error("Supply the full base SHA.");
-  // Match delivery-pr's complete base-to-preview diff, including both
-  // paths of moves and changes hidden by local Git preferences.
-  const paths = git(
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-relative",
-    "--ignore-submodules=none",
-    "--name-only",
-    "--no-renames",
-    "-z",
-    base,
-    head,
-    "--",
-  )
+const commitId = /^[a-f0-9]{40}$/;
+// Match delivery-pr's complete base-to-preview diff, including both
+// paths of moves and changes hidden by local Git preferences.
+const nameOptions = [
+  "--no-ext-diff",
+  "--no-textconv",
+  "--no-relative",
+  "--ignore-submodules=none",
+  "--name-only",
+  "--no-renames",
+  "-z",
+];
+function changedPaths(base, head, read = git) {
+  if (!commitId.test(base ?? "")) throw new Error("Supply the full base SHA.");
+  return read("diff", ...nameOptions, base, head, "--")
     .split("\0")
     .filter(Boolean);
-  return classifyDeliveryPaths(paths);
+}
+
+function changeScope(base, head) {
+  return classifyDeliveryPaths(changedPaths(base, head));
+}
+
+// Local advice only. A push can consist of several commits, and main can
+// contain unrelated changes since the PR diverged. Neither range substitutes
+// for the required base-to-preview checks.
+function pushScope(base, previous, head) {
+  const read = (...args) => git("--no-replace-objects", ...args);
+  if (![base, previous, head].every((id) => commitId.test(id)))
+    throw new Error("Supply the full main and previous PR head SHAs.");
+  if (read("merge-base", previous, head).trim() !== previous)
+    throw new Error("Recheck the previous PR head and branch history.");
+  const fork = read("merge-base", "--all", base, head).trim();
+  if (!commitId.test(fork))
+    throw new Error("Recheck ambiguous branch history against the PR preview.");
+  const branch = classifyDeliveryPaths(changedPaths(fork, head, read));
+  const paths = changedPaths(previous, head, read);
+  const increment = classifyDeliveryPaths(paths);
+  let sync = null;
+  let advice = "按实际交付需要核对增量，必跑检查仍以合并预览为准。";
+  if (
+    paths.length &&
+    paths.every((path) =>
+      /^(?:AGENTS|README|PRODUCT|INTERNAL-USE|(?:docs|plans)\/.+)\.md$/.test(
+        path,
+      ),
+    ) &&
+    read("show", "-s", "--format=%P", head).trim() === previous + " " + base
+  ) {
+    // File names alone cannot distinguish mechanical sync from resolutions,
+    // including conflicts resolved by taking the main version verbatim.
+    try {
+      const edits = read(
+        "show",
+        "--format=",
+        "--remerge-diff",
+        ...nameOptions,
+        head,
+        "--",
+      );
+      sync = edits ? "review-resolution" : "check-need";
+      advice = edits
+        ? "文档合并含冲突处理或额外改动，逐项核对交付。"
+        : "仅同步公共文档。无独立交付、保全或其他实际需要时，停止批量推送。";
+    } catch {
+      sync = "unknown";
+      advice = "无法核实文档合并是否处理冲突，按原任务核对。";
+    }
+  }
+  return {
+    base,
+    previous,
+    head,
+    fork,
+    branch,
+    increment,
+    incrementCount: paths.length,
+    sync,
+    advice,
+  };
 }
 
 export function requiredAffectedCommands(
@@ -263,8 +322,14 @@ export function runDeliveryChecks(args) {
       !["scope", "affected", "affected-windows"].includes(mode))
   )
     throw new Error("invalid-public-candidate");
-  if (mode === "scope" && base === undefined && !extra.length) {
-    console.log(JSON.stringify(changeScope(output, head)));
+  if (mode === "scope") {
+    if (extra.length || (publish && base !== undefined))
+      throw new Error("Use scope <main-SHA> [<previous-PR-head-SHA>] locally.");
+    const scope =
+      base === undefined
+        ? changeScope(output, head)
+        : pushScope(output, base, head);
+    console.log(JSON.stringify(scope));
     return;
   }
   if (!output || extra.length) throw new Error("Supply an unused report path.");

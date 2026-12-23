@@ -245,6 +245,54 @@ it(
   },
 );
 
+const draft = (runId, handledBy) => ({
+  taskId: "P01",
+  runId,
+  issue: { kind: "draft", cause: "overlap", handledBy },
+});
+
+it(
+  "persists each new recurrence once across cursor reloads",
+  privateReceiptOptions,
+  async () => {
+    const root = create();
+    await command(root, "init");
+    const report = async (row) => (await command(root, "record", row)).notices;
+    const handled = draft("a", "proof-a");
+    expect(await report(handled)).toMatchObject([{ kind: "handled" }]);
+    for (const run of ["b", "c"]) {
+      expect(await report(draft(run))).toMatchObject([
+        { kind: "event", action: expect.stringContaining("复发") },
+      ]);
+      expect(await report(draft(run))).toEqual([]);
+    }
+    expect(await report(handled)).toEqual([]);
+    expect(await report(draft("b", "proof-b"))).toMatchObject([
+      { kind: "handled" },
+    ]);
+    expect(await report(draft("c"))).toEqual([]);
+    expect(await report(draft("d"))).toMatchObject([{ kind: "event" }]);
+  },
+);
+
+it("does not relabel earlier reports when handling arrives late or a task finishes", async () => {
+  const state = initial();
+  const note = async (record, phase = "event") =>
+    (await advance(state, { now, phase, record })).notices.map((x) => x.kind);
+  expect(await note(draft("a"))).toEqual(["event"]);
+  expect(await note(draft("b"))).toEqual([]);
+  expect(await note(draft("a", "proof-a"))).toEqual(["handled"]);
+  expect(await note(draft("b"), "finish")).toEqual([
+    "period",
+    "period",
+    "period",
+  ]);
+  expect(await note(draft("c"))).toEqual(["event"]);
+  expect(await note(draft("a", "proof-a"))).toEqual([]);
+  expect(await note(draft("c"))).toEqual([]);
+  expect(await note(draft("d"))).toEqual(["event"]);
+});
+
 it.skipIf(process.platform === "win32")(
   "does not follow a redirected cursor or write in a fresh repository",
   async () => {
