@@ -49,9 +49,13 @@ export function currentPosition(text, advisory) {
   const active = new Set(advisory.stale ? [] : advisory.activePulls);
   return text
     .split(/\n\s*\n/)
-    .filter((paragraph) =>
-      [...referencedPRs(paragraph)].every((n) => active.has(n)),
+    .map((paragraph) =>
+      paragraph
+        .split(/\n(?=(?:[-*+] |\d+\. ))/)
+        .filter((item) => [...referencedPRs(item)].every((n) => active.has(n)))
+        .join("\n"),
     )
+    .filter(Boolean)
     .join("\n\n");
 }
 
@@ -119,7 +123,7 @@ function prepareRequirements(args) {
     }
     const current =
       currentPosition(scope, advisory) ||
-      "按实时清单核原任务。计划段落含已结束或未核事项，先查原件与限制，不据此派发。";
+      "按实时清单核原任务。计划段落含已结束或未核事项，先查原件与限制，不据此派发。沿用 AGENTS.md 现行限制，禁止补发，不自行邀请、发包或合入。";
     return (
       `当前接续（${plan}#当前接续）：${current}\n\n` +
       renderTaskRequirements(selection, scenarios, context.byTask) +

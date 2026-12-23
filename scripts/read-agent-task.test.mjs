@@ -132,6 +132,15 @@ it("keeps retired plan paragraphs out of the final live handoff", async () => {
       /先沿 \[#224|沿 \[#224|再派发 \[#237|指定 \[#215/,
     );
     expect(handoff).toContain("AC-REQUEST-06");
+    for (const restriction of [
+      "不自行邀请、发包或合入",
+      "仅用自有样本，不发送",
+      "不得据此重派、续期或代替正式产品验证",
+    ])
+      expect(handoff).toContain(restriction);
+    expect(readTaskRequirements(["P03", "P04", "ARCH-25"], advisory)).toContain(
+      "仅合成回放时单列覆盖，未知外部结果继续保护",
+    );
   }
 });
 it("uses the original task and run for separate handoffs without conferring authorization", async () => {
