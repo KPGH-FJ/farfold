@@ -1,5 +1,6 @@
 // Advisory only. This does not replace the reports, double-parent check or review.
 const next = {
+  "pr-metadata-mismatch": "复核 PR 自身基线和当前主线，不复用矛盾的读数。",
   "stale-event": "查新事件和当前预览，不重跑过期事件。",
   follow: "跟进原运行，完成后再核检出与回执。",
   "verify-results": "核同一次尝试的作业、制品和原始回执。",
@@ -61,6 +62,23 @@ function failedStep(log) {
   }
   return null;
 }
+export function compareTarget(target) {
+  const { base, prBase, preview, head, parents, after } = target;
+  const differences = [];
+  if (prBase !== base) differences.push("pr-base-before");
+  if (parents.length !== 2 || parents[0] !== base)
+    differences.push("preview-base");
+  if (parents[1] !== head) differences.push("preview-head");
+  if (after) {
+    if (!after.openMain) differences.push("pr-state");
+    if (after.base !== base) differences.push("main-changed");
+    if (after.prBase !== after.base) differences.push("pr-base-after");
+    if (after.head !== head) differences.push("head-changed");
+    if (after.preview !== preview) differences.push("preview-changed");
+  }
+  return differences;
+}
+
 export function diagnoseAttempt({ run, target, jobs, logs, annotations }) {
   const result = { runId: run.id, attempt: run.run_attempt };
   const answer = (state) => ({ ...result, state, next: next[state] });
@@ -70,26 +88,40 @@ export function diagnoseAttempt({ run, target, jobs, logs, annotations }) {
   const scope = jobs.find((job) => job.name === "Delivery scope and tooling");
   const scopeLog =
     scope?.status === "completed" || scope?.conclusion ? logs(scope.id) : "";
+  let assessment;
   if (run.event === "pull_request") {
     if (!target || run.head_sha !== target.head) return answer("unknown");
-    if (!scope || scope.status === "in_progress" || scope.status === "queued")
-      return answer(active ? "follow" : "unknown");
     const observed = identity(scopeLog);
-    Object.assign(result, observed);
-    if (Object.values(observed).some((value) => !value))
-      return answer("unknown");
-    const { base, head, preview, parents } = target;
+    const mismatches = compareTarget(target);
+    const { base, head, preview } = target;
+    if (observed.eventBase && observed.eventBase !== base)
+      mismatches.push("event-base");
+    if (observed.eventHead && observed.eventHead !== head)
+      mismatches.push("event-head");
+    if (observed.checkout && observed.checkout !== preview)
+      mismatches.push("checkout");
+    const checked = !!observed.checkout && observed.checkout === preview;
+    Object.assign(result, observed, { checkoutVerified: checked, mismatches });
     if (
-      observed.eventBase !== base ||
-      observed.eventHead !== head ||
-      observed.checkout !== preview ||
-      parents.length !== 2 ||
-      parents[0] !== base ||
-      parents[1] !== head
+      mismatches.some((k) =>
+        [
+          "event-base",
+          "event-head",
+          "checkout",
+          "preview-base",
+          "preview-head",
+        ].includes(k),
+      )
     )
-      return answer("stale-event");
+      assessment = "stale-event";
+    else if (mismatches.length) assessment = "pr-metadata-mismatch";
+    else if (
+      Object.values(observed).some((v) => !v) &&
+      (!active || scope?.conclusion)
+    )
+      assessment = "unknown";
   } else if (run.event !== "push") return answer("unknown");
-  if (active) return answer("follow");
+  if (active) return answer(assessment ?? "follow");
   const failures = [];
   for (const job of jobs) {
     const labels = platforms.get(job.name);
@@ -123,13 +155,22 @@ export function diagnoseAttempt({ run, target, jobs, logs, annotations }) {
   }
   if (failures.length) {
     result.failures = failures;
-    if (failures.some((f) => f.reason)) return answer("unknown");
+    // An old run can have a real failure even after its preview is superseded.
+    if (failures.some((f) => f.reason)) {
+      if (
+        failures.every((f) => f.reason === "unknown") &&
+        assessment === "stale-event"
+      )
+        return answer(assessment);
+      return answer("unknown");
+    }
     return answer(
       failures.some((f) => f.step)
         ? "engineering-failed"
         : "runner-unavailable",
     );
   }
+  if (assessment) return answer(assessment);
   return answer(
     scope?.conclusion === "success" && run.conclusion === "success"
       ? "verify-results"

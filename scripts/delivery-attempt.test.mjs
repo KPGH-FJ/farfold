@@ -5,7 +5,7 @@ const base = "dae23771d8135ecbd11026d0819c7575717d582e";
 const head = "f491c6cf482cb7a4548422d9ed66853b89efedf1";
 const preview = "eb02b66998ccf074993bc6ad6ec009a582f7644f";
 const old = "0cc45fd82c71c3e93fc56573827fc6e2f5106ccc";
-const target = { base, head, preview, parents: [base, head] };
+const target = { base, prBase: base, head, preview, parents: [base, head] };
 const run = {
   id: 51284938829,
   run_attempt: 1,
@@ -189,4 +189,75 @@ it("checks the label, preserves mixed failures and diagnoses the tooling job", (
       { platform: "Windows", reason: "unknown" },
     ],
   });
+});
+
+const after = { base, prBase: base, head, preview, openMain: true };
+const success = { ...run, conclusion: "success" };
+it.each([
+  [old, base, "pr-base-before"],
+  [base, old, "pr-base-after"],
+])("isolates PR-only drift before %s and after %s", (prBase, later, key) => {
+  const detail = check({
+    run: success,
+    jobs: [scope],
+    target: { ...target, prBase, after: { ...after, prBase: later } },
+  });
+  expect(detail).toMatchObject({
+    state: "pr-metadata-mismatch",
+    mismatches: [key],
+    checkoutVerified: true,
+  });
+});
+it("preserves a completed engineering failure across a later change of preview or main", () => {
+  const result = check({
+    target: {
+      ...target,
+      prBase: base,
+      after: { ...after, base: old, preview: old },
+    },
+    logs: (id) => (id === 1 ? log() : stamp + "step=09 ms=1 exit=101"),
+  });
+  expect(result).toMatchObject({
+    state: "engineering-failed",
+    failures: [{ platform: "Windows", step: "09", exit: "101" }],
+  });
+  expect(result.mismatches).toEqual(
+    expect.arrayContaining([
+      "main-changed",
+      "preview-changed",
+      "pr-base-after",
+    ]),
+  );
+  const retired = check({
+    target: { ...target, preview: old },
+    logs: (id) => (id === 1 ? log() : stamp + "step=09 ms=1 exit=101"),
+  });
+  expect(retired).toMatchObject({
+    state: "engineering-failed",
+    checkoutVerified: false,
+    mismatches: ["checkout"],
+  });
+});
+it("distinguishes scope runner cancellation from an unverified checkout", () => {
+  const stopped = { ...scope, runner_id: 0, conclusion: "cancelled" };
+  const options = {
+    jobs: [stopped],
+    logs: () => "",
+    annotations: () => [
+      {
+        message:
+          "The job was not acquired by Runner of type hosted even after multiple attempts",
+      },
+    ],
+  };
+  expect(check(options)).toMatchObject({
+    state: "runner-unavailable",
+    checkoutVerified: false,
+    checkout: null,
+    failures: [{ job: "tooling", runner: "unavailable" }],
+  });
+  expect(check({ ...options, annotations: () => [] }).state).toBe("unknown");
+  expect(
+    check({ ...options, jobs: [{ ...stopped, runner_id: 42 }] }).state,
+  ).toBe("unknown");
 });

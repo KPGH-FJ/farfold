@@ -1,4 +1,8 @@
-import { sameDelivery, diagnoseAttempt } from "./delivery-attempt.mjs";
+import {
+  sameDelivery,
+  diagnoseAttempt,
+  compareTarget,
+} from "./delivery-attempt.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -216,12 +220,19 @@ function diagnose(args) {
     assert.ok(
       merge.parents.every((p) => typeof p.sha === "string" && sha.test(p.sha)),
     );
-    target = { base, head, preview, parents: merge.parents.map((p) => p.sha) };
+    assert.match(pr.baseRefOid, sha);
+    target = {
+      base,
+      prBase: pr.baseRefOid,
+      head,
+      preview,
+      parents: merge.parents.map((p) => p.sha),
+    };
     runs = deliveryRuns(head).filter((item) =>
       sameDelivery(item, number, head),
     );
   }
-  const attempts = runs.map((run) => {
+  const evidence = runs.map((run) => {
     const { id, run_attempt: attempt } = run;
     assert.ok(Number.isSafeInteger(id) && Number.isSafeInteger(attempt));
     const { jobs } = api(
@@ -235,38 +246,62 @@ function diagnose(args) {
           Number.isSafeInteger(job.id),
       ),
     );
-    return diagnoseAttempt({
+    const attemptLogs = new Map(),
+      notes = new Map();
+    for (const job of jobs) {
+      if (
+        job.name === "Delivery scope and tooling" ||
+        (job.conclusion === "failure" && job.name !== "Farfold delivery check")
+      ) {
+        try {
+          attemptLogs.set(
+            job.id,
+            execFileSync(
+              "gh",
+              ["api", repo + "actions/jobs/" + job.id + "/logs"],
+              { encoding: "utf8", stdio: "pipe", maxBuffer: 16 * 1024 * 1024 },
+            ),
+          );
+        } catch {
+          /* Missing logs cannot prove a checkout. */
+        }
+      }
+      if (job.conclusion === "cancelled" && job.runner_id === 0) {
+        try {
+          notes.set(job.id, api("check-runs/" + job.id + "/annotations"));
+        } catch {
+          /* Cancellation alone has no cause. */
+        }
+      }
+    }
+    return {
       run,
       target,
       jobs,
-      logs: (job) => {
-        try {
-          return execFileSync(
-            "gh",
-            ["api", repo + "actions/jobs/" + job + "/logs"],
-            { encoding: "utf8", stdio: "pipe", maxBuffer: 16 * 1024 * 1024 },
-          );
-        } catch {
-          return "";
-        }
-      },
-      annotations: (job) => api("check-runs/" + job + "/annotations"),
-    });
+      logs: (id) => attemptLogs.get(id) ?? "",
+      annotations: (id) => notes.get(id) ?? [],
+    };
   });
   if (target) {
     const after = readPullRequest(number);
-    assert.ok(
-      after.state === "OPEN" &&
-        after.baseRefName === "main" &&
-        after.headRefOid === target.head &&
-        after.potentialMergeCommit?.oid === target.preview &&
-        api("git/ref/heads/main").object.sha === target.base,
-    );
+    const base = api("git/ref/heads/main").object.sha;
+    assert.match(base, sha);
+    const checked = (value) =>
+      typeof value === "string" && sha.test(value) ? value : null;
+    target.after = {
+      base,
+      head: checked(after.headRefOid),
+      prBase: checked(after.baseRefOid),
+      preview: checked(after.potentialMergeCommit?.oid),
+      openMain: after.state === "OPEN" && after.baseRefName === "main",
+    };
   }
+  const attempts = evidence.map((data) => diagnoseAttempt(data));
   console.log(
     JSON.stringify(
       {
         target,
+        ...(target && { mismatches: compareTarget(target) }),
         attempts,
         ...(!attempts.length && {
           next: "没有匹配运行，核事件和工作流触发条件。",

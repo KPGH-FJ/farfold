@@ -305,7 +305,11 @@ export function readTaskContext(root, knownTasks, selected, statusText) {
       navigation: navigation.length ? navigation : undefined,
     });
   }
-  return { byTask, planPaths: plans.map((plan) => plan.path) };
+  return {
+    byTask,
+    positions: new Set(plans.map((plan) => plan.position)),
+    planPaths: plans.map((plan) => plan.path),
+  };
 }
 
 export function renderDeliveryContext() {

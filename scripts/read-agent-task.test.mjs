@@ -113,3 +113,44 @@ describe("task intake from the repository", () => {
     expect(() => readTaskRequirements(args)).toThrow(error);
   });
 });
+
+it("keeps retired plan paragraphs out of the final live handoff", async () => {
+  const { currentPosition } = await import("./read-agent-task.mjs");
+  const paragraphs =
+    "保留原稿，不得补发。\n\n先执行 #224 并送批 #215。\n\n再派发 [#237](https://github.com/KPGH-FJ/farfold/pull/237)。";
+  expect(currentPosition(paragraphs, { activePulls: [237] })).toBe(
+    "保留原稿，不得补发。\n\n再派发 [#237](https://github.com/KPGH-FJ/farfold/pull/237)。",
+  );
+  for (const advisory of [
+    { activePulls: [] },
+    { stale: true },
+    { activePulls: [237], stale: true },
+  ]) {
+    expect(currentPosition(paragraphs, advisory)).toBe("保留原稿，不得补发。");
+    const handoff = readTaskRequirements(["P01", "ARCH-06"], advisory);
+    expect(handoff).not.toMatch(
+      /先沿 \[#224|沿 \[#224|再派发 \[#237|指定 \[#215/,
+    );
+    expect(handoff).toContain("AC-REQUEST-06");
+  }
+});
+it("uses the original task and run for separate handoffs without conferring authorization", async () => {
+  const { issueLines } = await import("./read-agent-task.mjs");
+  const item = {
+    taskId: "P01",
+    kind: "engineering",
+    runId: "same-prefix-1",
+    status: "reported",
+  };
+  const lines = issueLines([
+    item,
+    { ...item },
+    { ...item, runId: "same-prefix-2" },
+    { ...item, taskId: "ARCH-06" },
+    { ...item, runId: "done", status: "verified" },
+  ]);
+  expect(lines).toHaveLength(3);
+  expect(new Set(lines).size).toBe(3);
+  expect(lines.join(" ")).toContain("same-prefix-2");
+  expect(lines.join(" ")).not.toMatch(/已授权|done/);
+});
