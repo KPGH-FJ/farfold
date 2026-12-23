@@ -98,10 +98,28 @@ if (
     const lines = [
       ...advisory.summary,
       advisory.cursor,
+      advisory.host
+        ? "独立调度 " +
+          (advisory.host.paused
+            ? "已暂停"
+            : "已登记，实际加载查 task-host status") +
+          " · " +
+          advisory.host.version.slice(0, 9)
+        : null,
+      ...(advisory.issues ?? [])
+        .filter((i) => i.status !== "verified")
+        .map(
+          (i) =>
+            "待复核 " + i.taskId + " " + i.kind + " " + (i.owner ?? "待接手"),
+        ),
       ...(advisory.pending ?? []).map(
         (job) =>
           "待接回 " +
-          job.input.goal +
+          (job.targets?.length > 1
+            ? job.targets
+                .map(({ goal, platform }) => goal + "/" + platform)
+                .join("、") + "（共用工程，分别判定）"
+            : job.input.goal) +
           " " +
           job.input.kind +
           (job.input.pr ? " #" + job.input.pr : "") +

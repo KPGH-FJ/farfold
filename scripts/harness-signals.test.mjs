@@ -103,6 +103,19 @@ describe("optimization events and recurring causes", () => {
     expect(result[0]).toEqual(check([a])[0]);
     expect(check([b, a, b, incident("retest", "P03")])).toEqual(result);
   });
+  it("ignores reimported reports and fixes inside the next comparison window", () => {
+    const row = (id) => ({ ...incident("retest", id), runId: "R-" + id });
+    const done = (id) => ({
+      ...row(id),
+      issue: { ...row(id).issue, handledBy: "proof" },
+    });
+    const reports = [done("A"), done("B"), row("A"), row("C")];
+    const repeats = (rows) => check(rows).filter((x) => x.kind === "repeat");
+    expect(repeats(reports)).toEqual([]);
+    expect(repeats([...reports, done("B"), row("D")])).toMatchObject([
+      { action: expect.stringContaining("复发") },
+    ]);
+  });
   it("does not count a run attributed to two tasks twice or lose its safety alert", () => {
     const rows = ["P01", "P02"].map((taskId) => ({
       ...incident("misdispatch", taskId),
@@ -261,4 +274,42 @@ describe("Beijing schedule and task follow-up", () => {
     ])
       expect(() => check([], options)).toThrow("检查时间或执行阶段无效");
   });
+});
+
+it("separates handled issues from reminders and protects a new occurrence", () => {
+  const one = { ...incident("draft"), runId: "first" };
+  const fixed = { ...one, issue: { ...one.issue, handledBy: "proof-1" } };
+  const next = { ...one, runId: "second" };
+  const original = check([one]);
+  expect(check([fixed]).map((x) => x.kind)).toEqual(["handled"]);
+  const reported = check([fixed, next]);
+  expect(reported.map((r) => r.kind)).toEqual(["handled", "event"]);
+  expect(reported[1].action).toContain("复发");
+  expect(reported[1].action).toContain("保护");
+  expect(reported[1].key).not.toBe(original[0].key);
+  expect(check([fixed, next, next])).toEqual(reported);
+  const third = { ...one, runId: "third" };
+  const both = check([fixed, next, third, next, third]);
+  expect(both.slice(0, 2)).toEqual(reported);
+  expect(both.map((r) => r.kind)).toEqual(["handled", "event", "event"]);
+  expect(both[2].action).toEqual(reported[1].action);
+  expect(JSON.stringify(both)).not.toMatch(/proof-1|second|third/);
+});
+
+it("keeps a safety alert when the handling reference is missing or ambiguous", () => {
+  const issue = { ...incident("permission"), runId: "one" };
+  for (const ref of ["none", "unknown", "private/path"]) {
+    expect(
+      check([{ ...issue, issue: { ...issue.issue, handledBy: ref } }]),
+    ).toEqual(check([issue]));
+  }
+  const later = {
+    ...issue,
+    runId: "second",
+    issue: { ...issue.issue, handledBy: "r2" },
+  };
+  expect(check([issue, later]).map((x) => x.kind)).toEqual([
+    "event",
+    "handled",
+  ]);
 });
