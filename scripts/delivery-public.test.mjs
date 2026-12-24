@@ -329,7 +329,11 @@ function shellFixture() {
   writeFileSync(path, "Synthetic fixture.\n");
   commit();
   const command = join(root, "corepack");
-  const mock = (fail, collection = false) =>
+  const mock = (
+    fail,
+    collection = false,
+    suite = "scripts/delivery-public.test.mjs",
+  ) =>
     writeFileSync(
       command,
       [
@@ -343,9 +347,7 @@ function shellFixture() {
         "echo ' FAIL  scripts/private.test.mjs > " + marker + "' >&2",
         collection
           ? "echo ' FAIL  scripts/delivery-public.test.mjs [ scripts/delivery-public.test.mjs ]' >&2"
-          : "echo ' FAIL  scripts/delivery-public.test.mjs > PUB10 " +
-            marker +
-            "' >&2",
+          : "echo ' FAIL  " + suite + " > PUB10 " + marker + "' >&2",
         "echo 'AssertionError: " + marker + "' >&2",
         "echo 'tool-case=PUB19-error' >&2",
         "echo 'tool-suite=999' >&2",
@@ -448,6 +450,67 @@ shellTest(
 // Slow subprocess startup must not consume another scenario's time.
 const tooling = "Run task and receipt tooling checks";
 const affected = "Run affected checks";
+// A docs-only fixture runs "pnpm test scripts", even in the affected
+// job. Change a frontend file to exercise the real full-suite command.
+function frontendFixture() {
+  const fixture = shellFixture();
+  const { repo, commit } = fixture;
+  const root = join(repo, "docs/evidence/2026-10-09-capability-hardening");
+  for (const name of [
+    "attachment-archive",
+    "claude-history",
+    "history-search",
+  ]) {
+    const dir = join(root, name, "backend");
+    mkdirSync(dir, { recursive: true });
+    for (const prefix of ["actual", "canonical", "final"])
+      writeFileSync(join(dir, prefix + "-wire.json"), "{}");
+  }
+  mkdirSync(join(repo, "src"));
+  writeFileSync(join(repo, "src/Panel.test.tsx"), "");
+  commit();
+  return fixture;
+}
+
+shellTest(
+  "preserves success when full-suite diagnostics exceed the capture limit",
+  () => {
+    const { root, check, output } = frontendFixture();
+    writeFileSync(
+      join(root, "corepack"),
+      [
+        "#!/bin/sh",
+        'if [ "$*" = "pnpm test" ]; then',
+        "  dd if=/dev/zero bs=1048576 count=17 >&2",
+        "  exit $?",
+        "fi",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    const { stdout } = check(["bash", "-e", "-c", step(affected)], true);
+    expect(stdout).toMatch(/^step=05 ms=[0-9]+ exit=0$/m);
+    expect(stdout).not.toContain("tool-suite");
+    expect(existsSync(output)).toBe(true);
+  },
+);
+
+shellTest.each([
+  ["scripts/delivery-public.test.mjs", 2, ["tool-case=PUB10-assertion"]],
+  ["src/Panel.test.tsx", 3, []],
+  ["src/untracked.test.tsx", null, []],
+])("filters full-suite failures from %s", (suite, index, cases) => {
+  const { output, check, mock } = frontendFixture();
+  mock("test", false, suite);
+  const { stdout } = check(["bash", "-e", "-c", step(affected)], false);
+  expect(stdout).toMatch(/^step=04 ms=[0-9]+ exit=0$/m);
+  expect(stdout).toMatch(/^step=05 ms=[0-9]+ exit=1$/m);
+  expect(stdout.match(/^tool-suite=.*$/gm) ?? []).toEqual(
+    index ? ["tool-suite=" + index] : [],
+  );
+  expect(stdout.match(/^tool-case=.*$/gm) ?? []).toEqual(cases);
+  expect(existsSync(output)).toBe(false);
+});
+
 shellTest.each([
   ["PUB13", tooling, "install", null],
   ["PUB14", tooling, "test", "05"],
