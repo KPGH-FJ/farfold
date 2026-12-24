@@ -720,3 +720,70 @@ for (const goal of ["P01", "P02"])
       ]);
     },
   );
+
+hostTest(
+  "reuses a finished observation for both goals after retirement and runs only the independent event",
+  { timeout: 30000 },
+  () => {
+    const s = observationGrant({ shared: true });
+    expect(s.run("tick").reason).toBe("observed");
+    const [completed] = s.read().jobs;
+    expect(s.reads()).toEqual(firstRequests);
+    s.run("pause");
+    s.run("disable");
+    s.run("retire");
+    s.config.grant = "renewed";
+    s.config.jobs.reverse();
+    s.config.jobs.push({
+      intent: "independent",
+      action: "observe",
+      input: { ...main, goal: "P03", pr: 43, run: 124 },
+    });
+    s.setup();
+    expect(s.reads()).toEqual(firstRequests);
+    expect(s.run("status")).toMatchObject({
+      grantObservations: 0,
+      claims: 0,
+      actions: 0,
+    });
+    expect(s.run("tick").reason).toBe("observed");
+    expect(s.read().jobs).toEqual([
+      completed,
+      expect.objectContaining({ state: "done", input: s.config.jobs[2].input }),
+    ]);
+    expect(s.reads()).toEqual([
+      ...firstRequests,
+      "graphql",
+      "repos/KPGH-FJ/farfold/pulls/43",
+      "repos/KPGH-FJ/farfold/actions/runs/124/attempts/2",
+    ]);
+    expect(s.run("status")).toMatchObject({
+      results: 2,
+      grantObservations: 1,
+      claims: 0,
+      actions: 0,
+    });
+  },
+);
+
+hostTest(
+  "rejects mismatched shared observation evidence even when the referenced goal is first",
+  { timeout: 20000 },
+  () => {
+    const s = observationGrant({ shared: true });
+    s.run("tick");
+    s.run("pause");
+    s.run("disable");
+    s.run("retire");
+    s.config.grant = "renewed";
+    s.config.jobs.reverse();
+    s.run("configure", s.config);
+    const state = s.read();
+    state.jobs[0].host.result.event = "f".repeat(64);
+    writeFileSync(s.cursor, JSON.stringify(state));
+    const before = readFileSync(s.cursor);
+    expect(s.run("enable", {}, true).reason).toBe("verify-prior-result");
+    expect(readFileSync(s.cursor)).toEqual(before);
+    expect(s.reads()).toEqual(firstRequests);
+  },
+);

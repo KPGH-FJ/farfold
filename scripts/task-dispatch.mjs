@@ -338,13 +338,18 @@ export async function enable(ctx) {
         // Two goals may name one original workflow attempt in this grant.
         // Keep the first operation and its exact owner. No second action.
         need(
-          job.action === "observe" &&
-            j.host?.action === "observe" &&
-            j.state === "waiting" &&
-            !j.host.result,
+          job.action === "observe" && j.host?.action === "observe",
           "existing-event",
         );
-        dataFor(ctx, j);
+        // register checked the exact attempt, source and owner. The receipt
+        // belongs to the original operation, regardless of target order.
+        const original = dataFor(ctx, j);
+        if (j.state === "done") {
+          checkExclusive(s.jobs, j);
+          verifyObservation(j, original);
+        } else {
+          need(j.state === "waiting" && !j.host.result, "existing-event");
+        }
         continue;
       }
       j.host = {
