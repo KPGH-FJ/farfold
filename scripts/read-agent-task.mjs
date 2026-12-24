@@ -173,7 +173,7 @@ if (
         throw new Error(
           "分工复核需指定一个操作。只读查询用 --work --read-only。",
         );
-      const { checkAssignment } = await import("./task-work.mjs");
+      const { checkAssignment, workFailure } = await import("./task-work.mjs");
       const mode = args[1] === "--read-only" ? "inspect" : args[1];
       try {
         console.log(
@@ -181,10 +181,9 @@ if (
             await checkAssignment(mode, JSON.parse(readFileSync(0, "utf8"))),
           ),
         );
-      } catch {
-        throw new Error(
-          "未确认分工。核原任务、版本、归属、授权和资源，外部操作不得重发。",
-        );
+      } catch (error) {
+        console.error(JSON.stringify(workFailure(error)));
+        process.exitCode = 1;
       }
     } else {
       const request = args.filter(

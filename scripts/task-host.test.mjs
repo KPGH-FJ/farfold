@@ -862,3 +862,79 @@ test(
     expect(s.run("status").active).toBe(false);
   },
 );
+
+function collideBeforeClaim(changeVersion) {
+  const s = make();
+  s.setup();
+  const next = changeVersion
+    ? s.git(
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "synthetic version",
+      )
+    : "";
+  // Hold a real second connection only across the first BEGIN. No sleeps
+  // or changes to the installed scripts, the environment or the worker.
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import { DatabaseSync } from "node:sqlite";
+    import { execFileSync } from "node:child_process";
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function(sql) {
+      if (!sql.includes("BEGIN EXCLUSIVE")) return exec.call(this, sql);
+      DatabaseSync.prototype.exec = exec;
+      const other = new DatabaseSync(".git/output/private/task-followup/writer.sqlite");
+      other.exec("PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE");
+      try { return exec.call(this, sql); }
+      catch (error) {
+        if (error.errcode === 5 && !this.isTransaction) console.error("collision-before-claim");
+        if ("${next}") execFileSync("git", ["update-ref", "HEAD", "${next}"]);
+        throw error;
+      } finally { other.close(); }
+    };
+    await import("./scripts/task-host.mjs");
+  `,
+      "scripts/task-host.mjs",
+      "tick",
+    ],
+    {
+      cwd: s.cwd,
+      encoding: "utf8",
+      env: { HOME: process.env.HOME, PATH: process.env.PATH },
+      timeout: 20000,
+    },
+  );
+  expect(child.stderr).toContain("collision-before-claim");
+  return { child, s };
+}
+test(
+  "a checkout change while waiting cannot consume a host claim",
+  opts,
+  () => {
+    const { child, s } = collideBeforeClaim(true);
+    expect(s.read().jobs[0].host.history).toHaveLength(0);
+    expect(child.stderr).toContain("version-changed");
+  },
+);
+test(
+  "a short SQLite collision before the host claim cannot consume a wake",
+  opts,
+  () => {
+    const { child, s } = collideBeforeClaim(false);
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(child.stdout).result).toBe("agenda-verified");
+    expect(s.run("tick").reason).toBe("no-ready-work");
+    expect(s.run("status")).toMatchObject({
+      claims: 1,
+      actions: 1,
+      results: 1,
+    });
+  },
+);

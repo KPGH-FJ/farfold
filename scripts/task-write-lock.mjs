@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { lstat, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { checkPrivatePath } from "./private-evidence.mjs";
 
@@ -25,9 +26,29 @@ function sqlite() {
   }
 }
 
+// Only a failed SQLite acquisition can return this sentinel. A later error
+// from work, publication or cleanup must never cause the write to run again.
+const contended = Symbol("contended");
+export class WriterBusy extends Error {
+  code = "EEXIST";
+  status = "busy";
+}
+
+export async function withWriteLock(root, dir, work, beforeRetry) {
+  // Four local retries at most. On the last collision only read back the owner.
+  for (const delay of [8, 24, 64, 160, 0]) {
+    const result = await attempt(root, dir, work);
+    if (result !== contended) return result;
+    if (!beforeRetry) break;
+    if (delay) await sleep(delay / 2 + (Math.random() * delay) / 2);
+    await beforeRetry();
+  }
+  throw new WriterBusy();
+}
+
 // Keep the inode stable. SQLite owns only the OS locks on an empty private
 // file. No table, journal or second copy of the cursor is needed.
-export async function withWriteLock(root, dir, work) {
+async function attempt(root, dir, work) {
   await checkPrivatePath(root, dir, { directory: true });
   const path = join(root, dir, "writer.sqlite");
   try {
@@ -49,7 +70,7 @@ export async function withWriteLock(root, dir, work) {
       // without SQL writes. Keep that header process-local across abrupt exit.
       db.exec("PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE");
     } catch (error) {
-      if (error.errcode === 5) error.code = "EEXIST";
+      if (error.errcode === 5 && db.isTransaction === false) return contended;
       throw error;
     }
     // Legacy writers use mkdir("busy"). An unmarked legacy directory has

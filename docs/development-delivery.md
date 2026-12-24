@@ -257,7 +257,7 @@ gh pr checks "$pr_number"
    node scripts/delivery-pr.mjs --owner-request "$pr_number" "$base_commit" "$head_commit" "$preview_commit"
    ```
 
-3. **人工确认。** 返回 `manual-verification-required` 后逐项核上述原件，发现字段为 `null` 仍要查原审查。齐备后把首行改为“请 KPGH-FJ 批准”，写候选和送批时间，一次汇总。变更时恢复暂缓并按影响补验。合入前读回批准的候选与时间，若早于审查完成，须请所有者在结果齐备后确认。
+3. **人工确认。** 使用本地交付资料时，将记录路径作为上条命令的最后一个参数。入口会先核同一候选和补验行为，未带记录的命令不验证行为覆盖。返回 `manual-verification-required` 后逐项核上述原件，发现字段为 `null` 仍要查原审查。齐备后把首行改为“请 KPGH-FJ 批准”，写候选和送批时间，一次汇总。变更时恢复暂缓并按影响补验。合入前读回批准的候选与时间，若早于审查完成，须请所有者在结果齐备后确认。
 
 脚本报错、状态不明或有未处理发现时保持暂缓。若官方确认未启动自动审查或评论格式改变，人工核当前预览、回执及实际启动的审查与处理结果，在 PR 写明依据。评论尚未出现不能当成未启动。
 
@@ -273,7 +273,8 @@ gh pr checks "$pr_number"
 
 - `base` 和 `head` 用完整 SHA。`review` 填同一基线和候选、`reviewer`、`summary` 及真实 `verdict`，校验只接受 `approved`。
 - `stable.required` 跟随路径判定的 `macProduct`，`installed.required` 跟随含补选的 `product`，各写 `reason`。纯文档无补选时二者为假且 `installed.receipts` 为空数组。稳定验证适用时交 `stable.report` 与 `stable.sha256`，核 Mac arm64 在候选 `head` 上的七项结果。
-- 先从规格、改动与独审逐个平台列出必验行为，再逐项核已有回执。补验安装场景时在 `review.additionalInstalled` 数组加条目，如 `{"platform":"windows-x64","caseId":"draft","reason":"共用草稿恢复受影响"}`，提交同平台、同 `caseId` 的有效回执。必须同次验证的行为放在一项的 `observationIds` 数组中，只认同平台、同案、同份签封的必需观察。允许分别补验时分列。缺口按上述数组中从 1 起的序号与平台指出。只补缺项，不拆旧签封。补选任一平台（含 macOS）只增加安装要求，不改变 CI 作业或原有 `stable` 要求。
+- 从规格、改动和独审逐平台列出候选必验行为。补验原稿恢复时，给 `review.additionalInstalled` 增加 `{"platform":"windows-x64","caseId":"draft","reason":"共用草稿恢复受影响","observationIds":["restore"]}`。同次必验行为写在同一项，须由该平台、该候选适用的同案同份签封全部证明。允许分次时分项。另一平台或仅有 `ui` 的回执不证明恢复。
+- 只有整案签封本身已足够、没有额外指定观察时，才用 `{"platform":"windows-x64","caseId":"draft","reason":"核整案","wholeCase":true}`。两种表达二选一。仅有平台、案例、原因的旧补验项待独审核清范围，按序号和平台补明要求，不从文字猜测行为。保留旧原件，复用仍有效部分，只补缺项。补选不改变工程作业和原有 `stable` 要求。
 - 各适用平台的 `installed.receipts` 填 `{ path, sha256, productCommit, binarySha256, requirementIds, mode, build }`，`build` 为构建记录的 `{ path, sha256 }`。安装须来自 `head` 或受测预览，构建源码树须等于预览树，回执须覆盖所列原要求。`reuse` 另附 `revalidation: { path, sha256 }`，并在 `review.revalidations` 逐项绑定 `receiptSha256` 与 `revalidationSha256`。见[补验](#何时补验)。
 
 ### 合入及主线读回

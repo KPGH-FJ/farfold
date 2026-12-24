@@ -245,7 +245,7 @@ async function acknowledge(
 
 // A private cursor is opt-in per repository, outside each checkout. There is no
 // hook, timer or network request during ordinary offline reads.
-export async function transaction(root, mode, work) {
+export async function transaction(root, mode, work, beforeRetry) {
   if (mode === "init")
     await checkPrivatePath(root, dir, { directory: true, create: true });
   if (!existsSync(join(root, dir))) {
@@ -280,7 +280,7 @@ export async function transaction(root, mode, work) {
     }
     return result;
   };
-  return write ? withWriteLock(root, dir, run) : run();
+  return write ? withWriteLock(root, dir, run, beforeRetry) : run();
 }
 
 // Keep only the counters used by the screen. Never copy an entire evidence
@@ -587,8 +587,13 @@ export async function advance(
 
 // The host already holds the original cursor transaction. It must not
 // advance unrelated (in particular, dedicated operator) deadlines.
-export async function capture(state, record, now = new Date().toISOString()) {
-  return screen(state, { now, record, batch: [], phase: "event", local: true });
+export async function capture(
+  state,
+  record,
+  now = new Date().toISOString(),
+  batch = [],
+) {
+  return screen(state, { now, record, batch, phase: "event", local: true });
 }
 async function screen(
   state,
@@ -600,7 +605,8 @@ async function screen(
   if (
     !state.enabled ||
     (skipReason && inputs.length) ||
-    record?.optimization === true
+    // Exclude a trial itself, never an unrelated job observed at intake.
+    (record?.optimization === true && !batch.length)
   ) {
     for (const item of inputs)
       measurements.push(
@@ -628,7 +634,7 @@ async function screen(
       const records = [...state.summaries, ...incomplete];
       // Only identify the closing task. The merged incident is already in
       // intake order and replaying a stale copy here could reopen it.
-      if (phase === "finish")
+      if (phase === "finish" && !record?.optimization)
         records.push({
           taskId: row?.harnessEvaluation?.taskId ?? row?.taskId ?? finishTask,
         });
