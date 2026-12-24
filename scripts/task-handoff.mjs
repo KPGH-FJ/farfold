@@ -1,4 +1,4 @@
-// A retired host can explicitly return an unobserved event. Preserve the
+// A retired host can explicitly return an unfinished read-only event. Preserve the
 // original identity and cancellation. No request is made by this command.
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
   observationOnly,
   targets,
   checkExclusive,
+  checkWaitAvailable,
 } from "./task-events.mjs";
 import { home, launch, load, unchanged, need } from "./task-host-config.mjs";
 import {
@@ -21,7 +22,7 @@ import {
   timestamp,
 } from "./task-worker.mjs";
 
-export function untouched(j) {
+export function transferableObservation(j) {
   return (
     observationOnly(j.input) &&
     j.host?.action === "observe" &&
@@ -29,7 +30,10 @@ export function untouched(j) {
     !j.host.result &&
     !j.host.issue &&
     !j.host.needsReview &&
-    !j.host.lastObservationAt &&
+    ((j.host.lastObservationAt === undefined &&
+      j.host.lastObservation === undefined) ||
+      (j.host.lastObservation === "pending" &&
+        Number.isFinite(Date.parse(j.host.lastObservationAt)))) &&
     !j.host.measurements?.length &&
     !j.claim &&
     !j.claimedAt &&
@@ -107,7 +111,7 @@ export async function handoff(base, data) {
         j.host?.withdrawn === retired &&
         j.host.retired === retired &&
         !j.host.releasedTo &&
-        untouched(j) &&
+        transferableObservation(j) &&
         j.owner === owner &&
         j.host.op === data.operation &&
         isDeepStrictEqual(input, j.input) &&
@@ -115,7 +119,7 @@ export async function handoff(base, data) {
         hash(artifactBytes(path)) === retired,
       "review-original",
     );
-    checkExclusive(s.jobs, j);
+    checkTransfer(s.jobs, j);
     if (next) {
       unchanged(next);
       need(
@@ -151,7 +155,14 @@ export async function handoff(base, data) {
   });
 }
 
-export function reopen(ctx, j) {
+function checkTransfer(jobs, j) {
+  checkExclusive(jobs, j);
+  for (const target of targets(j))
+    checkWaitAvailable(jobs, { ...j.input, ...target });
+}
+
+export function reopen(ctx, j, jobs) {
+  checkTransfer(jobs, j);
   const previous = j.transfers?.at(-1);
   need(
     previous?.to === "host" &&
@@ -159,7 +170,7 @@ export function reopen(ctx, j) {
       previous.grant === ctx.grant &&
       j.host.releasedTo === ctx.fingerprint &&
       j.state === "cancelled" &&
-      untouched(j) &&
+      transferableObservation(j) &&
       matches(ctx, j) &&
       previous.priorHost.retired === j.host.retired &&
       j.host.retired === j.host.withdrawn &&

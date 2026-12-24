@@ -392,6 +392,7 @@ function observationGrant({
   cut,
   trigger = "graphql",
   second = false,
+  shared = false,
   page = false,
   first = run,
 } = {}) {
@@ -445,6 +446,12 @@ function observationGrant({
   s.config.mode = "main";
   s.config.tools.gh = gh;
   s.config.jobs = [{ intent: "read-original", action: "observe", input: main }];
+  if (shared)
+    s.config.jobs.push({
+      intent: "shared",
+      action: "observe",
+      input: { ...main, goal: "P02" },
+    });
   if (second)
     s.config.jobs.push({
       intent: "another",
@@ -651,3 +658,52 @@ hostTest(
     expect(normal.follow("show").pending).toEqual([]);
   },
 );
+
+hostTest(
+  "hands back a confirmed pending attempt without forgetting the last read or issuing a request",
+  { timeout: 20000 },
+  () => {
+    const s = observationGrant({
+      first: { ...run, status: "in_progress", conclusion: null },
+    });
+    expect(s.run("tick").reason).toBe("no-ready-work");
+    const last = s.read().jobs[0].host.lastObservationAt;
+    expect(last).toBeTruthy();
+    const input = withdrawal(s);
+    expect(s.run("handoff", input)).toMatchObject({
+      id: input.id,
+      state: "waiting",
+    });
+    expect(s.reads()).toEqual(firstRequests);
+    expect(s.read().jobs).toMatchObject([
+      {
+        id: input.id,
+        input: main,
+        state: "waiting",
+        transfers: [{ priorHost: { lastObservationAt: last } }],
+      },
+    ]);
+    expect(s.follow("show").pending).toHaveLength(1);
+  },
+);
+
+for (const goal of ["P01", "P02"])
+  hostTest(
+    "keeps a retired event withdrawn if a new owner already watches its replacement for " +
+      goal,
+    { timeout: 20000 },
+    () => {
+      const s = observationGrant({ shared: goal === "P02" });
+      const transfer = withdrawal(s);
+      const replacement = { ...main, goal, head: a, merge: c, run: 789 };
+      expect(
+        s.follow("watch", { owner: "other", input: replacement }).state,
+      ).toBe("waiting");
+      const before = readFileSync(s.cursor);
+      s.run("handoff", transfer, true);
+      expect(readFileSync(s.cursor)).toEqual(before);
+      expect(s.follow("show").pending).toMatchObject([
+        { owner: "other", input: replacement },
+      ]);
+    },
+  );

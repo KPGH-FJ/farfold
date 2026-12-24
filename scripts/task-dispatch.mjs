@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { checkPrivatePath } from "./private-evidence.mjs";
 import { checkModel } from "./task-model-check.mjs";
-import { untouched, reopen } from "./task-handoff.mjs";
+import { transferableObservation, reopen } from "./task-handoff.mjs";
 import { transaction, capture } from "./task-followup.mjs";
 import {
   register,
@@ -314,7 +314,7 @@ export async function enable(ctx) {
           );
           continue;
         }
-        if (old.host.releasedTo) reopen(ctx, old);
+        if (old.host.releasedTo) reopen(ctx, old, s.jobs);
         need(
           ["ready", "waiting"].includes(old.state) &&
             old.id === identity(job.input),
@@ -426,7 +426,11 @@ export async function control(ctx, cmd) {
     const withdrawn = [];
     for (const j of mine(s).filter(active)) {
       dataFor(ctx, j);
-      if (j.state === "waiting" && untouched(j) && !h.checkFailures)
+      if (
+        j.state === "waiting" &&
+        transferableObservation(j) &&
+        !h.checkFailures
+      )
         j.host.withdrawn = ctx.fingerprint;
       transition(j, "cancel", ctx.owner, h.disabledAt);
       withdrawn.push(j.id);
@@ -575,6 +579,7 @@ async function recordObservations(ctx, s, observations) {
     const at = timestamp();
     observe(j, latest, at);
     j.host.lastObservationAt = at;
+    j.host.lastObservation = latest;
     if (latest === "unknown") {
       j.host.issue = "check-original";
       j.host.needsReview = true;
@@ -1283,7 +1288,7 @@ export async function retire(ctx) {
       if (
         j.host.withdrawn === ctx.fingerprint &&
         j.state === "cancelled" &&
-        untouched(j)
+        transferableObservation(j)
       ) {
         j.host.retired = ctx.fingerprint;
         eligible.push({

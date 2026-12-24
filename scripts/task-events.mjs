@@ -79,6 +79,20 @@ export function checkExclusive(jobs, job) {
     "Resolve the other registration first",
   );
 }
+// A retired event can have more than one goal. Returning it to the
+// foreground has the same exclusion rules as registering each goal.
+export function checkWaitAvailable(jobs, input) {
+  assert.ok(
+    !jobs.some(
+      (j) =>
+        active(j) &&
+        j.input.kind === input.kind &&
+        j.input.pr === input.pr &&
+        targets(j).some((x) => isDeepStrictEqual(x, target(input))),
+    ),
+    "Resolve the original wait first",
+  );
+}
 export function register(jobs, input, owner, now) {
   const id = identity(input);
   assert.match(owner, code);
@@ -96,16 +110,7 @@ export function register(jobs, input, owner, now) {
     if (targets(same).some((x) => isDeepStrictEqual(x, target(input))))
       return same;
   }
-  assert.ok(
-    !jobs.some(
-      (j) =>
-        active(j) &&
-        j.input.kind === input.kind &&
-        j.input.pr === input.pr &&
-        targets(j).some((x) => isDeepStrictEqual(x, target(input))),
-    ),
-    "Resolve the original wait first",
-  );
+  checkWaitAvailable(jobs, input);
   if (same) {
     (same.references ??= []).push(target(input));
     return same;

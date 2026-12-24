@@ -136,7 +136,7 @@ node scripts/task-followup.mjs show
 
 **换版或回退** 核实本次已停、无在途后用 `node scripts/task-host.mjs retire` 封存旧配置。在受审版本重新查 `show`，核原任务和当前授权后再配置。活动委托使用版本 3 的游标阻止旧工具同时写入。安全停用时回到版本 2。不能读回时保持冻结，以原件交接，不覆盖游标。对旧客户端、手工 GitHub 操作、其他机器和原专属会话，没有跨入口的自动阻断保证。
 
-**交回未执行的只读观察** 仅当原 `observe` 没有尝试、观察结果、待复核问题或待补记录时使用。先保留原输入与停用前的 `id`、`owner`、`operation`，核完上述停用条件，再核 `retire` 返回的 `retired` 摘要和 `eligible` 中对应的原始字段。由主责核当前许可，确定唯一接收者后执行 `node scripts/task-host.mjs handoff < "$review"`。受限 JSON 含上述四个值、完整原事件 `input`、经确认的 `authorized: true` 和以下一种去向。此操作只处理一条原登记，保留原撤销记录，不查远端，不代为派工。
+**交回尚未完成的只读观察** 仅当原 `observe` 从未查询或原件明确为 `pending`，且没有执行尝试、终态、待复核问题或待补记录时使用。逐目标核对，已有新版等待或其他主责接手时保留旧项的撤销状态。先保留原输入与停用前的 `id`、`owner`、`operation`，核完上述停用条件，再核 `retire` 返回的 `retired` 摘要和 `eligible` 中对应的原始字段。由主责核当前许可，确定唯一接收者后执行 `node scripts/task-host.mjs handoff < "$review"`。受限 JSON 含上述四个值、完整原事件 `input`、经确认的 `authorized: true` 和以下一种去向。此操作只处理一条原登记，保留原撤销记录，不查远端，不代为派工。
 
 - `to: "foreground"` 要求没有其他配置。用 `task-followup.mjs show` 核原等待已归前台，再由原主责查漏。
 - `to: "host"` 须另有新委托，先按同一目标与意图配置，再在交回输入加新 `grant`。交回后等待仍撤销。只有原主责已交回且获准单独 `enable` 才会恢复。已执行、已查到结果或状态不明时核原件，禁止借交回重新登记。
