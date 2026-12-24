@@ -66,6 +66,13 @@
   flex-shrink: 0;
   flex-wrap: wrap;
 }
+.agent-program-path > span,
+.installation-path,
+.agent-program-change dd,
+.program-removal-path {
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
 .program-path,
 .program-dependency-details {
   color: var(--ink-2);

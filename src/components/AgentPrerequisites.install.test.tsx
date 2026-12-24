@@ -665,3 +665,331 @@ it("keeps missing program installation visible with diagnostic text collapsed", 
   ).toBe(true);
   expect(before).not.toHaveBeenCalled();
 });
+
+it("separates an unconfigured launch from a missing installation after preparing a candidate", async () => {
+  current = versionedProgram("unknown");
+  current.dependencies[0].status = "missing";
+  current.dependencies[0].installable = false;
+  h.invoke.mockImplementation(async () => current);
+  click(button(await settled(), S.installCandidate));
+  const nodes = await settled();
+  expect(
+    nodes.some((node) => node.props.children === "当前未找到可用程序"),
+  ).toBe(true);
+  expect(paragraphs(nodes)).toContain(S.candidateInstalled);
+  expect(ready).toHaveBeenLastCalledWith(false);
+  expect(installed).toHaveBeenCalledOnce();
+  expect(before).not.toHaveBeenCalled();
+});
+
+it("refreshes the unselected installation even if preparation changed while installing it", async () => {
+  current = versionedProgram();
+  const request = deferred<PreparationInfo>();
+  h.invoke.mockImplementation((command: string) =>
+    command === "agent_dependency_install"
+      ? request.promise
+      : Promise.resolve(current),
+  );
+  click(button(await settled(), S.installCandidate));
+  await settled();
+  props.refreshKey = "updated-program";
+  await settled();
+  request.resolve(current);
+  await settled();
+  expect(installed).toHaveBeenCalledOnce();
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "agent_preparation"),
+  ).toHaveLength(2);
+});
+
+it.each(["completed", "cancelled", "list-failed"] as const)(
+  "keeps progress and the %s outcome if the same Agent refreshes during candidate setup",
+  async (outcome) => {
+    current = versionedProgram();
+    const request = deferred<PreparationInfo>();
+    let channel!: { onmessage: (progress: unknown) => void };
+    h.invoke.mockImplementation((command: string, args) => {
+      if (command === "agent_dependency_install") {
+        channel = args.onProgress;
+        return request.promise;
+      }
+      return Promise.resolve(current);
+    });
+    if (outcome === "list-failed")
+      installed.mockRejectedValueOnce(new Error("list-refresh-fixture"));
+    click(button(await settled(), S.installCandidate));
+    await settled();
+    props.refreshKey = "new-inventory";
+    await settled();
+    channel.onmessage({ stage: "download", bytes: 1572864, total: null });
+    const progress = await settled();
+    expect
+      .soft(progress.some((n) => n.props.children === "下载中… 已下载 1.5 MiB"))
+      .toBe(true);
+    if (outcome === "cancelled") {
+      click(button(progress, S.cancel));
+      await settled();
+      request.reject(new Error("候选安装已取消，原选择已保留"));
+    } else {
+      request.resolve(current);
+    }
+    const nodes = await settled();
+    if (outcome === "cancelled") {
+      expect.soft(alerts(nodes)).toContain("候选安装已取消，原选择已保留");
+      expect(paragraphs(nodes)).not.toContain(S.candidateInstalled);
+      expect(installed).not.toHaveBeenCalled();
+    } else {
+      expect.soft(paragraphs(nodes)).toContain(S.candidateInstalled);
+      expect(installed).toHaveBeenCalledOnce();
+      if (outcome === "list-failed")
+        expect.soft(alerts(nodes)).toContain(S.refreshProgramsFailed);
+    }
+    expect(busy).toHaveBeenLastCalledWith(false);
+    expect(
+      h.invoke.mock.calls.filter(([cmd]) => cmd === "agent_dependency_install"),
+    ).toHaveLength(1);
+    click(button(nodes, S.retry));
+    const rechecked = await settled();
+    expect(alerts(rechecked)).toEqual([]);
+    expect(paragraphs(rechecked)).not.toContain(S.candidateInstalled);
+  },
+);
+
+it("keeps the result when the final inventory render is batched with completion, until selection changes", async () => {
+  current = versionedProgram();
+  props.selectedProgram = "original-program";
+  h.invoke.mockImplementation(async () => current);
+  installed.mockImplementationOnce(async () => {
+    props.refreshKey = "discovery-after-install";
+  });
+  const complete = deferred<void>();
+  props.onBusyChange = (active) => {
+    if (!active) complete.resolve();
+  };
+  click(button(await settled(), S.installCandidate));
+  await complete.promise;
+  expect(paragraphs(await settled())).toContain(S.candidateInstalled);
+  props.selectedProgram = "selected-replacement";
+  props.refreshKey = "different-selection";
+  expect(paragraphs(await settled())).not.toContain(S.candidateInstalled);
+});
+
+it("keeps an install failure and an independent recheck failure until manual retry", async () => {
+  const request = deferred<PreparationInfo>();
+  h.invoke.mockImplementation((cmd: string) =>
+    cmd === "agent_dependency_install"
+      ? request.promise
+      : Promise.resolve(current),
+  );
+  click(installer(await settled(), "uv")!);
+  await settled();
+  props.refreshKey = "updated-discovery";
+  await settled();
+  h.invoke.mockRejectedValueOnce(new Error("fixture-recheck"));
+  request.reject(new Error("下载未完成，请重试。"));
+  const failed = await settled();
+  expect(alerts(failed)).toEqual([S.checkFailed, "下载未完成，请重试。"]);
+  expect(installReady).toHaveBeenLastCalledWith(false);
+  expect(installed).not.toHaveBeenCalled();
+  click(button(failed, S.retry));
+  expect(alerts(await settled())).toEqual([]);
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "agent_dependency_install"),
+  ).toHaveLength(1);
+});
+
+it("does not show a late cancellation error on another Agent", async () => {
+  const request = deferred<PreparationInfo>();
+  const cancellation = deferred<void>();
+  h.invoke.mockImplementation((cmd: string) => {
+    if (cmd === "agent_dependency_install") return request.promise;
+    if (cmd === "agent_dependency_cancel") return cancellation.promise;
+    return Promise.resolve(current);
+  });
+  click(installer(await settled(), "uv")!);
+  click(button(await settled(), S.cancel));
+  await settled();
+  current = preparation(true, true);
+  props.agentId = "registry:other-prepared-entry";
+  await settled();
+  cancellation.reject(new Error("取消失败，请重试。"));
+  request.reject(new Error("安装未完成。"));
+  const nodes = await settled();
+  expect(alerts(nodes)).toEqual([]);
+  expect(installReady).toHaveBeenLastCalledWith(true);
+  expect(busy).toHaveBeenLastCalledWith(false);
+  expect(installed).not.toHaveBeenCalled();
+});
+
+it.each(["candidate", "missing"] as const)(
+  "refreshes an already saved %s program if the final check fails, without offering to install it twice",
+  async (mode) => {
+    current = versionedProgram("unknown");
+    const program = current.dependencies[0];
+    program.status = "missing";
+    program.installable = mode === "missing";
+    program.canInstallCandidate = mode === "candidate";
+    const request = deferred<PreparationInfo>();
+    let channel!: { onmessage: (progress: unknown) => void };
+    h.invoke.mockImplementation((cmd: string, args) => {
+      if (cmd === "agent_dependency_install") {
+        channel = args.onProgress;
+        return request.promise;
+      }
+      return Promise.resolve(current);
+    });
+    click(
+      button(
+        await settled(),
+        mode === "candidate" ? S.installCandidate : S.install,
+      ),
+    );
+    const pending = await settled();
+    const cancel = button(pending, S.cancel);
+    if (mode === "missing") {
+      channel.onmessage({ stage: "activate" });
+      expect.soft(button(await settled(), S.cancel)).toBeUndefined();
+    } else {
+      props.refreshKey = "after-discovery";
+      await settled();
+    }
+    channel.onmessage({ stage: "ready" });
+    expect.soft(button(await settled(), S.cancel)).toBeUndefined();
+    click(cancel);
+    expect
+      .soft(
+        h.invoke.mock.calls.some(([cmd]) => cmd === "agent_dependency_cancel"),
+      )
+      .toBe(false);
+    if (mode === "missing") {
+      current = versionedProgram("satisfied");
+      installed.mockImplementationOnce(async () => {
+        props.selectedProgram = "installed-program";
+        props.refreshKey = "after-selection";
+      });
+    }
+    request.reject("无法读取安装后的准备信息");
+    const nodes = await settled();
+    expect.soft(installed).toHaveBeenCalledOnce();
+    if (mode === "candidate")
+      expect.soft(paragraphs(nodes)).toContain(S.candidateInstalled);
+    expect.soft(alerts(nodes)).toContain(S.installedCheckFailed);
+    expect
+      .soft(
+        button(nodes, mode === "candidate" ? S.installCandidate : S.install)
+          ?.props.disabled,
+      )
+      .not.toBe(false);
+    expect(busy).toHaveBeenLastCalledWith(false);
+    click(button(nodes, S.retry));
+    expect(alerts(await settled())).toEqual([]);
+    expect(
+      h.invoke.mock.calls.filter(([cmd]) => cmd === "agent_dependency_install"),
+    ).toHaveLength(1);
+  },
+);
+
+it("retains the new selection if an older candidate finishes afterward", async () => {
+  current = versionedProgram();
+  props.selectedProgram = "first";
+  const request = deferred<PreparationInfo>();
+  h.invoke.mockImplementation((cmd: string) =>
+    cmd === "agent_dependency_install"
+      ? request.promise
+      : Promise.resolve(current),
+  );
+  click(button(await settled(), S.installCandidate));
+  await settled();
+  props.refreshKey = "changed";
+  props.selectedProgram = "replacement";
+  current = versionedProgram("satisfied");
+  await settled();
+  request.resolve(preparation(false));
+  const nodes = await settled();
+  expect(paragraphs(nodes)).not.toContain(S.candidateInstalled);
+  expect(installReady).toHaveBeenLastCalledWith(true);
+  expect(installed).toHaveBeenCalledOnce();
+});
+
+it("stops offering cancellation after success while inventory is still refreshing", async () => {
+  current = versionedProgram();
+  h.invoke.mockImplementation(async () => current);
+  const refresh = deferred<void>();
+  installed.mockImplementationOnce(() => refresh.promise);
+  click(button(await settled(), S.installCandidate));
+  const nodes = await settled();
+  expect.soft(button(nodes, S.cancel)).toBeUndefined();
+  expect.soft(busy).toHaveBeenLastCalledWith(true);
+  refresh.resolve();
+  expect(paragraphs(await settled())).toContain(S.candidateInstalled);
+  expect(busy).toHaveBeenLastCalledWith(false);
+});
+
+it("does not infer publication from an activation that failed", async () => {
+  current = versionedProgram("unknown");
+  const program = current.dependencies[0];
+  program.status = "missing";
+  program.installable = true;
+  program.canInstallCandidate = false;
+  h.invoke.mockImplementation(async (cmd: string, args) => {
+    if (cmd === "agent_dependency_install") {
+      args.onProgress.onmessage({ stage: "activate" });
+      throw new Error("程序保存失败，请重试。");
+    }
+    return current;
+  });
+  click(button(await settled(), S.install));
+  const nodes = await settled();
+  expect(alerts(nodes)).toEqual(["程序保存失败，请重试。"]);
+  expect(installed).not.toHaveBeenCalled();
+  expect(button(nodes, S.install).props.disabled).toBe(false);
+});
+
+it("retires candidate guidance as soon as the selection changes during the final read", async () => {
+  current = versionedProgram();
+  const request = deferred<PreparationInfo>();
+  h.invoke.mockImplementation((cmd: string, args) => {
+    if (cmd !== "agent_dependency_install") return Promise.resolve(current);
+    args.onProgress.onmessage({ stage: "ready" });
+    return request.promise;
+  });
+  click(button(await settled(), S.installCandidate));
+  expect(
+    (await settled()).some((n) => n.props.children === S.candidateInstalled),
+  ).toBe(true);
+  props.selectedProgram = "new-selection";
+  props.refreshKey = "new-selection";
+  const switched = await settled();
+  request.resolve(current);
+  expect(paragraphs(await settled())).not.toContain(S.candidateInstalled);
+  expect(switched.some((n) => n.props.children === S.candidateInstalled)).toBe(
+    false,
+  );
+});
+
+it("keeps a failed post-install check separate from a failed list refresh", async () => {
+  const request = deferred<PreparationInfo>();
+  h.invoke.mockImplementation((cmd: string, args) => {
+    if (cmd !== "agent_dependency_install") return Promise.resolve(current);
+    args.onProgress.onmessage({ stage: "ready" });
+    return request.promise;
+  });
+  current = versionedProgram("unknown");
+  current.dependencies[0].status = "missing";
+  current.dependencies[0].installable = true;
+  installed.mockRejectedValueOnce(new Error("fixture-list"));
+  click(button(await settled(), S.install));
+  await settled();
+  current = versionedProgram("satisfied");
+  props.selectedProgram = "installed";
+  props.refreshKey = "installed";
+  await settled();
+  request.reject(new Error("fixture-check"));
+  const nodes = await settled();
+  expect
+    .soft(alerts(nodes))
+    .toEqual([S.installedCheckFailed, S.refreshProgramsFailed]);
+  click(button(nodes, S.retry));
+  expect(alerts(await settled())).toEqual([]);
+  expect(installed).toHaveBeenCalledOnce();
+});
