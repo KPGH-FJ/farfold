@@ -1,3 +1,4 @@
+import { referencedPRs } from "./task-intake.mjs";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -41,7 +42,49 @@ export function parseTaskArguments(args) {
   return { ids, packages };
 }
 
-export function readTaskRequirements(args) {
+// Only filter scheduling prose. The applicable requirements, stop conditions,
+// evidence and links to the original plan are still rendered separately.
+export function currentPosition(text, advisory) {
+  if (!advisory) return text;
+  const active = new Set(advisory.stale ? [] : advisory.activePulls);
+  return text
+    .split(/\n\s*\n/)
+    .map((paragraph) =>
+      paragraph
+        .split(/\n(?=(?:[-*+] |\d+\. ))/)
+        .filter((item) => [...referencedPRs(item)].every((n) => active.has(n)))
+        .join("\n"),
+    )
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export function issueLines(issues = []) {
+  const seen = new Set(),
+    lines = [];
+  for (const issue of issues) {
+    const { taskId, kind, runId, owner, status } = issue;
+    const key = JSON.stringify([taskId, runId]);
+    if (status === "verified" || seen.has(key)) continue;
+    seen.add(key);
+    lines.push(
+      "待复核 " +
+        taskId +
+        " " +
+        kind +
+        " " +
+        (owner ?? "待接手") +
+        " · 原记录 " +
+        runId,
+    );
+  }
+  return lines;
+}
+
+export function readTaskRequirements(args, advisory) {
+  return prepareRequirements(args)(advisory);
+}
+function prepareRequirements(args) {
   const { ids, packages } = parseTaskArguments(args);
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const statusText = readFileSync(resolve(root, taskStatusPath), "utf8");
@@ -61,16 +104,32 @@ export function readTaskRequirements(args) {
     .trim()
     .split(/\n\s*\n/, 1)[0];
   if (!scope) throw new Error(`缺少当前接续说明：${plan}`);
-  return (
-    `当前接续（${plan}#当前接续）：${scope}\n\n` +
-    renderTaskRequirements(
-      selection,
-      readTaskScenarios(root, reference.tasks).byTask,
-      readTaskContext(root, reference.tasks, selection.tasks, statusText)
-        .byTask,
-    ) +
-    renderDeliveryContext()
+  const scenarios = readTaskScenarios(root, reference.tasks).byTask;
+  const context = readTaskContext(
+    root,
+    reference.tasks,
+    selection.tasks,
+    statusText,
   );
+  return (advisory) => {
+    for (const task of context.byTask.values()) {
+      if (!task.navigation) continue;
+      task.navigation = task.navigation.map((item) =>
+        context.positions.has(item)
+          ? currentPosition(item, advisory) ||
+            "原位置仅供核实结案记录、限制及原件。"
+          : item,
+      );
+    }
+    const current =
+      currentPosition(scope, advisory) ||
+      "按实时清单核原任务。计划段落含已结束或未核事项，先查原件与限制，不据此派发。沿用 AGENTS.md 现行限制，禁止补发，不自行邀请、发包或合入。";
+    return (
+      `当前接续（${plan}#当前接续）：${current}\n\n` +
+      renderTaskRequirements(selection, scenarios, context.byTask) +
+      renderDeliveryContext()
+    );
+  };
 }
 
 if (
@@ -79,9 +138,8 @@ if (
 ) {
   try {
     const args = process.argv.slice(2);
-    const result = readTaskRequirements(
-      args.filter((x) => !["--live", "--read-only"].includes(x)),
-    );
+    const request = args.filter((x) => !["--live", "--read-only"].includes(x));
+    const render = prepareRequirements(request);
     let advisory;
     try {
       const { lifecycle } = await import("./task-followup.mjs");
@@ -106,12 +164,7 @@ if (
           " · " +
           advisory.host.version.slice(0, 9)
         : null,
-      ...(advisory.issues ?? [])
-        .filter((i) => i.status !== "verified")
-        .map(
-          (i) =>
-            "待复核 " + i.taskId + " " + i.kind + " " + (i.owner ?? "待接手"),
-        ),
+      ...issueLines(advisory.issues),
       ...(advisory.pending ?? []).map(
         (job) =>
           "待接回 " +
@@ -122,6 +175,8 @@ if (
             : job.input.goal) +
           " " +
           job.input.kind +
+          " · 原任务 " +
+          job.id +
           (job.input.pr ? " #" + job.input.pr : "") +
           " " +
           job.state +
@@ -139,6 +194,7 @@ if (
       ...(advisory.notices ?? []).map((n) => n.action),
       advisory.stale ? "以下仅供定位旧条件，当前调度未知。" : null,
     ];
+    const result = render(advisory);
     process.stdout.write(lines.filter(Boolean).join("\n") + "\n\n" + result);
   } catch (error) {
     console.error(error.message);

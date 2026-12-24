@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import {
@@ -312,6 +313,53 @@ export function publicDeliveryReport(
   };
 }
 
+export function trackedToolSuites(head) {
+  if (!commitId.test(head)) return [];
+  try {
+    return git("ls-tree", "-r", "--name-only", head, "--", "scripts")
+      .split("\n")
+      .filter((path) => path.endsWith(".test.mjs"));
+  } catch {
+    // The exact preview may not be present in a read-only checkout.
+    return [];
+  }
+}
+
+// Vitest stderr (including test names and assertion messages) stays private.
+function reportToolFailure(head, stderr) {
+  const files = trackedToolSuites(head);
+  const text = stripVTControlCharacters(stderr?.toString() ?? "");
+  const summary = text.search(/^⎯+ Failed (Tests|Suites) [1-9]\d* ⎯+\r?$/m);
+  if (summary < 0) return;
+  const rows = text.slice(summary).split(/\r?\n/);
+  for (const [index, line] of rows.entries()) {
+    const file = line.match(
+      /^ +FAIL +(scripts\/[a-z0-9./_-]+\.test\.mjs)(?: +>|(?: +\[ \1 \])?$)/,
+    )?.[1];
+    if (!file) continue;
+    const suite = files.indexOf(file) + 1;
+    if (suite < 1 || suite > 999) continue;
+    console.log("tool-suite=" + suite);
+    // Only the publication tests have fixed, non-user case IDs. Preserve
+    // their category without forwarding any title or assertion text.
+    if (file === "scripts/delivery-public.test.mjs") {
+      const id = line.match(
+        /^[ ]*FAIL +scripts\/delivery-public\.test\.mjs +> +(PUB(?:0[1-9]|1[0-9]|20)) /,
+      )?.[1];
+      if (id) {
+        const reason = rows[index + 1] ?? "";
+        const category = /^Error: Test timed out in [0-9]+ms\.$/.test(reason)
+          ? "timeout"
+          : reason.startsWith("AssertionError:")
+            ? "assertion"
+            : "unknown";
+        console.log("tool-case=" + id + "-" + category);
+      }
+    }
+    break;
+  }
+}
+
 export function runDeliveryChecks(args) {
   const publish = args[0] === "public";
   const [mode, output, base, ...extra] = publish ? args.slice(1) : args;
@@ -420,6 +468,10 @@ export function runDeliveryChecks(args) {
         : undefined;
     const env =
       process.platform === "darwin" ? checkEnvironment(command) : process.env;
+    const tooling =
+      publish &&
+      program === "corepack" &&
+      args.join(" ") === "pnpm test scripts";
     const result = spawnSync(program, args, {
       env,
       ...(testName
@@ -428,8 +480,12 @@ export function runDeliveryChecks(args) {
             encoding: "utf8",
             maxBuffer: 4 * 1024 * 1024,
           }
-        : { stdio: publish ? "ignore" : "inherit" }),
+        : tooling
+          ? { stdio: ["ignore", "ignore", "pipe"], maxBuffer: 16 * 1024 * 1024 }
+          : { stdio: publish ? "ignore" : "inherit" }),
     });
+    if (tooling && result.status > 0 && !result.error && !result.signal)
+      reportToolFailure(head, result.stderr);
     if (testName) {
       const stdout = result.stdout ?? "";
       if (!publish) process.stdout.write(stdout);

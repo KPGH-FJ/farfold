@@ -191,7 +191,14 @@ export function describePulls(basis, remote, head) {
             : "";
     const note = label + (reason ? "(" + reason + ")" : "");
     if (!planned) other.push(note);
-    else if (detail) summary.push(note);
+    else if (detail)
+      summary.push(
+        note +
+          (row.targetsMain === false
+            ? ""
+            : " · 只读诊断 node scripts/delivery-pr.mjs --diagnose " +
+              row.number),
+      );
     else related.push(note);
   }
   if (related.length) summary.push("在途 " + related.join(" "));
@@ -200,7 +207,7 @@ export function describePulls(basis, remote, head) {
   if (remote.partial) summary.push("在途清单不完整，缺项须单查。");
   else
     for (const [state, label] of [
-      ["MERGED", "已合入，核主线结果"],
+      ["MERGED", "已合入，核主线结果与替代去向，不按旧计划重派"],
       ["CLOSED", "已关闭，原主责核替代去向"],
     ]) {
       const matches = (remote.recent ?? []).filter(
@@ -218,7 +225,7 @@ export function describePulls(basis, remote, head) {
         "，查原件和替代关系。",
     );
   summary.push(
-    "主 Agent 按当前接续查到期与独立项。原主责核归属、预览、实装与许可，条件未知只查证，不派发。",
+    "主 Agent 先与原主责核接回情况。合入、关闭均不能证明实装或覆盖，按主线包含关系和交付原件核实。换会话按原任务与运行查负责人原指令、已用次数和下一动作。报告与示例不授权，结果未知不重发。",
   );
   return summary;
 }
@@ -315,7 +322,19 @@ export function intake({
         summary.push("关联按上述 main 计划核对，以下入口的候选差异仅供复核。");
       summary.push(...describePulls(basis, remote, head));
     }
-    return { summary: summary.filter(Boolean), stale: entryBehind > 0, base };
+    const planned = referencedPRs(basis);
+    const activePulls =
+      remote && !remote.partial
+        ? remote.prs
+            .filter((r) => r.targetsMain && planned.has(r.number))
+            .map((r) => r.number)
+        : [];
+    return {
+      summary: summary.filter(Boolean),
+      stale: entryBehind > 0,
+      base,
+      activePulls,
+    };
   } catch {
     return {
       stale: true,
