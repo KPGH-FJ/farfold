@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { performance } from "node:perf_hooks";
@@ -318,12 +318,18 @@ export function publicDeliveryReport(
   };
 }
 
-export function trackedToolSuites(head) {
+export function trackedToolSuites(head, full = false) {
   if (!commitId.test(head)) return [];
   try {
-    return git("ls-tree", "-r", "--name-only", head, "--", "scripts")
+    // Git lists scripts/ before src/. Keep every existing script index stable.
+    const roots = full ? ["scripts", "src"] : ["scripts"];
+    return git("ls-tree", "-r", "--name-only", head, "--", ...roots)
       .split("\n")
-      .filter((path) => path.endsWith(".test.mjs"));
+      .filter((path) =>
+        path.startsWith("scripts/")
+          ? path.endsWith(".test.mjs")
+          : /^src\/.*\.test\.tsx?$/.test(path),
+      );
   } catch {
     // The exact preview may not be present in a read-only checkout.
     return [];
@@ -331,15 +337,15 @@ export function trackedToolSuites(head) {
 }
 
 // Vitest stderr (including test names and assertion messages) stays private.
-function reportToolFailure(head, stderr) {
-  const files = trackedToolSuites(head);
+function reportTestFailure(head, stderr, full) {
+  const files = trackedToolSuites(head, full);
   const text = stripVTControlCharacters(stderr?.toString() ?? "");
   const summary = text.search(/^⎯+ Failed (Tests|Suites) [1-9]\d* ⎯+\r?$/m);
   if (summary < 0) return;
   const rows = text.slice(summary).split(/\r?\n/);
   for (const [index, line] of rows.entries()) {
     const file = line.match(
-      /^ +FAIL +(scripts\/[a-z0-9./_-]+\.test\.mjs)(?: +>|(?: +\[ \1 \])?$)/,
+      /^ +FAIL +((?:scripts|src)\/[a-zA-Z0-9./_-]+\.test\.(?:mjs|tsx?))(?: +>|(?: +\[ \1 \])?$)/,
     )?.[1];
     if (!file) continue;
     const suite = files.indexOf(file) + 1;
@@ -365,7 +371,41 @@ function reportToolFailure(head, stderr) {
   }
 }
 
-export function runDeliveryChecks(args) {
+// Diagnostics are optional. A sync maxBuffer can kill an otherwise successful
+// test. Drain the pipe to completion and discard oversized or partial logs.
+function runPublicTests(program, args, env) {
+  return new Promise((resolve) => {
+    const child = spawn(program, args, {
+      env,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let chunks = [];
+    let size = 0;
+    let error;
+    child.once("error", (err) => {
+      error = err;
+    });
+    child.stderr.once("error", () => {
+      chunks = null;
+    });
+    child.stderr.on("data", (chunk) => {
+      if (!chunks) return;
+      size += chunk.length;
+      if (size > 16 * 1024 * 1024) chunks = null;
+      else chunks.push(chunk);
+    });
+    child.once("close", (status, signal) => {
+      resolve({
+        status,
+        signal,
+        error,
+        stderr: status > 0 && chunks ? Buffer.concat(chunks) : null,
+      });
+    });
+  });
+}
+
+export async function runDeliveryChecks(args) {
   const publish = args[0] === "public";
   const [mode, output, base, ...extra] = publish ? args.slice(1) : args;
   const head = git("rev-parse", "HEAD").trim();
@@ -487,24 +527,25 @@ export function runDeliveryChecks(args) {
         : undefined;
     const env =
       process.platform === "darwin" ? checkEnvironment(command) : process.env;
-    const tooling =
+    const reportTests =
       publish &&
       program === "corepack" &&
-      args.join(" ") === "pnpm test scripts";
-    const result = spawnSync(program, args, {
-      env,
-      ...(testName
-        ? {
-            stdio: ["ignore", "pipe", publish ? "ignore" : "inherit"],
-            encoding: "utf8",
-            maxBuffer: 4 * 1024 * 1024,
-          }
-        : tooling
-          ? { stdio: ["ignore", "ignore", "pipe"], maxBuffer: 16 * 1024 * 1024 }
-          : { stdio: publish ? "ignore" : "inherit" }),
-    });
-    if (tooling && result.status > 0 && !result.error && !result.signal)
-      reportToolFailure(head, result.stderr);
+      args[0] === "pnpm" &&
+      args[1] === "test";
+    const result = reportTests
+      ? await runPublicTests(program, args, env)
+      : spawnSync(program, args, {
+          env,
+          ...(testName
+            ? {
+                stdio: ["ignore", "pipe", publish ? "ignore" : "inherit"],
+                encoding: "utf8",
+                maxBuffer: 4 * 1024 * 1024,
+              }
+            : { stdio: publish ? "ignore" : "inherit" }),
+        });
+    if (reportTests && result.stderr && !result.error && !result.signal)
+      reportTestFailure(head, result.stderr, args.length === 2);
     if (testName) {
       const stdout = result.stdout ?? "";
       if (!publish) process.stdout.write(stdout);
@@ -568,7 +609,7 @@ if (
 ) {
   const started = performance.now();
   try {
-    runDeliveryChecks(process.argv.slice(2));
+    await runDeliveryChecks(process.argv.slice(2));
   } catch (error) {
     if (
       process.argv[2] === "public" &&
