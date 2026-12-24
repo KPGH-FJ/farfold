@@ -147,6 +147,15 @@ it("keeps retired plan paragraphs out of the final live handoff", async () => {
     );
   }
 });
+it("keeps Windows prerequisites when the observer PR is historical", () => {
+  for (const activePulls of [[200], []]) {
+    const output = readTaskRequirements(["P47"], { activePulls });
+    expect(output.includes("接续 [#200]")).toBe(activePulls.includes(200));
+    expect(output).toContain("先核实际预览、安装身份及普通用户完整登录");
+    expect(output).toContain("[分版证据]");
+  }
+});
+
 it("keeps the delivered attachment case out of the remaining work", () => {
   const output = readTaskRequirements(["P01", "ARCH-06"], {
     activePulls: [238, 239],

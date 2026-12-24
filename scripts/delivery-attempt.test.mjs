@@ -256,6 +256,16 @@ it("distinguishes scope runner cancellation from an unverified checkout", () => 
     checkout: null,
     failures: [{ job: "tooling", runner: "unavailable" }],
   });
+  const push = { ...options, run: { ...run, event: "push" }, target: null };
+  expect(check(push)).toMatchObject({
+    state: "runner-unavailable",
+    checkoutVerified: false,
+    checkout: null,
+  });
+  expect(check({ ...push, annotations: () => [] })).toMatchObject({
+    state: "unknown",
+    checkoutVerified: false,
+  });
   expect(check({ ...options, annotations: () => [] }).state).toBe("unknown");
   expect(
     check({ ...options, jobs: [{ ...stopped, runner_id: 42 }] }).state,

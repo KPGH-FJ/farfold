@@ -120,7 +120,13 @@ export function diagnoseAttempt({ run, target, jobs, logs, annotations }) {
       (!active || scope?.conclusion)
     )
       assessment = "unknown";
-  } else if (run.event !== "push") return answer("unknown");
+  } else if (run.event === "push") {
+    const { checkout } = identity(scopeLog);
+    result.checkout = checkout;
+    result.checkoutVerified = !!checkout && checkout === run.head_sha;
+    if (!result.checkoutVerified && (!active || scope?.conclusion))
+      assessment = "unknown";
+  } else return answer("unknown");
   if (active) return answer(assessment ?? "follow");
   const failures = [];
   for (const job of jobs) {
