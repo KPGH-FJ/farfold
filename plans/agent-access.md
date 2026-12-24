@@ -2,11 +2,11 @@
 
 ## 当前接续
 
-按用户原话核[原要求](../docs/agent-access-requirements.md)、[现行结论](../docs/status.md#当前结论)和[在途入口](#当前可做)。先核[授权与限制](../AGENTS.md#当前有效的授权与限制)，原任务有主责就先查已做部分。研发工具候选沿[本轮执行位置](active/development-upgrade.md#当前执行位置)另树验证，不阻塞产品。
+按用户原话核[原要求](../docs/agent-access-requirements.md)、[现行结论](../docs/status.md#当前结论)和[在途入口](#当前可做)。先核[授权与限制](../AGENTS.md#当前有效的授权与限制)，原任务有主责就先查已做部分。接续与验收修正沿[本轮执行位置](active/development-upgrade.md#当前执行位置)另树验证，不阻塞产品。
 
 ## 当前可做
 
-- **P25 P26 P27** · [网页授权 #227](https://github.com/KPGH-FJ/farfold/pull/227) 由主 Agent 接回。已有受控对照，先核原树、预览与本页文字和单次截图的许可差异。安装、实际网页访问和送审另核权限。
+- **P25 P26 P27** · [网页授权 #227](https://github.com/KPGH-FJ/farfold/pull/227) 由主 Agent 接回。优先核同址换页后的旧确认、文字与单次截图的授权及撤回。安装、实际网页访问和送审另核权限。
 - **ARCH-28 ARCH-29 ARCH-30** · [停止回放 #209](https://github.com/KPGH-FJ/farfold/pull/209) 由原开发者核同一来源同一轮停止终态。已有工具取消观察，缺原轮回执先保留未知。
 - **P49 H18 P47 P48 H13 H14 H15 P45 P46** · [归档与提醒 #200](https://github.com/KPGH-FJ/farfold/pull/200) 由原管理方保留原树和分版原件。沿[执行位置](active/windows-desktop.md#当前执行位置)核独立用户环境、提醒抑制及撤权。
 - **ARCH-21** · 原会话仅沿十项版的原登记复核七天内返工和额外操作。到期先查已处置情况，不另约。
