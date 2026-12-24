@@ -944,11 +944,13 @@ export async function tick(ctx, dry) {
   // Only the pre-claim decision may wait for a competing writer. Check
   // ownership on every collision, then re-plan under lock. Worker launch,
   // completion and recovery are outside this retry boundary.
-  const beforeRetry = () =>
-    on(ctx, "inspect", (s) => {
+  const beforeRetry = async () => {
+    await on(ctx, "inspect", (s) => {
       need(gate(ctx, s).generation === obs.generation, "state-changed");
       if (busy(s)) throw new WriterBusy();
     });
+    environment(ctx);
+  };
   const decision = await on(
     ctx,
     dry ? "inspect" : "write",
