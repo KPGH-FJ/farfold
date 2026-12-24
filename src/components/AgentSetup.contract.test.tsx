@@ -132,6 +132,7 @@ it("refreshes an installed candidate's list without applying a choice or invalid
   const prerequisites = view.elements.find(
     (node) => node.type === AgentPrerequisites,
   )!;
+  expect(prerequisites.props.inventory).toBe(h.inventory);
   await (prerequisites.props.onInstalled as () => Promise<void>)();
   expect(refresh).toHaveBeenCalledOnce();
   expect(h.inventory.refresh).toHaveBeenCalledOnce();

@@ -152,7 +152,7 @@ export function AgentRemoveDialog({
                     })
                   }
                 />
-                <span>
+                <span className="program-removal-path">
                   {item.version ? `${item.version} · ` : ""}
                   {item.path}
                 </span>
@@ -161,7 +161,7 @@ export function AgentRemoveDialog({
           </fieldset>
         )}
         {kept.map((item) => (
-          <p className="auth-note" key={item.id}>
+          <p className="auth-note program-removal-path" key={item.id}>
             {item.path} ·{" "}
             {item.inUse
               ? STRINGS.access.inUse

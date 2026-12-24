@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   Children,
@@ -877,6 +878,44 @@ it.each([true, false])(
   },
 );
 
+it("preserves consecutive spaces when comparing otherwise identical program paths", () => {
+  const current = "/tools/Project A/run";
+  const candidate = "/tools/Project  A/run";
+  card.programPath = current;
+  inventory.items = [
+    { ...record("external", "1.0", false), path: current },
+    { ...record("candidate", "1.0", false), path: candidate },
+  ];
+  expect(
+    render()
+      .filter((node) => node.props.className === "installation-path")
+      .map((node) => node.props.children),
+  ).toEqual([current, candidate]);
+  (choose("candidate")!.props.onClick as () => void)();
+  expect(review().props.change).toMatchObject({
+    current: `1.0 · ${current}`,
+    candidate: `1.0 · ${candidate}`,
+  });
+  expect(select).not.toHaveBeenCalled();
+
+  // Correct text nodes alone still collapse the two paths into the same label.
+  const css = readFileSync("src/r5-program-access.css", "utf8");
+  for (const selector of [
+    ".agent-program-path > span",
+    ".installation-path",
+    ".agent-program-change dd",
+    ".program-removal-path",
+  ]) {
+    const rules = css
+      .split("}")
+      .filter((rule) => rule.split("{")[0].includes(selector));
+    expect(
+      rules.some((rule) => /white-space:\s*break-spaces/.test(rule)),
+      selector,
+    ).toBe(true);
+  }
+});
+
 it("requires a target comparison before selecting and cancellation leaves the program intact", () => {
   (choose("candidate")!.props.onClick as () => void)();
   expect(select).not.toHaveBeenCalled();
@@ -891,12 +930,15 @@ it("requires a target comparison before selecting and cancellation leaves the pr
   expect(select).not.toHaveBeenCalled();
 });
 
-it("rejects an old program confirmation after the inventory changes", () => {
+it("rejects an old program confirmation even after the inventory changes back", () => {
   (choose("candidate")!.props.onClick as () => void)();
   const stale = review();
+  const original = inventory.items;
   inventory.items = inventory.items.map((item) =>
     item.id === "candidate" ? { ...item, version: "0.82.0" } : item,
   );
+  expect(review().props.valid).toBe(false);
+  inventory.items = original;
   expect(review().props.valid).toBe(false);
   (stale.props.onConfirm as () => void)();
   expect(select).not.toHaveBeenCalled();
@@ -1032,4 +1074,142 @@ it("shows the guide beside an unregistered companion without calling its invento
   expect(
     view.filter((node) => node.props.children === R.officialGuide),
   ).toHaveLength(1);
+});
+
+it.each([
+  ["installed", false],
+  ["connected", false],
+  ["installed", true],
+  ["connected", true],
+] as const)(
+  "offers a managed program before the closed list for %s without a configured program (ready: %s)",
+  (status, prerequisitesReady) => {
+    selectedId = "";
+    card = {
+      ...card,
+      status,
+      programPath: null,
+      discoveredPath: null,
+    };
+    refreshItems();
+    const props = { prerequisitesReady };
+    const rows = render(props);
+    const guide = prerequisitesReady
+      ? U.keepOrChooseInstalled
+      : U.chooseInstalled;
+    expect(rows.some((n) => n.props.children === guide)).toBe(true);
+    expect(rows.some((n) => n.props.children === U.componentConnected)).toBe(
+      status === "connected",
+    );
+    const other = rows.find(
+      (n) =>
+        n.type === "details" &&
+        elements(n.props.children as ReactNode).some(
+          (k) => k.props.children === U.otherActions,
+        ),
+    )!;
+    expect(other.props.open).not.toBe(true);
+    expect(
+      elements(other.props.children as ReactNode).some(
+        (n) => n.props.children === S.uninstall,
+      ),
+    ).toBe(true);
+    const details = rows.find(
+      (node) => node.props.className === "program-installation-management",
+    )!;
+    const hidden = elements(details.props.children as ReactNode);
+    expect(hidden.some((node) => node.key === "candidate")).toBe(false);
+    expect(rows.filter((node) => node.key === "candidate")).toHaveLength(1);
+    expect(hidden.some((node) => node.key === "component")).toBe(true);
+    expect(hidden.some((node) => node.key === "external")).toBe(true);
+    const visible = rows.find((node) => node.key === "candidate")!;
+    const action = elements(visible.props.children as ReactNode).find(
+      (node) => node.type === "button" && node.props.children === S.select,
+    )!;
+    expect(action.props.disabled).toBe(false);
+    (action.props.onClick as () => void)();
+    expect(review(props).props.change).toMatchObject({
+      current: "尚未指定程序",
+      candidate: "0.81.0 · /programs/candidate",
+    });
+    expect(select).not.toHaveBeenCalled();
+    card.bundledProgram = true;
+    expect(review(props).props.valid).toBe(false);
+    confirmChange(props);
+    expect(select).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  [false, "/retained/path", "/retained/path"],
+  [true, null, STRINGS.install.bundledProgram],
+] as const)(
+  "keeps the configured or bundled launch when inventory contains only a selected component (%s)",
+  (bundledProgram, programPath, expected) => {
+    selectedId = "";
+    card = { ...card, bundledProgram, programPath };
+    refreshItems();
+    (choose("candidate")!.props.onClick as () => void)();
+    expect(review().props.change).toMatchObject({ current: expected });
+    expect(select).not.toHaveBeenCalled();
+  },
+);
+
+it("reviews the selected component for replacement and update even with a separately selected program", () => {
+  inventory.items.push({
+    ...record("another-component", "0.0.35", true),
+    programOnly: false,
+  });
+  const swap = button("使用这份接入组件");
+  expect(swap).toBeDefined();
+  (swap.props.onClick as () => void)();
+  expect(review().props.change).toMatchObject({
+    component: true,
+    current: "0.0.34 · /programs/component",
+    candidate: "0.0.35 · /programs/another-component",
+  });
+  const extra = { onInstall: vi.fn() };
+  (button(S.componentUpdate, extra).props.onClick as () => void)();
+  expect(review(extra).props.change).toMatchObject({
+    component: true,
+    update: true,
+    current: "0.0.34 · /programs/component",
+  });
+  expect(select).not.toHaveBeenCalled();
+  expect(extra.onInstall).not.toHaveBeenCalled();
+});
+
+it("keeps an old update invalid after a catalog entry changes and returns", () => {
+  card.registryVersion = "0.0.35";
+  const onInstall = vi.fn(async () => true);
+  (button(S.componentUpdate, { onInstall }).props.onClick as () => void)();
+  const prior = review({ onInstall });
+  card = { ...card, registryVersion: "0.0.36" };
+  expect(review({ onInstall }).props.valid).toBe(false);
+  card = { ...card, registryVersion: "0.0.35" };
+  expect.soft(review({ onInstall }).props.valid).toBe(false);
+  (prior.props.onConfirm as () => void)();
+  expect(onInstall).not.toHaveBeenCalled();
+});
+
+it("does not apply an old confirmation after cancelling and opening the same choice again", async () => {
+  (choose("candidate")!.props.onClick as () => void)();
+  const prior = review();
+  (prior.props.onClose as () => void)();
+  expect(review()).toBeUndefined();
+  (prior.props.onConfirm as () => void)();
+  expect.soft(select).not.toHaveBeenCalled();
+  expect.soft(selectedId).toBe("external");
+  (choose("candidate")!.props.onClick as () => void)();
+  expect(review().props.valid).toBe(true);
+  (prior.props.onConfirm as () => void)();
+  expect(select).not.toHaveBeenCalled();
+
+  (prior.props.onClose as () => void)();
+  expect(review().props.valid).toBe(true);
+  confirmChange();
+  await settled();
+  expect(select).toHaveBeenCalledExactlyOnceWith(card.id, "candidate");
+  expect(selectedId).toBe("candidate");
+  expect(review()).toBeUndefined();
 });

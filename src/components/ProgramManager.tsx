@@ -197,27 +197,51 @@ export function ProgramManager({
   };
   const progress = agents.installProgress[card.id];
   const companionProgramsApply = Boolean(card.programEnv);
-  const current =
-    items.find(
-      (item) => item.selected && item.programOnly === companionProgramsApply,
-    ) ?? items.find((item) => item.selected && !item.programOnly);
+  const current = items.find(
+    (item) => item.selected && item.programOnly === companionProgramsApply,
+  );
+  const component = companionProgramsApply
+    ? items.find((item) => item.selected && !item.programOnly)
+    : undefined;
   const sdkOwner = current?.sdkProgramCheck
     ? JSON.stringify([card.id, current.id, current.path, current.version])
     : null;
   const ready = card.status === "connected" || prerequisitesReady;
+  // A dependency found on the system can be ready without an explicit
+  // program choice. Keep a separately installed version within reach.
+  const unconfigured =
+    companionProgramsApply &&
+    !current &&
+    !card.programPath &&
+    !card.bundledProgram;
   const currentStatus =
     card.status === "connected"
-      ? U.programReady
+      ? unconfigured ||
+        (companionProgramsApply && !current && !prerequisitesReady)
+        ? U.componentConnected
+        : U.programReady
       : prerequisitesReady
         ? S.prepared
         : R.preparationRequired;
-  const otherItems = items.filter((item) => item.id !== current?.id);
+  // A separately installed program needs an explicit choice. Surface it
+  // without promoting a component or a discovered path to the active program.
+  const choices =
+    unconfigured &&
+    (card.status === "installed" || card.status === "connected") &&
+    !inventory.loading &&
+    !inventory.error
+      ? items.filter((item) => item.programOnly && item.managedRoot)
+      : [];
+  const otherItems = items.filter(
+    (item) => item.id !== current?.id && !choices.includes(item),
+  );
   const scopeFor = (update = false) =>
     JSON.stringify([
       card.id,
       card.status,
       card.programEnv,
       card.programPath,
+      card.bundledProgram,
       items,
       locked,
       installDisabled,
@@ -230,24 +254,43 @@ export function ProgramManager({
           ]
         : null,
     ]);
-  const changeScope = scopeFor(change?.update);
-  const latestChangeScope = useRef(changeScope);
-  latestChangeScope.current = changeScope;
+  // A previously invalidated choice must stay invalid even when a catalog
+  // refresh later returns exactly the same values. Each new review owns its
+  // own callbacks, including when the user reopens an identical choice.
+  const pendingChange = useRef<ProgramChange | null>(null);
+  if (
+    change &&
+    pendingChange.current === change &&
+    (!active || change.scope !== scopeFor(change.update))
+  ) {
+    pendingChange.current = null;
+  }
   const reviewChange = (
     candidate: string,
     apply: ProgramChange["apply"],
-    update = false,
+    action: "select" | "component" | "update" = "select",
   ) => {
+    const update = action === "update";
     if (locked || (update && installDisabled)) return;
-    setChange({
+    const changingComponent = companionProgramsApply && action !== "select";
+    const selected = changingComponent ? component : current;
+    const next: ProgramChange = {
       scope: scopeFor(update),
-      current: current
-        ? `${current.version ?? S.unknownVersion} · ${current.path}`
-        : (card.programPath ?? card.name),
+      component: changingComponent,
+      current: selected
+        ? `${selected.version ?? S.unknownVersion} · ${selected.path}`
+        : changingComponent
+          ? S.unknownVersion
+          : (card.programPath ??
+            (card.bundledProgram
+              ? STRINGS.install.bundledProgram
+              : U.unspecifiedProgram)),
       candidate,
       apply,
       update,
-    });
+    };
+    pendingChange.current = next;
+    setChange(next);
   };
 
   const registered = card.status === "installed" || card.status === "connected";
@@ -264,6 +307,43 @@ export function ProgramManager({
     >
       {R.officialGuide}
     </button>
+  );
+  const managementActions = (item: Installation) => (
+    <>
+      {(item.sdkConversationScope || item.sdkConversations) && (
+        <button
+          className="btn btn-ghost"
+          disabled={locked}
+          onClick={() => {
+            void act("sdk", () =>
+              threads.changeDraftRoute(card.id, () =>
+                invoke<boolean | null>("agent_sdk_conversation_select", {
+                  agentId: card.id,
+                  installationId: item.sdkConversations ? null : item.id,
+                }),
+              ),
+            );
+          }}
+        >
+          {item.sdkConversations
+            ? R.sdkDisable
+            : item.sdkConversationScope === "savedApi"
+              ? R.sdkSavedApiForNew
+              : R.sdkForNew}
+        </button>
+      )}
+      {item.managedRoot && item.canUninstall && (
+        <button
+          className="btn btn-ghost"
+          disabled={locked}
+          onClick={() => {
+            if (!locked && item.canUninstall) setConfirm(item.id);
+          }}
+        >
+          {S.uninstall}
+        </button>
+      )}
+    </>
   );
   const renderInstallation = (
     item: Installation,
@@ -361,10 +441,13 @@ export function ProgramManager({
                 reviewChange(
                   `${item.version ?? S.unknownVersion} · ${item.path}`,
                   () => agents.selectInstallation(card.id, item.id),
+                  item.programOnly ? "select" : "component",
                 )
               }
             >
-              {S.select}
+              {companionProgramsApply && !item.programOnly
+                ? U.selectComponent
+                : S.select}
             </button>
           )}
           {item.sdkProgramCheck && sdkOwner && (
@@ -385,38 +468,16 @@ export function ProgramManager({
               {R.sdkProgramCheck}
             </button>
           )}
-          {(item.sdkConversationScope || item.sdkConversations) && (
-            <button
-              className="btn btn-ghost"
-              disabled={locked}
-              onClick={() => {
-                void act("sdk", () =>
-                  threads.changeDraftRoute(card.id, () =>
-                    invoke<boolean | null>("agent_sdk_conversation_select", {
-                      agentId: card.id,
-                      installationId: item.sdkConversations ? null : item.id,
-                    }),
-                  ),
-                );
-              }}
-            >
-              {item.sdkConversations
-                ? R.sdkDisable
-                : item.sdkConversationScope === "savedApi"
-                  ? R.sdkSavedApiForNew
-                  : R.sdkForNew}
-            </button>
-          )}
-          {item.managedRoot && item.canUninstall && (
-            <button
-              className="btn btn-ghost"
-              disabled={locked}
-              onClick={() => {
-                if (!locked && item.canUninstall) setConfirm(item.id);
-              }}
-            >
-              {S.uninstall}
-            </button>
+          {choices.includes(item) &&
+          (item.canUninstall ||
+            item.sdkConversationScope ||
+            item.sdkConversations) ? (
+            <details>
+              <summary>{U.otherActions}</summary>
+              {managementActions(item)}
+            </details>
+          ) : (
+            managementActions(item)
           )}
         </div>
       </div>
@@ -542,6 +603,14 @@ export function ProgramManager({
           {renderInstallation(current, true)}
         </div>
       )}
+      {choices.length > 0 && (
+        <div className="program-installations">
+          <p className="auth-note">
+            {prerequisitesReady ? U.keepOrChooseInstalled : U.chooseInstalled}
+          </p>
+          {choices.map((item) => renderInstallation(item))}
+        </div>
+      )}
       {externalSetup && officialGuide}
       {(!externalSetup || otherItems.length > 0) && (
         <details className="program-installation-management">
@@ -560,7 +629,7 @@ export function ProgramManager({
                 disabled={locked || installDisabled || !onInstall}
                 onClick={() => {
                   if (onInstall)
-                    reviewChange(U.candidateUpdate, onInstall, true);
+                    reviewChange(U.candidateUpdate, onInstall, "update");
                 }}
               >
                 {card.programEnv ? S.componentUpdate : STRINGS.install.update}
@@ -613,12 +682,18 @@ export function ProgramManager({
           change={change}
           busy={operationBusy}
           error={error ?? agents.errors[card.id]}
-          valid={!locked && change.scope === changeScope}
-          onClose={() => setChange(null)}
+          valid={!locked && pendingChange.current === change}
+          onClose={() => {
+            if (pendingChange.current === change) pendingChange.current = null;
+            setChange((current) => (current === change ? null : current));
+          }}
           onConfirm={() => {
-            if (locked || change.scope !== latestChangeScope.current) return;
+            if (locked || pendingChange.current !== change) return;
             void act("check", change.apply).then((saved) => {
-              if (saved) setChange(null);
+              if (!saved) return;
+              if (pendingChange.current === change)
+                pendingChange.current = null;
+              setChange((current) => (current === change ? null : current));
             });
           }}
         />

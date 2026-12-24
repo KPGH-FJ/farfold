@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ProgramInventory } from "./ProgramManager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   cancelDependencyInstall,
@@ -11,10 +12,15 @@ import {
 import { PREPARATION_STRINGS as S } from "../runtime/preparation_strings";
 import { STRINGS } from "../runtime/strings";
 import { uiError } from "../runtime/ui_error";
-import { installProgressLabel } from "../runtime/program_progress";
+import {
+  canCancelProgramInstall,
+  installProgressLabel,
+} from "../runtime/program_progress";
 
 export function AgentPrerequisites({
   agentId,
+  selectedProgram,
+  inventory,
   refreshKey,
   onChange,
   onInstallReadyChange,
@@ -24,6 +30,8 @@ export function AgentPrerequisites({
   onInfoChange,
 }: {
   agentId: string;
+  selectedProgram?: string | null;
+  inventory?: Pick<ProgramInventory, "items" | "loading" | "error">;
   refreshKey?: string | number;
   onChange: (ready: boolean) => void;
   onInstallReadyChange?: (ready: boolean) => void;
@@ -33,28 +41,38 @@ export function AgentPrerequisites({
   onInfoChange?: (info: PreparationInfo | null) => void;
 }) {
   const [info, setInfo] = useState<PreparationInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [error, setError] = useState<string | string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const [stage, setStage] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [stage, setStage] = useState<{
+    label: string;
+    canCancel: boolean;
+  } | null>(null);
+  const [notice, setNotice] = useState<{
+    before: Set<string>;
+    added?: string[];
+  } | null>(null);
   const [reload, setReload] = useState(0);
   const generation = useRef(0);
   const installing = useRef<{
     agentId: string;
-    ticket: number;
     cancelled: boolean;
+    canCancel: boolean;
+    selectionChanged: boolean;
   } | null>(null);
   const callbacks = useRef({
     onChange,
     onInstallReadyChange,
     onBusyChange,
+    onInstalled,
     onInfoChange,
   });
   callbacks.current = {
     onChange,
     onInstallReadyChange,
     onBusyChange,
+    onInstalled,
     onInfoChange,
   };
   const updateReadiness = (result: PreparationInfo) => {
@@ -72,11 +90,15 @@ export function AgentPrerequisites({
   };
 
   useEffect(() => {
+    setError(null);
     setBusy(false);
     setCancelling(false);
     return () => {
       generation.current++;
-      if (installing.current?.agentId === agentId)
+      if (
+        installing.current?.agentId === agentId &&
+        installing.current.canCancel
+      )
         void cancelDependencyInstall(agentId).catch(() => undefined);
       installing.current = null;
       callbacks.current.onBusyChange?.(false);
@@ -84,13 +106,53 @@ export function AgentPrerequisites({
   }, [agentId]);
 
   useEffect(() => {
-    // A program-list refresh must not detach the owner of an active install.
+    // Discovery and version updates can arrive with the install result.
+    // A different selection retires the suggestion to select a candidate.
+    // Installing a missing program may itself change the selection, so
+    // keep any error from its final check with the Agent.
+    if (installing.current) installing.current.selectionChanged = true;
+    setNotice(null);
+  }, [agentId, selectedProgram]);
+
+  useEffect(() => {
+    if (!notice || !inventory || inventory.loading || inventory.error) return;
+    // The install result describes preparation, not the new installation.
+    // Bind the suggestion to newly observed managed IDs, never a version label.
+    if (!notice.added) {
+      const added = inventory.items
+        .filter(
+          (item) =>
+            item.programOnly && item.managedRoot && !notice.before.has(item.id),
+        )
+        .map((item) => item.id);
+      if (added.length)
+        setNotice((current) =>
+          current === notice ? { ...notice, added } : current,
+        );
+      return;
+    }
+    const { added } = notice;
+    if (inventory.items.some((item) => added.includes(item.id))) return;
+    setNotice(null);
+    setError((previous) => {
+      const remaining = [previous]
+        .flat()
+        .filter(
+          (message): message is string =>
+            !!message &&
+            message !== S.installedCheckFailed &&
+            message !== S.refreshProgramsFailed,
+        );
+      return remaining.length ? remaining : null;
+    });
+  }, [notice, inventory?.items, inventory?.loading, inventory?.error]);
+
+  useEffect(() => {
     if (installing.current?.agentId === agentId) return;
     const ticket = ++generation.current;
     setInfo(null);
     callbacks.current.onInfoChange?.(null);
-    setError(null);
-    setNotice(null);
+    setCheckError(null);
     callbacks.current.onChange(false);
     callbacks.current.onInstallReadyChange?.(false);
     void getAgentPreparation(agentId, reload > 0)
@@ -101,13 +163,16 @@ export function AgentPrerequisites({
       })
       .catch((reason) => {
         if (ticket === generation.current)
-          setError(uiError(reason, S.checkFailed));
+          setCheckError(uiError(reason, S.checkFailed));
       });
     return () => {
       generation.current++;
     };
   }, [agentId, refreshKey, reload]);
 
+  // Without a successful starting list, older managed copies could be
+  // mistaken for the one just installed. ProgramManager owns list retries.
+  const candidateBlocked = !!(notice || inventory?.loading || inventory?.error);
   const install = async (
     dependencyId: string,
     mode: DependencyInstallMode = "install_missing",
@@ -118,13 +183,23 @@ export function AgentPrerequisites({
     if (
       !dependency ||
       (mode === "prepare_candidate"
-        ? !dependency.canInstallCandidate
+        ? !dependency.canInstallCandidate || candidateBlocked
         : !dependency.installable || dependency.status === "ready") ||
       installing.current
     )
       return;
     const ticket = ++generation.current;
-    const operation = { agentId, ticket, cancelled: false };
+    const operation = {
+      agentId,
+      cancelled: false,
+      canCancel: true,
+      selectionChanged: false,
+    };
+    const candidate = {
+      before: new Set(inventory?.items.map((item) => item.id)),
+    };
+    let published = false;
+    let needsCheck = false;
     installing.current = operation;
     setBusy(true);
     setCancelling(false);
@@ -140,35 +215,62 @@ export function AgentPrerequisites({
         agentId,
         dependencyId,
         (p) => {
-          if (ticket === generation.current) {
-            setStage(
-              installProgressLabel(
+          if (installing.current === operation && !published) {
+            operation.canCancel &&= canCancelProgramInstall(p);
+            if (p.stage === "ready") {
+              published = true;
+              if (mode === "prepare_candidate" && !operation.selectionChanged)
+                setNotice(candidate);
+            }
+            setStage({
+              canCancel: operation.canCancel,
+              label: installProgressLabel(
                 p,
-                mode === "prepare_candidate" && p.stage === "ready"
-                  ? S.candidateInstalled
+                published
+                  ? S.loading
                   : mode === "prepare_candidate" && p.stage === "check"
                     ? S.candidateChecking
                     : (S.installStages[p.stage] ??
                       STRINGS.install.stages[p.stage] ??
                       S.installing),
               ),
-            );
+            });
           }
         },
         mode,
-      );
-      if (ticket !== generation.current) return;
-      setInfo(result);
-      updateReadiness(result);
-      if (mode === "prepare_candidate") setNotice(S.candidateInstalled);
+      ).catch((reason) => {
+        // The native job reports ready only after saving. The subsequent
+        // preparation read can fail independently of that commit.
+        if (!published) throw reason;
+        return null;
+      });
+      if (installing.current !== operation) return;
+      // A refresh invalidates old readiness, but a successful install still
+      // changed this Agent's inventory. A different owner must never inherit it.
+      operation.canCancel = false;
+      setStage({ label: S.refreshingPrograms, canCancel: false });
+      if (result && ticket === generation.current) {
+        setInfo(result);
+        updateReadiness(result);
+      }
+      needsCheck = !result;
+      setError(result ? null : S.installedCheckFailed);
+      if (
+        !published &&
+        mode === "prepare_candidate" &&
+        !operation.selectionChanged
+      )
+        setNotice(candidate);
       try {
-        await onInstalled?.();
+        await callbacks.current.onInstalled?.();
       } catch (reason) {
-        if (ticket === generation.current)
-          setError(uiError(reason, S.refreshProgramsFailed));
+        if (installing.current === operation) {
+          const message = uiError(reason, S.refreshProgramsFailed);
+          setError(result ? message : [S.installedCheckFailed, message]);
+        }
       }
     } catch (reason) {
-      if (ticket === generation.current)
+      if (installing.current === operation)
         setError(uiError(reason, S.installFailed));
     } finally {
       if (installing.current === operation) {
@@ -176,25 +278,28 @@ export function AgentPrerequisites({
         setBusy(false);
         setCancelling(false);
         callbacks.current.onBusyChange?.(false);
-        if (ticket !== generation.current) setReload((value) => value + 1);
+        if (needsCheck || ticket !== generation.current)
+          setReload((value) => value + 1);
       }
     }
   };
 
   const cancel = async () => {
-    if (!installing.current || cancelling) return;
-    installing.current.cancelled = true;
+    const operation = installing.current;
+    if (!operation?.canCancel || cancelling) return;
+    operation.cancelled = true;
     setCancelling(true);
     try {
       await cancelDependencyInstall(agentId);
       // The install result owns completion; a sent cancellation is not completion.
     } catch (reason) {
+      if (installing.current !== operation || !operation.canCancel) return;
       setCancelling(false);
       setError(uiError(reason, S.cancelFailed));
     }
   };
 
-  if (info?.dependencies.length === 0 && !error) return null;
+  if (info?.dependencies.length === 0 && !error && !notice) return null;
   const prepared = !!info?.dependencies.every(
     (item) => item.status === "ready",
   );
@@ -202,16 +307,20 @@ export function AgentPrerequisites({
     <>
       <div className="program-dependency-heading">
         {!prepared && <h4>{S.dependencies}</h4>}
-        {!busy && (error || info?.dependencies.length) && (
+        {!busy && (checkError || error || !!info?.dependencies.length) && (
           <button
             className="btn btn-text"
-            onClick={() => setReload((value) => value + 1)}
+            onClick={() => {
+              setError(null);
+              setNotice(null);
+              setReload((value) => value + 1);
+            }}
           >
             {S.retry}
           </button>
         )}
       </div>
-      {!info && !error && <p role="status">{S.loading}</p>}
+      {!info && !checkError && <p role="status">{S.loading}</p>}
       {info?.dependencies.map((item) => (
         <div className="agent-setup-program" key={item.id}>
           <div className="program-dependency-summary">
@@ -223,7 +332,9 @@ export function AgentPrerequisites({
                   : "program-not-selected"
               }
             >
-              {S[item.status]}
+              {item.status === "missing" && item.canInstallCandidate
+                ? S.missingProgram
+                : S[item.status]}
             </span>
           </div>
           {item.status !== "ready" && item.installable && (
@@ -298,7 +409,7 @@ export function AgentPrerequisites({
               <div className="program-candidate-action">
                 <button
                   className="btn btn-ghost"
-                  disabled={busy}
+                  disabled={busy || candidateBlocked}
                   onClick={() => void install(item.id, "prepare_candidate")}
                 >
                   {S.installCandidate}
@@ -326,24 +437,32 @@ export function AgentPrerequisites({
       )}
       {busy && (
         <div className="agent-setup-progress" role="status">
-          <span>{stage ?? S.installing}</span>
-          <button
-            className="btn btn-text"
-            disabled={cancelling}
-            onClick={() => void cancel()}
-          >
-            {cancelling ? S.cancelling : S.cancel}
-          </button>
+          <span>{stage?.label ?? S.installing}</span>
+          {stage?.canCancel !== false && (
+            <button
+              className="btn btn-text"
+              disabled={cancelling}
+              onClick={() => void cancel()}
+            >
+              {cancelling ? S.cancelling : S.cancel}
+            </button>
+          )}
         </div>
       )}
-      {error && (
+      {checkError && (
         <p className="ac-error" role="alert">
-          {error}
+          {checkError}
         </p>
       )}
+      {error &&
+        [error].flat().map((message, index) => (
+          <p key={index} className="ac-error" role="alert">
+            {message}
+          </p>
+        ))}
       {notice && (
         <p className="auth-note" role="status">
-          {notice}
+          {S.candidateInstalled}
         </p>
       )}
     </section>
