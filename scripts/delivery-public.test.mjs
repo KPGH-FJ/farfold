@@ -76,9 +76,12 @@ it("PUB01 uses only exact successful report paths and the complete publication r
   expect(workflow.split("set -o pipefail")).toHaveLength(3);
 });
 
-// Each subprocess scenario has its own fixture and the normal Vitest deadline.
-// Never let unrelated startup costs accumulate against a single case.
 const shellTest = it.skipIf(process.platform === "win32");
+// A cold pwsh can exhaust Vitest's default deadline before the fixture runs.
+// Bound the whole process separately and retain five seconds for the step.
+const powerShellTimeoutMs = 15_000;
+const stepTimeoutMs = 5_000;
+const stepTimeoutMarker = "fixture-step-timeout";
 for (const [id, scenario, status, stage, outcome = "error"] of [
   ["PUB02", "first Node succeeds", 0, null],
   ["PUB03", "first Node fails", 2, null],
@@ -89,6 +92,7 @@ for (const [id, scenario, status, stage, outcome = "error"] of [
 ]) {
   shellTest(
     id + " filters Windows diagnostics and preserves exit status: " + scenario,
+    { timeout: powerShellTimeoutMs },
     ({ skip }) => {
       const root = mkdtempSync(join(tmpdir(), "farfold-node-selection-"));
       roots.push(root);
@@ -127,7 +131,12 @@ for (const [id, scenario, status, stage, outcome = "error"] of [
         "$ErrorActionPreference = 'Stop'\n$env:PATH = '" +
           paths.join(":").replaceAll("'", "''") +
           "'\n" +
-          windows,
+          "$fixtureClock = [System.Diagnostics.Stopwatch]::StartNew()\n" +
+          "try {\n" +
+          windows +
+          "\n} finally {\n" +
+          `  if ($fixtureClock.ElapsedMilliseconds -ge ${stepTimeoutMs}) { [Console]::Error.WriteLine('${stepTimeoutMarker}') }\n` +
+          "}\n",
       );
       writeFileSync(
         join(root, "scripts/delivery-check.mjs"),
@@ -154,11 +163,16 @@ for (const [id, scenario, status, stage, outcome = "error"] of [
             GITHUB_SHA: "b".repeat(40),
           },
           encoding: "utf8",
-          timeout: 15000,
+          timeout: powerShellTimeoutMs,
         },
       );
       if (result.error?.code === "ENOENT")
         return skip("PowerShell is unavailable");
+      // Keep the timeout category recognized by the public failure reporter.
+      if (result.error?.code === "ETIMEDOUT")
+        throw new Error(`Test timed out in ${powerShellTimeoutMs}ms.`);
+      if (result.stderr?.trim() === stepTimeoutMarker)
+        throw new Error(`Test timed out in ${stepTimeoutMs}ms.`);
       expect(result.status).toBe(status);
       if (stage)
         expect(result.stdout.trim()).toMatch(
