@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ProgramInventory } from "./ProgramManager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   cancelDependencyInstall,
@@ -19,6 +20,7 @@ import {
 export function AgentPrerequisites({
   agentId,
   selectedProgram,
+  inventory,
   refreshKey,
   onChange,
   onInstallReadyChange,
@@ -29,6 +31,7 @@ export function AgentPrerequisites({
 }: {
   agentId: string;
   selectedProgram?: string | null;
+  inventory?: Pick<ProgramInventory, "items" | "loading" | "error">;
   refreshKey?: string | number;
   onChange: (ready: boolean) => void;
   onInstallReadyChange?: (ready: boolean) => void;
@@ -46,7 +49,10 @@ export function AgentPrerequisites({
     label: string;
     canCancel: boolean;
   } | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    before: Set<string>;
+    added?: string[];
+  } | null>(null);
   const [reload, setReload] = useState(0);
   const generation = useRef(0);
   const installing = useRef<{
@@ -109,6 +115,39 @@ export function AgentPrerequisites({
   }, [agentId, selectedProgram]);
 
   useEffect(() => {
+    if (!notice || !inventory || inventory.loading || inventory.error) return;
+    // The install result describes preparation, not the new installation.
+    // Bind the suggestion to newly observed managed IDs, never a version label.
+    if (!notice.added) {
+      const added = inventory.items
+        .filter(
+          (item) =>
+            item.programOnly && item.managedRoot && !notice.before.has(item.id),
+        )
+        .map((item) => item.id);
+      if (added.length)
+        setNotice((current) =>
+          current === notice ? { ...notice, added } : current,
+        );
+      return;
+    }
+    const { added } = notice;
+    if (inventory.items.some((item) => added.includes(item.id))) return;
+    setNotice(null);
+    setError((previous) => {
+      const remaining = [previous]
+        .flat()
+        .filter(
+          (message): message is string =>
+            !!message &&
+            message !== S.installedCheckFailed &&
+            message !== S.refreshProgramsFailed,
+        );
+      return remaining.length ? remaining : null;
+    });
+  }, [notice, inventory?.items, inventory?.loading, inventory?.error]);
+
+  useEffect(() => {
     if (installing.current?.agentId === agentId) return;
     const ticket = ++generation.current;
     setInfo(null);
@@ -153,6 +192,9 @@ export function AgentPrerequisites({
       canCancel: true,
       selectionChanged: false,
     };
+    const candidate = {
+      before: new Set(inventory?.items.map((item) => item.id)),
+    };
     let published = false;
     let needsCheck = false;
     installing.current = operation;
@@ -175,7 +217,7 @@ export function AgentPrerequisites({
             if (p.stage === "ready") {
               published = true;
               if (mode === "prepare_candidate" && !operation.selectionChanged)
-                setNotice(S.candidateInstalled);
+                setNotice(candidate);
             }
             setStage({
               canCancel: operation.canCancel,
@@ -210,8 +252,12 @@ export function AgentPrerequisites({
       }
       needsCheck = !result;
       setError(result ? null : S.installedCheckFailed);
-      if (mode === "prepare_candidate" && !operation.selectionChanged)
-        setNotice(S.candidateInstalled);
+      if (
+        !published &&
+        mode === "prepare_candidate" &&
+        !operation.selectionChanged
+      )
+        setNotice(candidate);
       try {
         await callbacks.current.onInstalled?.();
       } catch (reason) {
@@ -413,7 +459,7 @@ export function AgentPrerequisites({
         ))}
       {notice && (
         <p className="auth-note" role="status">
-          {notice}
+          {S.candidateInstalled}
         </p>
       )}
     </section>

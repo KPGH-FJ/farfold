@@ -56,6 +56,13 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
+import {
+  ProgramManager,
+  type Installation,
+  type ProgramInventory,
+} from "./ProgramManager";
+import type { AgentCardModel, AgentsState } from "../runtime/agents";
+import { DangerConfirm } from "./DangerConfirm";
 import { AgentPrerequisites } from "./AgentPrerequisites";
 import type { PreparationInfo } from "../runtime/preparation";
 import { PREPARATION_STRINGS as S } from "../runtime/preparation_strings";
@@ -993,3 +1000,125 @@ it("keeps a failed post-install check separate from a failed list refresh", asyn
   expect(alerts(await settled())).toEqual([]);
   expect(installed).toHaveBeenCalledOnce();
 });
+
+it.each([true, false])(
+  "retires the installed notice only after removal of that candidate is visible (selected=%s)",
+  async (selected) => {
+    current = versionedProgram();
+    if (!selected) {
+      current.dependencies[0].status = "missing";
+      current.dependencies[0].installable = false;
+    }
+    const program = (id: string, chosen = false): Installation => ({
+      id,
+      path: "/owned/" + id,
+      managedRoot: "/owned/" + id,
+      programOnly: true,
+      source: "managed",
+      selected: chosen,
+      version: "1.2.3",
+      inUse: false,
+      canUninstall: !chosen,
+    });
+    const original = program("original", selected);
+    const other = program("other");
+    const candidate = program("candidate");
+    let stored = [original, other];
+    const inventory: ProgramInventory = {
+      items: stored,
+      loading: false,
+      error: null,
+      refresh: async () => {
+        if (!inventory.error) inventory.items = [...stored];
+      },
+    };
+    const selectInstallation = vi.fn();
+    const agents = {
+      busy: {},
+      errors: {},
+      installProgress: {},
+      refresh: vi.fn(),
+      selectInstallation,
+    } as unknown as AgentsState;
+    const card = {
+      id: props.agentId,
+      status: "installed",
+      programEnv: "PROGRAM_PATH",
+      programPath: selected ? original.path : null,
+    } as AgentCardModel;
+    Object.assign(props, {
+      inventory,
+      selectedProgram: card.programPath,
+      onInstalled: inventory.refresh,
+    });
+    let fail = false;
+    let failList = false;
+    const removed: string[] = [];
+    h.invoke.mockImplementation(async (command, args) => {
+      if (command === "agent_dependency_install")
+        stored = [...stored, candidate];
+      if (command === "agent_installation_uninstall") {
+        if (fail) throw new Error("still in use");
+        if (failList) inventory.error = "unavailable";
+        removed.push(args.installationId);
+        stored = stored.filter((item) => item.id !== args.installationId);
+      }
+      return current;
+    });
+    // Render both components with the same inventory and separate hook slots.
+    const manager = () => {
+      render();
+      return elements(ProgramManager({ card, agents, inventory }));
+    };
+    const remove = async (id: string, confirm = true) => {
+      const entry = manager().find(
+        (n) => n.key === id && n.props.className === "program-row",
+      )!;
+      click(
+        button(
+          elements(entry.props.children as ReactNode),
+          STRINGS.access.uninstall,
+        ),
+      );
+      const dialog = manager().find((n) => n.type === DangerConfirm)!;
+      expect(dialog.props.confirmDisabled).toBe(false);
+      (dialog.props[confirm ? "onConfirm" : "onCancel"] as () => void)();
+      await settled();
+    };
+    const stillInstalled = async () => {
+      const view = await settled();
+      expect(paragraphs(view)).toContain(S.candidateInstalled);
+      expect(button(view, S.installCandidate).props.disabled).toBe(true);
+    };
+    click(button(await settled(), S.installCandidate));
+    await stillInstalled();
+    await remove(candidate.id, false);
+    await stillInstalled();
+    fail = true;
+    await remove(candidate.id);
+    await stillInstalled();
+    fail = false;
+    await remove(other.id);
+    await stillInstalled();
+    expect(removed).toEqual([other.id]);
+    failList = !selected;
+    await remove(candidate.id);
+    expect(removed).toEqual([other.id, candidate.id]);
+    if (failList) {
+      await stillInstalled();
+      inventory.items = [];
+      await stillInstalled();
+      inventory.loading = true;
+      inventory.error = null;
+      await stillInstalled();
+      await inventory.refresh();
+      inventory.loading = false;
+    }
+    expect(inventory.items).toEqual([original]);
+    const view = await settled();
+    expect(paragraphs(view)).not.toContain(S.candidateInstalled);
+    expect(button(view, S.installCandidate).props.disabled).toBe(false);
+    expect(selectInstallation).not.toHaveBeenCalled();
+    expect(before).not.toHaveBeenCalled();
+  },
+);

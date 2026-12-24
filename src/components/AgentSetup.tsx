@@ -907,6 +907,7 @@ export function AgentSetup({
           <AgentPrerequisites
             agentId={card.id}
             selectedProgram={card.programPath}
+            inventory={inventory}
             refreshKey={program}
             onChange={setPrerequisitesReady}
             onInstallReadyChange={setInstallPrerequisitesReady}

@@ -7,9 +7,12 @@
 ## 当前可做
 
 - **[程序选择 #232](https://github.com/KPGH-FJ/farfold/pull/232) · 0.1.11。** 主 Agent 按[跨树入口](../docs/maintenance/task-context.md)核 ARCH-06、P01 的原负责人、候选和用量。开放时先核同一预览的工程与独审，再沿 Mac、Windows 同版原稿核版本与位置、取消、确认、刷新和冷开。仅在授权、服务和费用均核清后用原稿完成实际工作。按[交付规则](../docs/development-delivery.md#送批前检查)核实装与本人批准。合入后沿原记录复验主线，已完成的不重派。
-- 沿用[现行限制](../AGENTS.md#当前有效的授权与限制)。按[当前结论](../docs/status.md#当前结论)分开记录开发自测、独立用户观察和真实任务。验证等待时只接回一项获准的本地工作，先查 Windows 单项重试后未发内容的字段差异，原事件到达即接回产品。保留原始证据，旧版缺证不归因。
+- **[网页授权 #227](https://github.com/KPGH-FJ/farfold/pull/227)。** 主 Agent 沿 P25、P26、P27 和原分支独立接回。先核原工作是否仍开放、最新预览和既有证据，等待期间仅在原许可内补本地验证，分清本页读取和单次截图。安装、实际网页访问和送审各按原条件另核。
+- 沿用[现行限制](../AGENTS.md#当前有效的授权与限制)。按[当前结论](../docs/status.md#当前结论)分开记录开发自测、独立用户观察和真实任务。产品等待时沿下方原任务和网页授权的接回条件，一次只做一项获准的本地工作，完成或受阻后再换项。原事件到达即接回产品。任务关联不增加派发、安装、发送或合入权限。
 
 ## 已结历史
+
+Windows 单项重试的隔离排查已完成。合成样本的正文、附件来源和顺序、待发状态未变。存储字段顺序或默认值可能改变字节摘要。旧版实装缺少对应原件，差异仍未归因。
 
 Mac 与 Windows 已原位更新到 0.1.10，附件恢复和[主线工程](https://github.com/KPGH-FJ/farfold/actions/runs/51478126076/attempts/2)已验。独立只读比对和构建查重 [#238](https://github.com/KPGH-FJ/farfold/pull/238)、接手和诊断 [#239](https://github.com/KPGH-FJ/farfold/pull/239) 已合入并复验。原件按[草稿](active/P01.md#当前执行位置)、[首发](active/draft-switch.md#当前执行位置)和[适用性](../docs/agent-access-requirements.md)核对。
 
