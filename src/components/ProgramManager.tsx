@@ -207,9 +207,17 @@ export function ProgramManager({
     ? JSON.stringify([card.id, current.id, current.path, current.version])
     : null;
   const ready = card.status === "connected" || prerequisitesReady;
+  // A dependency found on the system can be ready without an explicit
+  // program choice. Keep a separately installed version within reach.
+  const unconfigured =
+    companionProgramsApply &&
+    !current &&
+    !card.programPath &&
+    !card.bundledProgram;
   const currentStatus =
     card.status === "connected"
-      ? companionProgramsApply && !current && !prerequisitesReady
+      ? unconfigured ||
+        (companionProgramsApply && !current && !prerequisitesReady)
         ? U.componentConnected
         : U.programReady
       : prerequisitesReady
@@ -218,12 +226,8 @@ export function ProgramManager({
   // A separately installed program needs an explicit choice. Surface it
   // without promoting a component or a discovered path to the active program.
   const choices =
-    companionProgramsApply &&
+    unconfigured &&
     (card.status === "installed" || card.status === "connected") &&
-    !prerequisitesReady &&
-    !current &&
-    !card.programPath &&
-    !card.bundledProgram &&
     !inventory.loading &&
     !inventory.error
       ? items.filter((item) => item.programOnly && item.managedRoot)
@@ -601,7 +605,9 @@ export function ProgramManager({
       )}
       {choices.length > 0 && (
         <div className="program-installations">
-          <p className="auth-note">{U.chooseInstalled}</p>
+          <p className="auth-note">
+            {prerequisitesReady ? U.keepOrChooseInstalled : U.chooseInstalled}
+          </p>
           {choices.map((item) => renderInstallation(item))}
         </div>
       )}

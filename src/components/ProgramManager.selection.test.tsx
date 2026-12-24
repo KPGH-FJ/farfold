@@ -1076,9 +1076,14 @@ it("shows the guide beside an unregistered companion without calling its invento
   ).toHaveLength(1);
 });
 
-it.each(["installed", "connected"] as const)(
-  "offers a managed program before the closed list for %s without a configured program",
-  (status) => {
+it.each([
+  ["installed", false],
+  ["connected", false],
+  ["installed", true],
+  ["connected", true],
+] as const)(
+  "offers a managed program before the closed list for %s without a configured program (ready: %s)",
+  (status, prerequisitesReady) => {
     selectedId = "";
     card = {
       ...card,
@@ -1087,7 +1092,12 @@ it.each(["installed", "connected"] as const)(
       discoveredPath: null,
     };
     refreshItems();
-    const rows = render({ prerequisitesReady: false });
+    const props = { prerequisitesReady };
+    const rows = render(props);
+    const guide = prerequisitesReady
+      ? U.keepOrChooseInstalled
+      : U.chooseInstalled;
+    expect(rows.some((n) => n.props.children === guide)).toBe(true);
     expect(rows.some((n) => n.props.children === U.componentConnected)).toBe(
       status === "connected",
     );
@@ -1112,15 +1122,20 @@ it.each(["installed", "connected"] as const)(
     expect(rows.filter((node) => node.key === "candidate")).toHaveLength(1);
     expect(hidden.some((node) => node.key === "component")).toBe(true);
     expect(hidden.some((node) => node.key === "external")).toBe(true);
-    (choose("candidate")!.props.onClick as () => void)();
-    expect(review().props.change).toMatchObject({
+    const visible = rows.find((node) => node.key === "candidate")!;
+    const action = elements(visible.props.children as ReactNode).find(
+      (node) => node.type === "button" && node.props.children === S.select,
+    )!;
+    expect(action.props.disabled).toBe(false);
+    (action.props.onClick as () => void)();
+    expect(review(props).props.change).toMatchObject({
       current: "尚未指定程序",
       candidate: "0.81.0 · /programs/candidate",
     });
     expect(select).not.toHaveBeenCalled();
     card.bundledProgram = true;
-    expect(review().props.valid).toBe(false);
-    confirmChange();
+    expect(review(props).props.valid).toBe(false);
+    confirmChange(props);
     expect(select).not.toHaveBeenCalled();
   },
 );

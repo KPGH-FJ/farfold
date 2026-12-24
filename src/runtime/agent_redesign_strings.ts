@@ -34,6 +34,8 @@ export const AGENT_REDESIGN = {
   programCheck: "检查程序",
   unspecifiedProgram: "尚未指定程序",
   chooseInstalled: "可以使用已安装的程序。请先核对版本和路径。",
+  keepOrChooseInstalled:
+    "可以沿用现有设置。要指定已安装的程序，请先核对版本和路径。",
   selectComponent: "使用这份接入组件",
   componentConnected: "接入组件已连接",
   otherActions: "其他操作",
