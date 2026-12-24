@@ -322,16 +322,32 @@ function reportToolFailure(head, stderr) {
   const text = stripVTControlCharacters(stderr?.toString() ?? "");
   const summary = text.search(/^⎯+ Failed (Tests|Suites) [1-9]\d* ⎯+\r?$/m);
   if (summary < 0) return;
-  for (const [, file] of text
-    .slice(summary)
-    .matchAll(
-      /^ +FAIL +(scripts\/[a-z0-9./_-]+\.test\.mjs)(?: +>|(?: +\[ \1 \])?\r?$)/gm,
-    )) {
+  const rows = text.slice(summary).split(/\r?\n/);
+  for (const [index, line] of rows.entries()) {
+    const file = line.match(
+      /^ +FAIL +(scripts\/[a-z0-9./_-]+\.test\.mjs)(?: +>|(?: +\[ \1 \])?$)/,
+    )?.[1];
+    if (!file) continue;
     const suite = files.indexOf(file) + 1;
-    if (suite >= 1 && suite <= 999) {
-      console.log("tool-suite=" + suite);
-      break;
+    if (suite < 1 || suite > 999) continue;
+    console.log("tool-suite=" + suite);
+    // Only the publication tests have fixed, non-user case IDs. Preserve
+    // their category without forwarding any title or assertion text.
+    if (file === "scripts/delivery-public.test.mjs") {
+      const id = line.match(
+        /^[ ]*FAIL +scripts\/delivery-public\.test\.mjs +> +(PUB(?:0[1-9]|1[0-9]|20)) /,
+      )?.[1];
+      if (id) {
+        const reason = rows[index + 1] ?? "";
+        const category = /^Error: Test timed out in [0-9]+ms\.$/.test(reason)
+          ? "timeout"
+          : reason.startsWith("AssertionError:")
+            ? "assertion"
+            : "unknown";
+        console.log("tool-case=" + id + "-" + category);
+      }
     }
+    break;
   }
 }
 

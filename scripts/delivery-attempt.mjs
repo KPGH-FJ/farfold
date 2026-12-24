@@ -144,7 +144,18 @@ export function diagnoseAttempt({ run, target, jobs, logs, annotations }) {
           const ids = rows(scopeLog).filter((line) =>
             /^tool-suite=[1-9][0-9]{0,2}$/.test(line),
           );
-          if (ids.length === 1) item.suite = Number(ids[0].split("=")[1]);
+          if (ids.length === 1) {
+            item.suite = Number(ids[0].split("=")[1]);
+            const cases = rows(scopeLog).filter((line) =>
+              line.startsWith("tool-case="),
+            );
+            const detail =
+              cases.length === 1 &&
+              cases[0].match(
+                /^tool-case=(PUB(?:0[1-9]|1[0-9]|20))-(timeout|assertion|unknown)$/,
+              );
+            if (detail) [, item.testCase, item.category] = detail;
+          }
         }
         failures.push({ ...item, ...step });
         continue;

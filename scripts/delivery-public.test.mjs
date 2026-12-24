@@ -38,7 +38,7 @@ function step(name) {
   return block.split("run: |\n")[1].replace(/^ {10}/gm, "");
 }
 
-it("uses only exact successful report paths and the complete publication range", () => {
+it("PUB01 uses only exact successful report paths and the complete publication range", () => {
   const uploads = workflow.split("uses: actions/upload-artifact@").slice(1);
   expect(uploads).toHaveLength(3);
   for (const [index, section] of uploads.entries()) {
@@ -79,16 +79,16 @@ it("uses only exact successful report paths and the complete publication range",
 // Each subprocess scenario has its own fixture and the normal Vitest deadline.
 // Never let unrelated startup costs accumulate against a single case.
 const shellTest = it.skipIf(process.platform === "win32");
-for (const [scenario, status, stage, outcome = "error"] of [
-  ["first Node succeeds", 0, null],
-  ["first Node fails", 2, null],
-  ["missing Python", 1, "15"],
-  ["missing Node", 1, "16"],
-  ["Python rejects the version", 7, "15", "7"],
-  ["wrong checkout", 1, "17", "1"],
+for (const [id, scenario, status, stage, outcome = "error"] of [
+  ["PUB02", "first Node succeeds", 0, null],
+  ["PUB03", "first Node fails", 2, null],
+  ["PUB04", "missing Python", 1, "15"],
+  ["PUB05", "missing Node", 1, "16"],
+  ["PUB06", "Python rejects the version", 7, "15", "7"],
+  ["PUB07", "wrong checkout", 1, "17", "1"],
 ]) {
   shellTest(
-    "filters Windows diagnostics and preserves exit status: " + scenario,
+    id + " filters Windows diagnostics and preserves exit status: " + scenario,
     ({ skip }) => {
       const root = mkdtempSync(join(tmpdir(), "farfold-node-selection-"));
       roots.push(root);
@@ -170,7 +170,7 @@ for (const [scenario, status, stage, outcome = "error"] of [
   );
 }
 
-it("assigns fixed step numbers without serializing command arguments or untrusted errors", () => {
+it("PUB08 assigns fixed step numbers without serializing command arguments or untrusted errors", () => {
   const mac = requiredAffectedCommands(
     { frontend: true, native: true },
     marker,
@@ -221,7 +221,7 @@ it("assigns fixed step numbers without serializing command arguments or untruste
   );
 });
 
-it("retains successful Windows controls without retaining runner or test diagnostics", () => {
+it("PUB09 retains successful Windows controls without retaining runner or test diagnostics", () => {
   const head = "a".repeat(40);
   const base = "b".repeat(40);
   const report = {
@@ -307,8 +307,8 @@ function shellFixture() {
     git("commit", "--quiet", "-m", "synthetic");
     env.GITHUB_SHA = git("rev-parse", "HEAD");
   };
-  writeFileSync(join(repo, "scripts/probe.test.mjs"), "");
-  writeFileSync(join(repo, "scripts/noise.test.mjs"), "");
+  writeFileSync(join(repo, "scripts/delivery-public.test.mjs"), "");
+  writeFileSync(join(repo, "scripts/a-noise.test.mjs"), "");
   commit();
   env.DELIVERY_BASE = env.PUSH_BASE = env.GITHUB_SHA;
   const path = join(repo, "docs", marker + ".md");
@@ -322,14 +322,18 @@ function shellFixture() {
         "#!/bin/sh",
         "echo " + marker,
         'echo "$PWD $*" >&2',
-        "echo ' FAIL  scripts/noise.test.mjs > " + marker + "' >&2",
+        "echo ' FAIL  scripts/a-noise.test.mjs > " + marker + "' >&2",
         collection
           ? "echo '⎯⎯ Failed Suites 1 ⎯⎯' >&2"
           : "echo '⎯⎯ Failed Tests 1 ⎯⎯' >&2",
         "echo ' FAIL  scripts/private.test.mjs > " + marker + "' >&2",
         collection
-          ? "echo ' FAIL  scripts/probe.test.mjs [ scripts/probe.test.mjs ]' >&2"
-          : "echo ' FAIL  scripts/probe.test.mjs > " + marker + "' >&2",
+          ? "echo ' FAIL  scripts/delivery-public.test.mjs [ scripts/delivery-public.test.mjs ]' >&2"
+          : "echo ' FAIL  scripts/delivery-public.test.mjs > PUB10 " +
+            marker +
+            "' >&2",
+        "echo 'AssertionError: " + marker + "' >&2",
+        "echo 'tool-case=PUB19-error' >&2",
         "echo 'tool-suite=999' >&2",
         'if [ -n "$GITHUB_STEP_SUMMARY" ]; then echo ' +
           marker +
@@ -358,7 +362,7 @@ function shellFixture() {
 }
 
 shellTest(
-  "runs the scope and tooling steps and retains only the public receipt",
+  "PUB10 runs the scope and tooling steps and retains only the public receipt",
   () => {
     const { root, env, output, run, check, mock } = shellFixture();
     mock("");
@@ -395,7 +399,7 @@ shellTest(
   },
 );
 
-shellTest("rejects missing and incomplete publication checks", () => {
+shellTest("PUB11 rejects missing and incomplete publication checks", () => {
   const { repo, check, mock, env, output } = shellFixture();
   mock("");
   const scanner = join(repo, "scripts/public-check.mjs");
@@ -415,11 +419,11 @@ shellTest("rejects missing and incomplete publication checks", () => {
 });
 
 shellTest(
-  "identifies collection failures without an assertion name or private output",
+  "PUB12 identifies collection failures without an assertion name or private output",
   () => {
     const { run, check, mock } = shellFixture();
     mock("test", true);
-    expect(check(run, false).stdout.match(/^tool-suite=.*$/gm)).toEqual([
+    expect(check(run, false).stdout.match(/^tool-.*$/gm)).toEqual([
       "tool-suite=2",
     ]);
   },
@@ -430,12 +434,12 @@ shellTest(
 const tooling = "Run task and receipt tooling checks";
 const affected = "Run affected checks";
 shellTest.each([
-  [tooling, "install", null],
-  [tooling, "test", "05"],
-  [affected, "test", "05"],
-  [tooling, "exec", "02"],
-  [affected, "exec", "02"],
-])("preserves %s failure at %s without uploads", (name, fail, id) => {
+  ["PUB13", tooling, "install", null],
+  ["PUB14", tooling, "test", "05"],
+  ["PUB15", affected, "test", "05"],
+  ["PUB16", tooling, "exec", "02"],
+  ["PUB17", affected, "exec", "02"],
+])("%s preserves %s failure at %s without uploads", (_case, name, fail, id) => {
   const { output, check, mock, env } = shellFixture();
   mock(fail);
   const result = check(["bash", "-e", "-c", step(name)], false);
@@ -444,6 +448,9 @@ shellTest.each([
   else {
     expect(result.stdout.match(/^tool-suite=.*$/gm) ?? []).toEqual(
       name === tooling && fail === "test" ? ["tool-suite=2"] : [],
+    );
+    expect(result.stdout.match(/^tool-case=.*$/gm) ?? []).toEqual(
+      name === tooling && fail === "test" ? ["tool-case=PUB10-assertion"] : [],
     );
     expect(result.stdout).toMatch(
       new RegExp("^step=" + id + " ms=[0-9]+ exit=1$", "m"),
@@ -454,7 +461,7 @@ shellTest.each([
 });
 
 shellTest(
-  "rejects a failed diff and malformed scope without an artifact",
+  "PUB18 rejects a failed diff and malformed scope without an artifact",
   () => {
     const { output, check, mock, path, commit, env } = shellFixture();
     mock("");
@@ -486,7 +493,7 @@ shellTest(
 );
 
 shellTest(
-  "filters noisy command output without losing a failed pipeline",
+  "PUB19 filters noisy command output without losing a failed pipeline",
   () => {
     const { repo, check, output, mock } = shellFixture();
     mock("");
@@ -498,6 +505,9 @@ shellTest(
         "console.log('::warning::" + marker + "');",
         "console.error('step=08 ms=50 exit=0');",
         "console.log('step=08 ms=42 exit=101 " + marker + "');",
+        "console.log('tool-case=PUB21-timeout');",
+        "console.log('tool-case=PUB10-" + marker + "');",
+        "console.log('tool-case=PUB01-assertion " + marker + "');",
         "console.log('step=15 ms=42 exit=101');",
         "console.log('step=08 ms=42 exit=101');",
         "process.exitCode=2;",
@@ -516,7 +526,7 @@ shellTest(
 );
 
 it.skipIf(process.platform === "win32")(
-  "keeps package setup and failed build streams out of the PR log and upload",
+  "PUB20 keeps package setup and failed build streams out of the PR log and upload",
   () => {
     const yaml = readFileSync(".github/workflows/macos-package.yml", "utf8");
     expect(yaml.match(/uses: actions\/upload-artifact@/g)).toHaveLength(1);

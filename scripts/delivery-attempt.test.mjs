@@ -160,12 +160,40 @@ it("checks the label, preserves mixed failures and diagnoses the tooling job", (
   expect(
     check({
       jobs: [{ ...scope, conclusion: "failure" }],
-      logs: () => log() + "\n" + logs(2) + "\n" + stamp + "tool-suite=17",
+      logs: () =>
+        [
+          log(),
+          logs(2),
+          stamp + "tool-suite=17",
+          stamp + "tool-case=PUB03-timeout",
+        ].join("\n"),
     }),
   ).toMatchObject({
     state: "engineering-failed",
-    failures: [{ platform: "Ubuntu", step: "05", job: "tooling", suite: 17 }],
+    failures: [
+      {
+        platform: "Ubuntu",
+        step: "05",
+        job: "tooling",
+        suite: 17,
+        testCase: "PUB03",
+        category: "timeout",
+      },
+    ],
   });
+  for (const extra of [
+    ["tool-suite=15", "tool-case=PUB00-timeout"],
+    ["tool-suite=15", "tool-case=PUB01-assertion hidden"],
+    ["tool-suite=15", "tool-case=PUB01-timeout", "tool-case=PUB02-unknown"],
+    ["tool-case=PUB01-timeout"],
+  ]) {
+    const result = check({
+      jobs: [{ ...scope, conclusion: "failure" }],
+      logs: () => [log(), logs(2), ...extra.map((x) => stamp + x)].join("\n"),
+    });
+    expect(result.failures[0].testCase).toBeUndefined();
+    expect(result.failures[0].category).toBeUndefined();
+  }
   const cancelled = {
     ...front,
     labels: ["macos-15"],
