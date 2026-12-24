@@ -124,8 +124,8 @@ fn tool_list() -> Value {
     let mut input_target = target.clone();
     input_target["text"] = json!({"type":"string","maxLength":4096});
     json!({"tools":[
-        {"name":"read_page_snapshot","description":"读取此对话当前页面的标题、地址和文字，未允许时等待用户确认。关闭、跳转或停止共享后失效。","inputSchema":empty,"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},
-        {"name":"observe_page","description":"观察当前页面的可见文字和可操作位置。screenshot=true另行申请本次可见区域截图，每次都需用户确认；已有文字许可不包含截图。环境不支持或页面无法安全截图时返回不可用，不自动改读文字。位置30秒内有效，每次操作后重新观察。","inputSchema":{"type":"object","properties":{"screenshot":{"type":"boolean","default":false,"description":"false只读取文字和位置；true须逐次确认后才尝试截图，不支持时不请求许可。"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},
+        {"name":"read_page_snapshot","description":"读取此对话当前页面的标题、地址和文字，未允许时等待用户确认。文字可能包括屏幕外或被网页隐藏的内容。关闭、跳转或停止共享后失效。","inputSchema":empty,"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},
+        {"name":"observe_page","description":"观察当前页面的文字和可操作位置。随附文字可能包含同一段落在屏幕外的部分。screenshot=true另行申请本次可见区域截图，每次都需用户确认；已有文字许可不包含截图。环境不支持或页面无法安全截图时返回不可用，不自动改读文字。位置30秒内有效，每次操作后重新观察。","inputSchema":{"type":"object","properties":{"screenshot":{"type":"boolean","default":false,"description":"false只读取文字和位置；true须逐次确认后才尝试截图，不支持时不请求许可。"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},
         {"name":"click_page_node","description":"申请点击最近观察得到的位置，等待用户确认。本次许可仅用一次；结果未知时先重新观察，不自动重复。","inputSchema":{"type":"object","properties":target,"required":["observationId","nodeRef"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}},
         {"name":"input_page_node","description":"申请把文字填入最近观察得到的普通输入位置，用户确认具体内容后仅执行一次。不提交表单；密码、账号和验证码输入受保护。verification=matched仅表示回复时同一普通字段与本次获准文字一致，mismatched表示不一致，unverified或缺失表示无法安全核实；不返回字段值，observe_page也不读取字段值。dispatched只表示事件已交付，不表示网站操作成功。结果未知时不要自动重试。","inputSchema":{"type":"object","properties":input_target,"required":["observationId","nodeRef","text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}}
     ]})
@@ -314,6 +314,11 @@ mod tests {
         }
         let observe = &value["result"]["tools"][1];
         assert_eq!(observe["name"], "observe_page");
+        let description = observe["description"].as_str().unwrap();
+        assert!(description.contains("随附文字可能包含同一段落在屏幕外的部分"));
+        assert!(description.contains("已有文字许可不包含截图"));
+        assert!(description.contains("不自动改读文字"));
+        assert!(description.contains("位置30秒内有效，每次操作后重新观察"));
         assert!(
             observe["description"]
                 .as_str()
@@ -421,6 +426,10 @@ mod tests {
         assert_eq!(tools[2]["annotations"]["readOnlyHint"], false);
         assert_eq!(tools[3]["annotations"]["idempotentHint"], false);
         assert_eq!(tools[0]["name"], "read_page_snapshot");
+        let description = tools[0]["description"].as_str().unwrap();
+        assert!(description.contains("文字可能包括屏幕外或被网页隐藏的内容"));
+        assert!(description.contains("未允许时等待用户确认"));
+        assert!(description.contains("关闭、跳转或停止共享后失效"));
         assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
         assert_eq!(tools[0]["inputSchema"]["additionalProperties"], false);
     }

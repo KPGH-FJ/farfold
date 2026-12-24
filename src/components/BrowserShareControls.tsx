@@ -32,17 +32,24 @@ export function BrowserShareControls({
       page?.label,
       page?.revision,
       phase,
+      sharing.info?.pendingRequest?.requestId,
       sharing.pendingRequest?.requestId,
     ],
   );
   const busy = sharing.operation !== null;
   const canStop =
     phase === "shared" || phase === "reading" || phase === "stop_failed";
+  const staleRequest =
+    sharing.ready &&
+    phase === "unshared" &&
+    sharing.info?.pendingRequest &&
+    !sharing.pendingRequest;
   const canAllow =
     sharing.ready &&
     phase === "unshared" &&
     page?.phase === "ready" &&
     sharing.info?.label === page.label &&
+    !staleRequest &&
     !sharing.pendingRequest;
   const canConnect =
     sharing.ready &&
@@ -78,7 +85,7 @@ export function BrowserShareControls({
                   ? S.connectionLost
                   : sharing.queryState === "inactive"
                     ? S.inactive
-                    : sharing.queryState === "failed"
+                    : sharing.queryState === "failed" || staleRequest
                       ? S.statusFailed
                       : sharing.queryState === "checking"
                         ? S.checking
@@ -147,7 +154,7 @@ export function BrowserShareControls({
                 : status}
           </span>
         </span>
-        {canRecheckConnection && !sharing.error && (
+        {(canRecheckConnection || staleRequest) && !sharing.error && (
           <button
             type="button"
             className="btn btn-text"
@@ -186,7 +193,7 @@ export function BrowserShareControls({
               type="button"
               className="btn btn-primary"
               disabled={busy}
-              onClick={() => void sharing.allow()}
+              onClick={() => void sharing.allow(page)}
             >
               {busy ? S.allowing : S.allow}
             </button>

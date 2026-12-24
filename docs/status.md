@@ -758,6 +758,10 @@ Mac 正式 `699b` 的 DOCX 返工只发送原版本对应的意见。重读后�
 
 ### P25
 
+[网页授权 #227](https://github.com/KPGH-FJ/farfold/pull/227) 在[受控回放](../src/runtime/browser_sharing.test.ts)中复现同址换页后旧确认仍可请求新版本的许可。现按用户确认时的任务、页面和版本核对，原生端仍核版本。失效请求未核清前不再发出手动许可。已有读取许可时取消单次截图只拒绝这次观察，可另用「停止共享」撤回读取。此处核的是组件和命令边界，未观察到实际越权，待补当前候选的安装与服务证据。
+
+[对话中的读取请求](../src/components/BrowserReadRequest.test.tsx)和[手动允许读取](../src/components/BrowserShareControls.test.tsx)原来只说明标题、地址和文字。有效许可下可多次读取本页，观察还可返回按钮等控件的辅助功能名称、位置和可用操作。两个入口和可独立申请的截图确认均已补充说明。离线自有页面用 Mac 普通快照脚本读到页面隐藏的文字。另用[观察脚本](../src-tauri/native/browser_observation.js)核到同段屏外文字也随观察返回，下一独立段未返回。分别说明普通读取可能包含隐藏或屏外文字，以及截图范围与随附文字的差异。此处未执行原生截图或对外共享。在合成对话页宽 720、高 496 的短网址样本中，新增说明曾令截图范围首行需上滚。将截图目标与保留提醒放在同一段后四行均可直接看到，原网址及目标顺序不变。长网址和更小可视区域仍可能需要滚动。截图和操作仍逐次确认，单次截图不新增后续读取权限。仅核受控界面和自有页面，未改变许可或数据范围，双端安装版待核。下列实测仍限原版本。
+
 Mac 正式 `87ac54ec2` 同一 Mistral Vibe 对话主动撤回 W3C 页面许可后，新的一次网页请求重新询问。取消只返回取消文字，无新正文或图片，原轮正常结束。[原许可及取消回执](evidence/2026-11-20-cycle12-mistral-regrant-cancel/README.md#原对话撤回后重新询问与取消) · [旧失败](evidence/2026-11-20-cycle12-mistral-programmatic-page/README.md) · [未调用对照](evidence/2026-11-20-cycle12-mistral-revoke-recheck/README.md) · [服务 503](evidence/2026-11-19-cycle12-mistral-page-revoke/README.md)分开判定。
 
 [Goose 正式版](evidence/2026-11-12-cycle6/formal-summary.json)已验连接不授予读取、一次性许可结束、撤回后重新询问及取消、切页或关闭不恢复旧许可。[OpenCode 零调用分项](evidence/2026-11-12-cycle6/opencode-summary.json) · [Mistral 及 fast-agent 单次许可](evidence/2026-11-13-cycle7/mistral-media-summary.json) · [fast-agent 原件](evidence/2026-11-13-cycle7/fast-page-summary.json)。待审批断线、更多页面及其他接法仍缺证。
