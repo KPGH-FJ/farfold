@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +11,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import {
+  git,
+  createPreview,
+  reviewResponses,
+} from "./delivery-preview.fixture.mjs";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -20,12 +24,7 @@ import {
   planRevalidation,
   validateReceipt,
 } from "./acceptance-receipts.mjs";
-import {
-  requiredAffectedCommands,
-  requiredWindowsAffectedCommands,
-  windowsAffectedTests,
-  stableChecks,
-} from "./delivery-check.mjs";
+import { stableChecks } from "./delivery-check.mjs";
 import { classifyDeliveryPaths } from "./delivery-scope.mjs";
 import { receiptRoot } from "./receipt-directory.fixture.mjs";
 import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
@@ -40,6 +39,7 @@ const binarySha256 = "a".repeat(64);
 const now = "2026-11-24T09:30:00Z";
 const freshSince = "2026-10-23T23:40:00Z";
 const roots = [];
+const posixTest = it.skipIf(process.platform === "win32");
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 afterEach(() => {
@@ -468,6 +468,31 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
     },
   );
 
+  it("requires an explicit scope for a Windows restore supplement even with both UI receipts", async () => {
+    const f = fixture();
+    const win = fixture({
+      platform: "windows-x64",
+      rootDir: f.options.rootDir,
+    });
+    f.record.installed.receipts.push(win.entry);
+    const check = () => validateLocalDeliveryRecord(f.record, f.options);
+    const risk = {
+      platform: "windows-x64",
+      caseId: "draft",
+      reason: "Restore the shared draft",
+    };
+    f.record.review.additionalInstalled = [risk];
+    await expect(check()).rejects.toThrow(/clarify.*1@windows-x64/);
+    f.record.review.additionalInstalled = [
+      { ...risk, observationIds: ["restore"] },
+    ];
+    await expect(check()).rejects.toThrow(/missing.*1@windows-x64/);
+    f.record.review.additionalInstalled = [{ ...risk, observationIds: ["ui"] }];
+    await expect(check()).resolves.toHaveProperty("installed");
+    win.entry.sha256 = "0".repeat(64);
+    await expect(check()).rejects.toThrow();
+  });
+
   it("returns only the missing Windows behavior and keeps both verified draft observations", async () => {
     const f = fixture();
     const windows = { platform: "windows-x64", rootDir: f.options.rootDir };
@@ -529,7 +554,8 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
     const extra = {
       platform: "windows-x64",
       caseId: "draft",
-      reason: "Cross-platform recovery risk",
+      reason: "Cross-platform case",
+      wholeCase: true,
     };
     f.record.review.additionalInstalled = [extra];
     await expect(
@@ -562,6 +588,10 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
     { caseId: "" },
     { platform: "Windows" },
     { required: false },
+    { wholeCase: false },
+    { wholeCase: true, observationIds: ["ui"] },
+    { observationIds: [] },
+    { observationIds: ["ui", "ui"] },
   ])("rejects invalid supplement %o", async (fields) => {
     const f = fixture();
     f.record.review.additionalInstalled = [
@@ -569,6 +599,7 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
         platform: "macos-arm64",
         caseId: "draft",
         reason: "Shared draft",
+        wholeCase: true,
         ...fields,
       },
     ];
@@ -582,7 +613,12 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
     f.options.scope = classifyDeliveryPaths(["scripts/check-design.mjs"]);
     f.record.stable = { required: false, reason: "No product change" };
     f.record.review.additionalInstalled = [
-      { platform: "macos-arm64", caseId: "draft", reason: "Manual check" },
+      {
+        platform: "macos-arm64",
+        caseId: "draft",
+        reason: "Manual check",
+        wholeCase: true,
+      },
     ];
     const result = await validateLocalDeliveryRecord(f.record, f.options);
     expect(result.stable.required).toBe(false);
@@ -605,6 +641,7 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
         platform: "windows-x64",
         caseId: "draft",
         reason: "Windows brand check",
+        wholeCase: true,
       },
     ];
     await expect(
@@ -628,7 +665,12 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
     const f = fixture({ platform: "windows-x64" });
     f.options.scope = classifyDeliveryPaths(["scripts/check-design.mjs"]);
     f.record.review.additionalInstalled = [
-      { platform: "windows-x64", caseId: "draft", reason: "Desktop behavior" },
+      {
+        platform: "windows-x64",
+        caseId: "draft",
+        reason: "Desktop behavior",
+        observationIds: ["ui"],
+      },
     ];
     f.record.stable = { required: false, reason: "Windows only" };
     const accepted = await validateLocalDeliveryRecord(f.record, f.options);
@@ -823,65 +865,6 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
   });
 });
 
-function git(cwd, ...args) {
-  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-}
-
-function createPreview({ adds, removes, diverged, ownerRequest }) {
-  const remote = mkdtempSync(join(tmpdir(), "farfold-delivery-git-"));
-  roots.push(remote);
-  git(remote, "init", "--quiet");
-  git(remote, "config", "user.name", "Delivery fixture");
-  git(remote, "config", "user.email", "fixture@example.invalid");
-  git(remote, "config", "commit.gpgsign", "false");
-  function write(path) {
-    const target = join(remote, path);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, "fixture content\n");
-  }
-  function commit(message) {
-    git(remote, "add", "-A");
-    git(remote, "commit", "--quiet", "-m", message);
-    return git(remote, "rev-parse", "HEAD");
-  }
-  if (ownerRequest)
-    for (const name of ["public-check.mjs", "public-task.mjs", "public-hooks"])
-      cpSync(
-        fileURLToPath(new URL("./" + name, import.meta.url)),
-        join(remote, "scripts", name),
-        { recursive: true },
-      );
-  write("docs/original.md");
-  removes.forEach(write);
-  const initial = commit("Initial base");
-  removes.forEach((file) => rmSync(join(remote, file)));
-  adds.forEach(write);
-  const head = commit("PR changes");
-  const headTree = git(remote, "rev-parse", "HEAD^{tree}");
-  let base = initial;
-  let mergeTree = headTree;
-  if (diverged) {
-    git(remote, "checkout", "--quiet", "--detach", initial);
-    write("src/base-only.ts");
-    base = commit("Advance base independently");
-    git(remote, "merge", "--quiet", "--no-ff", "--no-commit", head);
-    mergeTree = git(remote, "write-tree");
-  }
-  const merge = git(
-    remote,
-    "commit-tree",
-    mergeTree,
-    "-p",
-    base,
-    "-p",
-    head,
-    "-m",
-    "Synthetic merge",
-  );
-  git(remote, "update-ref", "refs/pull/2/merge", merge);
-  return { base, head, merge, headTree, mergeTree, remote };
-}
-
 function runDeliveryCli({
   adds = ["public/brand/wordmark.svg"],
   removes = [],
@@ -899,8 +882,13 @@ function runDeliveryCli({
   previewTree,
   reviewBy,
 } = {}) {
-  const candidate = createPreview({ adds, removes, diverged, ownerRequest });
-  const { base, head, merge, headTree, mergeTree, remote } = candidate;
+  const candidate = createPreview(roots, {
+    adds,
+    removes,
+    diverged,
+    ownerRequest,
+  });
+  const { base, head, merge, remote } = candidate;
   const f = fixture({ reviewBy, candidate });
   const scope = classifyDeliveryPaths([...adds, ...removes]);
   if (product && installed && scope.windowsProduct) {
@@ -949,151 +937,19 @@ function runDeliveryCli({
   const refs = git(cwd, "for-each-ref");
   f.record.review.additionalInstalled = additionalInstalled;
   f.writeJson("output/record.json", f.record);
-  const pr = {
-    url: `${repoUrl}/pull/2`,
-    title: ownerRequest?.title ?? "Synthetic delivery",
-    body: ownerRequest?.body ?? "Synthetic PR description",
-    state: "OPEN",
-    createdAt: freshSince,
-    isDraft: false,
-    baseRefName: "main",
-    baseRefOid: base,
-    headRefOid: head,
-    mergeable: "MERGEABLE",
-    potentialMergeCommit: { oid: merge },
-  };
-  const preview = {
-    sha: merge,
-    parents: [{ sha: base }, { sha: head }],
-    tree: { sha: previewTree ?? mergeTree },
-  };
-  const ghResults = {
-    pr,
-    currentPr: { ...pr, ...currentPr },
-    [`git/commits/${merge}`]: preview,
-    [`git/commits/${head}`]: { sha: head, tree: { sha: headTree } },
-    "git/ref/heads/main": { object: { sha: base } },
-    "branches/main": { commit: { sha: base }, protected: true },
-    windows: {
-      mode: "affected-windows",
-      platform: "win32-x64",
-      base,
-      head: merge,
-      inputsStable: true,
-      results: requiredWindowsAffectedCommands(base, merge).map((command) => ({
-        command,
-        exitCode: 0,
-      })),
-      tests: windowsAffectedTests.map((name) => ({
-        name,
-        passed: 1,
-        failed: 0,
-        ignored: 0,
-      })),
-      ...windowsReport,
-    },
-    report: {
-      mode: "affected",
-      base,
-      head: merge,
-      inputsStable: true,
-      results: requiredAffectedCommands(scope, base, merge).map((command) => ({
-        command,
-        exitCode: 0,
-      })),
-    },
-  };
-  const runs = (deliveryRuns ?? [{}]).map((options, index) => {
-    const id = options.id ?? index + 1;
-    const run = {
-      id,
-      run_attempt: 1,
-      head_sha: head,
-      event: "pull_request",
-      path: ".github/workflows/delivery.yml",
-      status: "completed",
-      conclusion: "success",
-      pull_requests: [{ number: 2 }],
-      ...options.run,
-    };
-    const affected = scope.frontend || scope.macNative;
-    const jobs = [
-      ["Delivery scope and tooling", "ubuntu-24.04", "success"],
-      [
-        "Affected engineering checks",
-        scope.macNative ? "macos-15" : "ubuntu-24.04",
-        affected ? "success" : "skipped",
-      ],
-      [
-        "Windows affected engineering checks",
-        "windows-2022",
-        scope.windowsNative ? windowsJob : "skipped",
-      ],
-      ["Farfold delivery check", "ubuntu-24.04", "success"],
-    ]
-      .map(([name, label, conclusion], i) => ({
-        name,
-        id: id * 10 + i,
-        run_id: id,
-        run_attempt: run.run_attempt,
-        head_sha: head,
-        status: "completed",
-        labels: [label],
-        conclusion,
-        ...options.jobs?.[i],
-      }))
-      .filter((_, i) => options.omit !== i);
-    ghResults[`actions/runs/${id}/attempts/${run.run_attempt}/jobs`] = {
-      jobs,
-      total_count: jobs.length,
-    };
-    ghResults[`actions/runs/${id}`] = { ...run, ...options.current };
-    ghResults[`actions/jobs/${id * 10}/logs`] = [
-      "[command]/usr/bin/git log -1 --format=%H",
-      options.checkout ?? merge,
-      "  PR_BASE: " + (options.base ?? base),
-      "  PR_HEAD: " + (options.head ?? head),
-      options.scopeLog ?? "synthetic-private-delivery",
-    ].join("\n");
-    return run;
+  const ghResults = reviewResponses({
+    candidate,
+    repoUrl,
+    ownerRequest,
+    freshSince,
+    now,
+    scope,
+    previewTree,
+    currentPr,
+    windowsReport,
+    windowsJob,
+    deliveryRuns,
   });
-  ghResults[
-    `actions/workflows/delivery.yml/runs?event=pull_request&head_sha=${head}&per_page=30`
-  ] = {
-    total_count: runs.length,
-    workflow_runs: runs,
-  };
-  if (ownerRequest) {
-    const review = {
-      commit_sha: head,
-      status: "completed",
-      has_unresolved_findings: false,
-    };
-    const state = {
-      code_review: { ...review, ...ownerRequest.code },
-      security_review: {
-        ...review,
-        has_unresolved_findings: null,
-        ...ownerRequest.security,
-      },
-    };
-    ghResults["issues/2/comments?per_page=100"] = [
-      [],
-      [
-        {
-          user: { login: "chatgpt-codex-connector[bot]" },
-          performed_via_github_app: { slug: "chatgpt-codex-connector" },
-          html_url: pr.url + "#issuecomment-42",
-          updated_at: now,
-          body:
-            "<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 " +
-            JSON.stringify(state) +
-            " -->",
-          ...ownerRequest.comment,
-        },
-      ],
-    ];
-  }
   f.writeJson("gh-results.json", ghResults);
   writeFileSync(
     join(f.options.rootDir, "gh"),
@@ -1127,7 +983,14 @@ if (method === "run" && path === "download") {
   const args = diagnose
     ? ["--diagnose", "2"]
     : ownerRequest
-      ? ["--owner-request", "2", base, head, ownerRequest.merge ?? merge]
+      ? [
+          "--owner-request",
+          "2",
+          base,
+          head,
+          ownerRequest.merge ?? merge,
+          ...(ownerRequest.record ? ["output/record.json"] : []),
+        ]
       : ["2", "output/record.json"];
   const result = spawnSync(process.execPath, [cli, ...args], {
     cwd,
@@ -1161,7 +1024,7 @@ it("does not echo a malformed private delivery record or its location", () => {
   expect(result.stderr).not.toContain(marker);
 });
 
-it.skipIf(process.platform === "win32")(
+posixTest(
   "keeps child diagnostics and unexpected review values private",
   () => {
     const marker = "synthetic-private-delivery";
@@ -1174,7 +1037,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32")(
+posixTest(
   "classifies all 302 changed paths from the exact merge, including a move out of product scope",
   () => {
     const result = runDeliveryCli({
@@ -1198,7 +1061,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32")(
+posixTest(
   "requires both CI artifacts and both installations for a common native change",
   () => {
     const result = runDeliveryCli({ adds: ["src-tauri/src/lib.rs"] });
@@ -1220,7 +1083,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32").each([
+posixTest.each([
   ["skipped job", { windowsJob: "skipped" }, "required Windows job"],
   ["wrong preview", { windowsReport: { head } }, "CI report differs"],
   [
@@ -1247,7 +1110,7 @@ it.skipIf(process.platform === "win32").each([
   },
 );
 
-it.skipIf(process.platform === "win32")(
+posixTest(
   "fetches missing exact commit objects without writing refs or FETCH_HEAD",
   () => {
     const result = runDeliveryCli({ objects: "recover" });
@@ -1262,7 +1125,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32")(
+posixTest(
   "checks a diverged PR against its actual merge preview and excludes changes already on base",
   () => {
     const result = runDeliveryCli({
@@ -1278,7 +1141,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32").each([
+posixTest.each([
   [
     "expired installed receipt",
     { reviewBy: "2026-10-25T00:00:00Z" },
@@ -1321,7 +1184,7 @@ it.skipIf(process.platform === "win32").each([
   expect(result.stdout).toBe("");
 });
 
-it.skipIf(process.platform === "win32")(
+posixTest(
   "checks both Codex reviews before owner handoff, leaving private evidence and findings for human review",
   () => {
     const result = runDeliveryCli({ ownerRequest: {}, installed: false });
@@ -1337,7 +1200,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32").each([
+posixTest.each([
   [
     "both reviews running",
     { code: { status: "running" }, security: { status: "running" } },
@@ -1371,7 +1234,7 @@ it.skipIf(process.platform === "win32").each([
   expect(result.stdout).toBe("");
 });
 
-it.skipIf(process.platform === "win32")(
+posixTest(
   "stops before any GitHub call when a task has no active hooks",
   () => {
     const result = runDeliveryCli({ ownerRequest: { uninstalled: true } });
@@ -1380,7 +1243,7 @@ it.skipIf(process.platform === "win32")(
     expect(result.stderr).toContain("Publication verification failed");
   },
 );
-it.skipIf(process.platform === "win32").each(["title", "body"])(
+posixTest.each(["title", "body"])(
   "checks the current %s before owner handoff",
   (field) => {
     const marker = "DEMO" + "HIDDENFIELD";
@@ -1392,17 +1255,14 @@ it.skipIf(process.platform === "win32").each(["title", "body"])(
     expect(result.stdout + result.stderr).not.toContain(marker);
   },
 );
-it.skipIf(process.platform === "win32")(
-  "holds approval if the reviewed description changes",
-  () => {
-    const result = runDeliveryCli({
-      ownerRequest: {},
-      currentPr: { body: "updated" },
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("PR changed");
-  },
-);
+posixTest("holds approval if the reviewed description changes", () => {
+  const result = runDeliveryCli({
+    ownerRequest: {},
+    currentPr: { body: "updated" },
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("PR changed");
+});
 
 it
   .skipIf(process.platform === "win32")
@@ -1416,7 +1276,7 @@ it
   },
 );
 
-it.skipIf(process.platform === "win32")(
+posixTest(
   "selects the tested preview when a later stale event for the same PR head arrives first",
   () => {
     const stale = {
@@ -1445,7 +1305,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32").each([
+posixTest.each([
   ["event-base", { base: "e".repeat(40) }],
   ["checkout", { checkout: "f".repeat(40) }],
   ["wrong attempt", { jobs: { 1: { run_attempt: 2 } } }],
@@ -1459,7 +1319,7 @@ it.skipIf(process.platform === "win32").each([
   expect(result.stderr).not.toContain("synthetic-private-delivery");
 });
 
-it.skipIf(process.platform === "win32")(
+posixTest(
   "reports one recovery condition for stale events and no matching event",
   () => {
     for (const deliveryRuns of [
@@ -1480,15 +1340,44 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "reports only missing review indexes and platforms",
+posixTest("reports only missing review indexes and platforms", () => {
+  const caseId = "synthetic-private-delivery";
+  const platform = "macos-arm64";
+  const result = runDeliveryCli({
+    additionalInstalled: [
+      { platform, caseId, reason: "control", wholeCase: true },
+    ],
+  });
+  expect(result.stderr).toContain("1@macos-arm64");
+  expect(result.stderr).not.toContain("synthetic-private-delivery");
+});
+
+posixTest(
+  "checks the declared behavior in the owner request without leaking private details",
   () => {
-    const caseId = "synthetic-private-delivery";
-    const platform = "macos-arm64";
-    const result = runDeliveryCli({
-      additionalInstalled: [{ platform, caseId, reason: "control" }],
+    const request = (entry) =>
+      runDeliveryCli({
+        adds: ["src/runtime/drafts.ts"],
+        ownerRequest: { record: true },
+        additionalInstalled: [
+          {
+            platform: "windows-x64",
+            caseId: "draft",
+            reason: "private-restore",
+            ...entry,
+          },
+        ],
+      });
+    const legacy = request({});
+    expect(legacy.stderr).toMatch(/clarify.*1@windows-x64/);
+    const missing = request({ observationIds: ["restore"] });
+    expect(missing.stderr).toMatch(/missing.*1@windows-x64/);
+    expect(missing.stderr).not.toContain("private-restore");
+    const valid = request({ observationIds: ["ui"] });
+    expect(valid.stderr).toBe("");
+    expect(JSON.parse(valid.stdout)).toMatchObject({
+      decision: "manual-verification-required",
+      evidence: { installed: { required: true } },
     });
-    expect(result.stderr).toContain("1@macos-arm64");
-    expect(result.stderr).not.toContain("synthetic-private-delivery");
   },
 );

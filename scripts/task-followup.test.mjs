@@ -694,3 +694,24 @@ it("stops before asking for runs if the snapshot used the remaining budget", asy
     vi.restoreAllMocks();
   }
 });
+
+it("keeps independent CI failures when a simultaneous optimization sample is excluded", async () => {
+  const state = initial();
+  register(state.jobs, input, "lead", now);
+  const event = {
+    ...step,
+    request: () => ({ ...run, conclusion: "failure" }),
+    record: { optimization: true, taskId: "system", runId: "trial" },
+  };
+  const result = await advance(state, event);
+  expect(result.measurements).toMatchObject([
+    { taskId: input.goal, status: "recorded", kind: "engineering" },
+    { taskId: "system", status: "unrecorded", reason: "excluded" },
+  ]);
+  expect(result.notices.length).toBeGreaterThan(0);
+  expect((await advance(state, event)).measurements[0].status).toBe(
+    "duplicate",
+  );
+  expect(state.summaries).toHaveLength(1);
+  expect(state.summaries[0].runId).toBe(identity(input) + "-failure");
+});

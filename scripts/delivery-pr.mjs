@@ -20,6 +20,7 @@ import {
 import {
   classifyDeliveryPaths,
   supplementInstalledScope,
+  ReviewScopeRequired,
 } from "./delivery-scope.mjs";
 import {
   requiredAffectedCommands,
@@ -383,11 +384,16 @@ async function main(args) {
   assert.ok(
     /^[1-9]\d*$/.test(number ?? "") &&
       (ownerRequest
-        ? inputs.length === 3 && inputs.every((oid) => sha.test(oid))
+        ? [3, 4].includes(inputs.length) &&
+          inputs.slice(0, 3).every((oid) => sha.test(oid))
         : inputs.length === 1 && inputs[0]),
-    "Use delivery-pr.mjs --owner-request <PR> <base> <head> <tested merge> or delivery-pr.mjs <PR> <delivery-record.json>.",
+    "Use delivery-pr.mjs --owner-request <PR> <base> <head> <tested merge> [delivery-record.json] or delivery-pr.mjs <PR> <delivery-record.json>.",
   );
-  const record = ownerRequest ? null : await readJsonInput(inputs[0]);
+  const recordPath = ownerRequest ? inputs[3] : inputs[0];
+  const record =
+    recordPath === undefined ? null : await readJsonInput(recordPath);
+  if (recordPath !== undefined)
+    assert.ok(record && typeof record === "object" && !Array.isArray(record));
   const [base, head, reviewedMerge] = ownerRequest
     ? inputs
     : [record.base, record.head];
@@ -630,7 +636,7 @@ async function main(args) {
           : "local-evidence-verified",
         ...(ownerRequest && {
           remaining:
-            "送批前人工核对同一候选的独立复核、适用工程与实机原件、自动审查发现及处理。未核实前暂勿批准。",
+            "送批前人工核对同一候选的独审、工程、实机行为原件和自动审查。未提供本地记录时未校验行为。未核实前暂勿批准。",
         }),
       },
       null,
@@ -646,7 +652,7 @@ try {
   // assertions can include source excerpts, absolute paths or entire diffs.
   const message = String(error.message).split("\n")[0];
   const category =
-    error instanceof MissingObservations
+    error instanceof MissingObservations || error instanceof ReviewScopeRequired
       ? message
       : [
           "No current delivery event. Check the preview with --diagnose.",

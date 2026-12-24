@@ -1,8 +1,13 @@
 import { afterEach, expect, it } from "vitest";
-import { receiptRoot } from "./receipt-directory.fixture.mjs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  privateReceiptOptions,
+  receiptRoot,
+} from "./receipt-directory.fixture.mjs";
 import { command, transaction } from "./task-followup.mjs";
 import { rmSync } from "node:fs";
-import { foreground } from "./task-work.mjs";
+import { foreground, workFailure } from "./task-work.mjs";
 
 const head = "a".repeat(40);
 const roots = [];
@@ -146,12 +151,13 @@ it("不重放已执行的外部动作，撤回只撤原目标等待", async () =
     (await command(root, "show")).pending.map((x) => x.input.goal),
   ).toEqual(["P02"]);
   await expect(run(items, "claim", action)).rejects.toThrow();
-  await transaction(root, "write", (state) => {
-    state.enabled = false;
+  await command(root, "pause");
+  await expect(run(items, "claim", action)).rejects.toMatchObject({
+    status: "withdrawn",
   });
   await expect(
     run([item("other")], "claim", { ...action, id: "other" }),
-  ).rejects.toThrow();
+  ).resolves.toMatchObject({ status: "claimed" });
 });
 
 it("改口后旧上游结果不能替代新接口，也不冲掉另一份相同委托", async () => {
@@ -260,3 +266,243 @@ it("不同委托共用同一预约时拒绝单方撤回，原等待仍可接回"
   await expect(run([x], "withdraw", withdrawal)).rejects.toThrow();
   expect((await command(root, "show")).pending).toEqual(pending);
 });
+
+const peer = (root, source) =>
+  spawn(process.execPath, ["--input-type=module", "-e", source, root], {
+    stdio: ["ignore", "ignore", "inherit", "ipc"],
+    timeout: privateReceiptOptions.timeout ?? 20000,
+  });
+
+it(
+  "两个 Node 进程同时唤醒只领一次，领取者退出后也只跟进原任务",
+  privateReceiptOptions,
+  async () => {
+    const { root, run } = await setup();
+    const items = [item("send", { kind: "send" })];
+    const action = { id: "send", owner: "lead" };
+    const children = [1, 2].map(() =>
+      peer(
+        root,
+        `
+      import {foreground} from "./scripts/task-work.mjs";
+      process.once("message", async request => {
+        const status = await foreground(process.argv[1],"claim",request,()=>request.items[0].head)
+          .then(result => result.status, error => error.status ?? "error");
+        process.send(status, () => process.exit(status === "claimed" ? 91 : 0));
+      });
+      process.send("ready");
+    `,
+      ),
+    );
+    let ready = 0;
+    const outcomes = await Promise.all(
+      children.map(async (child) => {
+        let status;
+        child.on("message", (message) => {
+          if (message === "ready") {
+            if (++ready === children.length)
+              for (const proc of children) proc.send({ items, ...action });
+          } else status = message;
+        });
+        const [code] = await once(child, "close");
+        return { status, code };
+      }),
+    );
+    expect(outcomes).toEqual(
+      expect.arrayContaining([
+        { status: "claimed", code: 91 },
+        { status: "follow", code: 0 },
+      ]),
+    );
+    expect((await command(root, "show")).foreground).toMatchObject([
+      { ...action, status: "claimed" },
+    ]);
+    await expect(run(items, "claim", action)).rejects.toMatchObject({
+      status: "follow",
+    });
+  },
+);
+
+it(
+  "持续竞争有界退回，已领取的只读复核可继续，释放后独立任务可领",
+  privateReceiptOptions,
+  async () => {
+    const { root, run } = await setup();
+    const items = [item("a"), item("c")];
+    const a = { id: "a", owner: "lead" },
+      c = { ...a, id: "c" };
+    const { claim } = await run(items, "claim", a);
+    const writer = peer(
+      root,
+      `
+      import {transaction} from "./scripts/task-followup.mjs";
+      import {once} from "node:events";
+      await transaction(process.argv[1],"write", async () => {
+        const released = once(process,"message");
+        process.send("held");
+        await released;
+      });
+      process.disconnect();
+    `,
+    );
+    const closed = once(writer, "close");
+    try {
+      expect((await Promise.race([once(writer, "message"), closed]))[0]).toBe(
+        "held",
+      );
+      await expect(run(items, "claim", c)).rejects.toMatchObject({
+        status: "busy",
+      });
+      await expect(run(items, "claim", a)).rejects.toMatchObject({
+        status: "follow",
+      });
+      expect(await run(items, "check", { ...a, claim })).toEqual({
+        current: true,
+      });
+      const failure = Object.assign(Error("after-lock"), {
+        code: "EEXIST",
+        errcode: 5,
+      });
+      let attempts = 0;
+      await expect(
+        transaction(
+          root,
+          "write",
+          () => {
+            attempts++;
+            throw failure;
+          },
+          async () => {
+            writer.send("release");
+            expect((await closed)[0]).toBe(0);
+          },
+        ),
+      ).rejects.toBe(failure);
+      expect(attempts).toBe(1);
+    } finally {
+      if (writer.connected) writer.send("release");
+      await closed;
+    }
+    expect((await run(items, "claim", c)).status).toBe("claimed");
+  },
+);
+
+it(
+  "暂停优化仍能复核 A 和领取 C，B 等 A，撤权及后台归属仍生效",
+  privateReceiptOptions,
+  async () => {
+    const { root, run } = await setup();
+    const items = [item("a"), item("b", { needs: { a: 1 } }), item("c")];
+    const a = { id: "a", owner: "lead" },
+      b = { ...a, id: "b" },
+      c = { ...a, id: "c" };
+    const held = { ...a, claim: (await run(items, "claim", a)).claim };
+    await command(root, "pause");
+    expect((await run(items)).open).toBe(true);
+    expect(await run(items, "check", held)).toEqual({ current: true });
+    await expect(
+      run(items, "check", { ...held, authorized: false }),
+    ).rejects.toMatchObject({ status: "unauthorized" });
+    await expect(run(items, "claim", b)).rejects.toMatchObject({
+      status: "wait",
+    });
+    await expect(
+      run(items, "claim", { ...c, authorized: false }),
+    ).rejects.toMatchObject({ status: "unauthorized" });
+    const second = await run(items, "claim", c);
+    const done = await run(items, "done", { ...held, proof: "result-a" });
+    expect(done.measurements).toMatchObject([
+      { status: "unrecorded", reason: "paused" },
+    ]);
+    await run(items, "done", { ...c, claim: second.claim, proof: "result-c" });
+    expect((await run(items)).ready).toEqual(["b"]);
+    await transaction(root, "write", (state) => {
+      state.host = { active: true, paused: true };
+    });
+    expect((await run(items)).open).toBe(false);
+    await expect(run(items, "claim", b)).rejects.toMatchObject({
+      status: "host",
+    });
+  },
+);
+
+it(
+  "入口区分授权、过期、结果未知和真实错误，均不外泄原输入",
+  privateReceiptOptions,
+  async () => {
+    const { run } = await setup();
+    const items = [item("send", { kind: "send" })],
+      action = { id: "send", owner: "lead" };
+    const { claim } = await run(items, "claim", action);
+    const held = { ...action, claim };
+    expect(
+      (
+        await run(items, "check", { ...held, claim: "other" }).catch(
+          workFailure,
+        )
+      ).status,
+    ).toBe("unauthorized");
+    expect(
+      (
+        await run([{ ...items[0], input: "changed" }], "check", held).catch(
+          workFailure,
+        )
+      ).status,
+    ).toBe("stale");
+    const frozen = await run(items, "unknown", {
+      ...held,
+      record: { taskId: "another", runId: "private", issue: { kind: "draft" } },
+    });
+    expect(frozen.status).toBe("unknown");
+    expect(frozen.measurements).toContainEqual({
+      status: "unrecorded",
+      reason: "invalid-or-conflicting",
+    });
+    for (const mode of ["claim", "check"]) {
+      const result = await run(items, mode, held).catch(workFailure);
+      expect(result.status).toBe("unknown");
+      expect(JSON.stringify(result)).not.toContain(claim);
+    }
+    const error = workFailure(
+      Object.assign(Error(claim), { status: "busy", code: "EEXIST" }),
+    );
+    expect(error.status).toBe("error");
+    expect(JSON.stringify(error)).not.toContain(claim);
+  },
+);
+
+it(
+  "结果未知独立于手工记录，同一领取重放不重复计数",
+  privateReceiptOptions,
+  async () => {
+    const { root, run } = await setup();
+    const items = [item("send", { kind: "send" })];
+    const request = { id: "send", owner: "lead" };
+    const { claim } = await run(items, "claim", request);
+    const note = (runId, fields) =>
+      run(items, "unknown", {
+        ...request,
+        claim,
+        record: { taskId: "P01", runId, ...fields },
+      });
+    await note("first", { decision: "expected" });
+    expect((await command(root, "show")).issues).toMatchObject([
+      { kind: "unknown", runId: "first" },
+    ]);
+    await note("first", { issue: { kind: "draft", cause: "interrupted" } });
+    for (let i = 0; i < 2; i++)
+      await note("next", { decision: "help", cause: "interrupted" });
+    await run(items, "unknown", { ...request, claim });
+    await note("renamed", { issue: { kind: "unknown" } });
+    const view = await command(root, "show");
+    expect(view.issues).toMatchObject([
+      { kind: "unknown", runId: "first" },
+      { kind: "draft", cause: "interrupted", runId: "first" },
+      { kind: "manual", cause: "interrupted", runId: "next" },
+    ]);
+    expect(view.foreground).toMatchObject([{ status: "unknown" }]);
+    await expect(run(items, "claim", request)).rejects.toMatchObject({
+      status: "unknown",
+    });
+  },
+);

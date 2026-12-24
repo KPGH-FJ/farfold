@@ -385,35 +385,56 @@ export function assertEvidenceScope(scope) {
   );
 }
 
+export class ReviewScopeRequired extends Error {}
+
 // A reviewed exception can require more installed scenarios. It never
 // changes the CI job selection, which is computed from the committed paths.
 export function supplementInstalledScope(scope, additional = []) {
   assertEvidenceScope(scope);
   assert.ok(Array.isArray(additional), "Expected additional installed cases.");
   const expanded = { ...scope };
-  for (const item of additional) {
+  const unclear = [];
+  for (const [index, item] of additional.entries()) {
+    const ids = item?.observationIds;
+    const hasIds = item != null && Object.hasOwn(item, "observationIds");
+    const whole = item != null && Object.hasOwn(item, "wholeCase");
     assert.ok(
       isEvidencePlatform(item?.platform) &&
         typeof item.caseId === "string" &&
         item.caseId.trim() &&
         typeof item.reason === "string" &&
         item.reason.trim() &&
-        (!Object.hasOwn(item, "observationIds") ||
-          (Array.isArray(item.observationIds) &&
-            item.observationIds.length > 0 &&
-            new Set(item.observationIds).size === item.observationIds.length &&
-            item.observationIds.every(
+        (!whole || (item.wholeCase === true && !hasIds)) &&
+        (!hasIds ||
+          (Array.isArray(ids) &&
+            ids.length > 0 &&
+            new Set(ids).size === ids.length &&
+            Array.from(ids).every(
               (id) => typeof id === "string" && id.trim(),
             ))) &&
         Object.keys(item).every((key) =>
-          ["platform", "caseId", "reason", "observationIds"].includes(key),
+          [
+            "platform",
+            "caseId",
+            "reason",
+            "wholeCase",
+            "observationIds",
+          ].includes(key),
         ),
-      "Supplemental verification requires a platform, case and reason.",
+      "Supplemental verification requires a platform, case and reason plus either wholeCase: true or observationIds.",
     );
+    // A legacy reason states the risk, never the observations that prove it.
+    if (!whole && !hasIds)
+      unclear.push(String(index + 1) + "@" + item.platform);
     expanded.product = true;
     if (item.platform === "macos-arm64") expanded.macProduct = true;
     else expanded.windowsProduct = true;
   }
+  if (unclear.length)
+    throw new ReviewScopeRequired(
+      "Supplemental verification pending review. Please clarify wholeCase or observationIds for " +
+        unclear.join(", "),
+    );
   return expanded;
 }
 

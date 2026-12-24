@@ -471,14 +471,15 @@ export async function validateLocalDeliveryRecord(
   }
   assertInstalledEvidencePlatforms(installedScope, receipts);
   const missing = (review.additionalInstalled ?? []).flatMap(
-    ({ platform, caseId, observationIds = [] }, i) =>
+    ({ platform, caseId, wholeCase, observationIds }, i) =>
       receipts.some(
         (receipt) =>
           receipt.platform === platform &&
           receipt.observations.some(
             (row) =>
               row.caseId === caseId &&
-              observationIds.every((id) => row.ids.includes(id)),
+              (wholeCase === true ||
+                observationIds.every((id) => row.ids.includes(id))),
           ),
       )
         ? []

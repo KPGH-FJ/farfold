@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { canonicalJson } from "./acceptance-receipts.mjs";
+import { WriterBusy } from "./task-write-lock.mjs";
 import { transaction, capture } from "./task-followup.mjs";
 import { commonDir, sameRepository } from "./task-intake.mjs";
 import { transition, identity } from "./task-events.mjs";
@@ -152,6 +153,41 @@ function assess(items, rows, checking) {
   return { actions, ready };
 }
 
+class AssignmentError extends Error {
+  constructor(status) {
+    super(status);
+    this.status = status;
+  }
+}
+function requireWork(condition, status) {
+  if (!condition) throw new AssignmentError(status);
+}
+
+export function workFailure(error) {
+  const status =
+    error instanceof AssignmentError || error instanceof WriterBusy
+      ? error.status
+      : "error";
+  const advice = {
+    follow: "已有领取者，跟进原任务。",
+    busy: "写入暂忙，先做独立项，接回时复核原领取。",
+    unauthorized: "核对主责、授权与领取凭据。",
+    host: "任务由后台受托，先核原归属。",
+    stale: "输入已变，重核任务与上游版本。",
+    unknown: "结果未知，保护现场并核原件。",
+    withdrawn: "委托已撤回。",
+    reuse: "已有结果，核原件复用。",
+    wait: "等待依赖，先做独立项。",
+    resource: "资源占用，先做独立项。",
+  };
+  return {
+    status,
+    message:
+      (advice[status] ?? "分工复核失败，核原任务与私有记录。") +
+      "外部操作不得重发。",
+  };
+}
+
 export function foreground(
   root,
   mode,
@@ -174,57 +210,113 @@ export function foreground(
     ].includes(mode),
   );
   const readOnly = ["inspect", "check"].includes(mode);
+  const allowed = authorized === undefined || authorized === true;
+  const item = items.find((x) => x.id === id);
+  function checkOwner(state, registered) {
+    requireWork(item, "stale");
+    requireWork(registered && owner === item.owner, "unauthorized");
+    const prior = state.foreground?.find((r) => r.id === id);
+    if (mode === "claim" || mode === "check") {
+      requireWork(allowed, "unauthorized");
+      requireWork(!state.host?.active, "host");
+      requireWork(prior?.status !== "unknown", "unknown");
+      if (mode === "claim") requireWork(!active(prior), "follow");
+    }
+    return prior;
+  }
   return transaction(
     root,
     readOnly ? "inspect" : "write",
     async (state, registered) => {
       const rows = state.foreground ?? [];
-      const open = registered && state.enabled && !state.host?.active;
+      // enabled controls measurements only. A paused host still owns its work.
+      const open = registered && !state.host?.active && allowed;
       if (mode === "inspect") return { ...assess(items, rows), open };
-      const item = items.find((x) => x.id === id);
-      assert.ok(item && owner === item.owner && registered);
+      const prior = checkOwner(state, registered);
       const report = async (status) => {
         // Only facts observed by the current operator can classify a repeat
         // or intervention. The original proof stays outside the cursor.
-        const event = record ?? {
+        let event = record ?? {
           taskId: item.goal,
           runId: proof ?? stamp(item),
-          ...(status === "unknown"
-            ? { issue: { kind: "unknown" } }
-            : { decision: "expected" }),
+          decision: "expected",
         };
+        // The unknown outcome belongs to the claim. Later operator notes
+        // may describe independent facts and have their own run identifiers.
+        const batch = [];
+        let conflict = false;
+        if (status === "unknown") {
+          // An unrelated or invalid measurement must not roll back the freeze.
+          const valid =
+            event.taskId === item.goal &&
+            typeof event.runId === "string" &&
+            code.test(event.runId);
+          const runId = (prior.unknownRunId ??= valid
+            ? event.runId
+            : stamp(item));
+          conflict =
+            !valid ||
+            (event.issue?.kind === "unknown" && event.runId !== runId);
+          const fact = { taskId: item.goal, runId, issue: { kind: "unknown" } };
+          if (record && !conflict) batch.push(fact);
+          else event = fact;
+        }
         assert.equal(event.taskId, item.goal);
         assert.match(event.runId, code);
-        const { measurements, notices } = await capture(state, event);
+        const { measurements, notices } = await capture(
+          state,
+          event,
+          undefined,
+          batch,
+        );
+        if (conflict) {
+          measurements.push({
+            status: "unrecorded",
+            reason: "invalid-or-conflicting",
+          });
+          notices.push({
+            action: "补充记录与当前任务或原结果不符，核原件后再补记。",
+          });
+        }
         return { status, measurements, notices };
       };
-      const prior = rows.find((r) => r.id === id);
       const match =
         prior?.stamp === scopeOf(item, items) && prior?.owner === owner;
       const held = match && prior.claim && claim === prior.claim;
       if (mode === "check" || mode === "claim") {
         // Re-read local inputs inside the same transaction. Remote facts must
         // already have been compared by the lead outside this short lock.
-        assert.ok(open && head() === item.head);
-        if (mode === "check") assert.ok(held && prior.status === "claimed");
-        assert.ok(
-          assess(
-            items,
-            rows,
-            mode === "check" ? prior : undefined,
-          ).ready.includes(id),
+        requireWork(head() === item.head, "stale");
+        if (mode === "check") {
+          requireWork(match, "stale");
+          requireWork(held && prior.status === "claimed", "unauthorized");
+        }
+        const { ready, actions } = assess(
+          items,
+          rows,
+          mode === "check" ? prior : undefined,
         );
+        if (!ready.includes(id)) {
+          const { decision } = actions.find((x) => x.id === id);
+          const reason = {
+            changed: "stale",
+            inspect: "unknown",
+            busy: "resource",
+          };
+          throw new AssignmentError(reason[decision] ?? decision);
+        }
         if (mode === "check") return { current: true };
       }
       if (mode === "done" || mode === "unknown" || mode === "not-started") {
-        assert.ok(held && active(prior));
+        requireWork(match, "stale");
+        requireWork(held && active(prior), "unauthorized");
         if (mode === "unknown") {
           prior.status = "unknown";
           return report(prior.status);
         }
         assert.match(proof, code);
         if (mode === "not-started") {
-          assert.ok(open && authorized === true);
+          requireWork(open && authorized === true, "unauthorized");
           assert.match(proof, /^[a-f0-9]{64}$/);
           assert.ok(!rows.some((r) => r.consumed?.includes(proof)));
           (prior.consumed ??= []).push(proof);
@@ -285,6 +377,11 @@ export function foreground(
         ? report(row.status)
         : { status: row.status, claim: row.claim };
     },
+    // A published claim ends contention immediately. The successful writer
+    // still validates every input against the current cursor under lock.
+    mode === "claim"
+      ? () => transaction(root, "inspect", checkOwner)
+      : undefined,
   );
 }
 
