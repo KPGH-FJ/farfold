@@ -84,7 +84,7 @@ for (const [id, scenario, status, stage, outcome = "error"] of [
   ["PUB03", "first Node fails", 2, null],
   ["PUB04", "missing Python", 1, "15"],
   ["PUB05", "missing Node", 1, "16"],
-  ["PUB06", "Python rejects the version", 7, "15", "7"],
+  ["PUB06", "Python rejects the version", 7, "15", "failure"],
   ["PUB07", "wrong checkout", 1, "17", "1"],
 ]) {
   shellTest(
@@ -200,7 +200,7 @@ it("PUB08 assigns fixed step numbers without serializing command arguments or un
     step(["corepack", "pnpm", "exec", "prettier", "--check", marker], {
       exitCode: 23,
     }),
-  ).toBe("step=02 ms=23 exit=23");
+  ).toBe("step=02 ms=23 exit=failure");
   expect(step(["corepack", "pnpm", "test", "scripts"])).toBe(
     "step=05 ms=23 exit=0",
   );
@@ -373,6 +373,7 @@ shellTest(
     expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain(
       "macNative=false\nwindowsNative=false\nfrontend=false",
     );
+    expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain("fetch_depth=2");
     const ok = check(run, true);
     expect(ok.stdout.trim().split("\n")).toEqual(
       ["01", "02", "03", "05"].map((id) =>
@@ -447,10 +448,10 @@ shellTest.each([
   if (id === null) expect(result.stdout).toBe("");
   else {
     expect(result.stdout.match(/^tool-suite=.*$/gm) ?? []).toEqual(
-      name === tooling && fail === "test" ? ["tool-suite=2"] : [],
+      fail === "test" ? ["tool-suite=2"] : [],
     );
     expect(result.stdout.match(/^tool-case=.*$/gm) ?? []).toEqual(
-      name === tooling && fail === "test" ? ["tool-case=PUB10-assertion"] : [],
+      fail === "test" ? ["tool-case=PUB10-assertion"] : [],
     );
     expect(result.stdout).toMatch(
       new RegExp("^step=" + id + " ms=[0-9]+ exit=1$", "m"),
@@ -509,6 +510,8 @@ shellTest(
         "console.log('tool-case=PUB10-" + marker + "');",
         "console.log('tool-case=PUB01-assertion " + marker + "');",
         "console.log('step=15 ms=42 exit=101');",
+        "console.log('step=08 ms=42 exit=123456789');",
+        "console.log('step=08 ms=42 exit=-33');",
         "console.log('step=08 ms=42 exit=101');",
         "process.exitCode=2;",
       ].join("\n"),
@@ -568,5 +571,40 @@ it.skipIf(process.platform === "win32")(
       expect(result.stdout + result.stderr).not.toContain(root);
       expect(existsSync(join(root, "farfold-macos-build.json"))).toBe(false);
     }
+  },
+);
+
+shellTest("retains the whole range of a multi-commit push", () => {
+  const { check, env, path, commit } = shellFixture();
+  writeFileSync(path, "Second push change.\n");
+  commit();
+  check(
+    ["bash", "-e", "-c", step("Identify candidate and its changed paths")],
+    true,
+  );
+  expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain("fetch_depth=0");
+  expect(
+    workflow.match(/fetch-depth: \$\{\{ needs.scope.outputs.fetch_depth \}\}/g),
+  ).toHaveLength(2);
+});
+
+shellTest(
+  "separately checks a native push and its tooling-only successor",
+  () => {
+    const verify = (native, affected, windows) =>
+      spawnSync("bash", ["-e", "-c", step("Require all applicable jobs")], {
+        env: {
+          SCOPE: "success",
+          MAC_NATIVE: String(native),
+          WINDOWS_NATIVE: String(native),
+          FRONTEND: "false",
+          AFFECTED: affected,
+          WINDOWS_AFFECTED: windows,
+        },
+      }).status;
+    expect(verify(true, "success", "success")).toBe(0);
+    expect(verify(true, "skipped", "success")).not.toBe(0);
+    expect(verify(true, "success", "skipped")).not.toBe(0);
+    expect(verify(false, "skipped", "skipped")).toBe(0);
   },
 );

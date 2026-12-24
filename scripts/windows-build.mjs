@@ -89,7 +89,7 @@ function original(r, branch, scope) {
     (r.inputs === undefined || r.inputs?.scope === scope)
   );
 }
-function inspectRun(api, r, target) {
+export function inspectRun(api, r, target) {
   verifyRun(r, target);
   const jobs = all(
     api(directRun(r) + `/attempts/${r.run_attempt}/jobs?per_page=100`),
@@ -98,7 +98,7 @@ function inspectRun(api, r, target) {
   for (const j of jobs) {
     assert.equal(j.run_id, r.id);
     assert.equal(j.head_sha, r.head_sha);
-    if (j.run_attempt !== undefined) assert.equal(j.run_attempt, r.run_attempt);
+    assert.equal(j.run_attempt, r.run_attempt);
   }
   const names = new Map(jobs.map((j) => [j.name, j]));
   assert.equal(names.size, jobs.length);
@@ -154,7 +154,7 @@ function inspectRun(api, r, target) {
 
 // The sibling installer archive has no attempt in its name. Require a single
 // upload during THIS attempt's installer job and recheck both ZIP digests.
-async function readBuild(api, r, installer, target) {
+function inspectArtifacts(api, r, installer, target) {
   const files = all(api(directRun(r) + "/artifacts?per_page=100"), "artifacts");
   const needed = ["farfold-windows-x64-unsigned"];
   if (target.scope === "InstallLifecycle")
@@ -168,6 +168,10 @@ async function readBuild(api, r, installer, target) {
     const [a] = matches;
     assert.equal(a.workflow_run.id, r.id);
     assert.equal(a.workflow_run.head_sha, r.head_sha);
+    if (a.workflow_run.head_branch !== undefined)
+      assert.equal(a.workflow_run.head_branch, r.head_branch);
+    if (a.workflow_run.run_attempt !== undefined)
+      assert.equal(a.workflow_run.run_attempt, r.run_attempt);
     if (a.expired === true || Date.parse(a.expires_at) <= Date.now())
       return { state: "needs-review", reason: "expired-artifact" };
     assert.ok(
@@ -178,13 +182,29 @@ async function readBuild(api, r, installer, target) {
       Date.parse(installer.started_at) <= Date.parse(a.created_at) &&
         Date.parse(a.created_at) <= Date.parse(installer.completed_at),
     );
+    assert.match(a.digest, /^sha256:[a-f0-9]{64}$/);
+    assert.ok(!artifacts.some((prior) => prior.id === a.id));
     artifacts.push({ id: a.id, digest: a.digest });
   }
+  return { artifacts };
+}
+
+async function readBuild(api, r, installer, target) {
+  const snapshot = inspectArtifacts(api, r, installer, target);
+  if (snapshot.state) return snapshot;
+  const { artifacts } = snapshot;
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "farfold-win-")));
   try {
     let installerSha256;
     for (const [index, a] of artifacts.entries()) {
-      const bytes = api(`actions/artifacts/${a.id}/zip`);
+      let bytes;
+      try {
+        bytes = api(`actions/artifacts/${a.id}/zip`);
+      } catch (error) {
+        if (error.code !== "ETIMEDOUT") throw error;
+        // Even explicit replacement must not turn a read timeout into a POST.
+        return { state: "unknown", reason: "download-timeout", artifacts };
+      }
       assert.equal("sha256:" + sha256(bytes), a.digest);
       const zip = join(tmp, index + ".zip");
       writeFileSync(zip, bytes, { flag: "wx", mode: 0o600 });
@@ -235,8 +255,20 @@ async function readBuild(api, r, installer, target) {
     const current = api(directRun(r));
     verifyRun(current, target);
     assert.deepEqual(runRef(current), runRef(r));
+    assert.equal(current.head_branch, r.head_branch);
+    assert.equal(current.actor?.login, r.actor?.login);
+    assert.equal(current.created_at, r.created_at);
+    if (current.inputs) assert.equal(current.inputs.scope, target.scope);
     assert.equal(current.conclusion, "success");
     assert.equal(current.status, "completed");
+    const proof = inspectRun(api, current, target);
+    assert.equal(proof.state, "inspect");
+    assert.equal(proof.scope, target.scope);
+    assert.deepEqual(proof.installer, installer);
+    assert.deepEqual(
+      inspectArtifacts(api, current, proof.installer, target),
+      snapshot,
+    );
     return { state: "reuse", artifacts, installerSha256, build };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -547,7 +579,8 @@ export async function windowsBuild(
       prior.state === "inspect"
         ? await readBuild(api, r, prior.installer, target)
         : { state: "needs-review", reason: r.conclusion };
-    if (checked.state === "reuse") return result({ ...runRef(r), ...checked });
+    if (checked.state === "reuse" || checked.state === "unknown")
+      return result({ ...runRef(r), ...checked });
     review ??= { ...runRef(r), ...checked };
   }
   if (review && action !== "replace") return result(review);

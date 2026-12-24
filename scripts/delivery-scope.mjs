@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 const frontendInput =
   /^(?:src\/|public\/|assets\/|(?:package\.json|pnpm-lock\.yaml|index\.html)$|(?:tsconfig|vite|vitest)\.)/;
 // The macOS beforeBuildCommand installs bundled dependencies from both manifests.
-const macPackagingInputs = new Set([
+export const macPackagingInputs = new Set([
   "scripts/stage-qoder-history-sdk.mjs",
   "scripts/qoder-history-sdk/package.json",
   "scripts/qoder-history-sdk/package-lock.json",
@@ -398,8 +398,15 @@ export function supplementInstalledScope(scope, additional = []) {
         item.caseId.trim() &&
         typeof item.reason === "string" &&
         item.reason.trim() &&
+        (!Object.hasOwn(item, "observationIds") ||
+          (Array.isArray(item.observationIds) &&
+            item.observationIds.length > 0 &&
+            new Set(item.observationIds).size === item.observationIds.length &&
+            item.observationIds.every(
+              (id) => typeof id === "string" && id.trim(),
+            ))) &&
         Object.keys(item).every((key) =>
-          ["platform", "caseId", "reason"].includes(key),
+          ["platform", "caseId", "reason", "observationIds"].includes(key),
         ),
       "Supplemental verification requires a platform, case and reason.",
     );

@@ -198,7 +198,10 @@ export function publicStep({
   const key = program === "corepack" ? [tool, action] : [program, tool];
   const id =
     exact >= 0 ? String(11 + exact) : (stepIds.get(key.join(" ")) ?? "00");
-  const ms = Number.isSafeInteger(elapsedMs) && elapsedMs >= 0 ? elapsedMs : 0;
+  const ms =
+    Number.isSafeInteger(elapsedMs) && elapsedMs >= 0 && elapsedMs <= 999999999
+      ? elapsedMs
+      : 0;
   const status =
     error !== null
       ? "error"
@@ -208,7 +211,9 @@ export function publicStep({
           ? "error"
           : exitCode === 0 && exactFailed
             ? "invalid"
-            : exitCode;
+            : [0, 1, 2, 101].includes(exitCode)
+              ? exitCode
+              : "failure";
   return `step=${id} ms=${ms} exit=${status}`;
 }
 
@@ -443,6 +448,20 @@ export function runDeliveryChecks(args) {
           "[delivery] Full Windows suite deferred because earlier required checks failed.",
         );
       break;
+    }
+    // Only the local stable pass can defer expensive stages. Keep collecting
+    // cheap failures, keep the nonzero exit and never issue partial success.
+    if (
+      mode === "stable" &&
+      process.platform === "darwin" &&
+      results.some(commandFailed) &&
+      (command[2] === "build" ||
+        (command[0] === "cargo" && ["clippy", "test"].includes(command[1])))
+    ) {
+      console.log(
+        `[delivery] Deferred ${command.join(" ")} after a failed prerequisite. Recheck all seven after fixing it.`,
+      );
+      continue;
     }
     const [program, ...args] = command;
     const availableBytes = space();

@@ -208,3 +208,59 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["normal", -1, [0, 1, 2, 3, 4, 5, 6]],
+  ["frontend failure", 2, [0, 1, 2, 4]],
+  ["format failure", 4, [0, 1, 2, 3, 4]],
+  ["clippy failure", 5, [0, 1, 2, 3, 4, 5]],
+])(
+  "Mac stable keeps failures and rechecks all seven after repair (%s)",
+  (_case, fail, indices) => {
+    const dir = mkdtempSync(join(tmpdir(), "farfold-stable-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const file = join(dir, "checks.json");
+      vi.stubGlobal("process", {
+        ...process,
+        platform: "darwin",
+        arch: "arm64",
+        exitCode: 0,
+      });
+      execFileSync.mockImplementation((program, [action]) => {
+        if (program === "rustc") return "rustc";
+        if (action === "rev-parse") return "b".repeat(40);
+        if (action === "status") return "";
+        throw new Error("Unexpected command");
+      });
+      let step = 0;
+      spawnSync.mockImplementation(() => ({
+        status: step++ === fail ? 1 : 0,
+        signal: null,
+      }));
+      runDeliveryChecks(["stable", file]);
+      const report = JSON.parse(readFileSync(file, "utf8"));
+      expect(process.exitCode).toBe(fail < 0 ? 0 : 1);
+      expect(report.results.map((r) => r.command)).toEqual(
+        indices.map((i) => stableChecks[i]),
+      );
+      expect(report.results.filter((r) => r.exitCode)).toHaveLength(
+        fail < 0 ? 0 : 1,
+      );
+      if (fail >= 0) {
+        process.exitCode = 0;
+        const retry = join(dir, "after.json");
+        runDeliveryChecks(["stable", retry]);
+        expect(process.exitCode).toBe(0);
+        expect(
+          JSON.parse(readFileSync(retry, "utf8")).results.map((r) => r.command),
+        ).toEqual(stableChecks);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      log.mockRestore();
+      vi.resetAllMocks();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

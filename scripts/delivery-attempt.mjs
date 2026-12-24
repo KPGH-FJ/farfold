@@ -1,6 +1,10 @@
 // Advisory only. This does not replace the reports, double-parent check or review.
 const next = {
   "pr-metadata-mismatch": "复核 PR 自身基线和当前主线，不复用矛盾的读数。",
+  "required-job-missing":
+    "按实际差异核对缺失或跳过的作业，同次补齐前暂缓送批。",
+  "no-current-event":
+    "等待与当前基线、候选和预览一致的有效事件，核对工作流触发条件。不造空提交、不关开 PR、不重跑旧事件。",
   "stale-event": "查新事件和当前预览，不重跑过期事件。",
   follow: "跟进原运行，完成后再核检出与回执。",
   "verify-results": "核同一次尝试的作业、制品和原始回执。",
@@ -24,9 +28,10 @@ const platforms = new Map([
 ]);
 export function sameDelivery(item, number, head) {
   return (
+    item.event === "pull_request" &&
     item.head_sha === head &&
     item.path === ".github/workflows/delivery.yml" &&
-    item.pull_requests.some((candidate) => candidate.number === Number(number))
+    item.pull_requests?.some((candidate) => candidate.number === Number(number))
   );
 }
 function rows(log) {
@@ -34,7 +39,7 @@ function rows(log) {
     .split(/\r?\n/)
     .map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, ""));
 }
-function identity(log) {
+function identity(log, push = false) {
   const lines = rows(log);
   function one(pattern) {
     const matches = lines.flatMap(
@@ -46,7 +51,9 @@ function identity(log) {
     /^\[command\]\S*git log -1 --format=%H$/.test(lines[i - 1]),
   );
   return {
-    eventBase: one(/^ +PR_BASE: ([a-f0-9]{40})$/),
+    eventBase: one(
+      push ? /^ +PUSH_BASE: ([a-f0-9]{40})$/ : /^ +PR_BASE: ([a-f0-9]{40})$/,
+    ),
     eventHead: one(/^ +PR_HEAD: ([a-f0-9]{40})$/),
     checkout:
       refs.length === 1 && /^[a-f0-9]{40}$/.test(refs[0]) ? refs[0] : null,
@@ -55,10 +62,16 @@ function identity(log) {
 function failedStep(log) {
   for (const line of rows(log)) {
     const match =
-      /^step=(0[0-9]|1[0-7]) ms=[0-9]{1,9} exit=(-?[0-9]{1,10}|error|signal|invalid)$/.exec(
+      /^step=(0[0-9]|1[0-7]) ms=[0-9]{1,9} exit=(-?[0-9]{1,10}|failure|error|signal|invalid)$/.exec(
         line,
       );
-    if (match && match[2] !== "0") return { step: match[1], exit: match[2] };
+    if (match && match[2] !== "0")
+      return {
+        step: match[1],
+        exit: ["1", "2", "101", "error", "signal", "invalid"].includes(match[2])
+          ? match[2]
+          : "failure",
+      };
   }
   return null;
 }
@@ -79,6 +92,62 @@ export function compareTarget(target) {
   return differences;
 }
 
+// A successful aggregate is insufficient when the selected producer was
+// skipped or used the wrong runner. Only expose the fixed names below.
+function coverage(jobs, scope) {
+  const skipped = [],
+    missing = [],
+    unexpected = [],
+    failed = [];
+  const requirements = [
+    ["Delivery scope and tooling", "tooling", "ubuntu-24.04"],
+    [
+      "Affected engineering checks",
+      "affected",
+      scope.macNative ? "macos-15" : scope.frontend ? "ubuntu-24.04" : null,
+    ],
+    [
+      "Windows affected engineering checks",
+      "windows",
+      scope.windowsNative ? "windows-2022" : null,
+    ],
+    ["Farfold delivery check", "summary", "ubuntu-24.04"],
+  ];
+  for (const [name, key, runner] of requirements) {
+    const job = jobs.find((item) => item.name === name);
+    if (!job || job.status !== "completed") missing.push(key);
+    else if (!runner) {
+      if (job.conclusion === "skipped") skipped.push(key);
+      else unexpected.push(key);
+    } else if (job.conclusion === "skipped") missing.push(key);
+    else if (job.labels?.length !== 1 || job.labels[0] !== runner)
+      unexpected.push(key);
+    else if (job.conclusion !== "success") failed.push(key);
+  }
+  return { skipped, missing, unexpected, failed };
+}
+
+// The per-attempt detail remains available even for a superseded failure.
+// Emit just one recovery action for the current target, never per old event.
+export function summarizeAttempts(attempts) {
+  const selected = attempts.find(
+    (item) =>
+      item.state !== "stale-event" &&
+      !item.mismatches?.some((key) =>
+        ["event-base", "event-head", "checkout"].includes(key),
+      ),
+  );
+  const state = selected?.state ?? "no-current-event";
+  return {
+    state,
+    ...(selected && {
+      selected: { runId: selected.runId, attempt: selected.attempt },
+    }),
+    next: next[state],
+    attempts: attempts.map(({ next: _next, ...item }) => item),
+  };
+}
+
 export function diagnoseAttempt({
   run,
   target,
@@ -86,11 +155,21 @@ export function diagnoseAttempt({
   logs,
   annotations,
   toolSuites,
+  resolveScope,
 }) {
   const result = { runId: run.id, attempt: run.run_attempt };
   const answer = (state) => ({ ...result, state, next: next[state] });
   const active = run.status !== "completed";
-  if (jobs.some((job) => job.head_sha !== run.head_sha))
+  if (
+    new Set(jobs.map((j) => j.name)).size !== jobs.length ||
+    new Set(jobs.map((j) => j.id)).size !== jobs.length ||
+    jobs.some(
+      (job) =>
+        job.head_sha !== run.head_sha ||
+        job.run_id !== run.id ||
+        job.run_attempt !== run.run_attempt,
+    )
+  )
     return answer("unknown");
   const scope = jobs.find((job) => job.name === "Delivery scope and tooling");
   const scopeLog =
@@ -128,13 +207,18 @@ export function diagnoseAttempt({
     )
       assessment = "unknown";
   } else if (run.event === "push") {
-    const { checkout } = identity(scopeLog);
+    const { checkout, eventBase } = identity(scopeLog, true);
     result.checkout = checkout;
+    result.eventBase = eventBase;
     result.checkoutVerified = !!checkout && checkout === run.head_sha;
     if (!result.checkoutVerified && (!active || scope?.conclusion))
       assessment = "unknown";
   } else return answer("unknown");
   if (active) return answer(assessment ?? "follow");
+  if (!assessment && result.checkoutVerified && result.eventBase) {
+    const selected = resolveScope?.(result.eventBase, result.checkout);
+    if (selected) result.coverage = coverage(jobs, selected);
+  }
   const failures = [];
   for (const job of jobs) {
     const labels = platforms.get(job.name);
@@ -145,10 +229,11 @@ export function diagnoseAttempt({
       ...(job === scope && { job: "tooling" }),
     };
     if (platform && job.conclusion === "failure") {
-      const step = failedStep(job === scope ? scopeLog : logs(job.id));
+      const log = job === scope ? scopeLog : logs(job.id);
+      const step = failedStep(log);
       if (step) {
-        if (job === scope && step.step === "05") {
-          const lines = rows(scopeLog);
+        if (platform !== "Windows" && step.step === "05") {
+          const lines = rows(log);
           const ids = lines.filter((line) => line.startsWith("tool-suite="));
           if (ids.length === 1 && /^tool-suite=[1-9][0-9]{0,2}$/.test(ids[0])) {
             item.suite = Number(ids[0].split("=")[1]);
@@ -205,8 +290,12 @@ export function diagnoseAttempt({
     );
   }
   if (assessment) return answer(assessment);
+  if (!result.coverage) return answer("unknown");
+  if (result.coverage.missing.length) return answer("required-job-missing");
   return answer(
-    scope?.conclusion === "success" && run.conclusion === "success"
+    !result.coverage.unexpected.length &&
+      !result.coverage.failed.length &&
+      run.conclusion === "success"
       ? "verify-results"
       : "unknown",
   );

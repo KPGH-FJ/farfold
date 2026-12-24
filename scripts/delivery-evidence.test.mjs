@@ -54,10 +54,17 @@ function fixture({
   candidate = defaultCandidate,
   rootDir = receiptRoot(roots),
   installedPath,
+  folder,
+  observationId = "ui",
+  combined = false,
 } = {}) {
   const { base, head, merge, headTree, mergeTree } = candidate;
   const windows = platform.startsWith("windows-");
-  const directory = windows ? "output/windows" : "output";
+  const directory = folder
+    ? "output/" + folder
+    : windows
+      ? "output/windows"
+      : "output";
   const file = (name) => directory + "/" + name;
   mkdirSync(join(rootDir, directory), { recursive: true });
   function writeJson(path, value) {
@@ -120,7 +127,7 @@ function fixture({
         ],
         requiredObservations: [
           {
-            observationId: "ui",
+            observationId,
             kind: "draft-readback",
             source: "installed-ui",
             expectedValue: true,
@@ -130,6 +137,10 @@ function fixture({
       },
     ],
   };
+  if (combined) {
+    const required = manifest.expectedCases[0].requiredObservations;
+    required.push({ ...required[0], observationId: "restore" });
+  }
   const manifestSha256 = writeJson(file("manifest.json"), manifest);
   const original = "Synthetic draft guard observation";
   const originalPath = file("private-ui-observation.txt");
@@ -157,7 +168,7 @@ function fixture({
         inputsAfter: inputs,
         observations: [
           {
-            observationId: "ui",
+            observationId,
             kind: "draft-readback",
             source: "installed-ui",
             value: true,
@@ -180,10 +191,17 @@ function fixture({
   };
   if (windows) {
     const attempt = receipt.attempts[0];
+    if (combined)
+      attempt.observations.push({
+        ...attempt.observations[0],
+        observationId: "restore",
+      });
     const observed = {
       startedAt: attempt.startedAt,
       finishedAt,
-      observations: { ui: true },
+      observations: Object.fromEntries(
+        attempt.observations.map((o) => [o.observationId, true]),
+      ),
     };
     attempt.evidence = [
       ["ui.json", "installed-ui", observed],
@@ -449,6 +467,66 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
       ).rejects.toThrow(message);
     },
   );
+
+  it("returns only the missing Windows behavior and keeps both verified draft observations", async () => {
+    const f = fixture();
+    const win = fixture({
+      platform: "windows-x64",
+      rootDir: f.options.rootDir,
+    });
+    f.record.installed.receipts.push(win.entry);
+    const required = (platform, observationId) => ({
+      platform,
+      caseId: "draft",
+      observationIds: [observationId],
+      reason: "Observation decided before verification",
+    });
+    f.record.review.additionalInstalled = [
+      required("macos-arm64", "ui"),
+      required("windows-x64", "ui"),
+      required("windows-x64", "restore"),
+    ];
+    await expect(
+      validateLocalDeliveryRecord(f.record, f.options),
+    ).rejects.toThrow(/missing.*3@windows-x64/);
+    // Supply a separate sealed case with the extra observation, without
+    // replacing either original or splitting an older multi-case receipt.
+    const extra = fixture({
+      platform: "windows-x64",
+      rootDir: f.options.rootDir,
+      folder: "supplement",
+      observationId: "restore",
+    });
+    f.record.installed.receipts.push(extra.entry);
+    const summary = await validateLocalDeliveryRecord(f.record, f.options);
+    expect(summary.installed.receipts.map((x) => x.receiptSha256)).toEqual([
+      f.entry.sha256,
+      win.entry.sha256,
+      extra.entry.sha256,
+    ]);
+    expect(JSON.stringify(summary)).not.toContain("restore");
+    f.record.review.additionalInstalled[2].platform = "macos-arm64";
+    await expect(
+      validateLocalDeliveryRecord(f.record, f.options),
+    ).rejects.toThrow(/missing.*3@macos-arm64/);
+    f.record.review.additionalInstalled[2] = {
+      ...required("windows-x64", "ui"),
+      observationIds: ["ui", "restore"],
+    };
+    await expect(
+      validateLocalDeliveryRecord(f.record, f.options),
+    ).rejects.toThrow(/missing.*3@windows-x64/);
+    const paired = fixture({
+      platform: "windows-x64",
+      rootDir: f.options.rootDir,
+      folder: "together",
+      combined: true,
+    });
+    f.record.installed.receipts.push(paired.entry);
+    await expect(
+      validateLocalDeliveryRecord(f.record, f.options),
+    ).resolves.toHaveProperty("installed");
+  });
 
   it("adds an installed platform and exact case through the existing candidate review without waiving Mac evidence", async () => {
     const f = fixture();
@@ -816,6 +894,8 @@ function runDeliveryCli({
   installed = true,
   objects = "present",
   currentPr,
+  deliveryRuns,
+  diagnose = false,
   windowsJob = "success",
   windowsReport,
   ownerRequest,
@@ -894,39 +974,7 @@ function runDeliveryCli({
     currentPr: { ...pr, ...currentPr },
     [`git/commits/${merge}`]: preview,
     [`git/commits/${head}`]: { sha: head, tree: { sha: headTree } },
-    [`actions/workflows/delivery.yml/runs?event=pull_request&head_sha=${head}&per_page=30`]:
-      {
-        workflow_runs: [
-          {
-            id: 1,
-            run_attempt: 1,
-            head_sha: head,
-            path: ".github/workflows/delivery.yml",
-            conclusion: "success",
-            pull_requests: [{ number: 2 }],
-          },
-        ],
-      },
-    "actions/runs/1/attempts/1/jobs": {
-      jobs: [
-        ...(scope.windowsNative
-          ? [
-              {
-                name: "Windows affected engineering checks",
-                head_sha: head,
-                status: "completed",
-                conclusion: windowsJob,
-              },
-            ]
-          : []),
-        {
-          name: "Farfold delivery check",
-          head_sha: head,
-          status: "completed",
-          conclusion: "success",
-        },
-      ],
-    },
+    "git/ref/heads/main": { object: { sha: base } },
     "branches/main": { commit: { sha: base }, protected: true },
     windows: {
       mode: "affected-windows",
@@ -956,6 +1004,66 @@ function runDeliveryCli({
         exitCode: 0,
       })),
     },
+  };
+  const runs = (deliveryRuns ?? [{}]).map((options, index) => {
+    const id = options.id ?? index + 1;
+    const run = {
+      id,
+      run_attempt: 1,
+      head_sha: head,
+      event: "pull_request",
+      path: ".github/workflows/delivery.yml",
+      status: "completed",
+      conclusion: "success",
+      pull_requests: [{ number: 2 }],
+      ...options.run,
+    };
+    const affected = scope.frontend || scope.macNative;
+    const jobs = [
+      ["Delivery scope and tooling", "ubuntu-24.04", "success"],
+      [
+        "Affected engineering checks",
+        scope.macNative ? "macos-15" : "ubuntu-24.04",
+        affected ? "success" : "skipped",
+      ],
+      [
+        "Windows affected engineering checks",
+        "windows-2022",
+        scope.windowsNative ? windowsJob : "skipped",
+      ],
+      ["Farfold delivery check", "ubuntu-24.04", "success"],
+    ]
+      .map(([name, label, conclusion], i) => ({
+        name,
+        id: id * 10 + i,
+        run_id: id,
+        run_attempt: run.run_attempt,
+        head_sha: head,
+        status: "completed",
+        labels: [label],
+        conclusion,
+        ...options.jobs?.[i],
+      }))
+      .filter((_, i) => options.omit !== i);
+    ghResults[`actions/runs/${id}/attempts/${run.run_attempt}/jobs`] = {
+      jobs,
+      total_count: jobs.length,
+    };
+    ghResults[`actions/runs/${id}`] = { ...run, ...options.current };
+    ghResults[`actions/jobs/${id * 10}/logs`] = [
+      "[command]/usr/bin/git log -1 --format=%H",
+      options.checkout ?? merge,
+      "  PR_BASE: " + (options.base ?? base),
+      "  PR_HEAD: " + (options.head ?? head),
+      "synthetic-private-delivery",
+    ].join("\n");
+    return run;
+  });
+  ghResults[
+    `actions/workflows/delivery.yml/runs?event=pull_request&head_sha=${head}&per_page=30`
+  ] = {
+    total_count: runs.length,
+    workflow_runs: runs,
   };
   if (ownerRequest) {
     const review = {
@@ -1012,15 +1120,17 @@ if (method === "run" && path === "download") {
     console.error("Unexpected GitHub request: " + key);
     process.exit(8);
   }
-  console.log(JSON.stringify(results[key]));
+  console.log(key.endsWith("/logs") ? results[key] : JSON.stringify(results[key]));
 }
 `,
     { mode: 0o700 },
   );
   const cli = fileURLToPath(new URL("./delivery-pr.mjs", import.meta.url));
-  const args = ownerRequest
-    ? ["--owner-request", "2", base, head, ownerRequest.merge ?? merge]
-    : ["2", "output/record.json"];
+  const args = diagnose
+    ? ["--diagnose", "2"]
+    : ownerRequest
+      ? ["--owner-request", "2", base, head, ownerRequest.merge ?? merge]
+      : ["2", "output/record.json"];
   const result = spawnSync(process.execPath, [cli, ...args], {
     cwd,
     env: { ...process.env, PATH: `${cwd}:${process.env.PATH}` },
@@ -1305,5 +1415,67 @@ it
     expect(result.status).toBe(1);
     expect(result.contacted).toBe(false);
     expect(result.stderr).toContain("Publication verification failed");
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "selects the tested preview when a later stale event for the same PR head arrives first",
+  () => {
+    const stale = {
+      id: 2,
+      base: "e".repeat(40),
+      run: { conclusion: "failure" },
+    };
+    const deliveryRuns = [stale, { id: 1 }];
+    const result = runDeliveryCli({ deliveryRuns, ownerRequest: {} });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      decision: "manual-verification-required",
+      engineeringRunId: 1,
+      engineeringRunAttempt: 1,
+    });
+    const read = runDeliveryCli({ deliveryRuns, diagnose: true });
+    expect(read.status).toBe(0);
+    expect(read.stdout).not.toContain("synthetic-private-delivery");
+    expect(JSON.parse(read.stdout)).toMatchObject({
+      selected: { runId: 1, attempt: 1 },
+      state: "verify-results",
+      attempts: [{ state: "stale-event" }, { state: "verify-results" }],
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  ["event-base", { base: "e".repeat(40) }],
+  ["checkout", { checkout: "f".repeat(40) }],
+  ["wrong attempt", { jobs: { 1: { run_attempt: 2 } } }],
+  ["missing required job", { omit: 1 }],
+  ["unexpected skip", { jobs: { 1: { conclusion: "skipped" } } }],
+  ["rerun on readback", { current: { run_attempt: 2 } }],
+])("withholds a green aggregate with %s", (_reason, bad) => {
+  const result = runDeliveryCli({ deliveryRuns: [bad] });
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).not.toContain("synthetic-private-delivery");
+});
+
+it.skipIf(process.platform === "win32")(
+  "reports one recovery condition for stale events and no matching event",
+  () => {
+    for (const deliveryRuns of [
+      [],
+      [
+        { id: 3, base: "e".repeat(40) },
+        { id: 2, checkout: "a".repeat(40) },
+      ],
+    ]) {
+      const result = runDeliveryCli({ diagnose: true, deliveryRuns });
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        state: "no-current-event",
+        next: expect.any(String),
+      });
+      expect(result.stdout.match(/"next":/g)).toHaveLength(1);
+    }
   },
 );

@@ -2,6 +2,7 @@ import {
   sameDelivery,
   diagnoseAttempt,
   compareTarget,
+  summarizeAttempts,
 } from "./delivery-attempt.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -177,12 +178,112 @@ function automatedReview(number, head) {
   return readCodexReview(pages.flat(), head);
 }
 
-function deliveryRuns(head) {
-  const { workflow_runs: runs } = gh(
-    "api",
-    `repos/{owner}/{repo}/actions/workflows/delivery.yml/runs?event=pull_request&head_sha=${head}&per_page=30`,
+const api = (path) => gh("api", "repos/{owner}/{repo}/" + path);
+const validId = (n) => Number.isSafeInteger(n) && n > 0;
+
+function deliveryRuns(head, number) {
+  const path = `actions/workflows/delivery.yml/runs?event=pull_request&head_sha=${head}&per_page=30`;
+  const runs = [];
+  let total;
+  for (let page = 1; ; page++) {
+    const data = api(path + (page === 1 ? "" : "&page=" + page));
+    total ??= data.total_count;
+    assert.ok(
+      Number.isSafeInteger(total) && total >= 0 && total === data.total_count,
+    );
+    runs.push(...data.workflow_runs);
+    if (runs.length === total) break;
+    assert.ok(data.workflow_runs.length && runs.length < total);
+  }
+  assert.equal(new Set(runs.map((r) => r.id)).size, runs.length);
+  assert.ok(runs.every((r) => validId(r.id) && validId(r.run_attempt)));
+  return runs.filter((item) => sameDelivery(item, number, head));
+}
+
+// Prefer the exact local objects. In read-only diagnosis a missing preview
+// must not trigger a fetch or silently turn an incomplete diff into a skip.
+function diagnosticScope(base, tested) {
+  try {
+    if (hasCommit(base) && hasCommit(tested)) {
+      const paths = git(
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-relative",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--name-only",
+        "-z",
+        base,
+        tested,
+        "--",
+      );
+      return classifyDeliveryPaths(
+        new TextDecoder("utf8", { fatal: true })
+          .decode(paths)
+          .split("\0")
+          .filter(Boolean),
+      );
+    }
+    const range = api(`compare/${base}...${tested}`);
+    if (
+      range.merge_base_commit?.sha === base &&
+      range.files?.length < 300 &&
+      range.commits?.at(-1)?.sha === tested
+    ) {
+      return classifyDeliveryPaths(
+        range.files.flatMap((file) =>
+          file.status === "renamed"
+            ? [file.filename, file.previous_filename]
+            : [file.filename],
+        ),
+      );
+    }
+  } catch {
+    // Keep observed failures. Coverage cannot be inferred from missing data.
+  }
+}
+
+// Never mix jobs from different attempts. Only the scope job's checkout
+// and event variables identify the original preview, not refreshed PR refs.
+function readAttempt(run, target, resolveScope, diagnoseFailures = true) {
+  const { id, run_attempt: attempt } = run;
+  assert.ok(validId(id) && validId(attempt));
+  const { jobs, total_count } = api(
+    `actions/runs/${id}/attempts/${attempt}/jobs`,
   );
-  return runs;
+  assert.ok(
+    jobs.length === total_count && jobs.every((job) => validId(job.id)),
+  );
+  const logs = (jobId) => {
+    try {
+      return execFileSync(
+        "gh",
+        ["api", `repos/{owner}/{repo}/actions/jobs/${jobId}/logs`],
+        { encoding: "utf8", stdio: "pipe", maxBuffer: 16 * 1024 * 1024 },
+      );
+    } catch {
+      return "";
+    }
+  };
+  const annotations = (jobId) => {
+    try {
+      return api("check-runs/" + jobId + "/annotations");
+    } catch {
+      return [];
+    }
+  };
+  const scope = jobs.find((job) => job.name === "Delivery scope and tooling");
+  const detail = diagnoseAttempt({
+    run,
+    target,
+    jobs,
+    resolveScope,
+    toolSuites: trackedToolSuites,
+    logs: (id) => (diagnoseFailures || id === scope?.id ? logs(id) : ""),
+    annotations: (id) => (diagnoseFailures ? annotations(id) : []),
+  });
+  return detail;
 }
 
 function diagnose(args) {
@@ -192,8 +293,6 @@ function diagnose(args) {
     args.length === (history ? 3 : 2) &&
       args.slice(1).every((value) => /^[1-9]\d*$/.test(value)),
   );
-  const repo = "repos/{owner}/{repo}/";
-  const api = (path) => gh("api", repo + path);
   let target, runs;
   if (history) {
     const run = api("actions/runs/" + number + "/attempts/" + attempt);
@@ -229,61 +328,9 @@ function diagnose(args) {
       preview,
       parents: merge.parents.map((p) => p.sha),
     };
-    runs = deliveryRuns(head).filter((item) =>
-      sameDelivery(item, number, head),
-    );
+    runs = deliveryRuns(head, number);
   }
-  const evidence = runs.map((run) => {
-    const { id, run_attempt: attempt } = run;
-    assert.ok(Number.isSafeInteger(id) && Number.isSafeInteger(attempt));
-    const { jobs } = api(
-      "actions/runs/" + id + "/attempts/" + attempt + "/jobs",
-    );
-    assert.ok(
-      jobs.every(
-        (job) =>
-          job.run_id === id &&
-          job.run_attempt === attempt &&
-          Number.isSafeInteger(job.id),
-      ),
-    );
-    const attemptLogs = new Map(),
-      notes = new Map();
-    for (const job of jobs) {
-      if (
-        job.name === "Delivery scope and tooling" ||
-        (job.conclusion === "failure" && job.name !== "Farfold delivery check")
-      ) {
-        try {
-          attemptLogs.set(
-            job.id,
-            execFileSync(
-              "gh",
-              ["api", repo + "actions/jobs/" + job.id + "/logs"],
-              { encoding: "utf8", stdio: "pipe", maxBuffer: 16 * 1024 * 1024 },
-            ),
-          );
-        } catch {
-          /* Missing logs cannot prove a checkout. */
-        }
-      }
-      if (job.conclusion === "cancelled" && job.runner_id === 0) {
-        try {
-          notes.set(job.id, api("check-runs/" + job.id + "/annotations"));
-        } catch {
-          /* Cancellation alone has no cause. */
-        }
-      }
-    }
-    return {
-      run,
-      target,
-      jobs,
-      toolSuites: trackedToolSuites,
-      logs: (id) => attemptLogs.get(id) ?? "",
-      annotations: (id) => notes.get(id) ?? [],
-    };
-  });
+  const attempts = runs.map((run) => readAttempt(run, target, diagnosticScope));
   if (target) {
     const after = readPullRequest(number);
     const base = api("git/ref/heads/main").object.sha;
@@ -298,16 +345,26 @@ function diagnose(args) {
       openMain: after.state === "OPEN" && after.baseRefName === "main",
     };
   }
-  const attempts = evidence.map((data) => diagnoseAttempt(data));
+  const summary = summarizeAttempts(attempts);
+  const mismatches = target && compareTarget(target);
+  if (mismatches?.length) {
+    delete summary.selected;
+    summary.state = "pr-metadata-mismatch";
+    summary.next = "PR 或预览已变化，按当前主线、候选和预览双亲重新核对。";
+    for (const detail of summary.attempts) {
+      detail.mismatches = [
+        ...new Set([...(detail.mismatches ?? []), ...mismatches]),
+      ];
+      if (detail.state === "verify-results" || detail.state === "follow")
+        detail.state = summary.state;
+    }
+  }
   console.log(
     JSON.stringify(
       {
         target,
-        ...(target && { mismatches: compareTarget(target) }),
-        attempts,
-        ...(!attempts.length && {
-          next: "没有匹配运行，核事件和工作流触发条件。",
-        }),
+        ...(target && { mismatches }),
+        ...summary,
       },
       null,
       2,
@@ -408,40 +465,38 @@ async function main(args) {
     });
   }
 
-  const runs = deliveryRuns(head);
-  // The run's nested PR refs can be refreshed by GitHub. The per-attempt
-  // artifact below preserves the base and synthetic merge actually tested.
-  const run = runs.find((item) => sameDelivery(item, number, head));
+  const target = {
+    base,
+    prBase: pr.baseRefOid,
+    head,
+    preview: merge,
+    parents: integration.parents.map((p) => p.sha),
+  };
+  let run;
+  for (const candidate of deliveryRuns(head, number)) {
+    const detail = readAttempt(candidate, target, () => scope, false);
+    if (detail.state === "stale-event") continue;
+    assert.ok(
+      !detail.coverage?.missing.includes("windows"),
+      "The required Windows job did not pass for this run.",
+    );
+    // An unverified, active or failed matching attempt cannot be silently
+    // replaced by older green results. Preserve the independent review gate.
+    assert.equal(
+      detail.state,
+      "verify-results",
+      "Check the current delivery attempt with --diagnose.",
+    );
+    run = candidate;
+    break;
+  }
   assert.ok(
-    run?.conclusion === "success",
-    "A successful delivery workflow run for this PR and base is required.",
-  );
-  const { jobs } = gh(
-    "api",
-    `repos/{owner}/{repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`,
-  );
-  const check = jobs.find(
-    (item) => item.name === checkName && item.head_sha === head,
-  );
-  assert.ok(
-    check?.status === "completed" && check.conclusion === "success",
-    "The delivery check did not pass for this run.",
+    run,
+    "No current delivery event. Check the preview with --diagnose.",
   );
   // A successful aggregate job alone cannot prove the Windows job ran.
   // Require the exact, privacy-filtered reports from this attempt.
   for (const windows of scope.windowsNative ? [false, true] : [false]) {
-    if (windows) {
-      assert.ok(
-        jobs.some(
-          (job) =>
-            job.name === "Windows affected engineering checks" &&
-            job.head_sha === head &&
-            job.status === "completed" &&
-            job.conclusion === "success",
-        ),
-        "The required Windows job did not pass for this run.",
-      );
-    }
     const artifact = windows ? "delivery-windows" : "delivery-checks";
     const directory = mkdtempSync(join(tmpdir(), "farfold-delivery-"));
     try {
@@ -488,6 +543,15 @@ async function main(args) {
       rmSync(directory, { recursive: true, force: true });
     }
   }
+  const checked = api(`actions/runs/${run.id}`);
+  assert.ok(
+    sameDelivery(checked, number, head) &&
+      checked.id === run.id &&
+      checked.run_attempt === run.run_attempt &&
+      checked.status === "completed" &&
+      checked.conclusion === "success",
+    "Check the current delivery attempt with --diagnose.",
+  );
   const branch = gh("api", "repos/{owner}/{repo}/branches/main");
   assert.equal(
     branch.commit.sha,
@@ -578,6 +642,8 @@ try {
   // assertions can include source excerpts, absolute paths or entire diffs.
   const message = String(error.message).split("\n")[0];
   const category = [
+    "No current delivery event. Check the preview with --diagnose.",
+    "Check the current delivery attempt with --diagnose.",
     "The required Windows job did not pass for this run.",
     "The CI report differs from the required candidate, commands or test results.",
     "Publication verification failed. Check local hooks and review inputs.",

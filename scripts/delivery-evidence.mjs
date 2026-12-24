@@ -380,7 +380,14 @@ async function verifyInstalledReceipt(
     binarySha256: entry.binarySha256,
     platform: manifest.context.platform,
     requirementIds: entry.requirementIds,
-    caseIds: report.cases.map(({ caseId }) => caseId),
+    // Each required observation has already been checked against its own
+    // attempt. A coincidentally named value in a different case cannot count.
+    observations: manifest.expectedCases.map(
+      ({ caseId, requiredObservations }) => ({
+        caseId,
+        ids: requiredObservations.map((o) => o.observationId),
+      }),
+    ),
     preparedAt: manifest.preparedAt,
     finishedAt: receipt.finishedAt,
     reviewBy: manifest.reviewBy ?? null,
@@ -461,15 +468,25 @@ export async function validateLocalDeliveryRecord(
     );
   }
   assertInstalledEvidencePlatforms(installedScope, receipts);
-  for (const { platform, caseId } of review.additionalInstalled ?? []) {
-    assert.ok(
+  const missing = (review.additionalInstalled ?? []).flatMap(
+    ({ platform, caseId, observationIds = [] }, i) =>
       receipts.some(
         (receipt) =>
-          receipt.platform === platform && receipt.caseIds.includes(caseId),
-      ),
-      "Additional installed verification needs a matching platform and case.",
-    );
-  }
+          receipt.platform === platform &&
+          receipt.observations.some(
+            (row) =>
+              row.caseId === caseId &&
+              observationIds.every((id) => row.ids.includes(id)),
+          ),
+      )
+        ? []
+        : [String(i + 1) + "@" + platform],
+  );
+  assert.ok(
+    !missing.length,
+    "Additional installed verification needs a matching platform and case. Review entries missing " +
+      missing.join(", "),
+  );
   return {
     base,
     head,
@@ -480,7 +497,7 @@ export async function validateLocalDeliveryRecord(
     },
     installed: {
       required: installedScope.product,
-      receipts: receipts.map(({ caseIds, ...summary }) => summary),
+      receipts: receipts.map(({ observations, ...summary }) => summary),
     },
   };
 }

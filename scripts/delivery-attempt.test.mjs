@@ -44,11 +44,21 @@ const check = (options = {}) =>
   diagnoseAttempt({
     run,
     target,
-    jobs: [scope, win],
+    resolveScope: () => ({
+      frontend: false,
+      macNative: false,
+      windowsNative: true,
+    }),
     logs: (id) => (id === 1 ? log() : ""),
     toolSuites: (sha) =>
       sha === preview ? { 14: "scripts/delivery-public.test.mjs" } : {},
     ...options,
+    jobs: (options.jobs ?? [scope, win]).map((job) => ({
+      run_id: (options.run ?? run).id,
+      run_attempt: (options.run ?? run).run_attempt,
+      status: "completed",
+      ...job,
+    })),
   });
 it("compares the checked out merge and original event, never refreshed PR refs", () => {
   expect(sameDelivery(run, 237, head)).toBe(true);
@@ -84,7 +94,17 @@ it("follows an active run and keeps successful checks separate from acceptance",
   expect(
     check({
       run: { ...run, conclusion: "success" },
-      jobs: [scope, { ...win, conclusion: "success" }],
+      jobs: [
+        scope,
+        { ...win, conclusion: "success" },
+        {
+          ...scope,
+          id: 3,
+          name: "Affected engineering checks",
+          conclusion: "skipped",
+        },
+        { ...scope, id: 4, name: "Farfold delivery check" },
+      ],
     }).state,
   ).toBe("verify-results");
 });
@@ -202,6 +222,7 @@ it("checks the label, preserves mixed failures and diagnoses the tooling job", (
   }
   const cancelled = {
     ...front,
+    id: 3,
     labels: ["macos-15"],
     runner_id: 0,
     conclusion: "cancelled",
@@ -304,4 +325,90 @@ it("distinguishes scope runner cancellation from an unverified checkout", () => 
   expect(
     check({ ...options, jobs: [{ ...stopped, runner_id: 42 }] }).state,
   ).toBe("unknown");
+});
+
+it("requires all selected producers on the original push and recognizes expected skips", () => {
+  const pushed = { ...success, event: "push", head_sha: preview };
+  const jobs = [
+    scope,
+    { ...win, conclusion: "skipped" },
+    {
+      ...scope,
+      id: 3,
+      name: "Affected engineering checks",
+      conclusion: "skipped",
+    },
+    { ...scope, id: 4, name: "Farfold delivery check" },
+  ].map((job) => ({ ...job, head_sha: preview }));
+  const options = {
+    run: pushed,
+    target: null,
+    jobs,
+    logs: () => log().replace("PR_BASE:", "PUSH_BASE:"),
+  };
+  expect(check(options)).toMatchObject({
+    state: "required-job-missing",
+    coverage: { skipped: ["affected"], missing: ["windows"] },
+  });
+  expect(
+    check({
+      ...options,
+      resolveScope: () => ({
+        frontend: false,
+        macNative: false,
+        windowsNative: false,
+      }),
+    }),
+  ).toMatchObject({
+    state: "verify-results",
+    eventBase: base,
+    checkout: preview,
+    coverage: { skipped: ["affected", "windows"], missing: [] },
+  });
+  for (const unknown of [
+    { logs: () => log() },
+    { resolveScope: () => undefined },
+    { jobs: jobs.map((job) => ({ ...job, run_attempt: 2 })) },
+    { jobs: jobs.map((job) => ({ ...job, run_id: 99 })) },
+    { jobs: [...jobs, jobs[0]] },
+  ])
+    expect(check({ ...options, ...unknown }).state).toBe("unknown");
+});
+
+it("preserves the Windows suite failure even when an exact case passed and Mac had no runner", () => {
+  const jobs = [
+    scope,
+    win,
+    {
+      ...scope,
+      id: 3,
+      name: "Affected engineering checks",
+      labels: ["macos-15"],
+      conclusion: "cancelled",
+      runner_id: 0,
+    },
+  ];
+  const result = check({
+    jobs,
+    run: { ...run, id: 51327774533 },
+    annotations: () => [
+      {
+        message:
+          "The job was not acquired by Runner of type hosted even after multiple attempts",
+      },
+    ],
+    logs: (id) =>
+      id === 1 ? log() : "step=14 ms=474 exit=0\nstep=09 ms=2300879 exit=101",
+  });
+  expect(result).toMatchObject({
+    state: "engineering-failed",
+    failures: [
+      { platform: "Windows", step: "09", exit: "101" },
+      { platform: "Mac", runner: "unavailable" },
+    ],
+  });
+  expect(
+    check({ logs: (id) => (id === 1 ? log() : "step=08 ms=3 exit=-123456") })
+      .failures[0].exit,
+  ).toBe("failure");
 });
