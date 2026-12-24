@@ -1,5 +1,12 @@
 import { ATTACHMENT_REVIEW as S } from "./attachment_review_strings";
-import { fileBasename, filePathUri, localFileUriPath } from "./file_paths";
+import type { DraftAttachment } from "./drafts";
+import {
+  ambiguousPickerPath,
+  fileBasename,
+  filePathUri,
+  literalPickerPath,
+  localFileUriPath,
+} from "./file_paths";
 import type { PromptBlock } from "./session_types";
 
 const bidiControl = /\p{Bidi_Control}/u;
@@ -28,6 +35,29 @@ export function reviewLabel(name: string, uri?: string) {
     return name;
   const path = savedFilePath(uri);
   return path ? fileBasename(path) : S.file;
+}
+
+// The literal name of a legacy draft can be the encoded URI segment of a
+// different file. Preserve the label without attributing the decoded path.
+export function draftAttachmentDisplay(item: DraftAttachment) {
+  const path = savedFilePath(item.uri);
+  if (ambiguousPickerPath(item)) {
+    return {
+      label: path ? item.name : S.file,
+      path: undefined,
+      ambiguous: true,
+    };
+  }
+  const literal =
+    item.kind === "file" && !path ? literalPickerPath(item.uri) : undefined;
+  if (
+    literal &&
+    !literal.endsWith("/") &&
+    !bidiControl.test(literal) &&
+    fileBasename(literal) === item.name
+  )
+    return { label: item.name, path: literal, ambiguous: false };
+  return { label: reviewLabel(item.name, item.uri), path, ambiguous: false };
 }
 
 /** Only show the original spelling of a local location. Older drafts may

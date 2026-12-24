@@ -8,6 +8,7 @@ import {
 } from "react";
 const h = vi.hoisted(() => ({
   cursor: 0,
+  commit: undefined as undefined | ((tree: Element[]) => void),
   slots: [] as { value?: unknown; deps?: unknown[]; cleanup?: () => void }[],
   effects: [] as (() => void)[],
   invoke: vi.fn(),
@@ -60,6 +61,16 @@ import { resourceDraftAttachment } from "../runtime/prompt_blocks";
 import { normalizeMessageAttachments } from "../runtime/message_attachments";
 import { userMessageDraftAttachments } from "../runtime/message_actions";
 import { filePathUri } from "../runtime/file_paths";
+import { AudioInputError } from "../runtime/audio_input";
+import { DocumentInputError } from "../runtime/document_input_types";
+import {
+  captureAttachmentReview,
+  confirmAttachmentReview,
+} from "../runtime/attachment_review";
+import {
+  PNG_IMAGE_TEST_DATA,
+  TestImageDecoder,
+} from "../runtime/image_fixtures.test-support";
 import { audioAttachment } from "../runtime/audio_input.test-support";
 import {
   documentAttachment,
@@ -82,6 +93,7 @@ function render() {
   for (let pass = 0; pass < 5; pass++) {
     h.cursor = 0;
     const tree = nodes(AttachmentRecovery(props));
+    h.commit?.(tree);
     if (!h.effects.length) return tree;
     for (const effect of h.effects.splice(0)) effect();
   }
@@ -135,10 +147,12 @@ beforeEach(() => {
   vi.spyOn(threads, "continueQueue");
 });
 afterEach(() => {
+  h.commit = undefined;
   h.slots.forEach((slot) => slot.cleanup?.());
   composerDrafts.clear("attachment-review-ui");
   composerDrafts.clear("attachment-review-other");
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function expectNoReadOrSend() {
@@ -841,4 +855,423 @@ it("retires a queue-only receipt when clearing the same empty input", async () =
   composerDrafts.clear(props.draftKey);
   expect(composerDrafts.read(props.draftKey)).toBe(empty);
   expect(status()).toBeUndefined();
+});
+
+it("distinguishes literal legacy names without assigning decoded locations to ambiguous old links", () => {
+  const attachments = [
+    ["/青年 组/计 分表.xlsx", "计 分表.xlsx"],
+    ["/公开组/收据.txt", "收据.txt"],
+    ["/owned/A%20B.txt", "A%20B.txt"],
+    ["/owned/A%20B.txt", "A B.txt"],
+    ["/private/坏\u202e.txt", "坏\u202e.txt"],
+  ].map(([path, name], index) => ({
+    id: String(index),
+    name,
+    uri: "file://" + path,
+    kind: "file" as const,
+    recovered: true,
+  }));
+  composerDrafts.update(props.draftKey, () => ({ text: "KEEP", attachments }));
+  const rows = reviewRows().map((row) => renderToStaticMarkup(row));
+  expect.soft(rows[0]).toContain("/青年 组/计 分表.xlsx");
+  expect.soft(rows[1]).toContain("/公开组/收据.txt");
+  expect.soft(rows[2]).not.toContain("A B.txt");
+  expect.soft(rows[2]).not.toContain("aria-describedby");
+  expect.soft(rows[3]).toContain("/owned/A B.txt");
+  expect(rows[4]).not.toMatch(/private|\p{Bidi_Control}/u);
+  expectNoReadOrSend();
+});
+
+it.each(["draft", "queue"])(
+  "identifies the unreadable row in either order without changing same-name %s files",
+  async (source) => {
+    const paths = ["C:/first/同名.txt", "C:/second/同名.txt"];
+    const files = paths.map((path, index) => ({
+      id: String(index),
+      kind: "file" as const,
+      name: "同名.txt",
+      uri: filePathUri(path),
+      deliveryMode: "location" as const,
+      recovered: true,
+    }));
+    composerDrafts.update(props.draftKey, () => ({
+      text: "Keep the draft",
+      attachments: source === "draft" ? files : [files[0]],
+    }));
+    const thread =
+      source === "queue"
+        ? restoreQueue("review-same-name", [
+            { type: "text", text: "Keep waiting" },
+            { type: "resource_link", name: files[1].name, uri: files[1].uri },
+          ])
+        : null;
+    const draft = composerDrafts.read(props.draftKey);
+    const queue = thread?.queued[0];
+    const rows = () => render().filter((node) => node.type === "li");
+    const checkbox = (index: number) =>
+      nodes(rows()[index]).find((node) => node.type === "input")!;
+    open();
+    for (const failed of [0, 1]) {
+      h.invoke.mockClear().mockImplementation(async (_, { uri }) => {
+        if (uri === files[failed].uri) throw { code: "unreadable" };
+        return null;
+      });
+      confirm();
+      await vi.waitFor(() =>
+        expect(render().some((node) => node.props.role === "alert")).toBe(true),
+      );
+      const alert = render().find((node) => node.props.role === "alert")!;
+      const message = renderToStaticMarkup(alert);
+      expect(message).toContain(`第 ${failed + 1} 个附件`);
+      expect(message).toContain("同名.txt");
+      expect(message).not.toContain("C:/");
+      expect(alert.props.id).toBeTruthy();
+      for (const index of [0, 1]) {
+        const html = renderToStaticMarkup(rows()[index]);
+        expect(html).toContain(paths[index]);
+        expect(html.includes("核对失败")).toBe(index === failed);
+        const descriptions = String(
+          checkbox(index).props["aria-describedby"],
+        ).split(" ");
+        expect(descriptions.includes(String(alert.props.id))).toBe(
+          index === failed,
+        );
+        const location = nodes(rows()[index]).find(
+          (node) => node.type === "small" && node.props.id,
+        );
+        expect(descriptions).toContain(location?.props.id);
+        expect(
+          nodes(rows()[index]).find((node) => node.type === "button")?.props[
+            "aria-describedby"
+          ],
+        ).toBe(checkbox(index).props["aria-describedby"]);
+        expect(checkbox(index).props.checked).toBe(true);
+      }
+      expect(composerDrafts.read(props.draftKey)).toBe(draft);
+      expect(thread?.queued[0]).toBe(queue);
+      expect(h.invoke).toHaveBeenCalledTimes(failed + 1);
+    }
+    (checkbox(1).props.onChange as (event: unknown) => void)({
+      currentTarget: { checked: false },
+    });
+    expect(render().some((node) => node.props.role === "alert")).toBe(false);
+    expect(renderToStaticMarkup(rows()[1])).not.toContain("核对失败");
+    expect(threads.send).not.toHaveBeenCalled();
+    expect(threads.continueQueue).not.toHaveBeenCalled();
+  },
+);
+
+it("uses the visible row number when only one box is checked and its location is hidden", async () => {
+  const uri = "file:///private/demo.txt?info=private";
+  composerDrafts.update(props.draftKey, (draft) => ({
+    ...draft,
+    attachments: [
+      draft.attachments[0],
+      { ...draft.attachments[1], name: uri, uri },
+    ],
+  }));
+  const original = composerDrafts.read(props.draftKey);
+  const inputs = open().filter((node) => node.type === "input");
+  (inputs[0].props.onChange as (event: unknown) => void)({
+    currentTarget: { checked: false },
+  });
+  h.invoke.mockRejectedValue({ code: "unreadable" });
+  confirm();
+  await vi.waitFor(() =>
+    expect(render().some((node) => node.props.role === "alert")).toBe(true),
+  );
+  const alert = render().find((node) => node.props.role === "alert")!;
+  const row = render().filter((node) => node.type === "li")[1];
+  const input = nodes(row).find((node) => node.type === "input")!;
+  expect(input.props["aria-describedby"]).toBe(alert.props.id);
+  expect(renderToStaticMarkup(alert)).toContain("第 2 个附件");
+  expect(renderToStaticMarkup(alert) + renderToStaticMarkup(row)).not.toMatch(
+    /private|file:\/\/|info=|分批/,
+  );
+  expect(composerDrafts.read(props.draftKey)).toBe(original);
+  expect(h.invoke).toHaveBeenCalledOnce();
+});
+
+it("does not mark a replacement draft when an old attachment check fails", async () => {
+  let reject!: (reason: unknown) => void;
+  h.invoke.mockReturnValue(
+    new Promise((_, fail) => {
+      reject = fail;
+    }),
+  );
+  open();
+  confirm();
+  composerDrafts.update(props.draftKey, (draft) => ({
+    ...draft,
+    attachments: draft.attachments.map((file) => ({
+      ...file,
+      id: file.id + "-again",
+    })),
+  }));
+  const replacement = composerDrafts.read(props.draftKey);
+  reject({ code: "unreadable" });
+  await vi.waitFor(() =>
+    expect(
+      render().find((node) => node.props.role === "alert")?.props.children,
+    ).toContain(S.changed),
+  );
+  expect(composerDrafts.read(props.draftKey)).toBe(replacement);
+  expect(
+    render()
+      .filter((node) => node.type === "li")
+      .every((row) => !renderToStaticMarkup(row).includes("核对失败")),
+  ).toBe(true);
+  expect(threads.send).not.toHaveBeenCalled();
+});
+
+it.each(
+  ["document", "audio", "image"].flatMap((kind) =>
+    ["draft", "queue"].map((source) => ({ kind, source })),
+  ),
+)(
+  "preserves the specific $kind failure and its $source row in the full list",
+  async ({ kind, source }) => {
+    vi.stubGlobal("Image", TestImageDecoder);
+    const file =
+      kind === "document"
+        ? documentAttachment(true)
+        : kind === "audio"
+          ? { ...audioAttachment(), recovered: true }
+          : {
+              id: "saved",
+              kind: "image" as const,
+              name: "saved.png",
+              recovered: true,
+              uri: "file:///owned/saved.png",
+              mimeType: "image/png",
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8P8/AAj+Av6xMrqrAAAAAElFTkSuQmCC",
+            };
+    const expected =
+      kind === "document"
+        ? new DocumentInputError("unreadable")
+        : kind === "audio"
+          ? new AudioInputError("unreadable")
+          : new Error(S.imageChanged);
+    composerDrafts.update(props.draftKey, (draft) => ({
+      ...draft,
+      attachments:
+        source === "draft"
+          ? [draft.attachments[0], file]
+          : [draft.attachments[0]],
+    }));
+    const thread =
+      source === "queue"
+        ? restoreQueue("review-queued-" + kind, [
+            kind === "document"
+              ? documentBlock()
+              : {
+                  type: kind === "audio" ? "audio" : "image",
+                  data: file.data!,
+                  mimeType: file.mimeType!,
+                  uri: file.uri,
+                  ...(file.kind === "audio" && { localAudio: file.localAudio }),
+                },
+          ])
+        : null;
+    const snapshot = captureAttachmentReview(props.draftKey, thread);
+    h.invoke.mockImplementation(async (cmd) => {
+      if (cmd === "draft_attachment_image")
+        return { data: PNG_IMAGE_TEST_DATA, mimeType: "image/png" };
+      throw { code: "unreadable" };
+    });
+    const rejection = confirmAttachmentReview(
+      snapshot,
+      new Set([snapshot.entries[1].id]),
+      true,
+      () => true,
+    );
+    await expect(rejection).rejects.toBeInstanceOf(expected.constructor);
+    await expect(rejection).rejects.toMatchObject({
+      message: expected.message,
+      ...("code" in expected ? { code: expected.code } : {}),
+    });
+    const first = open().find((node) => node.type === "input")!;
+    (first.props.onChange as (event: unknown) => void)({
+      currentTarget: { checked: false },
+    });
+    confirm();
+    await vi.waitFor(() =>
+      expect(render().some((node) => node.props.role === "alert")).toBe(true),
+    );
+    const alert = render().find((node) => node.props.role === "alert")!;
+    const body = renderToStaticMarkup(alert);
+    expect(body).toContain(expected.message);
+    expect(body).toContain("第 2 个附件");
+    const checkboxes = render().filter((node) => node.type === "input");
+    expect(String(checkboxes[0].props["aria-describedby"])).not.toContain(
+      alert.props.id,
+    );
+    expect(String(checkboxes[1].props["aria-describedby"])).toContain(
+      alert.props.id,
+    );
+    expect(composerDrafts.read(props.draftKey)).toBe(snapshot.draft);
+    expect(thread?.queued[0]).toBe(snapshot.queue[0]);
+    expect(threads.send).not.toHaveBeenCalled();
+    expect(threads.continueQueue).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["lost", "confirm", "moved", "other dialog", "disconnected"])(
+  "focuses the failed attachment only while the check still owns focus (%s)",
+  async (situation) => {
+    const original = composerDrafts.read(props.draftKey);
+    const body = {};
+    const submit = {};
+    const doc = {
+      body,
+      activeElement:
+        situation === "lost" ? body : situation === "confirm" ? submit : {},
+      querySelectorAll: () =>
+        situation === "other dialog" ? [{ contains: () => false }] : [],
+    };
+    if (situation === "other dialog" || situation === "disconnected")
+      doc.activeElement = body;
+    const target = {
+      isConnected: situation !== "disconnected",
+      ownerDocument: doc,
+      closest: () => ({}),
+      focus: vi.fn(),
+      scrollIntoView: vi.fn(),
+    };
+    h.commit = (tree) => {
+      const rows = tree.filter((n) => n.type === "li");
+      for (const n of tree) {
+        const ref = n.props.ref as { current: unknown } | undefined;
+        if (!ref) continue;
+        if (n.type === "button" && n.props.children === S.confirm)
+          ref.current = submit;
+        if (
+          n.type === "input" &&
+          n.props["aria-describedby"]
+            ?.toString()
+            .includes("attachment-review-error")
+        ) {
+          expect(nodes(rows[1]).some((el) => el.props.ref === ref)).toBe(true);
+          ref.current = target;
+        }
+      }
+    };
+    h.invoke
+      .mockResolvedValueOnce("first read")
+      .mockRejectedValueOnce({ code: "unreadable" });
+    open();
+    confirm();
+    await vi.waitFor(() =>
+      expect(render().some((node) => node.props.role === "alert")).toBe(true),
+    );
+    await Promise.resolve();
+    const rows = render().filter((n) => n.type === "li");
+    expect(nodes(rows[1]).some((n) => n.props.role === "alert")).toBe(true);
+    expect(nodes(rows[0]).some((n) => n.props.role === "alert")).toBe(false);
+    const changes = situation === "lost" || situation === "confirm" ? 1 : 0;
+    expect(target.focus).toHaveBeenCalledTimes(changes);
+    expect(target.scrollIntoView).toHaveBeenCalledTimes(changes);
+    expect(composerDrafts.read(props.draftKey)).toBe(original);
+    expect(threads.send).not.toHaveBeenCalled();
+    expect(threads.continueQueue).not.toHaveBeenCalled();
+  },
+);
+
+it("retries only the failed same-name attachment, clears its failure marker and leaves the other pending without sending", async () => {
+  const paths = ["C:/first/同名.txt", "C:/second/同名.txt"];
+  const files = paths.map((path, index) => ({
+    id: String(index),
+    kind: "file" as const,
+    name: "同名.txt",
+    uri: filePathUri(path),
+    recovered: true,
+  }));
+  composerDrafts.update(props.draftKey, () => ({
+    text: "Keep the draft",
+    attachments: files,
+  }));
+  const original = composerDrafts.read(props.draftKey);
+  const rows = () => render().filter((node) => node.type === "li");
+  const checkbox = (row: Element) =>
+    nodes(row).find((node) => node.type === "input")!;
+  h.invoke
+    .mockResolvedValueOnce("first read")
+    .mockRejectedValueOnce({ code: "unreadable" });
+
+  open();
+  expect(rows().map((row) => checkbox(row).props.checked)).toEqual([
+    true,
+    true,
+  ]);
+  confirm();
+  await vi.waitFor(() =>
+    expect(render().some((node) => node.props.role === "alert")).toBe(true),
+  );
+  const alert = render().find((node) => node.props.role === "alert")!;
+  const failedRows = rows();
+  expect(failedRows).toHaveLength(2);
+  expect(alert.props.id).toBeTruthy();
+  expect(renderToStaticMarkup(alert)).toContain(S.batchNotUpdated);
+  failedRows.forEach((row, index) => {
+    const html = renderToStaticMarkup(row);
+    expect(html).toContain(paths[index]);
+    expect(html.includes(S.failedMark)).toBe(index === 1);
+    const descriptions = String(checkbox(row).props["aria-describedby"]).split(
+      " ",
+    );
+    expect(descriptions.includes(String(alert.props.id))).toBe(index === 1);
+    expect(checkbox(row).props.checked).toBe(true);
+    expect(checkbox(row).props.disabled).toBe(false);
+  });
+  expect(h.invoke.mock.calls.map(([, args]) => args.uri)).toEqual(
+    files.map((file) => file.uri),
+  );
+  expect(composerDrafts.read(props.draftKey)).toBe(original);
+  expect(composerDrafts.read(props.draftKey).attachments).toEqual(files);
+  expect(threads.send).not.toHaveBeenCalled();
+  expect(threads.continueQueue).not.toHaveBeenCalled();
+
+  (checkbox(failedRows[0]).props.onChange as (event: unknown) => void)({
+    currentTarget: { checked: false },
+  });
+  const expectFailureCleared = () => {
+    expect(render().some((node) => node.props.role === "alert")).toBe(false);
+    for (const row of rows()) {
+      const html = renderToStaticMarkup(row);
+      expect(html).not.toContain(S.failedMark);
+      expect(html).not.toContain(String(alert.props.id));
+    }
+  };
+  expectFailureCleared();
+  expect(rows().map((row) => checkbox(row).props.checked)).toEqual([
+    false,
+    true,
+  ]);
+  expect(button(S.confirm).props.disabled).toBe(false);
+  expect(composerDrafts.read(props.draftKey)).toBe(original);
+
+  h.invoke.mockClear().mockResolvedValue("retried content");
+  confirm();
+  await vi.waitFor(() => expect(status()).toBe(S.verified(1)));
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(h.invoke.mock.calls[0][1].uri).toBe(files[1].uri);
+  const updated = composerDrafts.read(props.draftKey);
+  expect(updated.text).toBe(original.text);
+  expect(updated.attachments).toHaveLength(2);
+  expect(updated.attachments[0]).toEqual(files[0]);
+  expect(updated.attachments[1]).toMatchObject({
+    ...files[1],
+    recovered: false,
+    content: "retried content",
+  });
+  expectFailureCleared();
+  const remaining = rows();
+  expect(remaining).toHaveLength(1);
+  expect(renderToStaticMarkup(remaining[0])).toContain(paths[0]);
+  expect(renderToStaticMarkup(remaining[0])).not.toContain(paths[1]);
+  expect(checkbox(remaining[0]).props.checked).toBe(false);
+  expect(checkbox(remaining[0]).props.disabled).toBe(false);
+  expect(button(S.confirm).props.disabled).toBe(true);
+  expect(threads.send).not.toHaveBeenCalled();
+  expect(threads.continueQueue).not.toHaveBeenCalled();
 });

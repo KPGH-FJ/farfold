@@ -147,6 +147,18 @@ it("keeps retired plan paragraphs out of the final live handoff", async () => {
     );
   }
 });
+it("keeps the delivered attachment case out of the remaining work", () => {
+  const output = readTaskRequirements(["P01", "ARCH-06"], {
+    activePulls: [238, 239],
+  });
+  expect(output).not.toMatch(
+    /主 Agent 沿原 PR 复核两端|两端实装仍待验|再在 \[#237\]/,
+  );
+  expect(output).toContain("1311243ee");
+  expect(output).toContain("不重复安装");
+  expect(output).toContain("系统拖入");
+});
+
 it("uses the original task and run for separate handoffs without conferring authorization", async () => {
   const { issueLines } = await import("./read-agent-task.mjs");
   const item = {
