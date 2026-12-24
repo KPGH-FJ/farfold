@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { checkPrivatePath } from "./private-evidence.mjs";
+import { WriterBusy } from "./task-write-lock.mjs";
 import { checkModel } from "./task-model-check.mjs";
 import { transferableObservation, reopen } from "./task-handoff.mjs";
 import { transaction, capture } from "./task-followup.mjs";
@@ -53,11 +54,16 @@ import {
   available,
 } from "./task-host-config.mjs";
 
-const on = (ctx, mode, fn) =>
-  transaction(ctx.root, mode, (s, registered) => {
-    need(registered, "queue-uninitialized");
-    return fn(s);
-  });
+const on = (ctx, mode, fn, beforeRetry) =>
+  transaction(
+    ctx.root,
+    mode,
+    (s, registered) => {
+      need(registered, "queue-uninitialized");
+      return fn(s);
+    },
+    beforeRetry,
+  );
 const mine = (state) => state.jobs.filter((j) => j.host);
 const active = (j) =>
   ["waiting", "ready", "claimed", "unverified"].includes(j.state);
@@ -897,7 +903,7 @@ export async function tick(ctx, dry) {
       });
     return { reason };
   }
-  const decision = await on(ctx, dry ? "inspect" : "write", async (s) => {
+  const decide = async (s) => {
     const result = await plan(ctx, s, obs);
     if (dry) return result;
     const h = s.host;
@@ -934,7 +940,21 @@ export async function tick(ctx, dry) {
     };
     j.host.history.push(a);
     return { ...result, attemptId: a.id };
-  });
+  };
+  // Only the pre-claim decision may wait for a competing writer. Check
+  // ownership on every collision, then re-plan under lock. Worker launch,
+  // completion and recovery are outside this retry boundary.
+  const beforeRetry = () =>
+    on(ctx, "inspect", (s) => {
+      need(gate(ctx, s).generation === obs.generation, "state-changed");
+      if (busy(s)) throw new WriterBusy();
+    });
+  const decision = await on(
+    ctx,
+    dry ? "inspect" : "write",
+    decide,
+    beforeRetry,
+  );
   if (dry || !decision.id) return decision;
   return startWorker(ctx, decision);
 }
