@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -305,12 +306,26 @@ it("observes the requested Windows workflow attempt and scope without dispatch o
   expect(() => identity({ ...input, platform: "mac" })).toThrow();
 });
 
+// Keep the synthetic gh ahead of any GitHub CLI installed beside Git or
+// Node. The host must still reject a different executable selected by PATH.
+function observationTools(s) {
+  const bin = join(s.cwd, ".git", "observation-bin");
+  mkdirSync(bin, { mode: 0o700 });
+  for (const name of ["node", "git"]) {
+    const path = join(bin, name);
+    symlinkSync(s.config.tools[name], path);
+    s.config.tools[name] = path;
+  }
+  s.config.tools.gh = join(bin, "gh");
+  return s.config.tools.gh;
+}
+
 it.runIf(process.platform !== "win32" && !!process.getuid?.())(
   "registers a bounded observation-only host grant, reads B once after the registrar exits and never starts a worker",
   { timeout: 30000 },
   () => {
     const s = sample(receiptRoot(roots));
-    const gh = join(s.cwd, "gh");
+    const gh = observationTools(s);
     const requests = join(s.cwd, "reads");
     s.git("remote", "add", "origin", "https://github.com/KPGH-FJ/farfold.git");
     const replies = {
@@ -338,7 +353,6 @@ it.runIf(process.platform !== "win32" && !!process.getuid?.())(
       { mode: 0o700 },
     );
     s.config.mode = "main";
-    s.config.tools.gh = gh;
     s.config.jobs = [
       { intent: "read-original", action: "observe", input: main },
     ];
@@ -397,7 +411,7 @@ function observationGrant({
   first = run,
 } = {}) {
   const s = sample(receiptRoot(roots));
-  const gh = join(s.cwd, "gh");
+  const gh = observationTools(s);
   const log = join(s.cwd, "reads");
   s.git("remote", "add", "origin", "https://github.com/KPGH-FJ/farfold.git");
   const replies = {
@@ -444,7 +458,6 @@ function observationGrant({
     { mode: 0o700 },
   );
   s.config.mode = "main";
-  s.config.tools.gh = gh;
   s.config.jobs = [{ intent: "read-original", action: "observe", input: main }];
   if (shared)
     s.config.jobs.push({
