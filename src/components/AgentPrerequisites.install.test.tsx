@@ -1122,3 +1122,30 @@ it.each([true, false])(
     expect(before).not.toHaveBeenCalled();
   },
 );
+
+it.each(["loading", "error"])(
+  "waits for a reliable starting inventory before adding a program (%s)",
+  async (state) => {
+    current = versionedProgram();
+    const inventory: ProgramInventory = {
+      items: [],
+      loading: state === "loading",
+      error: state === "error" ? "unavailable" : null,
+      refresh: vi.fn(),
+    };
+    props.inventory = inventory;
+    h.invoke.mockImplementation(async () => current);
+    const action = button(await settled(), S.installCandidate);
+    expect(action.props.disabled).toBe(true);
+    click(action);
+    await settled();
+    expect(installed).not.toHaveBeenCalled();
+    inventory.loading = false;
+    inventory.error = null;
+    const retry = button(await settled(), S.installCandidate);
+    expect(retry.props.disabled).toBe(false);
+    click(retry);
+    await settled();
+    expect(installed).toHaveBeenCalledOnce();
+  },
+);

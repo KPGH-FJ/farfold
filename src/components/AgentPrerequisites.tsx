@@ -170,6 +170,9 @@ export function AgentPrerequisites({
     };
   }, [agentId, refreshKey, reload]);
 
+  // Without a successful starting list, older managed copies could be
+  // mistaken for the one just installed. ProgramManager owns list retries.
+  const candidateBlocked = !!(notice || inventory?.loading || inventory?.error);
   const install = async (
     dependencyId: string,
     mode: DependencyInstallMode = "install_missing",
@@ -180,7 +183,7 @@ export function AgentPrerequisites({
     if (
       !dependency ||
       (mode === "prepare_candidate"
-        ? !dependency.canInstallCandidate || !!notice
+        ? !dependency.canInstallCandidate || candidateBlocked
         : !dependency.installable || dependency.status === "ready") ||
       installing.current
     )
@@ -406,7 +409,7 @@ export function AgentPrerequisites({
               <div className="program-candidate-action">
                 <button
                   className="btn btn-ghost"
-                  disabled={busy || !!notice}
+                  disabled={busy || candidateBlocked}
                   onClick={() => void install(item.id, "prepare_candidate")}
                 >
                   {S.installCandidate}
