@@ -5,6 +5,7 @@ import { readSample } from "./harness-evaluation.mjs";
 const day = 86_400_000;
 const immediate = {
   engineering: "保护失败现场，核工程输入和影响范围，先区分环境与实现问题。",
+  external: "保留外部故障原件，暂停受影响操作，核实际恢复回执。",
   device: "保护实机与原稿，先核版本、权限和复现条件，不重复安装。",
   misdispatch: "暂停相关试验，保留派发依据，核对受影响的请求，不补发。",
   draft: "暂停相关试验，保护原稿、附件和快照，隔离复现丢稿原因。",
@@ -19,7 +20,7 @@ const known = (value) =>
   value.trim() !== "" &&
   !/^(unknown|n\/a|未知|缺测)$/i.test(value.trim());
 
-function issues(records, emit) {
+function issues(records, emit, focus) {
   const tasks = new Map();
   const handled = new Map();
   const resolved = new Set();
@@ -44,7 +45,7 @@ function issues(records, emit) {
     const key = JSON.stringify([kind, root]);
     // Imports can replay an earlier report or its receipt after newer
     // incidents. Neither is a new occurrence or a second fix boundary.
-    const occurrence = JSON.stringify([kind, root, run]);
+    const occurrence = JSON.stringify([kind, root, task, run]);
     if (resolved.has(occurrence)) continue;
     // Summaries are ordered by incident or first handling, never by rescan.
     // A receipt covers just the reported run. A later report with a new
@@ -55,7 +56,6 @@ function issues(records, emit) {
       !/^none$/i.test(receipt) &&
       known(task) &&
       known(run) &&
-      owners.get(run) === task &&
       /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(receipt)
     ) {
       resolved.add(occurrence);
@@ -64,14 +64,15 @@ function issues(records, emit) {
       // Verification of the fix is separate and keeps its original evidence.
       // Keep the old cause-only key for the first alert on existing cursors.
       tasks.set(root, { ids: new Set(), window: [root, run, receipt] });
-      emit(
-        "handled",
-        kind,
-        [root, run, receipt],
-        "已登记本次处置，沿原任务核实原件及回归结果。",
-      );
+      if (!focus || focus.has(task))
+        emit(
+          "handled",
+          kind,
+          [root, run, receipt],
+          "已登记本次处置，沿原任务核实原件及回归结果。",
+        );
       continue;
-    } else if (urgent) {
+    } else if (urgent && (!focus || focus.has(task))) {
       const prior = handled.get(key);
       if (prior && known(run) && run !== prior)
         emit(
@@ -87,7 +88,7 @@ function issues(records, emit) {
     tasks.get(root).ids.add(task);
   }
   for (const { window, ids } of tasks.values()) {
-    if (ids.size > 1)
+    if (ids.size > 1 && (!focus || [...ids].some((id) => focus.has(id))))
       emit(
         "repeat",
         "cause",
@@ -101,7 +102,8 @@ function issues(records, emit) {
 // Only unambiguous observations enter comparisons. An unusable metric must
 // never hide a safety incident in this or another summary.
 function observations(records, now) {
-  const runs = new Map();
+  const runs = new Map(),
+    goals = new Map();
   for (const record of records) {
     if (!record.harnessEvaluation) continue;
     let sample;
@@ -117,15 +119,16 @@ function observations(records, now) {
       continue;
     const { platform, risk, model, firstUsable, reminders } = record;
     const row = { sample, platform, risk, model, firstUsable, reminders };
-    if (
-      runs.has(sample.runId) &&
-      !isDeepStrictEqual(runs.get(sample.runId), row)
-    ) {
-      runs.set(sample.runId, null);
-    } else runs.set(sample.runId, row);
+    const key = JSON.stringify([sample.runId, sample.taskId]);
+    if (!goals.has(sample.runId)) goals.set(sample.runId, new Set());
+    goals.get(sample.runId).add(sample.taskId);
+    if (runs.has(key) && !isDeepStrictEqual(runs.get(key), row)) {
+      runs.set(key, null);
+    } else runs.set(key, row);
   }
   return [...runs.values()]
     .filter(Boolean)
+    .map((row) => ({ ...row, shared: goals.get(row.sample.runId).size > 1 }))
     .sort(
       (a, b) =>
         Date.parse(a.sample.verification.at) -
@@ -134,34 +137,55 @@ function observations(records, now) {
     );
 }
 
-function followUp(rows, now, emit) {
-  const due = new Map();
-  const reviewed = new Set();
+function followUp(rows, now, emit, focus) {
+  const tasks = new Map();
   for (const {
     sample: { taskId, verification, rework },
+    platform,
+    risk,
   } of rows) {
-    if (verification.level === "controlled") continue;
-    if (!due.has(taskId))
-      due.set(taskId, Date.parse(verification.at) + 7 * day);
+    if (verification.level === "controlled" || (focus && !focus.has(taskId)))
+      continue;
+    const scope = JSON.stringify([
+      known(platform) ? platform : null,
+      known(risk) ? risk : null,
+      verification.productScope?.axis,
+      verification.productScope?.id,
+    ]);
+    if (!tasks.has(taskId)) tasks.set(taskId, new Map());
+    const outcomes = tasks.get(taskId);
+    if (!outcomes.has(scope))
+      outcomes.set(scope, {
+        due: Date.parse(verification.at) + 7 * day,
+        reviewed: false,
+      });
     if (rework && Date.parse(rework.checkedThrough) <= now)
-      reviewed.add(taskId);
+      outcomes.get(scope).reviewed = true;
   }
-  for (const [task, at] of due) {
-    if (at <= now && !reviewed.has(task))
+  for (const [task, outcomes] of tasks) {
+    const hasReview = [...outcomes.values()].some((x) => x.reviewed);
+    for (const [scope, outcome] of outcomes) {
+      if (outcome.due > now || outcome.reviewed) continue;
       emit(
         "period",
         "rework",
-        task,
-        "原任务已到七天回访，核返工和用户额外操作，未核实前保留未知。",
+        hasReview ? [task, scope] : task,
+        hasReview
+          ? "旧回访未覆盖另一平台或风险，仅补原任务缺少的七天观察。"
+          : "原任务已到七天回访，核返工和用户额外操作，未核实前保留未知。",
       );
+    }
   }
 }
 
-function compare(rows, now, emit) {
+function compare(rows, now, emit, focus) {
   const groups = new Map();
   for (const row of rows) {
+    // A shared run cannot serve as independent replication on two goals.
+    if (row.shared) continue;
     const { platform, risk, model, sample, reminders, firstUsable } = row;
-    const { verification, startedAt, tokens, rework, taskId } = sample;
+    const { verification, startedAt, tokens, rework, taskId, workflow, human } =
+      sample;
     if (![platform, risk, model].every(known)) continue;
     const scope = JSON.stringify([
       platform,
@@ -179,6 +203,20 @@ function compare(rows, now, emit) {
       at,
       runId: sample.runId,
       duration: at - Date.parse(startedAt),
+      development: workflow?.duplicateDevelopment,
+      verification: workflow?.duplicateVerification,
+      machine: workflow?.machineSeconds,
+      assistance: human?.interventions,
+      detection:
+        workflow?.detectedAt && workflow?.occurredAt
+          ? Date.parse(workflow.detectedAt) - Date.parse(workflow.occurredAt)
+          : undefined,
+      execution:
+        workflow?.wait === "execution" &&
+        workflow.resumedAt &&
+        workflow.detectedAt
+          ? Date.parse(workflow.resumedAt) - Date.parse(workflow.detectedAt)
+          : undefined,
       reminders:
         Number.isSafeInteger(reminders) && reminders >= 0
           ? reminders
@@ -199,13 +237,21 @@ function compare(rows, now, emit) {
   // Missing observations are not zero, and a signal is not a causal finding.
   const labels = {
     duration: "验收耗时",
+    development: "重复开发",
+    verification: "重复验收",
+    machine: "机器用时",
+    assistance: "协助次数",
+    detection: "发现耗时",
+    execution: "恢复执行耗时",
     reminders: "额外催促",
     first: "首次未能使用",
     rework: "七天返工",
     tokens: "完整用量",
   };
   for (const [scope, tasks] of groups) {
-    const window = [...tasks.values()].slice(-4);
+    const recent = [...tasks.entries()].slice(-4);
+    if (focus && !recent.some(([id]) => focus.has(id))) continue;
+    const window = recent.map(([, item]) => item);
     if (window.length < 4 || window[1].at === window[2].at) continue;
     for (const [metric, label] of Object.entries(labels)) {
       const [a, b, c, d] = window.map((entry) => entry[metric]);
@@ -261,7 +307,7 @@ function periods(now, phase, version, last, emit) {
 
 // The caller persists returned keys across worktrees. For finish, the last
 // summary identifies the task being closed, independent of historical order.
-export function signals({ now, records = [], phase, version }) {
+export function signals({ now, records = [], phase, version, focus }) {
   const stamp = Date.parse(now);
   if (
     typeof now !== "string" ||
@@ -283,10 +329,10 @@ export function signals({ now, records = [], phase, version }) {
     const key = [kind, category, digest].join(":");
     result.set(key, { key, kind, action });
   }
-  issues(inputs, emit);
+  issues(inputs, emit, focus);
   const rows = observations(inputs, stamp);
-  followUp(rows, stamp, emit);
-  compare(rows, stamp, emit);
+  followUp(rows, stamp, emit, focus);
+  compare(rows, stamp, emit, focus);
   periods(
     stamp,
     phase,

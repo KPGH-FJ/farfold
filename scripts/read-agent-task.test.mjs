@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { readTaskRequirements } from "./read-agent-task.mjs";
 
@@ -36,16 +35,14 @@ describe("task intake from the repository", () => {
   });
 
   it("reads the current scope before historical requirements and shared handoffs", () => {
-    const plan = readFileSync(
-      new URL("../plans/agent-access.md", import.meta.url),
-      "utf8",
-    ).replace(/\r\n/g, "\n");
-    const scope = plan.split("## 当前接续\n")[1].trim().split("\n\n")[0];
-    const output = readTaskRequirements(["H18", "P47", "H18"]);
+    const output = readTaskRequirements(["H18", "P47", "H18"], {
+      activePulls: [200],
+    });
     expect(
-      output.startsWith(`当前接续（plans/agent-access.md#当前接续）：${scope}`),
+      output.startsWith("当前接续（plans/agent-access.md#当前接续）"),
     ).toBe(true);
-    expect(output.split(scope)).toHaveLength(2);
+    expect(output.split("归档与提醒 #200")).toHaveLength(2);
+    expect(output).not.toContain("网页授权 #227");
     expect(
       output.split("任务级执行计划：plans/active/windows-desktop.md"),
     ).toHaveLength(2);
@@ -186,5 +183,36 @@ it("uses the original task and run for separate handoffs without conferring auth
   expect(lines).toHaveLength(3);
   expect(new Set(lines).size).toBe(3);
   expect(lines.join(" ")).toContain("same-prefix-2");
-  expect(lines.join(" ")).not.toMatch(/已授权|done/);
+  expect(lines.join(" ")).not.toMatch(/已授权|done|待接手/);
+  expect(issueLines([item, { ...item, kind: "permission" }])).toHaveLength(2);
+});
+
+it("查网页授权直达目标、限制与主责，不从已交付的程序选择起步", () => {
+  const view = readTaskRequirements(["P25", "P26", "P27"], {
+    activePulls: [227],
+  });
+  expect(view.split("## P25")[0]).toMatch(/网页授权.*#227.*主 Agent.*截图/);
+  expect(view).not.toContain("写好带附件的草稿后");
+  expect(view).toContain("NEW-24");
+  const closed = readTaskRequirements(["P25"], { activePulls: [] });
+  expect(closed).not.toContain("接回 #227");
+  expect(closed).toContain("核实");
+});
+
+it("同编号已交付的结果不重派，保留新的反例入口", () => {
+  const view = readTaskRequirements(["ARCH-06", "P01"], {
+    activePulls: [200, 209, 227],
+  });
+  expect(view.split("## ARCH-06")[0]).toMatch(/0.1.11.*已交付.*新反例/);
+  expect(view).not.toMatch(/开放时先核同一预览/);
+});
+
+it("离线查多个目标也留主责、范围和未映射任务，不将旧关联标成在途", () => {
+  const first = readTaskRequirements(["P25", "P13", "ARCH-21"], {
+    activePulls: [],
+  }).split("\n\n")[0];
+  expect(first).toContain("P13");
+  expect(first).toMatch(/待核实 .*网页授权.*主 Agent.*截图/);
+  expect(first).not.toMatch(/在途 · .*七天/);
+  expect(first).toContain("不另约");
 });

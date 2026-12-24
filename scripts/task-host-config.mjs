@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
-  readFileSync,
   realpathSync,
   statfsSync,
   statSync,
@@ -24,7 +23,7 @@ import {
   save,
   sha,
 } from "./task-worker.mjs";
-import { identity } from "./task-events.mjs";
+import { api, check, identity } from "./task-events.mjs";
 import { readRemote } from "./task-intake.mjs";
 import { launchAgent } from "./task-launchd.mjs";
 
@@ -96,7 +95,16 @@ export function checkConfig(ctx) {
     ids.add(id);
     ops.add(op);
     if (job.input.kind === "deadline") assert.ok(job.input.due < until);
-    if (isProposal(job)) {
+    if (job.action === "observe") {
+      assert.ok(
+        mode === "main" &&
+          model === null &&
+          tools.codex === null &&
+          jobs.every((other) => other.action === "observe"),
+      );
+      assert.notEqual(job.input.pr, 215);
+      assert.notEqual(job.input.goal, "ARCH-21");
+    } else if (isProposal(job)) {
       assert.ok(
         mode === "main" &&
           model &&
@@ -231,14 +239,41 @@ export function candidateState(ctx, job, remote) {
     return "stale";
   return pr.preview ? "current" : "unknown";
 }
-export function sourceCheck(ctx, jobs) {
-  if (ctx.mode === "isolated") return;
-  let remote;
+// Treat only an unambiguous, local transport failure as retryable. A
+// malformed response, auth failure, timeout or service error needs review.
+// Never copy CLI diagnostics (which may contain private data) to the queue.
+export function observationFailure(error) {
+  if (
+    error?.status === 1 &&
+    !error.stdout?.trim() &&
+    typeof error.stderr === "string" &&
+    /^(?:Post "https:\/\/api\.github\.com\/graphql"|Get "https:\/\/api\.github\.com\/repos\/KPGH-FJ\/farfold\/[\w/?=.%-]+"): dial tcp [\d.\[\]a-f:]+:443: connect: network is (?:down|unreachable)$/i.test(
+      error.stderr.trim(),
+    )
+  )
+    return "network-offline";
+  return "network-or-gh-auth";
+}
+function stopObservation(error) {
+  if (error instanceof Halt) throw error;
+  throw new Halt(observationFailure(error));
+}
+export function observeRemote(beforeRequest) {
   try {
-    remote = readRemote();
-  } catch {
-    throw new Halt("network-or-gh-auth");
+    return readRemote(undefined, undefined, beforeRequest);
+  } catch (error) {
+    stopObservation(error);
   }
+}
+export function checkEvent(input, remote, now, beforeRequest) {
+  const read = beforeRequest
+    ? (path, limit = 10000) => api(path, beforeRequest(limit))
+    : undefined;
+  return check(input, remote, now, read, undefined, stopObservation);
+}
+export function sourceCheck(ctx, jobs, beforeRequest) {
+  if (ctx.mode === "isolated") return;
+  const remote = observeRemote(beforeRequest);
   need(remote.main === ctx.version, "main-changed");
   for (const job of jobs) {
     const state = candidateState(ctx, job, remote);
@@ -288,5 +323,5 @@ export async function load(base) {
   return ctx;
 }
 export function unchanged(ctx) {
-  need(hash(readFileSync(ctx.config)) === ctx.fingerprint, "grant-changed");
+  need(hash(artifactBytes(ctx.config)) === ctx.fingerprint, "grant-changed");
 }

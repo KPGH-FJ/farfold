@@ -105,6 +105,12 @@ jq -c '
 
 ## 触发与复核
 
+在原操作确认发生后记录。换项时 `docs:task <原编号> --record` 从标准输入读取同目标的私有脱敏摘要，和本次接回一并核写入。加 `--read-only` 只预览。前台 `--work done` 或恢复时用 `record` 带回实际求助、复测、交付或故障观察。不能从使用帮助、查看原件或身份授权推断额外协助或返工。正常批准、预定回访和必要回归用 `expected`。
+
+仅补事实用 `node scripts/task-followup.mjs capture < "$summary"`。已在事务内用同一个状态调用 `capture`。不借补记处理其他待办。`record` 与 `finish` 同时查到期待办。`measurements` 逐条返回 `recorded`、`duplicate` 或 `unrecorded`。冲突、缺测或暂停时保留原件，只补未记项。一次运行多个问题核销时用 `kind` 和必要的 `cause` 区分。高风险先保护现场并停相关动作，再查证。普通同因问题回原任务交一位主责，约定改前反例、改后检查、正常对照及独立复核。复发重开，外部故障用 `external`，在原独审记录中以 `restoredAt` 和 `recoverySha256` 绑定同目录的 `recovery-<摘要>.json`。恢复资料缺失或变化重新核实。
+
+在已有 `harnessEvaluation.workflow` 记录适用的 UTC 时间 `occurredAt`、`detectedAt`、`resumedAt`、`firstUsableAt`。用 `wait` 分列必要审批、设备占用、执行迟滞、计划等待和外部故障（`approval`、`device`、`execution`、`scheduled`、`external`）。有原件再填 `duplicateDevelopment`、`duplicateVerification` 与 `machineSeconds`。相同运行的机器成本只算一次，独立任务分开判定。修改与续问沿同一目标，扫描、重试和改期不新增样本。无基线不报告降幅。
+
 [宿主](task-host.md)的 `recheck` 在明确请求重复且核实同一产物时记录一次可避免复测，回执损坏另外保留查证。普通空闲、到期、必要授权和预定复测不算故障。已确认的换项等待、人工求助、复测可沿 `record` 或 `finish` 传 `taskId`、`runId`、`decision`（分别为 `switch`、`help`、`reuse`）和已确认的 `cause`。原因未核时省略，正常决定用 `expected`。普通同因问题在处置后从新的独立任务重新累计。旧上报和自测不重复触发。
 
 `show` 的 `issues` 可在提示已读或中断后读回。以原 `taskId`、`runId` 的 JSON 输入 `node scripts/task-followup.mjs ack` 标已读，加 `owner` 登记接手。回报 `issue.handledBy` 仅记处置。复核时在原游标目录保存私有 `fix-<proofSha256>.json`，再用同一接手输入加 `proofSha256` 执行 `ack`。文件含原 `taskId`、`runId`、`kind`、`cause`、`handledBy`、`owner`，另有不同的 `reviewer`、完整 `candidate` 提交和 `regression`、`control`。两例分别含不同 `id` 及结果代号 `expected`、`before`、`after`。旧反例先失败，正常对照始终通过。工具核记录和摘要，审查人核执行原件。原件缺失或变动恢复待核提示。

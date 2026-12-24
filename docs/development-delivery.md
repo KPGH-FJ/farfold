@@ -115,7 +115,7 @@ corepack pnpm --silent task:closeout:finish "$private_dir" --apply="$approved_di
 
 工具检查步骤 05 失败时，若识别到已跟踪的脚本测试文件，输出首个文件的序号 `tool-suite`。仅当[公开输出测试](../scripts/delivery-public.test.mjs)首个失败项带固定编号时，另报 `tool-case` 的 PUB01 至 PUB20 及超时、断言失败或未知分类。只读诊断须在本机受测检出中核实文件序号与固定编号相符。缺少该提交或记录冲突时不归到具体用例。不输出用例名、路径、断言内容或原始错误。在受测预览用 `git ls-tree -r --name-only HEAD -- scripts | grep '[.]test[.]mjs$' | cat -n` 核文件，其他目录或无法识别时不输出序号，不猜测用例。
 
-先用 `node scripts/delivery-pr.mjs --diagnose <PR>` 按运行和尝试核事件、实际检出与当前预览双亲。旧事件只查新记录，在途沿原运行跟进。主线运行用 `--diagnose-run <运行号> <尝试号>`。重试前在受限位置保全该次作业、注释、可得日志与制品原件，记下制品编号和摘要。诊断只摘取固定阶段与退出类别。09 是 Rust 测试，11 至 14 是 Windows 指定用例。无具体用例证据时不归因。取消且注释明确未分配运行机才按运行机问题处理。诊断会列出读取前后的 PR 基线、主线、事件及预览差异。已结束运行的失败阶段单独保留。首个作业取消时，即使查明未分配运行机，仍须标明检出未核。诊断不代替同次工程回执，不公开原日志、路径或正文。
+先用 `node scripts/delivery-pr.mjs --diagnose <PR>` 按运行和尝试核事件、实际检出与当前预览双亲。旧事件只查新记录，在途沿原运行跟进。主线运行用 `--diagnose-run <运行号> <尝试号>`。重试前在受限位置保全该次作业、注释、可得日志与制品原件，记下制品编号和摘要。诊断只摘取固定阶段与退出类别。09 是 Rust 测试，11 至 14 是 Windows 指定用例。无具体用例证据时不归因。取消且注释明确未分配运行机才按运行机问题处理。诊断的 `selected` 定位运行和尝试，`next` 只给一次下一动作。按各次 `coverage` 分清预期跳过、缺跑、意外作业和失败。不通过开关 PR、空提交或刷新旧事件取证。诊断会列出读取前后的 PR 基线、主线、事件及预览差异。已结束运行的失败阶段单独保留。首个作业取消时，即使查明未分配运行机，仍须标明检出未核。诊断不代替同次工程回执，不公开原日志、路径或正文。
 
 已有 PR 先在准备好的本机提交运行 `node scripts/delivery-check.mjs scope "$main_sha" "$previous_pr_head_sha"`。两项均取刚核实的远端完整提交。分别看 `increment` 的本次变化和 `branch` 从共同祖先到当前提交的影响。仅自动同步公共文档且无交付、冲突处理或保全需要时，停止批量推送。独立文档、历史不明和人工处理逐项核实。提示不阻断命令，不改变预览检查或主线要求。
 
@@ -163,7 +163,7 @@ macOS arm64 以[工作树桌面手册](maintenance/worktree-desktop.md)运行无
 
 ## 正式应用回执
 
-每个平台分别核源码提交与源码树、平台与版本、构建和安装的程序摘要、实际进程、用户入口及结果。只用已授权且归属明确的样本。候选构建须与受测合并预览同树。旧试用组合只证明自身的实际覆盖。重启前后分案并关联原样本，不能把旧包、打包作业和不同源码组合拼成一份同版实测。
+每个平台分别核源码提交与源码树、平台与版本、构建和安装的程序摘要、实际进程、用户入口及结果。只用已授权且归属明确的样本。先核已有干净环境和共享屏幕对提醒的抑制，不清空现用配置。系统权限、通知和外部服务分别在适用环境验证。候选构建须与受测合并预览同树。旧试用组合只证明自身的实际覆盖。重启前后分案并关联原样本，不能把旧包、打包作业和不同源码组合拼成一份同版实测。
 
 **macOS arm64。** 在干净的候选提交上运行首行，它会实际打包。构建报告核架构、显示及构建版本、发布清单、Qoder 资源和本地签名。替换唯一正式应用前，先核候选源码、工程检查、应用身份、架构、签名、归档与独立复核均通过，按[应用保护要求](../AGENTS.md#应用数据与候选)确认没有活动工作、正常保存退出和数据保留。安装中断或失败时保留现场，不自动重试、还原或启动。更新成功后，在实际进程中执行后续步骤。变量指向本机受限的构建输出和案例文件，`output/private/owned-run` 需换为本次新目录。
 
@@ -231,7 +231,7 @@ Windows 案例按上方通用字段填完整 `productCommit`、实际 `observedA
 
 **GitHub 自动强制。** 用 `gh api repos/KPGH-FJ/farfold/rules/branches/main` 复核[生效规则](https://github.com/KPGH-FJ/farfold/rules?ref=main)。2026-12-16 读回规则集 `27971261` 要求通过 PR、至少一份批准且须 [Code Owner](../.github/CODEOWNERS) `KPGH-FJ` 批准、严格的 GitHub Actions `Farfold delivery check`。新提交撤销旧批准。主线禁止删除和非快进。规则变更需授权，先验证替代保护。
 
-[交付工作流](../.github/workflows/delivery.yml)核发布范围，PR 核合并预览双亲，主线推送核推送前后提交。按[工程范围](#工程检查)汇总应跑和应跳过的作业。独立复核、稳定七项、安装原件和自动审查发现的处理由人核实。可选资料校验与单独打包工作流均未列为主线必需检查。
+[交付工作流](../.github/workflows/delivery.yml)核发布范围，PR 核合并预览双亲，主线推送核推送前后提交。主线各次推送与 PR 事件独立保留。Mac 自动包只合并同 PR 同预览的重复排队，手动任务按运行独立。按[工程范围](#工程检查)汇总应跑和应跳过的作业。独立复核、稳定七项、安装原件和自动审查发现的处理由人核实。可选资料校验与单独打包工作流均未列为主线必需检查。
 
 **送最终审批前人工核验。** 令 `pr_number` 为当前 PR 编号。读回当前基线、候选和 GitHub 合并预览，并核对预览的两个父提交依次为基线和候选。
 
@@ -273,7 +273,7 @@ gh pr checks "$pr_number"
 
 - `base` 和 `head` 用完整 SHA。`review` 填同一基线和候选、`reviewer`、`summary` 及真实 `verdict`，校验只接受 `approved`。
 - `stable.required` 跟随路径判定的 `macProduct`，`installed.required` 跟随含补选的 `product`，各写 `reason`。纯文档无补选时二者为假且 `installed.receipts` 为空数组。稳定验证适用时交 `stable.report` 与 `stable.sha256`，核 Mac arm64 在候选 `head` 上的七项结果。
-- 补验安装场景时在 `review.additionalInstalled` 数组加条目，如 `{"platform":"windows-x64","caseId":"draft","reason":"共用草稿恢复受影响"}`，提交同平台、同 `caseId` 的有效回执。补选任一平台（含 macOS）只增加安装要求，不改变 CI 作业或原有 `stable` 要求。
+- 先从规格、改动与独审逐个平台列出必验行为，再逐项核已有回执。补验安装场景时在 `review.additionalInstalled` 数组加条目，如 `{"platform":"windows-x64","caseId":"draft","reason":"共用草稿恢复受影响"}`，提交同平台、同 `caseId` 的有效回执。必须同次验证的行为放在一项的 `observationIds` 数组中，只认同平台、同案、同份签封的必需观察。允许分别补验时分列。缺口按上述数组中从 1 起的序号与平台指出。只补缺项，不拆旧签封。补选任一平台（含 macOS）只增加安装要求，不改变 CI 作业或原有 `stable` 要求。
 - 各适用平台的 `installed.receipts` 填 `{ path, sha256, productCommit, binarySha256, requirementIds, mode, build }`，`build` 为构建记录的 `{ path, sha256 }`。安装须来自 `head` 或受测预览，构建源码树须等于预览树，回执须覆盖所列原要求。`reuse` 另附 `revalidation: { path, sha256 }`，并在 `review.revalidations` 逐项绑定 `receiptSha256` 与 `revalidationSha256`。见[补验](#何时补验)。
 
 ### 合入及主线读回

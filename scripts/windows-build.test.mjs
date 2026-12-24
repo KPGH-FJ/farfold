@@ -121,8 +121,13 @@ function sample() {
         return page("artifacts", f.artifacts);
     }
     for (const a of f.artifacts)
-      if (path === `actions/artifacts/${a.id}/zip`)
-        return readFileSync(join(root, a.id + ".zip"));
+      if (path === `actions/artifacts/${a.id}/zip`) {
+        if (f.timeout)
+          throw Object.assign(new Error("private"), { code: "ETIMEDOUT" });
+        const bytes = readFileSync(join(root, a.id + ".zip"));
+        if (f.changeArchive) a.id++;
+        return bytes;
+      }
     if (
       path === "actions/runs/" + (100 + f.dispatches.length) &&
       f.dispatches.length
@@ -768,5 +773,53 @@ testLead(
     f.runs = [];
     expect(await f.call()).toMatchObject({ state: "unknown", id: 47 });
     expect(f.dispatches).toHaveLength(0);
+  },
+);
+
+testLead.each([full, life])(
+  "a download timeout freezes the original %s archive without redispatch or scope change",
+  async (scope) => {
+    const f = successful(scope);
+    f.timeout = true;
+    for (const action of ["check", "dispatch", "replace"]) {
+      expect(
+        await f.call(action, scope, ...(action === "replace" ? ["47/1"] : [])),
+      ).toMatchObject({
+        state: "unknown",
+        id: 47,
+        attempt: 1,
+        scope,
+        reason: "download-timeout",
+        artifacts: [
+          { id: 20, digest: f.artifacts[0].digest },
+          ...f.artifacts.slice(1).map(({ id, digest }) => ({ id, digest })),
+        ],
+      });
+    }
+    f.timeout = false;
+    expect(await f.call("check", scope)).toMatchObject({
+      state: "reuse",
+      id: 47,
+      attempt: 1,
+    });
+    expect(f.dispatches).toHaveLength(0);
+  },
+);
+
+testLead(
+  "rejects a changed source, attempt or archive after reading the download",
+  async () => {
+    for (const change of [
+      { direct: { head_branch: "other" } },
+      { direct: { actor: { login: "other" } } },
+      { direct: { inputs: { scope: life } } },
+      { direct: { run_attempt: 2 } },
+      { changeArchive: true },
+      { jobs: (r) => jobs(r).map((j) => ({ ...j, run_attempt: undefined })) },
+    ]) {
+      const f = Object.assign(successful(full), change);
+      await expect(f.call()).rejects.toThrow();
+      expect(f.dispatches).toHaveLength(0);
+    }
   },
 );

@@ -1,9 +1,18 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  readFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { classifyDeliveryPaths } from "./delivery-scope.mjs";
+import {
+  classifyDeliveryPaths,
+  macPackagingInputs,
+} from "./delivery-scope.mjs";
 import {
   affectedFormatCommand,
   parseWindowsTestResult,
@@ -694,6 +703,60 @@ describe("local pre-push scope", () => {
       });
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("independent workflow coverage", () => {
+  it("pins every checkout and never shares a replaceable queue for different previews or pushes", () => {
+    const delivery = readFileSync(
+      ".github/workflows/delivery.yml",
+      "utf8",
+    ).replaceAll("\r\n", "\n");
+    expect(delivery).not.toMatch(/^\s*concurrency:/m);
+    expect(delivery.match(/ref: \$\{\{ github.sha \}\}/g)).toHaveLength(3);
+    expect(delivery).toContain("push:\n    branches: [main]");
+    const product = classifyDeliveryPaths(["src-tauri/src/lib.rs"]);
+    const tools = classifyDeliveryPaths(["scripts/task-intake.mjs"]);
+    expect(product).toMatchObject({ macNative: true, windowsNative: true });
+    expect(tools).toMatchObject({ macNative: false, windowsNative: false });
+    for (const commands of [
+      requiredAffectedCommands(product, "base", "preview"),
+      requiredWindowsAffectedCommands("base", "preview"),
+    ]) {
+      expect(commands.at(-1).slice(0, 2)).toEqual(["cargo", "test"]);
+      expect(commands.at(-1)).not.toContain("--exact");
+    }
+  });
+
+  it("keeps automatic package checks on the same preview, manual checks independent and script triggers synchronized", () => {
+    const mac = readFileSync(
+      ".github/workflows/macos-package.yml",
+      "utf8",
+    ).replaceAll("\r\n", "\n");
+    expect(mac).toContain("workflow_dispatch:");
+    expect(mac).toContain(
+      "group: macos-package-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.sha }}",
+    );
+    expect(mac).toContain("cancel-in-progress: false");
+    const paths = [...mac.matchAll(/^      - (\S+)$/gm)].map((m) => m[1]);
+    expect(paths.sort()).toEqual(
+      [
+        ".github/workflows/macos-package.yml",
+        "scripts/record-delivery-build.mjs",
+        ...macPackagingInputs,
+        "src-tauri/build.rs",
+        "src-tauri/tauri.conf.json",
+        "src-tauri/tauri.macos.conf.json",
+      ].sort(),
+    );
+    expect(paths).not.toContain("docs/status.md");
+    for (const input of macPackagingInputs) {
+      expect(classifyDeliveryPaths([input])).toMatchObject({
+        macNative: true,
+        macProduct: true,
+        windowsNative: false,
+      });
     }
   });
 });

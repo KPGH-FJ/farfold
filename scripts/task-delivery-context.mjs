@@ -156,11 +156,14 @@ export function readExecutionPlans(root, knownTasks) {
       `expected one execution-plan declaration in ${path}`,
     );
     const declaration =
-      /^<!-- execution-plan: ([A-Z0-9-]+(?:, [A-Z0-9-]+)*) -->$/.exec(
+      /^<!-- execution-plan: (unnumbered|[A-Z0-9-]+(?:, [A-Z0-9-]+)*) -->$/.exec(
         markers[0].trim(),
       );
     assert.ok(declaration, `invalid execution-plan declaration in ${path}`);
-    const ids = declaration[1].split(", ");
+    const ids =
+      declaration[1] === "unnumbered" ? [] : declaration[1].split(", ");
+    if (!ids.length)
+      assert.ok(!/^(?:ARCH-|NEW-|P|H)\d+\.md$/i.test(entry.name));
     assert.equal(
       new Set(ids).size,
       ids.length,

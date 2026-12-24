@@ -1,4 +1,4 @@
-import { referencedPRs } from "./task-intake.mjs";
+import { referencedPRs, taskRoutes } from "./task-intake.mjs";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -64,7 +64,7 @@ export function issueLines(issues = []) {
     lines = [];
   for (const issue of issues) {
     const { taskId, kind, runId, owner, status } = issue;
-    const key = JSON.stringify([taskId, runId]);
+    const key = JSON.stringify([taskId, runId, kind, issue.cause]);
     if (status === "verified" || seen.has(key)) continue;
     seen.add(key);
     lines.push(
@@ -73,7 +73,8 @@ export function issueLines(issues = []) {
         " " +
         kind +
         " " +
-        (owner ?? "待接手") +
+        (owner ?? "查原主责与后续证据，不据此派工") +
+        (issue.cause ? " " + issue.cause : "") +
         " · 原记录 " +
         runId,
     );
@@ -93,8 +94,12 @@ function prepareRequirements(args) {
     statusText,
   );
   const selection = selectTaskRequirements(reference, ids, packages);
-  // Use the plan's opening paragraph once, even when several IDs share a handoff.
+
   const plan = "plans/agent-access.md";
+  const routes = taskRoutes(
+    readFileSync(resolve(root, plan), "utf8"),
+    reference.tasks,
+  ).filter((row) => row.ids.some((id) => ids.includes(id)));
   const scope = markdownSection(
     [...markdownContentLines(readFileSync(resolve(root, plan), "utf8"))],
     "## 当前接续",
@@ -121,11 +126,36 @@ function prepareRequirements(args) {
           : item,
       );
     }
-    const current =
-      currentPosition(scope, advisory) ||
-      "按实时清单核原任务。计划段落含已结束或未核事项，先查原件与限制，不据此派发。沿用 AGENTS.md 现行限制，禁止补发，不自行邀请、发包或合入。";
+    const focus = routes.map(({ text, current, refs, ids: goals }) => {
+      if (!current) return "已验范围 · " + text;
+      const confirmed =
+        advisory &&
+        !advisory.stale &&
+        (refs.length
+          ? refs.every((n) => advisory.activePulls?.includes(n))
+          : advisory.pending?.some((job) => goals.includes(job.input.goal)));
+      return confirmed
+        ? "在途 · " + text
+        : "待核实 · 仅定位原记录，禁止依此派工。" + text;
+    });
+    for (const { id, title } of selection.tasks)
+      if (!routes.some((row) => row.ids.includes(id)))
+        focus.push(
+          id +
+            " " +
+            title +
+            " · 原主责与覆盖范围待核实。先查下方证据和未合入改动，未定归属只读。",
+        );
     return (
-      `当前接续（${plan}#当前接续）：${current}\n\n` +
+      [
+        "当前接续（" + plan + "#当前接续）",
+        ...focus,
+        "保护原稿、授权和未知请求，结果未知不补发。NEW-24 受限发送暂停，不自行邀请、发包或合入。",
+        "核实当前委托、主责与用量，计划和报告不授权。" +
+          (advisory?.stale ? "入口未核，禁止依旧状态派发。" : ""),
+        "",
+        "",
+      ].join("\n") +
       renderTaskRequirements(selection, scenarios, context.byTask) +
       renderDeliveryContext()
     );
@@ -138,64 +168,171 @@ if (
 ) {
   try {
     const args = process.argv.slice(2);
-    const request = args.filter((x) => !["--live", "--read-only"].includes(x));
-    const render = prepareRequirements(request);
-    let advisory;
-    try {
-      const { lifecycle } = await import("./task-followup.mjs");
-      advisory = await lifecycle("switch", {
-        live: args.includes("--live"),
-        readOnly: args.includes("--read-only"),
-      });
-    } catch {
-      advisory = {
-        stale: true,
-        summary: ["接回检查不可用。先核主线和原任务，勿凭历史调度。"],
-      };
+    if (args[0] === "--work") {
+      if (args.length !== 2)
+        throw new Error(
+          "分工复核需指定一个操作。只读查询用 --work --read-only。",
+        );
+      const { checkAssignment } = await import("./task-work.mjs");
+      const mode = args[1] === "--read-only" ? "inspect" : args[1];
+      try {
+        console.log(
+          JSON.stringify(
+            await checkAssignment(mode, JSON.parse(readFileSync(0, "utf8"))),
+          ),
+        );
+      } catch {
+        throw new Error(
+          "未确认分工。核原任务、版本、归属、授权和资源，外部操作不得重发。",
+        );
+      }
+    } else {
+      const request = args.filter(
+        (x) => !["--live", "--read-only", "--record"].includes(x),
+      );
+      const { ids } = parseTaskArguments(request);
+      const render = prepareRequirements(request);
+      let record;
+      if (args.includes("--record")) {
+        try {
+          record = JSON.parse(readFileSync(0, "utf8"));
+          if (!ids.includes(record.taskId) || !record.runId) throw new Error();
+        } catch {
+          throw new Error("换项事实需绑定本次查询的原任务和实际运行。");
+        }
+      }
+      let advisory;
+      try {
+        const { lifecycle } = await import("./task-followup.mjs");
+        advisory = await lifecycle("switch", {
+          record,
+          live: args.includes("--live"),
+          readOnly: args.includes("--read-only"),
+        });
+      } catch {
+        advisory = {
+          stale: true,
+          summary: ["接回检查不可用。先核主线和原任务，勿凭历史调度。"],
+        };
+      }
+      const lines = [
+        ...advisory.summary,
+        advisory.cursor,
+        ...(advisory.foreground ?? []).map(
+          (row) =>
+            "前台 " +
+            row.goal +
+            " " +
+            row.id +
+            " " +
+            row.kind +
+            " " +
+            row.owner +
+            " " +
+            row.platform +
+            " " +
+            row.head.slice(0, 9) +
+            " v" +
+            row.revision +
+            " " +
+            row.status +
+            " · 核原领取与结果，不重派",
+        ),
+        ...(record
+          ? advisory.measurements?.length
+            ? advisory.measurements.map(
+                (m) => "原任务观察 " + m.status + " " + (m.reason ?? ""),
+              )
+            : ["原任务观察未记，保留原件并核实归属。"]
+          : []),
+        ...(advisory.observations ?? [])
+          .filter((o) =>
+            ids.some(
+              (k) =>
+                k.toUpperCase() === o.input.goal ||
+                o.references?.some((r) => r.goal === k.toUpperCase()),
+            ),
+          )
+          .map(
+            (o) =>
+              "只读观察 " +
+              o.input.goal +
+              " " +
+              o.input.kind +
+              " " +
+              o.id +
+              " " +
+              o.result +
+              "，须核原件，不代表操作许可。",
+          ),
+        advisory.host
+          ? "独立调度 " +
+            (advisory.host.paused
+              ? "已暂停"
+              : "已登记，实际加载查 task-host status") +
+            " · " +
+            advisory.host.version.slice(0, 9)
+          : null,
+        ...issueLines(
+          advisory.issues?.filter((issue) =>
+            ["permission", "wrong-file", "misdispatch", "draft"].includes(
+              issue.kind,
+            ),
+          ),
+        ),
+        ...(advisory.pending ?? []).map(
+          (job) =>
+            "待接回 " +
+            (job.targets?.length > 1
+              ? job.targets
+                  .map(({ goal, platform }) => goal + "/" + platform)
+                  .join("、") + "（共用工程，分别判定）"
+              : job.input.goal) +
+            " " +
+            job.input.kind +
+            " · 原任务 " +
+            job.id +
+            (job.input.pr ? " #" + job.input.pr : "") +
+            " " +
+            job.state +
+            " " +
+            job.owner +
+            " " +
+            job.input.head.slice(0, 9) +
+            (job.input.due ? " 到期 " + job.input.due : "") +
+            (job.input.run
+              ? " " + job.input.run + "/" + job.input.attempt
+              : "") +
+            " " +
+            (advisory.offline?.includes(job.id)
+              ? "本次离线，仅有上次观察"
+              : (job.result ?? "")),
+        ),
+        ...(advisory.notices ?? []).map((n) => n.action),
+        advisory.stale ? "以下仅供定位旧条件，当前调度未知。" : null,
+      ];
+      const result = render(advisory);
+      const split = result.indexOf("\n\n");
+
+      const remaining = issueLines(
+        advisory.issues?.filter(
+          (issue) =>
+            !["permission", "wrong-file", "misdispatch", "draft"].includes(
+              issue.kind,
+            ),
+        ),
+      );
+      process.stdout.write(
+        [
+          result.slice(0, split),
+          ...lines.filter(Boolean),
+          result.slice(split),
+          ...(remaining.length
+            ? ["历史观察待复核（核后续交付，不恢复旧待办）", ...remaining]
+            : []),
+        ].join("\n") + "\n",
+      );
     }
-    const lines = [
-      ...advisory.summary,
-      advisory.cursor,
-      advisory.host
-        ? "独立调度 " +
-          (advisory.host.paused
-            ? "已暂停"
-            : "已登记，实际加载查 task-host status") +
-          " · " +
-          advisory.host.version.slice(0, 9)
-        : null,
-      ...issueLines(advisory.issues),
-      ...(advisory.pending ?? []).map(
-        (job) =>
-          "待接回 " +
-          (job.targets?.length > 1
-            ? job.targets
-                .map(({ goal, platform }) => goal + "/" + platform)
-                .join("、") + "（共用工程，分别判定）"
-            : job.input.goal) +
-          " " +
-          job.input.kind +
-          " · 原任务 " +
-          job.id +
-          (job.input.pr ? " #" + job.input.pr : "") +
-          " " +
-          job.state +
-          " " +
-          job.owner +
-          " " +
-          job.input.head.slice(0, 9) +
-          (job.input.due ? " 到期 " + job.input.due : "") +
-          (job.input.run ? " " + job.input.run + "/" + job.input.attempt : "") +
-          " " +
-          (advisory.offline?.includes(job.id)
-            ? "本次离线，仅有上次观察"
-            : (job.result ?? "")),
-      ),
-      ...(advisory.notices ?? []).map((n) => n.action),
-      advisory.stale ? "以下仅供定位旧条件，当前调度未知。" : null,
-    ];
-    const result = render(advisory);
-    process.stdout.write(lines.filter(Boolean).join("\n") + "\n\n" + result);
   } catch (error) {
     console.error(error.message);
     console.error("用法：corepack pnpm docs:task P13 NEW-24 --package B,C,K");

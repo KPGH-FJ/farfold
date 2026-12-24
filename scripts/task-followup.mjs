@@ -1,18 +1,12 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { constants, existsSync } from "node:fs";
-import {
-  mkdir,
-  open,
-  readFile,
-  rename,
-  rmdir,
-  writeFile,
-} from "node:fs/promises";
+import { open, readFile, rename, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { withWriteLock } from "./task-write-lock.mjs";
 import { checkPrivatePath } from "./private-evidence.mjs";
 import {
   commonDir,
@@ -31,6 +25,9 @@ import {
   pending,
   visibleResult,
   identity,
+  networkEvent,
+  observationOnly,
+  runEvent,
 } from "./task-events.mjs";
 
 const dir = "output/private/task-followup";
@@ -43,6 +40,7 @@ const fresh = () => ({
   enabled: true,
 });
 const code = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/;
+const decisions = { switch: "wait", help: "manual", reuse: "retest" };
 const taskOf = (row) => row.harnessEvaluation?.taskId ?? row.taskId;
 const runOf = (row) => row.harnessEvaluation?.runId ?? row.runId;
 
@@ -67,19 +65,45 @@ function issueSummary(row) {
 }
 function status(state) {
   const issues = state.summaries.filter((row) => row.issue).map(issueSummary);
-  if (state.host?.active !== true) return { issues };
+  const foreground = (state.foreground ?? [])
+    .filter((row) => ["claimed", "unknown"].includes(row.status))
+    .map(({ id, goal, owner, head, kind, platform, revision, status }) => ({
+      id,
+      goal,
+      owner,
+      head,
+      kind,
+      platform,
+      revision,
+      status,
+    }));
+  const observations = state.jobs
+    .filter((j) => observationOnly(j.input) && j.observedAt)
+    .map(({ id, input, owner, result, observedAt, state, references }) => ({
+      id,
+      input,
+      owner,
+      result,
+      observedAt,
+      state,
+      references,
+      observationOnly: true,
+    }));
+  if (state.host?.active !== true) return { issues, foreground, observations };
   const { paused, version, lastCheck } = state.host;
-  return { issues, host: { paused, version, lastCheck } };
+  return {
+    issues,
+    foreground,
+    observations,
+    host: { paused, version, lastCheck },
+  };
 }
 
 // Bind the original report to a private, independently reviewed comparison.
 // Checking its bytes and fields cannot replace inspection of the actual work.
-async function verifyProof(
-  root,
-  { taskId, runId, kind, cause, handledBy, owner, proofSha256 },
-) {
+async function proofBytes(root, prefix, proofSha256) {
   assert.match(proofSha256, /^[a-f0-9]{64}$/);
-  const relative = dir + "/fix-" + proofSha256 + ".json";
+  const relative = dir + "/" + prefix + "-" + proofSha256 + ".json";
   await checkPrivatePath(root, relative);
   const handle = await open(
     join(root, relative),
@@ -96,12 +120,45 @@ async function verifyProof(
     await handle.close();
   }
   assert.equal(createHash("sha256").update(bytes).digest("hex"), proofSha256);
-  const { reviewer, candidate, regression, control, ...reference } = JSON.parse(
-    bytes.toString("utf8"),
-  );
+  return bytes;
+}
+
+async function verifyProof(
+  root,
+  { taskId, runId, kind, cause, handledBy, owner, proofSha256 },
+) {
+  const bytes = await proofBytes(root, "fix", proofSha256);
+  const proof = JSON.parse(bytes.toString("utf8"));
+  const { reviewer } = proof;
+  assert.match(reviewer, code);
+  assert.doesNotMatch(reviewer, /^(unknown|none)$/i);
+  assert.notEqual(reviewer.toLowerCase(), owner.toLowerCase());
+  if (kind === "external") {
+    const { recoverySha256, restoredAt } = proof;
+    assert.deepEqual(proof, {
+      taskId,
+      runId,
+      kind,
+      cause,
+      handledBy,
+      owner,
+      reviewer,
+      recoverySha256,
+      restoredAt,
+    });
+    assert.equal(new Date(restoredAt).toISOString(), restoredAt);
+    assert.ok(Date.parse(restoredAt) <= Date.now());
+    // The original private response remains separate. Its meaning, source
+    // and time must be confirmed by the named independent reviewer.
+    await proofBytes(root, "recovery", recoverySha256);
+    return;
+  }
+  const { candidate, regression, control } = proof;
+  const reference = { ...proof };
+  for (const key of ["candidate", "reviewer", "regression", "control"])
+    delete reference[key];
   assert.deepEqual(reference, { taskId, runId, kind, cause, handledBy, owner });
   assert.match(candidate, /^(?!0{40}$)[a-f0-9]{40}$/);
-  assert.notEqual(reviewer.toLowerCase(), owner.toLowerCase());
   assert.notEqual(regression.id, control.id);
   for (const test of [regression, control]) {
     assert.deepEqual(Object.keys(test).sort(), [
@@ -136,20 +193,31 @@ async function reviewStatus(root, report) {
 async function acknowledge(
   root,
   state,
-  { taskId, runId, owner, proofSha256 },
+  { taskId, runId, kind, cause, owner, proofSha256 },
   now,
 ) {
   assert.match(taskId, code);
   assert.match(runId, code);
   const matches = state.summaries.filter(
-    (row) => runOf(row) === runId && taskOf(row) === taskId && row.issue,
+    (row) =>
+      runOf(row) === runId &&
+      taskOf(row) === taskId &&
+      row.issue &&
+      (!kind || row.issue.kind === kind) &&
+      (!cause || row.issue.cause === cause),
   );
   assert.equal(matches.length, 1);
   const [row] = matches;
   row.readAt ??= now;
   if (proofSha256 !== undefined) {
     assert.ok(owner && row.owner === owner && row.issue.handledBy);
-    if (row.proofSha256) assert.equal(row.proofSha256, proofSha256);
+    if (row.proofSha256 && row.proofSha256 !== proofSha256) {
+      const previous = issueSummary(row);
+      await reviewStatus(root, { issues: [previous] });
+      assert.ok(previous.proofUnavailable);
+      (row.previousProofs ??= []).push(row.proofSha256);
+      delete row.reviewedAt;
+    }
     await verifyProof(root, { ...issueSummary(row), proofSha256 });
     row.proofSha256 = proofSha256;
     row.reviewedAt ??= now;
@@ -158,6 +226,15 @@ async function acknowledge(
   if (owner !== undefined) {
     assert.match(owner, code);
     assert.doesNotMatch(owner, /^(unknown|none)$/i);
+    if (row.issue.cause && !/^(unknown|none)$/i.test(row.issue.cause)) {
+      for (const other of state.summaries)
+        if (
+          other.issue?.cause === row.issue.cause &&
+          other.owner &&
+          !other.issue.handledBy
+        )
+          assert.equal(other.owner, owner);
+    }
     if (row.owner) assert.equal(row.owner, owner);
     else {
       row.owner = owner;
@@ -175,11 +252,8 @@ export async function transaction(root, mode, work) {
     assert.ok(["inspect", "auto"].includes(mode));
     return work(fresh(), false);
   }
-  await checkPrivatePath(root, dir, { directory: true });
-  const lock = join(root, dir, "busy");
   const write = mode !== "inspect";
-  if (write) await mkdir(lock, { mode: 0o700 });
-  try {
+  const run = async () => {
     let prior = "";
     if (mode !== "init") {
       await checkPrivatePath(root, file);
@@ -202,11 +276,11 @@ export async function transaction(root, mode, work) {
       });
       await checkPrivatePath(root, next);
       await rename(join(root, next), join(root, file));
+      assert.ok((await readFile(join(root, file), "utf8")) === contents);
     }
     return result;
-  } finally {
-    if (write) await rmdir(lock);
-  }
+  };
+  return write ? withWriteLock(root, dir, run) : run();
 }
 
 // Keep only the counters used by the screen. Never copy an entire evidence
@@ -223,7 +297,11 @@ async function summary(record) {
   // Only the caller at the decision point knows whether a handoff, request
   // for help or repeat test was avoidable. Scheduled waits, authorizations
   // and required regressions never imply an incident.
-  const decisions = { switch: "wait", help: "manual", reuse: "retest" };
+  if (record.decision !== undefined)
+    assert.ok(
+      record.decision === "expected" ||
+        Object.hasOwn(decisions, record.decision),
+    );
   const issue =
     record.issue ??
     (Object.hasOwn(decisions, record.decision)
@@ -245,12 +323,19 @@ async function summary(record) {
       out.issue.handledBy = issue.handledBy;
     }
   }
-  if (typeof record.firstUsable === "boolean")
+  if (record.firstUsable !== undefined) {
+    assert.equal(typeof record.firstUsable, "boolean");
     out.firstUsable = record.firstUsable;
-  if (Number.isSafeInteger(record.reminders)) out.reminders = record.reminders;
+  }
+  if (record.reminders !== undefined) {
+    assert.ok(Number.isSafeInteger(record.reminders) && record.reminders >= 0);
+    out.reminders = record.reminders;
+  }
   if (record.harnessEvaluation) {
     const { readSample } = await import("./harness-evaluation.mjs");
     const sample = readSample(record.harnessEvaluation);
+    for (const key of ["taskId", "runId"])
+      if (out[key] !== undefined) assert.equal(out[key], sample[key]);
     out.harnessEvaluation = Object.fromEntries(
       Object.entries(sample).filter(([key]) =>
         [
@@ -261,6 +346,9 @@ async function summary(record) {
           "startedAt",
           "verification",
           "tokens",
+          "human",
+          "process",
+          "workflow",
           "rework",
         ].includes(key),
       ),
@@ -270,12 +358,58 @@ async function summary(record) {
   assert.match(runOf(out), code);
   return out;
 }
+const knownCause = (issue) =>
+  issue?.cause && !/^(unknown|none)$/i.test(issue.cause);
+
 function add(state, row) {
-  if (!row) return;
-  const prior = state.summaries.find((x) => runOf(x) === runOf(row));
-  if (!prior) state.summaries.push(row);
-  else if (!isDeepStrictEqual(row, prior)) {
-    assert.equal(taskOf(prior), taskOf(row));
+  const run = state.summaries.filter((x) => runOf(x) === runOf(row));
+  const rows = run.filter((x) => taskOf(x) === taskOf(row));
+  const shared = run.some((x) => taskOf(x) !== taskOf(row));
+  for (const other of run) {
+    for (const field of [
+      "observedAt",
+      "startedAt",
+      "tokens",
+      "human",
+      "process",
+      "workflow",
+    ]) {
+      const a = other.harnessEvaluation?.[field],
+        b = row.harnessEvaluation?.[field];
+      if (a !== undefined && b !== undefined) assert.deepEqual(a, b);
+    }
+  }
+  for (const other of rows) {
+    for (const field of [
+      "platform",
+      "risk",
+      "model",
+      "firstUsable",
+      "reminders",
+    ])
+      if (field in other && field in row)
+        assert.deepEqual(other[field], row[field]);
+  }
+  const [first] = rows;
+  let prior = first;
+  if (row.issue) {
+    const same = rows.filter((x) => x.issue?.kind === row.issue.kind);
+    const matches = same.filter(
+      (x) =>
+        !knownCause(row.issue) ||
+        !knownCause(x.issue) ||
+        x.issue.cause === row.issue.cause,
+    );
+    assert.ok(matches.length <= 1);
+    prior = matches[0] ?? rows.find((x) => !x.issue);
+  } else if (row.harnessEvaluation) {
+    prior = rows.find((x) => x.harnessEvaluation) ?? first;
+  }
+  if (!prior) {
+    state.summaries.push(row);
+    return { changed: true, shared };
+  }
+  if (!isDeepStrictEqual(row, prior)) {
     // Enrich a known run without replacing facts or counting it a second time.
     const merge = (left, right) => {
       const result = { ...left };
@@ -323,16 +457,40 @@ function add(state, row) {
       state.summaries.splice(state.summaries.indexOf(prior), 1);
       state.summaries.push(prior);
     }
+    const changed = !isDeepStrictEqual(prior, next);
     Object.assign(prior, next);
+    return { changed, shared };
   }
+  return { changed: false, shared };
+}
+
+function measurement(record, status, reason) {
+  const item = { status };
+  if (reason) item.reason = reason;
+  for (const [name, value] of Object.entries({
+    taskId: taskOf(record),
+    runId: runOf(record),
+    kind:
+      record.issue?.kind ??
+      (Object.hasOwn(decisions, record.decision)
+        ? decisions[record.decision]
+        : undefined),
+    cause: record.issue?.cause ?? record.cause,
+  }))
+    if (typeof value === "string" && code.test(value)) item[name] = value;
+  return item;
 }
 
 async function collect(state, record) {
   if (!record || record.optimization === true) return {};
   try {
     const row = await summary(record);
-    add(state, row);
-    return { row };
+    const { changed, shared } = add(state, row);
+    return {
+      row,
+      shared: shared && changed && !!row.harnessEvaluation,
+      measurement: measurement(row, changed ? "recorded" : "duplicate"),
+    };
   } catch {
     // An incomplete or conflicting measurement must not suppress a safety signal.
     const emergency = {
@@ -340,7 +498,10 @@ async function collect(state, record) {
       taskId: record.harnessEvaluation?.taskId ?? record.taskId,
       runId: record.harnessEvaluation?.runId ?? record.runId,
     };
-    return { emergency };
+    return {
+      emergency,
+      measurement: measurement(record, "unrecorded", "invalid-or-conflicting"),
+    };
   }
 }
 
@@ -357,23 +518,24 @@ export async function advance(
     request,
     finishTask,
     observed,
+    skipReason,
   },
 ) {
   if (remote)
     state.lastCheck = { main: remote.main, checkedAt: remote.checkedAt };
   const offline = [];
+  const incoming = [...batch];
+  const sources = new Map();
   for (const job of state.jobs) {
     if (job.host) continue;
     if (
       (job.state !== "waiting" &&
-        !(
-          job.state === "ready" && ["ci", "review"].includes(job.input.kind)
-        )) ||
+        !(job.state === "ready" && networkEvent(job.input))) ||
       (!live && job.input.kind !== "deadline")
     )
       continue;
     const result =
-      observed && ["ci", "review"].includes(job.input.kind)
+      observed && networkEvent(job.input)
         ? observed(job)
         : check(job.input, remote, now, request);
     if (result === null) continue;
@@ -389,25 +551,36 @@ export async function advance(
     }
     observe(job, result, now);
     if (result === "failure" || result === "unknown") {
-      await collect(state, {
-        taskId: job.input.goal,
-        runId: job.id + "-" + result,
-        issue: { kind: result === "failure" ? "engineering" : "unknown" },
-      });
+      for (const { goal } of targets(job)) {
+        sources.set(incoming.length, job);
+        incoming.push({
+          taskId: goal,
+          runId: job.id + "-" + result,
+          issue: { kind: result === "failure" ? "engineering" : "unknown" },
+        });
+      }
     }
+  }
+  const evaluated = await screen(state, {
+    now,
+    record,
+    batch: incoming,
+    skipReason,
+    phase,
+    version,
+    finishTask,
+  });
+  for (const [index, job] of sources) {
+    const row = evaluated.measurements[index];
+    if (row?.status !== "unrecorded" || skipReason) continue;
+    const previous = (job.measurements ??= []);
+    if (!previous.some((x) => isDeepStrictEqual(x, row))) previous.push(row);
   }
   return {
     pending: pending(state.jobs),
     offline,
     ...(live ? { remoteChecked: !!remote } : {}),
-    ...(await screen(state, {
-      now,
-      record,
-      batch,
-      phase,
-      version,
-      finishTask,
-    })),
+    ...evaluated,
     lastCheck: state.lastCheck,
   };
 }
@@ -415,23 +588,43 @@ export async function advance(
 // The host already holds the original cursor transaction. It must not
 // advance unrelated (in particular, dedicated operator) deadlines.
 export async function capture(state, record, now = new Date().toISOString()) {
-  return screen(state, { now, record, batch: [], phase: "event" });
+  return screen(state, { now, record, batch: [], phase: "event", local: true });
 }
 async function screen(
   state,
-  { now, record, batch, phase, version, finishTask },
+  { now, record, batch, phase, version, finishTask, skipReason, local },
 ) {
   let notices = [];
-  if (state.enabled && record?.optimization !== true) {
+  const inputs = [...batch, record].filter(Boolean);
+  const measurements = [];
+  if (
+    !state.enabled ||
+    (skipReason && inputs.length) ||
+    record?.optimization === true
+  ) {
+    for (const item of inputs)
+      measurements.push(
+        measurement(
+          item,
+          "unrecorded",
+          skipReason ?? (state.enabled ? "excluded" : "paused"),
+        ),
+      );
+  } else {
     try {
       const { signals } = await import("./harness-signals.mjs");
       const incomplete = [];
-      for (const item of batch) {
-        const { emergency } = await collect(state, item);
-        if (emergency) incomplete.push(emergency);
+      let row,
+        shared = false;
+      for (const item of inputs) {
+        const result = await collect(state, item);
+        if (result.emergency) incomplete.push(result.emergency);
+        if (result.shared) shared = true;
+        if (item === record) row = result.row;
+        measurements.push(
+          result.measurement ?? measurement(item, "unrecorded", "excluded"),
+        );
       }
-      const { row, emergency } = await collect(state, record);
-      if (emergency) incomplete.push(emergency);
       const records = [...state.summaries, ...incomplete];
       // Only identify the closing task. The merged incident is already in
       // intake order and replaying a stale copy here could reopen it.
@@ -439,19 +632,26 @@ async function screen(
         records.push({
           taskId: row?.harnessEvaluation?.taskId ?? row?.taskId ?? finishTask,
         });
-      notices = signals({ now, records, phase, version }).filter(
+      const focus = local ? new Set(inputs.map(taskOf)) : undefined;
+      notices = signals({ now, records, phase, version, focus }).filter(
         (item) => !state.seen.includes(item.key),
       );
       state.seen.push(...notices.map((item) => item.key));
+      if (shared)
+        notices.push({
+          action: "共享运行已分目标保留，逐目标成本分摊不可用。",
+        });
       if (incomplete.length)
         notices.push({
           action: "部分指标不可用，保留原观察并核对缺测和冲突。",
         });
     } catch {
+      for (const missing of inputs.slice(measurements.length))
+        measurements.push(measurement(missing, "unrecorded", "unavailable"));
       notices = [{ action: "优化检查不可用，保留原始摘要，单独排查。" }];
     }
   }
-  return { notices, ...status(state) };
+  return { notices, measurements, ...status(state) };
 }
 
 // Reuse only the summaries the operator selected for the existing report.
@@ -461,35 +661,41 @@ export async function evaluateSelected(records) {
   const root = commonDir(process.cwd());
   if (!existsSync(join(root, dir))) return [];
   return transaction(root, "auto", async (state) => {
-    if (!state.enabled) return [];
-    return (
-      await advance(state, {
-        phase: "event",
-        now: new Date().toISOString(),
-        batch: records,
-      })
-    ).notices;
+    const result = await screen(state, {
+      phase: "event",
+      now: new Date().toISOString(),
+      batch: records,
+      local: true,
+    });
+    if (result.measurements.some((item) => item.status === "unrecorded"))
+      result.notices.push({
+        action: "部分观察未记，保留所选原件，核对状态后只补缺项。",
+      });
+    return result.notices;
   });
 }
 
 // Read remote evidence against a snapshot, never while holding the shared
 // cursor lock. A cancellation, recovery or other intervening change wins.
-async function probe(root, remote, cmd, data, registeredAt) {
+async function probe(root, remote, cmd, data, registeredId) {
   if (!remote) return () => "offline";
   const jobs = await transaction(root, "inspect", (state) => state.jobs);
   const watch =
-    cmd === "watch"
-      ? register(jobs, data.input, data.owner, registeredAt)
-      : null;
+    cmd === "watch" ? jobs.find((j) => j.id === registeredId) : null;
+  if (cmd === "watch") assert.ok(watch && watch.owner === data.owner);
   const single = cmd === "claim" || cmd === "recover";
   const observations = new Map();
   const until = performance.now() + 12_000;
   for (const job of jobs) {
-    if (job.host || !["ci", "review"].includes(job.input.kind)) continue;
+    if (job.host || !networkEvent(job.input)) continue;
     if (watch && watch !== job) continue;
     if (single && job.id !== data.id) continue;
     if (cmd === "recover") {
-      if (!["completed", "not-started"].includes(data.outcome)) continue;
+      if (
+        observationOnly(job.input) ||
+        !["completed", "not-started"].includes(data.outcome)
+      )
+        continue;
     } else if (!["waiting", "ready"].includes(job.state)) continue;
     const left = Math.floor(until - performance.now());
     if (left <= 0) break;
@@ -514,11 +720,14 @@ async function probe(root, remote, cmd, data, registeredAt) {
 
 export async function lifecycle(
   phase,
-  { live = false, readOnly = false, finishTask } = {},
+  { live = false, readOnly = false, finishTask, record, batch = [] } = {},
 ) {
   if (!sameRepository())
     return {
       stale: true,
+      measurements: [...batch, record]
+        .filter(Boolean)
+        .map((item) => measurement(item, "unrecorded", "repository-mismatch")),
       summary: ["入口与所在树未核为同库，未读写游标，未联网。"],
     };
   let remote;
@@ -544,6 +753,13 @@ export async function lifecycle(
           now: new Date().toISOString(),
           live,
           finishTask,
+          record,
+          batch,
+          skipReason: readOnly
+            ? "read-only"
+            : !enabled
+              ? "unregistered"
+              : undefined,
         })),
         cursor: enabled ? (readOnly ? "只读" : "本机接回") : "未登记，仅预览",
       }),
@@ -552,13 +768,30 @@ export async function lifecycle(
   } catch {
     report = {
       cursor: "接回状态不可读或正在处理，先核原任务，不重试外部操作。",
+      measurements: [...batch, record]
+        .filter(Boolean)
+        .map((item) => measurement(item, "unrecorded", "unavailable")),
     };
   }
   return { ...report, ...intake({ remote, lastCheck: report.lastCheck }) };
 }
 
 export async function command(root, cmd, data = {}, live = false) {
-  if (["show", "ack", "init", "pause", "resume"].includes(cmd)) live = false;
+  if (["show", "ack", "init", "pause", "resume", "capture"].includes(cmd))
+    live = false;
+  const registeredAt = new Date().toISOString();
+  const watch = (state) => {
+    assert.ok(!state.host?.active, "Use the designated owner for new work");
+    const job = register(state.jobs, data.input, data.owner, registeredAt);
+    assert.ok(!job.host);
+    return job;
+  };
+  // Publish registration before the first network read. A crash, a late
+  // event or an intervening cancellation can now be reconciled by scan.
+  const registeredId =
+    cmd === "watch" && live
+      ? await transaction(root, "write", (state) => watch(state).id)
+      : undefined;
   let remote;
   if (live) {
     try {
@@ -567,18 +800,30 @@ export async function command(root, cmd, data = {}, live = false) {
       /* Preserve offline waits. */
     }
   }
-  const mode = cmd === "init" ? "init" : cmd === "show" ? "inspect" : "write";
-  const registeredAt = new Date().toISOString();
+  const mode =
+    cmd === "init"
+      ? "init"
+      : cmd === "show"
+        ? "inspect"
+        : cmd === "capture"
+          ? "auto"
+          : "write";
   const observed = live
-    ? await probe(root, remote, cmd, data, registeredAt)
+    ? await probe(root, remote, cmd, data, registeredId)
     : undefined;
-  const response = await transaction(root, mode, async (state) => {
+  const response = await transaction(root, mode, async (state, registered) => {
+    if (cmd === "capture" && !registered)
+      return {
+        measurements: [measurement(data, "unrecorded", "unregistered")],
+        notices: [],
+      };
     const now = new Date().toISOString();
     let job, claim;
     if (cmd === "watch") {
-      assert.ok(!state.host?.active, "Use the designated owner for new work");
-      job = register(state.jobs, data.input, data.owner, registeredAt);
-      assert.ok(!job.host);
+      job = live ? state.jobs.find((j) => j.id === registeredId) : watch(state);
+      assert.ok(
+        job && !job.host && job.owner === data.owner && !state.host?.active,
+      );
     } else if (
       ["claim", "done", "cancel", "available", "recover"].includes(cmd)
     ) {
@@ -594,7 +839,7 @@ export async function command(root, cmd, data = {}, live = false) {
       if (cmd === "recover") {
         let latest = job.result;
         if (
-          ["ci", "review"].includes(job.input.kind) &&
+          networkEvent(job.input) &&
           ["completed", "not-started"].includes(data.outcome)
         ) {
           assert.ok(live);
@@ -605,7 +850,7 @@ export async function command(root, cmd, data = {}, live = false) {
         assert.equal(job.input.kind, "device");
         assert.deepEqual(data.input, job.input);
         observe(job, "available", now);
-      } else if (cmd === "claim" && ["ci", "review"].includes(job.input.kind)) {
+      } else if (cmd === "claim" && networkEvent(job.input)) {
         assert.ok(live && remote);
         const latest = observed(job);
         assert.equal(job.state, "ready");
@@ -617,12 +862,46 @@ export async function command(root, cmd, data = {}, live = false) {
           claim = transition(job, cmd, data.owner, now);
         }
       } else claim = transition(job, cmd, data.owner, now, data.claim);
+    } else if (cmd === "capture") {
+      return capture(state, data, now);
     } else if (cmd === "ack") {
+      assert.ok(state.enabled);
       await acknowledge(root, state, data, now);
       return status(state);
-    } else if (["pause", "resume"].includes(cmd))
+    } else if (["pause", "resume"].includes(cmd)) {
       state.enabled = cmd === "resume";
-    else if (cmd === "show")
+      const missed = state.enabled
+        ? state.jobs.flatMap((job) => {
+            const rows = (job.host ?? job).measurements ?? [];
+            return rows.filter(
+              (row) =>
+                row.status === "unrecorded" &&
+                row.reason === "paused" &&
+                row.kind,
+            );
+          })
+        : [];
+      const restored = await screen(state, {
+        phase: "event",
+        local: true,
+        now,
+        batch: missed.map(({ taskId, runId, kind, cause }) => ({
+          taskId,
+          runId,
+          issue: { kind, cause },
+        })),
+      });
+      for (const [index, row] of missed.entries())
+        if (restored.measurements[index]?.status !== "unrecorded") {
+          delete row.reason;
+          row.status = restored.measurements[index].status;
+        }
+      return {
+        ...restored,
+        enabled: state.enabled,
+        pending: pending(state.jobs),
+      };
+    } else if (cmd === "show")
       return {
         pending: pending(state.jobs),
         enabled: state.enabled,
@@ -631,7 +910,24 @@ export async function command(root, cmd, data = {}, live = false) {
         ...status(state),
       };
     else assert.ok(["init", "scan", "record", "finish"].includes(cmd));
+    const batch = [];
+    if (cmd === "recover" && job.state === "unverified")
+      batch.push({
+        taskId: job.input.goal,
+        runId:
+          job.id +
+          "-recovery-" +
+          (job.claimedAt ?? job.registeredAt).replace(/[^a-z0-9]/gi, ""),
+        issue: { kind: "recovery" },
+      });
+    if (cmd === "watch" && job.state === "done" && job.result === "failure")
+      batch.push({
+        taskId: data.input.goal,
+        runId: job.id + "-failure",
+        issue: { kind: "engineering" },
+      });
     const result = await advance(state, {
+      batch,
       phase: cmd === "finish" ? "finish" : cmd === "scan" ? "start" : "event",
       now,
       remote,
@@ -640,12 +936,22 @@ export async function command(root, cmd, data = {}, live = false) {
       record: ["record", "finish"].includes(cmd) ? data : undefined,
       version: data.version,
     });
+    if (batch.length)
+      for (const row of result.measurements.slice(0, batch.length)) {
+        const previous = (job.measurements ??= []);
+        if (
+          !previous.some(
+            (x) => x.runId === row.runId && x.taskId === row.taskId,
+          )
+        )
+          previous.push(row);
+      }
     return {
       ...result,
       enabled: state.enabled,
       id: job?.id,
       state: job?.state,
-      ...(job?.input.kind === "ci"
+      ...(job && (runEvent(job.input) || observationOnly(job.input))
         ? {
             targets: targets(job),
             ...(job.state === "done" ? { result: job.result } : {}),
@@ -698,7 +1004,7 @@ export async function waitForChange(
         .filter((j) => j.input.kind === "deadline")
         .map((j) => Date.parse(j.input.due)),
     );
-    const network = jobs.filter((j) => ["ci", "review"].includes(j.input.kind));
+    const network = jobs.filter((j) => networkEvent(j.input));
     let uncertain = false;
     if (network.length && jobs.every((j) => j.state === "waiting")) {
       let remote;
