@@ -142,3 +142,34 @@ it("retains remote evidence without guessing a plan when the main object is unav
   expect(view.stale).toBe(true);
   expect(view.summary.join(" ")).toMatch(/仅提示.*#42.*#43/);
 });
+it("只用当前明确关联，不用全文命中或示例认领", async () => {
+  const { routedBasis, taskRoutes } = await import("./task-intake.mjs");
+  const input = [
+    "## 当前可做",
+    "- **P25 P26** · 网页授权 #227",
+    "~~~",
+    "- **P01** · 示例 #232",
+    "~~~",
+    "## 已结历史",
+    "- **P01** · 已交付 #232",
+    "## 证据",
+    "#224",
+  ].join("\n");
+  expect([...taskRoutes(input)]).toHaveLength(2);
+  expect(routedBasis(input)).toBe("网页授权 #227");
+  expect(
+    routedBasis(
+      "## 当前可做\n- **[网页授权 #227](link)。** 主 Agent\n## 已结历史\n#232",
+    ),
+  ).toContain("#227");
+  expect(() => taskRoutes(input, new Set(["P01", "P25"]))).toThrow();
+});
+
+it("保留前版明确归属，不认证据里的交叉引用", async () => {
+  const { routedBasis } = await import("./task-intake.mjs");
+  expect(
+    routedBasis(
+      "## 到期接回与边界\n4. **分开收尾。** [#200](active/windows-desktop.md) 含 #202。#209 由原开发者核。",
+    ),
+  ).toBe("#200\n#209");
+});

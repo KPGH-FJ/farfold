@@ -1,3 +1,4 @@
+import { markdownContentLines } from "./task-scenarios.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -59,6 +60,57 @@ export function referencedPRs(text) {
     }
   }
   return refs;
+}
+
+// Only the entrypoint's explicit routes establish a relationship. A mention
+// in evidence, a fenced example or an old paragraph never assigns a writer.
+export function taskRoutes(text, known) {
+  const entries = [];
+  let section;
+  for (const line of markdownContentLines(text)) {
+    if (/^#/.test(line)) section = line;
+    if (!["## 当前可做", "## 已结历史"].includes(section)) continue;
+    const match = /^- \*\*([A-Z0-9 -]+)\*\* · (.+)$/.exec(line);
+    if (!match) {
+      if (known)
+        assert.ok(!line.startsWith("- **"), "任务入口缺少明确的原编号");
+      continue;
+    }
+    const ids = match[1].split(" ");
+    if (known)
+      for (const id of ids) assert.ok(known.has(id), "任务入口的原编号未知");
+    const current = section === "## 当前可做";
+    const refs = [...referencedPRs(match[2])];
+    if (current) assert.ok(refs.length <= 1, "在途目标应各列一个入口");
+    entries.push({ ids, current, refs, text: match[2] });
+  }
+  return entries;
+}
+
+export function routedBasis(text) {
+  const routes = taskRoutes(text);
+  if (routes.length)
+    return routes
+      .filter((row) => row.current)
+      .map((row) => row.text)
+      .join("\n");
+  // Old main has no declarations. Show its explicitly linked active items
+  // for comparison only. Never elevate references in the historical appendix.
+  let section;
+  return [...markdownContentLines(text)]
+    .flatMap((line) => {
+      if (/^#/.test(line)) section = line;
+      if (section === "## 当前可做" && /^- \*\*\[/.test(line)) return [line];
+      if (
+        section === "## 到期接回与边界" &&
+        /^\d+\. \*\*分开收尾。\*\*/.test(line)
+      )
+        return [...line.matchAll(/#\d+(?=\]\(active\/| 由原)/g)].map(
+          (m) => m[0],
+        );
+      return [];
+    })
+    .join("\n");
 }
 
 // Query only the fixed repository. The only variable is GitHub's own cursor.
@@ -316,7 +368,7 @@ export function intake({
           "...HEAD -- plans/active docs/status.md 核对。"
         : null,
     ];
-    const basis = git(root, "show", base + ":" + plan);
+    const basis = routedBasis(git(root, "show", base + ":" + plan));
     if (remote) {
       if (reader !== base || !clean)
         summary.push("关联按上述 main 计划核对，以下入口的候选差异仅供复核。");

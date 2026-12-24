@@ -16,6 +16,7 @@ import {
   readTaskScenarios,
 } from "./task-scenarios.mjs";
 import { loadCurrentAcceptance } from "./acceptance-index.mjs";
+import { taskRoutes } from "./task-intake.mjs";
 import { readTaskContext } from "./task-delivery-context.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -192,6 +193,10 @@ export function checkProjectDocs() {
     "reference has no scheduling authority",
   );
   const currentReference = parseTaskReference(referenceText);
+  taskRoutes(
+    readFileSync(resolve(root, "plans/agent-access.md"), "utf8"),
+    currentReference.tasks,
+  );
   const plan = verifyPlan(currentReference.tasks, JSON.parse(raw));
   const statusText = readFileSync(resolve(root, taskStatusPath), "utf8");
   loadCurrentAcceptance(root, statusText);
