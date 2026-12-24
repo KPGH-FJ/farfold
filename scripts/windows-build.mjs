@@ -453,9 +453,29 @@ export async function windowsBuild(
     });
   }
   if (claim && !bound) {
-    const candidates = runs.filter(
+    // Missing identity cannot exclude a second dispatch. Keep the original
+    // frozen until every newly listed run can be distinguished.
+    const unseen = runs.filter((r) => !claim.previous.includes(r.id));
+    if (
+      unseen.some((r) => {
+        const stamp = r.created_at;
+        if (typeof stamp !== "string" || !Number.isFinite(Date.parse(stamp)))
+          return true;
+        const iso = new Date(stamp).toISOString();
+        return (
+          typeof r.actor?.login !== "string" ||
+          !/^\S+$/.test(r.actor.login) ||
+          typeof r.head_branch !== "string" ||
+          !/^\S+$/.test(r.head_branch) ||
+          (stamp !== iso && stamp !== iso.replace(".000Z", "Z"))
+        );
+      })
+    ) {
+      assert.notEqual(action, "bind");
+      return result({ state: "unknown" });
+    }
+    const candidates = unseen.filter(
       (r) =>
-        !claim.previous.includes(r.id) &&
         r.head_branch === claim.branch &&
         r.actor?.login === account &&
         // GitHub timestamps have second precision. Never widen this to
@@ -482,7 +502,14 @@ export async function windowsBuild(
     assert.equal(direct.created_at, r.created_at);
     assert.ok(original(direct, branch, scope));
     assert.equal(inspectRun(api, direct, target).scope, scope);
-    assert.deepEqual(scan().map(refText), runs.map(refText));
+    const identity = (row) => [
+      refText(row),
+      row.actor?.login,
+      row.head_branch,
+      row.created_at,
+      row.inputs?.scope,
+    ];
+    assert.deepEqual(scan().map(identity), runs.map(identity));
     await bind(claim, r.id);
     registered = r.id;
   } else assert.notEqual(action, "bind");

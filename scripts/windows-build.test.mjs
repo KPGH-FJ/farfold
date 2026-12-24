@@ -222,6 +222,45 @@ testLead(
   },
 );
 
+testLead.each([
+  { actor: null },
+  { head_branch: null },
+  { created_at: null },
+  { created_at: "2026" },
+])(
+  "keeps an incomplete sibling frozen after a lost response: %o",
+  async (missing) => {
+    const f = sample();
+    f.drop = true;
+    await f.call();
+    f.runs.push(run(101), { ...run(102), ...missing });
+    await expect(f.call("bind", full, "101/1")).rejects.toThrow();
+    expect(await f.call("check")).toMatchObject({ state: "unknown" });
+    expect((await f.call()).state).toBe("unknown");
+    expect(f.dispatches).toHaveLength(1);
+  },
+);
+
+testLead(
+  "rechecks sibling identity before binding a lost response",
+  async () => {
+    const f = sample();
+    f.drop = true;
+    await f.call();
+    const sibling = run(102);
+    f.runs.push(run(101), { ...sibling, head_branch: "other" });
+    let scans = 0;
+    f.page = {
+      get workflow_runs() {
+        return ++scans === 1 ? f.runs : [f.runs[0], sibling];
+      },
+    };
+    await expect(f.call("bind", full, "101/1")).rejects.toThrow();
+    expect((await f.call("check")).state).toBe("unknown");
+    expect(f.dispatches).toHaveLength(1);
+  },
+);
+
 testLead(
   "rejects late-indexed old runs, rerun ambiguity and changed direct evidence after response loss",
   async () => {
