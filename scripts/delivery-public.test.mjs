@@ -425,33 +425,33 @@ shellTest(
   },
 );
 
-shellTest(
-  "preserves dependency, test and formatting failures without uploads",
-  () => {
-    const { output, run, check, mock, env } = shellFixture();
-    for (const fail of ["install", "test", "exec"]) {
-      mock(fail);
-      const result = check(run, false);
-      if (fail === "install") expect(result.stdout).toBe("");
-      else {
-        expect(result.stdout.match(/^tool-suite=.*$/gm) ?? []).toEqual(
-          fail === "test" ? ["tool-suite=2"] : [],
-        );
-        const id = fail === "exec" ? "02" : "05";
-        expect(result.stdout).toMatch(
-          new RegExp("^step=" + id + " ms=[0-9]+ exit=1$", "m"),
-        );
-        expect(result.status).toBe(1);
-        expect(
-          check(["bash", "-e", "-c", step("Run affected checks")], false)
-            .stdout,
-        ).toMatch(new RegExp("^step=" + id + " ms=[0-9]+ exit=1$", "m"));
-      }
-      expect(existsSync(output)).toBe(false);
-    }
-    expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).not.toContain(marker);
-  },
-);
+// Each workflow failure owns its fixture and the normal test deadline.
+// Slow subprocess startup must not consume another scenario's time.
+const tooling = "Run task and receipt tooling checks";
+const affected = "Run affected checks";
+shellTest.each([
+  [tooling, "install", null],
+  [tooling, "test", "05"],
+  [affected, "test", "05"],
+  [tooling, "exec", "02"],
+  [affected, "exec", "02"],
+])("preserves %s failure at %s without uploads", (name, fail, id) => {
+  const { output, check, mock, env } = shellFixture();
+  mock(fail);
+  const result = check(["bash", "-e", "-c", step(name)], false);
+  expect(result.status).toBe(1);
+  if (id === null) expect(result.stdout).toBe("");
+  else {
+    expect(result.stdout.match(/^tool-suite=.*$/gm) ?? []).toEqual(
+      name === tooling && fail === "test" ? ["tool-suite=2"] : [],
+    );
+    expect(result.stdout).toMatch(
+      new RegExp("^step=" + id + " ms=[0-9]+ exit=1$", "m"),
+    );
+  }
+  expect(existsSync(output)).toBe(false);
+  expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).not.toContain(marker);
+});
 
 shellTest(
   "rejects a failed diff and malformed scope without an artifact",
