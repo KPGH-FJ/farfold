@@ -4,8 +4,10 @@
 
 ## 先查现状
 
+先将 `task_id` 设为已核目标的原编号。没有编号时先从原讨论确认归属。
+
 ```sh
-node scripts/read-agent-task.mjs P01 --live --read-only
+node scripts/read-agent-task.mjs "$task_id" --live --read-only
 node scripts/task-followup.mjs show
 node scripts/task-host.mjs doctor
 node scripts/task-host.mjs status
@@ -62,7 +64,7 @@ node scripts/task-host.mjs status
 }
 ```
 
-- `configure` 只接受上面的固定字段。启用前由主责核实际授权与唯一执行者，编号本身不授予权限。主线模式按已核 GitHub 开放 PR 与当前合并预览执行。无模型时只比较明确的 Git 路径。另获委托才可处理下方的 P01 回归测试。主线、候选、预览或同次工程运行变化后重核。预览暂缺保留等待。CI、审查、设备和到期输入沿[原事件结构](task-context.md#接回与停用)，设备必须由原主责确认后执行 `available`。选择文件、发送、构建、安装、审核或合入均不在动作表内。
+- `configure` 只接受上面的固定字段。启用前由主责核实际授权与唯一执行者，编号本身不授予权限。主线模式下的文件比较和测试提案要求 GitHub 开放 PR 与当前合并预览。比较只查明确的 Git 路径，测试提案须另获委托。只读观察沿[独立核验条件](task-context.md#原审批与交付结果)，`observe` 委托只含同类操作，`mode` 为 `main`，`model` 和 `tools.codex` 均为 `null`。观察结果不授予写权。主线、候选、预览或同次工程运行变化后重核。预览暂缺保留等待。CI、审查、设备和到期输入沿[原事件结构](task-context.md#接回与停用)，设备必须由原主责确认后执行 `available`。选择文件、发送、构建、安装、审核或合入均不在动作表内。
 - `isolated` 仅用于无远端的独立合成库。用 [演练脚本](../../scripts/task-host-demo.mjs) 生成 `agenda` 样本。指定来源、Git 对象和按 time、place、source 顺序序列化的正确答案摘要。无模型时由脚本处理。仅有单独的只读用量授权、账号及服务核验、同意发送合成样本时才可以配置 `model` 的 `name`、`effort`、`approval` 和整数 `calls` 及本机 `codex` 路径。该入口以只读非交互方式传入选定附件原文，核结构化回答。工具不能自行验证订阅、消费金额、原会话权限或服务真实接纳，不具备条件时保持 `null`。
 - 业务操作由原目标、平台和负责人确认的 `intent` 标识，改名、改期或重启沿用原意图。另一次明确请求另给意图与事件。每次检查最多领取一个，按授权的尝试总量和模型调用上限停止。没有轮询模型。间隔为 60 至 86400 秒。启动失败有界退避，缺少结果或耗时超限查原件，不用超时抢占。任务回执和执行者状态与等待事件在原游标内同次写回。
 
@@ -78,13 +80,15 @@ node scripts/task-host.mjs status
 
 `enable` 是正式交接点。先手工验证，另获批准后在停用的基础上按新委托配置 `host` 为 `launchd`。启用时安装用户级 `ai.farfold.task-host`，只加载当前用户的 `Library/LaunchAgents/ai.farfold.task-host.plist`。登录及间隔补查。核 `service.loaded`、`service.matched`、实载版本和首次有效检查，失败时仍须查是否残留。应用或 GitHub 不会自动推送任务给此进程。开工、换项、交回和收到外部事件时，由对应主责在同一受信入口执行 `tick`。前台复核只读用 `--dry-run`，不能据此执行。已有专属预约不接入此开关。
 
-## P01 回归测试与独立读回
+## 回归测试提案与独立读回
 
-主责先核实[原任务](../../plans/active/P01.md)、现行授权、剩余用量、主线与实际 PR 预览。旧预约不迁移。只在固定、受审的主线专用检出使用，所选 PR 的提交对象必须可在本机只读取得。第一次只读合成样本通过后，才考虑将两个已核源码文件交给同一账号、服务、模型和推理等级的开发执行者。必须另有明确的源码范围、两次执行者启动与到期时间许可。禁止用本节处理正式对话或专属跨日事项。
+主责先核实[原任务](../../plans/agent-access.md#当前接续)、现行授权、剩余用量、主线与实际 PR 预览。旧预约不迁移。只在固定、受审的主线专用检出使用，所选 PR 的提交对象必须可在本机只读取得。第一次只读合成样本通过后，才考虑将两个已核源码文件交给同一账号、服务、模型和推理等级的开发执行者。必须另有明确的源码范围、两次执行者启动与到期时间许可。禁止用本节处理正式对话或专属跨日事项。
 
-**第一份委托** 在上例 `main` 配置中使用单项 `jobs`，限定 `limit` 为 2，`maxSeconds` 不超过 900。两次认领仅为核实未开始后的一次恢复保留余量。`model.calls` 固定为 1，改期沿用原 `intent`。本机 `tools.codex` 是已核绝对路径。`model` 只含 `name`、`effort`、`calls`、`approval` 和 `account`。最后一项是当前用户获准账号标识的 SHA-256，只留受限端。用本机同一 CLI 官方接口核对所选账号、服务、模型与可用额度，独立核对用量许可。未能确认时不启用。执行入口在启动模型前以官方 App Server 再核一遍，未列出的模型和已耗尽的额度均停止。预检与执行是两个进程，使用同一 CLI 并显式指定官方服务。执行时另加忽略用户配置的参数。预检不证明后续连接的接纳、实际工具列表或费用。运行期间账号或服务有变动即暂停查证。不得把受限配置放入 Git。
+**第一份委托** 在上例 `main` 配置中使用单项 `jobs`，限定 `limit` 为 2，`maxSeconds` 不超过 900。两次认领仅为核实未开始后的一次恢复保留余量。`model.calls` 固定为 1，改期沿用原 `intent`。本机 `tools.codex` 是已核绝对路径。`model` 只含 `name`、`effort`、`calls`、`approval` 和 `account`。最后一项是当前用户获准账号标识的 SHA-256，只留受限端。用本机同一 CLI 官方接口核对所选账号、服务、模型与可用额度，独立核对用量许可。未能确认时不启用。执行入口在启动模型前以官方 App Server 再核一遍，未列出的模型和已耗尽的额度均停止。账号核验后复查候选与预览。预检与执行是两个进程，使用同一 CLI 并显式指定官方服务。执行时另加忽略用户配置的参数。预检不证明后续连接的接纳、实际工具列表或费用。运行期间账号或服务有变动即暂停查证。不得把受限配置放入 Git。
 
-以下为一个已过期的 `jobs` 元素。`sourceBlob`、`testBlob` 分别取实际候选的 `src/components/AttachmentRecovery.tsx` 与 `src/components/AttachmentRecovery.test.tsx` 的 Git 对象编号。预览、主线或输入变化须重核授权。
+按[受审目标配置](../../scripts/task-host-targets.mjs)核对目标、两个文件和测试中必须出现的调用与断言。`input.goal` 只选择其中一个已审目标。P01 对应 `AttachmentRecovery` 的单项重试与防误发，P25 对应 `BrowserReadRequest` 的单次拒绝与其他共享保留。两者都只交测试提案。旧 P01 不重开，网页样本不得触发真实网页操作。增加目标要单独审查宿主版本。
+
+以下为一个已过期的 `jobs` 元素。`sourceBlob`、`testBlob` 分别取已审候选提交中 `src/components/AttachmentRecovery.tsx` 与 `src/components/AttachmentRecovery.test.tsx` 的 Git 对象编号。另一模块对应 `BrowserReadRequest.tsx` 和 `BrowserReadRequest.test.tsx`。宿主核普通文件模式、Git 对象、非空 UTF-8 和每份至多 65536 字节。委托不能传路径、命令、提示词或验法。预览、主线或输入变化须重核授权。
 
 ```json
 {
@@ -106,7 +110,7 @@ node scripts/task-host.mjs status
 
 按上节 `configure`、`doctor`、`enable` 后核实托管。只读 CLI 通过标准输入接收固定目标与两份指定源码，传参要求关闭子代理、应用、插件、电脑操作、命令行工具、网页搜索和记忆。`proposal-recorded` 只表示回执含一段符合形态检查的测试提案，原件在本次 `receipt.json` 的 `answer.test` 字段。先将提案当作未审文本，禁止宿主自动应用、编译或运行。主 Agent 在隔离工作树审查后才可自行整合并用原场景验收。
 
-**独立读回** 先查原件和剩余许可，停用并封存已完成的第一份委托。保持同一受限游标、版本、账号、模型、推理等级与候选输入。另给 `grant`、`intent` 和新到期时刻，动作改为 `readback`，增加 `prior` 和 `receipt`，分别取 `status` 中原任务的 `attempt` 和 `result.receiptSha256`。再次按同样入口启用。独立进程只增加原提案作为输入，必须引用原文并交回具体观察。`revision-requested` 表示仍需修订，`readback-recorded` 只记录读回意见。两种结果都要人工核验。不能据此判定功能通过、放行合并或启动下一次模型。已启动、用量未知或证据不符时保持冻结并查原件。
+**独立读回** 先查原件和剩余许可，停用并封存已完成的第一份委托。保持同一受限游标、版本、账号、模型、推理等级与候选输入。另给 `grant`、`intent` 和新到期时刻，动作改为 `readback`，增加 `prior` 和 `receipt`，分别取 `status` 中原任务的 `attempt` 和 `result.receiptSha256`。再次按同样入口启用。读回须与原提案的 CLI 路径、账号、模型与推理等级一致，未能确认时停止。独立进程只增加原提案作为输入，必须引用原文并交回具体观察。`revision-requested` 表示仍需修订，`readback-recorded` 只记录读回意见。两种结果都要人工核验。不能据此判定功能通过、放行合并或启动下一次模型。已启动、用量未知或证据不符时保持冻结并查原件。
 
 ## 查证、停止和恢复
 
@@ -117,11 +121,12 @@ node scripts/task-host.mjs pause
 node scripts/task-host.mjs status
 ```
 
+- 只有明确的本机网络中断且权限、预算仍有效时才按间隔退避，首次失败后最多两次自动只读复查。连续三次失败、认证错误或原因不明时，先核账号与权限、原候选和剩余预算，再决定是否暂停并恢复。`network-restored` 只表示恢复观察，下次正常检查才可重新判断派工。等待期间不调用模型。用户接管即交还桌面，交回后先由原主责核已执行动作，再按原事件确认可用性。
 - 暂停跨进程保留，禁止新领取和新模型调用，允许已有动作交回。对登记中断、超时、忙锁和未知状态先查原进程、原目标、操作版本与文件，不自动删除锁。暂停状态下，确需撤销尚未领取的本次操作时，将 `status` 中相同的 `id`、`owner`、`operation` 三项作为 JSON 传给 `node scripts/task-host.mjs cancel`。正常运行中怀疑重复时同样三项传给 `node scripts/task-host.mjs recheck`，核已完成原件，不能代替必要复测。原结果不明就交给唯一主责。
 - 中断处置用 `node scripts/task-host.mjs recover < "$review"`。传原事件 `id`、`owner`、`revision`、`attemptId`（状态中的 `attempt`）与 `outcome`。原执行者已停且有可核产物时用 `completed` 和原回执 `receiptSha256`，只补记。无证据用 `unknown` 保留冻结。撤销或换版用 `revoked` 或 `changed`。确认未开始且仍有许可才可用 `not-started`，另传 `authorized: true`。先把这些字段和 `head` 写在同一受限配置目录内的 `review-<尝试编号>.json`，再将其字节摘要作为 `receiptSha256` 加入命令输入。工具仍拒绝有启动记录的重试。
 - 恢复前核仍有效的原授权、在途进程和版本。执行 `node scripts/task-host.mjs resume` 会立即检查并可能启动一项，无关冻结事项保持原状。不要为已发送、安装或结果未知的操作构造新请求。
 
-**停用** 在暂停并交回所有在途操作后执行。到期与工作完成阻止新增派发，系统定时唤醒仍须由原管理方卸载。下列操作撤销本次尚未领取的等待，保留原件和完成记录。核 `active: false` 及服务未加载、无残留 plist。手工模式不接触系统服务。仍有认领、未核实结果或系统正在执行时，先对账，不能强退。
+**停用** 在暂停并交回所有在途操作后执行。到期与工作完成阻止新增派发，系统定时唤醒仍须由原管理方卸载。下列操作撤销本次尚未领取的等待，保留原件和完成记录。先核 `active: false`、无在途、待办已撤归属及曾加载的服务已卸载、无残留 plist，再读回 `task-followup.mjs show`。有未核认领时 `disable` 可能只进入暂停，`task-followup.mjs pause` 也不能停宿主。手工模式不接触系统服务。仍有认领、未核实结果或系统正在执行时，先对账，不能强退。
 
 ```sh
 node scripts/task-host.mjs disable

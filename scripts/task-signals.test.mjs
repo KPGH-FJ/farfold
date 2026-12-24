@@ -385,3 +385,185 @@ it(
     expect(check).toHaveBeenCalledTimes(2);
   },
 );
+
+it(
+  "captures locally with an explicit readback, preserving unrelated due events, paused reports and both incidents",
+  privateReceiptOptions,
+  async () => {
+    const root = receiptRoot(roots, { privateRun: true });
+    const item = { ...ids("A"), decision: "help", cause: "setup" };
+    expect((await command(root, "capture", item)).measurements).toMatchObject([
+      { status: "unrecorded", reason: "unregistered" },
+    ]);
+    await command(root, "init");
+    const input = {
+      kind: "deadline",
+      head: "a".repeat(40),
+      platform: "mac",
+      goal: "P01",
+      due: now,
+    };
+    await transaction(root, "write", (state) => {
+      events.register(state.jobs, input, "lead", now);
+      state.summaries.push({
+        harnessEvaluation: {
+          ...ids("P01"),
+          startedAt: "2026-01-01T00:00:00Z",
+          observedAt: now,
+          verification: { level: "installed", at: "2026-01-01T00:01:00Z" },
+        },
+      });
+    });
+    const before = await command(root, "show");
+    const first = await command(root, "capture", item);
+    expect(first.measurements).toEqual([
+      { ...ids("A"), status: "recorded", kind: "manual", cause: "setup" },
+    ]);
+    expect(first.notices).toEqual([]);
+    expect((await command(root, "capture", item)).measurements[0].status).toBe(
+      "duplicate",
+    );
+    const next = { ...ids("A"), issue: { kind: "draft", cause: "lost" } };
+    await command(root, "pause");
+    expect((await command(root, "capture", next)).measurements).toMatchObject([
+      { status: "unrecorded", reason: "paused" },
+    ]);
+    await command(root, "resume");
+    expect((await command(root, "capture", next)).notices).toMatchObject([
+      { kind: "event" },
+    ]);
+    const other = { ...next, taskId: "B" };
+    await command(root, "capture", other);
+    const late = { ...ids("A"), issue: { kind: "draft", cause: "other" } };
+    expect((await command(root, "capture", late)).measurements[0].status).toBe(
+      "recorded",
+    );
+    const saved = await command(root, "show");
+    expect(saved.pending).toEqual(before.pending);
+    expect(
+      saved.issues.map((row) => [row.taskId, row.kind, row.cause]),
+    ).toEqual([
+      ["A", "manual", "setup"],
+      ["A", "draft", "lost"],
+      ["B", "draft", "lost"],
+      ["A", "draft", "other"],
+    ]);
+    await expect(command(root, "ack", ids("A"))).rejects.toThrow();
+    await command(root, "ack", {
+      ...ids("A"),
+      kind: "draft",
+      cause: "lost",
+      owner: "tools",
+    });
+    await expect(
+      command(root, "ack", { ...ids("B"), runId: next.runId, owner: "other" }),
+    ).rejects.toThrow();
+    const report = await command(root, "capture", { ...next, reminders: -1 });
+    expect(report.measurements[0]).toMatchObject({
+      status: "unrecorded",
+      reason: "invalid-or-conflicting",
+    });
+    expect((await command(root, "show")).issues.map((x) => x.read)).toEqual([
+      false,
+      true,
+      false,
+      false,
+    ]);
+    expect(
+      (await command(root, "scan")).notices.some((x) =>
+        x.key?.startsWith("period:rework:"),
+      ),
+    ).toBe(true);
+  },
+);
+
+it(
+  "backfills only the paused failed observation and leaves an unrelated deadline pending on resume",
+  privateReceiptOptions,
+  async () => {
+    const root = receiptRoot(roots, { privateRun: true });
+    await command(root, "init");
+    const owner = "lead";
+    const input = {
+      kind: "main",
+      goal: "P01",
+      platform: "dual",
+      head: "a".repeat(40),
+      merge: "b".repeat(40),
+      pr: 42,
+      run: 1,
+      attempt: 2,
+    };
+    await command(root, "pause");
+    vi.spyOn(intake, "readRemote").mockReturnValue({
+      main: "c".repeat(40),
+      prs: [],
+      checkedAt: now,
+    });
+    vi.spyOn(events, "check").mockReturnValue("failure");
+    const result = await command(root, "watch", { owner, input }, true);
+    expect(result.measurements[0]).toMatchObject({
+      status: "unrecorded",
+      reason: "paused",
+    });
+    await transaction(root, "write", (s) =>
+      events.register(
+        s.jobs,
+        {
+          kind: "deadline",
+          goal: "P02",
+          head: input.head,
+          platform: "mac",
+          due: now,
+        },
+        owner,
+        now,
+      ),
+    );
+    expect((await command(root, "resume")).measurements).toMatchObject([
+      { status: "recorded", kind: "engineering" },
+    ]);
+    expect((await command(root, "resume")).measurements).toEqual([]);
+    const saved = await command(root, "show");
+    expect(saved.issues).toHaveLength(1);
+    expect(saved.pending[0].state).toBe("waiting");
+  },
+);
+
+it(
+  "requires the independently reviewed recovery original and reopens after its loss",
+  privateReceiptOptions,
+  async () => {
+    const root = receiptRoot(roots, { privateRun: true });
+    await command(root, "init");
+    const report = sample("A", "external", "restored");
+    await command(root, "capture", report);
+    const assigned = { ...ids("A"), owner: "tools" };
+    await command(root, "ack", assigned);
+    const save = (prefix, value) => {
+      const bytes = JSON.stringify(value);
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      const file = join(
+        root,
+        "output/private/task-followup",
+        prefix + "-" + sha + ".json",
+      );
+      writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+      return { file, sha };
+    };
+    const original = save("recovery", { outcome: "ok" });
+    const proof = save("fix", {
+      ...assigned,
+      ...report.issue,
+      reviewer: "independent",
+      restoredAt: "2026-01-01T00:00:00.000Z",
+      recoverySha256: original.sha,
+    });
+    expect(
+      (await command(root, "ack", { ...assigned, proofSha256: proof.sha }))
+        .issues[0].status,
+    ).toBe("verified");
+    writeFileSync(original.file, "changed");
+    expect((await command(root, "show")).issues[0].proofUnavailable).toBe(true);
+  },
+);

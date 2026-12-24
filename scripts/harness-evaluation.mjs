@@ -310,6 +310,7 @@ export function readSample(sample) {
       "human",
       "handoffs",
       "process",
+      "workflow",
       "rework",
       "postMerge",
       "performance",
@@ -411,6 +412,37 @@ export function readSample(sample) {
     assert.ok(sample.process.effortSeconds > 0);
     assert.ok(sample.process.overheadSeconds <= sample.process.effortSeconds);
   }
+  if (sample.workflow !== undefined) {
+    const row = sample.workflow;
+    const stamps = ["occurredAt", "detectedAt", "resumedAt", "firstUsableAt"];
+    const counts = [
+      "duplicateDevelopment",
+      "duplicateVerification",
+      "machineSeconds",
+    ];
+    requireKeys(
+      row,
+      [...stamps, ...counts, "wait"],
+      "invalid workflow measurement",
+    );
+    let last = -Infinity;
+    for (const key of stamps) {
+      if (row[key] === undefined) continue;
+      const at = time(row[key]);
+      assert.ok(
+        at >= last && at <= latestEvidence,
+        "invalid workflow timeline",
+      );
+      last = at;
+    }
+    for (const key of counts) if (row[key] !== undefined) integer(row[key]);
+    if (row.wait !== undefined)
+      assert.ok(
+        ["approval", "device", "execution", "scheduled", "external"].includes(
+          row.wait,
+        ),
+      );
+  }
   if (sample.rework !== undefined) {
     requireKeys(
       sample.rework,
@@ -462,18 +494,46 @@ export function aggregate(samples, github, from, through) {
   const start = dateStart(from);
   const end = dateStart(through) + dayMs;
   assert.ok(start < end, "date interval reversed");
-  const runs = new Map();
+  const runs = new Map(),
+    goals = new Map(),
+    outcomes = new Map();
   for (const sample of samples.map(readSample)) {
-    const prior = runs.get(sample.runId);
-    if (prior)
+    const { runId, taskId } = sample;
+    const key = JSON.stringify([runId, taskId]);
+    const prior = outcomes.get(key);
+    if (prior) {
       assert.deepEqual(sample, prior, "conflicting evidence for same run");
-    runs.set(sample.runId, sample);
+      continue;
+    }
+    outcomes.set(key, sample);
+    if (!goals.has(runId)) goals.set(runId, []);
+    goals.get(runId).push(taskId);
+    const run = runs.get(runId);
+    if (!run) runs.set(runId, sample);
+    else {
+      // A shared run has one cost and clock. Its individual verification,
+      // reopening and handoff observations remain bound to each goal.
+      const costs = ({
+        taskId,
+        verification,
+        rework,
+        handoffs,
+        postMerge,
+        updatedAt,
+        ...cost
+      }) => cost;
+      assert.deepEqual(
+        costs(run),
+        costs(sample),
+        "conflicting evidence for shared run",
+      );
+    }
   }
   const inRange = (stamp) => time(stamp) >= start && time(stamp) < end;
   const cohort = [...runs.values()].filter((sample) =>
     inRange(sample.startedAt ?? sample.observedAt),
   );
-  const duration = [...runs.values()]
+  const duration = [...outcomes.values()]
     .filter((sample) => sample.verification && inRange(sample.verification.at))
     .map(({ runId, taskId, startedAt, verification }) => ({
       runId,
@@ -487,7 +547,7 @@ export function aggregate(samples, github, from, through) {
       : null;
   const activity = githubRows(github, start, end);
   const mergedResults = new Map();
-  for (const sample of runs.values()) {
+  for (const sample of outcomes.values()) {
     const result = sample.postMerge;
     const mergedAt = result && activity?.commits.get(result.commit);
     if (
@@ -503,7 +563,7 @@ export function aggregate(samples, github, from, through) {
     mergedResults.set(result.commit, result.defect);
   }
   const reworkedTasks = new Map();
-  for (const sample of runs.values()) {
+  for (const sample of outcomes.values()) {
     if (!sample.rework) continue;
     const prior = reworkedTasks.get(sample.taskId);
     const at = sample.verification.at;
@@ -513,7 +573,7 @@ export function aggregate(samples, github, from, through) {
     });
   }
   const handoffs = new Map();
-  for (const sample of runs.values()) {
+  for (const sample of outcomes.values()) {
     for (const handoff of sample.handoffs ?? []) {
       const prior = handoffs.get(handoff.id);
       assert.ok(
@@ -534,9 +594,32 @@ export function aggregate(samples, github, from, through) {
     measuredTaskRuns: cohort.length,
     performance: performanceResults(runs.values(), inRange, end),
     deliveryRuns: cohort.map(
-      ({ runId, taskId, verification, tokens, human, process, rework }) => ({
+      ({
         runId,
         taskId,
+        verification,
+        tokens,
+        human,
+        process,
+        rework,
+        workflow,
+      }) => ({
+        runId,
+        taskId,
+        ...(goals.get(runId).length > 1
+          ? {
+              taskIds: goals.get(runId),
+              outcomes: goals.get(runId).map((id) => {
+                const result = outcomes.get(JSON.stringify([runId, id]));
+                return {
+                  taskId: id,
+                  verification: result.verification ?? null,
+                  rework: result.rework ?? null,
+                };
+              }),
+            }
+          : {}),
+        ...(workflow ? { workflow } : {}),
         verification: verification ?? null,
         tokens: tokens ?? null,
         human: human ?? null,
@@ -547,7 +630,12 @@ export function aggregate(samples, github, from, through) {
     duration,
     tokens: cohort
       .filter((sample) => sample.tokens)
-      .map(({ runId, taskId, tokens }) => ({ runId, taskId, ...tokens })),
+      .map(({ runId, taskId, tokens }) => ({
+        runId,
+        taskId,
+        ...(goals.get(runId).length > 1 ? { taskIds: goals.get(runId) } : {}),
+        ...tokens,
+      })),
     rework: rate(
       [...reworkedTasks.values()]
         .filter(({ at }) => inRange(at))
@@ -624,7 +712,7 @@ export function renderReport(report) {
   const tokenText = tokens
     .map(
       (item) =>
-        `${item.taskId} ${item.input + item.output}（${item.coverage === "complete" ? "完整" : "部分"}）`,
+        `${item.taskIds?.join("/") ?? item.taskId} ${item.input + item.output}（${item.coverage === "complete" ? "完整" : "部分"}）`,
     )
     .join("、");
   return [
@@ -669,25 +757,64 @@ export function renderReport(report) {
           "| 本次结果 | 实测投入 | Token | 返工 | 人工介入 |",
           "| --- | --- | ---: | --- | --- |",
           ...deliveryRuns.map((row) => {
-            const verification = row.verification
-              ? verificationLevels[row.verification.level]
-              : absent;
+            const outcomeText = (format) =>
+              row.outcomes
+                ? row.outcomes
+                    .map((item) => item.taskId + " " + format(item))
+                    .join("、")
+                : format(row);
+            const verification = outcomeText((item) =>
+              item.verification
+                ? verificationLevels[item.verification.level]
+                : absent,
+            );
             const effort = row.effort
               ? `${row.effort.effortSeconds} 秒`
               : absent;
             const tokenCount = row.tokens
               ? `${row.tokens.input + row.tokens.output}（${row.tokens.coverage === "complete" ? "完整" : "部分"}）`
               : absent;
-            const revised = row.rework
-              ? row.rework.reopened
-                ? "有"
-                : "无"
-              : absent;
+            const revised = outcomeText((item) =>
+              item.rework ? (item.rework.reopened ? "有" : "无") : absent,
+            );
             const assistance = row.human
               ? `${row.human.interventions} 次协助、${row.human.approvals} 次审批`
               : absent;
             return `| ${row.runId}（${verification}） | ${effort} | ${tokenCount} | ${revised} | ${assistance} |`;
           }),
+          "",
+        ]
+      : []),
+    ...(deliveryRuns.some((row) => row.workflow)
+      ? [
+          "| 运行 | 发生 | 首次发现 | 恢复执行 | 首次可用 | 等待原因 | 重复开发 | 重复验收 | 机器秒数 |",
+          "| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |",
+          ...deliveryRuns
+            .filter((row) => row.workflow)
+            .map(
+              ({ runId, workflow: w }) =>
+                "| " +
+                [
+                  runId,
+                  w.occurredAt,
+                  w.detectedAt,
+                  w.resumedAt,
+                  w.firstUsableAt,
+                  {
+                    approval: "必要批准",
+                    device: "设备占用",
+                    execution: "执行迟滞",
+                    scheduled: "预定",
+                    external: "外部",
+                  }[w.wait],
+                  w.duplicateDevelopment,
+                  w.duplicateVerification,
+                  w.machineSeconds,
+                ]
+                  .map((x) => x ?? absent)
+                  .join(" | ") +
+                " |",
+            ),
           "",
         ]
       : []),

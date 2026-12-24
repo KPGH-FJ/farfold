@@ -634,3 +634,55 @@ describe("Harness evaluation", () => {
     });
   });
 });
+
+it("retains shared outcomes and counts run cost once, with separate event and execution times", () => {
+  const stamp = "2026-12-11T06:00:00Z";
+  const workflow = {
+    occurredAt: "2026-12-11T00:00:00Z",
+    detectedAt: "2026-12-11T00:01:00Z",
+    resumedAt: "2026-12-11T05:00:00Z",
+    firstUsableAt: stamp,
+    wait: "device",
+    machineSeconds: 12,
+    duplicateDevelopment: 0,
+    duplicateVerification: 1,
+  };
+  const first = {
+    taskId: "P01",
+    runId: "single-run",
+    startedAt: "2026-12-11T00:00:00Z",
+    observedAt: stamp,
+    verification: { at: stamp, level: "installed" },
+    workflow,
+    human: { interventions: 1, approvals: 2 },
+    tokens: { input: 2, output: 3, coverage: "complete" },
+    rework: { checkedThrough: "2026-12-19T06:00:00Z", reopened: true },
+  };
+  const second = {
+    ...first,
+    taskId: "P02",
+    rework: { ...first.rework, reopened: false },
+  };
+  const run = (...items) => aggregate(items, null, "2026-12-11", "2026-12-11");
+  const result = run(first, first, second);
+  expect(result.measuredTaskRuns).toBe(1);
+  expect(result.duration).toHaveLength(2);
+  expect(result.tokens).toMatchObject([
+    { taskIds: ["P01", "P02"], input: 2, output: 3 },
+  ]);
+  expect(result.deliveryRuns[0].workflow).toEqual(workflow);
+  expect(result.human.interventions).toBe(1);
+  expect(result.rework).toEqual({ matches: 1, reviewed: 2 });
+  expect(() =>
+    run(first, { ...second, tokens: { ...second.tokens, input: 5 } }),
+  ).toThrow("conflicting evidence");
+  for (const fields of [
+    { wait: "other" },
+    { machineSeconds: -1 },
+    { detectedAt: stamp },
+    { firstUsableAt: "2026-12-12T00:00:00Z" },
+  ])
+    expect(() =>
+      run({ ...first, workflow: { ...workflow, ...fields } }),
+    ).toThrow();
+});

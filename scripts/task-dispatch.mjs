@@ -12,7 +12,8 @@ import {
   identity,
   checkExclusive,
   observe,
-  check,
+  observationOnly,
+  targets,
   recover,
   transition,
   pending,
@@ -32,6 +33,8 @@ import {
 } from "./task-worker.mjs";
 import {
   candidateState,
+  checkEvent,
+  observeRemote,
   Halt,
   need,
   home,
@@ -53,6 +56,14 @@ const active = (j) =>
   ["waiting", "ready", "claimed", "unverified"].includes(j.state);
 const held = (j) => ["claimed", "unverified"].includes(j.state);
 const busy = (s) => mine(s).some((j) => j.state === "claimed");
+const readOnly = (ctx) =>
+  ctx.mode === "main" &&
+  ctx.model === null &&
+  ctx.jobs.length > 0 &&
+  ctx.jobs.every(
+    (job) => job.action === "observe" && observationOnly(job.input),
+  );
+const runnable = (j) => active(j) && !j.host.needsReview;
 const attempt = (j) => j.host.history.at(-1);
 const dataFor = (ctx, j) => {
   const task = ctx.jobs.find((x) => operation(x) === j.host.op);
@@ -91,11 +102,30 @@ function counts(jobs, grant) {
     .filter((a) => !grant || a.grant === grant);
   return {
     claims: attempts.length,
+    observations: jobs.filter(
+      (j) =>
+        j.host.action === "observe" &&
+        j.host.result &&
+        (!grant || j.host.result.grant === grant),
+    ).length,
     workers: attempts.filter((a) => a.pid).length,
     modelIntents: attempts.filter((a) => a.modelIntent).length,
     actions: attempts.filter((a) => a.startedAt).length,
     results: jobs.filter((j) => j.host.result).length,
   };
+}
+function budgetReached(ctx, s) {
+  const { claims, modelIntents, observations } = counts(mine(s), ctx.grant);
+  return (
+    claims + observations >= ctx.limit ||
+    (ctx.model !== null && modelIntents >= ctx.model.calls)
+  );
+}
+function needsReview(h) {
+  return (
+    h.checkFailures >= 3 ||
+    (h.checkFailures > 0 && h.diagnostic !== "network-offline")
+  );
 }
 function beijing(t) {
   return t
@@ -152,6 +182,7 @@ export async function status(ctx, doctor = false) {
       checks: h.checks ?? 0,
       ...counts(jobs),
       grantClaims: counts(jobs, ctx.grant).claims,
+      grantObservations: counts(jobs, ctx.grant).observations,
       serviceInterval: service.matched ? ctx.interval : null,
       removeWhenIdle:
         !!service.matched &&
@@ -183,6 +214,8 @@ export async function status(ctx, doctor = false) {
                   (j.state === "waiting" ? j.input.kind : "tick"))
               : undefined,
           issue: j.host.issue,
+          measurements: j.host.measurements,
+          ...(j.references ? { targets: targets(j) } : {}),
           result: j.host.result,
         };
       }),
@@ -200,6 +233,10 @@ export async function status(ctx, doctor = false) {
 }
 
 // A digest alone cannot grant access to a different operation's artifact.
+function modelBinding(ctx) {
+  const { account, name, effort } = ctx.model;
+  return hash(JSON.stringify([ctx.tools.codex, account, name, effort]));
+}
 function checkPrior(s, ctx, job) {
   if (job.action !== "readback") return;
   const entry = mine(s).find((j) => attempt(j)?.id === job.prior);
@@ -207,6 +244,7 @@ function checkPrior(s, ctx, job) {
     entry?.state === "done" &&
       entry.owner === ctx.owner &&
       entry.host.action === "regression" &&
+      entry.host.modelBinding === modelBinding(ctx) &&
       entry.host.result?.verdict === "proposal-recorded" &&
       entry.host.result.receiptSha256 === job.receipt &&
       entry.host.result.evidence === home + "/" + job.prior + "/receipt.json" &&
@@ -224,13 +262,17 @@ function checkPrior(s, ctx, job) {
 }
 export async function enable(ctx) {
   preflight(ctx);
-  sourceCheck(ctx, ctx.jobs);
+  if (!readOnly(ctx)) sourceCheck(ctx, ctx.jobs);
   const marker = randomUUID();
   await on(ctx, "write", async (s) => {
     unchanged(ctx);
     need(!s.host?.active && !busy(s), "already-managed");
     // Do not make old readers unusable underneath an existing owner.
     need(!s.jobs.some((j) => active(j) && !j.host), "legacy-owner");
+    need(
+      !s.foreground?.some((row) => ["claimed", "unknown"].includes(row.status)),
+      "foreground-owner",
+    );
     need(!s.host?.changing && !mine(s).some(held), "reconcile-first");
     const prior = s.host;
     const h = (s.host = {
@@ -255,6 +297,10 @@ export async function enable(ctx) {
           "intent-changed",
         );
         if (old.state === "done") {
+          if (job.action === "observe") {
+            verifyObservation(old, job);
+            continue;
+          }
           const prior = await verified(ctx, old);
           need(
             prior && prior.receiptSha256 === old.host.result?.receiptSha256,
@@ -281,12 +327,25 @@ export async function enable(ctx) {
       );
       const before = s.jobs.length;
       const j = register(s.jobs, job.input, ctx.owner, timestamp());
-      need(s.jobs.length > before, "existing-event");
+      if (s.jobs.length === before) {
+        // Two goals may name one original workflow attempt in this grant.
+        // Keep the first operation and its exact owner. No second action.
+        need(
+          job.action === "observe" &&
+            j.host?.action === "observe" &&
+            j.state === "waiting" &&
+            !j.host.result,
+          "existing-event",
+        );
+        dataFor(ctx, j);
+        continue;
+      }
       j.host = {
         op,
         spec: specification(job),
         intent: job.intent,
         action: job.action,
+        ...(isProposal(job) ? { modelBinding: modelBinding(ctx) } : {}),
         history: [],
       };
     }
@@ -317,14 +376,17 @@ export async function control(ctx, cmd) {
       return h.generation;
     });
     environment(ctx);
-    sourceCheck(ctx, []);
+    if (!readOnly(ctx)) sourceCheck(ctx, []);
     await on(ctx, "write", (s) => {
       const h = bound(ctx, s);
       need(
         h.paused && h.generation === generation && !h.changing && !busy(s),
         "reconcile-first",
       );
-      for (const j of mine(s).filter(active)) dataFor(ctx, j);
+      for (const j of mine(s).filter(active)) {
+        dataFor(ctx, j);
+        delete j.host.needsReview;
+      }
       h.checkFailures = 0;
       delete h.retryAfter;
       delete h.diagnostic;
@@ -449,18 +511,94 @@ async function freeze(s, j, issue) {
   j.state = "unverified";
   delete j.claim;
   j.host.issue = issue;
-  await capture(s, {
+  const { measurements } = await capture(s, {
     taskId: j.input.goal,
     runId: attempt(j).id,
     issue: { kind: "recovery" },
   });
+  j.host.measurements = measurements;
 }
 
-async function plan(ctx, s, { observations, snapshot, receipt }) {
+function verifyObservation(j, job) {
+  const result = j.host.result;
+  need(
+    j.id === identity(job.input) &&
+      j.host.op === operation(job) &&
+      j.host.spec === specification(job) &&
+      result?.observedAt === j.observedAt &&
+      result?.verdict === j.result &&
+      result?.event === j.id &&
+      result?.observationOnly === true,
+    "verify-prior-result",
+  );
+  return result;
+}
+
+// The only deliverable is the observed state of the exact registered event.
+// No operation token, worker, candidate execution or approval is involved.
+async function recordObservations(ctx, s, observations) {
+  const completed = [];
+  for (const j of mine(s).filter(runnable)) {
+    if (budgetReached(ctx, s)) break;
+    const job = dataFor(ctx, j);
+    need(
+      job.action === "observe" && j.state === "waiting",
+      "check-observation",
+    );
+    const latest = observations.get(j.id);
+    if (!latest) continue;
+    if (latest === "offline") throw new Halt("network-or-gh-auth");
+    checkExclusive(s.jobs, j);
+    const at = timestamp();
+    observe(j, latest, at);
+    if (latest === "unknown") {
+      j.host.issue = "check-original";
+      j.host.needsReview = true;
+    }
+    if (latest === "failure" || latest === "unknown") {
+      const measurements = [];
+      for (const { goal } of targets(j)) {
+        const report = await capture(
+          s,
+          {
+            taskId: goal,
+            runId: j.id + "-" + latest,
+            issue: { kind: latest === "failure" ? "engineering" : "unknown" },
+          },
+          at,
+        );
+        measurements.push(...report.measurements);
+      }
+      j.host.measurements = measurements;
+    }
+    if (j.state === "waiting") continue;
+    delete j.host.issue;
+    const result = (j.host.result = {
+      event: j.id,
+      verdict: latest,
+      observedAt: at,
+      observationOnly: true,
+      grant: ctx.grant,
+      uncovered: "acceptance-merge-and-install-permission",
+    });
+    completed.push(result);
+  }
+  return {
+    reason: completed.length ? "observed" : "no-ready-work",
+    observations: completed,
+  };
+}
+
+async function plan(ctx, s, { observations, snapshot, receipt, generation }) {
   const h = gate(ctx, s);
+  need(generation === h.generation, "state-changed");
   if (h.retryAfter && Date.now() < Date.parse(h.retryAfter))
     return { reason: "backoff" };
-  if (h.checkFailures >= 3) return { reason: "review-environment" };
+  if (needsReview(h)) return { reason: "review-environment" };
+  // A successful retry only restores observation. Dispatch still requires
+  // a fresh normal decision against the current candidate and grant.
+  if (h.checkFailures > 0) return { reason: "network-restored" };
+  if (readOnly(ctx)) return recordObservations(ctx, s, observations);
   if (snapshot) {
     const j = mine(s).find((row) => row.id === snapshot.id);
     // No ownership transfer. Recheck the exact claim after unlocked I/O,
@@ -513,11 +651,7 @@ async function plan(ctx, s, { observations, snapshot, receipt }) {
     candidates.push({ job, j });
   }
   if (!candidates.length) return { reason: "no-ready-work" };
-  if (
-    counts(mine(s), ctx.grant).claims >= ctx.limit ||
-    (ctx.model && counts(mine(s), ctx.grant).modelIntents >= ctx.model.calls)
-  )
-    return { reason: "budget" };
+  if (budgetReached(ctx, s)) return { reason: "budget" };
   const { j } = candidates.sort((a, b) =>
     (a.j.input.due ?? "~").localeCompare(b.j.input.due ?? "~"),
   )[0];
@@ -527,41 +661,50 @@ async function plan(ctx, s, { observations, snapshot, receipt }) {
 
 async function observations(ctx) {
   // Only the currently delegated events are polled. No queue lock spans I/O.
-  const { jobs, snapshot } = await on(ctx, "inspect", (s) => {
+  const { jobs, snapshot, generation } = await on(ctx, "inspect", (s) => {
     const h = gate(ctx, s);
     const claimed = mine(s).filter((j) => j.state === "claimed");
     const [snapshot] = claimed;
     if (
       claimed.length > 1 ||
       (snapshot && !interrupted(ctx, snapshot)) ||
-      h.checkFailures >= 3 ||
+      needsReview(h) ||
       timestamp() < h.retryAfter
     )
-      return { jobs: [] };
+      return { jobs: [], generation: h.generation };
     const jobs = mine(s)
-      .filter((j) => j === snapshot || ["waiting", "ready"].includes(j.state))
+      .filter(
+        (j) =>
+          j === snapshot ||
+          (!j.host.needsReview && ["waiting", "ready"].includes(j.state)),
+      )
       .map((j) => dataFor(ctx, j));
-    return { jobs, snapshot };
+    return { jobs, snapshot, generation: h.generation };
   });
   const now = timestamp();
   const due = jobs.filter(
     (j) => j.input.kind !== "deadline" || j.input.due <= now,
   );
-  const remote = due.length ? sourceCheck(ctx, []) : undefined;
+  const remote = due.length
+    ? readOnly(ctx)
+      ? observeRemote()
+      : sourceCheck(ctx, [])
+    : undefined;
   const observations = new Map(
     jobs.map((job) => {
       const source =
-        remote && due.includes(job)
+        remote && job.action !== "observe" && due.includes(job)
           ? candidateState(ctx, job, remote)
           : "current";
       return [
         identity(job.input),
-        source === "current" ? check(job.input, remote, now) : source,
+        source === "current" ? checkEvent(job.input, remote, now) : source,
       ];
     }),
   );
   return {
     observations,
+    generation,
     snapshot,
     receipt: snapshot && (await verified(ctx, snapshot, true)),
   };
@@ -572,8 +715,16 @@ export async function tick(ctx, dry) {
   try {
     const blocked = await on(ctx, "inspect", (s) => {
       const h = gate(ctx, s);
-      if (h.checkFailures >= 3) return "review-environment";
+      if (needsReview(h)) return "review-environment";
       if (h.retryAfter && timestamp() < h.retryAfter) return "backoff";
+      const probe = h.checkFailures > 0;
+      if (
+        (probe ||
+          (!busy(s) &&
+            mine(s).some((j) => ["waiting", "ready"].includes(j.state)))) &&
+        budgetReached(ctx, s)
+      )
+        return "budget";
       return null;
     });
     if (blocked) return { reason: blocked };
@@ -590,10 +741,15 @@ export async function tick(ctx, dry) {
         if (h.paused) return;
         h.diagnostic = reason;
         h.checkFailures = Math.min((h.checkFailures ?? 0) + 1, 3);
-        h.retryAfter = new Date(
+        const retry = new Date(
           Date.now() + ctx.interval * 1000 * 2 ** h.checkFailures,
         ).toISOString();
-        h.nextCheck = h.checkFailures >= 3 ? null : h.retryAfter;
+        if (needsReview(h)) delete h.retryAfter;
+        else h.retryAfter = retry;
+        h.nextCheck =
+          h.retryAfter && retry < ctx.until && !budgetReached(ctx, s)
+            ? retry
+            : null;
       });
     return { reason };
   }
@@ -607,11 +763,12 @@ export async function tick(ctx, dry) {
       delete h.retryAfter;
       delete h.diagnostic;
       h.lastCheck = timestamp();
-      h.nextCheck = mine(s).some(active)
-        ? new Date(
-            Math.min(Date.parse(ctx.until), Date.now() + ctx.interval * 1000),
-          ).toISOString()
-        : null;
+      h.nextCheck =
+        mine(s).some(runnable) && !budgetReached(ctx, s)
+          ? new Date(
+              Math.min(Date.parse(ctx.until), Date.now() + ctx.interval * 1000),
+            ).toISOString()
+          : null;
       if (result.reason === "budget") h.diagnostic = "budget";
     }
     if (!result.id) return result;
@@ -646,8 +803,9 @@ export async function execute(ctx, { id, attemptId }) {
     gate(ctx, s);
     return dataFor(ctx, current(s, id, attemptId));
   });
+  need(job.action !== "observe", "observation-only");
   const remote = sourceCheck(ctx, [job]);
-  const latest = check(job.input, remote, timestamp());
+  const latest = checkEvent(job.input, remote, timestamp());
   inspectInputs(ctx, job);
   const folder = home + "/" + attemptId;
   await checkPrivatePath(ctx.root, folder, { directory: true, create: true });
@@ -681,6 +839,7 @@ export async function execute(ctx, { id, attemptId }) {
       sourceCheck(ctx, [job]);
       await checkModel(ctx, dir);
       environment(ctx);
+      sourceCheck(ctx, [job]);
       inspectInputs(ctx, job);
     }
     return on(ctx, "write", (s) => {
@@ -804,7 +963,7 @@ async function startWorker(ctx, { id, attemptId }) {
       // Writing the original task and closing its event are one atomic rename.
       j.host.result = result;
       transition(j, "done", ctx.owner, timestamp(), snapshot.claim);
-      if (!mine(s).some(active)) h.nextCheck = null;
+      if (!mine(s).some(active) || budgetReached(ctx, s)) h.nextCheck = null;
     }
     return {
       id,
@@ -874,9 +1033,9 @@ export async function reconcile(ctx, data) {
   }
   const latest =
     ["ci", "review"].includes(job.input.kind) && proof
-      ? check(job.input, sourceCheck(ctx, [job]), timestamp())
+      ? checkEvent(job.input, sourceCheck(ctx, [job]), timestamp())
       : snapshot.result;
-  return on(ctx, "write", (s) => {
+  return on(ctx, "write", async (s) => {
     const h = bound(ctx, s),
       j = mine(s).find((x) => x.id === id);
     need(
@@ -907,7 +1066,20 @@ export async function reconcile(ctx, data) {
       delete j.claim;
     }
     if (j.state !== "unverified") delete j.host.issue;
-    return { id, state: j.state, revision: j.revision };
+    if (outcome === "unknown") {
+      const { measurements } = await capture(s, {
+        taskId: j.input.goal,
+        runId: a.id,
+        issue: { kind: "recovery" },
+      });
+      j.host.measurements = measurements;
+    }
+    return {
+      id,
+      state: j.state,
+      revision: j.revision,
+      measurements: j.host.measurements,
+    };
   });
 }
 
@@ -928,10 +1100,17 @@ export async function recheck(ctx, { id, owner, operation: op }) {
     return { reason: "use-tick" };
   const task = dataFor(ctx, snapshot);
   environment(ctx);
+  if (task.action === "observe") {
+    need(readOnly(ctx) && snapshot.state === "done", "check-observation");
+    return {
+      reason: "read-original",
+      result: verifyObservation(snapshot, task),
+    };
+  }
   const remote = sourceCheck(ctx, [task]);
   if (["ci", "review"].includes(task.input.kind)) {
     need(
-      check(task.input, remote, timestamp()) === snapshot.result,
+      checkEvent(task.input, remote, timestamp()) === snapshot.result,
       "source-changed",
     );
   }
@@ -954,10 +1133,12 @@ export async function recheck(ctx, { id, owner, operation: op }) {
         ? { decision: "reuse", cause: "already-verified" }
         : { issue: { kind: "recovery", cause: "check-original" } }),
     };
-    const { notices } = await capture(s, record);
+    const { notices, measurements } = await capture(s, record);
+    j.host.measurements = measurements;
     return {
       reason: reusable ? "read-original" : "owner-review",
       notices,
+      measurements,
       result: reusable ? j.host.result : undefined,
     };
   });

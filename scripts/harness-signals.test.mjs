@@ -313,3 +313,19 @@ it("keeps a safety alert when the handling reference is missing or ambiguous", (
     "handled",
   ]);
 });
+
+it("does not let an earlier Mac follow-up silence a later Windows risk on the same goal", () => {
+  const mac = { ...accepted(1, "P01", true), platform: "mac" };
+  const win = accepted(4);
+  expect(check([mac])).toEqual([]);
+  const missing = check([mac, win]);
+  expect(missing).toMatchObject([
+    { kind: "period", action: expect.stringContaining("旧回访") },
+  ]);
+  expect(check([win, mac, win])).toEqual(missing);
+  expect(check([mac, accepted(4, "P01", true)])).toEqual([]);
+  expect(check([mac, { ...win, platform: "mac" }])).toEqual([]);
+  expect(check([mac, { ...win, platform: "mac", risk: "high" }])).toEqual(
+    missing.map((row) => ({ ...row, key: expect.any(String) })),
+  );
+});
