@@ -46,6 +46,8 @@ const check = (options = {}) =>
     target,
     jobs: [scope, win],
     logs: (id) => (id === 1 ? log() : ""),
+    toolSuites: (sha) =>
+      sha === preview ? { 14: "scripts/delivery-public.test.mjs" } : {},
     ...options,
   });
 it("compares the checked out merge and original event, never refreshed PR refs", () => {
@@ -164,7 +166,7 @@ it("checks the label, preserves mixed failures and diagnoses the tooling job", (
         [
           log(),
           logs(2),
-          stamp + "tool-suite=17",
+          stamp + "tool-suite=15",
           stamp + "tool-case=PUB03-timeout",
         ].join("\n"),
     }),
@@ -175,13 +177,15 @@ it("checks the label, preserves mixed failures and diagnoses the tooling job", (
         platform: "Ubuntu",
         step: "05",
         job: "tooling",
-        suite: 17,
+        suite: 15,
         testCase: "PUB03",
         category: "timeout",
       },
     ],
   });
   for (const extra of [
+    ["tool-suite=15", "tool-suite=abc", "tool-case=PUB03-timeout"],
+    ["tool-suite=17", "tool-case=PUB03-timeout"],
     ["tool-suite=15", "tool-case=PUB00-timeout"],
     ["tool-suite=15", "tool-case=PUB01-assertion hidden"],
     ["tool-suite=15", "tool-case=PUB01-timeout", "tool-case=PUB02-unknown"],
@@ -191,6 +195,8 @@ it("checks the label, preserves mixed failures and diagnoses the tooling job", (
       jobs: [{ ...scope, conclusion: "failure" }],
       logs: () => [log(), logs(2), ...extra.map((x) => stamp + x)].join("\n"),
     });
+    if (extra.includes("tool-suite=abc"))
+      expect(result.failures[0].suite).toBeUndefined();
     expect(result.failures[0].testCase).toBeUndefined();
     expect(result.failures[0].category).toBeUndefined();
   }

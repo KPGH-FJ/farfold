@@ -313,12 +313,21 @@ export function publicDeliveryReport(
   };
 }
 
-// On a scripts-only failure, only emit an ordinal from the tested commit.
+export function trackedToolSuites(head) {
+  if (!commitId.test(head)) return [];
+  try {
+    return git("ls-tree", "-r", "--name-only", head, "--", "scripts")
+      .split("\n")
+      .filter((path) => path.endsWith(".test.mjs"));
+  } catch {
+    // The exact preview may not be present in a read-only checkout.
+    return [];
+  }
+}
+
 // Vitest stderr (including test names and assertion messages) stays private.
 function reportToolFailure(head, stderr) {
-  const files = git("ls-tree", "-r", "--name-only", head, "--", "scripts")
-    .split("\n")
-    .filter((path) => path.endsWith(".test.mjs"));
+  const files = trackedToolSuites(head);
   const text = stripVTControlCharacters(stderr?.toString() ?? "");
   const summary = text.search(/^⎯+ Failed (Tests|Suites) [1-9]\d* ⎯+\r?$/m);
   if (summary < 0) return;

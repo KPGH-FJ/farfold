@@ -20,6 +20,7 @@ import {
   requiredAffectedCommands,
   requiredWindowsAffectedCommands,
   windowsAffectedTests,
+  trackedToolSuites,
 } from "./delivery-check.mjs";
 
 const checkName = "Farfold delivery check";
@@ -278,6 +279,7 @@ function diagnose(args) {
       run,
       target,
       jobs,
+      toolSuites: trackedToolSuites,
       logs: (id) => attemptLogs.get(id) ?? "",
       annotations: (id) => notes.get(id) ?? [],
     };

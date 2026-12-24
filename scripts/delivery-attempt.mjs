@@ -79,7 +79,14 @@ export function compareTarget(target) {
   return differences;
 }
 
-export function diagnoseAttempt({ run, target, jobs, logs, annotations }) {
+export function diagnoseAttempt({
+  run,
+  target,
+  jobs,
+  logs,
+  annotations,
+  toolSuites,
+}) {
   const result = { runId: run.id, attempt: run.run_attempt };
   const answer = (state) => ({ ...result, state, next: next[state] });
   const active = run.status !== "completed";
@@ -141,20 +148,24 @@ export function diagnoseAttempt({ run, target, jobs, logs, annotations }) {
       const step = failedStep(job === scope ? scopeLog : logs(job.id));
       if (step) {
         if (job === scope && step.step === "05") {
-          const ids = rows(scopeLog).filter((line) =>
-            /^tool-suite=[1-9][0-9]{0,2}$/.test(line),
-          );
-          if (ids.length === 1) {
+          const lines = rows(scopeLog);
+          const ids = lines.filter((line) => line.startsWith("tool-suite="));
+          if (ids.length === 1 && /^tool-suite=[1-9][0-9]{0,2}$/.test(ids[0])) {
             item.suite = Number(ids[0].split("=")[1]);
-            const cases = rows(scopeLog).filter((line) =>
-              line.startsWith("tool-case="),
-            );
+            const cases = lines.filter((line) => line.startsWith("tool-case="));
             const detail =
               cases.length === 1 &&
               cases[0].match(
                 /^tool-case=(PUB(?:0[1-9]|1[0-9]|20))-(timeout|assertion|unknown)$/,
               );
-            if (detail) [, item.testCase, item.category] = detail;
+            if (
+              detail &&
+              result.checkout &&
+              toolSuites?.(result.checkout)?.[item.suite - 1] ===
+                "scripts/delivery-public.test.mjs"
+            ) {
+              [, item.testCase, item.category] = detail;
+            }
           }
         }
         failures.push({ ...item, ...step });
