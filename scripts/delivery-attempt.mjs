@@ -129,14 +129,17 @@ function coverage(jobs, scope) {
 
 // The per-attempt detail remains available even for a superseded failure.
 // Emit just one recovery action for the current target, never per old event.
-export function summarizeAttempts(attempts) {
-  const selected = attempts.find(
-    (item) =>
-      item.state !== "stale-event" &&
-      !item.mismatches?.some((key) =>
-        ["event-base", "event-head", "checkout"].includes(key),
-      ),
+export function obsoleteAttempt(item) {
+  return (
+    item.state === "stale-event" ||
+    item.mismatches?.some((key) =>
+      ["event-base", "event-head", "checkout"].includes(key),
+    )
   );
+}
+
+export function summarizeAttempts(attempts) {
+  const selected = attempts.find((item) => !obsoleteAttempt(item));
   const state = selected?.state ?? "no-current-event";
   return {
     state,

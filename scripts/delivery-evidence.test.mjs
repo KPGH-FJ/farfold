@@ -470,10 +470,8 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
 
   it("returns only the missing Windows behavior and keeps both verified draft observations", async () => {
     const f = fixture();
-    const win = fixture({
-      platform: "windows-x64",
-      rootDir: f.options.rootDir,
-    });
+    const windows = { platform: "windows-x64", rootDir: f.options.rootDir };
+    const win = fixture(windows);
     f.record.installed.receipts.push(win.entry);
     const required = (platform, observationId) => ({
       platform,
@@ -492,8 +490,7 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
     // Supply a separate sealed case with the extra observation, without
     // replacing either original or splitting an older multi-case receipt.
     const extra = fixture({
-      platform: "windows-x64",
-      rootDir: f.options.rootDir,
+      ...windows,
       folder: "supplement",
       observationId: "restore",
     });
@@ -517,8 +514,7 @@ describe("dispatch to the existing acceptance revalidation rules", () => {
       validateLocalDeliveryRecord(f.record, f.options),
     ).rejects.toThrow(/missing.*3@windows-x64/);
     const paired = fixture({
-      platform: "windows-x64",
-      rootDir: f.options.rootDir,
+      ...windows,
       folder: "together",
       combined: true,
     });
@@ -893,6 +889,7 @@ function runDeliveryCli({
   product = true,
   installed = true,
   objects = "present",
+  additionalInstalled,
   currentPr,
   deliveryRuns,
   diagnose = false,
@@ -950,6 +947,7 @@ function runDeliveryCli({
     writeFileSync(join(cwd, "scripts/public-check.mjs"), ownerRequest.inactive);
   const before = hasMerge();
   const refs = git(cwd, "for-each-ref");
+  f.record.review.additionalInstalled = additionalInstalled;
   f.writeJson("output/record.json", f.record);
   const pr = {
     url: `${repoUrl}/pull/2`,
@@ -1055,7 +1053,7 @@ function runDeliveryCli({
       options.checkout ?? merge,
       "  PR_BASE: " + (options.base ?? base),
       "  PR_HEAD: " + (options.head ?? head),
-      "synthetic-private-delivery",
+      options.scopeLog ?? "synthetic-private-delivery",
     ].join("\n");
     return run;
   });
@@ -1424,6 +1422,8 @@ it.skipIf(process.platform === "win32")(
     const stale = {
       id: 2,
       base: "e".repeat(40),
+      scopeLog: "step=05 ms=42 exit=1",
+      jobs: { 0: { conclusion: "failure" } },
       run: { conclusion: "failure" },
     };
     const deliveryRuns = [stale, { id: 1 }];
@@ -1440,7 +1440,7 @@ it.skipIf(process.platform === "win32")(
     expect(JSON.parse(read.stdout)).toMatchObject({
       selected: { runId: 1, attempt: 1 },
       state: "verify-results",
-      attempts: [{ state: "stale-event" }, { state: "verify-results" }],
+      attempts: [{ state: "engineering-failed" }, { state: "verify-results" }],
     });
   },
 );
@@ -1477,5 +1477,18 @@ it.skipIf(process.platform === "win32")(
       });
       expect(result.stdout.match(/"next":/g)).toHaveLength(1);
     }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "reports only missing review indexes and platforms",
+  () => {
+    const caseId = "synthetic-private-delivery";
+    const platform = "macos-arm64";
+    const result = runDeliveryCli({
+      additionalInstalled: [{ platform, caseId, reason: "control" }],
+    });
+    expect(result.stderr).toContain("1@macos-arm64");
+    expect(result.stderr).not.toContain("synthetic-private-delivery");
   },
 );

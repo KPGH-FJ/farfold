@@ -366,7 +366,14 @@ function add(state, row) {
   const rows = run.filter((x) => taskOf(x) === taskOf(row));
   const shared = run.some((x) => taskOf(x) !== taskOf(row));
   for (const other of run) {
-    for (const field of ["startedAt", "tokens", "human", "process"]) {
+    for (const field of [
+      "observedAt",
+      "startedAt",
+      "tokens",
+      "human",
+      "process",
+      "workflow",
+    ]) {
       const a = other.harnessEvaluation?.[field],
         b = row.harnessEvaluation?.[field];
       if (a !== undefined && b !== undefined) assert.deepEqual(a, b);

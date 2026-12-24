@@ -20,7 +20,7 @@ const known = (value) =>
   value.trim() !== "" &&
   !/^(unknown|n\/a|未知|缺测)$/i.test(value.trim());
 
-function issues(records, emit) {
+function issues(records, emit, focus) {
   const tasks = new Map();
   const handled = new Map();
   const resolved = new Set();
@@ -64,14 +64,15 @@ function issues(records, emit) {
       // Verification of the fix is separate and keeps its original evidence.
       // Keep the old cause-only key for the first alert on existing cursors.
       tasks.set(root, { ids: new Set(), window: [root, run, receipt] });
-      emit(
-        "handled",
-        kind,
-        [root, run, receipt],
-        "已登记本次处置，沿原任务核实原件及回归结果。",
-      );
+      if (!focus || focus.has(task))
+        emit(
+          "handled",
+          kind,
+          [root, run, receipt],
+          "已登记本次处置，沿原任务核实原件及回归结果。",
+        );
       continue;
-    } else if (urgent) {
+    } else if (urgent && (!focus || focus.has(task))) {
       const prior = handled.get(key);
       if (prior && known(run) && run !== prior)
         emit(
@@ -87,7 +88,7 @@ function issues(records, emit) {
     tasks.get(root).ids.add(task);
   }
   for (const { window, ids } of tasks.values()) {
-    if (ids.size > 1)
+    if (ids.size > 1 && (!focus || [...ids].some((id) => focus.has(id))))
       emit(
         "repeat",
         "cause",
@@ -177,7 +178,7 @@ function followUp(rows, now, emit, focus) {
   }
 }
 
-function compare(rows, now, emit) {
+function compare(rows, now, emit, focus) {
   const groups = new Map();
   for (const row of rows) {
     // A shared run cannot serve as independent replication on two goals.
@@ -248,7 +249,9 @@ function compare(rows, now, emit) {
     tokens: "完整用量",
   };
   for (const [scope, tasks] of groups) {
-    const window = [...tasks.values()].slice(-4);
+    const recent = [...tasks.entries()].slice(-4);
+    if (focus && !recent.some(([id]) => focus.has(id))) continue;
+    const window = recent.map(([, item]) => item);
     if (window.length < 4 || window[1].at === window[2].at) continue;
     for (const [metric, label] of Object.entries(labels)) {
       const [a, b, c, d] = window.map((entry) => entry[metric]);
@@ -326,10 +329,10 @@ export function signals({ now, records = [], phase, version, focus }) {
     const key = [kind, category, digest].join(":");
     result.set(key, { key, kind, action });
   }
-  issues(inputs, emit);
+  issues(inputs, emit, focus);
   const rows = observations(inputs, stamp);
   followUp(rows, stamp, emit, focus);
-  compare(rows, stamp, emit);
+  compare(rows, stamp, emit, focus);
   periods(
     stamp,
     phase,

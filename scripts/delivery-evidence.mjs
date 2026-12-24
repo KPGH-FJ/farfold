@@ -396,6 +396,8 @@ async function verifyInstalledReceipt(
   };
 }
 
+export class MissingObservations extends Error {}
+
 /** Verify from private originals, then return only fields suitable for a delivery attestation. */
 export async function validateLocalDeliveryRecord(
   record,
@@ -482,11 +484,12 @@ export async function validateLocalDeliveryRecord(
         ? []
         : [String(i + 1) + "@" + platform],
   );
-  assert.ok(
-    !missing.length,
-    "Additional installed verification needs a matching platform and case. Review entries missing " +
-      missing.join(", "),
-  );
+  // Only review positions and previously validated platform names are safe.
+  if (missing.length)
+    throw new MissingObservations(
+      "Additional installed verification needs a matching platform and case. Review entries missing " +
+        missing.join(", "),
+    );
   return {
     base,
     head,

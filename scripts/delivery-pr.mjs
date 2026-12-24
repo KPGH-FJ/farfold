@@ -1,5 +1,6 @@
 import {
   sameDelivery,
+  obsoleteAttempt,
   diagnoseAttempt,
   compareTarget,
   summarizeAttempts,
@@ -12,7 +13,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readJsonInput } from "./acceptance-receipts.mjs";
 import { readCodexReview } from "./delivery-pr-review.mjs";
-import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
+import {
+  MissingObservations,
+  validateLocalDeliveryRecord,
+} from "./delivery-evidence.mjs";
 import {
   classifyDeliveryPaths,
   supplementInstalledScope,
@@ -475,7 +479,7 @@ async function main(args) {
   let run;
   for (const candidate of deliveryRuns(head, number)) {
     const detail = readAttempt(candidate, target, () => scope, false);
-    if (detail.state === "stale-event") continue;
+    if (obsoleteAttempt(detail)) continue;
     assert.ok(
       !detail.coverage?.missing.includes("windows"),
       "The required Windows job did not pass for this run.",
@@ -641,25 +645,28 @@ try {
   // Only known fixed categories may reach the terminal. Node errors and
   // assertions can include source excerpts, absolute paths or entire diffs.
   const message = String(error.message).split("\n")[0];
-  const category = [
-    "No current delivery event. Check the preview with --diagnose.",
-    "Check the current delivery attempt with --diagnose.",
-    "The required Windows job did not pass for this run.",
-    "The CI report differs from the required candidate, commands or test results.",
-    "Publication verification failed. Check local hooks and review inputs.",
-    "Could not fetch the exact delivery commits.",
-    "Local merge object differs from the GitHub merge preview.",
-    "Installed receipt has expired: review-horizon-reached.",
-    "The installed applicability claim differs from the assessed candidate scope.",
-    "GitHub PR changed while checking delivery evidence.",
-    "Wait for an unambiguous Codex review summary. Check the bot comment on the PR.",
-    "PR differs from the reviewed merge preview.",
-    ...["code_review", "security_review"].flatMap((name) => [
-      `${name} is running. Wait for completion.`,
-      `${name} does not cover the current candidate.`,
-      `${name} has unresolved findings or an unknown findings format.`,
-    ]),
-  ].find((item) => item === message);
+  const category =
+    error instanceof MissingObservations
+      ? message
+      : [
+          "No current delivery event. Check the preview with --diagnose.",
+          "Check the current delivery attempt with --diagnose.",
+          "The required Windows job did not pass for this run.",
+          "The CI report differs from the required candidate, commands or test results.",
+          "Publication verification failed. Check local hooks and review inputs.",
+          "Could not fetch the exact delivery commits.",
+          "Local merge object differs from the GitHub merge preview.",
+          "Installed receipt has expired: review-horizon-reached.",
+          "The installed applicability claim differs from the assessed candidate scope.",
+          "GitHub PR changed while checking delivery evidence.",
+          "Wait for an unambiguous Codex review summary. Check the bot comment on the PR.",
+          "PR differs from the reviewed merge preview.",
+          ...["code_review", "security_review"].flatMap((name) => [
+            `${name} is running. Wait for completion.`,
+            `${name} does not cover the current candidate.`,
+            `${name} has unresolved findings or an unknown findings format.`,
+          ]),
+        ].find((item) => item === message);
   console.error(
     category ??
       "Delivery verification failed. Check the candidate and reviewed records locally.",

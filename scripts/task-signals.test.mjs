@@ -567,3 +567,58 @@ it(
     expect((await command(root, "show")).issues[0].proofUnavailable).toBe(true);
   },
 );
+
+it.each(["P01", "P02"])(
+  "rejects inconsistent measurements on a shared run for %s but surfaces the incident",
+  async (taskId) => {
+    const state = fresh();
+    const row = (id, machineSeconds, kind, observedAt = now) => ({
+      harnessEvaluation: {
+        taskId: id,
+        runId: "shared",
+        observedAt,
+        workflow: { machineSeconds },
+      },
+      issue: { kind, cause: "shared-fault" },
+    });
+    expect(
+      (await capture(state, row("P01", 42, "manual"), now)).measurements[0]
+        .status,
+    ).toBe("recorded");
+    const bad = await capture(state, row(taskId, 84, "permission"), now);
+    expect(bad.measurements[0]).toMatchObject({
+      status: "unrecorded",
+      reason: "invalid-or-conflicting",
+    });
+    expect(bad.notices).toContainEqual(
+      expect.objectContaining({ kind: "event" }),
+    );
+    const skew = await capture(
+      state,
+      row(taskId, 42, "retest", "2026-12-22T06:00:00.000Z"),
+      now,
+    );
+    expect(skew.measurements[0].status).toBe("unrecorded");
+    expect(state.summaries).toHaveLength(1);
+    expect(
+      (await capture(state, row(taskId, 42, "permission"), now)).measurements[0]
+        .status,
+    ).toBe("recorded");
+    expect(
+      (await capture(state, row(taskId, 42, "permission"), now)).measurements[0]
+        .status,
+    ).toBe("duplicate");
+  },
+);
+
+it("leaves earlier unrelated safety notices unread during local capture", async () => {
+  const state = fresh();
+  state.summaries.push(sample("old", "permission"));
+  expect(
+    (await capture(state, { ...ids("new"), decision: "help" }, now)).notices,
+  ).toEqual([]);
+  expect(state.seen).toEqual([]);
+  expect((await advance(state, { phase: "event", now })).notices).toMatchObject(
+    [{ kind: "event" }],
+  );
+});
