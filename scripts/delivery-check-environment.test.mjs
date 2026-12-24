@@ -76,7 +76,7 @@ it("isolates only the numbered config for cargo test, preserving other Git guard
   expect(checkEnvironment(stableChecks.at(-1), keep)).toBe(keep);
 });
 
-it("keeps prior results without certifying an interrupted run or overwriting it", () => {
+it("keeps prior results without certifying an interrupted run or overwriting it", async () => {
   const root = mkdtempSync(join(tmpdir(), "farfold-check-"));
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   try {
@@ -95,7 +95,9 @@ it("keeps prior results without certifying an interrupted run or overwriting it"
       .mockImplementation(() => {
         throw new Error("Simulated interruption");
       });
-    expect(() => runDeliveryChecks(args)).toThrow("Simulated interruption");
+    await expect(runDeliveryChecks(args)).rejects.toThrow(
+      "Simulated interruption",
+    );
     const captured = readFileSync(file, "utf8");
     expect(JSON.parse(captured)).toMatchObject({
       head,
@@ -120,7 +122,7 @@ it("keeps prior results without certifying an interrupted run or overwriting it"
         startedAt: expect.any(String),
       },
     });
-    expect(() => runDeliveryChecks(args)).toThrow("EEXIST");
+    await expect(runDeliveryChecks(args)).rejects.toThrow("EEXIST");
     expect(spawnSync).toHaveBeenCalledTimes(2);
     expect(readFileSync(file, "utf8")).toBe(captured);
   } finally {
@@ -147,7 +149,7 @@ it.each([
   ["unavailable", 2, { status: null, error: { code: "hidden" } }, "error"],
 ])(
   "limits Windows public diagnostics and preserves suite gating on %s",
-  (kind, index, change, status) => {
+  async (kind, index, change, status) => {
     const root = mkdtempSync(join(tmpdir(), "farfold-steps-"));
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
@@ -181,7 +183,12 @@ it.each([
           ...(call++ === index ? change : {}),
         };
       });
-      runDeliveryChecks(["public", "affected-windows", file, "a".repeat(40)]);
+      await runDeliveryChecks([
+        "public",
+        "affected-windows",
+        file,
+        "a".repeat(40),
+      ]);
       expect(process.exitCode).toBe(ok ? 0 : 1);
       expect(call).toBe(ok ? 9 : 8);
       const ids = ["01", "07", "08", "10", "11", "12", "13", "14", "09"];
@@ -216,7 +223,7 @@ it.each([
   ["clippy failure", 5, [0, 1, 2, 3, 4, 5]],
 ])(
   "Mac stable keeps failures and rechecks all seven after repair (%s)",
-  (_case, fail, indices) => {
+  async (_case, fail, indices) => {
     const dir = mkdtempSync(join(tmpdir(), "farfold-stable-"));
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
@@ -238,7 +245,7 @@ it.each([
         status: step++ === fail ? 1 : 0,
         signal: null,
       }));
-      runDeliveryChecks(["stable", file]);
+      await runDeliveryChecks(["stable", file]);
       const report = JSON.parse(readFileSync(file, "utf8"));
       expect(process.exitCode).toBe(fail < 0 ? 0 : 1);
       expect(report.results.map((r) => r.command)).toEqual(
@@ -250,7 +257,7 @@ it.each([
       if (fail >= 0) {
         process.exitCode = 0;
         const retry = join(dir, "after.json");
-        runDeliveryChecks(["stable", retry]);
+        await runDeliveryChecks(["stable", retry]);
         expect(process.exitCode).toBe(0);
         expect(
           JSON.parse(readFileSync(retry, "utf8")).results.map((r) => r.command),
