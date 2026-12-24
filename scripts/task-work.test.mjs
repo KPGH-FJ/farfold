@@ -218,7 +218,8 @@ it("中断后 show 只交回归属，未做证明须有授权且不可重复用"
   const items = [item("one", { kind: "send" })],
     action = { id: "one", owner: "lead" };
   const { claim } = await run(items, "claim", action);
-  await run(items, "unknown", { ...action, claim });
+  const first = await run(items, "unknown", { ...action, claim });
+  expect(first.measurements[0].status).toBe("recorded");
   const view = await command(root, "show");
   expect(view.foreground).toMatchObject([
     { ...action, head, goal: "P01", status: "unknown" },
@@ -235,7 +236,14 @@ it("中断后 show 只交回归属，未做证明须有授权且不可重复用"
     authorized: true,
   });
   const again = await run(items, "claim", action);
-  await run(items, "unknown", { ...action, claim: again.claim });
+  const retry = { ...action, claim: again.claim };
+  const second = await run(items, "unknown", retry);
+  const replay = await run(items, "unknown", retry);
+  expect(second.measurements[0].status).toBe("recorded");
+  expect(replay.measurements[0].status).toBe("duplicate");
+  const current = await command(root, "show");
+  expect(current.issues).toHaveLength(2);
+  expect(JSON.stringify(current)).not.toContain(again.claim);
   await expect(
     run(items, "not-started", {
       ...action,

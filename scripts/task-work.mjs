@@ -251,9 +251,8 @@ export function foreground(
             event.taskId === item.goal &&
             typeof event.runId === "string" &&
             code.test(event.runId);
-          const runId = (prior.unknownRunId ??= valid
-            ? event.runId
-            : stamp(item));
+          const runId = (prior.unknownRunId ??=
+            record && valid ? event.runId : randomUUID());
           conflict =
             !valid ||
             (event.issue?.kind === "unknown" && event.runId !== runId);
