@@ -23,7 +23,7 @@ import {
   save,
   sha,
 } from "./task-worker.mjs";
-import { check, identity } from "./task-events.mjs";
+import { api, check, identity } from "./task-events.mjs";
 import { readRemote } from "./task-intake.mjs";
 import { launchAgent } from "./task-launchd.mjs";
 
@@ -254,21 +254,26 @@ export function observationFailure(error) {
     return "network-offline";
   return "network-or-gh-auth";
 }
-export function observeRemote() {
+function stopObservation(error) {
+  if (error instanceof Halt) throw error;
+  throw new Halt(observationFailure(error));
+}
+export function observeRemote(beforeRequest) {
   try {
-    return readRemote();
+    return readRemote(undefined, undefined, beforeRequest);
   } catch (error) {
-    throw new Halt(observationFailure(error));
+    stopObservation(error);
   }
 }
-export function checkEvent(input, remote, now) {
-  return check(input, remote, now, undefined, undefined, (error) => {
-    throw new Halt(observationFailure(error));
-  });
+export function checkEvent(input, remote, now, beforeRequest) {
+  const read = beforeRequest
+    ? (path, limit = 10000) => api(path, beforeRequest(limit))
+    : undefined;
+  return check(input, remote, now, read, undefined, stopObservation);
 }
-export function sourceCheck(ctx, jobs) {
+export function sourceCheck(ctx, jobs, beforeRequest) {
   if (ctx.mode === "isolated") return;
-  const remote = observeRemote();
+  const remote = observeRemote(beforeRequest);
   need(remote.main === ctx.version, "main-changed");
   for (const job of jobs) {
     const state = candidateState(ctx, job, remote);

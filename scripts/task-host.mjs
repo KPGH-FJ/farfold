@@ -120,6 +120,10 @@ async function main() {
     };
   }
   if (cmd === "configure") return configure(base, input());
+  if (cmd === "handoff") {
+    const { handoff } = await import("./task-handoff.mjs");
+    return handoff(base, input());
+  }
   const inspection = ["doctor", "status"].includes(cmd);
   if (!existsSync(base.config) && inspection) {
     const { command } = await import("./task-followup.mjs");

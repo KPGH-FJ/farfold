@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, renameSync } from "node:fs";
+import {
+  existsSync,
+  renameSync,
+  readFileSync,
+  lstatSync,
+  realpathSync,
+} from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { checkPrivatePath } from "./private-evidence.mjs";
 import { checkModel } from "./task-model-check.mjs";
+import { untouched, reopen } from "./task-handoff.mjs";
 import { transaction, capture } from "./task-followup.mjs";
 import {
   register,
@@ -114,13 +121,12 @@ function counts(jobs, grant) {
     results: jobs.filter((j) => j.host.result).length,
   };
 }
-function budgetReached(ctx, s) {
+function budgetLeft(ctx, s) {
   const { claims, modelIntents, observations } = counts(mine(s), ctx.grant);
-  return (
-    claims + observations >= ctx.limit ||
-    (ctx.model !== null && modelIntents >= ctx.model.calls)
-  );
+  if (ctx.model !== null && modelIntents >= ctx.model.calls) return 0;
+  return Math.max(0, ctx.limit - claims - observations);
 }
+const budgetReached = (ctx, s) => budgetLeft(ctx, s) === 0;
 function needsReview(h) {
   return (
     h.checkFailures >= 3 ||
@@ -308,6 +314,7 @@ export async function enable(ctx) {
           );
           continue;
         }
+        if (old.host.releasedTo) reopen(ctx, old);
         need(
           ["ready", "waiting"].includes(old.state) &&
             old.id === identity(job.input),
@@ -419,6 +426,8 @@ export async function control(ctx, cmd) {
     const withdrawn = [];
     for (const j of mine(s).filter(active)) {
       dataFor(ctx, j);
+      if (j.state === "waiting" && untouched(j) && !h.checkFailures)
+        j.host.withdrawn = ctx.fingerprint;
       transition(j, "cancel", ctx.owner, h.disabledAt);
       withdrawn.push(j.id);
     }
@@ -507,6 +516,20 @@ function conflicts(ctx, other, job) {
   return !prior || !next || next.some((path) => prior.includes(path));
 }
 
+// A stopped screen can miss more than one distinct fact on the same job.
+// Keep unresolved measurements until that exact fact has been recorded.
+function remember(j, measurements) {
+  const rows = (j.host.measurements ??= []);
+  for (const item of measurements) {
+    const prior = rows.find((row) =>
+      ["taskId", "runId", "kind", "cause"].every((k) => row[k] === item[k]),
+    );
+    if (!prior) rows.push(item);
+    else if (prior.status === "unrecorded" && item.status !== "unrecorded")
+      rows[rows.indexOf(prior)] = item;
+  }
+}
+
 async function freeze(s, j, issue) {
   j.state = "unverified";
   delete j.claim;
@@ -516,7 +539,7 @@ async function freeze(s, j, issue) {
     runId: attempt(j).id,
     issue: { kind: "recovery" },
   });
-  j.host.measurements = measurements;
+  remember(j, measurements);
 }
 
 function verifyObservation(j, job) {
@@ -551,6 +574,7 @@ async function recordObservations(ctx, s, observations) {
     checkExclusive(s.jobs, j);
     const at = timestamp();
     observe(j, latest, at);
+    j.host.lastObservationAt = at;
     if (latest === "unknown") {
       j.host.issue = "check-original";
       j.host.needsReview = true;
@@ -569,7 +593,7 @@ async function recordObservations(ctx, s, observations) {
         );
         measurements.push(...report.measurements);
       }
-      j.host.measurements = measurements;
+      remember(j, measurements);
     }
     if (j.state === "waiting") continue;
     delete j.host.issue;
@@ -659,52 +683,138 @@ async function plan(ctx, s, { observations, snapshot, receipt, generation }) {
   return { id: j.id, reason: "ready" };
 }
 
+// The original snapshot has already passed the private path checks. GETs
+// and GraphQL pagination are synchronous. Read the atomic cursor again at
+// each boundary, without ever acquiring the writer lock across the network.
+function observationGate(ctx, original, selected, charged) {
+  const file = join(ctx.root, "output/private/task-followup/cursor.json");
+  return (limit) => {
+    try {
+      const st = lstatSync(file);
+      need(
+        st.isFile() &&
+          st.uid === process.getuid() &&
+          st.nlink === 1 &&
+          !(st.mode & 0o077) &&
+          realpathSync(file) === file,
+        "state-changed",
+      );
+      const s = JSON.parse(readFileSync(file, "utf8"));
+      const h = gate(ctx, s);
+      need(
+        s.schema === 3 &&
+          h.generation === original.generation &&
+          h.enabledAt === original.enabledAt &&
+          h.version === ctx.version &&
+          h.grant === ctx.grant &&
+          !needsReview(h) &&
+          h.checkFailures === original.checkFailures &&
+          h.retryAfter === original.retryAfter,
+        "state-changed",
+      );
+      const current = mine(s).find((j) => j.id === selected.id);
+      need(isDeepStrictEqual(current, selected), "state-changed");
+      if (selected.state === "claimed")
+        need(interrupted(ctx, current), "state-changed");
+      else {
+        need(!busy(s), "state-changed");
+        need(budgetLeft(ctx, s) > charged, "budget");
+      }
+      const remaining = Date.parse(ctx.until) - Date.now();
+      need(remaining > 0, "expired");
+      return Math.min(limit, remaining);
+    } catch (error) {
+      if (error instanceof Halt) throw error;
+      throw new Halt("state-changed");
+    }
+  };
+}
+
 async function observations(ctx) {
-  // Only the currently delegated events are polled. No queue lock spans I/O.
-  const { jobs, snapshot, generation } = await on(ctx, "inspect", (s) => {
-    const h = gate(ctx, s);
+  const { jobs, snapshot, host } = await on(ctx, "inspect", (s) => {
+    const host = gate(ctx, s);
     const claimed = mine(s).filter((j) => j.state === "claimed");
     const [snapshot] = claimed;
     if (
       claimed.length > 1 ||
       (snapshot && !interrupted(ctx, snapshot)) ||
-      needsReview(h) ||
-      timestamp() < h.retryAfter
+      needsReview(host) ||
+      timestamp() < host.retryAfter
     )
-      return { jobs: [], generation: h.generation };
-    const jobs = mine(s)
-      .filter(
-        (j) =>
-          j === snapshot ||
-          (!j.host.needsReview && ["waiting", "ready"].includes(j.state)),
-      )
-      .map((j) => dataFor(ctx, j));
-    return { jobs, snapshot, generation: h.generation };
+      return { jobs: [], host };
+    let jobs = mine(s).filter(
+      (j) =>
+        j === snapshot ||
+        (!j.host.needsReview && ["waiting", "ready"].includes(j.state)),
+    );
+    // Never query a second independent event on the last allowance. An
+    // interrupted worker's original receipt already has its own claim.
+    if (readOnly(ctx) && jobs.length > budgetLeft(ctx, s)) {
+      // Pending observations do not consume a result. Rotate across wakes
+      // so a long wait cannot indefinitely hide another ready event.
+      const offset = host.checks % jobs.length;
+      jobs = [...jobs.slice(offset), ...jobs.slice(0, offset)].slice(
+        0,
+        budgetLeft(ctx, s),
+      );
+    } else if (snapshot && (budgetReached(ctx, s) || ctx.mode === "main"))
+      jobs = [snapshot];
+    for (const j of jobs) dataFor(ctx, j);
+    return { jobs, snapshot, host };
   });
   const now = timestamp();
   const due = jobs.filter(
     (j) => j.input.kind !== "deadline" || j.input.due <= now,
   );
-  const remote = due.length
-    ? readOnly(ctx)
-      ? observeRemote()
-      : sourceCheck(ctx, [])
-    : undefined;
-  const observations = new Map(
-    jobs.map((job) => {
-      const source =
-        remote && job.action !== "observe" && due.includes(job)
-          ? candidateState(ctx, job, remote)
-          : "current";
-      return [
-        identity(job.input),
-        source === "current" ? checkEvent(job.input, remote, now) : source,
-      ];
-    }),
-  );
+  const first = due[0];
+  const guard = first && observationGate(ctx, host, first, 0);
+  const observations = new Map();
+  let charged = 0;
+  if (first) {
+    let boundary = guard;
+    try {
+      const remote = readOnly(ctx)
+        ? observeRemote(guard)
+        : sourceCheck(ctx, [], guard);
+      for (const j of due) {
+        const job = dataFor(ctx, j);
+        boundary = observationGate(ctx, host, j, charged);
+        const source =
+          remote && job.action !== "observe"
+            ? candidateState(ctx, job, remote)
+            : "current";
+        const latest =
+          source === "current"
+            ? checkEvent(job.input, remote, now, boundary)
+            : source;
+        observations.set(j.id, latest);
+        if (job.action === "observe") charged++;
+      }
+      if (ctx.mode === "main") boundary(10000);
+    } catch (error) {
+      // A timed-out request may have used the last of the grant. In that
+      // case leave the previous generation intact, including its diagnostics.
+      if (
+        ctx.mode === "main" &&
+        !(
+          error instanceof Halt &&
+          [
+            "expired",
+            "paused",
+            "not-enabled",
+            "grant-changed",
+            "state-changed",
+            "budget",
+          ].includes(error.message)
+        )
+      )
+        boundary(10000);
+      throw error;
+    }
+  }
   return {
     observations,
-    generation,
+    generation: host.generation,
     snapshot,
     receipt: snapshot && (await verified(ctx, snapshot, true)),
   };
@@ -734,7 +844,14 @@ export async function tick(ctx, dry) {
     const reason = e instanceof Halt ? e.message : "preflight-failed";
     if (
       !dry &&
-      !["not-enabled", "paused", "grant-changed", "expired"].includes(reason)
+      ![
+        "not-enabled",
+        "paused",
+        "grant-changed",
+        "expired",
+        "state-changed",
+        "budget",
+      ].includes(reason)
     )
       await on(ctx, "write", (s) => {
         const h = bound(ctx, s);
@@ -1072,7 +1189,7 @@ export async function reconcile(ctx, data) {
         runId: a.id,
         issue: { kind: "recovery" },
       });
-      j.host.measurements = measurements;
+      remember(j, measurements);
     }
     return {
       id,
@@ -1134,7 +1251,7 @@ export async function recheck(ctx, { id, owner, operation: op }) {
         : { issue: { kind: "recovery", cause: "check-original" } }),
     };
     const { notices, measurements } = await capture(s, record);
-    j.host.measurements = measurements;
+    remember(j, measurements);
     return {
       reason: reusable ? "read-original" : "owner-review",
       notices,
@@ -1161,6 +1278,21 @@ export async function retire(ctx) {
     const archive = join(ctx.root, home, "grant-" + ctx.fingerprint + ".json");
     need(!existsSync(archive), "already-retired");
     renameSync(ctx.config, archive);
-    return { retired: ctx.fingerprint };
+    const eligible = [];
+    for (const j of mine(s))
+      if (
+        j.host.withdrawn === ctx.fingerprint &&
+        j.state === "cancelled" &&
+        untouched(j)
+      ) {
+        j.host.retired = ctx.fingerprint;
+        eligible.push({
+          id: j.id,
+          input: j.input,
+          owner: j.owner,
+          operation: j.host.op,
+        });
+      }
+    return { retired: ctx.fingerprint, eligible };
   });
 }

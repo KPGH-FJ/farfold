@@ -386,3 +386,268 @@ it.runIf(process.platform !== "win32" && !!process.getuid?.())(
     expect(s.read().jobs[0].claim).toBeUndefined();
   },
 );
+
+const hostTest = it.runIf(process.platform !== "win32" && !!process.getuid?.());
+function observationGrant({
+  cut,
+  trigger = "graphql",
+  second = false,
+  page = false,
+  first = run,
+} = {}) {
+  const s = sample(receiptRoot(roots));
+  const gh = join(s.cwd, "gh");
+  const log = join(s.cwd, "reads");
+  s.git("remote", "add", "origin", "https://github.com/KPGH-FJ/farfold.git");
+  const replies = {
+    graphql: {
+      data: {
+        repository: {
+          ref: { target: { oid: c } },
+          recent: { nodes: [] },
+          pullRequests: { nodes: [], pageInfo: { hasNextPage: false } },
+        },
+      },
+    },
+    "repos/KPGH-FJ/farfold/pulls/42": pr,
+    "repos/KPGH-FJ/farfold/actions/runs/123/attempts/2": first,
+    "repos/KPGH-FJ/farfold/pulls/43": { ...pr, number: 43 },
+    "repos/KPGH-FJ/farfold/actions/runs/124/attempts/2": { ...run, id: 124 },
+  };
+  writeFileSync(
+    gh,
+    `#!/usr/bin/env node
+    const fs=require("node:fs");
+    const path=process.argv[5], cut=${JSON.stringify(cut)}, response=${JSON.stringify(replies)}[path];
+    if(!response) process.exit(5);
+    if(fs.existsSync(".git/output/private/task-followup/busy")) process.exit(10);
+    const first=!fs.existsSync("reads");
+    fs.appendFileSync("reads",path+"\\n");
+    if (first && ${page}) response.data.repository.pullRequests.pageInfo={hasNextPage:true,endCursor:"next"};
+    if(path===${JSON.stringify(trigger)}) {
+      const config=".git/output/private/task-host/config.json";
+      const file=".git/output/private/task-followup/cursor.json";
+      if(cut==="pause" || cut==="generation"){
+        const state=JSON.parse(fs.readFileSync(file));
+        state.host.generation="operator-intervened";
+        state.host.paused=cut==="pause";
+        fs.writeFileSync(file,JSON.stringify(state));
+      }
+      if(cut==="grant-changed") fs.appendFileSync(config," ");
+      if(cut==="expired"){
+        const until=Date.parse(JSON.parse(fs.readFileSync(config)).until);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Math.max(0,until-Date.now()+100));
+      }
+    }
+    console.log(JSON.stringify(response));`,
+    { mode: 0o700 },
+  );
+  s.config.mode = "main";
+  s.config.tools.gh = gh;
+  s.config.jobs = [{ intent: "read-original", action: "observe", input: main }];
+  if (second)
+    s.config.jobs.push({
+      intent: "another",
+      action: "observe",
+      input: { ...main, goal: "P02", pr: 43, run: 124 },
+    });
+  s.config.limit = 1;
+  if (cut === "expired")
+    s.config.until = new Date(Date.now() + 2500).toISOString();
+  s.setup();
+  return {
+    ...s,
+    reads: () =>
+      existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [],
+  };
+}
+
+const firstRequests = [
+  "graphql",
+  "repos/KPGH-FJ/farfold/pulls/42",
+  "repos/KPGH-FJ/farfold/actions/runs/123/attempts/2",
+];
+hostTest(
+  "uses the one remaining observation for a single registered run before querying any further event",
+  { timeout: 20000 },
+  () => {
+    const s = observationGrant({ second: true });
+    expect(s.run("tick").reason).toBe("observed");
+    expect(s.reads()).toEqual(firstRequests);
+    expect(s.read().jobs.map((j) => j.state)).toEqual(["done", "waiting"]);
+    expect(s.run("tick").reason).toBe("budget");
+    expect(s.reads()).toEqual(firstRequests);
+  },
+);
+for (const [cut, trigger, reason, page] of [
+  ["pause", "graphql", "paused", true],
+  ["generation", firstRequests[1], "state-changed"],
+  ["grant-changed", firstRequests[1], "grant-changed"],
+  ["expired", "graphql", "expired"],
+])
+  hostTest(
+    "stops before any further request on " + cut,
+    { timeout: 20000 },
+    () => {
+      const s = observationGrant({ cut, trigger, page });
+      let result;
+      try {
+        result = s.run("tick");
+      } finally {
+        expect(s.reads()).toEqual(
+          firstRequests.slice(0, firstRequests.indexOf(trigger) + 1),
+        );
+      }
+      expect(result.reason).toBe(reason);
+      expect(s.read().jobs[0].state).toBe("waiting");
+      expect(s.read().jobs[0].host.result).toBeUndefined();
+    },
+  );
+
+function withdrawal(s) {
+  const { id, owner, input, host } = s.read().jobs[0];
+  s.run("pause");
+  expect(s.run("disable").withdrawn).toEqual([id]);
+  const { retired } = s.run("retire");
+  return {
+    id,
+    owner,
+    input,
+    operation: host.op,
+    retired,
+    authorized: true,
+    to: "foreground",
+  };
+}
+hostTest(
+  "reclaims only a withdrawn, unobserved grant with explicit authorization and archived source",
+  { timeout: 30000 },
+  () => {
+    const s = observationGrant();
+    const transfer = withdrawal(s);
+    const before = readFileSync(s.cursor);
+    for (const change of [
+      { authorized: false },
+      { id: "x" },
+      { owner: "other" },
+      { operation: "x" },
+      { retired: "a".repeat(64) },
+      { input: { ...main, attempt: 1 } },
+    ]) {
+      s.run("handoff", { ...transfer, ...change }, true);
+      expect(readFileSync(s.cursor)).toEqual(before);
+    }
+    expect(s.run("handoff", transfer)).toMatchObject({
+      id: transfer.id,
+      to: "foreground",
+      state: "waiting",
+    });
+    expect(s.reads()).toEqual([]);
+    const saved = s.read().jobs;
+    expect(saved).toHaveLength(1);
+    expect(saved[0].host).toBeUndefined();
+    expect(saved[0].transfers).toHaveLength(1);
+    expect(s.follow("watch", { input: main, owner }).id).toBe(transfer.id);
+    s.run("handoff", transfer, true);
+  },
+);
+
+hostTest(
+  "resumes the original observation under a renewed matching grant only after separate handoff and enable",
+  { timeout: 30000 },
+  () => {
+    const s = observationGrant();
+    const transfer = withdrawal(s);
+    s.config.grant = "renewal";
+    s.run("configure", s.config);
+    expect(s.run("enable", {}, true).reason).toBe("review-original");
+    const data = { ...transfer, to: "host", grant: s.config.grant };
+    s.run("handoff", { ...data, grant: "other" }, true);
+    expect(s.run("handoff", data)).toMatchObject({
+      to: "host",
+      id: transfer.id,
+    });
+    expect(s.read().host.active).toBe(false);
+    expect(s.reads()).toEqual([]);
+    s.run("enable");
+    expect(s.run("tick").reason).toBe("observed");
+    expect(s.reads()).toEqual(firstRequests);
+    const saved = s.read().jobs;
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({
+      id: transfer.id,
+      state: "done",
+      input: main,
+    });
+    expect(saved[0].transfers).toHaveLength(1);
+  },
+);
+
+hostTest(
+  "preserves both paused recheck gaps and backfills each once after proof loss",
+  { timeout: 20000 },
+  () => {
+    const s = sample(receiptRoot(roots));
+    s.setup();
+    expect(s.run("tick").state).toBe("done");
+    const j = s.read().jobs[0];
+    const request = { id: j.id, operation: j.host.op, owner: j.owner };
+    s.follow("pause");
+    expect(s.run("recheck", request).reason).toBe("read-original");
+    writeFileSync(join(s.cwd, ".git", j.host.result.evidence), "{}");
+    expect(s.run("recheck", request).reason).toBe("owner-review");
+    s.run("recheck", request);
+    const missed = s.read().jobs[0].host.measurements;
+    expect(missed.map((m) => m.kind)).toEqual(["retest", "recovery"]);
+    expect(missed.every((m) => m.status === "unrecorded")).toBe(true);
+    expect(s.follow("resume").measurements.map((m) => m.status)).toEqual([
+      "recorded",
+      "recorded",
+    ]);
+    expect(s.follow("resume").measurements).toEqual([]);
+    expect(s.follow("show").issues.map((x) => x.kind)).toEqual([
+      "retest",
+      "recovery",
+    ]);
+    expect(s.run("status").actions).toBe(1);
+  },
+);
+
+hostTest(
+  "spends no further allowance after a pending read and checks an independent turn on the next wake",
+  { timeout: 20000 },
+  () => {
+    const s = observationGrant({
+      second: true,
+      first: { ...run, status: "in_progress" },
+    });
+    expect(s.run("tick").reason).toBe("no-ready-work");
+    expect(s.reads()).toEqual(firstRequests);
+    expect(s.run("tick").reason).toBe("observed");
+    expect(s.read().jobs.map((j) => j.state)).toEqual(["waiting", "done"]);
+    expect(s.run("tick").reason).toBe("budget");
+    expect(s.reads().length).toBe(6);
+  },
+);
+hostTest(
+  "refuses an archive mismatch or a source with an unresolved result even after retirement",
+  { timeout: 20000 },
+  () => {
+    const unknown = observationGrant({ first: { ...run, head_sha: c } });
+    unknown.run("tick");
+    expect(unknown.read().jobs[0].result).toBe("unknown");
+    const transfer = withdrawal(unknown);
+    expect(unknown.run("handoff", transfer, true).reason).toBe(
+      "review-original",
+    );
+    expect(unknown.follow("show").pending).toEqual([]);
+    const normal = observationGrant();
+    const next = withdrawal(normal);
+    writeFileSync(
+      join(normal.privateDir, "task-host", "grant-" + next.retired + ".json"),
+      "{}",
+    );
+    expect(normal.run("handoff", next, true).reason).toBe("archive-changed");
+    expect(normal.follow("show").pending).toEqual([]);
+  },
+);

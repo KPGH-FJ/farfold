@@ -143,7 +143,11 @@ function githubPage(timeout, cursor) {
   );
 }
 
-export function readRemote(timeout = limits.timeout, request = githubPage) {
+export function readRemote(
+  timeout = limits.timeout,
+  request = githubPage,
+  beforeRequest = (remaining) => remaining,
+) {
   assert.ok(Number.isSafeInteger(timeout) && timeout > 0);
   const until = performance.now() + Math.min(limits.timeout, timeout);
   const prs = [],
@@ -155,7 +159,7 @@ export function readRemote(timeout = limits.timeout, request = githubPage) {
   do {
     const remaining = Math.floor(until - performance.now());
     assert.ok(remaining > 0);
-    const { data, errors } = request(remaining, cursor);
+    const { data, errors } = request(beforeRequest(remaining), cursor);
     assert.ok(!errors);
     const repo = data.repository;
     const { ref, pullRequests } = repo;
