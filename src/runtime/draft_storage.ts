@@ -22,6 +22,8 @@ export const DRAFT_STRINGS = {
     "此附件超过直接加入文字的 256 KiB 上限。请减少内容或移除此附件后再发送。原内容已保留。",
   attachmentNotFile:
     "此附件位置不是普通文件。请重新选择文件或移除此附件。原内容已保留。",
+  attachmentAmbiguousLocation:
+    "无法确定原文件位置。请移除此附件后重新选择文件。原内容已保留。",
   attachmentInvalidLocation:
     "附件位置无效。请重新选择文件或移除此附件。原内容已保留。",
   attachmentIncomplete: "图片尚未准备完成，请重新添加。",

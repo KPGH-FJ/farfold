@@ -1,5 +1,5 @@
 import {
-  reviewLabel,
+  draftAttachmentDisplay,
   savedLinkPath,
   visibleAttachmentUri,
 } from "../runtime/attachment_labels";
@@ -27,7 +27,12 @@ function legacyChipUri(item: DraftAttachment) {
 
 // Retained document or audio content may no longer have the same source as
 // its attachment URI. Do not present an unrelated location as its origin.
-function chipLocation(item: DraftAttachment, showUri: boolean) {
+function chipLocation(
+  item: DraftAttachment,
+  showUri: boolean,
+  display = draftAttachmentDisplay(item),
+) {
+  if (display.ambiguous) return;
   if (showUri && !item.documentText && item.kind !== "audio")
     return visibleAttachmentUri(item.uri);
   const path = savedLinkPath(item.name, item.uri);
@@ -86,10 +91,10 @@ export function ComposerAttachments({
       <div id={id} className={`c-chips${expanded ? " expanded" : ""}`}>
         {visible.map((chip, index) => {
           const preview = draftImagePreview(chip);
-          const label = legacyChipUri(chip)
-            ? chip.name
-            : reviewLabel(chip.name, chip.uri);
-          const location = expanded && chipLocation(chip, items.length > 3);
+          const display = draftAttachmentDisplay(chip);
+          const label = legacyChipUri(chip) ? chip.name : display.label;
+          const location =
+            expanded && chipLocation(chip, items.length > 3, display);
           const description = location ? id + "-" + index : undefined;
           return (
             <div key={chip.id} className="c-chip">

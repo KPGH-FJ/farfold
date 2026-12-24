@@ -13,6 +13,7 @@ import { verifyDocumentInput } from "./document_input";
 import { DocumentInputError } from "./document_input_types";
 import { documentSourceError } from "./document_source_error";
 import { resourceDocumentText } from "./prompt_blocks";
+import { ambiguousPickerPath } from "./file_paths";
 import { localResourcePath } from "./file_delivery";
 import { documentMediaFormat } from "./document_media_type";
 import { FILE_DELIVERY_STRINGS } from "./file_delivery_strings";
@@ -248,6 +249,14 @@ export async function prepareDraftAttachments(
     }
     if (!attachment.uri) throw new Error(DRAFT_STRINGS.attachmentFailed);
     checkFileDeliveryMode(attachment);
+    if (ambiguousPickerPath(attachment)) {
+      const error = new DraftAttachmentCheckError(
+        "invalidLocation",
+        DRAFT_STRINGS.attachmentAmbiguousLocation,
+      );
+      error.attachmentId = attachment.id;
+      throw error;
+    }
     if (attachment.documentText !== undefined) {
       try {
         if (!embed) throw new DocumentInputError("capabilityUnsupported");

@@ -648,3 +648,59 @@ it("partial verification never releases the last original-only queue or confirms
   expect(state.queued[1]).toBe(baseline.queue[1]);
   expect(canDrain({ ...state, queuePaused: null })).toBe(false);
 });
+
+it.each(["A%20B.txt", "%E4%B8%AD.txt", "A%20B/card.txt", "A%20B%.txt"])(
+  "keeps an ambiguous legacy file %s pending without reading the decoded file",
+  async (path) => {
+    const key = "new";
+    const old = {
+      ...file(path),
+      name: path.split("/").at(-1)!,
+    };
+    composerDrafts.update(key, () => ({ text: "keep", attachments: [old] }));
+    const review = captureAttachmentReview(key, null);
+    const failed = vi.fn();
+    await expect(
+      confirmAttachmentReview(
+        review,
+        keepAll(review),
+        true,
+        () => true,
+        failed,
+      ),
+    ).rejects.toThrow("重新选择");
+    expect(failed).toHaveBeenCalledWith(review.entries[0]);
+    expect(review.entries[0].savedPath).toBeUndefined();
+    expect(composerDrafts.read(key)).toBe(review.draft);
+    expect(h.invoke).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["A%20B.txt", "file:///p/A%2520B.txt"],
+  ["A B.txt", "file:///p/A%20B.txt"],
+  ["card.txt", "file:///p/A%2520B/card.txt"],
+  ["card.txt", "file:///p/A%20B/card.txt"],
+])(
+  "checks the exact selected file even with percent escapes in %s (%s)",
+  async (name, uri) => {
+    const key = "new";
+    composerDrafts.update(key, () => ({
+      text: "keep",
+      attachments: [{ ...file(name), uri, deliveryMode: "location" }],
+    }));
+    const review = captureAttachmentReview(key, null);
+    await expect(
+      confirmAttachmentReview(review, keepAll(review), true, () => true),
+    ).resolves.toBe(true);
+    expect(h.invoke).toHaveBeenCalledExactlyOnceWith("draft_attachment_check", {
+      uri,
+      embed: false,
+    });
+    expect(composerDrafts.read(key).attachments[0]).toMatchObject({
+      name,
+      uri,
+      recovered: false,
+    });
+  },
+);
