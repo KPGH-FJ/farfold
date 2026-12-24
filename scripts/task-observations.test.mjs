@@ -787,3 +787,71 @@ hostTest(
     expect(s.reads()).toEqual(firstRequests);
   },
 );
+
+hostTest(
+  "accepts reversed shared targets on a pending handoff only for the authorized replacement",
+  { timeout: 30000 },
+  () => {
+    const s = observationGrant({
+      shared: true,
+      first: { ...run, status: "in_progress", conclusion: null },
+    });
+    expect(s.run("tick").reason).toBe("no-ready-work");
+    const transfer = withdrawal(s);
+    s.config.grant = "renewed";
+    s.config.jobs.reverse();
+    s.run("configure", s.config);
+    s.run("enable", {}, true);
+    s.run("handoff", { ...transfer, to: "host", grant: s.config.grant });
+    s.run("enable");
+    expect(s.reads()).toEqual(firstRequests);
+    expect(s.read().jobs).toMatchObject([
+      {
+        id: transfer.id,
+        state: "waiting",
+        references: [{ goal: "P02", platform: "dual" }],
+      },
+    ]);
+    expect(s.run("tick").reason).toBe("no-ready-work");
+    expect(s.reads()).toEqual([...firstRequests, ...firstRequests]);
+  },
+);
+
+hostTest(
+  "backfills only the late goal of a failed observation after a measurement pause",
+  { timeout: 30000 },
+  () => {
+    const s = observationGrant({
+      shared: true,
+      first: { ...run, conclusion: "failure" },
+    });
+    expect(s.run("tick").reason).toBe("observed");
+    s.run("pause");
+    s.run("disable");
+    s.run("retire");
+    s.follow("pause");
+    s.config.grant = "renewed";
+    s.config.jobs.push({
+      intent: "late",
+      action: "observe",
+      input: { ...main, goal: "P04" },
+    });
+    s.setup();
+    expect(s.run("tick").reason).toBe("no-ready-work");
+    expect(s.read().jobs[0].host.measurements).toMatchObject([
+      { taskId: "P01", status: "recorded" },
+      { taskId: "P02", status: "recorded" },
+      { taskId: "P04", status: "unrecorded", reason: "paused" },
+    ]);
+    expect(s.follow("resume").measurements).toMatchObject([
+      { taskId: "P04", status: "recorded", kind: "engineering" },
+    ]);
+    expect(s.follow("resume").measurements).toEqual([]);
+    expect(s.follow("show").issues.map((x) => x.taskId)).toEqual([
+      "P01",
+      "P02",
+      "P04",
+    ]);
+    expect(s.reads()).toEqual(firstRequests);
+  },
+);

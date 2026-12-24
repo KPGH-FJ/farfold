@@ -344,9 +344,18 @@ export async function enable(ctx) {
         // register checked the exact attempt, source and owner. The receipt
         // belongs to the original operation, regardless of target order.
         const original = dataFor(ctx, j);
+        if (j.host.releasedTo) reopen(ctx, j, s.jobs);
         if (j.state === "done") {
           checkExclusive(s.jobs, j);
-          verifyObservation(j, original);
+          const { verdict } = verifyObservation(j, original);
+          if (verdict === "failure")
+            await recordObservationIssue(
+              s,
+              j,
+              job.input.goal,
+              verdict,
+              timestamp(),
+            );
         } else {
           need(j.state === "waiting" && !j.host.result, "existing-event");
         }
@@ -566,6 +575,26 @@ function verifyObservation(j, job) {
   return result;
 }
 
+// A later goal may share a failure, even after the host was retired.
+// Keep the run identity and leave existing or deferred measurements intact.
+async function recordObservationIssue(s, j, taskId, verdict, at) {
+  const runId = j.id + "-" + verdict;
+  const kind = verdict === "failure" ? "engineering" : "unknown";
+  if (
+    j.host.measurements?.some(
+      (row) =>
+        row.taskId === taskId && row.runId === runId && row.kind === kind,
+    )
+  )
+    return;
+  const { measurements } = await capture(
+    s,
+    { taskId, runId, issue: { kind } },
+    at,
+  );
+  remember(j, measurements);
+}
+
 // The only deliverable is the observed state of the exact registered event.
 // No operation token, worker, candidate execution or approval is involved.
 async function recordObservations(ctx, s, observations) {
@@ -590,20 +619,8 @@ async function recordObservations(ctx, s, observations) {
       j.host.needsReview = true;
     }
     if (latest === "failure" || latest === "unknown") {
-      const measurements = [];
-      for (const { goal } of targets(j)) {
-        const report = await capture(
-          s,
-          {
-            taskId: goal,
-            runId: j.id + "-" + latest,
-            issue: { kind: latest === "failure" ? "engineering" : "unknown" },
-          },
-          at,
-        );
-        measurements.push(...report.measurements);
-      }
-      remember(j, measurements);
+      for (const { goal } of targets(j))
+        await recordObservationIssue(s, j, goal, latest, at);
     }
     if (j.state === "waiting") continue;
     delete j.host.issue;
