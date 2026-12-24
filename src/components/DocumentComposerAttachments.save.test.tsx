@@ -669,3 +669,224 @@ it("keeps a preexisting companion when its drive letter is spelled differently",
   undoRemoval()!();
   expect(d.composerDrafts.read("new").attachments).toEqual([first, second]);
 });
+
+it.each(["/owned", "C:/owned"])(
+  "never restores the removed legacy spelling after selecting the same workbook in %s",
+  async (root) => {
+    const { addPickedAttachments } =
+      await import("../runtime/composer_attachment_import");
+    const { filePathUri } = await import("../runtime/file_paths");
+    const selected = root + "/青年组/计分表.xlsx";
+    const other = root + "/公开组/计分表.xlsx";
+    const legacy = decodeURI(filePathUri(selected));
+    const saved = d.parseDraftSnapshot({
+      version: 1,
+      composers: {
+        new: {
+          text: "KEEP_BODY",
+          attachments: [
+            {
+              ...original,
+              name: "计分表.xlsx",
+              uri: legacy,
+              deliveryMode: "location",
+            },
+          ],
+        },
+      },
+      choice: { agentId: null, cwd: null, service: null, config: {} },
+      feedback: {},
+      queues: {},
+    })!;
+    const recovered = saved.composers[0][1].attachments[0];
+    expect(recovered).toMatchObject({ recovered: true, uri: legacy });
+    const undo = removeRecovered(recovered);
+    h.invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    const pending = addPickedAttachments(
+      "new",
+      [selected, other],
+      false,
+      vi.fn(),
+    );
+    expect.soft(undoRemoval()).toBeUndefined();
+    undo();
+    await pending;
+    await d.draftPersistence.flush();
+    const reopened = d.parseDraftSnapshot(h.writes.at(-1))!.composers[0][1];
+    expect(reopened.text).toBe("KEEP_BODY");
+    expect(reopened.attachments.map((a) => a.uri)).toEqual([
+      filePathUri(selected),
+      filePathUri(other),
+    ]);
+  },
+);
+
+it.each([
+  ["c:\\owned\\same.txt", "C:\\owned\\same.txt", true],
+  ["C:\\青年 组\\计分表.xlsx", "C:\\青年 组\\计分表.xlsx", true],
+  ["C:/owned/same.txt", "C:\\owned\\same.txt", true],
+  ["C:\\owned\\same.txt", "D:\\owned\\same.txt", false],
+  ["C:\\owned\\A%20B.txt", "C:\\owned\\A B.txt", false],
+] as const)(
+  "checks undo after reselecting a raw drive path %s as %s",
+  async (raw, picked, same) => {
+    const { addPickedAttachments } =
+      await import("../runtime/composer_attachment_import");
+    const { filePathUri } = await import("../runtime/file_paths");
+    // Early pickers concatenated the raw path and split the label only on "/".
+    const uri = "file://" + raw;
+    const saved = d.parseDraftSnapshot({
+      version: 1,
+      composers: {
+        new: {
+          text: "KEEP_BODY",
+          attachments: [
+            {
+              id: "old",
+              kind: "file",
+              name: raw.split("/").at(-1)!,
+              uri,
+            },
+          ],
+        },
+      },
+      choice: { agentId: null, cwd: null, service: null, config: {} },
+      feedback: {},
+      queues: {},
+    })!;
+    const old = saved.composers[0][1].attachments[0];
+    expect(old).toMatchObject({ recovered: true, uri });
+    const undo = removeRecovered(old);
+    h.invoke.mockResolvedValueOnce(null);
+    const pending = addPickedAttachments("new", [picked], false, vi.fn());
+    expect.soft(Boolean(undoRemoval())).toBe(!same);
+    await pending;
+    expect.soft(Boolean(undoRemoval())).toBe(!same);
+    undo();
+    await d.draftPersistence.flush();
+    const reopened = d.parseDraftSnapshot(h.writes.at(-1))!.composers[0][1];
+    expect(reopened.text).toBe("KEEP_BODY");
+    expect(reopened.attachments.map((a) => a.uri)).toEqual(
+      same ? [filePathUri(picked)] : [uri, filePathUri(picked)],
+    );
+  },
+);
+
+it.each(["A%20B.txt", "%E4%B8%AD.txt"])(
+  "keeps undo when a raw percent name %s and a different picked file share a URI",
+  async (name) => {
+    const { addPickedAttachments } =
+      await import("../runtime/composer_attachment_import");
+    const undo = removeRecovered({
+      ...original,
+      name,
+      uri: "file:///owned/" + name,
+      recovered: true,
+    });
+    h.invoke.mockResolvedValueOnce(null);
+    const notice = render().find((node) => node.props.role === "status");
+    expect(Children.toArray(notice?.props.children as ReactNode)).toContain(
+      name,
+    );
+    const picked = decodeURIComponent(name);
+    await addPickedAttachments("new", ["/owned/" + picked], false, vi.fn());
+    expect.soft(undoRemoval()).toBeDefined();
+    undo();
+    await d.draftPersistence.flush();
+    const saved = d.parseDraftSnapshot(h.writes.at(-1))!.composers[0][1];
+    expect(saved.attachments.map((a) => a.name)).toEqual([name, picked]);
+  },
+);
+
+it.each([true, false])(
+  "uses an old workbook's recorded source only for an exact path match (%s)",
+  async (matches) => {
+    const { addPickedAttachments } =
+      await import("../runtime/composer_attachment_import");
+    const { attachmentReviewEntries } =
+      await import("../runtime/attachment_review");
+    const path = "/owned/A B.xlsx";
+    const source = matches ? path : "/other/A B.xlsx";
+    const documentText = approvedWorkbook();
+    Object.assign(documentText.local!.source, {
+      root: matches ? "/owned" : "/other",
+      path: source,
+      resolvedPath: source,
+      name: "A B.xlsx",
+    });
+    const old = {
+      ...original,
+      recovered: true,
+      name: "A%20B.xlsx",
+      uri: "file:///owned/A%20B.xlsx",
+      documentText,
+    };
+    const current = () => d.composerDrafts.read("new");
+    d.composerDrafts.update("new", (draft) => ({
+      ...draft,
+      attachments: [old],
+    }));
+    const [entry] = attachmentReviewEntries(current(), null);
+    expect.soft(entry.savedPath).toBe(matches ? path : undefined);
+    if (matches) {
+      await addPickedAttachments("new", [path], false, vi.fn());
+      expect.soft(current().attachments).toEqual([old]);
+    }
+    const undo = removeRecovered(old);
+    h.invoke.mockResolvedValueOnce(null);
+    await addPickedAttachments("new", [path], false, vi.fn());
+    expect.soft(Boolean(undoRemoval())).toBe(!matches);
+    undo();
+    expect(current().attachments.map((a) => a.name)).toEqual(
+      matches ? ["A B.xlsx"] : ["A%20B.xlsx", "A B.xlsx"],
+    );
+  },
+);
+
+it("does not read another workbook when the old literal file name is ambiguous", () => {
+  const old = {
+    ...original,
+    name: "A%20B.xlsx",
+    uri: "file:///owned/A%20B.xlsx",
+    recovered: true,
+  };
+  d.composerDrafts.update("new", (draft) => ({ ...draft, attachments: [old] }));
+  action(S.read);
+  expect(h.read).not.toHaveBeenCalled();
+  expect(alerts()).toEqual([expect.stringContaining("重新选择")]);
+  expect(d.composerDrafts.read("new").attachments).toEqual([old]);
+});
+
+it.each([true, false])(
+  "only deduplicates a legacy workbook with the same retained source (%s)",
+  async (matches) => {
+    const { addPickedAttachments } =
+      await import("../runtime/composer_attachment_import");
+    const documentText = approvedWorkbook();
+    const root = matches ? "/甲" : "/乙";
+    const name = "汇总.xlsx";
+    const path = root + "/" + name;
+    Object.assign(documentText.local!.source, {
+      root,
+      path,
+      resolvedPath: path,
+      name,
+    });
+    const old = {
+      ...original,
+      recovered: true,
+      name,
+      uri: "file:///甲/汇总.xlsx",
+      documentText,
+    };
+    const current = () => d.composerDrafts.read("new");
+    d.composerDrafts.update("new", (draft) => ({
+      ...draft,
+      attachments: [old],
+    }));
+    h.invoke.mockResolvedValueOnce(null);
+    await addPickedAttachments("new", ["/甲/汇总.xlsx"], false, vi.fn());
+    expect(current().attachments).toHaveLength(matches ? 1 : 2);
+    expect(current().attachments[0]).toEqual(old);
+  },
+);

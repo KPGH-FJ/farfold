@@ -54,6 +54,10 @@
   margin-top: 2px;
   color: var(--ink-2);
 }
+.attachment-review-row .attachment-review-error {
+  color: var(--red);
+  font-weight: 600;
+}
 .attachment-review-row bdi {
   white-space: break-spaces;
 }
