@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { checkPrivatePath } from "./private-evidence.mjs";
 import { checkModel } from "./task-model-check.mjs";
 import { transaction, capture } from "./task-followup.mjs";
@@ -390,12 +391,94 @@ function current(s, id, attemptId) {
   return j;
 }
 
-function plan(ctx, s, observations) {
+// Only ESRCH is evidence of absence. A worker cannot act without first
+// publishing its pid and rechecking the original claim under the cursor lock.
+function absent(pid) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error.code === "ESRCH";
+  }
+}
+function stopped(a) {
+  return (
+    absent(a?.supervisor) &&
+    (a.pid === undefined ? !a.startedAt && !a.modelIntent : absent(a.pid))
+  );
+}
+function interrupted(ctx, j) {
+  const a = attempt(j);
+  return (
+    !ctx.model &&
+    j.claim &&
+    stopped(a) &&
+    !a.modelIntent &&
+    a.revision === j.revision &&
+    a.claimedAt === j.claimedAt &&
+    a.version === ctx.version &&
+    a.grant === ctx.grant
+  );
+}
+
+// Only named Git inputs prove separation. A device event cannot distinguish
+// a shared desktop or install slot. Changing the platform doesn't release it.
+function paths(job) {
+  if (job.input.kind === "device") return null;
+  if (job.action === "compare") return job.paths;
+  if (job.action === "agenda") return [job.source];
+  return null;
+}
+function conflicts(ctx, other, job) {
+  if (!held(other)) return false;
+  if (
+    !other.host ||
+    ctx.model ||
+    (job.action !== "compare" && other.input.platform === job.input.platform) ||
+    other.input.goal === job.input.goal ||
+    !stopped(attempt(other))
+  )
+    return true;
+  const prior = paths(dataFor(ctx, other)),
+    next = paths(job);
+  return !prior || !next || next.some((path) => prior.includes(path));
+}
+
+async function freeze(s, j, issue) {
+  j.state = "unverified";
+  delete j.claim;
+  j.host.issue = issue;
+  await capture(s, {
+    taskId: j.input.goal,
+    runId: attempt(j).id,
+    issue: { kind: "recovery" },
+  });
+}
+
+async function plan(ctx, s, { observations, snapshot, receipt }) {
   const h = gate(ctx, s);
-  if (busy(s)) return { reason: "in-flight" };
   if (h.retryAfter && Date.now() < Date.parse(h.retryAfter))
     return { reason: "backoff" };
   if (h.checkFailures >= 3) return { reason: "review-environment" };
+  if (snapshot) {
+    const j = mine(s).find((row) => row.id === snapshot.id);
+    // No ownership transfer. Recheck the exact claim after unlocked I/O,
+    // and never promote a late receipt once the attempt has been frozen.
+    if (isDeepStrictEqual(j, snapshot) && interrupted(ctx, j)) {
+      const latest = observations.get(j.id);
+      const matches =
+        j.input.kind === "device"
+          ? j.result === "available" && latest === "pending"
+          : latest === j.result &&
+            !["offline", "unknown", "pending", "stale"].includes(latest);
+      if (receipt && matches) {
+        j.host.result = receipt;
+        transition(j, "done", ctx.owner, timestamp(), j.claim);
+      } else await freeze(s, j, "check-original");
+    }
+  }
+  if (busy(s)) return { reason: "in-flight" };
   const candidates = [];
   for (const j of mine(s).filter(active)) {
     if (held(j)) continue;
@@ -418,15 +501,7 @@ function plan(ctx, s, observations) {
       observe(j, latest, timestamp());
     }
     if (j.state !== "ready") continue;
-    if (
-      s.jobs.some(
-        (other) =>
-          other !== j &&
-          held(other) &&
-          (other.input.goal === j.input.goal ||
-            other.input.platform === j.input.platform),
-      )
-    ) {
+    if (s.jobs.some((other) => conflicts(ctx, other, job))) {
       j.host.issue = "owner-review";
       continue;
     }
@@ -452,20 +527,28 @@ function plan(ctx, s, observations) {
 
 async function observations(ctx) {
   // Only the currently delegated events are polled. No queue lock spans I/O.
-  const jobs = await on(ctx, "inspect", (s) => {
+  const { jobs, snapshot } = await on(ctx, "inspect", (s) => {
     const h = gate(ctx, s);
-    if (busy(s) || h.checkFailures >= 3 || timestamp() < h.retryAfter)
-      return [];
-    return mine(s)
-      .filter((j) => ["waiting", "ready"].includes(j.state))
+    const claimed = mine(s).filter((j) => j.state === "claimed");
+    const [snapshot] = claimed;
+    if (
+      claimed.length > 1 ||
+      (snapshot && !interrupted(ctx, snapshot)) ||
+      h.checkFailures >= 3 ||
+      timestamp() < h.retryAfter
+    )
+      return { jobs: [] };
+    const jobs = mine(s)
+      .filter((j) => j === snapshot || ["waiting", "ready"].includes(j.state))
       .map((j) => dataFor(ctx, j));
+    return { jobs, snapshot };
   });
   const now = timestamp();
   const due = jobs.filter(
     (j) => j.input.kind !== "deadline" || j.input.due <= now,
   );
   const remote = due.length ? sourceCheck(ctx, []) : undefined;
-  return new Map(
+  const observations = new Map(
     jobs.map((job) => {
       const source =
         remote && due.includes(job)
@@ -477,6 +560,11 @@ async function observations(ctx) {
       ];
     }),
   );
+  return {
+    observations,
+    snapshot,
+    receipt: snapshot && (await verified(ctx, snapshot, true)),
+  };
 }
 
 export async function tick(ctx, dry) {
@@ -509,8 +597,8 @@ export async function tick(ctx, dry) {
       });
     return { reason };
   }
-  const decision = await on(ctx, dry ? "inspect" : "write", (s) => {
-    const result = plan(ctx, s, obs);
+  const decision = await on(ctx, dry ? "inspect" : "write", async (s) => {
+    const result = await plan(ctx, s, obs);
     if (dry) return result;
     const h = s.host;
     h.checks++;
@@ -621,7 +709,7 @@ export async function execute(ctx, { id, attemptId }) {
   return { returned: true };
 }
 
-async function artifact(ctx, j) {
+async function artifact(ctx, j, timely) {
   const a = attempt(j),
     job = ctx.jobs.find((task) => operation(task) === j.host.op);
   assert.equal(specification(job), j.host.spec);
@@ -631,6 +719,15 @@ async function artifact(ctx, j) {
     bytes = artifactBytes(path),
     r = JSON.parse(bytes);
   exact(r, "id attemptId operation head startedAt finishedAt answer");
+  if (timely) {
+    // Only an ordered set of the worker's canonical UTC instants can
+    // close an interrupted claim without an explicit recovery decision.
+    const times = [a.claimedAt, a.startedAt, r.finishedAt, a.deadline];
+    for (const time of times) assert.equal(new Date(time).toISOString(), time);
+    assert.ok(
+      a.pid && a.claimedAt <= a.startedAt && r.finishedAt <= a.deadline,
+    );
+  }
   assert.ok(
     a.startedAt &&
       r.startedAt === a.startedAt &&
@@ -658,9 +755,9 @@ async function artifact(ctx, j) {
         : "review-source-delta",
   };
 }
-async function verified(ctx, j) {
+async function verified(ctx, j, timely = false) {
   try {
-    return await artifact(ctx, j);
+    return await artifact(ctx, j, timely);
   } catch {
     return null;
   }
@@ -702,14 +799,7 @@ async function startWorker(ctx, { id, attemptId }) {
         Date.now() + ctx.interval * 1000 * 2 ** j.host.history.length,
       ).toISOString();
     } else if (!result || a.exitAt > a.deadline) {
-      j.state = "unverified";
-      delete j.claim;
-      j.host.issue = a.exitAt > a.deadline ? "overrun" : "check-original";
-      await capture(s, {
-        taskId: j.input.goal,
-        runId: attemptId,
-        issue: { kind: "recovery" },
-      });
+      await freeze(s, j, a.exitAt > a.deadline ? "overrun" : "check-original");
     } else {
       // Writing the original task and closing its event are one atomic rename.
       j.host.result = result;
@@ -748,15 +838,7 @@ export async function reconcile(ctx, data) {
   );
   // Never infer execution from the age of a lease. A surviving PID (including
   // PID reuse) blocks recovery even if an observer believes the job is over.
-  for (const pid of [a.supervisor, a.pid].filter(Boolean)) {
-    let absent = false;
-    try {
-      process.kill(pid, 0);
-    } catch (e) {
-      absent = e.code === "ESRCH";
-    }
-    need(absent, "worker-may-be-live");
-  }
+  need(stopped(a), "worker-may-be-live");
   const result = await verified(ctx, snapshot);
   let proof;
   if (outcome === "completed") {
