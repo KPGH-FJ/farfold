@@ -6,7 +6,6 @@
 
 ## 当前可做
 
-- **P25 P26 P27** · [网页授权 #227](https://github.com/KPGH-FJ/farfold/pull/227) 由主 Agent 接回。优先核同址换页后的旧确认、文字与单次截图的授权及撤回。安装、实际网页访问和送审另核权限。
 - **ARCH-28 ARCH-29 ARCH-30** · [停止回放 #209](https://github.com/KPGH-FJ/farfold/pull/209) 由原开发者核同一来源同一轮停止终态。已有工具取消观察，缺原轮回执先保留未知。
 - **P49 H18 P47 P48 H13 H14 H15 P45 P46** · [归档与提醒 #200](https://github.com/KPGH-FJ/farfold/pull/200) 由原管理方保留原树和分版原件。沿[执行位置](active/windows-desktop.md#当前执行位置)核独立用户环境、提醒抑制及撤权。
 - **ARCH-21** · 原会话仅沿十项版的原登记复核七天内返工和额外操作。到期先查已处置情况，不另约。
@@ -14,6 +13,7 @@
 
 ## 已结历史
 
+- **P25 P26 P27** · [网页授权 #227](https://github.com/KPGH-FJ/farfold/pull/227) 已合入，主 Agent 已在两端 0.1.11 核实同址换页、单次截图、取消和撤回。见[实测范围](../docs/status.md#p25)。新反例按页面和接入方式补核，不重发原任务。
 - **ARCH-06 P01** · 程序选择 [#232](https://github.com/KPGH-FJ/farfold/pull/232) 在 0.1.11 已交付两端并通过主线复验。主 Agent 保管原稿、冷开和同会话修改的分端证据。独立用户首次安装未验。新反例按行为复现，不重派原范围。
 - **P01 ARCH-27** · [#215](https://github.com/KPGH-FJ/farfold/pull/215) 已随 0.1.9 交付[十九项整合](#到期接回与边界)，其中包括同名辨认和重选保护。[#229](https://github.com/KPGH-FJ/farfold/pull/229) 剩余增量已随 [#237](https://github.com/KPGH-FJ/farfold/pull/237) 交付。核[原稿证据](../docs/status.md#p01)，不重约旧跨日。
 
