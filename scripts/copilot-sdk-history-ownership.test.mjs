@@ -434,6 +434,13 @@ it.each([
   async (resume, stopFirst) => {
     const cases = ["neither", "turn", "interaction", "both"];
     const anchors = ["question-1", "bridge-1", "start-1", "abort-1", "end-1"];
+    const ancestors = [
+      "prefix-1",
+      "question-1",
+      "start-1",
+      "answer-1",
+      "end-1",
+    ];
     if (stopFirst)
       cases.push(
         ...anchors,
@@ -442,8 +449,9 @@ it.each([
         "message-1",
         "call-1",
       );
-    else cases.push("ordinary");
+    else cases.push("ordinary", ...ancestors, "independent-1", "message-1");
     for (const same of cases) {
+      const linked = !stopFirst && same.endsWith("-1");
       const events = [boot];
       let sends = 0;
       let stops = 0;
@@ -492,6 +500,11 @@ it.each([
               }),
           });
           const batch = [t.question, t.start];
+          if (linked && sends === 0) {
+            t.question.parentId = "prefix-1";
+            batch.push({ type: "session.info", id: "independent-1" });
+          }
+          if (linked && second) t.question.parentId = "end-1";
           if (stopping) {
             // The stop chain identifies its owner by this pair, not the text.
             const { turnId, interactionId } = t.question.data;
@@ -521,7 +534,7 @@ it.each([
               t.reply.id = "prefix-1";
               t.end.parentId = t.reply.id;
             }
-            if (second && same.endsWith("-1")) {
+            if ((linked ? sends === 2 : second) && same.endsWith("-1")) {
               batch.push({
                 type: "model.call_finished",
                 id: same,
@@ -554,12 +567,9 @@ it.each([
         await session.close();
         session = await CopilotTextSession.resume(connection, target);
       }
-      const ambiguous = [
-        "both",
-        "prefix-1",
-        "answer at prefix",
-        ...anchors,
-      ].includes(same);
+      let ambiguous =
+        !linked &&
+        ["both", "prefix-1", "answer at prefix", ...anchors].includes(same);
       const expected =
         stopFirst || same === "ordinary"
           ? { kind: "reply", text: "answer 2" }
@@ -571,6 +581,17 @@ it.each([
         stopFirst && ambiguous ? "unknown" : first,
       );
       expect(history[1].result).toEqual(expected);
+      if (linked) {
+        // A later independent answer reuses an ID from *before* the stop.
+        ambiguous = ancestors.includes(same);
+        const third = { kind: "reply", text: "answer 3" };
+        expect(await send()).toEqual(third);
+        const reopened = readTextHistory({ ...page(), events }, target);
+        expect(reopened[1].result.kind).toBe(
+          ambiguous ? "unknown" : "cancelled",
+        );
+        expect(reopened[2].result).toEqual(third);
+      }
       if (ambiguous) {
         await expect(
           CopilotTextSession.resume(connection, target),
@@ -578,7 +599,7 @@ it.each([
         expect(resumes).toBe(Number(resume));
       }
       expect((await send()).kind, same).toBe(ambiguous ? "blocked" : "reply");
-      expect(sends).toBe(ambiguous ? 2 : 3);
+      expect(sends).toBe((ambiguous ? 2 : 3) + Number(linked));
     }
   },
 );

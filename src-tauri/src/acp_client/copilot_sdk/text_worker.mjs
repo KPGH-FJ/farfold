@@ -330,7 +330,10 @@ function historyLineage(page, earlierIds) {
     if (validHistoryId(event?.id)) {
       const duplicate = positions.has(event.id) || earlierIds?.has(event.id);
       positions.set(event.id, duplicate ? -1 : index);
-      earlierIds?.add(event.id);
+      earlierIds?.add(
+        event.id,
+        validHistoryId(event.parentId) ? event.parentId : undefined,
+      );
     }
     if (event?.type === "user.message") questions.set(event.data, index);
   }
@@ -376,15 +379,8 @@ function historyLineage(page, earlierIds) {
       // Only the persisted stop chain owns the interruption. The live-only
       // model and idle receipts must not claim unrelated event IDs.
       earlierIds.markStopped(stopOwnerKey(root));
-      for (let event of [question, traced[0], ...stopTail]) {
-        while (event && !earlierIds.wasStopped(event.id)) {
-          earlierIds.markStopped(event.id);
-          const parentId = event.parentId;
-          event = page[positions.get(parentId)];
-          if (!event && validHistoryId(parentId))
-            earlierIds.markStopped(parentId);
-        }
-      }
+      for (const event of [question, traced[0], ...stopTail])
+        earlierIds.markStopped(event.id ?? event.parentId);
     }
     return true;
   };
@@ -756,35 +752,44 @@ function sessionOptions({ sessionId, directory, modelId }, inference) {
   };
 }
 
-// Keep IDs and a stop flag in the same budget. The minimum JSON size of
-// each {"id":"..."} lets a full, readable multi-page snapshot fit while
-// bounding long-running sessions. No event data or extra history requests.
+// Charge each ID and optional parent against the same bounded snapshot.
+// Once a stop reaches a parent chain, replace those links with stop flags.
+// No event bodies or extra history requests.
 function recentIds() {
   const ids = new Map();
+  const stop = Symbol(),
+    prefix = Symbol();
   let bytes = 0;
-  const cost = (id) => 9 + Buffer.byteLength(id);
+  const linkCost = (parent) =>
+    typeof parent === "string" ? 14 + Buffer.byteLength(parent) : 0;
+  const cost = (id, parent) => 9 + Buffer.byteLength(id) + linkCost(parent);
   return {
     // A missing prefix is not a seen event. If that ID appears later the
     // stop now has a forward edge, but the new reply may still be its own.
-    has: (id) => ids.has(id) && ids.get(id) !== "prefix",
-    wasStopped: (id) => ids.get(id) === "stop",
+    has: (id) => ids.has(id) && ids.get(id) !== prefix,
     markStopped(id) {
-      if (id === undefined) return;
-      if (this.has(id)) ids.set(id, "stop");
-      else if (!ids.has(id)) this.add(id, "prefix");
+      while (id != null) {
+        if (!ids.has(id)) return this.add(id, prefix);
+        const parent = ids.get(id);
+        if (parent === stop || parent === prefix) return;
+        ids.set(id, stop);
+        bytes -= linkCost(parent);
+        id = parent;
+      }
     },
     reusedStop: false,
-    add(id, kind = "seen") {
+    add(id, parent) {
       if (ids.has(id)) {
-        if (ids.get(id) !== "seen") this.reusedStop = true;
+        const prior = ids.get(id);
+        if (prior === stop || prior === prefix) this.reusedStop = true;
         return;
       }
-      ids.set(id, kind);
-      bytes += cost(id);
+      ids.set(id, parent);
+      bytes += cost(id, parent);
       while (bytes > maxBody) {
         const oldest = ids.keys().next().value;
+        bytes -= cost(oldest, ids.get(oldest));
         ids.delete(oldest);
-        bytes -= cost(oldest);
       }
     },
   };
