@@ -449,9 +449,19 @@ it.each([
         "message-1",
         "call-1",
       );
-    else cases.push("ordinary", ...ancestors, "independent-1", "message-1");
+    else
+      cases.push(
+        "ordinary",
+        ...ancestors,
+        "independent-1",
+        "message-1",
+        "before prefix-1",
+        "before answer-1",
+        "before independent-1",
+      );
     for (const same of cases) {
       const linked = !stopFirst && same.endsWith("-1");
+      const before = same.startsWith("before ");
       const events = [boot];
       let sends = 0;
       let stops = 0;
@@ -504,7 +514,10 @@ it.each([
             t.question.parentId = "prefix-1";
             batch.push({ type: "session.info", id: "independent-1" });
           }
-          if (linked && second) t.question.parentId = "end-1";
+          if (linked && second) {
+            t.question.parentId = "end-1";
+            if (before) batch.push({ type: "session.info", id: same.slice(7) });
+          }
           if (stopping) {
             // The stop chain identifies its owner by this pair, not the text.
             const { turnId, interactionId } = t.question.data;
@@ -567,9 +580,10 @@ it.each([
         await session.close();
         session = await CopilotTextSession.resume(connection, target);
       }
-      let ambiguous =
-        !linked &&
-        ["both", "prefix-1", "answer at prefix", ...anchors].includes(same);
+      let ambiguous = before
+        ? ancestors.includes(same.slice(7))
+        : !linked &&
+          ["both", "prefix-1", "answer at prefix", ...anchors].includes(same);
       const expected =
         stopFirst || same === "ordinary"
           ? { kind: "reply", text: "answer 2" }
@@ -578,10 +592,12 @@ it.each([
       expect(stops).toBe(same === "ordinary" ? 0 : 1);
       const history = readTextHistory({ ...page(), events }, target);
       expect(history[0].result.kind).toBe(
-        stopFirst && ambiguous ? "unknown" : first,
+        (stopFirst && ambiguous) || same === "before prefix-1"
+          ? "unknown"
+          : first,
       );
       expect(history[1].result).toEqual(expected);
-      if (linked) {
+      if (linked && !before) {
         // A later independent answer reuses an ID from *before* the stop.
         ambiguous = ancestors.includes(same);
         const third = { kind: "reply", text: "answer 3" };
@@ -599,7 +615,7 @@ it.each([
         expect(resumes).toBe(Number(resume));
       }
       expect((await send()).kind, same).toBe(ambiguous ? "blocked" : "reply");
-      expect(sends).toBe((ambiguous ? 2 : 3) + Number(linked));
+      expect(sends).toBe((ambiguous ? 2 : 3) + Number(linked && !before));
     }
   },
 );

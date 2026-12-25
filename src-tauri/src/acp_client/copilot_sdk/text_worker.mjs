@@ -380,7 +380,7 @@ function historyLineage(page, earlierIds) {
       // model and idle receipts must not claim unrelated event IDs.
       earlierIds.markStopped(stopOwnerKey(root));
       for (const event of [question, traced[0], ...stopTail])
-        earlierIds.markStopped(event.id ?? event.parentId);
+        if (!earlierIds.markStopped(event.id ?? event.parentId)) return false;
     }
     return true;
   };
@@ -758,32 +758,44 @@ function sessionOptions({ sessionId, directory, modelId }, inference) {
 function recentIds() {
   const ids = new Map();
   const stop = Symbol(),
-    prefix = Symbol();
+    prefix = Symbol(),
+    duplicate = Symbol();
   let bytes = 0;
-  const linkCost = (parent) =>
-    typeof parent === "string" ? 14 + Buffer.byteLength(parent) : 0;
+  const linkCost = (parent) => {
+    const id = parent?.missing ?? parent;
+    return typeof id === "string" ? 14 + Buffer.byteLength(id) : 0;
+  };
   const cost = (id, parent) => 9 + Buffer.byteLength(id) + linkCost(parent);
   return {
     // A missing prefix is not a seen event. If that ID appears later the
     // stop now has a forward edge, but the new reply may still be its own.
     has: (id) => ids.has(id) && ids.get(id) !== prefix,
     markStopped(id) {
-      while (id != null) {
-        if (!ids.has(id)) return this.add(id, prefix);
+      while (id != null && ids.has(id)) {
         const parent = ids.get(id);
-        if (parent === stop || parent === prefix) return;
+        if (parent === duplicate) return false;
+        if (parent?.missing && this.has(parent.missing)) return false;
+        if (parent === stop || parent === prefix) return true;
         ids.set(id, stop);
         bytes -= linkCost(parent);
-        id = parent;
+        id = parent?.missing ?? parent;
       }
+      if (id != null) this.add(id, prefix);
+      return true;
     },
     reusedStop: false,
     add(id, parent) {
       if (ids.has(id)) {
         const prior = ids.get(id);
         if (prior === stop || prior === prefix) this.reusedStop = true;
+        else {
+          bytes -= linkCost(prior);
+          ids.set(id, duplicate);
+        }
         return;
       }
+      if (typeof parent === "string" && !this.has(parent))
+        parent = { missing: parent };
       ids.set(id, parent);
       bytes += cost(id, parent);
       while (bytes > maxBody) {
