@@ -1398,3 +1398,45 @@ posixTest("declared behavior reuses the verified UI observation", () => {
     evidence: { installed: { required: true } },
   });
 });
+
+posixTest(
+  "checks the same verified effective base through diagnosis, receipts and owner request",
+  () => {
+    const recovery = { metadataBase: "e".repeat(40), verified: true };
+    for (const options of [
+      { diagnose: true },
+      {},
+      { ownerRequest: { record: true } },
+    ]) {
+      const result = runDeliveryCli({ ...options, deliveryRuns: [recovery] });
+      expect(result.status, result.stderr).toBe(0);
+      const receipt = JSON.parse(result.stdout);
+      if (options.diagnose)
+        expect(receipt).toMatchObject({
+          state: "verify-results",
+          attempts: [
+            { metadataVerified: true, eventBase: recovery.metadataBase },
+          ],
+        });
+      else
+        expect(receipt).toMatchObject({
+          engineeringRunId: 1,
+          metadata: {
+            eventBase: recovery.metadataBase,
+            prBase: recovery.metadataBase,
+          },
+        });
+    }
+    for (const changes of [
+      { verified: false },
+      { checkout: "f".repeat(40) },
+      { omit: 1 },
+      { current: { run_attempt: 2 } },
+      { jobs: { 1: { run_attempt: 2 } } },
+    ])
+      expect(
+        runDeliveryCli({ deliveryRuns: [{ ...recovery, ...changes }] }).status,
+      ).toBe(1);
+  },
+  30000,
+);

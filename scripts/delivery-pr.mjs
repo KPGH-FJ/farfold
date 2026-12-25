@@ -3,6 +3,7 @@ import {
   obsoleteAttempt,
   diagnoseAttempt,
   compareTarget,
+  metadataOnly,
   summarizeAttempts,
 } from "./delivery-attempt.mjs";
 import assert from "node:assert/strict";
@@ -352,7 +353,17 @@ function diagnose(args) {
   }
   const summary = summarizeAttempts(attempts);
   const mismatches = target && compareTarget(target);
-  if (mismatches?.length) {
+  // Keep the raw payload differences, including on a recovered run. A
+  // checkout can be pending, but cannot be approved until actually observed.
+  const stableMetadata =
+    mismatches?.length &&
+    metadataOnly(mismatches) &&
+    target.after.prBase === target.prBase;
+  if (stableMetadata && summary.state === "no-current-event") {
+    summary.next =
+      "当前双亲一致，旧事件没有可用的同次工程。随实质更新取得新事件，按原编号核检出与双端结果，不重跑旧事件。";
+  }
+  if (mismatches?.length && !stableMetadata) {
     delete summary.selected;
     summary.state = "pr-metadata-mismatch";
     summary.next = "PR 或预览已变化，按当前主线、候选和预览双亲重新核对。";
@@ -408,7 +419,9 @@ async function main(args) {
     "Expected an open, ready PR targeting main.",
   );
   assert.ok(
-    pr.baseRefOid === base && pr.headRefOid === head,
+    sha.test(pr.baseRefOid) &&
+      api("git/ref/heads/main").object.sha === base &&
+      pr.headRefOid === head,
     "PR base or head changed after review.",
   );
   assert.ok(
@@ -482,7 +495,7 @@ async function main(args) {
     preview: merge,
     parents: integration.parents.map((p) => p.sha),
   };
-  let run;
+  let run, metadata;
   for (const candidate of deliveryRuns(head, number)) {
     const detail = readAttempt(candidate, target, () => scope, false);
     if (obsoleteAttempt(detail)) continue;
@@ -497,6 +510,8 @@ async function main(args) {
       "verify-results",
       "Check the current delivery attempt with --diagnose.",
     );
+    if (detail.metadataVerified)
+      metadata = { prBase: pr.baseRefOid, eventBase: detail.eventBase };
     run = candidate;
     break;
   }
@@ -581,7 +596,7 @@ async function main(args) {
         (current.title === pr.title && current.body === pr.body)) &&
       !current.isDraft &&
       current.baseRefName === "main" &&
-      current.baseRefOid === base &&
+      current.baseRefOid === pr.baseRefOid &&
       current.headRefOid === head &&
       current.potentialMergeCommit?.oid === merge &&
       current.mergeable === "MERGEABLE" &&
@@ -607,6 +622,7 @@ async function main(args) {
         base,
         head,
         testedMerge: merge,
+        ...(metadata && { metadata }),
         check: checkName,
         branchProtected: branch.protected === true,
         engineeringRunId: run.id,
