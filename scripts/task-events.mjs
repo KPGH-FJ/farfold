@@ -1,3 +1,4 @@
+import { assessPreview, previewMatches } from "./delivery-attempt.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -182,18 +183,19 @@ export function transition(job, command, owner, now, claim) {
 
 export function api(path, timeout = 10000) {
   assert.ok(positive(timeout));
-  return JSON.parse(
-    execFileSync(
-      "gh",
-      ["api", "--hostname", "github.com", "repos/KPGH-FJ/farfold/" + path],
-      {
-        stdio: "pipe",
-        encoding: "utf8",
-        timeout: Math.min(timeout, 10000),
-        maxBuffer: 4 * 1024 * 1024,
-      },
-    ),
+  const output = execFileSync(
+    "gh",
+    ["api", "--hostname", "github.com", "repos/KPGH-FJ/farfold/" + path],
+    {
+      stdio: "pipe",
+      encoding: "utf8",
+      timeout: Math.min(timeout, 10000),
+      maxBuffer: 4 * 1024 * 1024,
+    },
   );
+  return /^actions\/jobs\/[1-9]\d*\/logs$/.test(path)
+    ? output
+    : JSON.parse(output);
 }
 const repository = "KPGH-FJ/farfold";
 
@@ -272,6 +274,56 @@ function originalAttempt(input, read) {
     : "unknown";
 }
 
+// A current preview identifies what to observe, never a successful attempt.
+export function previewState(pr, base, head, preview) {
+  if (!pr) return "unknown";
+  if (
+    pr.targetsMain === false ||
+    pr.head !== head ||
+    pr.base !== base ||
+    (preview && pr.preview && pr.preview !== preview)
+  )
+    return "stale";
+  if (!pr.preview) return "unknown";
+  if (pr.parents || pr.prBase) {
+    if (!pr.targetsMain || !previewMatches(pr)) return "unknown";
+  }
+  return "current";
+}
+
+function observedAttempt(read, run, pr, input, eventBase) {
+  if (!pr.parents || !previewMatches(pr)) return "stale";
+  if (run.status !== "completed") return "pending";
+  const { jobs, total_count } = read(
+    "actions/runs/" + input.run + "/attempts/" + input.attempt + "/jobs",
+  );
+  if (!Array.isArray(jobs) || jobs.length !== total_count) return "unknown";
+  const selected = jobs.filter((j) => j.name === "Delivery scope and tooling");
+  const job = selected[0];
+  if (
+    selected.length !== 1 ||
+    !positive(job.id) ||
+    job.run_id !== input.run ||
+    job.run_attempt !== input.attempt ||
+    job.head_sha !== input.head ||
+    job.status !== "completed"
+  )
+    return "unknown";
+  const log = read("actions/jobs/" + job.id + "/logs");
+  if (typeof log !== "string" || !log) return "unknown";
+  const { assessment } = assessPreview(log, run, {
+    ...pr,
+    prBase: pr.prBase ?? eventBase,
+  });
+  if (assessment === "stale-event") return "stale";
+  if (
+    assessment ||
+    (run.conclusion === "success" && job.conclusion !== "success")
+  )
+    return "unknown";
+  return "current";
+}
+
 export function check(
   input,
   remote,
@@ -300,15 +352,8 @@ export function check(
   }
   const pr = remote.prs.find((x) => x.number === input.pr);
   if (remote.main !== input.base) return "stale";
-  if (!pr) return "unknown";
-  if (pr.targetsMain === false) return "stale";
-  if (
-    pr.head !== input.head ||
-    pr.base !== input.base ||
-    (pr.preview && pr.preview !== input.preview)
-  )
-    return "stale";
-  if (!pr.preview) return "unknown";
+  const state = previewState(pr, input.base, input.head, input.preview);
+  if (state !== "current") return state;
   try {
     if (input.kind === "approval") {
       if (pr.draft) return "pending";
@@ -333,7 +378,7 @@ export function check(
         return "unknown";
       }
     }
-    const run = request("actions/runs/" + input.run, timeout);
+    const run = read("actions/runs/" + input.run);
     if (
       run.id !== input.run ||
       run.run_attempt !== input.attempt ||
@@ -344,13 +389,18 @@ export function check(
       return "stale";
     const matches = run.pull_requests.filter((p) => p.number === input.pr);
     if (matches.length !== 1) return "unknown";
-    if (
-      !isDeepStrictEqual(
-        [matches[0].base.sha, matches[0].head.sha],
-        [input.base, input.head],
-      )
-    )
-      return "stale";
+    if (matches[0].head?.sha !== input.head) return "stale";
+    if (!sha.test(matches[0].base?.sha)) return "unknown";
+    if (pr.parents || matches[0].base.sha !== input.base || pr.prBase) {
+      const verified = observedAttempt(
+        read,
+        run,
+        pr,
+        input,
+        matches[0].base.sha,
+      );
+      if (verified !== "current") return verified;
+    }
     if (run.status !== "completed") return "pending";
     return ["success", "failure", "cancelled"].includes(run.conclusion)
       ? run.conclusion

@@ -23,7 +23,7 @@ import {
   save,
   sha,
 } from "./task-worker.mjs";
-import { api, check, identity } from "./task-events.mjs";
+import { api, check, identity, previewState } from "./task-events.mjs";
 import { readRemote } from "./task-intake.mjs";
 import { launchAgent } from "./task-launchd.mjs";
 
@@ -228,16 +228,14 @@ export function candidateState(ctx, job, remote) {
   if (ctx.mode === "isolated") return "current";
   const pr = remote.prs.find((row) => row.number === job.pr);
   if (!pr) return "unknown";
-  if (
-    !pr.targetsMain ||
-    pr.head !== job.input.head ||
-    pr.base !== ctx.version ||
-    ((job.preview ?? job.input.preview) &&
-      pr.preview &&
-      pr.preview !== (job.preview ?? job.input.preview))
-  )
+  if (!pr.targetsMain || (remote.main && remote.main !== ctx.version))
     return "stale";
-  return pr.preview ? "current" : "unknown";
+  return previewState(
+    pr,
+    ctx.version,
+    job.input.head,
+    job.preview ?? job.input.preview,
+  );
 }
 // Treat only an unambiguous, local transport failure as retryable. A
 // malformed response, auth failure, timeout or service error needs review.
