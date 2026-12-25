@@ -644,12 +644,31 @@ export class DesktopNotifications {
       let withdrawn = false;
       let warning: MissingReplies | undefined;
       try {
-        // Let the synchronous event projection publish its pending card first.
-        await Promise.resolve();
-        if (!this.state.ready && !this.state.error) await this.load();
-        if (view && !(await view.registered)) {
-          record("skipped", "foreground");
+        // Track the same owner while awaiting preferences or view registration.
+        // A decision and its undo can both arrive before this read finishes.
+        if (this.pendingAttempts.size >= 256) {
+          record("suppressed", "suppressed");
           return;
+        }
+        let retired = false;
+        const waiting = {
+          current: relevant,
+          withdraw: () => {
+            retired = true;
+            this.pendingAttempts.delete(waiting);
+          },
+        };
+        this.pendingAttempts.add(waiting);
+        try {
+          // Let the synchronous event projection publish its pending card first.
+          await Promise.resolve();
+          if (!this.state.ready && !this.state.error) await this.load();
+          if (view && !(await view.registered)) {
+            record("skipped", "foreground");
+            return;
+          }
+        } finally {
+          this.pendingAttempts.delete(waiting);
         }
         const reason: DiagnosticReason | null = !this.state.ready
           ? "not_ready"
@@ -674,13 +693,8 @@ export class DesktopNotifications {
         }
         // The state has now consumed the event. Do not notify an already answered,
         // expired or cancelled request after an asynchronous preference read.
-        if (!relevant()) {
+        if (retired || !relevant()) {
           record("skipped", "not_pending");
-          return;
-        }
-        // All reminder kinds share exact pending tickets, never a durable ledger.
-        if (this.pendingAttempts.size >= 256) {
-          record("suppressed", "suppressed");
           return;
         }
         const sequence = ++this.sequence;

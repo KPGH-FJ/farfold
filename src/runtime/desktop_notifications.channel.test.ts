@@ -533,3 +533,109 @@ it.each(["new success", "saved sound", "still current"])(
     );
   },
 );
+
+it.each(["unchanged", "decision undone"])(
+  "observes each approval while the preference read is pending (%s)",
+  async (action) => {
+    const { InteractionActions } = await import("./interaction_actions");
+    const { applyPermissionRequest } = await import("./session_projection");
+    const s = state();
+    const event = permission("queued-" + s.key);
+    event.options[0].kind = "allow_always";
+    let release!: () => void;
+    const submit = vi.fn().mockResolvedValue("submitted");
+    const withdraw = vi.fn();
+    const notices = new DesktopNotifications({
+      background: () => true,
+      submit,
+      withdraw,
+      save: vi.fn(),
+      read: () =>
+        new Promise((resolve) => {
+          release = () => resolve(invoke("desktop_notifications_get"));
+        }),
+    });
+    const actions = new InteractionActions(
+      () => s,
+      () => notices.checkSuccess(),
+    );
+    notices.observe(s, event, true);
+    applyPermissionRequest(s, event);
+    await settle();
+    expect(submit).not.toHaveBeenCalled();
+    if (action === "decision undone") {
+      actions.decide(s.key, event.requestId, "allow", "Allow", true, true);
+      expect(s.pendingPermissions[0].decision?.undoable).toBe(true);
+      actions.undo(s.key, event.requestId);
+      expect(s.pendingPermissions[0].decision).toBeNull();
+    }
+    release();
+    await settle();
+    notices.observe(s, event, true);
+    await settle();
+    expect(withdraw).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledTimes(action === "unchanged" ? 1 : 0);
+    expect(notices.diagnostic().frontend.reason).toBe(
+      action === "unchanged" ? "submitted" : "not_pending",
+    );
+    expect(
+      invoke.mock.calls.some(([cmd]) => cmd === "session_permission_respond"),
+    ).toBe(false);
+  },
+);
+
+it.each([true, false])(
+  "does not revive an approval across a slow foreground registration after undo=%s",
+  async (undo) => {
+    focused();
+    const a = state(),
+      b = state();
+    const normal = invoke.getMockImplementation()!;
+    let release!: () => void;
+    invoke.mockImplementation((command, ...args) =>
+      command === "desktop_notification_view" && args[0]?.viewKey === b.key
+        ? new Promise((resolve) => {
+            release = () => resolve(true);
+          })
+        : normal(command, ...args),
+    );
+    const done = registerNotificationView(b.key);
+    try {
+      const event = foregroundApproval(a);
+      event.options[0].kind = "allow_always";
+      channel.applyChannelEvent(a.key, event);
+      await settle();
+      expect(sent()).toHaveLength(0);
+      if (undo) {
+        threads.decidePermission(
+          a.key,
+          event.requestId,
+          "allow",
+          "Allow",
+          true,
+          true,
+        );
+        expect(a.pendingPermissions[0].decision?.undoable).toBe(true);
+        threads.undoPermissionDecision(a.key, event.requestId);
+        expect(a.pendingPermissions[0].decision).toBeNull();
+      }
+      release();
+      await settle();
+      channel.applyChannelEvent(a.key, event);
+      await settle();
+      expect(sent()).toHaveLength(undo ? 0 : 1);
+      expect(desktopNotificationDiagnostic().frontend.reason).toBe(
+        undo ? "not_pending" : "submitted",
+      );
+      expect(
+        invoke.mock.calls.some(
+          ([cmd]) =>
+            cmd === "desktop_notification_withdraw" ||
+            cmd === "session_permission_respond",
+        ),
+      ).toBe(false);
+    } finally {
+      done();
+    }
+  },
+);
