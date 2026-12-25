@@ -15,7 +15,7 @@
 ## 已结历史
 
 - **ARCH-06 P01** · 程序选择 [#232](https://github.com/KPGH-FJ/farfold/pull/232) 在 0.1.11 已交付两端并通过主线复验。主 Agent 保管原稿、冷开和同会话修改的分端证据。独立用户首次安装未验。新反例按行为复现，不重派原范围。
-- **P01 ARCH-27** · [#215](https://github.com/KPGH-FJ/farfold/pull/215) 仅保留同名辨认和重选保护。[#229](https://github.com/KPGH-FJ/farfold/pull/229) 剩余增量已随 [#237](https://github.com/KPGH-FJ/farfold/pull/237) 交付。核[原稿证据](../docs/status.md#p01)，不重约旧跨日。
+- **P01 ARCH-27** · [#215](https://github.com/KPGH-FJ/farfold/pull/215) 已随 0.1.9 交付[十九项整合](#到期接回与边界)，其中包括同名辨认和重选保护。[#229](https://github.com/KPGH-FJ/farfold/pull/229) 剩余增量已随 [#237](https://github.com/KPGH-FJ/farfold/pull/237) 交付。核[原稿证据](../docs/status.md#p01)，不重约旧跨日。
 
 Windows 单项重试的隔离排查已完成。合成样本的正文、附件来源和顺序、待发状态未变。存储字段顺序或默认值可能改变字节摘要。旧版实装缺少对应原件，差异仍未归因。
 

@@ -1,3 +1,4 @@
+import { Children, isValidElement, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BrowserShareControls } from "./BrowserShareControls";
@@ -52,6 +53,52 @@ it("does not expose a scope confirmation or grant while merely showing the toolb
   expect(html).toContain('aria-expanded="false"');
   expect(html).not.toContain("标题、地址和文字");
   expect(sharing.allow).not.toHaveBeenCalled();
+});
+
+it("explains the standing permission before a page is shared manually", () => {
+  const sharing = model("unshared");
+  let confirm: (() => void) | undefined;
+  function openDetails(node: ReactNode) {
+    Children.forEach(node, (child) => {
+      if (
+        !isValidElement<{
+          children?: ReactNode;
+          "aria-expanded"?: boolean;
+          disabled?: boolean;
+          onClick?: () => void;
+        }>(child)
+      )
+        return;
+      if (child.type === "button" && child.props["aria-expanded"] === false) {
+        expect(child.props.disabled).toBe(false);
+        child.props.onClick!();
+      }
+      if (child.type === "button" && child.props.children === "允许读取")
+        confirm = child.props.onClick;
+      openDetails(child.props.children);
+    });
+  }
+  function OpenScope() {
+    const view = BrowserShareControls({ sharing, page });
+    openDetails(view);
+    return view;
+  }
+  const html = renderToStaticMarkup(<OpenScope />);
+  expect(html).toContain('aria-expanded="true"');
+  expect(html).toContain(page.url);
+  expect(html).toContain("多次读取本页");
+  expect(html).toContain("文字可能包括屏幕外或被网页隐藏的内容");
+  expect(html).toContain("按钮、链接和输入框");
+  expect(html).toContain("辅助功能名称");
+  expect(html).toContain("位置和可用操作");
+  expect(html).toContain("不会点击或填写");
+  expect(html).toContain("截图和操作需逐次确认");
+  expect(html).toContain("换页后失效");
+  expect(html).not.toContain("继续刚才的请求");
+  expect(sharing.allow).not.toHaveBeenCalled();
+  expect(sharing.respond).not.toHaveBeenCalled();
+  confirm?.();
+  expect(sharing.allow).toHaveBeenCalledExactlyOnceWith(page);
 });
 
 it("leaves the generic recovery action in the conversation when the toolbar cannot host it", () => {
@@ -201,6 +248,25 @@ it("directs a pending tool request to the conversation instead of a second grant
   expect(html).toContain("请在对话中确认本次读取");
   expect(html).toContain("返回对话确认");
   expect(html).toContain("disabled");
+});
+
+it("offers a recheck instead of manual permission when the pending page is stale", () => {
+  const sharing = model("unshared");
+  sharing.info!.pendingRequest = {
+    requestId: "r",
+    taskKey: page.taskKey,
+    label: page.label,
+    url: page.url,
+    pageRevision: page.revision - 1,
+    phase: "awaiting_permission",
+  };
+  const html = renderToStaticMarkup(
+    <BrowserShareControls page={page} sharing={sharing} />,
+  );
+  expect(html).not.toContain("aria-expanded");
+  expect(html).toContain("未能确认读取权限");
+  expect(html).toContain("重新检查");
+  expect(sharing.allow).not.toHaveBeenCalled();
 });
 
 it("reserves the confirmation text visually without announcing it before a request", () => {

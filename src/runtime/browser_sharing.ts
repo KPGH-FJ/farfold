@@ -108,7 +108,7 @@ export interface BrowserSharingSnapshot {
 export interface BrowserSharingModel extends BrowserSharingSnapshot {
   refresh(): Promise<void>;
   connect(): Promise<void>;
-  allow(): Promise<void>;
+  allow(reviewedPage: BrowserWorkspaceState): Promise<void>;
   stop(): Promise<void>;
   respond(requestId: string, allow: boolean): Promise<void>;
 }
@@ -463,13 +463,17 @@ export class BrowserSharingController {
     );
   };
 
-  allow = async () => {
+  allow = async (reviewedPage: BrowserWorkspaceState) => {
     const page = this.page;
     if (
       !page ||
       page.phase !== "ready" ||
+      reviewedPage.phase !== "ready" ||
+      reviewedPage.taskKey !== page.taskKey ||
+      reviewedPage.label !== page.label ||
+      reviewedPage.revision !== page.revision ||
       this.snapshot.info?.phase !== "unshared" ||
-      this.snapshot.pendingRequest
+      this.snapshot.info.pendingRequest
     )
       return;
     await this.run(
@@ -477,7 +481,7 @@ export class BrowserSharingController {
       () =>
         this.client.allow({
           ...this.input(page.label),
-          expectedPageRevision: page.revision,
+          expectedPageRevision: reviewedPage.revision,
         }),
       S.allowed,
     );

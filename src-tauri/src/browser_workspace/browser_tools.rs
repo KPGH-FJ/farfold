@@ -124,7 +124,7 @@ impl ControlReview {
     pub(crate) fn screenshot() -> Self {
         Self {
             kind: "screenshot",
-            target: "当前网页可见区域、可见文字和可操作位置".into(),
+            target: "当前可见区域的截图、网页文字和可操作位置".into(),
             text: None,
         }
     }

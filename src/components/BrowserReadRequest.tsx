@@ -55,16 +55,23 @@ export function BrowserReadRequest({
       <p className="ap-sub">
         {control
           ? control.kind === "screenshot"
-            ? S.screenshotScope
+            ? sharing.ready && sharing.info?.phase === "shared"
+              ? S.screenshotWhileShared
+              : S.screenshotScope
             : S.operationScope
           : S.requestScope}
       </p>
       <p className="browser-read-request-url">{request.url}</p>
-      {control && <p className="ap-sub">{control.target}</p>}
+      {control && control.kind !== "screenshot" && (
+        <p className="ap-sub">{control.target}</p>
+      )}
       {control?.kind === "input" && (
         <pre className="browser-request-input">{control.text}</pre>
       )}
-      <p className="ap-sub">{S.retained}</p>
+      <p className="ap-sub">
+        {control?.kind === "screenshot" && `${control.target}。`}
+        {S.retained}
+      </p>
       {sharing.error && (
         <div className="browser-share-error" role="alert">
           <p>{sharing.error}</p>

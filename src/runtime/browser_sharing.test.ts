@@ -85,6 +85,21 @@ function setup() {
   };
 }
 
+function markup(controller: BrowserSharingController) {
+  return renderToStaticMarkup(
+    createElement(BrowserReadRequest, {
+      sharing: {
+        ...controller.getSnapshot(),
+        refresh: controller.refresh,
+        connect: controller.connect,
+        allow: controller.allow,
+        stop: controller.stop,
+        respond: controller.respond,
+      },
+    }),
+  );
+}
+
 describe("browser sharing boundary", () => {
   const connectable = () =>
     info({
@@ -270,11 +285,12 @@ describe("browser sharing boundary", () => {
     const stopped = deferred<BrowserShareInfo>();
     client.stop.mockReturnValue(stopped.promise);
     await controller.start();
+    expect(markup(controller)).not.toContain("本页已允许多次读取");
     await controller.respond(pending.requestId, true);
     expect(controller.getSnapshot().info?.phase).toBe("reading");
     expect(controller.getSnapshot().pendingRequest).toBeNull();
     expect(controller.getSnapshot().notice).toBe("");
-    await controller.allow();
+    await controller.allow(page);
     expect(client.allow).not.toHaveBeenCalled();
     const stopping = controller.stop();
     expect(client.stop).toHaveBeenCalledExactlyOnceWith({
@@ -369,6 +385,22 @@ describe("browser sharing boundary", () => {
     expect(controller.getSnapshot().notice).toBe("已取消本次网页读取。");
   });
 
+  it("never applies a late manual confirmation to a new page at the same address", async () => {
+    const { controller, client } = setup();
+    await controller.start();
+    const next = { ...page, revision: page.revision + 1 };
+    controller.setPage(next);
+    await vi.waitFor(() => expect(controller.getSnapshot().ready).toBe(true));
+    await controller.allow(page);
+    expect(client.allow).not.toHaveBeenCalled();
+    await controller.allow(next);
+    expect(client.allow).toHaveBeenCalledExactlyOnceWith({
+      ...scope,
+      label: next.label,
+      expectedPageRevision: next.revision,
+    });
+  });
+
   it("destroys stale request actions on a new page before querying", async () => {
     const { controller, client } = setup();
     client.status.mockResolvedValue(info({ pendingRequest: pending }));
@@ -382,6 +414,17 @@ describe("browser sharing boundary", () => {
     query.resolve(info({ revision: 3, pendingRequest: pending }));
     await vi.waitFor(() => expect(controller.getSnapshot().ready).toBe(true));
     expect(controller.getSnapshot().pendingRequest).toBeNull();
+    await controller.allow({ ...page, revision: 4 });
+    expect(client.allow).not.toHaveBeenCalled();
+    client.status.mockResolvedValueOnce(info({ revision: 4 }));
+    client.allow.mockResolvedValueOnce(info({ phase: "shared", revision: 5 }));
+    await controller.refresh();
+    await controller.allow({ ...page, revision: 4 });
+    expect(client.allow).toHaveBeenCalledExactlyOnceWith({
+      ...scope,
+      label: page.label,
+      expectedPageRevision: 4,
+    });
   });
 
   it("rejects wrong task, page and stale request identities", async () => {
@@ -429,7 +472,7 @@ describe("browser sharing boundary", () => {
     client.status.mockResolvedValueOnce(info({ revision: 8 }));
     await controller.start();
     client.allow.mockResolvedValueOnce(info({ phase: "shared", revision: 7 }));
-    await controller.allow();
+    await controller.allow(page);
     expect(controller.getSnapshot().info?.revision).toBe(8);
     expect(controller.getSnapshot().pendingRequest).toBeNull();
   });
@@ -497,7 +540,7 @@ describe("browser sharing boundary", () => {
     const { controller, client } = setup();
     client.status.mockResolvedValueOnce(info({ pendingRequest: pending }));
     await controller.start();
-    await controller.allow();
+    await controller.allow(page);
     expect(client.allow).not.toHaveBeenCalled();
   });
 
@@ -577,7 +620,7 @@ describe("browser sharing boundary", () => {
   it("clears successful permission feedback when its status can no longer be checked", async () => {
     const { controller, client } = setup();
     await controller.start();
-    await controller.allow();
+    await controller.allow(page);
     expect(controller.getSnapshot().notice).toBe("已允许读取本页。");
     client.status.mockRejectedValueOnce(new Error("unavailable"));
     await controller.refresh();
@@ -859,19 +902,40 @@ describe("one-time browser control consent", () => {
       text: "FARFOLD_CONTROL_CONSENT_TEST",
     },
   };
-  const markup = (controller: BrowserSharingController) =>
-    renderToStaticMarkup(
-      createElement(BrowserReadRequest, {
-        sharing: {
-          ...controller.getSnapshot(),
-          refresh: controller.refresh,
-          connect: controller.connect,
-          allow: controller.allow,
-          stop: controller.stop,
-          respond: controller.respond,
+  it("keeps text sharing until explicitly stopped when a screenshot is declined", async () => {
+    const { controller, client } = setup();
+    client.status.mockResolvedValueOnce(
+      info({
+        phase: "shared",
+        pendingRequest: {
+          ...pending,
+          control: { kind: "screenshot", target: "当前网页可见区域" },
         },
       }),
     );
+    await controller.start();
+    const html = markup(controller);
+    expect(html).toContain("本页已允许多次读取");
+    expect(html).toContain("取消截图不会撤回");
+    expect(html).toContain("停止共享");
+    await controller.respond(pending.requestId, false);
+    expect(client.respond).toHaveBeenCalledExactlyOnceWith({
+      ...scope,
+      label: page.label,
+      requestId: pending.requestId,
+      allow: false,
+    });
+    expect(client.stop).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().info?.phase).toBe("shared");
+    await controller.stop();
+    expect(client.stop).toHaveBeenCalledExactlyOnceWith({
+      ...scope,
+      label: page.label,
+      expectedRevision: 3,
+    });
+    expect(controller.getSnapshot().info?.phase).toBe("unshared");
+    expect(client.allow).not.toHaveBeenCalled();
+  });
 
   it.each([true, false])(
     "retires confirmed control consent without claiming an execution result: allow=%s",
