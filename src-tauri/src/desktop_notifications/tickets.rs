@@ -70,6 +70,11 @@ impl Ticket {
             .lock()
             .is_ok_and(|phase| *phase == Phase::Pending)
     }
+    pub(super) fn withdrawn(&self) -> bool {
+        self.phase
+            .lock()
+            .is_ok_and(|phase| *phase == Phase::Withdrawn)
+    }
     /// Keep the exact withdrawal/dispatch decision locked across the actual
     /// nonblocking native API call. Starting that call is not proof of display
     /// or even acceptance, and a later withdrawal cannot make such a claim.
@@ -403,15 +408,19 @@ mod tests {
     }
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum SettingsRead {
+        Before,
         InProgress,
         Returned,
     }
 
     // The test controls both sides of a simulated settings read. Keep the
     // final dispatch gate under test even when a withdrawal is already known.
-    fn controlled_settings_dispatch(withdraw_at: Option<SettingsRead>) -> (Option<()>, usize) {
-        use super::super::SystemSettings;
-        use SettingsRead::{InProgress, Returned};
+    fn controlled_settings_dispatch(
+        withdraw_at: Option<SettingsRead>,
+    ) -> (Option<()>, usize, String) {
+        use super::super::{DiagnosticStore, SystemSettings, await_submission_settings};
+        use SettingsRead::{Before, InProgress, Returned};
+        use std::task::{Context, Poll, Waker};
 
         let timeout = std::time::Duration::from_secs(10);
         let tickets = Tickets::default();
@@ -424,19 +433,41 @@ mod tests {
                 entered_tx.send((step, ticket.pending())).unwrap();
                 resume_rx.recv_timeout(timeout).unwrap();
             };
-            let read_settings = || {
-                pause(InProgress);
-                SystemSettings::from_native(3, true, true)
+            let store = DiagnosticStore::default();
+            let attempt = store.begin(RENDERER, 1);
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut check = std::pin::pin!(await_submission_settings(
+                &ticket,
+                &store,
+                &attempt,
+                async { Ok(receive.await.unwrap()) }
+            ));
+            pause(Before);
+            assert!(check.as_mut().poll(&mut cx).is_pending());
+            pause(InProgress);
+            assert!(
+                send.send(SystemSettings::from_native(3, true, true))
+                    .is_ok()
+            );
+            let Poll::Ready(Ok(settings)) = check.as_mut().poll(&mut cx) else {
+                panic!("settings read did not finish");
             };
-            let settings = read_settings();
-            assert!(settings.allowed());
             pause(Returned);
+            let snapshot = serde_json::to_value(store.for_attempt(RENDERER, 1).unwrap()).unwrap();
+            let reason = snapshot["reason"].as_str().unwrap().to_owned();
+            assert_eq!(snapshot["addResult"], "not_started");
+            assert_eq!(snapshot["systemPermission"], "authorized");
+            assert_eq!(
+                settings.is_none(),
+                reason == "withdrawn_while_awaiting_settings"
+            );
             let mut calls = 0;
             let result = ticket.dispatch(|| calls += 1);
-            done_tx.send((result, calls)).unwrap();
+            done_tx.send((result, calls, reason)).unwrap();
         });
         let mut pending = true;
-        for step in [InProgress, Returned] {
+        for step in [Before, InProgress, Returned] {
             assert_eq!(entered_rx.recv_timeout(timeout).unwrap(), (step, pending));
             if withdraw_at == Some(step) {
                 assert_eq!(
@@ -453,10 +484,18 @@ mod tests {
     }
 
     #[test]
+    fn prior_withdrawal_is_not_attributed_to_the_settings_wait() {
+        assert_eq!(
+            controlled_settings_dispatch(Some(SettingsRead::Before)),
+            (None, 0, "checking".into())
+        );
+    }
+
+    #[test]
     fn withdrawal_during_settings_wait_blocks_the_actual_dispatch_after_resume() {
         assert_eq!(
             controlled_settings_dispatch(Some(SettingsRead::InProgress)),
-            (None, 0)
+            (None, 0, "withdrawn_while_awaiting_settings".into())
         );
     }
 
@@ -464,13 +503,51 @@ mod tests {
     fn withdrawal_after_settings_return_still_blocks_dispatch() {
         assert_eq!(
             controlled_settings_dispatch(Some(SettingsRead::Returned)),
-            (None, 0)
+            (None, 0, "checking".into())
         );
     }
 
     #[test]
     fn authorized_settings_without_withdrawal_dispatch_once() {
-        assert_eq!(controlled_settings_dispatch(None), (Some(()), 1));
+        assert_eq!(
+            controlled_settings_dispatch(None),
+            (Some(()), 1, "checking".into())
+        );
+    }
+
+    #[test]
+    fn settings_errors_and_denials_keep_their_reason_even_if_withdrawn() {
+        use super::super::{DiagnosticStore, Reason, SystemSettings, await_submission_settings};
+        use std::task::{Context, Poll, Waker};
+        for (result, reason) in [
+            (Err("failed".to_owned()), Reason::SystemReadFailed),
+            (
+                Ok(SystemSettings::from_native(2, false, false)),
+                Reason::SystemNotAllowed,
+            ),
+        ] {
+            let tickets = Tickets::default();
+            let ticket = tickets.claim(RENDERER, 1).unwrap();
+            let store = DiagnosticStore::default();
+            let attempt = store.begin(RENDERER, 1);
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let mut check = std::pin::pin!(await_submission_settings(
+                &ticket,
+                &store,
+                &attempt,
+                async { receive.await.unwrap() }
+            ));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(check.as_mut().poll(&mut cx).is_pending());
+            tickets.withdraw(RENDERER, 1);
+            assert!(send.send(result).is_ok());
+            let Poll::Ready(outcome) = check.as_mut().poll(&mut cx) else {
+                panic!("settings read did not finish");
+            };
+            assert_eq!(outcome.is_err(), reason == Reason::SystemReadFailed);
+            assert!(outcome.ok().flatten().is_none());
+            assert_eq!(store.for_attempt(RENDERER, 1).unwrap().reason, reason);
+        }
     }
 
     #[test]

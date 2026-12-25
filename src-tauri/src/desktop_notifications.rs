@@ -484,6 +484,45 @@ pub fn desktop_notification_view(
             .view
             .update(view_nonce, view_key)
 }
+async fn await_submission_settings(
+    ticket: &Ticket,
+    diagnostic: &DiagnosticStore,
+    attempt: &Attempt,
+    read: impl Future<Output = Result<SystemSettings, String>>,
+) -> Result<Option<SystemSettings>, String> {
+    // Count only a confirmed transition between polls of this read. A
+    // synchronous result or a later withdrawal says nothing about the wait.
+    let mut read = std::pin::pin!(read);
+    let mut waiting = false;
+    let mut withdrawn = false;
+    let system = std::future::poll_fn(|cx| {
+        withdrawn |= waiting && ticket.withdrawn();
+        let result = read.as_mut().poll(cx);
+        waiting = result.is_pending() && ticket.pending();
+        result
+    })
+    .await
+    .inspect_err(|_| {
+        diagnostic.update(attempt, |d| {
+            d.stop(Stage::Backend, Reason::SystemReadFailed)
+        });
+    })?;
+    diagnostic.update(attempt, |d| d.system(system));
+    if !system.allowed() {
+        diagnostic.update(attempt, |d| {
+            d.stop(Stage::Backend, Reason::SystemNotAllowed)
+        });
+        return Ok(None);
+    }
+    if withdrawn {
+        diagnostic.update(attempt, |d| {
+            d.stop(Stage::Backend, Reason::WithdrawnWhileAwaitingSettings)
+        });
+        return Ok(None);
+    }
+    Ok(Some(system))
+}
+
 #[tauri::command]
 pub async fn desktop_notification_submit(
     app: AppHandle,
@@ -543,14 +582,16 @@ pub async fn desktop_notification_submit(
     let preference = read_preference(store.inner()).inspect_err(|_| {
         diagnostic_stop(&app, &attempt, Stage::Backend, Reason::PreferenceUnreadable);
     })?;
-    let system = native::settings(&app, false).await.inspect_err(|_| {
-        diagnostic_stop(&app, &attempt, Stage::Backend, Reason::SystemReadFailed);
-    })?;
-    state.diagnostic.update(&attempt, |d| d.system(system));
-    if !system.allowed() {
-        diagnostic_stop(&app, &attempt, Stage::Backend, Reason::SystemNotAllowed);
+    let Some(system) = await_submission_settings(
+        &ticket,
+        &state.diagnostic,
+        &attempt,
+        native::settings(&app, false),
+    )
+    .await?
+    else {
         return Ok(Submission::Suppressed);
-    }
+    };
     if !may_submit(&app, &ticket, kind, revision, &attempt) {
         return Ok(Submission::Suppressed);
     }
