@@ -341,7 +341,7 @@ function historyLineage(page, earlierIds) {
       parent === undefined || (parent >= 0 && parent < i && ordered[parent]),
     );
   }
-  return (root, traced, related = []) => {
+  return (root, traced, stopTail = []) => {
     const first = questions.get(root);
     // Live and restored results require the same usable owner and event IDs.
     const question = page[first];
@@ -355,7 +355,7 @@ function historyLineage(page, earlierIds) {
       (question.parentId != null && !validHistoryId(question.parentId))
     )
       return false;
-    for (const event of [question, ...traced, ...related]) {
+    for (const event of [question, ...traced, ...stopTail]) {
       if (event.id !== undefined && page[positions.get(event.id)] !== event)
         return false;
     }
@@ -370,6 +370,20 @@ function historyLineage(page, earlierIds) {
         if (index === undefined || index < first) return false;
         if (index > first && !matchesTurn(page[index].data ?? {}, root))
           return false;
+      }
+    }
+    if (stopTail.length && earlierIds?.markStopped) {
+      // Only the persisted stop chain owns the interruption. The live-only
+      // model and idle receipts must not claim unrelated event IDs.
+      earlierIds.markStopped(stopOwnerKey(root));
+      for (let event of [question, traced[0], ...stopTail]) {
+        while (event && !earlierIds.wasStopped(event.id)) {
+          earlierIds.markStopped(event.id);
+          const parentId = event.parentId;
+          event = page[positions.get(parentId)];
+          if (!event && validHistoryId(parentId))
+            earlierIds.markStopped(parentId);
+        }
       }
     }
     return true;
@@ -428,13 +442,13 @@ function completedAbort(events, root, linked, live = false) {
     (end.id === undefined ||
       (validId(end.id) && end.id !== start.id && end.id !== abort.id)) &&
     [start, abort, end].every(({ data }) => matchesTurn(data, root)) &&
-    linked(root, [start, ...proof], [abort, end]) &&
     events.indexOf(start) < abortIndex &&
     abortIndex < endIndex &&
     !calls.some((call) => call.data.outcome === "success") &&
     !hasToolActivity(events) &&
     records(events, "assistant.message").length === 0 &&
-    records(events, "session.error").length === 0
+    records(events, "session.error").length === 0 &&
+    linked(root, [start, ...proof], [abort, end])
   );
 }
 
@@ -617,6 +631,7 @@ function trustedTurn(root, events, linked) {
 export function readTextHistory(
   page,
   { sessionId, directory, modelId, wireModel },
+  retained,
 ) {
   if (
     page?.hasMore !== false ||
@@ -666,14 +681,18 @@ export function readTextHistory(
     )
       return null;
     ids.add(root.messageId);
+    retained?.add(userMessageKey(root.messageId));
     // An abort may identify a turn only by these two fields. Neither
     // adjacency nor equal prompt text distinguishes a reused pair.
     const turnKey = stopOwnerKey(root);
-    if (turnKey) turnOwners.set(turnKey, turnOwners.has(turnKey) ? null : root);
+    if (turnKey) {
+      turnOwners.set(turnKey, turnOwners.has(turnKey) ? null : root);
+      retained?.add(turnKey);
+    }
     segment = { event, root, events: [], turnKey };
   }
   if (segment) history.push(segment);
-  const linked = historyLineage(page.events);
+  const linked = historyLineage(page.events, retained);
   return history.map(({ event, root, events, turnKey }) => {
     const question = { messageId: root.messageId, text: root.content };
     // A later repeated ID cannot invalidate an already attributable reply.
@@ -737,21 +756,33 @@ function sessionOptions({ sessionId, directory, modelId }, inference) {
   };
 }
 
-// Keep only ID membership for this connection. The minimum JSON size of
+// Keep IDs and a stop flag in the same budget. The minimum JSON size of
 // each {"id":"..."} lets a full, readable multi-page snapshot fit while
 // bounding long-running sessions. No event data or extra history requests.
 function recentIds() {
-  const ids = new Set();
+  const ids = new Map();
   let bytes = 0;
   const cost = (id) => 9 + Buffer.byteLength(id);
   return {
-    has: (id) => ids.has(id),
-    add(id) {
-      if (ids.has(id)) return;
-      ids.add(id);
+    // A missing prefix is not a seen event. If that ID appears later the
+    // stop now has a forward edge, but the new reply may still be its own.
+    has: (id) => ids.has(id) && ids.get(id) !== "prefix",
+    wasStopped: (id) => ids.get(id) === "stop",
+    markStopped(id) {
+      if (id === undefined) return;
+      if (this.has(id)) ids.set(id, "stop");
+      else if (!ids.has(id)) this.add(id, "prefix");
+    },
+    reusedStop: false,
+    add(id, kind = "seen") {
+      if (ids.has(id)) {
+        if (ids.get(id) !== "seen") this.reusedStop = true;
+        return;
+      }
+      ids.set(id, kind);
       bytes += cost(id);
       while (bytes > maxBody) {
-        const oldest = ids.values().next().value;
+        const oldest = ids.keys().next().value;
         ids.delete(oldest);
         bytes -= cost(oldest);
       }
@@ -792,17 +823,12 @@ export class CopilotTextSession {
   ) {
     const target = { sessionId, directory, modelId, wireModel };
     const earlierIds = recentIds();
-    const history = await this.readHistory(connection, target, (event) => {
-      if (validHistoryId(event.id)) earlierIds.add(event.id);
-      if (
-        event.type === "user.message" &&
-        validHistoryId(event.data?.messageId)
-      ) {
-        const owner = stopOwnerKey(event.data);
-        if (owner) earlierIds.add(owner);
-        earlierIds.add(userMessageKey(event.data.messageId));
-      }
-    });
+    const history = await this.readHistory(
+      connection,
+      target,
+      undefined,
+      earlierIds,
+    );
     if (
       !history ||
       history.some((entry) => entry.result.kind === "unknown") ||
@@ -832,7 +858,7 @@ export class CopilotTextSession {
     return session;
   }
 
-  static async readHistory(connection, target, source) {
+  static async readHistory(connection, target, source, retained) {
     const events = [];
     const cursors = new Set();
     let cursor;
@@ -856,7 +882,7 @@ export class CopilotTextSession {
       if (bytes > maxBody) return null;
       for (const event of page.events) events.push(event);
       if (!page.hasMore) {
-        const history = readTextHistory({ ...page, events }, target);
+        const history = readTextHistory({ ...page, events }, target, retained);
         if (!history) return null;
         // Callers without an event consumer only need text and results.
         if (!source)
@@ -968,7 +994,11 @@ export class CopilotTextSession {
         },
         this.#earlierIds,
       );
-      this.#usable = result.kind === "reply" || result.kind === "cancelled";
+      // A later answer can be independently attributable while making an
+      // earlier stop ambiguous. Preserve the answer but refuse another send.
+      this.#usable =
+        !this.#earlierIds.reusedStop &&
+        (result.kind === "reply" || result.kind === "cancelled");
       return result;
     } catch (failure) {
       // Sending may already have reached Copilot. There is no retry or alternate send.

@@ -424,24 +424,43 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "binds an interruption to a unique turn and interaction pair after resume=%s",
-  async (resume) => {
-    for (const same of ["neither", "turn", "interaction", "both", "ordinary"]) {
+it.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+])(
+  "requires a unique stop owner with resume=%s and stop first=%s",
+  async (resume, stopFirst) => {
+    const cases = ["neither", "turn", "interaction", "both"];
+    const anchors = ["question-1", "bridge-1", "start-1", "abort-1", "end-1"];
+    if (stopFirst)
+      cases.push(
+        ...anchors,
+        "prefix-1",
+        "answer at prefix",
+        "message-1",
+        "call-1",
+      );
+    else cases.push("ordinary");
+    for (const same of cases) {
       const events = [boot];
       let sends = 0;
       let stops = 0;
+      let resumes = 0;
       let session;
       const connection = {
         async request(method) {
           if (method === "sessions.readPersistedEvents")
             return { ...page(), events };
-          if (method === "session.resume")
+          if (method === "session.resume") {
+            resumes++;
             return {
               sessionId: target.sessionId,
               nativeSessionId: target.sessionId,
               isRemote: false,
             };
+          }
           if (method === "sessions.close") return {};
           if (method === "session.model.getCurrent")
             return { modelId: target.modelId };
@@ -458,7 +477,9 @@ it.each([false, true])(
         },
         readTurn(_, clientTurnId) {
           const second = sends === 1;
-          const stopping = second && same !== "ordinary";
+          const stopping = stopFirst
+            ? sends === 0
+            : second && same !== "ordinary";
           const t = turn(sends + 1, {
             clientTurnId,
             ...(second &&
@@ -476,15 +497,39 @@ it.each([false, true])(
             const { turnId, interactionId } = t.question.data;
             t.start.data = { turnId, interactionId };
             t.stopped.data = { turnId };
+            if (stopFirst) {
+              t.question.parentId = "prefix-1";
+              const bridge = {
+                type: "session.info",
+                id: "bridge-1",
+                parentId: t.question.id,
+              };
+              t.start.parentId = bridge.id;
+              batch.splice(1, 0, bridge);
+            }
             batch.push(
               t.abort,
               {
                 type: "model.call_finished",
+                id: "call-" + (sends + 1),
                 data: { turnId, outcome: "cancelled" },
               },
               t.stopped,
             );
-          } else batch.push(t.reply, t.end);
+          } else {
+            if (second && same === "answer at prefix") {
+              t.reply.id = "prefix-1";
+              t.end.parentId = t.reply.id;
+            }
+            if (second && same.endsWith("-1")) {
+              batch.push({
+                type: "model.call_finished",
+                id: same,
+                data: { turnId: t.question.data.turnId, outcome: "success" },
+              });
+            }
+            batch.push(t.reply, t.end);
+          }
           events.push(...batch);
           return {
             admitted() {
@@ -503,24 +548,37 @@ it.each([false, true])(
       };
       session = new CopilotTextSession(connection, target);
       const send = () => session.send(question.data.content);
-      expect((await send()).kind).toBe("reply");
+      const first = stopFirst ? "cancelled" : "reply";
+      expect((await send()).kind).toBe(first);
       if (resume) {
         await session.close();
         session = await CopilotTextSession.resume(connection, target);
       }
+      const ambiguous = [
+        "both",
+        "prefix-1",
+        "answer at prefix",
+        ...anchors,
+      ].includes(same);
       const expected =
-        same === "both"
-          ? "unknown"
-          : same === "ordinary"
-            ? "reply"
-            : "cancelled";
-      expect((await send()).kind, same).toBe(expected);
+        stopFirst || same === "ordinary"
+          ? { kind: "reply", text: "answer 2" }
+          : { kind: ambiguous ? "unknown" : "cancelled" };
+      expect(await send(), same).toEqual(expected);
       expect(stops).toBe(same === "ordinary" ? 0 : 1);
-      expect(
-        readTextHistory({ ...page(), events }, target).at(-1).result.kind,
-      ).toBe(expected);
-      expect((await send()).kind).toBe(same === "both" ? "blocked" : "reply");
-      expect(sends).toBe(same === "both" ? 2 : 3);
+      const history = readTextHistory({ ...page(), events }, target);
+      expect(history[0].result.kind).toBe(
+        stopFirst && ambiguous ? "unknown" : first,
+      );
+      expect(history[1].result).toEqual(expected);
+      if (ambiguous) {
+        await expect(
+          CopilotTextSession.resume(connection, target),
+        ).rejects.toThrow("outcome not confirmed");
+        expect(resumes).toBe(Number(resume));
+      }
+      expect((await send()).kind, same).toBe(ambiguous ? "blocked" : "reply");
+      expect(sends).toBe(ambiguous ? 2 : 3);
     }
   },
 );
