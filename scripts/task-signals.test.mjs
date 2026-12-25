@@ -838,3 +838,89 @@ it("leaves earlier unrelated safety notices unread during local capture", async 
     [{ kind: "event" }],
   );
 });
+
+it(
+  "shows process evidence without new receipts or duplicate engineering attempts",
+  privateReceiptOptions,
+  async () => {
+    const root = receiptRoot(roots, { privateRun: true });
+    expect((await command(root, "show")).process).toBeNull();
+    await command(root, "init");
+    await transaction(root, "write", async (state) => {
+      const input = {
+        kind: "ci",
+        goal: "P01",
+        platform: "mac",
+        head: "a".repeat(40),
+        base: "b".repeat(40),
+        preview: "c".repeat(40),
+        pr: 1,
+        run: 41,
+        attempt: 1,
+      };
+      const job = events.register(state.jobs, input, "lead", now);
+      events.register(state.jobs, { ...input, goal: "P02" }, "lead", now);
+      events.observe(job, "failure", now);
+      events.register(state.jobs, { ...input, pr: 2, run: 42 }, "lead", now);
+      state.foreground = [
+        { goal: "P02", status: "claimed" },
+        { goal: "P03", status: "unknown" },
+        { goal: "P04", status: "done" },
+      ];
+      const failure = (taskId, runId) => ({
+        taskId,
+        runId,
+        issue: { kind: "engineering" },
+      });
+      const rows = [
+        failure("P01", job.id + "-failure"),
+        failure("P02", job.id + "-failure"),
+        failure("P01", "delivery-41-1"),
+        failure("P02", "delivery-41-2"),
+        {
+          taskId: "P02",
+          runId: "blocked",
+          decision: "reuse",
+          cause: "already-verified",
+        },
+        { taskId: "P02", runId: "normal", decision: "expected" },
+        {
+          taskId: "P02",
+          runId: "needed",
+          decision: "expected",
+          issue: { kind: "retest" },
+        },
+        {
+          taskId: "P02",
+          runId: "extra",
+          decision: "reuse",
+          cause: "avoidable",
+        },
+      ];
+      for (const row of rows) await capture(state, row, now);
+    });
+    const file = join(root, "output/private/task-followup/cursor.json");
+    const before = readFileSync(file, "utf8");
+    const view = await command(root, "show");
+    expect(view.process).toMatchObject({
+      activeTasks: 3,
+      waitingJobs: 1,
+      observedIds: 6,
+      engineering: 2,
+      engineeringTasks: 2,
+      blockedRetry: 1,
+      requiredRegression: 1,
+      repeatedWork: 1,
+    });
+    expect(view.issues).toHaveLength(6);
+    expect(readFileSync(file, "utf8")).toBe(before);
+
+    // A broken registration cannot hide the original reports or guess a total.
+    await transaction(root, "write", (state) => {
+      state.jobs[0].input.attempt = 3;
+    });
+    const damaged = await command(root, "show");
+    expect(damaged.process).toBeNull();
+    expect(damaged.issues).toEqual(view.issues);
+  },
+);

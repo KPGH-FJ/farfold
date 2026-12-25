@@ -6,12 +6,15 @@
 
 ## 当前可做
 
-- **ARCH-28 ARCH-29 ARCH-30** · [停止回放 #209](https://github.com/KPGH-FJ/farfold/pull/209) 由原开发者核同一来源同一轮停止终态。已有工具取消观察，缺原轮回执先保留未知。
-- **P49 H18 P47 P48 H13 H14 H15 P45 P46** · [归档与提醒 #200](https://github.com/KPGH-FJ/farfold/pull/200) 由原管理方保留原树和分版原件。沿[执行位置](active/windows-desktop.md#当前执行位置)核独立用户环境、提醒抑制及撤权。
+- **ARCH-28 ARCH-29 ARCH-30** · [停止回放 #209](https://github.com/KPGH-FJ/farfold/pull/209) 主 Agent 接回。先核同源原轮停止终态，工具取消不能代证。对照同文跨轮及重开后续答，缺证不补发。
+- **P49 H18 P47 P48 H13 H14 H15 P45 P46** · [归档与提醒 #200](https://github.com/KPGH-FJ/farfold/pull/200) 主 Agent 接回，原管理方保留原件。沿[执行位置](active/windows-desktop.md#当前执行位置)核正常登录、归档恢复、提醒与撤权。先核现有环境和草稿安全。
 - **ARCH-21** · 原会话仅沿十项版的原登记复核七天内返工和额外操作。到期先查已处置情况，不另约。
 - [到期接回与边界](#到期接回与边界)适用于全部工作。按[跨树入口](../docs/maintenance/task-context.md)核原始委托和剩余额度。信息不足先只读查证，关联不授予执行权。
 
 ## 已结历史
+
+- **无编号** · [研发接手与交付](active/development-upgrade.md#当前执行位置) [#246](https://github.com/KPGH-FJ/farfold/pull/246) 工程基线修复于 2026-12-25 合入 `25b912653` 并复验。沿产品任务核实际效果。
+- **无编号** · [研发接手与交付](active/development-upgrade.md#当前执行位置) [#245](https://github.com/KPGH-FJ/farfold/pull/245) 评价改动于 2026-12-25 合入 `25c0559f7` 并复验。保留原记录，不重派。
 
 - **P25 P26 P27** · [网页授权 #227](https://github.com/KPGH-FJ/farfold/pull/227) 已合入，主 Agent 已在两端 0.1.11 核实同址换页、单次截图、取消和撤回。见[实测范围](../docs/status.md#p25)。新反例按页面和接入方式补核，不重发原任务。
 - **ARCH-06 P01** · 程序选择 [#232](https://github.com/KPGH-FJ/farfold/pull/232) 在 0.1.11 已交付两端并通过主线复验。主 Agent 保管原稿、冷开和同会话修改的分端证据。独立用户首次安装未验。新反例按行为复现，不重派原范围。
