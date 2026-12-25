@@ -174,6 +174,18 @@ it("keeps backfill, uncertain order and a shared run out of first recurrence", a
       }),
     ).toEqual([]);
   }
+  const future = "2026-12-23T00:00:00.000Z";
+  const premature = {
+    harnessEvaluation: {
+      ...confirmed,
+      observedAt: future,
+      workflow: { occurredAt: future },
+    },
+    issue: { kind: "wait", cause: "case-a" },
+  };
+  expect((await capture(state, premature, now)).measurements[0].status).toBe(
+    "unrecorded",
+  );
   const conflict = {
     harnessEvaluation: confirmed,
     issue: { kind: "wait", cause: "case-a", occurredAt: handledAt },

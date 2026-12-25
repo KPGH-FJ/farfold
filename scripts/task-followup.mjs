@@ -367,6 +367,9 @@ async function summary(record, now) {
   if (record.harnessEvaluation) {
     const { readSample } = await import("./harness-evaluation.mjs");
     const sample = readSample(record.harnessEvaluation);
+    // A future event would be skipped now and mistaken for a duplicate later.
+    if (sample.workflow?.occurredAt)
+      assert.ok(Date.parse(sample.workflow.occurredAt) <= Date.parse(now));
     for (const key of ["taskId", "runId"])
       if (out[key] !== undefined) assert.equal(out[key], sample[key]);
     out.harnessEvaluation = Object.fromEntries(
