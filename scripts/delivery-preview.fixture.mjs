@@ -93,7 +93,7 @@ export function reviewResponses({
     createdAt: freshSince,
     isDraft: false,
     baseRefName: "main",
-    baseRefOid: base,
+    baseRefOid: deliveryRuns?.[0]?.metadataBase ?? base,
     headRefOid: head,
     mergeable: "MERGEABLE",
     potentialMergeCommit: { oid: merge },
@@ -187,7 +187,13 @@ export function reviewResponses({
     ghResults[`actions/jobs/${id * 10}/logs`] = [
       "[command]/usr/bin/git log -1 --format=%H",
       options.checkout ?? merge,
-      "  PR_BASE: " + (options.base ?? base),
+      "  PR_BASE: " + (options.metadataBase ?? options.base ?? base),
+      ...(options.verified
+        ? [
+            "preview-check=" +
+              [id, run.run_attempt, base, head, merge].join("/"),
+          ]
+        : []),
       "  PR_HEAD: " + (options.head ?? head),
       options.scopeLog ?? "synthetic-private-delivery",
     ].join("\n");
