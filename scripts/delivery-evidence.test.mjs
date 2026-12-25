@@ -1352,32 +1352,49 @@ posixTest("reports only missing review indexes and platforms", () => {
   expect(result.stderr).not.toContain("synthetic-private-delivery");
 });
 
+// Each case builds its own Git preview and runs the full owner-request CLI.
+// Keep their deadlines independent, including on slower filesystems.
+function requestDeclaredBehavior(entry) {
+  return runDeliveryCli({
+    adds: ["src/runtime/drafts.ts"],
+    ownerRequest: { record: true },
+    additionalInstalled: [
+      {
+        platform: "windows-x64",
+        caseId: "draft",
+        reason: "private-restore",
+        ...entry,
+      },
+    ],
+  });
+}
+
 posixTest(
-  "checks the declared behavior in the owner request without leaking private details",
+  "declared behavior requires clarification for a legacy request",
   () => {
-    const request = (entry) =>
-      runDeliveryCli({
-        adds: ["src/runtime/drafts.ts"],
-        ownerRequest: { record: true },
-        additionalInstalled: [
-          {
-            platform: "windows-x64",
-            caseId: "draft",
-            reason: "private-restore",
-            ...entry,
-          },
-        ],
-      });
-    const legacy = request({});
+    const legacy = requestDeclaredBehavior({});
+    expect(legacy.status).toBe(1);
     expect(legacy.stderr).toMatch(/clarify.*1@windows-x64/);
-    const missing = request({ observationIds: ["restore"] });
-    expect(missing.stderr).toMatch(/missing.*1@windows-x64/);
-    expect(missing.stderr).not.toContain("private-restore");
-    const valid = request({ observationIds: ["ui"] });
-    expect(valid.stderr).toBe("");
-    expect(JSON.parse(valid.stdout)).toMatchObject({
-      decision: "manual-verification-required",
-      evidence: { installed: { required: true } },
-    });
+    expect(legacy.stderr).not.toContain("private-restore");
   },
 );
+
+posixTest(
+  "declared behavior rejects a missing Windows restore privately",
+  () => {
+    const missing = requestDeclaredBehavior({ observationIds: ["restore"] });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toMatch(/missing.*1@windows-x64/);
+    expect(missing.stderr).not.toContain("private-restore");
+  },
+);
+
+posixTest("declared behavior reuses the verified UI observation", () => {
+  const valid = requestDeclaredBehavior({ observationIds: ["ui"] });
+  expect(valid.status).toBe(0);
+  expect(valid.stderr).toBe("");
+  expect(JSON.parse(valid.stdout)).toMatchObject({
+    decision: "manual-verification-required",
+    evidence: { installed: { required: true } },
+  });
+});
