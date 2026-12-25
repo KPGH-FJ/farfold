@@ -146,7 +146,22 @@ fn public_create_materializes_selected_old_oid_and_source_profile_without_touchi
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(finished.state, "ready", "{:?}", finished);
-    assert_eq!(finished.location.unwrap().ownership, "created");
+    let saved = finished.location.unwrap();
+    assert_eq!(saved.ownership, "created");
+    let cold = Worktrees::default();
+    assert_eq!(
+        cold.list(&store).unwrap().locations[0].availability,
+        "unknown"
+    );
+    let rechecked = tests::op(cold.recheck(&store, id).unwrap());
+    assert_eq!(rechecked.state, "ready");
+    let verified = rechecked.location.unwrap();
+    assert_eq!(verified.id, saved.id);
+    assert_eq!(verified.path, saved.path);
+    assert_eq!(verified.branch, saved.branch);
+    assert_eq!(verified.head_oid, selected);
+    assert_eq!(verified.revision, saved.revision + 1);
+    assert_eq!(cold.list(&store).unwrap().locations, vec![verified]);
     assert_eq!(
         fs::read(target.join("payload.txt")).unwrap(),
         b"selected\r\nline\r\n"

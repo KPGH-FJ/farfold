@@ -415,6 +415,72 @@ fn forgotten_record_after_preview_returns_settled_failure_not_unqueryable_error(
     );
 }
 #[test]
+fn restore_write_recovery_preserves_only_proven_cancellation() {
+    isolated_with_timeout(
+        "worktrees::recycle_tests::restore_write_recovery_preserves_only_proven_cancellation",
+        Duration::from_secs(if cfg!(windows) { 240 } else { 90 }),
+        || {
+            let r = Repo::new();
+            let db = r._dir.path().join("controlled.sqlite3");
+            let s = crate::meta_store::MetaStore::open(&db).unwrap();
+            let m = Worktrees::default();
+            let a = recovery_tests::archive(&m, &s, &created(&m, &s, &r));
+            let p = m
+                .recycle_inspect(&s, RecycleAction::Restore, &a.id, a.revision)
+                .unwrap();
+            assert_eq!(prepare(&m, &s, RESTORE, p).state, "prepared");
+            let mut interrupted = storage::read(&s).unwrap().1;
+            let sql = rusqlite::Connection::open(&db).unwrap();
+            sql.execute_batch(
+                r#"CREATE TRIGGER reject_cancel BEFORE UPDATE ON settings
+                    WHEN NEW.key='worktreeLocations.v1' AND NEW.value LIKE '%"state":"cancelled"%'
+                    BEGIN SELECT RAISE(ABORT,'controlled cancel write failure'); END;"#,
+            )
+            .unwrap();
+            let uncertain = op(m.cancel(&s, RESTORE).unwrap());
+            assert_eq!(uncertain.state, "unknown");
+            assert_eq!(uncertain.code.as_deref(), Some("storageUnknown"));
+            assert!(m.recheck(&s, RESTORE).is_err());
+            sql.execute_batch("DROP TRIGGER reject_cancel;").unwrap();
+            let recovered = op(m.recheck(&s, RESTORE).unwrap());
+            assert_eq!(recovered.state, "cancelled");
+            assert!(recovered.settled && !recovered.maintenance_active);
+
+            // A distinct in-memory crash fixture has a cancellation request
+            // after dispatch. Observing the retained side cannot prove a cancel.
+            let o = interrupted.operation.as_mut().unwrap();
+            o.status.state = "cancelling".into();
+            o.status.cancel_requested = true;
+            o.recycle.as_mut().unwrap().dispatched = true;
+            let other = store();
+            storage::save(&other, &None, &interrupted).unwrap();
+            let cold = Worktrees::default();
+            let checked = op(cold.recheck(&other, RESTORE).unwrap());
+            assert_eq!(checked.state, "unknown");
+            assert!(checked.cancel_requested && checked.settled && !checked.maintenance_active);
+            assert_eq!(op(cold.start(&other, RESTORE).unwrap()), checked);
+            assert_eq!(op(cold.cancel(&other, RESTORE).unwrap()), checked);
+            assert_eq!(
+                cold.list(&other).unwrap().archives[0].availability,
+                "verified"
+            );
+            assert!(
+                storage::read(&other)
+                    .unwrap()
+                    .1
+                    .operation
+                    .unwrap()
+                    .recycle
+                    .unwrap()
+                    .dispatched
+            );
+            assert!(!Path::new(&a.original_path).exists());
+            assert!(Path::new(&a.retained_path).join("a.txt").is_file());
+        },
+    );
+}
+
+#[test]
 fn cancel_before_recycle_prepare_retires_exact_action_without_future_move() {
     isolated(
         "worktrees::recycle_tests::cancel_before_recycle_prepare_retires_exact_action_without_future_move",
@@ -653,4 +719,72 @@ fn unreadable_storage_prepare_has_queryable_exact_failure_without_directory_io()
     assert!(!o.maintenance_active);
     assert_eq!(op(m.status(&s, ARCH).unwrap()).state, "failed");
     assert_eq!(op(m.cancel(&s, ARCH).unwrap()).state, "failed");
+}
+
+#[test]
+fn restore_rechecks_preserve_cancelled_and_failed_receipts_without_moving() {
+    isolated_with_timeout(
+        "worktrees::recycle_tests::restore_rechecks_preserve_cancelled_and_failed_receipts_without_moving",
+        Duration::from_secs(if cfg!(windows) { 240 } else { 90 }),
+        || {
+            let r = Repo::new();
+            let s = store();
+            let mut m = Worktrees::default();
+            let mut a = recovery_tests::archive(&m, &s, &created(&m, &s, &r));
+            const FAILED: &str = "52345678-1234-4123-8123-123456789abc";
+            for (id, state, code) in [
+                (RESTORE, "cancelled", "cancelled"),
+                (FAILED, "failed", "connectionUnconfirmed"),
+            ] {
+                let p = m
+                    .recycle_inspect(&s, RecycleAction::Restore, &a.id, a.revision)
+                    .unwrap();
+                let receipt = if id == RESTORE {
+                    assert_eq!(prepare(&m, &s, id, p).state, "prepared");
+                    op(m.cancel(&s, id).unwrap())
+                } else {
+                    op(m.prepare_recycle(
+                        &s,
+                        id,
+                        RecycleInput {
+                            inspection_id: p.inspection_id,
+                            action: p.action,
+                            expected_draft_baseline: p.draft_baseline,
+                        },
+                        |_| Err(types::error("connectionUnconfirmed")),
+                    )
+                    .unwrap())
+                };
+                assert_eq!(receipt.action, "restore");
+                assert_eq!(receipt.state, state);
+                assert_eq!(receipt.code.as_deref(), Some(code));
+                assert!(receipt.settled && !receipt.maintenance_active);
+                let before = s.worktree_raw().unwrap();
+                assert_eq!(op(m.recheck(&s, id).unwrap()), receipt);
+                assert_eq!(op(m.start(&s, id).unwrap()), receipt);
+                assert_eq!(s.worktree_raw().unwrap(), before);
+
+                m = Worktrees::default();
+                assert_eq!(op(m.recheck(&s, id).unwrap()), receipt);
+                assert_eq!(s.worktree_raw().unwrap(), before);
+                let list = m.recycle_check(&s, &a.id, a.revision).unwrap();
+                assert_eq!(list.operation.as_ref(), Some(&receipt));
+                assert!(list.locations.is_empty());
+                assert_eq!(list.archives.len(), 1);
+                assert_eq!(list.archives[0].revision, a.revision + 1);
+                assert_eq!(list.archives[0].availability, "verified");
+                assert_eq!(list.archives[0].id, a.id);
+                assert_eq!(op(m.start(&s, id).unwrap()), receipt);
+                assert!(!Path::new(&a.original_path).exists());
+                assert_eq!(
+                    std::fs::read(Path::new(&a.retained_path).join("a.txt")).unwrap(),
+                    b"fixture"
+                );
+                let saved = storage::read(&s).unwrap().1.operation.unwrap();
+                assert_eq!(saved.status, receipt);
+                assert!(!saved.completed && !saved.recycle.unwrap().dispatched);
+                a = list.archives[0].clone();
+            }
+        },
+    );
 }

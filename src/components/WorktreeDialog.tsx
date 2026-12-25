@@ -62,6 +62,7 @@ export function WorktreeDialog({
   const submittedInspection = useRef<{
     operationId: string;
     inspectionId: string;
+    owner: object;
   } | null>(null);
   const recycleOrigin = useRef<HTMLButtonElement | null>(null);
   const repositoryBlockId = useId();
@@ -73,6 +74,8 @@ export function WorktreeDialog({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      const owner = submittedInspection.current?.owner;
+      if (owner) worktrees.withdrawCreation(owner);
     };
   }, []);
   const current = () =>
@@ -108,16 +111,50 @@ export function WorktreeDialog({
     !operation.maintenanceActive
       ? operation
       : null;
+  const submission = submittedInspection.current;
+  const sameInspection =
+    submission?.operationId === state.operationId &&
+    submission.inspectionId === inspection?.inspectionId;
+  const unsuccessfulCreate =
+    operation?.kind === "operation" &&
+    operation.action === "create" &&
+    operation.settled &&
+    (operation.state === "cancelled" || operation.state === "failed");
   const retiredInspection =
-    (resultLocation !== undefined || settledUnknown?.reviewed === true) &&
-    submittedInspection.current?.operationId === state.operationId &&
-    submittedInspection.current?.inspectionId === inspection?.inspectionId;
+    sameInspection &&
+    (resultLocation !== undefined ||
+      settledUnknown?.reviewed === true ||
+      unsuccessfulCreate);
+  const createOwner =
+    sameInspection && !managing && current() && !draftStatus.interactionLocked
+      ? submission.owner
+      : undefined;
+  const createReview =
+    state.createReview &&
+    createOwner &&
+    state.createReview.receipt === operation &&
+    worktrees.canContinueCreation(createOwner, state.createReview)
+      ? state.createReview
+      : undefined;
+  const visibleReview = useRef(createReview);
+  visibleReview.current = createReview;
   const reviewable = settledUnknown && !settledUnknown.reviewed;
   const maintenanceAction =
     operation?.kind === "operation" &&
     (operation.action === "archive" ||
       operation.action === "restore" ||
       operation.action === "remove");
+  const timedOutAction =
+    state.recycleTimedOut &&
+    !state.uncertain &&
+    !state.maintenanceLocked &&
+    operation?.kind === "operation" &&
+    operation.operationId === state.operationId &&
+    operation.settled &&
+    operation.state === "cancelled" &&
+    (operation.action === "archive" || operation.action === "restore")
+      ? operation.action
+      : null;
   const operationLabel =
     operation?.kind !== "operation"
       ? S.unknownId
@@ -144,7 +181,9 @@ export function WorktreeDialog({
                 : operation.state === "failed"
                   ? S.recycleFailed
                   : operation.state === "cancelled"
-                    ? S.recycleCancelled
+                    ? timedOutAction
+                      ? S.recycleTimeout[timedOutAction]
+                      : S.recycleCancelled
                     : operation.state === "cancelling"
                       ? S.states.cancelling
                       : S.recycleRunning;
@@ -169,7 +208,9 @@ export function WorktreeDialog({
               : S.recycleResultNote
             : state.uncertain
               ? S.unknown
-              : S.delayed;
+              : unsuccessfulCreate
+                ? S.reselectRepository
+                : S.delayed;
   const canBegin =
     state.ready &&
     !state.loading &&
@@ -223,12 +264,18 @@ export function WorktreeDialog({
       <>
         {operation.code && (
           <p>
-            {operation.code === "cancelled" &&
-            (operation.state !== "cancelled" ||
-              maintenanceAction ||
-              operation.action === "recover")
-              ? S.cancelRequested
-              : worktreeErrorMessage(operation.code, operation.action)}
+            {timedOutAction
+              ? S.recycleAgain[timedOutAction]
+              : operation.code === "cancelled" &&
+                  (operation.state !== "cancelled" ||
+                    maintenanceAction ||
+                    operation.action === "recover")
+                ? S.cancelRequested
+                : unsuccessfulCreate &&
+                    operation.state === "failed" &&
+                    operation.code === "waitExpired"
+                  ? S.createCheckTimedOut
+                  : worktreeErrorMessage(operation.code, operation.action)}
           </p>
         )}
         {operation.targetPath &&
@@ -266,7 +313,7 @@ export function WorktreeDialog({
     if (!(await target.apply(checked.path))) throw new Error(S.changed);
     if (mounted.current && currentTarget.current === target) onClose();
   };
-  const submitInspection = (action: () => Promise<void>) => {
+  const submitInspection = (action: (owner: object) => Promise<void>) => {
     if (!inspection || !current() || !canBegin || working.current) return;
     const previous = worktrees.snapshot();
     // The store publishes the operation synchronously before awaiting IPC.
@@ -276,15 +323,18 @@ export function WorktreeDialog({
       previous.operation !== state.operation
     )
       return;
-    const pending = action();
+    setError(null);
+    const owner = {};
+    const pending = action(owner);
     const operationId = worktrees.snapshot().operationId;
     if (operationId && operationId !== previous.operationId)
       submittedInspection.current = {
         operationId,
+        owner,
         inspectionId: inspection.inspectionId,
       };
-    void pending.catch(() => {
-      if (mounted.current) setError(S.pending);
+    void pending.catch((reason) => {
+      if (mounted.current) setError(worktreeFailureMessage(reason));
     });
   };
   const locations = state.locations;
@@ -388,7 +438,45 @@ export function WorktreeDialog({
               <code className="worktree-path">{resultLocation.path}</code>
             )}
             {!unknownReceipt && operationDetails}
+            {createReview && (
+              <p className="worktree-path">
+                {createReview.branch.kind === "new"
+                  ? S.newBranch
+                  : S.existingBranch}{" "}
+                <code>
+                  {createReview.branch.kind === "new"
+                    ? createReview.branch.name
+                    : createReview.branch.ref}
+                </code>{" "}
+                <code>
+                  {createReview.branch.kind === "new"
+                    ? createReview.branch.startOid
+                    : createReview.branch.expectedOid}
+                </code>
+              </p>
+            )}
             <div className="worktree-actions">
+              {createOwner && createReview && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => {
+                    if (
+                      !working.current &&
+                      visibleReview.current === createReview &&
+                      submittedInspection.current === submission &&
+                      current()
+                    )
+                      void worktrees.continueCreation(
+                        createOwner,
+                        createReview,
+                      );
+                  }}
+                >
+                  {S.continueCreate}
+                </button>
+              )}
               {finishedLocation && !managing && (
                 <button
                   type="button"
@@ -423,9 +511,19 @@ export function WorktreeDialog({
                       !observed ||
                       observed.kind === "unknownOperation" ||
                       !observed.settled
-                    )
-                      await worktrees.status();
-                    else await worktrees.recheck();
+                    ) {
+                      if (
+                        createOwner &&
+                        latest.operationId &&
+                        submittedInspection.current === submission &&
+                        current()
+                      )
+                        await worktrees.checkCreation(
+                          latest.operationId,
+                          createOwner,
+                        );
+                      else await worktrees.status();
+                    } else await worktrees.recheck();
                   })
                 }
               >
@@ -576,7 +674,9 @@ export function WorktreeDialog({
               disabled={busy || !canBegin || managing}
               current={current}
               onCreate={(input) =>
-                submitInspection(() => worktrees.create(input, current))
+                submitInspection((owner) =>
+                  worktrees.create(input, current, owner),
+                )
               }
               onAdopt={(path) =>
                 submitInspection(() =>

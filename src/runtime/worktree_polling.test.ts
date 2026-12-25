@@ -118,3 +118,56 @@ it.each([true, false])(
     ).toBe(false);
   },
 );
+
+it("keeps explicit create confirmation available without automatic status replacing the receipt", async () => {
+  h.invoke.mockImplementation(async (command) => {
+    if (command === "worktree_list") return { ...list, operation: null };
+    if (command === "settings_get") return null;
+    throw Error(command);
+  });
+  const { worktrees: w, render } = await mount();
+  const owner = {};
+  const branch = {
+    kind: "existing" as const,
+    ref: "refs/heads/example",
+    expectedOid: "a".repeat(40),
+  };
+  h.invoke.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        setTimeout(() => reject({ code: "unknown" }), 15_000);
+      }),
+  );
+  const submitted = w.create(
+    {
+      inspectionId: "inspection",
+      parentPath: "/repo",
+      directoryName: "new",
+      branch,
+    },
+    () => true,
+    owner,
+  );
+  branch.ref = "refs/heads/switched";
+  await vi.advanceTimersByTimeAsync(15_000);
+  await submitted;
+  const operationId = w.snapshot().operationId!;
+  h.invoke.mockResolvedValueOnce({
+    kind: "operation",
+    action: "create",
+    state: "prepared",
+    operationId,
+    settled: false,
+    maintenanceActive: false,
+    cancelRequested: false,
+    targetPath: "/repo/new",
+  });
+  await w.checkCreation(operationId, owner);
+  const review = w.snapshot().createReview;
+  expect(review?.branch).toMatchObject({ ref: "refs/heads/example" });
+  render();
+  h.invoke.mockClear();
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(w.snapshot().createReview).toBe(review);
+});

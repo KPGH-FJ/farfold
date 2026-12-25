@@ -178,6 +178,7 @@ it("unknown prepare survives UI departure; null/wrong-ID/status failure cannot r
   pending.resolve(op("prepared"));
   await result;
   expect(d.snapshot().interactionLocked).toBe(false);
+  expect(w.snapshot().recycleTimedOut).toBeFalsy();
   expect(h.invoke.mock.calls.filter(([c]) => c === "worktree_cancel")).toEqual([
     ["worktree_cancel", { operationId: h.id }],
   ]);
@@ -409,3 +410,91 @@ it("read-only archive checks can recover the original active record, but old res
   expect(listCalls).toBe(1);
   await expect(w.checkArchive(original)).rejects.toThrow();
 });
+
+it.each([
+  ["archive", "expired"],
+  ["restore", "expired"],
+  ["restore", "manual"],
+  ["restore", "departed"],
+  ["restore", "lost"],
+  ["archive", "wrong-path"],
+] as const)(
+  "reports only confirmed preparation timeouts for %s (%s)",
+  async (action, scenario) => {
+    const pending = deferred<unknown>();
+    h.action = action;
+    const normal = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (c, args) => {
+      if (action === "restore" && c === "worktree_list")
+        return {
+          locations: [],
+          archives: [archive],
+          recoveries: [],
+          materials: [],
+          operation: null,
+        };
+      if (c === "worktree_recycle_inspect")
+        return {
+          ...inspection,
+          action,
+          revision: action === "restore" ? archive.revision : location.revision,
+        };
+      if (c === "worktree_recycle_prepare") {
+        h.id = args.operationId;
+        return pending.promise;
+      }
+      if (c === "worktree_cancel" || c === "worktree_status") {
+        if (scenario === "lost" && c === "worktree_cancel")
+          throw new Error("reply lost");
+        return {
+          ...(op("cancelled", false) as object),
+          code: "cancelled",
+          cancelRequested: true,
+          ...(scenario === "wrong-path" ? { retainedPath: "/other" } : {}),
+        };
+      }
+      if (c === "worktree_start") throw new Error("must not start");
+      return normal(c, args);
+    });
+    const { worktrees: w } = await import("./worktrees");
+    const { draftPersistence: d } = await import("./draft_storage");
+    await w.load();
+    const row =
+      action === "restore"
+        ? w.snapshot().archives[0]
+        : w.snapshot().locations[0];
+    const preview = await w.inspectRecycle(action, row);
+    let current = true;
+    const run = w.recycle(preview, () => current);
+    await vi.advanceTimersByTimeAsync(10001);
+    expect(w.snapshot().uncertain).toBe(true);
+    expect(w.snapshot().recycleTimedOut).toBeFalsy();
+    expect(d.snapshot().interactionLocked).toBe(true);
+    if (scenario === "departed") current = false;
+    if (scenario === "manual") await w.cancel();
+    pending.resolve(op("prepared"));
+    await run;
+    if (scenario === "lost" || scenario === "wrong-path") {
+      expect(w.snapshot().recycleTimedOut).toBeFalsy();
+      expect(d.snapshot().interactionLocked).toBe(true);
+      if (scenario === "lost") await w.status();
+    }
+    if (scenario !== "wrong-path") {
+      expect(w.snapshot().operation).toMatchObject({
+        action,
+        state: "cancelled",
+        maintenanceActive: false,
+      });
+      expect(d.snapshot().interactionLocked).toBe(false);
+    }
+    expect(Boolean(w.snapshot().recycleTimedOut)).toBe(
+      scenario === "expired" || scenario === "lost",
+    );
+    expect(
+      h.invoke.mock.calls.filter(([c]) => c === "worktree_cancel"),
+    ).toHaveLength(1);
+    expect(h.invoke.mock.calls.some(([c]) => c === "worktree_start")).toBe(
+      false,
+    );
+  },
+);

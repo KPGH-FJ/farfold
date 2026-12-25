@@ -9,7 +9,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { threads } from "./sessions";
-import { desktopNotificationDiagnostic } from "./desktop_notifications";
+import {
+  desktopNotificationDiagnostic,
+  registerNotificationView,
+  DesktopNotifications,
+  NOTIFICATION_STRINGS,
+} from "./desktop_notifications";
 import type { ThreadState } from "./session_types";
 
 let serial = 0;
@@ -152,30 +157,38 @@ describe("production channel desktop reminder flow", () => {
 });
 
 it.each([
-  ["approval", "resolved"],
-  ["question", "resolved"],
-  ["approval", "owner-retired"],
-  ["question", "owner-retired"],
+  ["approval", "resolved", "suppressed"],
+  ["approval", "decision queued", "suppressed"],
+  ["question", "resolved", "suppressed"],
+  ["approval", "owner-retired", "suppressed"],
+  ["question", "owner-retired", "suppressed"],
+  ["approval", "resolved", "timeout"],
+  ["question", "owner-retired", "malformed"],
 ])(
-  "withdraws in-flight %s when %s through the actual channel/store",
-  async (kind, action) => {
+  "withdraws in-flight %s when %s through the actual channel/store (%s)",
+  async (kind, action, result) => {
     const s = state();
-    let release!: (value: string) => void;
+    let release!: () => void;
     const normal = invoke.getMockImplementation()!;
     invoke.mockImplementation((command: string, ...args: unknown[]) => {
       if (command === "desktop_notification_submit")
-        return new Promise((r) => {
-          release = r;
+        return new Promise((resolve, reject) => {
+          release = () =>
+            result === "timeout"
+              ? reject(new Error("fixture timeout"))
+              : resolve(result === "malformed" ? null : "suppressed");
         });
       if (command === "desktop_notification_withdraw")
         return Promise.resolve({ state: "withdrawn" });
       return normal(command, ...args);
     });
     const requestId = `${kind}-${s.key}`;
+    const approval = permission(requestId);
+    if (action === "decision queued") approval.options[0].kind = "allow_always";
     channel.applyChannelEvent(
       s.key,
       kind === "approval"
-        ? permission(requestId)
+        ? approval
         : { kind: "elicitation", requestId, message: "Private question" },
     );
     await settle();
@@ -183,7 +196,14 @@ it.each([
       ([cmd]) => cmd === "desktop_notification_submit",
     );
     expect(calls).toHaveLength(1);
-    if (action === "owner-retired") await threads.close(s.key);
+    if (action === "decision queued") {
+      focused();
+      threads.decidePermission(s.key, requestId, "allow", "Allow", true, true);
+      expect(s.pendingPermissions[0].decision?.undoable).toBe(true);
+      await settle();
+      threads.undoPermissionDecision(s.key, requestId);
+      expect(s.pendingPermissions[0].decision).toBeNull();
+    } else if (action === "owner-retired") await threads.close(s.key);
     else
       channel.applyChannelEvent(s.key, {
         kind: "interactionExpired",
@@ -203,8 +223,313 @@ it.each([
         },
       ],
     ]);
-    release("suppressed");
+    const retired = desktopNotificationDiagnostic();
+    expect(retired).toMatchObject({
+      frontend: { kind, phase: "suppressed", reason: "not_pending" },
+      backendAttempt: {
+        rendererNonce: calls[0][1].rendererNonce,
+        sequence: calls[0][1].sequence,
+      },
+    });
+    release();
     await settle();
-    expect(desktopNotificationDiagnostic().frontend.phase).toBe("suppressed");
+    expect(desktopNotificationDiagnostic()).toEqual(retired);
+    expect(sent()).toHaveLength(1);
+    expect(
+      invoke.mock.calls.some(([cmd]) => cmd === "session_permission_respond"),
+    ).toBe(false);
+  },
+);
+
+it("does not replay or withdraw a Windows pre-dispatch failure after the request expires", async () => {
+  const s = state();
+  const first = permission("expired");
+  const normal = invoke.getMockImplementation()!;
+  invoke.mockImplementation((command: string, ...args: unknown[]) => {
+    if (command === "desktop_notification_submit")
+      return Promise.reject("WINDOWS_NOTIFICATION_NOT_FOUND");
+    return normal(command, ...args);
+  });
+  channel.applyChannelEvent(s.key, first);
+  await settle();
+  expect(desktopNotificationDiagnostic().frontend.phase).toBe("suppressed");
+  invoke.mockImplementation(normal);
+  channel.applyChannelEvent(s.key, first);
+  channel.applyChannelEvent(s.key, {
+    kind: "interactionExpired",
+    requestId: first.requestId,
+  });
+  await settle();
+  expect(s.pendingPermissions).toHaveLength(0);
+  channel.applyChannelEvent(s.key, permission("new"));
+  await settle();
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd === "desktop_notification_submit"),
+  ).toHaveLength(2);
+  expect(
+    invoke.mock.calls.some(([cmd]) => cmd === "desktop_notification_withdraw"),
+  ).toBe(false);
+  expect(desktopNotificationDiagnostic().frontend.phase).toBe("submitted");
+});
+
+function foregroundApproval(s: ThreadState) {
+  const event = permission("approve-" + s.key);
+  return {
+    ...event,
+    owner: {
+      connectionId: s.connectionId,
+      sessionId: s.nativeSessionId,
+      requestId: event.requestId,
+    },
+  };
+}
+function focused() {
+  vi.stubGlobal("document", { hidden: false, hasFocus: () => true });
+  const normal = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (name, ...args) =>
+    name === "desktop_notification_view" ? true : normal(name, ...args),
+  );
+}
+const sent = () =>
+  invoke.mock.calls.filter(([c]) => c === "desktop_notification_submit");
+it("submits one owned new approval while a different conversation is focused", async () => {
+  focused();
+  const a = state(),
+    b = state();
+  const done = registerNotificationView(b.key);
+  try {
+    const event = foregroundApproval(a);
+    channel.applyChannelEvent(a.key, event);
+    channel.applyChannelEvent(a.key, event);
+    await settle();
+    expect(sent()).toHaveLength(1);
+    const proof = sent()[0][1].foregroundApproval;
+    expect(proof).toEqual({
+      connectionId: a.connectionId,
+      requestId: event.requestId,
+      viewNonce: expect.stringMatching(/^[a-f0-9]{32}$/),
+    });
+    expect(sent()[0][1]).toMatchObject({ kind: "approval", targetKey: a.key });
+    expect(a.pendingPermissions).toHaveLength(1);
+    expect(b.pendingPermissions).toHaveLength(0);
+    expect(desktopNotificationDiagnostic()).toMatchObject({
+      frontend: { background: false, phase: "submitted" },
+    });
+    expect(JSON.stringify(desktopNotificationDiagnostic())).not.toMatch(
+      /private|approve-|reminder-channel/,
+    );
+  } finally {
+    done();
+  }
+});
+it.each([
+  "same",
+  "closed",
+  "history",
+  "connection",
+  "session",
+  "request",
+  "unowned",
+  "question",
+  "cancelled",
+  "changed view",
+  "not registered",
+])("does not exempt %s from foreground suppression", async (reason) => {
+  focused();
+  const a = state(),
+    b = state();
+  if (reason === "not registered") {
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (name, ...args) =>
+      name === "desktop_notification_view" ? false : normal(name, ...args),
+    );
+  }
+  const done = registerNotificationView(reason === "same" ? a.key : b.key);
+  try {
+    if (reason === "closed") done();
+    const event = foregroundApproval(a);
+    if (reason === "connection") event.owner.connectionId = "other";
+    if (reason === "session") event.owner.sessionId = "other";
+    if (reason === "request") event.owner.requestId = "other";
+    channel.applyChannelEvent(
+      a.key,
+      reason === "question"
+        ? { kind: "elicitation", requestId: "q", message: "Question" }
+        : reason === "unowned"
+          ? permission("no-owner")
+          : event,
+      reason !== "history",
+    );
+    if (reason === "cancelled")
+      channel.applyChannelEvent(a.key, { kind: "interactionsCancelled" });
+    if (reason === "changed view") done();
+    await settle();
+    expect(sent()).toHaveLength(0);
+  } finally {
+    done();
+  }
+});
+it("withdraws the pending foreground submission when the page leaves", async () => {
+  focused();
+  const a = state(),
+    b = state();
+  const normal = invoke.getMockImplementation()!;
+  let resolve!: (v: unknown) => void;
+  invoke.mockImplementation(async (name, ...args) =>
+    name === "desktop_notification_submit"
+      ? new Promise((r) => {
+          resolve = r;
+        })
+      : name === "desktop_notification_withdraw"
+        ? { state: "withdrawn" }
+        : normal(name, ...args),
+  );
+  const done = registerNotificationView(b.key);
+  try {
+    channel.applyChannelEvent(a.key, foregroundApproval(a));
+    await settle();
+    expect(sent()).toHaveLength(1);
+    done();
+    await settle();
+    const { rendererNonce, sequence } = sent()[0][1];
+    expect(invoke).toHaveBeenCalledWith("desktop_notification_withdraw", {
+      rendererNonce,
+      sequence,
+    });
+  } finally {
+    done();
+    resolve?.("suppressed");
+    await settle();
+  }
+});
+
+it.each(["preference off", "browser", "interrupted", "pending decision"])(
+  "keeps foreground protections for %s while B is active",
+  async (reason) => {
+    focused();
+    const a = state();
+    const done = registerNotificationView(state().key);
+    const submit = vi.fn().mockResolvedValue("submitted");
+    const notices = new DesktopNotifications({
+      background: () => false,
+      submit,
+      withdraw: vi.fn(),
+      save: vi.fn(),
+      read: async () => ({
+        enabled: reason !== "preference off",
+        successEnabled: true,
+        sound: false,
+        permission: "authorized",
+        systemAlert: true,
+        systemSound: true,
+        clickRequiresRunning: true,
+      }),
+    });
+    try {
+      if (reason === "browser") {
+        a.browserReadRequestId = "browser-request";
+        notices.observeBrowserRequest(a, a.browserReadRequestId, () => true);
+      } else if (reason === "interrupted") {
+        a.running = true;
+        notices.observe(
+          a,
+          { kind: "connectionLost", closeReason: "unexpected" },
+          true,
+        );
+      } else {
+        const event = foregroundApproval(a);
+        notices.observe(a, event, true);
+        const { applyPermissionRequest } = await import("./session_projection");
+        applyPermissionRequest(a, event);
+        if (reason === "pending decision") {
+          a.pendingPermissions[0].decision = {
+            label: "允许",
+            allow: true,
+            optionId: "allow",
+            undoable: true,
+          };
+        }
+      }
+      await settle();
+      expect(submit).not.toHaveBeenCalled();
+      expect(notices.diagnostic().frontend.reason).toBe(
+        reason === "preference off"
+          ? "disabled"
+          : reason === "pending decision"
+            ? "not_pending"
+            : "foreground",
+      );
+    } finally {
+      done();
+    }
+  },
+);
+
+it.each(["new success", "saved sound", "still current"])(
+  "keeps an older unresolved result when retiring a different timeout after a settings failure (%s)",
+  async (route) => {
+    const { applyPermissionRequest } = await import("./session_projection");
+    let failFirst!: () => void;
+    const submit = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            failFirst = () => reject(new Error("missing reply"));
+          }),
+      )
+      .mockRejectedValueOnce("WINDOWS_NOTIFICATION_SETTINGS");
+    if (route === "new success") submit.mockResolvedValueOnce("submitted");
+    submit.mockRejectedValueOnce(new Error("timeout"));
+    const withdraw = vi.fn().mockResolvedValue({ state: "withdrawn" });
+    const notices = new DesktopNotifications({
+      background: () => true,
+      read: () => invoke("desktop_notifications_get"),
+      save: async () => ({
+        ...(await invoke("desktop_notifications_get")),
+        sound: true,
+      }),
+      submit,
+      withdraw,
+    });
+    await notices.load();
+    async function ask(id: string) {
+      const thread = state();
+      const event = permission(id);
+      notices.observe(thread, event, true);
+      applyPermissionRequest(thread, event);
+      await settle();
+      return thread;
+    }
+    await ask("old");
+    await ask("settings");
+    const settingsError = NOTIFICATION_STRINGS.notSubmitted(
+      NOTIFICATION_STRINGS.windowsSettings,
+    );
+    expect(notices.snapshot().submissionError).toBe(settingsError);
+    if (route === "new success") await ask("success");
+    if (route === "saved sound") await notices.setSound(true);
+    if (route !== "still current")
+      expect(notices.snapshot().submissionError).toBeNull();
+    const last = await ask("timeout");
+    const latest = notices.diagnostic();
+    failFirst();
+    await settle();
+    expect(notices.diagnostic()).toEqual(latest);
+    expect(notices.snapshot().submissionError).toBe(
+      NOTIFICATION_STRINGS.submitError,
+    );
+    last.pendingPermissions = [];
+    notices.checkSuccess();
+    await settle();
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(
+      latest.backendAttempt?.rendererNonce,
+      latest.backendAttempt?.sequence,
+    );
+    expect(notices.snapshot().submissionError).toBe(
+      route === "still current"
+        ? settingsError
+        : NOTIFICATION_STRINGS.submitError,
+    );
   },
 );

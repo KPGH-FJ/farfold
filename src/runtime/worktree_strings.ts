@@ -96,6 +96,14 @@ export const WORKTREE_STRINGS = {
   recycleRetry: "重新检查影响",
   recyclePreparing: "正在准备文件维护…",
   recycleRunning: "正在处理工作文件…",
+  recycleTimeout: {
+    archive: "归档准备超时，未移动文件",
+    restore: "恢复准备超时，未移动文件",
+  },
+  recycleAgain: {
+    archive: "如需归档，请重新选择“归档并保留文件”，核对影响后再确认。",
+    restore: "如需恢复，请重新选择“恢复原位置”，核对影响后再确认。",
+  },
   recycleCancelled: "此次文件维护已取消，请核查实际位置。",
   recycleFailed: "未完成此次文件维护，请查看原因。",
   recycleUnknown:
@@ -116,6 +124,9 @@ export const WORKTREE_STRINGS = {
   ordinary: "选择已有文件夹",
   inspect: "选择仓库文件夹",
   create: "创建工作树",
+  continueCreate: "确认继续创建",
+  reselectRepository: "如需再次创建，请重新选择仓库文件夹。",
+  createCheckTimedOut: "创建前的检查超时。",
   manage: "已有工作树",
   manageView: "管理与恢复",
   backToLocation: "返回选择位置",
@@ -226,7 +237,8 @@ export const WORKTREE_STRINGS = {
     maintenanceBusy: "正在维护工作文件，请先核查这次操作。",
     draftChanged: "未发送内容在检查后发生变化，请重新检查影响。",
     unsentWork: "相关位置还有未发送内容，请先保留并处理。",
-    unknownDrafts: "未能核实未发送内容，请先恢复读取后再继续。",
+    unknownDrafts:
+      "无法确认未发送内容是否与此位置有关。请先核对「新对话」中保留的草稿和文件意见，以及各对话的待发消息。",
     notOwned: "此位置不属于由这里创建的工作树，不能通过这里归档。",
     notLinked: "只能归档另行创建的工作树，不能移动仓库主目录。",
     archived: "此工作树已归档，请从已归档清单恢复原位置。",

@@ -6,9 +6,9 @@ typedef void (*FFNotificationClick)(const char *target);
 typedef void (*FFNotificationSettings)(void *context, int32_t permission,
                                        bool alert, bool sound, bool success);
 typedef void (*FFNotificationSubmitted)(void *context, bool success);
-// Main-thread query of the actual main window: 0 background, 1 foreground,
+// Main-thread query for this notification: 0 permitted, 1 foreground,
 // 2 unavailable. No saved window pointer or submission context is retained.
-typedef int32_t (*FFNotificationForeground)(void);
+typedef int32_t (*FFNotificationForeground)(const char *identifier);
 // Static events and booleans only. Identifier is private correlation, never exported.
 typedef void (*FFNotificationDiagnostic)(const char *identifier, int32_t event,
                                          bool initialized, bool delegateMatches,

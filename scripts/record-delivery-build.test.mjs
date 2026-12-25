@@ -531,7 +531,8 @@ it("only projects typed package evidence and refuses embedded diagnostics in ver
 });
 
 it("binds the Windows lifecycle to the actual setup and post-NSIS program, rejecting mixed records", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "farfold-nsis-")));
+  // Windows TEMP can be a short alias. Use the native parent for this fixture.
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "farfold-nsis-"));
   const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
   const write = (id, value) => {
     const bytes = JSON.stringify(value);

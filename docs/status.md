@@ -46,6 +46,8 @@
 
 [#205](https://github.com/KPGH-FJ/farfold/pull/205) 合入后，`4245798c2` 的[主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/49760699599)通过。两份草稿的原预览均以该提交为基线。[#206](https://github.com/KPGH-FJ/farfold/pull/206) 仅合入文档，`afbfb8de4` 的[主线检查](https://github.com/KPGH-FJ/farfold/actions/runs/49925447861)通过。
 
+[#202](https://github.com/KPGH-FJ/farfold/pull/202) 的 `22f9589d7`、预览 `027816b13` 和合入 `c8460c544` 同树。预览四项通过，另核[本次主线推送](https://github.com/KPGH-FJ/farfold/actions/runs/50047912297)的实际结果。
+
 以下两项为上一轮 `a11835bbd` 基线的交接记录，分别对应 #202 的 `efbf3fa8f` 和 #200 的 `276f499c1`。
 
 - [#202 预览](https://github.com/KPGH-FJ/farfold/actions/runs/49755983496) `b83031d49` 前端和工具通过，原生按范围跳过。原 46 个路径中，4 个任务及验收脚本或测试已在 #203，12 个工具和测试由 #204 承接，16 份文档按 System 归并。13 个前端路径和五类脚本仍在草稿。旧版与试用版的[呈现对照](evidence/2026-12-16-alpha/README.md)不替代同候选双端操作。
@@ -555,6 +557,7 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 [Windows 场景](specs/infra-journeys.md#ac-windows-01)的修正仍在 [#200](https://github.com/KPGH-FJ/farfold/pull/200)。`30fcc37ea` 与 `d3dbd865c` 的产品路径一致，至 `5d6ade187` 仅调整 [P47](#p47) 提示顺序。`a55e6825f` 将 Windows 归档和恢复的只读预检等待延至 60 秒。按[分版记录](evidence/README.md#本轮分候选实测)核对。
 
+- [#200 分版实测](https://github.com/KPGH-FJ/farfold/pull/200)中，`e170d53ea` 在 Windows 保护原稿，另在可核清归属后正常归档、重开和恢复，三类文件摘要不变。另建工作树时检查超时，重查确认未开始。`b5893a817` 仅纠正已确认失败时的提示，仍须复验创建。
 - `5d6ade187` 在 Windows 两处菜单均打开目标目录。准备超时后核实未启动，明确继续一次，仅创建一树。归档预检失败，文件未移动。Mac 创建一次、冷开重查成功。
 - `208463b6b` 在 Windows 再核两处目录。归档首次被草稿保护拦下，经授权临时选定合成源仓库后归档、冷开及原位恢复成功，三类文件一致，原稿和选择复原。Mac 两版均只核到归档保护，未验正常归档恢复。
 
@@ -571,10 +574,21 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 ### P47
 
+**后台审批已决定。** 在 `66138a4a3` 上复现，已提交的后台提醒在用户作出可撤销决定后仍可能等待派发。现在无论前后台，原审批待处理、尚无决定、连接有效且仍有选项时才保留提醒。[通道回归](../src/runtime/desktop_notifications.channel.test.ts)核到同一次提醒撤回，撤销决定后没有重发，迟到结果不覆盖撤回原因。仅为受控结果，系统检查期间的实机时序仍缺证。
+
+**同次撤回与提交超时。** 主 Agent 在 #200 接续 `f7f6ce88e`。已明确撤回同一提醒时，迟到的提交超时或无效回执不再覆盖未派发原因。反向顺序只撤下该次的未知提示，保留其他未确认结果和适用的具体失败。仅超时、撤回未知或已开始派发均不能证明撤回。[前端消息通道](../src/runtime/desktop_notifications.channel.test.ts)及[回执顺序](../src/runtime/desktop_notifications.test.ts)使用模拟系统接口。未改系统派发，实机缺证仍保留。
+
 [#200 受测版本](https://github.com/KPGH-FJ/farfold/pull/200)分开核对。Windows 正常退出后无旧条目可点，退出后点击未验，当前不支持冷启动定位。下列旧包缺审批、提问及意外中断提醒的完整实测。
 
 - `bba215a84` 的 Windows 审批提醒已送达，点击定位后拒绝。未观察同一次审批在系统检查期间失效、未派发提醒被撤回且没有重发。后续 `d117b6363` 只改安装回执测试，受控检查和旧包实测均不能补齐该时序的实机证据。
 
+**撤回原因复核。** 主 Agent 在 #200 原分支接续 `d117b6363`。同一次提醒已确认撤回后，迟到的普通抑制回执会覆盖原因，撤回时新偏好也可能盖掉提交时偏好。[审批和提问](../src/runtime/desktop_notifications.channel.test.ts)、[完成](../src/runtime/desktop_notifications.success.test.ts)及[相反回执顺序](../src/runtime/desktop_notifications.test.ts)合计 9 项原先失败。另 4 项复现撤回请求失败时已知提交或抑制又显示为未知、或遗留本次临时警告。修后提醒前端四份测试 137 项通过。同一尝试保留已确认的结果和原偏好，未改系统派发。
+
+[撤回顺序](../src-tauri/src/desktop_notifications/tickets.rs)用受控等待分别核检查中、检查后派发前和无撤回，派发闭包调用 0、0、1 次。已派发后系统拒绝也不会变成未派发。实机 `bba215a84` 已送达点击后拒绝，不能证明同一次审批在系统检查期间失效、尚未派发的提醒撤回且未重发。此项仍缺实机证据，独立 Mac 用户归档及系统未抑制时的展示、声音和点击待环境恢复。
+
+[#200 受测版本](https://github.com/KPGH-FJ/farfold/pull/200)分开核对。Windows 正常退出后无旧条目可点，退出后点击未验，当前不支持冷启动定位。旧包缺审批、提问和意外中断样本，后续审批与点击结果按原 PR 分版核对。
+
+- `e170d53ea` 在 Windows 普通用户桌面从通知中心激活并回到正确对话一次。另一次真实完成横幅尝试未定位。聚焦其他对话时新审批横幅一次，点击回原请求后拒绝。未独立截取回调参数。Mac 共享屏幕时系统抑制展示。
 - `1d29dd192` 修改迟到结果提示，真实超时和迟到顺序仍未验。双端手动静音进入系统历史。Windows 原偏好关闭时完成提醒跳过，Mac 系统抑制展示。
 - `208463b6b` 的 Windows 实时横幅定位成功，通知中心历史点击失败。已有设置项不能验证首次缺项。Mac 完成提醒提交后因共享显示器被静音，未见横幅，点击未验。
 - `5d6ade187` 的 Windows 首次静音测试受阻。系统对照建立设置项后，两次真实完成提醒进入通知中心，点击未定位。Mac 核到许可和提交，送达未证。[前台跳过与实际提交](https://github.com/KPGH-FJ/farfold/blob/5d6ade1870265b7d872f058d1ff08a483a25e7c0/docs/evidence/2026-12-14-windows-desktop/README.md#前台跳过与实际提交)仅有受控回归。
