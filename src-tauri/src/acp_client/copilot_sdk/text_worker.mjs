@@ -533,9 +533,13 @@ function classify(events, root, wireModel) {
   return text ? { kind: "reply", text } : unknown;
 }
 
-// Event IDs reject control characters. Keep user messages in a separate
-// namespace within the same connection's bounded membership set.
+// Event IDs reject control characters. Keep user messages and stop owners
+// distinct within the same connection's bounded membership set.
 const userMessageKey = (id) => "\0" + id;
+function stopOwnerKey(root) {
+  if (validId(root.turnId) && validId(root.interactionId))
+    return "\x01" + JSON.stringify([root.turnId, root.interactionId]);
+}
 
 export function liveTextResult(
   events,
@@ -560,6 +564,10 @@ export function liveTextResult(
     earlierIds?.has(userMessageKey(messageId))
   )
     return unknown;
+  const owner = stopOwnerKey(root);
+  if (idle[0].aborted === true && owner && earlierIds?.has(owner))
+    return unknown;
+  if (owner) earlierIds?.add(owner);
   earlierIds?.add(userMessageKey(messageId));
   const linked = historyLineage(events, earlierIds);
   if (idle[0].aborted === true)
@@ -660,11 +668,8 @@ export function readTextHistory(
     ids.add(root.messageId);
     // An abort may identify a turn only by these two fields. Neither
     // adjacency nor equal prompt text distinguishes a reused pair.
-    let turnKey;
-    if (validId(root.turnId) && validId(root.interactionId)) {
-      turnKey = JSON.stringify([root.turnId, root.interactionId]);
-      turnOwners.set(turnKey, turnOwners.has(turnKey) ? null : root);
-    }
+    const turnKey = stopOwnerKey(root);
+    if (turnKey) turnOwners.set(turnKey, turnOwners.has(turnKey) ? null : root);
     segment = { event, root, events: [], turnKey };
   }
   if (segment) history.push(segment);
@@ -792,8 +797,11 @@ export class CopilotTextSession {
       if (
         event.type === "user.message" &&
         validHistoryId(event.data?.messageId)
-      )
+      ) {
+        const owner = stopOwnerKey(event.data);
+        if (owner) earlierIds.add(owner);
         earlierIds.add(userMessageKey(event.data.messageId));
+      }
     });
     if (
       !history ||

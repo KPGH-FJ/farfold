@@ -423,3 +423,104 @@ it.each([
     ).toBe(expected);
   },
 );
+
+it.each([false, true])(
+  "binds an interruption to a unique turn and interaction pair after resume=%s",
+  async (resume) => {
+    for (const same of ["neither", "turn", "interaction", "both", "ordinary"]) {
+      const events = [boot];
+      let sends = 0;
+      let stops = 0;
+      let session;
+      const connection = {
+        async request(method) {
+          if (method === "sessions.readPersistedEvents")
+            return { ...page(), events };
+          if (method === "session.resume")
+            return {
+              sessionId: target.sessionId,
+              nativeSessionId: target.sessionId,
+              isRemote: false,
+            };
+          if (method === "sessions.close") return {};
+          if (method === "session.model.getCurrent")
+            return { modelId: target.modelId };
+          if (method === "session.tools.getCurrentMetadata")
+            return { tools: [] };
+          if (method === "session.mcp.listConfigured") return { servers: [] };
+          if (method === "session.send")
+            return { messageId: "message-" + ++sends };
+          if (method === "session.abort") {
+            stops++;
+            return { success: true };
+          }
+          throw Error("unexpected request");
+        },
+        readTurn(_, clientTurnId) {
+          const second = sends === 1;
+          const stopping = second && same !== "ordinary";
+          const t = turn(sends + 1, {
+            clientTurnId,
+            ...(second &&
+              ["turn", "both", "ordinary"].includes(same) && {
+                turnId: "turn-1",
+              }),
+            ...(second &&
+              ["interaction", "both", "ordinary"].includes(same) && {
+                interactionId: "interaction-1",
+              }),
+          });
+          const batch = [t.question, t.start];
+          if (stopping) {
+            // The stop chain identifies its owner by this pair, not the text.
+            const { turnId, interactionId } = t.question.data;
+            t.start.data = { turnId, interactionId };
+            t.stopped.data = { turnId };
+            batch.push(
+              t.abort,
+              {
+                type: "model.call_finished",
+                data: { turnId, outcome: "cancelled" },
+              },
+              t.stopped,
+            );
+          } else batch.push(t.reply, t.end);
+          events.push(...batch);
+          return {
+            admitted() {
+              if (stopping) session.stop();
+            },
+            requestStop() {
+              return true;
+            },
+            close() {},
+            finished: Promise.resolve([
+              ...batch,
+              { type: "session.idle", data: { aborted: stopping } },
+            ]),
+          };
+        },
+      };
+      session = new CopilotTextSession(connection, target);
+      const send = () => session.send(question.data.content);
+      expect((await send()).kind).toBe("reply");
+      if (resume) {
+        await session.close();
+        session = await CopilotTextSession.resume(connection, target);
+      }
+      const expected =
+        same === "both"
+          ? "unknown"
+          : same === "ordinary"
+            ? "reply"
+            : "cancelled";
+      expect((await send()).kind, same).toBe(expected);
+      expect(stops).toBe(same === "ordinary" ? 0 : 1);
+      expect(
+        readTextHistory({ ...page(), events }, target).at(-1).result.kind,
+      ).toBe(expected);
+      expect((await send()).kind).toBe(same === "both" ? "blocked" : "reply");
+      expect(sends).toBe(same === "both" ? 2 : 3);
+    }
+  },
+);
