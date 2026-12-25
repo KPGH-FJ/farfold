@@ -533,6 +533,10 @@ function classify(events, root, wireModel) {
   return text ? { kind: "reply", text } : unknown;
 }
 
+// Event IDs reject control characters. Keep user messages in a separate
+// namespace within the same connection's bounded membership set.
+const userMessageKey = (id) => "\0" + id;
+
 export function liveTextResult(
   events,
   { clientTurnId, messageId, text, wireModel, stopAcknowledged = false },
@@ -551,9 +555,12 @@ export function liveTextResult(
     root?.clientTurnId !== clientTurnId ||
     root?.messageId !== messageId ||
     !validId(root.turnId) ||
-    root?.content !== text
+    root?.content !== text ||
+    !matchesTurn(idle[0], root) ||
+    earlierIds?.has(userMessageKey(messageId))
   )
     return unknown;
+  earlierIds?.add(userMessageKey(messageId));
   const linked = historyLineage(events, earlierIds);
   if (idle[0].aborted === true)
     return stopAcknowledged &&
@@ -782,6 +789,11 @@ export class CopilotTextSession {
     const earlierIds = recentIds();
     const history = await this.readHistory(connection, target, (event) => {
       if (validHistoryId(event.id)) earlierIds.add(event.id);
+      if (
+        event.type === "user.message" &&
+        validHistoryId(event.data?.messageId)
+      )
+        earlierIds.add(userMessageKey(event.data.messageId));
     });
     if (
       !history ||

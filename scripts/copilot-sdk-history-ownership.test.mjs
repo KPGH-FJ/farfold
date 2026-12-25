@@ -157,6 +157,10 @@ it("accepts the same owned stop live and after reopening", () => {
 });
 
 it.each([
+  ["event ID matching an earlier user message", true],
+  ["same user message", false],
+  ["same user message", true],
+  ["same user message", true, "reply"],
   ["previous reply as question parent", false],
   ["foreign parent", false],
   ["blank ID", false],
@@ -175,9 +179,13 @@ it.each([
   "checks same-text replies with %s and resume=%s after %s",
   async (sample, resume, gap) => {
     const events = [boot];
-    const valid = sample === "previous reply as question parent";
+    const separateIds = sample === "event ID matching an earlier user message";
+    const valid = sample === "previous reply as question parent" || separateIds;
     let sends = 0;
     let preceding = 1;
+    const repeated = sample === "same user message";
+    const messageId = (n) =>
+      "message-" + (repeated && n === preceding + 1 ? 1 : n);
     const connection = {
       request(method) {
         if (method === "sessions.readPersistedEvents")
@@ -193,14 +201,19 @@ it.each([
           return { modelId: target.modelId };
         if (method === "session.tools.getCurrentMetadata") return { tools: [] };
         if (method === "session.mcp.listConfigured") return { servers: [] };
-        if (method === "session.send")
-          return { messageId: "message-" + ++sends };
+        if (method === "session.send") return { messageId: messageId(++sends) };
         throw Error("unexpected request");
       },
       readTurn(_, clientTurnId) {
-        const t = turn(sends + 1, { clientTurnId });
-        if (sends === preceding) {
-          if (valid) t.question.parentId = "answer-1";
+        const t = turn(sends + 1, {
+          clientTurnId,
+          messageId: messageId(sends + 1),
+        });
+        if (sends === preceding && !repeated) {
+          if (separateIds) {
+            t.reply.id = "message-1";
+            t.end.parentId = t.reply.id;
+          } else if (valid) t.question.parentId = "answer-1";
           else if (sample === "foreign parent") t.reply.parentId = "answer-1";
           else {
             t.reply.id =
@@ -247,11 +260,13 @@ it.each([
       : { kind: "unknown" };
     expect(await send()).toEqual(last);
     const history = readTextHistory({ ...page(), events }, target);
-    expect(history.map((row) => row.result.kind)).toEqual([
-      ...Array(preceding).fill("reply"),
-      ...(gap === "cancelled" ? [gap] : []),
-      last.kind,
-    ]);
+    if (repeated) expect(history).toBeNull();
+    else
+      expect(history.map((row) => row.result.kind)).toEqual([
+        ...Array(preceding).fill("reply"),
+        ...(gap === "cancelled" ? [gap] : []),
+        last.kind,
+      ]);
     expect((await send()).kind).toBe(valid ? "reply" : "blocked");
     expect(sends).toBe(preceding + (valid ? 2 : 1));
   },
@@ -380,3 +395,31 @@ it("keeps older text and stop records without optional event or interaction fiel
     result: { kind: "unknown" },
   });
 });
+
+it.each([
+  [{}, "reply"],
+  [{ turnId: question.data.turnId }, "reply"],
+  [{ turnId: prior.question.data.turnId }, "unknown"],
+  [{ clientTurnId: prior.question.data.clientTurnId }, "unknown"],
+  [{ originatingMessageId: prior.question.data.messageId }, "unknown"],
+])(
+  "requires any supplied idle owner to match the live question (%j)",
+  (data, expected) => {
+    const { clientTurnId, messageId, content } = question.data;
+    const events = [
+      question,
+      start,
+      reply,
+      end,
+      { type: "session.idle", data },
+    ];
+    expect(
+      liveTextResult(events, {
+        clientTurnId,
+        messageId,
+        text: content,
+        wireModel: target.wireModel,
+      }).kind,
+    ).toBe(expected);
+  },
+);
