@@ -31,7 +31,9 @@ export function sameDelivery(item, number, head) {
     item.event === "pull_request" &&
     item.head_sha === head &&
     item.path === ".github/workflows/delivery.yml" &&
-    item.pull_requests?.some((candidate) => candidate.number === Number(number))
+    item.pull_requests?.filter(
+      (candidate) => candidate.number === Number(number),
+    ).length === 1
   );
 }
 function rows(log) {
@@ -75,6 +77,43 @@ function failedStep(log) {
   }
   return null;
 }
+// Only a live main ref plus the exact ordered parents can identify a preview.
+// Payload metadata is preserved separately. It never supplies a missing ref.
+export function previewMatches({ base, head, preview, parents }) {
+  return (
+    [base, head, preview].every(
+      (x) => typeof x === "string" && /^[a-f0-9]{40}$/.test(x),
+    ) &&
+    parents?.length === 2 &&
+    parents[0] === base &&
+    parents[1] === head
+  );
+}
+
+export function metadataOnly(differences) {
+  return differences.every((x) =>
+    ["pr-base-before", "pr-base-after", "event-base"].includes(x),
+  );
+}
+
+// Bind the scope job's independent ref check to this attempt and actual checkout.
+// Never treat an old failure or a new aggregate alone as a recovered check.
+function checkedPreview(log, run, target, observed) {
+  const proof = rows(log).filter((line) => line.startsWith("preview-check="));
+
+  const { base, head, preview } = target;
+  const expected = [run.id, run.run_attempt, base, head, preview].join("/");
+  return (
+    proof.length === 1 &&
+    proof[0] === "preview-check=" + expected &&
+    previewMatches(target) &&
+    run.head_sha === head &&
+    observed.checkout === preview &&
+    observed.eventHead === head &&
+    !!observed.eventBase
+  );
+}
+
 export function compareTarget(target) {
   const { base, prBase, preview, head, parents, after } = target;
   const differences = [];
@@ -132,9 +171,10 @@ function coverage(jobs, scope) {
 export function obsoleteAttempt(item) {
   return (
     item.state === "stale-event" ||
-    item.mismatches?.some((key) =>
-      ["event-base", "event-head", "checkout"].includes(key),
-    )
+    (!item.metadataVerified &&
+      item.mismatches?.some((key) =>
+        ["event-base", "event-head", "checkout"].includes(key),
+      ))
   );
 }
 
@@ -149,6 +189,54 @@ export function summarizeAttempts(attempts) {
     next: next[state],
     attempts: attempts.map(({ next: _next, ...item }) => item),
   };
+}
+
+export function assessPreview(scopeLog, run, target, scopeFinished = true) {
+  const active = run.status !== "completed";
+  let assessment;
+  const result = {};
+  const observed = identity(scopeLog);
+  const mismatches = compareTarget(target);
+  const { base, head, preview } = target;
+  if (observed.eventBase && observed.eventBase !== base)
+    mismatches.push("event-base");
+  if (observed.eventHead && observed.eventHead !== head)
+    mismatches.push("event-head");
+  if (observed.checkout && observed.checkout !== preview)
+    mismatches.push("checkout");
+  const checked = !!observed.checkout && observed.checkout === preview;
+  Object.assign(result, observed, { checkoutVerified: checked, mismatches });
+  if (
+    mismatches.length &&
+    (!target.after || target.prBase === target.after.prBase) &&
+    metadataOnly(mismatches) &&
+    checkedPreview(scopeLog, run, target, observed)
+  ) {
+    result.metadataVerified = true;
+    result.effectiveBase = base;
+  } else if (
+    mismatches.some((k) =>
+      [
+        "event-base",
+        "event-head",
+        "checkout",
+        "preview-base",
+        "preview-head",
+      ].includes(k),
+    )
+  )
+    assessment = "stale-event";
+  else if (
+    mismatches.length &&
+    !(active && !scopeLog && metadataOnly(mismatches))
+  )
+    assessment = "pr-metadata-mismatch";
+  else if (
+    Object.values(observed).some((v) => !v) &&
+    (!active || scopeFinished)
+  )
+    assessment = "unknown";
+  return { result, assessment };
 }
 
 export function diagnoseAttempt({
@@ -180,35 +268,9 @@ export function diagnoseAttempt({
   let assessment;
   if (run.event === "pull_request") {
     if (!target || run.head_sha !== target.head) return answer("unknown");
-    const observed = identity(scopeLog);
-    const mismatches = compareTarget(target);
-    const { base, head, preview } = target;
-    if (observed.eventBase && observed.eventBase !== base)
-      mismatches.push("event-base");
-    if (observed.eventHead && observed.eventHead !== head)
-      mismatches.push("event-head");
-    if (observed.checkout && observed.checkout !== preview)
-      mismatches.push("checkout");
-    const checked = !!observed.checkout && observed.checkout === preview;
-    Object.assign(result, observed, { checkoutVerified: checked, mismatches });
-    if (
-      mismatches.some((k) =>
-        [
-          "event-base",
-          "event-head",
-          "checkout",
-          "preview-base",
-          "preview-head",
-        ].includes(k),
-      )
-    )
-      assessment = "stale-event";
-    else if (mismatches.length) assessment = "pr-metadata-mismatch";
-    else if (
-      Object.values(observed).some((v) => !v) &&
-      (!active || scope?.conclusion)
-    )
-      assessment = "unknown";
+    const attempt = assessPreview(scopeLog, run, target, !!scope?.conclusion);
+    Object.assign(result, attempt.result);
+    assessment = attempt.assessment;
   } else if (run.event === "push") {
     const { checkout, eventBase } = identity(scopeLog, true);
     result.checkout = checkout;
@@ -219,7 +281,10 @@ export function diagnoseAttempt({
   } else return answer("unknown");
   if (active) return answer(assessment ?? "follow");
   if (!assessment && result.checkoutVerified && result.eventBase) {
-    const selected = resolveScope?.(result.eventBase, result.checkout);
+    const selected = resolveScope?.(
+      result.effectiveBase ?? result.eventBase,
+      result.checkout,
+    );
     if (selected) result.coverage = coverage(jobs, selected);
   }
   const failures = [];

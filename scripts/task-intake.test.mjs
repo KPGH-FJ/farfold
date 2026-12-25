@@ -173,3 +173,139 @@ it("保留前版明确归属，不认证据里的交叉引用", async () => {
     ),
   ).toBe("#200\n#209");
 });
+it("anchors a stale PR base only to the live main and exact preview parents", () => {
+  const data = page([1, 2, 3, 4]);
+  const rows = data.data.repository.pullRequests.nodes;
+  for (const item of rows) item.baseRefOid = old;
+  rows[1].potentialMergeCommit.parents.nodes[0].oid = old;
+  rows[2].potentialMergeCommit.parents.nodes.push({ oid: old });
+  rows[3].baseRefName = "release";
+  const remote = readRemote(5000, () => data);
+  expect(remote.prs[0]).toMatchObject({
+    base: main,
+    prBase: old,
+    preview: "d".repeat(40),
+  });
+  expect(remote.prs.slice(1).map((p) => p.preview)).toEqual([null, null, null]);
+  expect(describePulls("#1", remote, head).join("\n")).toContain("元数据");
+});
+
+it("resumes only the exact scope run for matching live parents with old metadata", async () => {
+  const { check } = await import("./task-events.mjs");
+  const { candidateState } = await import("./task-host-config.mjs");
+  const data = page([2]);
+  data.data.repository.pullRequests.nodes[0].baseRefOid = old;
+  const remote = readRemote(5000, () => data),
+    pr = remote.prs[0],
+    preview = pr.preview;
+  const input = {
+    kind: "ci",
+    goal: "P47",
+    platform: "dual",
+    pr: 2,
+    run: 15,
+    attempt: 2,
+    base: main,
+    head,
+    preview,
+  };
+  const ctx = { mode: "main", version: main },
+    job = { pr: 2, input };
+  const run = {
+    id: 15,
+    run_attempt: 2,
+    event: "pull_request",
+    path: ".github/workflows/delivery.yml",
+    head_sha: head,
+    pull_requests: [{ number: 2, base: { sha: old }, head: { sha: head } }],
+    status: "completed",
+    conclusion: "success",
+  };
+  const scope = {
+    name: "Delivery scope and tooling",
+    status: "completed",
+    id: 77,
+    conclusion: "success",
+    run_id: 15,
+    run_attempt: 2,
+    head_sha: head,
+  };
+  const log = [
+    "[command]/usr/bin/git log -1 --format=%H",
+    preview,
+    "  PR_HEAD: " + head,
+    "  PR_BASE: " + old,
+    "preview-check=15/2/" + main + "/" + head + "/" + preview,
+  ].join("\n");
+  const read =
+    (override = {}) =>
+    (path) =>
+      override[path] ??
+      {
+        "actions/runs/15": run,
+        "actions/runs/15/attempts/2/jobs": { total_count: 1, jobs: [scope] },
+        "actions/jobs/77/logs": log,
+      }[path];
+  expect(candidateState(ctx, job, remote)).toBe("current");
+  expect(check(input, remote, "", read())).toBe("success");
+  expect(
+    check(
+      input,
+      remote,
+      "",
+      read({ "actions/runs/15": { ...run, conclusion: "failure" } }),
+    ),
+  ).toBe("failure");
+  for (const patch of [
+    { "actions/jobs/77/logs": "" },
+    {
+      "actions/runs/15/attempts/2/jobs": {
+        total_count: 1,
+        jobs: [{ ...scope, conclusion: "failure" }],
+      },
+    },
+    {
+      "actions/runs/15/attempts/2/jobs": {
+        total_count: 1,
+        jobs: [{ ...scope, run_attempt: 1 }],
+      },
+    },
+  ])
+    expect(check(input, remote, "", read(patch))).toBe("unknown");
+  const legacyLog = log.split("preview-check=")[0];
+  const normal = readRemote(5000, () => page([2]));
+  const freshRun = {
+    ...run,
+    pull_requests: [{ number: 2, base: { sha: main }, head: { sha: head } }],
+  };
+  const normalCheck = (text) =>
+    check(
+      input,
+      normal,
+      "",
+      read({ "actions/runs/15": freshRun, "actions/jobs/77/logs": text }),
+    );
+  expect(normalCheck(legacyLog.replace(old, main))).toBe("success");
+  expect(normalCheck(legacyLog.replace(old, main).replace(preview, old))).toBe(
+    "stale",
+  );
+  expect(normalCheck("")).toBe("unknown");
+  expect(
+    check(input, remote, "", read({ "actions/jobs/77/logs": legacyLog })),
+  ).toBe("stale");
+  expect(
+    check(
+      input,
+      remote,
+      "",
+      read({ "actions/jobs/77/logs": log.replace(preview, old) }),
+    ),
+  ).toBe("stale");
+  for (const changed of [
+    { ...remote, main: old },
+    { ...remote, prs: [{ ...pr, preview: old }] },
+  ]) {
+    expect(check(input, changed, "", read())).toBe("stale");
+    expect(candidateState(ctx, job, changed)).toBe("stale");
+  }
+});

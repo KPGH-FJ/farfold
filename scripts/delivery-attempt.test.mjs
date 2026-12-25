@@ -412,3 +412,150 @@ it("preserves the Windows suite failure even when an exact case passed and Mac h
       .failures[0].exit,
   ).toBe("failure");
 });
+
+it("binds a metadata exception to the checkout, live parents and exact run attempt", () => {
+  const receipt =
+    "preview-check=" + [run.id, run.run_attempt, base, head, preview].join("/");
+  const recovered = {
+    ...target,
+    prBase: old,
+    after: { ...after, prBase: old },
+  };
+  const detail = (line, overrides = {}) =>
+    check({
+      target: recovered,
+      run: success,
+      jobs: [scope],
+      logs: () => log(old) + "\n" + line,
+      ...overrides,
+    });
+  const good = detail(receipt);
+  expect(good).toMatchObject({
+    state: "required-job-missing",
+    effectiveBase: base,
+    eventBase: old,
+    checkoutVerified: true,
+    metadataVerified: true,
+  });
+  expect(good.mismatches).toContain("event-base");
+  for (const bad of [
+    "",
+    receipt + "\n" + receipt,
+    receipt.replace(base, old),
+    receipt.replace(head, old),
+    receipt.replace(preview, old),
+    receipt.replace("/1/", "/2/"),
+    receipt.replace(String(run.id), "1"),
+  ])
+    expect(detail(bad).metadataVerified).not.toBe(true);
+  for (const changed of [
+    { head: old },
+    { base: old },
+    { preview: old },
+    { openMain: false },
+    { prBase: base },
+  ])
+    expect(
+      detail(receipt, {
+        target: { ...recovered, after: { ...recovered.after, ...changed } },
+      }).metadataVerified,
+    ).not.toBe(true);
+  expect(
+    detail(receipt, { target: { ...recovered, parents: [old, head] } })
+      .metadataVerified,
+  ).not.toBe(true);
+  expect(
+    detail(receipt, {
+      logs: () => log(old).replace(preview, old) + "\n" + receipt,
+    }).metadataVerified,
+  ).not.toBe(true);
+});
+
+it.skipIf(process.platform === "win32")(
+  "exercises both workflow gates with independent refs and a changing main",
+  async () => {
+    const { readFileSync } = await import("node:fs");
+    const { spawnSync } = await import("node:child_process");
+    const workflow = readFileSync(
+      ".github/workflows/delivery.yml",
+      "utf8",
+    ).replaceAll("\r\n", "\n");
+    const step = (name) =>
+      workflow
+        .split("- name: " + name + "\n")[1]
+        .split("run: |\n")[1]
+        .split("\n      - ")[0];
+    const before = step("Identify candidate and its changed paths").split(
+      "          if ! (\n",
+    )[0];
+    const after = step("Recheck live preview after engineering");
+    const refs = [
+      base + "\trefs/heads/main",
+      head + "\trefs/pull/2/head",
+      preview + "\trefs/pull/2/merge",
+    ].join("\n");
+    const checkGate = (script, changes = {}) =>
+      spawnSync(
+        "bash",
+        [
+          "-eo",
+          "pipefail",
+          "-c",
+          `
+git() {
+  case "$*" in
+    "rev-parse HEAD") echo "$CHECKOUT";;
+    "--no-replace-objects rev-parse HEAD^1") echo "$FIRST";;
+    "--no-replace-objects show -s --format=%P HEAD") echo "$PARENTS";;
+    "ls-remote --refs https://github.com/KPGH-FJ/farfold.git refs/heads/main refs/pull/2/head refs/pull/2/merge") echo "$REFS";;
+    *) exit 2;;
+  esac
+}
+` + script,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            PR_HEAD: head,
+            PR_NUMBER: "2",
+            PR_BASE: old,
+            GITHUB_BASE_REF: "main",
+            GITHUB_SHA: preview,
+            GITHUB_RUN_ID: "1",
+            GITHUB_RUN_ATTEMPT: "2",
+            GITHUB_EVENT_NAME: "pull_request",
+            VERIFIED_BASE: base,
+            CHECKOUT: preview,
+            FIRST: base,
+            PARENTS: base + " " + head,
+            REFS: refs,
+            ...changes,
+          },
+        },
+      );
+    expect(checkGate(before).stdout.trim()).toBe(
+      "preview-check=1/2/" + base + "/" + head + "/" + preview,
+    );
+    expect(checkGate(before, { PR_BASE: base }).status).toBe(0);
+    expect(checkGate(after).status).toBe(0);
+    for (const refsNow of [
+      "",
+      ...[base, head, preview].map((id) => refs.replace(id, old)),
+    ]) {
+      for (const step of [before, after])
+        expect(checkGate(step, { REFS: refsNow }).status).not.toBe(0);
+    }
+    for (const change of [
+      { PR_HEAD: old },
+      { CHECKOUT: old },
+      { PARENTS: base + " " + head + " " + old },
+      { PR_BASE: "" },
+      { PARENTS: head + " " + base },
+    ]) {
+      expect(checkGate(before, change).status, JSON.stringify(change)).not.toBe(
+        0,
+      );
+    }
+  },
+);

@@ -1,3 +1,4 @@
+import { previewMatches } from "./delivery-attempt.mjs";
 import { markdownContentLines } from "./task-scenarios.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -122,7 +123,7 @@ function githubPage(timeout, cursor) {
       ${cursor === null ? "recent:pullRequests(first:100,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number state}}" : ""}
       pullRequests(first:100,states:OPEN,orderBy:{field:CREATED_AT,direction:ASC},after:$after) {
         pageInfo{hasNextPage endCursor}
-        nodes{number isDraft baseRefName baseRefOid headRefOid potentialMergeCommit{oid parents(first:2){nodes{oid}}}}
+        nodes{number isDraft baseRefName baseRefOid headRefOid potentialMergeCommit{oid parents(first:3){nodes{oid}}}}
       }
     }
   }`;
@@ -180,21 +181,25 @@ export function readRemote(
       assert.match(row.headRefOid, sha);
       assert.match(row.baseRefOid, sha);
       const p = row.potentialMergeCommit;
-      const [base, head] = p?.parents.nodes ?? [];
+      const parents = p?.parents?.nodes?.map((parent) => parent.oid) ?? [];
       const targetsMain = row.baseRefName === "main";
+      const valid =
+        targetsMain &&
+        previewMatches({
+          base: main,
+          head: row.headRefOid,
+          preview: p?.oid,
+          parents,
+        });
       prs.push({
         number: row.number,
         head: row.headRefOid,
-        base: row.baseRefOid,
+        base: valid ? main : row.baseRefOid,
+        ...(valid && { parents }),
+        ...(valid && main !== row.baseRefOid && { prBase: row.baseRefOid }),
         targetsMain,
         draft: row.isDraft,
-        preview:
-          targetsMain &&
-          base?.oid === row.baseRefOid &&
-          head?.oid === row.headRefOid &&
-          sha.test(p.oid)
-            ? p.oid
-            : null,
+        preview: valid ? p.oid : null,
       });
     }
     const info = pullRequests.pageInfo;
@@ -245,7 +250,15 @@ export function describePulls(basis, remote, head) {
           : !row.preview
             ? "预览未知"
             : "";
-    const note = label + (reason ? "(" + reason + ")" : "");
+    const note =
+      label +
+      (reason
+        ? "(" + reason + ")"
+        : row.prBase
+          ? "(元数据基线 " +
+            row.prBase.slice(0, 9) +
+            "，已核当前双亲，另核实际检出)"
+          : "");
     if (!planned) other.push(note);
     else if (detail)
       summary.push(
