@@ -618,7 +618,7 @@ hostTest(
     expect(s.run("recheck", request).reason).toBe("owner-review");
     s.run("recheck", request);
     const missed = s.read().jobs[0].host.measurements;
-    expect(missed.map((m) => m.kind)).toEqual(["retest", "recovery"]);
+    expect(missed.map((m) => m.kind)).toEqual(["retry-blocked", "recovery"]);
     expect(missed.every((m) => m.status === "unrecorded")).toBe(true);
     expect(s.follow("resume").measurements.map((m) => m.status)).toEqual([
       "recorded",
@@ -626,7 +626,7 @@ hostTest(
     ]);
     expect(s.follow("resume").measurements).toEqual([]);
     expect(s.follow("show").issues.map((x) => x.kind)).toEqual([
-      "retest",
+      "retry-blocked",
       "recovery",
     ]);
     expect(s.run("status").actions).toBe(1);

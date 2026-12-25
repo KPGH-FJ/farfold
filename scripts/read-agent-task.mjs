@@ -71,12 +71,22 @@ export function issueLines(issues = []) {
       "待复核 " +
         taskId +
         " " +
-        kind +
+        (issue.blocked ? "重试已拦下，未重跑" : kind) +
         " " +
         (owner ?? "查原主责与后续证据，不据此派工") +
         (issue.cause ? " " + issue.cause : "") +
         " · 原记录 " +
-        runId,
+        runId +
+        (issue.previous
+          ? " · 查前次 " +
+            issue.previous.taskId +
+            "/" +
+            issue.previous.runId +
+            " 处置 " +
+            issue.previous.handledBy +
+            " 原主责 " +
+            (issue.previous.owner ?? "待核")
+          : ""),
     );
   }
   return lines;
@@ -307,7 +317,11 @@ if (
               ? "本次离线，仅有上次观察"
               : (job.result ?? "")),
         ),
-        ...(advisory.notices ?? []).map((n) => n.action),
+        ...(advisory.notices ?? []).map(({ action, link }) =>
+          link
+            ? `${link.taskId}/${link.runId} ${link.kind} · ${action}查 ${link.previous.taskId}/${link.previous.runId}（${link.previous.owner ?? "原主责待核"}）。`
+            : action,
+        ),
         advisory.stale ? "以下仅供定位旧条件，当前调度未知。" : null,
       ];
       const result = render(advisory);

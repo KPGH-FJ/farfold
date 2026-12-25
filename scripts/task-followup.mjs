@@ -41,6 +41,27 @@ const fresh = () => ({
 });
 const code = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/;
 const decisions = { switch: "wait", help: "manual", reuse: "retest" };
+function issueKind(record) {
+  const kind =
+    record.issue?.kind ??
+    (Object.hasOwn(decisions, record.decision)
+      ? decisions[record.decision]
+      : undefined);
+  if (record.decision === "expected" && Object.values(decisions).includes(kind))
+    return;
+  if (
+    kind === "wait" &&
+    ["scheduled", "approval"].includes(record.harnessEvaluation?.workflow?.wait)
+  )
+    return;
+  // The host's reserved cause denotes successful reuse, including on old cursors.
+  if (
+    kind === "retest" &&
+    (record.issue?.cause ?? record.cause) === "already-verified"
+  )
+    return "retry-blocked";
+  return kind;
+}
 const taskOf = (row) => row.harnessEvaluation?.taskId ?? row.taskId;
 const runOf = (row) => row.harnessEvaluation?.runId ?? row.runId;
 
@@ -51,10 +72,15 @@ function issueSummary(row) {
     taskId: taskOf(row),
     runId: runOf(row),
     kind: row.issue.kind,
+    ...(issueKind(row) === "retry-blocked" && { blocked: true }),
     cause: row.issue.cause,
     read: !!row.readAt,
     owner: row.owner,
     handledBy: row.issue.handledBy,
+    occurredAt:
+      row.issue.occurredAt ?? row.harnessEvaluation?.workflow?.occurredAt,
+    handledAt: row.issue.handledAt,
+    previous: row.previous,
     proofSha256: row.proofSha256,
     status: row.issue.handledBy
       ? "recorded"
@@ -285,7 +311,7 @@ export async function transaction(root, mode, work, beforeRetry) {
 
 // Keep only the counters used by the screen. Never copy an entire evidence
 // attachment, issue description or arbitrary diagnostic into the cursor.
-async function summary(record) {
+async function summary(record, now) {
   const out = {};
   if (record.optimization === true) return null;
   for (const k of ["platform", "risk", "model", "taskId", "runId"]) {
@@ -302,17 +328,24 @@ async function summary(record) {
       record.decision === "expected" ||
         Object.hasOwn(decisions, record.decision),
     );
-  const issue =
-    record.issue ??
-    (Object.hasOwn(decisions, record.decision)
-      ? { kind: decisions[record.decision], cause: record.cause }
-      : undefined);
-  if (issue) {
-    assert.match(issue.kind, code);
-    out.issue = { kind: issue.kind };
+  if (record.issue) assert.match(record.issue.kind, code);
+  const issue = record.issue ?? record;
+  const kind = issueKind(record);
+  if (kind) {
+    out.issue = { kind };
     if (issue.cause !== undefined) {
       assert.match(issue.cause, code);
       out.issue.cause = issue.cause;
+    }
+    for (const field of ["occurredAt", "handledAt"]) {
+      const value = issue[field];
+      if (value === undefined) continue;
+      assert.ok(field !== "handledAt" || issue.handledBy);
+      assert.match(value, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/);
+      const utc = new Date(value).toISOString();
+      assert.equal(utc, value.replace(/(\d\d:\d\d:\d\d)Z$/, "$1.000Z"));
+      assert.ok(Date.parse(utc) <= Date.parse(now));
+      out.issue[field] = utc;
     }
     if (issue.handledBy !== undefined) {
       for (const id of [out.issue.cause, issue.handledBy]) {
@@ -361,7 +394,17 @@ async function summary(record) {
 const knownCause = (issue) =>
   issue?.cause && !/^(unknown|none)$/i.test(issue.cause);
 
-function add(state, row) {
+function issueTime(row) {
+  const workflow = row.harnessEvaluation?.workflow?.occurredAt;
+  const { occurredAt, handledAt } = row.issue ?? {};
+  if (workflow && occurredAt)
+    assert.equal(Date.parse(occurredAt), Date.parse(workflow));
+  const at = occurredAt ?? workflow;
+  if (handledAt && at) assert.ok(Date.parse(at) <= Date.parse(handledAt));
+  return at;
+}
+
+function add(state, row, now) {
   const run = state.summaries.filter((x) => runOf(x) === runOf(row));
   const rows = run.filter((x) => taskOf(x) === taskOf(row));
   const shared = run.some((x) => taskOf(x) !== taskOf(row));
@@ -393,7 +436,11 @@ function add(state, row) {
   const [first] = rows;
   let prior = first;
   if (row.issue) {
-    const same = rows.filter((x) => x.issue?.kind === row.issue.kind);
+    const same = rows.filter(
+      (x) =>
+        x.issue?.kind === row.issue.kind ||
+        (row.issue.kind === "retry-blocked" && issueKind(x) === row.issue.kind),
+    );
     const matches = same.filter(
       (x) =>
         !knownCause(row.issue) ||
@@ -402,12 +449,24 @@ function add(state, row) {
     );
     assert.ok(matches.length <= 1);
     prior = matches[0] ?? rows.find((x) => !x.issue);
+    // Preserve the original proof identity of a pre-upgrade blocked retry.
+    if (prior?.issue && row.issue.kind === "retry-blocked")
+      row.issue.kind = prior.issue.kind;
   } else if (row.harnessEvaluation) {
     prior = rows.find((x) => x.harnessEvaluation) ?? first;
   }
+  // A first registration is a conservative bound for subsequent events.
+  // Never refresh it on replay or synthesize dates for legacy receipts.
+  if (
+    row.issue?.handledBy &&
+    !prior?.issue?.handledBy &&
+    Object.values(decisions).includes(row.issue.kind)
+  )
+    row.issue.handledAt ??= now;
   if (!prior) {
+    issueTime(row);
     state.summaries.push(row);
-    return { changed: true, shared };
+    return { changed: true, shared, stored: row };
   }
   if (!isDeepStrictEqual(row, prior)) {
     // Enrich a known run without replacing facts or counting it a second time.
@@ -427,6 +486,11 @@ function add(state, row) {
               if (issue.handledBy)
                 assert.equal(issue.handledBy, value.handledBy);
               issue.handledBy = value.handledBy;
+            }
+            for (const field of ["occurredAt", "handledAt"]) {
+              if (value[field] === undefined) continue;
+              if (issue[field]) assert.equal(issue[field], value[field]);
+              issue[field] = value[field];
             }
             result.issue = issue;
             continue;
@@ -448,6 +512,12 @@ function add(state, row) {
           Date.parse(b.updatedAt) > Date.parse(a.updatedAt ?? a.observedAt),
       );
     if (a || b) next.harnessEvaluation = merge(a, b ?? {});
+    const at = issueTime(next);
+    const newEvidence =
+      next.issue &&
+      (!prior.issue ||
+        next.issue.cause !== prior.issue.cause ||
+        (at && !issueTime(prior)));
     // A new incident or its first receipt takes effect at intake. Backdating
     // the receipt would label intervening reports as recurrences.
     if (
@@ -459,7 +529,7 @@ function add(state, row) {
     }
     const changed = !isDeepStrictEqual(prior, next);
     Object.assign(prior, next);
-    return { changed, shared };
+    return { changed, shared, stored: newEvidence && prior };
   }
   return { changed: false, shared };
 }
@@ -470,31 +540,33 @@ function measurement(record, status, reason) {
   for (const [name, value] of Object.entries({
     taskId: taskOf(record),
     runId: runOf(record),
-    kind:
-      record.issue?.kind ??
-      (Object.hasOwn(decisions, record.decision)
-        ? decisions[record.decision]
-        : undefined),
+    kind: issueKind(record),
     cause: record.issue?.cause ?? record.cause,
   }))
     if (typeof value === "string" && code.test(value)) item[name] = value;
   return item;
 }
 
-async function collect(state, record) {
+async function collect(state, record, now) {
   if (!record || record.optimization === true) return {};
   try {
-    const row = await summary(record);
-    const { changed, shared } = add(state, row);
+    const row = await summary(record, now);
+    const { changed, shared, stored } = add(state, row, now);
     return {
       row,
+      changed: changed && stored,
       shared: shared && changed && !!row.harnessEvaluation,
       measurement: measurement(row, changed ? "recorded" : "duplicate"),
     };
   } catch {
     // An incomplete or conflicting measurement must not suppress a safety signal.
     const emergency = {
-      issue: { kind: record.issue?.kind, cause: record.issue?.cause },
+      issue: {
+        kind: record.issue?.kind,
+        cause: Object.values(decisions).includes(record.issue?.kind)
+          ? undefined
+          : record.issue?.cause,
+      },
       taskId: record.harnessEvaluation?.taskId ?? record.taskId,
       runId: record.harnessEvaluation?.runId ?? record.runId,
     };
@@ -619,11 +691,13 @@ async function screen(
   } else {
     try {
       const { signals } = await import("./harness-signals.mjs");
-      const incomplete = [];
+      const incomplete = [],
+        changed = new Set();
       let row,
         shared = false;
       for (const item of inputs) {
-        const result = await collect(state, item);
+        const result = await collect(state, item, now);
+        if (result.changed) changed.add(result.changed);
         if (result.emergency) incomplete.push(result.emergency);
         if (result.shared) shared = true;
         if (item === record) row = result.row;
@@ -639,9 +713,25 @@ async function screen(
           taskId: row?.harnessEvaluation?.taskId ?? row?.taskId ?? finishTask,
         });
       const focus = local ? new Set(inputs.map(taskOf)) : undefined;
-      notices = signals({ now, records, phase, version, focus }).filter(
-        (item) => !state.seen.includes(item.key),
-      );
+      notices = signals({
+        now,
+        records,
+        phase,
+        version,
+        focus,
+        changed,
+      }).filter((item) => !state.seen.includes(item.key));
+      for (const { link } of notices) {
+        if (!link) continue;
+        const row = [...changed].find(
+          (x) =>
+            taskOf(x) === link.taskId &&
+            runOf(x) === link.runId &&
+            x.issue?.kind === link.kind &&
+            x.issue.cause === link.cause,
+        );
+        row.previous = link.previous;
+      }
       state.seen.push(...notices.map((item) => item.key));
       if (shared)
         notices.push({

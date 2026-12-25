@@ -675,8 +675,8 @@ test(
       expect(s.run("recheck", request).notices).toHaveLength(0);
     }
     expect(s.follow("show").issues.map((i) => i.kind)).toEqual([
-      "retest",
-      "retest",
+      "retry-blocked",
+      "retry-blocked",
     ]);
     const j = s.read().jobs[0];
     writeFileSync(join(s.cwd, ".git", j.host.result.evidence), "{}");
