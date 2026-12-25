@@ -85,6 +85,10 @@ jq -c '
 
 ## 当前证据和原回执
 
+日常交回只改受影响的用户结果。同版追加交付按行为、源码树、平台和实际配置复用证据。版本复盘时主 Agent 从拟开放范围和[活动计划](../../plans/agent-access.md#当前可做)出发，逐项对照[场景](../README.md#行为规格)、[现状](../status.md#当前结论)和原件。按用户目标合并 PR、续做和重试，区分已交且通过、失败、缺证、未交。没有报错也查最后一次实质推进和未兑现的承诺。先交回影响最大的一项，说明影响、主责、恢复条件和下一动作。没有缺口就结束。
+
+新功能核用户是否完成任务，体验改动对照原痛点，修复须复查原错和正常路径，探索说明证据支持什么决定。保留首次受阻及人工补救。工程、受控、安装版、真实任务和普通用户独立使用分别判定。[内测六项](../development-delivery.md#邀请内测的交付判断)只用于拟开放范围，缺证的范围不放行。版本提示一次，同版增量不重开复盘，各 PR 仍核实际影响。
+
 `acceptance:index --axis infrastructure` 读现行状态的十个场景。用 `--axis paths --agent <ID>` 查明确登记的接入路径，用 `--axis official --agent <ID>` 查该路径的官方承诺，用 `--axis differentiated` 查差异化范围。`--standard S1` 到 `S8` 查询历史证据。旧 168 格和原条件保留原读法。路径数是登记的验证对象数，21 家仍以目录身份为准。
 
 `acceptance:check` 与 `acceptance:revalidate` 继续使用同一签封格式和证据层级。可以在预期案例中加 `productScope: { axis: "infrastructure", id: "AC-INFRA-08" }`，并保持 `standardIds: []` 与原要求摘录。`record-installed-case.mjs begin` 可从规格输入接收该字段。检查核实案例及实际观察的绑定，复验在范围、候选、适用依赖或原件变化时重新判定。源码、夹具、单项协议记录和单次正式 UI 观察保留各自范围。实际对象是否验收通过沿状态、原件和独立复核判定。
@@ -105,17 +109,28 @@ jq -c '
 
 ## 触发与复核
 
+先定位最早偏离预期的一步，分清产品行为、任务信息、工具、环境、外部服务和权限。局部问题回原任务。仅不同目标确认同因、公共入口明确漏判或存在严重风险时考虑改共用机制。在原问题写清改前事实、预期变化、不能牺牲的结果、谁在何时复查。先验原反例、正常对照并独审。下次相关换项或交回时，原主责或已确认的接手者读回预期，核是否实际使用、问题是否减少、有无漏验、误拦、额外人工或成本。有效保留，局部有效限定范围，无收益或代价更高按原权限修正或撤回。无可比样本标收益待证，技术修复可先交回。沿已有七天回访，不另预约或制造故障。
+
 在原操作确认发生后记录。换项时 `docs:task <原编号> --record` 从标准输入读取同目标的私有脱敏摘要，和本次接回一并核写入。加 `--read-only` 只预览。前台 `--work done` 或恢复时用 `record` 带回实际求助、复测、交付或故障观察。不能从使用帮助、查看原件或身份授权推断额外协助或返工。正常批准、预定回访和必要回归用 `expected`。前台报告未知和同批到达的独立工程失败各保留原事件，补充观察和优化试验不能覆盖它们。共用检查沿原运行与尝试号记录，重复开发、重复验证和额外求助须由主责在换项或交回时核实，不能从再次查看同一作业推断。
 
-仅补事实用 `node scripts/task-followup.mjs capture < "$summary"`。已在事务内用同一个状态调用 `capture`。不借补记处理其他待办。`record` 与 `finish` 同时查到期待办。`measurements` 逐条返回 `recorded`、`duplicate` 或 `unrecorded`。冲突、缺测或暂停时保留原件，只补未记项。一次运行多个问题核销时用 `kind` 和必要的 `cause` 区分。高风险先保护现场并停相关动作，再查证。普通同因问题回原任务交一位主责，约定改前反例、改后检查、正常对照及独立复核。复发重开，外部故障用 `external`，在原独审记录中以 `restoredAt` 和 `recoverySha256` 绑定同目录的 `recovery-<摘要>.json`。恢复资料缺失或变化重新核实。
+仅补事实用 `node scripts/task-followup.mjs capture < "$summary"`。已在事务内用同一个状态调用 `capture`。不借补记处理其他待办。`record` 与 `finish` 同时查到期待办。`measurements` 逐条返回 `recorded`、`duplicate` 或 `unrecorded`。冲突、缺测或暂停时保留原件，只补未记项。一次运行多个问题核销时用 `kind` 和必要的 `cause` 区分。高风险先保护现场并停相关动作，再查证。外部故障用 `external`，在原独审记录中以 `restoredAt` 和 `recoverySha256` 绑定同目录的 `recovery-<摘要>.json`。恢复资料缺失或变化重新核实。
 
 在已有 `harnessEvaluation.workflow` 记录适用的 UTC 时间 `occurredAt`、`detectedAt`、`resumedAt`、`firstUsableAt`。用 `wait` 分列必要审批、设备占用、执行迟滞、计划等待和外部故障（`approval`、`device`、`execution`、`scheduled`、`external`）。有原件再填 `duplicateDevelopment`、`duplicateVerification` 与 `machineSeconds`。相同运行的机器成本只算一次，独立任务分开判定。修改与续问沿同一目标，扫描、重试和改期不新增样本。无基线不报告降幅。
 
-[宿主](task-host.md)的 `recheck` 在明确请求重复且核实同一产物时记录一次可避免复测，回执损坏另外保留查证。普通空闲、到期、必要授权和预定复测不算故障。已确认的换项等待、人工求助、复测可沿 `record` 或 `finish` 传 `taskId`、`runId`、`decision`（分别为 `switch`、`help`、`reuse`）和已确认的 `cause`。原因未核时省略，正常决定用 `expected`。普通同因问题在处置后从新的独立任务重新累计。旧上报和自测不重复触发。
+[宿主](task-host.md)的 `recheck` 核实原件并拦下重试时记 `retry-blocked`，回执损坏另查。旧 `retest` 中保留原因 `already-verified` 的同类记录仍按拦截读，原身份和凭据不变。确实发生的额外等待、人工救场、可避免的重复执行分别用 `issue.kind` 的 `wait`、`manual`、`retest`，沿用简写 `decision` 的 `switch`、`help`、`reuse`。正常复用、必要回归和审批用 `expected`。
+
+首次登记处置以登记时刻为界。补录时有原件可给 `issue.handledAt`。同类同因新运行优先用原 `harnessEvaluation.workflow.occurredAt`，简短记录用 `issue.occurredAt`（简写在顶层），均用 UTC。只填已核的发生时间及根因代号 `cause`，不拿录入时间替代发生时间。先后或根因不明只保留待核事实。旧处置无时间可凭原件沿原身份补齐，不重放旧事件。示例为同一目标再次出现问题，分别在隔离库用 `record`、`finish` 输入。
+
+```jsonl
+{"taskId":"P02","runId":"one","issue":{"kind":"wait","cause":"missed-check","handledBy":"fix-1","handledAt":"2026-12-21T00:00:00Z"}}
+{"taskId":"P02","runId":"two","issue":{"kind":"wait","cause":"missed-check","occurredAt":"2026-12-22T00:00:00Z"}}
+```
+
+同类同因处置后首次可判定的新运行提示一次“疑似复发，核原件”。按 `show` 的 `previous` 找原任务、运行、处置和原主责。提示不认领。核对实际顺序、适用范围和当时修复是否已生效，确认后关联新事件沿原问题续办，不等第二个目标。再次处置后可再提示。两个独立目标同因的 `repeat` 仍单独复核。换项或交回时将原件与 `measurements`、`issues` 对照，核漏记、漏报、误报和额外操作。评价不可用时标缺测并保留原件，继续安全独立项。
 
 `show` 的 `issues` 可在提示已读或中断后读回。以原 `taskId`、`runId` 的 JSON 输入 `node scripts/task-followup.mjs ack` 标已读，加 `owner` 登记接手。回报 `issue.handledBy` 仅记处置。复核时在原游标目录保存私有 `fix-<proofSha256>.json`，再用同一接手输入加 `proofSha256` 执行 `ack`。文件含原 `taskId`、`runId`、`kind`、`cause`、`handledBy`、`owner`，另有不同的 `reviewer`、完整 `candidate` 提交和 `regression`、`control`。两例分别含不同 `id` 及结果代号 `expected`、`before`、`after`。旧反例先失败，正常对照始终通过。工具核记录和摘要，审查人核执行原件。原件缺失或变动恢复待核提示。
 
-沿[接回入口](task-context.md#接回与停用)运行。登记后原评测命令会检查本次 `--task` 所选摘要，提示单独输出到标准错误。也可用 `node scripts/task-followup.mjs record < "$summary"` 从原任务的脱敏摘要取 `harnessEvaluation`，保留原 runId 和 taskId。无评估附件的事件可只给这两个编号与 `issue`。不传对话、私人标识、秘密和本机路径。完成一项时可用 `finish` 代替 `record`，输入相同。首次使用按已核原件补采，不能从未分类的旧日志猜测。输出的信号只用于选下一步，在原任务记录实际结论。提示已读不代表处置完成。核实修复与对照后，复用同一任务、运行、事件类型和根因编号，用 `record` 补一次 `issue.handledBy`，只传受限核验记录的脱敏代号。处置后同因新运行的严重事件重新提示保护。跨任务同因再复核共用入口。
+沿[接回入口](task-context.md#接回与停用)运行。登记后原评测命令会检查本次 `--task` 所选摘要，提示单独输出到标准错误。也可用 `node scripts/task-followup.mjs record < "$summary"` 从原任务的脱敏摘要取 `harnessEvaluation`，保留原 runId 和 taskId。无评估附件的事件可只给这两个编号与 `issue`。不传对话、私人标识、秘密和本机路径。完成一项时可用 `finish` 代替 `record`，输入相同。首次使用按已核原件补采，不能从未分类的旧日志猜测。输出的信号只用于选下一步，在原任务记录实际结论。提示已读不代表处置完成。实际处置后沿原任务、运行、类型和根因用 `record` 补 `issue.handledBy`，只传处置原件的脱敏代号。处置后同因新运行的严重事件重新提示保护。
 
 | 输入与执行时机                                  | 处理和去重                                                                                                                                                                                                                   |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

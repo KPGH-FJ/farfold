@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 it.each(["wait", "manual", "retest"])(
-  "reopens %s only on two new independent tasks after restart",
+  "flags the first dated %s after handling and keeps the two-goal threshold across restarts",
   async (kind) => {
     let state = fresh();
     const row = (id, done = false) =>
@@ -59,7 +59,11 @@ it.each(["wait", "manual", "retest"])(
     const hits = [];
     for (const [i, record] of records.entries()) {
       if (i === 6) state = JSON.parse(JSON.stringify(state));
-      const result = await advance(state, { phase: "event", now, record });
+      const result = await advance(state, {
+        phase: "event",
+        now: "2026-12-22T06:00:00.000Z",
+        record,
+      });
       for (const notice of result.notices) {
         expect(notice.kind).toBeDefined();
         if (notice.kind === "repeat") hits.push(record.taskId);
@@ -67,16 +71,189 @@ it.each(["wait", "manual", "retest"])(
     }
     expect(hits).toEqual(["B", "D"]);
     expect(state.summaries).toHaveLength(4);
+    const timed = (task, run, second, handledBy) => ({
+      taskId: task,
+      runId: run,
+      issue: {
+        kind,
+        cause: "case-a",
+        handledBy,
+        [handledBy ? "handledAt" : "occurredAt"]:
+          `2026-12-22T06:00:0${second}.000Z`,
+      },
+    });
+    const check = async (record) =>
+      (await capture(state, record, now)).notices.map((n) => n.kind);
+    expect(await check(timed("D", "R-D", 2, "fix-2"))).toEqual(["handled"]);
+    expect(await check(row("D"))).toEqual([]);
+    expect(await check(timed("old", "old", 1))).toEqual([]);
+    expect(await check(timed("late", "late", 1, "fix-old"))).toEqual([]);
     expect(
-      (await capture(state, row("D", true), now)).notices.map((n) => n.kind),
-    ).toEqual(["handled"]);
-    expect((await capture(state, row("D"), now)).notices).toEqual([]);
-    expect((await capture(state, row("E"), now)).notices).toEqual([]);
-    expect((await capture(state, row("F"), now)).notices).toMatchObject([
-      { kind: "repeat" },
-    ]);
+      await check({ ...timed("trial", "trial", 3), optimization: true }),
+    ).toEqual([]);
+    const first = timed("E", "R-E", 3);
+    expect(await check(first)).toEqual(["recurrence"]);
+    state = JSON.parse(JSON.stringify(state));
+    expect(await check(first)).toEqual([]);
+    expect(await check(timed("E", "E-2", 4))).toEqual([]);
+    expect(await check(timed("F", "R-F", 5))).toEqual(["repeat"]);
+    expect(await check(timed("E", "R-E", 6, "fix-3"))).toEqual(["handled"]);
+    expect(await check(timed("E", "E-3", 7))).toEqual(["recurrence"]);
   },
 );
+
+it("keeps backfill, uncertain order and a shared run out of first recurrence", async () => {
+  const state = fresh();
+  const handled = sample("A", "wait", "proof-1");
+  const old = sample("old", "wait");
+  await capture(state, handled, now);
+  delete state.summaries[0].issue.handledAt; // Pre-upgrade receipt with its original seen key.
+  state.summaries.push(old);
+  const [legacy] = state.seen;
+  const captureKinds = async (record, batch) =>
+    (await capture(state, record, now, batch)).notices.map((n) => n.kind);
+  expect(await captureKinds(old)).not.toContain("recurrence");
+  const handledAt = "2026-12-21T00:00:00.000Z";
+  expect(
+    await captureKinds({ ...handled, issue: { ...handled.issue, handledAt } }),
+  ).toEqual([]);
+  expect(await captureKinds(old)).toEqual([]);
+  expect(state.seen).toContain(legacy);
+  const event = {
+    taskId: "old",
+    runId: "fresh",
+    decision: "switch",
+    cause: "case-a",
+    occurredAt: now,
+  };
+  for (const change of [
+    { cause: "unknown" },
+    { cause: "other" },
+    { decision: "expected" },
+    {
+      decision: "expected",
+      issue: { kind: "wait", cause: "case-a", occurredAt: now },
+    },
+    { decision: "help" },
+    { occurredAt: undefined },
+    { occurredAt: handledAt },
+  ])
+    expect(
+      await captureKinds({
+        ...event,
+        ...change,
+        runId: "run-" + state.summaries.length,
+      }),
+    ).not.toContain("recurrence");
+  expect(
+    await captureKinds(event, [{ ...event, taskId: "shared" }]),
+  ).not.toContain("recurrence");
+  expect(
+    await captureKinds({
+      ...event,
+      runId: "new-risk",
+      issue: { kind: "permission" },
+    }),
+  ).toContain("event");
+  const confirmed = {
+    taskId: "P02",
+    runId: "confirmed",
+    observedAt: now,
+    workflow: { occurredAt: now },
+  };
+  for (const wait of ["approval", "scheduled"]) {
+    const harnessEvaluation = {
+      ...confirmed,
+      runId: wait,
+      workflow: { occurredAt: now, wait },
+    };
+    expect(
+      await captureKinds({
+        harnessEvaluation,
+        issue: { kind: "wait", cause: "case-a" },
+      }),
+    ).toEqual([]);
+  }
+  const future = "2026-12-23T00:00:00.000Z";
+  const premature = {
+    harnessEvaluation: {
+      ...confirmed,
+      observedAt: future,
+      workflow: { occurredAt: future },
+    },
+    issue: { kind: "wait", cause: "case-a" },
+  };
+  expect((await capture(state, premature, now)).measurements[0].status).toBe(
+    "unrecorded",
+  );
+  const conflict = {
+    harnessEvaluation: confirmed,
+    issue: { kind: "wait", cause: "case-a", occurredAt: handledAt },
+  };
+  expect((await capture(state, conflict, now)).measurements[0].status).toBe(
+    "unrecorded",
+  );
+  expect(
+    await captureKinds({
+      harnessEvaluation: confirmed,
+      issue: { kind: "wait", cause: "case-a" },
+    }),
+  ).toEqual(["recurrence", "repeat"]);
+});
+
+it("uses the latest handling for late evidence and never opens a second cycle on a shared receipt", async () => {
+  const state = fresh();
+  const row = (taskId, runId, second, receipt) => ({
+    taskId,
+    runId,
+    issue: {
+      kind: "manual",
+      cause: "same",
+      handledBy: receipt,
+      [receipt ? "handledAt" : "occurredAt"]:
+        second && `2026-12-22T06:00:0${second}.000Z`,
+    },
+  });
+  const send = async (...args) =>
+    (await capture(state, row(...args), now)).notices.filter(
+      (n) => n.kind === "recurrence",
+    );
+  await send("A", "one", 1, "fix-1");
+  await send("B", "two");
+  await send("B", "three");
+  await send("C", "four", 4, "fix-2");
+  expect(await send("B", "two", 2)).toEqual([]);
+  expect(await send("B", "three", 5)).toMatchObject([
+    { link: { previous: { taskId: "C", runId: "four" } } },
+  ]);
+  await send("D", "four", 4, "fix-2");
+  expect(await send("B", "five", 6)).toEqual([]);
+  const invalid = row("A", "bad", 2, "bad");
+  invalid.issue.occurredAt = now;
+  expect((await capture(state, invalid, now)).measurements[0].status).toBe(
+    "unrecorded",
+  );
+});
+
+it("distinguishes a blocked retry on legacy cursors without duplicating the original work", async () => {
+  const state = fresh();
+  const old = {
+    ...ids("P01"),
+    issue: { kind: "retest", cause: "already-verified" },
+    owner: "tools",
+  };
+  state.summaries.push(old);
+  const result = await capture(
+    state,
+    { ...ids("P01"), decision: "reuse", cause: "already-verified" },
+    now,
+  );
+  expect(result.measurements).toMatchObject([
+    { kind: "retry-blocked", status: "duplicate" },
+  ]);
+  expect(result.issues).toMatchObject([{ owner: "tools", blocked: true }]);
+  expect(state.summaries).toEqual([old]);
+});
 
 // Every call starts a fresh process in a distinct Git common directory.
 // No change to the caller's cursor or network access is needed.
@@ -178,12 +355,17 @@ it(
       "docs/status.md",
     ])
       cpSync(path, join(cwd, path), { recursive: true });
-    const readTask = () =>
+    const readTask = (record) =>
       execFileSync(
         process.execPath,
-        ["scripts/read-agent-task.mjs", "P02", "--read-only"],
+        [
+          "scripts/read-agent-task.mjs",
+          "P02",
+          record ? "--record" : "--read-only",
+        ],
         {
           cwd,
+          input: record && JSON.stringify(record),
           encoding: "utf8",
           stdio: "pipe",
           timeout: 20000,
@@ -216,7 +398,9 @@ it(
       return { path, ack: { ...assigned, proofSha256 } };
     };
     const { path, ack } = save(proof);
-    run("record", sample("P02", "retest", "proof-1"));
+    const original = sample("P02", "retest", "proof-1");
+    original.issue.handledAt = "2026-12-21T05:00:00.000Z";
+    run("record", original);
     expect(run("show").issues[0].status).toBe("recorded");
     expect(readTask()).toContain("待复核 P02");
     expect(() => run("ack", ack)).toThrow(); // Not previously assigned.
@@ -246,6 +430,38 @@ it(
     expect(readTask()).toContain("待复核 P02");
     expect(() => run("ack", ack)).toThrow();
     expect(readFileSync(file)).toEqual(verified);
+
+    const next = {
+      taskId: "P02",
+      runId: "next",
+      decision: "reuse",
+      cause: "case-a",
+      occurredAt: now,
+    };
+    expect(readTask(next)).toContain("疑似复发，核原件");
+    const after = readFileSync(file);
+    const view = run("show");
+    expect(view.issues).toMatchObject([
+      { ...assigned, status: "recorded" },
+      {
+        runId: "next",
+        status: "reported",
+        read: false,
+        previous: { ...assigned, handledBy: "proof-1" },
+      },
+    ]);
+    expect(view.issues[1].owner).toBeUndefined();
+    expect(readTask()).toContain("查前次 P02/R-P02 处置 proof-1 原主责 tools");
+    expect(readTask()).not.toContain("疑似复发");
+    expect(readFileSync(file)).toEqual(after);
+    expect(run("finish", next).measurements).toMatchObject([
+      { status: "duplicate" },
+    ]);
+    expect(
+      run("record", { ...next, taskId: "P03", runId: "next-2" }).notices.map(
+        (n) => n.kind,
+      ),
+    ).toEqual(["repeat"]);
   },
 );
 

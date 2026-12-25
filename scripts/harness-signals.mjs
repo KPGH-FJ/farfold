@@ -14,17 +14,22 @@ const immediate = {
   unknown: "保护原任务，不重发，核对原始回执与实际结果。",
   recovery: "保护原工作，核对接回登记、执行者和已有处置，不重复执行。",
 };
-const repeatOnly = ["wait", "manual", "retest"];
+const ordinary = ["wait", "manual", "retest"];
 const known = (value) =>
   typeof value === "string" &&
   value.trim() !== "" &&
   !/^(unknown|n\/a|未知|缺测)$/i.test(value.trim());
 
-function issues(records, emit, focus) {
+function issues(records, emit, focus, stamp, changed) {
   const tasks = new Map();
   const handled = new Map();
   const resolved = new Set();
   const owners = new Map();
+  const dated = [];
+  function include(root, task) {
+    if (!tasks.has(root)) tasks.set(root, { ids: new Set(), window: root });
+    tasks.get(root).ids.add(task);
+  }
   for (const record of records) {
     const run = record.harnessEvaluation?.runId ?? record.runId;
     const task = record.harnessEvaluation?.taskId ?? record.taskId;
@@ -40,12 +45,16 @@ function issues(records, emit, focus) {
     const root =
       known(cause) && !/^none$/i.test(cause.trim()) ? cause.trim() : undefined;
     const urgent = Object.hasOwn(immediate, kind);
-    if (!urgent && !repeatOnly.includes(kind)) continue;
+    // A successful reuse request is a distinct observation, never a rerun.
+    const blocked =
+      kind === "retry-blocked" ||
+      (kind === "retest" && root === "already-verified");
+    if (!urgent && !ordinary.includes(kind) && !blocked) continue;
     const receipt = record.issue.handledBy;
-    const key = JSON.stringify([kind, root]);
+    const key = JSON.stringify([blocked ? "retry-blocked" : kind, root]);
     // Imports can replay an earlier report or its receipt after newer
     // incidents. Neither is a new occurrence or a second fix boundary.
-    const occurrence = JSON.stringify([kind, root, task, run]);
+    const occurrence = JSON.stringify([key, urgent ? task : null, run]);
     if (resolved.has(occurrence)) continue;
     // Summaries are ordered by incident or first handling, never by rescan.
     // A receipt covers just the reported run. A later report with a new
@@ -59,11 +68,16 @@ function issues(records, emit, focus) {
       /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(receipt)
     ) {
       resolved.add(occurrence);
-      handled.set(key, run);
+      const at = Date.parse(record.issue.handledAt);
+      const prior = handled.get(key);
+      // A late import cannot roll a newer handling boundary back.
+      if (at < prior?.at) continue;
+      handled.set(key, { task, run, receipt, at, owner: record.owner });
       // Recording an intervention starts a new window for recurrence only.
       // Verification of the fix is separate and keeps its original evidence.
       // Keep the old cause-only key for the first alert on existing cursors.
-      tasks.set(root, { ids: new Set(), window: [root, run, receipt] });
+      if (!(at < tasks.get(root)?.at))
+        tasks.set(root, { ids: new Set(), window: [root, run, receipt], at });
       if (!focus || focus.has(task))
         emit(
           "handled",
@@ -73,7 +87,7 @@ function issues(records, emit, focus) {
         );
       continue;
     } else if (urgent && (!focus || focus.has(task))) {
-      const prior = handled.get(key);
+      const prior = handled.get(key)?.run;
       if (prior && known(run) && run !== prior)
         emit(
           "event",
@@ -84,8 +98,55 @@ function issues(records, emit, focus) {
       else emit("event", kind, root ?? [run ?? task ?? null], immediate[kind]);
     }
     if (!root || !known(task) || owners.get(run) === null) continue;
-    if (!tasks.has(root)) tasks.set(root, { ids: new Set(), window: root });
-    tasks.get(root).ids.add(task);
+    if (!urgent && !blocked) {
+      const workflow = record.harnessEvaluation?.workflow;
+      if (
+        record.decision === "expected" ||
+        (kind === "wait" && ["scheduled", "approval"].includes(workflow?.wait))
+      )
+        continue;
+      const at = Date.parse(record.issue.occurredAt ?? workflow?.occurredAt);
+      if (at > stamp) continue;
+      if (Number.isFinite(at))
+        dated.push({ record, key, kind, root, task, run, at, occurrence });
+      if (at <= tasks.get(root)?.at) continue;
+    }
+    include(root, task);
+  }
+  // Time or cause can be supplied after another handling. Compare with the
+  // latest boundary, even if the enriched row precedes it in the cursor.
+  for (const { record, key, kind, root, task, run, at, occurrence } of dated) {
+    if (resolved.has(occurrence)) continue;
+    const prior = handled.get(key);
+    if (
+      prior &&
+      at > prior.at &&
+      known(run) &&
+      (!changed || changed.has(record)) &&
+      (!focus || focus.has(task))
+    ) {
+      emit(
+        "recurrence",
+        kind,
+        [root, prior.run, prior.receipt],
+        "疑似复发，核原件。请原主责核发生顺序、适用范围和修复生效情况，不另派工。",
+        {
+          taskId: task,
+          runId: run,
+          kind,
+          cause: root,
+          previous: {
+            taskId: prior.task,
+            runId: prior.run,
+            handledBy: prior.receipt,
+            owner: prior.owner,
+          },
+        },
+      );
+    }
+    // A late timestamp can also establish membership in the current window.
+    // With an undated legacy receipt keep the original window untouched.
+    if (at > tasks.get(root)?.at) include(root, task);
   }
   for (const { window, ids } of tasks.values()) {
     if (ids.size > 1 && (!focus || [...ids].some((id) => focus.has(id))))
@@ -93,7 +154,7 @@ function issues(records, emit, focus) {
         "repeat",
         "cause",
         window,
-        (Array.isArray(window) ? "同一问题在处置后复发。" : "") +
+        (Array.isArray(window) ? "核实是否复发。" : "") +
           "归入原问题，核对不同任务的根因、共享入口、组件和环境，保留反例。",
       );
   }
@@ -307,7 +368,7 @@ function periods(now, phase, version, last, emit) {
 
 // The caller persists returned keys across worktrees. For finish, the last
 // summary identifies the task being closed, independent of historical order.
-export function signals({ now, records = [], phase, version, focus }) {
+export function signals({ now, records = [], phase, version, focus, changed }) {
   const stamp = Date.parse(now);
   if (
     typeof now !== "string" ||
@@ -322,14 +383,15 @@ export function signals({ now, records = [], phase, version, focus }) {
   const inputs = records.filter((record) => record && !record.optimization);
   if (!inputs.length && records.length) return [];
   const result = new Map();
-  function emit(kind, category, identity, action) {
+  function emit(kind, category, identity, action, link) {
     const digest = createHash("sha256")
       .update(JSON.stringify(identity))
       .digest("hex");
     const key = [kind, category, digest].join(":");
-    result.set(key, { key, kind, action });
+    if (!result.has(key))
+      result.set(key, { key, kind, action, ...(link && { link }) });
   }
-  issues(inputs, emit, focus);
+  issues(inputs, emit, focus, stamp, changed);
   const rows = observations(inputs, stamp);
   followUp(rows, stamp, emit, focus);
   compare(rows, stamp, emit, focus);
