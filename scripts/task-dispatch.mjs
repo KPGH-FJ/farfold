@@ -388,6 +388,22 @@ export async function enable(ctx) {
     // Recheck the final aliases, including shared runs, under the lock.
     // Older foreground clients cannot vouch for their prerequisite scope.
     const blocked = reservations(s);
+    // A session may be between foreground operations. Keep the task and
+    // its upstream work free of competing background reservations.
+    if (s.coordination) {
+      need(
+        s.coordination.version === 1 &&
+          s.coordination.tasks.every(
+            (t) =>
+              ["done", "cancelled"].includes(t.phase) ||
+              (readOnly(ctx) &&
+                !blocked(t) &&
+                !(t.aliases ?? []).some((goal) => blocked({ goal })) &&
+                t.needs.every((goal) => !blocked({ goal }))),
+          ),
+        "foreground-owner",
+      );
+    }
     need(
       !external.some((j) =>
         targets(j).some((t) => blocked({ ...j.input, ...t })),

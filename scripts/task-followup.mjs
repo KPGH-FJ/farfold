@@ -146,12 +146,19 @@ function status(state) {
       references,
       observationOnly: true,
     }));
-  if (state.host?.active !== true) return { issues, foreground, observations };
+  const view = { issues, foreground, observations };
+  if (
+    state.coordination?.version === 1 &&
+    Array.isArray(state.coordination.tasks)
+  ) {
+    view.coordination = state.coordination.tasks
+      .filter((t) => !["done", "cancelled"].includes(t.phase))
+      .map(({ goal, pr, phase, rev }) => ({ goal, pr, phase, rev }));
+  }
+  if (state.host?.active !== true) return view;
   const { paused, version, lastCheck } = state.host;
   return {
-    issues,
-    foreground,
-    observations,
+    ...view,
     host: { paused, version, lastCheck },
   };
 }
@@ -178,6 +185,12 @@ async function proofBytes(root, prefix, proofSha256) {
   }
   assert.equal(createHash("sha256").update(bytes).digest("hex"), proofSha256);
   return bytes;
+}
+
+// Only an explicit, private observation can support transfer after a crash.
+// The proof format and hash pin the review. Inspect its primary evidence too.
+export async function stoppedReview(root, sha) {
+  return JSON.parse((await proofBytes(root, "stopped", sha)).toString("utf8"));
 }
 
 async function verifyProof(
@@ -814,7 +827,7 @@ export async function evaluateSelected(records) {
 
 // Read remote evidence against a snapshot, never while holding the shared
 // cursor lock. A cancellation, recovery or other intervening change wins.
-async function probe(root, remote, cmd, data, registeredId) {
+export async function probe(root, remote, cmd, data, registeredId) {
   if (!remote) return () => "offline";
   const jobs = await transaction(root, "inspect", (state) => state.jobs);
   const watch =
@@ -925,6 +938,8 @@ export async function command(root, cmd, data = {}, live = false) {
     const count = state.jobs.length;
     const job = register(state.jobs, data.input, data.owner, registeredAt);
     assert.ok(!job.host);
+    if (state.coordination?.tasks.some((t) => t.watch === job.id))
+      assert.ok(!job.references?.length);
     // Only a newly registered client is known to support the hosted schema.
     if (state.jobs.length > count) job.observerCompatible = true;
     return job;
@@ -977,6 +992,18 @@ export async function command(root, cmd, data = {}, live = false) {
       assert.ok(job && job.id === identity(job.input));
       assert.equal(data.owner, job.owner);
       assert.ok(!job.host || cmd === "available");
+      const task = state.coordination?.tasks.find((t) => t.watch === job.id);
+      if (task) {
+        const { localActor } = await import("./task-coordination.mjs");
+        const actor = localActor(root);
+        assert.ok(task.tree === actor.tree && task.actor === actor.actor);
+        if (
+          cmd === "claim" ||
+          (cmd === "recover" && data.outcome === "not-started")
+        )
+          assert.equal(task.phase, "wait");
+        if (cmd === "cancel") assert.notEqual(task.phase, "handoff");
+      }
       if (
         cmd === "claim" ||
         (cmd === "recover" && data.outcome === "not-started")
@@ -1136,6 +1163,25 @@ export async function waitForChange(
   const limit = performance.now() + budget;
   const snapshot = () =>
     transaction(root, "inspect", async (state) => {
+      // The observation role is stable across a handoff. The old operator
+      // must still stop watching at the next bounded read, including when
+      // ownership changes during the network request.
+      const linked = state.coordination?.tasks.filter(
+        (t) => t.watch && ids.includes(t.watch),
+      );
+      if (linked?.length) {
+        const { localActor } = await import("./task-coordination.mjs");
+        const ctx = localActor(root);
+        if (
+          linked.some(
+            (t) =>
+              t.actor !== ctx.actor ||
+              t.tree !== ctx.tree ||
+              t.phase !== "wait",
+          )
+        )
+          return null;
+      }
       const jobs = ids.map((id) => {
         const job = state.jobs.find((j) => j.id === id);
         assert.ok(job && job.owner === owner && identity(job.input) === id);
@@ -1148,6 +1194,7 @@ export async function waitForChange(
   const deadline = Date.parse(until);
   for (;;) {
     const jobs = await snapshot();
+    if (!jobs) return { reason: "changed", jobs: [] };
     const next = Math.min(
       deadline,
       ...jobs
@@ -1186,6 +1233,7 @@ export async function waitForChange(
     // Re-read even on the last pass. Cancellations and claims during network
     // I/O win over remote hints. Deadlines use the time after the final read.
     const current = await snapshot();
+    if (!current) return { reason: "changed", jobs: [] };
     const now = new Date().toISOString();
     const visible = jobs.map((job, i) => {
       const v = current[i].state === "waiting" ? job : current[i];

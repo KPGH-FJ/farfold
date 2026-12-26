@@ -82,6 +82,36 @@ function setup(observer = true) {
 }
 
 test(
+  "a session between two actions keeps its work and its prerequisites while independent observation remains possible",
+  timeout,
+  async () => {
+    const s = setup();
+    const root = join(s.cwd, ".git");
+    const change = (task) =>
+      transaction(root, "write", (s) => {
+        s.coordination = {
+          version: 1,
+          epoch: 1,
+          tasks: [{ goal: "work", needs: [], phase: "verify", ...task }],
+        };
+      });
+    s.run("configure", s.config);
+    for (const conflict of [{ goal: "A" }, { pr: 42 }, { needs: ["shared"] }]) {
+      await change(conflict);
+      expect(s.run("enable", {}, true).reason).toBe("foreground-owner");
+    }
+    await change({ pr: 54 });
+    s.run("enable");
+    expect(s.run("status")).toMatchObject({
+      actions: 0,
+      claims: 0,
+      workers: 0,
+    });
+    s.run("disable");
+  },
+);
+
+test(
   "a pending approval reserves its own goals and aliases, never the independent desktop",
   timeout,
   () => {
