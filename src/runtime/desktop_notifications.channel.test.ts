@@ -325,9 +325,12 @@ function foregroundApproval(s: ThreadState) {
 function focused() {
   vi.stubGlobal("document", { hidden: false, hasFocus: () => true });
   const normal = invoke.getMockImplementation()!;
-  invoke.mockImplementation(async (name, ...args) =>
-    name === "desktop_notification_view" ? true : normal(name, ...args),
-  );
+  let order = 0;
+  invoke.mockImplementation(async (name, ...args) => {
+    if (name === "desktop_notification_view_order") return ++order;
+    if (name === "desktop_notification_view") return true;
+    return normal(name, ...args);
+  });
 }
 const sent = () =>
   invoke.mock.calls.filter(([c]) => c === "desktop_notification_submit");
@@ -408,39 +411,69 @@ it.each([
     done();
   }
 });
-it("withdraws the pending foreground submission when the page leaves", async () => {
-  focused();
-  const a = state(),
-    b = state();
-  const normal = invoke.getMockImplementation()!;
-  let resolve!: (v: unknown) => void;
-  invoke.mockImplementation(async (name, ...args) =>
-    name === "desktop_notification_submit"
-      ? new Promise((r) => {
-          resolve = r;
-        })
-      : name === "desktop_notification_withdraw"
-        ? { state: "withdrawn" }
-        : normal(name, ...args),
-  );
-  const done = registerNotificationView(b.key);
-  try {
-    channel.applyChannelEvent(a.key, foregroundApproval(a));
-    await settle();
-    expect(sent()).toHaveLength(1);
-    done();
-    await settle();
-    const { rendererNonce, sequence } = sent()[0][1];
-    expect(invoke).toHaveBeenCalledWith("desktop_notification_withdraw", {
-      rendererNonce,
-      sequence,
+it.each([false, true])(
+  "withdraws the pending foreground submission when the page leaves (reopen=%s)",
+  async (reopen) => {
+    focused();
+    const a = state(),
+      b = state();
+    const normal = invoke.getMockImplementation()!;
+    let resolve!: (v: unknown) => void;
+    const original = new Promise((r) => {
+      resolve = r;
     });
-  } finally {
-    done();
-    resolve?.("suppressed");
-    await settle();
-  }
-});
+    let first = true;
+    invoke.mockImplementation(async (name, ...args) => {
+      if (name === "desktop_notification_submit" && first) {
+        first = false;
+        return original;
+      }
+      if (name === "desktop_notification_withdraw")
+        return { state: "withdrawn" };
+      return normal(name, ...args);
+    });
+    const done = registerNotificationView(b.key);
+    try {
+      channel.applyChannelEvent(a.key, foregroundApproval(a));
+      await settle();
+      expect(sent()).toHaveLength(1);
+      done();
+      await settle();
+      const { rendererNonce, sequence } = sent()[0][1];
+      expect(invoke).toHaveBeenCalledWith("desktop_notification_withdraw", {
+        rendererNonce,
+        sequence,
+      });
+      if (reopen) {
+        const leave = registerNotificationView(b.key);
+        try {
+          const next = state();
+          channel.applyChannelEvent(a.key, foregroundApproval(a));
+          channel.applyChannelEvent(next.key, foregroundApproval(next));
+          await settle();
+          const current = desktopNotificationDiagnostic();
+          expect(current.frontend.phase).toBe("submitted");
+          expect(sent()).toHaveLength(2);
+          expect(sent()[1][1].targetKey).toBe(next.key);
+          resolve("suppressed");
+          await settle();
+          expect(desktopNotificationDiagnostic()).toEqual(current);
+          expect(
+            invoke.mock.calls.filter(
+              ([cmd]) => cmd === "desktop_notification_withdraw",
+            ),
+          ).toHaveLength(1);
+        } finally {
+          leave();
+        }
+      }
+    } finally {
+      done();
+      resolve?.("suppressed");
+      await settle();
+    }
+  },
+);
 
 it.each(["preference off", "browser", "interrupted", "pending decision"])(
   "keeps foreground protections for %s while B is active",
@@ -774,6 +807,144 @@ it.each([
       expect(notices.diagnostic().frontend.reason).toBe("submitted");
     } finally {
       stops.clear(a.key);
+    }
+  },
+);
+
+it.each([
+  "new page",
+  "no page",
+  "same conversation",
+  "while old page is waiting",
+] as const)(
+  "a late registration cannot replace the visible conversation (%s)",
+  async (destination) => {
+    focused();
+    const a = state(),
+      b = state(),
+      c = state();
+    const normal = invoke.getMockImplementation()!;
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Delay delivery, not just the reply. Rust exercises the real update
+    // gate separately, including a removal received before the matching open.
+    let latest = 0;
+    let visible: string | undefined;
+    invoke.mockImplementation(async (command, ...args) => {
+      const input = args[0];
+      if (command === "desktop_notification_view") {
+        if (input.viewOrder === 1 && input.viewKey !== null) await delayed;
+        if (
+          input.viewOrder < latest ||
+          (input.viewOrder === latest && input.viewKey !== null)
+        )
+          return false;
+        latest = input.viewOrder;
+        visible = input.viewKey !== null ? input.viewNonce : undefined;
+        return true;
+      }
+      if (command === "desktop_notification_submit")
+        return visible && input.foregroundApproval?.viewNonce === visible
+          ? "submitted"
+          : "suppressed";
+      return normal(command, ...args);
+    });
+
+    const leave = registerNotificationView(b.key);
+    await settle();
+    leave();
+    const target = destination === "same conversation" ? b.key : c.key;
+    const close =
+      destination !== "no page" ? registerNotificationView(target) : undefined;
+    try {
+      await settle();
+      if (destination !== "while old page is waiting") {
+        release();
+        await settle();
+      }
+      const event = foregroundApproval(a);
+      channel.applyChannelEvent(a.key, event);
+      channel.applyChannelEvent(a.key, event);
+      await settle();
+      const views = invoke.mock.calls.filter(
+        ([cmd]) => cmd === "desktop_notification_view",
+      );
+      expect(views[0][1]).toMatchObject({ viewKey: b.key, viewOrder: 1 });
+      expect(views[1][1]).toEqual({ ...views[0][1], viewKey: null });
+      if (close) {
+        expect(views[2][1]).toMatchObject({ viewKey: target, viewOrder: 2 });
+        expect(views[2][1].viewNonce).not.toBe(views[0][1].viewNonce);
+        expect(sent()).toHaveLength(1);
+        expect(desktopNotificationDiagnostic().frontend.phase).toBe(
+          "submitted",
+        );
+      } else {
+        expect(sent()).toHaveLength(0);
+        expect(visible).toBeUndefined();
+      }
+    } finally {
+      release();
+      close?.();
+      await settle();
+    }
+  },
+);
+
+it.each(["stale", "missing", "rejected", "invalid"] as const)(
+  "a %s view reservation cannot register or hold up the next page",
+  async (reason) => {
+    focused();
+    const a = state(),
+      b = state(),
+      c = state();
+    const normal = invoke.getMockImplementation()!;
+    let release!: () => void;
+    const waiting = new Promise<number>((resolve) => {
+      release = () => resolve(3);
+    });
+    let issued = 0;
+    invoke.mockImplementation(async (command, ...args) => {
+      if (command !== "desktop_notification_view_order")
+        return normal(command, ...args);
+      if (++issued > 1) return 2;
+      if (reason === "rejected") throw new Error("unavailable");
+      if (reason === "missing") return null;
+      if (reason === "invalid") return -1;
+      return waiting;
+    });
+    const leave = registerNotificationView(b.key);
+    const first = foregroundApproval(a);
+    channel.applyChannelEvent(a.key, first);
+    await settle();
+    leave();
+    const close = registerNotificationView(c.key);
+    try {
+      const another = state();
+      const event = foregroundApproval(another);
+      channel.applyChannelEvent(another.key, event);
+      await settle();
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0][1].targetKey).toBe(another.key);
+      release();
+      await settle();
+      channel.applyChannelEvent(a.key, first);
+      await settle();
+      expect(sent()).toHaveLength(1);
+      const views = invoke.mock.calls.filter(
+        ([cmd]) => cmd === "desktop_notification_view",
+      );
+      expect(views).toHaveLength(1);
+      expect(views[0][1]).toEqual({
+        viewOrder: 2,
+        viewNonce: sent()[0][1].foregroundApproval.viewNonce,
+        viewKey: c.key,
+      });
+    } finally {
+      release();
+      close();
+      await settle();
     }
   },
 );

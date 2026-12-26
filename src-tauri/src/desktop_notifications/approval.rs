@@ -12,30 +12,63 @@ use std::{
 use tauri::{AppHandle, Manager};
 
 #[derive(Default)]
-pub(super) struct View(Mutex<Option<(String, String)>>);
+pub(super) struct View(Mutex<ViewState>);
+
+#[derive(Default)]
+struct ViewState {
+    issued: u32,
+    applied: u32,
+    nonce: String,
+    shown: Option<String>,
+}
 
 impl View {
-    pub(super) fn update(&self, nonce: String, key: Option<String>) -> bool {
-        if !diagnostic::valid_renderer(&nonce) {
+    // Reserve the order without changing the visible conversation. The
+    // renderer might already have left this page when the reply arrives.
+    pub(super) fn reserve(&self) -> Option<u32> {
+        let mut view = self.0.lock().ok()?;
+        view.issued = view.issued.checked_add(1)?;
+        Some(view.issued)
+    }
+
+    pub(super) fn update(&self, order: u32, nonce: String, key: Option<String>) -> bool {
+        if !diagnostic::valid_renderer(&nonce)
+            || key
+                .as_ref()
+                .is_some_and(|k| k.is_empty() || k.len() > 65536)
+        {
             return false;
         }
         let Ok(mut view) = self.0.lock() else {
             return false;
         };
-        if let Some(key) = key {
-            if key.is_empty() || key.len() > 65536 {
+        if order == 0 || order > view.issued {
+            return false;
+        }
+        if order < view.applied {
+            return key.is_none();
+        }
+        let shown = key.as_deref().map(target_digest);
+        if order == view.applied {
+            if view.nonce != nonce {
                 return false;
             }
-            *view = Some((nonce, target_digest(&key)));
-        } else if view.as_ref().is_some_and(|(current, _)| current == &nonce) {
-            *view = None;
+            // A duplicate registration can only confirm the same live
+            // page. A close that arrived first cannot be undone.
+            if shown.is_some() {
+                return view.shown == shown;
+            }
         }
+        view.applied = order;
+        view.nonce = nonce;
+        view.shown = shown;
         true
     }
+
     fn other(&self, nonce: &str, target: &str) -> Option<String> {
         let view = self.0.lock().ok()?;
-        let (current, shown) = view.as_ref()?;
-        (nonce == current && shown != target).then(|| shown.clone())
+        let shown = view.shown.as_ref()?;
+        (nonce == view.nonce && shown != target).then(|| shown.clone())
     }
 }
 
@@ -161,17 +194,55 @@ mod tests {
     #[test]
     fn only_a_confirmed_different_view_is_eligible() {
         let view = View::default();
+        let first = view.reserve().unwrap();
+        let next = view.reserve().unwrap();
         let a = target_digest("A");
         assert!(view.other(NONCE, &a).is_none());
-        assert!(!view.update("bad".into(), Some("B".into())));
-        assert!(view.update(NONCE.into(), Some("B".into())));
+        assert!(!view.update(first, "bad".into(), Some("B".into())));
+        assert!(view.update(first, NONCE.into(), Some("B".into())));
         assert_eq!(view.other(NONCE, &a), Some(target_digest("B")));
         assert!(view.other(NONCE, &target_digest("B")).is_none());
-        assert!(view.update(NEXT.into(), Some("C".into())));
-        assert!(view.update(NONCE.into(), None));
+        assert!(view.update(next, NEXT.into(), Some("C".into())));
+        assert!(view.update(first, NONCE.into(), None));
         assert!(view.other(NONCE, &a).is_none());
         assert_eq!(view.other(NEXT, &a), Some(target_digest("C")));
-        assert!(view.update(NEXT.into(), None));
+        assert!(view.update(next, NEXT.into(), None));
+        assert!(view.other(NEXT, &a).is_none());
+    }
+
+    #[test]
+    fn late_view_registration_or_clear_cannot_replace_the_new_page() {
+        let view = View::default();
+        let old = view.reserve().unwrap();
+        let new = view.reserve().unwrap();
+        let a = target_digest("A");
+        let register = || view.update(new, NEXT.into(), Some("C".into()));
+        assert!(register());
+        assert!(register());
+        assert!(!view.update(old, NONCE.into(), Some("B".into())));
+        assert!(view.update(old, NONCE.into(), None));
+        assert!(!view.update(new, NONCE.into(), None));
+        assert!(!view.update(new, NEXT.into(), Some("B".into())));
+        assert_eq!(view.other(NEXT, &a), Some(target_digest("C")));
+        assert!(view.update(new, NEXT.into(), None));
+        assert!(!register());
+        assert!(view.other(NEXT, &a).is_none());
+    }
+
+    #[test]
+    fn closing_before_registration_prevents_reopening_and_reservation_is_not_a_view() {
+        let view = View::default();
+        let old = view.reserve().unwrap();
+        let a = target_digest("A");
+        assert!(view.update(old, NONCE.into(), Some("B".into())));
+        let new = view.reserve().unwrap();
+        assert!(!view.update(0, NEXT.into(), None));
+        assert!(!view.update(new + 1, NEXT.into(), None));
+        assert!(!view.update(new, NEXT.into(), Some(String::new())));
+        assert_eq!(view.other(NONCE, &a), Some(target_digest("B")));
+        assert!(view.update(new, NEXT.into(), None));
+        assert!(!view.update(new, NEXT.into(), Some("C".into())));
+        assert!(view.other(NONCE, &a).is_none());
         assert!(view.other(NEXT, &a).is_none());
     }
     #[test]

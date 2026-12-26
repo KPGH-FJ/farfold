@@ -209,10 +209,11 @@ export function registerNotificationView(key: string) {
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
-  const sync = async (viewKey: string | null) => {
+  const sync = async (viewOrder: number, viewKey: string | null) => {
     try {
       return (
         (await invoke("desktop_notification_view", {
+          viewOrder,
           viewNonce: nonce,
           viewKey,
         })) === true
@@ -221,14 +222,35 @@ export function registerNotificationView(key: string) {
       return false;
     }
   };
-  const view = { key, nonce, registered: sync(key) };
+  let order: number | undefined;
+  const register = async () => {
+    try {
+      const reserved = await invoke<number | null>(
+        "desktop_notification_view_order",
+      );
+      // A late reservation never grants the old page a new registration.
+      if (
+        activeView !== view ||
+        !reserved ||
+        !Number.isSafeInteger(reserved) ||
+        reserved < 1 ||
+        reserved > 0xffffffff
+      )
+        return false;
+      order = reserved;
+      return sync(order, key);
+    } catch {
+      return false;
+    }
+  };
+  const view: RegisteredView = { key, nonce, registered: register() };
   activeView = view;
   desktopNotifications.checkSuccess();
   return () => {
     if (activeView !== view) return;
     activeView = undefined;
     desktopNotifications.checkSuccess();
-    void sync(null);
+    if (order !== undefined) void sync(order, null);
   };
 }
 

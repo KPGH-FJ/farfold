@@ -472,9 +472,18 @@ fn may_submit_locked(
     gate.is_ok()
 }
 #[tauri::command]
+pub fn desktop_notification_view_order(app: AppHandle, webview: tauri::Webview) -> Option<u32> {
+    if webview.label() != "main" {
+        return None;
+    }
+    app.state::<DesktopNotifications>().view.reserve()
+}
+
+#[tauri::command]
 pub fn desktop_notification_view(
     app: AppHandle,
     webview: tauri::Webview,
+    view_order: u32,
     view_nonce: String,
     view_key: Option<String>,
 ) -> bool {
@@ -482,7 +491,7 @@ pub fn desktop_notification_view(
         && app
             .state::<DesktopNotifications>()
             .view
-            .update(view_nonce, view_key)
+            .update(view_order, view_nonce, view_key)
 }
 async fn await_submission_settings(
     ticket: &Ticket,
