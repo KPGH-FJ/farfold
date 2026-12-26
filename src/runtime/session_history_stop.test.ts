@@ -1,3 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { transcriptDiagnostics } from "../components/TranscriptDiagnostics";
+import { TranscriptSearchContext } from "../components/transcript-search";
+import type { ThreadState } from "./session_types";
 import { afterEach, expect, it, vi } from "vitest";
 import { composerDrafts, draftQueues } from "./drafts";
 import { conversationKey } from "./conversation_key";
@@ -287,3 +292,184 @@ it.each(["failed", "cancelled"])(
     }
   },
 );
+
+const replayInput = {
+  agentId: "sample",
+  cwd: "/fixture",
+  nativeSessionId: "original",
+};
+const replayResult = {
+  cwd: replayInput.cwd,
+  nativeSessionId: replayInput.nativeSessionId,
+  connectionId: "opened",
+  resumed: true,
+  configOptions: [],
+  warnings: [],
+};
+
+function startReplay(opened = replayResult) {
+  const replay = new SessionOpenReplay(
+    replayInput,
+    undefined,
+    undefined,
+    "own",
+  );
+  replay.push({
+    kind: "sessionOpening",
+    openToken: replay.token,
+    cwd: opened.cwd,
+    sessionId: opened.nativeSessionId,
+    connectionId: opened.connectionId,
+  });
+  return replay;
+}
+
+function finishReplay(replay: SessionOpenReplay) {
+  expect(
+    replay.receiveMarker({
+      kind: "session_history_complete",
+      openToken: replay.token,
+    }),
+  ).toBe(true);
+}
+
+const stopSource = {
+  kind: "notification",
+  method: "_farfold/session/history_outcome",
+  params: {
+    sessionId: replayInput.nativeSessionId,
+    userMessageId: "first",
+    stopReason: "aborted",
+  },
+};
+const firstStop = {
+  kind: "historicalReplyStopped",
+  nativeSessionId: replayInput.nativeSessionId,
+  connectionId: replayResult.connectionId,
+  userMessageId: "first",
+};
+const question = (messageId: string) => ({
+  update: {
+    sessionUpdate: "user_message_chunk",
+    messageId,
+    content: { type: "text", text: "List the steps" },
+  },
+});
+const diagnostics = (state: ThreadState) =>
+  renderToStaticMarkup(
+    createElement(
+      TranscriptSearchContext.Provider,
+      { value: true },
+      transcriptDiagnostics(state.items),
+    ),
+  );
+
+it("labels only the raw notification paired with the first stopped reply", () => {
+  const replay = startReplay();
+  replay.push(question("first"));
+  replay.push(stopSource);
+  replay.push(firstStop);
+  replay.push(question("second"));
+  replay.push({
+    update: {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "answer",
+      content: { type: "text", text: "Second reply" },
+    },
+  });
+  finishReplay(replay);
+  const state = replay.accept(replayResult, null);
+  expect(state.items).toMatchObject([
+    { kind: "user", messageId: "first" },
+    {
+      kind: "raw",
+      streamNeutral: true,
+      update: { method: stopSource.method, params: stopSource.params },
+    },
+    { kind: "notice", message: STRINGS.thread.stopped },
+    { kind: "user", messageId: "second" },
+    { kind: "agent", text: "Second reply" },
+  ]);
+  const html = diagnostics(state);
+  expect(html).toContain(stopSource.method);
+  expect(html).toContain("aborted");
+  expect(html).toContain("历史停止记录");
+  expect(html).not.toContain(STRINGS.thread.rawNotification);
+});
+
+it.each([
+  ["no local marker", []],
+  ["another connection", [{ ...firstStop, connectionId: "other" }]],
+  ["another session", [{ ...firstStop, nativeSessionId: "other" }]],
+  ["another turn", [question("second"), firstStop]],
+  ["unknown marker fields", [{ ...firstStop, extra: true }]],
+  [
+    "intervening non-rendered notification",
+    [
+      { kind: "notification", method: "_farfold/session/native_event" },
+      firstStop,
+    ],
+  ],
+] as const)("keeps the source unrecognized with %s", (_, events) => {
+  const replay = startReplay();
+  replay.push(question("first"));
+  replay.push(stopSource);
+  for (const event of events) replay.push(event);
+  finishReplay(replay);
+  const html = diagnostics(replay.accept(replayResult, null));
+  expect(html).toContain(STRINGS.thread.rawNotification);
+  expect(html).toContain(stopSource.method);
+  expect(html).not.toContain("历史停止记录");
+});
+
+it("cannot pair a notification for the requested ID with a different opened session", () => {
+  const opened = { ...replayResult, nativeSessionId: "different" };
+  const replay = startReplay(opened);
+  replay.push(question("first"));
+  replay.push(stopSource);
+  replay.push({ ...firstStop, nativeSessionId: opened.nativeSessionId });
+  finishReplay(replay);
+  const html = diagnostics(replay.accept(opened, null));
+  expect(html).toContain(STRINGS.thread.rawNotification);
+  expect(html).not.toContain("历史停止记录");
+});
+
+it("preserves unpaired, extended and live notifications alongside a trusted pair", () => {
+  const replay = startReplay();
+  replay.push(question("first"));
+  const unmatched = [
+    { ...stopSource, params: { ...stopSource.params, extra: "future-detail" } },
+    { ...stopSource, params: { ...stopSource.params, userMessageId: "other" } },
+    { ...stopSource, params: { ...stopSource.params, stopReason: "complete" } },
+    { ...stopSource, params: { ...stopSource.params, sessionId: "other" } },
+    { ...stopSource, extra: true },
+    { ...stopSource, method: "_future/unknown" },
+    { kind: "notification", method: "session/update", params: firstStop },
+  ];
+  for (const source of unmatched) {
+    replay.push(source);
+    replay.push(firstStop);
+  }
+  replay.push(stopSource);
+  replay.push(stopSource);
+  replay.push(firstStop);
+  finishReplay(replay);
+  replay.push(stopSource);
+  replay.push(firstStop);
+  const state = replay.accept(replayResult, null);
+  const html = diagnostics(state);
+  expect(html).toContain("future-detail");
+  expect(html).toContain("_future/unknown");
+  expect(html.match(/历史停止记录/g)).toHaveLength(1);
+  expect(
+    state.items.flatMap((item) =>
+      item.kind === "raw" && item.streamNeutral ? [item.label] : [],
+    ),
+  ).toEqual([
+    ...Array(unmatched.length).fill("notification"),
+    "notification",
+    "historicalReplyStopped",
+    "notification",
+  ]);
+  expect(state.items.filter((item) => item.kind === "notice")).toHaveLength(1);
+});

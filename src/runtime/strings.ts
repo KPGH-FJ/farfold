@@ -533,6 +533,7 @@ export const STRINGS = {
     roundArtifacts: (count: number) => `查看本轮文件与输出（${count} 项） ▸`,
     rawUpdate: "未识别的更新",
     rawNotification: "未识别的消息",
+    historicalReplyStopped: "历史停止记录",
     connectionLost: "连接中断，结果未知",
     incompleteOutput: "最后的输出可能不完整，已收到的内容仍可查看。",
     connectionIdle: "连接已结束，可重新连接后继续",

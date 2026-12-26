@@ -306,6 +306,7 @@ export function pushNotification(s: ThreadState, update: unknown): void {
 export function applyHistoricalReplyStopped(
   s: ThreadState,
   event: unknown,
+  precedingStopId?: string,
 ): boolean {
   if (!event || typeof event !== "object" || Array.isArray(event)) return false;
   const marker = event as Record<string, unknown>;
@@ -325,6 +326,14 @@ export function applyHistoricalReplyStopped(
   const user = s.items[userIndex];
   if (user?.kind !== "user" || user.messageId !== marker.userMessageId)
     return false;
+  const source = lastItem(s);
+  if (
+    precedingStopId === marker.userMessageId &&
+    source?.kind === "raw" &&
+    source.streamNeutral &&
+    source.label === "notification"
+  )
+    source.label = "historicalReplyStopped";
   if (
     s.items
       .slice(userIndex + 1)
