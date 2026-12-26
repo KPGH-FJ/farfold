@@ -520,6 +520,8 @@ export class DesktopNotifications {
       if (notice.kind === "approval")
         return (
           !s.connectionLost &&
+          !s.stopping &&
+          !s.stopUnconfirmed &&
           s.pendingPermissions.some(
             (p) =>
               p.requestId === notice.requestId &&

@@ -639,3 +639,81 @@ it.each([true, false])(
     }
   },
 );
+
+it.each(["preference", "submission", "unconfirmed before request"])(
+  "retires only the stopped thread's approval during %s",
+  async (stage) => {
+    const { applyPermissionRequest } = await import("./session_projection");
+    const { StopConfirmation } = await import("./stop_confirmation");
+    const stops = new StopConfirmation();
+    const a = state();
+    const b = state();
+    a.running = true;
+    let release!: () => void;
+    let finish!: () => void;
+    const withdraw = vi.fn().mockResolvedValue({ state: "withdrawn" });
+    const submit = vi.fn(async (_kind, _sequence, key, _nonce) => {
+      if (key !== a.key) return "submitted";
+      return new Promise<string>((resolve) => {
+        finish = () => resolve("suppressed");
+      });
+    });
+    const notices = new DesktopNotifications({
+      background: () => true,
+      submit,
+      withdraw,
+      save: vi.fn(),
+      read: () =>
+        new Promise((resolve) => {
+          release = () => resolve(invoke("desktop_notifications_get"));
+        }),
+    });
+    const ask = (s: ThreadState) => {
+      const event = permission("same-id");
+      notices.observe(s, event, true);
+      applyPermissionRequest(s, event);
+    };
+    const cancel = () =>
+      stops.cancel(
+        a,
+        () => a,
+        () => notices.checkSuccess(a),
+        async () => {
+          if (stage === "unconfirmed before request") throw Error("unknown");
+        },
+      );
+    try {
+      if (stage === "unconfirmed before request") await cancel();
+      ask(a);
+      ask(b);
+      await settle();
+      if (stage === "preference") await cancel();
+      release();
+      await settle();
+      if (stage === "submission") {
+        expect(submit.mock.calls.map((args) => args[2])).toEqual([
+          a.key,
+          b.key,
+        ]);
+        const [, sequence, , nonce] = submit.mock.calls[0];
+        await cancel();
+        notices.checkSuccess(a);
+        expect(withdraw).toHaveBeenCalledExactlyOnceWith(nonce, sequence);
+        finish();
+        await settle();
+      } else {
+        expect(submit.mock.calls.map((args) => args[2])).toEqual([b.key]);
+        expect(withdraw).not.toHaveBeenCalled();
+      }
+      if (stage === "unconfirmed before request")
+        expect(a.stopUnconfirmed).toBe(true);
+      else expect(a.stopping).toBe(true);
+      expect(a.pendingPermissions).toMatchObject([
+        { requestId: "same-id", status: "pending" },
+      ]);
+      expect(notices.diagnostic().frontend.reason).toBe("submitted");
+    } finally {
+      stops.clear(a.key);
+    }
+  },
+);
