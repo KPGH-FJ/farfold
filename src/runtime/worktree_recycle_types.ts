@@ -1,3 +1,4 @@
+import type { WorktreeReply } from "./worktree_types";
 export type WorktreeArchive = Readonly<{
   id: string;
   revision: number;
@@ -26,12 +27,27 @@ export type WorktreeRecycleInspection = Readonly<{
   branch: string | null;
   blockers: readonly string[];
   impact: Readonly<{ conversations: number; unsent: boolean }>;
-  material: Readonly<{ entries: number; bytes: number; sha256: string }>;
+  material: Readonly<{
+    entries: number;
+    bytes: number;
+    sha256: string;
+    profile?: ReturnType<typeof archiveProfile>;
+  }>;
   draftBaseline: WorktreeDraftBaseline;
 }>;
 const invalid = () => {
   throw new Error("Invalid worktree maintenance receipt");
 };
+// Match the two archive observations supported by Rust. Retained payloads
+// and partial observations are different formats. Unix omits this field.
+function archiveProfile(value: unknown) {
+  if (
+    value === "windowsDefaultDataEaStreamsOwnerGroupDaclLinksLabelV1" ||
+    value === "windowsDefaultDataEaStreamsLinksFullSecurityV1"
+  )
+    return value;
+  return invalid();
+}
 function record(v: unknown, keys: readonly string[]): Record<string, unknown> {
   if (
     !v ||
@@ -117,7 +133,7 @@ export function parseWorktreeRecycleInspection(
   if (v.action !== "archive" && v.action !== "restore") return invalid();
   if (!Array.isArray(v.blockers) || v.blockers.length > 64) return invalid();
   const impact = record(v.impact, ["conversations", "unsent"]),
-    material = record(v.material, ["entries", "bytes", "sha256"]),
+    material = record(v.material, ["entries", "bytes", "sha256", "profile"]),
     baseline = record(v.draftBaseline, ["unsentWork", "agentSetup"]);
   if (typeof impact.unsent !== "boolean") return invalid();
   const originalPath = text(v.originalPath),
@@ -139,6 +155,9 @@ export function parseWorktreeRecycleInspection(
       unsent: impact.unsent,
     }),
     material: Object.freeze({
+      ...(Object.hasOwn(material, "profile")
+        ? { profile: archiveProfile(material.profile) }
+        : {}),
       entries: number(material.entries),
       bytes: number(material.bytes),
       sha256: sha(material.sha256),
@@ -150,4 +169,21 @@ export function parseWorktreeRecycleInspection(
         baseline.agentSetup === null ? null : sha(baseline.agentSetup),
     }),
   });
+}
+
+export function confirmedRecycleCancellation(
+  view: WorktreeRecycleInspection | undefined,
+  reply: WorktreeReply,
+) {
+  return (
+    !!view &&
+    reply.kind === "operation" &&
+    reply.action === view.action &&
+    reply.originalPath === view.originalPath &&
+    reply.retainedPath === view.retainedPath &&
+    reply.state === "cancelled" &&
+    reply.code === "cancelled" &&
+    reply.settled &&
+    !reply.maintenanceActive
+  );
 }

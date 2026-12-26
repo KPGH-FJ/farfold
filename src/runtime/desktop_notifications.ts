@@ -4,15 +4,23 @@ import { completion } from "./completion";
 import { SuccessNotifications } from "./success_notification";
 import type { ThreadState } from "./session_types";
 import { hasActiveCompaction } from "./compaction_activity";
+import { selectablePermissionOption } from "./permission_options";
 
 export const NOTIFICATION_STRINGS = {
-  hint: "在你离开 Farfold 时，提醒新的批准请求、提问和工作异常。提醒不包含对话内容。",
+  hint: "离开 Farfold 时，提醒新的批准请求、提问和工作异常。查看对话时，也提醒其他对话的新批准请求。提醒不包含对话内容。",
   successHint:
     "在你离开 Farfold 时，提醒已正常完成且没有待确认步骤的工作。提醒不包含对话内容。",
   systemHint: "是否实际显示仍由系统通知设置和专注模式决定。",
   permissionUnknown: "系统通知许可尚未确认，请重新检查。",
   permissionUnavailable:
     "系统通知暂不可用。请稍后重新检查；提醒仍使用之前的选择。",
+  windowsStart:
+    "无法启动 Windows 桌面提醒。请从开始菜单重新打开 Farfold 后再检查。",
+  windowsSettings: "无法读取 Windows 通知设置。请在系统设置中检查通知后重试。",
+  windowsNotFound:
+    "Windows 找不到通知设置项。若「提醒声音」已开启，请先暂时关闭「需要你时提醒」和「工作完成时提醒」，再关闭「提醒声音」。发送按钮不可用时，请先重新检查。点「发送测试提醒」，再点「重新检查系统通知」，按需恢复原设置。",
+  notSubmitted: (reason: string) => `上次提醒未提交。${reason}`,
+  windowsPrepare: "未能准备好 Windows 桌面提醒。请重新打开 Farfold 后再试。",
   permissionPending: "开启提醒时，系统会询问是否允许 Farfold 通知。",
   permissionDenied:
     "系统未允许通知。请在系统设置中允许 Farfold 通知，再重新检查。",
@@ -22,7 +30,7 @@ export const NOTIFICATION_STRINGS = {
   systemOptionsUnknown: "横幅和声音的具体设置请在系统通知设置中查看。",
   navigationHint: "点击提醒可回到对应对话，不会自动连接或发送消息。",
   runningNavigationHint:
-    "仅在 Farfold 仍运行时支持点击提醒回到对话；退出后不会通过提醒重新打开应用。",
+    "Farfold 运行时，可尝试点击弹出的横幅回到对应对话。点击通知中心的提醒可能无法定位，请从对话列表手动打开。退出后不支持通过提醒定位原对话。点击提醒不会自动连接或发送消息。",
   coldConversation: "这段对话尚未打开。你可以继续查看，消息不会自动发送。",
   unreadableConversationSettings: "原对话设置暂时无法读取，已保留原记录。",
   openConversation: "查看这段对话",
@@ -30,7 +38,7 @@ export const NOTIFICATION_STRINGS = {
   systemSoundDisabled: "系统当前未允许通知声音。",
   loadError: "提醒设置未能读取，桌面提醒保持关闭。请重试读取。",
   saveError: "提醒设置未能保存，仍使用之前的选择。",
-  submitError: "上次提醒的提交结果未确认，不会自动重试。",
+  submitError: "有提醒的提交结果尚未确认，不会自动重试。",
   reading: "正在读取…",
   saving: "正在保存…",
   enabled: "已开启",
@@ -38,21 +46,45 @@ export const NOTIFICATION_STRINGS = {
   retry: "重新检查系统通知",
 } as const;
 
-function preferenceSaveError(error: unknown): string {
+export const WINDOWS_NOTIFICATION_ERRORS = {
+  WINDOWS_NOTIFICATION_START: NOTIFICATION_STRINGS.windowsStart,
+  WINDOWS_NOTIFICATION_SETTINGS: NOTIFICATION_STRINGS.windowsSettings,
+  WINDOWS_NOTIFICATION_NOT_FOUND: NOTIFICATION_STRINGS.windowsNotFound,
+} as const;
+
+// Only exact native errors raised before ToastNotifier.Show. A transport
+// failure or a late Show result can still need the original withdrawal.
+const WINDOWS_BEFORE_DISPATCH = {
+  ...WINDOWS_NOTIFICATION_ERRORS,
+  WINDOWS_NOTIFICATION_PREPARE: NOTIFICATION_STRINGS.windowsPrepare,
+} as const;
+
+function preferenceSaveError(error: unknown): Partial<PreferenceState> {
   const message =
     typeof error === "string"
       ? error
       : error instanceof Error
         ? error.message
         : null;
+  if (message && Object.hasOwn(WINDOWS_NOTIFICATION_ERRORS, message)) {
+    return {
+      error:
+        WINDOWS_NOTIFICATION_ERRORS[
+          message as keyof typeof WINDOWS_NOTIFICATION_ERRORS
+        ],
+      permission: "unknown",
+      systemAlert: null,
+      systemSound: null,
+    };
+  }
   switch (message) {
     case "系统通知许可尚未确认，请重新检查":
     case "系统通知许可尚未确认，原设置保持不变":
-      return NOTIFICATION_STRINGS.permissionUnknown;
+      return { error: NOTIFICATION_STRINGS.permissionUnknown };
     case "系统通知暂不可用":
-      return NOTIFICATION_STRINGS.permissionUnavailable;
+      return { error: NOTIFICATION_STRINGS.permissionUnavailable };
     default:
-      return NOTIFICATION_STRINGS.saveError;
+      return { error: NOTIFICATION_STRINGS.saveError };
   }
 }
 
@@ -97,6 +129,7 @@ export interface DesktopNotificationDiagnostic {
 interface Notice {
   kind: NoticeKind;
   requestId?: string;
+  ownedApproval?: boolean;
 }
 export type NotificationPermission =
   "not_determined" | "denied" | "authorized" | "provisional" | "unknown";
@@ -147,6 +180,11 @@ export function notificationPermissionLabel(
       return NOTIFICATION_STRINGS.permissionUnknown;
   }
 }
+interface MissingReplies {
+  count: number;
+  prior: string | null;
+}
+
 interface PreferenceState extends NotificationPreference {
   enabled: boolean;
   ready: boolean;
@@ -154,6 +192,68 @@ interface PreferenceState extends NotificationPreference {
   error: string | null;
   submissionError: string | null;
 }
+interface ForegroundApproval {
+  viewNonce: string;
+  connectionId: string;
+  requestId: string;
+}
+type RegisteredView = {
+  key: string;
+  nonce: string;
+  registered: Promise<boolean>;
+};
+let activeView: RegisteredView | undefined;
+
+/** Only a mounted active conversation can own the foreground exception. */
+export function registerNotificationView(key: string) {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  const sync = async (viewOrder: number, viewKey: string | null) => {
+    try {
+      return (
+        (await invoke("desktop_notification_view", {
+          viewOrder,
+          viewNonce: nonce,
+          viewKey,
+        })) === true
+      );
+    } catch {
+      return false;
+    }
+  };
+  let order: number | undefined;
+  const register = async () => {
+    try {
+      const reserved = await invoke<number | null>(
+        "desktop_notification_view_order",
+      );
+      // A late reservation never grants the old page a new registration.
+      if (
+        activeView !== view ||
+        !reserved ||
+        !Number.isSafeInteger(reserved) ||
+        reserved < 1 ||
+        reserved > 0xffffffff
+      )
+        return false;
+      order = reserved;
+      return sync(order, key);
+    } catch {
+      return false;
+    }
+  };
+  const view: RegisteredView = { key, nonce, registered: register() };
+  activeView = view;
+  desktopNotifications.checkSuccess();
+  return () => {
+    if (activeView !== view) return;
+    activeView = undefined;
+    desktopNotifications.checkSuccess();
+    if (order !== undefined) void sync(order, null);
+  };
+}
+
 interface NotificationPort {
   read(): Promise<unknown>;
   save(
@@ -166,6 +266,7 @@ interface NotificationPort {
     sequence: number,
     targetKey: string,
     rendererNonce: string,
+    foregroundApproval?: ForegroundApproval,
   ): Promise<unknown>;
   withdraw(rendererNonce: string, sequence: number): Promise<unknown>;
   background(): boolean;
@@ -197,11 +298,19 @@ function noticeFor(
   const e = event as Record<string, unknown>;
   const requestId = typeof e.requestId === "string" ? e.requestId : null;
   if (e.kind === "permissionRequest") {
+    const owner = e.owner as Record<string, unknown> | undefined;
+    const ownedApproval =
+      !!owner &&
+      owner.requestId === requestId &&
+      owner.connectionId === s.connectionId &&
+      owner.sessionId === s.nativeSessionId &&
+      !Object.hasOwn(e, "update") &&
+      !s.connectionLost;
     return requestId &&
       !s.pendingPermissions.some((p) => p.requestId === requestId) &&
       Array.isArray(e.options) &&
       e.options.length > 0
-      ? { kind: "approval", requestId }
+      ? { kind: "approval", requestId, ownedApproval }
       : null;
   }
   if (e.kind === "elicitation") {
@@ -277,6 +386,10 @@ export class DesktopNotifications {
   private loading: Promise<void> | null = null;
   private revision = 0;
   private sequence = 0;
+  private lastWindowsFailureSequence = 0;
+  // One visible warning can cover several missing replies. Keep only the
+  // count and the message it obscured, never notification payloads or keys.
+  private missingReplies?: MissingReplies;
   private readonly rendererNonce = Array.from(
     crypto.getRandomValues(new Uint8Array(16)),
     (byte) => byte.toString(16).padStart(2, "0"),
@@ -313,8 +426,30 @@ export class DesktopNotifications {
     };
   };
   private publish(next: Partial<PreferenceState>) {
+    if (
+      next.submissionError !== undefined &&
+      next.submissionError !== NOTIFICATION_STRINGS.submitError
+    )
+      this.missingReplies = undefined;
     this.state = { ...this.state, ...next };
     this.listeners.forEach((listener) => listener());
+  }
+  private missingReply(previous?: MissingReplies) {
+    const group = (this.missingReplies ??= {
+      count: 0,
+      prior: this.state.submissionError,
+    });
+    // Two missing replies on the same attempt share one warning. After a
+    // preference save or a newer definite error, its old group is retired.
+    if (previous === group) return group;
+    group.count++;
+    if (group.count === 1)
+      this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
+    return group;
+  }
+  private clearMissingReply(group?: MissingReplies) {
+    if (!group || this.missingReplies !== group) return;
+    if (--group.count === 0) this.publish({ submissionError: group.prior });
   }
   load = (force = false): Promise<void> => {
     if ((this.state.ready && !force) || this.state.saving)
@@ -329,14 +464,18 @@ export class DesktopNotifications {
         // A malformed or unreadable record stays untouched, never default-written.
         if (revision === this.revision)
           this.publish({
+            ready: false,
             enabled: false,
             successEnabled: false,
+            permission: "unknown",
+            systemAlert: null,
+            systemSound: null,
             error: NOTIFICATION_STRINGS.loadError,
           });
-      } finally {
-        this.loading = null;
       }
-    })());
+    })().finally(() => {
+      if (revision === this.revision) this.loading = null;
+    }));
   };
   setEnabled = (enabled: boolean): Promise<void> =>
     this.change(enabled, this.state.sound, this.state.successEnabled);
@@ -358,6 +497,8 @@ export class DesktopNotifications {
     )
       return;
     this.revision++;
+    // A recheck after saving must not join an obsolete preference read.
+    this.loading = null;
     this.publish({ saving: true, error: null });
     try {
       const saved = preference(
@@ -379,7 +520,7 @@ export class DesktopNotifications {
             : null,
       });
     } catch (error) {
-      this.publish({ error: preferenceSaveError(error) });
+      this.publish(preferenceSaveError(error));
     } finally {
       this.publish({ saving: false });
     }
@@ -397,12 +538,29 @@ export class DesktopNotifications {
     this.enqueue(s, notice, "agent", () => {
       if (!owns()) return false;
       if (!notice.requestId) return true;
-      const requests =
-        notice.kind === "approval"
-          ? s.pendingPermissions
-          : s.pendingElicitations;
-      return requests.some(
-        (p) => p.requestId === notice.requestId && p.status === "pending",
+      // An undoable decision stays pending until the reply timer fires.
+      // It retires the original reminder even if it started in the background.
+      if (notice.kind === "approval")
+        return (
+          !s.connectionLost &&
+          !s.stopping &&
+          !s.stopUnconfirmed &&
+          s.pendingPermissions.some(
+            (p) =>
+              p.requestId === notice.requestId &&
+              p.status === "pending" &&
+              !p.decision &&
+              p.options.some((option) =>
+                selectablePermissionOption(p.options, option),
+              ),
+          )
+        );
+      // Once a stop is unconfirmed, declining a question is still allowed.
+      return (
+        !s.stopping &&
+        s.pendingElicitations.some(
+          (p) => p.requestId === notice.requestId && p.status === "pending",
+        )
       );
     });
   };
@@ -429,10 +587,6 @@ export class DesktopNotifications {
   ): void {
     const connection = s.connectionId;
     const session = s.nativeSessionId;
-    const relevant = () =>
-      s.connectionId === connection &&
-      s.nativeSessionId === session &&
-      stillRelevant();
     // Remember decisions after submission too: unresolved tool work can remain
     // active after repeated end/error receipts. New rounds/connections get their
     // own decision. This bounded memory never stores or persists Agent content.
@@ -487,19 +641,66 @@ export class DesktopNotifications {
       };
       candidate.backendAttempt = backendAttempt;
     };
-    // An event seen in the foreground is not a new event when focus later moves.
     const observedBackground = this.port.background();
+    const view =
+      !observedBackground &&
+      source === "agent" &&
+      notice.kind === "approval" &&
+      notice.ownedApproval &&
+      activeView?.key !== s.key
+        ? activeView
+        : undefined;
+    const proof =
+      view && connection && notice.requestId
+        ? {
+            viewNonce: view.nonce,
+            connectionId: connection,
+            requestId: notice.requestId,
+          }
+        : undefined;
+    const relevant = () =>
+      (!view || activeView === view) &&
+      s.connectionId === connection &&
+      s.nativeSessionId === session &&
+      stillRelevant();
+    // An event seen in the foreground is not a new event when focus later moves.
     record("observed", "none", observedBackground);
-    if (!observedBackground) {
+    if (!observedBackground && !proof) {
       record("skipped", "foreground");
       return;
     }
     const revision = this.revision;
     void (async () => {
+      let submittedSequence: number | undefined;
+      let withdrawn = false;
+      let warning: MissingReplies | undefined;
       try {
-        // Let the synchronous event projection publish its pending card first.
-        await Promise.resolve();
-        if (!this.state.ready && !this.state.error) await this.load();
+        // Track the same owner while awaiting preferences or view registration.
+        // A decision and its undo can both arrive before this read finishes.
+        if (this.pendingAttempts.size >= 256) {
+          record("suppressed", "suppressed");
+          return;
+        }
+        let retired = false;
+        const waiting = {
+          current: relevant,
+          withdraw: () => {
+            retired = true;
+            this.pendingAttempts.delete(waiting);
+          },
+        };
+        this.pendingAttempts.add(waiting);
+        try {
+          // Let the synchronous event projection publish its pending card first.
+          await Promise.resolve();
+          if (!this.state.ready && !this.state.error) await this.load();
+          if (view && !(await view.registered)) {
+            record("skipped", "foreground");
+            return;
+          }
+        } finally {
+          this.pendingAttempts.delete(waiting);
+        }
         const reason: DiagnosticReason | null = !this.state.ready
           ? "not_ready"
           : !this.enabledFor(notice.kind)
@@ -517,26 +718,38 @@ export class DesktopNotifications {
         }
         const currentBackground = this.port.background();
         record("observed", "none", currentBackground);
-        if (!currentBackground) {
+        if (!currentBackground && !proof) {
           record("skipped", "foreground");
           return;
         }
         // The state has now consumed the event. Do not notify an already answered,
         // expired or cancelled request after an asynchronous preference read.
-        if (!relevant()) {
+        if (retired || !relevant()) {
           record("skipped", "not_pending");
           return;
         }
-        // All reminder kinds share exact pending tickets, never a durable ledger.
-        if (this.pendingAttempts.size >= 256) {
-          record("suppressed", "suppressed");
-          return;
-        }
         const sequence = ++this.sequence;
+        submittedSequence = sequence;
+        // A skipped event owns the latest diagnostic, but has no submission.
+        const isCurrentSubmission = () =>
+          this.sequence === sequence && this.revision === revision;
         record("submitting", "none", currentBackground, {
           rendererNonce: this.rendererNonce,
           sequence,
         });
+        let failedBeforeDispatch = false;
+        let submitted: unknown;
+        const withdrawalUnknown = () => {
+          if (
+            withdrawn ||
+            failedBeforeDispatch ||
+            submitted === "submitted" ||
+            submitted === "suppressed"
+          )
+            return;
+          record("unconfirmed", "unconfirmed", undefined, undefined, false);
+          if (isCurrentSubmission()) warning = this.missingReply(warning);
+        };
         const attempt = {
           current: relevant,
           withdraw: () => {
@@ -550,43 +763,58 @@ export class DesktopNotifications {
                   value && typeof value === "object"
                     ? (value as { state?: unknown }).state
                     : null;
-                if (state === "withdrawn") record("suppressed", "not_pending");
-                else if (state !== "alreadySubmitted") {
+                // A failed withdrawal cannot make a definitive pre-dispatch
+                // error unknown. alreadySubmitted still awaits the submit receipt.
+                if (failedBeforeDispatch || submitted === "submitted") return;
+                if (state === "withdrawn") {
+                  // Only this invocation's withdrawal proves the ticket
+                  // never crossed the native dispatch gate. A timeout cannot.
+                  withdrawn = true;
                   record(
-                    "unconfirmed",
-                    "unconfirmed",
+                    "suppressed",
+                    "not_pending",
                     undefined,
                     undefined,
                     false,
                   );
-                  this.publish({
-                    submissionError: NOTIFICATION_STRINGS.submitError,
-                  });
-                }
-                // alreadySubmitted means dispatch began, not that it was shown.
-                // Preserve the actual eventual submit receipt instead of inventing one.
+                  this.clearMissingReply(warning);
+                } else if (state !== "alreadySubmitted") withdrawalUnknown();
               })
-              .catch(() => {
-                record(
-                  "unconfirmed",
-                  "unconfirmed",
-                  undefined,
-                  undefined,
-                  false,
-                );
-                this.publish({
-                  submissionError: NOTIFICATION_STRINGS.submitError,
-                });
-              });
+              .catch(withdrawalUnknown);
           },
         };
         this.pendingAttempts.add(attempt);
-        const submitted = await this.port.submit(
-          notice.kind,
-          sequence,
-          s.key,
-          this.rendererNonce,
-        );
+        try {
+          submitted = await this.port.submit(
+            notice.kind,
+            sequence,
+            s.key,
+            this.rendererNonce,
+            ...(proof ? ([proof] as const) : []),
+          );
+        } catch (error) {
+          if (
+            typeof error !== "string" ||
+            !Object.hasOwn(WINDOWS_BEFORE_DISPATCH, error)
+          )
+            throw error;
+          failedBeforeDispatch = true;
+          this.pendingAttempts.delete(attempt);
+          record("suppressed", "suppressed", undefined, undefined, false);
+          if (!isCurrentSubmission()) {
+            this.clearMissingReply(warning);
+            return;
+          }
+          this.lastWindowsFailureSequence = sequence;
+          this.publish({
+            submissionError: NOTIFICATION_STRINGS.notSubmitted(
+              WINDOWS_BEFORE_DISPATCH[
+                error as keyof typeof WINDOWS_BEFORE_DISPATCH
+              ],
+            ),
+          });
+          return;
+        }
         if (submitted === "submitted" || submitted === "suppressed")
           this.pendingAttempts.delete(attempt);
         // An unknown/timed-out submit can still be queued natively. Keep its
@@ -595,10 +823,35 @@ export class DesktopNotifications {
           throw new Error("unconfirmed notification receipt");
         // Retain the actual gate-time preferences, not choices made while the
         // operating system's asynchronous submission was in flight.
-        record(submitted, submitted, undefined, undefined, false);
+        // Only an exact withdrawal can set not_pending after submission.
+        // Its matching generic suppression adds no further detail.
+        if (
+          submitted !== "suppressed" ||
+          candidate.frontend.reason !== "not_pending"
+        )
+          record(submitted, submitted, undefined, undefined, false);
+        // A newer success retires an older concrete error, but not an
+        // unrelated missing reply. A suppression is not a success.
+        if (submitted === "submitted" && isCurrentSubmission()) {
+          if (this.missingReplies) this.missingReplies.prior = null;
+          else if (this.state.submissionError)
+            this.publish({ submissionError: null });
+        }
+        this.clearMissingReply(warning);
       } catch {
+        if (withdrawn) return;
         record("unconfirmed", "unconfirmed", undefined, undefined, false);
-        this.publish({ submissionError: NOTIFICATION_STRINGS.submitError });
+        // A foreground skip changes the diagnostic without submitting anything.
+        // Protect a newer concrete failure only while it is still active,
+        // including when temporarily covered by another missing reply.
+        if (
+          submittedSequence === undefined ||
+          submittedSequence >= this.lastWindowsFailureSequence ||
+          (this.missingReplies
+            ? this.missingReplies.prior === null
+            : this.state.submissionError === null)
+        )
+          warning = this.missingReply(warning);
       }
     })();
   }
@@ -608,12 +861,13 @@ const desktopNotifications = new DesktopNotifications({
   read: () => invoke("desktop_notifications_get"),
   save: (enabled, sound, successEnabled) =>
     invoke("desktop_notifications_set", { enabled, sound, successEnabled }),
-  submit: (kind, sequence, targetKey, rendererNonce) =>
+  submit: (kind, sequence, targetKey, rendererNonce, foregroundApproval) =>
     invoke("desktop_notification_submit", {
       kind,
       sequence,
       targetKey,
       rendererNonce,
+      ...(foregroundApproval ? { foregroundApproval } : {}),
     }),
   withdraw: (rendererNonce, sequence) =>
     invoke("desktop_notification_withdraw", { rendererNonce, sequence }),

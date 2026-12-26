@@ -278,6 +278,36 @@ fn cold_old_location_and_material_ids_cannot_start_new_filesystem_work() {
     assert!(!r._dir.path().join("illegal-material").exists());
 }
 #[test]
+fn stale_recheck_cannot_replace_acknowledgement_or_reconstruct_a_lost_link() {
+    let r = Repo::new();
+    let s = store();
+    let m = Worktrees::default();
+    let view = m.inspect(&s, r.root.to_str().unwrap()).unwrap();
+    m.adopt(&s, OP, &view.inspection_id, &view.root).unwrap();
+    let cold = Worktrees::default();
+    let prior = cold.list(&s).unwrap().operation.unwrap();
+    let reviewed = op(cold.acknowledge(&s, OP).unwrap());
+    let before = s.worktree_raw().unwrap();
+    assert_eq!(
+        cold.refresh_location(&s, OP, Some((&prior, None)))
+            .unwrap_err()
+            .code,
+        "changed"
+    );
+    assert_eq!(s.worktree_raw().unwrap(), before);
+    assert_eq!(op(cold.status(&s, OP).unwrap()), reviewed);
+
+    // Old versions could clear the operation link but leave a valid listing.
+    let (raw, mut doc) = storage::read(&s).unwrap();
+    doc.operation.as_mut().unwrap().status.location = None;
+    let unlinked = storage::save(&s, &raw, &doc).unwrap();
+    let reopened = Worktrees::default();
+    let still_unknown = op(reopened.recheck(&s, OP).unwrap());
+    assert_eq!(still_unknown.state, "unknown");
+    assert!(still_unknown.location.is_none());
+    assert_eq!(s.worktree_raw().unwrap(), Some(unlinked));
+}
+#[test]
 fn cancellation_before_prepare_retires_the_exact_fresh_id_with_a_confirmed_no_start_receipt() {
     let r = Repo::new();
     let s = store();
@@ -349,4 +379,122 @@ fn real_git_completion_followed_by_storage_failure_keeps_files_and_can_recover_m
             .count(),
         2
     );
+}
+
+fn cold_pending(store: &MetaStore) -> Worktrees {
+    let cold = Worktrees::default();
+    let op = cold.list(store).unwrap().operation.expect("pending review");
+    assert!(op.settled && !op.reviewed);
+    assert_eq!(op.state, "unknown");
+    assert_eq!(
+        cold.seal_exit(Some(store), false).err().as_deref(),
+        Some("EXIT_CONFIRMATION_REQUIRED")
+    );
+    cold
+}
+
+#[test]
+fn only_an_explicitly_rechecked_creation_can_leave_the_cold_review_queue() {
+    let r = Repo::new();
+    let s = store();
+    let m = Worktrees::default();
+    let input = prepared(&m, &s, &r);
+    m.start(&s, OP).unwrap();
+    let result = crate::worktrees::tests::wait(&m, &s);
+    assert_eq!(result.state, "ready");
+    assert_eq!(result.location.unwrap().revision, 0);
+    assert_eq!(m.check_location(&s, OP).unwrap().revision, 1);
+    drop(m);
+
+    // A normal location check does not establish the original operation's outcome.
+    let initial = cold_pending(&s);
+    assert_eq!(initial.check_location(&s, OP).unwrap().revision, 2);
+    drop(initial);
+    let first = cold_pending(&s);
+    let verified = op(first.recheck(&s, OP).unwrap());
+    assert_eq!(verified.state, "ready");
+    assert_eq!(verified.location.as_ref().unwrap().revision, 3);
+    assert_eq!(op(first.start(&s, OP).unwrap()), verified);
+    assert!(Worktrees::default().list(&s).unwrap().operation.is_none());
+    // Using the same location again should not resurrect a resolved review.
+    let used = first.check_location(&s, OP).unwrap();
+    assert_eq!(used.revision, 4);
+    let raw = s.worktree_raw().unwrap().unwrap();
+
+    let db = store();
+    assert!(db.worktree_compare_write(None, &raw).unwrap());
+    let cold = Worktrees::default();
+    let listing = cold.list(&db).unwrap();
+    assert!(listing.operation.is_none());
+    assert_eq!(listing.locations.len(), 1);
+    assert_eq!(listing.locations[0].availability, "unknown");
+    assert_eq!(listing.locations[0].id, OP);
+    assert!(cold.seal_exit(Some(&db), false).is_ok());
+    assert!(matches!(
+        cold.start(&db, OP).unwrap(),
+        Reply::Unknown { .. }
+    ));
+    assert!(matches!(
+        cold.prepare(&db, OP, input).unwrap(),
+        Reply::Unknown { .. }
+    ));
+    assert_eq!(db.worktree_raw().unwrap().as_ref(), Some(&raw));
+
+    // A historical review never authorizes another use of a replaced directory.
+    let target = Path::new(&listing.locations[0].path);
+    std::fs::rename(target, target.with_extension("kept")).unwrap();
+    std::fs::create_dir(target).unwrap();
+    assert!(cold.check_location(&db, OP).is_err());
+    assert_ne!(
+        cold.list(&db).unwrap().locations[0].availability,
+        "verified"
+    );
+    // The same check in the original process must not carry a successful
+    // receipt forward across a changed identity.
+    assert!(first.check_location(&s, OP).is_err());
+    cold_pending(&s);
+    drop(first);
+
+    let good: Document = serde_json::from_str(&raw).unwrap();
+    let damages: &[fn(&mut SavedOperation)] = &[
+        |v| v.completed = false,
+        |v| v.intent = None,
+        |v| v.intent.as_mut().unwrap().dispatched = false,
+        |v| v.intent.as_mut().unwrap().target_stamp = None,
+        |v| v.intent.as_mut().unwrap().input.directory_name.push('x'),
+        |v| v.status.location = None,
+        |v| v.status.operation_id = OTHER.into(),
+        |v| v.status.location.as_mut().unwrap().revision += 1,
+        |v| v.status.cancel_requested = true,
+        |v| v.status.code = Some("storageUnknown".into()),
+        |v| v.status.settled = false,
+        |v| v.status.state = "unknown".into(),
+        |v| v.status.target_path = None,
+        |v| v.intent.as_mut().unwrap().source.common_dir.push('x'),
+        |v| v.intent.as_mut().unwrap().source.repository_root.push('x'),
+        |v| {
+            v.intent.as_mut().unwrap().target_stamp =
+                Some(v.intent.as_ref().unwrap().parent_stamp.clone())
+        },
+    ];
+    for damage in damages {
+        let db = store();
+        let mut doc = good.clone();
+        damage(doc.operation.as_mut().unwrap());
+        storage::save(&db, &None, &doc).unwrap();
+        cold_pending(&db);
+    }
+    // Earlier formats may not carry the same evidence. Never promote them on load.
+    let mut legacy: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    legacy["version"] = 2.into();
+    legacy.as_object_mut().unwrap().remove("recoveries");
+    for key in ["removal", "recovery"] {
+        legacy["operation"].as_object_mut().unwrap().remove(key);
+    }
+    let db = store();
+    assert!(
+        db.worktree_compare_write(None, &legacy.to_string())
+            .unwrap()
+    );
+    cold_pending(&db);
 }

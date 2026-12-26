@@ -13,7 +13,12 @@ export function observeBrowserRequests(
     const requestId = state.connectionLost
       ? null
       : browserSharingAttention.pendingRequestId(key);
-    if ((state.browserReadRequestId ?? null) === requestId) return;
+    if ((state.browserReadRequestId ?? null) === requestId) {
+      // Choosing already retires the reminder, even when the reply is lost.
+      if (requestId && !browserSharingAttention.needsReminder(key, requestId))
+        changed(key);
+      return;
+    }
     state.browserReadRequestId = requestId;
     if (requestId)
       observeBrowserDesktopNotification(
@@ -21,7 +26,7 @@ export function observeBrowserRequests(
         requestId,
         () =>
           thread(key) === state &&
-          browserSharingAttention.pendingRequestId(key) === requestId,
+          browserSharingAttention.needsReminder(key, requestId),
       );
     changed(key);
   });

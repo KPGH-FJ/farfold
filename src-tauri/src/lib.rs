@@ -119,10 +119,24 @@ fn dispatch_storage_command<R: tauri::Runtime>(
     dispatch(invoke)
 }
 
+fn startup_context() -> tauri::Context<tauri::Wry> {
+    let mut context = tauri::generate_context!();
+    let windows = &mut context.config_mut().app.windows;
+    // Tauri creates the configured window before setup. Fit it to the Windows
+    // work area including its title bar, without reapplying bounds on activation.
+    if cfg!(windows)
+        && let Some(main) = windows.iter_mut().find(|window| window.label == "main")
+    {
+        main.prevent_overflow = Some(tauri::utils::config::PreventOverflowConfig::Enable(true));
+        main.center = true;
+    }
+    context
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     performance_trace::start();
-    let context = tauri::generate_context!();
+    let context = startup_context();
     transport_security::ensure_rustls_crypto_provider();
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
@@ -371,6 +385,8 @@ pub fn run() {
                 worktree_commands::worktree_forget,
                 desktop_notifications::desktop_notifications_get,
                 desktop_notifications::desktop_notifications_set,
+                desktop_notifications::desktop_notification_view_order,
+                desktop_notifications::desktop_notification_view,
                 desktop_notifications::desktop_notification_submit,
                 desktop_notifications::desktop_notification_test,
                 interface_scale::interface_scale_apply,
@@ -518,6 +534,24 @@ mod tests {
     fn agents_stop_on_the_final_run_event() {
         assert!(should_stop_agents(&tauri::RunEvent::Exit));
         assert!(!should_stop_agents(&tauri::RunEvent::Ready));
+    }
+
+    #[test]
+    fn startup_requests_work_area_fitting_only_on_windows() {
+        let context = super::startup_context();
+        let main = context
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|window| window.label == "main")
+            .expect("startup window");
+        assert!(main.create && main.resizable && !main.maximized && !main.fullscreen);
+        assert_eq!(main.center, cfg!(windows));
+        assert_eq!(
+            main.prevent_overflow,
+            cfg!(windows).then_some(tauri::utils::config::PreventOverflowConfig::Enable(true))
+        );
     }
 
     #[test]

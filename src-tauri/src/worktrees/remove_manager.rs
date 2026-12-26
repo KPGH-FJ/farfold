@@ -229,7 +229,7 @@ impl Worktrees {
             {
                 return Ok(reject(&mut i, id, "draftChanged"));
             }
-            i.preparing.insert(id.into());
+            i.preparing.insert(id.into(), None);
             t
         };
         let gates = (|| {

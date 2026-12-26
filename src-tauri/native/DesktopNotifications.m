@@ -19,7 +19,7 @@ static void ffObserve(NSString *identifier, int32_t event, int32_t domain, int64
   dispatch_async(dispatch_get_main_queue(), ^{
     // A minimized main window can leave NSApp active. Query the same window
     // used by the submission gate again when the system asks to present.
-    int32_t foreground = ffForeground ? ffForeground() : 2;
+    int32_t foreground = ffForeground ? ffForeground(notification.request.identifier.UTF8String) : 2;
     bool explicitTest = [notification.request.content.categoryIdentifier isEqualToString:FFNotificationTestCategory];
     if (foreground == 2 || (foreground == 1 && !explicitTest)) {
       ffObserve(notification.request.identifier, foreground == 1 ? 3 : 8, 0, 0);

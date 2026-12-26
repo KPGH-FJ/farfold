@@ -105,6 +105,67 @@ const recoveries = [
   { id: "one", originalPath: archive.originalPath },
   { id: "two", originalPath: archive.originalPath },
 ] as import("./worktree_types").WorktreeRecovery[];
+describe("Windows work location catalogue", () => {
+  const originalPath = "\\\\?\\C:\\工作 目录\\Project";
+  const record = { ...archive, originalPath };
+  const catalogue = { ...state, archives: [record] };
+  it.each([
+    originalPath,
+    "C:\\工作 目录\\Project",
+    "C:/工作 目录/Project/输出",
+    "c:\\工作 目录\\Project\\nested",
+    originalPath + "\\nested",
+  ])("recognizes an archived folder or descendant at %s", (cwd) => {
+    expect(findArchivedWorkLocation(catalogue, cwd)).toBe(record);
+    expect(findWorkLocationGuidance(catalogue, cwd)?.source).toBe(record);
+  });
+  it.each([
+    "D:\\工作 目录\\Project",
+    "C:\\工作 目录\\project",
+    "C:\\工作 目录\\Project-other",
+    "/C:/工作 目录/Project",
+    "C:工作 目录\\Project",
+    "\\\\server\\share\\工作 目录\\Project",
+    "\\\\?\\UNC\\server\\share\\工作 目录\\Project",
+    "\\\\.\\C:\\工作 目录\\Project",
+    "\\\\?\\C:\\工作 目录/Project",
+    originalPath + "\\",
+    originalPath + "\\..\\other",
+    originalPath + "\\.\\nested",
+    originalPath + "\\\\nested",
+    originalPath + "\\bad\0name",
+    originalPath + "\\bad\u0085name",
+    originalPath + "\\NUL.txt",
+    originalPath + "\\nested:stream",
+    originalPath + "\\nested.",
+    originalPath + "\\nested ",
+  ])("does not infer a local archive for %s", (cwd) => {
+    expect(findArchivedWorkLocation(catalogue, cwd)).toBeNull();
+    expect(findWorkLocationGuidance(catalogue, cwd)).toBeNull();
+  });
+  it("refuses identical unsupported archive and conversation paths", () => {
+    for (const cwd of [
+      "\\\\server\\share\\Project",
+      "\\\\?\\UNC\\server\\share\\Project",
+      "\\\\.\\C:\\Project",
+      "C:Project",
+    ]) {
+      const archives = [{ ...archive, originalPath: cwd }];
+      expect(findWorkLocationGuidance({ ...state, archives }, cwd)).toBeNull();
+    }
+  });
+  it("does not choose between two matching archives or select a backup", () => {
+    const cwd = "C:/工作 目录/Project/nested";
+    const archives = [record, { ...archive, id: "other", originalPath: cwd }];
+    const backups = recoveries.map((r) => ({ ...r, originalPath }));
+    const both = { ...state, archives, recoveries: backups };
+    expect(findArchivedWorkLocation(both, cwd)).toBeNull();
+    expect(findWorkLocationGuidance(both, cwd)).toBeNull();
+    const remaining = findWorkLocationGuidance({ ...both, archives: [] }, cwd);
+    expect(remaining?.kind).toBe("recovery");
+    expect(remaining?.source).toBe(backups);
+  });
+});
 describe("recovery-copy association", () => {
   it("preserves the whole collection without choosing one backup", () => {
     const v = findWorkLocationGuidance(

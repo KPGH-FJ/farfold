@@ -340,6 +340,39 @@ fn adopt_existing_and_cold_recheck_require_same_os_and_git_identity() {
     assert_eq!(cold.list(&s).unwrap().locations[0].availability, "changed");
     assert!(moved.join("a.txt").exists());
 }
+#[cfg(target_os = "macos")]
+#[test]
+fn failed_cold_recheck_keeps_only_the_original_created_location_for_retry() {
+    let r = Repo::new();
+    let s = store();
+    let original = recycle_tests::created(&Worktrees::default(), &s, &r);
+    let root = Path::new(&original.path);
+    let moved = r._dir.path().join("preserved");
+    fs::rename(root, &moved).unwrap();
+    let cold = Worktrees::default();
+    let missing = op(cold.recheck(&s, OP).unwrap());
+    assert_eq!(missing.state, "unknown");
+    assert!(!root.exists());
+
+    // A different repository at the same path must not satisfy the retry.
+    fs::create_dir(root).unwrap();
+    git(root, &["init", "-q"]);
+    let changed = op(cold.recheck(&s, OP).unwrap());
+    assert_eq!(changed.state, "unknown");
+    assert_eq!(cold.list(&s).unwrap().locations[0].availability, "changed");
+    fs::rename(root, r._dir.path().join("other")).unwrap();
+    fs::rename(&moved, root).unwrap();
+
+    let reopened = Worktrees::default();
+    let ready = op(reopened.recheck(&s, OP).unwrap());
+    assert_eq!(ready.state, "ready");
+    let location = ready.location.unwrap();
+    assert_eq!(location.id, original.id);
+    assert_eq!(location.path, original.path);
+    assert_eq!(location.head_oid, original.head_oid);
+    assert_eq!(location.availability, "verified");
+    assert_eq!(reopened.list(&s).unwrap().locations.len(), 1);
+}
 #[test]
 fn branch_movement_after_precheck_never_executes_unchecked_filter() {
     let r = Repo::new();
@@ -375,11 +408,11 @@ fn branch_movement_after_precheck_never_executes_unchecked_filter() {
             expected_oid: old,
         },
     };
-    let mut intent = create::validate(&snap, &args).unwrap();
+    let mut intent = create::validate(&snap, &args, &Default::default()).unwrap();
     fs::create_dir(&intent.target).unwrap();
     intent.target_stamp = Some(inspect::stamp(Path::new(&intent.target)).unwrap());
     git(&r.root, &["update-ref", "refs/heads/other", &changed]);
-    let _ = create::add(&intent, &std::sync::atomic::AtomicBool::new(false));
+    let _ = create::add(&intent, &Default::default());
     assert!(
         !canary.exists(),
         "unchecked branch contents must never run a configured filter"
@@ -421,11 +454,11 @@ fn info_attribute_change_after_precheck_never_executes_configured_filter() {
             start_oid: old,
         },
     };
-    let mut intent = create::validate(&snap, &args).unwrap();
+    let mut intent = create::validate(&snap, &args, &Default::default()).unwrap();
     fs::create_dir(&intent.target).unwrap();
     intent.target_stamp = Some(inspect::stamp(Path::new(&intent.target)).unwrap());
     fs::write(r.root.join(".git/info/attributes"), "a.txt filter=late\n").unwrap();
-    let _ = create::add(&intent, &std::sync::atomic::AtomicBool::new(false));
+    let _ = create::add(&intent, &Default::default());
     assert!(
         !canary.exists(),
         "late attributes must not start executable conversion"

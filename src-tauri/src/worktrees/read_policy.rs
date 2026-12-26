@@ -1,5 +1,16 @@
 //! Complete vectors, never subcommand/prefix authorization.
+pub(super) const LAYOUT: &[&str] = &[
+    "rev-parse",
+    "--is-bare-repository",
+    "--show-toplevel",
+    "--absolute-git-dir",
+    "--git-common-dir",
+];
+
 pub(super) fn allowed(args: &[&str]) -> bool {
+    if args == LAYOUT {
+        return true;
+    }
     if let ["check-ref-format", full] = args {
         // Create always supplies one complete heads ref, never a mode/option.
         // Git remains the authority for the actual reference grammar.
@@ -38,6 +49,32 @@ pub(super) fn allowed(args: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn layout_is_one_exact_read_without_new_individual_options() {
+        let layout = [
+            "rev-parse",
+            "--is-bare-repository",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+        ];
+        assert!(allowed(&layout));
+        for i in 1..layout.len() {
+            let mut omitted = layout.to_vec();
+            omitted.remove(i);
+            assert!(!allowed(&omitted));
+            let mut changed = layout;
+            changed[i] = "HEAD";
+            assert!(!allowed(&changed));
+        }
+        let mut reordered = layout;
+        reordered.swap(2, 3);
+        assert!(!allowed(&reordered));
+        let mut extra = layout.to_vec();
+        extra.push("--verify");
+        assert!(!allowed(&extra));
+    }
+
     #[test]
     fn complete_vectors_authorize_only_existing_bounded_reads() {
         for args in [
