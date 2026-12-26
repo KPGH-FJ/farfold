@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
+import { fakeChild } from "./copilot-sdk-rpc.fixture.mjs";
 import { describe, expect, it, vi } from "vitest";
 import {
   CopilotRpc,
@@ -89,6 +88,10 @@ const reply = {
 const end = { type: "assistant.turn_end", data: { turnId: "0" } };
 const idle = { type: "session.idle", data: { mode: "interactive" } };
 const abortedIdle = { ...idle, data: { aborted: true } };
+const foreignIdle = (aborted) => ({
+  ...idle,
+  data: { aborted, turnId: "prior", originatingMessageId: "earlier" },
+});
 const turnStart = {
   type: "assistant.turn_start",
   id: "started",
@@ -922,36 +925,6 @@ describe("Copilot text outcome attribution", () => {
   });
 });
 
-function frame(value) {
-  const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...value }));
-  return Buffer.concat([
-    Buffer.from(`Content-Length: ${body.length}\r\n\r\n`),
-    body,
-  ]);
-}
-
-function fakeChild(handle, mcpInventory = () => ({ result: { servers: [] } })) {
-  const child = Object.assign(new EventEmitter(), {
-    stdin: new PassThrough(),
-    stdout: new PassThrough(),
-    stderr: new PassThrough(),
-  });
-  child.kill = vi.fn(() => child.stdout.end());
-  child.stdin.on("data", (data) => {
-    const request = JSON.parse(data.subarray(data.indexOf("\r\n\r\n") + 4));
-    const write = (...frames) => {
-      const bytes = Buffer.concat(frames.map(frame));
-      const split = bytes.length - 3;
-      child.stdout.write(bytes.subarray(0, split));
-      child.stdout.write(bytes.subarray(split));
-    };
-    if (request.method === "session.mcp.listConfigured")
-      write({ id: request.id, ...mcpInventory(request.params) });
-    else handle(request, write);
-  });
-  return child;
-}
-
 it.each([true, false])(
   "stops before session.send when Copilot cannot read linked account state at opening=%s",
   async (blockedAtOpen) => {
@@ -1221,6 +1194,7 @@ it("ignores stale idle, buffers before admission and never resends a conflicting
       event(idle),
       event(reply),
       ...(sends === 2 ? [event(rejection)] : []),
+      event(foreignIdle(false)),
       event(idle),
       { id, result: { messageId: turn.messageId } },
     );
@@ -1314,6 +1288,7 @@ it.each([true, false])(
       expect(params.reason).toBe("user_initiated");
       write(
         event(abortedIdle, "sibling"),
+        event(foreignIdle(true)),
         ...[abortEvent, modelStopped, stoppedEnd, abortedIdle].map((entry) =>
           event(entry),
         ),

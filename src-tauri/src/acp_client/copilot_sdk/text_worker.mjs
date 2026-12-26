@@ -54,26 +54,37 @@ function preparationFailureAtIdle(events, messageId) {
 }
 
 function idleCanSettle(turn, idle) {
-  const root = turn.events.find(
-    (event) =>
-      event.type === "user.message" &&
-      event.data?.clientTurnId === turn.clientTurnId,
-  )?.data;
+  const root = records(turn.events, "user.message").find(
+    (data) => data?.clientTurnId === turn.clientTurnId,
+  );
   if (!root) return false;
-  if (idle.data?.aborted === true) return turn.stopRequested;
-  return (
-    turn.events.some(
-      (event) =>
-        event.type === "assistant.turn_end" &&
-        event.data?.turnId === root.turnId,
-    ) &&
-    turn.events.some(
-      (event) =>
-        (event.type === "assistant.message" ||
-          event.type === "session.error") &&
-        event.data?.originatingMessageId === root.messageId &&
-        event.data?.turnId === root.turnId,
-    )
+  // A different turn can go idle while this one is finishing. Mixed or
+  // malformed ownership still goes through the normal conflict checks.
+  const owners = ownerFields.filter((key) => idle.data?.[key] !== undefined);
+  if (
+    owners.length &&
+    owners.every((key) => {
+      const id = idle.data[key],
+        expected = ownerId(root, key);
+      return validHistoryId(id) && validHistoryId(expected) && id !== expected;
+    })
+  )
+    return false;
+  if (idle.data?.aborted === true) {
+    if (turn.stopRequested) return true;
+    if (!owners.length) return false;
+  }
+  const current = turn.events.filter(
+    (event) => event.data?.turnId === root.turnId,
+  );
+  if (!current.some(({ type }) => type === "assistant.turn_end")) return false;
+  // Do not discard an attributed contradiction in favour of a later idle.
+  if (owners.length && turn.events.some(({ type }) => type === "abort"))
+    return true;
+  return current.some(
+    ({ type, data }) =>
+      (type === "assistant.message" || type === "session.error") &&
+      data?.originatingMessageId === root.messageId,
   );
 }
 
@@ -294,11 +305,9 @@ function validStopMarkerId(value) {
   return validHistoryId(value) && Buffer.byteLength(value) <= 128;
 }
 
-function records(events, type) {
-  return events
-    .filter((event) => event?.type === type)
-    .map((event) => event.data);
-}
+const ofType = (events, type) => events.filter((event) => event?.type === type);
+const records = (events, type) =>
+  ofType(events, type).map((event) => event.data);
 
 function hasToolActivity(events) {
   return events.some(
@@ -309,15 +318,18 @@ function hasToolActivity(events) {
   );
 }
 
+const ownerFields = [
+  "turnId",
+  "clientTurnId",
+  "interactionId",
+  "originatingMessageId",
+];
+const ownerId = (root, key) =>
+  key === "originatingMessageId" ? root.messageId : root[key];
+
 function matchesTurn(data, root) {
-  return (
-    (data.turnId === undefined || data.turnId === root.turnId) &&
-    (data.clientTurnId === undefined ||
-      data.clientTurnId === root.clientTurnId) &&
-    (data.interactionId === undefined ||
-      data.interactionId === root.interactionId) &&
-    (data.originatingMessageId === undefined ||
-      data.originatingMessageId === root.messageId)
+  return ownerFields.every(
+    (key) => data[key] === undefined || data[key] === ownerId(root, key),
   );
 }
 
@@ -375,26 +387,28 @@ function historyLineage(page, earlierIds) {
           return false;
       }
     }
-    if (stopTail.length && earlierIds?.markStopped) {
+    if (
+      question.parentId != null &&
+      earlierIds?.requireChain &&
+      !earlierIds.requireChain(question.id ?? question.parentId)
+    )
+      return false;
+    if (stopTail.length && earlierIds?.requireChain) {
       // Only the persisted stop chain owns the interruption. The live-only
       // model and idle receipts must not claim unrelated event IDs.
-      earlierIds.markStopped(stopOwnerKey(root));
+      earlierIds.requireChain(stopOwnerKey(root));
       for (const event of [question, traced[0], ...stopTail])
-        if (!earlierIds.markStopped(event.id ?? event.parentId)) return false;
+        if (!earlierIds.requireChain(event.id ?? event.parentId)) return false;
     }
     return true;
   };
 }
 
 function completedAbort(events, root, linked, live = false) {
-  const starts = events.filter(
-    (event) => event?.type === "assistant.turn_start",
-  );
-  const aborts = events.filter((event) => event?.type === "abort");
-  const ends = events.filter((event) => event?.type === "assistant.turn_end");
-  const [start] = starts;
-  const [abort] = aborts;
-  const [end] = ends;
+  const starts = ofType(events, "assistant.turn_start");
+  const aborts = ofType(events, "abort");
+  const ends = ofType(events, "assistant.turn_end");
+  const [start, abort, end] = [starts[0], aborts[0], ends[0]];
   const abortIndex = events.indexOf(abort);
   const endIndex = events.indexOf(end);
   const calls = events
@@ -482,11 +496,10 @@ function attributableText(events, root, wireModel) {
 // abort, only recover text when the reply identifies its owner on every
 // axis independently of that ending. The resume path still gets unknown.
 function hasConflictingEnd(events, root, linked) {
-  const starts = events.filter((e) => e?.type === "assistant.turn_start");
-  const ends = events.filter((e) => e?.type === "assistant.turn_end");
+  const starts = ofType(events, "assistant.turn_start");
+  const ends = ofType(events, "assistant.turn_end");
   const reply = events.find((e) => e?.type === "assistant.message");
-  const [start] = starts,
-    [end] = ends;
+  const [start, end] = [starts[0], ends[0]];
   if (
     starts.length !== 1 ||
     ends.length !== 1 ||
@@ -500,14 +513,9 @@ function hasConflictingEnd(events, root, linked) {
     !validStopMarkerId(end.data?.turnId)
   )
     return false;
-  const fields = [
-    "turnId",
-    "clientTurnId",
-    "interactionId",
-    "originatingMessageId",
-  ];
-  if (!fields.every((key) => validStopMarkerId(reply.data[key]))) return false;
-  const conflicts = fields.filter(
+  if (!ownerFields.every((key) => validStopMarkerId(reply.data[key])))
+    return false;
+  const conflicts = ownerFields.filter(
     (key) => end.data[key] !== undefined && end.data[key] !== reply.data[key],
   );
   return (
@@ -752,52 +760,49 @@ function sessionOptions({ sessionId, directory, modelId }, inference) {
   };
 }
 
-// Charge each ID and optional parent against the same bounded snapshot.
-// Once a stop reaches a parent chain, replace those links with stop flags.
-// No event bodies or extra history requests.
+// Preserve only IDs and optional parents within the same byte limit.
+// A stop or a question with a parent relies on its entire chain.
 function recentIds() {
   const ids = new Map();
-  const stop = Symbol(),
-    prefix = Symbol(),
+  const prefix = Symbol(),
     duplicate = Symbol();
   let bytes = 0;
-  const linkCost = (parent) => {
-    const id = parent?.missing ?? parent;
-    return typeof id === "string" ? 14 + Buffer.byteLength(id) : 0;
-  };
-  const cost = (id, parent) => 9 + Buffer.byteLength(id) + linkCost(parent);
+  const cost = (id, entry) =>
+    9 +
+    Buffer.byteLength(id) +
+    (entry.parent ? 14 + Buffer.byteLength(entry.parent) : 0);
   return {
-    // A missing prefix is not a seen event. If that ID appears later the
-    // stop now has a forward edge, but the new reply may still be its own.
+    // An absent prefix is not a seen event. A later occurrence makes the
+    // old edge point forward without invalidating a separate new answer.
     has: (id) => ids.has(id) && ids.get(id) !== prefix,
-    markStopped(id) {
+    requireChain(id) {
+      let remaining = ids.size;
       while (id != null && ids.has(id)) {
-        const parent = ids.get(id);
-        if (parent === duplicate) return false;
-        if (parent?.missing && this.has(parent.missing)) return false;
-        if (parent === stop || parent === prefix) return true;
-        ids.set(id, stop);
-        bytes -= linkCost(parent);
-        id = parent?.missing ?? parent;
+        if (--remaining < 0) return false;
+        const entry = ids.get(id);
+        if (entry === prefix || (entry.required && !this.conflict)) return true;
+        if (entry === duplicate || (entry.missing && this.has(entry.parent)))
+          return false;
+        entry.required = true;
+        id = entry.parent;
       }
       if (id != null) this.add(id, prefix);
       return true;
     },
-    reusedStop: false,
+    conflict: false,
     add(id, parent) {
-      if (ids.has(id)) {
-        const prior = ids.get(id);
-        if (prior === stop || prior === prefix) this.reusedStop = true;
-        else {
-          bytes -= linkCost(prior);
-          ids.set(id, duplicate);
-        }
-        return;
+      const prior = ids.get(id);
+      if (prior) {
+        if (prior === prefix || prior.required) this.conflict = true;
+        bytes -= cost(id, prior);
       }
-      if (typeof parent === "string" && !this.has(parent))
-        parent = { missing: parent };
-      ids.set(id, parent);
-      bytes += cost(id, parent);
+      const entry = this.has(id)
+        ? duplicate
+        : parent === prefix
+          ? prefix
+          : { parent, missing: parent != null && !this.has(parent) };
+      ids.set(id, entry);
+      bytes += cost(id, entry);
       while (bytes > maxBody) {
         const oldest = ids.keys().next().value;
         bytes -= cost(oldest, ids.get(oldest));
@@ -1011,10 +1016,9 @@ export class CopilotTextSession {
         },
         this.#earlierIds,
       );
-      // A later answer can be independently attributable while making an
-      // earlier stop ambiguous. Preserve the answer but refuse another send.
+      // Keep a separately attributable answer, but stop on a broken earlier chain.
       this.#usable =
-        !this.#earlierIds.reusedStop &&
+        !this.#earlierIds.conflict &&
         (result.kind === "reply" || result.kind === "cancelled");
       return result;
     } catch (failure) {

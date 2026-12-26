@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
+import { fakeChild } from "./copilot-sdk-rpc.fixture.mjs";
 import {
+  CopilotRpc,
   CopilotTextSession,
   liveTextResult,
   readTextHistory,
@@ -70,6 +72,105 @@ function turn(id, change = {}) {
 }
 const prior = turn("prior");
 const { question, start, reply, end, abort, stopped } = turn("current");
+it.each([true, false])(
+  "checks idle ownership before closing the reader when stopping=%s",
+  async (stopping) => {
+    const root = question.data;
+    const other = prior.question.data;
+    const foreign = {
+      turnId: other.turnId,
+      originatingMessageId: other.messageId,
+    };
+    const own = { turnId: root.turnId, originatingMessageId: root.messageId };
+    for (const [label, owner, opposite, expected] of [
+      ["own opposite", own, true, "unknown"],
+      ["mixed opposite", { ...own, turnId: other.turnId }, true, "unknown"],
+      ["mixed", { ...foreign, turnId: root.turnId }, false, "unknown"],
+      ["malformed", { originatingMessageId: " " }, false, "unknown"],
+      ["only foreign", foreign, false, "unknown"],
+      ["foreign", foreign, false, stopping ? "cancelled" : "reply"],
+      [
+        "foreign opposite",
+        { clientTurnId: other.clientTurnId },
+        true,
+        stopping ? "cancelled" : "reply",
+      ],
+    ]) {
+      let sends = 0;
+      let stops = 0;
+      let session;
+      let t;
+      const observed = [];
+      const child = fakeChild(({ method, params, id }, write) => {
+        if (method === "session.model.getCurrent")
+          return write({ id, result: { modelId: target.modelId } });
+        if (method === "session.tools.getCurrentMetadata")
+          return write({ id, result: { tools: [] } });
+        const event = (event) => ({
+          method: "session.event",
+          params: { sessionId: target.sessionId, event },
+        });
+        if (method === "session.send") {
+          t = turn("current", { clientTurnId: params.clientTurnId });
+          sends++;
+          write(
+            { id, result: { messageId: root.messageId } },
+            event(t.question),
+            event(t.start),
+          );
+          if (stopping) return setImmediate(() => session.stop());
+          write(event(t.reply), event(t.end));
+        } else {
+          if (method !== "session.abort") throw Error("unexpected request");
+          stops++;
+          write(
+            { id, result: { success: true } },
+            event(t.abort),
+            event({
+              type: "model.call_finished",
+              data: { turnId: root.turnId, outcome: "cancelled" },
+            }),
+            event(t.stopped),
+          );
+        }
+        write(
+          event({
+            type: "session.idle",
+            data: { ...owner, aborted: opposite ? !stopping : stopping },
+          }),
+        );
+        if (label === "only foreign") child.stdout.end();
+        else
+          write(
+            event({
+              type: "session.idle",
+              data: { ...own, aborted: stopping },
+            }),
+          );
+      });
+      const rpc = new CopilotRpc(child);
+      try {
+        session = new CopilotTextSession(rpc, target);
+        const result = await session.send(root.content, (frame) =>
+          observed.push(frame.params.event),
+        );
+        expect(result.kind, label).toBe(expected);
+        if (expected === "unknown")
+          expect(await session.send(root.content), label).toEqual({
+            kind: "blocked",
+          });
+        expect(sends).toBe(1);
+        expect(stops).toBe(Number(stopping));
+        expect(
+          observed.filter((event) => event.type === "session.idle"),
+        ).toHaveLength(expected === "unknown" ? 1 : 2);
+      } finally {
+        rpc.close();
+      }
+    }
+  },
+);
+
 const page = (...events) => ({
   cursorStatus: "ok",
   hasMore: false,
@@ -458,8 +559,14 @@ it.each([
         "before prefix-1",
         "before answer-1",
         "before independent-1",
+        "unlinked stop",
+        "unlinked reply",
+        "unlinked control",
       );
     for (const same of cases) {
+      const unlinked = same.startsWith("unlinked ");
+      const breaksPrefix = unlinked && same !== "unlinked control";
+      const ordinary = same === "ordinary" || same === "unlinked reply";
       const linked = !stopFirst && same.endsWith("-1");
       const before = same.startsWith("before ");
       const events = [boot];
@@ -495,9 +602,7 @@ it.each([
         },
         readTurn(_, clientTurnId) {
           const second = sends === 1;
-          const stopping = stopFirst
-            ? sends === 0
-            : second && same !== "ordinary";
+          const stopping = stopFirst ? sends === 0 : second && !ordinary;
           const t = turn(sends + 1, {
             clientTurnId,
             ...(second &&
@@ -510,10 +615,15 @@ it.each([
               }),
           });
           const batch = [t.question, t.start];
-          if (linked && sends === 0) {
+          if ((linked || unlinked) && sends === 0) {
             t.question.parentId = "prefix-1";
             batch.push({ type: "session.info", id: "independent-1" });
           }
+          if (unlinked && second)
+            batch.push({
+              type: "session.info",
+              id: breaksPrefix ? "prefix-1" : "extra",
+            });
           if (linked && second) {
             t.question.parentId = "end-1";
             if (before) batch.push({ type: "session.info", id: same.slice(7) });
@@ -585,14 +695,14 @@ it.each([
         : !linked &&
           ["both", "prefix-1", "answer at prefix", ...anchors].includes(same);
       const expected =
-        stopFirst || same === "ordinary"
+        stopFirst || ordinary
           ? { kind: "reply", text: "answer 2" }
           : { kind: ambiguous ? "unknown" : "cancelled" };
       expect(await send(), same).toEqual(expected);
-      expect(stops).toBe(same === "ordinary" ? 0 : 1);
+      expect(stops).toBe(ordinary ? 0 : 1);
       const history = readTextHistory({ ...page(), events }, target);
       expect(history[0].result.kind).toBe(
-        (stopFirst && ambiguous) || same === "before prefix-1"
+        (stopFirst && ambiguous) || same === "before prefix-1" || breaksPrefix
           ? "unknown"
           : first,
       );
@@ -608,14 +718,15 @@ it.each([
         );
         expect(reopened[2].result).toEqual(third);
       }
-      if (ambiguous) {
+      if (ambiguous || breaksPrefix) {
         await expect(
           CopilotTextSession.resume(connection, target),
         ).rejects.toThrow("outcome not confirmed");
         expect(resumes).toBe(Number(resume));
       }
-      expect((await send()).kind, same).toBe(ambiguous ? "blocked" : "reply");
-      expect(sends).toBe((ambiguous ? 2 : 3) + Number(linked && !before));
+      const blocked = ambiguous || breaksPrefix;
+      expect((await send()).kind, same).toBe(blocked ? "blocked" : "reply");
+      expect(sends).toBe((blocked ? 2 : 3) + Number(linked && !before));
     }
   },
 );
