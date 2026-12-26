@@ -251,7 +251,7 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 **同文跨轮的正文。** 在 `4eebc4e49` 上补核结束早于正文、正文早于原提问、空闲引用其他记录。另有首轮正文迟至次轮提问之后，重开误报首轮停止并丢失两轮正文。修后只用本次快照的原提问标识复核跨轮输出。能确认归属时分轮显示，冲突原轮不报停止，不能据此续答。只核合成快照及通道。该[官方文本入口](../src-tauri/src/acp_client/copilot_sdk/launch.rs)限 Apple 芯片的 Mac。
 
-双端 `4260cc199` 的 OpenCode 旧对话可重读，未把工具取消报成整轮停止。[2.2.7](https://github.com/anomalyco/opencode/blob/v2.2.7/packages/cli/src/acp/replay.ts#L41-L126) 和 [2.5.1](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/acp/replay.ts#L41-L126) 的历史映射传递正文和工具结果，未见原轮停止终态。缺少同源终态时不能推断原请求已停。仍缺 Copilot 整轮停止、冷开和实际续答的正例。
+双端 `4260cc199` 的 OpenCode 旧对话可重读，未把工具取消报成整轮停止。[2.2.7](https://github.com/anomalyco/opencode/blob/v2.2.7/packages/cli/src/acp/replay.ts#L41-L126) 和 [2.5.1](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/acp/replay.ts#L41-L126) 的历史映射传递正文和工具结果，未见原轮停止终态。缺少同源终态时不能推断原请求已停。当时仍缺 Copilot 整轮停止、冷开和实际续答的正例。
 
 **准备失败的归属。** 在 `97e0f5ddc` 上，当前连接仅收到准备错误和别轮的空闲信号，也可能提前判定本轮准备失败，漏读后续答复。候选按[原消息和本轮标识](../scripts/copilot-sdk-text-session.test.mjs)核对诊断、发送回执和空闲信号。旧版未标归属的空闲信号仍需相符的诊断和新消息回执。冲突或未收到本轮结论时不自动重发。发送回执迟到时，只有纯文字的会话信息不会遮住此前的空闲信号。被滤掉的空闲信号仍计入[接收上限](../scripts/copilot-sdk-history-ownership.test.mjs)。仅核受控收包和两种先后顺序。
 
@@ -262,6 +262,10 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 **新对话的历史位置。** 2026-12-26 负责人批准仅在 Apple 芯片 Mac，给明确选用上述 SDK 和已保存文字 API 的新对话使用[独立的官方目录](../src-tauri/src/acp_client/copilot_sdk/managed_launch.rs)。原账号配置仍不可读。默认命令行里可能看不到这些新对话。旧记录不迁移，沿用原目录和原权限，原先受阻的记录仍可能打不开。已有[来源](../src-tauri/src/acp_client/copilot_sdk/history.rs)只增一个可选标记，专用历史缺失或标记异常时不另找目录。清除应用数据保留程序的历史文件，但会清除应用的对话索引。
 
 对照中仅换会话目录仍报错，只换成空目录而不允许列出目录名也报错。限制为专用目录本身可列名、下级仅会话历史可读写，官方程序 1.0.129 在断网的合成样本中通过建会话、模型及工具核对。另一个样本由测试生成连续两轮同文记录，官方接口读回，首轮停止、次轮正常答复，按同一编号恢复并关闭。未发消息的空会话未读到历史。以上不证明安装版能完成真实停止或续答。
+
+**同文跨轮实测。** 12 月 26 日，[候选 `1a32fb7f4`](https://github.com/KPGH-FJ/farfold/actions/runs/51934597085) 在 Apple 芯片 Mac 的安装版沿上述独立目录，用登记的 Copilot 1.0.129 与已选 MiMo v2.6 Flash 实际发出两次相同提问。首轮手动停止，界面和原程序该轮的中止终态一致。第二轮有独立标识，约 27 秒后界面报结果未知，保留待发副本并暂停。原记录未见普通答复或新中止。没有补发、冷开或续答，不能据此判定服务是否处理了第二次提问。
+
+原通道在第二轮新增 512 条未细分的通知，与旧上限相符，不能确定每条类型或认定唯一原因。受控样本复现[连续分片](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/streaming-events)挤掉最终答复或停止回执。修订后单次接收允许三类有效分片合计最多 8192 条，其余事件仍限 512 条，保留原顺序、归属、累计 8 MiB 和 45 秒限制。分片本身不能证明成功。[回归](../scripts/copilot-sdk-history-ownership.test.mjs)覆盖同一连接连续两轮、取消、超限和超时。实测还发现服务列表漏列可用于新对话的 Agent，候选改为按[新对话的选择条件](../src/components/CredentialSettings.compatibility.test.tsx)列出支持范围，查询不全时提示。两项修订均待安装版核实。
 
 **0.1.10 实装与合入。** [#237](https://github.com/KPGH-FJ/farfold/pull/237) 于 12 月 24 日合入 `1311243ee`，含 [#229](https://github.com/KPGH-FJ/farfold/pull/229) 的全部提交，原头 `c6d1d3e51` 没有待合增量。Mac 与 Windows 使用同一受审源码树 `913e0ee88`。两端均用自有改期稿核到同名附件失败提示和键盘焦点落在正确行。恢复后只重试该项，另一份保持待核。用系统选择器分别选择百分号原件和对应空格文件，撤销后不重复也不丢新选择。冷开后原稿、文件来源、顺序和原待发保留，附件重新待核，能继续编辑。未发送真实任务。
 

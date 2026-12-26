@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 // Official Copilot headless stdio uses Content-Length JSON-RPC framing.
 const maxHeader = 1024;
 const maxBody = 8 * 1024 * 1024;
+const maxStreamChunks = 8192;
 const timeoutMs = 45_000;
 const unknown = Object.freeze({ kind: "unknown" });
 const unavailable = () =>
@@ -97,6 +98,20 @@ function idleCanSettle({ events, clientTurnId, stopRequested }, { data }) {
   return current.some((event) => outputOwner(event) === root.messageId);
 }
 
+// These ephemeral chunks do not establish an answer. Retain them in order
+// for source events, parent links and the same aggregate byte limit.
+function isStreamChunk({ type, data }) {
+  if (type === "assistant.streaming_delta") {
+    const size = data?.totalResponseSizeBytes;
+    return Number.isSafeInteger(size) && size >= 0;
+  }
+  if (typeof data?.deltaContent !== "string") return false;
+  return (
+    (type === "assistant.message_delta" && validId(data.messageId)) ||
+    (type === "assistant.reasoning_delta" && validId(data.reasoningId))
+  );
+}
+
 export class CopilotRpc {
   #child;
   #pending;
@@ -125,18 +140,13 @@ export class CopilotRpc {
     if (this.#failed || this.#pending) return Promise.reject(unavailable());
     const id = ++this.#id;
     return new Promise((resolve, reject) => {
-      const body = Buffer.from(
-        JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-      );
+      const request = { jsonrpc: "2.0", id, method, params };
+      const body = Buffer.from(JSON.stringify(request));
       if (body.length > maxBody) return reject(unavailable());
       const timer = setTimeout(() => this.close(), timeoutMs);
       this.#pending = { id, method, resolve, reject, timer };
-      this.#child.stdin.write(
-        Buffer.concat([
-          Buffer.from(`Content-Length: ${body.length}\r\n\r\n`),
-          body,
-        ]),
-      );
+      const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`);
+      this.#child.stdin.write(Buffer.concat([header, body]));
     });
   }
 
@@ -151,6 +161,7 @@ export class CopilotRpc {
         events: [],
         bytes: 0,
         frames: 0,
+        chunks: 0,
         limit,
         source,
         stopRequested: false,
@@ -198,13 +209,11 @@ export class CopilotRpc {
       const { sessionId, event } = message.params ?? {};
       if (turn && sessionId === turn.sessionId) {
         turn.bytes += bytes;
-        turn.frames += 1;
-        if (
-          typeof event?.type !== "string" ||
-          turn.frames > turn.limit ||
-          turn.bytes > maxBody
-        )
+        if (typeof event?.type !== "string" || turn.bytes > maxBody)
           throw unavailable();
+        if (isStreamChunk(event)) {
+          if (++turn.chunks > maxStreamChunks) throw unavailable();
+        } else if (++turn.frames > turn.limit) throw unavailable();
         turn.source?.(message);
         if (event.type !== "session.idle") {
           turn.events.push(event);
@@ -1107,18 +1116,16 @@ export async function serveCopilotText(
     },
   ];
 
+  const notify = (method, params) => write({ jsonrpc: "2.0", method, params });
+
   function update(role, text, messageId) {
-    write({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: {
-        sessionId,
-        update: {
-          sessionUpdate:
-            role === "user" ? "user_message_chunk" : "agent_message_chunk",
-          ...(messageId !== undefined && { messageId }),
-          content: { type: "text", text },
-        },
+    notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate:
+          role === "user" ? "user_message_chunk" : "agent_message_chunk",
+        ...(messageId !== undefined && { messageId }),
+        content: { type: "text", text },
       },
     });
   }
@@ -1131,11 +1138,7 @@ export async function serveCopilotText(
       // A source frame that cannot be safely serialized cannot alter the turn.
       return;
     }
-    write({
-      jsonrpc: "2.0",
-      method: "_farfold/session/native_event",
-      params: { sessionId: owner, event },
-    });
+    notify("_farfold/session/native_event", { sessionId: owner, event });
   }
 
   async function handle(method, params, run) {
@@ -1187,14 +1190,10 @@ export async function serveCopilotText(
           row.result.kind === "cancelled" &&
           validStopMarkerId(row.messageId)
         ) {
-          write({
-            jsonrpc: "2.0",
-            method: "_farfold/session/history_outcome",
-            params: {
-              sessionId,
-              userMessageId: row.messageId,
-              stopReason: "aborted",
-            },
+          notify("_farfold/session/history_outcome", {
+            sessionId,
+            userMessageId: row.messageId,
+            stopReason: "aborted",
           });
         }
       }

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { fakeChild } from "./copilot-sdk-rpc.fixture.mjs";
 import {
   CopilotRpc,
@@ -934,5 +934,303 @@ it.each([
     }
   } finally {
     rpc.close();
+  }
+});
+
+const textChunk = {
+  type: "assistant.message_delta",
+  data: { messageId: "output", deltaContent: "a" },
+};
+const reasoningChunk = {
+  type: "assistant.reasoning_delta",
+  data: { reasoningId: "segment", deltaContent: "b" },
+};
+const progressChunk = {
+  type: "assistant.streaming_delta",
+  data: { totalResponseSizeBytes: 1024 },
+};
+const chunks = [textChunk, reasoningChunk, progressChunk];
+const streamOf = (n) =>
+  Array.from({ length: n }, (_, i) => chunks[i % chunks.length]);
+
+async function streamedTurn(fragments, { stop, tail, earlyStop } = {}) {
+  let session,
+    t,
+    sends = 0,
+    stops = 0;
+  const seen = [];
+  const child = fakeChild(({ method, params, id }, write) => {
+    if (method === "session.model.getCurrent")
+      return write({ id, result: { modelId: target.modelId } });
+    if (method === "session.tools.getCurrentMetadata")
+      return write({ id, result: { tools: [] } });
+    const push = (events) => {
+      for (let n = 0; n < events.length; n += 256)
+        write(
+          ...events.slice(n, n + 256).map((event) => ({
+            method: "session.event",
+            params: { sessionId: target.sessionId, event },
+          })),
+        );
+    };
+    if (method === "session.send") {
+      sends++;
+      t = turn("stream", { clientTurnId: params.clientTurnId });
+      if (earlyStop) {
+        session.stop();
+        session.stop();
+      }
+      write({ id, result: { messageId: t.question.data.messageId } });
+      push([t.question, t.start, ...fragments]);
+      if (stop) {
+        if (!earlyStop)
+          setImmediate(() => {
+            session.stop();
+            session.stop();
+          });
+        return;
+      }
+      push(tail ? tail(t) : [t.reply, t.end]);
+    } else {
+      if (method !== "session.abort") throw new Error("unexpected request");
+      stops++;
+      write({ id, result: { success: stop === "ok" } });
+      push([
+        t.abort,
+        {
+          type: "model.call_finished",
+          data: { turnId: t.question.data.turnId, outcome: "cancelled" },
+        },
+        t.stopped,
+      ]);
+    }
+    push([
+      {
+        type: "session.idle",
+        data: { turnId: t.question.data.turnId, aborted: Boolean(stop) },
+      },
+    ]);
+    child.stdout.end();
+  });
+  const rpc = new CopilotRpc(child);
+  try {
+    session = new CopilotTextSession(rpc, target);
+    const result = await session.send(question.data.content, (frame) =>
+      seen.push(frame.params.event),
+    );
+    if (result.kind === "unknown")
+      expect(await session.send(question.data.content)).toEqual({
+        kind: "blocked",
+      });
+    expect(sends).toBe(1);
+    return { result, seen, stops };
+  } finally {
+    rpc.close();
+  }
+}
+
+it.each([
+  ["text", textChunk],
+  ["reasoning", reasoningChunk],
+  ["progress", progressChunk],
+])(
+  "keeps %s fragments separate from the terminal event budget",
+  async (_, part) => {
+    const { result, seen } = await streamedTurn(Array(513).fill(part));
+    expect(seen).toHaveLength(518);
+    expect(result).toEqual({ kind: "reply", text: "answer stream" });
+  },
+);
+it("keeps mixed fragments in wire order and trusts only the complete answer", async () => {
+  const fragments = streamOf(8192);
+  const { result, seen } = await streamedTurn(fragments);
+  expect(seen.map((e) => e.type)).toEqual([
+    "user.message",
+    "assistant.turn_start",
+    ...fragments.map((e) => e.type),
+    "assistant.message",
+    "assistant.turn_end",
+    "session.idle",
+  ]);
+  expect(result).toEqual({ kind: "reply", text: "answer stream" });
+});
+it.each([
+  [true, "ok"],
+  [false, "ok"],
+  [false, "rejected"],
+])(
+  "checks stop receipt with long streams (early %s, receipt %s)",
+  async (earlyStop, stop) => {
+    const { result, stops } = await streamedTurn(streamOf(700), {
+      stop,
+      earlyStop,
+    });
+    expect(stops).toBe(1);
+    expect(result).toEqual({ kind: stop === "ok" ? "cancelled" : "unknown" });
+  },
+);
+it.each([
+  ["missing final answer", (t) => [t.end]],
+  [
+    "late tool",
+    (t) => [t.reply, { type: "tool.execution_start", data: {} }, t.end],
+  ],
+  [
+    "late failure",
+    (t) => [t.reply, { type: "session.error", data: {} }, t.end],
+  ],
+  [
+    "duplicate event id",
+    (t) => [{ ...textChunk, id: t.reply.id }, t.reply, t.end],
+  ],
+  [
+    "foreign parent",
+    (t) => [
+      {
+        ...reasoningChunk,
+        id: "link",
+        parentId: t.start.id,
+        data: { ...reasoningChunk.data, turnId: "different" },
+      },
+      { ...t.reply, parentId: "link" },
+      t.end,
+    ],
+  ],
+])("long streams cannot settle on %s", async (_, tail) => {
+  const { result, seen } = await streamedTurn(streamOf(640), { tail });
+  expect(seen.at(-1)?.type).toBe("session.idle");
+  expect(result.kind).toBe("unknown");
+});
+it.each([
+  ["fragment count", () => streamOf(8193), 8194],
+  ["malformed delta", () => Array(511).fill({ ...textChunk, data: {} }), 512],
+  [
+    "unknown type",
+    () => Array(511).fill({ ...textChunk, type: "other.delta" }),
+    512,
+  ],
+  [
+    "discarded idle",
+    () =>
+      Array(511).fill({ type: "session.idle", data: { turnId: "foreign" } }),
+    512,
+  ],
+  [
+    "combined bytes",
+    () =>
+      Array(2).fill({
+        ...textChunk,
+        data: {
+          messageId: "answer",
+          deltaContent: "x".repeat(4 * 1024 * 1024),
+        },
+      }),
+    3,
+  ],
+])("bounds the accumulated %s and blocks any resend", async (_, make, n) => {
+  const { result, seen } = await streamedTurn(make());
+  expect(result.kind).toBe("unknown");
+  expect(seen.length).toBe(n);
+});
+
+it("resets both live budgets after a stopped turn with an identical second prompt", async () => {
+  const events = [];
+  const history = [boot];
+  let t,
+    session,
+    sends = 0;
+  const child = fakeChild(({ method, id, params }, write) => {
+    if (method === "session.model.getCurrent")
+      return write({ id, result: { modelId: target.modelId } });
+    if (method === "session.tools.getCurrentMetadata")
+      return write({ id, result: { tools: [] } });
+    const push = (...events) =>
+      write(
+        ...events.map((event) => ({
+          method: "session.event",
+          params: { sessionId: target.sessionId, event },
+        })),
+      );
+    if (method === "session.send") {
+      t = turn(++sends, { clientTurnId: params.clientTurnId });
+      const root = t.question.data;
+      expect(params.prompt).toBe(root.content);
+      write({ id, result: { messageId: root.messageId } });
+      const notices = Array(300).fill({
+        type: "session.info",
+        data: { message: "ack" },
+      });
+      push(t.question, t.start, ...notices, ...streamOf(4200));
+      history.push(t.question, t.start);
+      if (sends === 1) return setImmediate(() => session.stop());
+      push(t.reply, t.end);
+      history.push(t.reply, t.end);
+    } else {
+      if (method !== "session.abort") throw new Error("unexpected request");
+      write({ id, result: { success: true } });
+      push(
+        t.abort,
+        {
+          type: "model.call_finished",
+          data: { turnId: t.question.data.turnId, outcome: "cancelled" },
+        },
+        t.stopped,
+      );
+      history.push(t.abort, t.stopped);
+    }
+    push({
+      type: "session.idle",
+      data: { turnId: t.question.data.turnId, aborted: sends === 1 },
+    });
+  });
+  const rpc = new CopilotRpc(child);
+  try {
+    session = new CopilotTextSession(rpc, target);
+    const send = () =>
+      session.send(question.data.content, (frame) =>
+        events.push(frame.params.event.type),
+      );
+    const results = [await send(), await send()];
+    expect(results).toEqual([
+      { kind: "cancelled" },
+      { kind: "reply", text: "answer 2" },
+    ]);
+    const page = { events: history, hasMore: false, cursorStatus: "ok" };
+    expect(readTextHistory(page, target)?.map((r) => r.result)).toEqual(
+      results,
+    );
+    expect(events.filter((type) => type.endsWith("_delta"))).toHaveLength(8400);
+    expect(sends).toBe(2);
+  } finally {
+    rpc.close();
+  }
+});
+
+it("does not extend the original turn deadline as chunks arrive", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const child = fakeChild((_, write) =>
+    write({
+      method: "session.event",
+      params: { sessionId: target.sessionId, event: textChunk },
+    }),
+  );
+  const rpc = new CopilotRpc(child);
+  try {
+    const observed = [];
+    const reader = rpc.readTurn(target.sessionId, "turn", 512, (frame) =>
+      observed.push(frame),
+    );
+    await vi.advanceTimersByTimeAsync(44999);
+    const pending = rpc.request("fixture", {}).catch(() => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(observed).toHaveLength(1);
+    expect(child.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(reader.finished).rejects.toThrow();
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    await pending;
+  } finally {
+    rpc.close();
+    vi.useRealTimers();
   }
 });
