@@ -27,7 +27,7 @@ export const ERROR_STRINGS = {
   historyContinuationUnsafe:
     "读取可能让 Agent 继续上次未确认的任务。已暂停打开，草稿和待发消息已保留。",
   agentOpenProgramPreparationFailed:
-    "程序未能准备好这段对话，消息尚未发送。原内容已保留。",
+    "无法读取工具的关联账号状态，消息尚未发送。原内容已保留。",
   agentOpenServiceRuntimeUnverified:
     "无法确认本次连接的 Agent 程序支持所选 API 服务。原内容已保留。请在设置中检查程序和服务后重试。",
   agentOpenServiceConnectionBusy:

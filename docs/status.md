@@ -251,7 +251,11 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 **同文跨轮的正文。** 在 `4eebc4e49` 上补核结束早于正文、正文早于原提问、空闲引用其他记录。另有首轮正文迟至次轮提问之后，重开误报首轮停止并丢失两轮正文。修后只用本次快照的原提问标识复核跨轮输出。能确认归属时分轮显示，冲突原轮不报停止，不能据此续答。只核合成快照及通道。该[官方文本入口](../src-tauri/src/acp_client/copilot_sdk/launch.rs)限 Apple 芯片的 Mac。
 
-双端 `4260cc199` 的 OpenCode 旧对话可重读，未把工具取消报成整轮停止。[2.2.7](https://github.com/anomalyco/opencode/blob/v2.2.7/packages/cli/src/acp/replay.ts#L41-L126) 和 [2.5.1](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/acp/replay.ts#L41-L126) 的历史映射传递正文和工具结果，未见原轮停止终态。缺少同源终态时不能推断原请求已停。尚缺修订后实装及 Copilot 原轮停止、重开和实际续答的正例。
+双端 `4260cc199` 的 OpenCode 旧对话可重读，未把工具取消报成整轮停止。[2.2.7](https://github.com/anomalyco/opencode/blob/v2.2.7/packages/cli/src/acp/replay.ts#L41-L126) 和 [2.5.1](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/acp/replay.ts#L41-L126) 的历史映射传递正文和工具结果，未见原轮停止终态。缺少同源终态时不能推断原请求已停。仍缺 Copilot 整轮停止、冷开和实际续答的正例。
+
+**新对话准备受阻。** 在 `b5406ebca` 的 Mac 安装版，程序检查通过，已选模型和空工具列表均已确认。官方文本通道随后[查询工具清单](../src-tauri/src/acp_client/copilot_sdk/text_worker.mjs)时无法读取工具的关联账号状态。正式任务没有发出。离线用同一登记路径下后来更新的程序和独立空配置复现该错误，禁用内置工具仍受阻。无法据此判断真实账号或模型服务有误。保留原目录、权限及发送前检查。
+
+同一测试还暴露出两个可以独立修复的问题。失败后仅[展开模型列表](../src/components/EmptyState.service-retry.test.tsx)也会再次创建会话，失败的专用连接要等空闲回收。候选保留失败提示，允许主动重试、更换服务或位置，也可从失败的 API [明确切回已有设置](../src/components/NewConversationPickers.test.tsx)重新读取模型，不能自动沿用失败的选择。仅在新建连接明确返回准备失败且[没有活动工作](../src-tauri/src/acp_client/session/close_tests.rs)时请求提前关闭。旧对话与未知请求保持保护。此修订只核受控行为。
 
 **0.1.10 实装与合入。** [#237](https://github.com/KPGH-FJ/farfold/pull/237) 于 12 月 24 日合入 `1311243ee`，含 [#229](https://github.com/KPGH-FJ/farfold/pull/229) 的全部提交，原头 `c6d1d3e51` 没有待合增量。Mac 与 Windows 使用同一受审源码树 `913e0ee88`。两端均用自有改期稿核到同名附件失败提示和键盘焦点落在正确行。恢复后只重试该项，另一份保持待核。用系统选择器分别选择百分号原件和对应空格文件，撤销后不重复也不丢新选择。冷开后原稿、文件来源、顺序和原待发保留，附件重新待核，能继续编辑。未发送真实任务。
 

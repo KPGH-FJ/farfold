@@ -93,7 +93,7 @@ pub(crate) async fn open_session_on_connection(
         .is_some_and(super::super::service_connection::ServiceRecord::uses_copilot_sdk);
     let describe_open_error = |error: agent_client_protocol::Error| {
         if copilot_sdk && super::super::copilot_sdk::text_preparation_failed(&error) {
-            "AGENT_OPEN_PROGRAM_PREPARATION_FAILED".into()
+            super::super::session::OPEN_PROGRAM_PREPARATION_FAILED.into()
         } else if has_mcp && !pi_sdk {
             super::super::transient_mcp::safe_open_error()
         } else if error.code == agent_client_protocol::schema::v1::ErrorCode::AuthRequired {

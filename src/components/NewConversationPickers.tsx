@@ -471,6 +471,7 @@ export function NewConversationModelDialog({
     options.length === 0 &&
     !existingModelsUnavailable &&
     matches(S.currentModel, S.existingTitle(agent.name));
+  const currentChoice = { service: null, modelValue: null };
   /** W3-1：与 ModelPicker 同一交互——单击或 Enter 即提交，不再有单独确认步。 */
   const flat: { key: string; choice: NewConversationModelChoice }[] = [
     ...visibleOptions.map((model) => ({
@@ -484,10 +485,7 @@ export function NewConversationModelDialog({
       ? [
           {
             key: "current",
-            choice: {
-              service: null,
-              modelValue: null,
-            } as NewConversationModelChoice,
+            choice: currentChoice,
           },
         ]
       : []),
@@ -518,6 +516,7 @@ export function NewConversationModelDialog({
       selectedItem.current?.scrollIntoView({ block: "nearest" });
   }, [term, keyboardIndex, loading, readingModels, existingOption, selection]);
   const groups = useRef<HTMLDivElement>(null);
+  // After an API failure, switching back requests a fresh list without using a stale model.
   const issueFor = (choice: NewConversationModelChoice) =>
     choice.service
       ? loading || loadError
@@ -532,7 +531,7 @@ export function NewConversationModelDialog({
             )
           ? null
           : S.serviceChanged
-      : readError
+      : readError && (!value.service || choice.modelValue !== null)
         ? readError.message || S.applyFailed
         : readingModels
           ? S.readingModels
@@ -717,8 +716,8 @@ export function NewConversationModelDialog({
                     ? "selected"
                     : "") + (flatIndex.get("current") === hiIndex ? " hi" : "")
                 }
-                disabled={applying || readingModels || !!readError}
-                onClick={() => commit({ service: null, modelValue: null })}
+                disabled={applying || !!issueFor(currentChoice)}
+                onClick={() => commit(currentChoice)}
               >
                 <span>{S.currentModel}</span>
                 {!selection.service && selection.modelValue === null && (

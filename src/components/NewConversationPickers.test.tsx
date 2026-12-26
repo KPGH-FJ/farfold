@@ -240,6 +240,49 @@ it.each([false, true])(
   },
 );
 
+it.each(["click", "Enter"])(
+  "lets the user explicitly switch away from a failed API using %s",
+  async (action) => {
+    props.value = {
+      service: { id: "service", revision: "r1", model: "api-two" },
+      modelValue: null,
+    };
+    props.existingOption = null;
+    props.readError = { message: "所选服务未能准备好对话" };
+    props.readingModels = true;
+    await loaded();
+    const search = () => render().find((node) => node.type === "input")!;
+    (search().props.onChange as (event: unknown) => void)({
+      target: { value: S.currentModel },
+    });
+    const choose = () => {
+      if (action === "click") click(S.currentModel);
+      else
+        (search().props.onKeyDown as (event: unknown) => void)({
+          key: "Enter",
+          nativeEvent: { isComposing: false },
+          preventDefault: vi.fn(),
+        });
+    };
+    expect(button(S.currentModel).props.disabled).toBe(true);
+    choose();
+    expect(props.onApply).not.toHaveBeenCalled();
+    props.readingModels = false;
+    const tree = render();
+    expect(tree.find((node) => node.type === ErrorNotice)?.props).toMatchObject(
+      props.readError,
+    );
+    expect(button(S.currentModel).props.disabled).toBe(false);
+    expect(props.onApply).not.toHaveBeenCalled();
+    choose();
+    await Promise.resolve();
+    expect(props.onApply).toHaveBeenCalledExactlyOnceWith({
+      service: null,
+      modelValue: null,
+    });
+  },
+);
+
 it("blocks stale existing model choices after a preparation failure but keeps an explicit different saved service available", async () => {
   props.readError = { message: "创建会话失败：连接检查超时" };
   await loaded();
