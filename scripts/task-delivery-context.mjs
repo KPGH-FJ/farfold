@@ -311,6 +311,9 @@ export function readTaskContext(root, knownTasks, selected, statusText) {
   return {
     byTask,
     positions: new Set(plans.map((plan) => plan.position)),
+    unnumberedPlans: new Set(
+      plans.filter((plan) => !plan.ids.length).map((plan) => plan.path),
+    ),
     planPaths: plans.map((plan) => plan.path),
   };
 }

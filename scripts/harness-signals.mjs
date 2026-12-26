@@ -15,6 +15,9 @@ const immediate = {
   recovery: "保护原工作，核对接回登记、执行者和已有处置，不重复执行。",
 };
 const ordinary = ["wait", "manual", "retest"];
+const blockedRetry = (kind, cause) =>
+  kind === "retry-blocked" ||
+  (kind === "retest" && cause === "already-verified");
 const known = (value) =>
   typeof value === "string" &&
   value.trim() !== "" &&
@@ -46,9 +49,7 @@ function issues(records, emit, focus, stamp, changed) {
       known(cause) && !/^none$/i.test(cause.trim()) ? cause.trim() : undefined;
     const urgent = Object.hasOwn(immediate, kind);
     // A successful reuse request is a distinct observation, never a rerun.
-    const blocked =
-      kind === "retry-blocked" ||
-      (kind === "retest" && root === "already-verified");
+    const blocked = blockedRetry(kind, root);
     if (!urgent && !ordinary.includes(kind) && !blocked) continue;
     const receipt = record.issue.handledBy;
     const key = JSON.stringify([blocked ? "retry-blocked" : kind, root]);
@@ -160,24 +161,116 @@ function issues(records, emit, focus, stamp, changed) {
   }
 }
 
+function measuredSample(record, now) {
+  if (!record.harnessEvaluation) return;
+  try {
+    const sample = readSample(record.harnessEvaluation);
+    if (Date.parse(sample.updatedAt ?? sample.observedAt) <= now) return sample;
+  } catch {
+    // Unusable measurements do not invalidate the independent incident.
+  }
+}
+
+// Counts of recorded facts only, never a success rate. One ID may describe
+// several goals, an unfinished task or a request stopped before execution.
+export function processSummary(records, now, aliases = new Map()) {
+  const groups = new Map();
+  const engineeringTasks = new Set();
+  for (const record of records) {
+    if (!record || record.optimization) continue;
+    const sample = measuredSample(record, now);
+    const run = record.harnessEvaluation?.runId ?? record.runId;
+    const task = record.harnessEvaluation?.taskId ?? record.taskId;
+    if (!known(run) || !known(task)) continue;
+    const { kind, cause } = record.issue ?? {};
+    const blocked = blockedRetry(kind, cause);
+    const id = aliases.get(run) ?? run;
+    if (!groups.has(id)) groups.set(id, []);
+    if (kind === "engineering") engineeringTasks.add(task);
+    groups.get(id).push({
+      kind,
+      blocked,
+      sample,
+      workflow: sample?.workflow,
+      required: record.requiredRegression === true,
+    });
+  }
+  const rows = [...groups.values()];
+  const count = (test) =>
+    rows.filter((group) => group.some(test)).length || null;
+  function unique(group, read) {
+    const values = new Set(
+      group
+        .map(({ sample }) => sample && read(sample))
+        .filter(Number.isSafeInteger),
+    );
+    if (values.size === 1) return values.values().next().value;
+  }
+  function measure(read) {
+    let total = 0,
+      measured = 0;
+    for (const group of rows) {
+      const value = unique(group, read);
+      if (value === undefined) continue;
+      total += value;
+      measured++;
+    }
+    return {
+      measured,
+      total: measured && Number.isSafeInteger(total) ? total : null,
+    };
+  }
+  return {
+    observedIds: rows.length,
+    withoutVerification: rows.filter(
+      (group) => !group.some(({ sample }) => sample?.verification),
+    ).length,
+    engineering: count(({ kind }) => kind === "engineering"),
+    engineeringTasks: engineeringTasks.size || null,
+    manual: count(({ kind }) => kind === "manual"),
+    extraWait: count(
+      ({ kind, workflow }) =>
+        kind === "wait" && !["scheduled", "approval"].includes(workflow?.wait),
+    ),
+    waits: Object.fromEntries(
+      ["approval", "device", "execution", "scheduled", "external"].map(
+        (type) => [type, count(({ workflow }) => workflow?.wait === type)],
+      ),
+    ),
+    blockedRetry: count(({ blocked }) => blocked),
+    requiredRegression: count(({ required }) => required),
+    repeatedWork:
+      rows.filter(
+        (group) =>
+          group.some(({ kind, blocked }) => kind === "retest" && !blocked) ||
+          unique(group, (sample) => sample.workflow?.duplicateVerification) >
+            0 ||
+          unique(group, (sample) => sample.workflow?.duplicateDevelopment) > 0,
+      ).length || null,
+    duplicateVerification: measure(
+      ({ workflow }) => workflow?.duplicateVerification,
+    ),
+    duplicateDevelopment: measure(
+      ({ workflow }) => workflow?.duplicateDevelopment,
+    ),
+    machineSeconds: measure(({ workflow }) => workflow?.machineSeconds),
+    interventions: measure(({ human }) => human?.interventions),
+    tokens: measure(({ tokens }) =>
+      tokens?.coverage === "complete"
+        ? tokens.input + tokens.output
+        : undefined,
+    ),
+  };
+}
+
 // Only unambiguous observations enter comparisons. An unusable metric must
 // never hide a safety incident in this or another summary.
 function observations(records, now) {
   const runs = new Map(),
     goals = new Map();
   for (const record of records) {
-    if (!record.harnessEvaluation) continue;
-    let sample;
-    try {
-      sample = readSample(record.harnessEvaluation);
-    } catch {
-      continue;
-    }
-    if (
-      !sample.verification ||
-      Date.parse(sample.updatedAt ?? sample.observedAt) > now
-    )
-      continue;
+    const sample = measuredSample(record, now);
+    if (!sample?.verification) continue;
     const { platform, risk, model, firstUsable, reminders } = record;
     const row = { sample, platform, risk, model, firstUsable, reminders };
     const key = JSON.stringify([sample.runId, sample.taskId]);

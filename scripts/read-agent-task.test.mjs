@@ -208,13 +208,19 @@ it("同编号已交付的结果不重派，保留新的反例入口", () => {
 });
 
 it("离线查多个目标也留主责、范围和未映射任务，不将旧关联标成在途", () => {
-  const first = readTaskRequirements(["P25", "P13", "ARCH-30", "ARCH-21"], {
-    activePulls: [],
-  }).split("\n\n")[0];
+  const first = readTaskRequirements(
+    ["P25", "P13", "ARCH-30", "ARCH-21", "P47"],
+    {
+      activePulls: [],
+    },
+  ).split("\n\n")[0];
   expect(first).toContain("P13");
   expect(first).toMatch(/已验范围 .*网页授权.*#227.*主 Agent.*截图/);
-  expect(first).toMatch(/待核实 .*停止回放.*#209.*原开发者.*终态/);
-  expect(first).not.toMatch(/在途 · .*(?:网页授权|停止回放)/);
+  expect(first).toMatch(
+    /待核实 .*停止回放.*#209.*主 Agent 接回.*终态.*缺证不补发/,
+  );
+  expect(first).toMatch(/待核实 .*归档与提醒.*#200.*主 Agent 接回.*草稿安全/);
+  expect(first).not.toMatch(/在途 · .*(?:网页授权|停止回放|归档与提醒)/);
   expect(first).not.toMatch(/在途 · .*七天/);
   expect(first).toContain("不另约");
 });
