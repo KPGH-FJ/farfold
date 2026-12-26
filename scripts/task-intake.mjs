@@ -135,14 +135,14 @@ export function routedBasis(text) {
 
 // Query only the fixed repository. The only variable is GitHub's own cursor.
 // Do not send local branch names, task IDs or numbers extracted from a plan.
-function githubPage(timeout, cursor) {
+function githubPage(timeout, cursor, delivery = false) {
   const query = `query($after:String) {
     repository(owner:"KPGH-FJ",name:"farfold") {
       ref(qualifiedName:"refs/heads/main"){target{oid}}
-      ${cursor === null ? "recent:pullRequests(first:100,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number state}}" : ""}
+      ${cursor === null ? `recent:pullRequests(first:100,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number state ${delivery ? "baseRefName headRefOid mergeCommit{oid}" : ""}}}` : ""}
       pullRequests(first:100,states:OPEN,orderBy:{field:CREATED_AT,direction:ASC},after:$after) {
         pageInfo{hasNextPage endCursor}
-        nodes{number isDraft baseRefName baseRefOid headRefOid potentialMergeCommit{oid parents(first:3){nodes{oid}}}}
+        nodes{number isDraft baseRefName baseRefOid headRefOid ${delivery ? "reviewDecision mergeStateStatus" : ""} potentialMergeCommit{oid parents(first:3){nodes{oid}}}}
       }
     }
   }`;
@@ -160,6 +160,12 @@ function githubPage(timeout, cursor) {
       ],
       { ...limits, timeout },
     ),
+  );
+}
+
+export function readDeliveryRemote() {
+  return readRemote(limits.timeout, (timeout, cursor) =>
+    githubPage(timeout, cursor, true),
   );
 }
 
@@ -218,6 +224,10 @@ export function readRemote(
         ...(valid && main !== row.baseRefOid && { prBase: row.baseRefOid }),
         targetsMain,
         draft: row.isDraft,
+        ...(Object.hasOwn(row, "mergeStateStatus") && {
+          mergeState: row.mergeStateStatus,
+          review: row.reviewDecision ?? null,
+        }),
         preview: valid ? p.oid : null,
       });
     }
@@ -404,7 +414,8 @@ export function intake({
           "...HEAD -- plans/active docs/status.md 核对。"
         : null,
     ];
-    const basis = routedBasis(git(root, "show", base + ":" + plan));
+    const mainPlan = git(root, "show", base + ":" + plan);
+    const basis = routedBasis(mainPlan);
     if (remote) {
       if (reader !== base || !clean)
         summary.push("关联按上述 main 计划核对，以下入口的候选差异仅供复核。");
@@ -420,6 +431,12 @@ export function intake({
     return {
       summary: summary.filter(Boolean),
       stale: entryBehind > 0,
+      current: !!remote && !remote.partial && clean && reader === base,
+      behind,
+      head,
+      routes: taskRoutes(mainPlan)
+        .filter((r) => r.current)
+        .map(({ ids, refs }) => ({ ids, refs })),
       base,
       activePulls,
     };
