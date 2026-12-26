@@ -321,3 +321,32 @@ fn literal_filter_sentinel_names_cannot_silently_skip_a_real_registered_transfor
         );
     }
 }
+
+#[test]
+fn start_rechecks_prepared_repository_identity_branch_and_destination_before_reservation() {
+    let r = Repo::new();
+    let snap = inspect::snapshot(&r.root).unwrap();
+    let input = args(&r, snap.head.clone().unwrap());
+    let intent = create::validate(&snap, &input).unwrap();
+    let target = Path::new(&intent.target);
+    let mut stale = intent.clone();
+    stale.source.repository_root.push_str("-other");
+    assert_eq!(create::revalidate(&stale).err().unwrap().code, "changed");
+    assert!(!target.exists());
+
+    git(&r.root, &["branch", "owned-checkout", "HEAD"]);
+    assert_eq!(
+        create::revalidate(&intent).err().unwrap().code,
+        "branchExists"
+    );
+    assert!(!target.exists());
+
+    fs::create_dir(target).unwrap();
+    let note = target.join("notes.txt");
+    fs::write(&note, b"keep").unwrap();
+    assert_eq!(
+        create::revalidate(&intent).err().unwrap().code,
+        "targetExists"
+    );
+    assert_eq!(fs::read(note).unwrap(), b"keep");
+}

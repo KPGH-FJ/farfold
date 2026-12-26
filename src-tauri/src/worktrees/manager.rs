@@ -900,11 +900,12 @@ impl Worktrees {
         }
         // For a Windows creation the branch, commit and saved identity must
         // describe one observation. Keep its reader alive through the save.
-        let verified = recheck
-            .and_then(|(_, intent)| intent)
-            .map(create::verified_observation)
-            .transpose()?;
         let checked = (|| {
+            // A failed observation must also replace any earlier success.
+            let verified = recheck
+                .and_then(|(_, intent)| intent)
+                .map(create::verified_observation)
+                .transpose()?;
             saved.identity.check()?;
             let (s, scope) = match verified {
                 Some(observation) => observation,

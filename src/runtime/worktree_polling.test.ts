@@ -170,4 +170,101 @@ it("keeps explicit create confirmation available without automatic status replac
   await vi.advanceTimersByTimeAsync(2100);
   expect(h.invoke).not.toHaveBeenCalled();
   expect(w.snapshot().createReview).toBe(review);
+
+  // A lost start is different. Once a manual read returns prepared, observe
+  // the same operation without offering a second start or dispatching one.
+  h.invoke.mockRejectedValueOnce({ code: "unknown" });
+  await w.continueCreation(owner, review!);
+  expect(w.snapshot().uncertain).toBe(true);
+  h.invoke.mockResolvedValueOnce(review!.receipt);
+  await w.checkCreation(operationId, owner);
+  expect(w.snapshot().createReview).toBeUndefined();
+  render();
+  h.invoke.mockResolvedValueOnce(review!.receipt);
+  await vi.advanceTimersByTimeAsync(1050);
+  expect(h.invoke.mock.calls).toEqual([
+    ["worktree_start", { operationId }],
+    ["worktree_status", { operationId }],
+    ["worktree_status", { operationId }],
+  ]);
 });
+
+it.each(["no check", "early check", "lost cancellation"])(
+  "does not poll a prepared creation past the automatic start deadline (%s)",
+  async (mode) => {
+    h.invoke.mockImplementation(async (command) => {
+      if (command === "worktree_list") return { ...list, operation: null };
+      if (command === "settings_get") return null;
+      throw Error(command);
+    });
+    const { worktrees: w, render } = await mount();
+    const owner = {};
+    const prepared = (operationId: string) => ({
+      kind: "operation",
+      action: "create",
+      state: "prepared",
+      operationId,
+      settled: false,
+      maintenanceActive: false,
+      cancelRequested: false,
+      targetPath: "/repo/new",
+    });
+    h.invoke.mockImplementationOnce(
+      (_command, { operationId }) =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve(prepared(operationId)), 12_000);
+        }),
+    );
+    const submit = w.create(
+      {
+        inspectionId: "inspection",
+        parentPath: "/repo",
+        directoryName: "new",
+        branch: {
+          kind: "existing",
+          ref: "refs/heads/stage",
+          expectedOid: "b".repeat(40),
+        },
+      },
+      () => true,
+      owner,
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    render();
+    expect(w.snapshot().uncertain).toBe(true);
+    const id = w.snapshot().operationId!;
+    if (mode === "lost cancellation") {
+      h.invoke.mockRejectedValueOnce({ code: "unknown" });
+      await w.cancel(id);
+      expect(w.snapshot().uncertain).toBe(true);
+    }
+    if (mode !== "no check") {
+      await vi.advanceTimersByTimeAsync(1500);
+      h.invoke.mockResolvedValueOnce(prepared(id));
+      await w.checkCreation(id, owner);
+      render();
+    }
+    await vi.advanceTimersByTimeAsync(mode === "no check" ? 2000 : 500);
+    await submit;
+    render();
+    expect(w.snapshot().operation).toMatchObject(prepared(id));
+    expect(w.snapshot().createReview).toBeUndefined();
+    expect(
+      h.invoke.mock.calls.filter(([c]) => c === "worktree_cancel"),
+    ).toHaveLength(mode === "lost cancellation" ? 1 : 0);
+    expect(h.invoke.mock.calls.some(([c]) => c === "worktree_start")).toBe(
+      false,
+    );
+    h.invoke.mockClear();
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(h.invoke).not.toHaveBeenCalled();
+    h.invoke.mockResolvedValueOnce(prepared(id));
+    await w.checkCreation(id, owner);
+    expect(h.invoke.mock.calls).toEqual([
+      ["worktree_status", { operationId: id }],
+    ]);
+    if (mode === "lost cancellation")
+      expect(w.snapshot().createReview).toBeUndefined();
+    else expect(w.snapshot().createReview?.receipt).toMatchObject(prepared(id));
+  },
+);

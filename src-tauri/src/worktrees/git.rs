@@ -253,17 +253,17 @@ fn execute_bounded(
         collect,
         CaptureLimit {
             bytes: limit,
-            split_flags: false,
+            split_settings: false,
         },
     )?
     .ok_or(error("tooLarge"))
 }
 
 // A repeated key can make a combined read exceed the normal stdout cap
-// even though each effective value is just one boolean. Only that read can
+// even though each effective value is short. Only that read can
 // opt into a return to the original single-key queries. No partial bytes.
 #[cfg(any(windows, test))]
-pub(super) fn execute_checkout_flags(
+pub(super) fn execute_checkout_settings(
     cmd: Command,
     cancel: &AtomicBool,
     timeout: Duration,
@@ -278,14 +278,14 @@ pub(super) fn execute_checkout_flags(
         true,
         CaptureLimit {
             bytes: OUTPUT_LIMIT,
-            split_flags: true,
+            split_settings: true,
         },
     )
 }
 
 struct CaptureLimit {
     bytes: u64,
-    split_flags: bool,
+    split_settings: bool,
 }
 
 impl CaptureLimit {
@@ -298,12 +298,12 @@ impl CaptureLimit {
 
     fn check(&mut self, out: Option<u64>, err: Option<u64>) -> bool {
         // A failed observation cannot be repaired by a later successful stat.
-        self.split_flags &= out.is_some() && err == Some(0);
+        self.split_settings &= out.is_some() && err == Some(0);
         out.is_none_or(|n| n > self.bytes) || err.is_none_or(|n| n > OUTPUT_LIMIT)
     }
 
     fn can_split(&self, stopped: Option<&str>, success: bool) -> bool {
-        self.split_flags
+        self.split_settings
             && match stopped {
                 None => success,
                 Some(reason) => reason == "tooLarge",
@@ -380,7 +380,7 @@ fn execute_captured(
         let debug_progress = match child.debug.drain(&child.group, &child.child) {
             Ok(progressed) => progressed,
             Err(_) => {
-                limit.split_flags = false;
+                limit.split_settings = false;
                 stopped.get_or_insert("unknown");
                 super::manager::mark_unknown();
                 child.terminate();
@@ -390,7 +390,7 @@ fn execute_captured(
         let waited = match child.try_wait() {
             Ok(value) => value,
             Err(_wait_error) => {
-                limit.split_flags = false;
+                limit.split_settings = false;
                 stopped.get_or_insert("unknown");
                 child.terminate();
                 #[cfg(all(windows, test))]
@@ -452,7 +452,7 @@ fn execute_captured(
                 settling |= group_alive;
                 // If the original child has exited but the Job is not yet
                 // confirmed inactive, its output is not a clean bulk result.
-                limit.split_flags &= !group_alive;
+                limit.split_settings &= !group_alive;
                 if settling && stopped.is_none() {
                     stopped = stop_reason(
                         cancel,
@@ -478,7 +478,7 @@ fn execute_captured(
             if group_alive {
                 // Unix still rejects surviving helpers immediately. Windows
                 // reaches this branch only after an original bound/error.
-                limit.split_flags = false;
+                limit.split_settings = false;
                 stopped = Some(stopped.unwrap_or("unknown"));
                 #[cfg(windows)]
                 super::manager::mark_unknown();
@@ -794,7 +794,7 @@ mod tests {
     fn failed_or_ambiguous_capture_never_authorizes_a_split() {
         let mut clean = CaptureLimit {
             bytes: OUTPUT_LIMIT,
-            split_flags: true,
+            split_settings: true,
         };
         let large = Some(OUTPUT_LIMIT + 1);
         assert!(!clean.check(Some(0), Some(0)));
@@ -813,7 +813,7 @@ mod tests {
         ] {
             let mut failed = CaptureLimit {
                 bytes: OUTPUT_LIMIT,
-                split_flags: true,
+                split_settings: true,
             };
             assert!(failed.check(out, err));
             assert!(failed.check(large, Some(0)));
@@ -826,7 +826,7 @@ mod tests {
         let probe = |script: &str, cancelled| {
             let mut command = Command::new(crate::platform_tests::python());
             command.args(["-c", script]);
-            execute_checkout_flags(
+            execute_checkout_settings(
                 command,
                 &AtomicBool::new(cancelled),
                 Duration::from_secs(10),

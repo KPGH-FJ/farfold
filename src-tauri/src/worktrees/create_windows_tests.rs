@@ -175,6 +175,20 @@ fn public_create_materializes_selected_old_oid_and_source_profile_without_touchi
         assert_eq!(fs::read(root.join(path)).unwrap(), before);
     }
     assert!(!target.join("untracked.bin").exists());
+    // A later failure to verify the original branch must supersede the
+    // successful receipt, even when the linked directory still exists.
+    let reloaded = Worktrees::default().list(&store).unwrap();
+    assert!(reloaded.operation.is_none());
+    assert_eq!(reloaded.locations[0].availability, "unknown");
+    git(&target, &["checkout", "--detach", "-q"]);
+    let changed = tests::op(cold.recheck(&store, id).unwrap());
+    assert_eq!(changed.state, "unknown");
+    assert_eq!(changed.code.as_deref(), Some("changed"));
+    let reopened = Worktrees::default();
+    let pending = reopened.list(&store).unwrap().operation.unwrap();
+    assert_eq!(pending.state, "unknown");
+    assert!(!pending.reviewed);
+    assert!(reopened.seal_exit(Some(&store), false).is_err());
 }
 #[test]
 fn selected_custom_filter_is_rejected_before_target_or_branch_creation() {

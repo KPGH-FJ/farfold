@@ -55,10 +55,10 @@ fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 pub(super) fn validate(source: &Snapshot, input: &Create) -> Result<Intent> {
-    validate_with_checkout(source, input).map(|(intent, _)| intent)
+    validate_with_checkout(&Identity::from(source), input).map(|(intent, _)| intent)
 }
 
-fn validate_with_checkout(source: &Snapshot, input: &Create) -> Result<(Intent, Checkout)> {
+fn validate_with_checkout(source: &Identity, input: &Create) -> Result<(Intent, Checkout)> {
     #[cfg(all(test, windows))]
     let observation = super::create_observation_tests::Observation::new("validate");
     if !id(&input.inspection_id)
@@ -86,7 +86,7 @@ fn validate_with_checkout(source: &Snapshot, input: &Create) -> Result<(Intent, 
     let current = inspect::snapshot(Path::new(&source.root))?;
     #[cfg(all(test, windows))]
     observation.at("source-identity");
-    if !Identity::from(source).matches(&current) {
+    if !source.matches(&current) {
         return Err(error("changed"));
     }
     #[cfg(all(test, windows))]
@@ -156,12 +156,12 @@ fn validate_with_checkout(source: &Snapshot, input: &Create) -> Result<(Intent, 
 pub(super) fn revalidate(intent: &Intent) -> Result<Checkout> {
     intent.source.check()?;
     inspect::same(&intent.parent, &intent.parent_stamp)?;
-    let snap = inspect::snapshot(Path::new(&intent.source.root))?;
-    let (fresh, checkout) = validate_with_checkout(&snap, &intent.input)?;
-    if fresh.target != intent.target
-        || fresh.parent_stamp != intent.parent_stamp
-        || !intent.source.matches(&snap)
-    {
+    // Compare the fresh snapshot directly with the prepared identity. This is
+    // a new checkout evaluation, never a reuse of the preparation's result.
+    let (fresh, checkout) = validate_with_checkout(&intent.source, &intent.input)?;
+    intent.source.check()?;
+    inspect::same(&intent.parent, &intent.parent_stamp)?;
+    if fresh.target != intent.target || fresh.parent_stamp != intent.parent_stamp {
         return Err(error("changed"));
     }
     Ok(checkout)

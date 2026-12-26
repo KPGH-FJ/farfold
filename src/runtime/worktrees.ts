@@ -85,6 +85,7 @@ let intent: {
   recycle?: WorktreeRecycleInspection;
   expiredRecycle?: boolean;
   creation?: Creation;
+  createCancelRequested?: boolean;
   createTarget?: string;
   allowStart: boolean;
   started: boolean;
@@ -712,18 +713,19 @@ async function begin(
   intent = local;
   const request = ++observation;
   const recycling = command === "worktree_recycle_prepare";
-  // Cancel or status may have already concluded this creation while the
-  // original prepare was still waiting. Neither a late reply nor its rejection
-  // can replace that observation. A different ID still gets its own cleanup.
-  const creationConcluded = () =>
-    local.action === "create" &&
-    snapshot.operation?.operationId === local.id &&
-    snapshot.operation.kind === "operation" &&
-    snapshot.operation.settled;
+  // A late prepare cannot replace a pending cancellation or a settled result.
+  const prepareSuperseded = () =>
+    local.createCancelRequested ||
+    (local.action === "create" &&
+      snapshot.operation?.operationId === local.id &&
+      snapshot.operation.kind === "operation" &&
+      snapshot.operation.settled);
   let recycleDeadline = false;
   if (recycling) holdMaintenance(local.id);
   let dispatched = false;
   let expired = false;
+  const canReviewLatePrepare = () =>
+    expired && !local.started && intent === local && current();
   publish({
     operationId: local.id,
     operation: null,
@@ -752,12 +754,20 @@ async function begin(
     }
     dispatched = true;
     const raw = await invoke(command, { ...input, operationId: local.id });
-    local.creation = undefined;
-    if (creationConcluded()) return;
+    if (prepareSuperseded()) return;
     const reply = parseWorktreeReply(raw, local.id);
     if (reply.kind === "operation" && reply.action !== local.action)
       throw new Error(S.unknown);
     validateIntent(reply, local.id);
+    // A valid late prepare still needs a fresh manual status and a separate click.
+    const preparedCreation =
+      creation && matchesPreparedCreation(reply, creation.targetPath);
+    if (local.creation && preparedCreation && canReviewLatePrepare()) {
+      local.creation.waitFailed = true;
+      if (observation === request) accept(reply, local.id);
+      return;
+    }
+    local.creation = undefined;
     if (
       command !== "worktree_adopt" &&
       reply.kind === "operation" &&
@@ -772,7 +782,7 @@ async function begin(
       command !== "worktree_adopt" &&
       (reply.kind !== "operation" ||
         reply.state !== "prepared" ||
-        (creation && !matchesPreparedCreation(reply, creation.targetPath)))
+        (creation && !preparedCreation))
     ) {
       // Preparing must never publish a fabricated successful checkout.
       local.allowStart = false;
@@ -780,8 +790,7 @@ async function begin(
       return;
     }
     accept(reply, local.id);
-    if (command === "worktree_adopt") return;
-    // A newer status may already have confirmed cancellation while prepare waited.
+    if (command === "worktree_adopt" || local.createCancelRequested) return;
     if (snapshot.operationId === local.id && snapshot.operation !== reply) {
       local.allowStart = false;
       return;
@@ -810,27 +819,17 @@ async function begin(
         snapshot.operation === reply;
       return startDispatched;
     });
-    if (!startDispatched) {
+    if (!startDispatched && !local.createCancelRequested) {
       local.allowStart = false;
       await observe("worktree_cancel", local.id);
     }
   } catch (reason) {
     local.allowStart = false;
-    if (creationConcluded()) return;
-    // The original native prepare may finish after IPC stops waiting. Only
-    // a subsequent manual check may offer a new decision, never start here.
+    if (prepareSuperseded()) return;
+    // IPC may stop waiting while the original native prepare continues.
     if (local.creation) {
-      if (
-        dispatched &&
-        expired &&
-        !local.started &&
-        intent === local &&
-        reason &&
-        typeof reason === "object" &&
-        "code" in reason &&
-        reason.code === "unknown" &&
-        current()
-      )
+      const lost = (reason as { code?: unknown } | null)?.code === "unknown";
+      if (dispatched && lost && canReviewLatePrepare())
         local.creation.waitFailed = true;
       else local.creation = undefined;
     }
@@ -1319,6 +1318,7 @@ export const worktrees = {
     if (intent) {
       intent.allowStart = false;
       intent.expiredRecycle = false;
+      if (intent.action === "create") intent.createCancelRequested = true;
       intent.creation = undefined;
     }
     if (expectedId) retireRemoval(expectedId);
@@ -1451,6 +1451,24 @@ export const worktrees = {
     }
   },
 };
+function pollableOperation(state: WorktreesSnapshot) {
+  const op = state.operation;
+  if (state.createReview || state.uncertain || state.working || state.loading)
+    return;
+  if (op?.kind !== "operation" || op.settled) return;
+  if (op.state === "prepared") {
+    if (op.action === "remove") return;
+    // A paused creation needs a manual check. A lost start still needs observation.
+    if (
+      op.action === "create" &&
+      intent?.id === op.operationId &&
+      !intent.started &&
+      !intent.allowStart
+    )
+      return;
+  }
+  return op;
+}
 export function useWorktrees() {
   const state = useSyncExternalStore(
     worktrees.subscribe,
@@ -1462,27 +1480,10 @@ export function useWorktrees() {
   }, []);
   // Only observe the one known operation; polling never creates or replays it.
   useEffect(() => {
-    const op = state.operation;
-    if (
-      !op ||
-      op.kind !== "operation" ||
-      op.settled ||
-      (op.action === "remove" && op.state === "prepared") ||
-      state.createReview ||
-      state.uncertain ||
-      state.working ||
-      state.loading
-    )
-      return;
+    const op = pollableOperation(state);
+    if (!op) return;
     const timer = setTimeout(() => {
-      const current = worktrees.snapshot();
-      if (
-        current.operation === op &&
-        !current.createReview &&
-        !current.uncertain &&
-        !current.working &&
-        !current.loading
-      )
+      if (pollableOperation(worktrees.snapshot()) === op)
         void worktrees.status();
     }, 1000);
     return () => clearTimeout(timer);

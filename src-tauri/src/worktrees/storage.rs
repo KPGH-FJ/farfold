@@ -232,6 +232,58 @@ impl SavedArchive {
     }
 }
 impl Document {
+    // Creation starts at revision zero. Only a successful operation recheck
+    // saves the same later observation in both the receipt and the listing.
+    // This ends a historical review, never a check of today's directory.
+    fn rechecked_creation(&self) -> bool {
+        let Some(op) = &self.operation else {
+            return false;
+        };
+        let status = &op.status;
+        let (Request::Create(input), Some(intent), Some(location)) =
+            (&op.request, &op.intent, &status.location)
+        else {
+            return false;
+        };
+        let Some(saved) = self
+            .locations
+            .iter()
+            .find(|v| v.location.id == status.operation_id)
+        else {
+            return false;
+        };
+        op.completed
+            && status.state == "ready"
+            && status.settled
+            && !status.cancel_requested
+            && !status.reviewed
+            && status.code.is_none()
+            && location.revision > 0
+            && location == &saved.location
+            && location.availability == "verified"
+            && location.ownership == "created"
+            && intent.dispatched
+            && &intent.input == input
+            && intent.parent == input.parent_path
+            && Path::new(&intent.parent)
+                .join(&input.directory_name)
+                .to_str()
+                == Some(&intent.target)
+            && status.target_path.as_ref() == Some(&intent.target)
+            && location.path == intent.target
+            && intent.target_stamp.as_ref() == Some(&saved.identity.root_stamp)
+            && saved.identity.common_dir == intent.source.common_dir
+            && saved.identity.common_stamp == intent.source.common_stamp
+            && location.repository_root == saved.identity.repository_root
+            && location.repository_root == intent.source.repository_root
+            && location.head_oid == input.branch.oid()
+            && location
+                .branch
+                .as_deref()
+                .and_then(|b| b.strip_prefix("refs/heads/"))
+                == Some(input.branch.name())
+    }
+
     pub fn valid(&self) -> bool {
         let mut ids = HashSet::new();
         let mut recovery_ids = HashSet::new();
@@ -344,6 +396,7 @@ pub(super) fn read(store: &MetaStore) -> Result<(Option<String>, Document)> {
         }
         Some(_) => return Err(error("storageInvalid")),
     };
+    let current_format = value.version == 3;
     if value.version == 2 && raw.is_some() {
         let raw: serde_json::Value =
             serde_json::from_str(raw.as_ref().ok_or(error("storageInvalid"))?)
@@ -412,6 +465,12 @@ pub(super) fn read(store: &MetaStore) -> Result<(Option<String>, Document)> {
     }
     if !value.valid() {
         return Err(error("storageInvalid"));
+    }
+    // Only the active intent is retired in memory. The raw compare-and-write
+    // baseline stays intact. Inner::load retains the ID via the unique location
+    // and resets availability to unknown before exposing any locations.
+    if current_format && value.rechecked_creation() {
+        value.operation = None;
     }
     Ok((raw, value))
 }

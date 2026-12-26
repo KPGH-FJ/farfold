@@ -1,15 +1,12 @@
 //! Fixed source checkout inputs. No arbitrary key/path API escapes this module.
 use super::*;
 use crate::file_access::{MetadataKind, metadata_child};
-use crate::worktrees::checkout_booleans;
+use crate::worktrees::checkout_settings;
 use std::{ffi::OsStr, path::Component};
 
 #[derive(Clone, Copy)]
 enum Key {
-    Autocrlf,
-    Eol,
-    Safecrlf,
-    Boolean(checkout_booleans::Flag),
+    Checkout(checkout_settings::Setting),
     Attributes,
     UnsetSmudge,
     UnsetProcess,
@@ -18,10 +15,7 @@ enum Key {
 impl Key {
     fn name(self) -> &'static str {
         match self {
-            Self::Autocrlf => "core.autocrlf",
-            Self::Eol => "core.eol",
-            Self::Safecrlf => "core.safecrlf",
-            Self::Boolean(flag) => flag.name(),
+            Self::Checkout(setting) => setting.name(),
             Self::Attributes => "core.attributesFile",
             Self::UnsetSmudge => "filter.unset.smudge",
             Self::UnsetProcess => "filter.unset.process",
@@ -31,11 +25,11 @@ impl Key {
 }
 enum Query {
     Single(Key, bool),
-    Booleans,
+    Checkout,
 }
 enum ConfigRead {
     Values(Option<Vec<u8>>),
-    SplitFlags,
+    SplitSettings,
 }
 fn read_config(
     owner: &dyn EvaluationSource,
@@ -89,8 +83,8 @@ fn read_config(
         .current_dir(paths.path(&owner.context().scope.root)?)
         .arg("config");
     match query {
-        Query::Booleans => {
-            command.args(checkout_booleans::QUERY);
+        Query::Checkout => {
+            command.args(checkout_settings::QUERY);
         }
         Query::Single(key, boolean) => {
             if boolean {
@@ -108,13 +102,13 @@ fn read_config(
             Query::Single(key, boolean) => {
                 git::command_observation::ConfigScope::new(key.name(), boolean)
             }
-            Query::Booleans => {
-                git::command_observation::ConfigScope::new("checkoutBooleans", false)
+            Query::Checkout => {
+                git::command_observation::ConfigScope::new("checkoutSettings", false)
             }
         };
         let timeout = Duration::from_secs(10);
         match query {
-            Query::Booleans => git::execute_checkout_flags(command, cancel, timeout),
+            Query::Checkout => git::execute_checkout_settings(command, cancel, timeout),
             Query::Single(..) => {
                 git::execute_command_input(command, git::Input::null(), cancel, timeout).map(Some)
             }
@@ -128,7 +122,7 @@ fn read_config(
         .verify()
         .map_err(|_| error("changed"))?;
     let Some(output) = output? else {
-        return Ok(ConfigRead::SplitFlags);
+        return Ok(ConfigRead::SplitSettings);
     };
     match output.code {
         Some(1) if output.bytes.is_empty() => Ok(ConfigRead::Values(None)),
@@ -154,27 +148,11 @@ fn config(
         .transpose()
 }
 fn safe(owner: &dyn EvaluationSource, cancel: &AtomicBool) -> Result<Vec<String>> {
-    let mut result = Vec::new();
-    for (key, values) in [
-        (Key::Autocrlf, &["true", "false", "input"][..]),
-        (Key::Eol, &["lf", "crlf", "native"]),
-        (Key::Safecrlf, &["true", "false", "warn"]),
-    ] {
-        if let Some(mut value) = config(owner, key, false, cancel)? {
-            if !values.contains(&value.as_str()) && !matches!(key, Key::Eol) {
-                value = config(owner, key, true, cancel)?.ok_or(error("changed"))?;
-            }
-            if !values.contains(&value.as_str()) {
-                return Err(error("unsupportedGit"));
-            }
-            result.push(format!("{}={value}", key.name()));
-        }
-    }
-    let single = |flag| config(owner, Key::Boolean(flag), true, cancel);
-    result.extend(match read_config(owner, Query::Booleans, cancel)? {
-        ConfigRead::Values(bytes) => checkout_booleans::values(bytes.as_deref(), single)?,
-        ConfigRead::SplitFlags => checkout_booleans::separate(single)?,
-    });
+    let single = |key, boolean| config(owner, Key::Checkout(key), boolean, cancel);
+    let result = match read_config(owner, Query::Checkout, cancel)? {
+        ConfigRead::Values(bytes) => checkout_settings::values(bytes.as_deref(), single)?,
+        ConfigRead::SplitSettings => checkout_settings::separate(single)?,
+    };
     cancelled(cancel)?;
     Ok(result)
 }

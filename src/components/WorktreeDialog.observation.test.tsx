@@ -325,7 +325,11 @@ const winCreate = {
   directoryName: "测试 1215",
   branch: { ...input.branch, name: "win1215" },
 };
-async function createFromDialog(wait = 15_000, lateReply?: object) {
+async function createFromDialog(
+  wait = 15_000,
+  lateReply?: object,
+  replyDelay = 15_000,
+) {
   const { worktrees: w } = await setup(null);
   const { WorktreeDialog } = await import("./WorktreeDialog");
   let current = true;
@@ -371,7 +375,7 @@ async function createFromDialog(wait = 15_000, lateReply?: object) {
             lateReply
               ? resolve({ ...prepared(), ...lateReply })
               : reject({ code: "unknown" }),
-          15_000,
+          replyDelay,
         );
       });
     if (command === "worktree_status") return prepared();
@@ -410,6 +414,182 @@ async function createFromDialog(wait = 15_000, lateReply?: object) {
     },
   };
 }
+const latePreparation = (wait = 12_000) =>
+  createFromDialog(wait, { state: "prepared" }, 12_000);
+it("keeps the same live create for explicit review when prepare succeeds between the two deadlines", async () => {
+  const { w, button, click, prepared, form, render, starts } =
+    await latePreparation(10_000);
+  const operationId = w.snapshot().operationId!;
+  expect(w.snapshot()).toMatchObject({ working: false, uncertain: true });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(w.snapshot()).toMatchObject({
+    operationId,
+    operation: prepared(),
+    uncertain: false,
+    working: false,
+  });
+  expect(form()).toBeDefined();
+  expect(button(confirm)).toBeUndefined();
+  await w.status();
+  await w.checkCreation(operationId, {});
+  expect(button(confirm)).toBeUndefined();
+  await click(S.check);
+  expect(starts()).toEqual([]);
+  const labels = render().map((n) => n.props.children);
+  expect(labels).toContain(targetPath);
+  expect(labels).toContain(winCreate.branch.name);
+  expect(labels).toContain(winCreate.branch.startOid);
+  const stale = button(confirm)!.props.onClick as () => void;
+  await click(confirm);
+  stale();
+  await vi.advanceTimersByTimeAsync(0);
+  await click(S.check);
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([["worktree_start", { operationId }]]);
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_prepare_create"),
+  ).toHaveLength(1);
+  expect(h.invoke.mock.calls.some(([cmd]) => cmd === "worktree_cancel")).toBe(
+    false,
+  );
+});
+it("requires another manual check if its request predates the late preparation", async () => {
+  const { click, button, prepared, starts } = await latePreparation(10_000);
+  let finish!: (value: unknown) => void;
+  h.invoke.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await click(S.check);
+  await vi.advanceTimersByTimeAsync(2000);
+  finish(prepared());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(button(confirm)).toBeUndefined();
+  await click(S.check);
+  expect(button(confirm)?.props.disabled).toBe(false);
+  await click(S.cancel);
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([]);
+});
+it.each(["cancel", "withdraw", "change"])(
+  "keeps the late preparation withdrawn after %s during the wait",
+  async (action) => {
+    const { w, click, button, owner, retire, starts } =
+      await latePreparation(10_000);
+    if (action === "cancel") await click(S.cancel);
+    else if (action === "withdraw") w.withdrawCreation(owner);
+    else retire();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(w.snapshot().operation).toMatchObject({
+      state: "cancelled",
+      settled: true,
+    });
+    expect(
+      h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_cancel"),
+    ).toEqual([["worktree_cancel", { operationId: w.snapshot().operationId }]]);
+    expect(button(confirm)).toBeUndefined();
+    expect(starts()).toEqual([]);
+  },
+);
+it.each(["prepared", "IPC timeout"])(
+  "keeps the first cancellation pending through a late prepare result (%s)",
+  async (result) => {
+    const { w, click, button, prepared, starts } =
+      result === "prepared"
+        ? await latePreparation(10_000)
+        : await createFromDialog(10_000);
+    const operationId = w.snapshot().operationId;
+    let finish!: (value: unknown) => void;
+    h.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await click(S.cancel);
+    expect(w.snapshot()).toMatchObject({ working: true, error: null });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(w.snapshot()).toMatchObject({
+      operationId,
+      working: true,
+      operation: null,
+      error: null,
+    });
+    finish({
+      ...prepared(),
+      state: "cancelled",
+      settled: true,
+      cancelRequested: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.snapshot()).toMatchObject({
+      operation: { operationId, state: "cancelled", settled: true },
+      working: false,
+      uncertain: false,
+      error: null,
+    });
+    expect(
+      h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_cancel"),
+    ).toEqual([["worktree_cancel", { operationId }]]);
+    expect(button(confirm)).toBeUndefined();
+    expect(starts()).toEqual([]);
+  },
+);
+it.each(["lost reply", "unknown status"])(
+  "leaves an uncertain cancellation intact when prepare succeeds late (%s)",
+  async (result) => {
+    const { w, click, button, prepared, starts } =
+      await latePreparation(10_000);
+    if (result === "lost reply")
+      h.invoke.mockRejectedValueOnce({ code: "unknown" });
+    else
+      h.invoke.mockResolvedValueOnce({
+        ...prepared(),
+        state: "unknown",
+        cancelRequested: true,
+      });
+    await click(S.cancel);
+    const cancelled = w.snapshot();
+    expect(cancelled).toMatchObject({ working: false, uncertain: true });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(w.snapshot()).toBe(cancelled);
+    await click(S.check);
+    expect(
+      h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_cancel"),
+    ).toEqual([["worktree_cancel", { operationId: cancelled.operationId }]]);
+    expect(button(confirm)).toBeUndefined();
+    expect(starts()).toEqual([]);
+  },
+);
+it("does not transfer a reviewed late preparation to another window", async () => {
+  const { w, click, button, owner, starts } = await latePreparation();
+  await click(S.check);
+  const stale = button(confirm)!.props.onClick as () => void;
+  w.withdrawCreation(owner);
+  stale();
+  await w.checkCreation(w.snapshot().operationId!, {});
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([]);
+});
+it.each([
+  { targetPath: "/other" },
+  { code: "unknown" },
+  { cancelRequested: true },
+])(
+  "does not grant a fresh review after a conflicting late prepare %o",
+  async (conflict) => {
+    const { click, button, starts } = await createFromDialog(
+      12_000,
+      conflict,
+      12_000,
+    );
+    await click(S.check);
+    expect(button(confirm)).toBeUndefined();
+    expect(starts()).toEqual([]);
+  },
+);
 it("requires a fresh explicit check and a separate click for the same timed out create", async () => {
   const { w, button, click, render, starts } = await createFromDialog();
   expect(button(confirm)).toBeUndefined();

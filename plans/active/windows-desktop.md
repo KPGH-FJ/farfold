@@ -6,9 +6,9 @@
 
 按[本轮顺序](../agent-access.md#当前接续)接续 [#200](https://github.com/KPGH-FJ/farfold/pull/200)。
 
-主 Agent 从 `8848c00d5` 接续。[双端无关联对话的归档与恢复](../../docs/status.md#h18)已在原用户隔离测试库完成。原库有无目录保留稿，继续保留。后续优先核 Windows 既有等待、关联对话和新修的[审批、提问](../../docs/status.md#p47)与[完成](../../docs/status.md#p48)提醒。按负责人本次新增授权核候选和已用次数，原安装与请求次数不复用。
+主 Agent 从 `575195b34` 接续。先核[工作树](../../docs/status.md#h18)准备迟到与实际耗时，保留原库和已完成的操作。[无关联对话的归档与恢复](../../docs/status.md#h18)双端已核，原库有无目录保留稿。带关联对话的归档仍待验。按[审批和提问](../../docs/status.md#p47)与[完成](../../docs/status.md#p48)保留分版证据，核原委托和已用次数。新修订限 Windows 单次补装、新工作树零发送复验，原安装与请求次数不复用。
 
-先核实际预览、安装身份及普通用户完整登录。对照当前主线确认预览仍有效。优先复验重开后的工作树核查。同一进程的一份记录可覆盖多项条件，冷开前后分案关联。按[实际影响](../../docs/development-delivery.md#何时补验)复核原件和补测。在会话 B 工作时，核会话 A 的思考隐藏和唯一审批提醒，点击回 A 拒绝后 B 仍能继续，冷开无重复派发或提醒。按[Windows 场景](../../docs/specs/infra-journeys.md#ac-windows-01)和[分版证据](../../docs/evidence/README.md#本轮分候选实测)判断补验。
+先核实际预览、安装身份及普通用户完整登录。对照当前主线确认预览仍有效。新树首次重开要复核原操作，再次重开不应重复要求确认已核创建，使用前仍要核实位置。同一进程的一份记录可覆盖多项条件，冷开前后分案关联。按[实际影响](../../docs/development-delivery.md#何时补验)复核原件和补测。在会话 B 工作时，核会话 A 的思考隐藏和唯一审批提醒，点击回 A 拒绝后 B 仍能继续，冷开无重复派发或提醒。按[Windows 场景](../../docs/specs/infra-journeys.md#ac-windows-01)和[分版证据](../../docs/evidence/README.md#本轮分候选实测)判断补验。
 
 初版身份采集失败，后用 [#202 的观察器](https://github.com/KPGH-FJ/farfold/blob/58497cfa4b1a363336588ad375c5bfb90b0279d7/scripts/observe-installed-app.mjs)单独核进程，产品没有混装。
 
