@@ -150,7 +150,7 @@ jobs:
             {
               LC_ALL=C
               while IFS= read -r line; do
-                if [[ "$line" =~ $allowed || "$line" =~ ^tool-suite=[1-9][0-9]{0,2}$ || "$line" =~ ^tool-case=PUB(0[1-9]|1[0-9]|20)-(timeout|assertion|unknown)$ ]]; then printf '%s\n' "$line"; fi
+                if [[ "$line" =~ $allowed || "$line" =~ ^tool-suite=[1-9][0-9]{0,2}$ || "$line" =~ ^tool-case=PUB(0[1-9]|1[0-9]|20)-(timeout|assertion|unknown)$ || "$line" =~ ^rust-case=[1-9][0-9]{0,4}$ ]]; then printf '%s\n' "$line"; fi
               done
             }; then
             echo 'Engineering checks failed. Recheck the candidate locally.' >&2
@@ -229,6 +229,7 @@ jobs:
               $discard = $child.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)
               while ($null -ne ($row = $child.StandardOutput.ReadLine())) {
                 if ($row -cmatch '\Astep=(0[0-9]|1[0-4]) ms=[0-9]{1,9} exit=(0|1|2|101|failure|error|signal|invalid|deferred)\z') { Write-Output $row }
+                if ($row -cmatch '\Arust-case=[1-9][0-9]{0,4}\z') { Write-Output $row }
               }
               $child.WaitForExit()
               $null = $discard.GetAwaiter().GetResult()

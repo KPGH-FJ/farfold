@@ -41,6 +41,13 @@ function rows(log) {
     .split(/\r?\n/)
     .map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, ""));
 }
+function checkout(lines, windows = false) {
+  const command = windows
+    ? /^\[command\]"[A-Za-z]:\\[^"\r\n]+\\git\.exe" log -1 --format=%H$/
+    : /^\[command\]\S*git log -1 --format=%H$/;
+  const refs = lines.filter((_, i) => command.test(lines[i - 1]));
+  return refs.length === 1 && /^[a-f0-9]{40}$/.test(refs[0]) ? refs[0] : null;
+}
 function identity(log, push = false) {
   const lines = rows(log);
   function one(pattern) {
@@ -49,16 +56,12 @@ function identity(log, push = false) {
     );
     return matches.length === 1 ? matches[0] : null;
   }
-  const refs = lines.filter((_, i) =>
-    /^\[command\]\S*git log -1 --format=%H$/.test(lines[i - 1]),
-  );
   return {
     eventBase: one(
       push ? /^ +PUSH_BASE: ([a-f0-9]{40})$/ : /^ +PR_BASE: ([a-f0-9]{40})$/,
     ),
     eventHead: one(/^ +PR_HEAD: ([a-f0-9]{40})$/),
-    checkout:
-      refs.length === 1 && /^[a-f0-9]{40}$/.test(refs[0]) ? refs[0] : null,
+    checkout: checkout(lines),
   };
 }
 function failedStep(log) {
@@ -246,6 +249,7 @@ export function diagnoseAttempt({
   logs,
   annotations,
   toolSuites,
+  rustCases,
   resolveScope,
 }) {
   const result = { runId: run.id, attempt: run.run_attempt };
@@ -300,6 +304,34 @@ export function diagnoseAttempt({
       const log = job === scope ? scopeLog : logs(job.id);
       const step = failedStep(log);
       if (step) {
+        if (
+          ["Mac", "Windows"].includes(platform) &&
+          step.step === "09" &&
+          step.exit === "101" &&
+          result.checkoutVerified &&
+          !assessment &&
+          scope?.conclusion === "success" &&
+          (run.event === "push"
+            ? result.eventBase
+            : checkedPreview(scopeLog, run, target, result))
+        ) {
+          const lines = rows(log);
+          const index = lines.findIndex((line) =>
+            line.startsWith("rust-case="),
+          );
+          const id = lines[index]?.match(/^rust-case=([1-9]\d{0,4})$/);
+          if (
+            id &&
+            lines.filter((line) => line.startsWith("step=09 ")).length === 1 &&
+            /^step=09 ms=\d{1,9} exit=101$/.test(lines[index - 1]) &&
+            !lines
+              .slice(index + 1)
+              .some((line) => /^(?:step|rust-case)=/.test(line)) &&
+            checkout(lines, platform === "Windows") === result.checkout &&
+            rustCases?.(result.checkout)?.[Number(id[1]) - 1]
+          )
+            item.rustCase = Number(id[1]);
+        }
         if (platform !== "Windows" && step.step === "05") {
           const lines = rows(log);
           const ids = lines.filter((line) => line.startsWith("tool-suite="));

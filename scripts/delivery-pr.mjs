@@ -27,6 +27,7 @@ import {
   requiredAffectedCommands,
   requiredWindowsAffectedCommands,
   windowsAffectedTests,
+  trackedRustCases,
   trackedToolSuites,
 } from "./delivery-check.mjs";
 
@@ -285,6 +286,7 @@ function readAttempt(run, target, resolveScope, diagnoseFailures = true) {
     target,
     jobs,
     resolveScope,
+    rustCases: trackedRustCases,
     toolSuites: trackedToolSuites,
     logs: (id) => (diagnoseFailures || id === scope?.id ? logs(id) : ""),
     annotations: (id) => (diagnoseFailures ? annotations(id) : []),
