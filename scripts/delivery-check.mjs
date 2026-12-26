@@ -336,6 +336,100 @@ export function trackedToolSuites(head, full = false) {
   }
 }
 
+// One-based ASCII order of unambiguous, ordinary test functions in the
+// tested tree. Include other no-argument declarations to reject collisions.
+export function trackedRustCases(head) {
+  if (!commitId.test(head)) return [];
+  try {
+    const rows = git(
+      "--no-replace-objects",
+      "-c",
+      "protocol.allow=never",
+      "grep",
+      "--no-color",
+      "--no-textconv",
+      "--no-line-number",
+      "--no-column",
+      "--no-heading",
+      "-h",
+      "-A1",
+      "-E",
+      "^[[:blank:]]*#\\[(tokio::)?test|fn[[:blank:]]+[[:alnum:]_]+[[:blank:]]*\\([[:blank:]]*\\)",
+      head,
+      "--",
+      "src-tauri/*.rs",
+    ).split(/\r?\n/);
+    const names = new Map();
+    for (const [i, row] of rows.entries()) {
+      const name = row.match(/\bfn\s+([A-Za-z_]\w*)\s*\(\s*\)/)?.[1];
+      if (!name) continue;
+      const attribute = /^\s*#\[cfg\([^\]]+\)\]\s*$/.test(rows[i - 1])
+        ? i - 2
+        : i - 1;
+      const test =
+        /^\s*(?:async )?fn /.test(row) &&
+        /^\s*#\[(?:test|tokio::test(?:\(.*\))?)\]\s*$/.test(rows[attribute]);
+      names.set(name, test && !names.has(name));
+    }
+    return [...names.keys()].filter((name) => names.get(name)).sort();
+  } catch {
+    return [];
+  }
+}
+
+// libtest's captured and --nocapture failure sections differ. Require one
+// complete run with the same failed name in its result row and final list.
+function rustFailureCase(head, stdout) {
+  const text = stdout.toString().replaceAll("\r\n", "\n");
+  const summary = text.match(
+    /\nfailures:\n    ([\w:]{1,512})\n\ntest result: FAILED\. (\d{1,5}) passed; 1 failed; (\d{1,5}) ignored; 0 measured; 0 filtered out; finished in \d+\.\d+s\n\n$/,
+  );
+  if (!summary) return;
+  const [, failed, passed, ignored] = summary;
+  const total = Number(passed) + Number(ignored) + 1;
+  const first = text.indexOf("\nfailures:\n");
+  const details = text.slice(first, summary.index);
+  if (
+    !text.startsWith(
+      "\nrunning " + total + (total === 1 ? " test\n" : " tests\n"),
+    ) ||
+    text.includes("\nrunning ", 1) ||
+    text.indexOf("\ntest result:") < summary.index ||
+    first < 0 ||
+    text.indexOf("\nfailures:\n", first + 1) !== summary.index ||
+    (details !== "\nfailures:\n" &&
+      !details.startsWith(
+        "\nfailures:\n\n---- " + failed + " stdout ----\n",
+      )) ||
+    !/^(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*$/.test(failed)
+  )
+    return;
+  const seen = new Set();
+  const leaf = failed.split("::").at(-1);
+  let ok = 0,
+    skipped = 0;
+  for (const row of text.matchAll(
+    /^test ([\w:]{1,512})(?: - should panic)? \.\.\. (ok|FAILED|ignored(?:, .*)?)$/gm,
+  )) {
+    const [, name, status] = row;
+    if (row.index >= first || seen.has(name) || seen.size >= total) return;
+    if (name !== failed && name.split("::").at(-1) === leaf) return;
+    seen.add(name);
+    if (status === "ok") ok++;
+    else if (status === "FAILED") {
+      if (name !== failed) return;
+    } else skipped++;
+  }
+  if (
+    seen.size !== total ||
+    ok !== Number(passed) ||
+    skipped !== Number(ignored)
+  )
+    return;
+  const id = trackedRustCases(head).indexOf(leaf) + 1;
+  if (id >= 1 && id <= 99999) return id;
+}
+
 // Vitest stderr (including test names and assertion messages) stays private.
 function reportTestFailure(head, stderr, full) {
   const files = trackedToolSuites(head, full);
@@ -373,33 +467,49 @@ function reportTestFailure(head, stderr, full) {
 
 // Diagnostics are optional. A sync maxBuffer can kill an otherwise successful
 // test. Drain the pipe to completion and discard oversized or partial logs.
-function runPublicTests(program, args, env) {
+function runPublicTests(program, args, env, rust = false) {
   return new Promise((resolve) => {
     const child = spawn(program, args, {
       env,
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: rust ? ["ignore", "pipe", "ignore"] : ["ignore", "ignore", "pipe"],
     });
+    const stream = rust ? child.stdout : child.stderr;
     let chunks = [];
     let size = 0;
     let error;
+    let grace;
     child.once("error", (err) => {
       error = err;
     });
-    child.stderr.once("error", () => {
+    stream.once("error", () => {
       chunks = null;
     });
-    child.stderr.on("data", (chunk) => {
+    stream.on("data", (chunk) => {
       if (!chunks) return;
       size += chunk.length;
       if (size > 16 * 1024 * 1024) chunks = null;
       else chunks.push(chunk);
     });
+    // A descendant can inherit Cargo's pipe. Bound only the wait after
+    // Cargo exits. Discard an incomplete stream without signalling children.
+    if (rust)
+      child.once("exit", (status, signal) => {
+        grace = setTimeout(() => {
+          chunks = null;
+          stream.destroy();
+          resolve({ status, signal, error });
+        }, 1000);
+      });
     child.once("close", (status, signal) => {
+      clearTimeout(grace);
       resolve({
         status,
         signal,
         error,
-        stderr: status > 0 && chunks ? Buffer.concat(chunks) : null,
+        [rust ? "stdout" : "stderr"]:
+          status > 0 && chunks && (!rust || stream.readableEnded)
+            ? Buffer.concat(chunks)
+            : null,
       });
     });
   });
@@ -477,6 +587,7 @@ export async function runDeliveryChecks(args) {
   const exactTestFailed = ({ passed, failed, ignored }) =>
     passed !== 1 || failed !== 0 || ignored !== 0;
   const fullWindowsSuite = windows ? checks.at(-1) : null;
+  let rustOutput;
   for (const command of checks) {
     if (
       command === fullWindowsSuite &&
@@ -532,20 +643,25 @@ export async function runDeliveryChecks(args) {
       program === "corepack" &&
       args[0] === "pnpm" &&
       args[1] === "test";
-    const result = reportTests
-      ? await runPublicTests(program, args, env)
-      : spawnSync(program, args, {
-          env,
-          ...(testName
-            ? {
-                stdio: ["ignore", "pipe", publish ? "ignore" : "inherit"],
-                encoding: "utf8",
-                maxBuffer: 4 * 1024 * 1024,
-              }
-            : { stdio: publish ? "ignore" : "inherit" }),
-        });
+    const reportRust =
+      publish && command === (fullWindowsSuite ?? stableChecks.at(-1));
+    const result =
+      reportTests || reportRust
+        ? await runPublicTests(program, args, env, reportRust)
+        : spawnSync(program, args, {
+            env,
+            ...(testName
+              ? {
+                  stdio: ["ignore", "pipe", publish ? "ignore" : "inherit"],
+                  encoding: "utf8",
+                  maxBuffer: 4 * 1024 * 1024,
+                }
+              : { stdio: publish ? "ignore" : "inherit" }),
+          });
     if (reportTests && result.stderr && !result.error && !result.signal)
       reportTestFailure(head, result.stderr, args.length === 2);
+    if (reportRust && result.status === 101 && !result.error && !result.signal)
+      rustOutput = result.stdout;
     if (testName) {
       const stdout = result.stdout ?? "";
       if (!publish) process.stdout.write(stdout);
@@ -576,6 +692,14 @@ export async function runDeliveryChecks(args) {
       );
   }
   const inputsStable = !status() && git("rev-parse", "HEAD").trim() === head;
+  if (inputsStable && rustOutput) {
+    try {
+      const id = rustFailureCase(head, rustOutput);
+      if (id) console.log("rust-case=" + id);
+    } catch {
+      // A diagnostic failure must not replace the observed Cargo failure.
+    }
+  }
   if (publish && !inputsStable) console.log("step=00 ms=0 exit=1");
   save(
     {
