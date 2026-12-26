@@ -93,6 +93,7 @@ export function brief(r) {
           : "新入口暂无协调人，原主责不变") +
       (r.host === "unmanaged" ? " · 未登记后台" : " · 核受托方 " + r.host),
     ...r.tasks.map(hint),
+    r.unplaced && "旧领取缺工作树信息，登记前核原树与在途操作。",
     ...r.tasks
       .filter(
         (t) => t.phase === "wait" && ["decision", "approval"].includes(t.block),

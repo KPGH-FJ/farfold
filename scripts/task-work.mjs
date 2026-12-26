@@ -9,7 +9,12 @@ import { WriterBusy } from "./task-write-lock.mjs";
 import { transaction, capture } from "./task-followup.mjs";
 import { commonDir, sameRepository } from "./task-intake.mjs";
 import { transition, identity } from "./task-events.mjs";
-import { guardWork, turnKey, localActor } from "./task-coordination.mjs";
+import {
+  guardWork,
+  turnKey,
+  localActor,
+  canWithdraw,
+} from "./task-coordination.mjs";
 
 const code = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/;
 const priorities = ["risk", "delivery", "usage", "other"];
@@ -279,7 +284,7 @@ export function foreground(
       }
       const next = (projection) => {
         const review = reviewDue(state.jobs);
-        if (!open || !owner) return { review };
+        if (!open || !owner || context.unavailable) return { review };
         const { ready } =
           projection ?? assess(items, state.foreground ?? [], blocked);
         if (!ready.length) return { review };
@@ -443,6 +448,7 @@ export function foreground(
       const row = {
         id,
         owner,
+        ...(context.tree && { tree: context.tree }),
         goal: item.goal,
         pr: item.pr ?? null,
         head: item.head,
@@ -458,6 +464,11 @@ export function foreground(
         ...(item.kind === "merge" && ticket && { turn: turnKey(ticket) }),
       };
       if (mode === "withdraw") {
+        requireWork(
+          canWithdraw(state, item, context) &&
+            (!prior?.tree || prior.tree === context.tree),
+          "follow",
+        );
         assert.match(proof, code);
         assert.ok(
           !prior ||
@@ -506,7 +517,6 @@ export async function checkAssignment(mode, data) {
   assert.ok(sameRepository());
   const root = commonDir(process.cwd());
   let context;
-  if (mode === "inspect") context = localActor(root);
   if (["claim", "check"].includes(mode)) {
     const { deliveryContext } = await import("./task-flow.mjs");
     context = deliveryContext(
@@ -514,6 +524,14 @@ export async function checkAssignment(mode, data) {
       data.items?.find((row) => row.id === data.id),
       data.ticket,
     );
+  } else {
+    try {
+      context = localActor(root);
+    } catch (error) {
+      if (["inspect", "withdraw"].includes(mode)) throw error;
+      // A missing checkout cannot discard the outcome of a held action.
+      context = { unavailable: true };
+    }
   }
   return foreground(
     root,

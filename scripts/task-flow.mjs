@@ -173,7 +173,9 @@ export function overlaps(
 function overview(state, ctx, view, registered, observeWait) {
   const work = (state.foreground ?? [])
     .filter((r) => ["claimed", "unknown"].includes(r.status))
-    .map(({ goal, kind, status, owner, pr, head, resources }) => ({
+    .map(({ id, tree, goal, kind, status, owner, pr, head, resources }) => ({
+      id,
+      here: tree ? tree === ctx.tree : null,
       goal,
       kind,
       status,
@@ -281,6 +283,8 @@ const remedies = {
   follow: "已有主责或不同工作树，核原记录，勿抢占。",
   inspect: "先查原执行者、原件与实际结果。未确认不重复。",
   resource: "工作树或资源已占用，保留现场。",
+  unplaced:
+    "未定位旧领取所在树或在途集合已变。按 --flow --read-only --live 核实际归属。",
   unknown: "结果未知，核原回执。",
   stale: "输入、版次或任期变化，重新核对。",
   unauthorized: "核对本次委托和执行范围。",

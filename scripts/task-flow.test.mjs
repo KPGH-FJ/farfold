@@ -605,8 +605,7 @@ local(
   timeout,
   () => {
     const { enter, run, base, trees, cursor, replies, save } = fixture();
-    const task = enter(1, "checks").tasks[0];
-    expect(task.waitOwner).toMatch(/^flow-[a-f0-9]+$/);
+    enter(1, "checks");
     const source = replies["repos/KPGH-FJ/farfold/actions/runs/1"];
     source.status = "in_progress";
     source.conclusion = null;
@@ -622,19 +621,34 @@ local(
       run: 1,
       attempt: 1,
     };
-    const owner = task.waitOwner;
-    const { id } = run(1, 1, "follow watch --live", { owner, input });
+    const snapshot = cursor();
     const wait = {
       goal: "checks",
       rev: 1,
       phase: "wait",
       block: "ci",
-      watch: id,
+      watch: input,
     };
     expect(
       run(1, 1, "--flow update --live", { ...wait, watch: stamp }, true).status,
     ).toBe("inspect");
-    run(1, 1, "--flow update --live", wait);
+    expect(
+      run(
+        1,
+        1,
+        "--flow update --live",
+        { ...wait, watch: { ...input, preview: base } },
+        true,
+      ).status,
+    ).toBe("inspect");
+    expect(cursor()).toBe(snapshot);
+    const registered = run(1, 1, "--flow update --live", wait);
+    const { id, owner } = registered.waits[0];
+    expect(owner).toMatch(/^flow-[a-f0-9]+$/);
+    expect(registered.tasks[0].watch).toBe(id);
+    expect(JSON.parse(cursor()).coordination.tasks[0].watch).toBe(
+      JSON.parse(cursor()).jobs[0].id,
+    );
     run(1, 1, "--flow update --live", {
       goal: "checks",
       rev: 2,
@@ -673,16 +687,54 @@ local(
     ).toBe("inspect");
     run(3, 1, "follow scan --live");
     const untouched = cursor();
+    const old = {
+      id: "old",
+      owner,
+      goal: "checks",
+      platform: "github",
+      head: input.head,
+      revision: 1,
+      priority: "usage",
+      coverage: "new",
+      input: "previous",
+      kind: "verify",
+      waits: [id],
+    };
+    expect(
+      run(
+        1,
+        1,
+        "--work withdraw",
+        { items: [old], owner, id: "old", proof: "cancel" },
+        true,
+      ).status,
+    ).toBe("follow");
     expect(run(1, 1, "follow claim --live", { owner, id }, true)).toContain(
       "接回检查未完成",
     );
     expect(cursor()).toBe(untouched);
     const held = run(3, 1, "follow claim --live", { owner, id });
     expect(held.state).toBe("claimed");
+    run(3, 1, "--flow update", { goal: "checks", rev: 4, phase: "pause" });
+    const frozen = cursor();
+    const restart = {
+      owner,
+      id,
+      input,
+      outcome: "not-started",
+      authorized: true,
+      revision: 1,
+      receiptSha256: stamp,
+    };
+    expect(run(3, 1, "follow recover --live", restart, true)).toContain(
+      "接回检查未完成",
+    );
+    expect(cursor()).toBe(frozen);
     run(3, 1, "follow done", { owner, id, claim: held.claim });
     const resumed = run(3, 1, "--flow update --live", {
       goal: "checks",
-      rev: 4,
+      rev: 5,
+      authorized: true,
       phase: "working",
     });
     expect(resumed.tasks[0].watch).toBeUndefined();
@@ -724,5 +776,58 @@ local(
     expect(report.improvement.comparisons).toBe(0);
     expect(brief(report)).toContain("疑似复发或缺原件 1 条");
     expect(cursor()).toBe(untouched);
+  },
+);
+local(
+  "an active pre-existing checkout blocks another goal and a completed step points at its real successor",
+  timeout,
+  () => {
+    const { enter, run, trees, cursor } = fixture();
+    const item = {
+      id: "old",
+      owner: "lead",
+      head: trees[0].head,
+      goal: "legacy",
+      kind: "develop",
+      priority: "usage",
+      input: "initial",
+      revision: 1,
+      coverage: "new",
+      platform: "local",
+    };
+    const older = { items: [item], id: item.id, owner: item.owner };
+    const first = run(1, 1, "--work claim", older);
+    const before = cursor();
+    expect(
+      run(
+        2,
+        1,
+        "--flow enter --live",
+        { goal: "another", authorized: true },
+        true,
+      ).status,
+    ).toBe("resource");
+    expect(cursor()).toBe(before);
+    const move = enter(2, "other");
+    expect(move.work[0].here).toBe(false);
+    expect(
+      run(1, 1, "--work check", { ...older, claim: first.claim }).current,
+    ).toBe(true);
+    run(1, 1, "--work done", {
+      ...older,
+      claim: first.claim,
+      proof: "complete",
+    });
+    enter(1, "sequence");
+    const a = { ...item, id: "first", goal: "sequence" };
+    const b = { ...a, id: "second", kind: "verify", needs: { first: 1 } };
+    const request = { ...older, id: "first", items: [a, b] };
+    const started = run(1, 1, "--work claim", request);
+    const result = run(1, 1, "--work done", {
+      ...request,
+      claim: started.claim,
+      proof: "done",
+    });
+    expect(result.next.candidate).toBe("second");
   },
 );

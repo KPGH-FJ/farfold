@@ -50,6 +50,7 @@ printf '%s\n' '{"goal":"search-example","rev":1,"phase":"wait","block":"device"}
   node "$entry/scripts/read-agent-task.mjs" --flow update
 ```
 
+- 摘要提示无法定位旧领取时，查全量结果 `work`。逐项核对 `here: null` 的领取与实际工作树、主责及资源。仅在已确认均不争用时，在 `enter` 或 `adopt` 中附 `reviewed` 为本次 `unplaced` 值。它只绑定核过的在途集合，不能证明空闲。没有旧领取时省略。
 - `route` 取 `fix`、`feature`、`explore`、`incident` 或 `system`。共用代码或桌面可列 `areas` 提醒协调，实际独占在[前台分工](#前台分工)用 `resources`。列明硬依赖 `needs`，上游未完成先做可独立的准备。专属操作加 `dedicated: true`。有 PR 给出 `pr`，新开 PR 后用 `update` 绑定。当前执行者来自 Codex 已有的线程标识，本机只存按库区分的摘要。它不证明权限。
 - 进入、阶段变化和交回时使用返回的 `goal` 与最新 `rev` 更新。提交变化后先更新 `working`。验证前进入 `verify`，先核可观察的成功条件、样本、平台、设备和权限。没有可判定结果时先补观察条件。重复验收沿[何时补验](../development-delivery.md#何时补验)查原回执，不能靠排队沿用旧批准。
 - 等待只暂停依赖项。用 `wait` 加 `block`，取 `quota`、`approval`、`device`、`ci`、`review`、`external`、`dependency`、`evidence`、`resource` 或 `decision`。需要接回的实际事件沿原登记。额度用尽不换服务。条件恢复后原主责核版本、原件和授权再更新。用户暂停用 `pause`，结果未知用 `unknown`。这三项可离线记录。恢复暂停另核 `authorized: true`，解除未知还要 `resolved` 原始核对结果的 SHA-256，先处置原登记及操作。
@@ -59,7 +60,7 @@ printf '%s\n' '{"goal":"search-example","rev":1,"phase":"wait","block":"device"}
 
 主动交接用 `update` 到 `handoff`，带 `proof` 原交接记录的 SHA-256。确认授权可移交，核清原树、提交、未提交内容和原件。新执行者在原树以 `--flow adopt --live` 输入 `goal`、当前 `rev` 和 `authorized: true`。保护用户暂停、专属事项、活跃操作、受托任务和未知结果。交接不重播操作，不沿用原交付票据。
 
-**可移交的等待。** 只有明确可移交的新工程或自动审查等待，才用本项 `waitOwner` 作[原登记](#接回与停用)的 `owner`，以 `watch --live` 取得事件 `id`。原执行者用 `--flow update --live` 提交 `phase: "wait"`、对应的 `block`（`ci` 或 `review`）和 `watch`（该 `id`）。必须同目标、同 PR、同提交、独占、非受托且未领取。接手后仍等待，沿原角色和事件查 `scan --live`、`claim --live`，查证原件后 `done` 再恢复。既有专属、其他主责或已领取的等待沿原主责核清。
+**可移交的等待。** 只有明确可移交的新工程或自动审查等待，才在 `--flow update --live` 输入 `phase: "wait"`、对应的 `block`（`ci` 或 `review`）和 `watch`（[原登记](#接回与停用)的完整 `input` 对象）。程序一次写入任务和新等待，不再另跑 `watch`。核返回的 `waits` 中同一 `id`、`owner` 与实际来源。接手后仍等待。在原任务树根运行 `node "$entry/scripts/task-followup.mjs" scan --live`，用同一入口和该事件、角色执行 `claim --live`，查原件后 `done` 再恢复。以实际核实的运行与尝试为准。既有专属、其他主责、已领取、共享或受托等待沿原主责核清。
 
 异常退出未交回时，只有确认原执行者已停且无待核操作，才可接普通开发、验证、等待或交付准备。在原记录保留来源，以 `stopped` 传入受限核实文件的 SHA-256。文件在 Git 公共目录的 `output/private/task-followup/stopped-<摘要>.json`，按原受限权限写入。字段为 `goal`、`rev`、摘要所示原 `owner`、完整 `head`、核实原件的 `sourceSha256`、本次核实的 UTC `observedAt` 及已逐项确认的 `stopped`、`noWriter`、`noPendingOperation`、`resumeAllowed`。核实在最近五分钟内且晚于原进展，原任务至少五分钟未更新且原协调任期已结束。若提交后中断，仅限原提交的后继，先逐项核清差异，再附 `currentHead` 和只读查询的 `diffSha256`。普通主动交接只接受同一提交。程序核对文件、摘要和版本，事实由接手者独立核查。不能据沉默、停更或额度不足填写。
 
@@ -114,11 +115,11 @@ node "$entry/scripts/read-agent-task.mjs" P01 --live --read-only
 
 ## 接回与停用
 
-开工、换项与交回先查 [受托接回与停用](task-host.md)。未启用宿主时沿原入口，专属事项只交原会话。已启用的委托在固定检出执行 `node scripts/task-host.mjs status`，由唯一主责执行 `tick`。旧入口不能直接认领、撤销或完成已委托的事项。下列命令只适用于原主责管理的未委托事项。
+开工、换项与交回先查 [受托接回与停用](task-host.md)。未启用宿主时沿原入口，专属事项只交原会话。已启用的委托在固定检出执行 `node scripts/task-host.mjs status`，由唯一主责执行 `tick`。旧入口不能直接认领、撤销或完成已委托的事项。下列命令只适用于原主责管理的未委托事项。跨树操作留在原工作树根，用已核主线的 `node "$entry/scripts/task-followup.mjs"` 调用相应命令。
 
 仅在全新、权限和归属已核的主执行机仓库运行一次 `node scripts/task-followup.mjs init`。复用 Git 公共目录下的 `output/private/task-followup`，限本机受限游标，不进版本库。只存事件身份、归属、时间、信号键和筛查所需脱敏字段。未初始化时提示仅预览。原任务保留现有权威进度、条件、受保护现场、原件位置、下一步与接手者。游标不代替原件或授权。
 
-- `task:closeout start`、`docs:task` 和只读交接评估自动查本机等待及[优化信号](harness-evaluation.md#触发与复核)。需要网络时在获准入口用 `node scripts/task-followup.mjs scan --live`。交接评估只预览，完成时用 `finish` 读原任务摘要。受阻或交回时，`scan --live` 与 `finish --live` 同时返回接手清单。没有网络的开机仍能查本地到期、认领和中断。未托管时在下次启动补查。
+- `task:closeout start`、`docs:task` 和只读交接评估自动查本机等待及[优化信号](harness-evaluation.md#触发与复核)。需要网络时在获准入口用 `node "$entry/scripts/task-followup.mjs" scan --live`。交接评估只预览，完成时用 `finish` 读原任务摘要。受阻或交回时，`scan --live` 与 `finish --live` 同时返回接手清单。没有网络的开机仍能查本地到期、认领和中断。未托管时在下次启动补查。
 - `watch --live` 从标准输入收一个 JSON 对象，含 `owner` 和 `input`。后者为 `goal`、`platform`、完整 `head` 和 `kind`。工程用 `ci`，补 `pr`、`base`、`preview`、`run`、`attempt`。自动审查用 `review`，补前三项。到期用 `deadline` 和带毫秒的 UTC `due`。桌面恢复用 `device` 和本次 `event`，查明原用户可用、无人接管和预检允许后再将相同输入加上返回的 `id` 交给 `available`。独审者交回用原完成事件核原件，不能把自动检查当作独审。
 - 登记后立即再次查看 `show` 与实际来源，结束、取消或换版及时撤销对应跟进。执行者退出前另核外部唤醒登记、执行者和时限。这里的命令只负责查漏、识别和去重，本身不设后台服务。原会话的专属唤醒按原登记核对，未委托时沿用 `scan --live`。已登记、确有执行者或有效唤醒、已有实际恢复回执分别判断。没有可靠执行者或唤醒时写未托管和下次接手入口。用原件核条件满足、发现、恢复时点及期间实际推进的独立项，缺哪段留哪段未知。必要审批、预定观察和无可做项的等待单列。
 - 工程和自动审查使用 `claim --live` 再核版本与来源，其余用 `claim`。输入 `id` 和 `owner`，核对当前负责人、候选和已有处置后独占领取，完成原件核对与任务交接后用 `done` 加回本次 `claim`。未领取的等待用 `cancel` 传相同编号和主责。领取中断先核原领取者和原回执，不能抢占。操作冲突或异常残留的 busy 目录交原管理方核对，不能按超时自动解锁。已登记的发送、安装等结果未知一律先查原件。
@@ -137,7 +138,7 @@ node "$entry/scripts/read-agent-task.mjs" P01 --live --read-only
 
 ```sh
 node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const job=r.pending.find(j=>j.id===r.id); if (!job) process.exit(1); console.log(JSON.stringify({owner:job.owner,ids:[job.id],until:new Date(Date.now()+900000).toISOString()}))' "$registration" |
-  node scripts/task-followup.mjs wait --live
+  node "$entry/scripts/task-followup.mjs" wait --live
 ```
 
 同一主责可传一至八项，截止时间在未来三十分钟以内。每隔约四十五秒复核，临近到期时提前查。工程、审查和已登记的只读观察按需联网，单次请求另有超时。在途无变化不要求模型反复查看。等待不持锁，不消费提示，不持久化结果。完成、换版、他人接手或取消返回 `changed`，不能判断时返回 `unconfirmed`，截止返回 `timeout`。再按原入口 `scan --live` 复核和认领。等待器中断后也按此入口查漏。没有可用执行者就保留未托管状态。进程退出、断电和桌面接管不会因登记自动恢复。

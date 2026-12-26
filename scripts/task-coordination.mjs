@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { previewMatches } from "./delivery-attempt.mjs";
 import { checkoutId } from "./task-closeout.mjs";
 import { reservations } from "./task-host-scope.mjs";
-import { identity, pending } from "./task-events.mjs";
+import { identity, pending, register } from "./task-events.mjs";
 
 const leaseMs = 5 * 60_000;
 const code = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -132,6 +132,39 @@ function live(ctx) {
 }
 function occupied(state, t) {
   return state.foreground?.find((row) => busy(row) && same(t, row));
+}
+// Older foreground rows have no checkout identity. Bind the operator's
+// cross-tree check to the open set, without exposing the claim handles.
+function unplaced(state) {
+  const legacy = (state.foreground ?? []).filter(
+    (r) => busy(r) && !valid(digest, r.tree),
+  );
+  if (!legacy.length) return;
+  return createHash("sha256")
+    .update(
+      JSON.stringify(
+        legacy.map((r) => [
+          r.id,
+          r.stamp,
+          r.goal,
+          r.kind,
+          r.owner,
+          r.head,
+          r.revision,
+          r.status,
+          r.resources,
+          r.claim,
+        ]),
+      ),
+    )
+    .digest("hex");
+}
+function freeCheckout(state, ctx, data) {
+  requireState(
+    !state.foreground?.some((r) => busy(r) && r.tree === ctx.tree),
+    "resource",
+  );
+  requireState(unplaced(state) === data.reviewed, "unplaced");
 }
 function waitsFor(state, t) {
   return pending(state.jobs).filter(
@@ -262,6 +295,7 @@ export function boardView(state, ctx) {
   const leader = lease(b, ctx);
   const { states, order, inFlight } = project(b, state, ctx);
   return {
+    unplaced: unplaced(state),
     leader: leader
       ? {
           epoch: b.epoch,
@@ -276,7 +310,6 @@ export function boardView(state, ctx) {
       route: t.route,
       dedicated: t.dedicated,
       watch: t.watch,
-      waitOwner: !t.dedicated ? waitOwner(t) : undefined,
       entry: t.entry,
       changedEntry: live(ctx) && t.entry !== ctx.remote.main,
       owner: t.actor.slice(0, 12),
@@ -405,6 +438,7 @@ function enter(b, state, ctx, data) {
     "pr",
     "authorized",
     "dedicated",
+    "reviewed",
   ]);
   const {
     goal,
@@ -458,6 +492,11 @@ function enter(b, state, ctx, data) {
   };
   requireState(!external(state, t), "follow");
   bindPr(b, t, data.pr, ctx, state);
+  freeCheckout(state, ctx, data);
+  checkDependencies(b, t);
+  b.tasks.push(t);
+}
+function checkDependencies(b, t) {
   const seen = new Set();
   function visit(id) {
     requireState(!identifies(t, id), "cycle");
@@ -465,8 +504,7 @@ function enter(b, state, ctx, data) {
     seen.add(id);
     b.tasks.find((row) => identifies(row, id))?.needs.forEach(visit);
   }
-  needs.forEach(visit);
-  b.tasks.push(t);
+  t.needs.forEach(visit);
 }
 
 function update(b, state, ctx, t, data) {
@@ -493,18 +531,6 @@ function update(b, state, ctx, t, data) {
   requireState(proof === undefined || valid(digest, proof));
   if (t.watch && !waitsFor(state, t).some((j) => j.id === t.watch))
     delete t.watch;
-  if (data.watch !== undefined) {
-    requireState(
-      live(ctx) &&
-        phase === "wait" &&
-        ["ci", "review"].includes(block) &&
-        valid(digest, data.watch) &&
-        (!t.watch || t.watch === data.watch),
-      "inspect",
-    );
-    t.watch = data.watch;
-    requireState(portable(state, t, ctx) === block, "inspect");
-  }
   if (t.watch)
     requireState(
       ["pause", "unknown", "handoff"].includes(phase) ||
@@ -528,6 +554,46 @@ function update(b, state, ctx, t, data) {
   if (phase === "handoff") requireState(!t.dedicated, "dedicated");
   if (phase === "done") requireState(!missing(t, b), "inspect");
   bindPr(b, t, data.pr, ctx, state);
+  if (data.pr !== undefined) checkDependencies(b, t);
+  if (data.watch !== undefined) {
+    // Publish both or neither. A crash must never orphan an observation.
+    const input = data.watch;
+    const pr = ctx.remote?.prs.find((p) => p.number === t.pr);
+    requireState(
+      live(ctx) &&
+        !t.dedicated &&
+        !t.watch &&
+        phase === "wait" &&
+        ["ci", "review"].includes(block) &&
+        input?.kind === block &&
+        input.goal === t.goal &&
+        input.pr === t.pr &&
+        pr?.targetsMain &&
+        previewMatches(pr) &&
+        pr.head === ctx.head &&
+        t.head === ctx.head &&
+        input.head === t.head &&
+        input.base === ctx.remote.main &&
+        input.preview === pr.preview,
+      "inspect",
+    );
+    ensureIdle(state, t);
+    requireState(!reservations(state)(input), "host");
+    try {
+      const before = state.jobs.length;
+      const job = register(
+        state.jobs,
+        input,
+        waitOwner(t),
+        new Date(ctx.now).toISOString(),
+      );
+      requireState(state.jobs.length === before + 1, "inspect");
+      job.observerCompatible = true;
+      t.watch = job.id;
+    } catch {
+      throw new FlowError("inspect");
+    }
+  }
   if (phase === "ready") {
     const pr = ctx.remote.prs.find((p) => p.number === t.pr);
     requireState(
@@ -595,6 +661,9 @@ function update(b, state, ctx, t, data) {
   t.phase = phase;
 }
 export function coordinate(state, ctx, action, data = {}) {
+  const saved = state;
+  state = { ...saved };
+  if (data?.watch !== undefined) state.jobs = structuredClone(saved.jobs);
   requireState(
     valid(/^[a-f0-9]{32}$/, ctx.actor) &&
       valid(digest, ctx.tree) &&
@@ -634,7 +703,7 @@ export function coordinate(state, ctx, action, data = {}) {
     requireState(t && !closed(t) && t.rev === data.rev, "stale");
     if (!safeStop) requireState(!reservations(state)(t), "host");
     if (action === "adopt") {
-      fields(data, ["goal", "rev", "authorized", "stopped"]);
+      fields(data, ["goal", "rev", "authorized", "stopped", "reviewed"]);
       requireState(
         data.authorized === true && t.tree === ctx.tree,
         "unauthorized",
@@ -687,6 +756,7 @@ export function coordinate(state, ctx, action, data = {}) {
         "resource",
       );
       const watch = ensureIdle(state, t, ctx);
+      freeCheckout(state, ctx, data);
       requireState(t.actor !== ctx.actor, "follow");
       t.actor = ctx.actor;
       t.adopted = (t.adopted ?? 0) + 1;
@@ -722,12 +792,31 @@ export function coordinate(state, ctx, action, data = {}) {
     elect(b, state, ctx);
   }
   state.coordination = b;
-  return boardView(state, ctx);
+  const view = boardView(state, ctx);
+  saved.coordination = b;
+  saved.jobs = state.jobs;
+  return view;
+}
+
+export function canWithdraw(state, item, ctx) {
+  if (!state.coordination) return true;
+  return board(state)
+    .tasks.filter(
+      (t) => same(t, item) || (t.watch && item.waits?.includes(t.watch)),
+    )
+    .every(
+      (t) =>
+        t.actor === ctx.actor &&
+        t.tree === ctx.tree &&
+        !closed(t) &&
+        t.phase !== "handoff",
+    );
 }
 
 // Called inside the existing foreground transaction, including on the final
 // check. The work claim and its receipt remain the sole execution record.
 export function guardWork(state, item, ctx = {}, given, held) {
+  if (held?.tree && held.tree !== ctx.tree) return "follow";
   if (!state.coordination) return given || held?.turn ? "stale" : undefined;
   const b = board(state);
   const matches = b.tasks.filter((t) => same(t, item));

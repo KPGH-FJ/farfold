@@ -215,7 +215,8 @@ it("protects old waiters, aliases and occupied checkouts even before a new clien
     "invalid",
   );
   expect(state.coordination).toBeUndefined();
-  enter(first, "Goal");
+  expect(() => enter(first, "Goal")).toThrow("unplaced");
+  enter(first, "Goal", { reviewed: boardView(state, first).unplaced });
   expect(() => enter(other, "goal")).toThrow("follow");
 });
 it("keeps versioned dependencies, shared areas and optional exploration separate", () => {
@@ -452,7 +453,9 @@ it("matches aliases at execution, not only when a plan is read", () => {
 it("resolves a PR back to all its active plan aliases even when a different local goal is used", () => {
   const { enter, update, state } = setup();
   const ctx = { ...first, routes: [{ ids: ["P47", "H18"], refs: [1] }] };
-  state.foreground = [{ goal: "h18", status: "claimed", kind: "verify" }];
+  state.foreground = [
+    { goal: "h18", status: "claimed", kind: "verify", tree: other.tree },
+  ];
   expect(() => enter(ctx, "feature", { pr: 1 })).toThrow("follow");
   enter(ctx, "feature");
   expect(() => update(ctx, "feature", "verify", { pr: 1 })).toThrow("follow");
@@ -479,7 +482,7 @@ it("leaves a fully approved, planned but unmigrated delivery undisturbed", () =>
 });
 it("never hands over someone else's, dedicated, claimed, shared or inconclusive checks", () => {
   const { state, enter, update, run } = setup();
-  const owner = enter(first, "task", { pr: 1 }).tasks[0].waitOwner;
+  enter(first, "task", { pr: 1 });
   const input = {
     platform: "github",
     kind: "review",
@@ -490,7 +493,7 @@ it("never hands over someone else's, dedicated, claimed, shared or inconclusive 
     base,
   };
   const id = identity(input);
-  const original = { input, id, owner, state: "waiting" };
+  const original = { input, id, owner: "legacy", state: "waiting" };
   const changes = [
     { owner: "another" },
     { state: "claimed" },
@@ -502,14 +505,16 @@ it("never hands over someone else's, dedicated, claimed, shared or inconclusive 
   for (const change of changes) {
     state.jobs = [{ ...original, ...change }];
     expect(() =>
-      update(first, "task", "wait", { block: "review", watch: id }),
+      update(first, "task", "wait", { block: "review", watch: input }),
     ).toThrow("inspect");
   }
-  state.jobs = [original];
-  update(first, "task", "wait", { block: "review", watch: id });
+  state.jobs = [];
+  update(first, "task", "wait", { block: "review", watch: input });
+  const registered = state.jobs[0];
+  expect(registered.id).toBe(id);
   update(first, "task", "handoff", { proof });
   for (const change of changes) {
-    state.jobs = [{ ...original, ...change }];
+    state.jobs = [{ ...registered, ...change }];
     expect(() =>
       run({ ...first, actor: other.actor }, "adopt", {
         goal: "task",
@@ -520,7 +525,35 @@ it("never hands over someone else's, dedicated, claimed, shared or inconclusive 
   }
   expect(state.coordination.tasks[0].actor).toBe(first.actor);
   const one = setup();
-  expect(
-    one.enter(first, "private", { dedicated: true }).tasks[0].waitOwner,
-  ).toBeUndefined();
+  one.enter(first, "task", { dedicated: true, pr: 1 });
+  expect(() =>
+    one.update(first, "task", "wait", { block: "review", watch: input }),
+  ).toThrow("inspect");
+});
+it("rechecks self-dependencies when a new PR binding brings in an alias", () => {
+  const { enter, update, state } = setup();
+  const ctx = { ...first, routes: [{ ids: ["P47"], refs: [1] }] };
+  enter(ctx, "feature", { needs: ["p47"] });
+  expect(() => update(ctx, "feature", "verify", { pr: 1 })).toThrow("cycle");
+  expect(state.coordination.tasks[0].pr).toBeUndefined();
+});
+it("an older checkout without tree identity requires an explicit review of exactly the same open claims", () => {
+  const { state, enter, view } = setup();
+  state.foreground = [
+    {
+      id: "old",
+      kind: "verify",
+      owner: "actor",
+      goal: "old",
+      status: "claimed",
+      head,
+    },
+  ];
+  expect(() => enter(first, "mine")).toThrow("unplaced");
+  const reviewed = view(first).unplaced;
+  expect(reviewed).toMatch(/^[0-9a-f]{64}$/);
+  state.foreground[0].status = "unknown";
+  expect(() => enter(first, "mine", { reviewed })).toThrow("unplaced");
+  const fresh = view(first).unplaced;
+  expect(enter(first, "mine", { reviewed: fresh }).tasks[0].goal).toBe("mine");
 });

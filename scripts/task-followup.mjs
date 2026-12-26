@@ -997,7 +997,12 @@ export async function command(root, cmd, data = {}, live = false) {
         const { localActor } = await import("./task-coordination.mjs");
         const actor = localActor(root);
         assert.ok(task.tree === actor.tree && task.actor === actor.actor);
-        if (cmd === "claim") assert.equal(task.phase, "wait");
+        if (
+          cmd === "claim" ||
+          (cmd === "recover" && data.outcome === "not-started")
+        )
+          assert.equal(task.phase, "wait");
+        if (cmd === "cancel") assert.notEqual(task.phase, "handoff");
       }
       if (
         cmd === "claim" ||
