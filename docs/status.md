@@ -571,6 +571,8 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 **创建期间请求停止。** [准备和启动复查](../src-tauri/src/worktrees/manager.rs)过去可能继续发起后续 Git 读取，准备尚未退出就标明停止。候选把同一操作的停止请求传给源、分支和检出准备，在 Windows 预留目录后的登记前也核实。收到请求后先显示正在停止，后台退出后再核结果。已留下痕迹时保留目录和未知结果，不清理、不自动重试。已确认停止请求后，[手查](../src/components/WorktreeDialog.observation.test.tsx)和[自动查询](../src/runtime/worktree_polling.test.ts)只观察同一操作，旧停止按钮不能再派发。按[Git 子进程之间的受控测试](../src-tauri/src/worktrees/create_cancellation_tests.rs)分别核平台，等待时间、实际运行中停止和安装版表现仍待验证。
 
+**Windows 核对仓库位置。** [同一次观察](../src-tauri/src/worktrees/inspect.rs)中，原先分别启动四次 Git 核实是否为裸仓库、根目录、Git 目录和共用目录。候选用[一条固定查询](../src-tauri/src/worktrees/read_policy.rs)读取这四项，仍逐次核实原目录身份。不同阶段不共用结果，原配置检查不变。位置核查也用于冷开、归档、恢复和移除前检查。[对照用例](../src-tauri/src/worktrees/layout_tests.rs)覆盖原查询、空仓库、主树、关联树及不完整的输出。Mac 仍分别读取。减少的是这一步的启动次数，真实创建耗时仍待实装核对。
+
 [Windows 场景](specs/infra-journeys.md#ac-windows-01)的修正仍在 [#200](https://github.com/KPGH-FJ/farfold/pull/200)。`30fcc37ea` 与 `d3dbd865c` 的产品路径一致，至 `5d6ade187` 仅调整 [P47](#p47) 提示顺序。`a55e6825f` 将 Windows 归档和恢复的只读预检等待延至 60 秒。按[分版记录](evidence/README.md#本轮分候选实测)核对。
 
 - [#200 分版实测](https://github.com/KPGH-FJ/farfold/pull/200)中，`e170d53ea` 在 Windows 保护原稿，另在可核清归属后正常归档、重开和恢复，三类文件摘要不变。另建工作树时检查超时，重查确认未开始。`b5893a817` 仅纠正已确认失败时的提示，仍须复验创建。

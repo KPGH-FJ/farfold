@@ -288,9 +288,9 @@ pub(super) fn observe_with_reader(path: &Path, reader: &Reader) -> Result<Snapsh
     reader.matches(&snapshot)?;
     Ok(snapshot)
 }
-fn collect_snapshot(path: &Path, reader: &Reader) -> Result<Snapshot> {
-    let selected = canonical(path)?;
-    let selected = Path::new(&selected);
+// Unix changes the command directory after discovery. Paths may contain LF.
+#[cfg(any(unix, test))]
+fn separate_layout(selected: &Path, reader: &Reader) -> Result<(String, Stamp, String, String)> {
     if reader.text(selected, &["rev-parse", "--is-bare-repository"])? == "true" {
         return Err(error("bare"));
     }
@@ -302,6 +302,54 @@ fn collect_snapshot(path: &Path, reader: &Reader) -> Result<Snapshot> {
     let root_stamp = stamp(p)?;
     let git_dir = git_path(p, reader.text(p, &["rev-parse", "--absolute-git-dir"])?)?;
     let common_dir = git_path(p, reader.text(p, &["rev-parse", "--git-common-dir"])?)?;
+    Ok((root, root_stamp, git_dir, common_dir))
+}
+
+#[cfg(any(windows, test))]
+fn layout_fields(bytes: &[u8]) -> Result<[&str; 3]> {
+    let invalid = || error("unsupportedGit");
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    let mut fields = text.strip_suffix('\n').ok_or_else(invalid)?.split('\n');
+    match fields.next() {
+        Some("false") => {}
+        Some("true") => return Err(error("bare")),
+        _ => return Err(invalid()),
+    }
+    let mut path = || {
+        fields
+            .next()
+            .filter(|value| !value.is_empty() && !value.contains(['\r', '\0']))
+            .ok_or_else(invalid)
+    };
+    let paths = [path()?, path()?, path()?];
+    if fields.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(paths)
+}
+
+// The Windows reader uses one pinned root, Git directory and common directory
+// for every field. Each observation issues a fresh command in that same scope.
+#[cfg(any(windows, test))]
+fn windows_layout(selected: &Path, reader: &Reader) -> Result<(String, Stamp, String, String)> {
+    let raw = reader.read(selected, super::read_policy::LAYOUT)?;
+    let [top, git, common] = layout_fields(&raw)?;
+    let root = git_path(selected, top.into())?;
+    let p = Path::new(&root);
+    let root_stamp = stamp(p)?;
+    let git_dir = git_path(p, git.into())?;
+    let common_dir = git_path(p, common.into())?;
+    Ok((root, root_stamp, git_dir, common_dir))
+}
+
+fn collect_snapshot(path: &Path, reader: &Reader) -> Result<Snapshot> {
+    let selected = canonical(path)?;
+    let selected = Path::new(&selected);
+    #[cfg(unix)]
+    let (root, root_stamp, git_dir, common_dir) = separate_layout(selected, reader)?;
+    #[cfg(windows)]
+    let (root, root_stamp, git_dir, common_dir) = windows_layout(selected, reader)?;
+    let p = Path::new(&root);
     let mut blockers = Vec::new();
     if configured(
         p,
@@ -471,3 +519,7 @@ pub(super) fn target_objects(
 #[cfg(test)]
 #[path = "identity_tests.rs"]
 mod identity_tests;
+
+#[cfg(test)]
+#[path = "layout_tests.rs"]
+mod layout_tests;
