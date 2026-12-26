@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { chooseDirectory } from "../runtime/dialogs";
 import { worktrees, useWorktrees } from "../runtime/worktrees";
+import { creationCancellationConfirmed } from "../runtime/worktree_creation_observation";
 import type {
   WorktreeInspection,
   WorktreeLocation,
@@ -553,7 +554,7 @@ export function WorktreeDialog({
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  disabled={busy}
+                  disabled={busy || creationCancellationConfirmed(operation)}
                   onClick={() => {
                     void worktrees.cancel(state.operationId);
                   }}

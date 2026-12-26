@@ -222,7 +222,7 @@ impl Worktrees {
             {
                 return Ok(rejected(&mut i, "draftChanged"));
             }
-            i.preparing.insert(id.into());
+            i.preparing.insert(id.into(), None);
             t
         };
         let gates = (|| {

@@ -145,7 +145,11 @@ fn add(roots: &mut BTreeSet<String>, raw: &str, width: usize) -> Result<()> {
 #[cfg(not(windows))]
 pub(super) fn capture(s: &Snapshot, cancel: &AtomicBool) -> Result<Roots> {
     let root = Path::new(&s.root);
-    let format = git::text(root, &["rev-parse", "--show-object-format"])?;
+    let format = git::text(
+        root,
+        &["rev-parse", "--show-object-format"],
+        &AtomicBool::new(false),
+    )?;
     let width = match format.as_str() {
         "sha1" => 40,
         "sha256" => 64,

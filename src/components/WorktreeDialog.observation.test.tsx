@@ -416,6 +416,63 @@ async function createFromDialog(
 }
 const latePreparation = (wait = 12_000) =>
   createFromDialog(wait, { state: "prepared" }, 12_000);
+it.each(["cancelled", "unknown"])(
+  "checks the same cancellation through %s without dispatching it again",
+  async (terminal) => {
+    const { w, click, button, render, prepared, starts } =
+      await latePreparation(10_000);
+    const receipt = {
+      ...prepared(),
+      targetPath: undefined,
+      state: "cancelling",
+      cancelRequested: true,
+    };
+    const stale = button(S.cancel)!.props.onClick as () => void;
+    h.invoke.mockResolvedValueOnce(receipt);
+    await click(S.cancel);
+    expect(w.snapshot().operation).toMatchObject({
+      state: "cancelling",
+      settled: false,
+    });
+    expect(render().map((n) => n.props.children)).toContain(
+      S.states.cancelling,
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(w.snapshot().operation).toMatchObject({
+      state: "cancelling",
+      settled: false,
+    });
+    stale();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_cancel"),
+    ).toHaveLength(1);
+    expect(button(S.cancel)?.props.disabled ?? true).toBe(true);
+    expect(button(confirm)).toBeUndefined();
+    h.invoke.mockResolvedValueOnce({
+      ...receipt,
+      state: terminal,
+      settled: true,
+    });
+    await click(S.check);
+    expect(w.snapshot().operation).toMatchObject({
+      state: terminal,
+      settled: true,
+      cancelRequested: true,
+    });
+    stale();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.snapshot().operation).toMatchObject({
+      state: terminal,
+      settled: true,
+    });
+    expect(
+      h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_cancel"),
+    ).toHaveLength(1);
+    expect(button(confirm)).toBeUndefined();
+    expect(starts()).toEqual([]);
+  },
+);
 it("keeps the same live create for explicit review when prepare succeeds between the two deadlines", async () => {
   const { w, button, click, prepared, form, render, starts } =
     await latePreparation(10_000);

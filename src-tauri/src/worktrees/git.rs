@@ -322,6 +322,8 @@ fn execute_captured(
 ) -> Result<Option<Output>> {
     #[cfg(all(windows, test))]
     let command_trace = command_observation::CommandObservation::new();
+    #[cfg(test)]
+    let stop_after = super::manager::create_cancellation_tests::matches(&cmd);
     #[cfg(windows)]
     let pending = crate::process_platform::prepare_noninteractive_git_command(&mut cmd)
         .map_err(|_| error("gitUnavailable"))?;
@@ -351,6 +353,8 @@ fn execute_captured(
         return Err(error("cancelled"));
     }
     let child = cmd.spawn().map_err(|_| error("gitUnavailable"))?;
+    #[cfg(test)]
+    super::manager::create_cancellation_tests::dispatched();
     #[cfg(all(windows, test))]
     command_trace.emit("spawned", child.id(), None, None);
     #[cfg(windows)]
@@ -600,6 +604,10 @@ fn execute_captured(
             } else {
                 stdout.sync_all().map_err(|_| error("unavailable"))?;
             }
+            #[cfg(test)]
+            if stop_after {
+                super::manager::create_cancellation_tests::settled();
+            }
             return Ok(Some(Output {
                 success: status.success(),
                 code: status.code(),
@@ -654,8 +662,9 @@ fn stop_reason(
         None
     }
 }
-pub(super) fn read(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let r = execute(root, args, &AtomicBool::new(false), Duration::from_secs(10))?;
+#[cfg(unix)]
+pub(super) fn read(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>> {
+    let r = execute(root, args, cancel, Duration::from_secs(10))?;
     if r.success {
         Ok(r.bytes)
     } else {
@@ -663,25 +672,25 @@ pub(super) fn read(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     }
 }
 #[cfg(unix)]
-pub(super) fn text(root: &Path, args: &[&str]) -> Result<String> {
-    let raw = read(root, args)?;
+pub(super) fn text(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<String> {
+    let raw = read(root, args, cancel)?;
     String::from_utf8(raw)
         .map(|s| s.strip_suffix('\n').unwrap_or(&s).to_owned())
         .map_err(|_| error("unsupportedGit"))
 }
 #[cfg(unix)]
-pub(super) fn config(root: &Path, name: &str, boolean: bool) -> Result<Option<String>> {
+pub(super) fn config(
+    root: &Path,
+    name: &str,
+    boolean: bool,
+    cancel: &AtomicBool,
+) -> Result<Option<String>> {
     let mut args = vec!["config"];
     if boolean {
         args.push("--type=bool");
     }
     args.extend(["--get", name]);
-    let out = execute(
-        root,
-        &args,
-        &AtomicBool::new(false),
-        Duration::from_secs(10),
-    )?;
+    let out = execute(root, &args, cancel, Duration::from_secs(10))?;
     match out.code {
         Some(1) if out.bytes.is_empty() => Ok(None),
         Some(0) => String::from_utf8(out.bytes)

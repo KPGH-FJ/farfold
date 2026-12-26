@@ -565,7 +565,11 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 **Windows 安装版 `d41341e3a`。** [双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/51928495993/attempts/1)通过。准备开始约 44 秒时核实后台已准备好，约 50 秒时界面仍显示结果未确认。未测到后台完成的确切时刻。手动重查后确认继续一次，约 37 秒见两份文件齐全，42 至 49 秒间界面显示完成。只从所选的较早提交创建一棵工作树，未混入后续提交和未跟踪文件。首次重开核查原操作，明确选择后空稿才切换位置。再次重开保留位置，已确认的创建退出待办，使用前仍需核查。正常退出无旧操作拦截。原稿、队列和原材料保留。一次会话准备，未发消息，未覆盖实际任务执行目录。单例不证明稳定提速。
 
-**准备应答丢失。** [原生等待](../src-tauri/src/worktrees/request_wait.rs)到期后后台仍可保存结果。候选在原窗口有限次读取清单，只提示[同一操作和目标的有效准备](../src/runtime/worktree_creation_observation.ts)，不重新准备或启动。手查或刷新得到的新结果优先。同一操作有冲突时撤销继续资格。只有原窗口再次核查后才能单独确认。未保存的失败仍需手查，原窗口关闭后可请求停止。[超时和交错回归](../src/components/WorktreeDialog.observation.test.tsx)已核，自动显示仍待安装版复验。
+**准备应答丢失。** [原生等待](../src-tauri/src/worktrees/request_wait.rs)到期后后台仍可保存结果。候选在原窗口有限次读取清单，只提示[同一操作和目标的有效准备](../src/runtime/worktree_creation_observation.ts)，不重新准备或启动。手查或刷新得到的新结果优先。同一操作有冲突时撤销继续资格。只有原窗口再次核查后才能单独确认。未保存的失败仍需手查，原窗口关闭后可请求停止。[超时和交错回归](../src/components/WorktreeDialog.observation.test.tsx)已核。
+
+**Windows 安装版 `c0e4e2f63`。** [双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/51946255155/attempts/1)通过。普通用户原位更新。在独立阅读馆材料中，约 14 秒见结果未确认，约 22 秒自动提示准备完成、尚未开始创建。未刷新，约 50 秒时无新分支或目标。手动核对原操作、目标、分支和起点，明确继续一次。约 37 秒见两份材料齐全，44 至 48 秒间界面显示完成。只有一棵新树，来自选定的较早提交，未混入后续提交和未跟踪文件。原草稿位置未自动切换。首次冷开重查确认完成，再次冷开无重复待办，使用前仍需核查位置。三次正常退出，三份回执复核通过。没有发送消息。已核自动提示与显式继续，创建仍慢。未在该版本实测中途停止。
+
+**创建期间请求停止。** [准备和启动复查](../src-tauri/src/worktrees/manager.rs)过去可能继续发起后续 Git 读取，准备尚未退出就标明停止。候选把同一操作的停止请求传给源、分支和检出准备，在 Windows 预留目录后的登记前也核实。收到请求后先显示正在停止，后台退出后再核结果。已留下痕迹时保留目录和未知结果，不清理、不自动重试。已确认停止请求后，[手查](../src/components/WorktreeDialog.observation.test.tsx)和[自动查询](../src/runtime/worktree_polling.test.ts)只观察同一操作，旧停止按钮不能再派发。按[Git 子进程之间的受控测试](../src-tauri/src/worktrees/create_cancellation_tests.rs)分别核平台，等待时间、实际运行中停止和安装版表现仍待验证。
 
 [Windows 场景](specs/infra-journeys.md#ac-windows-01)的修正仍在 [#200](https://github.com/KPGH-FJ/farfold/pull/200)。`30fcc37ea` 与 `d3dbd865c` 的产品路径一致，至 `5d6ade187` 仅调整 [P47](#p47) 提示顺序。`a55e6825f` 将 Windows 归档和恢复的只读预检等待延至 60 秒。按[分版记录](evidence/README.md#本轮分候选实测)核对。
 

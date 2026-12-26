@@ -189,6 +189,77 @@ it("keeps explicit create confirmation available without automatic status replac
   ]);
 });
 
+it.each(["cancelled", "unknown"])(
+  "observes an acknowledged creation stop until %s, even if the prepare wait expires",
+  async (terminal) => {
+    h.invoke.mockImplementation(async (command) => {
+      if (command === "worktree_list") return { ...list, operation: null };
+      if (command === "settings_get") return null;
+      throw Error(command);
+    });
+    const { worktrees: w, render } = await mount();
+    h.invoke.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          setTimeout(() => reject({ code: "unknown" }), 11_500);
+        }),
+    );
+    const pending = w.create(
+      {
+        inspectionId: "inspection",
+        parentPath: "/repo",
+        directoryName: "new",
+        branch: {
+          kind: "existing",
+          ref: "refs/heads/stage",
+          expectedOid: "b".repeat(40),
+        },
+      },
+      () => true,
+      {},
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    const operationId = w.snapshot().operationId!;
+    const stopping = {
+      kind: "operation",
+      action: "create",
+      operationId,
+      state: "cancelling",
+      settled: false,
+      maintenanceActive: false,
+      cancelRequested: true,
+    };
+    expect(w.snapshot().uncertain).toBe(true);
+    h.invoke
+      .mockClear()
+      .mockResolvedValueOnce(stopping)
+      .mockResolvedValueOnce(stopping)
+      .mockResolvedValueOnce({ ...stopping, state: terminal, settled: true });
+    await w.cancel(operationId);
+    render();
+    await vi.advanceTimersByTimeAsync(1000);
+    render();
+    expect(w.snapshot().operation).toMatchObject(stopping);
+    await vi.advanceTimersByTimeAsync(1000);
+    await pending;
+    render();
+    expect(w.snapshot().operation).toMatchObject({
+      operationId,
+      state: terminal,
+      settled: true,
+      cancelRequested: true,
+    });
+    await w.cancel(operationId);
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(w.snapshot().createReview).toBeUndefined();
+    expect(h.invoke.mock.calls).toEqual([
+      ["worktree_cancel", { operationId }],
+      ["worktree_status", { operationId }],
+      ["worktree_status", { operationId }],
+    ]);
+  },
+);
+
 it.each(["no check", "early check", "lost cancellation"])(
   "does not poll a prepared creation past the automatic start deadline (%s)",
   async (mode) => {

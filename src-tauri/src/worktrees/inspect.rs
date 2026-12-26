@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -273,14 +274,15 @@ fn configured(root: &Path, pattern: &str, reader: &Reader) -> Result<bool> {
 }
 pub(super) fn observe(path: &Path) -> Result<(Snapshot, Reader)> {
     let scope = Reader::open(path)?;
-    let snapshot = collect_snapshot(path, &scope)?;
-    scope.matches(&snapshot)?;
+    let snapshot = observe_with_reader(path, &scope)?;
     Ok((snapshot, scope))
 }
 pub(super) fn snapshot(path: &Path) -> Result<Snapshot> {
-    observe(path).map(|(snapshot, _)| snapshot)
+    snapshot_with_cancel(path, Arc::default())
 }
-#[cfg(windows)]
+pub(super) fn snapshot_with_cancel(path: &Path, cancel: Arc<AtomicBool>) -> Result<Snapshot> {
+    observe_with_reader(path, &Reader::open_with_cancel(path, cancel)?)
+}
 pub(super) fn observe_with_reader(path: &Path, reader: &Reader) -> Result<Snapshot> {
     let snapshot = collect_snapshot(path, reader)?;
     reader.matches(&snapshot)?;
@@ -345,8 +347,11 @@ fn collect_snapshot(path: &Path, reader: &Reader) -> Result<Snapshot> {
     Ok(s)
 }
 pub(super) fn refs(s: &Snapshot) -> Result<Vec<Ref>> {
+    refs_with_cancel(s, Arc::default())
+}
+pub(super) fn refs_with_cancel(s: &Snapshot, cancel: Arc<AtomicBool>) -> Result<Vec<Ref>> {
     s.identity()?;
-    let reader = Reader::open(Path::new(&s.root))?;
+    let reader = Reader::open_with_cancel(Path::new(&s.root), cancel)?;
     reader.matches(s)?;
     let raw = reader.read(
         Path::new(&s.root),

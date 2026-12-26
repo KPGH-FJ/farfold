@@ -2,12 +2,16 @@ use super::{
     checkout::Checkout,
     git,
     inspect::{self, Snapshot},
+    read_context::Reader,
     storage::{Identity, Intent},
     types::*,
 };
 #[cfg(not(windows))]
 use std::time::Duration;
-use std::{path::Path, sync::atomic::AtomicBool};
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+};
 #[cfg(windows)]
 #[path = "create_windows.rs"]
 mod windows;
@@ -54,11 +58,19 @@ fn absent(path: &Path) -> Result<()> {
 fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
-pub(super) fn validate(source: &Snapshot, input: &Create) -> Result<Intent> {
-    validate_with_checkout(&Identity::from(source), input).map(|(intent, _)| intent)
+pub(super) fn validate(
+    source: &Snapshot,
+    input: &Create,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Intent> {
+    validate_with_checkout(&Identity::from(source), input, cancel).map(|(intent, _)| intent)
 }
 
-fn validate_with_checkout(source: &Identity, input: &Create) -> Result<(Intent, Checkout)> {
+fn validate_with_checkout(
+    source: &Identity,
+    input: &Create,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(Intent, Checkout)> {
     #[cfg(all(test, windows))]
     let observation = super::create_observation_tests::Observation::new("validate");
     if !id(&input.inspection_id)
@@ -83,7 +95,7 @@ fn validate_with_checkout(source: &Identity, input: &Create) -> Result<(Intent, 
     absent(&target)?;
     #[cfg(all(test, windows))]
     observation.at("source-snapshot");
-    let current = inspect::snapshot(Path::new(&source.root))?;
+    let current = inspect::snapshot_with_cancel(Path::new(&source.root), cancel.clone())?;
     #[cfg(all(test, windows))]
     observation.at("source-identity");
     if !source.matches(&current) {
@@ -106,11 +118,15 @@ fn validate_with_checkout(source: &Identity, input: &Create) -> Result<(Intent, 
         return Err(error("invalidRef"));
     }
     let full = format!("refs/heads/{branch}");
-    git::read(Path::new(&current.root), &["check-ref-format", &full])
-        .map_err(|_| error("invalidRef"))?;
+    let root = Path::new(&current.root);
+    let format = Reader::open_with_cancel(root, cancel.clone())?
+        .execute(root, &["check-ref-format", &full])?;
+    if !format.success {
+        return Err(error("invalidRef"));
+    }
     #[cfg(all(test, windows))]
     observation.at("refs-read");
-    let refs = inspect::refs(&current)?;
+    let refs = inspect::refs_with_cancel(&current, cancel.clone())?;
     #[cfg(all(test, windows))]
     observation.at("branch-selection");
     match &input.branch {
@@ -137,7 +153,7 @@ fn validate_with_checkout(source: &Identity, input: &Create) -> Result<(Intent, 
     }
     #[cfg(all(test, windows))]
     observation.at("target-commit-check");
-    let checkout = Checkout::prepare(&current, input.branch.oid())?;
+    let checkout = Checkout::prepare_with_cancel(&current, input.branch.oid(), cancel)?;
     #[cfg(all(test, windows))]
     observation.at("intent-parent-stamp");
     Ok((
@@ -153,12 +169,12 @@ fn validate_with_checkout(source: &Identity, input: &Create) -> Result<(Intent, 
         checkout,
     ))
 }
-pub(super) fn revalidate(intent: &Intent) -> Result<Checkout> {
+pub(super) fn revalidate(intent: &Intent, cancel: &Arc<AtomicBool>) -> Result<Checkout> {
     intent.source.check()?;
     inspect::same(&intent.parent, &intent.parent_stamp)?;
     // Compare the fresh snapshot directly with the prepared identity. This is
     // a new checkout evaluation, never a reuse of the preparation's result.
-    let (fresh, checkout) = validate_with_checkout(&intent.source, &intent.input)?;
+    let (fresh, checkout) = validate_with_checkout(&intent.source, &intent.input, cancel)?;
     intent.source.check()?;
     inspect::same(&intent.parent, &intent.parent_stamp)?;
     if fresh.target != intent.target || fresh.parent_stamp != intent.parent_stamp {
@@ -166,7 +182,7 @@ pub(super) fn revalidate(intent: &Intent) -> Result<Checkout> {
     }
     Ok(checkout)
 }
-pub(super) fn add(intent: &Intent, cancel: &AtomicBool) -> Result<()> {
+pub(super) fn add(intent: &Intent, cancel: &Arc<AtomicBool>) -> Result<()> {
     intent.source.check()?;
     inspect::same(&intent.parent, &intent.parent_stamp)?;
     let stamp = intent.target_stamp.as_ref().ok_or(error("unknown"))?;

@@ -408,11 +408,11 @@ fn branch_movement_after_precheck_never_executes_unchecked_filter() {
             expected_oid: old,
         },
     };
-    let mut intent = create::validate(&snap, &args).unwrap();
+    let mut intent = create::validate(&snap, &args, &Default::default()).unwrap();
     fs::create_dir(&intent.target).unwrap();
     intent.target_stamp = Some(inspect::stamp(Path::new(&intent.target)).unwrap());
     git(&r.root, &["update-ref", "refs/heads/other", &changed]);
-    let _ = create::add(&intent, &std::sync::atomic::AtomicBool::new(false));
+    let _ = create::add(&intent, &Default::default());
     assert!(
         !canary.exists(),
         "unchecked branch contents must never run a configured filter"
@@ -454,11 +454,11 @@ fn info_attribute_change_after_precheck_never_executes_configured_filter() {
             start_oid: old,
         },
     };
-    let mut intent = create::validate(&snap, &args).unwrap();
+    let mut intent = create::validate(&snap, &args, &Default::default()).unwrap();
     fs::create_dir(&intent.target).unwrap();
     intent.target_stamp = Some(inspect::stamp(Path::new(&intent.target)).unwrap());
     fs::write(r.root.join(".git/info/attributes"), "a.txt filter=late\n").unwrap();
-    let _ = create::add(&intent, &std::sync::atomic::AtomicBool::new(false));
+    let _ = create::add(&intent, &Default::default());
     assert!(
         !canary.exists(),
         "late attributes must not start executable conversion"

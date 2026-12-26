@@ -67,7 +67,9 @@ struct Inner {
     rejected: HashMap<String, Operation>,
     requests: HashMap<String, Request>,
     pending_write: Option<Document>,
-    preparing: HashSet<String>,
+    // Only creation can interrupt its read-only validation before it has a
+    // saved intent. Other preparations keep their existing retirement rules.
+    preparing: HashMap<String, Option<Arc<AtomicBool>>>,
     working: Option<Working>,
 }
 struct Shared {
@@ -400,6 +402,7 @@ impl Worktrees {
         create::supported()?;
         let _permit = self.0.admission.activity().map_err(|_| error("busy"))?;
         let _global = managed_update::activity().map_err(|_| error("busy"))?;
+        let cancel = Arc::new(AtomicBool::new(false));
         let source = {
             let mut i = self.lock()?;
             i.load(store)?;
@@ -432,15 +435,19 @@ impl Worktrees {
             {
                 return Ok(i.reject(id, "invalidRef"));
             }
-            i.preparing.insert(id.into());
+            i.preparing.insert(id.into(), Some(cancel.clone()));
             t.snapshot
         };
-        let checked = create::validate(&source, &input);
+        let checked = create::validate(&source, &input, &cancel);
         let mut i = self.lock()?;
         i.preparing.remove(id);
         i.load(store)?;
         // A cancel arriving while validation runs retires this exact prepare owner.
-        if i.rejected.contains_key(id) {
+        if let Some(reply) = i.rejected.get_mut(id) {
+            if reply.state == "cancelling" {
+                reply.state = "cancelled".into();
+                reply.settled = true;
+            }
             return Ok(i.reply(id));
         }
         if let Err(e) = i.idle() {
@@ -539,7 +546,7 @@ impl Worktrees {
             }
             #[cfg(all(test, windows))]
             observation.at("revalidate");
-            let checkout = create::revalidate(&intent)?;
+            let checkout = create::revalidate(&intent, &cancel)?;
             #[cfg(all(test, windows))]
             observation.at("validated-checkout");
             if cancel.load(Ordering::SeqCst) {
@@ -739,9 +746,15 @@ impl Worktrees {
             i.save(store, next)?;
             return Ok(i.reply(id));
         }
-        if i.preparing.contains(id) || !i.seen.contains(id) {
+        if i.preparing.contains_key(id) || !i.seen.contains(id) {
             i.reserve(id)?;
-            let mut cancelled = operation(id, "cancelled", None);
+            let state = if let Some(Some(cancel)) = i.preparing.get(id) {
+                cancel.store(true, Ordering::SeqCst);
+                "cancelling"
+            } else {
+                "cancelled"
+            };
+            let mut cancelled = operation(id, state, None);
             cancelled.action = i
                 .requests
                 .get(id)
@@ -788,7 +801,7 @@ impl Worktrees {
             if !t.snapshot.trees.iter().any(|t| t.path == path) {
                 return Ok(i.reject(id, "changed"));
             }
-            i.preparing.insert(id.into());
+            i.preparing.insert(id.into(), None);
             t.snapshot
         };
         let checked = (|| {
@@ -1177,6 +1190,9 @@ fn new_id() -> Result<String> {
     ))
 }
 
+#[cfg(test)]
+#[path = "create_cancellation_tests.rs"]
+pub(super) mod create_cancellation_tests;
 #[cfg(test)]
 #[path = "manager_tests.rs"]
 mod tests;

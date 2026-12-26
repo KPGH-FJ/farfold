@@ -8,6 +8,17 @@ import type {
 type Decision = "accept" | "wait" | "stop";
 export type CreationCheck = (list: WorktreeList) => Decision;
 
+export function creationCancellationConfirmed(
+  reply: WorktreeReply | null | undefined,
+) {
+  return (
+    reply?.kind === "operation" &&
+    reply.action === "create" &&
+    reply.cancelRequested &&
+    (reply.state === "cancelling" || reply.settled)
+  );
+}
+
 // A live prepare must prove the exact destination before either start path.
 // Older catalogue entries may lack a target and remain readable for review.
 export function matchesPreparedCreation(

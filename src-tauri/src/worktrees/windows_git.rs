@@ -8,7 +8,7 @@ use crate::file_access::PinnedPath;
 use std::{
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -37,6 +37,7 @@ pub(super) fn executable_from(scope: &Scope, paths: &std::ffi::OsStr) -> Result<
 pub(super) struct ReadContext {
     pub scope: Scope,
     executable: PinnedPath,
+    cancel: Arc<AtomicBool>,
 }
 pub(super) struct MoveContext {
     pub(super) metadata: super::windows_scope::MoveMetadata,
@@ -60,6 +61,7 @@ impl MoveContext {
         let context = ReadContext {
             scope,
             executable: self.executable,
+            cancel: Arc::default(),
         };
         context.validate()?;
         self.metadata.verify()?;
@@ -89,10 +91,17 @@ impl ReadContext {
         &self.executable
     }
     pub fn open(root: &Path) -> Result<Self> {
+        Self::open_with_cancel(root, Arc::default())
+    }
+    pub fn open_with_cancel(root: &Path, cancel: Arc<AtomicBool>) -> Result<Self> {
         git::environment()?;
         let scope = Scope::open(root)?;
         let executable = executable(&scope)?;
-        let context = Self { scope, executable };
+        let context = Self {
+            scope,
+            executable,
+            cancel,
+        };
         context.validate()?;
         Ok(context)
     }
@@ -167,8 +176,11 @@ impl ReadContext {
         self.executable.verify().map_err(|_| error("changed"))?;
         output
     }
+    pub(super) fn query(&self, args: &[&str]) -> Result<git::Output> {
+        self.execute(args, &self.cancel, Duration::from_secs(10))
+    }
     pub fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
-        let output = self.execute(args, &AtomicBool::new(false), Duration::from_secs(10))?;
+        let output = self.query(args)?;
         if output.success {
             Ok(output.bytes)
         } else {
@@ -186,7 +198,7 @@ impl ReadContext {
             args.push("--type=bool");
         }
         args.extend(["--get", name]);
-        let output = self.execute(&args, &AtomicBool::new(false), Duration::from_secs(10))?;
+        let output = self.query(&args)?;
         #[cfg(test)]
         eprintln!(
             "FARFOLD_WINDOWS_GIT_TEST_CONFIG {}",

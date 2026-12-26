@@ -3,6 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { draftPersistence } from "./draft_storage";
 import { localDrivePathComponents } from "./file_paths";
 import {
+  creationCancellationConfirmed,
   matchesPreparedCreation,
   savedRecheck,
   validateCreationResult,
@@ -1318,6 +1319,7 @@ export const worktrees = {
       : null,
   cancel: async (expectedId = snapshot.operationId) => {
     if (!expectedId || expectedId !== snapshot.operationId) return null;
+    if (creationCancellationConfirmed(snapshot.operation)) return null;
     if (intent) {
       intent.allowStart = false;
       intent.expiredRecycle = false;
