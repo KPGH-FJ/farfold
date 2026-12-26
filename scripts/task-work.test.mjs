@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -512,5 +512,120 @@ it(
     await expect(run(items, "claim", request)).rejects.toMatchObject({
       status: "unknown",
     });
+  },
+);
+
+it(
+  "交回和受阻都核到期及可继续项，不代领取、跨用户、跨版本或重复触发",
+  privateReceiptOptions,
+  async () => {
+    const { root, run } = await setup();
+    const wait = {
+      owner: "other",
+      input: {
+        kind: "deadline",
+        goal: "original",
+        head,
+        platform: "windows",
+        due: new Date(Date.now() + 120_000).toISOString(),
+      },
+    };
+    const { id } = await command(root, "watch", wait);
+    const approval = item("approval", { coverage: "owned", owner: "other" });
+    const items = [
+      item("original", { resources: ["desktop"] }),
+      approval,
+      item("uses-approval", { needs: { approval: 1 } }),
+      item("collision", { priority: "risk", resources: ["desktop"] }),
+      item("other", { owner: "other", priority: "risk" }),
+      item("changed", { priority: "risk", head: "b".repeat(40) }),
+      item("independent", { priority: "delivery" }),
+      item("explore", { kind: "explore" }),
+    ];
+    const action = { id: "original", owner: "lead" };
+    const held = await run(items, "claim", action);
+    expect(held.next.candidate).toBe("independent");
+    expect(held.next.review).toEqual([]);
+    const failed = await run(items, "claim", {
+      ...action,
+      id: "collision",
+    }).catch(workFailure);
+    expect(failed).toMatchObject({
+      status: "resource",
+      next: { candidate: "independent" },
+    });
+    const before = await command(root, "show");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(wait.input.due));
+      const { next } = await run(items, "done", {
+        ...action,
+        claim: held.claim,
+        proof: "first-result",
+      });
+      expect(next).toEqual({
+        review: [{ id, goal: "original", owner: "other", state: "due" }],
+        candidate: "collision",
+      });
+      const after = await run(items, "inspect", action);
+      expect(after.next).toEqual(next);
+      expect(
+        (await run(items, "inspect", { ...action, authorized: false })).next
+          .candidate,
+      ).toBeUndefined();
+      const read = await command(root, "show");
+      expect(read.pending).toEqual(before.pending);
+      expect(read.foreground).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it(
+  "前台可省略 PR，有值时每项和上游都须用正整数",
+  privateReceiptOptions,
+  async () => {
+    const { run } = await setup();
+    const original = item("current", { needs: { base: 1 } });
+    for (const pr of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "42", null]) {
+      expect(() => run([original, item("base", { pr })])).toThrow();
+    }
+    expect((await run([item("base", { pr: 42 })])).ready).toEqual(["base"]);
+  },
+);
+
+it(
+  "上游换版使复核失效，原领取仍占用桌面，建议只选独立工作",
+  privateReceiptOptions,
+  async () => {
+    const { run } = await setup();
+    const old = item("base", { coverage: "covered", evidence: "first" });
+    const active = item("original", {
+      resources: ["desktop"],
+      needs: { base: 1 },
+    });
+    const other = item("other", { resources: ["desktop"], priority: "risk" });
+    const items = [active, old, other];
+    const action = { owner: "lead", id: active.id };
+    const { claim } = await run(items, "claim", action);
+    const newer = [item("base", { revision: 2 })];
+    const upstream = { owner: "lead", id: old.id };
+    const next = await run(newer, "claim", upstream);
+    await run(newer, "done", {
+      ...upstream,
+      claim: next.claim,
+      proof: "updated",
+    });
+    const check = (rows) =>
+      run(rows, "check", { ...action, claim }).catch(workFailure);
+    const stale = await check(items);
+    expect(stale.status).toBe("stale");
+    expect(stale.next.candidate).toBeUndefined();
+    const withIndependent = [...items, item("independent")];
+    expect((await check(withIndependent)).next.candidate).toBe("independent");
+    await expect(
+      run(items, "claim", { ...action, id: other.id }),
+    ).rejects.toMatchObject({ status: "resource" });
   },
 );

@@ -296,7 +296,13 @@ export async function protectedHistory(cwd, head, original, removing = null) {
 // Only ordinary linked-checkout files may disappear at exit. Local refs,
 // unfinished operations, unknown extensions and nested locks are not covered by
 // the shared branch/HEAD history test. Never descend into a linked directory.
-function adminState(cwd, admin, primary, reasons) {
+function adminState(cwd, admin, primary, reasons, details) {
+  // Report only fixed categories. A familiar name never exempts a lock or file.
+  const lock = primary ? "shared-lock" : "worktree-lock";
+  function block(reason, kind = "other-local-state") {
+    reasons.add(reason);
+    details?.add(reason === "locked" ? lock : kind);
+  }
   const entries = readdirSync(admin, { withFileTypes: true });
   const locks = (name) =>
     name.endsWith(".lock") ||
@@ -312,7 +318,7 @@ function adminState(cwd, admin, primary, reasons) {
       "BISECT_START",
       "sequencer",
     ].includes(name);
-  if (entries.some((e) => locks(e.name))) reasons.add("locked");
+  if (entries.some((e) => locks(e.name))) block("locked");
   if (primary) {
     if (
       lstatSync(resolve(admin, "logs"), {
@@ -320,7 +326,7 @@ function adminState(cwd, admin, primary, reasons) {
       })?.isDirectory() &&
       lstatSync(resolve(admin, "logs/HEAD.lock"), { throwIfNoEntry: false })
     )
-      reasons.add("locked");
+      block("locked");
     return;
   }
   const ordinary = new Set([
@@ -338,9 +344,8 @@ function adminState(cwd, admin, primary, reasons) {
       for (const log of readdirSync(resolve(admin, "logs"), {
         withFileTypes: true,
       })) {
-        if (locks(log.name)) reasons.add("locked");
-        else if (log.name !== "HEAD" || !log.isFile())
-          reasons.add("local-state");
+        if (locks(log.name)) block("locked");
+        else if (log.name !== "HEAD" || !log.isFile()) block("local-state");
       }
     } else if (item.name === "refs" && item.isDirectory()) {
       // Newer Git can initialize an empty refs/ even in a linked checkout.
@@ -352,9 +357,15 @@ function adminState(cwd, admin, primary, reasons) {
         realpathSync(refs) !== refs ||
         readdirSync(refs).length !== 0
       )
-        reasons.add("local-state");
+        block("local-state");
     } else if (!item.isFile() || !ordinary.has(item.name)) {
-      if (!locks(item.name)) reasons.add("local-state");
+      if (!locks(item.name)) {
+        let kind;
+        if (item.isFile() && item.name === "gc.log") kind = "maintenance-log";
+        if (item.isFile() && item.name === "FETCH_HEAD") kind = "fetch-head";
+        if (item.isDirectory() && item.name === "info") kind = "worktree-info";
+        block("local-state", kind);
+      }
     } else if (
       item.name === "config.worktree" ||
       item.name === "COMMIT_EDITMSG"
@@ -373,7 +384,7 @@ function adminState(cwd, admin, primary, reasons) {
           process.platform === "win32" ? target.replaceAll("\\", "/") : target;
         // Only the exact project registration can be recreated by start.
         if (content !== "[core]\n\thooksPath = " + hooks + "\n")
-          reasons.add("local-state");
+          block("local-state", "worktree-config");
       } else {
         // Switching back to the baseline leaves the last commit's message here.
         // protectedHistory will separately require both revisions to be safe.
@@ -390,7 +401,7 @@ function adminState(cwd, admin, primary, reasons) {
               git(cwd, "log", "-1", "--format=%B", id).replace(/\n+$/, ""),
           )
         )
-          reasons.add("local-state");
+          block("local-state");
       }
     } else if (item.name === "ORIG_HEAD") {
       original = git(cwd, "rev-parse", "--verify", "ORIG_HEAD^{commit}");
@@ -488,6 +499,7 @@ export async function assessCloseout({
   retiringRefs,
 }) {
   const reasons = new Set();
+  const adminDetails = new Set();
   const record = {
     manager: ["git", "codex"].includes(manager) ? manager : "unknown",
     phase: ["verified", "interrupted", "started"].includes(phase)
@@ -520,8 +532,8 @@ export async function assessCloseout({
     record.checkoutId = checkoutId(cwd);
     record.availableBytes = freeSpace(cwd);
     if (primary) reasons.add("primary");
-    if (!primary) adminState(cwd, common, true, reasons);
-    const original = adminState(cwd, admin, primary, reasons);
+    if (!primary) adminState(cwd, common, true, reasons, adminDetails);
+    const original = adminState(cwd, admin, primary, reasons, adminDetails);
     const stamp = indexStamp(admin);
     const head = run("rev-parse", "--verify", "HEAD");
     requireFact(
@@ -549,8 +561,10 @@ export async function assessCloseout({
       resources = await countResources(cwd);
       if (Object.values(resources).some((n) => n > 0)) reasons.add("files");
     }
-    if (!primary) adminState(cwd, common, true, reasons);
-    requireFact(adminState(cwd, admin, primary, reasons) === original);
+    if (!primary) adminState(cwd, common, true, reasons, adminDetails);
+    requireFact(
+      adminState(cwd, admin, primary, reasons, adminDetails) === original,
+    );
     requireFact(
       stamp === indexStamp(admin) &&
         head === run("rev-parse", "--verify", "HEAD") &&
@@ -563,6 +577,7 @@ export async function assessCloseout({
   return {
     decision: reasons.size ? "retain" : "review",
     reasons: [...reasons],
+    adminDetails: [...adminDetails].sort(),
     resources,
     record,
   };
@@ -708,7 +723,7 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  const [baseline, manager, phase, ...checks] = process.argv.slice(2);
+  const [baseline, ...args] = process.argv.slice(2);
   let result;
   process.exitCode = 2;
   try {
@@ -717,7 +732,23 @@ if (
       requireFact(process.argv.length === 3);
       result = start(cwd);
       if (result.ready === true) process.exitCode = 0;
+    } else if (baseline === "reuse") {
+      // Compare committed revisions only. No claim of ownership, idle state,
+      // handoff or permission to change the checkout.
+      requireFact(process.argv.length === 4);
+      const [expected] = args;
+      result = await assessCloseout({ cwd, baseline: expected });
+      const { head } = result.record;
+      const tree = (id) => git(cwd, "rev-parse", "--verify", id + "^{tree}");
+      result.revision = result.reasons.includes("unknown")
+        ? "unknown"
+        : head === expected
+          ? "same-head"
+          : tree(head) === tree(expected)
+            ? "same-tree"
+            : "different-tree";
     } else {
+      const [manager, phase, ...checks] = args;
       const facts = options(checks);
       result = await assessCloseout({
         cwd,
@@ -741,7 +772,10 @@ if (
   } catch {
     result = { ready: false, decision: "retain", reasons: ["unknown"] };
   }
-  if (result.ready === true || result.record?.checkoutId) {
+  if (
+    baseline !== "reuse" &&
+    (result.ready === true || result.record?.checkoutId)
+  ) {
     try {
       const { lifecycle } = await import("./task-followup.mjs");
       result.followup = await lifecycle(

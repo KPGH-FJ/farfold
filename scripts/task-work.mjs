@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { canonicalJson } from "./acceptance-receipts.mjs";
+import { reservations } from "./task-host-scope.mjs";
 import { WriterBusy } from "./task-write-lock.mjs";
 import { transaction, capture } from "./task-followup.mjs";
 import { commonDir, sameRepository } from "./task-intake.mjs";
@@ -40,6 +41,8 @@ function validate(item) {
     assert.match(item[name], code);
   assert.match(item.head, /^[a-f0-9]{40}$/);
   assert.ok(Number.isSafeInteger(item.revision) && item.revision > 0);
+  if (item.pr !== undefined)
+    assert.ok(Number.isSafeInteger(item.pr) && item.pr > 0);
   assert.ok(
     priorities.includes(item.priority) &&
       states.includes(item.coverage) &&
@@ -66,20 +69,26 @@ function validate(item) {
 }
 // Include all prerequisite inputs, even when the lead supplied already
 // covered steps which had never been claimed in this repository.
-function scopeOf(item, items) {
+function scopeOf(item, items, upstream) {
   const inputs = new Map();
   function add(current) {
     if (inputs.has(current.id)) return;
     inputs.set(current.id, stamp(current));
+    if (current !== item)
+      upstream?.push({
+        goal: current.goal,
+        pr: current.pr ?? null,
+        waits: current.waits,
+      });
     for (const id of Object.keys(current.needs ?? {})) {
-      const upstream = items.find((x) => x.id === id);
-      if (upstream) add(upstream);
+      const dependency = items.find((x) => x.id === id);
+      if (dependency) add(dependency);
     }
   }
   add(item);
   return stamp(Object.fromEntries(inputs));
 }
-function assess(items, rows, checking) {
+function assess(items, rows, blocked, checking) {
   const decisions = new Map();
   function decide(item, path = new Set()) {
     if (!item) return "missing";
@@ -103,6 +112,7 @@ function assess(items, rows, checking) {
       if (prior.stamp !== scopeOf(item, items)) return "changed";
       if (prior.status === "withdrawn") return "withdrawn";
     }
+    if (blocked(item)) return "host";
     if (item.coverage === "unknown") return "inspect";
     if (item.coverage === "owned") return "follow";
 
@@ -153,6 +163,21 @@ function assess(items, rows, checking) {
   return { actions, ready };
 }
 
+// A local hint only. Do not consume another owner's deadline or assume
+// that a registered wait has a running worker. The next claim rechecks it.
+function reviewDue(jobs) {
+  const now = Date.now();
+  return jobs.flatMap(({ id, input, owner, state, result }) => {
+    if (state === "waiting") {
+      if (result === "unknown") state = "unknown";
+      else if (input.kind === "deadline" && Date.parse(input.due) <= now)
+        state = "due";
+      else return [];
+    } else if (state !== "ready" && state !== "unverified") return [];
+    return [{ id, goal: input.goal, owner, state }];
+  });
+}
+
 class AssignmentError extends Error {
   constructor(status) {
     super(status);
@@ -182,6 +207,9 @@ export function workFailure(error) {
   };
   return {
     status,
+    ...(error instanceof AssignmentError && error.next
+      ? { next: error.next }
+      : {}),
     message:
       (advice[status] ?? "分工复核失败，核原任务与私有记录。") +
       "外部操作不得重发。",
@@ -212,13 +240,13 @@ export function foreground(
   const readOnly = ["inspect", "check"].includes(mode);
   const allowed = authorized === undefined || authorized === true;
   const item = items.find((x) => x.id === id);
-  function checkOwner(state, registered) {
+  function checkOwner(state, registered, blocked = reservations(state)) {
     requireWork(item, "stale");
     requireWork(registered && owner === item.owner, "unauthorized");
     const prior = state.foreground?.find((r) => r.id === id);
     if (mode === "claim" || mode === "check") {
       requireWork(allowed, "unauthorized");
-      requireWork(!state.host?.active, "host");
+      requireWork(!blocked(item), "host");
       requireWork(prior?.status !== "unknown", "unknown");
       if (mode === "claim") requireWork(!active(prior), "follow");
     }
@@ -230,9 +258,47 @@ export function foreground(
     async (state, registered) => {
       const rows = state.foreground ?? [];
       // enabled controls measurements only. A paused host still owns its work.
-      const open = registered && !state.host?.active && allowed;
-      if (mode === "inspect") return { ...assess(items, rows), open };
-      const prior = checkOwner(state, registered);
+      const blocked = reservations(state);
+      const open = registered && allowed && items.some((row) => !blocked(row));
+      let current;
+      const next = (projection) => {
+        const review = reviewDue(state.jobs);
+        if (!open || !owner) return { review };
+        const { ready } =
+          projection ?? assess(items, state.foreground ?? [], blocked);
+        if (!ready.length) return { review };
+        // A commit may have moved HEAD. A missing checkout must not undo
+        // recording a result or leave an unverified suggestion behind.
+        try {
+          current ??= head();
+        } catch {
+          return { review };
+        }
+        return {
+          review,
+          candidate: ready.find((key) => {
+            const row = items.find((row) => row.id === key);
+            return row.owner === owner && row.head === current;
+          }),
+        };
+      };
+      if (mode === "inspect") {
+        const projection = assess(items, rows, blocked);
+        return { ...projection, open, next: next(projection) };
+      }
+      let prior;
+      try {
+        prior = checkOwner(state, registered, blocked);
+      } catch (error) {
+        if (
+          (mode === "claim" || mode === "check") &&
+          error instanceof AssignmentError &&
+          error.status !== "unauthorized" &&
+          owner === item?.owner
+        )
+          error.next = next();
+        throw error;
+      }
       const report = async (status) => {
         // Only facts observed by the current operator can classify a repeat
         // or intervention. The original proof stays outside the cursor.
@@ -277,7 +343,7 @@ export function foreground(
             action: "补充记录与当前任务或原结果不符，核原件后再补记。",
           });
         }
-        return { status, measurements, notices };
+        return { status, measurements, notices, next: next() };
       };
       const match =
         prior?.stamp === scopeOf(item, items) && prior?.owner === owner;
@@ -285,7 +351,8 @@ export function foreground(
       if (mode === "check" || mode === "claim") {
         // Re-read local inputs inside the same transaction. Remote facts must
         // already have been compared by the lead outside this short lock.
-        requireWork(head() === item.head, "stale");
+        current = head();
+        requireWork(current === item.head, "stale");
         if (mode === "check") {
           requireWork(match, "stale");
           requireWork(held && prior.status === "claimed", "unauthorized");
@@ -293,6 +360,7 @@ export function foreground(
         const { ready, actions } = assess(
           items,
           rows,
+          blocked,
           mode === "check" ? prior : undefined,
         );
         if (!ready.includes(id)) {
@@ -302,7 +370,10 @@ export function foreground(
             inspect: "unknown",
             busy: "resource",
           };
-          throw new AssignmentError(reason[decision] ?? decision);
+          const error = new AssignmentError(reason[decision] ?? decision);
+          // A check ignores its own claim. The next item must respect it.
+          error.next = mode === "check" ? next() : next({ ready });
+          throw error;
         }
         if (mode === "check") return { current: true };
       }
@@ -315,7 +386,10 @@ export function foreground(
         }
         assert.match(proof, code);
         if (mode === "not-started") {
-          requireWork(open && authorized === true, "unauthorized");
+          requireWork(
+            open && !blocked(item) && authorized === true,
+            "unauthorized",
+          );
           assert.match(proof, /^[a-f0-9]{64}$/);
           assert.ok(!rows.some((r) => r.consumed?.includes(proof)));
           (prior.consumed ??= []).push(proof);
@@ -325,16 +399,19 @@ export function foreground(
         delete prior.claim;
         return report(mode);
       }
+      const upstream = [];
       const row = {
         id,
         owner,
         goal: item.goal,
+        pr: item.pr ?? null,
         head: item.head,
         platform: item.platform,
         kind: item.kind,
         consumed: prior?.consumed ?? [],
         revision: item.revision,
-        stamp: scopeOf(item, items),
+        stamp: scopeOf(item, items, upstream),
+        upstream,
         external: !["develop", "explore", "verify"].includes(item.kind),
         resources: item.resources ?? [],
         waits: item.waits ?? [],
@@ -374,7 +451,7 @@ export function foreground(
       state.foreground = [...rows.filter((r) => r.id !== id), row];
       return mode === "withdraw"
         ? report(row.status)
-        : { status: row.status, claim: row.claim };
+        : { status: row.status, claim: row.claim, next: next() };
     },
     // A published claim ends contention immediately. The successful writer
     // still validates every input against the current cursor under lock.

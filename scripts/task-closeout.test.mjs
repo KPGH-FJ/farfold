@@ -517,3 +517,68 @@ test.each([
   expect(existsSync(join(dir, "config.worktree"))).toBe(false);
   expect(existsSync(join(root, ".git/farfold-public-hooks-v2"))).toBe(false);
 });
+
+test(
+  "reuse compares committed trees without approving even a clean checkout",
+  repeatedGitChecks,
+  () => {
+    const shared = join(root, ".git/config");
+    const before = readFileSync(shared);
+    const { data, status } = cli("reuse", baseline);
+    expect(status).toBe(2);
+    expect(data).toMatchObject({
+      decision: "retain",
+      revision: "same-head",
+      record: { head: baseline, checkoutId: checkoutId(cwd), removedBytes: 0 },
+    });
+    expect(data.ready).toBeUndefined();
+    expect(data.followup).toBeUndefined();
+    expect(
+      canReview(data, {
+        baseline,
+        head: baseline,
+        checkoutId: checkoutId(cwd),
+      }),
+    ).toBe(false);
+    git(root, "commit", "--allow-empty", "-qm", "same content");
+    const same = git(root, "rev-parse", "HEAD");
+    add(".gitignore", "unsaved");
+    expect(cli("reuse", same).data).toMatchObject({
+      decision: "retain",
+      revision: "same-tree",
+      resources: { work: 1 },
+    });
+    writeFileSync(join(root, "extra"), "different");
+    git(root, "add", "extra");
+    git(root, "commit", "-qm", "new input");
+    expect(cli("reuse", git(root, "rev-parse", "HEAD")).data.revision).toBe(
+      "different-tree",
+    );
+    expect(cli("reuse", "0".repeat(40)).data.revision).toBe("unknown");
+    expect(cli("reuse", baseline, "--idle").data.reasons).toEqual(["unknown"]);
+    expect(readFileSync(shared)).toEqual(before);
+    expect(readFileSync(join(cwd, ".gitignore"), "utf8")).toBe("unsaved");
+  },
+);
+
+test("shared and local blockers stay protected without disclosing names", async () => {
+  const admin = git(cwd, "rev-parse", "--absolute-git-dir");
+  writeFileSync(join(root, ".git/private-tool.lock"), "active");
+  for (const name of ["gc.log", "FETCH_HEAD", "private-name", "index.lock"]) {
+    writeFileSync(join(admin, name), "keep");
+  }
+  mkdirSync(join(admin, "info"), { recursive: true });
+  const result = await check();
+  expect(result.decision).toBe("retain");
+  expect(result.reasons).toEqual(["locked", "local-state"]);
+  expect(result.adminDetails).toEqual([
+    "fetch-head",
+    "maintenance-log",
+    "other-local-state",
+    "shared-lock",
+    "worktree-info",
+    "worktree-lock",
+  ]);
+  expect(JSON.stringify(result)).not.toContain("private");
+  expect(readFileSync(join(admin, "gc.log"), "utf8")).toBe("keep");
+});
