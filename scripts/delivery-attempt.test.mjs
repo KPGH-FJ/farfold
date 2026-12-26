@@ -150,6 +150,7 @@ it.each(["Mac", "Windows"])(
       [run.id, run.run_attempt, base, head, preview].join("/");
     const read = (rows, { receipt = proof, ...options } = {}) =>
       check({
+        resolveScope: () => ({ macNative: !windows, windowsNative: windows }),
         jobs: [scope, job],
         logs: (id) =>
           id === 1
@@ -178,6 +179,19 @@ it.each(["Mac", "Windows"])(
       read(lines, { receipt: proof.replace("/1/", "/2/") }),
       read(lines, { receipt: "" }),
       read(lines, { receipt: proof + "\n" + proof }),
+      read(lines, { resolveScope: () => undefined }),
+      read(lines, {
+        resolveScope: () => ({ macNative: windows, windowsNative: !windows }),
+      }),
+      read(lines, {
+        jobs: [{ ...scope, labels: ["macos-15"] }, job],
+      }),
+      read(lines, {
+        jobs: [{ ...scope, status: "in_progress" }, job],
+      }),
+      read(lines, {
+        jobs: [scope, { ...job, status: "in_progress" }],
+      }),
     ]) {
       expect
         .soft(inconsistent.failures)

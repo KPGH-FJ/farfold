@@ -311,6 +311,11 @@ export function diagnoseAttempt({
           result.checkoutVerified &&
           !assessment &&
           scope?.conclusion === "success" &&
+          result.coverage?.failed.includes(
+            platform === "Windows" ? "windows" : "affected",
+          ) &&
+          !result.coverage.missing.includes("tooling") &&
+          !result.coverage.unexpected.includes("tooling") &&
           (run.event === "push"
             ? result.eventBase
             : checkedPreview(scopeLog, run, target, result))
