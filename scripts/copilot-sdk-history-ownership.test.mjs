@@ -867,37 +867,72 @@ it.each([
   },
 );
 
-it.each([2, 3])(
-  "counts discarded idle frames against the %s-event turn limit",
-  async (limit) => {
-    const sessionId = target.sessionId;
-    const messageId = "current";
-    const event = (type, data) => ({
-      method: "session.event",
-      params: { sessionId, event: { type, data } },
-    });
-    const child = fakeChild(({ id }, write) =>
-      write(
-        { id, result: { messageId } },
-        event("session.error", {
-          originatingMessageId: messageId,
-          errorType: "query",
-          message:
-            "Execution failed: MCP initialization before the turn failed: fixture",
-        }),
-        event("session.idle", { originatingMessageId: "previous" }),
-        event("session.idle", { originatingMessageId: messageId }),
-      ),
+it.each([
+  ["discarded frame over limit", 2, [], false],
+  ["last frame within limit", 3, [], true],
+  ["plain information", 4, [["session.info", { message: "note" }]], true],
+  ["activity", 4, [["model.call_start", {}]], false],
+  [
+    "conflicting information",
+    4,
+    [["session.info", { message: "note", clientTurnId: "other" }]],
+    false,
+  ],
+  [
+    "unknown notification",
+    4,
+    [["session.new_event", { message: "note" }]],
+    false,
+  ],
+  [
+    "activity then information",
+    5,
+    [
+      ["model.call_start", {}],
+      ["session.info", { message: "note" }],
+    ],
+    false,
+  ],
+])("waits for the late send receipt (%s)", async (_, limit, tail, accepted) => {
+  const sessionId = target.sessionId;
+  const messageId = "current";
+  const clientTurnId = "caller";
+  const event = (type, data) => ({
+    method: "session.event",
+    params: { sessionId, event: { type, data } },
+  });
+  const child = fakeChild(({ id }, write) => {
+    write(
+      event("session.error", {
+        originatingMessageId: messageId,
+        errorType: "query",
+        message:
+          "Execution failed: MCP initialization before the turn failed: fixture",
+      }),
+      event("session.idle", { originatingMessageId: "previous" }),
+      event("session.idle", { originatingMessageId: messageId }),
+      ...tail.map(([type, data]) => event(type, data)),
+      { id, result: { messageId } },
     );
-    const rpc = new CopilotRpc(child);
-    try {
-      const reader = rpc.readTurn(sessionId, "caller", limit);
+    setImmediate(() => child.stdout.end());
+  });
+  const rpc = new CopilotRpc(child);
+  try {
+    const collect = async () => {
+      const reader = rpc.readTurn(sessionId, clientTurnId, limit);
       const receipt = await rpc.request("session.send", { sessionId });
       reader.admitted(receipt.messageId);
-      if (limit === 2) await expect(reader.finished).rejects.toThrow();
-      else await expect(reader.finished).resolves.toHaveLength(2);
-    } finally {
-      rpc.close();
+      return reader.finished;
+    };
+    if (!accepted) await expect(collect()).rejects.toThrow();
+    else {
+      const events = await collect();
+      expect(events).toHaveLength(2 + tail.length);
+      expect(liveTextResult(events, { messageId, clientTurnId })).toEqual({
+        kind: "preTurnPreparationFailed",
+      });
     }
-  },
-);
+  } finally {
+    rpc.close();
+  }
+});

@@ -31,7 +31,13 @@ function isMcpPreparationError(data) {
 
 // An idle can precede the send receipt. Keep it only for this diagnostic's
 // message and the current client turn, then require the actual receipt.
-function preparationOwner(events, clientTurnId, idle = events.at(-1)) {
+function preparationOwner(events, clientTurnId, idle) {
+  idle ??= events.findLast(
+    (e) =>
+      e?.type !== "session.info" ||
+      typeof e.data?.message !== "string" ||
+      Object.keys(e.data).length !== 1,
+  );
   const errors = records(events, "session.error");
   const messageId = errors[0]?.originatingMessageId;
   const owner = { messageId, clientTurnId };
