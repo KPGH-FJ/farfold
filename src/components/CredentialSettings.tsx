@@ -9,6 +9,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import type { AgentCardModel } from "../runtime/agents";
+import { hasConversationProgram } from "../runtime/agent_directory";
 import {
   ApiRequestScope,
   subscribeCredentialChanges,
@@ -31,6 +32,7 @@ import { canUseService } from "../runtime/service_capability";
 import { STRINGS } from "../runtime/strings";
 import { ApiTestPanel } from "./ApiTestPanel";
 import { AgentLogo } from "./AgentLogo";
+import { availableServices } from "./ServicePicker";
 import { ACCESS_STRINGS as A } from "../runtime/access_strings";
 import { API_EDITOR_STRINGS as E } from "../runtime/api_editor_strings";
 import {
@@ -932,7 +934,10 @@ export function CredentialSettings({
   } | null>(null);
   const [testId, setTestId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [capabilities, setCapabilities] = useState<Capability[] | null>(null);
+  const [readCapabilities, setCapabilities] = useState<{
+    key: string;
+    available: Capability[] | null;
+  } | null>(null);
   const lifetime = useRef(0);
   const load = () => {
     const request = ++lifetime.current;
@@ -961,31 +966,49 @@ export function CredentialSettings({
       lifetime.current += 1;
     };
   }, []);
-  const cardKey = cards.map((card) => `${card.id}:${card.name}`).join("\n");
+  const libraryActive = active && !editService;
+  const programs = cards.filter(hasConversationProgram);
+  const cardKey = JSON.stringify(
+    programs.map(({ id, name, source, programPath }) => [
+      id,
+      name,
+      source,
+      programPath,
+    ]),
+  );
+  const capabilities =
+    libraryActive && readCapabilities?.key === cardKey
+      ? readCapabilities.available
+      : undefined;
   useEffect(() => {
-    let active = true;
+    // The library stays mounted while a different program can be selected.
+    setCapabilities(null);
+    if (!libraryActive) return;
+    let current = true;
     void Promise.allSettled(
-      cards.map(async (card) => ({
+      programs.map(async (card) => ({
         card,
-        capability: await getServiceCapabilities(card.id),
+        capability: await getServiceCapabilities(card.id, true),
       })),
     )
       .then((value) => {
-        if (active) {
+        if (current) {
           const available = value.flatMap((result) =>
             result.status === "fulfilled" ? [result.value] : [],
           );
-          setCapabilities(available.length || !cards.length ? available : null);
+          setCapabilities({
+            key: cardKey,
+            available: available.length || !programs.length ? available : null,
+          });
         }
       })
       .catch(() => {
-        if (active) setCapabilities(null);
+        if (current) setCapabilities({ key: cardKey, available: null });
       });
     return () => {
-      active = false;
+      current = false;
     };
-    // Recheck when registrations change, not on every status update.
-  }, [cardKey]);
+  }, [libraryActive, cardKey]);
   const remove = async () => {
     if (
       !deleting ||
@@ -1024,7 +1047,14 @@ export function CredentialSettings({
       .toLocaleLowerCase()
       .includes(search),
   );
-  const libraryActive = active && !editService;
+  const compatibleAgents = new Map<Credential, AgentCardModel[]>();
+  for (const { card, capability } of capabilities ?? []) {
+    for (const item of availableServices(filteredItems, capability)) {
+      const matches = compatibleAgents.get(item);
+      if (matches) matches.push(card);
+      else compatibleAgents.set(item, [card]);
+    }
+  }
   const library = (
     <section className="api-settings" hidden={!libraryActive}>
       <div className="api-page-heading">
@@ -1097,13 +1127,23 @@ export function CredentialSettings({
           </button>
         </div>
       )}
+      {capabilities &&
+        capabilities.length < programs.length &&
+        filteredItems.some(
+          (item) =>
+            item.purpose !== "authentication" &&
+            item.complete &&
+            !item.deleting,
+        ) && (
+          <p role="status" className="api-muted">
+            {S.capabilityPartial}
+          </p>
+        )}
       <div className="api-records">
         {filteredItems.map((item) => {
           const authenticationKey = item.purpose === "authentication";
           const complete = item.complete;
-          const compatible = capabilities
-            ?.filter(({ capability }) => canUseService(capability, item))
-            .map(({ card }) => card);
+          const compatible = compatibleAgents.get(item);
           return (
             <article className="api-record" key={item.id}>
               <div className="api-record-top">
@@ -1148,9 +1188,10 @@ export function CredentialSettings({
                   S.authenticationKeyHint
                 ) : !complete ? (
                   S.incompleteHint
-                ) : compatible == null ? (
+                ) : item.deleting ||
+                  capabilities === undefined ? null : capabilities === null ? (
                   S.capabilityFailed
-                ) : compatible.length ? (
+                ) : compatible ? (
                   <>
                     {S.compatible}
                     {compatible.map((card) => (

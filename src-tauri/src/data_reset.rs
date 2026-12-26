@@ -212,6 +212,9 @@ mod tests {
             std::fs::create_dir_all(data.join(name).join("nested")).unwrap();
         }
         std::fs::write(data.join("registry-cache.json"), b"{}").unwrap();
+        let vendor_history = data.join("copilot-sdk-text/history/session-state");
+        std::fs::create_dir_all(&vendor_history).unwrap();
+        std::fs::write(vendor_history.join("fixture"), b"retained").unwrap();
         let foreign = data.join("anything-else");
         std::fs::create_dir_all(&foreign).unwrap();
         let project = directory.path().join("user-project");
@@ -241,6 +244,10 @@ mod tests {
         }
         assert!(!data.join("registry-cache.json").exists());
         assert!(foreign.exists(), "foreign directories stay");
+        assert_eq!(
+            std::fs::read(vendor_history.join("fixture")).unwrap(),
+            b"retained"
+        );
         assert!(project.exists(), "user project folders stay");
         assert!(data.join("meta.db").exists(), "database file stays");
         assert!(store.list_agents().unwrap().is_empty());

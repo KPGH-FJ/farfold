@@ -8,14 +8,17 @@ use std::{
 
 use crate::acp_client::{auth_route, cold_history_open, official_preflight::offline};
 
+use super::super::{history::HistoryHome, origin::Origin};
 use super::{
-    AgentRow, Launch, MetaStore, Origin, Path, PathBuf, TextInference, UNAVAILABLE, prepare_text,
+    AgentRow, HistorySource, Launch, MetaStore, Path, PathBuf, TextInference, UNAVAILABLE,
+    prepare_text,
 };
 
 pub(in crate::acp_client) struct Managed {
     node: PathBuf,
     program: PathBuf,
-    vendor_home: PathBuf,
+    original_home: PathBuf,
+    restored: Option<HistoryHome>,
     data: PathBuf,
     installation_id: String,
 }
@@ -25,6 +28,7 @@ pub(in crate::acp_client) fn resolve_managed(
     row: &AgentRow,
     data: &Path,
     installation_id: &str,
+    restored: Option<&HistorySource>,
 ) -> Result<Managed, String> {
     let data = owned_directory(data, false)?;
     let current = store.get_agent(&row.id)?.ok_or(UNAVAILABLE)?;
@@ -53,15 +57,17 @@ pub(in crate::acp_client) fn resolve_managed(
             })
             .or_else(|| std::env::var_os(key))
     };
-    let vendor_home = match existing("COPILOT_HOME") {
+    let original_home = match existing("COPILOT_HOME") {
         Some(home) => PathBuf::from(home),
         None => PathBuf::from(existing("HOME").ok_or(UNAVAILABLE)?).join(".copilot"),
     };
-    let vendor_home = owned_directory(&vendor_home, false)?;
+    let restored = restored.map(|source| source.home);
+    check_boundary(&data.join("copilot-sdk-text"), &original_home, restored)?;
     Ok(Managed {
         node,
         program,
-        vendor_home,
+        original_home,
+        restored,
         data,
         installation_id: installation_id.to_owned(),
     })
@@ -78,11 +84,11 @@ impl Managed {
             return Err(UNAVAILABLE.into());
         }
         let root = data.join("copilot-sdk-text");
-        if root.starts_with(&self.vendor_home) || self.vendor_home.starts_with(&root) {
-            return Err(UNAVAILABLE.into());
-        }
-        let origin = Origin::from_verified_route(&self.installation_id, &selected.route)?;
-        let root = private_directory(&root)?;
+        let (history_home, vendor_home) = open_home(&root, &self.original_home, self.restored)?;
+        let origin = HistorySource {
+            program: Origin::from_verified_route(&self.installation_id, &selected.route)?,
+            home: history_home,
+        };
         let cache = private_directory(&root.join("runtime-cache"))?;
         let scratch = tempfile::Builder::new()
             .prefix("connection-")
@@ -92,7 +98,8 @@ impl Managed {
         owned_directory(scratch.path(), true)?;
         let paths = super::super::text_policy::Paths {
             program: &self.program,
-            vendor_home: &self.vendor_home,
+            vendor_home: &vendor_home,
+            history_home,
             cache: &cache,
             temp: scratch.path(),
             cwd,
@@ -101,7 +108,7 @@ impl Managed {
         let mut environment =
             std::collections::HashMap::from([("PATH".into(), "/usr/bin:/bin".into())]);
         for (name, path) in [
-            ("COPILOT_HOME", self.vendor_home.as_path()),
+            ("COPILOT_HOME", vendor_home.as_path()),
             ("COPILOT_CACHE_HOME", cache.as_path()),
             ("TMPDIR", scratch.path()),
         ] {
@@ -117,6 +124,89 @@ impl Managed {
             scratch,
         })
     }
+}
+
+// Capability queries must not create directories. A new SDK conversation no
+// longer needs an existing login profile. It must not claim that profile as its
+// own, even when COPILOT_HOME has been configured explicitly.
+fn check_boundary(
+    root: &Path,
+    original: &Path,
+    restored: Option<HistoryHome>,
+) -> Result<(), String> {
+    // The fixed child names can be aliases on a case-insensitive volume.
+    let root_key = PathBuf::from(root.as_os_str().to_ascii_lowercase());
+    let original_key = PathBuf::from(original.as_os_str().to_ascii_lowercase());
+    if !original.is_absolute()
+        || root_key.starts_with(&original_key)
+        || original_key.starts_with(&root_key)
+        || original
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    if restored == Some(HistoryHome::Original) {
+        return owned_directory(original, false).map(|_| ());
+    }
+    // A missing final directory does not rule out a redirected parent.
+    for path in original.ancestors() {
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Ok(_) if path == original => return owned_directory(original, false).map(|_| ()),
+            Ok(meta)
+                if meta.is_dir()
+                    && path
+                        .canonicalize()
+                        .is_ok_and(|p| p.as_os_str() == path.as_os_str()) =>
+            {
+                return Ok(());
+            }
+            _ => break,
+        }
+    }
+    Err(UNAVAILABLE.into())
+}
+
+fn open_home(
+    root: &Path,
+    original: &Path,
+    restored: Option<HistoryHome>,
+) -> Result<(HistoryHome, PathBuf), String> {
+    check_boundary(root, original, restored)?;
+    let scope = restored.unwrap_or(HistoryHome::Dedicated);
+    if restored == Some(HistoryHome::Dedicated) {
+        owned_directory(root, true)?;
+    } else {
+        private_directory(root)?;
+    }
+    if scope == HistoryHome::Original {
+        return Ok((scope, original.to_owned()));
+    }
+
+    let home = root.join("history");
+    if restored.is_some() {
+        owned_directory(&home, true)?;
+    } else {
+        private_directory(&home)?;
+    }
+    // The SDK may enumerate only this directory. No account settings, plugin
+    // files, or replacement profile may be present. Never rebuild a missing
+    // history during restore or retry the same native ID in another home.
+    let state = home.join("session-state");
+    let mut found = false;
+    for entry in fs::read_dir(&home).map_err(|_| UNAVAILABLE)? {
+        if entry.map_err(|_| UNAVAILABLE)?.path() != state {
+            return Err(UNAVAILABLE.into());
+        }
+        owned_directory(&state, false)?;
+        found = true;
+    }
+    if restored.is_some() && !found {
+        return Err(UNAVAILABLE.into());
+    }
+    check_boundary(root, original, restored)?;
+    Ok((scope, home))
 }
 
 fn private_directory(path: &Path) -> Result<PathBuf, String> {
@@ -147,6 +237,88 @@ fn owned_directory(path: &Path, private: bool) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn new_and_restored_conversations_use_only_their_own_home() {
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let root = base.join("copilot-sdk-text");
+        let original = base.join("original");
+        check_boundary(&root, &original, None).unwrap();
+        assert!(!root.exists());
+        assert!(open_home(&root, &original, Some(HistoryHome::Dedicated)).is_err());
+        assert!(!root.exists());
+        let (scope, home) = open_home(&root, &original, None).unwrap();
+        assert!(scope == HistoryHome::Dedicated);
+        assert_eq!(home, root.join("history"));
+        assert!(!original.exists());
+        assert!(open_home(&root, &original, Some(HistoryHome::Original)).is_err());
+        private_directory(&original).unwrap();
+        fs::write(original.join("config.json"), b"fixture").unwrap();
+        assert!(open_home(&root, &original, Some(HistoryHome::Dedicated)).is_err());
+        private_directory(&home.join("session-state")).unwrap();
+        let (scope, restored) = open_home(&root, &original, Some(HistoryHome::Dedicated)).unwrap();
+        assert!(scope == HistoryHome::Dedicated);
+        assert_eq!(home, restored);
+        let (scope, legacy) = open_home(&root, &original, Some(HistoryHome::Original)).unwrap();
+        assert!(scope == HistoryHome::Original);
+        assert_eq!(original, legacy);
+        fs::write(home.join("config.json"), b"unexpected").unwrap();
+        assert!(open_home(&root, &original, None).is_err());
+        assert!(open_home(&root, &original, Some(HistoryHome::Dedicated)).is_err());
+        assert!(open_home(&root, &original, Some(HistoryHome::Original)).is_ok());
+        assert_eq!(fs::read(original.join("config.json")).unwrap(), b"fixture");
+    }
+
+    #[test]
+    fn missing_profile_through_an_alias_cannot_claim_the_private_home() {
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let data = private_directory(&base.join("data")).unwrap();
+        let root = data.join("copilot-sdk-text");
+        let alias = base.join("alias");
+        symlink(&data, &alias).unwrap();
+        for configured in [
+            alias.join("copilot-sdk-text/history"),
+            alias.join("copilot-sdk-text/history/session-state"),
+            data.join("COPILOT-sdk-text/history"),
+        ] {
+            assert!(check_boundary(&root, &configured, None).is_err());
+            assert!(open_home(&root, &configured, None).is_err());
+            assert!(!root.exists());
+        }
+        let unrelated = data.join("other/missing");
+        assert!(open_home(&root, &unrelated, None).is_ok());
+        assert!(!unrelated.exists());
+    }
+
+    #[test]
+    fn overlapping_and_redirected_homes_cannot_supply_dedicated_history() {
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let root = base.join("copilot-sdk-text");
+        let original = private_directory(&base.join("original")).unwrap();
+        for configured in [
+            &base,
+            &root,
+            &root.join("history"),
+            &root.join("history/session-state"),
+        ] {
+            assert!(open_home(&root, configured, None).is_err());
+        }
+        assert!(!root.exists());
+        private_directory(&root).unwrap();
+        let home = root.join("history");
+        symlink(&original, &home).unwrap();
+        assert!(open_home(&root, &original, None).is_err());
+        fs::remove_file(&home).unwrap();
+        private_directory(&home).unwrap();
+        symlink(&original, home.join("session-state")).unwrap();
+        for restored in [None, Some(HistoryHome::Dedicated)] {
+            assert!(open_home(&root, &original, restored).is_err());
+        }
+        assert_eq!(fs::read_dir(&original).unwrap().count(), 0);
+    }
 
     #[test]
     fn runtime_cache_reuses_only_the_owned_private_directory() {

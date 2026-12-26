@@ -1165,8 +1165,10 @@ export function EmptyState({
             aria-description={!needsPreparation ? apiSource.label : undefined}
             aria-haspopup="dialog"
             onClick={() => {
-              if (!officialOpen.hasCheck) requestPreparation();
               setChoiceDialog("model");
+              // Keep failed API preparation paused while browsing models.
+              if (service && failedPairRef.current === pair) return;
+              if (!officialOpen.hasCheck) requestPreparation();
             }}
             disabled={
               !canChoose ||

@@ -792,6 +792,8 @@ it("uses the same SDK selection command for new chats with a saved API", async (
   expect(
     render().some((node) => node.props.children === R.sdkSavedApiScope),
   ).toBe(true);
+  expect(R.sdkSavedApiScope).toContain("单独保存这些对话的历史");
+  expect(R.sdkSavedApiScope).toContain("默认命令行里可能看不到");
   (button(R.sdkSavedApiForNew).props.onClick as () => void)();
   await settled();
   expect(h.invoke).toHaveBeenCalledExactlyOnceWith(
@@ -809,6 +811,9 @@ it("uses the same SDK selection command for new chats with a saved API", async (
   };
   inventory.items = [stale];
   expect(button(R.sdkSavedApiForNew)).toBeUndefined();
+  expect(
+    render().some((node) => node.props.children === R.sdkSavedApiScope),
+  ).toBe(false);
   expect(
     render().some((node) => node.props.children === R.sdkSelectionNeedsCheck),
   ).toBe(true);

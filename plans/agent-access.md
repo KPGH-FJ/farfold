@@ -6,7 +6,7 @@
 
 ## 当前可做
 
-- **ARCH-28 ARCH-29 ARCH-30** · [停止回放 #209](https://github.com/KPGH-FJ/farfold/pull/209) 主 Agent 接回。先核同源原轮停止终态，工具取消不能代证。对照同文跨轮及重开后续答，缺证不补发。
+- **ARCH-28 ARCH-29 ARCH-30** · [停止回放 #209](https://github.com/KPGH-FJ/farfold/pull/209) 主 Agent 接回。Mac 独立新样本已核停止终态、同文次轮答复、重开和续答。原未知样本保留，缺证不补发。工具取消不能代证。核历史停止标签和服务列表的安装范围。
 - **P49 H18 P47 P48 H13 H14 H15 P45 P46** · [归档与提醒 #200](https://github.com/KPGH-FJ/farfold/pull/200) 主 Agent 接回，原管理方保留原件。沿[执行位置](active/windows-desktop.md#当前执行位置)核正常登录、归档恢复、提醒与撤权。先核现有环境和草稿安全。
 - **ARCH-21** · 原会话仅沿十项版的原登记复核七天内返工和额外操作。到期先查已处置情况，不另约。
 - [到期接回与边界](#到期接回与边界)适用于全部工作。按[跨树入口](../docs/maintenance/task-context.md)核原始委托和剩余额度。信息不足先只读查证，关联不授予执行权。
