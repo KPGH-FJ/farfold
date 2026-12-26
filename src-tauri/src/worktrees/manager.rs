@@ -926,6 +926,7 @@ impl Worktrees {
         let mut i = self.lock()?;
         i.load(store)?;
         let mut next = i.doc.clone();
+        let already_rechecked = recheck.is_none() && next.rechecked_creation();
         let entry = next
             .locations
             .iter_mut()
@@ -966,6 +967,19 @@ impl Worktrees {
                     status.state = "unknown".into();
                     status.code = Some(e.code.into());
                 }
+            }
+        } else if already_rechecked
+            && let Some(receipt) = next
+                .operation
+                .as_mut()
+                .and_then(|o| o.status.location.as_mut())
+        {
+            // Using a location checks it again. Only carry an explicit success
+            // forward if the entire verified row (including ID) is unchanged.
+            let mut same = receipt.clone();
+            same.revision = location.revision;
+            if same == location {
+                receipt.revision = location.revision;
             }
         }
         i.save(store, next)?;

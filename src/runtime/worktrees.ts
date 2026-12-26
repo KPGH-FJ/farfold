@@ -85,7 +85,7 @@ let intent: {
   recycle?: WorktreeRecycleInspection;
   expiredRecycle?: boolean;
   creation?: Creation;
-  createCancelRequested?: boolean;
+  createCancellation?: "pending" | "sent";
   createTarget?: string;
   allowStart: boolean;
   started: boolean;
@@ -428,9 +428,13 @@ async function observe(
       return null;
     }
   }
+  const creation =
+    intent?.action === "create" && intent.id === id ? intent : null;
+  const cancelling = command === "worktree_cancel" ? creation : null;
+  if (cancelling?.createCancellation === "pending") return null;
+  if (cancelling) cancelling.createCancellation = "pending";
   const request = ++observation;
-  // Reopening the dialog can load another copy of the same parsed receipt.
-  // Preserve that wait, but retire it on a new request or any changed proof.
+  // Equal cold receipts share a wait until a new request or changed proof.
   const proof = () =>
     command === "worktree_recheck"
       ? JSON.stringify([
@@ -498,6 +502,7 @@ async function observe(
     return null;
   } finally {
     clearTimeout(timer);
+    if (cancelling) cancelling.createCancellation = "sent";
     if (snapshot.operationId === id && request === observation) {
       publish({ working: false });
       await refreshRemovalCatalogue(id, request);
@@ -516,8 +521,7 @@ async function refreshRemovalCatalogue(id: string, request: number) {
     await reload(true);
 }
 function readCatalogue(before: string | null, request: number) {
-  // Keep the actual read single-flight even after an observer stops waiting.
-  // A timeout is not proof that the native mutex/SQLite read has ended.
+  // A timed-out observer does not end the native read. Keep one reader.
   if (!catalogueRead) {
     const read = {
       operationId: before,
@@ -715,7 +719,7 @@ async function begin(
   const recycling = command === "worktree_recycle_prepare";
   // A late prepare cannot replace a pending cancellation or a settled result.
   const prepareSuperseded = () =>
-    local.createCancelRequested ||
+    local.createCancellation ||
     (local.action === "create" &&
       snapshot.operation?.operationId === local.id &&
       snapshot.operation.kind === "operation" &&
@@ -790,7 +794,7 @@ async function begin(
       return;
     }
     accept(reply, local.id);
-    if (command === "worktree_adopt" || local.createCancelRequested) return;
+    if (command === "worktree_adopt" || local.createCancellation) return;
     if (snapshot.operationId === local.id && snapshot.operation !== reply) {
       local.allowStart = false;
       return;
@@ -819,7 +823,7 @@ async function begin(
         snapshot.operation === reply;
       return startDispatched;
     });
-    if (!startDispatched && !local.createCancelRequested) {
+    if (!startDispatched && !local.createCancellation) {
       local.allowStart = false;
       await observe("worktree_cancel", local.id);
     }
@@ -1314,17 +1318,14 @@ export const worktrees = {
       ? queryOperation("worktree_recheck", snapshot.operationId)
       : null,
   cancel: async (expectedId = snapshot.operationId) => {
-    if (expectedId !== snapshot.operationId) return null;
+    if (!expectedId || expectedId !== snapshot.operationId) return null;
     if (intent) {
       intent.allowStart = false;
       intent.expiredRecycle = false;
-      if (intent.action === "create") intent.createCancelRequested = true;
       intent.creation = undefined;
     }
-    if (expectedId) retireRemoval(expectedId);
-    return snapshot.operationId
-      ? observe("worktree_cancel", snapshot.operationId)
-      : null;
+    retireRemoval(expectedId);
+    return observe("worktree_cancel", expectedId);
   },
   acknowledge: async (expectedId: string) => {
     const op = snapshot.operation;
@@ -1478,7 +1479,6 @@ export function useWorktrees() {
   useEffect(() => {
     void worktrees.load();
   }, []);
-  // Only observe the one known operation; polling never creates or replays it.
   useEffect(() => {
     const op = pollableOperation(state);
     if (!op) return;

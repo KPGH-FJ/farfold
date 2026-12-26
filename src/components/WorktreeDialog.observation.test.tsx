@@ -509,6 +509,10 @@ it.each(["prepared", "IPC timeout"])(
         }),
     );
     await click(S.cancel);
+    await click(S.cancel);
+    expect(
+      h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_cancel"),
+    ).toHaveLength(1);
     expect(w.snapshot()).toMatchObject({ working: true, error: null });
     await vi.advanceTimersByTimeAsync(5000);
     expect(w.snapshot()).toMatchObject({
@@ -537,6 +541,23 @@ it.each(["prepared", "IPC timeout"])(
     expect(starts()).toEqual([]);
   },
 );
+it("accepts a deliberate cancellation after the first wait failed", async () => {
+  const { w, click, starts } = await latePreparation(10_000);
+  h.invoke.mockRejectedValueOnce({ code: "unknown" });
+  await click(S.cancel);
+  expect(w.snapshot().uncertain).toBe(true);
+  await click(S.check);
+  await click(S.cancel);
+  expect(w.snapshot().operation).toMatchObject({
+    state: "cancelled",
+    settled: true,
+  });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_cancel"),
+  ).toHaveLength(2);
+  expect(starts()).toEqual([]);
+});
 it.each(["lost reply", "unknown status"])(
   "leaves an uncertain cancellation intact when prepare succeeds late (%s)",
   async (result) => {

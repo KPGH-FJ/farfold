@@ -232,10 +232,10 @@ impl SavedArchive {
     }
 }
 impl Document {
-    // Creation starts at revision zero. Only a successful operation recheck
-    // saves the same later observation in both the receipt and the listing.
+    // A create receipt can leave revision zero only on an explicit operation
+    // recheck. Later identical reads can retain, but never grant, that proof.
     // This ends a historical review, never a check of today's directory.
-    fn rechecked_creation(&self) -> bool {
+    pub(super) fn rechecked_creation(&self) -> bool {
         let Some(op) = &self.operation else {
             return false;
         };

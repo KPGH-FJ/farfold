@@ -403,40 +403,57 @@ fn only_an_explicitly_rechecked_creation_can_leave_the_cold_review_queue() {
     let result = crate::worktrees::tests::wait(&m, &s);
     assert_eq!(result.state, "ready");
     assert_eq!(result.location.unwrap().revision, 0);
+    assert_eq!(m.check_location(&s, OP).unwrap().revision, 1);
     drop(m);
 
     // A normal location check does not establish the original operation's outcome.
     let initial = cold_pending(&s);
-    assert_eq!(initial.check_location(&s, OP).unwrap().revision, 1);
+    assert_eq!(initial.check_location(&s, OP).unwrap().revision, 2);
     drop(initial);
     let first = cold_pending(&s);
     let verified = op(first.recheck(&s, OP).unwrap());
     assert_eq!(verified.state, "ready");
-    assert_eq!(verified.location.as_ref().unwrap().revision, 2);
+    assert_eq!(verified.location.as_ref().unwrap().revision, 3);
     assert_eq!(op(first.start(&s, OP).unwrap()), verified);
+    assert!(Worktrees::default().list(&s).unwrap().operation.is_none());
+    // Using the same location again should not resurrect a resolved review.
+    let used = first.check_location(&s, OP).unwrap();
+    assert_eq!(used.revision, 4);
     let raw = s.worktree_raw().unwrap().unwrap();
-    drop(first);
 
+    let db = store();
+    assert!(db.worktree_compare_write(None, &raw).unwrap());
     let cold = Worktrees::default();
-    let listing = cold.list(&s).unwrap();
+    let listing = cold.list(&db).unwrap();
     assert!(listing.operation.is_none());
     assert_eq!(listing.locations.len(), 1);
     assert_eq!(listing.locations[0].availability, "unknown");
     assert_eq!(listing.locations[0].id, OP);
-    assert!(cold.seal_exit(Some(&s), false).is_ok());
-    assert!(matches!(cold.start(&s, OP).unwrap(), Reply::Unknown { .. }));
+    assert!(cold.seal_exit(Some(&db), false).is_ok());
     assert!(matches!(
-        cold.prepare(&s, OP, input).unwrap(),
+        cold.start(&db, OP).unwrap(),
         Reply::Unknown { .. }
     ));
-    assert_eq!(s.worktree_raw().unwrap().as_ref(), Some(&raw));
+    assert!(matches!(
+        cold.prepare(&db, OP, input).unwrap(),
+        Reply::Unknown { .. }
+    ));
+    assert_eq!(db.worktree_raw().unwrap().as_ref(), Some(&raw));
 
     // A historical review never authorizes another use of a replaced directory.
     let target = Path::new(&listing.locations[0].path);
     std::fs::rename(target, target.with_extension("kept")).unwrap();
     std::fs::create_dir(target).unwrap();
-    assert!(cold.check_location(&s, OP).is_err());
-    assert_ne!(cold.list(&s).unwrap().locations[0].availability, "verified");
+    assert!(cold.check_location(&db, OP).is_err());
+    assert_ne!(
+        cold.list(&db).unwrap().locations[0].availability,
+        "verified"
+    );
+    // The same check in the original process must not carry a successful
+    // receipt forward across a changed identity.
+    assert!(first.check_location(&s, OP).is_err());
+    cold_pending(&s);
+    drop(first);
 
     let good: Document = serde_json::from_str(&raw).unwrap();
     let damages: &[fn(&mut SavedOperation)] = &[

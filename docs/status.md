@@ -559,9 +559,9 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 在 Windows 的 `8848c00d5` 上，两次准备均约 10 秒显示未确认，查明尚未创建后各继续一次，各只生成一棵树。第二次继续后约 65 秒见 Git 登记，约 83 秒见就绪。`575195b34` 合读六个布尔设置。正式版实测准备约 13 秒时已显示未确认。重查证实尚未开始后，继续一次，约 33 秒见登记、50 秒见两份文件、58 至 74 秒之间界面显示完成。原仓、分支、提交和文件相符，冷开时手动重查约 6 秒内确认同一结果。两次采样不同，不从单次时长推算提速比例。
 
-**创建复核后的重复提示。** Windows `575195b34` 已按原操作确认创建完成，再次启动又要求重查，退出仍需确认。候选在[读回记录](../src-tauri/src/worktrees/storage.rs)时只移出已明确复核成功，且原请求、目标、分支、提交和已保存的目录身份与同次清单观察一致的创建待办。位置本身仍待核，不能复用旧编号重新启动。[首次重开与反例](../src-tauri/src/worktrees/manager_tests.rs)保留未关联、仅查位置、取消、旧格式和身份变化保护。[Windows 再次复核](../src-tauri/src/worktrees/create_windows_tests.rs)若原分支不符，需记录为未知。原位置的使用和危险操作仍按各自条件核实。正式补装结果另核。
+**创建复核后的重复提示。** Windows `575195b34` 已按原操作确认创建完成，再次启动又要求重查，退出仍需确认。候选在[读回记录](../src-tauri/src/worktrees/storage.rs)时只移出已明确复核成功，且原请求、目标、分支、提交和已保存的目录身份与同次清单观察一致的创建待办。再用位置时，只有已复核的结果可随完全相同的核查记录更新。位置下次启动仍待核，不能复用旧编号重新启动。[首次重开与反例](../src-tauri/src/worktrees/manager_tests.rs)保留未关联、仅查位置、取消、旧格式和身份变化保护。[Windows 再次复核](../src-tauri/src/worktrees/create_windows_tests.rs)若原分支不符，需记录为未知。原位置的使用和危险操作仍按各自条件核实。正式补装结果另核。
 
-**准备迟到。** [受控复现](../src/components/WorktreeDialog.observation.test.tsx)中，自动启动期限已过但准备仍能在第 12 秒返回，原流程会取消可恢复的准备。候选要求原窗口先重新核查同一操作，再由用户单独确认。取消、原窗口失效或启动结果未知时，迟到的准备不再开启创建。[轮询回归](../src/runtime/worktree_polling.test.ts)区分等待手动核查和已经请求启动。启动前用[新快照核对原身份](../src-tauri/src/worktrees/create.rs)，保留分支、目标、父目录与检出复验。Windows 每次复验[合读九个固定设置](../src-tauri/src/worktrees/git_source_checkout_inputs_windows.rs)，重复、别名和无值项交 Git 单读，确认合读输出超限并安全收尾才逐项重读。[真实 Git 对照](../src-tauri/src/worktrees/checkout_settings.rs)核取值和启动次数。修订的正式版耗时及迟到场景待核。
+**准备迟到。** [受控复现](../src/components/WorktreeDialog.observation.test.tsx)中，自动启动期限已过但准备仍能在第 12 秒返回，原流程会取消可恢复的准备。候选要求原窗口先重新核查同一操作，再由用户单独确认。取消、原窗口失效或启动结果未知时，迟到的准备不再开启创建。同一次取消仍在等待时，连点不重复派发。未知后可先查状态，再主动取消。[轮询回归](../src/runtime/worktree_polling.test.ts)区分等待手动核查和已经请求启动。启动前用[新快照核对原身份](../src-tauri/src/worktrees/create.rs)，保留分支、目标、父目录与检出复验。Windows 每次复验[合读九个固定设置](../src-tauri/src/worktrees/git_source_checkout_inputs_windows.rs)，重复、别名和无值项交 Git 单读，确认合读输出超限并安全收尾才逐项重读。[真实 Git 对照](../src-tauri/src/worktrees/checkout_settings.rs)核取值和启动次数。修订的正式版耗时及迟到场景待核。
 
 [Windows 场景](specs/infra-journeys.md#ac-windows-01)的修正仍在 [#200](https://github.com/KPGH-FJ/farfold/pull/200)。`30fcc37ea` 与 `d3dbd865c` 的产品路径一致，至 `5d6ade187` 仅调整 [P47](#p47) 提示顺序。`a55e6825f` 将 Windows 归档和恢复的只读预检等待延至 60 秒。按[分版记录](evidence/README.md#本轮分候选实测)核对。
 
