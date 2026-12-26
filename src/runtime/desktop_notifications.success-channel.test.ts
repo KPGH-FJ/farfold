@@ -266,7 +266,7 @@ it.each(["cancelled", "history", "failed-tool"])(
     expect(f.submissions()).toHaveLength(0);
   },
 );
-it("a valid ending that arrives before admission acknowledgement waits for the send path to settle", async () => {
+function deferAcceptance() {
   const f = setup();
   let resolve!: (v: unknown) => void;
   const normal = invoke.getMockImplementation()!;
@@ -279,16 +279,73 @@ it("a valid ending that arrives before admission acknowledgement waits for the s
       : normal(command, ...args),
   );
   const sending = threads.send(f.s.key, [{ type: "text", text: "Request" }]);
+  const accept = async () => {
+    resolve({ status: "accepted" });
+    await sending;
+    await tick();
+  };
+  return { f, accept };
+}
+
+it("a valid ending that arrives before admission acknowledgement waits for the send path to settle", async () => {
+  const { f, accept } = deferAcceptance();
   await tick();
   f.reply();
   f.event({ kind: "turnEnd", stopReason: "end_turn" });
   await tick();
   expect(f.submissions()).toHaveLength(0);
-  resolve({ status: "accepted" });
-  await sending;
-  await tick();
+  await accept();
   expect(f.submissions()).toHaveLength(1);
 });
+
+it.each([
+  "duplicate",
+  "duplicate before microtask",
+  "confirmed after end",
+  "confirmed before end",
+])("decides the command outcome before late acceptance (%s)", async (mode) => {
+  const { f, accept } = deferAcceptance();
+  await tick();
+  const hint = completeCommand(f);
+  f.event(hint);
+  f.reply();
+  const before = mode === "confirmed before end";
+  const duplicate = mode.startsWith("duplicate");
+  if (before) commandResult(f, 0);
+  f.event({ kind: "turnEnd", stopReason: "end_turn" });
+  if (mode !== "duplicate before microtask") await tick();
+  if (!before) commandResult(f, duplicate ? null : 0);
+  expect(f.submissions()).toHaveLength(0);
+  await accept();
+  const submittedAtAcceptance = f.submissions().length;
+  if (duplicate) f.event(hint);
+  await tick();
+  const tool = f.s.items.find((item) => item.kind === "tool");
+  expect(tool?.call.resultUnconfirmed).toBe(duplicate ? true : undefined);
+  expect(submittedAtAcceptance).toBe(Number(before));
+  expect(f.submissions()).toHaveLength(Number(before));
+});
+
+it.each([true, false])(
+  "only a correction before tool activity ends can clear an unknown (early=%s)",
+  async (early) => {
+    const { f, accept } = deferAcceptance();
+    await tick();
+    const hint = completeCommand(f);
+    f.event({ kind: "toolActivity", toolCallIds: ["command"] });
+    f.event(hint);
+    f.reply();
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    expect(f.s.activeToolCallIds).toContain("command");
+    if (early) commandResult(f, 0);
+    f.event({ kind: "toolActivity", toolCallIds: [] });
+    if (!early) commandResult(f, 0);
+    expect(f.submissions()).toHaveLength(0);
+    await accept();
+    expect(f.submissions()).toHaveLength(Number(early));
+  },
+);
 
 it.each(["next-send", "connection-lost", "close", "tool-unconfirmed"])(
   "withdraws the exact in-flight success on %s without claiming an already dispatched notice was unseen",
