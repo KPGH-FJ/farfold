@@ -309,3 +309,49 @@ it("resumes only the exact scope run for matching live parents with old metadata
     expect(candidateState(ctx, job, changed)).toBe("stale");
   }
 });
+
+it("uses a declared unnumbered plan only for the linked active PR", async () => {
+  const { taskRoutes, routedBasis } = await import("./task-intake.mjs");
+  const entry =
+    "- **无编号** · [交付](active/recovery.md#当前执行位置) [#41](https://github.com/KPGH-FJ/farfold/pull/41)";
+  const input = [
+    "## 当前可做",
+    entry,
+    "- **P01** · 原任务 #42",
+    "关联材料 #43",
+    "## 已结历史",
+    entry.replaceAll("41", "40"),
+  ].join("\n");
+  const known = new Set(["P01"]);
+  expect(taskRoutes(input, known)[0]).toMatchObject({
+    ids: [],
+    plan: "plans/active/recovery.md",
+    refs: [41],
+  });
+  for (const start of ["#41]", "`[#41]", "![#41]", "\\[#41]"]) {
+    expect(() => taskRoutes(input.replace("[#41]", start), known)).toThrow();
+  }
+  const basis = routedBasis(input);
+  const remote = readRemote(5000, () => page([42, 43]));
+  remote.recent = [
+    { state: "MERGED", number: 41 },
+    { state: "CLOSED", number: 40 },
+  ];
+  const summary = describePulls(basis, remote, head).join("\n");
+  expect(summary).toMatch(/已合入.*#41/);
+  expect(summary).toMatch(/未关联.*#43/);
+  expect(summary).not.toContain("#40");
+  expect(() =>
+    taskRoutes(input.replace("active/recovery", "../other"), known),
+  ).toThrow();
+  expect(() => taskRoutes(input.replace("#41", "#41 #99"), known)).toThrow();
+  for (const bad of ["other/repo/pull", "KPGH-FJ/farfold/issues"]) {
+    expect(() =>
+      taskRoutes(input.replace("KPGH-FJ/farfold/pull", bad), known),
+    ).toThrow();
+  }
+  expect(() =>
+    taskRoutes(input.replace("pull/41", "pull/45"), known),
+  ).toThrow();
+  expect(() => taskRoutes(input.replace(/\[#41.*/, "主责核"), known)).toThrow();
+});

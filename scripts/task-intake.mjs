@@ -71,19 +71,38 @@ export function taskRoutes(text, known) {
   for (const line of markdownContentLines(text)) {
     if (/^#/.test(line)) section = line;
     if (!["## 当前可做", "## 已结历史"].includes(section)) continue;
-    const match = /^- \*\*([A-Z0-9 -]+)\*\* · (.+)$/.exec(line);
+    const match = /^- \*\*(无编号|[A-Z0-9 -]+)\*\* · (.+)$/.exec(line);
     if (!match) {
       if (known)
         assert.ok(!line.startsWith("- **"), "任务入口缺少明确的原编号");
       continue;
     }
-    const ids = match[1].split(" ");
+    const unnumbered = match[1] === "无编号";
+    const ids = unnumbered ? [] : match[1].split(" ");
     if (known)
       for (const id of ids) assert.ok(known.has(id), "任务入口的原编号未知");
     const current = section === "## 当前可做";
     const refs = [...referencedPRs(match[2])];
     if (current) assert.ok(refs.length <= 1, "在途目标应各列一个入口");
-    entries.push({ ids, current, refs, text: match[2] });
+    const entry = { ids, current, refs, text: match[2] };
+    if (unnumbered) {
+      const route =
+        /^\[[^\[\]\\`]+\]\((active\/[a-zA-Z0-9_-]+\.md)#当前执行位置\) /.exec(
+          match[2],
+        );
+      const id = refs[0];
+      assert.ok(
+        route &&
+          refs.length === 1 &&
+          match[2].startsWith(
+            "[#" + id + "](https://github.com/KPGH-FJ/farfold/pull/" + id + ")",
+            route[0].length,
+          ),
+        "无编号入口须链接任务计划和单个 PR",
+      );
+      entry.plan = "plans/" + route[1];
+    }
+    entries.push(entry);
   }
   return entries;
 }

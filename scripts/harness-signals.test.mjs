@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { signals } from "./harness-signals.mjs";
+import { signals, processSummary } from "./harness-signals.mjs";
 
 const now = "2026-12-20T16:00:00Z"; // Monday in Beijing
 const check = (records, options = {}) =>
@@ -328,4 +328,136 @@ it("does not let an earlier Mac follow-up silence a later Windows risk on the sa
   expect(check([mac, { ...win, platform: "mac", risk: "high" }])).toEqual(
     missing.map((row) => ({ ...row, key: expect.any(String) })),
   );
+});
+
+describe("process evidence", () => {
+  const report = (records) => processSummary(records, Date.parse(now));
+
+  it("keeps incomplete engineering failures separate from product comparisons", () => {
+    const failed = {
+      runId: "build-1",
+      ...incident("engineering"),
+    };
+    const records = [
+      failed,
+      failed,
+      { ...failed, taskId: "P02" },
+      { ...failed, runId: "build-2" },
+      { ...failed, runId: "build-3", optimization: true },
+    ];
+    expect(report(records)).toMatchObject({
+      observedIds: 2,
+      withoutVerification: 2,
+      engineering: 2,
+      engineeringTasks: 2,
+      machineSeconds: { measured: 0, total: null },
+      interventions: { measured: 0, total: null },
+      tokens: { measured: 0, total: null },
+      repeatedWork: null,
+    });
+    expect(check(records).map((notice) => notice.kind)).toEqual(["event"]);
+  });
+
+  it("counts shared measurements once and retains measured zero, gaps and conflicts", () => {
+    const sample = (taskId, machineSeconds) =>
+      observation(1, false, {
+        taskId,
+        verification: undefined,
+        workflow: {
+          machineSeconds,
+          duplicateDevelopment: 0,
+          duplicateVerification: 2,
+          wait: "device",
+        },
+        human: { interventions: 0, approvals: 1 },
+        tokens: { input: 5, output: 7, coverage: "partial" },
+      });
+    const a = sample("P01", 5),
+      b = sample("P02", 5);
+    const records = [a, b, { ...a, issue: { kind: "retest" } }, accepted(2)];
+    expect(report(records)).toMatchObject({
+      observedIds: 2,
+      withoutVerification: 1,
+      repeatedWork: 1,
+      duplicateDevelopment: { measured: 1, total: 0 },
+      duplicateVerification: { measured: 1, total: 2 },
+      machineSeconds: { measured: 1, total: 5 },
+      interventions: { measured: 1, total: 0 },
+      tokens: { measured: 0, total: null },
+      waits: { device: 1 },
+    });
+    expect(report([a, sample("P02", 8)]).machineSeconds).toEqual({
+      measured: 0,
+      total: null,
+    });
+    expect(
+      report([
+        a,
+        observation(2, false, {
+          tokens: { coverage: "complete", input: 5, output: 7 },
+        }),
+      ]).tokens,
+    ).toEqual({ measured: 1, total: 12 });
+  });
+
+  it("distinguishes saved retries, required regressions and actual repeats without recoding approvals", () => {
+    const prior = {
+      runId: "blocked",
+      ...incident("retest", "P01", "already-verified"),
+    };
+    const records = [
+      prior,
+      { runId: "blocked", ...incident("retry-blocked") },
+      { runId: "extra", ...incident("retest") },
+      { runId: "required", taskId: "P01", requiredRegression: true },
+      { runId: "normal", taskId: "P01" },
+      { runId: "help", ...incident("manual") },
+      { runId: "waiting", ...incident("wait") },
+      {
+        ...observation(1, false, { workflow: { wait: "approval" } }),
+        issue: { kind: "wait" },
+      },
+    ];
+    expect(report(records)).toMatchObject({
+      blockedRetry: 1,
+      requiredRegression: 1,
+      repeatedWork: 1,
+      manual: 1,
+      extraWait: 1,
+      waits: { approval: 1 },
+    });
+    expect(report([prior]).repeatedWork).toBeNull();
+  });
+
+  it("does not infer extra work from conflicting counts on a shared attempt", () => {
+    const rows = [0, 1].map((duplicateVerification) =>
+      observation(1, false, { workflow: { duplicateVerification } }),
+    );
+    expect(report(rows)).toMatchObject({
+      repeatedWork: null,
+      duplicateVerification: { measured: 0, total: null },
+    });
+    rows[0].issue = { kind: "retest" };
+    expect(report(rows).repeatedWork).toBe(1);
+  });
+
+  it("never promotes a malformed or future sample to measured work or delivery", () => {
+    const invalid = observation(1, false, { workflow: { machineSeconds: -1 } });
+    const future = observation(2, false, {
+      observedAt: "2099-01-01T00:00:00Z",
+      workflow: { machineSeconds: 2 },
+    });
+    expect(
+      report(
+        [invalid, future].map((row) => ({
+          ...row,
+          issue: { kind: "engineering" },
+        })),
+      ),
+    ).toMatchObject({
+      engineering: 2,
+      withoutVerification: 2,
+      machineSeconds: { measured: 0, total: null },
+    });
+  });
 });

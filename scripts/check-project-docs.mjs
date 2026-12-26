@@ -193,7 +193,7 @@ export function checkProjectDocs() {
     "reference has no scheduling authority",
   );
   const currentReference = parseTaskReference(referenceText);
-  taskRoutes(
+  const routes = taskRoutes(
     readFileSync(resolve(root, "plans/agent-access.md"), "utf8"),
     currentReference.tasks,
   );
@@ -209,12 +209,18 @@ export function checkProjectDocs() {
     readFileSync(resolve(root, docsIndexPath), "utf8"),
     specPaths,
   );
-  const { planPaths } = readTaskContext(
+  const { planPaths, unnumberedPlans } = readTaskContext(
     root,
     reference.tasks,
     reference.tasks.values(),
     statusText,
   );
+  for (const { plan } of routes)
+    if (plan)
+      assert.ok(
+        unnumberedPlans.has(plan),
+        "无编号入口必须对应已声明的无编号计划",
+      );
   let localLinks = 0;
   let localAnchors = 0;
   for (const file of [...entrypoints, ...specPaths, ...planPaths]) {

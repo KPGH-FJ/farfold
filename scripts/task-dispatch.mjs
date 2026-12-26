@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { checkPrivatePath } from "./private-evidence.mjs";
+import { reservations } from "./task-host-scope.mjs";
 import { WriterBusy } from "./task-write-lock.mjs";
 import { checkModel } from "./task-model-check.mjs";
 import { transferableObservation, reopen } from "./task-handoff.mjs";
@@ -280,15 +281,22 @@ export async function enable(ctx) {
     unchanged(ctx);
     need(!s.host?.active && !busy(s), "already-managed");
     // Do not make old readers unusable underneath an existing owner.
-    need(!s.jobs.some((j) => active(j) && !j.host), "legacy-owner");
+    const external = s.jobs.filter((j) => active(j) && !j.host);
     need(
-      !s.foreground?.some((row) => ["claimed", "unknown"].includes(row.status)),
-      "foreground-owner",
+      !external.length ||
+        (readOnly(ctx) && external.every((j) => j.observerCompatible === true)),
+      "legacy-owner",
     );
+    const heldRows =
+      s.foreground?.filter((row) =>
+        ["claimed", "unknown"].includes(row.status),
+      ) ?? [];
+    need(!heldRows.length || readOnly(ctx), "foreground-owner");
     need(!s.host?.changing && !mine(s).some(held), "reconcile-first");
     const prior = s.host;
     const h = (s.host = {
       active: true,
+      observationOnly: readOnly(ctx),
       paused: true,
       changing: marker,
       version: ctx.version,
@@ -377,6 +385,29 @@ export async function enable(ctx) {
       };
     }
     for (const j of mine(s).filter(active)) dataFor(ctx, j);
+    // Recheck the final aliases, including shared runs, under the lock.
+    // Older foreground clients cannot vouch for their prerequisite scope.
+    const blocked = reservations(s);
+    need(
+      !external.some((j) =>
+        targets(j).some((t) => blocked({ ...j.input, ...t })),
+      ),
+      "legacy-owner",
+    );
+    // Only explicit null attests that a new claim had no PR. An older
+    // record may have dropped that input from the claim or a dependency.
+    const independent = (row) =>
+      (row?.pr === null || (Number.isSafeInteger(row?.pr) && row.pr > 0)) &&
+      !blocked(row);
+    need(
+      heldRows.every(
+        (row) =>
+          Array.isArray(row.upstream) &&
+          independent(row) &&
+          row.upstream.every(independent),
+      ),
+      "foreground-owner",
+    );
     h.nextCheck = h.enabledAt;
   });
   if (ctx.host === "launchd")

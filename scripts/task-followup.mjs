@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { reservations } from "./task-host-scope.mjs";
 import { withWriteLock } from "./task-write-lock.mjs";
 import { checkPrivatePath } from "./private-evidence.mjs";
 import {
@@ -89,6 +90,36 @@ function issueSummary(row) {
         : "reported",
   };
 }
+async function processReport(state, view, now) {
+  try {
+    const { processSummary } = await import("./harness-signals.mjs");
+    const aliases = new Map();
+    for (const { input, id } of state.jobs) {
+      if (!runEvent(input)) continue;
+      assert.equal(identity(input), id);
+      // Associate automatic reports and delivery observations without
+      // rewriting cursor keys, handling receipts or ownership.
+      const run = "delivery-" + input.run + "-" + input.attempt;
+      for (const key of [id, id + "-failure", id + "-unknown"])
+        aliases.set(key, run);
+    }
+    const tasks = new Set(view.foreground.map(({ goal }) => goal));
+    const waiting = new Set();
+    for (const job of view.pending) {
+      for (const { goal } of job.targets ?? [job.input]) tasks.add(goal);
+      if (job.state === "waiting") waiting.add(aliases.get(job.id) ?? job.id);
+    }
+    return {
+      activeTasks: tasks.size,
+      waitingJobs: waiting.size,
+      ...processSummary(state.summaries, Date.parse(now), aliases),
+    };
+  } catch {
+    // The independent issue and pending lists must remain available.
+    return null;
+  }
+}
+
 function status(state) {
   const issues = state.summaries.filter((row) => row.issue).map(issueSummary);
   const foreground = (state.foreground ?? [])
@@ -356,6 +387,13 @@ async function summary(record, now) {
       out.issue.handledBy = issue.handledBy;
     }
   }
+  // A generic expected action may instead be approval or ordinary reuse.
+  if (
+    record.decision === "expected" &&
+    record.issue?.kind === "retest" &&
+    record.issue.cause !== "already-verified"
+  )
+    out.requiredRegression = true;
   if (record.firstUsable !== undefined) {
     assert.equal(typeof record.firstUsable, "boolean");
     out.firstUsable = record.firstUsable;
@@ -880,9 +918,15 @@ export async function command(root, cmd, data = {}, live = false) {
     live = false;
   const registeredAt = new Date().toISOString();
   const watch = (state) => {
-    assert.ok(!state.host?.active, "Use the designated owner for new work");
+    assert.ok(
+      !reservations(state)(data.input),
+      "Use the designated owner for new work",
+    );
+    const count = state.jobs.length;
     const job = register(state.jobs, data.input, data.owner, registeredAt);
     assert.ok(!job.host);
+    // Only a newly registered client is known to support the hosted schema.
+    if (state.jobs.length > count) job.observerCompatible = true;
     return job;
   };
   // Publish registration before the first network read. A crash, a late
@@ -921,7 +965,10 @@ export async function command(root, cmd, data = {}, live = false) {
     if (cmd === "watch") {
       job = live ? state.jobs.find((j) => j.id === registeredId) : watch(state);
       assert.ok(
-        job && !job.host && job.owner === data.owner && !state.host?.active,
+        job &&
+          !job.host &&
+          job.owner === data.owner &&
+          !reservations(state)(data.input),
       );
     } else if (
       ["claim", "done", "cancel", "available", "recover"].includes(cmd)
@@ -1000,15 +1047,19 @@ export async function command(root, cmd, data = {}, live = false) {
         enabled: state.enabled,
         pending: pending(state.jobs),
       };
-    } else if (cmd === "show")
-      return {
+    } else if (cmd === "show") {
+      const view = {
         pending: pending(state.jobs),
         enabled: state.enabled,
         lastCheck: state.lastCheck,
         registered: state.jobs.length,
         ...status(state),
       };
-    else assert.ok(["init", "scan", "record", "finish"].includes(cmd));
+      return {
+        ...view,
+        process: registered ? await processReport(state, view, now) : null,
+      };
+    } else assert.ok(["init", "scan", "record", "finish"].includes(cmd));
     const batch = [];
     if (cmd === "recover" && job.state === "unverified")
       batch.push({
