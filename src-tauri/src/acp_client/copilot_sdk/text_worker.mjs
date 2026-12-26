@@ -53,39 +53,34 @@ function preparationFailureAtIdle(events, messageId) {
   );
 }
 
-function idleCanSettle(turn, idle) {
-  const root = records(turn.events, "user.message").find(
-    (data) => data?.clientTurnId === turn.clientTurnId,
+function idleCanSettle({ events, clientTurnId, stopRequested }, { data }) {
+  const root = records(events, "user.message").find(
+    (entry) => entry?.clientTurnId === clientTurnId,
   );
   if (!root) return false;
   // A different turn can go idle while this one is finishing. Mixed or
   // malformed ownership still goes through the normal conflict checks.
-  const owners = ownerFields.filter((key) => idle.data?.[key] !== undefined);
+  const owners = ownerFields.filter((key) => data?.[key] !== undefined);
   if (
     owners.length &&
     owners.every((key) => {
-      const id = idle.data[key],
+      const id = data[key],
         expected = ownerId(root, key);
       return validHistoryId(id) && validHistoryId(expected) && id !== expected;
     })
   )
     return false;
-  if (idle.data?.aborted === true) {
-    if (turn.stopRequested) return true;
-    if (!owners.length) return false;
-  }
-  const current = turn.events.filter(
-    (event) => event.data?.turnId === root.turnId,
-  );
+  const aborted = data?.aborted === true;
+  if (aborted && (stopRequested || !owners.length)) return stopRequested;
+  const current = events.filter((e) => e.data?.turnId === root.turnId);
   if (!current.some(({ type }) => type === "assistant.turn_end")) return false;
   // Do not discard an attributed contradiction in favour of a later idle.
-  if (owners.length && turn.events.some(({ type }) => type === "abort"))
+  if (
+    owners.length &&
+    (aborted || !matchesTurn(data, root) || ofType(events, "abort").length)
+  )
     return true;
-  return current.some(
-    ({ type, data }) =>
-      (type === "assistant.message" || type === "session.error") &&
-      data?.originatingMessageId === root.messageId,
-  );
+  return current.some((event) => outputOwner(event) === root.messageId);
 }
 
 export class CopilotRpc {
@@ -308,6 +303,10 @@ function validStopMarkerId(value) {
 const ofType = (events, type) => events.filter((event) => event?.type === type);
 const records = (events, type) =>
   ofType(events, type).map((event) => event.data);
+const outputOwner = (event) =>
+  event?.type === "assistant.message" || event?.type === "session.error"
+    ? event.data?.originatingMessageId
+    : undefined;
 
 function hasToolActivity(events) {
   return events.some(
@@ -588,48 +587,45 @@ export function liveTextResult(
   if (owner) earlierIds?.add(owner);
   earlierIds?.add(userMessageKey(messageId));
   const linked = historyLineage(events, earlierIds);
-  if (idle[0].aborted === true)
+  if (idle[0].aborted === true) {
+    const first = events.findIndex((event) => event?.data === root);
     return stopAcknowledged &&
       !hasToolActivity(events) &&
-      completedAbort(
-        events.slice(events.findIndex((event) => event?.data === root) + 1),
-        root,
-        linked,
-        true,
-      )
+      !events
+        .slice(0, first)
+        .some((event) => outputOwner(event) === messageId) &&
+      completedAbort(events.slice(first + 1), root, linked, true)
       ? { kind: "cancelled" }
       : unknown;
+  }
   if (idle[0].aborted !== undefined && idle[0].aborted !== false)
     return unknown;
   if (events.some((event) => event?.type === "abort")) return unknown;
-  if (!trustedTurn(root, events, linked)) return unknown;
+  if (
+    !trustedTurn(root, events, linked) ||
+    !linked(root, ofType(events, "session.idle"))
+  )
+    return unknown;
   return classify(events, root, wireModel);
 }
 
 // Live and persisted text use the same question boundary. Older
 // snapshots can omit optional IDs or parent edges, but a supplied edge
 // must not point into another turn or be ambiguous.
+const anchorTypes = new Set([
+  "assistant.turn_start",
+  "assistant.message",
+  "assistant.turn_end",
+  "abort",
+]);
 function trustedTurn(root, events, linked) {
-  const anchors = new Map();
-  for (const event of events) {
-    if (
-      event?.type === "assistant.turn_start" &&
-      !matchesTurn(event.data ?? {}, root)
-    )
-      return false;
-    if (
-      [
-        "assistant.turn_start",
-        "assistant.message",
-        "assistant.turn_end",
-        "abort",
-      ].includes(event?.type)
-    ) {
-      if (anchors.has(event.type)) return false;
-      anchors.set(event.type, event);
-    }
-  }
-  return linked(root, [...anchors.values()]);
+  const anchors = events.filter((event) => anchorTypes.has(event?.type));
+  const start = anchors.find((event) => event.type === "assistant.turn_start");
+  return (
+    (!start || matchesTurn(start.data ?? {}, root)) &&
+    new Set(anchors.map((event) => event.type)).size === anchors.length &&
+    linked(root, anchors)
+  );
 }
 
 export function readTextHistory(
@@ -655,36 +651,19 @@ export function readTextHistory(
   )
     return null;
 
-  const history = [];
+  // Segment by question, but check explicit output ownership across segments.
+  // A delayed answer can disprove an earlier stop without owning the next turn.
+  const history = new Map();
   const earlierIds = new Set();
-  const ids = new Set();
   const turnOwners = new Map();
-  const recordedMessageIds = new Set(
-    records(page.events, "user.message").map((root) => root?.messageId),
-  );
-  let segment;
-  for (const event of page.events) {
-    if (event?.type !== "user.message") {
-      if (
-        event?.type === "session.error" &&
-        isMcpPreparationError(event.data) &&
-        !recordedMessageIds.has(event.data.originatingMessageId)
-      )
-        continue;
-      if (!segment && validHistoryId(event?.id)) earlierIds.add(event.id);
-      segment?.events.push(event);
-      continue;
-    }
-    if (segment) history.push(segment);
-    const root = event.data;
+  for (const root of records(page.events, "user.message")) {
     if (
       !validId(root?.clientTurnId) ||
       !validId(root?.messageId) ||
-      ids.has(root.messageId) ||
+      history.has(root.messageId) ||
       typeof root?.content !== "string"
     )
       return null;
-    ids.add(root.messageId);
     retained?.add(userMessageKey(root.messageId));
     // An abort may identify a turn only by these two fields. Neither
     // adjacency nor equal prompt text distinguishes a reused pair.
@@ -693,40 +672,64 @@ export function readTextHistory(
       turnOwners.set(turnKey, turnOwners.has(turnKey) ? null : root);
       retained?.add(turnKey);
     }
-    segment = { event, root, events: [], turnKey };
+    history.set(root.messageId, { root, events: [], turnKey });
   }
-  if (segment) history.push(segment);
+  let segment;
+  for (const event of page.events) {
+    if (event?.type === "user.message") {
+      segment = history.get(event.data.messageId);
+      segment.event = event;
+      continue;
+    }
+    const owner = history.get(outputOwner(event));
+    if (
+      !owner &&
+      event?.type === "session.error" &&
+      isMcpPreparationError(event.data)
+    )
+      continue;
+    if (!segment && validHistoryId(event?.id)) earlierIds.add(event.id);
+    if (owner && owner !== segment) {
+      if (!owner.event) owner.early = true;
+      else (owner.late ??= []).push(event);
+      if (matchesTurn(event.data, owner.root)) continue;
+    }
+    segment?.events.push(event);
+  }
   const linked = historyLineage(page.events, retained);
-  return history.map(({ event, root, events, turnKey }) => {
-    const question = { messageId: root.messageId, text: root.content };
+  return [...history.values()].map((row) => {
+    const { event, root, events, late } = row;
+    const question = {
+      messageId: root.messageId,
+      text: root.content,
+      result: unknown,
+    };
+    const soleOwner = turnOwners.get(row.turnKey) === root;
     // A later repeated ID cannot invalidate an already attributable reply.
     const local = historyLineage([event, ...events], earlierIds);
     if (
+      row.early ||
+      (late && !linked(root, late)) ||
       !trustedTurn(root, events, local) ||
       (event.parentId != null && !linked(root, []))
     )
-      return { ...question, result: unknown };
-    if (
-      turnOwners.get(turnKey) === root &&
-      completedAbort(events, root, linked)
-    )
+      return question;
+    if (!late && soleOwner && completedAbort(events, root, linked))
       return { ...question, result: { kind: "cancelled" } };
-    if (!events.some((event) => event?.type === "abort")) {
+    if (!late && !events.some((event) => event?.type === "abort")) {
       const result = classify(events, root, wireModel);
       if (
         result.kind !== "unknown" ||
-        turnOwners.get(turnKey) !== root ||
+        !soleOwner ||
         !hasConflictingEnd(events, root, linked)
       )
         return { ...question, result };
     }
     // Readable text alone cannot confirm an ending or allow resumption.
-    const partialText = attributableText(events, root, wireModel);
-    return {
-      ...question,
-      result: unknown,
-      ...(partialText && { partialText }),
-    };
+    const outputs = late ? events.concat(late) : events;
+    const partialText = attributableText(outputs, root, wireModel);
+    if (partialText) question.partialText = partialText;
+    return question;
   });
 }
 
@@ -826,12 +829,7 @@ export class CopilotTextSession {
   }
 
   static async open(connection, { directory, modelId, wireModel, inference }) {
-    const target = {
-      sessionId: randomUUID(),
-      directory,
-      modelId,
-      wireModel,
-    };
+    const target = { sessionId: randomUUID(), directory, modelId, wireModel };
     const result = await connection.request(
       "session.create",
       sessionOptions(target, inference),

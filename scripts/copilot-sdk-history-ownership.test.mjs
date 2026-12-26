@@ -72,9 +72,11 @@ function turn(id, change = {}) {
 }
 const prior = turn("prior");
 const { question, start, reply, end, abort, stopped } = turn("current");
-it.each([true, false])(
-  "checks idle ownership before closing the reader when stopping=%s",
-  async (stopping) => {
+it.each(["stop", "reply", "end before text"])(
+  "checks idle ownership before closing the reader (%s)",
+  async (mode) => {
+    const stopping = mode === "stop";
+    const lateText = mode === "end before text";
     const root = question.data;
     const other = prior.question.data;
     const foreign = {
@@ -89,6 +91,12 @@ it.each([true, false])(
       ["malformed", { originatingMessageId: " " }, false, "unknown"],
       ["only foreign", foreign, false, "unknown"],
       ["foreign", foreign, false, stopping ? "cancelled" : "reply"],
+      ...(lateText
+        ? [
+            ["early valid", own, false, "reply"],
+            ["legacy", {}, false, "reply"],
+          ]
+        : []),
       [
         "foreign opposite",
         { clientTurnId: other.clientTurnId },
@@ -119,7 +127,8 @@ it.each([true, false])(
             event(t.start),
           );
           if (stopping) return setImmediate(() => session.stop());
-          write(event(t.reply), event(t.end));
+          if (lateText) write(event({ ...t.end, parentId: undefined }));
+          else write(event(t.reply), event(t.end));
         } else {
           if (method !== "session.abort") throw Error("unexpected request");
           stops++;
@@ -139,6 +148,7 @@ it.each([true, false])(
             data: { ...owner, aborted: opposite ? !stopping : stopping },
           }),
         );
+        if (lateText) write(event(t.reply));
         if (label === "only foreign") child.stdout.end();
         else
           write(
@@ -185,7 +195,14 @@ const page = (...events) => ({
 });
 
 async function refuse(...events) {
-  const history = page(...events);
+  return readonlyReplay(page(...events), [
+    prior.question.data.content,
+    prior.reply.data.content,
+    question.data.content,
+  ]);
+}
+
+async function readonlyReplay(history, expected) {
   const calls = [];
   const request = async (method) => {
     calls.push(method);
@@ -216,11 +233,7 @@ async function refuse(...events) {
   );
   expect(frames.at(-1).result).toBeDefined();
   const updates = frames.filter((f) => f.method === "session/update");
-  expect(updates.map((f) => f.params.update.content.text)).toEqual([
-    prior.question.data.content,
-    prior.reply.data.content,
-    question.data.content,
-  ]);
+  expect(updates.map((f) => f.params.update.content.text)).toEqual(expected);
   expect(
     frames.some((f) => f.method === "_farfold/session/history_outcome"),
   ).toBe(false);
@@ -233,10 +246,65 @@ async function refuse(...events) {
   ]);
 }
 
-function liveStop(root, begin, interruption, finish) {
+it.each([
+  "before second",
+  "after question",
+  "after answer",
+  "foreign parent",
+  "late error",
+])(
+  "keeps a late first answer out of the next same-text turn (%s)",
+  async (when) => {
+    const late =
+      when === "late error"
+        ? { ...prior.reply, type: "session.error" }
+        : when === "foreign parent"
+          ? { ...prior.reply, parentId: start.id }
+          : prior.reply;
+    const events = [
+      boot,
+      prior.question,
+      prior.start,
+      prior.abort,
+      prior.stopped,
+      question,
+      start,
+      reply,
+      end,
+    ];
+    events.splice(
+      when === "before second"
+        ? 5
+        : when === "after question"
+          ? 6
+          : events.length,
+      0,
+      late,
+    );
+    const snapshot = { ...page(), events };
+    const original = structuredClone(snapshot);
+    const rows = readTextHistory(snapshot, target);
+    const readable = when !== "foreign parent" && when !== "late error";
+    expect(rows[0].result.kind).toBe("unknown");
+    expect(rows[0].partialText).toBe(
+      readable ? prior.reply.data.content : undefined,
+    );
+    expect(rows[1].result).toEqual({ kind: "reply", text: reply.data.content });
+    await readonlyReplay(snapshot, [
+      prior.question.data.content,
+      ...(readable ? [prior.reply.data.content] : []),
+      question.data.content,
+      reply.data.content,
+    ]);
+    expect(snapshot).toEqual(original);
+  },
+);
+
+function liveStop(root, begin, interruption, finish, before = []) {
   const { turnId, clientTurnId, messageId, content } = root.data;
   return liveTextResult(
     [
+      ...before,
       root,
       begin,
       interruption,
@@ -247,6 +315,74 @@ function liveStop(root, begin, interruption, finish) {
     { clientTurnId, messageId, text: content, stopAcknowledged: true },
   ).kind;
 }
+
+it.each(["assistant.message", "session.error"])(
+  "does not discard an earlier %s attributed to the interrupted question",
+  async (type) => {
+    const before = { ...reply, type, parentId: undefined };
+    const events = [before, question, start, abort, stopped];
+    const history = { ...page(), events: [boot, ...events] };
+    expect(liveStop(question, start, abort, stopped, [before])).toBe("unknown");
+    expect(readTextHistory(history, target)[0].result.kind).toBe("unknown");
+    expect(readTextHistory(page(...events), target)[1].result.kind).toBe(
+      "unknown",
+    );
+    const calls = [];
+    await expect(
+      CopilotTextSession.resume(
+        {
+          request(method) {
+            calls.push(method);
+            return history;
+          },
+        },
+        target,
+      ),
+    ).rejects.toThrow("outcome not confirmed");
+    expect(calls).toEqual(["sessions.readPersistedEvents"]);
+    const unrelated = { ...prior.reply, type, parentId: undefined };
+    expect(liveStop(question, start, abort, stopped, [unrelated])).toBe(
+      "cancelled",
+    );
+    expect(
+      readTextHistory(
+        {
+          ...history,
+          events: [boot, unrelated, question, start, abort, stopped],
+        },
+        target,
+      )[0].result.kind,
+    ).toBe("cancelled");
+  },
+);
+
+it.each([
+  [end.id, "reply"],
+  ["idle", "unknown"],
+  ["before", "unknown"],
+  ["missing", "unknown"],
+])(
+  "checks the supplied idle parent %s for ordinary answers",
+  (parentId, expected) => {
+    const { clientTurnId, messageId, content } = question.data;
+    const events = [
+      { type: "session.info", id: "before" },
+      question,
+      start,
+      reply,
+      end,
+      { type: "session.idle", id: "idle", parentId, data: {} },
+    ];
+    expect(
+      liveTextResult(events, {
+        clientTurnId,
+        messageId,
+        text: content,
+        wireModel: target.wireModel,
+      }).kind,
+    ).toBe(expected);
+  },
+);
 
 it("accepts the same owned stop live and after reopening", () => {
   expect(liveStop(question, start, abort, stopped)).toBe("cancelled");

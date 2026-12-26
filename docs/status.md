@@ -249,6 +249,8 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 **同一连接的迟到回执。** 在 `4260cc199` 上，Copilot 官方文本通道会因别轮先报空闲而漏读本轮答复或停止。若先前提问引用的缺失记录在后轮才出现，保持连接也可能比重开多放行一次续答。[收包与历史对照](../scripts/copilot-sdk-history-ownership.test.mjs)现核到，归属明确指向别轮时继续等本轮，只有旧回执不确认结果。结束后明确指向本轮的相反终态或混合归属不能放行。原记录的关联在有界范围内发生冲突时，保留可独立核准的新答复，阻止继续发送。仅核合成输入。
 
+**同文跨轮的正文。** 在 `4eebc4e49` 上补核结束早于正文、正文早于原提问、空闲引用其他记录。另有首轮正文迟至次轮提问之后，重开误报首轮停止并丢失两轮正文。修后只用本次快照的原提问标识复核跨轮输出。能确认归属时分轮显示，冲突原轮不报停止，不能据此续答。只核合成快照及通道。该[官方文本入口](../src-tauri/src/acp_client/copilot_sdk/launch.rs)限 Apple 芯片的 Mac。
+
 双端 `4260cc199` 的 OpenCode 旧对话可重读，未把工具取消报成整轮停止。[2.2.7](https://github.com/anomalyco/opencode/blob/v2.2.7/packages/cli/src/acp/replay.ts#L41-L126) 和 [2.5.1](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/acp/replay.ts#L41-L126) 的历史映射传递正文和工具结果，未见原轮停止终态。缺少同源终态时不能推断原请求已停。尚缺修订后实装及 Copilot 原轮停止、重开和实际续答的正例。
 
 **0.1.10 实装与合入。** [#237](https://github.com/KPGH-FJ/farfold/pull/237) 于 12 月 24 日合入 `1311243ee`，含 [#229](https://github.com/KPGH-FJ/farfold/pull/229) 的全部提交，原头 `c6d1d3e51` 没有待合增量。Mac 与 Windows 使用同一受审源码树 `913e0ee88`。两端均用自有改期稿核到同名附件失败提示和键盘焦点落在正确行。恢复后只重试该项，另一份保持待核。用系统选择器分别选择百分号原件和对应空格文件，撤销后不重复也不丢新选择。冷开后原稿、文件来源、顺序和原待发保留，附件重新待核，能继续编辑。未发送真实任务。
