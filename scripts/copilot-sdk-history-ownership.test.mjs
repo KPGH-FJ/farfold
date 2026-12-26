@@ -866,3 +866,38 @@ it.each([
     }
   },
 );
+
+it.each([2, 3])(
+  "counts discarded idle frames against the %s-event turn limit",
+  async (limit) => {
+    const sessionId = target.sessionId;
+    const messageId = "current";
+    const event = (type, data) => ({
+      method: "session.event",
+      params: { sessionId, event: { type, data } },
+    });
+    const child = fakeChild(({ id }, write) =>
+      write(
+        { id, result: { messageId } },
+        event("session.error", {
+          originatingMessageId: messageId,
+          errorType: "query",
+          message:
+            "Execution failed: MCP initialization before the turn failed: fixture",
+        }),
+        event("session.idle", { originatingMessageId: "previous" }),
+        event("session.idle", { originatingMessageId: messageId }),
+      ),
+    );
+    const rpc = new CopilotRpc(child);
+    try {
+      const reader = rpc.readTurn(sessionId, "caller", limit);
+      const receipt = await rpc.request("session.send", { sessionId });
+      reader.admitted(receipt.messageId);
+      if (limit === 2) await expect(reader.finished).rejects.toThrow();
+      else await expect(reader.finished).resolves.toHaveLength(2);
+    } finally {
+      rpc.close();
+    }
+  },
+);

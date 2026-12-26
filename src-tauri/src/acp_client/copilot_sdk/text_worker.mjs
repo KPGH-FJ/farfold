@@ -29,28 +29,36 @@ function isMcpPreparationError(data) {
   );
 }
 
-function preparationError(events) {
+// An idle can precede the send receipt. Keep it only for this diagnostic's
+// message and the current client turn, then require the actual receipt.
+function preparationOwner(events, clientTurnId, idle = events.at(-1)) {
   const errors = records(events, "session.error");
+  const messageId = errors[0]?.originatingMessageId;
+  const owner = { messageId, clientTurnId };
+  const data = idle?.data;
   if (
     errors.length === 1 &&
     isMcpPreparationError(errors[0]) &&
+    validHistoryId(clientTurnId) &&
+    validHistoryId(messageId) &&
+    matchesTurn(errors[0], owner) &&
+    idle?.type === "session.idle" &&
+    data &&
+    typeof data === "object" &&
+    !Array.isArray(data) &&
+    (data.aborted === undefined || data.aborted === false) &&
+    matchesTurn(data, owner) &&
     !events.some((event) =>
       /^(user\.|assistant\.|model\.|tool\.|permission\.|abort$)/.test(
         event?.type,
       ),
     )
   )
-    return errors[0];
+    return messageId;
 }
 
-function preparationFailureAtIdle(events, messageId) {
-  const idle = events.at(-1);
-  return (
-    validId(messageId) &&
-    idle?.type === "session.idle" &&
-    idle.data?.aborted !== true &&
-    preparationError(events)?.originatingMessageId === messageId
-  );
+function freshMessage(id, earlierIds) {
+  return validId(id) && !earlierIds?.has(userMessageKey(id));
 }
 
 function idleCanSettle({ events, clientTurnId, stopRequested }, { data }) {
@@ -136,6 +144,7 @@ export class CopilotRpc {
         clientTurnId,
         events: [],
         bytes: 0,
+        frames: 0,
         limit,
         source,
         stopRequested: false,
@@ -149,10 +158,10 @@ export class CopilotRpc {
     void finished.catch(() => {});
     return {
       finished,
-      admitted: (messageId) => {
-        if (this.#turn !== turn || !validId(messageId)) return;
+      admitted: (messageId, earlierIds) => {
+        if (this.#turn !== turn || !freshMessage(messageId, earlierIds)) return;
         turn.messageId = messageId;
-        if (preparationFailureAtIdle(turn.events, messageId))
+        if (preparationOwner(turn.events, clientTurnId) === messageId)
           this.#settle(turn);
       },
       requestStop: () => {
@@ -183,33 +192,25 @@ export class CopilotRpc {
       const { sessionId, event } = message.params ?? {};
       if (turn && sessionId === turn.sessionId) {
         turn.bytes += bytes;
+        turn.frames += 1;
         if (
           typeof event?.type !== "string" ||
-          turn.events.length >= turn.limit ||
+          turn.frames > turn.limit ||
           turn.bytes > maxBody
         )
           throw unavailable();
         turn.source?.(message);
-        if (event.type === "session.idle") {
-          if (idleCanSettle(turn, event)) {
-            // Provisional idle from a pre-turn diagnostic must not duplicate the
-            // normal turn's terminal event if later activity contradicted it.
-            turn.events = turn.events.filter(
-              (entry) => entry.type !== "session.idle",
-            );
-            turn.events.push(event);
-            this.#settle(turn);
-          } else if (
-            event.data?.aborted !== true &&
-            preparationError(turn.events)
-          ) {
-            turn.events.push(event);
-            if (preparationFailureAtIdle(turn.events, turn.messageId))
-              this.#settle(turn);
-          }
-        } else {
+        if (event.type !== "session.idle") {
           turn.events.push(event);
+          return;
         }
+        const terminal = idleCanSettle(turn, event);
+        const owner = preparationOwner(turn.events, turn.clientTurnId, event);
+        if (!terminal && !owner) return;
+        // A provisional idle cannot replace the terminal event of a real turn.
+        turn.events = turn.events.filter((e) => e.type !== "session.idle");
+        turn.events.push(event);
+        if (terminal || turn.messageId === owner) this.#settle(turn);
       }
       return;
     }
@@ -558,12 +559,10 @@ function stopOwnerKey(root) {
     return "\x01" + JSON.stringify([root.turnId, root.interactionId]);
 }
 
-export function liveTextResult(
-  events,
-  { clientTurnId, messageId, text, wireModel, stopAcknowledged = false },
-  earlierIds,
-) {
-  if (preparationFailureAtIdle(events, messageId))
+export function liveTextResult(events, turn, earlierIds) {
+  const { clientTurnId, messageId, text, wireModel, stopAcknowledged } = turn;
+  if (!freshMessage(messageId, earlierIds)) return unknown;
+  if (preparationOwner(events, clientTurnId) === messageId)
     return { kind: "preTurnPreparationFailed" };
   const idle = records(events, "session.idle");
   if (idle.length !== 1 || !idle[0]) return unknown;
@@ -572,13 +571,11 @@ export function liveTextResult(
   if (
     roots.length !== 1 ||
     !validId(clientTurnId) ||
-    !validId(messageId) ||
     root?.clientTurnId !== clientTurnId ||
     root?.messageId !== messageId ||
     !validId(root.turnId) ||
     root?.content !== text ||
-    !matchesTurn(idle[0], root) ||
-    earlierIds?.has(userMessageKey(messageId))
+    !matchesTurn(idle[0], root)
   )
     return unknown;
   const owner = stopOwnerKey(root);
@@ -999,7 +996,7 @@ export class CopilotTextSession {
         prompt: text,
         clientTurnId,
       });
-      run.reader.admitted(response?.messageId);
+      run.reader.admitted(response?.messageId, this.#earlierIds);
       run.admitted = true;
       if (run.stopRequested) this.#requestStop(run);
       const events = await run.reader.finished;

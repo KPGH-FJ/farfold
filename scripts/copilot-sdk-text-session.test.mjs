@@ -154,6 +154,18 @@ describe("Copilot text outcome attribution", () => {
     for (const events of [
       [preparationError],
       [preparationError, abortedIdle],
+      [preparationError, foreignIdle(false)],
+      [preparationError, { type: "session.idle" }],
+      [preparationError, { ...idle, data: { aborted: "false" } }],
+      [preparationError, { ...idle, data: { clientTurnId: "prior" } }],
+      [preparationError, { ...idle, data: { originatingMessageId: " " } }],
+      [
+        {
+          ...preparationError,
+          data: { ...preparationError.data, clientTurnId: "prior" },
+        },
+        idle,
+      ],
       [preparationError, root, idle],
       [preparationError, modelStopped, idle],
       [
@@ -1043,53 +1055,82 @@ it.each([true, false])(
   },
 );
 
-it("keeps reading after a preparation diagnostic when later frames show a turn", async () => {
-  const child = fakeChild(({ method, params, id }, write) => {
-    if (method === "session.create")
-      return write({
-        id,
-        result: {
-          sessionId: params.sessionId,
-          nativeSessionId: params.sessionId,
-          isRemote: false,
-        },
+it.each([true, false])(
+  "keeps reading after an unconfirmed preparation failure, receipt first=%s",
+  async (receiptFirst) => {
+    const foreign = { ...idle, data: { originatingMessageId: "earlier" } };
+    const mixed = {
+      ...idle,
+      data: { originatingMessageId: turn.messageId, clientTurnId: "prior" },
+    };
+    for (const [label, early, later] of [
+      ["diagnostic", [], "turn"],
+      ["only foreign", [foreignIdle(false)], "close"],
+      ["foreign", [foreignIdle(false)], "turn"],
+      ["other message", [foreign], "turn"],
+      ["mixed", [mixed], "turn"],
+      ["other error", [idle], "turn"],
+      ["reused message", [idle], "turn"],
+      ["owned after foreign", [foreignIdle(false)], "owned"],
+    ]) {
+      const seen = [];
+      const reused = label === "reused message";
+      let sends = 0;
+      const child = fakeChild(({ method, params, id }, write) => {
+        if (method === "session.model.getCurrent")
+          return write({ id, result: { modelId: target.modelId } });
+        if (method === "session.tools.getCurrentMetadata")
+          return write({ id, result: { tools: [] } });
+        expect(method).toBe("session.send");
+        const { clientTurnId, sessionId } = params;
+        const event = (event) => ({
+          method: "session.event",
+          params: { sessionId, event },
+        });
+        const owner = { clientTurnId, originatingMessageId: turn.messageId };
+        const receipt = { id, result: { messageId: turn.messageId } };
+        const question = { ...root, data: { ...root.data, clientTurnId } };
+        const activity = [question, reply, end, idle].map(event);
+        sends++;
+        if (sends === 1 && reused) return write(receipt, ...activity);
+        const diagnostic = {
+          ...preparationError,
+          data: { ...preparationError.data, clientTurnId },
+        };
+        if (label === "other error") diagnostic.data.clientTurnId = "prior";
+        const frames = [diagnostic, ...early].map(event);
+        if (receiptFirst) write(receipt);
+        setImmediate(() => {
+          if (receiptFirst) write(...frames);
+          else write(...frames, receipt);
+          setImmediate(() => {
+            if (later === "close") child.stdout.end();
+            if (later === "turn") write(...activity);
+            if (later === "owned") write(event({ ...idle, data: owner }));
+          });
+        });
       });
-    if (method === "session.model.getCurrent")
-      return write({ id, result: { modelId: target.modelId } });
-    if (method === "session.tools.getCurrentMetadata")
-      return write({ id, result: { tools: [] } });
-    expect(method).toBe("session.send");
-    const event = (e) => ({
-      method: "session.event",
-      params: { sessionId: params.sessionId, event: e },
-    });
-    write(
-      { id, result: { messageId: turn.messageId } },
-      event(preparationError),
-    );
-    setImmediate(() =>
-      write(
-        event({
-          ...root,
-          data: { ...root.data, clientTurnId: params.clientTurnId },
-        }),
-        event(reply),
-        event(end),
-        event(idle),
-      ),
-    );
-  });
-  const rpc = new CopilotRpc(child);
-  try {
-    const session = await CopilotTextSession.open(rpc, {
-      ...target,
-      inference: {},
-    });
-    expect(await session.send(turn.text)).toEqual({ kind: "unknown" });
-  } finally {
-    rpc.close();
-  }
-});
+      const rpc = new CopilotRpc(child);
+      try {
+        const session = new CopilotTextSession(rpc, target);
+        if (reused) expect((await session.send(turn.text)).kind).toBe("reply");
+        const result = await session.send(turn.text, (frame) =>
+          seen.push(frame.params.event.type),
+        );
+        expect(result.kind, label).toBe(
+          later === "owned" ? "preTurnPreparationFailed" : "unknown",
+        );
+        if (later === "turn")
+          expect(seen, label).toContain("assistant.message");
+        if (later === "owned") expect(seen, label).toHaveLength(3);
+        expect((await session.send(turn.text)).kind).toBe("blocked");
+        expect(sends).toBe(reused ? 2 : 1);
+      } finally {
+        rpc.close();
+      }
+    }
+  },
+);
 
 it("resumes only a completed original history with tools disabled and without sending", async () => {
   const calls = [];

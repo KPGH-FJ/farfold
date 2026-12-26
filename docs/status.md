@@ -253,6 +253,8 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 双端 `4260cc199` 的 OpenCode 旧对话可重读，未把工具取消报成整轮停止。[2.2.7](https://github.com/anomalyco/opencode/blob/v2.2.7/packages/cli/src/acp/replay.ts#L41-L126) 和 [2.5.1](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/acp/replay.ts#L41-L126) 的历史映射传递正文和工具结果，未见原轮停止终态。缺少同源终态时不能推断原请求已停。仍缺 Copilot 整轮停止、冷开和实际续答的正例。
 
+**准备失败的归属。** 在 `97e0f5ddc` 上，当前连接仅收到准备错误和别轮的空闲信号，也可能提前判定本轮准备失败，漏读后续答复。候选按[原消息和本轮标识](../scripts/copilot-sdk-text-session.test.mjs)核对诊断、发送回执和空闲信号。旧版未标归属的空闲信号仍需相符的诊断和新消息回执。冲突或未收到本轮结论时不自动重发。被滤掉的空闲信号仍计入[接收上限](../scripts/copilot-sdk-history-ownership.test.mjs)。仅核受控收包和两种先后顺序。
+
 **新对话准备受阻。** 在 `b5406ebca` 的 Mac 安装版，程序检查通过，已选模型和空工具列表均已确认。官方文本通道随后[查询工具清单](../src-tauri/src/acp_client/copilot_sdk/text_worker.mjs)时无法读取工具的关联账号状态。正式任务没有发出。离线用同一登记路径下后来更新的程序和独立空配置复现该错误，禁用内置工具仍受阻。无法据此判断真实账号或模型服务有误。保留原目录、权限及发送前检查。
 
 同一测试还暴露出两个可以独立修复的问题。失败后仅[展开模型列表](../src/components/EmptyState.service-retry.test.tsx)也会再次创建会话，失败的专用连接要等空闲回收。候选保留失败提示，允许主动重试、更换服务或位置，也可从失败的 API [明确切回已有设置](../src/components/NewConversationPickers.test.tsx)重新读取模型，不能自动沿用失败的选择。仅在新建连接明确返回准备失败且[没有活动工作](../src-tauri/src/acp_client/session/close_tests.rs)时请求提前关闭。旧对话与未知请求保持保护。此修订只核受控行为。
