@@ -9,6 +9,7 @@ import { WriterBusy } from "./task-write-lock.mjs";
 import { transaction, capture } from "./task-followup.mjs";
 import { commonDir, sameRepository } from "./task-intake.mjs";
 import { transition, identity } from "./task-events.mjs";
+import { guardWork, turnKey, localActor } from "./task-coordination.mjs";
 
 const code = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/;
 const priorities = ["risk", "delivery", "usage", "other"];
@@ -204,6 +205,10 @@ export function workFailure(error) {
     reuse: "已有结果，核原件复用。",
     wait: "等待依赖，先做独立项。",
     resource: "资源占用，先做独立项。",
+    coordination: "先从 --flow --read-only --live 核对交付顺序。",
+    paused: "原任务已暂停或尚未恢复，先查原主责。",
+    inspect: "已有交付结果，先核原件。",
+    approval: "当前候选的所有者批准未核实。",
   };
   return {
     status,
@@ -219,8 +224,9 @@ export function workFailure(error) {
 export function foreground(
   root,
   mode,
-  { items, id, owner, claim, proof, record, authorized },
+  { items, id, owner, claim, proof, record, authorized, ticket },
   head,
+  context = {},
 ) {
   assert.ok(
     Array.isArray(items) && items.length && list(items.map((x) => x.id)),
@@ -261,6 +267,16 @@ export function foreground(
       const blocked = reservations(state);
       const open = registered && allowed && items.some((row) => !blocked(row));
       let current;
+      // Never suggest taking another thread's step. Read-only projection
+      // cannot confirm a delivery attempt or owner approval.
+      function deferred(row) {
+        if (
+          row.kind === "merge" &&
+          rows.some((r) => active(r) && r.kind === "merge")
+        )
+          return "resource";
+        return guardWork(state, row, { ...context, advisory: true });
+      }
       const next = (projection) => {
         const review = reviewDue(state.jobs);
         if (!open || !owner) return { review };
@@ -278,12 +294,20 @@ export function foreground(
           review,
           candidate: ready.find((key) => {
             const row = items.find((row) => row.id === key);
-            return row.owner === owner && row.head === current;
+            return (
+              row.owner === owner && row.head === current && !deferred(row)
+            );
           }),
         };
       };
       if (mode === "inspect") {
         const projection = assess(items, rows, blocked);
+        projection.ready = projection.ready.filter((key) => {
+          const reason = deferred(items.find((row) => row.id === key));
+          if (!reason) return true;
+          projection.actions.find((a) => a.id === key).decision = reason;
+          return false;
+        });
         return { ...projection, open, next: next(projection) };
       }
       let prior;
@@ -353,6 +377,22 @@ export function foreground(
         // already have been compared by the lead outside this short lock.
         current = head();
         requireWork(current === item.head, "stale");
+        const heldRow = mode === "check" ? prior : undefined;
+        const reason = guardWork(
+          state,
+          item,
+          { ...context, now: Date.now() },
+          ticket,
+          heldRow,
+        );
+        requireWork(!reason, reason);
+        if (item.kind === "merge" && ticket)
+          requireWork(authorized === true, "unauthorized");
+        if (item.kind === "merge")
+          requireWork(
+            !rows.some((r) => r !== heldRow && active(r) && r.kind === "merge"),
+            "resource",
+          );
         if (mode === "check") {
           requireWork(match, "stale");
           requireWork(held && prior.status === "claimed", "unauthorized");
@@ -415,6 +455,7 @@ export function foreground(
         external: !["develop", "explore", "verify"].includes(item.kind),
         resources: item.resources ?? [],
         waits: item.waits ?? [],
+        ...(item.kind === "merge" && ticket && { turn: turnKey(ticket) }),
       };
       if (mode === "withdraw") {
         assert.match(proof, code);
@@ -461,19 +502,35 @@ export function foreground(
   );
 }
 
-export function checkAssignment(mode, data) {
+export async function checkAssignment(mode, data) {
   assert.ok(sameRepository());
-  return foreground(commonDir(process.cwd()), mode, data, () =>
-    execFileSync(
-      "git",
-      [
-        "--no-optional-locks",
-        "--no-replace-objects",
-        "rev-parse",
-        "--verify",
-        "HEAD",
-      ],
-      { encoding: "utf8", timeout: 3000, stdio: "pipe" },
-    ).trim(),
+  const root = commonDir(process.cwd());
+  let context;
+  if (mode === "inspect") context = localActor(root);
+  if (["claim", "check"].includes(mode)) {
+    const { deliveryContext } = await import("./task-flow.mjs");
+    context = deliveryContext(
+      root,
+      data.items?.find((row) => row.id === data.id),
+      data.ticket,
+    );
+  }
+  return foreground(
+    root,
+    mode,
+    data,
+    () =>
+      execFileSync(
+        "git",
+        [
+          "--no-optional-locks",
+          "--no-replace-objects",
+          "rev-parse",
+          "--verify",
+          "HEAD",
+        ],
+        { encoding: "utf8", timeout: 3000, stdio: "pipe" },
+      ).trim(),
+    context,
   );
 }

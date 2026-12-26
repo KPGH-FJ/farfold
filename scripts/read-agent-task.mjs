@@ -178,7 +178,10 @@ if (
 ) {
   try {
     const args = process.argv.slice(2);
-    if (args[0] === "--work") {
+    if (args[0] === "--flow") {
+      const { flowCommand } = await import("./task-flow.mjs");
+      await flowCommand(args.slice(1));
+    } else if (args[0] === "--work") {
       if (args.length !== 2)
         throw new Error(
           "分工复核需指定一个操作。只读查询用 --work --read-only。",
@@ -227,6 +230,18 @@ if (
       const lines = [
         ...advisory.summary,
         advisory.cursor,
+        ...(advisory.coordination ?? []).map(({ goal, pr, phase, rev }) =>
+          [
+            "协作",
+            goal,
+            pr && "#" + pr,
+            phase,
+            "v" + rev,
+            "· 换项核 --flow brief --live，不重领",
+          ]
+            .filter(Boolean)
+            .join(" "),
+        ),
         ...(advisory.foreground ?? []).map(
           (row) =>
             "前台 " +
