@@ -230,15 +230,12 @@ if (
       const lines = [
         ...advisory.summary,
         advisory.cursor,
+        ...(advisory.coordination?.length ||
+        (advisory.current && advisory.behind)
+          ? ["换项从已核主线入口查 --flow brief --live。保留原主责，不重领。"]
+          : []),
         ...(advisory.coordination ?? []).map(({ goal, pr, phase, rev }) =>
-          [
-            "协作",
-            goal,
-            pr && "#" + pr,
-            phase,
-            "v" + rev,
-            "· 换项核 --flow brief --live，不重领",
-          ]
+          ["协作", goal, pr && "#" + pr, phase, "v" + rev]
             .filter(Boolean)
             .join(" "),
         ),

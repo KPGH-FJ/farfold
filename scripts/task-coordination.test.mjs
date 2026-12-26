@@ -557,3 +557,49 @@ it("an older checkout without tree identity requires an explicit review of exact
   const fresh = view(first).unplaced;
   expect(enter(first, "mine", { reviewed: fresh }).tasks[0].goal).toBe("mine");
 });
+it("only the original operator can reopen a frozen observation for evidence review, never to repeat the underlying work", () => {
+  const { state, enter, run, update } = setup();
+  enter(first, "task", { pr: 1 });
+  const input = {
+    platform: "github",
+    kind: "review",
+    goal: "task",
+    head,
+    pr: 1,
+    preview: live(1).preview,
+    base,
+  };
+  update(first, "task", "wait", { block: "review", watch: input });
+  const job = state.jobs[0];
+  job.state = "unverified";
+  job.result = "review";
+  update(first, "task", "unknown");
+  const resume = { block: "review", authorized: true, resolved: proof };
+  expect(() =>
+    update(first, "task", "wait", { ...resume, resolved: undefined }),
+  ).toThrow("unknown");
+  expect(() =>
+    update(first, "task", "wait", { ...resume, block: "ci" }),
+  ).toThrow("inspect");
+  expect(() =>
+    update({ ...first, head: base }, "task", "wait", resume),
+  ).toThrow();
+  expect(() =>
+    update({ ...first, current: false }, "task", "wait", resume),
+  ).toThrow();
+  expect(() => update(first, "task", "working", resume)).toThrow();
+  const before = structuredClone(state.jobs);
+  expect(update(first, "task", "wait", resume).tasks[0].phase).toBe("wait");
+  expect(state.jobs).toEqual(before);
+  expect(() => update(first, "task", "handoff", { proof })).toThrow("inspect");
+  expect(() =>
+    run({ ...first, actor: other.actor }, "adopt", {
+      goal: "task",
+      rev: 4,
+      authorized: true,
+    }),
+  ).toThrow();
+  expect(guardWork(state, { kind: "send", goal: "task", head }, first)).toBe(
+    "paused",
+  );
+});

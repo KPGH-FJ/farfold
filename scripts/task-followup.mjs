@@ -1163,6 +1163,25 @@ export async function waitForChange(
   const limit = performance.now() + budget;
   const snapshot = () =>
     transaction(root, "inspect", async (state) => {
+      // The observation role is stable across a handoff. The old operator
+      // must still stop watching at the next bounded read, including when
+      // ownership changes during the network request.
+      const linked = state.coordination?.tasks.filter(
+        (t) => t.watch && ids.includes(t.watch),
+      );
+      if (linked?.length) {
+        const { localActor } = await import("./task-coordination.mjs");
+        const ctx = localActor(root);
+        if (
+          linked.some(
+            (t) =>
+              t.actor !== ctx.actor ||
+              t.tree !== ctx.tree ||
+              t.phase !== "wait",
+          )
+        )
+          return null;
+      }
       const jobs = ids.map((id) => {
         const job = state.jobs.find((j) => j.id === id);
         assert.ok(job && job.owner === owner && identity(job.input) === id);
@@ -1175,6 +1194,7 @@ export async function waitForChange(
   const deadline = Date.parse(until);
   for (;;) {
     const jobs = await snapshot();
+    if (!jobs) return { reason: "changed", jobs: [] };
     const next = Math.min(
       deadline,
       ...jobs
@@ -1213,6 +1233,7 @@ export async function waitForChange(
     // Re-read even on the last pass. Cancellations and claims during network
     // I/O win over remote hints. Deadlines use the time after the final read.
     const current = await snapshot();
+    if (!current) return { reason: "changed", jobs: [] };
     const now = new Date().toISOString();
     const visible = jobs.map((job, i) => {
       const v = current[i].state === "waiting" ? job : current[i];

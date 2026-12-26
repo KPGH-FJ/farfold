@@ -134,7 +134,9 @@ node "$entry/scripts/read-agent-task.mjs" P01 --live --read-only
 
 ### 活动执行者等待
 
-登记后立即核回读。仍在运行时，活动执行者可把已有等待放入同一次有界检查，期间转做独立工作。只从受限登记结果取 `id`，不向等待命令传认领凭证。在已核入口执行下例，`registration` 为本次 `watch` 返回的文件。
+登记后立即核回读。仍在运行时，活动执行者可把已有等待放入同一次有界检查，期间转做独立工作。只从受限登记结果取 `id`，不向等待命令传认领凭证。下例的 `registration` 是原 `watch` 返回的文件。会话协作用 `--flow update` 的 `tasks` 中本项 `watch` 匹配 `waits` 中的 `id`，取该行 `owner` 和 `id` 组成相同输入。换人或暂停后，旧执行者的等待在下一次核对时以 `changed` 返回，没有新领取。
+
+领取工程或审查等待后暂停，已取得的结果可用原凭据交回。确需恢复未执行项时，先由原执行者在同树同提交按 `--flow update --live` 回到原 `wait` 和 `block`，带恢复授权，未知结果还需核实摘要。此步保留原领取。只有独立核实未开始且恢复条件满足时才能沿原 `recover` 接回，不能移交或重新触发实际操作。
 
 ```sh
 node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const job=r.pending.find(j=>j.id===r.id); if (!job) process.exit(1); console.log(JSON.stringify({owner:job.owner,ids:[job.id],until:new Date(Date.now()+900000).toISOString()}))' "$registration" |

@@ -676,6 +676,12 @@ local(
       block: "ci",
       watch: id,
     });
+    // The shared role survives handoff. A waiting command from the old
+    // chat should still notice that it is no longer the operator.
+    const until = new Date(Date.now() + 4000).toISOString();
+    expect(run(1, 1, "follow wait", { owner, ids: [id], until }).reason).toBe(
+      "changed",
+    );
     expect(
       run(
         3,
@@ -730,10 +736,31 @@ local(
       "接回检查未完成",
     );
     expect(cursor()).toBe(frozen);
-    run(3, 1, "follow done", { owner, id, claim: held.claim });
-    const resumed = run(3, 1, "--flow update --live", {
+    const resume = {
       goal: "checks",
       rev: 5,
+      phase: "wait",
+      block: "ci",
+      authorized: true,
+    };
+    expect(run(1, 1, "--flow update --live", resume, true).status).toBe(
+      "follow",
+    );
+    expect(
+      run(3, 1, "--flow update --live", { ...resume, authorized: false }, true)
+        .status,
+    ).toBe("paused");
+    expect(cursor()).toBe(frozen);
+    run(3, 1, "--flow update --live", resume);
+    expect(JSON.parse(cursor()).jobs).toEqual(JSON.parse(frozen).jobs);
+    const renewed = run(3, 1, "follow recover --live", restart);
+    expect(renewed.state).toBe("claimed");
+    expect(renewed.claim).not.toBe(held.claim);
+    run(3, 1, "--flow update", { goal: "checks", rev: 6, phase: "pause" });
+    run(3, 1, "follow done", { owner, id, claim: renewed.claim });
+    const resumed = run(3, 1, "--flow update --live", {
+      goal: "checks",
+      rev: 7,
       authorized: true,
       phase: "working",
     });

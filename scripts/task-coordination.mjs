@@ -398,7 +398,7 @@ function waitOwner(t) {
       .slice(0, 24)
   );
 }
-function portable(state, t, ctx) {
+function linkedWait(state, t, ctx, resume = false) {
   const waits = waitsFor(state, t);
   if (!waits.length) return;
   const job = state.jobs.find((j) => j.id === t.watch);
@@ -410,9 +410,9 @@ function portable(state, t, ctx) {
       waits[0].id === t.watch &&
       job?.owner === waitOwner(t) &&
       !job.host &&
-      !job.claim &&
       !job.references?.length &&
-      ["waiting", "ready"].includes(job.state) &&
+      ((!job.claim && ["waiting", "ready"].includes(job.state)) ||
+        (resume && ["claimed", "unverified"].includes(job.state))) &&
       job.result !== "unknown" &&
       ["ci", "review"].includes(input.kind) &&
       input.goal === t.goal &&
@@ -425,7 +425,7 @@ function portable(state, t, ctx) {
 }
 function ensureIdle(state, t, transfer) {
   requireState(!occupied(state, t), "inspect");
-  if (transfer) return portable(state, t, transfer);
+  if (transfer) return linkedWait(state, t, transfer);
   requireState(!waitsFor(state, t).length, "inspect");
 }
 function enter(b, state, ctx, data) {
@@ -531,20 +531,29 @@ function update(b, state, ctx, t, data) {
   requireState(proof === undefined || valid(digest, proof));
   if (t.watch && !waitsFor(state, t).some((j) => j.id === t.watch))
     delete t.watch;
+  if (t.phase === "pause" && phase !== "pause")
+    requireState(data.authorized === true, "paused");
+  // Only the same operator may return to review an existing observation.
+  // This changes no claim. Recovery still checks current evidence in full.
+  const resumeWait =
+    t.watch && phase === "wait" && ["pause", "unknown"].includes(t.phase);
+  if (resumeWait)
+    requireState(
+      live(ctx) && !occupied(state, t) && !reservations(state)(t),
+      "inspect",
+    );
   if (t.watch)
     requireState(
       ["pause", "unknown", "handoff"].includes(phase) ||
-        (phase === "wait" && portable(state, t, ctx) === block),
+        (phase === "wait" && linkedWait(state, t, ctx, resumeWait) === block),
       "inspect",
     );
-  if (t.phase === "pause" && phase !== "pause")
-    requireState(data.authorized === true, "paused");
   if (t.phase === "unknown" && phase !== "unknown") {
     requireState(
       data.authorized === true && valid(digest, data.resolved),
       "unknown",
     );
-    ensureIdle(state, t);
+    if (!resumeWait) ensureIdle(state, t);
     t.resolved = data.resolved;
   }
   if (["done", "cancelled", "handoff", "ready"].includes(phase)) {
