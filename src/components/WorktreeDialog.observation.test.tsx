@@ -1104,3 +1104,281 @@ it("still reads the result if the first catalogue request was busy", async () =>
     "worktree_list",
   ]);
 });
+
+it("shows the saved preparation after losing the reply, with a fresh check still required", async () => {
+  const { w, prepared, button, starts, click, form, render } =
+    await createFromDialog();
+  const before = w.snapshot().operationId!;
+  h.invoke.mockClear();
+  h.invoke
+    .mockResolvedValueOnce(catalogue(null))
+    .mockRejectedValueOnce({ code: "busy" })
+    .mockResolvedValueOnce(catalogue(operation(true)))
+    .mockResolvedValueOnce(catalogue(prepared()));
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(w.snapshot()).toMatchObject({ operation: null, uncertain: true });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(w.snapshot()).toMatchObject({
+    operationId: before,
+    operation: prepared(),
+    working: false,
+    uncertain: false,
+    error: null,
+  });
+  expect(w.snapshot().createReview).toBeUndefined();
+  expect(button(confirm)).toBeUndefined();
+  expect(form()).toBeDefined();
+  expect(render().map((node) => node.props.children)).toContain(
+    "请点“重新核查”，查看这次准备的结果。核查不会自动创建工作树。",
+  );
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(h.invoke.mock.calls).toEqual(Array(4).fill(["worktree_list"]));
+  await click(S.check);
+  expect(starts()).toEqual([]);
+  expect(button(confirm)?.props.disabled).toBe(false);
+  await click(confirm);
+  expect(starts()).toEqual([["worktree_start", { operationId: before }]]);
+});
+it("keeps a newer prepared status when the earlier prepare times out", async () => {
+  const { w, prepared, button, starts, click } = await createFromDialog(11_000);
+  await click(S.check);
+  expect(w.snapshot().operation).toEqual(prepared());
+  h.invoke.mockClear();
+  await vi.advanceTimersByTimeAsync(75_000);
+  expect(w.snapshot()).toMatchObject({
+    operation: prepared(),
+    uncertain: false,
+    error: null,
+  });
+  expect(button(confirm)).toBeUndefined();
+  expect(h.invoke).not.toHaveBeenCalled();
+  await click(S.check);
+  expect(button(confirm)?.props.disabled).toBe(false);
+  expect(starts()).toEqual([]);
+});
+it.each(["busy", "unknownOperation"])(
+  "recovers a late preparation over an inconclusive early manual check (%s)",
+  async (early) => {
+    const { w, prepared, button, starts, click } =
+      await latePreparation(11_000);
+    if (early === "busy") h.invoke.mockRejectedValueOnce({ code: "busy" });
+    else
+      h.invoke.mockResolvedValueOnce({
+        kind: early,
+        operationId: w.snapshot().operationId,
+      });
+    await click(S.check);
+    h.invoke.mockClear();
+    h.invoke.mockResolvedValueOnce(catalogue(prepared()));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(w.snapshot()).toMatchObject({
+      operation: prepared(),
+      uncertain: false,
+      error: null,
+    });
+    expect(h.invoke.mock.calls).toEqual([["worktree_list"]]);
+    expect(button(confirm)).toBeUndefined();
+    expect(starts()).toEqual([]);
+  },
+);
+it.each(["cancel", "withdraw", "change", "manual", "busy", "draft lock"])(
+  "cannot promote a list outstanding at %s",
+  async (action) => {
+    const { w, prepared, button, click, owner, retire, starts } =
+      await createFromDialog();
+    let finish!: (value: unknown) => void;
+    h.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    if (action === "manual") await click(S.check);
+    if (action === "busy") {
+      h.invoke.mockRejectedValueOnce({ code: "busy" });
+      await click(S.check);
+    }
+    if (action === "cancel") await click(S.cancel);
+    if (action === "withdraw") w.withdrawCreation(owner);
+    if (action === "change") retire();
+    if (action === "draft lock") h.held = true;
+    const newer = w.snapshot();
+    finish(catalogue(prepared()));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.snapshot()).toBe(newer);
+    expect(Boolean(button(confirm))).toBe(action === "manual");
+    expect(starts()).toEqual([]);
+  },
+);
+it.each([
+  { targetPath: undefined },
+  { targetPath: "/elsewhere" },
+  { action: "adopt" },
+  { cancelRequested: true },
+  { state: "running" },
+  { code: "unknown" },
+])("does not elevate a mismatched saved preparation (%o)", async (change) => {
+  const { w, prepared, button, starts, click, render } =
+    await createFromDialog();
+  h.invoke.mockClear();
+  h.invoke
+    .mockResolvedValueOnce(catalogue({ ...prepared(), ...change }))
+    .mockResolvedValueOnce(catalogue(prepared()));
+  await vi.advanceTimersByTimeAsync(80_000);
+  expect(w.snapshot()).toMatchObject({ operation: null, uncertain: true });
+  expect(h.invoke.mock.calls).toEqual([["worktree_list"]]);
+  expect(button(confirm)).toBeUndefined();
+  h.invoke.mockReset().mockResolvedValue(prepared());
+  await click(S.check);
+  expect(button(confirm)).toBeUndefined();
+  expect(render().map((node) => node.props.children)).not.toContain(
+    S.checkPrepared,
+  );
+  expect(starts()).toEqual([]);
+});
+it("stops after five missing observations, leaving manual check and cancel available", async () => {
+  const { w, button, click, starts } = await createFromDialog();
+  h.invoke.mockClear();
+  for (let n = 0; n < 5; n++) h.invoke.mockResolvedValueOnce(catalogue(null));
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(h.invoke.mock.calls).toEqual(Array(5).fill(["worktree_list"]));
+  expect(w.snapshot()).toMatchObject({ operation: null, uncertain: true });
+  await click(S.check);
+  expect(button(confirm)?.props.disabled).toBe(false);
+  await click(S.cancel);
+  expect(w.snapshot().operation).toMatchObject({ state: "cancelled" });
+  expect(starts()).toEqual([]);
+});
+it("does not erase an explicit catalogue refresh when the initial prepare wait expires", async () => {
+  const { click, w, prepared, button, starts } = await createFromDialog(11_000);
+  h.invoke.mockResolvedValueOnce(catalogue(prepared()));
+  await click(S.refresh);
+  expect(w.snapshot().operation).toEqual(prepared());
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(w.snapshot()).toMatchObject({
+    operation: prepared(),
+    uncertain: false,
+    error: null,
+  });
+  expect(button(confirm)).toBeUndefined();
+  await click(S.check);
+  expect(button(confirm)?.props.disabled).toBe(false);
+  expect(starts()).toEqual([]);
+});
+it("offers the appropriate next step for the original owner, management and a retired owner", async () => {
+  const { w, owner, render, click, button, starts } = await latePreparation();
+  const texts = () => render().map((n) => n.props.children);
+  expect(texts()).toContain(S.checkPrepared);
+  await click(S.manageView);
+  expect(texts()).toContain("请点“返回选择位置”，在原草稿中核查这次准备。");
+  await click(S.backToLocation);
+  await click(S.check);
+  expect(texts()).toContain(S.reviewPrepared);
+  w.withdrawCreation(owner);
+  await click(S.check);
+  expect(texts()).not.toContain(S.checkPrepared);
+  expect(texts()).toContain(
+    "当前无法继续创建。可请求停止操作，确认取消后再选择仓库。",
+  );
+  expect(button(confirm)).toBeUndefined();
+  await click(S.cancel);
+  expect(starts()).toEqual([]);
+});
+it("refuses a saved result that already lists a location for this preparation", async () => {
+  const { w, click, prepared, button, starts } = await createFromDialog();
+  h.invoke.mockResolvedValueOnce({
+    ...catalogue(prepared()),
+    locations: [
+      { ...verified, id: w.snapshot().operationId, path: targetPath },
+    ],
+  });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(w.snapshot()).toMatchObject({
+    operation: null,
+    locations: [],
+    uncertain: true,
+  });
+  await click(S.check);
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([]);
+});
+it.each(["operation", "location", "location alone"])(
+  "withdraws on conflicting %s even if a manual refresh joins the read",
+  async (kind) => {
+    const { w, click, button, prepared, starts } = await createFromDialog();
+    let finish!: (value: unknown) => void;
+    h.invoke.mockClear();
+    h.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    await click(S.refresh);
+    expect(w.snapshot().loading).toBe(true);
+    expect(h.invoke.mock.calls).toEqual([["worktree_list"]]);
+    const conflict =
+      kind === "operation"
+        ? catalogue({ ...prepared(), action: "adopt" })
+        : {
+            ...catalogue(kind === "location" ? prepared() : null),
+            locations: [
+              { ...verified, id: w.snapshot().operationId, path: targetPath },
+            ],
+          };
+    finish(conflict);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.snapshot()).toMatchObject({
+      operation: null,
+      locations: [],
+      loading: false,
+      error: S.loadFailed,
+    });
+    await click(S.check);
+    expect(button(confirm)).toBeUndefined();
+    expect(starts()).toEqual([]);
+  },
+);
+it("retires on a wrong action delivered through manual status before a valid one", async () => {
+  const { click, prepared, button, starts } = await createFromDialog();
+  h.invoke.mockResolvedValueOnce({ ...prepared(), action: "adopt" });
+  await click(S.check);
+  await click(S.check);
+  expect(button(confirm)).toBeUndefined();
+  expect(starts()).toEqual([]);
+});
+it("ignores a stale conflict after a newer explicit status", async () => {
+  const { w, click, prepared, button, starts } = await createFromDialog();
+  let finish!: (value: unknown) => void;
+  h.invoke.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await vi.advanceTimersByTimeAsync(2_000);
+  await click(S.check);
+  const reviewed = w.snapshot();
+  expect(button(confirm)).toBeDefined();
+  finish(catalogue({ ...prepared(), action: "adopt" }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(w.snapshot()).toBe(reviewed);
+  expect(button(confirm)).toBeDefined();
+  expect(starts()).toEqual([]);
+});
+it("does not treat another operation with the same target as this preparation", async () => {
+  const { w, click, prepared, button, starts } = await createFromDialog();
+  h.invoke
+    .mockResolvedValueOnce(catalogue({ ...prepared(), operationId: "other" }))
+    .mockResolvedValueOnce(catalogue(prepared()));
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(w.snapshot()).toMatchObject({ operation: null, uncertain: true });
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(w.snapshot().operation).toEqual(prepared());
+  expect(button(confirm)).toBeUndefined();
+  await click(S.check);
+  expect(button(confirm)).toBeDefined();
+  expect(starts()).toEqual([]);
+});

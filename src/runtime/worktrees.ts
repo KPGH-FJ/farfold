@@ -2,6 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useSyncExternalStore } from "react";
 import { draftPersistence } from "./draft_storage";
 import { localDrivePathComponents } from "./file_paths";
+import {
+  matchesPreparedCreation,
+  savedRecheck,
+  validateCreationResult,
+  type CreationCheck,
+} from "./worktree_creation_observation";
 import { setupStorage } from "./setup_storage";
 import { threads } from "./sessions";
 import {
@@ -247,64 +253,6 @@ function publish(change: Partial<WorktreesSnapshot>) {
   snapshot = Object.freeze({ ...snapshot, ...change });
   for (const listener of listeners) listener();
 }
-// A live prepare must prove the exact destination before either start path.
-// Older catalogue entries may lack a target and remain readable for review.
-function matchesPreparedCreation(receipt: WorktreeReply, targetPath: string) {
-  return (
-    receipt.kind === "operation" &&
-    receipt.action === "create" &&
-    receipt.state === "prepared" &&
-    !receipt.settled &&
-    !receipt.cancelRequested &&
-    !receipt.maintenanceActive &&
-    !receipt.code &&
-    !receipt.location &&
-    receipt.targetPath === targetPath
-  );
-}
-// A catalogue is published to subscribers immediately. Validate its creation
-// receipt before publishing any row, including on archive and recovery checks.
-function validateCreationResult(
-  reply: WorktreeReply,
-  catalogue?: readonly WorktreeLocation[],
-) {
-  if (reply.kind !== "operation" || reply.action !== "create") return;
-  const { operationId: id, location } = reply;
-  const listed = catalogue?.find((item) => item.id === id);
-  const saved = snapshot.locations.find((item) => item.id === id);
-  const target = intent?.id === id ? intent.createTarget : undefined;
-  // A later location check may change the branch, HEAD and availability.
-  // Only the native identity and the selected destination must stay fixed.
-  const row = location ?? listed;
-  if (!row) return;
-  // A live create cannot add a row before completion. After a failed
-  // recheck, unknown can still carry the saved row in the catalogue alone.
-  if (
-    !location &&
-    target !== undefined &&
-    !(reply.state === "unknown" && reply.settled)
-  )
-    throw new Error(S.unknown);
-  if (
-    row.id !== id ||
-    row.ownership !== "created" ||
-    (target !== undefined && row.path !== target) ||
-    (reply.targetPath !== undefined && row.path !== reply.targetPath) ||
-    [saved, listed].some(
-      (other) =>
-        other &&
-        (row.path !== other.path ||
-          row.repositoryRoot !== other.repositoryRoot ||
-          row.ownership !== other.ownership),
-    ) ||
-    (location && catalogue && !listed) ||
-    (location && reply.state === "ready" && reply.code !== undefined) ||
-    (location &&
-      reply.state !== "ready" &&
-      !(reply.state === "unknown" && (catalogue ? listed : saved)))
-  )
-    throw new Error(S.unknown);
-}
 function checkedCatalogue({
   operation,
   locations,
@@ -312,13 +260,14 @@ function checkedCatalogue({
   archives,
   recoveries,
 }: WorktreeList) {
+  observePreparation(operation, locations);
   if (operation) {
     if (
       operation.action === "create" ||
       (intent?.id === operation.operationId && intent.action === "create")
     )
       validateIntent(operation, operation.operationId);
-    validateCreationResult(operation, locations);
+    validateCreationResult(operation, snapshot.locations, intent, locations);
   }
   return { locations, materials, archives, recoveries };
 }
@@ -352,7 +301,7 @@ function accept(reply: WorktreeReply, id: string, rechecked = false) {
   const location = reply.kind === "operation" ? reply.location : undefined;
   const savedLocation =
     location && snapshot.locations.find((item) => item.id === location.id);
-  validateCreationResult(reply);
+  validateCreationResult(reply, snapshot.locations, intent);
   publish({
     operation: reply,
     recycleTimedOut:
@@ -472,6 +421,7 @@ async function observe(
       await invoke(command, { ...parameters, operationId: id }),
       id,
     );
+    if (current() && reply.kind === "operation") observePreparation(reply);
     validateIntent(reply, id);
     if (current()) accept(reply, id, command === "worktree_recheck");
     if (
@@ -538,59 +488,54 @@ function readCatalogue(before: string | null, request: number) {
   }
   return catalogueRead;
 }
-// After an IPC timeout the original native check may still save its result.
-// Observe only that cold creation. Never repeat Git or resume a creation.
-async function readLateRecheck(current: () => boolean) {
-  const old = snapshot.operation;
-  if (
-    old?.kind !== "operation" ||
-    old.action !== "create" ||
-    !old.settled ||
-    old.state !== "unknown" ||
-    old.reviewed ||
-    old.cancelRequested ||
-    !old.location ||
-    old.location.id !== old.operationId
-  )
-    return;
-  const id = old.operationId;
-  const saved = snapshot.locations.find((row) => row.id === id);
-  if (!saved || saved.ownership !== "created") return;
-  const owns = () =>
-    current() && (!snapshot.error || snapshot.error === S.checkFailed);
+// Only current observations may retire a preparation. A location for that
+// exact ID is impossible before start, even if a listing omits its operation.
+function observePreparation(
+  operation: WorktreeList["operation"],
+  locations: readonly WorktreeLocation[] = [],
+) {
+  const local = intent;
+  if (!local?.createTarget || local.started) return "stop";
+  if (locations.some((row) => row.id === local.id)) {
+    local.creation = undefined;
+    throw new Error(S.unknown);
+  }
+  // The previous operation can remain visible until validation finishes.
+  if (operation?.operationId !== local.id) return "wait";
+  if (matchesPreparedCreation(operation, local.createTarget)) return "accept";
+  local.creation = undefined;
+  return "stop";
+}
+// Only read the saved result. No Git, manual review, start or cancellation.
+async function readLateCreation(
+  id: string,
+  owns: () => boolean,
+  check: CreationCheck,
+) {
   for (const delay of [2000, 4000, 8000, 16000, 30000]) {
     await new Promise((resolve) => setTimeout(resolve, delay));
     if (!owns()) return;
-    if (snapshot.loading || catalogueRead) continue;
+    if (snapshot.loading || snapshot.working || catalogueRead) continue;
+    const request = observation,
+      ticket = catalogueObservation,
+      previous = snapshot.operation;
     try {
-      const result = await readCatalogue(id, observation).promise;
+      const result = await readCatalogue(id, request).promise;
       if (!owns()) return;
-      if (snapshot.loading) continue;
-      const op = result.operation;
       if (
-        op?.operationId !== id ||
-        op.action !== "create" ||
-        op.reviewed ||
-        op.cancelRequested
+        request !== observation ||
+        ticket !== catalogueObservation ||
+        previous !== snapshot.operation ||
+        snapshot.loading ||
+        snapshot.working
       )
-        return;
-      if (op.state === "unknown" && op.settled && op.code === old.code)
         continue;
-      const location = op.location;
-      const row = result.locations.find((item) => item.id === id);
-      if (
-        op.state !== "ready" ||
-        !location ||
-        !row ||
-        location.revision <= Math.max(saved.revision, old.location.revision) ||
-        row.revision !== location.revision ||
-        row.availability !== "verified" ||
-        row.branch !== location.branch ||
-        row.headOid !== location.headOid
-      )
-        return;
-      checkedCatalogue(result);
-      accept(op, id);
+      const decision = check(result);
+      if (decision === "wait") continue;
+      if (decision === "accept" && result.operation) {
+        checkedCatalogue(result);
+        accept(result.operation, id);
+      }
       return;
     } catch (reason) {
       if ((reason as { code?: unknown } | null)?.code === "busy") continue;
@@ -598,6 +543,39 @@ async function readLateRecheck(current: () => boolean) {
       return;
     }
   }
+}
+function readLateRecheck(current: () => boolean) {
+  const check = savedRecheck(snapshot.operation, snapshot.locations);
+  if (check && snapshot.operation)
+    return readLateCreation(
+      snapshot.operation.operationId,
+      () => current() && (!snapshot.error || snapshot.error === S.checkFailed),
+      check,
+    );
+}
+function readLatePreparation(
+  local: NonNullable<typeof intent>,
+  creation: Creation,
+) {
+  const owns = () =>
+    intent === local &&
+    local.creation === creation &&
+    creation.waitFailed &&
+    !local.started &&
+    !local.allowStart &&
+    !local.createCancellation &&
+    snapshot.operationId === local.id &&
+    !snapshot.createReview &&
+    snapshot.ready &&
+    snapshot.uncertain &&
+    !snapshot.maintenanceLocked &&
+    (!snapshot.error || snapshot.error === S.unknown) &&
+    (!snapshot.operation || snapshot.operation.kind === "unknownOperation") &&
+    !draftPersistence.snapshot().interactionLocked &&
+    creation.current();
+  return readLateCreation(local.id, owns, ({ operation, locations }) =>
+    observePreparation(operation, locations),
+  );
 }
 async function reload(recoveriesOnly = false) {
   if (snapshot.working) return;
@@ -728,6 +706,11 @@ async function begin(
   if (recycling) holdMaintenance(local.id);
   let dispatched = false;
   let expired = false;
+  // A newer status or explicit list refresh can already have supplied proof.
+  const canPublishPrepare = () =>
+    intent === local &&
+    (local.action !== "create" ||
+      (observation === request && snapshot.operation?.kind !== "operation"));
   const canReviewLatePrepare = () =>
     expired && !local.started && intent === local && current();
   publish({
@@ -768,7 +751,8 @@ async function begin(
       creation && matchesPreparedCreation(reply, creation.targetPath);
     if (local.creation && preparedCreation && canReviewLatePrepare()) {
       local.creation.waitFailed = true;
-      if (observation === request) accept(reply, local.id);
+      if (canPublishPrepare()) accept(reply, local.id);
+      else void readLatePreparation(local, local.creation);
       return;
     }
     local.creation = undefined;
@@ -790,7 +774,7 @@ async function begin(
     ) {
       // Preparing must never publish a fabricated successful checkout.
       local.allowStart = false;
-      if (intent === local) publish({ uncertain: true, error: S.unknown });
+      if (canPublishPrepare()) publish({ uncertain: true, error: S.unknown });
       return;
     }
     accept(reply, local.id);
@@ -833,9 +817,10 @@ async function begin(
     // IPC may stop waiting while the original native prepare continues.
     if (local.creation) {
       const lost = (reason as { code?: unknown } | null)?.code === "unknown";
-      if (dispatched && lost && canReviewLatePrepare())
+      if (dispatched && lost && canReviewLatePrepare()) {
         local.creation.waitFailed = true;
-      else local.creation = undefined;
+        void readLatePreparation(local, local.creation);
+      } else local.creation = undefined;
     }
     if (recycling && !dispatched) {
       releaseMaintenance(local.id);
@@ -846,7 +831,8 @@ async function begin(
           uncertain: false,
           error: worktreeFailureMessage(reason),
         });
-    } else if (intent === local) publish({ uncertain: true, error: S.unknown });
+    } else if (canPublishPrepare())
+      publish({ uncertain: true, error: S.unknown });
   } finally {
     clearTimeout(timer);
     if (intent === local && observation === request)
@@ -1065,6 +1051,19 @@ export const worktrees = {
     if (intent?.creation?.owner !== owner) return;
     intent.creation = undefined;
     if (snapshot.createReview) publish({ createReview: undefined });
+  },
+  // The original window alone can request a review. This does not grant it.
+  ownsPreparation(owner: object, receipt: WorktreeReply) {
+    const creation = intent?.creation;
+    return (
+      creation?.owner === owner &&
+      !intent?.started &&
+      !intent?.createCancellation &&
+      intent?.id === receipt.operationId &&
+      snapshot.operation === receipt &&
+      creation.current() &&
+      matchesPreparedCreation(receipt, creation.targetPath)
+    );
   },
   async checkCreation(id: string, owner: object) {
     if (id !== snapshot.operationId || snapshot.working) return;

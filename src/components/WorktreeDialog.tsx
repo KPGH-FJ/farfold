@@ -247,13 +247,30 @@ export function WorktreeDialog({
         ? S.repositoryReviewBlocked
         : S.repositoryCheckBlocked
       : null;
-  const operationSummary = settledUnknown?.reviewed
-    ? settledUnknown.action === "remove"
-      ? S.removal.reviewed
-      : S.reviewed
-    : reviewable
-      ? S.unknownRetained
-      : operationNote;
+  function operationSummary() {
+    if (settledUnknown?.reviewed)
+      return settledUnknown.action === "remove"
+        ? S.removal.reviewed
+        : S.reviewed;
+    if (reviewable) return S.unknownRetained;
+    if (
+      operation?.kind !== "operation" ||
+      operation.action !== "create" ||
+      operation.state !== "prepared" ||
+      operation.cancelRequested ||
+      state.working ||
+      state.uncertain
+    )
+      return operationNote;
+    if (createReview) return S.reviewPrepared;
+    if (
+      !sameInspection ||
+      draftStatus.interactionLocked ||
+      !worktrees.ownsPreparation(submission.owner, operation)
+    )
+      return S.inactivePrepared;
+    return managing ? S.returnToPrepared : S.checkPrepared;
+  }
   const operationHasDetails =
     operation?.kind === "operation" &&
     (operation.code ||
@@ -431,7 +448,7 @@ export function WorktreeDialog({
                       : S.states.preparing
                     : S.unknownId}
               </strong>
-              <p>{operationSummary}</p>
+              <p>{operationSummary()}</p>
               {state.maintenanceLocked && <p>{S.maintenanceHeld}</p>}
             </div>
             {resultLocation && (
