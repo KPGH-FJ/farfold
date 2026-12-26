@@ -102,7 +102,7 @@ pub(crate) fn retains_installation(
             Some(ServiceRecord::Configured {
                 copilot_sdk: Some(origin),
                 ..
-            }) => origin.installation_id() == installation_id,
+            }) => origin.program.installation_id() == installation_id,
             _ => false,
         };
         if keeps_installation {

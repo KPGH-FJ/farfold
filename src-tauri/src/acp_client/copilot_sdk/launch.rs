@@ -12,7 +12,7 @@ use crate::{
     meta_store::{AgentRow, MetaStore},
 };
 
-use super::origin::Origin;
+use super::history::HistorySource;
 
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
 const WORKER: &str = include_str!("text_worker.mjs");
@@ -25,7 +25,7 @@ pub(in crate::acp_client) struct Launch {
     pub args: Vec<String>,
     pub environment: HashMap<String, String>,
     pub private_startup: PrivateInput,
-    pub origin: Origin,
+    pub origin: HistorySource,
     pub relay: Relay,
     pub scratch: tempfile::TempDir,
 }
@@ -44,14 +44,15 @@ pub(in crate::acp_client) fn resolve_managed(
     row: &AgentRow,
     data: &Path,
     installation_id: &str,
+    restored: Option<&HistorySource>,
 ) -> Result<Managed, String> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        managed::resolve_managed(store, row, data, installation_id)
+        managed::resolve_managed(store, row, data, installation_id, restored)
     }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     {
-        let _ = (store, row, data, installation_id);
+        let _ = (store, row, data, installation_id, restored);
         Err(UNAVAILABLE.into())
     }
 }
@@ -288,6 +289,7 @@ mod tests {
         let paths = super::super::text_policy::Paths {
             program: &program,
             vendor_home: &root.join("vendor"),
+            history_home: super::super::history::HistoryHome::Original,
             cache: &root.join("cache"),
             temp: &root.join("scratch"),
             cwd: &root.join("work"),

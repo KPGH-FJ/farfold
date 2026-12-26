@@ -114,7 +114,7 @@ pub(crate) struct ConnectionKey {
 pub(crate) struct ManagedConnection {
     pub(in crate::acp_client) sdk_installation_id: Option<String>,
     pub(in crate::acp_client) copilot_sdk_origin:
-        Option<crate::acp_client::copilot_sdk::origin::Origin>,
+        Option<crate::acp_client::copilot_sdk::history::HistorySource>,
     pub(crate) single_session_worker: bool,
     pub(crate) launch_identity: Option<LaunchIdentity>,
     pub(crate) connection_id: String,
