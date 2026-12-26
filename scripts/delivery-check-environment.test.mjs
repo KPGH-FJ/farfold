@@ -1,4 +1,6 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import {
   existsSync,
   mkdtempSync,
@@ -20,6 +22,7 @@ import { runDeliveryChecks, stableChecks } from "./delivery-check.mjs";
 
 vi.mock("node:child_process", () => ({
   execFileSync: vi.fn(),
+  spawn: vi.fn(),
   spawnSync: vi.fn(),
 }));
 
@@ -132,6 +135,24 @@ it("keeps prior results without certifying an interrupted run or overwriting it"
   }
 });
 
+const failed = [
+  "",
+  "running 3 tests",
+  "test tests::skip ... ignored, hidden",
+  "test tests::ok ... ok",
+  "hidden rust-case=456",
+  "test tests::hidden ... FAILED",
+  "",
+  "failures:",
+  "",
+  "failures:",
+  "    tests::hidden",
+  "",
+  "test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+  "",
+  "",
+].join("\r\n");
+
 it.each([
   ["success", 0, {}, "0"],
   ["empty", 4, { stdout: "running 0 tests\r\n" }, "invalid"],
@@ -147,15 +168,74 @@ it.each([
   ["failed", 6, { status: 101, stdout: "hidden" }, "101"],
   ["signal", 7, { status: null, signal: "hidden" }, "signal"],
   ["unavailable", 2, { status: null, error: { code: "hidden" } }, "error"],
+  ["full failure", 8, { status: 101, stdout: failed }, "101", 2],
+  [
+    "same leaf",
+    8,
+    { status: 101, stdout: failed.replace("tests::ok", "other::hidden") },
+    "101",
+  ],
+  [
+    "ignored same leaf",
+    8,
+    { status: 101, stdout: failed.replace("tests::skip", "other::hidden") },
+    "101",
+  ],
+  [
+    "platform",
+    8,
+    {
+      status: 101,
+      stdout: failed.replaceAll("tests::hidden", "tests::platform"),
+    },
+    "101",
+    3,
+  ],
+  [
+    "long expected panic",
+    8,
+    {
+      status: 101,
+      stdout: failed.replace(
+        "test tests::ok",
+        "test tests::ok has been running for over 60 seconds\r\ntest tests::ok - should panic",
+      ),
+    },
+    "101",
+    2,
+  ],
+  ["no source", 8, { status: 101, stdout: failed }, "101"],
+  ["unstable", 8, { status: 101, stdout: failed }, "101"],
+  ["nonstandard exit", 8, { status: 1, stdout: failed }, "1"],
+  ["open pipe", 8, { status: 101, stdout: failed }, "101"],
+  ["read error", 8, { status: 101, stdout: failed }, "101"],
+  ["overflow", 8, { status: 101, stdout: failed }, "101"],
+  ["large success", 8, { status: 0, stdout: failed }, "0"],
+  ...[
+    failed.slice(0, -2),
+    failed + "hidden",
+    failed + failed,
+    failed.replace("running 3", "running 4"),
+    failed.replace("1 passed", "2 passed"),
+    failed.replace("1 failed", "2 failed"),
+    failed.replace("... ok", "... FAILED"),
+    failed.replace("... ok", "... ignored"),
+    failed.replace("tests::hidden", "other::hidden"),
+    failed.replace("test tests::hidden", "noise test tests::hidden"),
+    failed.replace("test tests::ok", "noise test tests::another"),
+    failed.replace("test tests::ok", "test foo ... FAILEDtest tests::another"),
+    failed.replaceAll("tests::hidden", "tests::duplicate"),
+    failed.replaceAll("tests::hidden", "tests::missing"),
+  ].map((stdout, i) => ["invalid " + i, 8, { status: 101, stdout }, "101"]),
 ])(
   "limits Windows public diagnostics and preserves suite gating on %s",
-  async (kind, index, change, status) => {
+  async (kind, index, change, status, rustCase) => {
     const root = mkdtempSync(join(tmpdir(), "farfold-steps-"));
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
       const file = join(root, "checks.json");
       const head = "b".repeat(40);
-      const ok = kind === "success";
+      const ok = status === "0";
       vi.stubGlobal("process", {
         ...process,
         platform: "win32",
@@ -163,11 +243,30 @@ it.each([
         env: { ...process.env, GITHUB_SHA: head },
         exitCode: 0,
       });
-      execFileSync.mockImplementation((program, [action]) => {
+      execFileSync.mockImplementation((program, args) => {
+        const [action] = args;
         if (program === "rustc") return "rustc 1.96.0";
         if (action === "rev-parse") return head;
-        if (action === "status") return "";
+        if (action === "status")
+          return kind === "unstable" && call ? " M hidden" : "";
         if (action === "diff") return "src-tauri/src/agent_install.rs\0";
+        if (action === "--no-replace-objects" && kind !== "no source") {
+          expect(args.slice(-3)).toEqual([head, "--", "src-tauri/*.rs"]);
+          return [
+            "#[tokio::test]",
+            "async fn hidden() {",
+            "#[test]",
+            "fn another() {",
+            "#[test]",
+            "fn duplicate() {",
+            "#[test]",
+            "fn duplicate() {",
+            "fn helper() {",
+            "#[test]",
+            "#[cfg(windows)]",
+            "fn platform() {",
+          ].join("\n");
+        }
         throw new Error("Unexpected command");
       });
       let call = 0;
@@ -183,6 +282,38 @@ it.each([
           ...(call++ === index ? change : {}),
         };
       });
+      spawn.mockImplementation((program, args, opts) => {
+        expect(program).toBe("cargo");
+        expect(args).toEqual([
+          "test",
+          "--manifest-path",
+          "src-tauri/Cargo.toml",
+          "--locked",
+          "--",
+          "--nocapture",
+        ]);
+        expect(opts).toEqual({
+          env: process.env,
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+        const child = new EventEmitter();
+        const stream = (child.stdout = new PassThrough());
+        const result = call++ === index ? change : { status: 0 };
+        queueMicrotask(() => {
+          if (kind === "overflow" || kind === "large success") {
+            const index = failed.indexOf("hidden rust-case");
+            stream.write(failed.slice(0, index));
+            stream.write(Buffer.alloc(16 * 1024 * 1024 + 1, 97));
+            stream.write(failed.slice(index));
+          } else stream.write(result.stdout ?? "");
+          if (kind === "read error") stream.emit("error", new Error("hidden"));
+          child.emit("exit", result.status, null);
+          if (kind === "open pipe") return;
+          stream.once("end", () => child.emit("close", result.status, null));
+          stream.end();
+        });
+        return child;
+      });
       await runDeliveryChecks([
         "public",
         "affected-windows",
@@ -190,17 +321,21 @@ it.each([
         "a".repeat(40),
       ]);
       expect(process.exitCode).toBe(ok ? 0 : 1);
-      expect(call).toBe(ok ? 9 : 8);
+      expect(call).toBe(ok || index === 8 ? 9 : 8);
       const ids = ["01", "07", "08", "10", "11", "12", "13", "14", "09"];
       expect(log.mock.calls).toEqual(
-        ids.map((id, i) => {
-          const code = i === index ? status : !ok && i === 8 ? "deferred" : "0";
-          return [
-            expect.stringMatching(
-              new RegExp("^step=" + id + " ms=[0-9]+ exit=" + code + "$"),
-            ),
-          ];
-        }),
+        ids
+          .map((id, i) => {
+            const code =
+              i === index ? status : !ok && i === 8 ? "deferred" : "0";
+            return [
+              expect.stringMatching(
+                new RegExp("^step=" + id + " ms=[0-9]+ exit=" + code + "$"),
+              ),
+            ];
+          })
+          .concat(rustCase ? [["rust-case=" + rustCase]] : [])
+          .concat(kind === "unstable" ? [["step=00 ms=0 exit=1"]] : []),
       );
       if (ok) {
         const raw = readFileSync(file, "utf8");

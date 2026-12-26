@@ -449,10 +449,6 @@ function observationGrant({
         fs.writeFileSync(file,JSON.stringify(state));
       }
       if(cut==="grant-changed") fs.appendFileSync(config," ");
-      if(cut==="expired"){
-        const until=Date.parse(JSON.parse(fs.readFileSync(config)).until);
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Math.max(0,until-Date.now()+100));
-      }
     }
     console.log(JSON.stringify(response));`,
     { mode: 0o700 },
@@ -472,8 +468,6 @@ function observationGrant({
       input: { ...main, goal: "P02", pr: 43, run: 124 },
     });
   s.config.limit = 1;
-  if (cut === "expired")
-    s.config.until = new Date(Date.now() + 2500).toISOString();
   s.setup();
   return {
     ...s,
@@ -481,6 +475,46 @@ function observationGrant({
       existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [],
   };
 }
+
+// Only the synthetic tick sees this clock. Expire the unchanged grant
+// at the first recorded read, independent of setup and scheduler latency.
+function expiryTick(s, beforeRead = false) {
+  const hook = `
+    import { existsSync } from "node:fs";
+    const now = Date.now;
+    Date.now = () => ${beforeRead} || existsSync("reads")
+      ? ${Date.parse(s.config.until)}
+      : now();`;
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "data:text/javascript," + encodeURIComponent(hook),
+      "scripts/task-host.mjs",
+      "tick",
+    ],
+    {
+      cwd: s.cwd,
+      env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin" },
+      timeout: 20000,
+      encoding: "utf8",
+    },
+  );
+  expect(child.status, child.stderr).toBe(0);
+  return JSON.parse(child.stdout);
+}
+
+hostTest(
+  "does not read at all when the grant expired before the first request",
+  { timeout: 20000 },
+  () => {
+    const s = observationGrant();
+    expect(expiryTick(s, true).reason).toBe("expired");
+    expect(s.reads()).toEqual([]);
+    expect(s.read().jobs[0].state).toBe("waiting");
+    expect(s.read().jobs[0].host.result).toBeUndefined();
+  },
+);
 
 const firstRequests = [
   "graphql",
@@ -512,7 +546,7 @@ for (const [cut, trigger, reason, page] of [
       const s = observationGrant({ cut, trigger, page });
       let result;
       try {
-        result = s.run("tick");
+        result = cut === "expired" ? expiryTick(s) : s.run("tick");
       } finally {
         expect(s.reads()).toEqual(
           firstRequests.slice(0, firstRequests.indexOf(trigger) + 1),
