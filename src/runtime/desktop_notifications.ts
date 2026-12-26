@@ -4,6 +4,7 @@ import { completion } from "./completion";
 import { SuccessNotifications } from "./success_notification";
 import type { ThreadState } from "./session_types";
 import { hasActiveCompaction } from "./compaction_activity";
+import { selectablePermissionOption } from "./permission_options";
 
 export const NOTIFICATION_STRINGS = {
   hint: "离开 Farfold 时，提醒新的批准请求、提问和工作异常。查看对话时，也提醒其他对话的新批准请求。提醒不包含对话内容。",
@@ -527,11 +528,17 @@ export class DesktopNotifications {
               p.requestId === notice.requestId &&
               p.status === "pending" &&
               !p.decision &&
-              p.options.length > 0,
+              p.options.some((option) =>
+                selectablePermissionOption(p.options, option),
+              ),
           )
         );
-      return s.pendingElicitations.some(
-        (p) => p.requestId === notice.requestId && p.status === "pending",
+      // Once a stop is unconfirmed, declining a question is still allowed.
+      return (
+        !s.stopping &&
+        s.pendingElicitations.some(
+          (p) => p.requestId === notice.requestId && p.status === "pending",
+        )
       );
     });
   };

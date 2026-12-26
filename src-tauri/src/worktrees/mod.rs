@@ -5,6 +5,8 @@ pub use types::*;
 mod recycle_types;
 pub use recycle_types::*;
 mod checkout;
+#[cfg(any(windows, test))]
+mod checkout_booleans;
 mod create;
 #[cfg(all(test, windows))]
 mod create_observation_tests;

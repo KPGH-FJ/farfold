@@ -69,6 +69,45 @@ afterEach(() => {
 });
 
 describe("production channel desktop reminder flow", () => {
+  it.each([
+    ["duplicate", false],
+    ["invalid", false],
+    ["one unique rejection", true],
+    ["one unique future option", true],
+  ] as const)(
+    "only reminds about a selectable card (%s)",
+    async (kind, actionable) => {
+      const s = state();
+      const event = permission("choices");
+      const [choice] = event.options;
+      const options: unknown[] =
+        kind === "invalid"
+          ? [{ ...choice, optionId: 1 }]
+          : [choice, { ...choice, kind: "reject_once" }];
+      if (actionable)
+        options.push({
+          optionId: "separate",
+          name: "Other",
+          kind: kind === "one unique rejection" ? "reject_once" : "future",
+        });
+      channel.applyChannelEvent(s.key, { ...event, options });
+      await settle();
+      expect(s.pendingPermissions).toMatchObject([
+        { requestId: event.requestId, status: "pending" },
+      ]);
+      expect(
+        invoke.mock.calls.filter(
+          ([name]) => name === "desktop_notification_submit",
+        ),
+      ).toHaveLength(Number(actionable));
+      expect(
+        invoke.mock.calls.some(
+          ([name]) => name === "session_permission_respond",
+        ),
+      ).toBe(false);
+    },
+  );
+
   it("observes the real pre-mutation state and submits only after its pending card has been projected", async () => {
     const s = state();
     const event = permission("live-private-request");
@@ -640,10 +679,18 @@ it.each([true, false])(
   },
 );
 
-it.each(["preference", "submission", "unconfirmed before request"])(
-  "retires only the stopped thread's approval during %s",
-  async (stage) => {
-    const { applyPermissionRequest } = await import("./session_projection");
+it.each([
+  ["preference", "approval"],
+  ["submission", "approval"],
+  ["unconfirmed before request", "approval"],
+  ["preference", "question"],
+  ["submission", "question"],
+  ["unconfirmed before request", "question"],
+])(
+  "checks the stopped thread during %s for an actionable %s",
+  async (stage, kind) => {
+    const { applyPermissionRequest, applyElicitation } =
+      await import("./session_projection");
     const { StopConfirmation } = await import("./stop_confirmation");
     const stops = new StopConfirmation();
     const a = state();
@@ -669,6 +716,16 @@ it.each(["preference", "submission", "unconfirmed before request"])(
         }),
     });
     const ask = (s: ThreadState) => {
+      if (kind === "question") {
+        const question = {
+          kind: "elicitation",
+          requestId: "same-id",
+          message: "Question",
+        };
+        notices.observe(s, question, true);
+        applyElicitation(s, question);
+        return;
+      }
       const event = permission("same-id");
       notices.observe(s, event, true);
       applyPermissionRequest(s, event);
@@ -690,15 +747,18 @@ it.each(["preference", "submission", "unconfirmed before request"])(
       if (stage === "preference") await cancel();
       release();
       await settle();
-      if (stage === "submission") {
+      const canDecline =
+        stage === "unconfirmed before request" && kind === "question";
+      if (stage === "submission" || canDecline) {
         expect(submit.mock.calls.map((args) => args[2])).toEqual([
           a.key,
           b.key,
         ]);
         const [, sequence, , nonce] = submit.mock.calls[0];
-        await cancel();
+        if (!canDecline) await cancel();
         notices.checkSuccess(a);
-        expect(withdraw).toHaveBeenCalledExactlyOnceWith(nonce, sequence);
+        if (canDecline) expect(withdraw).not.toHaveBeenCalled();
+        else expect(withdraw).toHaveBeenCalledExactlyOnceWith(nonce, sequence);
         finish();
         await settle();
       } else {
@@ -708,9 +768,9 @@ it.each(["preference", "submission", "unconfirmed before request"])(
       if (stage === "unconfirmed before request")
         expect(a.stopUnconfirmed).toBe(true);
       else expect(a.stopping).toBe(true);
-      expect(a.pendingPermissions).toMatchObject([
-        { requestId: "same-id", status: "pending" },
-      ]);
+      expect(
+        kind === "question" ? a.pendingElicitations : a.pendingPermissions,
+      ).toMatchObject([{ requestId: "same-id", status: "pending" }]);
       expect(notices.diagnostic().frontend.reason).toBe("submitted");
     } finally {
       stops.clear(a.key);

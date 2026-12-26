@@ -174,6 +174,15 @@ export class SuccessNotifications {
       return false;
     const tools = [...new Set([...currentTools, ...carriedTools])];
     if (
+      tools.some((item) => item.kind === "tool" && item.call.resultUnconfirmed)
+    ) {
+      // The round and its activity have ended with an explicit unknown.
+      // A repeated raw result can precede its local hint by a channel ack.
+      // Keep displaying corrections without reopening this notification.
+      c.decided = true;
+      return false;
+    }
+    if (
       (end.artifactToolItemIds ?? []).some(
         (id) => !tools.some((item) => item.id === id),
       ) ||

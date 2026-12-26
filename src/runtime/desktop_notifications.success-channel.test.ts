@@ -110,6 +110,87 @@ function setup() {
     );
   return { s, event, reply, submissions };
 }
+
+function commandResult(f: ReturnType<typeof setup>, exit: number | null) {
+  f.event({
+    update: {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "command",
+      status: "completed",
+      rawOutput: { metadata: { exit } },
+    },
+  });
+}
+
+function completeCommand(f: ReturnType<typeof setup>) {
+  f.event({
+    update: {
+      sessionUpdate: "tool_call",
+      toolCallId: "command",
+      kind: "execute",
+      status: "in_progress",
+    },
+  });
+  commandResult(f, null);
+  return {
+    kind: "toolResultUnconfirmed",
+    connectionId: f.s.connectionId,
+    sessionId: f.s.nativeSessionId,
+    toolCallId: "command",
+  };
+}
+
+it.each(["tool-only", "with-reply", "other-connection"])(
+  "checks the reported command outcome before announcing success (%s)",
+  async (mode) => {
+    const f = setup();
+    await threads.send(f.s.key, [{ type: "text", text: "Request" }]);
+    const hint = completeCommand(f);
+    const unrelated = mode === "other-connection";
+    f.event(unrelated ? { ...hint, connectionId: "old" } : hint);
+    if (mode !== "tool-only") f.reply();
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    const tool = f.s.items.find((item) => item.kind === "tool");
+    expect(tool?.call.status).toBe("completed");
+    expect(tool?.call.resultUnconfirmed).toBe(unrelated ? undefined : true);
+    expect(f.submissions()).toHaveLength(unrelated ? 1 : 0);
+  },
+);
+
+it.each(["duplicate", "confirmed before end", "confirmed after end"])(
+  "does not revive a notice for a round that ended with an unresolved command (%s)",
+  async (mode) => {
+    const f = setup();
+    await threads.send(f.s.key, [{ type: "text", text: "First" }]);
+    const hint = completeCommand(f);
+    f.event(hint);
+    f.reply();
+    const before = mode === "confirmed before end";
+    if (before) commandResult(f, 0);
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    expect(f.submissions()).toHaveLength(Number(before));
+    if (!before) {
+      commandResult(f, mode === "duplicate" ? null : 0);
+      // The raw result and its local outcome can cross separate channel acknowledgements.
+      await tick();
+      expect(f.submissions()).toHaveLength(0);
+      if (mode === "duplicate") f.event(hint);
+      await tick();
+    }
+    const tool = f.s.items.find((item) => item.kind === "tool");
+    expect(tool?.call.resultUnconfirmed).toBe(
+      mode === "duplicate" ? true : undefined,
+    );
+    await threads.send(f.s.key, [{ type: "text", text: "Next" }]);
+    f.reply();
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    expect(f.submissions()).toHaveLength(Number(before) + 1);
+  },
+);
+
 it("real send admission and projected successful ending submit once with only the existing target", async () => {
   const f = setup();
   expect(
@@ -209,7 +290,7 @@ it("a valid ending that arrives before admission acknowledgement waits for the s
   expect(f.submissions()).toHaveLength(1);
 });
 
-it.each(["next-send", "connection-lost", "close"])(
+it.each(["next-send", "connection-lost", "close", "tool-unconfirmed"])(
   "withdraws the exact in-flight success on %s without claiming an already dispatched notice was unseen",
   async (change) => {
     const f = setup();
@@ -225,6 +306,7 @@ it.each(["next-send", "connection-lost", "close"])(
       return normal(command, ...args);
     });
     await threads.send(f.s.key, [{ type: "text", text: "First" }]);
+    const hint = change === "tool-unconfirmed" ? completeCommand(f) : null;
     f.reply();
     f.event({ kind: "turnEnd", stopReason: "end_turn" });
     await tick();
@@ -237,6 +319,7 @@ it.each(["next-send", "connection-lost", "close"])(
       await threads.send(f.s.key, [{ type: "text", text: "Second" }]);
     else if (change === "connection-lost")
       f.event({ kind: "connectionLost", closeReason: "unexpected" });
+    else if (hint) f.event(hint);
     else await threads.close(f.s.key);
     await tick();
     expect(
