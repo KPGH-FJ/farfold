@@ -866,6 +866,39 @@ it("keeps a failed SDK check with its program, including a late rejection", asyn
   expect(h.invoke).toHaveBeenCalledTimes(2);
 });
 
+it("keeps a current program check error outside a new replacement review", async () => {
+  const selected = inventory.items.find((item) => item.id === "external")!;
+  selected.sdkProgramCheck = true;
+  vi.mocked(inventory.refresh).mockResolvedValue(undefined);
+  h.invoke.mockRejectedValueOnce("无法准备临时程序检查目录");
+  (button(R.sdkProgramCheck).props.onClick as () => void)();
+  await settled();
+  const failed = () => render().some((node) => node.props.role === "alert");
+  expect(failed()).toBe(true);
+  (choose("candidate")!.props.onClick as () => void)();
+  expect(review().props.valid).toBe(true);
+  expect(review().props.error).toBeFalsy();
+  (review().props.onClose as () => void)();
+  expect(failed()).toBe(true);
+  expect(select).not.toHaveBeenCalled();
+});
+
+it("shows a rejected change only in its own review, not after reopening", async () => {
+  select.mockImplementationOnce(async () => {
+    agents.errors[card.id] = "候选程序检查未完成，原选择已保留";
+    return false;
+  });
+  const open = () => (choose("candidate")!.props.onClick as () => void)();
+  open();
+  confirmChange();
+  await settled();
+  expect(review().props.error).toBe(agents.errors[card.id]);
+  (review().props.onClose as () => void)();
+  open();
+  expect(review().props.error).toBeFalsy();
+  expect(select).toHaveBeenCalledTimes(1);
+});
+
 it("uses the same SDK selection command for new chats with a saved API", async () => {
   const selected: Installation = {
     ...record("managed-sdk", "1.0.112", true),
@@ -908,18 +941,19 @@ it("uses the same SDK selection command for new chats with a saved API", async (
 });
 
 it.each([true, false])(
-  "passes missing use readiness through setup without disabling installation management (registered=%s)",
-  (registered) => {
+  "keeps installation management available without use readiness and rechecks update inputs (registered=%s)",
+  async (registered) => {
     card.status = registered ? "installed" : "discovered";
     card.registerable = !registered;
     const onConnect = vi.fn(async () => {});
+    const read = vi.fn<() => undefined | null>(() => undefined);
     const tree = agentSetupProgram({
       card,
       agents,
       inventory,
       installation: {
         ready: true,
-        read: () => undefined,
+        read,
         onInfoChange: () => {},
         fieldProps: {
           loaded: true,
@@ -961,6 +995,18 @@ it.each([true, false])(
       expect(connect.props.className).toBe("btn btn-ghost");
       (connect.props.onClick as () => void)();
       expect(onConnect).not.toHaveBeenCalled();
+    } else {
+      const update = {
+        onInstall: manager.props.onInstall as () => Promise<unknown>,
+      };
+      agents.errors[card.id] = "上次更换程序失败";
+      agents.install = vi.fn();
+      (button(S.componentUpdate, update).props.onClick as () => void)();
+      read.mockReturnValueOnce(null);
+      confirmChange(update);
+      await settled();
+      expect(review(update).props.error).toContain("尚无法确认本次安装参数");
+      expect(agents.install).not.toHaveBeenCalled();
     }
   },
 );

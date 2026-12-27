@@ -150,6 +150,7 @@ export function ProgramManager({
   } | null>(null);
   const operationPending = useRef(false);
   const [change, setChange] = useState<ProgramChange | null>(null);
+  const [changeRequested, setChangeRequested] = useState(false);
   const operationBusy = !!busy || !!agents.busy[card.id];
   // Program changes end safe idle connections themselves on the backend;
   // only in-flight operations, inventory state and explicit blockers lock.
@@ -297,6 +298,7 @@ export function ProgramManager({
       apply,
       update,
     };
+    setChangeRequested(false);
     pendingChange.current = next;
     setChange(next);
   };
@@ -705,7 +707,11 @@ export function ProgramManager({
         <ProgramChangeReview
           change={change}
           busy={operationBusy}
-          error={error ?? agents.errors[card.id]}
+          error={
+            changeRequested && !operationBusy
+              ? (actionError ?? agents.errors[card.id])
+              : null
+          }
           valid={!locked && pendingChange.current === change}
           onClose={() => {
             if (pendingChange.current === change) pendingChange.current = null;
@@ -713,6 +719,7 @@ export function ProgramManager({
           }}
           onConfirm={() => {
             if (locked || pendingChange.current !== change) return;
+            setChangeRequested(true);
             void act("check", change.apply).then((saved) => {
               if (!saved) return;
               if (pendingChange.current === change)

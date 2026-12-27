@@ -7,6 +7,7 @@ import {
   ACCESS_STRINGS as S,
   installationUnavailableLabel,
 } from "../runtime/access_strings";
+import { INSTALLATION_INPUT_STRINGS } from "../runtime/installation_strings";
 import { STRINGS } from "../runtime/strings";
 import {
   AgentInstallOptions,
@@ -268,7 +269,7 @@ export function agentSetupProgram({
                 authBusy ||
                 operationPending
               )
-                return false;
+                throw new Error(INSTALLATION_INPUT_STRINGS.unconfirmed);
               return agents.install(card, input);
             }}
           />
