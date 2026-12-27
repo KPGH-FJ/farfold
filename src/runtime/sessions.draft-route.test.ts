@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { beginProgramAuthenticationChange } from "./authentication";
 import { emitOpeningHeader } from "./session_open_test_fixture";
 import { composerDrafts } from "./drafts";
 import { threads, type ThreadState } from "./sessions";
@@ -134,6 +135,89 @@ it("waits for the new preference and retires a delayed old opening", async () =>
   await rejected;
   expect(closedConnections()).toEqual(["connection-late-old"]);
   expect(await threads.open(input)).toBe(await newer);
+});
+
+it.each(["route", "program", "program with a current caller"])(
+  "does not open a retired model inspection after a delayed %s",
+  async (stage) => {
+    const input = {
+      agentId: "editor-" + stage,
+      cwd: "/work",
+      cancelWaitingDraft: true as const,
+    };
+    const preference = deferred<boolean>();
+    const release =
+      stage === "route"
+        ? () => preference.resolve(true)
+        : beginProgramAuthenticationChange(input.agentId);
+    const changing =
+      stage === "route"
+        ? threads.changeDraftRoute(input.agentId, () => preference.promise)
+        : undefined;
+    let current = true;
+    const waiting = threads.open({
+      ...input,
+      inquirySignal: new AbortController().signal,
+      inquiryCurrent: () => current,
+    });
+    const shared =
+      stage === "program with a current caller"
+        ? threads.open({
+            ...input,
+            inquirySignal: new AbortController().signal,
+            inquiryCurrent: () => true,
+          })
+        : null;
+    const result = expect(waiting).rejects.toThrow();
+    current = false;
+    expect(h.invoke.mock.calls.some(([name]) => name === "session_open")).toBe(
+      false,
+    );
+    release();
+    await changing;
+    await result;
+    if (shared) await expect(shared).resolves.toMatchObject({ cwd: input.cwd });
+    expect(
+      h.invoke.mock.calls.filter(([name]) => name === "session_open"),
+    ).toHaveLength(shared ? 1 : 0);
+    expect(
+      h.invoke.mock.calls.some(([name]) => name === "session_prompt"),
+    ).toBe(false);
+  },
+);
+
+it("allows a fresh inspection after the previous caller left before the program choice settled", async () => {
+  const input = {
+    agentId: "editor-return",
+    cwd: "/work",
+    cancelWaitingDraft: true as const,
+  };
+  const finish = beginProgramAuthenticationChange(input.agentId);
+  const first = new AbortController();
+  const old = expect(
+    threads.open({ ...input, inquirySignal: first.signal }),
+  ).rejects.toThrow();
+  first.abort();
+  await Promise.resolve();
+  const fresh = threads.open({
+    ...input,
+    inquirySignal: new AbortController().signal,
+  });
+  expect(h.invoke.mock.calls.some(([name]) => name === "session_open")).toBe(
+    false,
+  );
+  finish();
+  await old;
+  await expect(fresh).resolves.toMatchObject({ cwd: input.cwd });
+  expect(
+    h.invoke.mock.calls.filter(([name]) => name === "session_open"),
+  ).toHaveLength(1);
+  expect(
+    h.invoke.mock.calls.some(
+      ([name]) =>
+        name === "session_prompt" || name === "session_cancel_waiting_draft",
+    ),
+  ).toBe(false);
 });
 
 it("rejects held first-send ownership before dispatch and preserves pending input", async () => {

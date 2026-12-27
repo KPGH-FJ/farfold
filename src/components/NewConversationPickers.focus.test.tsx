@@ -20,6 +20,7 @@ vi.mock("react-dom", () => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
   useState: (value: unknown) => [
     typeof value === "function" ? value() : value,
     vi.fn(),

@@ -228,9 +228,10 @@ export const STRINGS = {
     selectModel: "选择模型",
     response: "测试响应",
     elapsed: (milliseconds: number) => `${milliseconds} ms`,
-    compatible: "可供以下 Agent 选择",
-    noCompatible: "当前接入的 Agent 尚不支持此接口格式",
+    compatible: "新对话中支持此服务的 Agent",
+    noCompatible: "暂未找到在新对话中支持此服务的 Agent",
     capabilityFailed: "兼容信息暂不可用",
+    capabilityPartial: "部分 Agent 的兼容信息暂不可用",
     selectionHint:
       "开始新对话时选择配置与模型。已有对话不会自动更换来源；更改地址、接口格式或移除模型可能暂停后续发送。",
     reconnectAdvice:
@@ -532,6 +533,7 @@ export const STRINGS = {
     roundArtifacts: (count: number) => `查看本轮文件与输出（${count} 项） ▸`,
     rawUpdate: "未识别的更新",
     rawNotification: "未识别的消息",
+    historicalReplyStopped: "历史停止记录",
     connectionLost: "连接中断，结果未知",
     incompleteOutput: "最后的输出可能不完整，已收到的内容仍可查看。",
     connectionIdle: "连接已结束，可重新连接后继续",

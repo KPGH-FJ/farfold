@@ -11,7 +11,7 @@ export const R5_PROGRAM_STRINGS = {
   sdkSavedApiForNew: "新对话使用 SDK 接入已保存的 API",
   sdkSavedApiSelected: "已启用新对话的 SDK 接法",
   sdkSavedApiScope:
-    "新对话明确选择已保存的 Chat Completions 或 Responses API 时使用，仅支持文字。沿用已有设置、其他 API 格式和已有对话按原接法打开。",
+    "仅用于新对话中明确选择的已保存 Chat Completions 或 Responses API，只支持文字。程序会单独保存这些对话的历史，默认命令行里可能看不到。已有对话、其他 API 和沿用已有设置时仍按原接法打开。",
   sdkSelectionNeedsCheck: "已保存此接法，请检查当前程序。",
   sdkDisable: "新对话恢复原接法",
   sdkProgramCheck: "检查官方 SDK 程序",

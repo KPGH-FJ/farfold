@@ -230,6 +230,7 @@ class ThreadsStore {
     () => this.emit(undefined, true),
   );
   changeDraftRoute = this.draftRoutes.change;
+  draftRouteRevision = (agentId: string) => this.draftRoutes.revision(agentId);
   private interactions = new InteractionActions(
     (key) => this.thread(key),
     (key) => this.emit(key),
@@ -435,11 +436,24 @@ class ThreadsStore {
     recheck?: ConfigurationRecheck,
   ): Promise<ThreadState> {
     const draftRevision = this.draftRoutes.opening(input);
+    // Wait before sharing an opening. A caller that left during a program
+    // change must not retire a later request that has not been offered yet.
     const changing =
       draftRevision === undefined
         ? undefined
-        : this.draftRoutes.pending(input.agentId);
-    if (changing) return changing.then(() => this.openTarget(input, recheck));
+        : (this.draftRoutes.pending(input.agentId) ??
+          (input.cancelWaitingDraft
+            ? Auth.pendingProgramAuthenticationChange(input.agentId)
+            : undefined));
+    if (changing)
+      return changing.then(() => {
+        if (
+          input.cancelWaitingDraft &&
+          (input.inquirySignal?.aborted || input.inquiryCurrent?.() === false)
+        )
+          throw new Error(STRINGS.repair.reconnectFailed);
+        return this.openTarget(input, recheck);
+      });
     let retryState: ThreadState | undefined;
     if (input.nativeSessionId) {
       const key = conversationKey(

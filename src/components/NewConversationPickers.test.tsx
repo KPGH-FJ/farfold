@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Credential } from "../runtime/credentials";
+import { threads } from "../runtime/sessions";
 import { ErrorNotice } from "./ErrorNotice";
 import { NEW_CONVERSATION_PICKER_STRINGS as S } from "../runtime/new_conversation_picker_strings";
 import { STRINGS } from "../runtime/strings";
@@ -25,6 +26,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
   useState: (initial: unknown) => {
     const slot = (h.slots[h.cursor++] ??= {
       value: typeof initial === "function" ? initial() : initial,
@@ -139,6 +141,18 @@ function button(label: string) {
 function click(label: string) {
   (button(label).props.onClick as () => void)();
 }
+function searchModels(value: string) {
+  const search = render().find((node) => node.type === "input")!;
+  (search.props.onChange as (event: unknown) => void)({ target: { value } });
+}
+function pressModelKey(key: string) {
+  const search = render().find((node) => node.type === "input")!;
+  (search.props.onKeyDown as (event: unknown) => void)({
+    key,
+    nativeEvent: { isComposing: false },
+    preventDefault: vi.fn(),
+  });
+}
 async function loaded() {
   render();
   for (let i = 0; i < 4; i++) await Promise.resolve();
@@ -237,6 +251,49 @@ it.each([false, true])(
     click(S.prepare);
     expect(props.onPrepare).toHaveBeenCalledTimes(1);
     expect(props.onClose).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["click", "Enter"])(
+  "lets the user explicitly switch away from a failed API using %s",
+  async (action) => {
+    props.value = {
+      service: { id: "service", revision: "r1", model: "api-two" },
+      modelValue: null,
+    };
+    props.existingOption = null;
+    props.readError = { message: "所选服务未能准备好对话" };
+    props.readingModels = true;
+    await loaded();
+    const search = () => render().find((node) => node.type === "input")!;
+    (search().props.onChange as (event: unknown) => void)({
+      target: { value: S.currentModel },
+    });
+    const choose = () => {
+      if (action === "click") click(S.currentModel);
+      else
+        (search().props.onKeyDown as (event: unknown) => void)({
+          key: "Enter",
+          nativeEvent: { isComposing: false },
+          preventDefault: vi.fn(),
+        });
+    };
+    expect(button(S.currentModel).props.disabled).toBe(true);
+    choose();
+    expect(props.onApply).not.toHaveBeenCalled();
+    props.readingModels = false;
+    const tree = render();
+    expect(tree.find((node) => node.type === ErrorNotice)?.props).toMatchObject(
+      props.readError,
+    );
+    expect(button(S.currentModel).props.disabled).toBe(false);
+    expect(props.onApply).not.toHaveBeenCalled();
+    choose();
+    await Promise.resolve();
+    expect(props.onApply).toHaveBeenCalledExactlyOnceWith({
+      service: null,
+      modelValue: null,
+    });
   },
 );
 
@@ -504,6 +561,163 @@ it("keeps one selected source when two saved services and an existing setting sh
     service: { id: "service-other", revision: "r2", model: "current" },
     modelValue: null,
   });
+});
+
+it("refreshes an open model picker when a pending route choice finishes without replacing the draft choice", async () => {
+  props.agent = { ...agent, programPath: "/programs/node" };
+  props.value = {
+    service: { id: service.id, revision: "r1", model: "api-two" },
+    modelValue: null,
+  };
+  props.existingOption = null;
+  let confirm!: (changed: boolean) => void;
+  const change = threads.changeDraftRoute(
+    agent.id,
+    () => new Promise<boolean>((resolve) => (confirm = resolve)),
+  );
+  await loaded();
+  expect(button("api-two").props["aria-pressed"]).toBe(true);
+  h.capability.mockResolvedValueOnce({ apiTypes: [] });
+  confirm(true);
+  await change;
+  const tree = await loaded();
+  expect(button("api-two")).toBeUndefined();
+  expect(tree.some((node) => node.props.children === S.serviceChanged)).toBe(
+    true,
+  );
+  expect(h.capability).toHaveBeenCalledTimes(2);
+  expect(props.value.service?.model).toBe("api-two");
+  expect(props.onApply).not.toHaveBeenCalled();
+  expect(props.onClose).not.toHaveBeenCalled();
+
+  await threads.changeDraftRoute("other", async () => true);
+  await threads.changeDraftRoute(agent.id, async () => false);
+  await loaded();
+  expect(h.capability).toHaveBeenCalledTimes(2);
+  await threads.changeDraftRoute(agent.id, async () => true);
+  await loaded();
+  expect(button("api-two").props["aria-pressed"]).toBe(true);
+  expect(props.onApply).not.toHaveBeenCalled();
+  expect(props.onPrepare).not.toHaveBeenCalled();
+});
+
+it.each(["selected", "highlighted"])(
+  "does not redirect Enter to another source when a route refresh removes the %s API model",
+  async (target) => {
+    props.existingOption = null;
+    props.value = {
+      service:
+        target === "selected"
+          ? { id: service.id, revision: "r1", model: "api-one" }
+          : null,
+      modelValue: null,
+    };
+    await loaded();
+    if (target === "highlighted") pressModelKey("ArrowDown");
+    expect(button("api-one").props.className).toContain("hi");
+    h.capability.mockResolvedValueOnce({ apiTypes: [] });
+    await threads.changeDraftRoute(agent.id, async () => true);
+    pressModelKey("Enter");
+    expect(props.onApply).not.toHaveBeenCalled();
+    await loaded();
+    pressModelKey("Enter");
+    expect(props.onApply).not.toHaveBeenCalled();
+    pressModelKey("ArrowDown");
+    pressModelKey("Enter");
+    expect(props.onApply).toHaveBeenCalledExactlyOnceWith({
+      service: null,
+      modelValue: null,
+    });
+  },
+);
+
+it.each(["removed", "reordered", "empty during refresh"])(
+  "keeps the first search match tied to its service when it is %s",
+  async (scenario) => {
+    const first = { ...service, apiType: "chat-completions" };
+    const second = {
+      ...service,
+      id: "other",
+      label: "Other API",
+      apiType: "messages",
+      endpoint: "https://example.test/v1",
+    };
+    const both = {
+      apiTypes: [first.apiType, second.apiType],
+      endpointRules: [
+        {
+          apiType: second.apiType,
+          requiredPathSuffix: "/v1",
+          allowedExactEndpoints: [],
+        },
+      ],
+    };
+    h.list.mockResolvedValue([first, second]);
+    h.capability.mockResolvedValue(both);
+    props.existingOption = null;
+    props.value = {
+      service: { id: first.id, revision: "r1", model: "api-one" },
+      modelValue: null,
+    };
+    await loaded();
+    searchModels("api-one");
+    expect(button("api-one").props.className).toContain("hi");
+    h.list.mockResolvedValue([second, first]);
+    if (scenario !== "reordered")
+      h.capability.mockResolvedValue({ ...both, apiTypes: [second.apiType] });
+    await threads.changeDraftRoute(agent.id, async () => true);
+    if (scenario === "empty during refresh") pressModelKey("ArrowDown");
+    pressModelKey("Enter");
+    expect(props.onApply).not.toHaveBeenCalled();
+    await loaded();
+    pressModelKey("Enter");
+    if (scenario === "reordered") {
+      expect(props.onApply).toHaveBeenCalledExactlyOnceWith(props.value);
+    } else {
+      expect(props.onApply).not.toHaveBeenCalled();
+      expect(button("api-one").props.className).not.toContain("hi");
+      pressModelKey("ArrowDown");
+      pressModelKey("Enter");
+      expect(props.onApply).toHaveBeenCalledExactlyOnceWith({
+        service: { id: second.id, revision: "r1", model: "api-one" },
+        modelValue: null,
+      });
+    }
+  },
+);
+
+it("allows Enter on the first match when a search has no results until services load", async () => {
+  let finish!: (value: { apiTypes: string[] }) => void;
+  h.capability.mockImplementationOnce(
+    () => new Promise((resolve) => (finish = resolve)),
+  );
+  await loaded();
+  searchModels("api-one");
+  pressModelKey("Enter");
+  expect(props.onApply).not.toHaveBeenCalled();
+  finish({ apiTypes: ["responses"] });
+  await loaded();
+  expect(button("api-one").props.className).toContain("hi");
+  pressModelKey("Enter");
+  expect(props.onApply).toHaveBeenCalledExactlyOnceWith({
+    service: { id: service.id, revision: "r1", model: "api-one" },
+    modelValue: null,
+  });
+});
+
+it("does not let a late capability lookup undo a newer route choice", async () => {
+  let finish!: (value: { apiTypes: string[] }) => void;
+  h.capability.mockImplementationOnce(
+    () => new Promise((resolve) => (finish = resolve)),
+  );
+  await loaded();
+  await threads.changeDraftRoute(agent.id, async () => true);
+  await loaded();
+  finish({ apiTypes: [] });
+  await loaded();
+  expect(button("api-one")).toBeDefined();
+  expect(h.capability).toHaveBeenCalledTimes(2);
+  expect(props.onApply).not.toHaveBeenCalled();
 });
 
 it("never applies a stale saved selection; a fresh pick uses the current revision", async () => {

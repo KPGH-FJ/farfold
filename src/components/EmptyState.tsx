@@ -176,7 +176,6 @@ export function EmptyState({
   const [service, setService] = useState<ServiceChoice | null>(
     newConversationChoice.service,
   );
-  const apiSource = useDraftApiSource(service);
   useEffect(() => {
     newConversationChoice.agentId = agentId;
     newConversationChoice.service = service;
@@ -277,6 +276,10 @@ export function EmptyState({
   const preparedComposerOwner = usePreparedComposerOwner(pair, active);
   const handedOffKeys = useRef(new Set<string>());
   const sendAfterFolder = useRef<DraftSendIntent | null>(null);
+  const apiSource = useDraftApiSource(service, agentId, () => {
+    preparationIntent.current = null;
+    sendAfterFolder.current = null;
+  });
   const archiveGuard = useDraftArchiveGuard(
     requestCwd,
     active,
@@ -367,18 +370,33 @@ export function EmptyState({
     !connectionAllowed ||
     selectionNeedsReview ||
     Boolean(draft?.connectionLost || draft?.openError || draft?.sourceError);
-  const { requireCurrentService, checkFirstSend } = useDraftServiceCheck({
-    service,
-    pair,
-    active: active && !firstSendInterrupted,
-    selectionEpoch,
-    current: () => mounted.current && currentPair.current === pair,
-    review: () => {
-      selectionReviewRef.current = true;
-      setSelectionNeedsReview(true);
-      newConversationChoice.reviewRequired = true;
-    },
-  });
+  const { requireCurrentService, checkFirstSend, canPrepare } =
+    useDraftServiceCheck({
+      service,
+      pair,
+      active: active && !firstSendInterrupted,
+      selectionEpoch,
+      current: () => mounted.current && currentPair.current === pair,
+      review: () => {
+        selectionReviewRef.current = true;
+        setSelectionNeedsReview(true);
+        newConversationChoice.reviewRequired = true;
+      },
+    });
+  const authenticationBlocked = (key = draftKey) => {
+    if (!agentId) return true;
+    const context =
+      (key ? threads.thread(key)?.serviceContext : undefined) ?? sourceContext;
+    return (
+      currentAuthenticationRequired(agentId, requestCwd, context) ||
+      (!!service &&
+        currentAuthenticationRequired(
+          agentId,
+          requestCwd,
+          JSON.stringify(service),
+        ))
+    );
+  };
   const requestedAgent = useRef<{ id: string | null; revision: number }>({
     id: null,
     revision: -1,
@@ -426,18 +444,15 @@ export function EmptyState({
   ]);
   useEffect(() => {
     const intent = preparationIntent.current;
-    if (!intent || officialOpen.blocksOrdinaryPreparation) {
-      setOpening(false);
-      return;
-    }
-    if (unsent.pendingConversation) {
-      setOpening(false);
-      return;
-    }
-    if (!candidateSelected || !connectionAllowed || preparationBlocked) {
-      setOpening(false);
-      return;
-    }
+    if (
+      !intent ||
+      officialOpen.blocksOrdinaryPreparation ||
+      unsent.pendingConversation ||
+      !candidateSelected ||
+      !connectionAllowed ||
+      preparationBlocked
+    )
+      return setOpening(false);
     if (
       !active ||
       !agentId ||
@@ -450,10 +465,7 @@ export function EmptyState({
       setOpening(false);
       return;
     }
-    if (failedPairRef.current === pair) {
-      setOpening(false);
-      return;
-    }
+    if (failedPairRef.current === pair) return setOpening(false);
     let cancelled = false;
     const inquiryAbort = new AbortController();
     pendingInquiryAbort.current = inquiryAbort;
@@ -482,17 +494,16 @@ export function EmptyState({
     intent.pair = pair;
     setDraftKey(null);
     setOpening(true);
+    const allowed = () =>
+      activeRef.current &&
+      preparationIntent.current === intent &&
+      isCurrentCandidate(agentId) &&
+      isAutomaticConnectionAllowed(agentId) &&
+      !readRequired() &&
+      apiSource.current() &&
+      !authenticationBlocked();
     const timer = setTimeout(() => {
-      if (
-        !activeRef.current ||
-        preparationIntent.current !== intent ||
-        !isCurrentCandidate(agentId) ||
-        !isAutomaticConnectionAllowed(agentId) ||
-        readRequired()
-      ) {
-        setOpening(false);
-        return;
-      }
+      if (!allowed()) return setOpening(false);
       setOpening(true);
       feedback.setPreparationError(null);
       // Archiving pauses the open. The current service check still matters
@@ -502,11 +513,13 @@ export function EmptyState({
         mounted.current &&
         activeRef.current &&
         preparationIntent.current === intent &&
-        currentPair.current === pair;
+        currentPair.current === pair &&
+        apiSource.current();
       const preparing = () => !cancelled && ownsServiceCheck();
       (async () => {
-        await requireCurrentService(ownsServiceCheck);
-        if (!(await officialOpen.allowsOrdinary())) return null;
+        if (!(await canPrepare(ownsServiceCheck, apiSource.allows)))
+          return null;
+        if (!(await officialOpen.allowsOrdinary()) || !allowed()) return null;
         archiveGuard.requireAvailable();
         if (!preparing() || selectionReviewRef.current)
           throw new Error(R.selectionReview);
@@ -561,14 +574,7 @@ export function EmptyState({
           setDraftKey(state.key);
         })
         .catch((error) => {
-          if (
-            !cancelled &&
-            mounted.current &&
-            activeRef.current &&
-            currentPair.current === pair &&
-            preparationIntent.current === intent &&
-            !(error instanceof DraftArchiveBlockedError)
-          ) {
+          if (preparing() && !(error instanceof DraftArchiveBlockedError)) {
             failedPairRef.current = pair;
             feedback.setPreparationError(configurationPreparationNotice(error));
           }
@@ -592,6 +598,7 @@ export function EmptyState({
     };
   }, [
     draftRevision,
+    apiSource.route,
     archiveBlocked,
     selectionNeedsReview,
     agentId,
@@ -712,21 +719,6 @@ export function EmptyState({
     const interrupted = draftPersistence.captureInteractionInterruption();
     if (interrupted()) throw new Error(STRINGS.repair.sendFailed);
     locationOwner.current.retire();
-    const authenticationBlocked = (key = draftKey) => {
-      if (!agentId) return true;
-      const context =
-        (key ? threads.thread(key)?.serviceContext : undefined) ??
-        sourceContext;
-      return (
-        currentAuthenticationRequired(agentId, requestCwd, context) ||
-        (!!service &&
-          currentAuthenticationRequired(
-            agentId,
-            requestCwd,
-            JSON.stringify(service),
-          ))
-      );
-    };
     requireSendSelection();
     if (service) {
       const unchanged = draft && captureDraftConfiguration(draft);
@@ -1165,8 +1157,10 @@ export function EmptyState({
             aria-description={!needsPreparation ? apiSource.label : undefined}
             aria-haspopup="dialog"
             onClick={() => {
-              if (!officialOpen.hasCheck) requestPreparation();
               setChoiceDialog("model");
+              // Keep failed API preparation paused while browsing models.
+              if (service && failedPairRef.current === pair) return;
+              if (!officialOpen.hasCheck) requestPreparation();
             }}
             disabled={
               !canChoose ||

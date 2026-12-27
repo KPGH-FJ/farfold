@@ -19,16 +19,20 @@ export function presentableAgents(cards: AgentCardModel[]): AgentCardModel[] {
   return cards.filter(isAgentPresentable);
 }
 
+/** Eligible for a capability lookup even before preparation finishes. */
+export function hasConversationProgram(card: AgentCardModel): boolean {
+  return (
+    isAgentPresentable(card) &&
+    (card.status === "connected" || card.status === "installed")
+  );
+}
+
 /** Admits a new-conversation choice; never represents a successful model request. */
 export function isAgentReadyForConversation(
   card: AgentCardModel,
   prepared: boolean,
 ): boolean {
-  return (
-    isAgentPresentable(card) &&
-    (card.status === "connected" || card.status === "installed") &&
-    prepared
-  );
+  return hasConversationProgram(card) && prepared;
 }
 
 /** Only reviewed presentation metadata supplies localized descriptions and tags. */
