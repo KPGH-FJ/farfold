@@ -183,15 +183,23 @@ jobs:
           ref: ${{ github.sha }}
           sparse-checkout: scripts/delivery-runner.mjs
           sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.22.3
       - name: Confirm the original assignment from hosted metadata
         env:
           PROBE: ${{ needs.mac-probe.result }}
         run: |
           set -euo pipefail
-          result=$(node scripts/delivery-runner.mjs probe 2>/dev/null)
+          result=$(node scripts/delivery-runner.mjs probe 2>/dev/null) || { echo schedule=reader-error; exit 1; }
           case "$PROBE/$result" in
             success/succeeded|cancelled/unassigned|abandoned/unassigned) echo "schedule=$result" ;;
-            *) exit 1 ;;
+            *)
+              case "$result" in
+                limited|denied|network|server|pending|invalid|unknown) echo "schedule=$result" ;;
+                *) echo schedule=conflict ;;
+              esac
+              exit 1 ;;
           esac
 
   mac-replacement:

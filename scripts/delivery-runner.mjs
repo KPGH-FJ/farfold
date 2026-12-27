@@ -40,17 +40,68 @@ const valid = ({ run, attempt, head }) =>
 
 // The repository is public. Read only two fixed kinds of metadata. No token,
 // checkout, URL from the response, or free-form output is needed.
-async function metadata(path) {
-  const response = await fetch(
+async function metadata(path, send = fetch, mark = () => {}) {
+  const response = await send(
     "https://api.github.com/repos/KPGH-FJ/farfold/" + path,
     {
       redirect: "error",
       signal: AbortSignal.timeout(4000),
-      headers: { accept: "application/vnd.github+json" },
+      headers: {
+        accept: "application/vnd.github+json",
+        "user-agent": "Farfold-CI",
+      },
     },
-  );
-  if (!response.ok || response.headers.has("link")) throw Error("metadata");
-  return response.json();
+  ).catch(() => {
+    mark("network");
+    throw Error("network");
+  });
+  if (!response.ok) {
+    if (
+      response.status === 429 ||
+      response.headers.has("retry-after") ||
+      response.headers.get("x-ratelimit-remaining") === "0"
+    )
+      mark("limited");
+    else mark(response.status >= 500 ? "server" : "denied");
+    throw Error("unavailable");
+  }
+  if (response.headers.has("link")) {
+    mark("invalid");
+    throw Error("metadata");
+  }
+  return response.json().catch(() => {
+    mark("invalid");
+    throw Error("metadata");
+  });
+}
+
+// The manual probe reads a finished job. One delayed confirmation can
+// resolve publication lag. A rate limit or conflicting identity stops it.
+export async function probeMac(target, send = fetch, wait = pause) {
+  let initial;
+  for (let i = 0; i < 2; i++) {
+    let problem;
+    const found = await hostedMac(target, (path) =>
+      metadata(path, send, (code) => {
+        problem = code;
+      }),
+    );
+    if (problem) {
+      if (i || (problem !== "network" && problem !== "server")) return problem;
+    } else {
+      if (
+        initial &&
+        (found.id !== initial.id ||
+          found.created !== initial.created ||
+          (initial.state === "running" && found.state === "unassigned"))
+      )
+        return "unknown";
+      if (!["running", "queued"].includes(found.state)) return found.state;
+      initial = found;
+    }
+    if (!i) await wait(5000);
+  }
+  return "pending";
 }
 
 export async function hostedMac(target, read = metadata) {
@@ -175,7 +226,7 @@ if (
         : process.env.GITHUB_SHA,
   };
   if (process.argv[2] === "probe") {
-    console.log((await hostedMac(target)).state);
+    console.log(await probeMac(target));
   } else if (process.argv[2] === "admit") {
     console.log(await windowsAdmission(target));
   } else {

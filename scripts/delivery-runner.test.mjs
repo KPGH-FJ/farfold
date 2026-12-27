@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { hostedMac, windowsAdmission } from "./delivery-runner.mjs";
+import { hostedMac, probeMac, windowsAdmission } from "./delivery-runner.mjs";
 
 const target = { run: 273, attempt: 2, head: "a".repeat(40) };
 const note = {
@@ -205,6 +205,68 @@ it("bounds queue observation and falls back to the complete checks", async () =>
   expect(waits).toBeLessThanOrEqual(32);
 });
 
+it("rechecks delayed confirmation but stops on conflicts, rejection and rate limits", async () => {
+  const ok = job(2, done);
+  for (const [from, to, state, waits] of [
+    [job(2, running), ok, "succeeded", 1],
+    [job(2, running), { ...ok, id: 999 }, "unknown", 1],
+    [job(2, running), job(), "unknown", 1],
+    [job(2, running), job(2, running), "pending", 1],
+    [job(2, { runner_id: 18 }), ok, "unknown", 0],
+    ["timeout", ok, "succeeded", 1],
+    ["timeout", "timeout", "network", 1],
+    [502, 502, "server", 1],
+    [403, ok, "denied", 0],
+    [429, ok, "limited", 0],
+    ["limit", ok, "limited", 0],
+    ["busy", ok, "limited", 0],
+    ["malformed", ok, "invalid", 0],
+    ["pages", ok, "invalid", 0],
+  ]) {
+    let requests = 0,
+      elapsed = 0;
+    const calls = [];
+    const endpoint = "https://api.github.com/repos/KPGH-FJ/farfold/";
+    const notes = endpoint + "check-runs/30002/annotations?per_page=100";
+    const send = async (url, options) => {
+      calls.push([url, options.redirect, Object.keys(options.headers).sort()]);
+      if (url === notes) return Response.json([note]);
+      const value = requests++ ? to : from;
+      if (value === "timeout") throw Error("private");
+      if (value === "malformed") return new Response("private");
+      if (value === "pages")
+        return new Response("{}", { headers: { link: "private" } });
+      if (value === "limit")
+        return new Response("private", {
+          status: 403,
+          headers: { "x-ratelimit-remaining": "0" },
+        });
+      if (value === "busy")
+        return new Response("private", {
+          status: 503,
+          headers: { "retry-after": "120" },
+        });
+      if (typeof value === "number")
+        return new Response("private", { status: value });
+      return Response.json({ jobs: [value], total_count: 1 });
+    };
+    expect(
+      await probeMac(target, send, async (ms) => {
+        elapsed += ms;
+      }),
+    ).toBe(state);
+    const paths = Array(waits + 1).fill(
+      endpoint + "actions/runs/273/attempts/2/jobs?per_page=100",
+    );
+    if (to?.conclusion === "cancelled") paths.push(notes);
+    expect(calls).toEqual(
+      paths.map((url) => [url, "error", ["accept", "user-agent"]]),
+    );
+    expect(requests).toBe(waits + 1);
+    expect(elapsed).toBe(waits * 5000);
+  }
+});
+
 const probe = readFileSync(
   ".github/workflows/windows-launch-prerequisites.yml",
   "utf8",
@@ -254,7 +316,8 @@ it.skipIf(process.platform === "win32")(
             : ["abandoned", "cancelled"].includes(PROBE) &&
               fact === "unassigned";
         expect(result.status).toBe(ok ? 0 : 1);
-        expect(result.stdout).toBe(ok ? "schedule=" + fact + "\n" : "");
+        const outcome = ok || fact === "unknown" ? fact : "conflict";
+        expect(result.stdout).toBe("schedule=" + outcome + "\n");
       }
     }
   },
