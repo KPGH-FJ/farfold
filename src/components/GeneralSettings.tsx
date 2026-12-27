@@ -329,10 +329,11 @@ export function GeneralSettings({
         <details className="general-archive-rules">
           <summary>{R.notificationDetails}</summary>
           <p>{N.systemHint}</p>
-          <p className="auth-note">{N.navigationHint}</p>
-          {notifications.clickRequiresRunning && (
-            <p className="auth-note">{N.runningNavigationHint}</p>
-          )}
+          <p className="auth-note">
+            {notifications.clickRequiresRunning
+              ? N.runningNavigationHint
+              : N.navigationHint}
+          </p>
           {(notifications.systemAlert === null ||
             notifications.systemSound === null) && (
             <p className="auth-note">{N.systemOptionsUnknown}</p>
@@ -349,6 +350,7 @@ export function GeneralSettings({
           </p>
         )}
         <NotificationTestControl
+          clickRequiresRunning={notifications.clickRequiresRunning}
           ready={notifications.ready}
           saving={notifications.saving}
           error={notifications.error}

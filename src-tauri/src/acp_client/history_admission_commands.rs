@@ -28,6 +28,8 @@ pub(super) struct HistoryRequest {
     pub(super) owner: Owner,
     pub(super) progress: Progress,
     pub(super) preparation_bytes: usize,
+    // Retain the requested path too: a new alias can resolve outside the archive.
+    pub(super) requested_cwd: Option<String>,
 }
 impl HistoryRequest {
     pub(super) fn from_window(
@@ -35,6 +37,7 @@ impl HistoryRequest {
         window: &Window,
         token: &str,
         agent: &str,
+        cwd: &str,
         channel: Channel<HistoryAdmissionPhase>,
     ) -> Result<Self, String> {
         let owner = manager
@@ -47,6 +50,7 @@ impl HistoryRequest {
         Ok(Self {
             owner,
             preparation_bytes: 0,
+            requested_cwd: Some(cwd.to_owned()),
             progress: Arc::new(move |phase| {
                 let history_delivery = if phase == HistoryAdmissionState::Starting {
                     Some(gate.arm_renderer(&delivery_owner).map_err(|_| ())?)

@@ -203,8 +203,10 @@ it.each(["stopping", "failed-tool", "connection-unknown"])(
       phase: "suppressed",
       reason: "not_pending",
     });
+    const retired = f.n.diagnostic();
     release("suppressed");
     await tick();
+    expect(f.n.diagnostic()).toEqual(retired);
     f.s.stopping = false;
     f.n.checkSuccess(f.s);
     expect(f.submit).toHaveBeenCalledTimes(1);

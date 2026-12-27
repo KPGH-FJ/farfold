@@ -49,10 +49,10 @@ fn captured_global_info_and_tree_attributes_preserve_precedence_and_path_escapin
     let s = inspect::snapshot(&r.root).unwrap();
     let args = args(&r, s.head.clone().unwrap());
     let checkout = checkout::Checkout::prepare(&s, args.branch.oid()).unwrap();
-    let mut intent = create::validate(&s, &args).unwrap();
+    let mut intent = create::validate(&s, &args, &Default::default()).unwrap();
     fs::create_dir(&intent.target).unwrap();
     intent.target_stamp = Some(inspect::stamp(Path::new(&intent.target)).unwrap());
-    create::add(&intent, &AtomicBool::new(false)).unwrap();
+    create::add(&intent, &Default::default()).unwrap();
     checkout
         .materialize(&intent, &AtomicBool::new(false))
         .unwrap();
@@ -85,7 +85,7 @@ fn checkout_after_info_filter_mutation_uses_captured_attributes_without_executin
     let s = inspect::snapshot(&r.root).unwrap();
     let args = args(&r, s.head.clone().unwrap());
     let checkout = checkout::Checkout::prepare(&s, args.branch.oid()).unwrap();
-    let mut intent = create::validate(&s, &args).unwrap();
+    let mut intent = create::validate(&s, &args, &Default::default()).unwrap();
     let canary = r._dir.path().join("helper-ran");
     git(
         &r.root,
@@ -98,7 +98,7 @@ fn checkout_after_info_filter_mutation_uses_captured_attributes_without_executin
     fs::write(r.root.join(".git/info/attributes"), "a.txt filter=late\n").unwrap();
     fs::create_dir(&intent.target).unwrap();
     intent.target_stamp = Some(inspect::stamp(Path::new(&intent.target)).unwrap());
-    create::add(&intent, &AtomicBool::new(false)).unwrap();
+    create::add(&intent, &Default::default()).unwrap();
     checkout
         .materialize(&intent, &AtomicBool::new(false))
         .unwrap();
@@ -118,7 +118,7 @@ fn held_checkout_denies_late_source_config_mutation_and_keeps_source_and_target_
     let s = inspect::snapshot(&r.root).unwrap();
     let args = args(&r, s.head.clone().unwrap());
     let checkout = checkout::Checkout::prepare(&s, args.branch.oid()).unwrap();
-    let mut intent = create::validate(&s, &args).unwrap();
+    let mut intent = create::validate(&s, &args, &Default::default()).unwrap();
     let canary = r._dir.path().join("helper-ran");
     let mut replacement = before_config.clone();
     replacement.extend_from_slice(
@@ -142,7 +142,7 @@ fn held_checkout_denies_late_source_config_mutation_and_keeps_source_and_target_
     assert!(!canary.exists());
     fs::create_dir(&intent.target).unwrap();
     intent.target_stamp = Some(inspect::stamp(Path::new(&intent.target)).unwrap());
-    create::add(&intent, &AtomicBool::new(false)).unwrap();
+    create::add(&intent, &Default::default()).unwrap();
     checkout
         .materialize(&intent, &AtomicBool::new(false))
         .unwrap();
@@ -196,7 +196,7 @@ fn add_after_preflight_cannot_lazy_fetch_from_mutated_source_configuration() {
     let oid = s.head.clone().unwrap();
     let args = args(&r, oid.clone());
     let _checkout = checkout::Checkout::prepare(&s, &oid).unwrap();
-    let mut intent = create::validate(&s, &args).unwrap();
+    let mut intent = create::validate(&s, &args, &Default::default()).unwrap();
     fs::create_dir(&intent.target).unwrap();
     intent.target_stamp = Some(inspect::stamp(Path::new(&intent.target)).unwrap());
     let canary = r._dir.path().join("late-add-fetch-ran");
@@ -219,7 +219,7 @@ fn add_after_preflight_cannot_lazy_fetch_from_mutated_source_configuration() {
     git(&r.root, &["config", "remote.owned.promisor", "true"]);
     git(&r.root, &["config", "protocol.ext.allow", "always"]);
     fs::remove_file(r.root.join(".git/objects").join(&oid[..2]).join(&oid[2..])).unwrap();
-    assert!(create::add(&intent, &AtomicBool::new(false)).is_err());
+    assert!(create::add(&intent, &Default::default()).is_err());
     assert!(
         !canary.exists(),
         "source worktree registration must never run a remote helper after preflight"
@@ -250,10 +250,10 @@ fn linked_source_uses_common_info_attributes_for_materialization_and_filter_guar
     let s = inspect::snapshot(&linked).unwrap();
     let args = args(&r, s.head.clone().unwrap());
     let checkout = checkout::Checkout::prepare(&s, args.branch.oid()).unwrap();
-    let mut intent = create::validate(&s, &args).unwrap();
+    let mut intent = create::validate(&s, &args, &Default::default()).unwrap();
     fs::create_dir(&intent.target).unwrap();
     intent.target_stamp = Some(inspect::stamp(Path::new(&intent.target)).unwrap());
-    create::add(&intent, &AtomicBool::new(false)).unwrap();
+    create::add(&intent, &Default::default()).unwrap();
     checkout
         .materialize(&intent, &AtomicBool::new(false))
         .unwrap();
@@ -320,4 +320,45 @@ fn literal_filter_sentinel_names_cannot_silently_skip_a_real_registered_transfor
             Some("filters")
         );
     }
+}
+
+#[test]
+fn start_rechecks_prepared_repository_identity_branch_and_destination_before_reservation() {
+    let r = Repo::new();
+    let snap = inspect::snapshot(&r.root).unwrap();
+    let input = args(&r, snap.head.clone().unwrap());
+    let intent = create::validate(&snap, &input, &Default::default()).unwrap();
+    let target = Path::new(&intent.target);
+    let mut stale = intent.clone();
+    stale.source.repository_root.push_str("-other");
+    assert_eq!(
+        create::revalidate(&stale, &Default::default())
+            .err()
+            .unwrap()
+            .code,
+        "changed"
+    );
+    assert!(!target.exists());
+
+    git(&r.root, &["branch", "owned-checkout", "HEAD"]);
+    assert_eq!(
+        create::revalidate(&intent, &Default::default())
+            .err()
+            .unwrap()
+            .code,
+        "branchExists"
+    );
+    assert!(!target.exists());
+
+    fs::create_dir(target).unwrap();
+    let note = target.join("notes.txt");
+    fs::write(&note, b"keep").unwrap();
+    assert_eq!(
+        create::revalidate(&intent, &Default::default())
+            .err()
+            .unwrap()
+            .code,
+        "targetExists"
+    );
+    assert_eq!(fs::read(note).unwrap(), b"keep");
 }

@@ -600,6 +600,7 @@ pub async fn session_fork_current(
         &window,
         &open_token,
         &agent_id,
+        &cwd,
         admission_channel,
     )?;
     let mut preparation =

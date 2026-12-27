@@ -176,11 +176,12 @@ export class BrowserSharingController {
   private publish(patch: Partial<BrowserSharingSnapshot>) {
     if (this.disposed) return;
     this.snapshot = { ...this.snapshot, ...patch };
-    browserSharingAttention.update(
-      this.attentionOwner,
-      this.scope.taskKey,
-      this.snapshot.pendingRequest?.requestId ?? null,
-    );
+    if (patch.pendingRequest !== undefined)
+      browserSharingAttention.update(
+        this.attentionOwner,
+        this.scope.taskKey,
+        patch.pendingRequest?.requestId ?? null,
+      );
     this.listeners.forEach((listener) => listener());
   }
   /** Inactive views keep observing cancellation/stop receipts but cannot act. */
@@ -507,12 +508,18 @@ export class BrowserSharingController {
     // remains in the conversation, without a second waiting status here.
     await this.run(
       allow ? "allow" : "deny",
-      () =>
-        this.client.respond({
+      () => {
+        browserSharingAttention.responded(
+          this.attentionOwner,
+          this.scope.taskKey,
+          requestId,
+        );
+        return this.client.respond({
           ...this.input(pending.label),
           requestId,
           allow,
-        }),
+        });
+      },
       pending.control ? "" : allow ? S.allowed : S.denied,
     );
   };

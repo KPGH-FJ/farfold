@@ -59,6 +59,8 @@ export function agentOpenError(reason: unknown): string | undefined {
       return ERROR_STRINGS.agentOpenSendOutcomeUnknown;
     case "AGENT_OPEN_SAVED_WORK_LOCATION_CHANGED":
       return ERROR_STRINGS.savedWorkLocationChanged;
+    case "AGENT_OPEN_WORKTREE_LIST_UNAVAILABLE":
+      return ERROR_STRINGS.worktreeListUnavailable;
     case "AGENT_OPEN_HISTORY_CONTINUATION_UNSAFE":
       return ERROR_STRINGS.historyContinuationUnsafe;
     case "AGENT_OPEN_PROGRAM_PREPARATION_FAILED":

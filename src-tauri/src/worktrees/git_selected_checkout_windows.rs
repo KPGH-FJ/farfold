@@ -57,13 +57,13 @@ impl SelectedCheckout {
     pub(in crate::worktrees) fn prepare(
         snapshot: &crate::worktrees::inspect::Snapshot,
         oid: &str,
+        cancel: &std::sync::Arc<AtomicBool>,
     ) -> Result<Self> {
         crate::worktrees::inspect::target_allowed(snapshot, oid)?;
-        let cancel = AtomicBool::new(false);
-        let context = ReadContext::open(Path::new(&snapshot.root))?;
+        let context = ReadContext::open_with_cancel(Path::new(&snapshot.root), cancel.clone())?;
         context.scope.matches(snapshot)?;
         let format =
-            match super::super::query(&context, snapshot, super::super::Query::Format, &cancel)?
+            match super::super::query(&context, snapshot, super::super::Query::Format, cancel)?
                 .as_slice()
             {
                 b"sha1\n" => "sha1",
@@ -77,8 +77,8 @@ impl SelectedCheckout {
             format: format.to_owned(),
         };
         let (configs, attributes) =
-            with_profile(&owner, &cancel, |evaluator, configs, attributes| {
-                entries(evaluator, configs, &cancel)?;
+            with_profile(&owner, cancel, |evaluator, configs, attributes| {
+                entries(evaluator, configs, cancel)?;
                 Ok((configs.to_vec(), attributes.to_vec()))
             })?;
         Ok(Self {

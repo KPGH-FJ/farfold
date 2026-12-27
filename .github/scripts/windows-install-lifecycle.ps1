@@ -214,7 +214,7 @@ function Reg-State([Microsoft.Win32.RegistryHive]$Hive, [Microsoft.Win32.Registr
     if ($null -eq $item) { return $null }
     try {
       $state = [ordered]@{}
-      foreach ($name in @('', 'DisplayName', 'Publisher', 'DisplayVersion', 'InstallLocation', 'UninstallString', 'MainBinaryName', 'Installer Language')) { if ($item.GetValueNames() -contains $name) { $state[$name] = $item.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } }
+      foreach ($name in @('', 'DisplayName', 'Publisher', 'DisplayVersion', 'InstallLocation', 'UninstallString', 'MainBinaryName', 'Installer Language', 'CustomActivator', 'FarfoldNotificationOwner')) { if ($item.GetValueNames() -contains $name) { $state[$name] = $item.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } }
       return $state
     } finally { $item.Dispose() }
   } finally { $root.Dispose() }
@@ -306,6 +306,13 @@ try {
   $local = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) $config.identifier
   $arp = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Farfold'
   $memory = "Software\$($selection.definitions.MANUFACTURER)\Farfold"
+  $toastClsid = '{4BC92B83-3686-4474-9550-8E8AAD978E6D}'
+  function Assert-NoToastServer {
+    foreach ($hive in @('CurrentUser', 'LocalMachine')) { foreach ($view in @('Registry64', 'Registry32')) {
+      if ($null -ne (Reg-State $hive $view "Software\Classes\CLSID\$toastClsid")) { throw 'The reminder callback must not have a persistent COM registration or LocalServer32' }
+    } }
+  }
+  Assert-NoToastServer
   $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Farfold.lnk'
   $startLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Farfold.lnk'
   foreach ($path in @($taskRoot, $roaming, $local, $desktop, $startLink, (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Farfold'))) { Plain-Path $path; if (Test-Path -LiteralPath $path) { throw 'Preexisting installation, data or shortcut: this check will not touch it' } }
@@ -350,6 +357,7 @@ try {
   }
   Write-Record 'sentinel-seed.json' $sentinels
   function State-Snapshot {
+    Assert-NoToastServer
     $files = [ordered]@{}
     foreach ($file in @(Get-ChildItem -LiteralPath $installDir -Recurse -File | Sort-Object FullName)) { $files[$file.FullName.Substring($installDir.Length)] = File-State $file.FullName }
     $registry = [ordered]@{}
@@ -359,6 +367,8 @@ try {
     return [ordered]@{ files = $files; registry = $registry; desktop = Link-State $desktop; start = Link-State $startLink; sentinels = @($sentinels | ForEach-Object { File-State $_.path }) }
   }
   $beforeBlocked = State-Snapshot
+  $toast = $beforeBlocked.registry['CurrentUser/Registry64'].aumid
+  if ($toast.DisplayName -cne $config.productName -or $toast.CustomActivator -cne $toastClsid -or $toast.FarfoldNotificationOwner -cne $main) { throw 'Per-user reminder registration does not match the installed image and activator' }
   foreach ($view in @('Registry64', 'Registry32')) {
     $machine = $beforeBlocked.registry["LocalMachine/$view"]
     if ($null -ne $machine.arp -or $null -ne $machine.memory -or $null -ne $machine.aumid) { throw 'Per-user install wrote a machine-wide product registration' }
@@ -431,6 +441,7 @@ public static class FarfoldInstallerOwnedFixture {
   if (Test-Path -LiteralPath $installDir) { Plain-Path $installDir; [IO.Directory]::Delete($installDir, $false); $controllerCleanup.emptyInstallDirectoryDeletedByController = $true }
   Write-Record 'controller-cleanup.json' $controllerCleanup
   $finalRegistry = [ordered]@{}
+  Assert-NoToastServer
   foreach ($hive in @('CurrentUser', 'LocalMachine')) { foreach ($view in @('Registry64', 'Registry32')) {
     $values = [ordered]@{ arp = Reg-State $hive $view $arp; memory = Reg-State $hive $view $memory; aumid = Reg-State $hive $view 'Software\Classes\AppUserModelId\ai.farfold.desktop' }
     $finalRegistry["$hive/$view"] = $values
