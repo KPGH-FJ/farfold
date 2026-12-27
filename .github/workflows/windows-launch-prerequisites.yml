@@ -80,12 +80,36 @@ jobs:
           Remove-Item Env:GITHUB_OUTPUT, Env:GITHUB_STEP_SUMMARY, Env:GITHUB_ENV, Env:GITHUB_STATE, Env:GITHUB_PATH -ErrorAction SilentlyContinue
           python.exe -c "import sys; assert sys.version_info >= (3, 9)" *> $null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $rows = @(node.exe scripts/windows-ci-comparison.mjs '${{ matrix.lane }}' 2>$null)
-          $status = $LASTEXITCODE
-          foreach ($row in $rows) {
-            if ($row -cmatch '\A(timing=(cold[0-7]|warm[12]|list) ms=[0-9]{1,9} ok=[01]|group=(remaining|maintenance) passed=[1-9][0-9]{0,4} ignored=[0-9]{1,5} digest=[0-9a-f]{64}|comparison=incomplete)\z') { Write-Output $row }
+          try {
+            # Do not let PowerShell interpret a child process's diagnostics as streams.
+            $start = [System.Diagnostics.ProcessStartInfo]::new()
+            $start.FileName = @(Get-Command node.exe -CommandType Application -ErrorAction Stop)[0].Source
+            $start.WorkingDirectory = (Get-Location).Path
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            foreach ($arg in @('scripts/windows-ci-comparison.mjs', '${{ matrix.lane }}')) {
+              $start.ArgumentList.Add($arg)
+            }
+            $child = [System.Diagnostics.Process]::Start($start)
+            try {
+              $discard = $child.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)
+              while ($null -ne ($row = $child.StandardOutput.ReadLine())) {
+                if ($row -cmatch '\Atiming=(cold[0-7]|warm[12]|list) ms=[0-9]{1,9} ok=[01]\z') { Write-Output $row }
+                if ($row -cmatch '\Agroup=(remaining|maintenance) passed=[1-9][0-9]{0,4} ignored=[0-9]{1,5} digest=[0-9a-f]{64}\z') { Write-Output $row }
+                if ($row -cmatch '\Ainventory=(lines|cases|totals|expected|completed|results|filtered|passed|ignored|missing|extra|modules|children) count=[0-9]{1,5}\z') { Write-Output $row }
+                if ($row -cmatch '\Astage=(checkout|commands|inventory|results|warm|clean|complete|incomplete)\z') { Write-Output $row }
+              }
+              $child.WaitForExit()
+              $null = $discard.GetAwaiter().GetResult()
+              exit $child.ExitCode
+            } finally {
+              $child.Dispose()
+            }
+          } catch {
+            Write-Output 'stage=incomplete'
+            exit 1
           }
-          exit $status
 
   selected:
     if: inputs.cohort != 'DeliveryComparison'

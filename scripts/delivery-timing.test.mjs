@@ -76,7 +76,44 @@ it("separates wall time, prior attempts, machine seconds and parallel costs", ()
     groups: {},
   });
   expect(Object.keys(summarizeDelivery([reused]).groups)).toEqual([]);
+  // Old times alone do not prove reuse. A different runner makes this
+  // incompatible with both the first execution and the final attempt.
+  next[2].runner_id++;
+  expect(() => measureDelivery(retry, page([...first, ...next]))).toThrow();
 });
+
+it.each(["run", "jobs", "annotations"])(
+  "isolates an unavailable %s response to the affected observation",
+  (missing) => {
+    const data = readTiming(["12", "13"], (path) => {
+      if (path === "actions/runs/13") return { ...run, id: 13 };
+      if (path.startsWith("actions/runs/13/jobs?"))
+        return page(jobs().map((job) => ({ ...job, run_id: 13 })));
+      if (path === "actions/runs/12" && missing !== "run")
+        return { ...run, conclusion: "failure" };
+      if (
+        path.startsWith("actions/runs/12/jobs?") &&
+        missing === "annotations"
+      ) {
+        const rows = jobs();
+        Object.assign(rows[1], {
+          runner_id: 0,
+          conclusion: "cancelled",
+          steps: [],
+        });
+        return page(rows);
+      }
+      throw new Error("hidden details");
+    });
+    expect(data.summary).toMatchObject({
+      sampled: 2,
+      unknown: [12],
+      measured: 1,
+    });
+    expect(data.rows[1].group).toBe("macos+windows");
+    expect(JSON.stringify(data)).not.toContain("hidden");
+  },
+);
 
 it("keeps an active run separate and recognizes an unassigned cancellation only with an exact annotation", () => {
   const rows = jobs();
@@ -195,4 +232,18 @@ it("flags sustained delays only with comparable completed samples", () => {
     summarizeDelivery(samples.slice(-9)).groups[row.group].aboveTarget,
   ).toEqual([]);
   expect(() => summarizeDelivery([row, row])).toThrow();
+});
+
+it("includes the exact ten percent regression boundary", () => {
+  const row = measureDelivery(run, page(jobs()));
+  const samples = Array.from({ length: 20 }, (_, i) => ({
+    ...row,
+    id: 100 + i,
+    created: i,
+    seconds: i < 10 ? 3000 : 3300,
+    finalSeconds: i < 10 ? 3000 : 3299,
+  }));
+  expect(summarizeDelivery(samples).groups[row.group].slower).toEqual([
+    { event: "pull_request", metric: "seconds", prior: 3000, current: 3300 },
+  ]);
 });

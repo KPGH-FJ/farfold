@@ -103,6 +103,7 @@ function pushScope(base, previous, head) {
         advice = "合并含冲突处理或额外改动，逐项核对交付。";
       } else if (
         paths.length &&
+        !paths.includes("docs/development-delivery.md") &&
         paths.every((path) =>
           /^(?:AGENTS|README|PRODUCT|INTERNAL-USE|(?:docs|plans)\/.+)\.md$/.test(
             path,
@@ -116,6 +117,16 @@ function pushScope(base, previous, head) {
         sync = "review-upstream";
         advice =
           "主线改动涉及前端或原生输入。先核依赖、相互影响和应补验范围，影响正确性时及时同步。";
+      } else if (
+        paths.some((path) =>
+          /^(?:\.github\/(?:workflows|actions)\/|scripts\/(?:delivery-|check-project-docs\.|privacy-)|docs\/development-delivery\.md$)/.test(
+            path,
+          ),
+        )
+      ) {
+        sync = "review-checks";
+        advice =
+          "主线更新了检查或交付规则。先核当前预览、失败修复和回执兼容性，需要新规则时及时同步。";
       } else {
         sync = "coordinate";
         advice =

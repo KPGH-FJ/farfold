@@ -7,13 +7,15 @@ import {
   parseWindowsTestResult,
   requiredWindowsAffectedCommands,
 } from "./delivery-check.mjs";
+import { checkEnvironment } from "./delivery-check-environment.mjs";
 
 // Use substring filters on the parent harness. --exact would bypass the
 // isolation slot and the timeout of the child process in these suites.
+// Keep the six cold_restore_recheck cases with the shorter, non-maintenance
+// lane. The complementary skip list is derived from this same set.
 const modules = [
   "worktrees::remove_boundary_tests::",
   "worktrees::manager::remove_recheck_tests::",
-  "worktrees::manager::cold_restore_recheck_tests::",
   "worktrees::recover_tests::",
   "worktrees::recovery_tests::",
   "worktrees::recovery_ordinary_windows_tests::",
@@ -46,7 +48,7 @@ export function comparisonCommands(lane) {
 
 // The independent, unfiltered inventory must match the actual completed rows.
 // Never count a missing test, or a filtered/ignored test, as a pass.
-export function comparisonEvidence(lane, inventory, output) {
+export function comparisonEvidence(lane, inventory, output, report = () => {}) {
   assert.ok(["reference", "remaining", "maintenance"].includes(lane));
   const names = inventory.replaceAll("\r", "").split("\n").filter(Boolean);
   const totals = names.filter((line) =>
@@ -55,20 +57,38 @@ export function comparisonEvidence(lane, inventory, output) {
   const cases = names
     .filter((line) => /^[\w:]+: test$/.test(line))
     .map((line) => line.slice(0, -6));
-  assert.equal(cases.length + totals.length, names.length);
-  assert.equal(
-    cases.length,
-    totals.reduce((n, row) => n + parseInt(row, 10), 0),
+  const listed = totals.reduce((n, row) => n + parseInt(row, 10), 0);
+  const covered = modules.filter((part) =>
+    cases.some((name) => name.includes(part)),
   );
+  report("lines", names.length);
+  report("cases", cases.length);
+  report("totals", listed);
+  report("modules", covered.length);
+  assert.equal(cases.length + totals.length, names.length);
+  assert.equal(cases.length, listed);
   assert.equal(new Set(cases).size, cases.length);
-  assert.ok(modules.every((part) => cases.some((name) => name.includes(part))));
-  const text = output.replaceAll("\r", "");
+  assert.equal(covered.length, modules.length);
+  // windows_conpty::run forwards the ignored child's whole libtest stdout.
+  // Count that nested run in the digest, never as a top-level pass. Require
+  // a complete one-test block and a separate ignored row in the parent.
+  const children = [];
+  const text = output
+    .replaceAll("\r", "")
+    .replace(
+      /^running 1 test\ntest ([\w:]+) \.\.\. ok\n\ntest result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; (\d+) filtered out; finished in \d+\.\d+s$/gm,
+      (_, name, filtered) => {
+        assert.equal(Number(filtered), cases.length - 1);
+        children.push(name);
+        return "";
+      },
+    );
+  report("children", children.length);
   const summaries = [
     ...text.matchAll(
-      /^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; 0 measured; (\d+) filtered out; finished in [\d.]+s$/gm,
+      /^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; 0 measured; (\d+) filtered out; finished in \d+\.\d+s$/gm,
     ),
   ];
-  assert.ok(summaries.length > 0);
   const rows = [
     ...text.matchAll(
       /^test ([\w:]+)(?: - should panic)? \.\.\. (ok|ignored)(?:, .*)?$/gm,
@@ -78,20 +98,31 @@ export function comparisonEvidence(lane, inventory, output) {
     (name) =>
       lane === "reference" || maintenance(name) === (lane === "maintenance"),
   );
+  const completed = new Set(rows.map(([, name]) => name));
+  const wanted = new Set(expected);
+  report("expected", expected.length);
+  report("completed", rows.length);
+  report("results", summaries.length);
+  report("missing", expected.filter((name) => !completed.has(name)).length);
+  report("extra", rows.filter(([, name]) => !wanted.has(name)).length);
+  const total = (index) => summaries.reduce((n, s) => n + Number(s[index]), 0);
+  report("passed", total(1));
+  report("ignored", total(2));
+  report("filtered", total(3));
+  assert.ok(summaries.length > 0);
+  assert.equal(summaries.length, [...text.matchAll(/^test result:/gm)].length);
   assert.deepEqual(rows.map(([, name]) => name).sort(), expected.sort());
+  const ignored = new Set(
+    rows.filter((row) => row[2] === "ignored").map((row) => row[1]),
+  );
+  assert.ok(children.every((name) => ignored.has(name)));
   for (const [index, outcome] of [
     [1, "ok"],
     [2, "ignored"],
   ]) {
-    assert.equal(
-      rows.filter((row) => row[2] === outcome).length,
-      summaries.reduce((n, s) => n + Number(s[index]), 0),
-    );
+    assert.equal(rows.filter((row) => row[2] === outcome).length, total(index));
   }
-  assert.equal(
-    summaries.reduce((n, s) => n + Number(s[3]), 0),
-    cases.length - rows.length,
-  );
+  assert.equal(total(3), cases.length - rows.length);
   return ["remaining", "maintenance"]
     .filter((key) => lane === "reference" || lane === key)
     .map((key) => {
@@ -104,7 +135,12 @@ export function comparisonEvidence(lane, inventory, output) {
         key,
         passed,
         ignored: selected.length - passed,
-        digest: hash(selected.map(([, name, status]) => [name, status])),
+        digest: hash([
+          ...selected.map(([, name, status]) => [name, status]),
+          ...children
+            .filter((name) => maintenance(name) === (key === "maintenance"))
+            .map((name) => [name, "isolated"]),
+        ]),
       };
     });
 }
@@ -112,6 +148,7 @@ export function comparisonEvidence(lane, inventory, output) {
 function execute([program, ...args], label) {
   const start = performance.now();
   const result = spawnSync(program, args, {
+    env: checkEnvironment([program, ...args]),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
     maxBuffer: 64 * 1024 * 1024,
@@ -130,6 +167,7 @@ function execute([program, ...args], label) {
 }
 
 function compare(lane) {
+  console.log("stage=checkout");
   assert.equal(process.platform + "-" + process.arch, "win32-x64");
   const head = process.env.GITHUB_SHA;
   assert.match(head, /^[a-f0-9]{40}$/);
@@ -138,6 +176,7 @@ function compare(lane) {
     assert.equal(execute(["git", "status", "--porcelain"]).trim(), "");
   };
   clean();
+  console.log("stage=commands");
   const commands = comparisonCommands(lane);
   let suite;
   for (const [i, cmd] of commands.entries()) {
@@ -150,14 +189,20 @@ function compare(lane) {
       });
     if (i === commands.length - 1) suite = output;
   }
+  console.log("stage=inventory");
   const full = requiredWindowsAffectedCommands().at(-1);
   const inventory = execute([...full.slice(0, -2), "--", "--list"], "list");
-  const evidence = comparisonEvidence(lane, inventory, suite);
+  console.log("stage=results");
+  const evidence = comparisonEvidence(lane, inventory, suite, (field, count) =>
+    console.log("inventory=" + field + " count=" + count),
+  );
   if (lane === "reference") {
+    console.log("stage=warm");
     // Upper bound only. Rebuild the same two targets in this same clean VM.
     execute(commands[1], "warm1");
     execute(commands[2], "warm2");
   }
+  console.log("stage=clean");
   clean();
   for (const { key, passed, ignored, digest } of evidence)
     console.log(
@@ -170,6 +215,7 @@ function compare(lane) {
         " digest=" +
         digest,
     );
+  console.log("stage=complete");
 }
 
 if (
@@ -179,7 +225,7 @@ if (
   try {
     compare(process.argv[2]);
   } catch {
-    console.log("comparison=incomplete");
+    console.log("stage=incomplete");
     process.exitCode = 1;
   }
 }

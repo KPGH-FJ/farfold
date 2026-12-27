@@ -110,6 +110,8 @@ export function measureDelivery(run, page, annotations = () => []) {
         carried++;
         continue;
       }
+      // Only a confirmed carried job can predate the last attempt.
+      assert.ok(i === attempt ? a >= last : b <= last);
       seen.set(key, j.conclusion);
       machines[os] += b - a;
       if (i > 1) retryMachineSeconds += b - a;
@@ -168,7 +170,7 @@ function changes(set) {
           .p50;
       const current = median(0),
         prior = median(10);
-      if (current - prior >= 60 && current >= prior * 1.1)
+      if (current - prior >= 60 && current * 10 >= prior * 11)
         signals.push({ event, metric, prior, current });
     }
   }
@@ -266,25 +268,23 @@ export function readTiming(args, read = get) {
         "actions/workflows/delivery.yml/runs?exclude_pull_requests=true&per_page=" +
           count,
       ).workflow_runs
-    : args.map((id) => {
-        const run = read("actions/runs/" + id);
-        assert.equal(run.id, Number(id));
-        return run;
-      });
+    : args.map((id) => ({ id: Number(id) }));
   assert.ok(Array.isArray(runs) && runs.length > 0 && runs.length <= count);
   assert.equal(new Set(runs.map((r) => r.id)).size, runs.length);
-  const rows = runs.map((run) => {
-    assert.ok(positive(run.id));
-    const page =
-      run.status === "completed"
-        ? read("actions/runs/" + run.id + "/jobs?filter=all&per_page=100")
-        : null;
+  const rows = runs.map((item) => {
+    assert.ok(positive(item.id));
     try {
+      const run = recent ? item : read("actions/runs/" + item.id);
+      assert.equal(run.id, item.id);
+      const page =
+        run.status === "completed"
+          ? read("actions/runs/" + run.id + "/jobs?filter=all&per_page=100")
+          : null;
       return measureDelivery(run, page, (id) =>
         read("check-runs/" + id + "/annotations?per_page=100"),
       );
     } catch {
-      return { id: run.id, state: "unknown" };
+      return { id: item.id, state: "unknown" };
     }
   });
   return { summary: summarizeDelivery(rows), rows };
@@ -294,7 +294,10 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   try {
-    console.log(JSON.stringify(readTiming(process.argv.slice(2)), null, 2));
+    const timing = readTiming(process.argv.slice(2));
+    console.log(JSON.stringify(timing, null, 2));
+    if (timing.summary.unknown.length === timing.summary.sampled)
+      process.exitCode = 1;
   } catch {
     console.error(
       "Unable to read delivery timings. Supply unique run IDs or --recent 1..100 and check GitHub access.",
