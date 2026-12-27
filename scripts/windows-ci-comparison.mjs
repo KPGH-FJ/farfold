@@ -49,6 +49,36 @@ export function comparisonCommands(lane) {
 
 // Rust's --list includes disabled tests. Query --ignored --list separately
 // to establish which outcomes are legal before accepting a partition.
+// Some isolated tests print a child libtest transcript to stderr. In
+// --show-output this belongs to a successful parent's captured output,
+// never to the outer result stream. Only discard unambiguous frames.
+function outerResults(output) {
+  const text = output.replaceAll("\r\n", "\n");
+  const sections = text.split(/^successes:\n/m);
+  assert.equal(sections.length % 2, 1);
+  for (let i = 1; i < sections.length; i += 2) {
+    const frames = sections[i].split(/^---- ([\w:]+) stdout ----\n/m);
+    assert.equal(frames[0], "\n");
+    const parents = new Set(sections[i + 1].split("\n\n", 1)[0].split("\n"));
+    for (let j = 1; j < frames.length; j += 2) {
+      assert.ok(parents.delete("    " + frames[j]));
+      const log = frames[j + 1];
+      assert.doesNotMatch(log, /^test .+ \.\.\. FAILED$/m);
+      const child = log.match(/^test result:.*$/gm) ?? [];
+      if (child.length) {
+        assert.equal(child.length, 1);
+        assert.match(log, /^running 1 test$/m);
+        assert.match(
+          child[0],
+          /^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in \d+\.\d+s$/,
+        );
+      }
+    }
+    sections[i] = "\n";
+  }
+  return sections.join("successes:\n");
+}
+
 // libtest can interleave prints and status lines under --nocapture. Buffer
 // diagnostics with --show-output and require its final list of passed names
 // to agree with the individual rows of each test binary, including empty ones.
@@ -117,7 +147,7 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
   assert.equal(covered.length, modules.length);
   // Isolated child results belong to their parent tests. The outer libtest
   // output must now match the unfiltered inventory without any exceptions.
-  const text = output.replaceAll("\r\n", "\n");
+  const text = outerResults(output);
   const summaries = [
     ...text.matchAll(
       /^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; 0 measured; (\d+) filtered out; finished in \d+\.\d+s$/gm,

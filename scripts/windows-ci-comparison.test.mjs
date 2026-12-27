@@ -90,6 +90,34 @@ function output(rows) {
     "\r\nrunning 0 tests\r\n\r\nsuccesses:\r\n\r\nsuccesses:\r\n\r\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
   );
 }
+it("counts the parent once even when it captures an isolated process log", () => {
+  const payload = [
+    "",
+    "---- first_case stdout ----",
+    "",
+    "running 1 test",
+    "test isolated ... ok",
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.10s",
+    "completed:isolated",
+    "",
+  ].join("\r\n");
+  const base = output(other);
+  const parent = base.replace("successes:\r\n", "successes:\r\n" + payload);
+  const parse = (value) => comparisonEvidence("remaining", inventory, value);
+  expect(parse(parent)).toEqual(parse(base));
+  for (const bad of [
+    parent.replace("---- first_case", "---- not_a_parent"),
+    parent.replace("---- first_case", "---- manual"),
+    parent.replace("test first_case ... ok", ""),
+    parent.replace("test isolated ... ok", "test isolated ... FAILED"),
+    parent.replace("ok. 1 passed;", "FAILED. 0 passed;"),
+    parent.replace("completed:isolated", "completed:isolated" + payload),
+    payload + base,
+    base + payload,
+  ])
+    expect(() => parse(bad)).toThrow();
+});
+
 it("keeps diagnostics separate and requires both sources of every result", () => {
   const good = output(other);
   const tagged = good.replace(
