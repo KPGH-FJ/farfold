@@ -177,8 +177,9 @@ pub async fn worktree_recycle_inspect(
     expected_revision: u64,
 ) -> worktrees::Result<worktrees::RecycleInspection> {
     let (m, s) = context(&app, &webview)?;
-    run(m, move |m| {
-        m.recycle_inspect(&s, action, &record_id, expected_revision)
+    let worker = m.clone();
+    m.request(worktrees::RequestClass::RecycleInspection, move || {
+        worker.recycle_inspect(&s, action, &record_id, expected_revision)
     })
     .await
 }

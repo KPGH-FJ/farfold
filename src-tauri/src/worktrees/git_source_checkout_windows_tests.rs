@@ -221,6 +221,39 @@ fn custom_filter_and_literal_unset_driver_are_rejected_without_running_a_helper(
     }
 }
 #[test]
+fn checkout_flags_are_rechecked_after_capture_and_honor_cancellation() {
+    let f = Fixture::new();
+    let cancel = AtomicBool::new(false);
+    // SourceGraph holds common/config read-only. Change only our included
+    // fragment, as an external edit to an effective checkout setting.
+    let fragment = common(&f).join("owned-checkout.config");
+    fs::write(&fragment, "[core]\n precomposeunicode = true\n").unwrap();
+    configure(
+        &f,
+        "\n[core]\n filemode = no\n filemode = yes\n[include]\n path = owned-checkout.config\n",
+    );
+    let graph = SourceGraph::capture(&f.snapshot(), &cancel).unwrap();
+    let owner = graph.owner.as_ref();
+    let initial = inputs::Inputs::capture(owner, &cancel).unwrap();
+    assert!(
+        initial
+            .configs
+            .iter()
+            .any(|s| s == "core.precomposeunicode=true")
+    );
+    assert!(initial.configs.iter().any(|s| s == "core.filemode=true"));
+    initial.verify(owner, &cancel).unwrap();
+    assert_eq!(
+        initial
+            .verify(owner, &AtomicBool::new(true))
+            .unwrap_err()
+            .code,
+        "cancelled"
+    );
+    fs::write(fragment, "[core]\n precomposeunicode = false\n").unwrap();
+    assert_eq!(initial.verify(owner, &cancel).unwrap_err().code, "changed");
+}
+#[test]
 fn held_optional_source_absence_detects_creation_and_drive_relative_config_is_rejected() {
     let f = Fixture::new();
     let graph = SourceGraph::capture(&f.snapshot(), &AtomicBool::new(false)).unwrap();

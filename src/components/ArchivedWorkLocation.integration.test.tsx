@@ -195,10 +195,15 @@ it("keeps unknown prior execution and unrelated configuration errors visible", (
   expect(html).toContain(t.configError);
 });
 
-it.each(["archive", "recovery"])(
-  "a retained reconnect handler distinguishes blocking archive from supplemental %s",
-  async (kind) => {
-    const t = history();
+it.each([
+  ["archive", root, root],
+  ["recovery", root, root],
+  ["archive", "\\\\?\\D:\\中文 目录", "D:\\中文 目录\\子目录"],
+  ["recovery", "\\\\?\\D:\\中文 目录", "D:\\中文 目录\\子目录"],
+])(
+  "a retained reconnect handler rechecks %s at %s",
+  async (kind, originalPath, cwd) => {
+    const t = history(cwd);
     h.catalogue.archives = [];
     const onRecover = vi.fn().mockResolvedValue(undefined);
     let tree: ReactNode;
@@ -228,8 +233,12 @@ it.each(["archive", "recovery"])(
         node.props.children === STRINGS.thread.reconnect,
     )!;
     expect(button).toBeDefined();
-    if (kind === "archive") h.catalogue.archives = [archive];
-    else h.catalogue.recoveries = [{ id: "backup", originalPath: root }];
+    if (kind === "archive")
+      h.catalogue.archives = [{ ...archive, originalPath }];
+    else h.catalogue.recoveries = [{ id: "backup", originalPath }];
+    expect(renderHistory(t)).toContain(
+      kind === "archive" ? "管理已归档位置" : "管理提交恢复副本",
+    );
     (button.props.onClick as () => void)();
     if (kind === "archive") {
       expect(onRecover).not.toHaveBeenCalled();

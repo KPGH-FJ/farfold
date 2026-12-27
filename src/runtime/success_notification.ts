@@ -16,6 +16,7 @@ interface Candidate {
   priorTerminalTasks: Set<string>;
   priorActiveTools: Set<string>;
   tasks: Map<string, TaskState>;
+  endingObserved?: boolean;
   end?: Ending;
   decided: boolean;
   failed: boolean;
@@ -95,7 +96,9 @@ export class SuccessNotifications {
       this.candidates.delete(s);
       return;
     }
-    // Projection remains synchronous; no timer is evidence of work completion.
+    // Another update can arrive before the projected ending is inspected.
+    // Mark the boundary now, without treating it as permission to notify.
+    if (ending) candidate.endingObserved = true;
     queueMicrotask(() => {
       if (!this.owns(s, candidate)) return;
       if (ending) {
@@ -215,6 +218,21 @@ export class SuccessNotifications {
   }
 
   private capture(s: ThreadState, c: Candidate): void {
+    // Remember an explicit unknown as soon as the turn and tool activity
+    // end. A late admission or duplicate raw result can otherwise erase the
+    // hint before the next channel update. The displayed result can still change.
+    if (
+      c.endingObserved &&
+      !s.running &&
+      !s.activeToolCallIds.length &&
+      s.items.some(
+        (item, index) =>
+          item.kind === "tool" &&
+          item.call.resultUnconfirmed &&
+          (index >= c.base || c.priorActiveTools.has(item.call.toolCallId)),
+      )
+    )
+      c.failed = true;
     if (
       s.items
         .slice(c.base)

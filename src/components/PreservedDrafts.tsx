@@ -93,7 +93,7 @@ export function PreservedDrafts({
     ? saved.filter(([, draft]) => {
         const text = [
           draft.text,
-          draft.savedChoice?.cwd ?? "",
+          draft.savedChoice?.cwd || R.noFolder,
           ...draft.attachments.map((attachment) => attachment.name),
         ]
           .join(" ")

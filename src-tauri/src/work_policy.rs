@@ -143,10 +143,27 @@ fn set(
     }
     snapshot(store, cwd)
 }
+// A re-open may reuse a loaded thread without another native session_open.
+// Check before a changed spelling can replace the original history location.
+pub(crate) fn read_snapshot(
+    store: &MetaStore,
+    cwd: &str,
+    for_history: bool,
+) -> Result<WorkSnapshot, String> {
+    let canonical = validate_cwd(cwd)?;
+    if for_history && canonical.to_str() != Some(cwd) {
+        crate::worktrees::verify_history_location(store, &canonical, Some(cwd))?;
+    }
+    snapshot(store, &canonical)
+}
 #[tauri::command]
-pub async fn agent_work_get(app: AppHandle, cwd: String) -> Result<WorkSnapshot, String> {
+pub async fn agent_work_get(
+    app: AppHandle,
+    cwd: String,
+    for_history: Option<bool>,
+) -> Result<WorkSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        snapshot(&app.state::<MetaStore>(), &validate_cwd(&cwd)?)
+        read_snapshot(&app.state::<MetaStore>(), &cwd, for_history == Some(true))
     })
     .await
     .map_err(|_| "无法读取工作设置")?

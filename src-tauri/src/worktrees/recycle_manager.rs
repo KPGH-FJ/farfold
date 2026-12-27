@@ -222,7 +222,7 @@ impl Worktrees {
             {
                 return Ok(rejected(&mut i, "draftChanged"));
             }
-            i.preparing.insert(id.into());
+            i.preparing.insert(id.into(), None);
             t
         };
         let gates = (|| {
@@ -502,10 +502,10 @@ impl Worktrees {
             return;
         };
         let saved = &intent.saved;
-        let requested = i
-            .working
-            .as_ref()
-            .is_some_and(|work| work.cancel.load(Ordering::SeqCst));
+        let requested = old.status.cancel_requested
+            || i.working
+                .as_ref()
+                .is_some_and(|work| work.cancel.load(Ordering::SeqCst));
         let mut next = i.doc.clone();
         let mut state = "unknown";
         let mut code = result.as_ref().err().map(|e| e.code);
@@ -613,15 +613,19 @@ impl Worktrees {
             let _ = i.save(store, next);
             return Ok(i.reply(id));
         }
-        let prepared = i.doc.operation.as_ref().is_some_and(|o| {
+        let Some(op) = i.doc.operation.as_mut().filter(|o| {
             o.status.operation_id == id
                 && o.status.state == "prepared"
                 && o.status.maintenance_active
-        });
+        }) else {
+            return Ok(i.reply(id));
+        };
+        // Retire start permission under the mutex. Final verification can take
+        // time and runs without the mutex, still holding maintenance admission.
+        op.status.state = "cancelling".into();
+        op.status.cancel_requested = true;
         drop(i);
-        if prepared {
-            self.finish_recycle(store, id, Err(error("cancelled")), false);
-        }
+        self.finish_recycle(store, id, Err(error("cancelled")), false);
         self.status(store, id)
     }
     pub fn recycle_check(&self, store: &MetaStore, id: &str, revision: u64) -> Result<Listing> {
@@ -688,11 +692,15 @@ impl Worktrees {
             .into();
             checked_archive = Some(a.clone());
         }
+        // Checking an archive can update the catalogue independently. It cannot
+        // change a failed/cancelled receipt or infer a move that was never sent.
         if let Some(op) = &mut next.operation
+            && op.status.settled
+            && matches!(op.status.state.as_str(), "ready" | "unknown")
             && op
                 .recycle
                 .as_ref()
-                .is_some_and(|r| r.saved.archive.id == id)
+                .is_some_and(|r| r.dispatched && r.saved.archive.id == id)
         {
             op.status.maintenance_active = false;
             op.status.settled = true;
@@ -722,14 +730,23 @@ impl Worktrees {
         let archived = {
             let mut i = self.lock()?;
             i.recover(store)?;
-            if i.working.is_some() || i.maintenance.is_some() {
-                return Ok(i.reply(id));
-            }
-            i.doc
+            let Some(op) = i
+                .doc
                 .operation
                 .as_ref()
                 .filter(|o| o.status.operation_id == id)
-                .and_then(|o| o.recycle.as_ref())
+            else {
+                return Ok(i.reply(id));
+            };
+            if i.working.is_some()
+                || i.maintenance.is_some()
+                || !op.status.settled
+                || matches!(op.status.state.as_str(), "failed" | "cancelled")
+            {
+                return Ok(i.reply(id));
+            }
+            op.recycle
+                .as_ref()
                 .and_then(|r| {
                     i.doc
                         .archives

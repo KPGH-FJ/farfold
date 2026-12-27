@@ -1,8 +1,15 @@
 //! One transient observation context; Unix keeps its existing command paths.
 use super::{git, inspect::Snapshot, types::Result};
-use std::{path::Path, sync::atomic::AtomicBool, time::Duration};
+#[cfg(unix)]
+use std::time::Duration;
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 pub(super) struct Reader {
+    #[cfg(unix)]
+    cancel: Arc<AtomicBool>,
     #[cfg(windows)]
     context: super::windows_git::ReadContext,
 }
@@ -11,10 +18,15 @@ impl Reader {
     pub(super) fn from_windows(context: super::windows_git::ReadContext) -> Self {
         Self { context }
     }
-    pub fn open(_path: &Path) -> Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_cancel(path, Arc::default())
+    }
+    pub fn open_with_cancel(_path: &Path, cancel: Arc<AtomicBool>) -> Result<Self> {
         Ok(Self {
+            #[cfg(unix)]
+            cancel,
             #[cfg(windows)]
-            context: super::windows_git::ReadContext::open(_path)?,
+            context: super::windows_git::ReadContext::open_with_cancel(_path, cancel)?,
         })
     }
     #[cfg(windows)]
@@ -29,7 +41,7 @@ impl Reader {
     pub fn read(&self, _root: &Path, args: &[&str]) -> Result<Vec<u8>> {
         #[cfg(unix)]
         {
-            git::read(_root, args)
+            git::read(_root, args, &self.cancel)
         }
         #[cfg(windows)]
         {
@@ -39,7 +51,7 @@ impl Reader {
     pub fn text(&self, _root: &Path, args: &[&str]) -> Result<String> {
         #[cfg(unix)]
         {
-            git::text(_root, args)
+            git::text(_root, args, &self.cancel)
         }
         #[cfg(windows)]
         {
@@ -49,7 +61,7 @@ impl Reader {
     pub fn config(&self, _root: &Path, name: &str, boolean: bool) -> Result<Option<String>> {
         #[cfg(unix)]
         {
-            git::config(_root, name, boolean)
+            git::config(_root, name, boolean, &self.cancel)
         }
         #[cfg(windows)]
         {
@@ -59,17 +71,11 @@ impl Reader {
     pub fn execute(&self, _root: &Path, args: &[&str]) -> Result<git::Output> {
         #[cfg(unix)]
         {
-            git::execute(
-                _root,
-                args,
-                &AtomicBool::new(false),
-                Duration::from_secs(10),
-            )
+            git::execute(_root, args, &self.cancel, Duration::from_secs(10))
         }
         #[cfg(windows)]
         {
-            self.context
-                .execute(args, &AtomicBool::new(false), Duration::from_secs(10))
+            self.context.query(args)
         }
     }
 }

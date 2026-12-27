@@ -232,6 +232,58 @@ impl SavedArchive {
     }
 }
 impl Document {
+    // A create receipt can leave revision zero only on an explicit operation
+    // recheck. Later identical reads can retain, but never grant, that proof.
+    // This ends a historical review, never a check of today's directory.
+    pub(super) fn rechecked_creation(&self) -> bool {
+        let Some(op) = &self.operation else {
+            return false;
+        };
+        let status = &op.status;
+        let (Request::Create(input), Some(intent), Some(location)) =
+            (&op.request, &op.intent, &status.location)
+        else {
+            return false;
+        };
+        let Some(saved) = self
+            .locations
+            .iter()
+            .find(|v| v.location.id == status.operation_id)
+        else {
+            return false;
+        };
+        op.completed
+            && status.state == "ready"
+            && status.settled
+            && !status.cancel_requested
+            && !status.reviewed
+            && status.code.is_none()
+            && location.revision > 0
+            && location == &saved.location
+            && location.availability == "verified"
+            && location.ownership == "created"
+            && intent.dispatched
+            && &intent.input == input
+            && intent.parent == input.parent_path
+            && Path::new(&intent.parent)
+                .join(&input.directory_name)
+                .to_str()
+                == Some(&intent.target)
+            && status.target_path.as_ref() == Some(&intent.target)
+            && location.path == intent.target
+            && intent.target_stamp.as_ref() == Some(&saved.identity.root_stamp)
+            && saved.identity.common_dir == intent.source.common_dir
+            && saved.identity.common_stamp == intent.source.common_stamp
+            && location.repository_root == saved.identity.repository_root
+            && location.repository_root == intent.source.repository_root
+            && location.head_oid == input.branch.oid()
+            && location
+                .branch
+                .as_deref()
+                .and_then(|b| b.strip_prefix("refs/heads/"))
+                == Some(input.branch.name())
+    }
+
     pub fn valid(&self) -> bool {
         let mut ids = HashSet::new();
         let mut recovery_ids = HashSet::new();
@@ -344,6 +396,7 @@ pub(super) fn read(store: &MetaStore) -> Result<(Option<String>, Document)> {
         }
         Some(_) => return Err(error("storageInvalid")),
     };
+    let current_format = value.version == 3;
     if value.version == 2 && raw.is_some() {
         let raw: serde_json::Value =
             serde_json::from_str(raw.as_ref().ok_or(error("storageInvalid"))?)
@@ -413,8 +466,46 @@ pub(super) fn read(store: &MetaStore) -> Result<(Option<String>, Document)> {
     if !value.valid() {
         return Err(error("storageInvalid"));
     }
+    // Only the active intent is retired in memory. The raw compare-and-write
+    // baseline stays intact. Inner::load retains the ID via the unique location
+    // and resets availability to unknown before exposing any locations.
+    if current_format && value.rechecked_creation() {
+        value.operation = None;
+    }
     Ok((raw, value))
 }
+// Match drive spellings as in the location picker. These paths are only
+// for refusing a read, never for opening, moving or authorizing a directory.
+fn history_path(path: &Path) -> &Path {
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(p)) = path.components().next()
+        && matches!(p.kind(), std::path::Prefix::VerbatimDisk(_))
+        && let Some(plain) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+    {
+        return Path::new(plain);
+    }
+    path
+}
+
+/// Archive membership comes from the validated catalogue. An unrelated
+/// recovery copy is not evidence that the original location is unavailable.
+pub(crate) fn verify_history_location(
+    store: &MetaStore,
+    canonical: &Path,
+    requested: Option<&str>,
+) -> std::result::Result<(), String> {
+    let (_, document) = read(store).map_err(|_| "AGENT_OPEN_WORKTREE_LIST_UNAVAILABLE")?;
+    let canonical = history_path(canonical);
+    let requested = requested.map(|p| history_path(Path::new(p)));
+    for entry in document.archives {
+        let root = history_path(Path::new(&entry.archive.original_path));
+        if canonical.starts_with(root) || requested.is_some_and(|p| p.starts_with(root)) {
+            return Err("AGENT_OPEN_SAVED_WORK_LOCATION_CHANGED".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn save(
     store: &MetaStore,
     expected: &Option<String>,

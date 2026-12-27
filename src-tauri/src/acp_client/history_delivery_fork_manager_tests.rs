@@ -26,6 +26,7 @@ async fn actual_fork_source_and_independent_destination_share_one_original_permi
     let request = HistoryRequest {
         owner: owner.clone(),
         preparation_bytes: 0,
+        requested_cwd: None,
         progress: Arc::new(move |phase| {
             if phase == HistoryAdmissionState::Starting {
                 seen.lock()
