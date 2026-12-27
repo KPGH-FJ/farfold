@@ -110,6 +110,8 @@ pub(super) struct Waiting {
 }
 #[derive(Clone)]
 pub(super) struct Permit {
+    // Release worktree protection before the last slot wakes the next owner.
+    _location: Option<Arc<crate::managed_update::ActivityPermit>>,
     _slot: Arc<Slot>,
 }
 struct Slot {
@@ -389,6 +391,7 @@ impl Admission {
             // A lost/unconsumed grant has no started work. Dropping this Slot
             // releases exactly once and advances a survivor outside the lock.
             let _ = send.send(Ok(Permit {
+                _location: None,
                 _slot: Arc::new(Slot {
                     gate: self.clone(),
                     id,
@@ -592,6 +595,12 @@ impl OfferedSlot {
     }
 }
 impl Permit {
+    // Granted history requests only. Queued readers and prompt reservations
+    // must not keep a worktree from being archived.
+    pub(super) fn protect_location(mut self) -> Result<Self, String> {
+        self._location = Some(Arc::new(crate::managed_update::activity()?));
+        Ok(self)
+    }
     pub(super) fn belongs_to(&self, gate: &Arc<Admission>) -> bool {
         Arc::ptr_eq(&self._slot.gate, gate)
     }

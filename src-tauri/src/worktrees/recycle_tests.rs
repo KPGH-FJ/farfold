@@ -15,7 +15,7 @@ fn wire(label: &str, value: &impl serde::Serialize) {
         serde_json::to_string(&serde_json::json!({"label":label,"value":value})).unwrap()
     );
 }
-pub(super) fn wait(m: &Worktrees, s: &crate::meta_store::MetaStore, id: &str) -> Operation {
+pub(crate) fn wait(m: &Worktrees, s: &crate::meta_store::MetaStore, id: &str) -> Operation {
     wait_with_timeout(m, s, id, Duration::from_secs(20))
 }
 pub(super) fn wait_with_timeout(
@@ -34,7 +34,7 @@ pub(super) fn wait_with_timeout(
         std::thread::sleep(Duration::from_millis(5));
     }
 }
-pub(super) fn created(m: &Worktrees, s: &crate::meta_store::MetaStore, r: &Repo) -> Location {
+pub(crate) fn created(m: &Worktrees, s: &crate::meta_store::MetaStore, r: &Repo) -> Location {
     // Creation is setup for the later recovery assertions. Native Windows
     // creation has completed after this old20s wait; don't abort setup early.
     let timeout = Duration::from_secs(if cfg!(windows) { 60 } else { 20 });
@@ -62,7 +62,7 @@ pub(super) fn created_with_timeout(
     assert_eq!(result.state, "ready");
     result.location.unwrap()
 }
-pub(super) fn prepare(
+pub(crate) fn prepare(
     m: &Worktrees,
     s: &crate::meta_store::MetaStore,
     id: &str,
@@ -113,7 +113,7 @@ pub(crate) fn isolated(name: &str, body: impl FnOnce()) {
     isolated_with_timeout(name, Duration::from_secs(90), body);
 }
 
-pub(super) fn isolated_with_timeout(name: &str, timeout: Duration, body: impl FnOnce()) {
+pub(crate) fn isolated_with_timeout(name: &str, timeout: Duration, body: impl FnOnce()) {
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|s| s == name) && args.iter().any(|s| s == "--exact") {
         body();
@@ -688,10 +688,17 @@ fn storage_version_one_migrates_read_only_and_version_two_does_not_omit_required
     let (original, doc) = storage::read(&s).unwrap();
     assert_eq!(doc.version, 3);
     assert_eq!(original.as_deref(), Some(raw));
+    let cwd = std::env::current_dir().unwrap();
+    storage::verify_history_location(&s, &cwd, None).unwrap();
     assert_eq!(s.worktree_raw().unwrap().as_deref(), Some(raw));
     let bad = "{\"version\":2,\"locations\":[],\"materials\":[],\"operation\":null}";
     s.worktree_compare_write(Some(raw), bad).unwrap();
     assert_eq!(storage::read(&s).unwrap_err().code, "storageInvalid");
+    assert_eq!(
+        storage::verify_history_location(&s, &cwd, None).unwrap_err(),
+        "AGENT_OPEN_WORKTREE_LIST_UNAVAILABLE"
+    );
+    assert_eq!(s.worktree_raw().unwrap().as_deref(), Some(bad));
 }
 #[test]
 fn unreadable_storage_prepare_has_queryable_exact_failure_without_directory_io() {

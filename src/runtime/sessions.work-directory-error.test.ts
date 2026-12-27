@@ -105,3 +105,54 @@ it("keeps the same location explanation at the canonical recovery precheck witho
     "agent_work_get",
   ]);
 });
+
+it.each([
+  [
+    "AGENT_OPEN_SAVED_WORK_LOCATION_CHANGED",
+    "原工作位置已变化。草稿和待发已保留，恢复原位置后可重新读取。",
+  ],
+  [
+    "AGENT_OPEN_WORKTREE_LIST_UNAVAILABLE",
+    "无法核对工作树清单。原内容已保留，请检查工作树后重新打开对话。",
+  ],
+  [
+    "AGENT_OPEN_WORKTREE_LIST_UNAVAILABLE private-path",
+    STRINGS.repair.reconnectFailed,
+  ],
+])(
+  "checks the original path before reusing a loaded alias target on %s",
+  async (reason, explanation) => {
+    const agentId = "directory-fixture";
+    const nativeSessionId = `alias-${++serial}`;
+    const cwd = "/owned/archived";
+    const target = "/owned/other";
+    const other = `${agentId}:${target}:${nativeSessionId}`;
+    const key = `${agentId}:${cwd}:${nativeSessionId}`;
+    keys.push(key, other);
+    const existing = threads.markOpenFailed(
+      other,
+      agentId,
+      target,
+      nativeSessionId,
+      "initial",
+    );
+    existing.openError = null;
+    existing.resumed = true;
+    existing.connectionLost = false;
+    h.invoke.mockImplementation(async (command, args) => {
+      if (command !== "agent_work_get") throw new Error("unexpected open");
+      if (args.cwd === cwd && args.forHistory === true) throw reason;
+      return { cwd: target, enabled: {} };
+    });
+    await expect(threads.open({ agentId, cwd, nativeSessionId })).rejects.toBe(
+      reason,
+    );
+    expect(threads.thread(key)?.openError).toBe(explanation);
+    expect(threads.thread(key)?.cwd).toBe(cwd);
+    expect(threads.thread(other)).toBe(existing);
+    expect(existing.openError).toBeNull();
+    expect(h.invoke.mock.calls).toEqual([
+      ["agent_work_get", { cwd, forHistory: true }],
+    ]);
+  },
+);

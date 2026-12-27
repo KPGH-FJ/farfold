@@ -31,6 +31,7 @@ mod windows_tests;
 pub(crate) use git::source_roots::{ManagedRemovalHold, ManagedRootGitEdge};
 pub(crate) use manager::RequestClass;
 pub use manager::Worktrees;
+pub(crate) use storage::verify_history_location;
 
 // Shared non-Windows fallback. Windows production operations each use their
 // owned platform path; the test-only Windows branch is a legacy negative control.

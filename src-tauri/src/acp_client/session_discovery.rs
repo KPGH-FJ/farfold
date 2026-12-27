@@ -105,6 +105,7 @@ async fn preview_command(
         &window,
         &open_token,
         &agent_id,
+        &cwd,
         admission_channel,
     )?;
     let mut preparation =

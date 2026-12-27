@@ -474,6 +474,38 @@ pub(super) fn read(store: &MetaStore) -> Result<(Option<String>, Document)> {
     }
     Ok((raw, value))
 }
+// Match drive spellings as in the location picker. These paths are only
+// for refusing a read, never for opening, moving or authorizing a directory.
+fn history_path(path: &Path) -> &Path {
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(p)) = path.components().next()
+        && matches!(p.kind(), std::path::Prefix::VerbatimDisk(_))
+        && let Some(plain) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+    {
+        return Path::new(plain);
+    }
+    path
+}
+
+/// Archive membership comes from the validated catalogue. An unrelated
+/// recovery copy is not evidence that the original location is unavailable.
+pub(crate) fn verify_history_location(
+    store: &MetaStore,
+    canonical: &Path,
+    requested: Option<&str>,
+) -> std::result::Result<(), String> {
+    let (_, document) = read(store).map_err(|_| "AGENT_OPEN_WORKTREE_LIST_UNAVAILABLE")?;
+    let canonical = history_path(canonical);
+    let requested = requested.map(|p| history_path(Path::new(p)));
+    for entry in document.archives {
+        let root = history_path(Path::new(&entry.archive.original_path));
+        if canonical.starts_with(root) || requested.is_some_and(|p| p.starts_with(root)) {
+            return Err("AGENT_OPEN_SAVED_WORK_LOCATION_CHANGED".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn save(
     store: &MetaStore,
     expected: &Option<String>,
