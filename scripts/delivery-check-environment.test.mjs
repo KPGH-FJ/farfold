@@ -215,6 +215,10 @@ it.each([
     failed.slice(0, -2),
     failed + "hidden",
     failed + failed,
+    failed.replace(
+      "test tests::ok",
+      "running 1 test\r\ntest child ... ok\r\n\r\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\r\n\r\ntest tests::ok",
+    ),
     failed.replace("running 3", "running 4"),
     failed.replace("1 passed", "2 passed"),
     failed.replace("1 failed", "2 failed"),

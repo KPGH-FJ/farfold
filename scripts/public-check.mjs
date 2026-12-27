@@ -109,7 +109,21 @@ function pathCheck(path) {
     "package",
   );
 }
-function blob(path, hash, mode) {
+// The earlier compaction peer used the same synthetic name in three replies.
+// Only the old side of this exact regular-file transition is eligible. A
+// preview merge can present the transition again relative to its first parent.
+export function previousCompactionFixture(path, change, source) {
+  if (
+    path !== "src-tauri/src/acp_client/compaction_activity_wire_tests.rs" ||
+    change !==
+      ":100644 100644 44c3b78008737d47262c3f5657e1ad8f3871e3e0 20504f8842f78da9ca96f40f2a55f85243970b02 M"
+  )
+    return;
+  const fields = source.split(["'sessionId'", "'compact-tail'"].join(":"));
+  if (fields.length === 4) return fields.join("'sessionId':'sample'");
+}
+
+function blob(path, hash, mode, previousChange) {
   pathCheck(path);
   requireCheck(/^100(?:644|755)$/.test(mode), "link-or-submodule");
   const receiptTest = path === "scripts/acceptance-receipts.test.mjs";
@@ -119,6 +133,11 @@ function blob(path, hash, mode) {
     "large-object",
   );
   const data = run(["cat-file", "blob", hash]);
+  const reviewed = previousCompactionFixture(path, previousChange, data);
+  if (reviewed !== undefined) {
+    text(reviewed);
+    return; // Never share a contextual decision with another path or side.
+  }
   // Preserve the exact, reviewed negative fixture in both sides of an old diff.
   // Never cache an exemption for another path, even if the blob is identical.
   if (path === "src-tauri/src/acp_client/session_commands.rs") {
@@ -165,7 +184,7 @@ function changes(raw, outbound) {
     // A removed line can be just as public as a new one, including in a rename.
     if (outbound && !zero.test(oldHash)) {
       try {
-        blob(path, oldHash, oldMode);
+        blob(path, oldHash, oldMode, row[0]);
       } catch {
         requireCheck(false, "deletion-review");
       }

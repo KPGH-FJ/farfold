@@ -1440,3 +1440,43 @@ posixTest(
   },
   30000,
 );
+
+posixTest(
+  "drops active cancellations if the PR changes during diagnosis",
+  () => {
+    const run = { status: "in_progress", conclusion: null };
+    const deliveryRuns = [
+      {
+        run,
+        jobs: {
+          1: { conclusion: "cancelled", runner_id: 42, labels: ["macos-15"] },
+          2: run,
+        },
+        omit: 3,
+      },
+    ];
+    for (const currentPr of [
+      {},
+      { headRefOid: "e".repeat(40) },
+      { potentialMergeCommit: { oid: "f".repeat(40) } },
+    ]) {
+      const result = runDeliveryCli({
+        diagnose: true,
+        currentPr,
+        deliveryRuns,
+      });
+      expect(result.status).toBe(0);
+      const summary = JSON.parse(result.stdout);
+      if (Object.keys(currentPr).length) {
+        expect(summary.state).toBe("pr-metadata-mismatch");
+        expect(summary).not.toHaveProperty("selected");
+        expect(summary.attempts[0]).not.toHaveProperty("cancelled");
+      } else {
+        expect(summary.state).toBe("follow");
+        expect(summary.attempts[0].cancelled).toEqual([
+          { platform: "Mac", reason: "unknown" },
+        ]);
+      }
+    }
+  },
+);

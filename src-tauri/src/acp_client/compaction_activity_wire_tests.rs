@@ -19,13 +19,13 @@ options=[{'id':'format','name':'Format','type':'select','currentValue':'one','op
 def send(v):
  with lock: print(json.dumps(dict(jsonrpc='2.0',**v)),flush=True)
 def update(status,id='c'):
- send({'method':'session/update','params':{'sessionId':'compact-tail','update':{'sessionUpdate':'compaction_update','compactionId':id,'status':status,'_meta':{'fixture':'unchanged'}}}})
+ send({'method':'session/update','params':{'sessionId':'sample','update':{'sessionUpdate':'compaction_update','compactionId':id,'status':status,'_meta':{'fixture':'unchanged'}}}})
 def release():
  p=pathlib.Path('release')
  while True:
   if p.exists():
    value=p.read_text();p.unlink()
-   if value.startswith('{'):send({'method':'session/update','params':{'sessionId':'compact-tail','update':json.loads(value)}})
+   if value.startswith('{'):send({'method':'session/update','params':{'sessionId':'sample','update':json.loads(value)}})
    else:update(value)
   time.sleep(.01)
 threading.Thread(target=release,daemon=True).start()
@@ -38,7 +38,7 @@ for line in sys.stdin:
    send({'id':m['id'],'error':{'code':-32603,'message':'close failed'}});continue
  elif method in ('session/new','session/load'):
   if method=='session/load': loaded=True;update('in_progress','history')
-  result=dict(configOptions=options,**({'sessionId':'compact-tail'} if method=='session/new' else {}))
+  result=dict(configOptions=options,**({'sessionId':'sample'} if method=='session/new' else {}))
  elif method=='session/prompt':
   if p['prompt'][0]['text']=='start': update('in_progress')
   result={'stopReason':'end_turn'}
@@ -101,7 +101,7 @@ impl Fixture {
                 &store,
                 &agent.id,
                 &cwd.to_string_lossy(),
-                "compact-tail",
+                "sample",
                 None,
                 Some(json!({"_farfoldConfig":1,"model":null,"thoughtLevel":null})),
             )
@@ -111,7 +111,7 @@ impl Fixture {
             .open_session(
                 &agent,
                 &cwd,
-                restored.then(|| "compact-tail".into()),
+                restored.then(|| "sample".into()),
                 vec![],
                 sink,
                 &store,
@@ -156,16 +156,18 @@ impl Fixture {
         f.next("turnEnd").await;
         f
     }
+    fn publish_release(&self, value: impl AsRef<[u8]>) {
+        // The peer consumes and unlinks the file as soon as it appears.
+        let pending = self.cwd.join("release.pending");
+        std::fs::write(&pending, value).unwrap();
+        std::fs::rename(pending, self.cwd.join("release")).unwrap();
+    }
     async fn release(&mut self, status: &str) -> Value {
-        std::fs::write(self.cwd.join("release"), status).unwrap();
+        self.publish_release(status);
         self.next("compactionActivity").await
     }
     async fn raw_release(&mut self, update: Value) {
-        std::fs::write(
-            self.cwd.join("release"),
-            serde_json::to_vec(&update).unwrap(),
-        )
-        .unwrap();
+        self.publish_release(serde_json::to_vec(&update).unwrap());
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let event = self.events.recv().await.unwrap();
@@ -533,17 +535,7 @@ async fn malformed_terminal_never_reopens_prompt_admission() {
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        std::fs::write(f.cwd.join("release"), serde_json::to_vec(&update).unwrap()).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let event = f.events.recv().await.unwrap();
-                if event.get("update") == Some(&update) {
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("raw malformed terminal arrives unchanged");
+        f.raw_release(update).await;
         refused.push(f.prompt("second").await.is_err());
     }
     assert_eq!(
