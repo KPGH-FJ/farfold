@@ -230,3 +230,60 @@ async fn timed_out_preparation_finishes_only_original_intent_and_never_starts_it
     assert!(!repository._dir.path().join("late-preparation").exists());
     assert_eq!(op(manager.cancel(&store, OP).unwrap()).state, "cancelled");
 }
+
+#[test]
+fn only_the_windows_recycle_preview_has_more_time_on_the_same_work_slots() {
+    let admission = Admission::default();
+    let preview = RequestClass::RecycleInspection;
+    assert!(Arc::ptr_eq(
+        &admission.gate(preview),
+        &admission.gate(RequestClass::Work)
+    ));
+    for class in [
+        RequestClass::Work,
+        RequestClass::Cancel,
+        RequestClass::Status,
+    ] {
+        assert_eq!(class.reply_wait(), Duration::from_secs(15));
+    }
+    assert_eq!(
+        preview.reply_wait(),
+        Duration::from_secs(if cfg!(windows) { 60 } else { 15 })
+    );
+}
+
+#[tokio::test]
+async fn expired_recycle_preview_keeps_the_live_worker_slot_until_completion() {
+    let admission = Arc::new(Admission::default());
+    let owner = admission.clone();
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = mpsc::channel();
+    let reply = tokio::spawn(async move {
+        owner
+            .run(
+                RequestClass::RecycleInspection,
+                Duration::from_millis(40),
+                move || {
+                    entered.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok("preview")
+                },
+            )
+            .await
+    });
+    started.await.unwrap();
+    assert_eq!(
+        reply.await.unwrap().unwrap_err().code,
+        if cfg!(windows) {
+            "waitExpired"
+        } else {
+            "unknown"
+        }
+    );
+    assert_eq!(admission.work.available_permits(), 1);
+    release.send(()).unwrap();
+    let _both = tokio::time::timeout(Duration::from_secs(2), admission.work.acquire_many(2))
+        .await
+        .unwrap()
+        .unwrap();
+}

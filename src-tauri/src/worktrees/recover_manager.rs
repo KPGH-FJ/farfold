@@ -84,7 +84,7 @@ impl Worktrees {
             else {
                 return Ok(reject(&mut i, id, "missingRecovery"));
             };
-            i.preparing.insert(id.into());
+            i.preparing.insert(id.into(), None);
             r
         };
         let checked: Result<_> = (|| {

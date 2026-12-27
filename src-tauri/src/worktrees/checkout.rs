@@ -87,16 +87,26 @@ pub(super) fn pattern(path: &[u8]) -> String {
     s.push('"');
     s
 }
-#[cfg(not(windows))]
+#[cfg(any(unix, test))]
 impl Checkout {
     pub fn prepare(source: &Snapshot, oid: &str) -> Result<Self> {
+        Self::prepare_with_cancel(source, oid, &Default::default())
+    }
+}
+#[cfg(not(windows))]
+impl Checkout {
+    pub fn prepare_with_cancel(
+        source: &Snapshot,
+        oid: &str,
+        cancel: &std::sync::Arc<AtomicBool>,
+    ) -> Result<Self> {
         inspect::target_allowed(source, oid)?;
         let root = Path::new(&source.root);
         let temp = tempfile::tempdir().map_err(|_| error("unavailable"))?;
         let git_dir = temp.path().join("git");
         let template = temp.path().join("empty-template");
         fs::create_dir(&template).map_err(|_| error("unavailable"))?;
-        let format = git::text(root, &["rev-parse", "--show-object-format"])?;
+        let format = git::text(root, &["rev-parse", "--show-object-format"], cancel)?;
         if !matches!(format.as_str(), "sha1" | "sha256") {
             return Err(error("unsupportedGit"));
         }
@@ -115,7 +125,7 @@ impl Checkout {
         init.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_ATTR_NOSYSTEM", "1");
-        output(init, None, &AtomicBool::new(false))?;
+        output(init, None, cancel)?;
         let objects = Path::new(&source.common_dir)
             .join("objects")
             .canonicalize()
@@ -136,11 +146,11 @@ impl Checkout {
             ("core.protectntfs", &["true", "false"]),
         ] {
             let boolean = values == ["true", "false"];
-            if let Some(mut value) = git::config(root, name, boolean)? {
+            if let Some(mut value) = git::config(root, name, boolean, cancel)? {
                 // autocrlf/input and safecrlf/warn are enums with an additional bool
                 // spelling set. Let official Git normalize every bool alias.
                 if !values.contains(&value.as_str()) && name != "core.eol" {
-                    value = git::config(root, name, true)?.ok_or(error("changed"))?;
+                    value = git::config(root, name, true, cancel)?.ok_or(error("changed"))?;
                 }
                 if !values.contains(&value.as_str()) {
                     return Err(error("unsupportedGit"));
@@ -158,14 +168,9 @@ impl Checkout {
         };
         // Every object-demand operation runs against the private config/ref namespace.
         // Sharing objects does not import remote/promisor configuration or replacement refs.
-        let paths = inspect::target_objects(oid, |args| {
-            output(this.command(args, root)?, None, &AtomicBool::new(false))
-        })?;
-        output(
-            this.command(&["read-tree", oid], root)?,
-            None,
-            &AtomicBool::new(false),
-        )?;
+        let paths =
+            inspect::target_objects(oid, |args| output(this.command(args, root)?, None, cancel))?;
+        output(this.command(&["read-tree", oid], root)?, None, cancel)?;
         fs::create_dir_all(this.git_dir.join("info")).map_err(|_| error("unavailable"))?;
         let info = git::text(
             root,
@@ -175,6 +180,7 @@ impl Checkout {
                 "--git-path",
                 "info/attributes",
             ],
+            cancel,
         )?;
         let mut open = fs::OpenOptions::new();
         open.read(true);
@@ -207,7 +213,7 @@ impl Checkout {
         let attr_config = git::execute(
             root,
             &["config", "--path", "--get", "core.attributesFile"],
-            &AtomicBool::new(false),
+            cancel,
             Duration::from_secs(10),
         )?;
         let attr_file = match attr_config.code {
@@ -228,7 +234,7 @@ impl Checkout {
         let original = attrs(&output(
             this.attribute_command(root, attr_file.as_deref())?,
             Some(&paths),
-            &AtomicBool::new(false),
+            cancel,
         )?)?;
         if original
             .values()
@@ -243,9 +249,12 @@ impl Checkout {
         if original
             .values()
             .any(|v| v.get("filter").is_some_and(|v| v == "unset"))
-            && (git::config(root, "filter.unset.smudge", false)?.is_some_and(|v| !v.is_empty())
-                || git::config(root, "filter.unset.process", false)?.is_some_and(|v| !v.is_empty())
-                || git::config(root, "filter.unset.required", true)?.as_deref() == Some("true"))
+            && (git::config(root, "filter.unset.smudge", false, cancel)?
+                .is_some_and(|v| !v.is_empty())
+                || git::config(root, "filter.unset.process", false, cancel)?
+                    .is_some_and(|v| !v.is_empty())
+                || git::config(root, "filter.unset.required", true, cancel)?.as_deref()
+                    == Some("true"))
         {
             return Err(error("filters"));
         }
@@ -253,7 +262,7 @@ impl Checkout {
         let local = attrs(&output(
             this.command(&["check-attr", "--cached", "--all", "-z", "--stdin"], root)?,
             Some(&paths),
-            &AtomicBool::new(false),
+            cancel,
         )?)?;
         let keys: BTreeSet<_> = original.keys().chain(local.keys()).cloned().collect();
         let mut effective = Vec::new();
@@ -297,7 +306,7 @@ impl Checkout {
         let mirrored = attrs(&output(
             this.command(&["check-attr", "--cached", "--all", "-z", "--stdin"], root)?,
             Some(&paths),
-            &AtomicBool::new(false),
+            cancel,
         )?)?;
         if original != mirrored {
             return Err(error("unsupportedGit"));
@@ -408,9 +417,13 @@ impl Checkout {
 }
 #[cfg(windows)]
 impl Checkout {
-    pub fn prepare(source: &Snapshot, oid: &str) -> Result<Self> {
+    pub fn prepare_with_cancel(
+        source: &Snapshot,
+        oid: &str,
+        cancel: &std::sync::Arc<AtomicBool>,
+    ) -> Result<Self> {
         Ok(Self {
-            selected: super::git::source_roots::SelectedCheckout::prepare(source, oid)?,
+            selected: super::git::source_roots::SelectedCheckout::prepare(source, oid, cancel)?,
         })
     }
     #[cfg(test)]

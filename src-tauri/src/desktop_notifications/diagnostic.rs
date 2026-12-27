@@ -18,6 +18,7 @@ pub(crate) enum Reason {
     InvalidAttempt,
     Duplicate,
     AttemptRetired,
+    WithdrawnWhileAwaitingSettings,
     AttemptOutOfOrder,
     ClaimUnavailable,
     ChangeBusy,

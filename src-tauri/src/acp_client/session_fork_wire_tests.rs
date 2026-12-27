@@ -71,6 +71,19 @@ fn sink(events: &Events) -> SessionSink {
     let saved = events.clone();
     Arc::new(move |event| saved.lock().unwrap().push(event))
 }
+
+async fn wait_for_copy_result(events: &Events) -> (usize, Value) {
+    // SourceFork::wait can observe the final state before the event sink runs.
+    // This sink is append-only. Check the first terminal event for this copy.
+    let settled = |e: &Value| {
+        e["kind"] == "forkResult" && e["operationId"] == "copy-one" && e["settled"] == true
+    };
+    until(|| events.lock().unwrap().iter().any(settled)).await;
+    let delivered = events.lock().unwrap();
+    let index = delivered.iter().position(settled).unwrap();
+    (index, delivered[index]["result"].clone())
+}
+
 fn trace(f: &Fixture) -> Vec<Value> {
     std::fs::read_to_string(f.cwd.join("trace.jsonl"))
         .unwrap_or_default()
@@ -215,6 +228,14 @@ async fn fork_current_context_loads_closes_then_hands_off_without_mutating_paren
             assert_eq!(v["params"]["mcpServers"], json!([]));
         }
         assert_eq!(count(&f, "session/fork"), 1);
+        // History completion, unlike the result event, must already be visible.
+        let marker = events.lock().unwrap().iter().position(|e| {
+            e["kind"] == "session_history_complete" && e["openToken"] == "history-one"
+        });
+        let marker = marker.expect("history must finish before the fork is ready");
+        let (ready, reported) = wait_for_copy_result(&events).await;
+        assert_eq!(reported["status"], "ready");
+        assert!(marker < ready);
         {
             let delivered = events.lock().unwrap();
             assert_eq!(
@@ -226,21 +247,6 @@ async fn fork_current_context_loads_closes_then_hands_off_without_mutating_paren
             );
             assert!(delivered.iter().any(|e| e["kind"] == "forkSourceEvent"
                 && e["event"]["update"]["_meta"]["exact"] == "replay"));
-            let marker = delivered
-                .iter()
-                .position(|e| {
-                    e["kind"] == "session_history_complete" && e["openToken"] == "history-one"
-                })
-                .unwrap();
-            let ready = delivered
-                .iter()
-                .position(|e| {
-                    e["kind"] == "forkResult"
-                        && e["result"]["status"] == "ready"
-                        && e["settled"] == true
-                })
-                .unwrap();
-            assert!(marker < ready);
         }
         assert!(
             !parent_events
@@ -427,15 +433,9 @@ async fn fork_destination_failure_keeps_child_index_and_releases_only_confirmed_
             .is_some()
     );
     assert_eq!(count(&f, "session/fork"), 1);
-    assert!(
-        events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| e["kind"] == "forkResult"
-                && e["settled"] == true
-                && e["result"]["sourceReleased"] == true)
-    );
+    let (_, reported) = wait_for_copy_result(&events).await;
+    assert_eq!(reported["reason"], "destination_open_failed");
+    assert_eq!(reported["sourceReleased"], true);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -553,15 +553,8 @@ async fn fork_source_actual_reap_settles_unknown_without_retry_or_lost_child_id(
     assert!(result.indexed && !result.source_released);
     assert_eq!(count(&f, "session/fork"), 1);
     assert_eq!(count(&f, "session/load"), 1);
-    assert!(
-        events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| e["kind"] == "forkResult"
-                && e["settled"] == true
-                && e["result"]["reason"] == "owner_ended")
-    );
+    let (_, reported) = wait_for_copy_result(&events).await;
+    assert_eq!(reported["reason"], "owner_ended");
 }
 
 #[tokio::test(flavor = "multi_thread")]

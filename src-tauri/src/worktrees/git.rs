@@ -236,16 +236,94 @@ pub(super) fn execute_to_file(
     execute_bounded(cmd, Some(input), cancel, timeout, stdout, limit, false)
 }
 fn execute_bounded(
+    cmd: Command,
+    input: Option<Input>,
+    cancel: &AtomicBool,
+    timeout: Duration,
+    stdout: File,
+    limit: u64,
+    collect: bool,
+) -> Result<Output> {
+    execute_captured(
+        cmd,
+        input,
+        cancel,
+        timeout,
+        stdout,
+        collect,
+        CaptureLimit {
+            bytes: limit,
+            split_settings: false,
+        },
+    )?
+    .ok_or(error("tooLarge"))
+}
+
+// A repeated key can make a combined read exceed the normal stdout cap
+// even though each effective value is short. Only that read can
+// opt into a return to the original single-key queries. No partial bytes.
+#[cfg(any(windows, test))]
+pub(super) fn execute_checkout_settings(
+    cmd: Command,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<Option<Output>> {
+    let stdout = tempfile::tempfile().map_err(|_| error("unavailable"))?;
+    execute_captured(
+        cmd,
+        Some(Input::null()),
+        cancel,
+        timeout,
+        stdout,
+        true,
+        CaptureLimit {
+            bytes: OUTPUT_LIMIT,
+            split_settings: true,
+        },
+    )
+}
+
+struct CaptureLimit {
+    bytes: u64,
+    split_settings: bool,
+}
+
+impl CaptureLimit {
+    fn exceeded(&mut self, stdout: &File, stderr: &File) -> bool {
+        self.check(
+            stdout.metadata().ok().map(|m| m.len()),
+            stderr.metadata().ok().map(|m| m.len()),
+        )
+    }
+
+    fn check(&mut self, out: Option<u64>, err: Option<u64>) -> bool {
+        // A failed observation cannot be repaired by a later successful stat.
+        self.split_settings &= out.is_some() && err == Some(0);
+        out.is_none_or(|n| n > self.bytes) || err.is_none_or(|n| n > OUTPUT_LIMIT)
+    }
+
+    fn can_split(&self, stopped: Option<&str>, success: bool) -> bool {
+        self.split_settings
+            && match stopped {
+                None => success,
+                Some(reason) => reason == "tooLarge",
+            }
+    }
+}
+
+fn execute_captured(
     mut cmd: Command,
     input: Option<Input>,
     cancel: &AtomicBool,
     timeout: Duration,
     mut stdout: File,
-    limit: u64,
     collect: bool,
-) -> Result<Output> {
+    mut limit: CaptureLimit,
+) -> Result<Option<Output>> {
     #[cfg(all(windows, test))]
     let command_trace = command_observation::CommandObservation::new();
+    #[cfg(test)]
+    let stop_after = super::manager::create_cancellation_tests::matches(&cmd);
     #[cfg(windows)]
     let pending = crate::process_platform::prepare_noninteractive_git_command(&mut cmd)
         .map_err(|_| error("gitUnavailable"))?;
@@ -275,6 +353,8 @@ fn execute_bounded(
         return Err(error("cancelled"));
     }
     let child = cmd.spawn().map_err(|_| error("gitUnavailable"))?;
+    #[cfg(test)]
+    super::manager::create_cancellation_tests::dispatched();
     #[cfg(all(windows, test))]
     command_trace.emit("spawned", child.id(), None, None);
     #[cfg(windows)]
@@ -304,6 +384,7 @@ fn execute_bounded(
         let debug_progress = match child.debug.drain(&child.group, &child.child) {
             Ok(progressed) => progressed,
             Err(_) => {
+                limit.split_settings = false;
                 stopped.get_or_insert("unknown");
                 super::manager::mark_unknown();
                 child.terminate();
@@ -313,6 +394,7 @@ fn execute_bounded(
         let waited = match child.try_wait() {
             Ok(value) => value,
             Err(_wait_error) => {
+                limit.split_settings = false;
                 stopped.get_or_insert("unknown");
                 child.terminate();
                 #[cfg(all(windows, test))]
@@ -372,6 +454,9 @@ fn execute_bounded(
                 // original clock until that Job is confirmed inactive. Every
                 // existing bound continues to apply during this interval.
                 settling |= group_alive;
+                // If the original child has exited but the Job is not yet
+                // confirmed inactive, its output is not a clean bulk result.
+                limit.split_settings &= !group_alive;
                 if settling && stopped.is_none() {
                     stopped = stop_reason(
                         cancel,
@@ -379,7 +464,7 @@ fn execute_bounded(
                         timeout,
                         &stdout,
                         &stderr,
-                        limit,
+                        &mut limit,
                         input.as_ref(),
                     );
                 }
@@ -397,6 +482,7 @@ fn execute_bounded(
             if group_alive {
                 // Unix still rejects surviving helpers immediately. Windows
                 // reaches this branch only after an original bound/error.
+                limit.split_settings = false;
                 stopped = Some(stopped.unwrap_or("unknown"));
                 #[cfg(windows)]
                 super::manager::mark_unknown();
@@ -452,16 +538,25 @@ fn execute_bounded(
             if let Some(observation) = first_active_query {
                 observation.emit(child.id(), status.code(), stopped);
             }
-            if let Some(code) = stopped {
+            if let Some(code) = stopped
+                && !limit.can_split(stopped, status.success())
+            {
                 return Err(error(code));
             }
             if let Some(input) = &input {
                 input.verify()?;
             }
-            if stdout.metadata().map_or(true, |m| m.len() > limit)
-                || stderr.metadata().map_or(true, |m| m.len() > OUTPUT_LIMIT)
-            {
+            if limit.exceeded(&stdout, &stderr) {
+                if limit.can_split(stopped, status.success())
+                    && !cancel.load(Ordering::SeqCst)
+                    && started.elapsed() < timeout
+                {
+                    return Ok(None);
+                }
                 return Err(error("tooLarge"));
+            }
+            if let Some(code) = stopped {
+                return Err(error(code));
             }
             #[cfg(all(windows, test))]
             super::windows_git::launch_matrix_tests::observe_settlement(
@@ -509,11 +604,15 @@ fn execute_bounded(
             } else {
                 stdout.sync_all().map_err(|_| error("unavailable"))?;
             }
-            return Ok(Output {
+            #[cfg(test)]
+            if stop_after {
+                super::manager::create_cancellation_tests::settled();
+            }
+            return Ok(Some(Output {
                 success: status.success(),
                 code: status.code(),
                 bytes,
-            });
+            }));
         }
         if stopped.is_none() {
             let reason = stop_reason(
@@ -522,7 +621,7 @@ fn execute_bounded(
                 timeout,
                 &stdout,
                 &stderr,
-                limit,
+                &mut limit,
                 input.as_ref(),
             );
             if let Some(reason) = reason {
@@ -548,16 +647,14 @@ fn stop_reason(
     timeout: Duration,
     stdout: &File,
     stderr: &File,
-    limit: u64,
+    limit: &mut CaptureLimit,
     input: Option<&Input>,
 ) -> Option<&'static str> {
     if cancel.load(Ordering::SeqCst) {
         Some("cancelled")
     } else if started.elapsed() >= timeout {
         Some("waitExpired")
-    } else if stdout.metadata().map_or(true, |s| s.len() > limit)
-        || stderr.metadata().map_or(true, |s| s.len() > OUTPUT_LIMIT)
-    {
+    } else if limit.exceeded(stdout, stderr) {
         Some("tooLarge")
     } else if input.is_some_and(|input| input.verify().is_err()) {
         Some("changed")
@@ -565,8 +662,9 @@ fn stop_reason(
         None
     }
 }
-pub(super) fn read(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let r = execute(root, args, &AtomicBool::new(false), Duration::from_secs(10))?;
+#[cfg(unix)]
+pub(super) fn read(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>> {
+    let r = execute(root, args, cancel, Duration::from_secs(10))?;
     if r.success {
         Ok(r.bytes)
     } else {
@@ -574,25 +672,25 @@ pub(super) fn read(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     }
 }
 #[cfg(unix)]
-pub(super) fn text(root: &Path, args: &[&str]) -> Result<String> {
-    let raw = read(root, args)?;
+pub(super) fn text(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<String> {
+    let raw = read(root, args, cancel)?;
     String::from_utf8(raw)
         .map(|s| s.strip_suffix('\n').unwrap_or(&s).to_owned())
         .map_err(|_| error("unsupportedGit"))
 }
 #[cfg(unix)]
-pub(super) fn config(root: &Path, name: &str, boolean: bool) -> Result<Option<String>> {
+pub(super) fn config(
+    root: &Path,
+    name: &str,
+    boolean: bool,
+    cancel: &AtomicBool,
+) -> Result<Option<String>> {
     let mut args = vec!["config"];
     if boolean {
         args.push("--type=bool");
     }
     args.extend(["--get", name]);
-    let out = execute(
-        root,
-        &args,
-        &AtomicBool::new(false),
-        Duration::from_secs(10),
-    )?;
+    let out = execute(root, &args, cancel, Duration::from_secs(10))?;
     match out.code {
         Some(1) if out.bytes.is_empty() => Ok(None),
         Some(0) => String::from_utf8(out.bytes)
@@ -700,6 +798,67 @@ mod tests {
         c.args(["-c", "sleep 0.4 & exit 0"]);
         let out = execute_command(c, &AtomicBool::new(false), Duration::from_secs(2));
         assert_eq!(out.err().unwrap().code, "unknown");
+    }
+    #[test]
+    fn failed_or_ambiguous_capture_never_authorizes_a_split() {
+        let mut clean = CaptureLimit {
+            bytes: OUTPUT_LIMIT,
+            split_settings: true,
+        };
+        let large = Some(OUTPUT_LIMIT + 1);
+        assert!(!clean.check(Some(0), Some(0)));
+        assert!(clean.check(large, Some(0)));
+        assert!(clean.can_split(None, true));
+        assert!(clean.can_split(Some("tooLarge"), false));
+        assert!(!clean.can_split(None, false));
+        for stop in ["unknown", "waitExpired", "cancelled", "changed"] {
+            assert!(!clean.can_split(Some(stop), true));
+        }
+        for (out, err) in [
+            (None, Some(0)),
+            (large, None),
+            (large, large),
+            (large, Some(1)),
+        ] {
+            let mut failed = CaptureLimit {
+                bytes: OUTPUT_LIMIT,
+                split_settings: true,
+            };
+            assert!(failed.check(out, err));
+            assert!(failed.check(large, Some(0)));
+            assert!(!failed.can_split(Some("tooLarge"), false));
+            assert!(!failed.can_split(None, true));
+        }
+    }
+    #[test]
+    fn only_verified_checkout_stdout_overflow_allows_separate_queries() {
+        let probe = |script: &str, cancelled| {
+            let mut command = Command::new(crate::platform_tests::python());
+            command.args(["-c", script]);
+            execute_checkout_settings(
+                command,
+                &AtomicBool::new(cancelled),
+                Duration::from_secs(10),
+            )
+        };
+        let many = "import sys; sys.stdout.buffer.write(b'core.filemode\\n1\\0'*300000)";
+        match probe(many, false) {
+            Ok(None) => {}
+            // An active Job after the original child exits bars the fallback.
+            #[cfg(windows)]
+            Err(failure) if failure.code == "tooLarge" => {}
+            _ => panic!("oversized checkout output must not be used"),
+        }
+        assert_eq!(probe(many, true).err().unwrap().code, "cancelled");
+        for script in [
+            "import sys; sys.stderr.buffer.write(b'x'*(4*1024*1024+1))",
+            "import sys; sys.stderr.write('issue'); sys.stderr.flush(); sys.stdout.buffer.write(b'x'*(4*1024*1024+1))",
+        ] {
+            assert_eq!(probe(script, false).err().unwrap().code, "tooLarge");
+        }
+        let complete = probe("print('ok')", false).unwrap().unwrap();
+        assert!(complete.success);
+        assert_eq!(String::from_utf8(complete.bytes).unwrap().trim(), "ok");
     }
     #[test]
     fn fast_stderr_over_limit_cannot_be_success() {

@@ -188,6 +188,7 @@ pub async fn session_open(
                 &window,
                 &open_token,
                 &agent_id,
+                &cwd,
                 admission_channel,
             )
         })

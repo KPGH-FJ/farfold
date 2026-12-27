@@ -159,6 +159,9 @@ impl AcpManager {
                 }
             }
             charge.text(&cwd.to_string_lossy())?;
+            if let Some(requested) = &request.requested_cwd {
+                charge.text(requested)?;
+            }
             charge.text(native)?;
             for (key, value) in config {
                 charge.text(key)?;
@@ -186,12 +189,22 @@ impl AcpManager {
             (request.progress)(HistoryAdmissionState::Waiting)
                 .map_err(|_| "未能传递读取状态，本次尚未开始")?;
         }
-        let permit = waiting.acquire().await.map_err(error)?;
+        // The catalogue may have changed in the queue. Protect this check
+        // through transport startup, including the official history routes.
+        let permit = waiting.acquire().await.map_err(error)?.protect_location()?;
         (request.progress)(HistoryAdmissionState::Starting)
             .map_err(|_| "未能传递读取状态，本次尚未开始")?;
         let id = agent.id.clone();
+        let path = cwd.to_path_buf();
         let current = store
-            .run(move |s| Ok((s.get_agent(&id)?, s.get_session(&row_id)?)))
+            .run(move |s| {
+                crate::worktrees::verify_history_location(
+                    s,
+                    &path,
+                    request.requested_cwd.as_deref(),
+                )?;
+                Ok((s.get_agent(&id)?, s.get_session(&row_id)?))
+            })
             .await?;
         if current
             .0

@@ -1,19 +1,12 @@
 //! Fixed source checkout inputs. No arbitrary key/path API escapes this module.
 use super::*;
 use crate::file_access::{MetadataKind, metadata_child};
+use crate::worktrees::checkout_settings;
 use std::{ffi::OsStr, path::Component};
 
 #[derive(Clone, Copy)]
 enum Key {
-    Autocrlf,
-    Eol,
-    Safecrlf,
-    Symlinks,
-    Filemode,
-    Ignorecase,
-    Precompose,
-    Protecthfs,
-    Protectntfs,
+    Checkout(checkout_settings::Setting),
     Attributes,
     UnsetSmudge,
     UnsetProcess,
@@ -22,15 +15,7 @@ enum Key {
 impl Key {
     fn name(self) -> &'static str {
         match self {
-            Self::Autocrlf => "core.autocrlf",
-            Self::Eol => "core.eol",
-            Self::Safecrlf => "core.safecrlf",
-            Self::Symlinks => "core.symlinks",
-            Self::Filemode => "core.filemode",
-            Self::Ignorecase => "core.ignorecase",
-            Self::Precompose => "core.precomposeunicode",
-            Self::Protecthfs => "core.protecthfs",
-            Self::Protectntfs => "core.protectntfs",
+            Self::Checkout(setting) => setting.name(),
             Self::Attributes => "core.attributesFile",
             Self::UnsetSmudge => "filter.unset.smudge",
             Self::UnsetProcess => "filter.unset.process",
@@ -38,12 +23,19 @@ impl Key {
         }
     }
 }
-fn config(
+enum Query {
+    Single(Key, bool),
+    Checkout,
+}
+enum ConfigRead {
+    Values(Option<Vec<u8>>),
+    SplitSettings,
+}
+fn read_config(
     owner: &dyn EvaluationSource,
-    key: Key,
-    boolean: bool,
+    query: Query,
     cancel: &AtomicBool,
-) -> Result<Option<String>> {
+) -> Result<ConfigRead> {
     cancelled(cancel)?;
     git::environment()?;
     owner.context().scope.matches(owner.snapshot())?;
@@ -90,17 +82,37 @@ fn config(
         .arg(paths.path(&owner.context().scope.root)?)
         .current_dir(paths.path(&owner.context().scope.root)?)
         .arg("config");
-    if boolean {
-        command.arg("--type=bool");
+    match query {
+        Query::Checkout => {
+            command.args(checkout_settings::QUERY);
+        }
+        Query::Single(key, boolean) => {
+            if boolean {
+                command.arg("--type=bool");
+            }
+            if matches!(key, Key::Attributes) {
+                command.arg("--path");
+            }
+            command.args(["--get", key.name()]);
+        }
     }
-    if matches!(key, Key::Attributes) {
-        command.arg("--path");
-    }
-    command.args(["--get", key.name()]);
     let output = {
         #[cfg(test)]
-        let _classification = git::command_observation::ConfigScope::new(key.name(), boolean);
-        git::execute_command_input(command, git::Input::null(), cancel, Duration::from_secs(10))
+        let _classification = match query {
+            Query::Single(key, boolean) => {
+                git::command_observation::ConfigScope::new(key.name(), boolean)
+            }
+            Query::Checkout => {
+                git::command_observation::ConfigScope::new("checkoutSettings", false)
+            }
+        };
+        let timeout = Duration::from_secs(10);
+        match query {
+            Query::Checkout => git::execute_checkout_settings(command, cancel, timeout),
+            Query::Single(..) => {
+                git::execute_command_input(command, git::Input::null(), cancel, timeout).map(Some)
+            }
+        }
     };
     paths.verify()?;
     owner.context().scope.matches(owner.snapshot())?;
@@ -109,39 +121,39 @@ fn config(
         .selected_program()
         .verify()
         .map_err(|_| error("changed"))?;
-    let output = output?;
+    let Some(output) = output? else {
+        return Ok(ConfigRead::SplitSettings);
+    };
     match output.code {
-        Some(1) if output.bytes.is_empty() => Ok(None),
-        Some(0) => String::from_utf8(output.bytes)
-            .map(|s| Some(s.strip_suffix('\n').unwrap_or(&s).to_owned()))
-            .map_err(|_| error("unsupportedGit")),
+        Some(1) if output.bytes.is_empty() => Ok(ConfigRead::Values(None)),
+        Some(0) => Ok(ConfigRead::Values(Some(output.bytes))),
         _ => Err(error("unavailable")),
     }
 }
+fn config(
+    owner: &dyn EvaluationSource,
+    key: Key,
+    boolean: bool,
+    cancel: &AtomicBool,
+) -> Result<Option<String>> {
+    let ConfigRead::Values(bytes) = read_config(owner, Query::Single(key, boolean), cancel)? else {
+        return Err(error("tooLarge"));
+    };
+    bytes
+        .map(|bytes| {
+            String::from_utf8(bytes)
+                .map(|s| s.strip_suffix('\n').unwrap_or(&s).to_owned())
+                .map_err(|_| error("unsupportedGit"))
+        })
+        .transpose()
+}
 fn safe(owner: &dyn EvaluationSource, cancel: &AtomicBool) -> Result<Vec<String>> {
-    let mut result = Vec::new();
-    for (key, values) in [
-        (Key::Autocrlf, &["true", "false", "input"][..]),
-        (Key::Eol, &["lf", "crlf", "native"]),
-        (Key::Safecrlf, &["true", "false", "warn"]),
-        (Key::Symlinks, &["true", "false"]),
-        (Key::Filemode, &["true", "false"]),
-        (Key::Ignorecase, &["true", "false"]),
-        (Key::Precompose, &["true", "false"]),
-        (Key::Protecthfs, &["true", "false"]),
-        (Key::Protectntfs, &["true", "false"]),
-    ] {
-        let boolean = values == ["true", "false"];
-        if let Some(mut value) = config(owner, key, boolean, cancel)? {
-            if !values.contains(&value.as_str()) && !matches!(key, Key::Eol) {
-                value = config(owner, key, true, cancel)?.ok_or(error("changed"))?;
-            }
-            if !values.contains(&value.as_str()) {
-                return Err(error("unsupportedGit"));
-            }
-            result.push(format!("{}={value}", key.name()));
-        }
-    }
+    let single = |key, boolean| config(owner, Key::Checkout(key), boolean, cancel);
+    let result = match read_config(owner, Query::Checkout, cancel)? {
+        ConfigRead::Values(bytes) => checkout_settings::values(bytes.as_deref(), single)?,
+        ConfigRead::SplitSettings => checkout_settings::separate(single)?,
+    };
+    cancelled(cancel)?;
     Ok(result)
 }
 

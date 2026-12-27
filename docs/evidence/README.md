@@ -16,9 +16,9 @@
 
 ## 本轮分候选实测
 
-2026-12-16 至 17 日。两份 0.1.7 分包安装。初次预览基于 `4245798c2`，后续基于 `afbfb8de4`。Mac arm64 分包稳定检查通过。Windows x64 未签名安装作业只核安装卸载与数据保留。Windows 11 普通用户完整登录后另做实际操作，初次两包均因进程归属查询失败而未签封，后续观察单列。两条分支各自维护对应的实测页。未合入的另一项查其 PR，按预览、作业尝试和受限原件核实覆盖。
+2026-12-16 至 17 日。两份 0.1.7 分包安装。初次预览基于 `4245798c2`，后续基于 `afbfb8de4`。Mac arm64 分包稳定检查通过。Windows x64 未签名安装作业只核安装卸载与数据保留。Windows 11 普通用户完整登录后另做实际操作，初次两包均因进程归属查询失败而未签封，后续观察单列。早期版本见下列实测页。冻结后的结果查对应 PR，按预览、作业尝试和受限原件核实覆盖。
 
-- [#202 回答呈现](https://github.com/KPGH-FJ/farfold/pull/202)按 `59b287fe0` 的双端首发与 `33de3653a` 的历史、审批和续答分列。查[五类对照与呈现记录](2026-12-16-alpha/README.md)及 [ARCH-34](../status.md#arch-34)。
-- [#200 工作位置与提醒](https://github.com/KPGH-FJ/farfold/pull/200)按 `5d6ade187`、`208463b6b` 和 `1d29dd192` 分列。查[安装版记录](2026-12-14-windows-desktop/README.md)及 [Windows 专项](../../plans/active/windows-desktop.md#当前执行位置)。
+- [#202 回答呈现](https://github.com/KPGH-FJ/farfold/pull/202)的 `22f9589d7` 已合入，见 [ARCH-34](../status.md#arch-34)。早期按 `59b287fe0` 的双端首发与 `33de3653a` 的历史、审批和续答分列。查[五类对照与呈现记录](2026-12-16-alpha/README.md)。
+- [#200 工作位置与提醒](https://github.com/KPGH-FJ/farfold/pull/200)的后续结果按原 PR 和 [H18](../status.md#h18)、[P47](../status.md#p47) 核对。早期按 `5d6ade187`、`208463b6b` 和 `1d29dd192` 分列。查[安装版记录](2026-12-14-windows-desktop/README.md)及 [Windows 专项](../../plans/active/windows-desktop.md#当前执行位置)。
 
 **原试用组合。** 按 `e788b4135` 重建并恢复 Mac 0.1.8，此次复原后 3,508 项与原清单一致。原树复跑有 5 项旧测试仍要求思考块可见。在独立快照仅替换为 [#202 的读位测试](https://github.com/KPGH-FJ/farfold/blob/59b287fe0a8328be65d47ab1682d2928e0f6207e/src/components/ThreadView.reading.test.tsx)，40 项通过。原树失败保留，不作为新候选工程或安装通过的依据。

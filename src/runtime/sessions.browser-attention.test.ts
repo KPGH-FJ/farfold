@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-const h = vi.hoisted(() => ({ invoke: vi.fn(async () => null) }));
+const h = vi.hoisted(() => ({
+  invoke: vi.fn(
+    async (_cmd: string, _args?: Record<string, unknown>): Promise<unknown> =>
+      null,
+  ),
+}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: h.invoke,
   Channel: class {},
@@ -17,6 +22,8 @@ const cleanups: (() => void)[] = [];
 afterEach(() => {
   cleanups.splice(0).forEach((fn) => fn());
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  h.invoke.mockReset();
 });
 function setup(id: string) {
   const key = `browser-attention:${id}`;
@@ -113,6 +120,109 @@ it("routes a real browser pending receipt into existing attention, sidebar and q
   expect(grouped()).toEqual([]);
   expect(canDrain(state)).toBe(true);
 });
+
+it.each([
+  [true, "before submission"],
+  [false, "before submission"],
+  [true, "during submission"],
+  [false, "during submission"],
+] as const)(
+  "retires only the browser reminder when allow=%s %s, even if the reply is lost",
+  async (allow, stage) => {
+    const { state, controller, info, setInfo } = setup(`${allow}-${stage}`);
+    state.connectionId = "fixture-connection";
+    vi.stubGlobal("document", { hidden: true, hasFocus: () => false });
+    const early = stage === "before submission";
+    let loseReply!: (failure: Error) => void;
+    const respond = vi.spyOn(controller.client, "respond").mockReturnValueOnce(
+      new Promise((_, reject) => {
+        loseReply = reject;
+      }),
+    );
+    let finishSubmission!: () => void;
+    h.invoke.mockImplementation(async (cmd) => {
+      if (cmd === "desktop_notifications_get")
+        return {
+          enabled: true,
+          sound: false,
+          successEnabled: false,
+          permission: "authorized",
+          systemAlert: true,
+          systemSound: true,
+          clickRequiresRunning: false,
+        };
+      if (cmd === "desktop_notification_submit" && !early && !finishSubmission)
+        return new Promise((resolve) => {
+          finishSubmission = () => resolve("suppressed");
+        });
+      if (cmd === "desktop_notification_withdraw")
+        return { state: "withdrawn" };
+      if (cmd === "desktop_notification_submit") return "submitted";
+      return null;
+    });
+    const settle = async () => {
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    };
+    const calls = (name: string) =>
+      h.invoke.mock.calls
+        .filter(([cmd]) => cmd === name)
+        .map(([, args]) => args);
+    const requestId = info.pendingRequest!.requestId;
+    let reply: Promise<void> | undefined;
+    if (early) {
+      let chosen = false;
+      cleanups.push(
+        controller.subscribe(() => {
+          if (chosen || !controller.getSnapshot().pendingRequest) return;
+          chosen = true;
+          reply = controller.respond(requestId, allow);
+        }),
+      );
+    }
+    await controller.start();
+    await settle();
+    const submitted = calls("desktop_notification_submit");
+    expect(submitted).toHaveLength(early ? 0 : 1);
+    if (!early) {
+      await controller.respond("stale", allow);
+      expect(respond).not.toHaveBeenCalled();
+      expect(calls("desktop_notification_withdraw")).toEqual([]);
+      reply = controller.respond(requestId, allow);
+    }
+    await settle();
+    expect(respond).toHaveBeenCalledOnce();
+    expect(calls("desktop_notification_withdraw")).toEqual(
+      submitted.map((params) => ({
+        rendererNonce: params!.rendererNonce,
+        sequence: params!.sequence,
+      })),
+    );
+    expect(state.browserReadRequestId).toBe(requestId);
+    expect(canDrain(state)).toBe(false);
+    loseReply(new Error("synthetic missing response"));
+    await reply;
+    if (!early) finishSubmission();
+    await controller.respond(requestId, allow);
+    expect(respond).toHaveBeenCalledOnce();
+    expect(state.browserReadRequestId).toBe(requestId);
+    expect(canDrain(state)).toBe(false);
+    setInfo({
+      ...info,
+      revision: 2,
+      pendingRequest: { ...info.pendingRequest!, requestId: "next" },
+    });
+    await controller.refresh();
+    await settle();
+    expect(state.browserReadRequestId).toBe("next");
+    expect(calls("desktop_notification_submit")).toHaveLength(
+      submitted.length + 1,
+    );
+    expect(calls("desktop_notification_withdraw")).toHaveLength(
+      submitted.length,
+    );
+    expect(calls("session_prompt")).toHaveLength(0);
+  },
+);
 
 it("drops the decision at disconnect and does not resurrect it from a late status or mutate another task", async () => {
   const first = setup("old");

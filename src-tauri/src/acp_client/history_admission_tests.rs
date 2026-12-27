@@ -334,6 +334,7 @@ impl crate::acp_client::manager::AcpManager {
                 owner,
                 progress: Arc::new(|_| Ok(())),
                 preparation_bytes: 0,
+                requested_cwd: None,
             },
         )
         .await
