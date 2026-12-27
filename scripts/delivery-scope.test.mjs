@@ -657,6 +657,7 @@ describe("local pre-push scope", () => {
         sync: "check-need",
       });
       expect(both.branch).toEqual(run(["scope", main]));
+      expect(both.advice).toContain("整个分支预计重跑 前端");
       expect(both.increment).toEqual(run(["scope", previous]));
       env.GITHUB_SHA = sync;
       expect(run(["public", "scope", main])).toEqual(both.branch);
@@ -700,6 +701,60 @@ describe("local pre-push scope", () => {
         sync: null,
         branch: { product: false },
         increment: { product: false },
+      });
+
+      // A sync-only update can rerun both native suites even when it only
+      // brings tooling from upstream. An independent push must stay separate.
+      file("AGENTS.md", "main");
+      mkdirSync(join(root, "scripts"));
+      file("scripts/check.mjs", "tool");
+      const tools = commit(sync);
+      mkdirSync(join(root, "src-tauri"));
+      file("src-tauri/lib.rs", "native");
+      file("scripts/check.mjs", "branch");
+      const nativeBranch = commit(sync);
+      file("scripts/check.mjs", "tool");
+      commit(nativeBranch, tools);
+      expect(run(["scope", tools, nativeBranch]).sync).toBe(
+        "review-resolution",
+      );
+      rmSync(join(root, "scripts/check.mjs"));
+      const independent = commit(sync);
+      file("scripts/check.mjs", "tool");
+      commit(independent, tools);
+      expect(run(["scope", tools, independent])).toMatchObject({
+        sync: "coordinate",
+        increment: { native: false, frontend: false },
+        branch: { macNative: true, windowsNative: true },
+        advice: expect.stringContaining(
+          "整个分支预计重跑 Mac 原生、Windows 原生",
+        ),
+      });
+      rmSync(join(root, "src-tauri/lib.rs"));
+      file("src/upstream.ts", "code");
+      const upstream = commit(tools);
+      file("src-tauri/lib.rs", "native");
+      commit(independent, upstream);
+      expect(run(["scope", upstream, independent])).toMatchObject({
+        sync: "review-upstream",
+        increment: { frontend: true },
+      });
+      expect(run(["scope", upstream, sync]).sync).toBeNull();
+      rmSync(join(root, "src-tauri/lib.rs"));
+      file("scripts/public-check.mjs", "updated public check");
+      const policy = commit(upstream);
+      file("src-tauri/lib.rs", "native");
+      commit(independent, policy);
+      expect(run(["scope", policy, independent]).sync).toBe("review-upstream");
+      rmSync(join(root, "scripts/public-check.mjs"));
+      const beforePolicy = commit(upstream);
+      file("scripts/public-check.mjs", "updated public check");
+      commit(beforePolicy, policy);
+      expect(run(["scope", policy, beforePolicy])).toMatchObject({
+        sync: "review-checks",
+        increment: { native: false, frontend: false },
+        branch: { macNative: true, windowsNative: true },
+        advice: expect.stringContaining("回执兼容性"),
       });
     } finally {
       rmSync(root, { recursive: true, force: true });

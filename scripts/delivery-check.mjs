@@ -84,13 +84,8 @@ function pushScope(base, previous, head) {
   let sync = null;
   let advice = "按实际交付需要核对增量，必跑检查仍以合并预览为准。";
   if (
-    paths.length &&
-    paths.every((path) =>
-      /^(?:AGENTS|README|PRODUCT|INTERNAL-USE|(?:docs|plans)\/.+)\.md$/.test(
-        path,
-      ),
-    ) &&
-    read("show", "-s", "--format=%P", head).trim() === previous + " " + base
+    read("show", "-s", "--format=%P", head).trim() ===
+    previous + " " + base
   ) {
     // File names alone cannot distinguish mechanical sync from resolutions,
     // including conflicts resolved by taking the main version verbatim.
@@ -103,14 +98,52 @@ function pushScope(base, previous, head) {
         head,
         "--",
       );
-      sync = edits ? "review-resolution" : "check-need";
-      advice = edits
-        ? "文档合并含冲突处理或额外改动，逐项核对交付。"
-        : "仅同步公共文档。无独立交付、保全或其他实际需要时，停止批量推送。";
+      if (edits) {
+        sync = "review-resolution";
+        advice = "合并含冲突处理或额外改动，逐项核对交付。";
+      } else if (
+        paths.length &&
+        !paths.includes("docs/development-delivery.md") &&
+        paths.every((path) =>
+          /^(?:AGENTS|README|PRODUCT|INTERNAL-USE|(?:docs|plans)\/.+)\.md$/.test(
+            path,
+          ),
+        )
+      ) {
+        sync = "check-need";
+        advice =
+          "仅同步公共文档。无独立交付、保全或其他实际需要时，停止批量推送。";
+      } else if (increment.frontend || increment.native) {
+        sync = "review-upstream";
+        advice =
+          "主线改动涉及前端或原生输入。先核依赖、相互影响和应补验范围，影响正确性时及时同步。";
+      } else if (
+        paths.some((path) =>
+          /^(?:\.github\/(?:workflows|actions)\/|scripts\/(?:delivery-|check-project-docs\.|public-)|docs\/development-delivery\.md$)/.test(
+            path,
+          ),
+        )
+      ) {
+        sync = "review-checks";
+        advice =
+          "主线更新了检查或交付规则。先核当前预览、失败修复和回执兼容性，需要新规则时及时同步。";
+      } else {
+        sync = "coordinate";
+        advice =
+          "仅合入主线。先核工具、策略和交付依赖。无独立需要时和下一次实质更新一起推送。";
+      }
     } catch {
       sync = "unknown";
-      advice = "无法核实文档合并是否处理冲突，按原任务核对。";
+      advice = "无法核实合并是否处理冲突，按原任务核对。";
     }
+    const work = [
+      branch.frontend && "前端",
+      branch.macNative && "Mac 原生",
+      branch.windowsNative && "Windows 原生",
+    ].filter(Boolean);
+    if (work.length)
+      advice +=
+        "推送后整个分支预计重跑 " + work.join("、") + " 检查，以实际预览为准。";
   }
   return {
     base,
@@ -182,6 +215,16 @@ const stepIds = new Map([
   ["cargo build", "10"],
 ]);
 
+function stepId(command) {
+  const [program, tool, action] = command;
+  const exact =
+    program === "cargo" && tool === "test"
+      ? windowsAffectedTests.indexOf(command.at(-4))
+      : -1;
+  const key = program === "corepack" ? [tool, action] : [program, tool];
+  return exact >= 0 ? String(11 + exact) : (stepIds.get(key.join(" ")) ?? "00");
+}
+
 export function publicStep({
   command,
   elapsedMs,
@@ -190,14 +233,7 @@ export function publicStep({
   error,
   exactFailed,
 }) {
-  const [program, tool, action] = command;
-  const exact =
-    program === "cargo" && tool === "test"
-      ? windowsAffectedTests.indexOf(command.at(-4))
-      : -1;
-  const key = program === "corepack" ? [tool, action] : [program, tool];
-  const id =
-    exact >= 0 ? String(11 + exact) : (stepIds.get(key.join(" ")) ?? "00");
+  const id = stepId(command);
   const ms =
     Number.isSafeInteger(elapsedMs) && elapsedMs >= 0 && elapsedMs <= 999999999
       ? elapsedMs
@@ -600,18 +636,19 @@ export async function runDeliveryChecks(args) {
         );
       break;
     }
-    // Only the local stable pass can defer expensive stages. Keep collecting
-    // cheap failures, keep the nonzero exit and never issue partial success.
+    // Collect independent diagnostics (including tests and Rust formatting).
+    // A failed prerequisite still fails the job and prevents any public receipt.
     if (
-      mode === "stable" &&
-      process.platform === "darwin" &&
+      ((publish && mode === "affected") ||
+        (mode === "stable" && process.platform === "darwin")) &&
       results.some(commandFailed) &&
-      (command[2] === "build" ||
-        (command[0] === "cargo" && ["clippy", "test"].includes(command[1])))
+      ["06", "08", "09"].includes(stepId(command))
     ) {
-      console.log(
-        `[delivery] Deferred ${command.join(" ")} after a failed prerequisite. Recheck all seven after fixing it.`,
-      );
+      if (publish) console.log(`step=${stepId(command)} ms=0 exit=deferred`);
+      else
+        console.log(
+          `[delivery] Deferred ${command.join(" ")} after a failed prerequisite. Recheck all seven after fixing it.`,
+        );
       continue;
     }
     const [program, ...args] = command;
