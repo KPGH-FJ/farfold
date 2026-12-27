@@ -9,7 +9,15 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
 import { AgentDetails, declaredCapabilities } from "./AgentDetails";
-import type { AgentCardModel, AgentsState } from "../runtime/agents";
+import {
+  customAgentCard,
+  toAgentCard,
+  type AgentCardModel,
+  type AgentConnectionStatus,
+  type AgentRow,
+  type AgentsState,
+  type CatalogEntry,
+} from "../runtime/agents";
 import { AGENT_REDESIGN as U } from "../runtime/agent_redesign_strings";
 import { AGENT_DETAIL_STRINGS as D } from "../runtime/agent_detail_strings";
 import { STRINGS } from "../runtime/strings";
@@ -164,4 +172,105 @@ it("avoids presenting an unselected local version as the active connection", () 
   candidate.localScanComplete = false;
   expect(html(candidate)).not.toContain(A.chooseLocal);
   expect(html(candidate)).toContain(A.checkingLocal);
+});
+
+const selected: AgentRow = {
+  id: base.id,
+  name: base.name,
+  source: "registry",
+  command: "/programs/selected",
+  args: [],
+  env: [],
+  version: "1.0.112",
+  createdAt: 1,
+  updatedAt: 2,
+  handshake: { agentInfo: { name: "previous", version: "1.0.115" } },
+};
+const entry: CatalogEntry = {
+  agentId: base.id,
+  displayName: base.name,
+  description: "",
+  registryId: base.id,
+  registered: selected,
+  registryVersion: "1.0.130",
+  installable: true,
+  installLaunch: null,
+  discovered: { agentId: base.id, path: "/other", version: "9.8.7" },
+};
+const ready: AgentConnectionStatus = {
+  state: "ready",
+  agentId: base.id,
+  agentName: base.name,
+  agentVersion: "1.0.129",
+  cwd: "/sample",
+  authMethods: [],
+};
+
+it("keeps a selected record distinct from historical and current reports", () => {
+  for (const statuses of [
+    [],
+    [{ ...ready, state: "closed" }],
+    [{ ...ready, state: "connecting" }],
+    [{ ...ready, agentVersion: null }],
+  ]) {
+    for (const card of [
+      toAgentCard(entry, statuses),
+      customAgentCard({ ...selected, source: "custom" }, statuses),
+    ]) {
+      const view = html(card);
+      expect(view).toContain("记录的版本 1.0.112");
+      expect(view).not.toMatch(
+        /接入版本|连接报告的版本|1\.0\.115|1\.0\.129|9\.8\.7/,
+      );
+    }
+  }
+  const unversioned = { ...entry, registered: { ...selected, version: null } };
+  expect(html(toAgentCard(unversioned, []))).not.toContain("9.8.7");
+});
+
+it("only labels a consistent report from ready connections", () => {
+  const worker = {
+    ...ready,
+    cwd: "/other",
+    serviceContext: "sample",
+    agentVersion: "1",
+  };
+  for (const statuses of [
+    [ready, worker],
+    [worker, ready],
+    [ready, { ...worker, agentVersion: null }],
+  ]) {
+    const view = html(toAgentCard(entry, statuses));
+    expect(view).not.toMatch(/接入版本|连接报告的版本/);
+    expect(view).toContain("记录的版本 1.0.112");
+  }
+  for (const one of [ready, worker]) {
+    const statuses = [
+      one,
+      { ...one, cwd: "/another" },
+      { ...worker, state: "closed" },
+    ];
+    const card = toAgentCard(entry, statuses);
+    expect(card.version).toBe(one.agentVersion);
+    expect(html(card)).toContain("连接报告的版本 " + one.agentVersion);
+  }
+});
+
+it("uses a new local version only from the selected path", () => {
+  const local: CatalogEntry = {
+    ...entry,
+    registered: { ...selected, source: "discovered" },
+    installLaunch: { kind: "binary", binary: "selected", args: [] },
+  };
+  const other = html(toAgentCard(local, []));
+  expect(other).toContain("记录的版本 1.0.112");
+  expect(other).not.toContain("9.8.7");
+  const probe = {
+    agentId: base.id,
+    path: selected.command,
+    version: "1.0.120",
+  };
+  const actual = toAgentCard({ ...local, discoveredAlternatives: [probe] }, []);
+  expect(html(actual)).toContain(STRINGS.agents.localVersion(probe.version));
+  expect(html(actual)).not.toMatch(/9\.8\.7|1\.0\.112/);
 });

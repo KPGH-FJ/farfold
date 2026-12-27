@@ -72,8 +72,7 @@ export function declaredCapabilities(
 
 function programSummary(card: AgentCardModel) {
   if (card.localScanComplete === false) return null;
-  if (card.status !== "discovered")
-    return card.version && STRINGS.agents.connectionVersion(card.version);
+  if (card.status !== "discovered") return card.versionLabel;
   if (card.discoveredAlternatives?.length) return S.chooseLocal;
   return card.version && STRINGS.agents.localVersion(card.version);
 }
