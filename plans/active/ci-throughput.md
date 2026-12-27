@@ -10,7 +10,13 @@
 2. 在[手动对照](../../.github/workflows/windows-launch-prerequisites.yml)选 `DeliveryComparison`，同版本、同次尝试核完整命令与两组。独立列举所有用例及忽略项，逐项对实际结果，保留编译、四项定向、父进程隔离、并发与超时。缺失、重复、跨次、失败或不一致均阻断。同一实现至少三组新对照，典型提速不低于 20%，同时核两组机器合计增量、排队及完整交付成本。增量超过 20% 或不稳定时先调查。未证明等价与收益时保留单机全套。手动对照不充当交付回执。
 3. 按[效能观察](../../docs/maintenance/harness-evaluation.md#交付等待)复核重复执行、主线同步、测试等待及退化。先查原件和既有处置，再以负例及相同条件验证。主线变化按影响复验，保留已核记录和回退方式。候选交不同上下文独审，完成工程和适用验收后再送批。
 
-当前先验证清单和失败路径。复跑入口为 `corepack pnpm test scripts/windows-ci-comparison.test.mjs scripts/delivery-attempt.test.mjs scripts/delivery-timing.test.mjs` 及上述受控手动对照。等待只挂起有关步骤，证据冲突时冻结对应结论。
+当前仅跑隔离对照和 `DeliveryScheduling` 主机分配探针。正式工程尚未切换。复跑入口为 `corepack pnpm test scripts/windows-ci-comparison.test.mjs scripts/delivery-attempt.test.mjs scripts/delivery-timing.test.mjs` 及上述受控手动对照。等待只挂起有关步骤，证据冲突时冻结对应结论。
+
+## 本批对照
+
+- `a0ba45bf8` 的[第一组](https://github.com/KPGH-FJ/farfold/actions/runs/52112769027)和[第二组](https://github.com/KPGH-FJ/farfold/actions/runs/52122261440)各 2993 项通过、76 项忽略，逐项一致。等待分别缩短约 24% 和 28%，但机器合计多 33% 和 25%。[第三组](https://github.com/KPGH-FJ/farfold/actions/runs/52131039486)完整组退出成功，汇总 3069 项却只识别到 3068 行，校验拒绝。整版不采纳。
+- Rust 1.96 并发打印的独立样本在十轮中都打断过结果行。改用 [集中输出](https://doc.rust-lang.org/rustc/tests/index.html#--show-output) 后十轮全齐。原运行没有保留缺行的原文，不能断定同因。新对照和双组都只改外层输出时机，核每个程序的结果行、成功名单、清单及忽略项。四项定向和隔离子进程保持原命令。
+- 把格式和全目标 Clippy 移到维护组。两组临时机只关闭增量编译，保留完整调试信息。完整组沿原编译设置。取双组最早开工至最晚结束，机器用量按两组分别累加。完整组扣除专用于对照的两次清单和两次热编译，双组计入清单。分别看三轮相对变化中位数、绝对耗时中位数和累计机器用量。硬件差异及排队另核，不能当成整轮或每月实省。
 
 ## 复核依据
 

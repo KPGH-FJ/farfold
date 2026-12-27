@@ -21,10 +21,15 @@ const remaining = comparisonCommands("remaining");
 const maintenance = comparisonCommands("maintenance");
 const parts = maintenance
   .at(-1)
-  .slice(maintenance.at(-1).indexOf("--nocapture") + 1);
+  .slice(maintenance.at(-1).indexOf("--show-output") + 1);
 
 it("compares against the full commands without bypassing the isolated parent", () => {
-  expect(reference).toEqual(requiredWindowsAffectedCommands().slice(1));
+  const original = requiredWindowsAffectedCommands().slice(1);
+  expect(reference).toEqual([
+    ...original.slice(0, -1),
+    [...original.at(-1).slice(0, -1), "--show-output"],
+  ]);
+  expect(maintenance.at(-1)).toContain("--show-output");
   expect(remaining.slice(0, -1)).toEqual(reference.slice(2, -1));
   expect(maintenance.slice(0, -1)).toEqual(reference.slice(0, 3));
   expect(maintenance.at(-1)).not.toContain("--exact");
@@ -59,7 +64,17 @@ function library(rows) {
       "test " + n + " ... " + (n === "manual" ? "ignored, manual only" : "ok"),
   );
   return [
+    "running " + cases.length + " tests",
     ...cases,
+    "",
+    "successes:",
+    "",
+    "successes:",
+    ...rows
+      .filter((n) => n !== "manual")
+      .sort()
+      .map((n) => "    " + n),
+    "",
     "test result: ok. " +
       (cases.length - ignored) +
       " passed; 0 failed; " +
@@ -72,9 +87,41 @@ function library(rows) {
 function output(rows) {
   return (
     library(rows) +
-    "\r\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    "\r\nrunning 0 tests\r\n\r\nsuccesses:\r\n\r\nsuccesses:\r\n\r\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
   );
 }
+it("keeps diagnostics separate and requires both sources of every result", () => {
+  const good = output(other);
+  const tagged = good.replace(
+    "successes:\r\n",
+    "successes:\r\n\r\n---- first_case stdout ----\r\nwire=ordinary\r\n",
+  );
+  expect(comparisonEvidence("remaining", inventory, tagged)).toEqual(
+    comparisonEvidence("remaining", inventory, good),
+  );
+  const line = "test first_case ... ok";
+  const interrupted = good.replace(
+    line,
+    "test first_case ... wire=partial\r\nok",
+  );
+  const diagnosticsOnly = interrupted.replace(
+    "successes:\r\n",
+    "successes:\r\n" + line + "\r\n",
+  );
+  for (const bad of [
+    interrupted,
+    diagnosticsOnly,
+    good.replace("    first_case\r\n", ""),
+    good.replace("    first_case", "    manually_renamed"),
+    good.replace("    first_case", "    first_case\r\n    first_case"),
+    good.replace("successes:", ""),
+    good.replace("running 0 tests", "running 1 test"),
+    good.replace("running 0 tests", "running 0 tests\r\n" + line),
+  ]) {
+    expect(() => comparisonEvidence("remaining", inventory, bad)).toThrow();
+  }
+});
+
 it("compares statuses and identities independent of scheduling order", () => {
   const full = comparisonEvidence("reference", inventory, output(listed));
   const split = [
@@ -90,6 +137,7 @@ it("compares statuses and identities independent of scheduling order", () => {
   expect(JSON.stringify(split)).not.toContain("hidden_case");
   const changed = output(other)
     .replace("ignored, manual only", "ok")
+    .replace("    first_case\r\n", "    first_case\r\n    manual\r\n")
     .replace("1 passed", "2 passed")
     .replace("1 ignored", "0 ignored");
   expect(() => comparisonEvidence("remaining", inventory, changed)).toThrow();

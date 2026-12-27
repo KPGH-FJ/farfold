@@ -26,7 +26,9 @@ const hash = (rows) =>
 
 export function comparisonCommands(lane) {
   const [, fmt, clippy, fixture, ...tests] = requiredWindowsAffectedCommands();
-  const suite = tests.pop();
+  const original = tests.pop();
+  assert.equal(original.at(-1), "--nocapture");
+  const suite = [...original.slice(0, -1), "--show-output"];
   // Put the formatting and all-target checks on the shorter lane. Both
   // machines still build the process fixture and run the parent test harness.
   if (lane === "maintenance")
@@ -34,7 +36,7 @@ export function comparisonCommands(lane) {
       fmt,
       clippy,
       fixture,
-      [...suite.slice(0, -2), "--lib", "--", "--nocapture", ...modules],
+      [...suite.slice(0, -2), "--lib", "--", "--show-output", ...modules],
     ];
   if (lane === "reference") return [fmt, clippy, fixture, ...tests, suite];
   assert.equal(lane, "remaining");
@@ -47,6 +49,39 @@ export function comparisonCommands(lane) {
 
 // Rust's --list includes disabled tests. Query --ignored --list separately
 // to establish which outcomes are legal before accepting a partition.
+// libtest can interleave prints and status lines under --nocapture. Buffer
+// diagnostics with --show-output and require its final list of passed names
+// to agree with the individual rows of each test binary, including empty ones.
+// Never use a diagnostic or the final list to fill in a missing row.
+function checkSuccessLists(text, rows, summaries) {
+  const starts = [...text.matchAll(/^running (\d+) tests?$/gm)];
+  const sections = [...text.matchAll(/^successes:$/gm)];
+  assert.equal(starts.length, summaries.length);
+  assert.equal(sections.length, summaries.length * 2);
+  let next = 0;
+  for (const [i, summary] of summaries.entries()) {
+    const start = starts[i];
+    const first = sections[2 * i].index;
+    const last = sections[2 * i + 1].index;
+    assert.ok(i === 0 || summaries[i - 1].index < start.index);
+    assert.ok(start.index < first && last < summary.index);
+    const printed = text.slice(last, summary.index);
+    assert.match(printed, /^successes:\n(?:    [\w:]+\n)*\n$/);
+    const names = [...printed.matchAll(/^    ([\w:]+)$/gm)].map((m) => m[1]);
+    const passed = Number(summary[1]),
+      ignored = Number(summary[2]);
+    assert.equal(Number(start[1]), passed + ignored);
+    const block = rows.slice(next, next + passed + ignored);
+    assert.equal(block.length, passed + ignored);
+    assert.ok(block.every((r) => start.index < r.index && r.index < first));
+    const actual = block.filter((r) => r[2] === "ok").map((r) => r[1]);
+    assert.equal(actual.length, passed);
+    assert.deepEqual(actual.sort(), names.sort());
+    next += block.length;
+  }
+  assert.equal(next, rows.length);
+}
+
 function manifest(text) {
   const names = text.replaceAll("\r", "").split("\n").filter(Boolean);
   const totals = names.filter((line) =>
@@ -82,7 +117,7 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
   assert.equal(covered.length, modules.length);
   // Isolated child results belong to their parent tests. The outer libtest
   // output must now match the unfiltered inventory without any exceptions.
-  const text = output.replaceAll("\r", "");
+  const text = output.replaceAll("\r\n", "\n");
   const summaries = [
     ...text.matchAll(
       /^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; 0 measured; (\d+) filtered out; finished in \d+\.\d+s$/gm,
@@ -110,6 +145,7 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
   report("filtered", total(3));
   assert.equal(summaries.length, lane === "maintenance" ? 1 : totals.length);
   assert.equal(summaries.length, [...text.matchAll(/^test result:/gm)].length);
+  checkSuccessLists(text, rows, summaries);
   assert.deepEqual(rows.map(([, name]) => name).sort(), expected.sort());
   for (const [index, outcome] of [
     [1, "ok"],
