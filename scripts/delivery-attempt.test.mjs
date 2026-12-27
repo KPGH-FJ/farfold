@@ -656,3 +656,94 @@ git() {
     }
   },
 );
+
+const macCancelled = {
+  ...win,
+  id: 3,
+  name: "Affected engineering checks",
+  labels: ["macos-15"],
+  conclusion: "cancelled",
+  runner_id: 0,
+  steps: [],
+};
+const windowsRunning = { ...win, status: "in_progress", conclusion: null };
+const activeRun = { ...run, status: "in_progress", conclusion: null };
+const waiting = (overrides = {}, mac = {}) =>
+  check({
+    run: activeRun,
+    jobs: [scope, { ...macCancelled, ...mac }, windowsRunning],
+    logs(id) {
+      expect(id).toBe(scope.id);
+      return log();
+    },
+    annotations() {
+      throw Error("unexpected annotation lookup");
+    },
+    ...overrides,
+  });
+it("shows an unallocated producer while the same attempt remains active", () => {
+  const annotations = (id) => {
+    expect(id).toBe(macCancelled.id);
+    return [
+      { message: "private details" },
+      {
+        message:
+          "The job was not acquired by Runner of type hosted even after multiple attempts",
+      },
+    ];
+  };
+  for (const opts of [
+    { annotations },
+    {
+      annotations,
+      run: { ...activeRun, event: "push" },
+      target: null,
+      logs: () => log().replace(preview, head).replace("PR_BASE", "PUSH_BASE"),
+    },
+  ]) {
+    const item = waiting(opts);
+    expect(item.state).toBe("follow");
+    expect(item.cancelled).toEqual([
+      { platform: "Mac", runner: "unavailable" },
+    ]);
+    expect(item).not.toHaveProperty("failures");
+    expect(item).not.toHaveProperty("coverage");
+    expect(JSON.stringify(item)).not.toContain("private");
+  }
+});
+it("does not attribute cancellations to capacity without exact evidence", () => {
+  const unknown = [{ platform: "Mac", reason: "unknown" }];
+  for (const change of [{ runner_id: 42 }, { steps: [{}] }, { steps: null }])
+    expect(waiting({}, change).cancelled).toEqual(unknown);
+  for (const notes of [
+    null,
+    [],
+    [{}],
+    [null],
+    [{ message: "Due to capacity constraints" }],
+  ])
+    expect(waiting({ annotations: () => notes }).cancelled).toEqual(unknown);
+});
+it("skips partial diagnosis until both preview and job identity are known", () => {
+  for (const change of [
+    { status: "queued", conclusion: null },
+    { status: "in_progress" },
+    { labels: ["unknown"] },
+    { conclusion: "failure" },
+    { run_attempt: 2 },
+    { head_sha: old },
+    { id: windowsRunning.id },
+  ])
+    expect(waiting({}, change)).not.toHaveProperty("cancelled");
+  const after = { ...target, openMain: true, base: old };
+  for (const options of [
+    { logs: () => "" },
+    { logs: () => log(old) },
+    { target: { ...target, after } },
+    {
+      jobs: [{ ...scope, conclusion: "failure" }, macCancelled, windowsRunning],
+    },
+    { run: { ...activeRun, event: "push" }, target: null, logs: () => "" },
+  ])
+    expect(waiting(options)).not.toHaveProperty("cancelled");
+});

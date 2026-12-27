@@ -370,6 +370,7 @@ function diagnose(args) {
     summary.state = "pr-metadata-mismatch";
     summary.next = "PR 或预览已变化，按当前主线、候选和预览双亲重新核对。";
     for (const detail of summary.attempts) {
+      delete detail.cancelled;
       detail.mismatches = [
         ...new Set([...(detail.mismatches ?? []), ...mismatches]),
       ];

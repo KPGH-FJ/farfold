@@ -283,8 +283,15 @@ export function diagnoseAttempt({
     if (!result.checkoutVerified && (!active || scope?.conclusion))
       assessment = "unknown";
   } else return answer("unknown");
-  if (active) return answer(assessment ?? "follow");
-  if (!assessment && result.checkoutVerified && result.eventBase) {
+  const verified = !assessment && result.checkoutVerified && result.eventBase;
+  if (
+    active &&
+    (!verified ||
+      scope?.status !== "completed" ||
+      scope.conclusion !== "success")
+  )
+    return answer(assessment ?? "follow");
+  if (!active && verified) {
     const selected = resolveScope?.(
       result.effectiveBase ?? result.eventBase,
       result.checkout,
@@ -296,6 +303,15 @@ export function diagnoseAttempt({
     const labels = platforms.get(job.name);
     if (!labels || ["success", "skipped"].includes(job.conclusion)) continue;
     const platform = job.labels?.length === 1 && labels.get(job.labels[0]);
+    // While following, inspect only finished cancellations. Never read a
+    // running job's log or derive coverage from an incomplete attempt.
+    if (
+      active &&
+      (!platform ||
+        job.status !== "completed" ||
+        job.conclusion !== "cancelled")
+    )
+      continue;
     const item = {
       platform: platform || "unknown",
       ...(job === scope && { job: "tooling" }),
@@ -366,16 +382,26 @@ export function diagnoseAttempt({
       platform &&
       job.conclusion === "cancelled" &&
       job.runner_id === 0 &&
-      annotations(job.id).some(
-        (item) =>
-          item.message ===
-          "The job was not acquired by Runner of type hosted even after multiple attempts",
-      )
+      (!active || (Array.isArray(job.steps) && job.steps.length === 0))
     ) {
-      failures.push({ ...item, runner: "unavailable" });
-      continue;
+      const notes = annotations?.(job.id);
+      if (
+        Array.isArray(notes) &&
+        notes.some(
+          (note) =>
+            note?.message ===
+            "The job was not acquired by Runner of type hosted even after multiple attempts",
+        )
+      ) {
+        failures.push({ ...item, runner: "unavailable" });
+        continue;
+      }
     }
     failures.push({ ...item, reason: "unknown" });
+  }
+  if (active) {
+    if (failures.length) result.cancelled = failures;
+    return answer("follow");
   }
   if (failures.length) {
     result.failures = failures;
