@@ -97,9 +97,9 @@ jobs:
             $start.RedirectStandardOutput = $true
             $start.RedirectStandardError = $true
             $lane = '${{ matrix.lane }}'
-            # Only the two candidate jobs use a fresh build without incremental files.
+            # The disposable comparison jobs retain debug assertions and line info.
             if ($lane -cne 'reference') {
-              $start.Environment['CARGO_INCREMENTAL'] = '0'
+              $start.Environment['CARGO_PROFILE_DEV_DEBUG'] = 'limited'
             }
             $records = @{}
             $duplicate = $false
@@ -123,7 +123,8 @@ jobs:
                   Write-Output $row
                 }
                 if ($row -cmatch '\Ainventory=(lines|cases|totals|expected|completed|results|filtered|passed|ignored|missing|extra|modules) count=[0-9]{1,5}\z') { Write-Output $row }
-                if ($row -cmatch '\Astage=(checkout|commands|inventory|results|warm|clean|complete|incomplete)\z') { Write-Output $row }
+                if ($row -cmatch '\Astage=(checkout|commands|inventory|results|warm|clean|complete|incomplete|command-failure|buffer-limit|launch-error|signal|rust-failure|rust-error)\z') { Write-Output $row }
+                if ($row -cmatch '\Arust-case=[1-9][0-9]{0,4}\z') { Write-Output $row }
               }
               $child.WaitForExit()
               $null = $discard.GetAwaiter().GetResult()

@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import {
   parseWindowsTestResult,
   requiredWindowsAffectedCommands,
+  rustFailureCase,
 } from "./delivery-check.mjs";
 
 // Use substring filters on the parent harness. --exact would bypass the
@@ -207,6 +208,34 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
     });
 }
 
+// Public diagnostics are fixed categories. Only a complete, unambiguous Rust
+// failure can add its ordinal from the checked-out source. Never print stdout.
+export function comparisonFailure(head, result) {
+  if (result.error)
+    return [
+      result.error.code === "ENOBUFS"
+        ? "stage=buffer-limit"
+        : "stage=launch-error",
+    ];
+  if (result.signal) return ["stage=signal"];
+  if (result.status !== 101) return ["stage=command-failure"];
+  const raw = (result.stdout ?? "").replaceAll("\r\n", "\n");
+  if (
+    !/\ntest result: FAILED\. \d+ passed; [1-9]\d* failed; \d+ ignored; \d+ measured; \d+ filtered out; finished in \d+\.\d+s\n\n$/.test(
+      raw,
+    )
+  )
+    return ["stage=rust-error"];
+  const lines = ["stage=rust-failure"];
+  try {
+    const id = rustFailureCase(head, outerResults(raw), true);
+    if (id) lines.push("rust-case=" + id);
+  } catch {
+    // Ambiguous child transcripts cannot identify a source case.
+  }
+  return lines;
+}
+
 function execute([program, ...args], label) {
   const start = performance.now();
   const result = spawnSync(program, args, {
@@ -215,6 +244,7 @@ function execute([program, ...args], label) {
     stdio: ["ignore", "pipe", "ignore"],
     maxBuffer: 64 * 1024 * 1024,
   });
+  const ok = result.status === 0 && !result.error && !result.signal;
   if (label)
     console.log(
       "timing=" +
@@ -222,9 +252,13 @@ function execute([program, ...args], label) {
         " ms=" +
         Math.round(performance.now() - start) +
         " ok=" +
-        Number(result.status === 0),
+        Number(ok),
     );
-  assert.equal(result.status, 0);
+  if (!ok) {
+    for (const line of comparisonFailure(process.env.GITHUB_SHA, result))
+      console.log(line);
+    throw Error("command failed");
+  }
   return result.stdout;
 }
 

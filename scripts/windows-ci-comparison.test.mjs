@@ -14,6 +14,7 @@ import { requiredWindowsAffectedCommands } from "./delivery-check.mjs";
 import {
   comparisonCommands,
   comparisonEvidence,
+  comparisonFailure,
 } from "./windows-ci-comparison.mjs";
 
 const reference = comparisonCommands("reference");
@@ -354,6 +355,8 @@ it.skipIf(process.platform === "win32")(
         "inventory=missing count=1",
         "group=remaining passed=1 ignored=0 digest=" + "f".repeat(64),
         "stage=incomplete",
+        "stage=rust-failure",
+        "rust-case=78",
       ];
       const rows = [
         "#< CLIXML",
@@ -361,6 +364,10 @@ it.skipIf(process.platform === "win32")(
         "inventory=unknown count=0",
         "inventory=missing count=100000",
         "stage=results hidden",
+        "stage=rust-failure hidden",
+        "rust-case=0001",
+        "rust-case=100000",
+        "rust-case=78 hidden",
         ...published,
       ];
       function run(lane, lines, code = 0) {
@@ -368,14 +375,14 @@ it.skipIf(process.platform === "win32")(
         writeFileSync(
           script,
           "$ErrorActionPreference = 'Stop'\n$env:PATH = (Get-Location).Path\n" +
-            "$env:CARGO_INCREMENTAL = '1'\n" +
+            "$env:CARGO_INCREMENTAL = '1'\n$env:CARGO_PROFILE_DEV_DEBUG = 'full'\n" +
             "$env:GITHUB_OUTPUT = [IO.Path]::Combine($env:PATH, 'result.txt')\n" +
             body.replaceAll("${{ matrix.lane }}", lane),
         );
         writeFileSync(
           join(root, "scripts/windows-ci-comparison.mjs"),
           "if (process.env.GITHUB_OUTPUT !== undefined) process.exit(8);\n" +
-            "if (process.env.CARGO_INCREMENTAL !== (process.argv[2] === 'reference' ? '1' : '0')) process.exit(82);\n" +
+            "if (process.env.CARGO_INCREMENTAL !== '1' || process.env.CARGO_PROFILE_DEV_DEBUG !== (process.argv[2] === 'reference' ? 'full' : 'limited')) process.exit(82);\n" +
             "console.error('hidden'.repeat(30000));\n" +
             JSON.stringify(lines) +
             ".forEach(row => console.log(row));\n" +
@@ -427,3 +434,28 @@ it.skipIf(process.platform === "win32")(
     }
   },
 );
+
+it("classifies failures without exposing output, signals, arbitrary error details or an unverified ID", () => {
+  const failed = (change) =>
+    comparisonFailure("untrusted", {
+      status: 101,
+      stdout: "sensitive",
+      ...change,
+    });
+  expect(failed({ status: 1 })).toEqual(["stage=command-failure"]);
+  expect(failed({ error: { code: "ENOBUFS" } })).toEqual([
+    "stage=buffer-limit",
+  ]);
+  expect(failed({ error: { code: "private" } })).toEqual([
+    "stage=launch-error",
+  ]);
+  expect(failed({ signal: "private" })).toEqual(["stage=signal"]);
+  expect(failed({})).toEqual(["stage=rust-error"]);
+  const text =
+    "\nrunning 1 test\ntest case ... FAILED\n\nsuccesses:\n\nsuccesses:\n\nfailures:\n\n---- case stdout ----\nprivate\n\nfailures:\n    case\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 42 filtered out; finished in 0.34s\n\n";
+  expect(failed({ stdout: text })).toEqual(["stage=rust-failure"]);
+  expect(failed({ stdout: text + "more" })).toEqual(["stage=rust-error"]);
+  expect(failed({ stdout: "successes:\n" + text })).toEqual([
+    "stage=rust-failure",
+  ]);
+});

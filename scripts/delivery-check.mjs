@@ -415,13 +415,14 @@ export function trackedRustCases(head) {
 
 // libtest's captured and --nocapture failure sections differ. Require one
 // complete run with the same failed name in its result row and final list.
-function rustFailureCase(head, stdout) {
+export function rustFailureCase(head, stdout, partitioned = false) {
   const text = stdout.toString().replaceAll("\r\n", "\n");
   const summary = text.match(
-    /\nfailures:\n    ([\w:]{1,512})\n\ntest result: FAILED\. (\d{1,5}) passed; 1 failed; (\d{1,5}) ignored; 0 measured; 0 filtered out; finished in \d+\.\d+s\n\n$/,
+    /\nfailures:\n    ([\w:]{1,512})\n\ntest result: FAILED\. (\d{1,5}) passed; 1 failed; (\d{1,5}) ignored; 0 measured; (\d{1,5}) filtered out; finished in \d+\.\d+s\n\n$/,
   );
   if (!summary) return;
-  const [, failed, passed, ignored] = summary;
+  const [, failed, passed, ignored, filtered] = summary;
+  if (!partitioned && filtered !== "0") return;
   const total = Number(passed) + Number(ignored) + 1;
   const first = text.indexOf("\nfailures:\n");
   const details = text.slice(first, summary.index);
