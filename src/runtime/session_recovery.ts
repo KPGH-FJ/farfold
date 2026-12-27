@@ -337,6 +337,7 @@ export async function canonicalRecoveryOpen(
   try {
     const value = await invoke<{ cwd?: unknown } | null>("agent_work_get", {
       cwd: input.cwd,
+      forHistory: true,
     });
     if (
       typeof value?.cwd !== "string" ||
@@ -352,7 +353,9 @@ export async function canonicalRecoveryOpen(
       input.agentId,
       input.cwd,
       native,
-      workDirectoryError(error) ?? STRINGS.repair.reconnectFailed,
+      workDirectoryError(error) ??
+        agentOpenError(error) ??
+        STRINGS.repair.reconnectFailed,
       false,
       true,
     );

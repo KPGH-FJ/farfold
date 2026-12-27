@@ -114,6 +114,7 @@ async fn session_open_preflight_failures_notify_only_their_owner_before_loading_
         let request = HistoryRequest {
             owner: owner.clone(),
             preparation_bytes: 0,
+            requested_cwd: None,
             progress: Arc::new(move |phase| {
                 let receipt = match phase {
                     HistoryAdmissionState::Starting => Some(gate.arm_renderer(&original).unwrap()),
@@ -257,6 +258,7 @@ async fn official_cold_history_retires_only_its_native_and_renderer_owners() {
         let request = HistoryRequest {
             owner: owner.clone(),
             preparation_bytes: 0,
+            requested_cwd: None,
             progress: Arc::new(move |phase| {
                 assert_eq!(phase, HistoryAdmissionState::Starting);
                 let mut delivered = delivered.lock().unwrap();
@@ -329,6 +331,7 @@ async fn actual_manager_load_returns_but_the_next_load_waits_for_original_render
                 owner,
                 progress,
                 preparation_bytes: 0,
+                requested_cwd: None,
             },
         )
     };
@@ -425,6 +428,7 @@ async fn original_queued_metadata_failure_notifies_before_transport_but_still_re
     let request = HistoryRequest {
         owner: owner.clone(),
         preparation_bytes: 0,
+        requested_cwd: None,
         progress: Arc::new(move |phase| {
             observed.lock().unwrap().push(phase);
             match phase {
@@ -496,6 +500,7 @@ async fn actual_preview_ack_does_not_consume_its_exact_native_close_receipt_or_m
     let request = HistoryRequest {
         owner: owner.clone(),
         preparation_bytes: 0,
+        requested_cwd: None,
         progress: Arc::new(move |phase| {
             if phase == HistoryAdmissionState::Starting {
                 seen.lock()

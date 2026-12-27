@@ -149,3 +149,61 @@ it("distinguishes process-maintenance ownership from terminal or cold unknown st
     parseWorktreeReply({ ...unknown, originalPath: "/a" }),
   ).toThrow();
 });
+
+const windowsPreview = {
+  ...preview,
+  originalPath: "\\\\?\\C:\\selected parent\\工作 副本",
+  retainedPath: "\\\\?\\C:\\selected parent\\kept",
+  repositoryRoot: "\\\\?\\C:\\source project",
+  branch: "refs/heads/observation-branch",
+};
+it.each([
+  "windowsDefaultDataEaStreamsOwnerGroupDaclLinksLabelV1",
+  "windowsDefaultDataEaStreamsLinksFullSecurityV1",
+])(
+  "retains the native archive observation %s without losing blockers",
+  (profile) => {
+    for (const action of ["archive", "restore"]) {
+      const receipt = {
+        ...windowsPreview,
+        action,
+        blockers: action === "restore" ? ["targetExists"] : [],
+        material: { ...preview.material, profile },
+      };
+      const parsed = parseWorktreeRecycleInspection(receipt);
+      expect(parsed).toEqual(receipt);
+      expect(Object.isFrozen(parsed.material)).toBe(true);
+    }
+  },
+);
+it("does not treat an explicit or unrelated material profile as the legacy receipt", () => {
+  for (const profile of [
+    undefined,
+    null,
+    "",
+    0,
+    {},
+    "windowsDefaultDataV1",
+    "windowsDefaultDataEaStreamsOwnerGroupDaclLinksV1",
+    "windowsOrdinaryRetainedTreeV1",
+    "windowsRetainedTreeV1",
+    "windowsDefaultDataEaStreamsOwnerGroupDaclLinksLabelV2",
+  ]) {
+    expect(() =>
+      parseWorktreeRecycleInspection({
+        ...windowsPreview,
+        material: { ...preview.material, profile },
+      }),
+    ).toThrow();
+  }
+  expect(() =>
+    parseWorktreeRecycleInspection({
+      ...windowsPreview,
+      material: {
+        ...preview.material,
+        profile: "windowsDefaultDataEaStreamsOwnerGroupDaclLinksLabelV1",
+        extra: true,
+      },
+    }),
+  ).toThrow();
+});

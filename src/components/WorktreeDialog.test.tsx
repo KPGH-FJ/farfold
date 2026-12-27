@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   checkArchive: vi.fn(),
   forget: vi.fn(),
   acknowledge: vi.fn(),
+  pick: vi.fn(),
   inspect: vi.fn(),
   create: vi.fn(),
   interactionLocked: false,
@@ -38,6 +39,7 @@ vi.mock("react", async (original) => ({
     if (!h.slots[i]) h.slots[i] = { cleanup: fn() || undefined };
   },
 }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: h.pick }));
 vi.mock("../runtime/worktrees", () => ({
   useWorktrees: () => h.state,
   worktrees: {
@@ -47,6 +49,7 @@ vi.mock("../runtime/worktrees", () => ({
     acknowledge: h.acknowledge,
     inspect: h.inspect,
     create: h.create,
+    withdrawCreation: vi.fn(),
     snapshot: () => h.state,
   },
 }));
@@ -116,6 +119,7 @@ beforeEach(() => {
   h.checkArchive.mockReset().mockResolvedValue(undefined);
   h.forget.mockReset().mockResolvedValue(undefined);
   h.acknowledge.mockReset().mockResolvedValue(undefined);
+  h.pick.mockReset();
   h.inspect.mockReset();
   h.create.mockReset();
   h.interactionLocked = false;
@@ -374,6 +378,32 @@ it("shows unknown operation recovery and keeps the ordinary-folder fallback", ()
   expect(button(S.inspect).props.disabled).toBe(true);
   expect(button(S.check).props.disabled).toBe(false);
 });
+it("shows one warning for a stored unknown result and preserves distinct errors", () => {
+  h.state.operationId = "lost";
+  h.state.operation = { kind: "unknownOperation", operationId: "lost" };
+  h.state.uncertain = true;
+  h.state.error = S.unknown;
+  const warnings = () =>
+    nodes(render()).filter((node) => node.props.children === S.unknown);
+  expect(warnings()).toHaveLength(1);
+  expect(warnings()[0].props.role).toBe("alert");
+  const heading = () =>
+    nodes(render()).find((node) => node.type === "strong")?.props.children;
+  expect(heading()).toBe(S.keepLocation);
+  expect(renderToStaticMarkup(render())).not.toContain(S.unknownId);
+  expect(button(S.check).props.disabled).toBe(false);
+  expect(button(S.inspect).props.disabled).toBe(true);
+  h.state.error = S.checkFailed;
+  expect(heading()).toBe(S.unknownId);
+  expect(warnings()).toHaveLength(1);
+  const summary = nodes(render()).find(
+    (node) => node.props.className === "worktree-operation-summary",
+  );
+  expect(nodes(summary).some((n) => n.props.children === S.unknown)).toBe(true);
+  expect(
+    nodes(render()).find((n) => n.props.role === "alert")?.props.children,
+  ).toBe(S.checkFailed);
+});
 it("explains the repository gate and folds preserved paths for a settled unknown operation", () => {
   h.state.operationId = "unknown-archive";
   h.state.operation = {
@@ -475,6 +505,118 @@ it("only a confirmed pre-creation cancellation describes creation as not started
   expect(html).toContain(S.errors.cancelled);
   expect(html).not.toContain(S.states.unknown);
 });
+const nextRepository = {
+  inspectionId: "fresh",
+  root: "/other",
+  repositoryRoot: "/other",
+  kind: "main",
+  head: { oid: location.headOid, branch: "refs/heads/main" },
+  trees: [],
+  blockers: [],
+};
+function previousCreate(
+  state: "cancelled" | "failed",
+  code?: string,
+  operationId = "previous",
+) {
+  h.state.operationId = operationId;
+  h.state.operation = parseWorktreeReply({
+    kind: "operation",
+    action: "create",
+    operationId,
+    state,
+    settled: true,
+    maintenanceActive: false,
+    cancelRequested: state === "cancelled",
+    code,
+    targetPath: "/repo/target",
+  });
+  h.pick.mockResolvedValue(nextRepository.root);
+}
+it.each([
+  ["cancelled", undefined],
+  ["failed", "targetExists"],
+  ["failed", "invalidRef"],
+  ["failed", "changed"],
+  ["failed", "waitExpired"],
+] as const)(
+  "marks only the prior %s creation after another repository passes inspection (%s)",
+  async (state, code) => {
+    previousCreate(state, code);
+    const labels = () => nodes(render()).map((n) => n.props.children);
+    let finish!: (result: typeof nextRepository) => void;
+    h.inspect.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    click(S.inspect);
+    await settle();
+    expect(h.inspect).toHaveBeenCalledExactlyOnceWith(nextRepository.root);
+    expect(labels()).toContain(S.reselectRepository);
+    finish(nextRepository);
+    await settle();
+    const form = nodes(render()).find((n) => n.props.inspection);
+    expect(form?.props.inspection).toBe(nextRepository);
+    expect(form?.props.disabled).toBe(false);
+    expect(labels()).not.toContain(S.reselectRepository);
+    expect(labels()).toContain(`上次创建 · ${S.states[state]}`);
+    expect(labels()).toContain("/repo/target");
+    if (code)
+      expect(labels()).toContain(
+        code === "waitExpired" ? S.createCheckTimedOut : S.errors[code],
+      );
+    expect(button(S.check).props.disabled).toBe(false);
+    expect(h.create).not.toHaveBeenCalled();
+    expect(props.target!.apply).not.toHaveBeenCalled();
+    h.state.uncertain = true;
+    expect(labels()).toContain(S.unknown);
+    h.state.uncertain = false;
+    h.interactionLocked = true;
+    expect(labels()).toContain(S.reselectRepository);
+    h.interactionLocked = false;
+    h.state.maintenanceLocked = true;
+    expect(labels()).toContain(S.maintenanceHeld);
+    expect(labels()).toContain(S.reselectRepository);
+    h.state.maintenanceLocked = false;
+    previousCreate(state, code, "newer");
+    expect(labels()).toContain(S.reselectRepository);
+  },
+);
+it("keeps an old expiry as history and gives guidance for a new expiry", async () => {
+  previousCreate("failed", "inspectionExpired");
+  const labels = () => nodes(render()).map((n) => n.props.children);
+  expect(labels()).toContain(S.errors.inspectionExpired);
+  h.inspect.mockResolvedValueOnce(nextRepository);
+  click(S.inspect);
+  await settle();
+  expect(labels()).not.toContain(S.errors.inspectionExpired);
+  expect(labels()).toContain("上次仓库检查已过期。");
+  previousCreate("failed", "inspectionExpired", "new-expiry");
+  expect(labels()).toContain(S.errors.inspectionExpired);
+  expect(labels()).toContain(S.reselectRepository);
+});
+it("keeps the initial guidance when picking is cancelled or inspection fails or is blocked", async () => {
+  previousCreate("cancelled");
+  h.pick.mockResolvedValueOnce(null);
+  h.inspect
+    .mockRejectedValueOnce(new Error(S.unavailable))
+    .mockResolvedValueOnce({
+      ...nextRepository,
+      blockers: ["bare"],
+    });
+  const labels = () => nodes(render()).map((n) => n.props.children);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    click(S.inspect);
+    await settle();
+    expect(h.inspect).toHaveBeenCalledTimes(attempt);
+    expect(labels()).toContain(S.states.cancelled);
+    expect(labels()).toContain(S.reselectRepository);
+    if (attempt === 1) expect(labels()).toContain(S.unavailable);
+  }
+  expect(h.create).not.toHaveBeenCalled();
+});
 it("requires explicit review of unknown materials and never presents them as usable", async () => {
   h.state.operationId = "unknown";
   h.state.operation = {
@@ -544,6 +686,42 @@ it("lets an unknown target be inspected through its canonical repository, withou
   expect(props.target!.apply).not.toHaveBeenCalled();
 });
 
+it("shows a rejected destination instead of claiming another creation is pending", async () => {
+  h.state.materials = [
+    { operationId: "earlier", path: location.path, repositoryRoot: "/repo" },
+  ];
+  h.inspect.mockResolvedValue({
+    inspectionId: "repo",
+    root: location.path,
+    repositoryRoot: "/repo",
+    kind: "main",
+    head: { oid: location.headOid, branch: "refs/heads/main" },
+    trees: [{ path: location.path, branch: location.branch, locked: false }],
+    blockers: [],
+  });
+  click(S.check);
+  await settle();
+  const form = () => nodes(render()).find((n) => n.props.inspection);
+  const input = {
+    inspectionId: "repo",
+    parentPath: "C:\\工作",
+    directoryName: "NUL.txt",
+    branch: { kind: "new", name: "feature", startOid: location.headOid },
+  } as const;
+  h.create.mockRejectedValueOnce(new Error(S.blockers.unsafePath));
+  (form()!.props.onCreate as (input: WorktreeCreate) => void)(input);
+  await settle();
+  const alert = () => nodes(render()).find((n) => n.props.role === "alert");
+  expect(alert()?.props.children).toBe(S.blockers.unsafePath);
+  expect(form()?.props.disabled).toBe(false);
+  h.create.mockResolvedValueOnce(undefined);
+  (form()!.props.onCreate as (input: WorktreeCreate) => void)({
+    ...input,
+    directoryName: "新 位置",
+  });
+  await settle();
+  expect(alert()).toBeUndefined();
+});
 it("dispatches a prepared form once and retires it after the exact success", async () => {
   h.state.materials = [
     { operationId: "earlier", path: location.path, repositoryRoot: "/repo" },
@@ -833,3 +1011,33 @@ it("checks a previously missing location without silently applying it to the dra
   expect(props.target!.apply).not.toHaveBeenCalled();
   expect(props.onClose).not.toHaveBeenCalled();
 });
+
+it.each(["archive", "restore"] as const)(
+  "gives a confirmed %s timeout its own next step",
+  (action) => {
+    h.state.operationId = "moving";
+    h.state.operation = {
+      kind: "operation",
+      operationId: "moving",
+      action,
+      maintenanceActive: false,
+      state: "cancelled",
+      settled: true,
+      cancelRequested: true,
+      code: "cancelled",
+      originalPath: "/tree",
+      retainedPath: "/keep/tree",
+    };
+    h.state.recycleTimedOut = true;
+    const html = renderToStaticMarkup(render());
+    expect(html).toContain(
+      action === "archive" ? "归档准备超时" : "恢复准备超时",
+    );
+    expect(html).toContain(
+      action === "archive"
+        ? "重新选择“归档并保留文件”"
+        : "重新选择“恢复原位置”",
+    );
+    expect(html).not.toContain(S.cancelRequested);
+  },
+);

@@ -1,6 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 
+vi.mock("react", async (original) => {
+  const react = await original<typeof import("react")>();
+  return { ...react, useState: vi.fn(react.useState) };
+});
 const h = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
 
@@ -110,6 +114,49 @@ it("offers one collapsed history entry for many drafts and separate opinions", a
     expect(restore).not.toHaveBeenCalled();
   } finally {
     opinions.mockRestore();
+    saved.mockRestore();
+  }
+});
+
+it("finds a preserved draft by its displayed missing folder, without restoring it", async () => {
+  const React = await import("react");
+  const { PreservedDrafts } = await import("./PreservedDrafts");
+  const { composerDrafts } = await import("../runtime/drafts");
+  const { REDESIGN: R } = await import("../runtime/redesign_strings");
+  const choice = { agentId: null, cwd: null, service: null, config: {} };
+  const saved = vi.spyOn(composerDrafts, "preserved").mockReturnValue([
+    ["saved-new:1", { text: "导览原稿", attachments: [], savedChoice: choice }],
+    [
+      "saved-new:2",
+      {
+        text: "导览修订",
+        attachments: [],
+        savedChoice: { ...choice, cwd: "/example" },
+      },
+    ],
+  ]);
+  const state = vi.mocked(React.useState);
+  const restore = vi.fn();
+  function show(query: string) {
+    state
+      .mockReturnValueOnce([true, vi.fn()])
+      .mockReturnValueOnce([query, vi.fn()]);
+    return renderToStaticMarkup(<PreservedDrafts onRestore={restore} />);
+  }
+  try {
+    const all = show("");
+    expect(all).toContain(R.noFolder);
+    expect(all).toContain("导览修订");
+    const missing = show(R.noFolder);
+    expect(missing).toContain("导览原稿");
+    expect(missing).not.toContain("导览修订");
+    const known = show("导览 ＥＸＡＭＰＬＥ");
+    expect(known).not.toContain("导览原稿");
+    expect(known).toContain("导览修订");
+    expect(show("修订 " + R.noFolder)).toContain(R.noMatchingDraft);
+    expect(restore).not.toHaveBeenCalled();
+  } finally {
+    state.mockReset();
     saved.mockRestore();
   }
 });

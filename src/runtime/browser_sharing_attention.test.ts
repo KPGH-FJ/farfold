@@ -25,10 +25,17 @@ it("does not let old cleanup clear a newer request even when request ids match",
   const newOwner = {};
   source.update(oldOwner, "task-a", "request-a");
   source.update(newOwner, "task-a", "request-a");
+  source.responded(oldOwner, "task-a", "request-a");
+  expect(source.needsReminder("task-a", "request-a")).toBe(true);
   source.release(oldOwner, "task-a");
   source.update(oldOwner, "task-a", null);
   expect(source.pendingRequestId("task-a")).toBe("request-a");
+  source.responded(newOwner, "task-a", "request-a");
+  source.update(newOwner, "task-a", "request-a");
+  expect(source.needsReminder("task-a", "request-a")).toBe(false);
+  expect(source.pendingRequestId("task-a")).toBe("request-a");
   source.update(newOwner, "task-a", "request-b");
+  expect(source.needsReminder("task-a", "request-b")).toBe(true);
   expect(source.pendingRequestId("task-a")).toBe("request-b");
   source.release(newOwner, "task-a");
   expect(source.pendingRequestId("task-a")).toBeNull();

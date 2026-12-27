@@ -8,8 +8,21 @@ const REPLY_WAIT: Duration = Duration::from_secs(15);
 #[derive(Clone, Copy)]
 pub(crate) enum RequestClass {
     Work,
+    RecycleInspection,
     Status,
     Cancel,
+}
+
+impl RequestClass {
+    fn reply_wait(self) -> Duration {
+        // A Windows archive preview verifies the tree repeatedly before it
+        // can offer a ticket. Keep this extra time out of mutation requests.
+        if cfg!(windows) && matches!(self, Self::RecycleInspection) {
+            Duration::from_secs(60)
+        } else {
+            REPLY_WAIT
+        }
+    }
 }
 
 pub(super) struct Admission {
@@ -29,7 +42,7 @@ impl Default for Admission {
 impl Admission {
     fn gate(&self, class: RequestClass) -> Arc<Semaphore> {
         match class {
-            RequestClass::Work => self.work.clone(),
+            RequestClass::Work | RequestClass::RecycleInspection => self.work.clone(),
             RequestClass::Status => self.status.clone(),
             RequestClass::Cancel => self.cancel.clone(),
         }
@@ -52,7 +65,13 @@ impl Admission {
         });
         tokio::time::timeout(wait, worker)
             .await
-            .map_err(|_| error("unknown"))?
+            .map_err(|_| {
+                if cfg!(windows) && matches!(class, RequestClass::RecycleInspection) {
+                    error("waitExpired")
+                } else {
+                    error("unknown")
+                }
+            })?
             .map_err(|_| error("unknown"))?
     }
 }
@@ -62,7 +81,10 @@ impl Worktrees {
         class: RequestClass,
         operation: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.0.requests.run(class, REPLY_WAIT, operation).await
+        self.0
+            .requests
+            .run(class, class.reply_wait(), operation)
+            .await
     }
 }
 
