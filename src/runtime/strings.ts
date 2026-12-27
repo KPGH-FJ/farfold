@@ -699,7 +699,8 @@ export const STRINGS = {
     discoveredAt: (path: string) => `本机位置：${path}`,
     registryVersion: (version: string) => `可安装版本：${version}`,
     localVersion: (version: string) => `本机 Agent：${version}`,
-    connectionVersion: (version: string) => `接入版本：${version}`,
+    recordedVersion: (version: string) => `记录的版本 ${version}`,
+    connectionVersion: (version: string) => `连接报告的版本 ${version}`,
     catalogDescription: "使用此 Agent 处理项目任务",
     authMethods: (count: number) => `登录方式 ${count} 种`,
     source: {

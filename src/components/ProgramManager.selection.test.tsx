@@ -772,6 +772,13 @@ it("checks only a declared SDK program and does not select it for conversations"
   const report = R.sdkProgramReady("1.0.116");
   expect(
     render().some(
+      (node) =>
+        Array.isArray(node.props.children) &&
+        node.props.children.includes("安装记录 1.0.112"),
+    ),
+  ).toBe(true);
+  expect(
+    render().some(
       (node) => node.props.role === "status" && node.props.children === report,
     ),
   ).toBe(true);

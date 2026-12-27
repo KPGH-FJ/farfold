@@ -5,6 +5,7 @@ export const R5_PROGRAM_STRINGS = {
   currentProgram: "当前程序",
   manageInstallations: "管理程序与版本",
   installationDetails: "安装详情",
+  installationRecord: (version: string) => `安装记录 ${version}`,
   external: "外部安装",
   sdkForNew: "新对话使用 SDK",
   sdkSelected: "新对话使用此 SDK · 沿用已有设置",
