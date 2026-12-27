@@ -13,6 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { resolve, dirname, join } from "node:path";
 
+import { previousCompactionFixture } from "./public-check.mjs";
+
 let root, repo, dest;
 const marker = "DEMO" + "LOCALLOOKUP";
 const fixture = ["", "Users", marker, "local.demo"].join("/");
@@ -329,4 +331,42 @@ test("the empty session filter never authorizes an identical blob at a second pa
   ok(cmd("staged"));
   stage("src-tauri/src/second.rs", emptyFilter + "\n");
   rejected(cmd("staged"));
+});
+
+const compactionPath =
+  "src-tauri/src/acp_client/compaction_activity_wire_tests.rs";
+const oldFixture = "44c3b78008737d47262c3f5657e1ad8f3871e3e0";
+const newFixture = "20504f8842f78da9ca96f40f2a55f85243970b02";
+const transition = `:100644 100644 ${oldFixture} ${newFixture} M`;
+const fieldSample = ["'sessionId'", "'compact-tail'"].join(":");
+const oldPeer = (fieldSample + "\n").repeat(3);
+
+test("only the reviewed compaction transition isolates three previous fields", () => {
+  const inspect = (change, path = compactionPath, data = oldPeer) =>
+    previousCompactionFixture(path, change, data);
+  expect(inspect(transition, compactionPath, oldPeer + marker)).toBe(
+    "'sessionId':'sample'\n".repeat(3) + marker,
+  );
+  for (const change of [
+    undefined,
+    transition.replace(oldFixture, "1".repeat(40)),
+    transition.replace(newFixture, "2".repeat(40)),
+    transition.replace("100644 ", "100755 "),
+    transition.replace(" 100644 ", " 100755 "),
+    `:100644 100644 ${newFixture} ${oldFixture} M`,
+    `:100644 000000 ${oldFixture} ${"0".repeat(40)} D`,
+  ])
+    expect(inspect(change)).toBeUndefined();
+  expect(inspect(transition, "src-tauri/src/other.rs")).toBeUndefined();
+  for (const data of [
+    oldPeer + fieldSample,
+    oldPeer.replace(fieldSample, ""),
+    oldPeer.replace("compact-tail", marker),
+  ])
+    expect(inspect(transition, compactionPath, data)).toBeUndefined();
+});
+
+test("the same compaction peer fields still block a staged file", () => {
+  stage(compactionPath, oldPeer);
+  rejected(save());
 });
