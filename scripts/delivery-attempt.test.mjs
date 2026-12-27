@@ -127,6 +127,103 @@ it("retains the controlled test stage without exposing test output", () => {
     "unknown",
   );
 });
+
+it.each(["Mac", "Windows"])(
+  "binds a single Rust index to the failed %s job, preview and local source",
+  (platform) => {
+    const windows = platform === "Windows";
+    const job = windows
+      ? win
+      : {
+          ...win,
+          name: "Affected engineering checks",
+          labels: ["macos-15"],
+        };
+    const command = windows
+      ? '"C:\\Program Files\\Git\\cmd\\git.exe"'
+      : "/usr/bin/git";
+    const checkout = "[command]" + command + " log -1 --format=%H";
+    const step = "step=09 ms=2300879 exit=101";
+    const lines = [checkout, preview, step, "rust-case=2"];
+    const proof =
+      "preview-check=" +
+      [run.id, run.run_attempt, base, head, preview].join("/");
+    const read = (rows, { receipt = proof, ...options } = {}) =>
+      check({
+        resolveScope: () => ({ macNative: !windows, windowsNative: windows }),
+        jobs: [scope, job],
+        logs: (id) =>
+          id === 1
+            ? log() + "\n" + receipt
+            : rows.map((line) => stamp + line).join("\r\n"),
+        rustCases: (sha) => (sha === preview ? ["first", "hidden"] : []),
+        ...options,
+      });
+    const result = read(lines);
+    expect(result.failures).toEqual([
+      { platform, step: "09", exit: "101", rustCase: 2 },
+    ]);
+    expect(result.state).toBe("engineering-failed");
+    expect(JSON.stringify(result)).not.toContain("hidden");
+    const push = read(lines, {
+      run: { ...run, event: "push" },
+      logs: (id) =>
+        id === 1
+          ? log().replace(preview, head).replace("PR_BASE:", "PUSH_BASE:")
+          : lines.join("\n").replace(preview, head),
+      rustCases: (sha) => (sha === head ? ["first", "hidden"] : []),
+    });
+    expect(push.failures).toEqual(result.failures);
+    for (const inconsistent of [
+      read([...lines, "step=00 ms=0 exit=1"]),
+      read(lines, { receipt: proof.replace("/1/", "/2/") }),
+      read(lines, { receipt: "" }),
+      read(lines, { receipt: proof + "\n" + proof }),
+      read(lines, { resolveScope: () => undefined }),
+      read(lines, {
+        resolveScope: () => ({ macNative: windows, windowsNative: !windows }),
+      }),
+      read(lines, {
+        jobs: [{ ...scope, labels: ["macos-15"] }, job],
+      }),
+      read(lines, {
+        jobs: [{ ...scope, status: "in_progress" }, job],
+      }),
+      read(lines, {
+        jobs: [scope, { ...job, status: "in_progress" }],
+      }),
+    ]) {
+      expect
+        .soft(inconsistent.failures)
+        .toEqual([{ platform, step: "09", exit: "101" }]);
+      expect(inconsistent.state).toBe("engineering-failed");
+    }
+    for (const other of [
+      [step, "rust-case=2"],
+      [checkout, old, step, "rust-case=2"],
+      [...lines, checkout, preview],
+      [...lines, step],
+      [...lines, "rust-case=hidden"],
+      [...lines, "rust-case=2"],
+      [checkout, preview, "rust-case=2", step],
+      [checkout, preview, "step=11 ms=3 exit=101", "rust-case=2"],
+      [checkout, preview, "step=09 ms=3 exit=1", "rust-case=2"],
+      ...["0", "02", "3", "100000", "2 hidden"].map((id) => [
+        checkout,
+        preview,
+        step,
+        "rust-case=" + id,
+      ]),
+    ])
+      expect(read(other).failures[0].rustCase).toBeUndefined();
+    expect(
+      read(lines, { rustCases: () => [] }).failures[0].rustCase,
+    ).toBeUndefined();
+    expect(
+      read(lines, { target: { ...target, preview: old } }).failures[0].rustCase,
+    ).toBeUndefined();
+  },
+);
 it("requires an explicit runner annotation on the cancelled job", () => {
   const jobs = [
     scope,
