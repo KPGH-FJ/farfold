@@ -229,9 +229,12 @@ export function comparisonFailure(head, result) {
   const lines = ["stage=rust-failure"];
   try {
     const id = rustFailureCase(head, outerResults(raw), true);
-    if (id) lines.push("rust-case=" + id);
+    if (id) {
+      verifyCheckout(head);
+      lines.push("rust-case=" + id);
+    }
   } catch {
-    // Ambiguous child transcripts cannot identify a source case.
+    // An ambiguous transcript or changed checkout cannot identify a case.
   }
   return lines;
 }
@@ -255,11 +258,17 @@ function execute([program, ...args], label) {
         Number(ok),
     );
   if (!ok) {
-    for (const line of comparisonFailure(process.env.GITHUB_SHA, result))
-      console.log(line);
+    if (label)
+      for (const line of comparisonFailure(process.env.GITHUB_SHA, result))
+        console.log(line);
     throw Error("command failed");
   }
   return result.stdout;
+}
+
+function verifyCheckout(head) {
+  assert.equal(execute(["git", "rev-parse", "HEAD"]).trim(), head);
+  assert.equal(execute(["git", "status", "--porcelain"]).trim(), "");
 }
 
 function compare(lane) {
@@ -267,11 +276,7 @@ function compare(lane) {
   assert.equal(process.platform + "-" + process.arch, "win32-x64");
   const head = process.env.GITHUB_SHA;
   assert.match(head, /^[a-f0-9]{40}$/);
-  const clean = () => {
-    assert.equal(execute(["git", "rev-parse", "HEAD"]).trim(), head);
-    assert.equal(execute(["git", "status", "--porcelain"]).trim(), "");
-  };
-  clean();
+  verifyCheckout(head);
   console.log("stage=commands");
   const commands = comparisonCommands(lane);
   let suite;
@@ -303,7 +308,7 @@ function compare(lane) {
     execute(commands[2], "warm2");
   }
   console.log("stage=clean");
-  clean();
+  verifyCheckout(head);
   console.log("manifest=" + evidence[0].inventoryDigest);
   for (const { key, passed, ignored, digest } of evidence)
     console.log(
