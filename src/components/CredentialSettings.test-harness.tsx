@@ -26,6 +26,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
   useState: (initial: unknown) => {
     const scope = h.scope,
       index = h.cursor++;

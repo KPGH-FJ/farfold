@@ -8,6 +8,13 @@ import { RawBlock } from "./thread-items";
 
 export const TRANSCRIPT_DETAILS = "技术详情";
 
+function rawLabel(label?: string) {
+  if (label === "notification") return STRINGS.thread.rawNotification;
+  if (label === "historicalReplyStopped")
+    return STRINGS.thread.historicalReplyStopped;
+  if (label === "asyncTaskUpdate") return ASYNC_TASKS.update;
+}
+
 export function transcriptDiagnostics(
   items: ThreadItem[],
   details?: Fields,
@@ -25,13 +32,7 @@ export function transcriptDiagnostics(
         <RawBlock
           key={item.id + ":raw"}
           update={item.update}
-          label={
-            item.label === "notification"
-              ? STRINGS.thread.rawNotification
-              : item.label === "asyncTaskUpdate"
-                ? ASYNC_TASKS.update
-                : undefined
-          }
+          label={rawLabel(item.label)}
         />,
       );
     }

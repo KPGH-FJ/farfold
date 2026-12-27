@@ -5,6 +5,7 @@ use tauri::{AppHandle, Webview};
 
 pub(super) const TEXT_API_TYPES: &[&str] = &["chat-completions", "responses"];
 
+pub(super) mod history;
 pub(super) mod launch;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod managed_check;

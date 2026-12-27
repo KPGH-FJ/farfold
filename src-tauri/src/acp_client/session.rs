@@ -22,6 +22,7 @@ use crate::acp_client::manager::{
 use crate::acp_client::pump::{OpenedSession, SessionControl, SessionSink};
 use crate::meta_store::{AgentRow, MetaStore};
 
+pub(super) const OPEN_PROGRAM_PREPARATION_FAILED: &str = "AGENT_OPEN_PROGRAM_PREPARATION_FAILED";
 pub(super) const AUTH_REQUIRED_BEFORE_NEW_SESSION: &str = "AGENT_NEW_SESSION_AUTH_REQUIRED";
 pub(super) const UNSAFE_HISTORY_CONTINUATION: &str = "AGENT_OPEN_HISTORY_CONTINUATION_UNSAFE";
 
@@ -716,7 +717,8 @@ impl AcpManager {
         let mut working_open = working_owner
             .as_ref()
             .map(|_| super::codex_work::Opening::own(&command_tx));
-        let new_working = working_owner.filter(|_| native_session_id.is_none());
+        let new_session = native_session_id.is_none();
+        let new_working = working_owner.filter(|_| new_session);
         if let Some(id) = &native_session_id {
             if !command_tx
                 .handshake
@@ -769,10 +771,10 @@ impl AcpManager {
                 )),
             )
         };
-        let service_record = if native_session_id.is_some() {
-            recorded
-        } else {
+        let service_record = if new_session {
             Some(command_tx.new_service_record()?)
+        } else {
+            recorded
         };
         let (result_tx, result_rx) = oneshot::channel();
         let _history_delivery = history.clone();
@@ -812,34 +814,21 @@ impl AcpManager {
         if let (Some(opened), Some(owner)) = (delivery.pending(), new_working) {
             super::codex_work::save_owner(store, agent, cwd, opened, &owner)?;
         }
-        let result = delivery.accept();
-        if result.is_ok()
-            && let Some(open) = &mut working_open
-        {
-            open.delivered();
-        }
-        if !matches!(&result, Err(error) if error == AUTH_REQUIRED_BEFORE_NEW_SESSION) {
-            return result;
-        }
-        if existing_settings_preparation {
-            // This connection was created for this open. The typed rejection
-            // arrived before a session was created and accept released its lease.
-            let life = &command_tx.life;
-            let closed = match life.close(false, Some(std::time::Duration::ZERO)) {
-                Ok(true) => life.closed().await,
-                Ok(false) => Ok(()),
-                Err(error) => Err(error),
-            };
-            if let Err(error) = closed {
-                crate::logging::warn(
-                    "acp_client",
-                    format_args!(
-                        "could not confirm rejected preparation connection cleanup: {error}"
-                    ),
-                );
+        match delivery.accept() {
+            Ok(opened) => {
+                if let Some(open) = &mut working_open {
+                    open.delivered();
+                }
+                Ok(opened)
             }
+            Err(error) => Err(rejected_open::finish(
+                &command_tx,
+                error,
+                new_session,
+                existing_settings_preparation,
+            )
+            .await),
         }
-        Err("AUTH_REQUIRED".into())
     }
 
     pub(crate) fn browser_tool_unavailable(
@@ -1486,6 +1475,7 @@ mod wire;
 pub use wire::{SessionListEntry, SessionOpenResult};
 
 mod failed_work_close;
+mod rejected_open;
 mod stopped_tool_close;
 
 #[path = "session/service_reconnect.rs"]
