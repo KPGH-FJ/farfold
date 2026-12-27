@@ -10,12 +10,11 @@ import {
 
 // Use substring filters on the parent harness. --exact would bypass the
 // isolation slot and the timeout of the child process in these suites.
-// Keep the six cold_restore_recheck cases with the shorter, non-maintenance
-// lane. The complementary skip list is derived from this same set.
+// The shorter lane also runs recover_tests and cold_restore_recheck_tests.
+// Both partitions use the same filters, in opposite directions.
 const modules = [
   "worktrees::remove_boundary_tests::",
   "worktrees::manager::remove_recheck_tests::",
-  "worktrees::recover_tests::",
   "worktrees::recovery_tests::",
   "worktrees::recovery_ordinary_windows_tests::",
 ];
@@ -68,21 +67,9 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
   assert.equal(cases.length, listed);
   assert.equal(new Set(cases).size, cases.length);
   assert.equal(covered.length, modules.length);
-  // windows_conpty::run forwards the ignored child's whole libtest stdout.
-  // Count that nested run in the digest, never as a top-level pass. Require
-  // a complete one-test block and a separate ignored row in the parent.
-  const children = [];
-  const text = output
-    .replaceAll("\r", "")
-    .replace(
-      /^running 1 test\ntest ([\w:]+) \.\.\. ok\n\ntest result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; (\d+) filtered out; finished in \d+\.\d+s$/gm,
-      (_, name, filtered) => {
-        assert.equal(Number(filtered), cases.length - 1);
-        children.push(name);
-        return "";
-      },
-    );
-  report("children", children.length);
+  // Isolated child results belong to their parent tests. The outer libtest
+  // output must now match the unfiltered inventory without any exceptions.
+  const text = output.replaceAll("\r", "");
   const summaries = [
     ...text.matchAll(
       /^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; 0 measured; (\d+) filtered out; finished in \d+\.\d+s$/gm,
@@ -108,13 +95,9 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
   report("passed", total(1));
   report("ignored", total(2));
   report("filtered", total(3));
-  assert.ok(summaries.length > 0);
+  assert.equal(summaries.length, lane === "maintenance" ? 1 : totals.length);
   assert.equal(summaries.length, [...text.matchAll(/^test result:/gm)].length);
   assert.deepEqual(rows.map(([, name]) => name).sort(), expected.sort());
-  const ignored = new Set(
-    rows.filter((row) => row[2] === "ignored").map((row) => row[1]),
-  );
-  assert.ok(children.every((name) => ignored.has(name)));
   for (const [index, outcome] of [
     [1, "ok"],
     [2, "ignored"],
@@ -134,12 +117,7 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
         key,
         passed,
         ignored: selected.length - passed,
-        digest: hash([
-          ...selected.map(([, name, status]) => [name, status]),
-          ...children
-            .filter((name) => maintenance(name) === (key === "maintenance"))
-            .map((name) => [name, "isolated"]),
-        ]),
+        digest: hash(selected.map(([, name, status]) => [name, status])),
       };
     });
 }

@@ -33,6 +33,7 @@ it("compares against the full commands without bypassing the isolated parent", (
   expect(parts).not.toContain(
     "worktrees::manager::cold_restore_recheck_tests::",
   );
+  expect(parts).not.toContain("worktrees::recover_tests::");
   expect(remaining.at(-1)).toEqual([
     ...reference.at(-1),
     ...parts.flatMap((p) => ["--skip", p]),
@@ -48,7 +49,7 @@ const inventory =
   "\r\n\r\n" +
   listed.length +
   " tests, 0 benchmarks\r\n0 tests, 0 benchmarks\r\n";
-function output(rows) {
+function library(rows) {
   const ignored = Number(rows.includes("manual"));
   const cases = rows.map(
     (n) =>
@@ -65,11 +66,21 @@ function output(rows) {
       " filtered out; finished in 3.04s",
   ].join("\r\n");
 }
+function output(rows) {
+  return (
+    library(rows) +
+    "\r\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+  );
+}
 it("compares statuses and identities independent of scheduling order", () => {
   const full = comparisonEvidence("reference", inventory, output(listed));
   const split = [
     ...comparisonEvidence("remaining", inventory, output(other)),
-    ...comparisonEvidence("maintenance", inventory, output([...hot].reverse())),
+    ...comparisonEvidence(
+      "maintenance",
+      inventory,
+      library([...hot].reverse()),
+    ),
   ];
   expect(split).toEqual(full);
   expect(split[0]).toMatchObject({ passed: 1, ignored: 1 });
@@ -84,13 +95,13 @@ it("compares statuses and identities independent of scheduling order", () => {
 });
 it.each([
   ["empty", ""],
-  ["missing", output(hot.slice(1))],
-  ["duplicate", output([...hot, hot[0]])],
-  ["swapped", output([...hot.slice(1), other[0]])],
-  ["extra", output(listed)],
-  ["failed", output(hot).replace("0 failed", "1 failed")],
-  ["wrong total", output(hot).replace("0 ignored", "1 ignored")],
-  ["incomplete", output(hot).slice(0, -2)],
+  ["missing", library(hot.slice(1))],
+  ["duplicate", library([...hot, hot[0]])],
+  ["swapped", library([...hot.slice(1), other[0]])],
+  ["extra", library(listed)],
+  ["failed", library(hot).replace("0 failed", "1 failed")],
+  ["wrong total", library(hot).replace("0 ignored", "1 ignored")],
+  ["incomplete", library(hot).slice(0, -2)],
 ])("rejects %s rows in a comparison", (_kind, rows) => {
   expect(() => comparisonEvidence("maintenance", inventory, rows)).toThrow();
 });
@@ -100,7 +111,7 @@ it("identifies the failed comparison without reporting names or output", () => {
     comparisonEvidence(
       "maintenance",
       inventory,
-      output([...hot.slice(1), other[0]]),
+      library([...hot.slice(1), other[0]]),
       (key, count) => {
         counts[key] = count;
       },
@@ -118,9 +129,7 @@ it("identifies the failed comparison without reporting names or output", () => {
   expect(Object.values(counts).every(Number.isSafeInteger)).toBe(true);
 });
 
-it("accounts for complete isolated child output without counting a child as its parent", () => {
-  // windows_conpty::run prints the stdout of an ignored child, including
-  // libtest's own result, once for each parent that calls it.
+it("rejects a second libtest summary even for an ignored child", () => {
   const child = [
     "running 1 test",
     "test manual ... ok",
@@ -130,17 +139,10 @@ it("accounts for complete isolated child output without counting a child as its 
       " filtered out; finished in 0.21s",
     "",
   ].join("\r\n");
-  const full = comparisonEvidence(
-    "reference",
-    inventory,
-    child + child + output(listed),
-  );
   const part = (s) => comparisonEvidence("remaining", inventory, s)[0];
-  expect(part(child + child + output(other))).toEqual(full[0]);
-  expect(full[0]).toMatchObject({ passed: 1, ignored: 1 });
-  expect(part(child + output(other)).digest).not.toBe(full[0].digest);
-  expect(part(output(other)).digest).not.toBe(full[0].digest);
   for (const bad of [
+    child,
+    child + child,
     child.replace("manual", "first_case"),
     child.replace("manual", "not_in_the_list"),
     child.replace("0 failed", "1 failed"),
@@ -149,6 +151,12 @@ it("accounts for complete isolated child output without counting a child as its 
   ])
     expect(() => part(bad + output(other))).toThrow();
   expect(() => part(child + output(["manual"]))).toThrow();
+  expect(() =>
+    comparisonEvidence("reference", inventory, child + output(listed)),
+  ).toThrow();
+  const empty = output(listed).split("\r\n").at(-1);
+  expect(() => part(output(other).replace(empty, ""))).toThrow();
+  expect(() => part(output(other) + "\n" + empty)).toThrow();
 });
 const workflow = readFileSync(
   ".github/workflows/windows-launch-prerequisites.yml",
@@ -156,7 +164,7 @@ const workflow = readFileSync(
 ).replaceAll("\r", "");
 const block = workflow
   .split("\n  comparison:\n")[1]
-  .split("\n  selected:\n")[0];
+  .split("\n  verify-comparison:\n")[0];
 it("keeps diagnostics opt-in with no access to PR results or uploads", () => {
   const flow = workflow;
   expect(
@@ -183,6 +191,32 @@ it("keeps diagnostics opt-in with no access to PR results or uploads", () => {
   );
 });
 
+it("requires the matching result of each group in this attempt only", () => {
+  const join = workflow
+    .split("\n  verify-comparison:\n")[1]
+    .split(/\n  [\w-]+:\n/)[0];
+  expect(join).toContain("needs: comparison");
+  expect(join).toContain("if: inputs.cohort == 'DeliveryComparison'");
+  expect(join).toContain("permissions: {}");
+  expect(join).not.toMatch(/uses:|continue-on-error|always\(|secrets\./);
+  for (const part of ["maintenance", "remaining"]) {
+    for (const label of [part, "full_" + part])
+      expect(block).toContain(
+        label + ": ${{ steps.records.outputs." + label + " }}",
+      );
+    const key = "needs.comparison.outputs." + part;
+    expect(join).toContain(
+      "test '${{ startsWith(" +
+        key +
+        ", format('{0}/{1}/', github.run_id, github.run_attempt)) && " +
+        key +
+        " == needs.comparison.outputs.full_" +
+        part +
+        " }}' = true",
+    );
+  }
+});
+
 it.skipIf(process.platform === "win32")(
   "streams only bounded comparison markers and preserves failure through PowerShell",
   { timeout: 20000 },
@@ -195,16 +229,13 @@ it.skipIf(process.platform === "win32")(
         mode: 0o700,
       });
       const script = join(root, "compare.ps1");
+      const outputFile = join(root, "result.txt");
       const body = block
         .split("run: |\n")
         .at(-1)
         .replace(/^ {10}/gm, "")
-        .replace("${{ matrix.lane }}", "reference");
-      writeFileSync(
-        script,
-        "$ErrorActionPreference = 'Stop'\n$env:PATH = (Get-Location).Path\n" +
-          body,
-      );
+        .replaceAll("${{ github.run_id }}", "18")
+        .replaceAll("${{ github.run_attempt }}", "2");
       const published = [
         "stage=results",
         "timing=cold7 ms=32 ok=1",
@@ -220,27 +251,60 @@ it.skipIf(process.platform === "win32")(
         "stage=results hidden",
         ...published,
       ];
-      writeFileSync(
-        join(root, "scripts/windows-ci-comparison.mjs"),
-        "console.error('hidden'.repeat(30000));\n" +
-          JSON.stringify(rows) +
-          ".forEach(row => console.log(row));\n" +
-          "process.exitCode = process.argv[2] === 'reference' ? 7 : 9;\n",
-      );
-      const result = spawnSync(
-        "pwsh",
-        ["-NoProfile", "-NonInteractive", "-File", script],
-        {
-          cwd: root,
-          encoding: "utf8",
-          timeout: 15000,
-        },
-      );
+      function run(lane, lines, code = 0) {
+        writeFileSync(outputFile, "");
+        writeFileSync(
+          script,
+          "$ErrorActionPreference = 'Stop'\n$env:PATH = (Get-Location).Path\n" +
+            "$env:GITHUB_OUTPUT = [IO.Path]::Combine($env:PATH, 'result.txt')\n" +
+            body.replaceAll("${{ matrix.lane }}", lane),
+        );
+        writeFileSync(
+          join(root, "scripts/windows-ci-comparison.mjs"),
+          "if (process.env.GITHUB_OUTPUT !== undefined) process.exit(8);\n" +
+            "console.error('hidden'.repeat(30000));\n" +
+            JSON.stringify(lines) +
+            ".forEach(row => console.log(row));\n" +
+            "process.exitCode = process.argv[2] === " +
+            JSON.stringify(lane) +
+            " ? " +
+            code +
+            " : 9;\n",
+        );
+        return spawnSync(
+          "pwsh",
+          ["-NoProfile", "-NonInteractive", "-File", script],
+          { cwd: root, encoding: "utf8", timeout: 15000 },
+        );
+      }
+      const result = run("reference", rows, 7);
       if (result.error?.code === "ENOENT")
         return skip("PowerShell is unavailable");
       expect(result.status).toBe(7);
       expect(result.stdout.trim().split(/\r?\n/)).toEqual(published);
       expect(result.stderr.trim()).toBe("");
+      const saved = () => readFileSync(outputFile, "utf8").trim();
+      expect(saved()).toBe("");
+      const a = published[3],
+        b = a.replace("remaining", "maintenance");
+      for (const [lane, lines] of [
+        ["maintenance", [a]],
+        ["reference", [a]],
+        ["reference", [a, a, b]],
+        ["remaining", [a, b]],
+      ]) {
+        expect(run(lane, lines).status).toBe(1);
+        expect(saved()).toBe("");
+      }
+      expect(run("reference", [b, "hidden", a]).status).toBe(0);
+      expect(saved().split(/\r?\n/).sort()).toEqual([
+        "full_maintenance=18/2/" + b,
+        "full_remaining=18/2/" + a,
+      ]);
+      expect(run("remaining", [a]).status).toBe(0);
+      expect(saved()).toBe("remaining=18/2/" + a);
+      expect(run("maintenance", [b]).status).toBe(0);
+      expect(saved()).toBe("maintenance=18/2/" + b);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

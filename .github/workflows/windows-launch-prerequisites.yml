@@ -50,6 +50,11 @@ jobs:
   # Manual control only. No artifact or result is used to approve a PR.
   comparison:
     if: inputs.cohort == 'DeliveryComparison'
+    outputs:
+      remaining: ${{ steps.records.outputs.remaining }}
+      maintenance: ${{ steps.records.outputs.maintenance }}
+      full_remaining: ${{ steps.records.outputs.full_remaining }}
+      full_maintenance: ${{ steps.records.outputs.full_maintenance }}
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -76,7 +81,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup default 1.96.0 *> $null
       - name: Compare Windows test coverage and elapsed time
+        id: records
         run: |
+          $channel = $env:GITHUB_OUTPUT
           Remove-Item Env:GITHUB_OUTPUT, Env:GITHUB_STEP_SUMMARY, Env:GITHUB_ENV, Env:GITHUB_STATE, Env:GITHUB_PATH -ErrorAction SilentlyContinue
           python.exe -c "import sys; assert sys.version_info >= (3, 9)" *> $null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -88,7 +95,10 @@ jobs:
             $start.UseShellExecute = $false
             $start.RedirectStandardOutput = $true
             $start.RedirectStandardError = $true
-            foreach ($arg in @('scripts/windows-ci-comparison.mjs', '${{ matrix.lane }}')) {
+            $lane = '${{ matrix.lane }}'
+            $records = @{}
+            $duplicate = $false
+            foreach ($arg in @('scripts/windows-ci-comparison.mjs', $lane)) {
               $start.ArgumentList.Add($arg)
             }
             $child = [System.Diagnostics.Process]::Start($start)
@@ -96,13 +106,26 @@ jobs:
               $discard = $child.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)
               while ($null -ne ($row = $child.StandardOutput.ReadLine())) {
                 if ($row -cmatch '\Atiming=(cold[0-7]|warm[12]|list) ms=[0-9]{1,9} ok=[01]\z') { Write-Output $row }
-                if ($row -cmatch '\Agroup=(remaining|maintenance) passed=[1-9][0-9]{0,4} ignored=[0-9]{1,5} digest=[0-9a-f]{64}\z') { Write-Output $row }
-                if ($row -cmatch '\Ainventory=(lines|cases|totals|expected|completed|results|filtered|passed|ignored|missing|extra|modules|children) count=[0-9]{1,5}\z') { Write-Output $row }
+                if ($row -cmatch '\Agroup=(remaining|maintenance) passed=[1-9][0-9]{0,4} ignored=[0-9]{1,5} digest=[0-9a-f]{64}\z') {
+                  if ($records.ContainsKey($Matches[1])) { $duplicate = $true }
+                  $records[$Matches[1]] = $row
+                  Write-Output $row
+                }
+                if ($row -cmatch '\Ainventory=(lines|cases|totals|expected|completed|results|filtered|passed|ignored|missing|extra|modules) count=[0-9]{1,5}\z') { Write-Output $row }
                 if ($row -cmatch '\Astage=(checkout|commands|inventory|results|warm|clean|complete|incomplete)\z') { Write-Output $row }
               }
               $child.WaitForExit()
               $null = $discard.GetAwaiter().GetResult()
-              exit $child.ExitCode
+              if ($child.ExitCode -ne 0) { exit $child.ExitCode }
+              # Only the parent can publish bounded rows. Use distinct matrix
+              # outputs so completion order cannot overwrite another lane.
+              $expected = if ($lane -ceq 'reference') { 'remaining', 'maintenance' } else { $lane }
+              if ($duplicate -or $records.Count -ne $expected.Count) { exit 1 }
+              foreach ($part in $expected) {
+                if (-not $records.ContainsKey($part)) { exit 1 }
+                $field = if ($lane -ceq 'reference') { "full_$part" } else { $part }
+                [IO.File]::AppendAllText($channel, "$field=${{ github.run_id }}/${{ github.run_attempt }}/$($records[$part])`n")
+              }
             } finally {
               $child.Dispose()
             }
@@ -110,6 +133,18 @@ jobs:
             Write-Output 'stage=incomplete'
             exit 1
           }
+
+  verify-comparison:
+    if: inputs.cohort == 'DeliveryComparison'
+    needs: comparison
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Match each partition with the full suite in this attempt
+        run: |
+          test '${{ startsWith(needs.comparison.outputs.maintenance, format('{0}/{1}/', github.run_id, github.run_attempt)) && needs.comparison.outputs.maintenance == needs.comparison.outputs.full_maintenance }}' = true
+          test '${{ startsWith(needs.comparison.outputs.remaining, format('{0}/{1}/', github.run_id, github.run_attempt)) && needs.comparison.outputs.remaining == needs.comparison.outputs.full_remaining }}' = true
 
   selected:
     if: inputs.cohort != 'DeliveryComparison'
