@@ -150,6 +150,9 @@ it("explains where to review unassigned work without offering to bypass protecti
   const html = renderToStaticMarkup(render());
   expect(html).toContain("新对话");
   expect(html).toContain("文件意见");
+  expect(html).toContain("当前草稿的工作位置");
+  expect(html).toContain("如有「保留的草稿」");
+  expect(html).toContain("尚未选择");
   expect(button(S.confirmArchive).props.disabled).toBe(true);
   click(S.confirmArchive);
   expect(h.recycle).not.toHaveBeenCalled();
