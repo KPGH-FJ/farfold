@@ -437,6 +437,7 @@ it.each(["cancelled", "unknown"])(
     expect(render().map((n) => n.props.children)).toContain(
       S.states.cancelling,
     );
+    expect(button(S.inspect)?.props.disabled).toBe(true);
     await vi.advanceTimersByTimeAsync(2000);
     expect(w.snapshot().operation).toMatchObject({
       state: "cancelling",
@@ -448,6 +449,7 @@ it.each(["cancelled", "unknown"])(
       h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_cancel"),
     ).toHaveLength(1);
     expect(button(S.cancel)?.props.disabled ?? true).toBe(true);
+    expect(button(S.inspect)?.props.disabled).toBe(true);
     expect(button(confirm)).toBeUndefined();
     h.invoke.mockResolvedValueOnce({
       ...receipt,
@@ -480,6 +482,11 @@ it("keeps the same live create for explicit review when prepare succeeds between
   expect(w.snapshot()).toMatchObject({ working: false, uncertain: true });
   const warnings = () => render().filter((n) => n.props.children === S.unknown);
   expect(warnings().map((n) => n.props.role)).toEqual(["alert"]);
+  expect(w.snapshot().operation).toBeNull();
+  expect(render().some((n) => n.props.children === S.keepLocation)).toBe(true);
+  expect(render().some((n) => n.props.children === S.unknownId)).toBe(false);
+  expect(button(S.check)?.props.disabled).toBe(false);
+  expect(button(S.cancel)?.props.disabled).toBe(false);
   await vi.advanceTimersByTimeAsync(2000);
   expect(warnings()).toHaveLength(0);
   expect(render().some((n) => n.props.children === S.checkPrepared)).toBe(true);
@@ -747,6 +754,7 @@ it("distinguishes a failed create check from a timeout with an unknown outcome",
 });
 it("retires the consumed inspection on cancellation and rejects the previous confirmation", async () => {
   const { button, click, form, render, starts } = await createFromDialog();
+  const original = form()!.props.inspection as object;
   await click(S.check);
   const stale = button(confirm)?.props.onClick as () => void;
   await click(S.cancel);
@@ -760,7 +768,49 @@ it("retires the consumed inspection on cancellation and rejects the previous con
   ).toBe(true);
   expect(starts()).toEqual([]);
   expect(button(S.inspect)?.props.disabled).toBe(false);
+  h.invoke.mockResolvedValueOnce({
+    ...original,
+    inspectionId: "same-repo-new-check",
+  });
+  await click(S.inspect);
+  expect(form()?.props.disabled).toBe(false);
+  const labels = render().map((n) => n.props.children);
+  expect(labels).not.toContain(S.reselectRepository);
+  expect(labels).toContain("上次创建 · 已取消，未开始创建");
+  expect(labels).toContain(targetPath);
+  stale();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(starts()).toEqual([]);
+  expect(
+    h.invoke.mock.calls.filter(([cmd]) => cmd === "worktree_prepare_create"),
+  ).toHaveLength(1);
 });
+it.each([S.check, S.refresh])(
+  "keeps the new inspection and locks actions during %s of the earlier cancellation",
+  async (action) => {
+    const { w, click, form, render, button, starts } = await createFromDialog();
+    const original = form()!.props.inspection as object;
+    await click(S.cancel);
+    const receipt = w.snapshot().operation;
+    h.invoke.mockResolvedValueOnce({ ...original, inspectionId: "fresh" });
+    await click(S.inspect);
+    h.invoke.mockImplementationOnce(async () => {
+      await new Promise((done) => setTimeout(done, 9_000));
+      return action === S.check ? receipt : catalogue(receipt);
+    });
+    await click(action);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(w.snapshot()[action === S.check ? "working" : "loading"]).toBe(true);
+    expect(form()?.props.disabled).toBe(true);
+    expect(button(S.inspect)?.props.disabled).toBe(true);
+    const labels = render().map((n) => n.props.children);
+    expect(labels).not.toContain(S.reselectRepository);
+    expect(labels).toContain(S.previousCreate(S.states.cancelled));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(form()?.props.disabled).toBe(false);
+    expect(starts()).toEqual([]);
+  },
+);
 it("will not use a status requested before prepare rejected, or after the draft changes", async () => {
   const { button, click, retire, starts } = await createFromDialog(10_000);
   await click(S.check);

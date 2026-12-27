@@ -53,8 +53,12 @@ export function WorktreeDialog({
   currentRemoval.current = removal;
   const currentRecycle = useRef(recycle);
   currentRecycle.current = recycle;
-  const inspectionOrigin = useRef<HTMLButtonElement | null>(null);
-  const [inspection, setInspection] = useState<WorktreeInspection | null>(null);
+  const [selection, setSelection] = useState<{
+    inspection: WorktreeInspection;
+    origin?: HTMLButtonElement;
+    afterCreateId?: string;
+  } | null>(null);
+  const inspection = selection?.inspection;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [forgetting, setForgetting] = useState<WorktreeLocation | null>(null);
@@ -223,6 +227,26 @@ export function WorktreeDialog({
       (operation?.kind === "operation" &&
         operation.settled &&
         (operation.state !== "unknown" || operation.reviewed)));
+  // A catalogue refresh or recheck disables actions without undoing a fresh inspection.
+  const finishedCreateId =
+    unsuccessfulCreate &&
+    operation.operationId === state.operationId &&
+    !operation.maintenanceActive &&
+    !state.maintenanceLocked &&
+    !state.uncertain &&
+    state.ready &&
+    !draftStatus.interactionLocked
+      ? operation.operationId
+      : undefined;
+  const previousCreateLabel =
+    finishedCreateId !== undefined &&
+    selection?.afterCreateId === finishedCreateId &&
+    !retiredInspection &&
+    !selection.inspection.blockers.length &&
+    !managing &&
+    current()
+      ? S.previousCreate(operationLabel)
+      : null;
   useEffect(() => {
     const submission = submittedInspection.current;
     const heading = operationHeading.current;
@@ -238,8 +262,10 @@ export function WorktreeDialog({
     )
       heading.focus();
     if (retiredInspection)
-      setInspection((value) =>
-        value?.inspectionId === submission.inspectionId ? null : value,
+      setSelection((value) =>
+        value?.inspection.inspectionId === submission.inspectionId
+          ? null
+          : value,
       );
   }, [state.operationId, operationState, unknownReceipt, retiredInspection]);
   const repositoryBlock =
@@ -274,6 +300,14 @@ export function WorktreeDialog({
   }
   const alertMessage = error ?? state.error;
   const summary = state.operationId ? operationSummary() : null;
+  const createFailure =
+    unsuccessfulCreate && operation.state === "failed" ? operation.code : null;
+  const createFailureNote =
+    createFailure === "waitExpired"
+      ? S.createCheckTimedOut
+      : previousCreateLabel && createFailure === "inspectionExpired"
+        ? S.previousInspectionExpired
+        : null;
   const operationHasDetails =
     operation?.kind === "operation" &&
     (operation.code ||
@@ -291,11 +325,8 @@ export function WorktreeDialog({
                     maintenanceAction ||
                     operation.action === "recover")
                 ? S.cancelRequested
-                : unsuccessfulCreate &&
-                    operation.state === "failed" &&
-                    operation.code === "waitExpired"
-                  ? S.createCheckTimedOut
-                  : worktreeErrorMessage(operation.code, operation.action)}
+                : (createFailureNote ??
+                  worktreeErrorMessage(operation.code, operation.action))}
           </p>
         )}
         {operation.targetPath &&
@@ -444,14 +475,18 @@ export function WorktreeDialog({
             <div role="status" className="worktree-operation-summary">
               <strong ref={operationHeading} tabIndex={-1}>
                 {operation?.kind === "operation"
-                  ? operationLabel
+                  ? (previousCreateLabel ?? operationLabel)
                   : state.working
                     ? state.maintenanceLocked
                       ? S.recyclePreparing
                       : S.states.preparing
-                    : S.unknownId}
+                    : alertMessage === S.unknown && summary === S.unknown
+                      ? S.keepLocation
+                      : S.unknownId}
               </strong>
-              {summary !== alertMessage && <p>{summary}</p>}
+              {!previousCreateLabel && summary !== alertMessage && (
+                <p>{summary}</p>
+              )}
               {state.maintenanceLocked && <p>{S.maintenanceHeld}</p>}
             </div>
             {resultLocation && (
@@ -643,10 +678,12 @@ export function WorktreeDialog({
                       const path = await chooseDirectory(cwd ?? undefined);
                       if (!path || !current()) return;
                       const result = await worktrees.inspect(path);
-                      if (current()) {
-                        inspectionOrigin.current = origin;
-                        setInspection(result);
-                      }
+                      if (current())
+                        setSelection({
+                          inspection: result,
+                          origin,
+                          afterCreateId: finishedCreateId,
+                        });
                     });
                   }}
                 >
@@ -685,7 +722,7 @@ export function WorktreeDialog({
             <WorktreeCreateForm
               key={inspection.inspectionId}
               inspection={inspection}
-              focusOrigin={inspectionOrigin.current}
+              focusOrigin={selection.origin}
               branchVersion={
                 operation?.kind === "operation" && operation.settled
                   ? operation.operationId + ":" + operation.state
@@ -1068,8 +1105,7 @@ export function WorktreeDialog({
                           )
                         )
                           throw new Error(S.changed);
-                        inspectionOrigin.current = null;
-                        setInspection(result);
+                        setSelection({ inspection: result });
                         setShowManagement(false);
                       })
                     }

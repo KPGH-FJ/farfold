@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   checkArchive: vi.fn(),
   forget: vi.fn(),
   acknowledge: vi.fn(),
+  pick: vi.fn(),
   inspect: vi.fn(),
   create: vi.fn(),
   interactionLocked: false,
@@ -38,6 +39,7 @@ vi.mock("react", async (original) => ({
     if (!h.slots[i]) h.slots[i] = { cleanup: fn() || undefined };
   },
 }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: h.pick }));
 vi.mock("../runtime/worktrees", () => ({
   useWorktrees: () => h.state,
   worktrees: {
@@ -117,6 +119,7 @@ beforeEach(() => {
   h.checkArchive.mockReset().mockResolvedValue(undefined);
   h.forget.mockReset().mockResolvedValue(undefined);
   h.acknowledge.mockReset().mockResolvedValue(undefined);
+  h.pick.mockReset();
   h.inspect.mockReset();
   h.create.mockReset();
   h.interactionLocked = false;
@@ -384,8 +387,14 @@ it("shows one warning for a stored unknown result and preserves distinct errors"
     nodes(render()).filter((node) => node.props.children === S.unknown);
   expect(warnings()).toHaveLength(1);
   expect(warnings()[0].props.role).toBe("alert");
+  const heading = () =>
+    nodes(render()).find((node) => node.type === "strong")?.props.children;
+  expect(heading()).toBe(S.keepLocation);
+  expect(renderToStaticMarkup(render())).not.toContain(S.unknownId);
   expect(button(S.check).props.disabled).toBe(false);
+  expect(button(S.inspect).props.disabled).toBe(true);
   h.state.error = S.checkFailed;
+  expect(heading()).toBe(S.unknownId);
   expect(warnings()).toHaveLength(1);
   const summary = nodes(render()).find(
     (node) => node.props.className === "worktree-operation-summary",
@@ -495,6 +504,118 @@ it("only a confirmed pre-creation cancellation describes creation as not started
   expect(html).toContain(S.states.cancelled);
   expect(html).toContain(S.errors.cancelled);
   expect(html).not.toContain(S.states.unknown);
+});
+const nextRepository = {
+  inspectionId: "fresh",
+  root: "/other",
+  repositoryRoot: "/other",
+  kind: "main",
+  head: { oid: location.headOid, branch: "refs/heads/main" },
+  trees: [],
+  blockers: [],
+};
+function previousCreate(
+  state: "cancelled" | "failed",
+  code?: string,
+  operationId = "previous",
+) {
+  h.state.operationId = operationId;
+  h.state.operation = parseWorktreeReply({
+    kind: "operation",
+    action: "create",
+    operationId,
+    state,
+    settled: true,
+    maintenanceActive: false,
+    cancelRequested: state === "cancelled",
+    code,
+    targetPath: "/repo/target",
+  });
+  h.pick.mockResolvedValue(nextRepository.root);
+}
+it.each([
+  ["cancelled", undefined],
+  ["failed", "targetExists"],
+  ["failed", "invalidRef"],
+  ["failed", "changed"],
+  ["failed", "waitExpired"],
+] as const)(
+  "marks only the prior %s creation after another repository passes inspection (%s)",
+  async (state, code) => {
+    previousCreate(state, code);
+    const labels = () => nodes(render()).map((n) => n.props.children);
+    let finish!: (result: typeof nextRepository) => void;
+    h.inspect.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    click(S.inspect);
+    await settle();
+    expect(h.inspect).toHaveBeenCalledExactlyOnceWith(nextRepository.root);
+    expect(labels()).toContain(S.reselectRepository);
+    finish(nextRepository);
+    await settle();
+    const form = nodes(render()).find((n) => n.props.inspection);
+    expect(form?.props.inspection).toBe(nextRepository);
+    expect(form?.props.disabled).toBe(false);
+    expect(labels()).not.toContain(S.reselectRepository);
+    expect(labels()).toContain(`上次创建 · ${S.states[state]}`);
+    expect(labels()).toContain("/repo/target");
+    if (code)
+      expect(labels()).toContain(
+        code === "waitExpired" ? S.createCheckTimedOut : S.errors[code],
+      );
+    expect(button(S.check).props.disabled).toBe(false);
+    expect(h.create).not.toHaveBeenCalled();
+    expect(props.target!.apply).not.toHaveBeenCalled();
+    h.state.uncertain = true;
+    expect(labels()).toContain(S.unknown);
+    h.state.uncertain = false;
+    h.interactionLocked = true;
+    expect(labels()).toContain(S.reselectRepository);
+    h.interactionLocked = false;
+    h.state.maintenanceLocked = true;
+    expect(labels()).toContain(S.maintenanceHeld);
+    expect(labels()).toContain(S.reselectRepository);
+    h.state.maintenanceLocked = false;
+    previousCreate(state, code, "newer");
+    expect(labels()).toContain(S.reselectRepository);
+  },
+);
+it("keeps an old expiry as history and gives guidance for a new expiry", async () => {
+  previousCreate("failed", "inspectionExpired");
+  const labels = () => nodes(render()).map((n) => n.props.children);
+  expect(labels()).toContain(S.errors.inspectionExpired);
+  h.inspect.mockResolvedValueOnce(nextRepository);
+  click(S.inspect);
+  await settle();
+  expect(labels()).not.toContain(S.errors.inspectionExpired);
+  expect(labels()).toContain("上次仓库检查已过期。");
+  previousCreate("failed", "inspectionExpired", "new-expiry");
+  expect(labels()).toContain(S.errors.inspectionExpired);
+  expect(labels()).toContain(S.reselectRepository);
+});
+it("keeps the initial guidance when picking is cancelled or inspection fails or is blocked", async () => {
+  previousCreate("cancelled");
+  h.pick.mockResolvedValueOnce(null);
+  h.inspect
+    .mockRejectedValueOnce(new Error(S.unavailable))
+    .mockResolvedValueOnce({
+      ...nextRepository,
+      blockers: ["bare"],
+    });
+  const labels = () => nodes(render()).map((n) => n.props.children);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    click(S.inspect);
+    await settle();
+    expect(h.inspect).toHaveBeenCalledTimes(attempt);
+    expect(labels()).toContain(S.states.cancelled);
+    expect(labels()).toContain(S.reselectRepository);
+    if (attempt === 1) expect(labels()).toContain(S.unavailable);
+  }
+  expect(h.create).not.toHaveBeenCalled();
 });
 it("requires explicit review of unknown materials and never presents them as usable", async () => {
   h.state.operationId = "unknown";

@@ -583,7 +583,11 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 **归档与恢复。** 同版原库四份保留稿中有一份未登记工作位置，归档确认如期禁用。在同一用户下隔离原库，正式应用自建空库。无关联对话的新工作树归档、冷开和恢复成功，改动、未跟踪、忽略的文件均在。六个文件、分支和提交复核一致。原库换回时逐件一致，冷开后逻辑摘要仍一致。未实测同名冲突和带关联对话的归档。
 
-**结果未知时的提示。** 上述准备超时时，[面板](../src/components/WorktreeDialog.tsx)在顶部和操作卡重复显示同一句。修订保留顶部警报，只略去与它完全相同的摘要。保留操作标题、其他提示和重新核查入口。[无原检查的对照](../src/components/WorktreeDialog.test.tsx)与[准备迟到](../src/components/WorktreeDialog.observation.test.tsx)已核，显示修订尚未实装。
+**结果未知时的提示。** 上述准备超时时，[面板](../src/components/WorktreeDialog.tsx)在顶部和操作卡重复显示同一句。修订保留顶部警报，只略去与它完全相同的摘要。保留操作标题、其他提示和重新核查入口。[无原检查的对照](../src/components/WorktreeDialog.test.tsx)与[准备迟到](../src/components/WorktreeDialog.observation.test.tsx)已核。
+
+**Windows 安装版 `1ed929e80`。** [双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/52058227703/attempts/1)通过。准备时请求停止后，约 115 秒的采样未发现目标或分支文件。换仓库创建时，约 13 秒见结果未确认，约 18 秒已自动提示准备完成，未开始创建。核查后明确继续一次，约 30 秒两份文件齐全，约 44 秒时已见完成。文件与所选起点一致，未带入当前分支和未跟踪的其他材料。首次冷开复核通过，再开未重复要求确认，原稿位置未切换。样本有限，仍不能判断整体提速。
+
+**取消后重选和等待提示。** 同版未再重复相同原句，但超时警报旁仍有近义长标题。取消后重新选好仓库，约 83 秒后仍要求重选。修订保留完整警报、核查和停止入口，标题只提醒保留位置。仅当上次创建已确定取消或失败、当前草稿未变且重新检查通过，才把原结果标为上次创建并收起旧指引。未改动停止、创建或归档逻辑。[状态切换](../src/components/WorktreeDialog.observation.test.tsx)和[未取得回执](../src/components/WorktreeDialog.test.tsx)已受控核查，修订待实装。
 
 [Windows 场景](specs/infra-journeys.md#ac-windows-01)的修正仍在 [#200](https://github.com/KPGH-FJ/farfold/pull/200)。`30fcc37ea` 与 `d3dbd865c` 的产品路径一致，至 `5d6ade187` 仅调整 [P47](#p47) 提示顺序。`a55e6825f` 将 Windows 归档和恢复的只读预检等待延至 60 秒。按[分版记录](evidence/README.md#本轮分候选实测)核对。
 
