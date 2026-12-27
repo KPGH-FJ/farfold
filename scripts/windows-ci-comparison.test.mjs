@@ -44,11 +44,14 @@ it("compares against the full commands without bypassing the isolated parent", (
 const hot = parts.map((p) => p + "hidden_case");
 const other = ["first_case", "manual"];
 const listed = [...hot, ...other];
-const inventory =
+const manifest =
   listed.map((n) => n + ": test").join("\r\n") +
   "\r\n\r\n" +
   listed.length +
   " tests, 0 benchmarks\r\n0 tests, 0 benchmarks\r\n";
+const ignored =
+  "manual: test\r\n\r\n1 test, 0 benchmarks\r\n0 tests, 0 benchmarks\r\n";
+const inventory = { tests: manifest, ignored };
 function library(rows) {
   const ignored = Number(rows.includes("manual"));
   const cases = rows.map(
@@ -89,9 +92,14 @@ it("compares statuses and identities independent of scheduling order", () => {
     .replace("ignored, manual only", "ok")
     .replace("1 passed", "2 passed")
     .replace("1 ignored", "0 ignored");
-  expect(
-    comparisonEvidence("remaining", inventory, changed)[0].digest,
-  ).not.toEqual(full[0].digest);
+  expect(() => comparisonEvidence("remaining", inventory, changed)).toThrow();
+  const none = {
+    tests: manifest,
+    ignored: "0 tests, 0 benchmarks\n0 tests, 0 benchmarks",
+  };
+  expect(comparisonEvidence("remaining", none, changed)[0].digest).not.toEqual(
+    full[0].digest,
+  );
 });
 it.each([
   ["empty", ""],
@@ -104,6 +112,34 @@ it.each([
   ["incomplete", library(hot).slice(0, -2)],
 ])("rejects %s rows in a comparison", (_kind, rows) => {
   expect(() => comparisonEvidence("maintenance", inventory, rows)).toThrow();
+});
+it.each([
+  [
+    "different ignored name with the same total",
+    ignored.replace("manual", "first_case"),
+  ],
+  ["unknown ignored test", ignored.replace("manual", "alien")],
+  ["duplicate ignored test", ignored + ignored],
+  ["unlisted target", ignored.replace("0 tests, 0 benchmarks", "")],
+  ["ignored count mismatch", ignored.replace("1 test", "0 tests")],
+  ["without inventory", ""],
+])("rejects %s", (_kind, skipped) => {
+  expect(() =>
+    comparisonEvidence(
+      "remaining",
+      { ...inventory, ignored: skipped },
+      output(other),
+    ),
+  ).toThrow();
+});
+it("validates the other group in the independent inventory before accepting a shard", () => {
+  expect(() =>
+    comparisonEvidence(
+      "maintenance",
+      { ...inventory, ignored: ignored.replace("manual", "unknown_case") },
+      library(hot),
+    ),
+  ).toThrow();
 });
 it("identifies the failed comparison without reporting names or output", () => {
   const counts = {};
@@ -285,26 +321,29 @@ it.skipIf(process.platform === "win32")(
       expect(result.stderr.trim()).toBe("");
       const saved = () => readFileSync(outputFile, "utf8").trim();
       expect(saved()).toBe("");
+      const manifest = "manifest=" + "a".repeat(64);
       const a = published[3],
         b = a.replace("remaining", "maintenance");
       for (const [lane, lines] of [
-        ["maintenance", [a]],
-        ["reference", [a]],
-        ["reference", [a, a, b]],
-        ["remaining", [a, b]],
+        ["maintenance", [manifest, a]],
+        ["reference", [manifest, a]],
+        ["reference", [manifest, a, a, b]],
+        ["remaining", [manifest, a, b]],
+        ["reference", [a, b]],
+        ["remaining", [manifest, manifest, a]],
       ]) {
         expect(run(lane, lines).status).toBe(1);
         expect(saved()).toBe("");
       }
-      expect(run("reference", [b, "hidden", a]).status).toBe(0);
+      expect(run("reference", [manifest, b, "hidden", a]).status).toBe(0);
       expect(saved().split(/\r?\n/).sort()).toEqual([
-        "full_maintenance=18/2/" + b,
-        "full_remaining=18/2/" + a,
+        "full_maintenance=18/2/" + manifest + "/" + b,
+        "full_remaining=18/2/" + manifest + "/" + a,
       ]);
-      expect(run("remaining", [a]).status).toBe(0);
-      expect(saved()).toBe("remaining=18/2/" + a);
-      expect(run("maintenance", [b]).status).toBe(0);
-      expect(saved()).toBe("maintenance=18/2/" + b);
+      expect(run("remaining", [manifest, a]).status).toBe(0);
+      expect(saved()).toBe("remaining=18/2/" + manifest + "/" + a);
+      expect(run("maintenance", [manifest, b]).status).toBe(0);
+      expect(saved()).toBe("maintenance=18/2/" + manifest + "/" + b);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

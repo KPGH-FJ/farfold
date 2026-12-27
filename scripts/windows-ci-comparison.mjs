@@ -44,11 +44,10 @@ export function comparisonCommands(lane) {
   ];
 }
 
-// The independent, unfiltered inventory must match the actual completed rows.
-// Never count a missing test, or a filtered/ignored test, as a pass.
-export function comparisonEvidence(lane, inventory, output, report = () => {}) {
-  assert.ok(["reference", "remaining", "maintenance"].includes(lane));
-  const names = inventory.replaceAll("\r", "").split("\n").filter(Boolean);
+// Rust's --list includes disabled tests. Query --ignored --list separately
+// to establish which outcomes are legal before accepting a partition.
+function manifest(text) {
+  const names = text.replaceAll("\r", "").split("\n").filter(Boolean);
   const totals = names.filter((line) =>
     /^\d+ tests?, 0 benchmarks?$/.test(line),
   );
@@ -56,6 +55,22 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
     .filter((line) => /^[\w:]+: test$/.test(line))
     .map((line) => line.slice(0, -6));
   const listed = totals.reduce((n, row) => n + parseInt(row, 10), 0);
+  assert.ok(totals.length);
+  assert.equal(cases.length + totals.length, names.length);
+  assert.equal(cases.length, listed);
+  assert.equal(new Set(cases).size, cases.length);
+  return { names, totals, cases, listed };
+}
+
+// Compare identities, not just totals. No raw case names leave the process.
+export function comparisonEvidence(lane, inventory, output, report = () => {}) {
+  assert.ok(["reference", "remaining", "maintenance"].includes(lane));
+  const { names, totals, cases, listed } = manifest(inventory.tests);
+  const disabled = manifest(inventory.ignored);
+  assert.equal(disabled.totals.length, totals.length);
+  const ignored = new Set(disabled.cases);
+  const all = new Set(cases);
+  assert.ok(disabled.cases.every((name) => all.has(name)));
   const covered = modules.filter((part) =>
     cases.some((name) => name.includes(part)),
   );
@@ -63,9 +78,6 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
   report("cases", cases.length);
   report("totals", listed);
   report("modules", covered.length);
-  assert.equal(cases.length + totals.length, names.length);
-  assert.equal(cases.length, listed);
-  assert.equal(new Set(cases).size, cases.length);
   assert.equal(covered.length, modules.length);
   // Isolated child results belong to their parent tests. The outer libtest
   // output must now match the unfiltered inventory without any exceptions.
@@ -105,6 +117,11 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
     assert.equal(rows.filter((row) => row[2] === outcome).length, total(index));
   }
   assert.equal(total(3), cases.length - rows.length);
+  for (const [, name, outcome] of rows)
+    assert.equal(outcome, ignored.has(name) ? "ignored" : "ok");
+  const inventoryDigest = hash(
+    cases.map((name) => [name, ignored.has(name) ? "ignored" : "ok"]),
+  );
   return ["remaining", "maintenance"]
     .filter((key) => lane === "reference" || lane === key)
     .map((key) => {
@@ -118,6 +135,7 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
         passed,
         ignored: selected.length - passed,
         digest: hash(selected.map(([, name, status]) => [name, status])),
+        inventoryDigest,
       };
     });
 }
@@ -168,7 +186,11 @@ function compare(lane) {
   }
   console.log("stage=inventory");
   const full = requiredWindowsAffectedCommands().at(-1);
-  const inventory = execute([...full.slice(0, -2), "--", "--list"], "list");
+  const list = [...full.slice(0, -2), "--", "--list"];
+  const inventory = {
+    tests: execute(list, "list"),
+    ignored: execute([...list, "--ignored"], "ignored"),
+  };
   console.log("stage=results");
   const evidence = comparisonEvidence(lane, inventory, suite, (field, count) =>
     console.log("inventory=" + field + " count=" + count),
@@ -181,6 +203,7 @@ function compare(lane) {
   }
   console.log("stage=clean");
   clean();
+  console.log("manifest=" + evidence[0].inventoryDigest);
   for (const { key, passed, ignored, digest } of evidence)
     console.log(
       "group=" +

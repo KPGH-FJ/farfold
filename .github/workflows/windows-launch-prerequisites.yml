@@ -98,6 +98,7 @@ jobs:
             $lane = '${{ matrix.lane }}'
             $records = @{}
             $duplicate = $false
+            $manifest = $null
             foreach ($arg in @('scripts/windows-ci-comparison.mjs', $lane)) {
               $start.ArgumentList.Add($arg)
             }
@@ -105,10 +106,15 @@ jobs:
             try {
               $discard = $child.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)
               while ($null -ne ($row = $child.StandardOutput.ReadLine())) {
-                if ($row -cmatch '\Atiming=(cold[0-7]|warm[12]|list) ms=[0-9]{1,9} ok=[01]\z') { Write-Output $row }
+                if ($row -cmatch '\Atiming=(cold[0-7]|warm[12]|list|ignored) ms=[0-9]{1,9} ok=[01]\z') { Write-Output $row }
                 if ($row -cmatch '\Agroup=(remaining|maintenance) passed=[1-9][0-9]{0,4} ignored=[0-9]{1,5} digest=[0-9a-f]{64}\z') {
                   if ($records.ContainsKey($Matches[1])) { $duplicate = $true }
                   $records[$Matches[1]] = $row
+                  Write-Output $row
+                }
+                if ($row -cmatch '\Amanifest=[0-9a-f]{64}\z') {
+                  if ($manifest) { $duplicate = $true }
+                  $manifest = $row
                   Write-Output $row
                 }
                 if ($row -cmatch '\Ainventory=(lines|cases|totals|expected|completed|results|filtered|passed|ignored|missing|extra|modules) count=[0-9]{1,5}\z') { Write-Output $row }
@@ -120,11 +126,11 @@ jobs:
               # Only the parent can publish bounded rows. Use distinct matrix
               # outputs so completion order cannot overwrite another lane.
               $expected = if ($lane -ceq 'reference') { 'remaining', 'maintenance' } else { $lane }
-              if ($duplicate -or $records.Count -ne $expected.Count) { exit 1 }
+              if (-not $manifest -or $duplicate -or $records.Count -ne $expected.Count) { exit 1 }
               foreach ($part in $expected) {
                 if (-not $records.ContainsKey($part)) { exit 1 }
                 $field = if ($lane -ceq 'reference') { "full_$part" } else { $part }
-                [IO.File]::AppendAllText($channel, "$field=${{ github.run_id }}/${{ github.run_attempt }}/$($records[$part])`n")
+                [IO.File]::AppendAllText($channel, "$field=${{ github.run_id }}/${{ github.run_attempt }}/$manifest/$($records[$part])`n")
               }
             } finally {
               $child.Dispose()
