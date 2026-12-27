@@ -1,6 +1,6 @@
 //! Fixed read-only Windows Git selection. No repository PATH lookup or shell.
 use super::{
-    git,
+    git, read_policy,
     types::{Result, error},
     windows_scope::Scope,
 };
@@ -38,6 +38,10 @@ pub(super) struct ReadContext {
     pub scope: Scope,
     executable: PinnedPath,
     cancel: Arc<AtomicBool>,
+}
+enum Read<'a> {
+    LayoutSettings,
+    Query(&'a [&'a str]),
 }
 pub(super) struct MoveContext {
     pub(super) metadata: super::windows_scope::MoveMetadata,
@@ -108,13 +112,8 @@ impl ReadContext {
     fn validate(&self) -> Result<()> {
         // Explicit work-tree selection must not silently override a configured
         // layout. This first slice supports only default main/linked layouts.
-        if self.config("core.worktree", false)?.is_some() {
-            return Err(error("unsupportedGit"));
-        }
-        if self.config("core.bare", true)?.as_deref() == Some("true") {
-            return Err(error("bare"));
-        }
-        Ok(())
+        let output = self.run(Read::LayoutSettings, &self.cancel, Duration::from_secs(10))?;
+        read_policy::validate_layout(output, |name, boolean| self.config(name, boolean))
     }
     pub fn execute(
         &self,
@@ -122,9 +121,20 @@ impl ReadContext {
         cancel: &AtomicBool,
         timeout: Duration,
     ) -> Result<git::Output> {
-        if !super::read_policy::allowed(args) {
-            return Err(error("unsupportedGit"));
-        }
+        self.run(Read::Query(args), cancel, timeout)?
+            .ok_or(error("tooLarge"))
+    }
+    fn run(
+        &self,
+        read: Read<'_>,
+        cancel: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<Option<git::Output>> {
+        let args = match read {
+            Read::LayoutSettings => read_policy::LAYOUT_SETTINGS,
+            Read::Query(args) if read_policy::allowed(args) => args,
+            Read::Query(_) => return Err(error("unsupportedGit")),
+        };
         // Reject inherited overrides before adding this child's fixed context.
         git::environment()?;
         self.scope.verify()?;
@@ -169,7 +179,10 @@ impl ReadContext {
             .args(args)
             .current_dir(paths.path(&self.scope.root)?)
             .stdin(Stdio::null());
-        let output = git::execute_command(command, cancel, timeout);
+        let output = match read {
+            Read::LayoutSettings => git::execute_checkout_settings(command, cancel, timeout),
+            Read::Query(_) => git::execute_command(command, cancel, timeout).map(Some),
+        };
         paths.verify()?;
         // The exact child has been reaped and its direct Job is inactive.
         self.scope.verify()?;

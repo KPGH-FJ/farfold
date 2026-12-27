@@ -571,7 +571,9 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 **创建期间请求停止。** [准备和启动复查](../src-tauri/src/worktrees/manager.rs)过去可能继续发起后续 Git 读取，准备尚未退出就标明停止。候选把同一操作的停止请求传给源、分支和检出准备，在 Windows 预留目录后的登记前也核实。收到请求后先显示正在停止，后台退出后再核结果。已留下痕迹时保留目录和未知结果，不清理、不自动重试。已确认停止请求后，[手查](../src/components/WorktreeDialog.observation.test.tsx)和[自动查询](../src/runtime/worktree_polling.test.ts)只观察同一操作，旧停止按钮不能再派发。按[Git 子进程之间的受控测试](../src-tauri/src/worktrees/create_cancellation_tests.rs)分别核平台。下列实装只在准备过程中命中停止，登记前后的竞态和实际运行中停止另核。
 
-**Windows 核对仓库位置。** [同一次观察](../src-tauri/src/worktrees/inspect.rs)中，原先分别启动四次 Git 核实是否为裸仓库、根目录、Git 目录和共用目录。候选用[一条固定查询](../src-tauri/src/worktrees/read_policy.rs)读取这四项，仍逐次核实原目录身份。不同阶段不共用结果，原配置检查不变。位置核查也用于冷开、归档、恢复和移除前检查。[对照用例](../src-tauri/src/worktrees/layout_tests.rs)覆盖原查询、空仓库、主树、关联树及不完整的输出。Mac 仍分别读取。减少的是这一步的启动次数。
+**Windows 核对仓库位置。** [同一次观察](../src-tauri/src/worktrees/inspect.rs)中，原先分别启动四次 Git 核实是否为裸仓库、根目录、Git 目录和共用目录。候选用[一条固定查询](../src-tauri/src/worktrees/read_policy.rs)读取这四项，仍逐次核实原目录身份。不同阶段不共用结果，`46eb14fd4` 的配置检查仍分别读取。位置核查也用于冷开、归档、恢复和移除前检查。[对照用例](../src-tauri/src/worktrees/layout_tests.rs)覆盖原查询、空仓库、主树、关联树及不完整的输出。Mac 仍分别读取。减少的是这一步的启动次数。
+
+**Windows 打开仓库时的配置检查。** 上述版本每次打开仓库又分别检查自定义工作目录和裸仓库配置。新修订仅在[打开上下文](../src-tauri/src/worktrees/windows_git.rs)时用[固定参数](../src-tauri/src/worktrees/read_policy.rs)合读这两个配置。普通配置由两次变为一次，重复或别名布尔值仍交 Git 判定。出现自定义工作目录即拒绝。仅在标准输出确认超限时重新分项读取，可能多启动一次。保留取消、目录和程序复核，不跨阶段缓存。合成仓库对照已核，Windows 正式版耗时待验。
 
 **Windows 安装版 `46eb14fd4`。** [双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/52030557864/attempts/1)通过。普通用户在第一份材料准备约 5 秒后请求停止，约 1 秒内见按钮禁用并等待结果，约 9 秒后已见取消。约 115 秒的采样中未见目标或分支文件，退出和再次启动后仍未见目标。第二份材料约 11 秒显示结果未确认，约 19 秒已自动提示准备完成。目标尚未创建。核查原操作并明确继续一次后约 32.5 秒见两份文件齐全，约 47 秒已见完成。只生成一个目标，分支与选定起点相符。首开复核通过，再开没有重复待办，使用前仍核位置。原稿未切换。样本和观察时点不同，未证实整体提速。
 

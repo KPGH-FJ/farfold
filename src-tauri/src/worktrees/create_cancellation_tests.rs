@@ -176,14 +176,14 @@ fn competing_target_after_stop_stays_unknown_and_untouched() {
 
 #[cfg(windows)]
 #[test]
-fn stop_between_the_original_windows_context_checks() {
-    stop_at("core.worktree", Phase::Start);
+fn stop_after_the_windows_layout_settings_check() {
+    stop_at("^core[.](worktree|bare)$", Phase::Start);
 }
 
 #[cfg(windows)]
 #[test]
 fn stop_during_windows_registration_snapshot_keeps_reserved_directory() {
-    stop_at("core.worktree", Phase::Reserved);
+    stop_at("^core[.](worktree|bare)$", Phase::Reserved);
 }
 
 #[cfg(windows)]
