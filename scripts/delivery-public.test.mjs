@@ -73,6 +73,9 @@ it("PUB01 uses only exact successful report paths and the complete publication r
   expect(windows).toContain(
     `if ($row -cmatch '\\A${allowed}\\z') { Write-Output $row }`,
   );
+  expect(windows).toContain(
+    "if ($row -cmatch '\\Arust-case=[1-9][0-9]{0,4}\\z') { Write-Output $row }",
+  );
   expect(workflow.split("set -o pipefail")).toHaveLength(3);
 });
 
@@ -148,6 +151,10 @@ for (const [id, scenario, status, stage, outcome = "error"] of [
           "console.error('" + marker + "'.repeat(16000));",
           "console.log('step=08 ms=1 exit=0 " + marker + "');",
           "console.log('step=08 ms=42 exit=" + status + "');",
+          "console.log('rust-case=0');",
+          "console.log('rust-case=100000');",
+          "console.log('rust-case=1 " + marker + "');",
+          status === 2 ? "console.log('rust-case=99999');" : "",
           "process.exitCode=" + status + ";",
         ].join("\n"),
       );
@@ -178,7 +185,12 @@ for (const [id, scenario, status, stage, outcome = "error"] of [
         expect(result.stdout.trim()).toMatch(
           new RegExp("^step=" + stage + " ms=[0-9]+ exit=" + outcome + "$"),
         );
-      else expect(result.stdout.trim()).toBe("step=08 ms=42 exit=" + status);
+      else
+        expect(result.stdout.trim()).toBe(
+          "step=08 ms=42 exit=" +
+            status +
+            (status === 2 ? "\nrust-case=99999" : ""),
+        );
       expect(result.stderr).toBe("");
     },
   );
@@ -450,6 +462,66 @@ shellTest(
 // Slow subprocess startup must not consume another scenario's time.
 const tooling = "Run task and receipt tooling checks";
 const affected = "Run affected checks";
+
+shellTest(
+  "publishes only a source-backed Rust case after the full Mac suite fails",
+  () => {
+    const { root, repo, mock, commit, check, output } = shellFixture();
+    mock("");
+    mkdirSync(join(repo, "src-tauri/src"), { recursive: true });
+    writeFileSync(
+      join(repo, "src-tauri/src/lib.rs"),
+      [
+        "#[test]",
+        "fn rust_hidden() {}",
+        '#[tokio::test(flavor = "multi_thread")]',
+        "async fn another() {}",
+        "fn helper() {}",
+      ].join("\n") + "\n",
+    );
+    commit();
+    writeFileSync(join(root, "rustc"), "#!/bin/sh\necho rustc\n", {
+      mode: 0o700,
+    });
+    writeFileSync(
+      join(root, "cargo"),
+      [
+        "#!/bin/sh",
+        '[ "$1" = test ] || exit 0',
+        '[ "$*" = "test --manifest-path src-tauri/Cargo.toml --locked" ] || exit 2',
+        "echo 'rust-case=1' >&2",
+        "cat <<'EOF'",
+        "",
+        "running 2 tests",
+        "test another ... ok",
+        "test rust_hidden ... FAILED",
+        "",
+        "failures:",
+        "",
+        "---- rust_hidden stdout ----",
+        marker,
+        "rust-case=3",
+        "",
+        "",
+        "failures:",
+        "    rust_hidden",
+        "",
+        "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "",
+        "EOF",
+        "exit 101",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    const result = check(["bash", "-e", "-c", step(affected)], false);
+    expect(result.stdout).toMatch(/\nstep=09 ms=\d+ exit=101\nrust-case=2\n$/);
+    expect(result.stdout.match(/^rust-case=.*$/gm)).toEqual(["rust-case=2"]);
+    expect(result.stdout).not.toContain("rust_hidden");
+    expect(result.status).toBe(1);
+    expect(existsSync(output)).toBe(false);
+  },
+);
+
 // A docs-only fixture runs "pnpm test scripts", even in the affected
 // job. Change a frontend file to exercise the real full-suite command.
 function frontendFixture() {
@@ -590,6 +662,10 @@ shellTest(
         "console.log('step=08 ms=42 exit=123456789');",
         "console.log('step=08 ms=42 exit=-33');",
         "console.log('step=08 ms=42 exit=101');",
+        "console.log('rust-case=0');",
+        "console.log('rust-case=100000');",
+        "console.log('rust-case=1 " + marker + "');",
+        "console.log('rust-case=99999');",
         "process.exitCode=2;",
       ].join("\n"),
     );
@@ -598,7 +674,10 @@ shellTest(
       "Run affected checks",
     ]) {
       const rejected = check(["bash", "-e", "-c", step(name)], false);
-      expect(rejected.stdout).toBe("step=08 ms=42 exit=101\n");
+      expect(rejected.stdout).toBe(
+        "step=08 ms=42 exit=101\n" +
+          (name === affected ? "rust-case=99999\n" : ""),
+      );
       expect(rejected.status).toBe(1);
       expect(existsSync(output)).toBe(false);
     }
