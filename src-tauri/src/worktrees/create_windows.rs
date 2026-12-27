@@ -5,19 +5,22 @@ use crate::file_access::PinnedPath;
 use std::{
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
-pub(super) fn add(intent: &Intent, cancel: &AtomicBool) -> Result<()> {
+pub(super) fn add(intent: &Intent, cancel: &Arc<AtomicBool>) -> Result<()> {
     if cancel.load(Ordering::SeqCst) {
         return Err(error("cancelled"));
     }
-    let snapshot = inspect::snapshot(Path::new(&intent.source.root))?;
+    let snapshot = inspect::snapshot_with_cancel(Path::new(&intent.source.root), cancel.clone())?;
     if !intent.source.matches(&snapshot) {
         return Err(error("changed"));
     }
-    let source = ReadContext::open(Path::new(&snapshot.root))?;
+    let source = ReadContext::open_with_cancel(Path::new(&snapshot.root), cancel.clone())?;
     source.scope.matches(&snapshot)?;
     let parent = PinnedPath::directory(Path::new(&intent.parent)).map_err(|_| error("changed"))?;
     let target = PinnedPath::directory(Path::new(&intent.target)).map_err(|_| error("changed"))?;

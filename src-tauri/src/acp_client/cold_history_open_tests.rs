@@ -50,6 +50,168 @@ fn count_prefix(f: &Fixture, prefix: &str) -> usize {
         .count()
 }
 
+#[test]
+fn occupied_archived_tree_does_not_start_the_history_peer() {
+    crate::worktrees::recycle_tests::isolated_with_timeout(
+        "acp_client::lifecycle_tests::cold_history_open_tests::occupied_archived_tree_does_not_start_the_history_peer",
+        Duration::from_secs(if cfg!(windows) { 240 } else { 90 }),
+        check_archived_history,
+    );
+}
+
+fn check_archived_history() {
+    use crate::acp_client::session_index::touch_session_row;
+    use crate::worktrees::{self, RecycleAction, Worktrees, recycle_tests, tests::Repo};
+    let repo = Repo::new();
+    let m = Worktrees::default();
+    let f = configured(1);
+    let s = &f.store;
+    let location = recycle_tests::created(&m, s, &repo);
+    let cwd = PathBuf::from(&location.path).canonicalize().unwrap();
+    let original = touch_session_row(
+        s,
+        &f.row.id,
+        &cwd.to_string_lossy(),
+        "preserved",
+        None,
+        None,
+    )
+    .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for gate in ["listed_initialize", "listed_release_preserved"] {
+        std::fs::write(f.cwd.join(gate), b"ready").unwrap();
+    }
+    let peer = GATED.replace(
+        "  wait(base+'_initialize')",
+        "  if os.path.isfile('occupant.txt'): open(base+'_occupant','wb').close()\n  wait(base+'_initialize')",
+    );
+    assert_ne!(peer, GATED);
+    std::fs::write(f.cwd.join("peer.py"), peer).unwrap();
+    let open = || {
+        f.manager.open_session_selected_with_mcp(
+            &f.row,
+            &cwd,
+            Some("preserved".into()),
+            vec![],
+            Arc::new(|_| {}),
+            s,
+            None,
+            None,
+            None,
+        )
+    };
+    // Queue first. The archive must be able to proceed before this read
+    // starts, but the grant must use the newer catalogue.
+    let gate = &f.manager.history_admission;
+    let held = rt
+        .block_on(
+            gate.enqueue(gate.fixture_owner("hold", "active", "other"), 1)
+                .unwrap()
+                .acquire(),
+        )
+        .unwrap();
+    let mut pending = Box::pin(open());
+    rt.block_on(async {
+        tokio::select! {
+            _ = &mut pending => panic!("read bypassed queue"),
+            _ = until(|| gate.counts().1 == 1) => {}
+        }
+    });
+    let archive_id = "22345678-1234-4123-8123-123456789abc";
+    let inspection = m
+        .recycle_inspect(s, RecycleAction::Archive, &location.id, location.revision)
+        .unwrap();
+    assert_eq!(inspection.impact.conversations, 1);
+    recycle_tests::prepare(&m, s, archive_id, inspection);
+    m.start(s, archive_id).unwrap();
+    let archived = recycle_tests::wait(&m, s, archive_id).archive.unwrap();
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(cwd.join("occupant.txt"), b"replacement").unwrap();
+    drop(held);
+    const BLOCKED: &str = "AGENT_OPEN_SAVED_WORK_LOCATION_CHANGED";
+    assert_eq!(rt.block_on(pending).err().as_deref(), Some(BLOCKED));
+    assert_eq!(rt.block_on(open()).err().as_deref(), Some(BLOCKED));
+    assert!(!f.cwd.join("listed_occupant").exists());
+    assert_eq!(count_prefix(&f, "listed_init_"), 0);
+    assert_eq!(count_prefix(&f, "listed_load_"), 0);
+    assert_eq!(gate.counts(), (0, 0, 0));
+    assert_eq!(s.get_session(&original.id).unwrap().unwrap(), original);
+
+    let mut sibling = cwd.as_os_str().to_owned();
+    sibling.push("-extra");
+    let other = PathBuf::from(sibling);
+    std::fs::rename(&cwd, &other).unwrap();
+    worktrees::verify_history_location(s, &other, None).unwrap();
+    // A new alias in the old location must not regain access by resolving
+    // elsewhere. Descendants share the original archive.
+    assert!(worktrees::verify_history_location(s, &other, Some(&location.path)).is_err());
+    assert!(worktrees::verify_history_location(s, &cwd.join("notes"), None).is_err());
+    #[cfg(windows)]
+    {
+        let dos = location.path.strip_prefix(r"\\?\").unwrap();
+        assert!(worktrees::verify_history_location(s, &other, Some(dos)).is_err());
+        let child = format!(r"{dos}\notes");
+        assert!(worktrees::verify_history_location(s, child.as_ref(), None).is_err());
+    }
+    #[cfg(unix)]
+    {
+        use crate::work_policy::read_snapshot;
+        use std::os::unix::fs::symlink;
+        let alias = f.cwd.join("alias");
+        symlink(&other, &alias).unwrap();
+        symlink(&other, &cwd).unwrap();
+        // Both resolve to the same unrelated directory. Ordinary work settings
+        // and an unarchived alias are unaffected by the history-only check.
+        let raw = cwd.to_str().unwrap();
+        let expected = other.to_str().unwrap();
+        assert_eq!(read_snapshot(s, raw, false).unwrap().cwd, expected);
+        assert_eq!(
+            read_snapshot(s, alias.to_str().unwrap(), true).unwrap().cwd,
+            expected
+        );
+        assert_eq!(read_snapshot(s, raw, true).err().as_deref(), Some(BLOCKED));
+        std::fs::remove_file(&cwd).unwrap();
+    }
+    let permit = rt
+        .block_on(
+            f.manager
+                .admit_cold_history_for_test(&f.row, &other, "other", &[], s, None),
+        )
+        .unwrap();
+    let retained = permit.clone();
+    drop(permit);
+    assert!(crate::managed_update::exclusive().is_err());
+    drop(retained);
+    drop(crate::managed_update::exclusive().unwrap());
+
+    let cold = Worktrees::default();
+    let listing = cold
+        .recycle_check(s, &archived.id, archived.revision)
+        .unwrap();
+    let record = &listing.archives[0];
+    let restore = cold
+        .recycle_inspect(s, RecycleAction::Restore, &record.id, record.revision)
+        .unwrap();
+    let restore_id = "32345678-1234-4123-8123-123456789abc";
+    recycle_tests::prepare(&cold, s, restore_id, restore);
+    cold.start(s, restore_id).unwrap();
+    assert_eq!(recycle_tests::wait(&cold, s, restore_id).state, "ready");
+    assert_eq!(
+        std::fs::read(other.join("occupant.txt")).unwrap(),
+        b"replacement"
+    );
+    let session = rt.block_on(open()).unwrap();
+    assert_eq!(session.session_id, "preserved");
+    assert_eq!(count_prefix(&f, "listed_init_"), 1);
+    assert_eq!(count_prefix(&f, "listed_load_"), 1);
+    assert!(!f.cwd.join("listed_occupant").exists());
+    drop(session);
+    rt.block_on(f.manager.disconnect(&f.row.id, &cwd)).unwrap();
+}
+
 #[tokio::test]
 async fn vibe_unknown_history_is_blocked_before_initialize_for_all_reload_paths() {
     use crate::acp_client::{open_purpose::OpenPurpose, session::SessionOpenIntent, session_index};
@@ -734,6 +896,7 @@ async fn deferred_preparation_runs_once_after_grant_and_never_after_queued_cance
                 .history_admission
                 .fixture_owner("controlled", "deferred", &f.row.id),
             preparation_bytes: 0,
+            requested_cwd: None,
             progress: Arc::new(move |phase| {
                 observed.lock().unwrap().push(phase);
                 Ok(())
@@ -826,6 +989,7 @@ async fn queued_saved_configuration_is_rechecked_but_title_and_clock_do_not_chan
                 .history_admission
                 .fixture_owner("controlled", "saved", &f.row.id),
             preparation_bytes: 0,
+            requested_cwd: None,
             progress: Arc::new(|_| Ok(())),
         };
         let mut open = Box::pin(f.manager.prepare_history_open(
@@ -887,6 +1051,7 @@ async fn production_policy_keeps_mixed_raw_values_and_phase_token_collision_sepa
             .history_admission
             .fixture_owner("controlled", "mixed-token", &f.row.id),
         preparation_bytes: 0,
+        requested_cwd: None,
         progress: Arc::new(move |phase| {
             observed.lock().unwrap().push(phase);
             Ok(())
@@ -1017,6 +1182,7 @@ async fn queued_service_identity_endpoint_and_model_changes_reject_before_prepar
                 .history_admission
                 .fixture_owner("controlled", "model", &f.row.id),
             preparation_bytes: 0,
+            requested_cwd: None,
             progress: Arc::new(|_| Ok(())),
         };
         let selection = crate::credentials::ServiceSelection {
@@ -1123,6 +1289,7 @@ async fn read_admission_rechecks_saved_configured_source_without_current_selecti
                 .history_admission
                 .fixture_owner("saved-read", "saved-a", &f.row.id),
             preparation_bytes: 0,
+            requested_cwd: None,
             progress: Arc::new(|_| Ok(())),
         };
         let preparations = AtomicUsize::new(0);

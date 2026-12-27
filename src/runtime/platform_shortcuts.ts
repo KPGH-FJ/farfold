@@ -1,10 +1,13 @@
 /** UI hints and key interpretation only, never platform/security authority. */
-export function usesMacShortcuts(
+export function usesWindowsUI(
   platform = typeof navigator === "undefined" ? "Mac" : navigator.platform,
 ): boolean {
   // The two supported desktop platforms; keep the existing Mac hints when a
   // renderer/test environment does not report an operating system.
-  return !/win/i.test(platform);
+  return /win/i.test(platform);
+}
+export function usesMacShortcuts(platform?: string): boolean {
+  return !usesWindowsUI(platform);
 }
 export function shortcutLabel(
   key: string,

@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useSyncExternalStore } from "react";
 import { draftPersistence } from "./draft_storage";
+import { localDrivePathComponents } from "./file_paths";
+import {
+  creationCancellationConfirmed,
+  matchesPreparedCreation,
+  savedRecheck,
+  validateCreationResult,
+  type CreationCheck,
+} from "./worktree_creation_observation";
 import { setupStorage } from "./setup_storage";
 import { threads } from "./sessions";
 import {
@@ -13,12 +21,15 @@ import {
   parseWorktreeLocation,
   parseWorktreeRefs,
   parseWorktreeReply,
+  sameRecoveryProof,
+  confirmedRecycleCancellation,
   parseWorktreeRecycleInspection,
   parseWorktreeRemoveInspection,
   type WorktreeRemoveInspection,
   type WorktreeRecovery,
   type WorktreeCreate,
   type WorktreeLocation,
+  type WorktreeList,
   type WorktreeMaterial,
   type WorktreeReply,
   type WorktreeArchive,
@@ -26,6 +37,17 @@ import {
   type WorktreeRecycleInspection,
 } from "./worktree_types";
 
+type Creation = {
+  owner: object | undefined;
+  current: () => boolean;
+  targetPath: string;
+  branch: WorktreeCreate["branch"];
+  waitFailed: boolean;
+};
+type CreateReview = Readonly<{
+  receipt: WorktreeReply;
+  branch: WorktreeCreate["branch"];
+}>;
 export type WorktreesSnapshot = Readonly<{
   locations: readonly WorktreeLocation[];
   materials: readonly WorktreeMaterial[];
@@ -37,6 +59,8 @@ export type WorktreesSnapshot = Readonly<{
   working: boolean;
   operationId: string | null;
   operation: WorktreeReply | null;
+  createReview?: CreateReview;
+  recycleTimedOut?: boolean;
   uncertain: boolean;
   error: string | null;
 }>;
@@ -66,6 +90,10 @@ let intent: {
   action: "create" | "adopt" | "archive" | "restore" | "remove" | "recover";
   recovery?: { receipt: WorktreeRecovery; targetPath: string };
   recycle?: WorktreeRecycleInspection;
+  expiredRecycle?: boolean;
+  creation?: Creation;
+  createCancellation?: "pending" | "sent";
+  createTarget?: string;
   allowStart: boolean;
   started: boolean;
 } | null = null;
@@ -86,27 +114,38 @@ function retireRemoval(id: string) {
     removal.confirming = false;
   }
 }
-const recoveryProofKeys = [
-  "id",
-  "archiveId",
-  "archiveRevision",
-  "originalPath",
-  "retainedPath",
-  "repositoryRoot",
-  "headOid",
-  "branch",
-  "path",
-  "bundleBytes",
-  "bundleSha256",
-  "manifestSha256",
-  "rootsSha256",
-  "contentSha256",
-  "rootCount",
-  "objectCount",
-  "objectFormat",
-] as const;
-function sameRecoveryProof(a: WorktreeRecovery, b: WorktreeRecovery) {
-  return recoveryProofKeys.every((key) => a[key] === b[key]);
+/** This failure is raised only before the native operation is prepared. */
+export class InvalidWorktreeDestination extends Error {
+  constructor() {
+    super(S.blockers.unsafePath);
+  }
+}
+// The chooser can omit the extended drive prefix. Native create and recovery
+// compare the selected parent exactly against a pinned directory, then join
+// one new name. Never normalize a returned receipt to make it match.
+function worktreeDestination(parentPath: string, directoryName: string) {
+  if (parentPath.startsWith("/") && !parentPath.startsWith("//"))
+    return {
+      parentPath,
+      targetPath:
+        parentPath + (parentPath.endsWith("/") ? "" : "/") + directoryName,
+    };
+  if (!/^(?:[a-z]:[\\/]|\\\\\?\\[a-z]:\\)/i.test(parentPath))
+    throw new InvalidWorktreeDestination();
+  // Validate the complete path so a drive root is a valid parent but a
+  // drive-relative selection is never promoted to an absolute one.
+  const separator = /[\\/]$/.test(parentPath) ? "" : "\\";
+  const parts = localDrivePathComponents(
+    parentPath + separator + directoryName,
+  );
+  if (!parts || parts.pop() !== directoryName || directoryName.startsWith("."))
+    throw new InvalidWorktreeDestination();
+  const [drive, ...folders] = parts;
+  const parent = "\\\\?\\" + drive + folders.join("\\");
+  return {
+    parentPath: parent,
+    targetPath: parent + (folders.length ? "\\" : "") + directoryName,
+  };
 }
 let observation = 0;
 let maintenance: { id: string; release: () => void } | null = null;
@@ -209,8 +248,29 @@ function pollMaintenance() {
   }, 750);
 }
 function publish(change: Partial<WorktreesSnapshot>) {
+  // A review belongs only to the exact observation the user saw.
+  if (change.working || change.loading || "operation" in change)
+    change = { ...change, createReview: undefined };
   snapshot = Object.freeze({ ...snapshot, ...change });
   for (const listener of listeners) listener();
+}
+function checkedCatalogue({
+  operation,
+  locations,
+  materials,
+  archives,
+  recoveries,
+}: WorktreeList) {
+  observePreparation(operation, locations);
+  if (operation) {
+    if (
+      operation.action === "create" ||
+      (intent?.id === operation.operationId && intent.action === "create")
+    )
+      validateIntent(operation, operation.operationId);
+    validateCreationResult(operation, snapshot.locations, intent, locations);
+  }
+  return { locations, materials, archives, recoveries };
 }
 function accept(reply: WorktreeReply, id: string, rechecked = false) {
   if (snapshot.operationId !== id) return;
@@ -232,11 +292,24 @@ function accept(reply: WorktreeReply, id: string, rechecked = false) {
     !reply.reviewed
   )
     return;
+  if (
+    intent?.id === id &&
+    intent.creation &&
+    reply.kind === "operation" &&
+    !matchesPreparedCreation(reply, intent.creation.targetPath)
+  )
+    intent.creation = undefined;
   const location = reply.kind === "operation" ? reply.location : undefined;
   const savedLocation =
     location && snapshot.locations.find((item) => item.id === location.id);
+  validateCreationResult(reply, snapshot.locations, intent);
   publish({
     operation: reply,
+    recycleTimedOut:
+      intent?.id === id &&
+      intent.expiredRecycle === true &&
+      !intent.started &&
+      confirmedRecycleCancellation(intent.recycle, reply),
     uncertain: reply.kind === "unknownOperation" || reply.state === "unknown",
     ...(location &&
     (!savedLocation || savedLocation.revision <= location.revision)
@@ -293,7 +366,8 @@ async function observe(
   command: string,
   id: string,
   parameters: object = {},
-  dispatchCurrent?: () => boolean,
+  dispatchCurrent?: (request: number) => boolean,
+  explicitCreation?: Creation,
 ): Promise<WorktreeReply | null> {
   // Retire a late prepared intent by its own ID without touching a newer UI operation.
   if (snapshot.operationId !== id) {
@@ -304,10 +378,29 @@ async function observe(
       return null;
     }
   }
+  const creation =
+    intent?.action === "create" && intent.id === id ? intent : null;
+  const cancelling = command === "worktree_cancel" ? creation : null;
+  if (cancelling?.createCancellation === "pending") return null;
+  if (cancelling) cancelling.createCancellation = "pending";
   const request = ++observation;
+  // Equal cold receipts share a wait until a new request or changed proof.
+  const proof = () =>
+    command === "worktree_recheck"
+      ? JSON.stringify([
+          snapshot.operation,
+          snapshot.locations.find((row) => row.id === id),
+        ])
+      : null;
+  const original = proof();
+  const current = () =>
+    snapshot.operationId === id &&
+    observation === request &&
+    proof() === original;
   publish({ working: true, error: null });
+  let expired = false;
   const unconfirmed = () => {
-    if (snapshot.operationId !== id || request !== observation) return;
+    if (!current()) return;
     const old = snapshot.operation;
     publish({
       working: false,
@@ -317,28 +410,50 @@ async function observe(
     });
   };
   const timer = setTimeout(() => {
-    if (snapshot.operationId !== id || request !== observation) return;
+    if (!current()) return;
+    expired = true;
     if (intent?.id === id) intent.allowStart = false;
     retireRemoval(id);
     unconfirmed();
   }, 10_000);
   try {
-    if (dispatchCurrent && !dispatchCurrent()) return null;
+    if (dispatchCurrent && !dispatchCurrent(request)) return null;
     const reply = parseWorktreeReply(
       await invoke(command, { ...parameters, operationId: id }),
       id,
     );
+    if (current() && reply.kind === "operation") observePreparation(reply);
     validateIntent(reply, id);
-    if (request === observation)
-      accept(reply, id, command === "worktree_recheck");
+    if (current()) accept(reply, id, command === "worktree_recheck");
+    if (
+      command === "worktree_status" &&
+      explicitCreation &&
+      !expired &&
+      request === observation &&
+      !intent?.started &&
+      canResumeCreation(explicitCreation, reply)
+    )
+      publish({
+        createReview: Object.freeze({
+          receipt: reply,
+          branch: explicitCreation.branch,
+        }),
+      });
     return reply;
-  } catch {
-    if (snapshot.operationId === id && request === observation)
-      retireRemoval(id);
+  } catch (reason) {
+    if (current()) retireRemoval(id);
     unconfirmed();
+    if (
+      command === "worktree_recheck" &&
+      expired &&
+      current() &&
+      (reason as { code?: unknown } | null)?.code === "unknown"
+    )
+      void readLateRecheck(current);
     return null;
   } finally {
     clearTimeout(timer);
+    if (cancelling) cancelling.createCancellation = "sent";
     if (snapshot.operationId === id && request === observation) {
       publish({ working: false });
       await refreshRemovalCatalogue(id, request);
@@ -356,18 +471,8 @@ async function refreshRemovalCatalogue(id: string, request: number) {
   )
     await reload(true);
 }
-async function reload(recoveriesOnly = false) {
-  if (snapshot.working) return;
-  const before = snapshot.operationId,
-    request = observation;
-  const ticket = ++catalogueObservation;
-  const owns = () =>
-    before === snapshot.operationId &&
-    request === observation &&
-    ticket === catalogueObservation;
-  publish({ loading: true, error: null });
-  // Keep the actual read single-flight even after an observer stops waiting.
-  // A timeout is not proof that the native mutex/SQLite read has ended.
+function readCatalogue(before: string | null, request: number) {
+  // A timed-out observer does not end the native read. Keep one reader.
   if (!catalogueRead) {
     const read = {
       operationId: before,
@@ -382,7 +487,109 @@ async function reload(recoveriesOnly = false) {
     };
     void read.promise.then(release, release);
   }
-  const read = catalogueRead;
+  return catalogueRead;
+}
+// Only current observations may retire a preparation. A location for that
+// exact ID is impossible before start, even if a listing omits its operation.
+function observePreparation(
+  operation: WorktreeList["operation"],
+  locations: readonly WorktreeLocation[] = [],
+) {
+  const local = intent;
+  if (!local?.createTarget || local.started) return "stop";
+  if (locations.some((row) => row.id === local.id)) {
+    local.creation = undefined;
+    throw new Error(S.unknown);
+  }
+  // The previous operation can remain visible until validation finishes.
+  if (operation?.operationId !== local.id) return "wait";
+  if (matchesPreparedCreation(operation, local.createTarget)) return "accept";
+  local.creation = undefined;
+  return "stop";
+}
+// Only read the saved result. No Git, manual review, start or cancellation.
+async function readLateCreation(
+  id: string,
+  owns: () => boolean,
+  check: CreationCheck,
+) {
+  for (const delay of [2000, 4000, 8000, 16000, 30000]) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    if (!owns()) return;
+    if (snapshot.loading || snapshot.working || catalogueRead) continue;
+    const request = observation,
+      ticket = catalogueObservation,
+      previous = snapshot.operation;
+    try {
+      const result = await readCatalogue(id, request).promise;
+      if (!owns()) return;
+      if (
+        request !== observation ||
+        ticket !== catalogueObservation ||
+        previous !== snapshot.operation ||
+        snapshot.loading ||
+        snapshot.working
+      )
+        continue;
+      const decision = check(result);
+      if (decision === "wait") continue;
+      if (decision === "accept" && result.operation) {
+        checkedCatalogue(result);
+        accept(result.operation, id);
+      }
+      return;
+    } catch (reason) {
+      if ((reason as { code?: unknown } | null)?.code === "busy") continue;
+      // Keep the last proof and explicit refresh available.
+      return;
+    }
+  }
+}
+function readLateRecheck(current: () => boolean) {
+  const check = savedRecheck(snapshot.operation, snapshot.locations);
+  if (check && snapshot.operation)
+    return readLateCreation(
+      snapshot.operation.operationId,
+      () => current() && (!snapshot.error || snapshot.error === S.checkFailed),
+      check,
+    );
+}
+function readLatePreparation(
+  local: NonNullable<typeof intent>,
+  creation: Creation,
+) {
+  const owns = () =>
+    intent === local &&
+    local.creation === creation &&
+    creation.waitFailed &&
+    !local.started &&
+    !local.allowStart &&
+    !local.createCancellation &&
+    snapshot.operationId === local.id &&
+    !snapshot.createReview &&
+    snapshot.ready &&
+    snapshot.uncertain &&
+    !snapshot.maintenanceLocked &&
+    (!snapshot.error || snapshot.error === S.unknown) &&
+    (!snapshot.operation || snapshot.operation.kind === "unknownOperation") &&
+    !draftPersistence.snapshot().interactionLocked &&
+    creation.current();
+  return readLateCreation(local.id, owns, ({ operation, locations }) =>
+    observePreparation(operation, locations),
+  );
+}
+async function reload(recoveriesOnly = false) {
+  if (snapshot.working) return;
+  const before = snapshot.operationId,
+    request = observation;
+  const ticket = ++catalogueObservation;
+  const receipt = snapshot.operation;
+  const owns = () =>
+    before === snapshot.operationId &&
+    request === observation &&
+    ticket === catalogueObservation;
+  publish({ loading: true, error: null });
+  const read = readCatalogue(before, request);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([
@@ -391,7 +598,7 @@ async function reload(recoveriesOnly = false) {
         timer = setTimeout(() => reject(new Error(S.loadFailed)), 10_000);
       }),
     ]);
-    if (!owns() || snapshot.working) return;
+    if (!owns() || snapshot.working || snapshot.operation !== receipt) return;
     if (read.operationId !== before || read.observation !== request) {
       // The joined read predates the current operation. Keep old proof and
       // require a fresh explicit catalogue read, never promote its late result.
@@ -403,13 +610,7 @@ async function reload(recoveriesOnly = false) {
       // without replacing the archive object owning a separate deletion decision.
       publish({ recoveries: result.recoveries });
     } else {
-      publish({
-        locations: result.locations,
-        materials: result.materials,
-        archives: result.archives,
-        recoveries: result.recoveries,
-        ready: true,
-      });
+      publish({ ...checkedCatalogue(result), ready: true });
       if (!snapshot.operationId && result.operation) {
         publish({ operationId: result.operation.operationId });
         accept(result.operation, result.operation.operationId);
@@ -417,14 +618,19 @@ async function reload(recoveriesOnly = false) {
         accept(result.operation, result.operation.operationId);
     }
   } catch {
-    if (owns()) publish({ error: S.loadFailed });
+    if (owns() && snapshot.operation === receipt)
+      publish({ error: S.loadFailed });
   } finally {
     clearTimeout(timer);
     if (ticket === catalogueObservation) publish({ loading: false });
   }
 }
-async function queryOperation(command: string, id: string) {
-  const reply = await observe(command, id);
+async function queryOperation(
+  command: string,
+  id: string,
+  explicitCreation?: Creation,
+) {
+  const reply = await observe(command, id, {}, undefined, explicitCreation);
   if (
     reply?.kind === "operation" &&
     reply.reviewed &&
@@ -449,6 +655,7 @@ async function begin(
   current: () => boolean,
   recycle?: WorktreeRecycleInspection,
   recovery?: { receipt: WorktreeRecovery; targetPath: string },
+  creation?: Creation,
 ) {
   if (!current()) throw new Error(S.changed);
   const op = snapshot.operation;
@@ -481,22 +688,47 @@ async function begin(
     action,
     ...(recycle ? { recycle } : {}),
     ...(recovery ? { recovery } : {}),
+    creation: creation?.owner ? creation : undefined,
+    createTarget: creation?.targetPath,
     allowStart: true,
     started: false,
   };
   intent = local;
   const request = ++observation;
   const recycling = command === "worktree_recycle_prepare";
+  // A late prepare cannot replace a pending cancellation or a settled result.
+  const prepareSuperseded = () =>
+    local.createCancellation ||
+    (local.action === "create" &&
+      snapshot.operation?.operationId === local.id &&
+      snapshot.operation.kind === "operation" &&
+      snapshot.operation.settled);
+  let recycleDeadline = false;
   if (recycling) holdMaintenance(local.id);
   let dispatched = false;
+  let expired = false;
+  // A newer status or explicit list refresh can already have supplied proof.
+  const canPublishPrepare = () =>
+    intent === local &&
+    (local.action !== "create" ||
+      (observation === request && snapshot.operation?.kind !== "operation"));
+  const canReviewLatePrepare = () =>
+    expired && !local.started && intent === local && current();
   publish({
     operationId: local.id,
     operation: null,
+    recycleTimedOut: false,
     working: true,
     uncertain: false,
     error: null,
   });
   const timer = setTimeout(() => {
+    expired = true;
+    recycleDeadline =
+      recycling &&
+      local.allowStart &&
+      intent === local &&
+      observation === request;
     local.allowStart = false;
     if (intent === local && observation === request)
       publish({ working: false, uncertain: true, error: S.unknown });
@@ -509,13 +741,22 @@ async function begin(
         throw new Error(S.changed);
     }
     dispatched = true;
-    const reply = parseWorktreeReply(
-      await invoke(command, { ...input, operationId: local.id }),
-      local.id,
-    );
+    const raw = await invoke(command, { ...input, operationId: local.id });
+    if (prepareSuperseded()) return;
+    const reply = parseWorktreeReply(raw, local.id);
     if (reply.kind === "operation" && reply.action !== local.action)
       throw new Error(S.unknown);
     validateIntent(reply, local.id);
+    // A valid late prepare still needs a fresh manual status and a separate click.
+    const preparedCreation =
+      creation && matchesPreparedCreation(reply, creation.targetPath);
+    if (local.creation && preparedCreation && canReviewLatePrepare()) {
+      local.creation.waitFailed = true;
+      if (canPublishPrepare()) accept(reply, local.id);
+      else void readLatePreparation(local, local.creation);
+      return;
+    }
+    local.creation = undefined;
     if (
       command !== "worktree_adopt" &&
       reply.kind === "operation" &&
@@ -528,21 +769,28 @@ async function begin(
     }
     if (
       command !== "worktree_adopt" &&
-      (reply.kind !== "operation" || reply.state !== "prepared")
+      (reply.kind !== "operation" ||
+        reply.state !== "prepared" ||
+        (creation && !preparedCreation))
     ) {
       // Preparing must never publish a fabricated successful checkout.
       local.allowStart = false;
-      if (intent === local) publish({ uncertain: true, error: S.unknown });
+      if (canPublishPrepare()) publish({ uncertain: true, error: S.unknown });
       return;
     }
     accept(reply, local.id);
-    if (command === "worktree_adopt") return;
-    // A newer status may already have confirmed cancellation while prepare waited.
+    if (command === "worktree_adopt" || local.createCancellation) return;
     if (snapshot.operationId === local.id && snapshot.operation !== reply) {
       local.allowStart = false;
       return;
     }
     if (intent !== local || !local.allowStart || !current()) {
+      // Only this window knows why a late preparation had to be withdrawn.
+      local.expiredRecycle =
+        recycleDeadline &&
+        observation === request &&
+        intent === local &&
+        current();
       local.allowStart = false;
       await observe("worktree_cancel", local.id);
       return;
@@ -560,12 +808,21 @@ async function begin(
         snapshot.operation === reply;
       return startDispatched;
     });
-    if (!startDispatched) {
+    if (!startDispatched && !local.createCancellation) {
       local.allowStart = false;
       await observe("worktree_cancel", local.id);
     }
   } catch (reason) {
     local.allowStart = false;
+    if (prepareSuperseded()) return;
+    // IPC may stop waiting while the original native prepare continues.
+    if (local.creation) {
+      const lost = (reason as { code?: unknown } | null)?.code === "unknown";
+      if (dispatched && lost && canReviewLatePrepare()) {
+        local.creation.waitFailed = true;
+        void readLatePreparation(local, local.creation);
+      } else local.creation = undefined;
+    }
     if (recycling && !dispatched) {
       releaseMaintenance(local.id);
       if (intent === local)
@@ -575,12 +832,32 @@ async function begin(
           uncertain: false,
           error: worktreeFailureMessage(reason),
         });
-    } else if (intent === local) publish({ uncertain: true, error: S.unknown });
+    } else if (canPublishPrepare())
+      publish({ uncertain: true, error: S.unknown });
   } finally {
     clearTimeout(timer);
     if (intent === local && observation === request)
       publish({ working: false });
   }
+}
+function canResumeCreation(creation: Creation, receipt: WorktreeReply) {
+  return (
+    creation.waitFailed &&
+    creation.current() &&
+    !draftPersistence.snapshot().interactionLocked &&
+    intent?.creation === creation &&
+    intent.action === "create" &&
+    intent.id === snapshot.operationId &&
+    !intent.allowStart &&
+    snapshot.ready &&
+    !snapshot.loading &&
+    !snapshot.maintenanceLocked &&
+    !snapshot.uncertain &&
+    !snapshot.error &&
+    snapshot.operation === receipt &&
+    receipt.operationId === intent.id &&
+    matchesPreparedCreation(receipt, creation.targetPath)
+  );
 }
 function canConfirmRemoval(owner: object, op: WorktreeReply): boolean {
   const local = removal;
@@ -750,8 +1027,86 @@ export const worktrees = {
       throw new Error(worktreeFailureMessage(reason));
     }
   },
-  create: (input: WorktreeCreate, current: () => boolean) =>
-    begin("worktree_prepare_create", structuredClone(input), current),
+  async create(input: WorktreeCreate, current: () => boolean, owner?: object) {
+    const copy = structuredClone(input);
+    const { parentPath, targetPath } = worktreeDestination(
+      copy.parentPath,
+      copy.directoryName,
+    );
+    return begin(
+      "worktree_prepare_create",
+      { ...copy, parentPath },
+      current,
+      undefined,
+      undefined,
+      {
+        owner,
+        targetPath,
+        current,
+        branch: Object.freeze(copy.branch),
+        waitFailed: false,
+      },
+    );
+  },
+  withdrawCreation(owner: object) {
+    if (intent?.creation?.owner !== owner) return;
+    intent.creation = undefined;
+    if (snapshot.createReview) publish({ createReview: undefined });
+  },
+  // The original window alone can request a review. This does not grant it.
+  ownsPreparation(owner: object, receipt: WorktreeReply) {
+    const creation = intent?.creation;
+    return (
+      creation?.owner === owner &&
+      !intent?.started &&
+      !intent?.createCancellation &&
+      intent?.id === receipt.operationId &&
+      snapshot.operation === receipt &&
+      creation.current() &&
+      matchesPreparedCreation(receipt, creation.targetPath)
+    );
+  },
+  async checkCreation(id: string, owner: object) {
+    if (id !== snapshot.operationId || snapshot.working) return;
+    const creation = intent?.creation;
+    return queryOperation(
+      "worktree_status",
+      id,
+      creation?.owner === owner &&
+        creation.waitFailed &&
+        creation.current() &&
+        !snapshot.loading &&
+        !draftPersistence.snapshot().interactionLocked
+        ? creation
+        : undefined,
+    );
+  },
+  canContinueCreation(owner: object, review: CreateReview) {
+    const creation = intent?.creation;
+    return (
+      creation?.owner === owner &&
+      !intent?.started &&
+      !snapshot.working &&
+      snapshot.createReview === review &&
+      canResumeCreation(creation, review.receipt)
+    );
+  },
+  async continueCreation(owner: object, review: CreateReview) {
+    const local = intent;
+    const creation = local?.creation;
+    if (!local || !creation || !worktrees.canContinueCreation(owner, review))
+      return;
+    // Consume before publishing. A lost start response is never replayable.
+    local.started = true;
+    await observe(
+      "worktree_start",
+      local.id,
+      {},
+      (request) =>
+        canResumeCreation(creation, review.receipt) && request === observation,
+    );
+    local.creation = undefined;
+  },
   adopt: (inspectionId: string, treePath: string, current: () => boolean) =>
     begin("worktree_adopt", { inspectionId, treePath }, current),
   async inspectRecycle(
@@ -904,20 +1259,18 @@ export const worktrees = {
       [".", ".."].includes(directoryName)
     )
       throw new Error(S.changed);
-    const targetPath = parentPath.endsWith("/")
-      ? parentPath + directoryName
-      : parentPath + "/" + directoryName;
+    const destination = worktreeDestination(parentPath, directoryName);
     return begin(
       "worktree_recover_prepare",
       {
         recoveryId: recovery.id,
         expectedRevision: recovery.revision,
-        parentPath,
+        parentPath: destination.parentPath,
         directoryName,
       },
       current,
       undefined,
-      { receipt: recovery, targetPath },
+      { receipt: recovery, targetPath: destination.targetPath },
     );
   },
   async checkRecovery(recovery: WorktreeRecovery) {
@@ -945,12 +1298,7 @@ export const worktrees = {
         !sameRecoveryProof(next, recovery)
       )
         throw new Error(S.changed);
-      publish({
-        recoveries: result.recoveries,
-        archives: result.archives,
-        locations: result.locations,
-        materials: result.materials,
-      });
+      publish(checkedCatalogue(result));
       if (result.operation?.operationId === id)
         accept(result.operation, id, true);
     } catch (reason) {
@@ -970,12 +1318,15 @@ export const worktrees = {
       ? queryOperation("worktree_recheck", snapshot.operationId)
       : null,
   cancel: async (expectedId = snapshot.operationId) => {
-    if (expectedId !== snapshot.operationId) return null;
-    if (intent) intent.allowStart = false;
-    if (expectedId) retireRemoval(expectedId);
-    return snapshot.operationId
-      ? observe("worktree_cancel", snapshot.operationId)
-      : null;
+    if (!expectedId || expectedId !== snapshot.operationId) return null;
+    if (creationCancellationConfirmed(snapshot.operation)) return null;
+    if (intent) {
+      intent.allowStart = false;
+      intent.expiredRecycle = false;
+      intent.creation = undefined;
+    }
+    retireRemoval(expectedId);
+    return observe("worktree_cancel", expectedId);
   },
   acknowledge: async (expectedId: string) => {
     const op = snapshot.operation;
@@ -1025,13 +1376,7 @@ export const worktrees = {
             found.retainedPath !== archive.retainedPath)
       )
         throw new Error(S.changed);
-      publish({
-        locations: result.locations,
-        archives: result.archives,
-        recoveries: result.recoveries,
-        materials: result.materials,
-        ready: true,
-      });
+      publish({ ...checkedCatalogue(result), ready: true });
       if (result.operation?.operationId === snapshot.operationId)
         accept(result.operation, result.operation.operationId, true);
     } catch (reason) {
@@ -1108,6 +1453,24 @@ export const worktrees = {
     }
   },
 };
+function pollableOperation(state: WorktreesSnapshot) {
+  const op = state.operation;
+  if (state.createReview || state.uncertain || state.working || state.loading)
+    return;
+  if (op?.kind !== "operation" || op.settled) return;
+  if (op.state === "prepared") {
+    if (op.action === "remove") return;
+    // A paused creation needs a manual check. A lost start still needs observation.
+    if (
+      op.action === "create" &&
+      intent?.id === op.operationId &&
+      !intent.started &&
+      !intent.allowStart
+    )
+      return;
+  }
+  return op;
+}
 export function useWorktrees() {
   const state = useSyncExternalStore(
     worktrees.subscribe,
@@ -1117,30 +1480,20 @@ export function useWorktrees() {
   useEffect(() => {
     void worktrees.load();
   }, []);
-  // Only observe the one known operation; polling never creates or replays it.
   useEffect(() => {
-    const op = state.operation;
-    if (
-      !op ||
-      op.kind !== "operation" ||
-      op.settled ||
-      (op.action === "remove" && op.state === "prepared") ||
-      state.uncertain ||
-      state.working ||
-      state.loading
-    )
-      return;
+    const op = pollableOperation(state);
+    if (!op) return;
     const timer = setTimeout(() => {
-      const current = worktrees.snapshot();
-      if (
-        current.operation === op &&
-        !current.uncertain &&
-        !current.working &&
-        !current.loading
-      )
+      if (pollableOperation(worktrees.snapshot()) === op)
         void worktrees.status();
     }, 1000);
     return () => clearTimeout(timer);
-  }, [state.operation, state.uncertain, state.working, state.loading]);
+  }, [
+    state.operation,
+    state.createReview,
+    state.uncertain,
+    state.working,
+    state.loading,
+  ]);
   return state;
 }

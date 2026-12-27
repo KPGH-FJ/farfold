@@ -1,6 +1,6 @@
 //! Fixed read-only Windows Git selection. No repository PATH lookup or shell.
 use super::{
-    git,
+    git, read_policy,
     types::{Result, error},
     windows_scope::Scope,
 };
@@ -8,7 +8,7 @@ use crate::file_access::PinnedPath;
 use std::{
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -37,6 +37,11 @@ pub(super) fn executable_from(scope: &Scope, paths: &std::ffi::OsStr) -> Result<
 pub(super) struct ReadContext {
     pub scope: Scope,
     executable: PinnedPath,
+    cancel: Arc<AtomicBool>,
+}
+enum Read<'a> {
+    LayoutSettings,
+    Query(&'a [&'a str]),
 }
 pub(super) struct MoveContext {
     pub(super) metadata: super::windows_scope::MoveMetadata,
@@ -60,6 +65,7 @@ impl MoveContext {
         let context = ReadContext {
             scope,
             executable: self.executable,
+            cancel: Arc::default(),
         };
         context.validate()?;
         self.metadata.verify()?;
@@ -89,23 +95,25 @@ impl ReadContext {
         &self.executable
     }
     pub fn open(root: &Path) -> Result<Self> {
+        Self::open_with_cancel(root, Arc::default())
+    }
+    pub fn open_with_cancel(root: &Path, cancel: Arc<AtomicBool>) -> Result<Self> {
         git::environment()?;
         let scope = Scope::open(root)?;
         let executable = executable(&scope)?;
-        let context = Self { scope, executable };
+        let context = Self {
+            scope,
+            executable,
+            cancel,
+        };
         context.validate()?;
         Ok(context)
     }
     fn validate(&self) -> Result<()> {
         // Explicit work-tree selection must not silently override a configured
         // layout. This first slice supports only default main/linked layouts.
-        if self.config("core.worktree", false)?.is_some() {
-            return Err(error("unsupportedGit"));
-        }
-        if self.config("core.bare", true)?.as_deref() == Some("true") {
-            return Err(error("bare"));
-        }
-        Ok(())
+        let output = self.run(Read::LayoutSettings, &self.cancel, Duration::from_secs(10))?;
+        read_policy::validate_layout(output, |name, boolean| self.config(name, boolean))
     }
     pub fn execute(
         &self,
@@ -113,9 +121,20 @@ impl ReadContext {
         cancel: &AtomicBool,
         timeout: Duration,
     ) -> Result<git::Output> {
-        if !super::read_policy::allowed(args) {
-            return Err(error("unsupportedGit"));
-        }
+        self.run(Read::Query(args), cancel, timeout)?
+            .ok_or(error("tooLarge"))
+    }
+    fn run(
+        &self,
+        read: Read<'_>,
+        cancel: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<Option<git::Output>> {
+        let args = match read {
+            Read::LayoutSettings => read_policy::LAYOUT_SETTINGS,
+            Read::Query(args) if read_policy::allowed(args) => args,
+            Read::Query(_) => return Err(error("unsupportedGit")),
+        };
         // Reject inherited overrides before adding this child's fixed context.
         git::environment()?;
         self.scope.verify()?;
@@ -160,15 +179,21 @@ impl ReadContext {
             .args(args)
             .current_dir(paths.path(&self.scope.root)?)
             .stdin(Stdio::null());
-        let output = git::execute_command(command, cancel, timeout);
+        let output = match read {
+            Read::LayoutSettings => git::execute_checkout_settings(command, cancel, timeout),
+            Read::Query(_) => git::execute_command(command, cancel, timeout).map(Some),
+        };
         paths.verify()?;
         // The exact child has been reaped and its direct Job is inactive.
         self.scope.verify()?;
         self.executable.verify().map_err(|_| error("changed"))?;
         output
     }
+    pub(super) fn query(&self, args: &[&str]) -> Result<git::Output> {
+        self.execute(args, &self.cancel, Duration::from_secs(10))
+    }
     pub fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
-        let output = self.execute(args, &AtomicBool::new(false), Duration::from_secs(10))?;
+        let output = self.query(args)?;
         if output.success {
             Ok(output.bytes)
         } else {
@@ -186,7 +211,7 @@ impl ReadContext {
             args.push("--type=bool");
         }
         args.extend(["--get", name]);
-        let output = self.execute(&args, &AtomicBool::new(false), Duration::from_secs(10))?;
+        let output = self.query(&args)?;
         #[cfg(test)]
         eprintln!(
             "FARFOLD_WINDOWS_GIT_TEST_CONFIG {}",
