@@ -33,12 +33,16 @@
 }
 .program-manager .program-row-main {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 18px;
 }
 .program-row-summary {
-  min-width: 0;
+  flex: 1 1 auto;
+  min-width: min(100%, 18rem);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .program-row-title,
 .program-dependency-summary {
@@ -61,10 +65,18 @@
   margin: 6px 0;
 }
 .program-manager .ac-actions {
+  max-width: 100%;
   margin-left: 0;
   gap: 10px;
   flex-shrink: 0;
   flex-wrap: wrap;
+}
+.program-manager .ac-actions .btn {
+  max-width: 100%;
+  height: auto;
+  min-height: 34px;
+  padding-block: 6px;
+  overflow-wrap: anywhere;
 }
 .agent-program-path > span,
 .installation-path,

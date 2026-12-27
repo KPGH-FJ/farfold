@@ -27,6 +27,7 @@ it.each(["retry", "change service", "use existing settings", "change folder"])(
     h.credentials.mockResolvedValue(
       [service, other].map((item) => ({
         ...item,
+        apiType: "responses",
         models: [item.model],
         complete: true,
         deleting: false,

@@ -551,6 +551,10 @@ export function NewConversationModelDialog({
             ? S.modelChanged
             : null;
   const issue = issueFor(selection);
+  const unavailableReason =
+    !capability?.apiTypes.length && capability?.unavailableReason;
+  const serviceIssueShown =
+    selection.service && (loadError || unavailableReason);
   const applyChoice = async (choice: NewConversationModelChoice) => {
     if (saving.current) return;
     saving.current = true;
@@ -797,10 +801,10 @@ export function NewConversationModelDialog({
             </section>
           ))
         ) : (
-          <p>
+          <p role={serviceIssueShown ? "alert" : undefined}>
             {capability?.apiTypes.length
               ? emptyServiceGuidance(capability, records).message
-              : capability?.unavailableReason || S.servicesUnavailable}
+              : unavailableReason || S.servicesUnavailable}
           </p>
         )}
         {term &&
@@ -812,6 +816,7 @@ export function NewConversationModelDialog({
           !visibleServices.length &&
           !showCurrent && <p role="status">{S.modelEmpty}</p>}
         {issue &&
+          !serviceIssueShown &&
           !loading &&
           !readingModels &&
           (selection.service || !readError) && <p role="alert">{issue}</p>}

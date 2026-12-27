@@ -921,6 +921,18 @@ it("preserves consecutive spaces when comparing otherwise identical program path
   }
 });
 
+it("lets a long set of program actions wrap without squeezing the summary into a vertical strip", () => {
+  const css = readFileSync("src/r5-program-access.css", "utf8");
+  const rule = (selector: string) =>
+    css.split(selector + " {")[1]?.split("}")[0];
+  expect(rule(".program-manager .program-row-main")).toContain(
+    "flex-wrap: wrap",
+  );
+  expect(rule(".program-row-summary")).toContain("min-width: min(100%, 18rem)");
+  expect(rule(".program-manager .ac-actions")).toContain("max-width: 100%");
+  expect(rule(".program-manager .ac-actions .btn")).toContain("height: auto");
+});
+
 it("requires a target comparison before selecting and cancellation leaves the program intact", () => {
   (choose("candidate")!.props.onClick as () => void)();
   expect(select).not.toHaveBeenCalled();

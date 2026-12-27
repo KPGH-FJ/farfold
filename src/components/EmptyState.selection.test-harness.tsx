@@ -79,6 +79,7 @@ vi.mock("../runtime/work_policy", () => ({
 vi.mock("../runtime/credentials", async (original) => ({
   ...(await original<typeof import("../runtime/credentials")>()),
   listCredentials: h.credentials,
+  getServiceCapabilities: async () => ({ apiTypes: ["responses"] }),
   subscribeCredentialChanges: (listener: () => void) => {
     h.credentialListeners.add(listener);
     return () => h.credentialListeners.delete(listener);
@@ -211,6 +212,7 @@ beforeEach(() => {
       ? [
           {
             ...newConversationChoice.service,
+            apiType: "responses",
             complete: true,
             deleting: false,
             models: [newConversationChoice.service.model],

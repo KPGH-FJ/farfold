@@ -265,11 +265,15 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 **同文跨轮实测。** 12 月 26 日，[候选 `1a32fb7f4`](https://github.com/KPGH-FJ/farfold/actions/runs/51934597085) 在 Apple 芯片 Mac 的安装版沿上述独立目录，用登记的 Copilot 1.0.129 与已选 MiMo v2.6 Flash 实际发出两次相同提问。首轮手动停止，界面和原程序该轮的中止终态一致。第二轮有独立标识，约 27 秒后界面报结果未知，保留待发副本并暂停。原记录未见普通答复或新中止。没有补发、冷开或续答，不能据此判定服务是否处理了第二次提问。
 
-原通道在第二轮新增 512 条未细分的通知，与旧上限相符，不能确定每条类型或认定唯一原因。受控样本复现[连续分片](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/streaming-events)挤掉最终答复或停止回执。修订后单次接收允许三类有效分片合计最多 8192 条，其余事件仍限 512 条，保留原顺序、归属、累计 8 MiB 和 45 秒限制。分片本身不能证明成功。[回归](../scripts/copilot-sdk-history-ownership.test.mjs)覆盖同一连接连续两轮、取消、超限和超时。实测还发现服务列表漏列可用于新对话的 Agent，候选改为按[新对话的选择条件](../src/components/CredentialSettings.compatibility.test.tsx)列出支持范围，查询不全时提示。服务列表的程序切换与部分失败仍待安装版核实。
+原通道在第二轮新增 512 条未细分的通知，与旧上限相符，不能确定每条类型或认定唯一原因。受控样本复现[连续分片](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/streaming-events)挤掉最终答复或停止回执。修订后单次接收允许三类有效分片合计最多 8192 条，其余事件仍限 512 条，保留原顺序、归属、累计 8 MiB 和 45 秒限制。分片本身不能证明成功。[回归](../scripts/copilot-sdk-history-ownership.test.mjs)覆盖同一连接连续两轮、取消、超限和超时。实测还发现服务列表漏列可用于新对话的 Agent，候选改为按[新对话的选择条件](../src/components/CredentialSettings.compatibility.test.tsx)列出支持范围，查询不全时提示。程序切换的安装版结果见下，部分失败仍待核实。
 
 **新对话的服务匹配。** 在 `614381d15` 上复现两类偏差。已选的 Copilot 官方文字接法失效后，普通接法的文字接口仍出现在新对话列表，实际新建会拒绝。现在[核实所选程序](../src-tauri/src/acp_client/service_connection.rs)，失败时不列这两种文字接口。原程序可用的 Messages 地址规则和已有对话来源保留。[合成安装记录](../src-tauri/src/auth/copilot_tests.rs)验证选择失效、恢复和清除，不发请求。
 
-程序路径未变时，在选择完成前打开的 API 列表和[新建模型框](../src/components/NewConversationPickers.test.tsx)会保留旧结果。现随本次选择成功刷新，旧查询迟到不能覆盖。原选或搜索高亮的模型消失时，按回车不切到同名的另一服务，仍可主动重选。以上为受控测试，正式版切换、列表不全和键盘操作仍待核对。
+程序路径未变时，在选择完成前打开的 API 列表和[新建模型框](../src/components/NewConversationPickers.test.tsx)会保留旧结果。现随本次选择成功刷新，旧查询迟到不能覆盖。原选或搜索高亮的模型消失时，按回车不切到同名的另一服务，仍可主动重选。以上为受控测试。
+
+**服务选择与准备。** 12 月 27 日，[候选 `ab0ceb9e0`](https://github.com/KPGH-FJ/farfold/actions/runs/52051916411) 在 Apple 芯片 Mac 的安装版切换 Copilot 新对话选项后，API 列表和新对话中的服务及模型对应，搜索同名模型只选中原服务。已还原选项，未发消息。没有实测查询部分失败或键盘确认。
+
+这次实装还发现，打开模型框时，已保存的服务在当前接法下不可用，页面仍尝试创建会话。切到可用接法后还显示旧错误。现[按新对话能力核实服务](../src/components/useDraftApiSource.ts)，保留原稿和原选择，切换后撤回旧准备。受控回归覆盖[能力与授权变化、迟到结果](../src/components/EmptyState.model-error.test.tsx)和[仍有其他请求在等待的打开操作](../src/runtime/sessions.draft-route.test.ts)。另修复多枚长按钮把程序说明挤成竖排的问题。[按钮组](../src/r5-program-access.css)随可用宽度换行。提示与布局修订待安装版复验。
 
 **同文重问与续答。** [候选 `65cceaa6a`](https://github.com/KPGH-FJ/farfold/actions/runs/51947104266/attempts/2) 在同一台 Apple 芯片 Mac 更新后，用原登记程序和服务在全新独立材料中写导览词。首轮手动停止，原记录有该轮的用户中止。相同提问另发一次，约 24 秒后得到含首尾和十二个编号的完整答复。保存退出、重新打开原对话，两个提问仍分开，只有首轮标明停止，后轮正文可读。点击原会话未自动发送。续问未重复提供场所名称，答复含原名，共八个汉字。共三次请求，核实为同一会话和原服务，两份安装回执均通过复核。恢复了新对话临时选项，保留原样本的未知结果和待发副本。此项不补证原失败、Windows 或 OpenCode。
 
