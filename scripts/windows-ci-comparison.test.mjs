@@ -167,6 +167,8 @@ it("keeps diagnostics opt-in with no access to PR results or uploads", () => {
   expect(job).toContain("if: inputs.cohort == 'DeliveryComparison'");
   expect(job).toContain("max-parallel: 2");
   expect(job).toContain("persist-credentials: false");
+  const comparison = readFileSync("scripts/windows-ci-comparison.mjs", "utf8");
+  expect(comparison).not.toMatch(/checkEnvironment|\benv\s*:|GIT_CONFIG/);
   expect(job).toContain("$child.StandardOutput.ReadLine()");
   expect(job).toContain(
     "$child.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)",

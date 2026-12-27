@@ -7,7 +7,6 @@ import {
   parseWindowsTestResult,
   requiredWindowsAffectedCommands,
 } from "./delivery-check.mjs";
-import { checkEnvironment } from "./delivery-check-environment.mjs";
 
 // Use substring filters on the parent harness. --exact would bypass the
 // isolation slot and the timeout of the child process in these suites.
@@ -148,7 +147,7 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
 function execute([program, ...args], label) {
   const start = performance.now();
   const result = spawnSync(program, args, {
-    env: checkEnvironment([program, ...args]),
+    // Match the Windows delivery job. Its Git environment is inherited as is.
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
     maxBuffer: 64 * 1024 * 1024,

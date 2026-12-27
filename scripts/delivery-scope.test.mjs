@@ -741,14 +741,14 @@ describe("local pre-push scope", () => {
       });
       expect(run(["scope", upstream, sync]).sync).toBeNull();
       rmSync(join(root, "src-tauri/lib.rs"));
-      file("scripts/delivery-check.mjs", "changed receipt format");
+      file("scripts/public-check.mjs", "updated public check");
       const policy = commit(upstream);
       file("src-tauri/lib.rs", "native");
       commit(independent, policy);
       expect(run(["scope", policy, independent]).sync).toBe("review-upstream");
-      rmSync(join(root, "scripts/delivery-check.mjs"));
+      rmSync(join(root, "scripts/public-check.mjs"));
       const beforePolicy = commit(upstream);
-      file("scripts/delivery-check.mjs", "changed receipt format");
+      file("scripts/public-check.mjs", "updated public check");
       commit(beforePolicy, policy);
       expect(run(["scope", policy, beforePolicy])).toMatchObject({
         sync: "review-checks",

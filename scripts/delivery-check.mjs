@@ -119,7 +119,7 @@ function pushScope(base, previous, head) {
           "主线改动涉及前端或原生输入。先核依赖、相互影响和应补验范围，影响正确性时及时同步。";
       } else if (
         paths.some((path) =>
-          /^(?:\.github\/(?:workflows|actions)\/|scripts\/(?:delivery-|check-project-docs\.|privacy-)|docs\/development-delivery\.md$)/.test(
+          /^(?:\.github\/(?:workflows|actions)\/|scripts\/(?:delivery-|check-project-docs\.|public-)|docs\/development-delivery\.md$)/.test(
             path,
           ),
         )
