@@ -145,7 +145,7 @@ export function ProgramManager({
   const [confirm, setConfirm] = useState<string | null>(null);
   const [sdkCheck, setSdkCheck] = useState<{
     owner: string;
-    report: SdkProgramReport;
+    report: SdkProgramReport | null;
   } | null>(null);
   const operationPending = useRef(false);
   const [change, setChange] = useState<ProgramChange | null>(null);
@@ -203,9 +203,13 @@ export function ProgramManager({
   const component = companionProgramsApply
     ? items.find((item) => item.selected && !item.programOnly)
     : undefined;
-  const sdkOwner = current?.sdkProgramCheck
-    ? JSON.stringify([card.id, current.id, current.path, current.version])
-    : null;
+  const sdkOwner =
+    current?.sdkProgramCheck && !inventory.error
+      ? JSON.stringify([card.id, current.id, current.path, current.version])
+      : null;
+  // Returning to the same program must not revive a previous check, even
+  // if its reply arrived after the selection changed.
+  if (sdkCheck && sdkCheck.owner !== sdkOwner) setSdkCheck(null);
   const ready = card.status === "connected" || prerequisitesReady;
   // A dependency found on the system can be ready without an explicit
   // program choice. Keep a separately installed version within reach.
@@ -396,13 +400,15 @@ export function ProgramManager({
           {item.sdkConversationScope === "savedApi" && (
             <p className="program-row-description">{R.sdkSavedApiScope}</p>
           )}
-          {item.sdkProgramCheck && sdkCheck && sdkCheck.owner === sdkOwner && (
-            <p className="program-row-description" role="status">
-              {sdkCheck.report.protocolSupported
-                ? R.sdkProgramReady(sdkCheck.report.version)
-                : R.sdkProgramUnsupported(sdkCheck.report.version)}
-            </p>
-          )}
+          {item.sdkProgramCheck &&
+            sdkCheck?.report &&
+            sdkCheck.owner === sdkOwner && (
+              <p className="program-row-description" role="status">
+                {sdkCheck.report.protocolSupported
+                  ? R.sdkProgramReady(sdkCheck.report.version)
+                  : R.sdkProgramUnsupported(sdkCheck.report.version)}
+              </p>
+            )}
           <details className="program-path">
             <summary>{R.installationDetails}</summary>
             {primary && (
@@ -459,12 +465,15 @@ export function ProgramManager({
               disabled={locked}
               onClick={() => {
                 void act("sdk", async () => {
-                  setSdkCheck(null);
+                  const pending = { owner: sdkOwner, report: null };
+                  setSdkCheck(pending);
                   const report = await invoke<SdkProgramReport>(
                     "agent_sdk_program_check",
                     { agentId: card.id, installationId: item.id },
                   );
-                  setSdkCheck({ owner: sdkOwner, report });
+                  setSdkCheck((check) =>
+                    check === pending ? { owner: sdkOwner, report } : check,
+                  );
                 });
               }}
             >
