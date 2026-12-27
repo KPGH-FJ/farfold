@@ -420,6 +420,8 @@ export interface AgentCardModel {
   connectionFailed?: boolean;
   /** Best-known version: live agent info > installed row > discovered probe. */
   version: string | null;
+  /** Display only. The version used for preparation keeps its existing precedence. */
+  versionLabel?: string | null;
   /** A discovered executable's version, separate from connection/package info. */
   localVersion?: string | null;
   /** Login methods reported by the live connection (empty when not connected). */
@@ -459,6 +461,26 @@ function liveConnection(
   );
 }
 
+function versionLabel(
+  agentId: string,
+  statuses: AgentConnectionStatus[] | undefined,
+  registered: AgentRow | null,
+  selectedProbe?: string | null,
+) {
+  const ready = statuses?.filter(
+    (item) => item.agentId === agentId && item.state === "ready",
+  );
+  // A card spans several directories and services. An arbitrary first
+  // connection or an old handshake cannot speak for all of them.
+  const version = ready?.[0]?.agentVersion;
+  if (version && ready.every((item) => item.agentVersion === version))
+    return STRINGS.agents.connectionVersion(version);
+  if (selectedProbe) return STRINGS.agents.localVersion(selectedProbe);
+  return registered?.version
+    ? STRINGS.agents.recordedVersion(registered.version)
+    : null;
+}
+
 export function toAgentCard(
   entry: CatalogEntry,
   statuses: AgentConnectionStatus[] | undefined,
@@ -495,6 +517,12 @@ export function toAgentCard(
     status,
     connectionFailed:
       !connected && !!statuses?.some((item) => item.state === "failed"),
+    versionLabel: versionLabel(
+      entry.agentId,
+      statuses,
+      entry.registered,
+      selectedLocal ? discovered?.version : null,
+    ),
     version:
       live?.agentVersion ??
       (selectedLocal ? localVersion : null) ??
@@ -586,6 +614,7 @@ export function customAgentCard(
       live?.state !== "ready" &&
       !!statuses?.some((item) => item.state === "failed"),
     version: live?.agentVersion ?? row.version,
+    versionLabel: versionLabel(row.id, statuses, row),
     authMethods:
       liveConnection(
         statuses?.filter(
