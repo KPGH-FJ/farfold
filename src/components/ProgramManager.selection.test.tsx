@@ -770,19 +770,22 @@ it("checks only a declared SDK program and does not select it for conversations"
   expect(button(R.sdkForNew)).toBeUndefined();
   expect(button(R.sdkSavedApiForNew)).toBeUndefined();
   const report = R.sdkProgramReady("1.0.116");
-  expect(
+  const showsInventoryVersion = (version: string) =>
     render().some(
       (node) =>
         Array.isArray(node.props.children) &&
-        node.props.children.includes("安装记录 1.0.112"),
-    ),
-  ).toBe(true);
+        node.props.children.includes("本机清单中的版本 " + version),
+    );
+  expect(showsInventoryVersion("1.0.112")).toBe(true);
   expect(
     render().some(
       (node) => node.props.role === "status" && node.props.children === report,
     ),
   ).toBe(true);
   inventory.items = [{ ...selected, path: "/programs/other-sdk" }];
+  expect(render().some((node) => node.props.children === report)).toBe(false);
+  inventory.items = [{ ...selected, version: "1.0.120" }];
+  expect(showsInventoryVersion("1.0.120")).toBe(true);
   expect(render().some((node) => node.props.children === report)).toBe(false);
 });
 

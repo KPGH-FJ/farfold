@@ -410,7 +410,7 @@ export function ProgramManager({
                 {item.programOnly || !card.programEnv ? S.program : S.component}{" "}
                 ·{" "}
                 {item.managedRoot && item.version
-                  ? R.installationRecord(item.version)
+                  ? R.inventoryVersion(item.version)
                   : (item.version ?? S.unknownVersion)}
               </p>
             )}
