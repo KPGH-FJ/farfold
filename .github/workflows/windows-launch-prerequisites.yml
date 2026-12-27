@@ -34,6 +34,7 @@ on:
             McpScope,
             RecoveryApproval,
             SharedManagement,
+            DeliveryComparison,
           ]
       resume_scope:
         description: Scope within FrozenRetirementResume only
@@ -46,7 +47,48 @@ permissions:
   contents: read
 
 jobs:
+  # Manual control only. No artifact or result is used to approve a PR.
+  comparison:
+    if: inputs.cohort == 'DeliveryComparison'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        lane: [remaining, maintenance, reference]
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Enable long Git paths before checkout
+        run: git config --global core.longpaths true *> $null
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.22.3
+      - name: Prepare pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy *> $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default 1.96.0 *> $null
+      - name: Compare Windows test coverage and elapsed time
+        run: |
+          Remove-Item Env:GITHUB_OUTPUT, Env:GITHUB_STEP_SUMMARY, Env:GITHUB_ENV, Env:GITHUB_STATE, Env:GITHUB_PATH -ErrorAction SilentlyContinue
+          python.exe -c "import sys; assert sys.version_info >= (3, 9)" *> $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rows = @(node.exe scripts/windows-ci-comparison.mjs '${{ matrix.lane }}' 2>$null)
+          $status = $LASTEXITCODE
+          foreach ($row in $rows) {
+            if ($row -cmatch '\A(timing=(cold[0-7]|warm[12]|list) ms=[0-9]{1,9} ok=[01]|group=(remaining|maintenance) passed=[1-9][0-9]{0,4} ignored=[0-9]{1,5} digest=[0-9a-f]{64}|comparison=incomplete)\z') { Write-Output $row }
+          }
+          exit $status
+
   selected:
+    if: inputs.cohort != 'DeliveryComparison'
     runs-on: windows-2022
     timeout-minutes: ${{ (inputs.cohort == 'FrozenRetirementResume' || inputs.cohort == 'OpenFailureDiagnostics') && 70 || 45 }}
     defaults:
