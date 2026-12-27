@@ -124,7 +124,10 @@ import { NEW_CONVERSATION_PICKER_STRINGS as S } from "../runtime/new_conversatio
 import { ERROR_STRINGS as E } from "../runtime/error_strings";
 import { STRINGS } from "../runtime/strings";
 import { ACCESS_STRINGS as A } from "../runtime/access_strings";
-import { observeAuthentication } from "../runtime/authentication";
+import {
+  observeAuthentication,
+  programAuthenticationChanged,
+} from "../runtime/authentication";
 
 type Element = ReactElement<Record<string, unknown>>;
 let props: ComponentProps<typeof EmptyState>;
@@ -235,6 +238,229 @@ afterEach(() => {
     observeAuthentication("A", cwd, undefined, source);
   composerDrafts.clear("new");
   vi.useRealTimers();
+});
+
+const savedService = { id: "service", model: "model", revision: "one" };
+
+async function changeRoute() {
+  const { threads } = await vi.importActual<
+    typeof import("../runtime/sessions")
+  >("../runtime/sessions");
+  await threads.changeDraftRoute("A", async () => true);
+}
+
+function restoreService() {
+  newConversationChoice.service = { ...savedService };
+  newConversationChoice.config = {};
+  h.credentials.mockResolvedValue([
+    {
+      ...savedService,
+      label: "Service",
+      models: [savedService.model],
+      apiType: "responses",
+      complete: true,
+      deleting: false,
+      endpoint: "https://service.example/api",
+    },
+  ]);
+}
+
+function openModelPicker() {
+  const trigger = render().root.find(
+    (node) => node.props["aria-label"] === W.modelChoice,
+  )!;
+  (trigger.props.onClick as () => void)();
+  render();
+}
+
+it("explains a restored service on an unsupported route just once and drops the warning when the route changes", async () => {
+  restoreService();
+  const before = composerDrafts.read("new");
+  const reason = "Use the existing settings for this program";
+  h.capabilities.mockResolvedValue({ apiTypes: [], unavailableReason: reason });
+  h.open.mockRejectedValue(new Error(reason));
+  openModelPicker();
+  await vi.advanceTimersByTimeAsync(300);
+  const blocked = await settle();
+  expect(h.open).not.toHaveBeenCalled();
+  expect(blocked.composer.props.disabled).toBe(true);
+  expect(blocked.composer.props.note).toBe(reason);
+  expect(blocked.dialog?.props.readError ?? null).toBeNull();
+  expect(blocked.popup.filter((n) => n.props.children === reason)).toHaveLength(
+    1,
+  );
+  expect(blocked.popup.some((n) => n.props.children === S.serviceChanged)).toBe(
+    false,
+  );
+  expect(h.capabilities).toHaveBeenCalledWith("A", true);
+  h.capabilities.mockResolvedValue({ apiTypes: ["responses"] });
+  await changeRoute();
+  render();
+  await vi.advanceTimersByTimeAsync(300);
+  const ready = await settle();
+  expect(ready.composer.props.note).toBeNull();
+  expect(ready.dialog?.props.readError ?? null).toBeNull();
+  expect(ready.popup.some((n) => n.props.children === reason)).toBe(false);
+  expect(button(ready.popup, savedService.model).props["aria-pressed"]).toBe(
+    true,
+  );
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.setConfig).not.toHaveBeenCalled();
+  expect(props.onStarted).not.toHaveBeenCalled();
+  expect(newConversationChoice.service).toEqual(savedService);
+  expect(composerDrafts.read("new")).toBe(before);
+});
+
+it.each(["timer", "service", "capability"])(
+  "retires a pending %s on a committed route change without opening on the replacement",
+  async (stage) => {
+    restoreService();
+    const before = composerDrafts.read("new");
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => (release = resolve));
+    const supported = { apiTypes: ["responses"] };
+    if (stage === "capability")
+      h.capabilities.mockImplementationOnce(async () => {
+        await waiting;
+        return supported;
+      });
+    openModelPicker();
+    await settle();
+    if (stage === "service") {
+      const list = h.credentials.getMockImplementation()!;
+      h.credentials.mockImplementationOnce(async () => {
+        await waiting;
+        return list();
+      });
+    }
+    await vi.advanceTimersByTimeAsync(stage === "timer" ? 30 : 300);
+    h.capabilities.mockResolvedValue(supported);
+    await changeRoute();
+    render();
+    await vi.advanceTimersByTimeAsync(310);
+    expect(render().dialog!.props.readingModels).toBe(false);
+    release();
+    await vi.advanceTimersByTimeAsync(310);
+    const current = render();
+    expect(current.composer.props.note).toBeNull();
+    expect(current.composer.props.sendRequest).toBe(0);
+    expect(h.open).not.toHaveBeenCalled();
+    expect(composerDrafts.read("new")).toBe(before);
+    expect(newConversationChoice.service).toEqual(savedService);
+  },
+);
+
+it.each(["route", "program"])(
+  "ignores an obsolete capability before the new %s renders",
+  async (kind) => {
+    restoreService();
+    let finish!: (result: unknown) => void;
+    h.capabilities.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    openModelPicker();
+    await vi.advanceTimersByTimeAsync(300);
+    if (kind === "route") await changeRoute();
+    else programAuthenticationChanged("A");
+    finish({ apiTypes: ["responses"] });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.open).not.toHaveBeenCalled();
+    render();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.open).not.toHaveBeenCalled();
+    expect(render().composer.props.sendRequest).toBe(0);
+  },
+);
+
+it("does not mark a service for review on the basis of an obsolete credential refusal", async () => {
+  restoreService();
+  h.capabilities.mockResolvedValue({ apiTypes: ["responses"] });
+  openModelPicker();
+  await settle();
+  let reject!: (error: Error) => void;
+  h.credentials.mockImplementationOnce(
+    () => new Promise((_resolve, fail) => (reject = fail)),
+  );
+  await vi.advanceTimersByTimeAsync(300);
+  await changeRoute();
+  reject(new Error("retired read"));
+  await vi.advanceTimersByTimeAsync(20);
+  expect(newConversationChoice.reviewRequired).toBe(false);
+  render();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(render().composer.props.note).toBeNull();
+  expect(h.open).not.toHaveBeenCalled();
+});
+
+it("refreshes an unchanged saved service only for the replaced program", async () => {
+  restoreService();
+  h.capabilities.mockResolvedValue({
+    apiTypes: [],
+    unavailableReason: "Unavailable",
+  });
+  openModelPicker();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(render().composer.props.note).toBe("Unavailable");
+  h.capabilities.mockResolvedValue({ apiTypes: ["responses"] });
+  programAuthenticationChanged("B");
+  render();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(render().composer.props.note).toBe("Unavailable");
+  programAuthenticationChanged("A");
+  render();
+  await vi.advanceTimersByTimeAsync(300);
+  const current = render();
+  expect(current.composer.props.note).toBeNull();
+  expect(button(current.popup, savedService.model).props["aria-pressed"]).toBe(
+    true,
+  );
+  expect(current.composer.props.sendRequest).toBe(0);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(newConversationChoice.service).toEqual(savedService);
+});
+
+it("rechecks the selected source authentication after waiting for service capability", async () => {
+  restoreService();
+  let finish!: (result: unknown) => void;
+  h.capabilities.mockImplementationOnce(
+    () => new Promise((resolve) => (finish = resolve)),
+  );
+  openModelPicker();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(h.open).not.toHaveBeenCalled();
+  requireAuthentication("/owned-fixture", JSON.stringify(savedService));
+  finish({ apiTypes: ["responses"] });
+  await vi.advanceTimersByTimeAsync(100);
+  const current = render();
+  expect(current.composer.props.note).toBe(A.apiAuthRequired);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(current.composer.props.sendRequest).toBe(0);
+});
+
+it("reports a service lookup failure once and recovers by explicit reselection without an automatic open", async () => {
+  restoreService();
+  h.capabilities.mockRejectedValue(new Error("fixture"));
+  openModelPicker();
+  await vi.advanceTimersByTimeAsync(300);
+  const current = render();
+  expect(h.open).not.toHaveBeenCalled();
+  expect(current.composer.props.disabled).toBe(true);
+  expect(current.composer.props.note).toBe(STRINGS.service.loadFailed);
+  expect(
+    current.popup.filter((node) => node.props.role === "alert"),
+  ).toHaveLength(1);
+  h.capabilities.mockResolvedValue({ apiTypes: ["responses"] });
+  (button(current.popup, S.retry).props.onClick as () => void)();
+  render();
+  const refreshed = await settle();
+  (button(refreshed.popup, savedService.model).props.onClick as () => void)();
+  await settle();
+  await vi.advanceTimersByTimeAsync(300);
+  const active = render();
+  expect(active.composer.props.note).toBeNull();
+  expect(newConversationChoice.service).toEqual(savedService);
+  expect(active.composer.props.sendRequest).toBe(0);
+  expect(h.open).not.toHaveBeenCalled();
 });
 
 it("keeps a same-owner authentication recovery exit when auth publication cancels the opening error callback", async () => {

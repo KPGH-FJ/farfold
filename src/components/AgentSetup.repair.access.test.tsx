@@ -104,7 +104,9 @@ it("shares reviewed startup input between first install and program updates with
     (node) => node.type === AgentInstallOptions,
   )!;
   (latestFields.props.onValidityChange as (valid: boolean) => void)(false);
-  await (manager.props.onInstall as () => Promise<unknown>)();
+  await expect(
+    (manager.props.onInstall as () => Promise<unknown>)(),
+  ).rejects.toThrow("尚无法确认本次安装参数");
   expect(props.agents.install).toHaveBeenCalledTimes(1);
 });
 

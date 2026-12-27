@@ -140,15 +140,17 @@ export function ProgramManager({
     "check" | "sdk" | "remove" | "connect" | null
   >(null);
   const checking = busy === "check" || busy === "sdk";
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setError] = useState<string | null>(null);
   const [catalogReadError, setCatalogReadError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [sdkCheck, setSdkCheck] = useState<{
     owner: string;
-    report: SdkProgramReport;
+    report: SdkProgramReport | null;
+    error?: string;
   } | null>(null);
   const operationPending = useRef(false);
   const [change, setChange] = useState<ProgramChange | null>(null);
+  const [changeRequested, setChangeRequested] = useState(false);
   const operationBusy = !!busy || !!agents.busy[card.id];
   // Program changes end safe idle connections themselves on the backend;
   // only in-flight operations, inventory state and explicit blockers lock.
@@ -175,6 +177,7 @@ export function ProgramManager({
     operationPending.current = true;
     setBusy(kind);
     setError(null);
+    if (sdkCheck?.error) setSdkCheck(null);
     try {
       const result = await fn();
       if (result === false) return false;
@@ -203,9 +206,15 @@ export function ProgramManager({
   const component = companionProgramsApply
     ? items.find((item) => item.selected && !item.programOnly)
     : undefined;
-  const sdkOwner = current?.sdkProgramCheck
-    ? JSON.stringify([card.id, current.id, current.path, current.version])
-    : null;
+  const sdkOwner =
+    current?.sdkProgramCheck && !inventory.error
+      ? JSON.stringify([card.id, current.id, current.path, current.version])
+      : null;
+  // Returning to the same program must not revive a previous check, even
+  // if its reply arrived after the selection changed.
+  if (sdkCheck && sdkCheck.owner !== sdkOwner) setSdkCheck(null);
+  const error =
+    actionError ?? (sdkCheck?.owner === sdkOwner ? sdkCheck.error : null);
   const ready = card.status === "connected" || prerequisitesReady;
   // A dependency found on the system can be ready without an explicit
   // program choice. Keep a separately installed version within reach.
@@ -289,6 +298,7 @@ export function ProgramManager({
       apply,
       update,
     };
+    setChangeRequested(false);
     pendingChange.current = next;
     setChange(next);
   };
@@ -396,19 +406,24 @@ export function ProgramManager({
           {item.sdkConversationScope === "savedApi" && (
             <p className="program-row-description">{R.sdkSavedApiScope}</p>
           )}
-          {item.sdkProgramCheck && sdkCheck && sdkCheck.owner === sdkOwner && (
-            <p className="program-row-description" role="status">
-              {sdkCheck.report.protocolSupported
-                ? R.sdkProgramReady(sdkCheck.report.version)
-                : R.sdkProgramUnsupported(sdkCheck.report.version)}
-            </p>
-          )}
+          {item.sdkProgramCheck &&
+            sdkCheck?.report &&
+            sdkCheck.owner === sdkOwner && (
+              <p className="program-row-description" role="status">
+                {sdkCheck.report.protocolSupported
+                  ? R.sdkProgramReady(sdkCheck.report.version)
+                  : R.sdkProgramUnsupported(sdkCheck.report.version)}
+              </p>
+            )}
           <details className="program-path">
             <summary>{R.installationDetails}</summary>
             {primary && (
               <p>
                 {item.programOnly || !card.programEnv ? S.program : S.component}{" "}
-                · {item.version ?? S.unknownVersion}
+                ·{" "}
+                {item.managedRoot && item.version
+                  ? R.inventoryVersion(item.version)
+                  : (item.version ?? S.unknownVersion)}
               </p>
             )}
             <p>
@@ -456,12 +471,23 @@ export function ProgramManager({
               disabled={locked}
               onClick={() => {
                 void act("sdk", async () => {
-                  setSdkCheck(null);
-                  const report = await invoke<SdkProgramReport>(
-                    "agent_sdk_program_check",
-                    { agentId: card.id, installationId: item.id },
-                  );
-                  setSdkCheck({ owner: sdkOwner, report });
+                  const pending = { owner: sdkOwner, report: null };
+                  setSdkCheck(pending);
+                  try {
+                    const report = await invoke<SdkProgramReport>(
+                      "agent_sdk_program_check",
+                      { agentId: card.id, installationId: item.id },
+                    );
+                    setSdkCheck((check) =>
+                      check === pending ? { ...pending, report } : check,
+                    );
+                  } catch (reason) {
+                    const error = uiError(reason, S.failure);
+                    setSdkCheck((check) =>
+                      check === pending ? { ...pending, error } : check,
+                    );
+                    return false;
+                  }
                 });
               }}
             >
@@ -681,7 +707,11 @@ export function ProgramManager({
         <ProgramChangeReview
           change={change}
           busy={operationBusy}
-          error={error ?? agents.errors[card.id]}
+          error={
+            changeRequested && !operationBusy
+              ? (actionError ?? agents.errors[card.id])
+              : null
+          }
           valid={!locked && pendingChange.current === change}
           onClose={() => {
             if (pendingChange.current === change) pendingChange.current = null;
@@ -689,6 +719,7 @@ export function ProgramManager({
           }}
           onConfirm={() => {
             if (locked || pendingChange.current !== change) return;
+            setChangeRequested(true);
             void act("check", change.apply).then((saved) => {
               if (!saved) return;
               if (pendingChange.current === change)

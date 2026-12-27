@@ -581,3 +581,56 @@ fn copilot_updated_macos_package_offers_login_only_for_the_matching_native_versi
     std::fs::write(path, native.to_string()).unwrap();
     f.denied();
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn copilot_text_selection_does_not_fall_back_to_ordinary_formats() {
+    use crate::acp_client::service_connection::copilot_service_capability;
+    let mut f = Fixture::with_layout(true, "1.0.112");
+    let setting = format!("conversation.sdkInstallation.v1:{}", f.row.id);
+    let home = f.data.join("fixture-original");
+    f.row
+        .env
+        .push(("COPILOT_HOME".into(), home.display().to_string()));
+    f.store.set_agent_env(&f.row.id, &f.row.env).unwrap();
+    let read = |version: &str, new| {
+        let mut row = f.row.clone();
+        row.handshake = Some(json!({"agentInfo":{"name":"Copilot","version":version}}));
+        copilot_service_capability(&row, &f.store, &f.data, new).unwrap()
+    };
+    let text = ["chat-completions", "responses"];
+    assert_eq!(read("1.0.119", true).api_types, text);
+    f.store
+        .set_setting(&setting, &json!("previous-installation"))
+        .unwrap();
+    assert_eq!(read("1.0.119", false).api_types, text);
+    let blocked = read("1.0.119", true);
+    assert!(
+        blocked.api_types.is_empty(),
+        "unexpected fallback: {:?}",
+        blocked.api_types
+    );
+    assert!(blocked.validated_api_types.is_empty());
+    assert!(blocked.unavailable_reason.is_some());
+
+    let messages = read("1.0.112", true);
+    assert_eq!(messages.api_types, ["messages"]);
+    assert!(messages.validated_api_types.is_empty());
+    assert!(messages.unavailable_reason.is_none());
+    assert_eq!(
+        serde_json::to_value(&messages).unwrap()["endpointRules"],
+        serde_json::to_value(read("1.0.112", false)).unwrap()["endpointRules"]
+    );
+    f.store.set_setting(&setting, &Value::Null).unwrap();
+    assert_eq!(read("1.0.119", true).api_types, text);
+    let items = f.store.get_setting("installations.v1").unwrap().unwrap();
+    f.store.set_setting(&setting, &items[0]["id"]).unwrap();
+    assert!(read("1.0.129", false).api_types.is_empty());
+    assert_eq!(read("1.0.129", true).api_types, text);
+    assert_eq!(
+        read("1.0.112", true).api_types,
+        ["chat-completions", "responses", "messages"]
+    );
+    assert!(!home.exists());
+    assert!(!f.data.join("copilot-sdk-text").exists());
+}

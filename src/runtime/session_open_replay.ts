@@ -81,6 +81,30 @@ export function isOwnerHistoryMarker(event: unknown, token: string): boolean {
   );
 }
 
+/** The native loader forwards the source immediately before its local marker.
+ * A notification alone never establishes that a reply stopped. */
+function stopSourceId(event: unknown, sessionId: string) {
+  if (!event || typeof event !== "object" || Array.isArray(event)) return;
+  const source = event as Record<string, unknown>;
+  if (
+    source.kind !== "notification" ||
+    source.method !== "_farfold/session/history_outcome" ||
+    Object.keys(source).length !== 3 ||
+    !source.params ||
+    typeof source.params !== "object" ||
+    Array.isArray(source.params)
+  )
+    return;
+  const params = source.params as Record<string, unknown>;
+  if (
+    Object.keys(params).length === 3 &&
+    params.sessionId === sessionId &&
+    params.stopReason === "aborted" &&
+    typeof params.userMessageId === "string"
+  )
+    return params.userMessageId;
+}
+
 /** One private state consumes the original queue once and transfers on success.
  * The original command owns the identity header; Agent updates cannot infer it. */
 export class SessionOpenReplay {
@@ -92,6 +116,7 @@ export class SessionOpenReplay {
   private delivered: (() => void) | null = null;
   private endWait?: () => void;
   private permissionChanges = 0;
+  private precedingStopId?: string;
 
   constructor(
     private input: OpenInput,
@@ -109,7 +134,10 @@ export class SessionOpenReplay {
       token,
       (state, event, phase) => {
         this.baseline?.observe(event, phase);
-        if (phase === "history" && applyHistoricalReplyStopped(state, event))
+        if (
+          phase === "history" &&
+          applyHistoricalReplyStopped(state, event, this.precedingStopId)
+        )
           return;
         applySessionEvent(state, event, phase === "following");
       },
@@ -121,11 +149,26 @@ export class SessionOpenReplay {
     if (!isOwnerHistoryMarker(event, this.token)) return false;
     if (!this.projection.mark(this.token, Boolean(this.input.nativeSessionId)))
       return false;
+    this.precedingStopId = undefined;
     this.delivered?.();
     return true;
   }
 
   push(event: unknown): "consumed" | "discarded" {
+    // Advance on every input, including events with no transcript item.
+    const result = this.project(event);
+    const sessionId = this.input.nativeSessionId;
+    this.precedingStopId =
+      result === "consumed" &&
+      this.projection.phase === "history" &&
+      sessionId &&
+      sessionId === this.projection.state?.nativeSessionId
+        ? stopSourceId(event, sessionId)
+        : undefined;
+    return result;
+  }
+
+  private project(event: unknown): "consumed" | "discarded" {
     const header = openingIdentity(event, this.token);
     if (header) {
       const key = conversationKey(
@@ -224,6 +267,7 @@ export class SessionOpenReplay {
     return this.projection.complete;
   }
   clear(): void {
+    this.precedingStopId = undefined;
     this.projection.clear();
     this.baseline = undefined;
     this.permissionChanges = 0;

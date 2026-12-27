@@ -364,6 +364,7 @@ it.each(["before open", "restoring settings"])(
       return [
         {
           ...service,
+          apiType: "responses",
           complete: true,
           deleting: false,
           models: [service.model],
@@ -448,6 +449,7 @@ it.each([
       return [
         {
           ...service,
+          apiType: "responses",
           complete: true,
           deleting: false,
           models: [service.model],

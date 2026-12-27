@@ -32,7 +32,7 @@ const failures = [
   ],
   [
     "AGENT_OPEN_PROGRAM_PREPARATION_FAILED",
-    ERROR_STRINGS.agentOpenProgramPreparationFailed,
+    "无法读取工具的关联账号状态，消息尚未发送。原内容已保留。",
   ],
   [
     "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED",

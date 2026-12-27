@@ -56,6 +56,7 @@ vi.mock("../runtime/connection_hold", () => ({ useConnectionHold: () => {} }));
 vi.mock("../runtime/credentials", async (original) => ({
   ...(await original<typeof import("../runtime/credentials")>()),
   listCredentials: h.credentials,
+  getServiceCapabilities: async () => ({ apiTypes: ["responses"] }),
   subscribeCredentialChanges: h.subscribe,
 }));
 vi.mock("../runtime/setup_storage", () => ({

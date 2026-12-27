@@ -751,32 +751,152 @@ it.each([
   },
 );
 
-it("checks only a declared SDK program and does not select it for conversations", async () => {
-  expect(button(R.sdkProgramCheck)).toBeUndefined();
+it.each([{ path: "/programs/other-sdk" }, { version: "1.0.120" }])(
+  "keeps SDK reports separate from the inventory and expires them on %o",
+  async (updated) => {
+    expect(button(R.sdkProgramCheck)).toBeUndefined();
+    const selected = {
+      ...record("managed-sdk", "1.0.112", true),
+      selected: true,
+      sdkProgramCheck: true,
+    };
+    inventory.items = [selected];
+    (inventory.refresh as ReturnType<typeof vi.fn>).mockResolvedValue(
+      undefined,
+    );
+    h.invoke.mockResolvedValue({ version: "1.0.116", protocolSupported: true });
+    (button(R.sdkProgramCheck).props.onClick as () => void)();
+    await settled();
+    expect(h.invoke).toHaveBeenCalledExactlyOnceWith(
+      "agent_sdk_program_check",
+      {
+        agentId: card.id,
+        installationId: selected.id,
+      },
+    );
+    expect(button(R.sdkForNew)).toBeUndefined();
+    expect(button(R.sdkSavedApiForNew)).toBeUndefined();
+    const report = R.sdkProgramReady("1.0.116");
+    const showsInventoryVersion = (version: string) =>
+      render().some(
+        (node) =>
+          Array.isArray(node.props.children) &&
+          node.props.children.includes("本机清单中的版本 " + version),
+      );
+    expect(showsInventoryVersion("1.0.112")).toBe(true);
+    expect(
+      render().some(
+        (node) =>
+          node.props.role === "status" && node.props.children === report,
+      ),
+    ).toBe(true);
+    inventory.items = [{ ...selected, ...updated }];
+    expect(showsInventoryVersion(updated.version ?? "1.0.112")).toBe(true);
+    expect(render().some((node) => node.props.children === report)).toBe(false);
+  },
+);
+
+it.each(["completed", "pending"])(
+  "does not revive a %s check after switching programs and back",
+  async (phase) => {
+    const selected = {
+      ...record("managed-sdk", "1.0.112", true),
+      selected: true,
+      sdkProgramCheck: true,
+    };
+    inventory.items = [selected];
+    vi.mocked(inventory.refresh).mockResolvedValue(undefined);
+    const wait = deferred();
+    const result = { version: "1.0.116", protocolSupported: true };
+    const shown = () =>
+      render().some(
+        (node) => node.props.children === R.sdkProgramReady(result.version),
+      );
+    h.invoke.mockImplementationOnce(() => wait.promise.then(() => result));
+    (button(R.sdkProgramCheck).props.onClick as () => void)();
+    if (phase === "completed") {
+      wait.resolve();
+      await settled();
+      expect(shown()).toBe(true);
+    }
+    inventory.items = [{ ...selected, id: "different" }];
+    expect(shown()).toBe(false);
+    inventory.items = [selected];
+    render();
+    if (phase === "pending") wait.resolve();
+    await settled();
+    expect(shown()).toBe(false);
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    h.invoke.mockResolvedValueOnce(result);
+    (button(R.sdkProgramCheck).props.onClick as () => void)();
+    await settled();
+    expect(shown()).toBe(true);
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("keeps a failed SDK check with its program, including a late rejection", async () => {
   const selected = {
     ...record("managed-sdk", "1.0.112", true),
     selected: true,
     sdkProgramCheck: true,
   };
+  const other = { ...selected, id: "different" };
   inventory.items = [selected];
-  (inventory.refresh as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
-  h.invoke.mockResolvedValue({ version: "1.0.116", protocolSupported: true });
+  vi.mocked(inventory.refresh).mockResolvedValue(undefined);
+  const error = new Error("程序检查未完成");
+  const failed = () => render().some((node) => node.props.role === "alert");
+  h.invoke.mockRejectedValueOnce(error);
   (button(R.sdkProgramCheck).props.onClick as () => void)();
   await settled();
-  expect(h.invoke).toHaveBeenCalledExactlyOnceWith("agent_sdk_program_check", {
-    agentId: card.id,
-    installationId: selected.id,
+  expect(failed()).toBe(true);
+  inventory.items = [other];
+  expect(failed()).toBe(false);
+  const wait = deferred();
+  h.invoke.mockImplementationOnce(async () => {
+    await wait.promise;
+    throw error;
   });
-  expect(button(R.sdkForNew)).toBeUndefined();
-  expect(button(R.sdkSavedApiForNew)).toBeUndefined();
-  const report = R.sdkProgramReady("1.0.116");
-  expect(
-    render().some(
-      (node) => node.props.role === "status" && node.props.children === report,
-    ),
-  ).toBe(true);
-  inventory.items = [{ ...selected, path: "/programs/other-sdk" }];
-  expect(render().some((node) => node.props.children === report)).toBe(false);
+  (button(R.sdkProgramCheck).props.onClick as () => void)();
+  inventory.items = [selected];
+  render();
+  wait.resolve();
+  await settled();
+  expect(failed()).toBe(false);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a current program check error outside a new replacement review", async () => {
+  const selected = inventory.items.find((item) => item.id === "external")!;
+  selected.sdkProgramCheck = true;
+  vi.mocked(inventory.refresh).mockResolvedValue(undefined);
+  h.invoke.mockRejectedValueOnce("无法准备临时程序检查目录");
+  (button(R.sdkProgramCheck).props.onClick as () => void)();
+  await settled();
+  const failed = () => render().some((node) => node.props.role === "alert");
+  expect(failed()).toBe(true);
+  (choose("candidate")!.props.onClick as () => void)();
+  expect(review().props.valid).toBe(true);
+  expect(review().props.error).toBeFalsy();
+  (review().props.onClose as () => void)();
+  expect(failed()).toBe(true);
+  expect(select).not.toHaveBeenCalled();
+});
+
+it("shows a rejected change only in its own review, not after reopening", async () => {
+  select.mockImplementationOnce(async () => {
+    agents.errors[card.id] = "候选程序检查未完成，原选择已保留";
+    return false;
+  });
+  const open = () => (choose("candidate")!.props.onClick as () => void)();
+  open();
+  confirmChange();
+  await settled();
+  expect(review().props.error).toBe(agents.errors[card.id]);
+  (review().props.onClose as () => void)();
+  open();
+  expect(review().props.error).toBeFalsy();
+  expect(select).toHaveBeenCalledTimes(1);
 });
 
 it("uses the same SDK selection command for new chats with a saved API", async () => {
@@ -792,6 +912,8 @@ it("uses the same SDK selection command for new chats with a saved API", async (
   expect(
     render().some((node) => node.props.children === R.sdkSavedApiScope),
   ).toBe(true);
+  expect(R.sdkSavedApiScope).toContain("单独保存这些对话的历史");
+  expect(R.sdkSavedApiScope).toContain("默认命令行里可能看不到");
   (button(R.sdkSavedApiForNew).props.onClick as () => void)();
   await settled();
   expect(h.invoke).toHaveBeenCalledExactlyOnceWith(
@@ -810,6 +932,9 @@ it("uses the same SDK selection command for new chats with a saved API", async (
   inventory.items = [stale];
   expect(button(R.sdkSavedApiForNew)).toBeUndefined();
   expect(
+    render().some((node) => node.props.children === R.sdkSavedApiScope),
+  ).toBe(false);
+  expect(
     render().some((node) => node.props.children === R.sdkSelectionNeedsCheck),
   ).toBe(true);
   (button(R.sdkDisable).props.onClick as () => void)();
@@ -821,18 +946,19 @@ it("uses the same SDK selection command for new chats with a saved API", async (
 });
 
 it.each([true, false])(
-  "passes missing use readiness through setup without disabling installation management (registered=%s)",
-  (registered) => {
+  "keeps installation management available without use readiness and rechecks update inputs (registered=%s)",
+  async (registered) => {
     card.status = registered ? "installed" : "discovered";
     card.registerable = !registered;
     const onConnect = vi.fn(async () => {});
+    const read = vi.fn<() => undefined | null>(() => undefined);
     const tree = agentSetupProgram({
       card,
       agents,
       inventory,
       installation: {
         ready: true,
-        read: () => undefined,
+        read,
         onInfoChange: () => {},
         fieldProps: {
           loaded: true,
@@ -874,6 +1000,18 @@ it.each([true, false])(
       expect(connect.props.className).toBe("btn btn-ghost");
       (connect.props.onClick as () => void)();
       expect(onConnect).not.toHaveBeenCalled();
+    } else {
+      const update = {
+        onInstall: manager.props.onInstall as () => Promise<unknown>,
+      };
+      agents.errors[card.id] = "上次更换程序失败";
+      agents.install = vi.fn();
+      (button(S.componentUpdate, update).props.onClick as () => void)();
+      read.mockReturnValueOnce(null);
+      confirmChange(update);
+      await settled();
+      expect(review(update).props.error).toContain("尚无法确认本次安装参数");
+      expect(agents.install).not.toHaveBeenCalled();
     }
   },
 );
@@ -914,6 +1052,18 @@ it("preserves consecutive spaces when comparing otherwise identical program path
       selector,
     ).toBe(true);
   }
+});
+
+it("lets a long set of program actions wrap without squeezing the summary into a vertical strip", () => {
+  const css = readFileSync("src/r5-program-access.css", "utf8");
+  const rule = (selector: string) =>
+    css.split(selector + " {")[1]?.split("}")[0];
+  expect(rule(".program-manager .program-row-main")).toContain(
+    "flex-wrap: wrap",
+  );
+  expect(rule(".program-row-summary")).toContain("min-width: min(100%, 18rem)");
+  expect(rule(".program-manager .ac-actions")).toContain("max-width: 100%");
+  expect(rule(".program-manager .ac-actions .btn")).toContain("height: auto");
 });
 
 it("requires a target comparison before selecting and cancellation leaves the program intact", () => {

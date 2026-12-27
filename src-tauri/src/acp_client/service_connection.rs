@@ -44,7 +44,7 @@ pub(crate) enum ServiceRecord {
             default,
             skip_serializing_if = "Option::is_none"
         )]
-        copilot_sdk: Option<super::copilot_sdk::origin::Origin>,
+        copilot_sdk: Option<super::copilot_sdk::history::HistorySource>,
     },
 }
 
@@ -72,7 +72,7 @@ pub(super) enum SdkOpen {
     CopilotNew,
     CopilotRestore {
         native_id: String,
-        origin: super::copilot_sdk::origin::Origin,
+        origin: super::copilot_sdk::history::HistorySource,
     },
 }
 
@@ -507,7 +507,7 @@ impl AcpManager {
                 let data = data.clone();
                 let cwd = cwd.clone();
                 move |store| {
-                    let installation = match &open {
+                    let (installation, restored) = match &open {
                         SdkOpen::CopilotNew => {
                             let Some(id) = super::pi_sdk::selected(store, &agent.id)? else {
                                 return Ok(None);
@@ -519,7 +519,7 @@ impl AcpManager {
                             if !super::copilot_sdk::TEXT_API_TYPES.contains(&format.as_str()) {
                                 return Ok(None);
                             }
-                            id
+                            (id, None)
                         }
                         SdkOpen::CopilotRestore { native_id, origin } => {
                             let source = expected.as_ref().ok_or(COPILOT_SDK_UNAVAILABLE)?;
@@ -537,14 +537,14 @@ impl AcpManager {
                             {
                                 return Err(COPILOT_SDK_UNAVAILABLE.into());
                             }
-                            origin.confirm_history(
+                            origin.program.confirm_history(
                                 &row,
                                 source,
                                 &cwd,
                                 native_id,
-                                origin.installation_id(),
+                                origin.program.installation_id(),
                             )?;
-                            origin.installation_id().to_owned()
+                            (origin.program.installation_id().to_owned(), Some(origin))
                         }
                         SdkOpen::Pi(_) => return Err(COPILOT_SDK_UNAVAILABLE.into()),
                     };
@@ -553,6 +553,7 @@ impl AcpManager {
                         &agent,
                         &data,
                         &installation,
+                        restored,
                     )?;
                     let snapshot =
                         crate::credentials::service_snapshot(store, &selected, expected.as_ref())?;
@@ -569,7 +570,7 @@ impl AcpManager {
                             &context, snapshot,
                         )?;
                     if let SdkOpen::CopilotRestore { origin, .. } = &open {
-                        origin.confirm_inference_route(
+                        origin.program.confirm_inference_route(
                             expected.as_ref().ok_or(COPILOT_SDK_UNAVAILABLE)?,
                             &inference.route,
                         )?;
@@ -631,6 +632,45 @@ impl AcpManager {
     }
 }
 
+pub(crate) fn copilot_service_capability(
+    agent: &AgentRow,
+    store: &MetaStore,
+    data: &Path,
+    for_new_conversation: bool,
+) -> Result<super::service_config::ServiceCapability, String> {
+    let mut capability = if super::service_config::copilot::verified(agent, store, data) {
+        super::service_config::capability(agent)
+    } else {
+        super::service_config::copilot::unavailable()
+    };
+    if !for_new_conversation {
+        return Ok(capability);
+    }
+    let Some(id) = super::pi_sdk::selected(store, &agent.id)? else {
+        return Ok(capability);
+    };
+    // prepare_copilot_sdk owns these formats once selected. It never retries
+    // them through the ordinary connection if the selection is no longer usable.
+    let text = super::copilot_sdk::TEXT_API_TYPES;
+    if super::copilot_sdk::launch::resolve_managed(store, agent, data, &id, None).is_err() {
+        capability.api_types.retain(|kind| !text.contains(kind));
+        capability
+            .validated_api_types
+            .retain(|kind| !text.contains(kind));
+        if capability.api_types.is_empty() {
+            return Ok(super::service_config::copilot::unavailable());
+        }
+    } else {
+        for format in text {
+            if !capability.api_types.contains(format) {
+                capability.api_types.push(format);
+            }
+        }
+        capability.unavailable_reason = None;
+    }
+    Ok(capability)
+}
+
 #[tauri::command]
 pub async fn service_capabilities(
     app: tauri::AppHandle,
@@ -643,25 +683,7 @@ pub async fn service_capabilities(
         return app
             .state::<MetaStore>()
             .run(move |store| {
-                let mut capability =
-                    if super::service_config::copilot::verified(&agent, store, &data) {
-                        super::service_config::capability(&agent)
-                    } else {
-                        super::service_config::copilot::unavailable()
-                    };
-                if for_new_conversation == Some(true)
-                    && let Some(id) = super::pi_sdk::selected(store, &agent.id)?
-                    && super::copilot_sdk::launch::resolve_managed(store, &agent, &data, &id)
-                        .is_ok()
-                {
-                    for format in super::copilot_sdk::TEXT_API_TYPES {
-                        if !capability.api_types.contains(format) {
-                            capability.api_types.push(format);
-                        }
-                    }
-                    capability.unavailable_reason = None;
-                }
-                Ok(capability)
+                copilot_service_capability(&agent, store, &data, for_new_conversation == Some(true))
             })
             .await;
     }
@@ -836,6 +858,38 @@ mod tests {
                 "copilotSdk": {"installationId": "managed-installation", "registeredModel": "farfold-fixture/model-a"}
             }
         })
+    }
+
+    #[test]
+    fn copilot_history_home_is_explicit_or_legacy_never_a_path_or_a_fallback() {
+        let mut saved = sdk_record();
+        let legacy = recorded_service(Some(&saved)).unwrap().unwrap();
+        saved["_farfoldService"]["copilotSdk"]["historyHome"] = json!("dedicated");
+        let scoped = recorded_service(Some(&saved)).unwrap().unwrap();
+        assert!(scoped != legacy);
+        assert_eq!(
+            serde_json::to_value(scoped).unwrap(),
+            saved["_farfoldService"]
+        );
+        let mut redirected = saved.clone();
+        redirected["_farfoldService"]["copilotSdk"]["historyPath"] = json!("elsewhere");
+        assert_eq!(
+            recorded_service(Some(&redirected)).err().as_deref(),
+            Some(INVALID_SAVED_SOURCE)
+        );
+        for invalid in [
+            Value::Null,
+            json!(false),
+            json!("original"),
+            json!("/tmp/other"),
+            json!({"dedicated":null}),
+        ] {
+            saved["_farfoldService"]["copilotSdk"]["historyHome"] = invalid;
+            assert_eq!(
+                recorded_service(Some(&saved)).err().as_deref(),
+                Some(INVALID_SAVED_SOURCE)
+            );
+        }
     }
 
     #[test]

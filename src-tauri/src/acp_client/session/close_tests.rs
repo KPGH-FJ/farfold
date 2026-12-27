@@ -48,6 +48,59 @@ fn key(cwd: &Path) -> ConnectionKey {
 }
 
 #[tokio::test]
+async fn rejected_sdk_open_releases_only_the_idle_new_connection() {
+    use crate::acp_client::lifecycle::CloseReason;
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = AcpManager::new(dir.path().join("logs"), dir.path().into());
+    let mut connection = register(&manager, key(dir.path()), STATE_READY);
+    let rejection = OPEN_PROGRAM_PREPARATION_FAILED;
+    assert_eq!(
+        rejected_open::finish(&connection, rejection.into(), true, false).await,
+        rejection
+    );
+    assert_eq!(connection.life.close_reason(), None);
+    connection.copilot_sdk_origin = Some(
+        serde_json::from_value(json!({
+            "installationId": "fixture",
+            "registeredModel": "service/model",
+        }))
+        .unwrap(),
+    );
+    for (new, error) in [
+        (false, rejection),
+        (true, "AGENT_OPEN_CLOSED"),
+        (true, "AUTH_REQUIRED"),
+    ] {
+        assert_eq!(
+            rejected_open::finish(&connection, error.into(), new, false).await,
+            error
+        );
+        assert_eq!(connection.life.close_reason(), None);
+    }
+    let lease = connection.life.operation("unconfirmed".into()).unwrap();
+    assert_eq!(
+        rejected_open::finish(&connection, rejection.into(), true, false).await,
+        rejection
+    );
+    assert_eq!(connection.life.close_reason(), None);
+    drop(lease);
+
+    let life = &connection.life;
+    let mut stop = life.stop_receiver();
+    let close = rejected_open::finish(&connection, rejection.into(), true, false);
+    tokio::pin!(close);
+    tokio::select! {
+        result = &mut close => panic!("returned before the owner confirmed shutdown: {result}"),
+        result = stop.changed() => result.unwrap(),
+    }
+    assert_eq!(life.close_reason(), Some(CloseReason::Idle));
+    assert!(!life.finished());
+    life.finish(Ok(()));
+    assert_eq!(close.await, rejection);
+}
+
+#[tokio::test]
 async fn auth_cleanup_can_retry_confirmed_absence_without_changing_default_close() {
     let dir = tempfile::tempdir().unwrap();
     let manager = AcpManager::new(dir.path().join("logs"), dir.path().into());

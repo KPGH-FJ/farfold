@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { Check, Plus, X } from "@phosphor-icons/react";
 import type { AgentCardModel } from "../runtime/agents";
 import { isAgentPresentable } from "../runtime/agent_directory";
+import { useDraftRouteRevisions } from "../runtime/session_hooks";
 import type { ConfigOptionView } from "../runtime/session_types";
 import {
   getServiceCapabilities,
@@ -399,11 +400,17 @@ export function NewConversationModelDialog({
       modelValue: value.modelValue,
     }),
   );
-  const [records, setRecords] = useState<Credential[]>([]);
-  const [capability, setCapability] = useState<ServiceCapability | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
   const [revision, refresh] = useState(0);
+  const route = useDraftRouteRevisions([agent.id]);
+  const key = JSON.stringify([agent.id, route, revision]);
+  const [lookup, setLookup] = useState<{
+    key: string;
+    result: [Credential[], ServiceCapability] | null;
+  } | null>(null);
+  const result = lookup?.key === key ? lookup.result : undefined;
+  const loading = result === undefined;
+  const loadError = result === null;
+  const [records, capability] = result ?? [[], null];
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<UiNotice | null>(null);
   const live = useRef(true);
@@ -426,27 +433,20 @@ export function NewConversationModelDialog({
   }, [existingOption?.currentValue]);
   useEffect(() => {
     let current = true;
-    setLoading(true);
-    setLoadError(false);
     void Promise.all([
       listCredentials(),
       getServiceCapabilities(agent.id, true),
     ])
-      .then(([items, info]) => {
-        if (!current) return;
-        setRecords(items);
-        setCapability(info);
+      .then((result) => {
+        if (current) setLookup({ key, result });
       })
       .catch(() => {
-        if (current) setLoadError(true);
-      })
-      .finally(() => {
-        if (current) setLoading(false);
+        if (current) setLookup({ key, result: null });
       });
     return () => {
       current = false;
     };
-  }, [agent.id, revision]);
+  }, [agent.id, key]);
   const services = availableServices(records, capability);
   const options = modelChoiceView(
     ["option", existingOption?.id ?? ""],
@@ -471,6 +471,7 @@ export function NewConversationModelDialog({
     options.length === 0 &&
     !existingModelsUnavailable &&
     matches(S.currentModel, S.existingTitle(agent.name));
+  const currentChoice = { service: null, modelValue: null };
   /** W3-1：与 ModelPicker 同一交互——单击或 Enter 即提交，不再有单独确认步。 */
   const flat: { key: string; choice: NewConversationModelChoice }[] = [
     ...visibleOptions.map((model) => ({
@@ -484,10 +485,7 @@ export function NewConversationModelDialog({
       ? [
           {
             key: "current",
-            choice: {
-              service: null,
-              modelValue: null,
-            } as NewConversationModelChoice,
+            choice: currentChoice,
           },
         ]
       : []),
@@ -503,6 +501,11 @@ export function NewConversationModelDialog({
   ];
   const flatIndex = new Map(flat.map((item, index) => [item.key, index]));
   const [keyboardKey, setKeyboardKey] = useState<string | null>(null);
+  // Pin the first visible search match just like a row chosen with the arrows.
+  const firstMatch = term ? flat[0]?.key : undefined;
+  useEffect(() => {
+    if (keyboardKey === null && firstMatch) setKeyboardKey(firstMatch);
+  }, [firstMatch, keyboardKey]);
   const keyboardIndex =
     keyboardKey === null ? undefined : flatIndex.get(keyboardKey);
   const selectedIndex = flat.findIndex(({ choice }) =>
@@ -512,12 +515,19 @@ export function NewConversationModelDialog({
         choice.service.revision === selection.service.revision
       : !selection.service && choice.modelValue === selection.modelValue,
   );
-  const hiIndex = keyboardIndex ?? (term ? 0 : Math.max(selectedIndex, 0));
+  // Losing a selected or highlighted API model must not redirect Enter to another source.
+  const defaultIndex = term
+    ? 0
+    : selection.service
+      ? selectedIndex
+      : Math.max(selectedIndex, 0);
+  const hiIndex = keyboardKey === null ? defaultIndex : (keyboardIndex ?? -1);
   useEffect(() => {
     if (!term && keyboardIndex === undefined)
       selectedItem.current?.scrollIntoView({ block: "nearest" });
   }, [term, keyboardIndex, loading, readingModels, existingOption, selection]);
   const groups = useRef<HTMLDivElement>(null);
+  // After an API failure, switching back requests a fresh list without using a stale model.
   const issueFor = (choice: NewConversationModelChoice) =>
     choice.service
       ? loading || loadError
@@ -532,7 +542,7 @@ export function NewConversationModelDialog({
             )
           ? null
           : S.serviceChanged
-      : readError
+      : readError && (!value.service || choice.modelValue !== null)
         ? readError.message || S.applyFailed
         : readingModels
           ? S.readingModels
@@ -541,6 +551,10 @@ export function NewConversationModelDialog({
             ? S.modelChanged
             : null;
   const issue = issueFor(selection);
+  const unavailableReason =
+    !capability?.apiTypes.length && capability?.unavailableReason;
+  const serviceIssueShown =
+    selection.service && (loadError || unavailableReason);
   const applyChoice = async (choice: NewConversationModelChoice) => {
     if (saving.current) return;
     saving.current = true;
@@ -575,7 +589,8 @@ export function NewConversationModelDialog({
         Math.max(hiIndex + (event.key === "ArrowDown" ? 1 : -1), 0),
         flat.length - 1,
       );
-      setKeyboardKey(flat[next]?.key ?? null);
+      if (!flat[next]) return;
+      setKeyboardKey(flat[next].key);
       groups.current
         ?.querySelector(`[data-idx="${next}"]`)
         ?.scrollIntoView({ block: "nearest" });
@@ -717,8 +732,8 @@ export function NewConversationModelDialog({
                     ? "selected"
                     : "") + (flatIndex.get("current") === hiIndex ? " hi" : "")
                 }
-                disabled={applying || readingModels || !!readError}
-                onClick={() => commit({ service: null, modelValue: null })}
+                disabled={applying || !!issueFor(currentChoice)}
+                onClick={() => commit(currentChoice)}
               >
                 <span>{S.currentModel}</span>
                 {!selection.service && selection.modelValue === null && (
@@ -786,10 +801,10 @@ export function NewConversationModelDialog({
             </section>
           ))
         ) : (
-          <p>
+          <p role={serviceIssueShown ? "alert" : undefined}>
             {capability?.apiTypes.length
               ? emptyServiceGuidance(capability, records).message
-              : capability?.unavailableReason || S.servicesUnavailable}
+              : unavailableReason || S.servicesUnavailable}
           </p>
         )}
         {term &&
@@ -801,6 +816,7 @@ export function NewConversationModelDialog({
           !visibleServices.length &&
           !showCurrent && <p role="status">{S.modelEmpty}</p>}
         {issue &&
+          !serviceIssueShown &&
           !loading &&
           !readingModels &&
           (selection.service || !readError) && <p role="alert">{issue}</p>}

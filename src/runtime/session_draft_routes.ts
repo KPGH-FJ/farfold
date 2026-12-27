@@ -15,7 +15,7 @@ export class SessionDraftRoutes {
     private changed: () => void,
   ) {}
 
-  private revision(agentId: string) {
+  revision(agentId: string) {
     return this.revisions.get(agentId) ?? 0;
   }
 
