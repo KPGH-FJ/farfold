@@ -112,16 +112,6 @@ fn drain(mut input: impl Read + Send + 'static, limit: usize) -> Arc<Mutex<Captu
     capture
 }
 
-fn show(capture: &Arc<Mutex<Capture>>, stderr: bool) {
-    let value = capture.lock().unwrap();
-    let text = String::from_utf8_lossy(&value.bytes);
-    if stderr {
-        eprint!("{text}");
-    } else {
-        print!("{text}");
-    }
-}
-
 struct Owner {
     child: std::process::Child,
     group: crate::windows_process::OwnedGroup,
@@ -332,9 +322,11 @@ pub(crate) fn run(case: Case) {
     let result = receive.recv_timeout(case.budget() + Duration::from_secs(5));
     stop.store(true, Ordering::SeqCst);
     let captured = capture_ready.try_recv().ok();
-    if let Some((stdout, stderr)) = &captured {
-        show(stdout, false);
-        show(stderr, true);
+    if let Some((_, stderr)) = &captured {
+        // Keep the child libtest summary private to the checks below. The
+        // outer runner must see just one suite, even with --nocapture.
+        let err = stderr.lock().unwrap();
+        eprint!("{}", String::from_utf8_lossy(&err.bytes));
     }
     let (success, input, terminated, diagnostic_receipt) = match result {
         Ok(value) => value,
