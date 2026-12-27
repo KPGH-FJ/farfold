@@ -27,20 +27,21 @@ const hash = (rows) =>
 export function comparisonCommands(lane) {
   const [, fmt, clippy, fixture, ...tests] = requiredWindowsAffectedCommands();
   const suite = tests.pop();
+  // Put the formatting and all-target checks on the shorter lane. Both
+  // machines still build the process fixture and run the parent test harness.
   if (lane === "maintenance")
     return [
+      fmt,
+      clippy,
       fixture,
       [...suite.slice(0, -2), "--lib", "--", "--nocapture", ...modules],
     ];
-  assert.ok(lane === "reference" || lane === "remaining");
+  if (lane === "reference") return [fmt, clippy, fixture, ...tests, suite];
+  assert.equal(lane, "remaining");
   return [
-    fmt,
-    clippy,
     fixture,
     ...tests,
-    lane === "reference"
-      ? suite
-      : [...suite, ...modules.flatMap((name) => ["--skip", name])],
+    [...suite, ...modules.flatMap((name) => ["--skip", name])],
   ];
 }
 

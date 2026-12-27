@@ -25,8 +25,8 @@ const parts = maintenance
 
 it("compares against the full commands without bypassing the isolated parent", () => {
   expect(reference).toEqual(requiredWindowsAffectedCommands().slice(1));
-  expect(remaining.slice(0, -1)).toEqual(reference.slice(0, -1));
-  expect(maintenance[0]).toEqual(reference[2]);
+  expect(remaining.slice(0, -1)).toEqual(reference.slice(2, -1));
+  expect(maintenance.slice(0, -1)).toEqual(reference.slice(0, 3));
   expect(maintenance.at(-1)).not.toContain("--exact");
   expect(parts).toContain("worktrees::remove_boundary_tests::");
   expect(parts).toContain("worktrees::manager::remove_recheck_tests::");
@@ -292,12 +292,14 @@ it.skipIf(process.platform === "win32")(
         writeFileSync(
           script,
           "$ErrorActionPreference = 'Stop'\n$env:PATH = (Get-Location).Path\n" +
+            "$env:CARGO_INCREMENTAL = '1'\n" +
             "$env:GITHUB_OUTPUT = [IO.Path]::Combine($env:PATH, 'result.txt')\n" +
             body.replaceAll("${{ matrix.lane }}", lane),
         );
         writeFileSync(
           join(root, "scripts/windows-ci-comparison.mjs"),
           "if (process.env.GITHUB_OUTPUT !== undefined) process.exit(8);\n" +
+            "if (process.env.CARGO_INCREMENTAL !== (process.argv[2] === 'reference' ? '1' : '0')) process.exit(82);\n" +
             "console.error('hidden'.repeat(30000));\n" +
             JSON.stringify(lines) +
             ".forEach(row => console.log(row));\n" +

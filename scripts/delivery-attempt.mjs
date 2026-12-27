@@ -1,4 +1,6 @@
 // Advisory only. This does not replace the reports, double-parent check or review.
+import { unassigned } from "./delivery-runner.mjs";
+
 const next = {
   "pr-metadata-mismatch": "复核 PR 自身基线和当前主线，不复用矛盾的读数。",
   "required-job-missing":
@@ -378,24 +380,9 @@ export function diagnoseAttempt({
         continue;
       }
     }
-    if (
-      platform &&
-      job.conclusion === "cancelled" &&
-      job.runner_id === 0 &&
-      (!active || (Array.isArray(job.steps) && job.steps.length === 0))
-    ) {
-      const notes = annotations?.(job.id);
-      if (
-        Array.isArray(notes) &&
-        notes.some(
-          (note) =>
-            note?.message ===
-            "The job was not acquired by Runner of type hosted even after multiple attempts",
-        )
-      ) {
-        failures.push({ ...item, runner: "unavailable" });
-        continue;
-      }
+    if (platform && unassigned(job, annotations)) {
+      failures.push({ ...item, runner: "unavailable" });
+      continue;
     }
     failures.push({ ...item, reason: "unknown" });
   }

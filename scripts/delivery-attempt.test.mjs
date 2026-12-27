@@ -231,6 +231,7 @@ it("requires an explicit runner annotation on the cancelled job", () => {
       ...win,
       name: "Affected engineering checks",
       runner_id: 0,
+      steps: [],
       labels: ["macos-15"],
       conclusion: "cancelled",
     },
@@ -322,6 +323,7 @@ it("checks the label, preserves mixed failures and diagnoses the tooling job", (
     id: 3,
     labels: ["macos-15"],
     runner_id: 0,
+    steps: [],
     conclusion: "cancelled",
   };
   expect(
@@ -391,7 +393,12 @@ it("preserves a completed engineering failure across a later change of preview o
   });
 });
 it("distinguishes scope runner cancellation from an unverified checkout", () => {
-  const stopped = { ...scope, runner_id: 0, conclusion: "cancelled" };
+  const stopped = {
+    ...scope,
+    runner_id: 0,
+    steps: [],
+    conclusion: "cancelled",
+  };
   const options = {
     jobs: [stopped],
     logs: () => "",
@@ -483,6 +490,7 @@ it("preserves the Windows suite failure even when an exact case passed and Mac h
       labels: ["macos-15"],
       conclusion: "cancelled",
       runner_id: 0,
+      steps: [],
     },
   ];
   const result = check({
@@ -667,6 +675,35 @@ const macCancelled = {
   steps: [],
 };
 const windowsRunning = { ...win, status: "in_progress", conclusion: null };
+it("keeps completed cancellations unconfirmed when assignment evidence conflicts or is incomplete", () => {
+  const note = {
+    message:
+      "The job was not acquired by Runner of type hosted even after multiple attempts",
+    annotation_level: "failure",
+  };
+  const read = (mac, notes = [note]) =>
+    check({
+      jobs: [scope, { ...macCancelled, ...mac }],
+      annotations: () => notes,
+    }).state;
+  expect(
+    read({}, [note, { annotation_level: "notice", message: "extra" }]),
+  ).toBe("runner-unavailable");
+  for (const patch of [
+    { steps: [{}] },
+    { steps: undefined },
+    { steps: null },
+    { runner_id: 12 },
+    { status: "queued" },
+  ])
+    expect(read(patch)).toBe("unknown");
+  for (const notes of [
+    [note, { annotation_level: "failure", message: "conflicting failure" }],
+    [{ ...note, annotation_level: "notice" }],
+    [{ ...note, message: note.message + "!" }],
+  ])
+    expect(read({}, notes)).toBe("unknown");
+});
 const activeRun = { ...run, status: "in_progress", conclusion: null };
 const waiting = (overrides = {}, mac = {}) =>
   check({

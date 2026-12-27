@@ -35,6 +35,7 @@ on:
             RecoveryApproval,
             SharedManagement,
             DeliveryComparison,
+            DeliveryScheduling,
           ]
       resume_scope:
         description: Scope within FrozenRetirementResume only
@@ -96,6 +97,10 @@ jobs:
             $start.RedirectStandardOutput = $true
             $start.RedirectStandardError = $true
             $lane = '${{ matrix.lane }}'
+            # Only the two candidate jobs use a fresh build without incremental files.
+            if ($lane -cne 'reference') {
+              $start.Environment['CARGO_INCREMENTAL'] = '0'
+            }
             $records = @{}
             $duplicate = $false
             $manifest = $null
@@ -152,8 +157,73 @@ jobs:
           test '${{ startsWith(needs.comparison.outputs.maintenance, format('{0}/{1}/', github.run_id, github.run_attempt)) && needs.comparison.outputs.maintenance == needs.comparison.outputs.full_maintenance }}' = true
           test '${{ startsWith(needs.comparison.outputs.remaining, format('{0}/{1}/', github.run_id, github.run_attempt)) && needs.comparison.outputs.remaining == needs.comparison.outputs.full_remaining }}' = true
 
+  # Only this opt-in scheduling experiment can request a second Mac. It
+  # performs no product build and produces no delivery receipt.
+  mac-probe:
+    if: inputs.cohort == 'DeliveryScheduling' && github.run_attempt == '1'
+    name: Affected engineering checks
+    permissions: {}
+    runs-on: macos-15
+    timeout-minutes: 3
+    steps:
+      - name: Confirm the assigned host
+        run: test "$RUNNER_OS/$RUNNER_ARCH" = macOS/ARM64
+
+  mac-evidence:
+    needs: mac-probe
+    if: ${{ !cancelled() && inputs.cohort == 'DeliveryScheduling' && github.run_attempt == '1' && (needs.mac-probe.result == 'cancelled' || needs.mac-probe.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/delivery-runner.mjs
+          sparse-checkout-cone-mode: false
+      - name: Confirm the original assignment from hosted metadata
+        env:
+          PROBE: ${{ needs.mac-probe.result }}
+        run: |
+          set -euo pipefail
+          result=$(node scripts/delivery-runner.mjs probe 2>/dev/null)
+          case "$PROBE/$result" in
+            success/succeeded|cancelled/unassigned) echo "schedule=$result" ;;
+            *) exit 1 ;;
+          esac
+
+  mac-replacement:
+    needs: [mac-probe, mac-evidence]
+    if: ${{ !cancelled() && inputs.cohort == 'DeliveryScheduling' && github.run_attempt == '1' && needs.mac-probe.result == 'cancelled' && needs.mac-evidence.result == 'success' }}
+    permissions: {}
+    runs-on: macos-15
+    timeout-minutes: 3
+    steps:
+      - name: Confirm the assigned host
+        run: test "$RUNNER_OS/$RUNNER_ARCH" = macOS/ARM64
+
+  verify-scheduling:
+    needs: [mac-probe, mac-evidence, mac-replacement]
+    if: ${{ !cancelled() && inputs.cohort == 'DeliveryScheduling' }}
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check a single assignment or a proven replacement
+        env:
+          PROBE: ${{ needs.mac-probe.result }}
+          EVIDENCE: ${{ needs.mac-evidence.result }}
+          REPLACEMENT: ${{ needs.mac-replacement.result }}
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1 || exit 1
+          case "$PROBE/$EVIDENCE/$REPLACEMENT" in
+            success/success/skipped) echo schedule=assigned ;;
+            cancelled/success/success) echo schedule=replaced ;;
+            *) exit 1 ;;
+          esac
+
   selected:
-    if: inputs.cohort != 'DeliveryComparison'
+    if: inputs.cohort != 'DeliveryComparison' && inputs.cohort != 'DeliveryScheduling'
     runs-on: windows-2022
     timeout-minutes: ${{ (inputs.cohort == 'FrozenRetirementResume' || inputs.cohort == 'OpenFailureDiagnostics') && 70 || 45 }}
     defaults:

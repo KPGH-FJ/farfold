@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { unassigned } from "./delivery-runner.mjs";
 
 const repo = "KPGH-FJ/farfold";
 const roles = new Map([
@@ -11,8 +12,6 @@ const roles = new Map([
   ["Windows affected engineering checks", ["windows-2022"]],
   ["Farfold delivery check", ["ubuntu-24.04"]],
 ]);
-const unassigned =
-  "The job was not acquired by Runner of type hosted even after multiple attempts";
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
 function time(value) {
   assert.match(value, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
@@ -86,8 +85,7 @@ export function measureDelivery(run, page, annotations = () => []) {
         assert.equal(j.conclusion, "cancelled");
         assert.ok(Array.isArray(j.steps) && !j.steps.length);
         if (os === "macos") {
-          if (annotations(j.id).some((note) => note.message === unassigned))
-            missedMac++;
+          if (unassigned(j, annotations)) missedMac++;
           else unconfirmedMac++;
         }
         continue;
