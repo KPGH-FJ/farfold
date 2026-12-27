@@ -169,9 +169,11 @@ jobs:
       - name: Confirm the assigned host
         run: test "$RUNNER_OS/$RUNNER_ARCH" = macOS/ARM64
 
+  # A hosted allocation failure can be "abandoned" here but "cancelled" in
+  # the jobs API. Neither value alone is evidence that no test ran.
   mac-evidence:
     needs: mac-probe
-    if: ${{ !cancelled() && inputs.cohort == 'DeliveryScheduling' && github.run_attempt == '1' && (needs.mac-probe.result == 'cancelled' || needs.mac-probe.result == 'success') }}
+    if: ${{ !cancelled() && inputs.cohort == 'DeliveryScheduling' && github.run_attempt == '1' && (needs.mac-probe.result == 'abandoned' || needs.mac-probe.result == 'cancelled' || needs.mac-probe.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -188,13 +190,13 @@ jobs:
           set -euo pipefail
           result=$(node scripts/delivery-runner.mjs probe 2>/dev/null)
           case "$PROBE/$result" in
-            success/succeeded|cancelled/unassigned) echo "schedule=$result" ;;
+            success/succeeded|cancelled/unassigned|abandoned/unassigned) echo "schedule=$result" ;;
             *) exit 1 ;;
           esac
 
   mac-replacement:
     needs: [mac-probe, mac-evidence]
-    if: ${{ !cancelled() && inputs.cohort == 'DeliveryScheduling' && github.run_attempt == '1' && needs.mac-probe.result == 'cancelled' && needs.mac-evidence.result == 'success' }}
+    if: ${{ !cancelled() && inputs.cohort == 'DeliveryScheduling' && github.run_attempt == '1' && (needs.mac-probe.result == 'abandoned' || needs.mac-probe.result == 'cancelled') && needs.mac-evidence.result == 'success' }}
     permissions: {}
     runs-on: macos-15
     timeout-minutes: 3
@@ -218,7 +220,7 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1 || exit 1
           case "$PROBE/$EVIDENCE/$REPLACEMENT" in
             success/success/skipped) echo schedule=assigned ;;
-            cancelled/success/success) echo schedule=replaced ;;
+            cancelled/success/success|abandoned/success/success) echo schedule=replaced ;;
             *) exit 1 ;;
           esac
 

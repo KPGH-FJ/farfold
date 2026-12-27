@@ -220,10 +220,12 @@ it("keeps the scheduling probe opt-in, read-only and separate from Windows and d
     experiment.match(/inputs\.cohort == 'DeliveryScheduling'/g),
   ).toHaveLength(4);
   expect(experiment.match(/runs-on: macos-15/g)).toHaveLength(2);
-  expect(experiment).toContain("needs.mac-probe.result == 'cancelled'");
-  expect(experiment).toContain("success/succeeded|cancelled/unassigned)");
+  for (const state of ["abandoned", "cancelled"]) {
+    const match = "needs.mac-probe.result == '" + state + "'";
+    expect(experiment.split(match)).toHaveLength(3);
+  }
   expect(experiment).toContain(
-    "needs.mac-probe.result == 'cancelled' && needs.mac-evidence.result == 'success'",
+    "success/succeeded|cancelled/unassigned|abandoned/unassigned)",
   );
   expect(experiment).toContain("needs.mac-evidence.result == 'success'");
   expect(experiment).toContain("persist-credentials: false");
@@ -231,6 +233,32 @@ it("keeps the scheduling probe opt-in, read-only and separate from Windows and d
     /: write|upload-artifact|continue-on-error|github\.token|secrets\./,
   );
 });
+
+it.skipIf(process.platform === "win32")(
+  "cross-checks the scheduler signal with independent assignment evidence",
+  () => {
+    const script = experiment
+      .split("Confirm the original assignment from hosted metadata")[1]
+      .split("run: |\n")[1]
+      .split("\n  mac-replacement:")[0];
+    for (const PROBE of ["success", "abandoned", "cancelled", "failure", ""]) {
+      for (const fact of ["succeeded", "unassigned", "unknown", "running"]) {
+        const result = spawnSync(
+          "bash",
+          ["-c", 'node() { echo "$fact"; }\n' + script],
+          { encoding: "utf8", env: { PROBE, fact } },
+        );
+        const ok =
+          PROBE === "success"
+            ? fact === "succeeded"
+            : ["abandoned", "cancelled"].includes(PROBE) &&
+              fact === "unassigned";
+        expect(result.status).toBe(ok ? 0 : 1);
+        expect(result.stdout).toBe(ok ? "schedule=" + fact + "\n" : "");
+      }
+    }
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "requires either one original host or exactly one verified replacement",
@@ -245,6 +273,12 @@ it.skipIf(process.platform === "win32")(
       ["success/skipped/skipped", false, "2"],
       ["cancelled/success/success", false, "2"],
       ["cancelled/success/success", true],
+      ["abandoned/success/success", true],
+      ["abandoned/success/success", false, "2"],
+      ["abandoned/skipped/skipped", false],
+      ["abandoned/skipped/success", false],
+      ["abandoned/failure/success", false],
+      ["abandoned/success/abandoned", false],
       ["success/skipped/success", false],
       ["cancelled/skipped/success", false],
       ["cancelled/success/cancelled", false],
