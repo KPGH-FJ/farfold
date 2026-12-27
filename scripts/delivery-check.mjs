@@ -182,6 +182,16 @@ const stepIds = new Map([
   ["cargo build", "10"],
 ]);
 
+function stepId(command) {
+  const [program, tool, action] = command;
+  const exact =
+    program === "cargo" && tool === "test"
+      ? windowsAffectedTests.indexOf(command.at(-4))
+      : -1;
+  const key = program === "corepack" ? [tool, action] : [program, tool];
+  return exact >= 0 ? String(11 + exact) : (stepIds.get(key.join(" ")) ?? "00");
+}
+
 export function publicStep({
   command,
   elapsedMs,
@@ -190,14 +200,7 @@ export function publicStep({
   error,
   exactFailed,
 }) {
-  const [program, tool, action] = command;
-  const exact =
-    program === "cargo" && tool === "test"
-      ? windowsAffectedTests.indexOf(command.at(-4))
-      : -1;
-  const key = program === "corepack" ? [tool, action] : [program, tool];
-  const id =
-    exact >= 0 ? String(11 + exact) : (stepIds.get(key.join(" ")) ?? "00");
+  const id = stepId(command);
   const ms =
     Number.isSafeInteger(elapsedMs) && elapsedMs >= 0 && elapsedMs <= 999999999
       ? elapsedMs
@@ -600,18 +603,19 @@ export async function runDeliveryChecks(args) {
         );
       break;
     }
-    // Only the local stable pass can defer expensive stages. Keep collecting
-    // cheap failures, keep the nonzero exit and never issue partial success.
+    // Collect independent diagnostics (including tests and Rust formatting).
+    // A failed prerequisite still fails the job and prevents any public receipt.
     if (
-      mode === "stable" &&
-      process.platform === "darwin" &&
+      ((publish && mode === "affected") ||
+        (mode === "stable" && process.platform === "darwin")) &&
       results.some(commandFailed) &&
-      (command[2] === "build" ||
-        (command[0] === "cargo" && ["clippy", "test"].includes(command[1])))
+      ["06", "08", "09"].includes(stepId(command))
     ) {
-      console.log(
-        `[delivery] Deferred ${command.join(" ")} after a failed prerequisite. Recheck all seven after fixing it.`,
-      );
+      if (publish) console.log(`step=${stepId(command)} ms=0 exit=deferred`);
+      else
+        console.log(
+          `[delivery] Deferred ${command.join(" ")} after a failed prerequisite. Recheck all seven after fixing it.`,
+        );
       continue;
     }
     const [program, ...args] = command;
