@@ -632,6 +632,45 @@ impl AcpManager {
     }
 }
 
+pub(crate) fn copilot_service_capability(
+    agent: &AgentRow,
+    store: &MetaStore,
+    data: &Path,
+    for_new_conversation: bool,
+) -> Result<super::service_config::ServiceCapability, String> {
+    let mut capability = if super::service_config::copilot::verified(agent, store, data) {
+        super::service_config::capability(agent)
+    } else {
+        super::service_config::copilot::unavailable()
+    };
+    if !for_new_conversation {
+        return Ok(capability);
+    }
+    let Some(id) = super::pi_sdk::selected(store, &agent.id)? else {
+        return Ok(capability);
+    };
+    // prepare_copilot_sdk owns these formats once selected. It never retries
+    // them through the ordinary connection if the selection is no longer usable.
+    let text = super::copilot_sdk::TEXT_API_TYPES;
+    if super::copilot_sdk::launch::resolve_managed(store, agent, data, &id, None).is_err() {
+        capability.api_types.retain(|kind| !text.contains(kind));
+        capability
+            .validated_api_types
+            .retain(|kind| !text.contains(kind));
+        if capability.api_types.is_empty() {
+            return Ok(super::service_config::copilot::unavailable());
+        }
+    } else {
+        for format in text {
+            if !capability.api_types.contains(format) {
+                capability.api_types.push(format);
+            }
+        }
+        capability.unavailable_reason = None;
+    }
+    Ok(capability)
+}
+
 #[tauri::command]
 pub async fn service_capabilities(
     app: tauri::AppHandle,
@@ -644,25 +683,7 @@ pub async fn service_capabilities(
         return app
             .state::<MetaStore>()
             .run(move |store| {
-                let mut capability =
-                    if super::service_config::copilot::verified(&agent, store, &data) {
-                        super::service_config::capability(&agent)
-                    } else {
-                        super::service_config::copilot::unavailable()
-                    };
-                if for_new_conversation == Some(true)
-                    && let Some(id) = super::pi_sdk::selected(store, &agent.id)?
-                    && super::copilot_sdk::launch::resolve_managed(store, &agent, &data, &id, None)
-                        .is_ok()
-                {
-                    for format in super::copilot_sdk::TEXT_API_TYPES {
-                        if !capability.api_types.contains(format) {
-                            capability.api_types.push(format);
-                        }
-                    }
-                    capability.unavailable_reason = None;
-                }
-                Ok(capability)
+                copilot_service_capability(&agent, store, &data, for_new_conversation == Some(true))
             })
             .await;
     }

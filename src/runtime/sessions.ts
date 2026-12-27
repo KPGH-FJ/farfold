@@ -230,6 +230,7 @@ class ThreadsStore {
     () => this.emit(undefined, true),
   );
   changeDraftRoute = this.draftRoutes.change;
+  draftRouteRevision = (agentId: string) => this.draftRoutes.revision(agentId);
   private interactions = new InteractionActions(
     (key) => this.thread(key),
     (key) => this.emit(key),

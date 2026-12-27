@@ -10,6 +10,7 @@ import {
 } from "@phosphor-icons/react";
 import type { AgentCardModel } from "../runtime/agents";
 import { hasConversationProgram } from "../runtime/agent_directory";
+import { useDraftRouteRevisions } from "../runtime/session_hooks";
 import {
   ApiRequestScope,
   subscribeCredentialChanges,
@@ -968,14 +969,18 @@ export function CredentialSettings({
   }, []);
   const libraryActive = active && !editService;
   const programs = cards.filter(hasConversationProgram);
-  const cardKey = JSON.stringify(
+  const routes = useDraftRouteRevisions(
+    libraryActive ? programs.map((card) => card.id) : [],
+  );
+  const cardKey = JSON.stringify([
+    routes,
     programs.map(({ id, name, source, programPath }) => [
       id,
       name,
       source,
       programPath,
     ]),
-  );
+  ]);
   const capabilities =
     libraryActive && readCapabilities?.key === cardKey
       ? readCapabilities.available

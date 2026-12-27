@@ -15,6 +15,12 @@ export function useThreadsSnapshot(): ThreadsSnapshot {
   );
 }
 
+/** Only a committed route change for a listed Agent invalidates its new-chat capabilities. */
+export function useDraftRouteRevisions(agentIds: readonly string[]): string {
+  const read = () => agentIds.map(threads.draftRouteRevision).join(",");
+  return useSyncExternalStore(threads.subscribe, read, read);
+}
+
 export function useThread(key: string | null | undefined): ThreadState | null {
   const subscribe = useCallback(
     (fn: () => void) => (key ? threads.subscribeThread(key, fn) : () => {}),

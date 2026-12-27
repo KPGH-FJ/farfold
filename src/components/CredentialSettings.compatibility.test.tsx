@@ -11,6 +11,7 @@ import {
 } from "./CredentialSettings.test-harness";
 import { CredentialSettings } from "./CredentialSettings";
 import type { AgentCardModel } from "../runtime/agents";
+import { threads } from "../runtime/sessions";
 import {
   getServiceCapabilities,
   type Credential,
@@ -185,6 +186,69 @@ it("hides a previous program's choices while checking a new selection with the s
   expect(agents(library(after))).toEqual([]);
   await settle();
   expect(agents(library(after))).toEqual([]);
+  expect(capability).toHaveBeenCalledTimes(2);
+});
+
+it("refreshes the open library after a pending SDK choice succeeds on the same program", async () => {
+  const cards = [{ ...card("same-program"), programPath: "/programs/node" }];
+  const id = cards[0].id;
+  let confirm!: (changed: boolean) => void;
+  const change = threads.changeDraftRoute(
+    id,
+    () => new Promise<boolean>((resolve) => (confirm = resolve)),
+  );
+  capability
+    .mockResolvedValueOnce(formats())
+    .mockResolvedValue(formats(format));
+  await settle();
+  library(cards);
+  await settle();
+  expect(agents(library(cards))).toEqual([]);
+  expect(capability).toHaveBeenCalledExactlyOnceWith(id, true);
+
+  confirm(true);
+  await change;
+  library(cards);
+  await settle();
+  expect(agents(library(cards))).toEqual([id]);
+  expect(capability).toHaveBeenCalledTimes(2);
+
+  await threads.changeDraftRoute(id, async () => false);
+  await expect(
+    threads.changeDraftRoute(id, async () => {
+      throw new Error("selection rejected");
+    }),
+  ).rejects.toThrow("selection rejected");
+  await threads.changeDraftRoute("another-program", async () => true);
+  expect(agents(library(cards))).toEqual([id]);
+  expect(capability).toHaveBeenCalledTimes(2);
+  expect(h.save).not.toHaveBeenCalled();
+  expect(h.test).not.toHaveBeenCalled();
+  expect(h.fetchModels).not.toHaveBeenCalled();
+});
+
+it("ignores a stale capability result after the SDK choice is reversed on the same path", async () => {
+  const cards = [{ ...card("same-path"), programPath: "/programs/node" }];
+  let finish!: (value: ServiceCapability) => void;
+  capability
+    .mockImplementationOnce(
+      () => new Promise<ServiceCapability>((resolve) => (finish = resolve)),
+    )
+    .mockResolvedValueOnce(formats());
+  library(cards);
+  await settle();
+  await threads.changeDraftRoute(cards[0].id, async () => true);
+  library(cards);
+  await settle();
+  finish(formats(format));
+  await settle();
+  const view = library(cards);
+  expect(agents(view)).toEqual([]);
+  expect(
+    view.some(
+      (node) => node.props.children === STRINGS.credentials.noCompatible,
+    ),
+  ).toBe(true);
   expect(capability).toHaveBeenCalledTimes(2);
 });
 
