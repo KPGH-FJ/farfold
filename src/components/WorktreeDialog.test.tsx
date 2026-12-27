@@ -375,6 +375,26 @@ it("shows unknown operation recovery and keeps the ordinary-folder fallback", ()
   expect(button(S.inspect).props.disabled).toBe(true);
   expect(button(S.check).props.disabled).toBe(false);
 });
+it("shows one warning for a stored unknown result and preserves distinct errors", () => {
+  h.state.operationId = "lost";
+  h.state.operation = { kind: "unknownOperation", operationId: "lost" };
+  h.state.uncertain = true;
+  h.state.error = S.unknown;
+  const warnings = () =>
+    nodes(render()).filter((node) => node.props.children === S.unknown);
+  expect(warnings()).toHaveLength(1);
+  expect(warnings()[0].props.role).toBe("alert");
+  expect(button(S.check).props.disabled).toBe(false);
+  h.state.error = S.checkFailed;
+  expect(warnings()).toHaveLength(1);
+  const summary = nodes(render()).find(
+    (node) => node.props.className === "worktree-operation-summary",
+  );
+  expect(nodes(summary).some((n) => n.props.children === S.unknown)).toBe(true);
+  expect(
+    nodes(render()).find((n) => n.props.role === "alert")?.props.children,
+  ).toBe(S.checkFailed);
+});
 it("explains the repository gate and folds preserved paths for a settled unknown operation", () => {
   h.state.operationId = "unknown-archive";
   h.state.operation = {

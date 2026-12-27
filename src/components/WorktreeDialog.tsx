@@ -272,6 +272,8 @@ export function WorktreeDialog({
       return S.inactivePrepared;
     return managing ? S.returnToPrepared : S.checkPrepared;
   }
+  const alertMessage = error ?? state.error;
+  const summary = state.operationId ? operationSummary() : null;
   const operationHasDetails =
     operation?.kind === "operation" &&
     (operation.code ||
@@ -436,7 +438,7 @@ export function WorktreeDialog({
         {target && !state.maintenanceLocked && !current() && (
           <p role="status">{S.changed}</p>
         )}
-        {(error || state.error) && <p role="alert">{error ?? state.error}</p>}
+        {alertMessage && <p role="alert">{alertMessage}</p>}
         {state.operationId && (
           <section className="worktree-operation">
             <div role="status" className="worktree-operation-summary">
@@ -449,7 +451,7 @@ export function WorktreeDialog({
                       : S.states.preparing
                     : S.unknownId}
               </strong>
-              <p>{operationSummary()}</p>
+              {summary !== alertMessage && <p>{summary}</p>}
               {state.maintenanceLocked && <p>{S.maintenanceHeld}</p>}
             </div>
             {resultLocation && (

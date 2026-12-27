@@ -478,7 +478,11 @@ it("keeps the same live create for explicit review when prepare succeeds between
     await latePreparation(10_000);
   const operationId = w.snapshot().operationId!;
   expect(w.snapshot()).toMatchObject({ working: false, uncertain: true });
+  const warnings = () => render().filter((n) => n.props.children === S.unknown);
+  expect(warnings().map((n) => n.props.role)).toEqual(["alert"]);
   await vi.advanceTimersByTimeAsync(2000);
+  expect(warnings()).toHaveLength(0);
+  expect(render().some((n) => n.props.children === S.checkPrepared)).toBe(true);
   expect(w.snapshot()).toMatchObject({
     operationId,
     operation: prepared(),
