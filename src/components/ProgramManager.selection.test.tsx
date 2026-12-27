@@ -751,43 +751,50 @@ it.each([
   },
 );
 
-it("checks only a declared SDK program and does not select it for conversations", async () => {
-  expect(button(R.sdkProgramCheck)).toBeUndefined();
-  const selected = {
-    ...record("managed-sdk", "1.0.112", true),
-    selected: true,
-    sdkProgramCheck: true,
-  };
-  inventory.items = [selected];
-  (inventory.refresh as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
-  h.invoke.mockResolvedValue({ version: "1.0.116", protocolSupported: true });
-  (button(R.sdkProgramCheck).props.onClick as () => void)();
-  await settled();
-  expect(h.invoke).toHaveBeenCalledExactlyOnceWith("agent_sdk_program_check", {
-    agentId: card.id,
-    installationId: selected.id,
-  });
-  expect(button(R.sdkForNew)).toBeUndefined();
-  expect(button(R.sdkSavedApiForNew)).toBeUndefined();
-  const report = R.sdkProgramReady("1.0.116");
-  const showsInventoryVersion = (version: string) =>
-    render().some(
-      (node) =>
-        Array.isArray(node.props.children) &&
-        node.props.children.includes("本机清单中的版本 " + version),
+it.each([{ path: "/programs/other-sdk" }, { version: "1.0.120" }])(
+  "keeps SDK reports separate from the inventory and expires them on %o",
+  async (updated) => {
+    expect(button(R.sdkProgramCheck)).toBeUndefined();
+    const selected = {
+      ...record("managed-sdk", "1.0.112", true),
+      selected: true,
+      sdkProgramCheck: true,
+    };
+    inventory.items = [selected];
+    (inventory.refresh as ReturnType<typeof vi.fn>).mockResolvedValue(
+      undefined,
     );
-  expect(showsInventoryVersion("1.0.112")).toBe(true);
-  expect(
-    render().some(
-      (node) => node.props.role === "status" && node.props.children === report,
-    ),
-  ).toBe(true);
-  inventory.items = [{ ...selected, path: "/programs/other-sdk" }];
-  expect(render().some((node) => node.props.children === report)).toBe(false);
-  inventory.items = [{ ...selected, version: "1.0.120" }];
-  expect(showsInventoryVersion("1.0.120")).toBe(true);
-  expect(render().some((node) => node.props.children === report)).toBe(false);
-});
+    h.invoke.mockResolvedValue({ version: "1.0.116", protocolSupported: true });
+    (button(R.sdkProgramCheck).props.onClick as () => void)();
+    await settled();
+    expect(h.invoke).toHaveBeenCalledExactlyOnceWith(
+      "agent_sdk_program_check",
+      {
+        agentId: card.id,
+        installationId: selected.id,
+      },
+    );
+    expect(button(R.sdkForNew)).toBeUndefined();
+    expect(button(R.sdkSavedApiForNew)).toBeUndefined();
+    const report = R.sdkProgramReady("1.0.116");
+    const showsInventoryVersion = (version: string) =>
+      render().some(
+        (node) =>
+          Array.isArray(node.props.children) &&
+          node.props.children.includes("本机清单中的版本 " + version),
+      );
+    expect(showsInventoryVersion("1.0.112")).toBe(true);
+    expect(
+      render().some(
+        (node) =>
+          node.props.role === "status" && node.props.children === report,
+      ),
+    ).toBe(true);
+    inventory.items = [{ ...selected, ...updated }];
+    expect(showsInventoryVersion(updated.version ?? "1.0.112")).toBe(true);
+    expect(render().some((node) => node.props.children === report)).toBe(false);
+  },
+);
 
 it.each(["completed", "pending"])(
   "does not revive a %s check after switching programs and back",
@@ -827,6 +834,37 @@ it.each(["completed", "pending"])(
     expect(h.invoke).toHaveBeenCalledTimes(2);
   },
 );
+
+it("keeps a failed SDK check with its program, including a late rejection", async () => {
+  const selected = {
+    ...record("managed-sdk", "1.0.112", true),
+    selected: true,
+    sdkProgramCheck: true,
+  };
+  const other = { ...selected, id: "different" };
+  inventory.items = [selected];
+  vi.mocked(inventory.refresh).mockResolvedValue(undefined);
+  const error = new Error("程序检查未完成");
+  const failed = () => render().some((node) => node.props.role === "alert");
+  h.invoke.mockRejectedValueOnce(error);
+  (button(R.sdkProgramCheck).props.onClick as () => void)();
+  await settled();
+  expect(failed()).toBe(true);
+  inventory.items = [other];
+  expect(failed()).toBe(false);
+  const wait = deferred();
+  h.invoke.mockImplementationOnce(async () => {
+    await wait.promise;
+    throw error;
+  });
+  (button(R.sdkProgramCheck).props.onClick as () => void)();
+  inventory.items = [selected];
+  render();
+  wait.resolve();
+  await settled();
+  expect(failed()).toBe(false);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+});
 
 it("uses the same SDK selection command for new chats with a saved API", async () => {
   const selected: Installation = {

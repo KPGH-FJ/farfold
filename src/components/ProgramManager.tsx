@@ -140,12 +140,13 @@ export function ProgramManager({
     "check" | "sdk" | "remove" | "connect" | null
   >(null);
   const checking = busy === "check" || busy === "sdk";
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setError] = useState<string | null>(null);
   const [catalogReadError, setCatalogReadError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [sdkCheck, setSdkCheck] = useState<{
     owner: string;
     report: SdkProgramReport | null;
+    error?: string;
   } | null>(null);
   const operationPending = useRef(false);
   const [change, setChange] = useState<ProgramChange | null>(null);
@@ -175,6 +176,7 @@ export function ProgramManager({
     operationPending.current = true;
     setBusy(kind);
     setError(null);
+    if (sdkCheck?.error) setSdkCheck(null);
     try {
       const result = await fn();
       if (result === false) return false;
@@ -210,6 +212,8 @@ export function ProgramManager({
   // Returning to the same program must not revive a previous check, even
   // if its reply arrived after the selection changed.
   if (sdkCheck && sdkCheck.owner !== sdkOwner) setSdkCheck(null);
+  const error =
+    actionError ?? (sdkCheck?.owner === sdkOwner ? sdkCheck.error : null);
   const ready = card.status === "connected" || prerequisitesReady;
   // A dependency found on the system can be ready without an explicit
   // program choice. Keep a separately installed version within reach.
@@ -467,13 +471,21 @@ export function ProgramManager({
                 void act("sdk", async () => {
                   const pending = { owner: sdkOwner, report: null };
                   setSdkCheck(pending);
-                  const report = await invoke<SdkProgramReport>(
-                    "agent_sdk_program_check",
-                    { agentId: card.id, installationId: item.id },
-                  );
-                  setSdkCheck((check) =>
-                    check === pending ? { owner: sdkOwner, report } : check,
-                  );
+                  try {
+                    const report = await invoke<SdkProgramReport>(
+                      "agent_sdk_program_check",
+                      { agentId: card.id, installationId: item.id },
+                    );
+                    setSdkCheck((check) =>
+                      check === pending ? { ...pending, report } : check,
+                    );
+                  } catch (reason) {
+                    const error = uiError(reason, S.failure);
+                    setSdkCheck((check) =>
+                      check === pending ? { ...pending, error } : check,
+                    );
+                    return false;
+                  }
                 });
               }}
             >
