@@ -246,6 +246,35 @@ describe("delivery scope", () => {
     });
   });
 
+  it("runs the real Windows contract on producer changes only, preserving any mixed product scope", () => {
+    const path = "scripts/delivery-windows.ps1";
+    expect(classifyDeliveryPaths([path])).toEqual({
+      frontend: false,
+      native: true,
+      product: false,
+      governance: true,
+      macNative: false,
+      windowsNative: true,
+      macProduct: false,
+      windowsProduct: false,
+    });
+    expect(classifyDeliveryPaths([path, "src-tauri/src/lib.rs"])).toMatchObject(
+      {
+        macNative: true,
+        windowsNative: true,
+        macProduct: true,
+        windowsProduct: true,
+      },
+    );
+    expect(
+      classifyDeliveryPaths([
+        "scripts/delivery-windows.test.mjs",
+        "scripts/windows-ci-comparison.mjs",
+        "scripts/delivery-runner.mjs",
+        "docs/development-delivery.md",
+      ]),
+    ).toMatchObject({ native: false, windowsNative: false, product: false });
+  });
   it("requires installed evidence for native source even in a mixed change", () => {
     expect(
       classifyDeliveryPaths([
@@ -769,7 +798,15 @@ describe("independent workflow coverage", () => {
       "utf8",
     ).replaceAll("\r\n", "\n");
     expect(delivery).not.toMatch(/^\s*concurrency:/m);
-    expect(delivery.match(/ref: \$\{\{ github.sha \}\}/g)).toHaveLength(3);
+    const checkouts = delivery.split("uses: actions/checkout@").slice(1);
+    expect(checkouts).toHaveLength(4);
+    for (const section of checkouts) {
+      const settings = section.split("\n      - ")[0];
+      expect(settings).toMatch(/^[a-f0-9]{40} /);
+      expect(settings).toContain("persist-credentials: false");
+      expect(settings).toContain("ref: ${{ github.sha }}");
+    }
+    expect(delivery).not.toContain("continue-on-error");
     expect(delivery).toContain("push:\n    branches: [main]");
     const product = classifyDeliveryPaths(["src-tauri/src/lib.rs"]);
     const tools = classifyDeliveryPaths(["scripts/task-intake.mjs"]);

@@ -10,7 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { requiredWindowsAffectedCommands } from "./delivery-check.mjs";
+import {
+  requiredWindowsAffectedCommands,
+  windowsAffectedTests,
+} from "./delivery-check.mjs";
 import {
   comparisonCommands,
   comparisonEvidence,
@@ -48,7 +51,7 @@ it("compares against the full commands without bypassing the isolated parent", (
 });
 
 const hot = parts.map((p) => p + "hidden_case");
-const other = ["first_case", "manual"];
+const other = ["first_case", "manual", ...windowsAffectedTests];
 const listed = [...hot, ...other];
 const manifest =
   listed.map((n) => n + ": test").join("\r\n") +
@@ -91,6 +94,50 @@ function output(rows) {
     "\r\nrunning 0 tests\r\n\r\nsuccesses:\r\n\r\nsuccesses:\r\n\r\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
   );
 }
+it("picks up new targets without charging their filtered cases to --lib", () => {
+  const added = {
+    tests: manifest.replace(
+      "\r\n0 tests, 0 benchmarks",
+      "\r\nanother_binary: test\r\n1 test, 0 benchmarks",
+    ),
+    ignored,
+  };
+  const withTarget = (rows) =>
+    output(rows)
+      .replace("ok. 0 passed", "ok. 1 passed")
+      .replace(
+        "running 0 tests\r\n\r\nsuccesses:\r\n\r\nsuccesses:",
+        "running 1 test\r\ntest another_binary ... ok\r\n\r\nsuccesses:\r\n\r\nsuccesses:\r\n    another_binary",
+      );
+  const all = comparisonEvidence("reference", added, withTarget(listed));
+  expect([
+    ...comparisonEvidence("remaining", added, withTarget(other)),
+    ...comparisonEvidence("maintenance", added, library(hot)),
+  ]).toEqual(all);
+  expect(() => comparisonEvidence("remaining", added, output(other))).toThrow();
+  expect(() =>
+    comparisonEvidence(
+      "maintenance",
+      {
+        ...added,
+        tests: added.tests.replace("another_binary", hot[1] + "_twin"),
+      },
+      library(hot),
+    ),
+  ).toThrow();
+  expect(() =>
+    comparisonEvidence(
+      "reference",
+      {
+        ...added,
+        tests: added.tests
+          .replace("10 tests", "9 tests")
+          .replace("1 test,", "2 tests,"),
+      },
+      withTarget(listed),
+    ),
+  ).toThrow();
+});
 it("counts the parent once even when it captures an isolated process log", () => {
   const payload = [
     "",
@@ -162,12 +209,12 @@ it("compares statuses and identities independent of scheduling order", () => {
     ),
   ];
   expect(split).toEqual(full);
-  expect(split[0]).toMatchObject({ passed: 1, ignored: 1 });
+  expect(split[0]).toMatchObject({ passed: 5, ignored: 1 });
   expect(JSON.stringify(split)).not.toContain("hidden_case");
   const changed = output(other)
     .replace("ignored, manual only", "ok")
     .replace("    first_case\r\n", "    first_case\r\n    manual\r\n")
-    .replace("1 passed", "2 passed")
+    .replace("5 passed", "6 passed")
     .replace("1 ignored", "0 ignored");
   expect(() => comparisonEvidence("remaining", inventory, changed)).toThrow();
   const none = {
@@ -209,6 +256,18 @@ it.each([
     ),
   ).toThrow();
 });
+it("checks every direct control against the inventory on both machines", () => {
+  for (const name of windowsAffectedTests) {
+    const wrong = { ...inventory, tests: manifest.replace(name, "alternate") };
+    const disabled = { ...inventory, ignored: ignored.replace("manual", name) };
+    for (const sample of [wrong, disabled]) {
+      expect(() =>
+        comparisonEvidence("maintenance", sample, library(hot)),
+      ).toThrow();
+    }
+  }
+});
+
 it("validates the other group in the independent inventory before accepting a shard", () => {
   expect(() =>
     comparisonEvidence(

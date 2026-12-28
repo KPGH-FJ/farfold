@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { diagnoseAttempt, sameDelivery } from "./delivery-attempt.mjs";
+import {
+  diagnoseAttempt,
+  sameDelivery,
+  repeatIssue,
+} from "./delivery-attempt.mjs";
 
 const base = "dae23771d8135ecbd11026d0819c7575717d582e";
 const head = "f491c6cf482cb7a4548422d9ed66853b89efedf1";
@@ -783,4 +787,135 @@ it("skips partial diagnosis until both preview and job identity are known", () =
     { run: { ...activeRun, event: "push" }, target: null, logs: () => "" },
   ])
     expect(waiting(options)).not.toHaveProperty("cancelled");
+});
+
+it("requires Windows and the appropriate scheduling result for the tested workflow", () => {
+  const jobs = [
+    scope,
+    { ...macCancelled, conclusion: "success", runner_id: 1234 },
+    {
+      ...win,
+      id: 4,
+      name: "Windows scheduling after Mac assignment",
+      labels: ["ubuntu-24.04"],
+      conclusion: "skipped",
+    },
+    {
+      ...win,
+      id: 5,
+      name: "Windows affected engineering checks",
+      conclusion: "success",
+    },
+    { ...scope, id: 7, name: "Farfold delivery check" },
+  ];
+  const read = (rows = jobs, attempt = 1, layout = "gated") =>
+    check({
+      run: { ...run, run_attempt: attempt, conclusion: "success" },
+      jobs: rows,
+      resolveScope: () => ({
+        macNative: true,
+        windowsNative: true,
+        windowsLayout: layout,
+      }),
+      logs: (id) => (id === 1 ? log() : "step=09 ms=58 exit=2"),
+    });
+  expect(read().state).toBe("verify-results");
+  expect(read(jobs, 2).state).toBe("required-job-missing");
+  expect(
+    read(
+      jobs.map((j) => (j.id === 4 ? { ...j, conclusion: "success" } : j)),
+      2,
+    ).state,
+  ).toBe("verify-results");
+  for (const id of [4, 5])
+    expect(read(jobs.filter((j) => j.id !== id)).state).toBe(
+      "required-job-missing",
+    );
+  expect(
+    read([...jobs, { ...win, id: 11, conclusion: "success" }]).state,
+  ).not.toBe("verify-results");
+  expect(read(jobs, 1, "serial").state).not.toBe("verify-results");
+  const legacy = [
+    jobs[0],
+    jobs[1],
+    { ...win, conclusion: "success" },
+    jobs.at(-1),
+  ];
+  expect(read(legacy).state).toBe("required-job-missing");
+  expect(read(legacy, 1, "serial").state).toBe("verify-results");
+  expect(
+    read(jobs.map((j) => (j.id === 5 ? { ...j, conclusion: "failure" } : j))),
+  ).toMatchObject({
+    state: "engineering-failed",
+    failures: [{ platform: "Windows", step: "09", exit: "2" }],
+  });
+  expect(
+    read(jobs.map((j) => (j.id === 5 ? { ...j, labels: ["ubuntu-24.04"] } : j)))
+      .state,
+  ).not.toBe("verify-results");
+});
+
+it("compares distinct failed executions of the same checkout only", () => {
+  const sample = (
+    attempt,
+    job = win,
+    failure = { platform: "Windows", step: "09", exit: "101", rustCase: 5 },
+  ) => {
+    const time = (v) =>
+      new Date(1767225600000 + attempt * 120000 + v * 1000).toISOString();
+    return {
+      run: { ...run, run_attempt: attempt, run_started_at: time(0) },
+      jobs: [
+        {
+          ...job,
+          run_id: run.id,
+          run_attempt: attempt,
+          id: 100 + attempt,
+          status: "completed",
+          started_at: time(2),
+          completed_at: time(61),
+        },
+      ],
+      detail: {
+        runId: run.id,
+        attempt,
+        checkoutVerified: true,
+        checkout: preview,
+        eventBase: base,
+        coverage: {},
+        failures: [failure],
+        state: failure.runner ? "runner-unavailable" : "engineering-failed",
+      },
+    };
+  };
+  const unavailable = { platform: "Mac", runner: "unavailable" };
+  expect(
+    repeatIssue(
+      sample(2, macCancelled, unavailable),
+      sample(1, macCancelled, unavailable),
+    )?.reason,
+  ).toBe("repeated-mac");
+  expect(repeatIssue(sample(2), sample(1))?.reason).toBe("repeated-case");
+  const coarse = { platform: "Windows", step: "09", exit: "101" };
+  expect(
+    repeatIssue(sample(2, win, coarse), sample(1, win, coarse))?.reason,
+  ).toBe("repeated-step");
+  expect(repeatIssue(sample(2, win, coarse), sample(1))).toBeUndefined();
+  for (const mutate of [
+    (row) => (row.jobs[0].started_at = sample(1).jobs[0].started_at),
+    (row) => (row.jobs[0].id = sample(1).jobs[0].id),
+    (row) => (row.jobs[0].conclusion = "success"),
+    (row) => (row.detail.failures[0].rustCase = 4),
+    (row) => (row.detail.coverage = undefined),
+    (row) => (row.detail.attempt = 4),
+    (row) => (row.detail.mismatches = ["checkout"]),
+    (row) => (row.detail.state = "unknown"),
+    (row) => (row.detail.checkout = old),
+    (row) => (row.detail.eventBase = old),
+    (row) => (row.detail.checkoutVerified = false),
+  ]) {
+    const current = sample(2);
+    mutate(current);
+    expect(repeatIssue(current, sample(1))).toBeUndefined();
+  }
 });

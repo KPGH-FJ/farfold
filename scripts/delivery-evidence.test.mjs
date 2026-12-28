@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import {
   git,
   createPreview,
+  prepareGitHubFixture,
   reviewResponses,
 } from "./delivery-preview.fixture.mjs";
 import { join } from "node:path";
@@ -877,6 +878,7 @@ function runDeliveryCli({
   deliveryRuns,
   diagnose = false,
   windowsJob = "success",
+  gated = false,
   windowsReport,
   ownerRequest,
   previewTree,
@@ -887,6 +889,7 @@ function runDeliveryCli({
     removes,
     diverged,
     ownerRequest,
+    gated,
   });
   const { base, head, merge, remote } = candidate;
   const f = fixture({ reviewBy, candidate });
@@ -948,37 +951,10 @@ function runDeliveryCli({
     currentPr,
     windowsReport,
     windowsJob,
+    gated,
     deliveryRuns,
   });
-  f.writeJson("gh-results.json", ghResults);
-  writeFileSync(
-    join(f.options.rootDir, "gh"),
-    `#!${process.execPath}
-const { existsSync, readFileSync, writeFileSync } = require("node:fs");
-const { join } = require("node:path");
-const results = JSON.parse(readFileSync("gh-results.json", "utf8"));
-const [method, path] = process.argv.slice(2);
-console.error("synthetic-private-delivery");
-if (method === "run" && path === "download") {
-  const dir = process.argv[process.argv.indexOf("--dir") + 1];
-  const name = process.argv[process.argv.indexOf("--name") + 1];
-  if (name === "delivery-windows-1") {
-    writeFileSync(join(dir, "delivery-windows.json"), JSON.stringify(results.windows));
-  } else if (name === "delivery-checks-1") {
-    writeFileSync(join(dir, "delivery-checks.json"), JSON.stringify(results.report));
-  } else process.exit(8);
-} else {
-  const key = method === "pr" ? (existsSync("gh-pr-read") ? "currentPr" : "pr") : path.split("/").slice(3).join("/");
-  if (method === "pr") writeFileSync("gh-pr-read", "");
-  if (!(key in results)) {
-    console.error("Unexpected GitHub request: " + key);
-    process.exit(8);
-  }
-  console.log(key.endsWith("/logs") ? results[key] : JSON.stringify(results[key]));
-}
-`,
-    { mode: 0o700 },
-  );
+  prepareGitHubFixture(cwd, ghResults);
   const cli = fileURLToPath(new URL("./delivery-pr.mjs", import.meta.url));
   const args = diagnose
     ? ["--diagnose", "2"]
@@ -1058,6 +1034,54 @@ posixTest(
         windowsNative: false,
       },
     });
+  },
+);
+
+posixTest(
+  "requires gated evidence on a Windows producer change without claiming a product installation",
+  () => {
+    const r = runDeliveryCli({
+      adds: ["scripts/delivery-windows.ps1"],
+      gated: true,
+      product: false,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout).scope).toMatchObject({
+      windowsNative: true,
+      product: false,
+      macNative: false,
+    });
+  },
+);
+posixTest.each([
+  ["both reports", {}, 0],
+  ["both reports in a complete retry", { id: 82, run: { run_attempt: 2 } }, 0],
+  ["a missing gate", { omit: 3 }, 1],
+  ["a missing Windows job", { omit: 2 }, 1],
+  ["a legacy job list", { legacy: true }, 1],
+  ["a skipped Windows job", { jobs: { 2: { conclusion: "skipped" } } }, 1],
+  ["a first-attempt gate", { jobs: { 3: { conclusion: "success" } } }, 1],
+  [
+    "a missing retry gate",
+    { run: { run_attempt: 2 }, jobs: { 3: { conclusion: "skipped" } } },
+    1,
+  ],
+  [
+    "a wrong runner",
+    { run: { run_attempt: 2 }, jobs: { 3: { labels: ["windows-2022"] } } },
+    1,
+  ],
+])(
+  "validates the tested scheduling workflow with %s",
+  (_case, options, status) => {
+    const result = runDeliveryCli({
+      adds: ["src-tauri/src/lib.rs"],
+      gated: true,
+      deliveryRuns: [options],
+    });
+    expect(result.status, result.stderr).toBe(status);
+    if (status) expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain("synthetic-private-delivery");
   },
 );
 

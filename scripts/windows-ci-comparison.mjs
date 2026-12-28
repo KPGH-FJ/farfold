@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import {
   parseWindowsTestResult,
   requiredWindowsAffectedCommands,
+  windowsAffectedTests,
   rustFailureCase,
 } from "./delivery-check.mjs";
 
@@ -113,31 +114,49 @@ function checkSuccessLists(text, rows, summaries) {
   assert.equal(next, rows.length);
 }
 
-function manifest(text) {
-  const names = text.replaceAll("\r", "").split("\n").filter(Boolean);
-  const totals = names.filter((line) =>
-    /^\d+ tests?, 0 benchmarks?$/.test(line),
-  );
-  const cases = names
-    .filter((line) => /^[\w:]+: test$/.test(line))
-    .map((line) => line.slice(0, -6));
-  const listed = totals.reduce((n, row) => n + parseInt(row, 10), 0);
-  assert.ok(totals.length);
-  assert.equal(cases.length + totals.length, names.length);
-  assert.equal(cases.length, listed);
+function list(text) {
+  const names = text.replaceAll("\r\n", "\n").split("\n").filter(Boolean);
+  const suites = [],
+    totals = [];
+  let current = [];
+  for (const line of names) {
+    if (/^[\w:]+: test$/.test(line)) {
+      current.push(line.slice(0, -6));
+      continue;
+    }
+    assert.match(line, /^\d+ tests?, 0 benchmarks?$/);
+    assert.equal(current.length, parseInt(line, 10));
+    totals.push(line);
+    suites.push(current);
+    current = [];
+  }
+  assert.ok(totals.length && current.length === 0);
+  const cases = suites.flat();
   assert.equal(new Set(cases).size, cases.length);
-  return { names, totals, cases, listed };
+  return { names, totals, cases, listed: cases.length, suites };
 }
 
 // Compare identities, not just totals. No raw case names leave the process.
 export function comparisonEvidence(lane, inventory, output, report = () => {}) {
   assert.ok(["reference", "remaining", "maintenance"].includes(lane));
-  const { names, totals, cases, listed } = manifest(inventory.tests);
-  const disabled = manifest(inventory.ignored);
+  const { names, totals, cases, listed, suites } = list(inventory.tests);
+  const disabled = list(inventory.ignored);
   assert.equal(disabled.totals.length, totals.length);
   const ignored = new Set(disabled.cases);
   const all = new Set(cases);
   assert.ok(disabled.cases.every((name) => all.has(name)));
+  // The four direct controls are additional executions. They must also be
+  // runnable members of the unfiltered suite and of the remaining partition.
+  assert.equal(new Set(windowsAffectedTests).size, 4);
+  // The maintenance command uses --lib. Binaries, integration targets and
+  // doctests also have their own summaries in the full listing. New tests
+  // outside the library are not part of its filtered-out count.
+  const library = suites.find((s) => s.includes(windowsAffectedTests[0]));
+  assert.ok(library);
+  const members = new Set(library);
+  for (const name of windowsAffectedTests)
+    assert.ok(members.has(name) && !ignored.has(name) && !maintenance(name));
+  assert.ok(cases.filter(maintenance).every((name) => members.has(name)));
   const covered = modules.filter((part) =>
     cases.some((name) => name.includes(part)),
   );
@@ -184,7 +203,10 @@ export function comparisonEvidence(lane, inventory, output, report = () => {}) {
   ]) {
     assert.equal(rows.filter((row) => row[2] === outcome).length, total(index));
   }
-  assert.equal(total(3), cases.length - rows.length);
+  assert.equal(
+    total(3),
+    (lane === "maintenance" ? library.length : cases.length) - rows.length,
+  );
   for (const [, name, outcome] of rows)
     assert.equal(outcome, ignored.has(name) ? "ignored" : "ok");
   const inventoryDigest = hash(

@@ -313,15 +313,21 @@ export function classifyDeliveryPaths(paths) {
     (path) => !agentInstructions.test(path),
   );
   const frontend = implementationPaths.some((path) => frontendInput.test(path));
-  const native = implementationPaths.some(nativeInput);
+  // Changes to the Windows entry point must exercise the real
+  // PR and main jobs. Keep unrelated tooling lightweight. It introduces no
+  // installed-product path and never replace product coverage in a mixed diff.
+  const producer = implementationPaths.some(
+    (path) => path === "scripts/delivery-windows.ps1",
+  );
+  const native = producer || implementationPaths.some(nativeInput);
   const macNative = implementationPaths.some(
     (path) => nativeInput(path) && !isWindowsOnly(path),
   );
   // Shared Rust and packaging inputs affect both native builds. Shared
   // frontend behavior affects both installations without forcing Cargo.
-  const windowsNative = implementationPaths.some(
-    (path) => nativeInput(path) && !isMacOnly(path),
-  );
+  const windowsNative =
+    producer ||
+    implementationPaths.some((path) => nativeInput(path) && !isMacOnly(path));
   const isTest = (path) =>
     windowsPlatformTests.has(path) ||
     windowsWorktreeTests.has(path) ||
@@ -455,4 +461,35 @@ export function assertInstalledEvidencePlatforms(scope, receipts) {
       "Applicable product changes require native Windows installed evidence.",
     );
   }
+}
+
+// Shared by pre-sync coordination and the post-merge pre-push report. Paths
+// describe review risk only. They never change the actual delivery scope.
+export function syncCategory(paths, increment = classifyDeliveryPaths(paths)) {
+  // The Windows runner also requests native CI. On its own it may
+  // change the delivery protocol, so keep the reader compatibility reminder.
+  if (
+    increment.frontend ||
+    (increment.native &&
+      paths.some((path) => !agentInstructions.test(path) && nativeInput(path)))
+  )
+    return "review-upstream";
+  if (
+    paths.some((path) =>
+      /^(?:\.github\/(?:workflows|actions)\/|scripts\/(?:delivery-|check-project-docs\.|public-)|docs\/development-delivery\.md$)/.test(
+        path,
+      ),
+    )
+  )
+    return "review-checks";
+  if (
+    paths.length &&
+    paths.every((path) =>
+      /^(?:AGENTS|README|PRODUCT|INTERNAL-USE|(?:docs|plans)\/.+)\.md$/.test(
+        path,
+      ),
+    )
+  )
+    return "check-need";
+  return "coordinate";
 }

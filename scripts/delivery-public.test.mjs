@@ -35,6 +35,11 @@ function step(name) {
   const block = workflow
     .split("- name: " + name + "\n")[1]
     .split("\n      - ")[0];
+  if (block.includes("run: ./scripts/delivery-windows.ps1"))
+    return readFileSync("scripts/delivery-windows.ps1", "utf8").replaceAll(
+      "\r",
+      "",
+    );
   return block.split("run: |\n")[1].replace(/^ {10}/gm, "");
 }
 
@@ -747,7 +752,7 @@ shellTest("retains the whole range of a multi-commit push", () => {
 shellTest(
   "separately checks a native push and its tooling-only successor",
   () => {
-    const verify = (native, affected, windows) =>
+    const verify = (native, affected, windows, extra = {}) =>
       spawnSync("bash", ["-e", "-c", step("Require all applicable jobs")], {
         env: {
           SCOPE: "success",
@@ -756,11 +761,68 @@ shellTest(
           FRONTEND: "false",
           AFFECTED: affected,
           WINDOWS_AFFECTED: windows,
+          ADMISSION: "skipped",
+          SCOPE_EXECUTION: "91/1/tested",
+          AFFECTED_EXECUTION: "91/1/tested",
+          WINDOWS_EXECUTION: "91/1/tested",
+          GITHUB_RUN_ID: "91",
+          GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_SHA: "tested",
+          ...extra,
         },
       }).status;
     expect(verify(true, "success", "success")).toBe(0);
     expect(verify(true, "skipped", "success")).not.toBe(0);
     expect(verify(true, "success", "skipped")).not.toBe(0);
     expect(verify(false, "skipped", "skipped")).toBe(0);
+    const retry = {
+      GITHUB_RUN_ATTEMPT: "2",
+      SCOPE_EXECUTION: "91/2/tested",
+      AFFECTED_EXECUTION: "91/2/tested",
+      WINDOWS_EXECUTION: "91/2/tested",
+      ADMISSION: "success",
+      ADMISSION_EXECUTION: "91/2/tested",
+    };
+    expect(verify(true, "success", "success", retry)).toBe(0);
+    // A Windows producer change has no Mac job, even on a full retry.
+    const windowsOnly = {
+      ...retry,
+      MAC_NATIVE: "false",
+      ADMISSION: "skipped",
+      ADMISSION_EXECUTION: "",
+      AFFECTED_EXECUTION: "",
+    };
+    expect(verify(true, "skipped", "success", windowsOnly)).toBe(0);
+    expect(verify(true, "skipped", "skipped", windowsOnly)).toBe(1);
+    for (const wrong of ["", "92/2/tested", "91/2/other"]) {
+      expect(
+        verify(true, "skipped", "success", {
+          ...windowsOnly,
+          WINDOWS_EXECUTION: wrong,
+        }),
+      ).toBe(1);
+    }
+    for (const key of [
+      "ADMISSION_EXECUTION",
+      "SCOPE_EXECUTION",
+      "AFFECTED_EXECUTION",
+      "WINDOWS_EXECUTION",
+    ]) {
+      expect(
+        verify(true, "success", "success", { ...retry, [key]: "91/1/tested" }),
+      ).not.toBe(0);
+    }
+    for (const ADMISSION of ["skipped", "failure", "cancelled"])
+      expect(
+        verify(true, "success", "success", { ...retry, ADMISSION }),
+      ).not.toBe(0);
+    expect(
+      verify(true, "success", "success", {
+        ...retry,
+        MAC_NATIVE: "false",
+        FRONTEND: "true",
+        ADMISSION: "skipped",
+      }),
+    ).toBe(0);
   },
 );

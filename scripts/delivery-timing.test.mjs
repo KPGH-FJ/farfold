@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   measureDelivery,
+  successHint,
   readTiming,
   summarizeDelivery,
 } from "./delivery-timing.mjs";
@@ -246,4 +247,210 @@ it("includes the exact ten percent regression boundary", () => {
   expect(summarizeDelivery(samples).groups[row.group].slower).toEqual([
     { event: "pull_request", metric: "seconds", prior: 3000, current: 3300 },
   ]);
+});
+
+const gated = (attempt = 1) => {
+  const rows = jobs(attempt);
+  return [
+    ...rows,
+    {
+      ...rows[0],
+      id: 10 * attempt + 4,
+      name: "Windows scheduling after Mac assignment",
+      ...(attempt === 1
+        ? { runner_id: null, steps: [], conclusion: "skipped" }
+        : { runner_id: 120 }),
+    },
+  ];
+};
+it("separates platform and retry costs without reading beyond this attempt", () => {
+  expect(measureDelivery(run, page(gated()))).toMatchObject({
+    macSeconds: 90,
+    windowsSeconds: 170,
+    scheduling: { jobs: 0, ubuntuSeconds: 0 },
+  });
+  const all = [...gated(), ...gated(2)];
+  const paid = measureDelivery(retry, page(all));
+  expect(paid.scheduling).toMatchObject({ jobs: 1, ubuntuSeconds: 14 });
+  expect(successHint(retry, all)).toMatchObject({ reason: "retry" });
+  all.at(-1).conclusion = "failure";
+  expect(() => measureDelivery(retry, page(all))).toThrow();
+  const long = { ...run, updated_at: iso(2800) };
+  expect(successHint(long, gated())).toMatchObject({ reason: "long-dual" });
+  expect(successHint(long, [])).toBeUndefined();
+  const sample = measureDelivery(long, page(gated()));
+  expect(
+    summarizeDelivery(
+      Array.from({ length: 10 }, (_, id) => ({ ...sample, id: id + 1 })),
+    ).investigations,
+  ).toContainEqual(expect.objectContaining({ reason: "timing" }));
+});
+it("separates multiple unassigned attempts from a consecutive failure and rejects impossible times", () => {
+  const rows = [...jobs(1), ...jobs(2), ...jobs(3)];
+  for (const j of rows) {
+    if (j.name === "Farfold delivery check") j.conclusion = "failure";
+    if (j.labels[0] !== "macos-15") continue;
+    if (j.run_attempt === 2) j.conclusion = "failure";
+    else Object.assign(j, { conclusion: "cancelled", runner_id: 0, steps: [] });
+  }
+  const read = () =>
+    measureDelivery(
+      {
+        ...retry,
+        conclusion: "failure",
+        run_attempt: 3,
+        run_started_at: iso(800),
+        updated_at: iso(1000),
+      },
+      page(rows),
+      () => [
+        {
+          message:
+            "The job was not acquired by Runner of type hosted even after multiple attempts",
+        },
+      ],
+    );
+  const result = summarizeDelivery([read()]);
+  expect(result.macUnassigned).toBe(2);
+  expect(result.investigations[0].next).toContain("多次");
+  expect(result.investigations[0].next).not.toContain("连续");
+  // Earlier attempts can overlap even if both end before the final retry.
+  const second = rows[5];
+  rows[5] = {
+    ...second,
+    conclusion: "cancelled",
+    runner_id: 0,
+    steps: [],
+    started_at: iso(30),
+    completed_at: iso(100),
+  };
+  expect(read).toThrow();
+  rows[5] = { ...second, started_at: iso(190) };
+  expect(read).toThrow();
+  rows[5] = { ...second, started_at: iso(198) };
+  expect(read().missedMac).toBe(2);
+  rows[5] = second;
+  rows[9].started_at = rows[1].started_at;
+  rows[9].completed_at = rows[1].completed_at;
+  expect(read().missedMac).toBe(1);
+  rows[9].completed_at = iso(840);
+  expect(read).toThrow();
+  rows[9].started_at = iso(890);
+  expect(read).toThrow();
+});
+
+it("accounts for admission time and Windows activity on fresh, confirmed Mac misses only", () => {
+  const rows = [...gated(), ...gated(2)];
+  const miss = { runner_id: 0, steps: [], conclusion: "cancelled" };
+  const skip = { runner_id: null, steps: [], conclusion: "skipped" };
+  for (const row of rows) {
+    if (row.labels[0] === "macos-15") Object.assign(row, miss);
+    if (row.name === "Farfold delivery check") row.conclusion = "failure";
+    if (row.run_attempt === 2 && row.labels[0] === "windows-2022")
+      Object.assign(row, skip);
+  }
+  const notes = () => [
+    {
+      message:
+        "The job was not acquired by Runner of type hosted even after multiple attempts",
+      annotation_level: "failure",
+    },
+  ];
+  const read = (annotations = notes) =>
+    measureDelivery(
+      { ...retry, conclusion: "failure" },
+      page(rows),
+      annotations,
+    );
+  const gate = rows[9];
+  Object.assign(gate, {
+    conclusion: "failure",
+    started_at: iso(415),
+    completed_at: iso(512),
+    steps: [
+      {
+        name: "Check whether Windows should start",
+        status: "completed",
+        conclusion: "failure",
+        started_at: iso(417),
+        completed_at: iso(511),
+      },
+    ],
+  });
+  const result = summarizeDelivery([read(), { id: 23, state: "unknown" }]);
+  expect(result.scheduling).toEqual({
+    jobs: 1,
+    ubuntuSeconds: 97,
+    skippedOnMiss: 1,
+    windowsSecondsOnMiss: 170,
+  });
+  expect(result.machineSeconds.windows).toBe(170);
+  expect(
+    summarizeDelivery([{ id: 23, state: "unknown" }]).scheduling,
+  ).toBeNull();
+  expect(
+    summarizeDelivery([{ ...read(), scheduling: undefined }]).scheduling,
+  ).toBeNull();
+  const check = gate.steps[0];
+  gate.steps = [{ ...check, name: "Prepare pinned runtime" }];
+  expect(read().scheduling.skippedOnMiss).toBe(0);
+  gate.steps = [check, { ...check }];
+  expect(read().scheduling.skippedOnMiss).toBe(0);
+  gate.steps = [{ ...check, completed_at: iso(418) }];
+  gate.completed_at = iso(418);
+  expect(read().scheduling.skippedOnMiss).toBe(0);
+  gate.completed_at = iso(512);
+  expect(read().scheduling.skippedOnMiss).toBe(0);
+  gate.steps = [check];
+  for (const patch of [
+    {},
+    { ...read().scheduling, jobs: -1 },
+    { ...read().scheduling, skippedOnMiss: 1.1 },
+  ])
+    expect(
+      summarizeDelivery([{ ...read(), scheduling: patch }]).scheduling,
+    ).toBeNull();
+  const oldTime = rows[1].started_at;
+  rows[1].started_at = rows[6].started_at;
+  expect(() => read()).toThrow();
+  rows[1].started_at = oldTime;
+  const unconfirmed = measureDelivery(
+    { ...retry, conclusion: "failure" },
+    page(rows),
+    (id) => (id === rows[1].id ? [] : notes()),
+  );
+  expect(unconfirmed.scheduling.skippedOnMiss).toBe(0);
+  expect(read(() => []).scheduling).toEqual({
+    jobs: 1,
+    ubuntuSeconds: 97,
+    skippedOnMiss: 0,
+    windowsSecondsOnMiss: 0,
+  });
+  gate.conclusion = "cancelled";
+  expect(read().scheduling.skippedOnMiss).toBe(0);
+  gate.conclusion = "failure";
+  Object.assign(rows[7], miss);
+  expect(read().scheduling.skippedOnMiss).toBe(0);
+  Object.assign(rows[7], gated(2)[2], { started_at: iso(520) });
+  gate.conclusion = "success";
+  expect(read().scheduling).toEqual({
+    jobs: 1,
+    ubuntuSeconds: 97,
+    skippedOnMiss: 0,
+    windowsSecondsOnMiss: 240,
+  });
+  Object.assign(rows[7], rows[2], { id: 22, run_attempt: 2 });
+  expect(read().scheduling.windowsSecondsOnMiss).toBe(170);
+  const old = jobs();
+  Object.assign(old[1], miss);
+  old[3].conclusion = "failure";
+  expect(
+    measureDelivery({ ...run, conclusion: "failure" }, page(old), notes)
+      .scheduling,
+  ).toEqual({
+    jobs: 0,
+    ubuntuSeconds: 0,
+    skippedOnMiss: 0,
+    windowsSecondsOnMiss: 170,
+  });
 });
