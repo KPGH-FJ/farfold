@@ -15,7 +15,7 @@ export function git(cwd, ...args) {
 
 export function createPreview(
   roots,
-  { adds, removes, diverged, ownerRequest },
+  { adds, removes, diverged, ownerRequest, gated },
 ) {
   const remote = mkdtempSync(join(tmpdir(), "farfold-delivery-git-"));
   roots.push(remote);
@@ -40,6 +40,13 @@ export function createPreview(
         join(remote, "scripts", name),
         { recursive: true },
       );
+  mkdirSync(join(remote, ".github/workflows"), { recursive: true });
+  writeFileSync(
+    join(remote, ".github/workflows/delivery.yml"),
+    gated
+      ? "jobs:\n  windows-admission:\n  affected-windows:\n"
+      : "jobs:\n  affected-windows:\n",
+  );
   write("docs/original.md");
   removes.forEach(write);
   const initial = commit("Initial base");
@@ -82,6 +89,7 @@ export function reviewResponses({
   currentPr,
   windowsReport,
   windowsJob,
+  gated,
   deliveryRuns,
 }) {
   const { base, head, merge, headTree, mergeTree } = candidate;
@@ -165,6 +173,17 @@ export function reviewResponses({
         "windows-2022",
         scope.windowsNative ? windowsJob : "skipped",
       ],
+      ...(gated && !options.legacy
+        ? [
+            [
+              "Windows scheduling after Mac assignment",
+              "ubuntu-24.04",
+              scope.macNative && scope.windowsNative && run.run_attempt > 1
+                ? "success"
+                : "skipped",
+            ],
+          ]
+        : []),
       ["Farfold delivery check", "ubuntu-24.04", "success"],
     ]
       .map(([name, label, conclusion], i) => ({
@@ -197,6 +216,11 @@ export function reviewResponses({
       "  PR_HEAD: " + (options.head ?? head),
       options.scopeLog ?? "synthetic-private-delivery",
     ].join("\n");
+    const artifact = (name) =>
+      "download/" + id + "/" + name + "-" + run.run_attempt;
+    ghResults[artifact("delivery-checks")] = ghResults.report;
+    if (scope.windowsNative)
+      ghResults[artifact("delivery-windows")] = ghResults.windows;
     return run;
   });
   ghResults[
@@ -236,5 +260,55 @@ export function reviewResponses({
       ],
     ];
   }
+  delete ghResults.windows;
+  delete ghResults.report;
   return ghResults;
+}
+
+// Exercise the actual CLI, file transfers, second PR read and unknown request
+// failures. Materialize synthetic responses once per case, not per gh process.
+// Only numeric indices become filenames. No payload is interpolated into sh.
+export function prepareGitHubFixture(root, responses) {
+  const keys = Object.keys(responses);
+  for (const [i, key] of keys.entries()) {
+    if (/[\r\n]/.test(key)) throw Error("Invalid fixture key");
+    const value = responses[key];
+    if (value === undefined) continue;
+    writeFileSync(
+      join(root, "response-" + i),
+      key.endsWith("/logs") ? value + "\n" : JSON.stringify(value),
+    );
+  }
+  writeFileSync(join(root, "response-keys"), keys.join("\n") + "\n");
+  writeFileSync(
+    join(root, "gh"),
+    `#!/bin/sh
+set -eu
+echo synthetic-private-delivery >&2
+case "$1/$2" in
+  pr/view)
+    key=pr
+    if test -e gh-pr-read; then key=currentPr; fi
+    : >gh-pr-read ;;
+  run/download)
+    test "$4/$6" = "--name/--dir"
+    case "$5" in
+      delivery-checks-*) name=delivery-checks ;;
+      delivery-windows-*) name=delivery-windows ;;
+      *) exit 8 ;;
+    esac
+    key="download/$3/$5"
+    exec >"$7/$name.json" ;;
+  api/repos/'{owner}'/'{repo}'/*) key=\${2#*/*/*/} ;;
+  *) exit 8 ;;
+esac
+i=0
+while IFS= read -r path; do
+  if test "$key" = "$path"; then exec cat "response-$i"; fi
+  i=$((i+1))
+done < response-keys
+exit 8
+`,
+    { mode: 0o700 },
+  );
 }

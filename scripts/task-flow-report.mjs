@@ -161,6 +161,7 @@ export function brief(r) {
     r.overlap?.unexamined.length
       ? "差异未核 #" + r.overlap.unexamined.join("/#")
       : null,
+    pushHint(r.pushAdvice),
     r.merge
       ? "合入已有操作 " + r.merge.goal + " " + r.merge.status + "，查原结果"
       : r.order.length
@@ -206,4 +207,26 @@ export function brief(r) {
     r.notice,
   );
   return lines.filter(Boolean).join("\n");
+}
+
+function pushHint(hint) {
+  if (!hint) return;
+  const next = {
+    pending: "先核原操作、归属和终态。结果不明时不重复执行。",
+    inspect: "上游或预览未核清，查原件。",
+    dependencies: "有交叉改动或依赖，先核冲突和补验范围。",
+    "review-upstream": "主线改了产品或工程输入，影响正确性时及时同步。",
+    "review-checks": "主线改了交付规则，先核安全要求及回执兼容性。",
+    refresh: "临近交付或需优先处置，核当前主线、预览和应补验范围。",
+    combine:
+      "先核交叉改动。无依赖或保全需要时，随下次实质更新一起推送，交付前核最新预览。",
+  };
+  return [
+    hint.first && "先核 #" + hint.first + " 的交付进度",
+    hint.repeat &&
+      "本任务同候选换基线累计 " + hint.repeat + " 次，复核重复检查",
+    next[hint.reason],
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }

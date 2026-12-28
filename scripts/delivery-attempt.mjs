@@ -1,4 +1,6 @@
 // Advisory only. This does not replace the reports, double-parent check or review.
+import { unassigned } from "./delivery-runner.mjs";
+
 const next = {
   "pr-metadata-mismatch": "复核 PR 自身基线和当前主线，不复用矛盾的读数。",
   "required-job-missing":
@@ -12,6 +14,27 @@ const next = {
   "runner-unavailable": "保全取消注释，核运行机分配情况。",
   unknown: "核原作业、事件及注释，缺证时不推断原因。",
 };
+export const windowsJobs = {
+  windows: "Windows affected engineering checks",
+  admission: "Windows scheduling after Mac assignment",
+};
+
+// Bind delivery to the workflow in the actual preview. A missing gate is not
+// evidence for the legacy format. Historical previews keep their own format.
+export function windowsLayout(source) {
+  const names = [
+    ...source.matchAll(
+      /^  (affected-windows|windows-remaining|windows-maintenance|windows-admission):\r?$/gm,
+    ),
+  ]
+    .map((m) => m[1])
+    .sort()
+    .join(",");
+  if (names === "affected-windows") return "serial";
+  if (names === "affected-windows,windows-admission") return "gated";
+  throw Error("Unrecognized Windows workflow layout");
+}
+
 const platforms = new Map([
   [
     "Affected engineering checks",
@@ -136,7 +159,9 @@ export function compareTarget(target) {
 
 // A successful aggregate is insufficient when the selected producer was
 // skipped or used the wrong runner. Only expose the fixed names below.
-function coverage(jobs, scope) {
+function coverage(jobs, scope, attempt) {
+  const has = (key) => jobs.some((j) => j.name === windowsJobs[key]);
+  const layout = scope.windowsLayout ?? (has("admission") ? "gated" : "serial");
   const skipped = [],
     missing = [],
     unexpected = [],
@@ -148,13 +173,26 @@ function coverage(jobs, scope) {
       "affected",
       scope.macNative ? "macos-15" : scope.frontend ? "ubuntu-24.04" : null,
     ],
+    ...(layout === "serial"
+      ? []
+      : [
+          [
+            windowsJobs.admission,
+            "admission",
+            scope.macNative && scope.windowsNative && attempt > 1
+              ? "ubuntu-24.04"
+              : null,
+          ],
+        ]),
     [
-      "Windows affected engineering checks",
+      windowsJobs.windows,
       "windows",
       scope.windowsNative ? "windows-2022" : null,
     ],
     ["Farfold delivery check", "summary", "ubuntu-24.04"],
   ];
+  if (jobs.some((j) => !requirements.some(([name]) => name === j.name)))
+    unexpected.push("other");
   for (const [name, key, runner] of requirements) {
     const job = jobs.find((item) => item.name === name);
     if (!job || job.status !== "completed") missing.push(key);
@@ -296,7 +334,7 @@ export function diagnoseAttempt({
       result.effectiveBase ?? result.eventBase,
       result.checkout,
     );
-    if (selected) result.coverage = coverage(jobs, selected);
+    if (selected) result.coverage = coverage(jobs, selected, run.run_attempt);
   }
   const failures = [];
   for (const job of jobs) {
@@ -378,24 +416,9 @@ export function diagnoseAttempt({
         continue;
       }
     }
-    if (
-      platform &&
-      job.conclusion === "cancelled" &&
-      job.runner_id === 0 &&
-      (!active || (Array.isArray(job.steps) && job.steps.length === 0))
-    ) {
-      const notes = annotations?.(job.id);
-      if (
-        Array.isArray(notes) &&
-        notes.some(
-          (note) =>
-            note?.message ===
-            "The job was not acquired by Runner of type hosted even after multiple attempts",
-        )
-      ) {
-        failures.push({ ...item, runner: "unavailable" });
-        continue;
-      }
+    if (platform && unassigned(job, annotations)) {
+      failures.push({ ...item, runner: "unavailable" });
+      continue;
     }
     failures.push({ ...item, reason: "unknown" });
   }
@@ -430,4 +453,98 @@ export function diagnoseAttempt({
       ? "verify-results"
       : "unknown",
   );
+}
+
+// Only the adjacent attempt on this exact checkout can explain recurrence.
+// A carried job can get a fresh id. Require a separate execution interval.
+export function repeatIssue(current, previous) {
+  const now = current.detail,
+    then = previous.detail;
+  if (
+    !now.checkoutVerified ||
+    !then.checkoutVerified ||
+    !now.checkout ||
+    now.checkout !== then.checkout ||
+    !(now.effectiveBase ?? now.eventBase) ||
+    (now.effectiveBase ?? now.eventBase) !==
+      (then.effectiveBase ?? then.eventBase) ||
+    now.runId !== then.runId ||
+    now.attempt !== then.attempt + 1 ||
+    current.run.head_sha !== previous.run.head_sha ||
+    current.run.event !== previous.run.event
+  )
+    return;
+  const index = ({ detail, run, jobs }) => {
+    if (
+      !["runner-unavailable", "engineering-failed"].includes(detail.state) ||
+      run.status !== "completed" ||
+      run.id !== detail.runId ||
+      run.run_attempt !== detail.attempt ||
+      !detail.coverage ||
+      (detail.mismatches?.length && !detail.metadataVerified)
+    )
+      return [];
+    const eligible = [];
+    for (const failure of detail.failures ?? []) {
+      if (
+        !failure.step &&
+        !(failure.runner === "unavailable" && failure.platform === "Mac")
+      )
+        continue;
+      const name =
+        failure.job === "tooling"
+          ? "Delivery scope and tooling"
+          : failure.platform === "Windows"
+            ? windowsJobs.windows
+            : "Affected engineering checks";
+      const job = jobs.find((j) => j.name === name);
+      if (
+        job?.status !== "completed" ||
+        job.run_id !== run.id ||
+        job.head_sha !== run.head_sha ||
+        job.run_attempt !== run.run_attempt ||
+        job.conclusion !== (failure.step ? "failure" : "cancelled")
+      )
+        continue;
+      const start = Date.parse(job.started_at),
+        end = Date.parse(job.completed_at);
+      if (!(start >= Date.parse(run.run_started_at) && end > start)) continue;
+      eligible.push({
+        key: JSON.stringify([
+          name,
+          failure.platform,
+          failure.runner,
+          failure.step,
+          failure.exit,
+          failure.rustCase,
+          failure.suite,
+          failure.testCase,
+          failure.category,
+        ]),
+        failure,
+        id: job.id,
+        start,
+        end,
+      });
+    }
+    return eligible;
+  };
+  const prior = index(previous);
+  for (const { key, id, failure, start } of index(current)) {
+    if (!prior.some((p) => p.key === key && p.id !== id && p.end <= start))
+      continue;
+    if (failure.runner)
+      return {
+        reason: "repeated-mac",
+        next: "同一检出连续未分配 Mac，核原注释及 Windows 调度，先查分配问题。",
+      };
+    return {
+      reason:
+        failure.rustCase || failure.testCase
+          ? "repeated-case"
+          : "repeated-step",
+      failure,
+      next: "同一检出出现重复失败，先查原件和既有处置，按相同条件定位，不据此归为偶发。",
+    };
+  }
 }

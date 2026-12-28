@@ -551,6 +551,7 @@ testLead(
       "task-scenarios",
       "task-intake",
       "delivery-attempt",
+      "delivery-runner",
     ]) {
       const module = "scripts/" + name + ".mjs";
       cpSync(module, join(cwd, module));

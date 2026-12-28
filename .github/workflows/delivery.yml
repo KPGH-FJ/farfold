@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
+      execution: ${{ steps.stamp.outputs.execution }}
       base: ${{ steps.scope.outputs.base }}
       fetch_depth: ${{ steps.scope.outputs.fetch_depth }}
       mac_native: ${{ steps.scope.outputs.macNative }}
@@ -111,6 +112,11 @@ jobs:
           path: ${{ runner.temp }}/delivery-checks.json
           if-no-files-found: error
           retention-days: 14
+      - &stamp
+        name: Bind success to this attempt
+        id: stamp
+        shell: bash
+        run: echo "execution=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   affected:
     name: Affected engineering checks
@@ -118,6 +124,8 @@ jobs:
     if: needs.scope.outputs.mac_native == 'true' || needs.scope.outputs.frontend == 'true'
     runs-on: ${{ needs.scope.outputs.mac_native == 'true' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 60
+    outputs:
+      execution: ${{ steps.stamp.outputs.execution }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -164,16 +172,55 @@ jobs:
           path: ${{ runner.temp }}/delivery-checks.json
           if-no-files-found: error
           retention-days: 14
+      - *stamp
+
+  # On a dual-platform retry only, check whether the last attempt really
+  # lost its Mac. Uncertain or unavailable metadata requires normal execution.
+  windows-admission:
+    name: Windows scheduling after Mac assignment
+    needs: scope
+    if: github.run_attempt != '1' && needs.scope.outputs.mac_native == 'true' && needs.scope.outputs.windows_native == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 21
+    outputs:
+      execution: ${{ steps.stamp.outputs.execution }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/delivery-runner.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.22.3
+      - name: Check whether Windows should start
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          result=$(node scripts/delivery-runner.mjs admit 2>/dev/null)
+          case "$result" in
+            assigned|parallel) echo "schedule=$result" ;;
+            unassigned) echo schedule=unassigned; exit 1 ;;
+            *) exit 1 ;;
+          esac
+      - *stamp
 
   affected-windows:
     name: Windows affected engineering checks
-    needs: scope
-    if: needs.scope.outputs.windows_native == 'true'
+    needs: [scope, windows-admission]
+    if: >-
+      !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.windows_native == 'true' &&
+      (needs.windows-admission.result == 'success' ||
+       (needs.windows-admission.result == 'skipped' && (github.run_attempt == '1' || needs.scope.outputs.mac_native == 'false')))
     runs-on: windows-2022
     timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
+    outputs:
+      execution: ${{ steps.stamp.outputs.execution }}
     steps:
       - name: Enable long Git paths before checkout
         run: git config --global core.longpaths true *> $null
@@ -193,54 +240,7 @@ jobs:
       - name: Run Windows native suite and exact worktree controls
         env:
           DELIVERY_BASE: ${{ needs.scope.outputs.base }}
-        run: |
-          $timer = [System.Diagnostics.Stopwatch]::StartNew()
-          $stage = '15'
-          try {
-            Remove-Item Env:GITHUB_OUTPUT, Env:GITHUB_STEP_SUMMARY, Env:GITHUB_ENV, Env:GITHUB_STATE, Env:GITHUB_PATH -ErrorAction SilentlyContinue
-            $fixturePython = (Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
-            & $fixturePython -c "import sys; assert sys.version_info >= (3, 9)" *> $null
-            if ($LASTEXITCODE -ne 0) {
-              $status = $LASTEXITCODE
-              Write-Output ("step=15 ms={0} exit=failure" -f $timer.ElapsedMilliseconds)
-              exit $status
-            }
-            $stage = '17'
-            $timer.Restart()
-            $head = (git rev-parse HEAD 2>$null).Trim()
-            if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) {
-              Write-Output ("step=17 ms={0} exit=1" -f $timer.ElapsedMilliseconds)
-              exit 1
-            }
-            $stage = '16'
-            $timer.Restart()
-            # Treat Node output as plain text, never as PowerShell streams.
-            $start = [System.Diagnostics.ProcessStartInfo]::new()
-            $start.FileName = @(Get-Command node.exe -CommandType Application -ErrorAction Stop)[0].Source
-            $start.WorkingDirectory = (Get-Location).Path
-            $start.UseShellExecute = $false
-            $start.RedirectStandardOutput = $true
-            $start.RedirectStandardError = $true
-            foreach ($arg in @('scripts/delivery-check.mjs', 'public', 'affected-windows', (Join-Path $env:RUNNER_TEMP 'delivery-windows.json'), $env:DELIVERY_BASE)) {
-              $start.ArgumentList.Add($arg)
-            }
-            $child = [System.Diagnostics.Process]::Start($start)
-            try {
-              $discard = $child.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)
-              while ($null -ne ($row = $child.StandardOutput.ReadLine())) {
-                if ($row -cmatch '\Astep=(0[0-9]|1[0-4]) ms=[0-9]{1,9} exit=(0|1|2|101|failure|error|signal|invalid|deferred)\z') { Write-Output $row }
-                if ($row -cmatch '\Arust-case=[1-9][0-9]{0,4}\z') { Write-Output $row }
-              }
-              $child.WaitForExit()
-              $null = $discard.GetAwaiter().GetResult()
-              exit $child.ExitCode
-            } finally {
-              $child.Dispose()
-            }
-          } catch {
-            Write-Output ("step={0} ms={1} exit=error" -f $stage, $timer.ElapsedMilliseconds)
-            exit 1
-          }
+        run: ./scripts/delivery-windows.ps1
       - name: Keep Windows engineering results
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -249,10 +249,11 @@ jobs:
           path: ${{ runner.temp }}/delivery-windows.json
           if-no-files-found: error
           retention-days: 14
+      - *stamp
 
   verify:
     name: Farfold delivery check
-    needs: [scope, affected, affected-windows]
+    needs: [scope, affected, windows-admission, affected-windows]
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -260,20 +261,37 @@ jobs:
       - name: Require all applicable jobs
         env:
           SCOPE: ${{ needs.scope.result }}
+          SCOPE_EXECUTION: ${{ needs.scope.outputs.execution }}
+          AFFECTED_EXECUTION: ${{ needs.affected.outputs.execution }}
+          ADMISSION_EXECUTION: ${{ needs.windows-admission.outputs.execution }}
           AFFECTED: ${{ needs.affected.result }}
           MAC_NATIVE: ${{ needs.scope.outputs.mac_native }}
           WINDOWS_NATIVE: ${{ needs.scope.outputs.windows_native }}
+          ADMISSION: ${{ needs.windows-admission.result }}
           WINDOWS_AFFECTED: ${{ needs.affected-windows.result }}
+          WINDOWS_EXECUTION: ${{ needs.affected-windows.outputs.execution }}
           FRONTEND: ${{ needs.scope.outputs.frontend }}
         run: |
+          set -euo pipefail
+          expected="$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
           test "$SCOPE" = success
+          test "$SCOPE_EXECUTION" = "$expected"
+          [[ "$MAC_NATIVE" =~ ^(true|false)$ && "$FRONTEND" =~ ^(true|false)$ ]] || exit 1
           if [[ "$MAC_NATIVE" == false && "$FRONTEND" == false ]]; then
             test "$AFFECTED" = skipped
           else
             test "$AFFECTED" = success
+            test "$AFFECTED_EXECUTION" = "$expected"
+          fi
+          if [[ "$MAC_NATIVE/$WINDOWS_NATIVE" == true/true && "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            test "$ADMISSION" = success
+            test "$ADMISSION_EXECUTION" = "$expected"
+          else
+            test "$ADMISSION" = skipped
           fi
           if [[ "$WINDOWS_NATIVE" == true ]]; then
             test "$WINDOWS_AFFECTED" = success
+            test "$WINDOWS_EXECUTION" = "$expected"
           else
             test "$WINDOWS_NATIVE" = false
             test "$WINDOWS_AFFECTED" = skipped

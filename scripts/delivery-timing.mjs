@@ -3,16 +3,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { unassigned } from "./delivery-runner.mjs";
+import { windowsJobs } from "./delivery-attempt.mjs";
 
 const repo = "KPGH-FJ/farfold";
-const roles = new Map([
+const original = new Map([
   ["Delivery scope and tooling", ["ubuntu-24.04"]],
   ["Affected engineering checks", ["macos-15", "ubuntu-24.04"]],
-  ["Windows affected engineering checks", ["windows-2022"]],
+  [windowsJobs.windows, ["windows-2022"]],
   ["Farfold delivery check", ["ubuntu-24.04"]],
 ]);
-const unassigned =
-  "The job was not acquired by Runner of type hosted even after multiple attempts";
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
 function time(value) {
   assert.match(value, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
@@ -20,6 +20,15 @@ function time(value) {
   assert.ok(positive(s));
   return s;
 }
+
+// Observed use only. The gate's Ubuntu time and overlapping Windows time
+// are already in machine totals, not additional usage or estimated savings.
+const schedulingUsage = () => ({
+  jobs: 0,
+  ubuntuSeconds: 0,
+  skippedOnMiss: 0,
+  windowsSecondsOnMiss: 0,
+});
 
 export function measureDelivery(run, page, annotations = () => []) {
   const { id, run_attempt: attempt, head_sha: head, event, conclusion } = run;
@@ -47,7 +56,10 @@ export function measureDelivery(run, page, annotations = () => []) {
     end = time(run.updated_at);
   assert.ok(start <= last && last <= end);
   const { jobs, total_count } = page;
-  // Only the four known jobs, once per attempt, including skipped jobs.
+  // All attempts of one run must have the same known layout, including skips.
+  const gated = jobs.some((j) => j.name === windowsJobs.admission);
+  const roles = new Map(original);
+  if (gated) roles.set(windowsJobs.admission, ["ubuntu-24.04"]);
   assert.equal(total_count, attempt * roles.size);
   assert.equal(jobs.length, total_count);
   assert.equal(new Set(jobs.map((job) => job.id)).size, total_count);
@@ -57,11 +69,25 @@ export function measureDelivery(run, page, annotations = () => []) {
     retryMachineSeconds = 0,
     missedMac = 0,
     unconfirmedMac = 0;
-  let group;
+  let group, windowsSeconds, macSeconds;
+  const missedAt = new Set();
+  const scheduling = schedulingUsage();
+  let previousMiss = false;
+  let previousEnd = start;
   for (let i = 1; i <= attempt; i++) {
     const batch = jobs.filter((job) => job.run_attempt === i);
+    // A fresh execution cannot overlap an earlier attempt. Jobs in the
+    // same attempt can run concurrently, regardless of API order.
+    let batchEnd = previousEnd;
+    const fresh = (a, b) => {
+      assert.ok(a >= previousEnd && (i === attempt ? a >= last : b <= last));
+      batchEnd = Math.max(batchEnd, b);
+    };
     assert.equal(new Set(batch.map((job) => job.name)).size, roles.size);
-    let reused = false;
+    const windowsBefore = machines.windows;
+    let reused = false,
+      freshMiss = false;
+    let missEnd, decisionEnd;
     for (const j of batch) {
       assert.ok(
         positive(j.id) &&
@@ -86,9 +112,19 @@ export function measureDelivery(run, page, annotations = () => []) {
         assert.equal(j.conclusion, "cancelled");
         assert.ok(Array.isArray(j.steps) && !j.steps.length);
         if (os === "macos") {
-          if (annotations(j.id).some((note) => note.message === unassigned))
-            missedMac++;
-          else unconfirmedMac++;
+          if (unassigned(j, annotations)) {
+            const a = time(j.started_at),
+              b = time(j.completed_at);
+            assert.ok(start <= a && a < b && b <= end);
+            const key = JSON.stringify([a, b]);
+            if (!missedAt.has(key)) {
+              fresh(a, b);
+              missedMac++;
+              freshMiss = true;
+              missEnd = b;
+              missedAt.add(key);
+            }
+          } else unconfirmedMac++;
         }
         continue;
       }
@@ -111,15 +147,59 @@ export function measureDelivery(run, page, annotations = () => []) {
         continue;
       }
       // Only a confirmed carried job can predate the last attempt.
-      assert.ok(i === attempt ? a >= last : b <= last);
+      fresh(a, b);
       seen.set(key, j.conclusion);
       machines[os] += b - a;
+      if (j.name === windowsJobs.admission) {
+        scheduling.jobs++;
+        scheduling.ubuntuSeconds += b - a;
+        // A failed checkout or setup on the same job is not a scheduling
+        // decision. A missing or early decision is not evidence either.
+        const failures = Array.isArray(j.steps)
+          ? j.steps.filter((s) => s?.conclusion === "failure")
+          : [];
+        const [step] = failures;
+        if (
+          j.conclusion === "failure" &&
+          failures.length === 1 &&
+          step.name === "Check whether Windows should start" &&
+          step.status === "completed"
+        ) {
+          const started = Date.parse(step.started_at) / 1000;
+          const ended = Date.parse(step.completed_at) / 1000;
+          if (a <= started && started <= ended && ended <= b)
+            decisionEnd = ended;
+        }
+      }
       if (i > 1) retryMachineSeconds += b - a;
     }
+    if (freshMiss && !reused) {
+      scheduling.windowsSecondsOnMiss += machines.windows - windowsBefore;
+      if (
+        previousMiss &&
+        decisionEnd >= missEnd &&
+        batch.filter(
+          (j) => j.labels[0] === "windows-2022" && j.conclusion === "skipped",
+        ).length === 1
+      )
+        scheduling.skippedOnMiss++;
+    }
+    previousEnd = batchEnd;
+    previousMiss = freshMiss && !reused;
     if (i === attempt && conclusion === "success") {
-      const [scope, affected, windows, verify] = [...roles.keys()].map((name) =>
-        batch.find((j) => j.name === name),
-      );
+      const job = (name) => batch.find((j) => j.name === name);
+      const [scope, affected, , verify] = [...original.keys()].map(job);
+      const windows = job(windowsJobs.windows);
+      if (gated)
+        assert.equal(
+          job(windowsJobs.admission).conclusion,
+          i > 1 &&
+            affected.conclusion === "success" &&
+            affected.labels[0] === "macos-15" &&
+            windows.conclusion === "success"
+            ? "success"
+            : "skipped",
+        );
       assert.equal(scope.conclusion, "success");
       assert.equal(verify.conclusion, "success");
       assert.ok(
@@ -131,6 +211,13 @@ export function measureDelivery(run, page, annotations = () => []) {
         .filter((j) => j.conclusion === "success")
         .map((j) => j.labels[0].split("-")[0]);
       group = reused ? "carried" : platforms.join("+") || "tooling";
+      if (!reused) {
+        const duration = (j) => time(j.completed_at) - time(j.started_at);
+        if (platforms.includes("macos")) macSeconds = duration(affected);
+        if (windows.conclusion === "success") {
+          windowsSeconds = duration(windows);
+        }
+      }
     }
   }
   return {
@@ -144,9 +231,12 @@ export function measureDelivery(run, page, annotations = () => []) {
     finalSeconds: end - last,
     machines,
     retryMachineSeconds,
+    scheduling,
     carried,
     missedMac,
     unconfirmedMac,
+    ...(windowsSeconds !== undefined && { windowsSeconds }),
+    ...(macSeconds !== undefined && { macSeconds }),
   };
 }
 
@@ -164,7 +254,14 @@ function changes(set) {
       .filter((r) => r.event === event)
       .sort((a, b) => b.created - a.created || b.id - a.id);
     if (samples.length < 20) continue;
-    for (const metric of ["seconds", "finalSeconds"]) {
+    for (const metric of [
+      "seconds",
+      "finalSeconds",
+      "windowsSeconds",
+      "macSeconds",
+    ]) {
+      if (!samples.slice(0, 20).every((r) => Number.isFinite(r[metric])))
+        continue;
       const median = (offset) =>
         distribution(samples.slice(offset, offset + 10).map((r) => r[metric]))
           .p50;
@@ -175,6 +272,55 @@ function changes(set) {
     }
   }
   return signals;
+}
+// Advisory only. Use the already-read attempt. One slow success just prompts
+// a comparison, never a repartition or a second CI run.
+export function successHint(run, jobs) {
+  if (run.conclusion !== "success" || run.status !== "completed") return;
+  if (run.run_attempt > 1)
+    return {
+      reason: "retry",
+      next: "核查交付计时的重试成本、沿用作业与触发原因。",
+    };
+  try {
+    const row = measureDelivery(run, { jobs, total_count: jobs.length });
+    if (row.group === "macos+windows" && row.finalSeconds > 45 * 60) {
+      return {
+        reason: "long-dual",
+        seconds: row.finalSeconds,
+        next: "查近期同类交付的两端耗时和排队，一次超过目标不足以证明变慢。",
+      };
+    }
+  } catch {
+    // Timing metadata can be missing even if acceptance evidence is present.
+  }
+}
+
+function investigations(groups, repeatMac) {
+  const actions = [];
+  if (repeatMac.length)
+    actions.push({
+      reason: "repeated-mac",
+      next: "核多次未分配的注释、等待和 Windows 启动记录，避免重复空跑。",
+    });
+  for (const [group, item] of Object.entries(groups)) {
+    if (item.aboveTarget.length || item.slower.length) {
+      const windows = item.slower.some((x) => x.metric === "windowsSeconds");
+      const mac = item.slower.some((x) => x.metric === "macSeconds");
+      actions.push({
+        group,
+        reason: "timing",
+        next: [
+          windows && "对比 Windows 步骤和新增慢用例。",
+          mac && "核 Mac 准备和执行耗时。",
+          "区分排队、重跑和执行，复查前次改进是否持续有效。",
+        ]
+          .filter(Boolean)
+          .join(""),
+      });
+    }
+  }
+  return actions;
 }
 export function summarizeDelivery(rows) {
   assert.equal(new Set(rows.map((row) => row.id)).size, rows.length);
@@ -199,6 +345,12 @@ export function summarizeDelivery(rows) {
       final,
       aboveTarget,
       slower: changes(set),
+      ...(set.every((r) => Number.isFinite(r.windowsSeconds)) && {
+        windows: distribution(set.map((r) => r.windowsSeconds)),
+      }),
+      ...(set.every((r) => Number.isFinite(r.macSeconds)) && {
+        mac: distribution(set.map((r) => r.macSeconds)),
+      }),
       retried: set.filter((r) => r.attempt > 1).length,
       beforeFinalSeconds: set.reduce(
         (n, r) => n + r.seconds - r.finalSeconds,
@@ -206,6 +358,20 @@ export function summarizeDelivery(rows) {
       ),
     };
   }
+  const scheduling =
+    measured.length &&
+    measured.every((r) =>
+      Object.keys(schedulingUsage()).every(
+        (key) =>
+          Number.isSafeInteger(r.scheduling?.[key]) && r.scheduling[key] >= 0,
+      ),
+    )
+      ? schedulingUsage()
+      : null;
+  if (scheduling)
+    for (const key of Object.keys(scheduling))
+      scheduling[key] = sum((r) => r.scheduling[key]);
+  const repeatMac = measured.filter((r) => r.missedMac > 1).map((r) => r.id);
   return {
     sampled: rows.length,
     measured: measured.length,
@@ -225,8 +391,11 @@ export function summarizeDelivery(rows) {
       ]),
     ),
     retryMachineSeconds: sum((r) => r.retryMachineSeconds),
+    scheduling,
     macUnassigned: sum((r) => r.missedMac),
     macUnconfirmed: sum((r) => r.unconfirmedMac),
+    repeatMac,
+    investigations: investigations(groups, repeatMac),
     groups,
   };
 }
@@ -276,10 +445,14 @@ export function readTiming(args, read = get) {
     try {
       const run = recent ? item : read("actions/runs/" + item.id);
       assert.equal(run.id, item.id);
-      const page =
-        run.status === "completed"
-          ? read("actions/runs/" + run.id + "/jobs?filter=all&per_page=100")
-          : null;
+      const path = "actions/runs/" + run.id + "/jobs?filter=all&per_page=100";
+      let page = run.status === "completed" ? read(path) : null;
+      if (page?.total_count > 100) {
+        assert.ok(page.total_count <= 150 && page.jobs.length === 100);
+        const extra = read(path + "&page=2");
+        assert.equal(extra.total_count, page.total_count);
+        page = { ...page, jobs: [...page.jobs, ...extra.jobs] };
+      }
       return measureDelivery(run, page, (id) =>
         read("check-runs/" + id + "/annotations?per_page=100"),
       );

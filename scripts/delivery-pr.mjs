@@ -1,10 +1,12 @@
 import {
   sameDelivery,
+  repeatIssue,
   obsoleteAttempt,
   diagnoseAttempt,
   compareTarget,
   metadataOnly,
   summarizeAttempts,
+  windowsLayout,
 } from "./delivery-attempt.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -30,6 +32,8 @@ import {
   trackedRustCases,
   trackedToolSuites,
 } from "./delivery-check.mjs";
+
+import { successHint } from "./delivery-timing.mjs";
 
 const checkName = "Farfold delivery check";
 const sha = /^[a-f0-9]{40}$/;
@@ -175,6 +179,17 @@ function readChangedPaths(pr, base, head, preview) {
   }
 }
 
+function layoutAt(tested) {
+  assert.match(tested, sha);
+  return windowsLayout(
+    git(
+      "cat-file",
+      "blob",
+      tested + ":.github/workflows/delivery.yml",
+    ).toString("utf8"),
+  );
+}
+
 function automatedReview(number, head) {
   const pages = gh(
     "api",
@@ -225,12 +240,15 @@ function diagnosticScope(base, tested) {
         tested,
         "--",
       );
-      return classifyDeliveryPaths(
-        new TextDecoder("utf8", { fatal: true })
-          .decode(paths)
-          .split("\0")
-          .filter(Boolean),
-      );
+      return {
+        ...classifyDeliveryPaths(
+          new TextDecoder("utf8", { fatal: true })
+            .decode(paths)
+            .split("\0")
+            .filter(Boolean),
+        ),
+        windowsLayout: layoutAt(tested),
+      };
     }
     const range = api(`compare/${base}...${tested}`);
     if (
@@ -238,13 +256,23 @@ function diagnosticScope(base, tested) {
       range.files?.length < 300 &&
       range.commits?.at(-1)?.sha === tested
     ) {
-      return classifyDeliveryPaths(
-        range.files.flatMap((file) =>
-          file.status === "renamed"
-            ? [file.filename, file.previous_filename]
-            : [file.filename],
-        ),
+      const source = api(
+        "contents/.github/workflows/delivery.yml?ref=" + tested,
       );
+      if (source?.encoding !== "base64" || typeof source.content !== "string")
+        return;
+      return {
+        ...classifyDeliveryPaths(
+          range.files.flatMap((file) =>
+            file.status === "renamed"
+              ? [file.filename, file.previous_filename]
+              : [file.filename],
+          ),
+        ),
+        windowsLayout: windowsLayout(
+          Buffer.from(source.content, "base64").toString("utf8"),
+        ),
+      };
     }
   } catch {
     // Keep observed failures. Coverage cannot be inferred from missing data.
@@ -291,7 +319,39 @@ function readAttempt(run, target, resolveScope, diagnoseFailures = true) {
     logs: (id) => (diagnoseFailures || id === scope?.id ? logs(id) : ""),
     annotations: (id) => (diagnoseFailures ? annotations(id) : []),
   });
-  return detail;
+  return { detail, jobs, run };
+}
+
+// On a known terminal failure only, consult at most the preceding attempt.
+// Advisory failures can never suppress the current evidence or trigger CI.
+function investigation(selected, target) {
+  if (!selected) return;
+  const { detail, run, jobs } = selected;
+  if (detail.state === "verify-results") return successHint(run, jobs);
+  if (
+    run.run_attempt < 2 ||
+    !detail.coverage ||
+    !detail.checkoutVerified ||
+    !["runner-unavailable", "engineering-failed"].includes(detail.state)
+  )
+    return;
+  try {
+    const prior = api(
+      "actions/runs/" + run.id + "/attempts/" + (run.run_attempt - 1),
+    );
+    if (
+      prior.path !== run.path ||
+      prior.event !== run.event ||
+      prior.head_sha !== run.head_sha ||
+      prior.id !== run.id ||
+      prior.run_attempt !== run.run_attempt - 1 ||
+      prior.status !== "completed"
+    )
+      return;
+    return repeatIssue(selected, readAttempt(prior, target, diagnosticScope));
+  } catch {
+    return;
+  }
 }
 
 function diagnose(args) {
@@ -338,7 +398,12 @@ function diagnose(args) {
     };
     runs = deliveryRuns(head, number);
   }
-  const attempts = runs.map((run) => readAttempt(run, target, diagnosticScope));
+  const records = runs.map((run) => readAttempt(run, target, diagnosticScope));
+  const attempts = records.map((item) => item.detail);
+  const hint = investigation(
+    records.find(({ detail }) => !obsoleteAttempt(detail)),
+    target,
+  );
   if (target) {
     const after = readPullRequest(number);
     const base = api("git/ref/heads/main").object.sha;
@@ -384,6 +449,7 @@ function diagnose(args) {
         target,
         ...(target && { mismatches }),
         ...summary,
+        ...(summary.selected && hint && { investigate: hint }),
       },
       null,
       2,
@@ -498,12 +564,18 @@ async function main(args) {
     preview: merge,
     parents: integration.parents.map((p) => p.sha),
   };
-  let run, metadata;
+  const layout = layoutAt(merge);
+  let run, metadata, hint;
   for (const candidate of deliveryRuns(head, number)) {
-    const detail = readAttempt(candidate, target, () => scope, false);
+    const { detail, jobs } = readAttempt(
+      candidate,
+      target,
+      () => ({ ...scope, windowsLayout: layout }),
+      false,
+    );
     if (obsoleteAttempt(detail)) continue;
     assert.ok(
-      !detail.coverage?.missing.includes("windows"),
+      !detail.coverage?.missing.some((key) => key === "windows"),
       "The required Windows job did not pass for this run.",
     );
     // An unverified, active or failed matching attempt cannot be silently
@@ -515,6 +587,7 @@ async function main(args) {
     );
     if (detail.metadataVerified)
       metadata = { prBase: pr.baseRefOid, eventBase: detail.eventBase };
+    hint = successHint(candidate, jobs);
     run = candidate;
     break;
   }
@@ -630,6 +703,7 @@ async function main(args) {
         branchProtected: branch.protected === true,
         engineeringRunId: run.id,
         engineeringRunAttempt: run.run_attempt,
+        ...(hint && { investigate: hint }),
         evidence: evidence && {
           stable: evidence.stable,
           installed: {

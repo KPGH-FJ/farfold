@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import {
   git,
   createPreview,
+  prepareGitHubFixture,
   reviewResponses,
 } from "./delivery-preview.fixture.mjs";
 import { join } from "node:path";
@@ -28,6 +29,7 @@ import { stableChecks } from "./delivery-check.mjs";
 import { classifyDeliveryPaths } from "./delivery-scope.mjs";
 import { receiptRoot } from "./receipt-directory.fixture.mjs";
 import { validateLocalDeliveryRecord } from "./delivery-evidence.mjs";
+import { registerNativeEvidenceCases } from "./delivery-native-evidence.cases.mjs";
 
 const base = "1".repeat(40);
 const head = "2".repeat(40);
@@ -877,6 +879,7 @@ function runDeliveryCli({
   deliveryRuns,
   diagnose = false,
   windowsJob = "success",
+  gated = false,
   windowsReport,
   ownerRequest,
   previewTree,
@@ -887,6 +890,7 @@ function runDeliveryCli({
     removes,
     diverged,
     ownerRequest,
+    gated,
   });
   const { base, head, merge, remote } = candidate;
   const f = fixture({ reviewBy, candidate });
@@ -948,37 +952,10 @@ function runDeliveryCli({
     currentPr,
     windowsReport,
     windowsJob,
+    gated,
     deliveryRuns,
   });
-  f.writeJson("gh-results.json", ghResults);
-  writeFileSync(
-    join(f.options.rootDir, "gh"),
-    `#!${process.execPath}
-const { existsSync, readFileSync, writeFileSync } = require("node:fs");
-const { join } = require("node:path");
-const results = JSON.parse(readFileSync("gh-results.json", "utf8"));
-const [method, path] = process.argv.slice(2);
-console.error("synthetic-private-delivery");
-if (method === "run" && path === "download") {
-  const dir = process.argv[process.argv.indexOf("--dir") + 1];
-  const name = process.argv[process.argv.indexOf("--name") + 1];
-  if (name === "delivery-windows-1") {
-    writeFileSync(join(dir, "delivery-windows.json"), JSON.stringify(results.windows));
-  } else if (name === "delivery-checks-1") {
-    writeFileSync(join(dir, "delivery-checks.json"), JSON.stringify(results.report));
-  } else process.exit(8);
-} else {
-  const key = method === "pr" ? (existsSync("gh-pr-read") ? "currentPr" : "pr") : path.split("/").slice(3).join("/");
-  if (method === "pr") writeFileSync("gh-pr-read", "");
-  if (!(key in results)) {
-    console.error("Unexpected GitHub request: " + key);
-    process.exit(8);
-  }
-  console.log(key.endsWith("/logs") ? results[key] : JSON.stringify(results[key]));
-}
-`,
-    { mode: 0o700 },
-  );
+  prepareGitHubFixture(cwd, ghResults);
   const cli = fileURLToPath(new URL("./delivery-pr.mjs", import.meta.url));
   const args = diagnose
     ? ["--diagnose", "2"]
@@ -1061,54 +1038,7 @@ posixTest(
   },
 );
 
-posixTest(
-  "requires both CI artifacts and both installations for a common native change",
-  () => {
-    const result = runDeliveryCli({ adds: ["src-tauri/src/lib.rs"] });
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({
-      scope: {
-        macNative: true,
-        windowsNative: true,
-        macProduct: true,
-        windowsProduct: true,
-      },
-      evidence: {
-        installed: {
-          receipts: [{ platform: "macos-arm64" }, { platform: "windows-x64" }],
-        },
-      },
-    });
-  },
-);
-
-posixTest.each([
-  ["skipped job", { windowsJob: "skipped" }, "required Windows job"],
-  ["wrong preview", { windowsReport: { head } }, "CI report differs"],
-  [
-    "wrong platform",
-    { windowsReport: { platform: "darwin-arm64" } },
-    "CI report differs",
-  ],
-  [
-    "missing exact tests",
-    { windowsReport: { tests: [] } },
-    "CI report differs",
-  ],
-  ["missing commands", { windowsReport: { results: [] } }, "CI report differs"],
-])(
-  "rejects successful aggregate with Windows %s",
-  (_name, options, message) => {
-    const result = runDeliveryCli({
-      adds: ["src-tauri/src/lib.rs"],
-      ...options,
-    });
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(message);
-  },
-);
+registerNativeEvidenceCases({ posixTest, runDeliveryCli, head });
 
 posixTest(
   "fetches missing exact commit objects without writing refs or FETCH_HEAD",

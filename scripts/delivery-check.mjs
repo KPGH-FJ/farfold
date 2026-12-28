@@ -9,7 +9,7 @@ import {
   checkEnvironment,
   freeBytes,
 } from "./delivery-check-environment.mjs";
-import { classifyDeliveryPaths } from "./delivery-scope.mjs";
+import { classifyDeliveryPaths, syncCategory } from "./delivery-scope.mjs";
 
 const pnpm = (...args) => ["corepack", "pnpm", ...args];
 const cargo = (subcommand, ...args) => [
@@ -98,37 +98,19 @@ function pushScope(base, previous, head) {
         head,
         "--",
       );
-      if (edits) {
-        sync = "review-resolution";
+      sync = edits ? "review-resolution" : syncCategory(paths, increment);
+      if (sync === "review-resolution") {
         advice = "合并含冲突处理或额外改动，逐项核对交付。";
-      } else if (
-        paths.length &&
-        !paths.includes("docs/development-delivery.md") &&
-        paths.every((path) =>
-          /^(?:AGENTS|README|PRODUCT|INTERNAL-USE|(?:docs|plans)\/.+)\.md$/.test(
-            path,
-          ),
-        )
-      ) {
-        sync = "check-need";
+      } else if (sync === "check-need") {
         advice =
           "仅同步公共文档。无独立交付、保全或其他实际需要时，停止批量推送。";
-      } else if (increment.frontend || increment.native) {
-        sync = "review-upstream";
+      } else if (sync === "review-upstream") {
         advice =
           "主线改动涉及前端或原生输入。先核依赖、相互影响和应补验范围，影响正确性时及时同步。";
-      } else if (
-        paths.some((path) =>
-          /^(?:\.github\/(?:workflows|actions)\/|scripts\/(?:delivery-|check-project-docs\.|public-)|docs\/development-delivery\.md$)/.test(
-            path,
-          ),
-        )
-      ) {
-        sync = "review-checks";
+      } else if (sync === "review-checks") {
         advice =
           "主线更新了检查或交付规则。先核当前预览、失败修复和回执兼容性，需要新规则时及时同步。";
       } else {
-        sync = "coordinate";
         advice =
           "仅合入主线。先核工具、策略和交付依赖。无独立需要时和下一次实质更新一起推送。";
       }
@@ -415,13 +397,14 @@ export function trackedRustCases(head) {
 
 // libtest's captured and --nocapture failure sections differ. Require one
 // complete run with the same failed name in its result row and final list.
-function rustFailureCase(head, stdout) {
+export function rustFailureCase(head, stdout, partitioned = false) {
   const text = stdout.toString().replaceAll("\r\n", "\n");
   const summary = text.match(
-    /\nfailures:\n    ([\w:]{1,512})\n\ntest result: FAILED\. (\d{1,5}) passed; 1 failed; (\d{1,5}) ignored; 0 measured; 0 filtered out; finished in \d+\.\d+s\n\n$/,
+    /\nfailures:\n    ([\w:]{1,512})\n\ntest result: FAILED\. (\d{1,5}) passed; 1 failed; (\d{1,5}) ignored; 0 measured; (\d{1,5}) filtered out; finished in \d+\.\d+s\n\n$/,
   );
   if (!summary) return;
-  const [, failed, passed, ignored] = summary;
+  const [, failed, passed, ignored, filtered] = summary;
+  if (!partitioned && filtered !== "0") return;
   const total = Number(passed) + Number(ignored) + 1;
   const first = text.indexOf("\nfailures:\n");
   const details = text.slice(first, summary.index);
