@@ -10,7 +10,7 @@
 2. 在[手动对照](../../.github/workflows/windows-launch-prerequisites.yml)选 `DeliveryComparison`，同版本、同次尝试核完整命令与两组。独立列举所有用例及忽略项，逐项对实际结果，保留编译、四项定向、父进程隔离、并发与超时。缺失、重复、跨次、失败或不一致均阻断。同一实现至少三组新对照，典型提速不低于 20%，同时核两组机器合计增量、排队及完整交付成本。增量超过 20% 或不稳定时先调查。未证明等价与收益时保留单机全套。手动对照不充当交付回执。
 3. 按[效能观察](../../docs/maintenance/harness-evaluation.md#交付等待)复核重复执行、主线同步、测试等待及退化。先查原件和既有处置，再以负例及相同条件验证。主线变化按影响复验，保留已核记录和回退方式。候选交不同上下文独审，完成工程和适用验收后再送批。
 
-当前仅跑隔离对照和 `DeliveryScheduling` 主机分配探针。正式工程尚未切换。复跑入口为 `corepack pnpm test scripts/windows-ci-comparison.test.mjs scripts/delivery-attempt.test.mjs scripts/delivery-timing.test.mjs` 及上述受控手动对照。等待只挂起有关步骤，证据冲突时冻结对应结论。
+本批 [#253](https://github.com/KPGH-FJ/farfold/pull/253) 的候选保留正式 Windows 单机全套。双组仍限手动对照。Mac 缺机时只调整双端重跑顺序，任何替代探针、旧作业或不明结果均不能抵验收。按实际预览核工程回执，独立审查及主线结果分开查证。复跑入口为 `corepack pnpm test scripts/windows-ci-comparison.test.mjs scripts/delivery-runner.test.mjs scripts/delivery-attempt.test.mjs scripts/delivery-timing.test.mjs scripts/task-flow.test.mjs`。
 
 ## 本批对照
 
@@ -21,6 +21,11 @@
 - [第二版第一组](https://github.com/KPGH-FJ/farfold/actions/runs/52151984676)将格式和全目标 Clippy 移到维护组，两组临时机关闭增量编译。完整组和维护组各自通过，其余组的测试命令失败。未留失败用例原文，不能判断具体原因。维护组生成完整清单用了 93 秒，前两次分别约 28 秒和 24 秒，机器和编译条件均有变化。此版未达标。
 - 第三版保留分工，恢复默认增量编译。只在分组的临时机子进程设置 [`CARGO_PROFILE_DEV_DEBUG=limited`](https://doc.rust-lang.org/cargo/reference/profiles.html#debug)，保留行号、调试断言和溢出检查，省去调试文件中的类型与变量信息。完整组、开发和安装构建设置不变。隔离样本核对清单、忽略、断言、溢出、故意的测试及 Clippy 失败。命令失败只报告受限类别，完整且唯一的失败可给出同提交的用例序号。
 - 对照取双组最早开工至最晚结束，机器用量按两组分别累加。完整组扣除专用于对照的两次清单和两次热编译，双组计入清单。分别看三轮相对变化中位数、绝对耗时中位数和累计机器用量。完整组和双组都集中输出，不能当成相对旧版逐行输出的精确收益。硬件差异及排队另核，不能当成整轮或每月实省。
+- `af11aced1` 三次对照（[一](https://github.com/KPGH-FJ/farfold/actions/runs/52163101002)、[二](https://github.com/KPGH-FJ/farfold/actions/runs/52170620977)、[三](https://github.com/KPGH-FJ/farfold/actions/runs/52181672611)）均为 2993 项通过、76 项忽略，摘要一致。等待缩短中位数 26.7%，机器合计增量中位数 26.6%，三次累计多 25.5%，超过 20% 目标。
+- [#200](https://github.com/KPGH-FJ/farfold/pull/200) 合入后在 `b83bbda6a` 重新取三组。[第一组](https://github.com/KPGH-FJ/farfold/actions/runs/52191303217)完整组和非维护组分别报告不同的 Rust 失败编号 2904、2163。仅对应该检出，缺少原断言，原因未定。[第二组](https://github.com/KPGH-FJ/farfold/actions/runs/52199372072)均为 3042 项通过、76 项忽略，完整组约 2265 秒，双组 1663 秒，合计机器时间多 36.6%。[第三组](https://github.com/KPGH-FJ/farfold/actions/runs/52207314851)清单和第二组一致，完整组约 2720 秒，双组 1569 秒，机器时间少 1.6%。保留失败记录，不按成功子集决定切换。上述手动探针与各版对照合计约 17.2 机器小时，含失败，不含未分配、正式交付及上批试验。
+- 回放 887 条既有记录，已确认缺机的同轮 Windows 时间在 13 次运行中合计 44712 秒。首轮仍并行，不能将其都算成节省。[连续两轮缺机样本](https://github.com/KPGH-FJ/farfold/actions/runs/52103710908)按原件回放，第二次会阻止 Windows 再次空跑，第三次有分配则放行完整检查。实际排队或查询失败仍可能增加等待，按后续 `scheduling` 和原件核实。
+- 工作树测试共用初始模板，每例独立复制，模拟接口按用例准备响应。早期双组候选交替实测三次原版和三次改版，三文件的 159 项名称和状态一致，本机耗时中位数从 101.22 秒变为 86.67 秒。单机候选不含其中的双组专用测试，不能照算这项收益。
+- 调度、汇总和回执必须一起保留。需撤回时按影响逆序还原协调和夹具、正式工作流和读取工具、手动对照，核对提交差异并重验。已在独立索引逐批逆向还原。保留原回执与对应的已审读取版本，不改在途工作树。
 
 ## 复核依据
 

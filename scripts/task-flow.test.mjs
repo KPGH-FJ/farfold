@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { sample } from "./task-host-demo.mjs";
 import { receiptRoot } from "./receipt-directory.fixture.mjs";
-import { overlaps } from "./task-flow.mjs";
+import { overlaps, pushAdvice } from "./task-flow.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -523,6 +523,9 @@ local(
     const old = ready(2, "second").ticket;
     const chosen = ready(1, "first");
     expect(chosen.order).toEqual(["first", "second"]);
+    const other = run(2, 2, "--flow --read-only --live");
+    expect(other.pushAdvice).toEqual({ first: 1, reason: "dependencies" });
+    expect(other.ticket).toBeNull();
     const turn = (n, goal, ticket) => {
       const item = {
         id: goal + "-merge",
@@ -595,6 +598,7 @@ local(
     expect(after.order).toEqual([]);
     expect(after.ticket).toBeNull();
     expect(after.history[0]).toMatchObject({ goal: "first", merged: merge });
+    expect(after.pushAdvice).toEqual({ reason: "dependencies" });
     expect(run(2, 2, "--work claim", turn(2, "second", old), true).status).toBe(
       "stale",
     );
@@ -856,5 +860,178 @@ local(
       proof: "done",
     });
     expect(result.next.candidate).toBe("second");
+  },
+);
+
+it("coordinates shared files and queue pressure without issuing a ticket or assuming a cheap rebase", () => {
+  const local = {
+    goal: "ci",
+    mine: true,
+    here: true,
+    head: "ours",
+    pr: 12,
+    route: "system",
+    phase: "working",
+    shared: [],
+  };
+  const product = {
+    goal: "product",
+    pr: 9,
+    head: "theirs",
+    route: "feature",
+    phase: "ready",
+    shared: [],
+  };
+  const view = {
+    entryCurrent: true,
+    registered: true,
+    main: "main",
+    head: "ours",
+    behind: 1,
+    tasks: [local, product],
+    order: ["product"],
+    pulls: [
+      {
+        number: 12,
+        head: "ours",
+        targetsMain: true,
+        preview: "preview",
+        mergeState: "BEHIND",
+      },
+      { number: 9, head: "theirs", targetsMain: true, preview: "ready" },
+    ],
+  };
+  const advice = (files, patch = {}, own = {}) =>
+    pushAdvice(
+      { ...view, tasks: [{ ...local, ...own }, product], ...patch },
+      () => ({
+        upstream: files,
+        local: ["src/ours.ts"],
+      }),
+    );
+  expect(advice([], { order: [], behind: 0, productFirst: 23 })).toEqual({
+    reason: "combine",
+    first: 23,
+  });
+  expect(advice([], { order: [], behind: 0 })).toBeUndefined();
+  for (const decision of ["unknown", "inspect", "host", "check-main"]) {
+    expect(advice([], {}, { decision })).toEqual({ reason: "pending" });
+  }
+  expect(advice([], { merge: { status: "unknown", goal: "product" } })).toEqual(
+    { reason: "pending" },
+  );
+  expect(
+    advice([], { work: [{ goal: "ci", kind: "publish", status: "claimed" }] }),
+  ).toEqual({ reason: "pending" });
+  expect(
+    advice([], { work: [{ goal: "ci", kind: "develop", status: "unknown" }] }),
+  ).toEqual({ reason: "pending" });
+  expect(advice([], {}, { decision: "preview" })).toEqual({
+    reason: "inspect",
+  });
+  expect(advice(["docs/help.md"])).toEqual({ reason: "combine", first: 9 });
+  expect(advice(["src/ours.ts"]).reason).toBe("dependencies");
+  expect(advice(["src-tauri/src/lib.rs"]).reason).toBe("review-upstream");
+  for (const producer of [
+    "scripts/delivery-windows.ps1",
+    "scripts/delivery-runner.mjs",
+  ]) {
+    expect(advice([producer, "docs/help.md"]).reason).toBe("review-checks");
+    expect(advice([producer, "src-tauri/src/lib.rs"]).reason).toBe(
+      "review-upstream",
+    );
+    expect(advice([producer, "src/other.ts"]).reason).toBe("review-upstream");
+  }
+  expect(advice([".github/workflows/delivery.yml"]).reason).toBe(
+    "review-checks",
+  );
+  expect(
+    advice(["README.md"], {
+      overlap: { pairs: [{ prs: [9, 12] }], unexamined: [] },
+    }).reason,
+  ).toBe("dependencies");
+  expect(advice([], { overlap: { pairs: [], unexamined: [12] } }).reason).toBe(
+    "inspect",
+  );
+  expect(advice(["README.md"], {}, { phase: "ready" }).reason).toBe("combine");
+  expect(
+    advice(["README.md"], { order: ["ci"] }, { phase: "ready" }).reason,
+  ).toBe("refresh");
+  expect(advice(["docs/x.md"], {}, { route: "incident" }).reason).toBe(
+    "refresh",
+  );
+  expect(advice(["docs/x.md"], {}, { sameHeadNewBase: 2 })).toMatchObject({
+    repeat: 2,
+    first: 9,
+  });
+  expect(advice(["docs/x.md"], { entryCurrent: false })).toBeUndefined();
+  expect(advice(["docs/x.md"], {}, { here: false })).toBeUndefined();
+  expect(advice(["docs/x.md"], {}, { phase: "wait" })).toBeUndefined();
+  expect(
+    pushAdvice(view, () => {
+      throw Error("private");
+    }),
+  ).toEqual({ reason: "inspect", first: 9 });
+  const hint = advice(["docs/x.md"]);
+  const rendered = brief({
+    ...view,
+    pushAdvice: hint,
+    work: [],
+    waits: [],
+    improvement: { enabled: true, open: [] },
+  });
+  expect(rendered).toContain("先核 #9");
+  expect(rendered).toContain("实质更新");
+  expect(rendered).not.toContain("docs/x.md");
+  expect(view.order).toEqual(["product"]);
+  expect(view).not.toHaveProperty("ticket");
+});
+
+local(
+  "advises before a real branch sync, with no registry or checkout write",
+  timeout,
+  () => {
+    const { s, run, enter, trees, prs, repository, save, cursor } = fixture();
+    prs.pop();
+    save();
+    enter(1, "ongoing", "feature");
+    const before = cursor();
+    for (const [path, reason] of [
+      ["README.md", "combine"],
+      [".github/workflows/delivery.yml", "review-checks"],
+    ]) {
+      const file = join(s.cwd, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "synthetic upstream\n");
+      s.git("add", path);
+      s.git("commit", "-qm", "advance upstream");
+      const main = s.git("rev-parse", "HEAD");
+      s.git("update-ref", "refs/remotes/origin/main", main);
+      repository.ref.target.oid = main;
+      const preview = s.git(
+        "commit-tree",
+        main + "^{tree}",
+        "-p",
+        main,
+        "-p",
+        trees[0].head,
+        "-m",
+        "preview",
+      );
+      prs[0].baseRefOid = main;
+      prs[0].mergeStateStatus = "BEHIND";
+      prs[0].potentialMergeCommit = {
+        oid: preview,
+        parents: { nodes: [{ oid: main }, { oid: trees[0].head }] },
+      };
+      save();
+      const result = run(1, 1, "--flow --read-only --live");
+      expect(result.pushAdvice).toEqual({ reason });
+      expect(result.ticket).toBeNull();
+      expect(cursor()).toEqual(before);
+      expect(s.git("-C", trees[0].dir, "rev-parse", "HEAD")).toBe(
+        trees[0].head,
+      );
+    }
   },
 );

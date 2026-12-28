@@ -234,7 +234,7 @@ function project(b, state, ctx, held) {
   // Don't land tooling between an active product review and its delivery.
   // Do not let a blocked product hold up the tool it depends upon. An
   // unclassified PR prompts a review, never a reservation or assignment.
-  const legacyReview = ctx.remote?.prs.some(
+  const legacyReview = ctx.remote?.prs.find(
     (pr) =>
       pr.targetsMain &&
       !pr.draft &&
@@ -246,7 +246,7 @@ function project(b, state, ctx, held) {
   );
   const productReview =
     legacyReview ||
-    rows.some((t) => {
+    rows.find((t) => {
       if (t.route === "system" || !t.pr || missing(t, b)) return false;
       const pr = ctx.remote?.prs.find((p) => p.number === t.pr);
       if (!pr?.targetsMain || pr.draft || pr.head !== t.head) return false;
@@ -266,7 +266,12 @@ function project(b, state, ctx, held) {
   const inFlight = state.foreground?.find(
     (row) => row !== held && row.kind === "merge" && busy(row),
   );
-  return { states, order, inFlight };
+  return {
+    states,
+    order,
+    inFlight,
+    productFirst: legacyReview?.number ?? productReview?.pr,
+  };
 }
 function ticket(b, t, ctx) {
   if (
@@ -293,7 +298,7 @@ function ticket(b, t, ctx) {
 export function boardView(state, ctx) {
   const b = board(state);
   const leader = lease(b, ctx);
-  const { states, order, inFlight } = project(b, state, ctx);
+  const { states, order, inFlight, productFirst } = project(b, state, ctx);
   return {
     unplaced: unplaced(state),
     leader: leader
@@ -312,6 +317,7 @@ export function boardView(state, ctx) {
       watch: t.watch,
       entry: t.entry,
       changedEntry: live(ctx) && t.entry !== ctx.remote.main,
+      ...(t.rebased && { sameHeadNewBase: t.rebased }),
       owner: t.actor.slice(0, 12),
       mine: t.actor === ctx.actor,
       here: t.tree === ctx.tree,
@@ -329,6 +335,7 @@ export function boardView(state, ctx) {
       proof: t.proof,
       updated: new Date(t.updated).toISOString(),
     })),
+    ...(productFirst && { productFirst }),
     order: order.map((t) => t.goal),
     merge: inFlight ? { goal: inFlight.goal, status: inFlight.status } : null,
     ticket: inFlight ? null : ticket(b, order[0], ctx),

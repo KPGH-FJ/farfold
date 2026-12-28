@@ -23,6 +23,7 @@ import {
   localActor,
 } from "./task-coordination.mjs";
 import { WriterBusy } from "./task-write-lock.mjs";
+import { syncCategory } from "./delivery-scope.mjs";
 import { brief, improvement } from "./task-flow-report.mjs";
 
 const git = (...args) =>
@@ -389,6 +390,9 @@ export async function flowCommand(args) {
       const { process: metrics, issues, enabled } = await command(root, "show");
       result.improvement = improvement(issues, metrics, enabled);
     }
+    // Reuse the read-only overlap view. Sync must not start another pass
+    // over every PR merely to issue a pre-push hint.
+    if (inspect || action === "sync") result.pushAdvice = pushAdvice(result);
     console.log(action === "brief" ? brief(result) : JSON.stringify(result));
   } catch (error) {
     const status =
@@ -407,4 +411,95 @@ export async function flowCommand(args) {
     );
     process.exitCode = 1;
   }
+}
+
+function upstreamPaths(main, head) {
+  const fork = git("merge-base", "--all", main, head);
+  if (!/^[a-f0-9]{40}$/.test(fork)) throw Error();
+  const changed = (to) =>
+    git(
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-relative",
+      "--ignore-submodules=none",
+      "--no-renames",
+      "--name-only",
+      "-z",
+      fork,
+      to,
+      "--",
+    )
+      .split("\0")
+      .filter(Boolean);
+  return { upstream: changed(main), local: changed(head) };
+}
+
+// Consult the current owner, order and local objects without requesting,
+// mutating or postponing a delivery turn. Never send names or paths upstream.
+export function pushAdvice(r, read = upstreamPaths) {
+  if (!r.entryCurrent || !r.registered || !r.main || !r.head) return;
+  const owner = r.tasks.find((t) => t.mine && t.here && t.head === r.head);
+  if (!owner || !["working", "verify", "ready"].includes(owner.phase)) return;
+  if (
+    r.merge?.status === "unknown" ||
+    r.merge?.goal === owner.goal ||
+    ["unknown", "inspect", "host", "check-main"].includes(owner.decision) ||
+    r.work?.some(
+      (w) =>
+        (w.goal === owner.goal || (owner.pr && w.pr === owner.pr)) &&
+        (w.status === "unknown" || !["develop", "verify"].includes(w.kind)),
+    )
+  )
+    return { reason: "pending" };
+  if (["preview", "changed", "unconfirmed"].includes(owner.decision))
+    return { reason: "inspect" };
+  const pr =
+    owner.pr && r.pulls?.find((p) => p.number === owner.pr && p.targetsMain);
+  const next = r.merge?.goal ?? r.order[0];
+  const prior =
+    next && next !== owner.goal && r.tasks.find((t) => t.goal === next);
+  const competing =
+    prior?.pr ??
+    (!next && owner.route === "system" ? r.productFirst : undefined);
+  const changed = !!r.behind;
+  const conflict =
+    pr?.mergeState === "DIRTY" ||
+    owner.shared.length > 0 ||
+    owner.decision === "dependency" ||
+    r.overlap?.pairs.some((pair) => pair.prs.includes(owner.pr));
+  const repeat = owner.sameHeadNewBase >= 2;
+  if (!changed && !competing && !conflict && !repeat) return;
+  const facts = {
+    ...(competing ? { first: competing } : {}),
+    ...(repeat ? { repeat: owner.sameHeadNewBase } : {}),
+  };
+  if (
+    owner.pr &&
+    (!pr ||
+      pr.head !== owner.head ||
+      (!pr.preview && pr.mergeState !== "DIRTY") ||
+      r.overlap?.unexamined.includes(owner.pr))
+  )
+    return { ...facts, reason: "inspect" };
+  if (conflict) return { ...facts, reason: "dependencies" };
+  if (changed) {
+    try {
+      const { upstream, local } = read(r.main, r.head);
+      const own = new Set(local);
+      if (upstream.some((p) => own.has(p)))
+        return { ...facts, reason: "dependencies" };
+      const reason = syncCategory(upstream);
+      if (["review-upstream", "review-checks"].includes(reason))
+        return { ...facts, reason };
+    } catch {
+      return { ...facts, reason: "inspect" };
+    }
+  }
+  if (
+    owner.route === "incident" ||
+    (!competing && ["verify", "ready"].includes(owner.phase))
+  )
+    return { ...facts, reason: "refresh" };
+  return { ...facts, reason: "combine" };
 }

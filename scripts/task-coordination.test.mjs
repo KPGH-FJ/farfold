@@ -363,6 +363,7 @@ it("counts a changed base once and never treats the old review as a fresh receip
   update(changed, "item", "ready", data);
   update(changed, "item", "ready", data);
   expect(state.coordination.tasks[0].rebased).toBe(1);
+  expect(view(changed).tasks[0].sameHeadNewBase).toBe(1);
 });
 
 it("keeps a required upstream deliverable ahead of a blocked product even via a second dependency", () => {
@@ -473,6 +474,7 @@ it("leaves a fully approved, planned but unmigrated delivery undisturbed", () =>
   const ctx = { ...first, routes: [{ ids: ["A"], refs: [2] }] };
   enter(ctx, "infra", { route: "system" });
   expect(ready(ctx, "infra", 1).tasks[0].decision).toBe("product-first");
+  expect(view(ctx).productFirst).toBe(2);
   expect(
     view({
       ...ctx,

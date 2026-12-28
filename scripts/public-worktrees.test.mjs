@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, expect, test } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  test,
+} from "vitest";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -132,11 +139,20 @@ function taskDenied(dir) {
     deny(scan(dir, ...args));
 }
 
-beforeEach(() => {
-  root = realpathSync.native(mkdtempSync(join(tmpdir(), "public delivery ")));
+// Only the two initial commits and the empty local peer setup are common.
+// Copy files, never hardlink the index, config, hooks, objects, or refs.
+const fresh = () =>
+  realpathSync.native(mkdtempSync(join(tmpdir(), "public delivery ")));
+let seed;
+function pointAt(dir) {
+  root = dir;
   main = join(root, "first");
   child = join(root, "next");
   peer = join(root, "peer.git");
+}
+beforeAll(() => {
+  seed = fresh();
+  pointAt(seed);
   mkdirSync(main);
   git(main, "init", "-q", "-b", "main");
   git(main, "config", "user.name", "Synthetic");
@@ -167,6 +183,13 @@ beforeEach(() => {
   git(main, "remote", "add", "peer", "../peer.git");
   git(main, "push", "-q", "peer", "main");
   writeFileSync(join(root, "draft"), "Synthetic summary");
+});
+afterAll(() => {
+  if (seed) rmSync(seed, { recursive: true, force: true });
+});
+beforeEach(() => {
+  pointAt(fresh());
+  cpSync(seed, root, { recursive: true, verbatimSymlinks: true });
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
