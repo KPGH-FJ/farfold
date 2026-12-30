@@ -1,0 +1,169 @@
+.compute-settings {
+  display: grid;
+  gap: 16px;
+  margin-bottom: 28px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 24px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.compute-settings .api-page-heading,
+.compute-settings .api-page-heading h1,
+.compute-settings h2,
+.compute-settings p,
+.compute-review p {
+  margin: 0;
+}
+.compute-settings h2,
+.compute-settings + .api-page-heading h2 {
+  font-size: 16px;
+  line-height: 1.5;
+}
+.compute-settings h2 small {
+  margin-inline-start: 6px;
+  font-size: 12px;
+  color: var(--accent);
+}
+.compute-settings p,
+.compute-group span,
+.compute-review small,
+.compute-review p,
+.compute-review span {
+  color: var(--ink-2);
+  line-height: 1.65;
+}
+.compute-settings .api-page-heading,
+.compute-heading,
+.compute-path,
+.compute-actions,
+.compute-feedback {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+.compute-heading > div,
+.compute-path > div:first-child {
+  min-width: 0;
+  flex: 1 1 210px;
+}
+.compute-settings .compute-folder {
+  justify-self: start;
+  text-align: start;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.compute-view {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-bottom: 4px;
+}
+.compute-view button {
+  border-radius: 7px;
+  color: var(--ink-2);
+  font-weight: 500;
+  padding: 7px 11px;
+}
+.compute-view button[aria-pressed="true"],
+.composer .draft-mode[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.compute-group {
+  margin-top: -12px;
+  border-top: 1px solid var(--line);
+}
+.compute-group summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) repeat(3, minmax(0, auto));
+  gap: 12px;
+  align-items: center;
+  padding: 12px 4px;
+  cursor: pointer;
+  list-style: none;
+}
+.compute-group summary::-webkit-details-marker {
+  display: none;
+}
+.compute-group summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+  margin-inline-end: 2px;
+}
+.compute-group[open] summary::before {
+  transform: rotate(135deg);
+}
+.compute-detail {
+  padding: 14px;
+  background: var(--card-dim);
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+.compute-path {
+  margin-block: 10px;
+  padding-block: 10px;
+  border-top: 1px solid var(--line);
+}
+.compute-settings :is(summary, button):focus-visible,
+.compute-review :is(select, input):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.compute-review,
+.compute-review :is(.compute-destination, .compute-options, li) {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.compute-review .compute-options,
+.compute-review .compute-grants {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.compute-grants li {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.compute-review select {
+  display: block;
+  padding: 8px;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.compute-review + footer {
+  flex-wrap: wrap;
+}
+.compute-feedback {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 4px 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+@media (max-width: 760px) {
+  .compute-group summary {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px 10px;
+  }
+  .compute-group summary span:nth-of-type(2) {
+    grid-column: 2;
+  }
+}
+.compute-service-access {
+  padding-inline-start: 1.25em;
+  color: var(--ink-2);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}

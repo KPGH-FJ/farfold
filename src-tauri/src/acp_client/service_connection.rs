@@ -355,8 +355,14 @@ impl AcpManager {
             return Err("读取设置已变化，本次尚未开始，请重新打开".into());
         }
         let mut selection = selection;
-        let resource =
-            super::compute_dispatch::before_launch(store, &current, cwd, &mut selection)?;
+        let choice = draft_wait.and_then(|wait| wait.preparation.get()).cloned();
+        let resource = super::compute_dispatch::before_launch(
+            store,
+            &current,
+            cwd,
+            &mut selection,
+            choice.clone(),
+        )?;
         let (sdk, copilot) = match sdk {
             Some(SdkOpen::Pi(open)) => {
                 let row = current.clone();
@@ -377,6 +383,7 @@ impl AcpManager {
                     selection.as_ref(),
                     expected.as_ref(),
                     open,
+                    choice.clone(),
                 )
                 .await?,
             ),
@@ -391,6 +398,7 @@ impl AcpManager {
         let prepared = if let Some(selection) = selection.filter(|_| copilot.is_none()) {
             let row = current.clone();
             let data_dir = self.data_directory().to_owned();
+            let location = cwd.to_owned();
             let (mut prepared, goose_upstream) = store
                 .run(move |store| {
                     if super::service_config::copilot::registered(&row)
@@ -402,6 +410,13 @@ impl AcpManager {
                     if goose && !super::service_config::goose::verified(&row, store, &data_dir) {
                         return Err(super::service_config::goose::UNAVAILABLE.into());
                     }
+                    super::compute_dispatch::require_launch(
+                        store,
+                        &row,
+                        &location,
+                        &selection,
+                        choice.as_deref(),
+                    )?;
                     let snapshot =
                         crate::credentials::service_snapshot(store, &selection, expected.as_ref())?;
                     // Explicit service selection does not inherit the legacy global
@@ -510,6 +525,7 @@ impl AcpManager {
         Ok((status, connection))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn prepare_copilot_sdk(
         &self,
         agent: &AgentRow,
@@ -518,6 +534,7 @@ impl AcpManager {
         selection: Option<&ServiceSelection>,
         expected: Option<&ServiceIdentity>,
         open: SdkOpen,
+        choice: Option<std::sync::Arc<super::compute_dispatch::preparation::Prepared>>,
     ) -> Result<Option<(ServiceContext, super::copilot_sdk::launch::Launch)>, String> {
         let agent = agent.clone();
         let data = self.data_directory().to_owned();
@@ -575,6 +592,7 @@ impl AcpManager {
                         &installation,
                         restored,
                     )?;
+                    super::compute_dispatch::require_launch(store, &agent, &cwd, &selected, choice.as_deref())?;
                     let snapshot =
                         crate::credentials::service_snapshot(store, &selected, expected.as_ref())?;
                     let context = ServiceContext {

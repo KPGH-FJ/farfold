@@ -250,7 +250,11 @@ impl AcpManager {
         let (mut selection, expected) =
             super::service_connection::selection_for_open(true, recorded.as_ref(), None)?;
         super::compute_dispatch::restore(
-            store,&agent,Path::new(&target.cwd),recorded.as_ref(),&mut selection,
+            store,
+            &agent,
+            Path::new(&target.cwd),
+            recorded.as_ref(),
+            &mut selection,
         )?;
         let (_, connection) = self
             .connect_selected_owned(

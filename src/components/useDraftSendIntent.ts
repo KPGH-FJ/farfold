@@ -26,6 +26,7 @@ interface DraftSendView {
   cwd: string | null;
   selection?: string;
   policyReady?: boolean;
+  automatic?: boolean;
   active: boolean;
   ready: boolean;
   prepared?: Pick<ThreadState, "connectionId"> | null;
@@ -41,6 +42,7 @@ interface DraftSendView {
   ) => Promise<void | false>;
   pickProject: (onPick: (selection: string) => boolean) => Promise<boolean>;
   requestSend: () => void;
+  onWait?: () => void;
   folderCancelled: (value: boolean) => void;
 }
 
@@ -55,13 +57,17 @@ export function usePreparedSend(
   const connectionId = prepared?.connectionId;
   const waiting = view.pending.current;
   const configurationCurrent =
-    view.ready && prepared && waiting
-      ? captureDraftConfiguration(prepared)
+    view.ready && waiting
+      ? prepared
+        ? captureDraftConfiguration(prepared)
+        : view.automatic
+          ? () => true
+          : undefined
       : undefined;
   const [request, setRequest] = useState<{
     id: number;
     draft: ComposerDraft;
-    prepared: ThreadState;
+    prepared: ThreadState | null;
     configurationCurrent: () => boolean;
     interrupted: () => boolean;
     connectionId: typeof connectionId;
@@ -83,11 +89,13 @@ export function usePreparedSend(
   useEffect(() => {
     if (request && !current) setRequest(null);
   }, [request, current]);
+  const [, refresh] = useState(0);
   const sendOrPickFolder = useDraftSendIntent({
     ...view,
+    onWait: () => refresh((value) => value + 1),
     requestSend: () => {
       if (
-        !prepared ||
+        (!prepared && !view.automatic) ||
         !waiting ||
         waiting.interrupted() ||
         !configurationCurrent?.()
@@ -105,7 +113,29 @@ export function usePreparedSend(
       }));
     },
   });
-  return { sendOrPickFolder, sendRequest: current ? request.id : 0 };
+  // This is still an editor-only intent. An older button cannot withdraw a
+  // newer request, or cancel once ownership has moved to the executor.
+  const preparing =
+    !!waiting &&
+    view.pending.current === waiting &&
+    !draft.sendPending &&
+    !!view.cwd &&
+    !view.ready &&
+    waiting.selection === selection &&
+    (waiting.to === null || waiting.to === pair) &&
+    sameDraftInput(waiting.input, draft);
+  const withdraw = () => {
+    if (!preparing || view.pending.current !== waiting) return false;
+    view.pending.current = null;
+    refresh((value) => value + 1);
+    return true;
+  };
+  return {
+    sendOrPickFolder,
+    sendRequest: current ? request.id : 0,
+    preparing,
+    withdraw,
+  };
 }
 
 /** A first send waits for the same draft's explicit preparation exactly once. */
@@ -138,11 +168,11 @@ export function useDraftSendIntent(view: DraftSendView) {
       return;
     }
     if (armed.to === null) {
-      if (pair === armed.from) return;
       // The first policy read resolves the selected folder's canonical path.
       // Once bound, any further change of that target cancels the send.
-      if (!cwd) pending.current = null;
-      else if (policyReady) armed.to = pair;
+      if (!cwd) {
+        if (pair !== armed.from) pending.current = null;
+      } else if (policyReady) armed.to = pair;
       return;
     }
     if (armed.to !== pair) pending.current = null;
@@ -153,19 +183,35 @@ export function useDraftSendIntent(view: DraftSendView) {
   }, [pending, text, attachments]);
   useEffect(() => {
     const armed = pending.current;
-    if (!armed?.prepareAfterSave || draft.sendPending) return;
+    if (!armed?.prepareAfterSave || draft.sendPending || (cwd && !policyReady))
+      return;
     armed.prepareAfterSave = false;
     if (active && !error && !ready && armed.to === pair) view.prepare();
-  }, [pending, draft, active, error, ready, pair]);
+  }, [pending, draft, active, error, ready, pair, cwd, policyReady]);
   useEffect(() => {
     folderCancelled(false);
   }, [pair, text, attachments]);
   useEffect(() => {
     const armed = pending.current;
-    if (!active || !armed?.to || armed.to !== pair || !ready) return;
+    if (
+      !active ||
+      !armed?.to ||
+      armed.to !== pair ||
+      !ready ||
+      draft.sendPending ||
+      draft.pendingConversation
+    )
+      return;
     pending.current = null;
     requestSend();
-  }, [pending, active, ready, pair]);
+  }, [
+    pending,
+    active,
+    ready,
+    pair,
+    draft.sendPending,
+    draft.pendingConversation,
+  ]);
 
   return async (
     blocks: PromptBlock[],
@@ -196,16 +242,18 @@ export function useDraftSendIntent(view: DraftSendView) {
     const armed: DraftSendIntent = {
       interrupted: draftPersistence.captureInteractionInterruption(),
       from: pair,
-      to: current.cwd ? pair : null,
+      to: current.cwd && current.policyReady !== false ? pair : null,
       selection: current.selection,
       input: { text: submitted.text, attachments: submitted.attachments },
     };
     pending.current = armed;
+    current.onWait?.();
     if (current.cwd) {
       // The transient send marker disables ordinary preparation. Starting a
       // timer with that render's eligibility check would invalidate it as
       // soon as the editor releases the marker.
-      if (submitted.sendPending) armed.prepareAfterSave = true;
+      if (submitted.sendPending || current.policyReady === false)
+        armed.prepareAfterSave = true;
       else current.prepare();
       return false;
     }

@@ -39,6 +39,32 @@ impl AcpManager {
             &super::manager::next_connection_id(),
             agent,
         );
+        // Tests injecting a configured peer must obtain the real current
+        // grant as well. The pump still verifies this against the ORIGINAL
+        // process, so rotating its key cannot turn the old peer into a new one.
+        let resource = if let Some(launch) = self
+            .session_connection(agent, cwd, session)?
+            .service
+            .as_ref()
+        {
+            let row = store.get_agent(agent)?.ok_or("missing fixture agent")?;
+            let service = crate::credentials::resource::current(&store, &launch.identity)?;
+            let selected = crate::credentials::ServiceSelection {
+                id: service.id,
+                model: launch.identity.model.clone(),
+                revision: Some(service.revision),
+            };
+            Some(Box::new(crate::compute::resources::authorize(
+                &store,
+                &row,
+                &selected,
+                cwd,
+                false,
+                &super::manager::next_connection_id(),
+            )?))
+        } else {
+            None
+        };
         self.admit_prompt(Input {
             agent,
             cwd,
@@ -46,7 +72,7 @@ impl AcpManager {
             blocks,
             store: &store,
             request: Request {
-                resource: None,
+                resource,
                 owner,
                 connection_id,
                 expected_current,

@@ -285,7 +285,10 @@ export function Composer({
       el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
     }
   }, [text, storageKey]);
-  const workCwd = thread?.cwd ?? workContext?.cwd ?? null;
+  const workCwd =
+    thread?.cwd ??
+    workContext?.cwd ??
+    (workPolicy?.ready ? (workPolicy.cwd ?? null) : null);
   const workAgentId = thread?.agentId ?? workContext?.agentId ?? null;
   const openedConnectionId =
     thread?.identity === "established" &&

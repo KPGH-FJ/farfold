@@ -69,6 +69,8 @@ pub(super) struct Evidence {
     pub source_id: String,
     pub display: String,
     pub settings: String,
+    pub text_workspace: Option<PathBuf>,
+    last_text_ms: u64,
     pub maximum: Option<Charge>,
     pub usage: Option<Usage>,
     pub billing: String,
@@ -97,7 +99,7 @@ impl Live {
     }
 }
 
-pub(super) fn now() -> Result<u64, String> {
+pub(crate) fn now() -> Result<u64, String> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "请检查系统时间。".into())
@@ -210,6 +212,8 @@ pub(crate) fn observe_reconciled(
                     display: format!("{} · {}", fact.issuer, &billing[..8]),
                     source_id,
                     settings: fact.settings,
+                    text_workspace: None,
+                    last_text_ms: 0,
                     maximum: fact.maximum,
                     usage: fact.usage,
                     billing,
@@ -257,10 +261,38 @@ pub(crate) fn confirm_settings(
             if source.settings != settings {
                 source.revision = digest(&(&source.revision, settings));
                 source.settings = settings.into();
+                source.text_workspace = None;
             }
             Ok(((), None))
         })
     })
+}
+
+/// A successful reply proves only the text transport just observed, under
+/// these settings, in this workspace. It cannot prove file delivery or tools.
+pub(crate) fn text_outcome(store: &MetaStore, permit: &Permit, started: u64, complete: bool) {
+    let _ = live(store, |state| {
+        let Some(source) = state.sources.get_mut(&permit.path_id) else {
+            return Ok(());
+        };
+        if Some(&source.source_id) != permit.source_id.as_ref()
+            || source.service_revision != permit.service_revision
+            || source.settings != permit.settings
+            || source.settings.is_empty()
+            || started < source.observed_at_ms
+            || started < source.last_text_ms
+            || now()? >= source.expires_at_ms
+        {
+            return Ok(());
+        }
+        source.last_text_ms = started;
+        let text_workspace = complete.then(|| permit.workspace.clone());
+        if source.text_workspace != text_workspace {
+            source.revision = digest(&(&source.revision, &text_workspace, started));
+            source.text_workspace = text_workspace;
+        }
+        Ok(())
+    });
 }
 
 pub(crate) fn invalidate(
@@ -314,13 +346,34 @@ pub(crate) fn forget_agent(store: &MetaStore, agent_id: &str) -> Result<(), Stri
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Consent {
+    Payment,
+    External,
+}
+
 pub(super) struct Review<'a> {
+    pub ask: Option<Consent>,
     pub access: Effective,
     pub evidence: Option<&'a Evidence>,
     pub revision: String,
     pub allowed: Result<(), String>,
 }
 
+impl Review<'_> {
+    fn require(&self, once: Option<Consent>) -> Result<(), String> {
+        if self.ask == once && (once.is_some() || self.allowed.is_ok()) {
+            return Ok(());
+        }
+        Err(self
+            .allowed
+            .as_ref()
+            .err()
+            .cloned()
+            .unwrap_or_else(|| CHANGED.into()))
+    }
+}
 pub(super) struct Request<'a> {
     pub path: &'a str,
     pub service: &'a Service,
@@ -351,30 +404,37 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
     let free = evidence
         .and_then(|e| e.maximum.as_ref())
         .is_some_and(|cost| cost.minor == 0);
+    let mut ask = None;
     let allowed = (|| {
         if access.paused || access.access == Access::Revoked {
             return Err("所选服务已暂停或授权已改变，请在账号与服务中核实。".into());
         }
-        if scope.as_ref().is_some_and(|(paid, external, _)| {
-            *external != Rule::Allow || (*paid != Rule::Allow && !free)
-        }) {
-            return Err(RESTRICTED.into());
-        }
+        let (mut paid, mut external, _) =
+            scope.unwrap_or((Rule::Allow, Rule::Allow, String::new()));
         if automatic {
             let source = evidence.ok_or(VERIFY)?;
             if !policy.automatic()
                 || access.access != Access::Automatic
                 || source.settings.trim().is_empty()
-                || (!free && access.paid != Rule::Allow)
             {
                 return Err("请先核实自动使用的范围和费用。".into());
             }
+            paid = paid.min(access.paid);
         }
-        // Unconfigured manual use keeps the existing explicit selection.
-        // After a grant is made, its data restrictions also apply to manual use.
-        if access.access != Access::Unconfirmed && access.external != Rule::Allow {
-            return Err("请先确认是否允许将本次内容发送给所选服务。".into());
+        // A user's explicit manual service choice is independent of automatic
+        // payment. Neither choice can relax a folder or a data restriction.
+        if access.access != Access::Unconfirmed {
+            external = external.min(access.external);
         }
+        if free {
+            paid = Rule::Allow;
+        }
+        let missing = match (paid, external) {
+            (Rule::Allow, Rule::Allow) => None,
+            (Rule::Ask, Rule::Allow) if automatic => Some(Consent::Payment),
+            (Rule::Allow, Rule::Ask) if automatic => Some(Consent::External),
+            _ => return Err(RESTRICTED.into()),
+        };
         if let Some(source) = evidence {
             state.quota.check(&source.billing, &source.windows, now)?;
         } else if state.sources.get(path).is_some_and(|source| {
@@ -382,9 +442,14 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
         }) {
             return Err(VERIFY.into());
         }
+        if missing.is_some() {
+            ask = missing;
+            return Err(RESTRICTED.into());
+        }
         Ok(())
     })();
     Review {
+        ask,
         access,
         evidence,
         revision,
@@ -401,14 +466,44 @@ pub(crate) struct Permit {
     pub source_id: Option<String>,
     pub display: Option<String>,
     pub settings: String,
+    pub maximum: Option<Charge>,
     pub explicit: bool,
     pub model: String,
     pub workspace: PathBuf,
     agent_id: String,
     automatic: bool,
+    consent: Option<Consent>,
     intent: String,
     owner: Weak<AtomicU64>,
     consumed: Arc<AtomicBool>,
+}
+
+impl Permit {
+    pub(crate) fn automatic(&self) -> bool {
+        self.automatic
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        [
+            &self.path_revision,
+            &self.path_id,
+            &self.instance_id,
+            &self.service_revision,
+            &self.settings,
+            &self.model,
+            &self.agent_id,
+            &self.intent,
+        ]
+        .iter()
+        .map(|s| s.len())
+        .chain(self.source_id.iter().chain(&self.display).map(String::len))
+        .chain(self.maximum.iter().map(|cost| cost.currency.len()))
+        .chain([
+            self.workspace.as_os_str().len(),
+            std::mem::size_of::<Self>(),
+        ])
+        .fold(0, usize::saturating_add)
+    }
 }
 
 pub(crate) fn authorize(
@@ -418,6 +513,20 @@ pub(crate) fn authorize(
     workspace: &Path,
     automatic: bool,
     intent_id: &str,
+) -> Result<Permit, String> {
+    authorize_with_consent(
+        store, agent, selection, workspace, automatic, intent_id, None,
+    )
+}
+
+pub(crate) fn authorize_with_consent(
+    store: &MetaStore,
+    agent: &AgentRow,
+    selection: &ServiceSelection,
+    workspace: &Path,
+    automatic: bool,
+    intent_id: &str,
+    consent: Option<Consent>,
 ) -> Result<Permit, String> {
     if intent_id.trim().is_empty() || !workspace.is_absolute() || workspace.to_str().is_none() {
         return Err(CHANGED.into());
@@ -452,7 +561,7 @@ pub(crate) fn authorize(
                     now: now()?,
                 },
             );
-            review.allowed?;
+            review.require(consent)?;
             Ok((
                 Permit {
                     path_revision: review.revision,
@@ -464,11 +573,13 @@ pub(crate) fn authorize(
                     settings: review
                         .evidence
                         .map_or_else(String::new, |source| source.settings.clone()),
+                    maximum: review.evidence.and_then(|e| e.maximum.clone()),
                     explicit: matches!(review.access.access, Access::Manual | Access::Automatic),
                     model: selection.model.clone(),
                     workspace: workspace.to_path_buf(),
                     agent_id: agent.id.clone(),
                     automatic,
+                    consent,
                     intent: digest(&intent_id),
                     owner: store.resource_lifetime(),
                     consumed: Arc::new(AtomicBool::new(false)),
@@ -518,7 +629,7 @@ pub(crate) fn with_permit<T, E>(
                     now,
                 },
             );
-            review.allowed?;
+            review.require(permit.consent)?;
             if review.revision != permit.path_revision
                 || permit.consumed.swap(true, Ordering::AcqRel)
             {
@@ -559,4 +670,4 @@ pub(crate) fn with_existing<T>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

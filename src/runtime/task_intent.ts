@@ -1,7 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { composerDrafts, draftPersistence, type ComposerDraft } from "./drafts";
 import { validateQueuedAttachments } from "./draft_attachments";
-import { bindPreparedIntent, localInput } from "./intent_input";
+import {
+  bindPreparedIntent,
+  clearPreparedIntent,
+  localInput,
+} from "./intent_input";
 import { sendNewConversation } from "./new_conversation";
 import {
   finishPendingConversation,
@@ -21,7 +25,22 @@ export class ComputeHold extends Error {
     super(actions[action]);
   }
 }
+interface PermissionRequest {
+  permission: "payment" | "external" | "usage";
+  pathId: string;
+  serviceRevision: string;
+  source: string;
+  agentId: string;
+  serviceId: string;
+  model: string;
+  cwd: string;
+  cost?: { currency: string; minor: number };
+}
 interface Send {
+  confirm?: (
+    request: PermissionRequest,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   blocks: PromptBlock[];
   draft: ComposerDraft;
   cwd: string;
@@ -34,6 +53,7 @@ type Preparation =
   | { kind: "checkOriginal" }
   | {
       kind: "prepared";
+      confirm?: PermissionRequest;
       reference: string;
       agentId: string;
       cwd: string;
@@ -52,10 +72,20 @@ export function sendAutomaticConversation(input: Send): Promise<string> {
   return job;
 }
 
-async function submit({ draft, blocks, cwd, current, signal, onPhase }: Send) {
+async function submit({
+  draft,
+  blocks,
+  cwd,
+  current,
+  signal,
+  onPhase,
+  confirm,
+}: Send) {
   const interrupted = draftPersistence.captureInteractionInterruption();
   const generation = composerDrafts.generation("new");
   const intent = newDraftIntent();
+  const retain = composerDrafts.captureRejectedNew(draft);
+  let capturingTarget = false;
   let reference: string | undefined;
   let opened: ThreadState | undefined;
   let pending: PendingAttempt | undefined;
@@ -78,7 +108,8 @@ async function submit({ draft, blocks, cwd, current, signal, onPhase }: Send) {
       void invoke("compute_cancel_preparation", { reference }).catch(() => {});
       if (
         opened &&
-        opened.promptAdmission?.phase === "waiting" &&
+        (opened.promptAdmission?.phase === "waiting" ||
+          opened.promptAdmission?.phase === "preparing") &&
         opened.promptSubmission?.blocks === blocks &&
         threads.thread(opened.key) === opened
       )
@@ -114,6 +145,31 @@ async function submit({ draft, blocks, cwd, current, signal, onPhase }: Send) {
     )
       throw new ComputeHold("access");
 
+    if (result.confirm) {
+      const ask = result.confirm;
+      if (
+        !confirm ||
+        ask.cwd !== result.cwd ||
+        ask.agentId !== result.agentId ||
+        ask.model !== result.service.model ||
+        ask.serviceId !== result.service.id ||
+        ask.serviceRevision !== result.service.revision ||
+        !(await confirm(ask, signal))
+      )
+        throw new ComputeHold("access");
+      check();
+      await validateQueuedAttachments(blocks, {
+        canApplyUpdates: valid,
+        signal,
+      });
+      check();
+      const confirmed = await invoke<boolean>("compute_confirm_preparation", {
+        reference,
+        blocks: localInput(blocks),
+      });
+      check();
+      if (confirmed !== true) throw new ComputeHold("access");
+    }
     opened = await threads.open({
       agentId: result.agentId,
       cwd: result.cwd,
@@ -139,6 +195,7 @@ async function submit({ draft, blocks, cwd, current, signal, onPhase }: Send) {
     )
       throw new ComputeHold("access");
     const target = opened;
+    capturingTarget = true;
     pending = await rememberPendingConversation("new", draft, target);
     check();
     const configurationCurrent = pending.configurationCurrent;
@@ -169,6 +226,14 @@ async function submit({ draft, blocks, cwd, current, signal, onPhase }: Send) {
     if (pending)
       finishPendingConversation(pending, unknown ? "unknown" : "rejected");
     if (unknown && opened) return opened.key;
+    // Prior to saving a target, its own rejection handler cannot preserve
+    // the original input. A later edit stays in the editor.
+    if (
+      !capturingTarget &&
+      !interrupted() &&
+      composerDrafts.generation("new") === generation
+    )
+      retain();
     withdraw();
     if (
       opened &&
@@ -182,6 +247,7 @@ async function submit({ draft, blocks, cwd, current, signal, onPhase }: Send) {
       await threads.discardDraft(opened.key);
     throw error;
   } finally {
+    if (reference) clearPreparedIntent(blocks, reference);
     stopObserving?.();
     signal.removeEventListener("abort", withdraw);
   }

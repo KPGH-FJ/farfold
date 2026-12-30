@@ -1,3 +1,6 @@
+import { draftManualControls } from "./draftManualControls";
+import { useAutomaticDraft } from "./useAutomaticDraft";
+import { newDraftIntent } from "../runtime/task_intent";
 import { captureDraftConfiguration } from "../runtime/config_check";
 import { browserSurfaceGuard } from "../runtime/browser_surface";
 import { audioCapability } from "../runtime/audio_input";
@@ -70,7 +73,6 @@ import { ACCESS_STRINGS as A } from "../runtime/access_strings";
 import { currentModelImageInputBlock } from "../runtime/session_projection";
 import {
   modelConfigOption,
-  configValueLabel,
   threads,
   useThread,
   type PromptBlock,
@@ -85,17 +87,8 @@ import {
   useComposerDraft,
   type ComposerDraft,
 } from "../runtime/drafts";
-import { sendNewConversation } from "../runtime/new_conversation";
-import {
-  rememberPendingConversation,
-  finishPendingConversation,
-  recoverPendingConversation,
-  type PendingAttempt,
-} from "../runtime/pending_conversation";
-import { DraftConversationOptions } from "./SessionOptionsMenu";
-import { AgentLogo } from "./AgentLogo";
-import { ReasoningControl } from "./ReasoningControl";
-import { PermissionControl } from "./PermissionControl";
+import { sendPreparedDraft } from "./sendPreparedDraft";
+import { recoverPendingConversation } from "../runtime/pending_conversation";
 import { setupStorage, useSetupStorage } from "../runtime/setup_storage";
 import {
   pendingPreparationRead,
@@ -110,7 +103,6 @@ import {
 } from "../runtime/authentication";
 import { authActive } from "../runtime/auth_activity";
 import { newDraftRepairRequest } from "../runtime/agent_repair";
-import { CaretDownIcon } from "@phosphor-icons/react";
 import { ERROR_STRINGS } from "../runtime/error_strings";
 
 export function EmptyState({
@@ -154,7 +146,9 @@ export function EmptyState({
   const currentReadiness = useRef(preparedForConversation);
   currentReadiness.current = preparedForConversation;
   useEffect(() => onProjectChange(cwd), [cwd, onProjectChange]);
-  const [agentId, setAgentId] = useState(newConversationChoice.agentId);
+  const [automatic, setAutomatic] = useState(false);
+  const [manualAgent, setAgentId] = useState(newConversationChoice.agentId);
+  const agentId = automatic ? null : manualAgent;
   const connectionAllowed = useAutomaticConnectionAllowed(agentId);
   const currentAgents = useRef(agents);
   currentAgents.current = agents;
@@ -173,13 +167,14 @@ export function EmptyState({
   const candidateSelected = isCurrentCandidate(agentId);
   const hasReadyAgent = agents.some((card) => preparedForConversation(card.id));
   const initialCandidatePresentable = isCurrentCandidate(initialAgentId);
-  const [service, setService] = useState<ServiceChoice | null>(
+  const [manualService, setService] = useState<ServiceChoice | null>(
     newConversationChoice.service,
   );
+  const service = automatic ? null : manualService;
   useEffect(() => {
-    newConversationChoice.agentId = agentId;
-    newConversationChoice.service = service;
-  }, [agentId, service]);
+    newConversationChoice.agentId = manualAgent;
+    newConversationChoice.service = manualService;
+  }, [manualAgent, manualService]);
   const [draftRevision, setDraftRevision] = useState(0);
   const [draftKey, setDraftKey] = useState<string | null>(null);
   const feedback = useDraftLocationFeedback();
@@ -246,11 +241,15 @@ export function EmptyState({
   }, [active]);
   const activeRef = useRef(active);
   activeRef.current = active;
-  const preparationIntent = useRef<{ pair: string } | null>(null);
+  const preparationIntent = useRef<{
+    pair: string;
+    id?: ReturnType<typeof newDraftIntent>;
+  } | null>(null);
   if (!active) preparationIntent.current = null;
   const requestPreparation = (refreshFolder = false) => {
     if (!activeRef.current) return;
     if (refreshFolder) work.retry();
+    if (automatic) return;
     if (opening && preparationIntent.current?.pair === pair) return;
     preparationIntent.current = { pair };
     if (
@@ -272,7 +271,7 @@ export function EmptyState({
       mounted.current = false;
     };
   }, []);
-  const pair = `${agentId}|${cwd}|${requestCwd}|${JSON.stringify(service)}`;
+  const pair = JSON.stringify([automatic, agentId, cwd, requestCwd, service]);
   const preparedComposerOwner = usePreparedComposerOwner(pair, active);
   const handedOffKeys = useRef(new Set<string>());
   const sendAfterFolder = useRef<DraftSendIntent | null>(null);
@@ -286,7 +285,8 @@ export function EmptyState({
     sendAfterFolder,
   );
   const archiveBlocked = archiveGuard.blocked;
-  const preparationBlocked = archiveBlocked || selectionNeedsReview;
+  const preparationBlocked =
+    archiveBlocked || (!automatic && selectionNeedsReview);
   const officialOpen = useNewConversationCheck({
     agent: currentAgent,
     cwd: requestCwd,
@@ -365,11 +365,12 @@ export function EmptyState({
     needsAuthentication ||
     !(preparationComplete && currentAgent && candidateSelected);
   const firstSendInterrupted =
-    needsPreparation ||
-    apiSource.unavailable ||
-    !connectionAllowed ||
-    selectionNeedsReview ||
-    Boolean(draft?.connectionLost || draft?.openError || draft?.sourceError);
+    !automatic &&
+    (needsPreparation ||
+      apiSource.unavailable ||
+      !connectionAllowed ||
+      selectionNeedsReview ||
+      Boolean(draft?.connectionLost || draft?.openError || draft?.sourceError));
   const { requireCurrentService, checkFirstSend, canPrepare } =
     useDraftServiceCheck({
       service,
@@ -413,6 +414,7 @@ export function EmptyState({
       id: initialAgentId,
       revision: initialAgentRevision,
     };
+    setAutomatic(false);
     if (activeRef.current) preparationIntent.current = { pair };
     selectionEpoch.current++;
     // Keep the new selection independent of the preceding draft's options.
@@ -428,7 +430,7 @@ export function EmptyState({
       setAgentId(initialAgentId);
       setService(initialSelection.service);
       newConversationChoice.config = { ...initialSelection.config };
-    } else if (agentId !== initialAgentId) {
+    } else if (manualAgent !== initialAgentId) {
       setAgentId(initialAgentId);
       setService(null);
       newConversationChoice.config = {};
@@ -446,6 +448,7 @@ export function EmptyState({
     const intent = preparationIntent.current;
     if (
       !intent ||
+      automatic ||
       officialOpen.blocksOrdinaryPreparation ||
       unsent.pendingConversation ||
       !candidateSelected ||
@@ -459,6 +462,7 @@ export function EmptyState({
       !preparationComplete ||
       needsAuthentication ||
       !cwd ||
+      !work.ready ||
       !work.enabled(agentId)
     ) {
       setDraftKey(null);
@@ -466,6 +470,8 @@ export function EmptyState({
       return;
     }
     if (failedPairRef.current === pair) return setOpening(false);
+    if (intent.pair !== pair) intent.id = undefined;
+    const draftIntent = (intent.id ??= newDraftIntent());
     let cancelled = false;
     const inquiryAbort = new AbortController();
     pendingInquiryAbort.current = inquiryAbort;
@@ -524,6 +530,7 @@ export function EmptyState({
         if (!preparing() || selectionReviewRef.current)
           throw new Error(R.selectionReview);
         return threads.open({
+          draftIntent,
           inquirySignal: inquiryAbort.signal,
           cancelWaitingDraft: true,
           inquiryCurrent: () => preparing() && !archiveGuard.isBlocked(),
@@ -597,6 +604,7 @@ export function EmptyState({
         void threads.discardDraft(openedKey);
     };
   }, [
+    automatic,
     draftRevision,
     apiSource.route,
     archiveBlocked,
@@ -778,53 +786,18 @@ export function EmptyState({
       if (selectionReviewRef.current) throw new Error(R.selectionReview);
       if (readRequired()) throw new Error(C.readRequired);
     };
-    handedOffKeys.current.add(key);
-    let pending: PendingAttempt | undefined;
-    try {
-      archiveGuard.requireAvailable();
-      const target = threads.thread(key);
-      if (!target) throw new Error(STRINGS.repair.sendFailed);
-      requireTarget();
-      pending = await rememberPendingConversation(
-        "new",
-        submittedDraft,
-        target,
-      );
-      if (service) await requireCurrentService();
-      if (interrupted()) throw new Error(STRINGS.repair.sendFailed);
-      archiveGuard.requireAvailable();
-      requireTarget();
-      await sendNewConversation(key, blocks, pending);
-      finishPendingConversation(
-        pending,
-        threads.thread(key)?.uncertainPrompt ? "unknown" : "accepted",
-      );
-    } catch (error) {
-      if (pending)
-        finishPendingConversation(
-          pending,
-          threads.thread(key)?.uncertainPrompt ? "unknown" : "rejected",
-        );
-      const failed = threads.thread(key);
-      if (
-        failed?.identity === "draft" &&
-        (!pending || failed === pending.state) &&
-        (!pending || failed.connectionId === pending.connectionId) &&
-        !failed.uncertainPrompt &&
-        !failed.items.length &&
-        !failed.queued.length
-      ) {
-        handedOffKeys.current.delete(key);
-        if (
-          !mounted.current ||
-          currentPair.current !== sentPair ||
-          error instanceof DraftArchiveBlockedError
-        )
-          void threads.discardDraft(key);
-      }
-      if (pending?.returnedToEditor) return false;
-      throw error;
-    }
+    const submitted = await sendPreparedDraft({
+      key,
+      submittedDraft,
+      blocks,
+      requireTarget,
+      requireAvailable: archiveGuard.requireAvailable,
+      checkService: service ? requireCurrentService : undefined,
+      interrupted,
+      handedOffKeys: handedOffKeys.current,
+      abandoned: () => !mounted.current || currentPair.current !== sentPair,
+    });
+    if (!submitted) return false;
     if (preparationIntent.current === sentIntent)
       preparationIntent.current = null;
     if (mounted.current && currentPair.current === sentPair) {
@@ -833,6 +806,7 @@ export function EmptyState({
       if (activeRef.current) onStarted(key);
     }
   };
+  const pendingLocation = !!cwd && !work.ready && !work.error;
   const agentSendable =
     !officialOpen.blocksOrdinary &&
     !archiveBlocked &&
@@ -841,10 +815,11 @@ export function EmptyState({
     preparationComplete &&
     !needsAuthentication &&
     agentId !== null &&
-    work.enabled(agentId) &&
+    (work.enabled(agentId) || pendingLocation) &&
     !opening;
   const ready =
     agentSendable &&
+    work.ready &&
     cwd !== null &&
     draft !== null &&
     draft.identity === "draft" &&
@@ -860,39 +835,85 @@ export function EmptyState({
     !draft.openError &&
     !draft.configuring;
   const configurationCheckRequired = Boolean(
+    !automatic &&
+    !pendingLocation &&
     requestCwd &&
     (!draft || draft.draftRouteChanged) &&
     Object.keys(newConversationChoice.config).length,
   );
   const sendingPaused = Boolean(
-    cwd && agentId && work.ready && !work.enabled(agentId),
+    cwd &&
+    work.ready &&
+    (automatic
+      ? work.locationEnabled === false
+      : agentId && !work.enabled(agentId)),
   );
-  const { sendRequest, sendOrPickFolder } = usePreparedSend({
-    pending: sendAfterFolder,
-    pair,
-    cwd: requestCwd,
-    selection: selection(cwd),
-    policyReady: work.ready,
-    active,
-    ready,
-    prepared: draft,
-    configurationCheckRequired,
-    error:
-      firstSendInterrupted ||
-      draftError !== null ||
-      sendingPaused ||
-      Boolean(work.error) ||
-      officialOpen.blocksOrdinaryPreparation,
-    draft: unsent,
-    requireCurrent: requireSendSelection,
-    retireLocation: () => locationOwner.current.retire(),
-    prepare: requestPreparation,
-    send,
-    pickProject,
-    folderCancelled: setFolderCancelled,
-  });
   const { editorRoot, editorHome, captureReturnFocus } =
     usePreparedComposerPortal(composerTarget, active);
+  const edit = () =>
+    (editorRoot ?? editorHome.current)
+      ?.querySelector<HTMLTextAreaElement>("textarea.c-input")
+      ?.focus({ preventScroll: true });
+  const canChoose = active && !sendPending;
+  const mode = useAutomaticDraft({
+    active,
+    automatic,
+    pair,
+    agents,
+    input: unsent,
+    cwd: cwd && work.ready ? (work.cwd ?? null) : null,
+    edit,
+    canChoose:
+      canChoose &&
+      !draft?.running &&
+      !draft?.submitting &&
+      !draft?.configuring &&
+      !picking,
+    blocked: () => archiveGuard.isBlocked() || !!work.error || sendingPaused,
+    changeMode: (next, prepareManual) => {
+      preparationIntent.current = prepareManual ? { pair } : null;
+      sendAfterFolder.current = null;
+      pendingInquiryAbort.current?.abort();
+      locationOwner.current.retire();
+      selectionEpoch.current++;
+      setChoiceDialog(null);
+      setDraftKey(null);
+      setDraftError(null);
+      failedPairRef.current = null;
+      setOpening(false);
+      setAutomatic(next);
+    },
+    onStarted,
+    onManage: onManageServices,
+  });
+  const { sendRequest, sendOrPickFolder, preparing, withdraw } =
+    usePreparedSend({
+      pending: sendAfterFolder,
+      pair,
+      cwd: requestCwd,
+      selection: selection(cwd),
+      policyReady: work.ready,
+      active,
+      automatic,
+      ready: automatic
+        ? !!cwd && !!work.cwd && work.ready && !sendingPaused && !archiveBlocked
+        : ready,
+      prepared: draft,
+      configurationCheckRequired,
+      error:
+        firstSendInterrupted ||
+        draftError !== null ||
+        sendingPaused ||
+        Boolean(work.error) ||
+        (!automatic && officialOpen.blocksOrdinaryPreparation),
+      draft: unsent,
+      requireCurrent: automatic ? mode.requireCurrent : requireSendSelection,
+      retireLocation: () => locationOwner.current.retire(),
+      prepare: requestPreparation,
+      send: automatic ? mode.send : send,
+      pickProject,
+      folderCancelled: setFolderCancelled,
+    });
   const presentedDraft = useRef<string | null>(null);
   const workspaceKey =
     (draft?.identity !== "draft" || !draft.draftRouteChanged) &&
@@ -1121,98 +1142,35 @@ export function EmptyState({
   };
   const agentChoiceTrigger = useRef<HTMLButtonElement>(null);
   const modelChoiceTrigger = useRef<HTMLButtonElement>(null);
-  const canChoose = active && !sendPending;
   const controls = (
     <>
-      <button
-        type="button"
-        ref={agentChoiceTrigger}
-        className="new-choice-trigger"
-        aria-label={W.agentChoice}
-        aria-haspopup="dialog"
-        disabled={!canChoose || draft?.submitting || draft?.running}
-        onClick={() => setChoiceDialog("agent")}
-      >
-        <span className="workspace-agent-label">
-          {candidateSelected && currentAgent && (
-            <AgentLogo card={currentAgent} />
-          )}
-          <span>
-            {candidateSelected
-              ? (currentAgent?.name ?? W.agentChoice)
-              : W.agentChoice}
-          </span>
-        </span>
-        <CaretDownIcon size={10} />
-      </button>
-      {agentId && (
-        <>
-          <span className="workspace-control-divider" />
-          <button
-            type="button"
-            ref={modelChoiceTrigger}
-            className="new-choice-trigger workspace-model-control"
-            aria-label={W.modelChoice}
-            title={!needsPreparation ? apiSource.label : undefined}
-            aria-description={!needsPreparation ? apiSource.label : undefined}
-            aria-haspopup="dialog"
-            onClick={() => {
-              setChoiceDialog("model");
-              // Keep failed API preparation paused while browsing models.
-              if (service && failedPairRef.current === pair) return;
-              if (!officialOpen.hasCheck) requestPreparation();
-            }}
-            disabled={
-              !canChoose ||
-              needsPreparation ||
-              draft?.submitting ||
-              draft?.running ||
-              officialOpen.opening
-            }
-          >
-            <span className="workspace-model-label">
-              <span>
-                {service?.model ??
-                  (modelOption && typeof modelOption.currentValue === "string"
-                    ? configValueLabel(modelOption)
-                    : (officialOpen.selectedModel ??
-                      (opening
-                        ? STRINGS.empty.opening
-                        : sendingPaused && !needsPreparation
-                          ? W.modelPaused
-                          : W.modelPending)))}
-              </span>
-              {!needsPreparation && apiSource.label && (
-                <small className="workspace-model-source">
-                  {apiSource.label}
-                </small>
-              )}
-            </span>
-            <CaretDownIcon size={10} />
-          </button>
-        </>
-      )}
-      {candidateSelected && draft && (
-        <ReasoningControl
-          thread={draft}
-          inactive={!canChoose}
-          onApply={applyDraftConfig}
-        />
-      )}
-      {candidateSelected && draft && (
-        <PermissionControl thread={draft} inactive={!canChoose} />
-      )}
-      {draft && (
-        <DraftConversationOptions
-          thread={draft}
-          showSettings={candidateSelected}
-          showDiagnostics={
-            Boolean(composerTarget) && draft.identity === "draft"
-          }
-          active={canChoose}
-          onApply={applyDraftConfig}
-        />
-      )}
+      {mode.controls}
+      {!automatic &&
+        draftManualControls({
+          agentId,
+          currentAgent,
+          candidateSelected,
+          draft,
+          service,
+          canChoose,
+          modelOption,
+          selectedModel: officialOpen.selectedModel,
+          sourceLabel: apiSource.label,
+          opening,
+          checking: officialOpen.opening,
+          sendingPaused,
+          needsPreparation,
+          showDiagnostics: !!composerTarget,
+          agentChoiceTrigger,
+          modelChoiceTrigger,
+          openAgent: () => setChoiceDialog("agent"),
+          openModel: () => {
+            setChoiceDialog("model");
+            if (service && failedPairRef.current === pair) return;
+            if (!officialOpen.hasCheck) requestPreparation();
+          },
+          applyDraftConfig,
+        })}
     </>
   );
   const editor = (
@@ -1236,6 +1194,7 @@ export function EmptyState({
             )
               return;
             const restored = newConversationChoice;
+            setAutomatic(false);
             setFolder(restored.cwd);
             setAgentId(restored.agentId);
             setService(restored.service);
@@ -1266,6 +1225,25 @@ export function EmptyState({
         />
       )}
       {archiveGuard.notice}
+      {preparing && !picking && (
+        <div className="compute-feedback" role="status">
+          <span>{STRINGS.compute.preparing}</span>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              if (!withdraw()) return;
+              preparationIntent.current = null;
+              pendingInquiryAbort.current?.abort();
+              setOpening(false);
+              setDraftRevision((value) => value + 1);
+            }}
+          >
+            {STRINGS.compute.withdraw}
+          </button>
+        </div>
+      )}
+      {mode.feedback}
       <Composer
         suppressThreadOpenError={archiveBlocked}
         locationOwnsDirectoryError={recoverFolder}
@@ -1278,12 +1256,21 @@ export function EmptyState({
         active={active && (!cwd || !picking)}
         draftKey="new"
         errorContextKey={pair}
-        imageEnabled={imageOk}
+        imageEnabled={!agentId || imageOk}
         imageInputBlocked={ready ? currentModelImageInputBlock(draft) : null}
         audioEnabled={audioCapability(
           agents.find((a) => a.id === agentId)?.handshake,
         )}
-        embedContext={caps.embeddedContext}
+        embedContext={
+          automatic
+            ? unsent.attachments.every(
+                (file) =>
+                  file.kind !== "file" ||
+                  !!file.deliveryMode ||
+                  !!file.documentText,
+              )
+            : caps.embeddedContext
+        }
         onGoSettings={openRepair}
         onSend={sendOrPickFolder}
         sendRequest={sendRequest}
@@ -1301,16 +1288,26 @@ export function EmptyState({
           }
         }}
         disabled={
-          !(ready || (agentSendable && (!draft || draft.draftRouteChanged))) ||
-          configurationCheckRequired ||
-          draftError !== null ||
-          needsPreparation ||
-          selectionNeedsReview ||
-          apiSource.notice !== null
+          preparing ||
+          (automatic
+            ? mode.busy ||
+              archiveBlocked ||
+              sendingPaused ||
+              !!work.error ||
+              !!draftError
+            : !(
+                ready ||
+                (agentSendable && (!draft || draft.draftRouteChanged))
+              ) ||
+              configurationCheckRequired ||
+              draftError !== null ||
+              needsPreparation ||
+              selectionNeedsReview ||
+              apiSource.notice !== null)
         }
         editableWhenDisabled
         prepareAction={
-          recoverFolder
+          automatic || recoverFolder
             ? undefined
             : (folder || needsAuthentication) && needsPreparation
               ? explicitReadRequired || needsAuthentication
@@ -1329,8 +1326,17 @@ export function EmptyState({
         }
         placeholder={W.startPlaceholder}
         controls={controls}
-        note={note}
-        noteAction={draftError !== null && !pickerFailed}
+        note={
+          automatic
+            ? (draftError ??
+              (folderCancelled
+                ? STRINGS.empty.sendNeedsFolder
+                : sendingPaused
+                  ? STRINGS.repair.workOff
+                  : null))
+            : note
+        }
+        noteAction={!automatic && draftError !== null && !pickerFailed}
         autofocus={active}
         fit
       />
@@ -1422,13 +1428,7 @@ export function EmptyState({
         </button>
       )}
       {!composerTarget && !unsent.text && !unsent.attachments.length && (
-        <NewConversationExamples
-          focusComposer={() =>
-            (editorRoot ?? editorHome.current)
-              ?.querySelector<HTMLTextAreaElement>("textarea.c-input")
-              ?.focus({ preventScroll: true })
-          }
-        />
+        <NewConversationExamples focusComposer={edit} />
       )}
       {canChoose && choiceDialog === "agent" && (
         <NewConversationAgentDialog

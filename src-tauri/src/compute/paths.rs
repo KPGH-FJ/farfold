@@ -54,6 +54,10 @@ pub(crate) struct ResourcePath {
     pub settings: String,
     #[serde(skip)]
     pub automatic_eligible: bool,
+    #[serde(skip)]
+    pub ask: Option<resources::Consent>,
+    #[serde(skip)]
+    pub text_confirmed: bool,
 }
 
 #[derive(Serialize)]
@@ -168,6 +172,10 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
                         maximum: known.and_then(|e| e.maximum.clone()),
                         settings: known.map_or_else(String::new, |e| e.settings.clone()),
                         automatic_eligible: *installed && auto.allowed.is_ok(),
+                        ask: auto.ask.filter(|_| *installed),
+                        text_confirmed: workspace.is_some_and(|cwd| {
+                            known.and_then(|source| source.text_workspace.as_deref()) == Some(cwd)
+                        }),
                     }
                 };
                 paths.push(path);

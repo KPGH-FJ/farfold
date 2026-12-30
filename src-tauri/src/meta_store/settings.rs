@@ -33,7 +33,10 @@ impl MetaStore {
     // Never expose vault references or accept a renderer-supplied grant as a
     // settings document. The dedicated commands return only their own public view.
     pub(crate) fn public_preference(key: &str) -> Result<(), String> {
-        if key == crate::credentials::SETTING || key.starts_with("compute.") {
+        if key == crate::credentials::SETTING
+            || key.starts_with("compute.")
+            || key.starts_with("codexAppServer.owner:")
+        {
             return Err("请在账号与服务中查看或修改此设置".into());
         }
         Ok(())
@@ -154,8 +157,13 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn public_preferences_exclude_vault_and_resource_documents_only() {
-        for key in ["credentials.v1", "compute.policy.v1", "compute.future"] {
+    fn public_preferences_exclude_vault_resource_and_verified_conversation_documents() {
+        for key in [
+            "credentials.v1",
+            "compute.policy.v1",
+            "compute.future",
+            "codexAppServer.owner:existing",
+        ] {
             assert!(MetaStore::public_preference(key).is_err());
         }
         for key in ["unsentWork.v1", "conversationReadState.v1", "agentSetup.v1"] {

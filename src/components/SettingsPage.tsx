@@ -23,7 +23,7 @@ export type SettingsTab = "keys" | "lifemodel" | "general";
 
 const TABS = [
   { key: "general", label: STRINGS.settings.tabs.general, icon: GearIcon },
-  { key: "keys", label: STRINGS.credentials.heading, icon: KeyIcon },
+  { key: "keys", label: STRINGS.compute.title, icon: KeyIcon },
   {
     key: "lifemodel",
     label: STRINGS.settings.tabs.lifemodel,
@@ -121,6 +121,9 @@ export function SettingsPage({
               <div hidden={!active || tab !== "keys"}>
                 <CredentialSettings
                   cards={agents.cards}
+                  onManageAgent={(agentId) =>
+                    agentId ? onManageAgent(agentId) : onOpenAgents()
+                  }
                   active={active && tab === "keys"}
                   editService={editService}
                   onReturn={onReturn}

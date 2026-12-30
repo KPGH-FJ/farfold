@@ -880,11 +880,14 @@ async fn pi_sdk_cold_load_projects_the_original_aborted_reply_with_saved_configu
     let original = originals.next().expect("original fixture history");
     assert!(originals.next().is_none());
     let history = std::fs::read_to_string(&original).unwrap();
-    let original_stop = history
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter_map(|entry| entry.pointer("/message/stopReason").cloned())
-        .last();
+    // Validate every line, including the records before the last stop.
+    let mut original_stop = None;
+    for line in history.lines() {
+        let entry = serde_json::from_str::<Value>(line).unwrap();
+        if let Some(reason) = entry.pointer("/message/stopReason") {
+            original_stop = Some(reason.clone());
+        }
+    }
     assert_eq!(original_stop, Some(json!("aborted")));
     let (restored, mut replayed_a) = f.open(&a, Some(id_a)).await.unwrap();
     let mut events = Vec::new();

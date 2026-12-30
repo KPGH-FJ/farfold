@@ -4,7 +4,7 @@ use crate::credentials::digest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Block {
     Text {
@@ -38,6 +38,34 @@ pub(crate) enum Block {
         uri: String,
         text: String,
     },
+}
+
+pub(super) fn interpret_input(blocks: &[Block]) -> crate::compute::routing::LocalInput {
+    use crate::compute::routing::{LocalInput, Material};
+    let mut text = String::new();
+    let mut materials = Vec::new();
+    for block in blocks {
+        let material = match block {
+            Block::Text { text: part } => {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(part);
+                continue;
+            }
+            Block::Image { .. } => Material::Image,
+            Block::Audio { .. } => Material::Audio,
+            Block::ResourceLink { .. } | Block::Resource { .. } => Material::File,
+            Block::Reviewed { .. } => Material::ReviewedText,
+        };
+        materials.push(material);
+    }
+    LocalInput {
+        text_rev: digest(&text),
+        material_rev: digest(&blocks),
+        text,
+        materials,
+    }
 }
 
 fn optional(mut value: Value, key: &str, field: Option<String>) -> Value {
@@ -102,7 +130,8 @@ pub(super) fn projection(blocks: Vec<Block>) -> Option<String> {
     Some(fingerprint(Value::Array(wire)))
 }
 
-pub(super) fn matches(raw: Value, content: &Value) -> bool {
+#[cfg(test)]
+fn matches(raw: Value, content: &Value) -> bool {
     serde_json::from_value(raw)
         .ok()
         .and_then(projection)

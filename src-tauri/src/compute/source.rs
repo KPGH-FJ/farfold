@@ -1,0 +1,234 @@
+//! The only online resource read is a main-window request for one saved
+//! service. Opening settings, preparing a route and restoring history stay local.
+use super::{
+    paths::{self, ResourcePath, Snapshot},
+    policy::CHANGED,
+    resources,
+};
+use crate::{
+    api_test, browser_workspace,
+    credentials::{self, ServiceSelection},
+    meta_store::MetaStore,
+};
+use serde::Deserialize;
+use std::path::Path;
+use tauri::{AppHandle, Manager, Webview};
+
+mod openrouter;
+
+const UNVERIFIED: &str = "无法核实此服务的费用来源或使用限制，请检查账号与服务。";
+const PAUSED: &str = "所选服务已暂停，请核实后再恢复。";
+const ENDPOINT: &str = "https://openrouter.ai/api/v1/key";
+
+// Do not let two reads of a shared account overtake each other. A second
+// click while busy never queues another request. No storage lock spans I/O.
+static READING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct VerifyInput {
+    revision: String,
+    service_id: String,
+}
+
+struct Target {
+    selection: ServiceSelection,
+    revision: String,
+    policy_revision: String,
+    service_revision: String,
+    paths: Vec<String>,
+}
+
+impl Target {
+    fn select(input: VerifyInput, snapshot: Snapshot) -> Result<Self, String> {
+        if input.revision != snapshot.revision {
+            return Err(CHANGED.into());
+        }
+        let id = input.service_id;
+        let service_revision = snapshot.services.get(&id).ok_or(CHANGED)?.clone();
+        let mut paths = Vec::new();
+        let mut model = None;
+        for path in snapshot.paths.into_iter().filter(|p| p.service_id == id) {
+            if path.paused {
+                return Err(PAUSED.into());
+            }
+            if path.service_revision != service_revision
+                || path.verification.is_none_or(|v| v.provider != "OpenRouter")
+            {
+                return Err(UNVERIFIED.into());
+            }
+            paths.push(path.path_id);
+            model.get_or_insert(path.model);
+        }
+        Ok(Self {
+            selection: ServiceSelection {
+                id,
+                model: model.ok_or(UNVERIFIED)?,
+                revision: Some(service_revision.clone()),
+            },
+            revision: input.revision,
+            policy_revision: snapshot.policy_revision,
+            service_revision,
+            paths,
+        })
+    }
+
+    fn check<'a>(
+        &self,
+        snapshot: &'a Snapshot,
+        published: bool,
+    ) -> Result<Vec<&'a ResourcePath>, String> {
+        let paths: Vec<_> = snapshot
+            .paths
+            .iter()
+            .filter(|path| path.service_id == self.selection.id)
+            .collect();
+        if (!published && self.revision != snapshot.revision)
+            || self.policy_revision != snapshot.policy_revision
+            || snapshot.services.get(&self.selection.id) != Some(&self.service_revision)
+            || paths.len() != self.paths.len()
+            || paths.iter().zip(&self.paths).any(|(path, expected)| {
+                path.path_id != *expected
+                    || path.service_revision != self.service_revision
+                    || path.paused
+                    || (published && !path.source_verified)
+            })
+        {
+            return Err(CHANGED.into());
+        }
+        Ok(paths)
+    }
+
+    fn invalidate(&self, store: &MetaStore) -> Result<(), String> {
+        resources::invalidate(store, &self.selection.id, &self.service_revision)
+    }
+
+    fn request(&self, store: &MetaStore) -> Result<reqwest::RequestBuilder, String> {
+        // The picker already verified the allowlist on this exact revision.
+        // The credential reader checks it again before asking the system vault.
+        let service = credentials::service_snapshot(store, &self.selection, None)?;
+        request_for(&service.endpoint, service.secret)
+    }
+
+    fn finish(&self, store: &MetaStore, data: &Path, result: Read) -> Result<Snapshot, String> {
+        let before = paths::snapshot(store, data)?;
+        if before.services.get(&self.selection.id) != Some(&self.service_revision) {
+            return Err(CHANGED.into());
+        }
+        if let Err(ReadError::Refused) = result {
+            resources::suspend(store, &self.selection.id, &self.service_revision)?;
+            return Err(PAUSED.into());
+        }
+        let selected = self.check(&before, false)?;
+        let publish = || {
+            let report = result.map_err(|error| match error {
+                ReadError::Unverified(message) => message,
+                ReadError::Refused => PAUSED.into(),
+            })?;
+            // The issuer attests this configuration, never a model selection
+            // or an Agent grant. Each path is checked again by the resource owner.
+            for path in selected {
+                resources::observe(store, report.fact(path))?;
+            }
+            let after = paths::snapshot(store, data)?;
+            self.check(&after, true)?;
+            Ok(after)
+        };
+        let result = publish();
+        if result.is_err() {
+            self.invalidate(store)?;
+        }
+        result
+    }
+}
+
+fn request_for(endpoint: &str, secret: String) -> Result<reqwest::RequestBuilder, String> {
+    if paths::verification(endpoint).is_none_or(|v| v.provider != "OpenRouter") {
+        return Err(CHANGED.into());
+    }
+    Ok(api_test::client()?
+        .get(ENDPOINT)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache, no-store")
+        .bearer_auth(secret))
+}
+
+type Read = Result<openrouter::Report, ReadError>;
+
+enum ReadError {
+    Refused,
+    Unverified(String),
+}
+
+fn status(code: u16) -> Result<(), ReadError> {
+    match code {
+        401 | 402 | 403 | 429 => Err(ReadError::Refused),
+        200 => Ok(()),
+        _ => Err(ReadError::Unverified(UNVERIFIED.into())),
+    }
+}
+
+async fn read(request: reqwest::RequestBuilder, observed: u64) -> Read {
+    let response = request
+        .send()
+        .await
+        .map_err(api_test::network_error)
+        .map_err(ReadError::Unverified)?;
+    status(response.status().as_u16())?;
+    let body = api_test::response_json(response)
+        .await
+        .map_err(ReadError::Unverified)?;
+    openrouter::report(&body, observed).ok_or_else(|| ReadError::Unverified(UNVERIFIED.into()))
+}
+
+fn caller(webview: &Webview) -> Result<(), String> {
+    if browser_workspace::caller_allowed(webview) {
+        Ok(())
+    } else {
+        Err("请从主窗口核实费用来源。".into())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn compute_verify_source(
+    app: AppHandle,
+    webview: Webview,
+    input: VerifyInput,
+) -> Result<Snapshot, String> {
+    caller(&webview)?;
+    let slot = READING
+        .try_acquire()
+        .map_err(|_| "正在核实费用来源，请稍候。")?;
+    let activity = crate::managed_update::activity()?;
+    let store = app.state::<MetaStore>();
+    let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
+    let root = data.clone();
+    let window = webview.clone();
+    let (target, request, slot, activity) = store
+        .run(move |store| {
+            let target = Target::select(input, paths::snapshot(store, &root)?)?;
+            caller(&window)?;
+            let request = match target.request(store) {
+                Ok(request) => request,
+                Err(error) => {
+                    target.invalidate(store)?;
+                    return Err(error);
+                }
+            };
+            // The vault may have blocked on a system prompt.
+            target.check(&paths::snapshot(store, &root)?, false)?;
+            Ok((target, request, slot, activity))
+        })
+        .await?;
+    caller(&webview)?;
+    let result = read(request, resources::now()?).await;
+    store
+        .run(move |store| {
+            let (_slot, _activity) = (slot, activity);
+            caller(&webview)?;
+            target.finish(store, &data, result)
+        })
+        .await
+}
+
+#[cfg(test)]
+mod tests;

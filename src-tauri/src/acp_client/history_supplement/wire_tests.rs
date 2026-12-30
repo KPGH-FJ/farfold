@@ -84,41 +84,42 @@ for line in sys.stdin:
         )
         .await
         .unwrap();
-    let values = events.lock().unwrap();
-    let raw: Vec<_> = values
-        .iter()
-        .filter(|v| v.get("update").is_some())
-        .collect();
-    assert_eq!(raw.len(), 2);
-    assert_eq!(
-        raw[0]["update"]["content"]["text"],
-        "Read this public page."
-    );
-    let supplement: Vec<_> = values
-        .iter()
-        .filter(|v| {
-            v["kind"] == "historyToolSupplement" || v["kind"] == "historyToolSupplementStatus"
-        })
-        .collect();
-    assert_eq!(supplement.len(), 1);
-    let event = supplement[0];
-    assert_eq!(event["connectionId"], opened.connection_id);
-    assert_eq!(event["openToken"], "exact-open");
-    assert_eq!(event["sessionId"], "owned-session");
-    if receipt {
-        assert_eq!(event["kind"], "historyToolSupplement");
-        assert_eq!(event["tools"].as_array().unwrap().len(), 1);
-        assert!(f.root.join("export-called").exists());
-    } else {
-        assert_eq!(event["kind"], "historyToolSupplementStatus");
-        assert_eq!(event["reason"], "unavailable");
-        assert!(!f.root.join("export-called").exists());
+    {
+        let values = events.lock().unwrap();
+        let raw: Vec<_> = values
+            .iter()
+            .filter(|v| v.get("update").is_some())
+            .collect();
+        assert_eq!(raw.len(), 2);
+        assert_eq!(
+            raw[0]["update"]["content"]["text"],
+            "Read this public page."
+        );
+        let supplement: Vec<_> = values
+            .iter()
+            .filter(|v| {
+                v["kind"] == "historyToolSupplement" || v["kind"] == "historyToolSupplementStatus"
+            })
+            .collect();
+        assert_eq!(supplement.len(), 1);
+        let event = supplement[0];
+        assert_eq!(event["connectionId"], opened.connection_id);
+        assert_eq!(event["openToken"], "exact-open");
+        assert_eq!(event["sessionId"], "owned-session");
+        if receipt {
+            assert_eq!(event["kind"], "historyToolSupplement");
+            assert_eq!(event["tools"].as_array().unwrap().len(), 1);
+            assert!(f.root.join("export-called").exists());
+        } else {
+            assert_eq!(event["kind"], "historyToolSupplementStatus");
+            assert_eq!(event["reason"], "unavailable");
+            assert!(!f.root.join("export-called").exists());
+        }
+        assert!(
+            store.list_sessions().unwrap().is_empty(),
+            "supplement never persists transcript or creates an index"
+        );
     }
-    assert!(
-        store.list_sessions().unwrap().is_empty(),
-        "supplement never persists transcript or creates an index"
-    );
-    drop(values);
     manager.disconnect(&f.row.id, &f.root).await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread")]

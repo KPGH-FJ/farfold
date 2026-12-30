@@ -286,10 +286,13 @@ pub(super) async fn send(
     {
         return Err(reason.into());
     }
+    let resource_launch = ctx.ops.life.resource.get();
     let commit = || {
-        ctx.ops
-            .prompt_escrow
-            .commit(ctx.session_id, &grant.permit, lease, grant.deadline)
+        super::super::compute_dispatch::commit(resource_launch, grant.resource.as_deref(), || {
+            ctx.ops
+                .prompt_escrow
+                .commit(ctx.session_id, &grant.permit, lease, grant.deadline)
+        })
     };
     let checked = match (service, grant.resource.as_deref()) {
         (Some(launch), Some(resource)) => {
@@ -355,6 +358,13 @@ pub(super) async fn send(
         .service_record
         .as_ref()
         .is_some_and(ServiceRecord::uses_copilot_sdk);
+    let reply = super::super::compute_dispatch::Reply::start(
+        resource_launch,
+        ctx.session_id,
+        &config_store.store,
+        grant.resource,
+        &grant.expected_current,
+    );
     let sent = cx
         .send_request_to(Agent, PromptRequest::new(ctx.session_id.to_owned(), blocks))
         .on_receiving_result({
@@ -387,6 +397,14 @@ pub(super) async fn send(
                     });
                 let result_unconfirmed = outcome.is_ok() && observation.result_unconfirmed();
                 observation.observe(&outcome);
+                if let Some(reply) = reply {
+                    reply.finish(
+                        !result_unconfirmed
+                            && outcome
+                                .as_ref()
+                                .is_ok_and(|value| value["stopReason"] == "end_turn"),
+                    );
+                }
                 let _ = turn.send(Outcome {
                     receipt_id,
                     result: outcome,

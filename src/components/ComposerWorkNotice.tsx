@@ -55,29 +55,32 @@ export function ComposerWorkNotice({
 }) {
   const actions = (
     <>
-      {workAgentId && work.ready && !work.enabled(workAgentId) && (
-        <button
-          type="button"
-          className="btn btn-ghost"
-          title={
-            work.locationEnabled === false
-              ? `${cwd}\n${SEND.resumeHint}`
-              : (cwd ?? undefined)
-          }
-          disabled={work.saving}
-          onClick={() =>
-            void (work.locationEnabled === false
-              ? work.setLocation(true)
-              : work.set(workAgentId, true))
-          }
-        >
-          {work.saving
-            ? W.enablingWork
-            : work.locationEnabled === false
-              ? SEND.resumeLocation
-              : W.enableWork}
-        </button>
-      )}
+      {work.ready &&
+        (workAgentId
+          ? !work.enabled(workAgentId)
+          : work.locationEnabled === false && !!cwd) && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            title={
+              work.locationEnabled === false
+                ? `${cwd}\n${SEND.resumeHint}`
+                : (cwd ?? undefined)
+            }
+            disabled={work.saving}
+            onClick={() =>
+              void (work.locationEnabled === false
+                ? work.setLocation(true)
+                : workAgentId && work.set(workAgentId, true))
+            }
+          >
+            {work.saving
+              ? W.enablingWork
+              : work.locationEnabled === false
+                ? SEND.resumeLocation
+                : W.enableWork}
+          </button>
+        )}
       {work.error && !work.ready && (
         <button type="button" className="btn btn-ghost" onClick={work.retry}>
           {STRINGS.service.retry}

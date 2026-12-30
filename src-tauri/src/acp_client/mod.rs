@@ -30,7 +30,7 @@ mod codex_work;
 mod cold_history_open;
 mod compaction_activity;
 pub(crate) mod companion;
-mod compute_dispatch;
+pub(crate) mod compute_dispatch;
 pub(crate) mod copilot_sdk;
 pub mod delivery_flow;
 pub mod delivery_observation;

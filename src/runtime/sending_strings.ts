@@ -1,7 +1,7 @@
 export const SENDING_STRINGS = {
   computeHold: {
     manual: "尚未发送，请手动选择。",
-    access: "尚未发送，请核对账号与服务。",
+    access: "尚未发送，请检查账号与服务。",
     material: "尚未发送，请检查所需材料。",
   },
   checkOriginal: "请先核对原请求的状态。",

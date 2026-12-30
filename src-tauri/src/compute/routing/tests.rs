@@ -1,0 +1,993 @@
+//! Synthetic, offline inputs. No real credentials, services or device claims.
+use super::*;
+use Capability::*;
+use Decision::*;
+
+const SHEET: &str = "用公开样表生成可编辑副本";
+
+fn intent() -> Intent {
+    Intent {
+        id: "send-1".into(),
+        attempt: 0,
+        draft_ref: "new".into(),
+        text_rev: "t1".into(),
+        material_rev: "m1".into(),
+        workspace: "folder".into(),
+        target: Target::Automatic,
+    }
+}
+
+fn input(text: &str, materials: &[Material]) -> LocalInput {
+    LocalInput {
+        text: text.into(),
+        text_rev: "t1".into(),
+        material_rev: "m1".into(),
+        materials: materials.to_vec(),
+    }
+}
+
+fn method(features: &[Capability]) -> Method {
+    Method {
+        capabilities: features.to_vec(),
+        ..Method::default()
+    }
+}
+
+fn money(minor: u64) -> Money {
+    Money {
+        currency: "CNY".into(),
+        minor,
+    }
+}
+
+fn path(agent: &str, source: &str) -> Candidate {
+    Candidate {
+        path_ref: format!("{agent}{source}"),
+        agent_id: agent.into(),
+        instance_id: format!("install-{agent}"),
+        model: format!("model-{agent}"),
+        settings: "standard".into(),
+        source: source.into(),
+        workspace: "folder".into(),
+        path_revision: format!("{agent}{source}-1"),
+        manual: Gate::Allowed,
+        automatic: Gate::Allowed,
+        cost_bound: Some(money(0)),
+        external: Some(false),
+        tools: Some(true),
+        methods: vec![method(&[Text, ReadSheet, WriteFile, EditableSheet])],
+        equivalence: Some("same-methods".into()),
+        ..Candidate::default()
+    }
+}
+
+fn preference(p: &Candidate, rank: u16, source: bool) -> Preference {
+    Preference {
+        kind: Some(TaskKind::Spreadsheet),
+        instance_id: p.instance_id.clone(),
+        model: p.model.clone(),
+        settings: p.settings.clone(),
+        source: source.then(|| p.source.clone()),
+        rank,
+    }
+}
+
+fn snapshot() -> Snapshot {
+    let mut b = path("B", "X");
+    b.methods[0].capabilities.push(PreserveLayout);
+    let a = path("A", "X");
+    let default = preference(&a, 1, false);
+    Snapshot {
+        paths: vec![a, path("A", "Y"), b],
+        policy: Policy {
+            automatic: true,
+            revision: "p1".into(),
+            defaults: vec![default],
+            source_order: vec!["X".into(), "Y".into()],
+            ..Policy::default()
+        },
+        request: RequestState::Fresh,
+        ..Snapshot::default()
+    }
+}
+
+fn evidence<T>(p: &Candidate, value: T) -> Evidence<T> {
+    Evidence {
+        path_revision: p.path_revision.clone(),
+        kind: TaskKind::Spreadsheet,
+        comparison: "same-task-and-conditions".into(),
+        value,
+    }
+}
+
+fn run(s: &Snapshot, text: &str, materials: &[Material]) -> Decision {
+    let i = intent();
+    let task = interpret(&i, &input(text, materials), s);
+    decide(&i, &task, s)
+}
+
+fn sheet(s: &Snapshot, extra: &str) -> Decision {
+    run(s, &format!("{SHEET}，{extra}"), &[Material::Sheet])
+}
+
+fn plan(s: &Snapshot, id: &str) -> Decision {
+    let p = s.paths.iter().find(|p| p.path_ref == id).unwrap();
+    Prepare(Box::new(Plan {
+        intent: intent(),
+        path_ref: id.into(),
+        path_revision: p.path_revision.clone(),
+        policy_revision: s.policy.revision.clone(),
+        cost_bound: p.cost_bound.clone(),
+    }))
+}
+
+#[test]
+fn canonical_ax_bx_ay_and_revocation_do_not_depend_on_order() {
+    let initial = snapshot();
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut s = initial.clone();
+        s.paths = order
+            .into_iter()
+            .map(|n| initial.paths[n].clone())
+            .collect();
+        assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+        assert_eq!(sheet(&s, "尽量保留版式"), plan(&s, "BX"));
+        assert_eq!(sheet(&s, "只用项目 Y"), plan(&s, "AY"));
+        s.paths
+            .iter_mut()
+            .find(|p| p.source == "Y")
+            .unwrap()
+            .automatic = Gate::Blocked;
+        assert_eq!(sheet(&s, "只用项目 Y"), Hold(Action::ManualChoice));
+    }
+}
+
+#[test]
+fn group_witnesses_are_real_paths_and_policy_never_grants_access() {
+    let mut s = snapshot();
+    let task = interpret(&intent(), &input(SHEET, &[Material::Sheet]), &s);
+    let mut w = select::eligible(&task, &s).unwrap();
+    assert_eq!(w.len(), 3);
+    assert_eq!(w.iter().map(|p| p.group).collect::<BTreeSet<_>>().len(), 2);
+    select::rank(&mut w, &task, &s.policy);
+    assert_eq!(
+        w.iter()
+            .map(|p| p.path.path_ref.as_str())
+            .collect::<Vec<_>>(),
+        ["AX", "AY"]
+    );
+    s.policy.presets.push(preference(&s.paths[1], 1, true));
+    assert_eq!(sheet(&s, ""), plan(&s, "AY"));
+    s.paths.pop();
+    assert_eq!(sheet(&s, ""), plan(&s, "AY"));
+    s.paths[1].automatic = Gate::Blocked;
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+}
+
+#[test]
+fn one_group_requires_an_exact_source_and_absent_equivalence_never_collapses_groups() {
+    let mut s = snapshot();
+    s.paths.pop();
+    s.policy.source_order.clear();
+    assert_eq!(sheet(&s, ""), Hold(Action::SourceChoice));
+    s.policy.source_order.push("unused".into());
+    assert_eq!(sheet(&s, ""), Hold(Action::SourceChoice));
+    s.paths[0].equivalence = None;
+    s.policy.source_order.push("Y".into());
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    s.paths[0].equivalence = Some("same-methods".into());
+    s.paths[0].methods[0].capabilities.push(UseTemplate);
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    s.paths[0].methods[0].capabilities.pop();
+    s.paths[0].tools = None;
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+}
+
+#[test]
+fn only_mutually_compatible_methods_count_and_conflicting_facts_are_withdrawn() {
+    let mut s = snapshot();
+    s.paths.truncate(1);
+    s.paths[0].methods = vec![method(&[ReadSheet]), method(&[WriteFile, EditableSheet])];
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    s.paths[0]
+        .methods
+        .push(method(&[ReadSheet, WriteFile, EditableSheet]));
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    s.paths[0].methods[2].invalidated.push(WriteFile);
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    s.paths[0].methods.clear();
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+}
+#[test]
+fn least_total_cost_keeps_only_the_winning_source_even_with_opposite_general_order() {
+    let mut s = snapshot();
+    s.policy.source_order.reverse();
+    s.policy.defaults.clear();
+    for (p, amount) in s.paths.iter_mut().zip([200, 800, 500]) {
+        p.cost = Some(evidence(p, money(amount)));
+    }
+    assert_eq!(sheet(&s, "整项便宜"), plan(&s, "AX"));
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    s.paths.pop();
+    assert_eq!(sheet(&s, "整项便宜"), plan(&s, "AX"));
+    assert_eq!(sheet(&s, ""), plan(&s, "AY"));
+}
+#[test]
+fn every_missing_permission_is_excluded_until_only_one_can_be_requested() {
+    let mut s = snapshot();
+    s.policy.presets.push(preference(&s.paths[1], 0, true));
+    s.paths[1].automatic = Gate::Ask(Permission::Payment);
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    s.paths[0].automatic = Gate::Blocked;
+    s.paths[2].automatic = Gate::Blocked;
+    assert_eq!(
+        sheet(&s, ""),
+        Hold(Action::Confirm {
+            path_ref: "AY".into(),
+            permission: Permission::Payment,
+        })
+    );
+    s.paths[0].automatic = Gate::Ask(Permission::External);
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    s.paths[0].automatic = Gate::Allowed;
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    assert_eq!(
+        sheet(&s, "只用项目 Y"),
+        Hold(Action::Confirm {
+            path_ref: "AY".into(),
+            permission: Permission::Payment,
+        })
+    );
+    s.paths[1].methods.clear();
+    assert_eq!(sheet(&s, "只用项目 Y"), Hold(Action::ManualChoice));
+}
+
+#[test]
+fn no_method_can_combine_separate_accounts_or_uncertain_resource_facts() {
+    let mut s = snapshot();
+    s.paths.pop();
+    s.paths[0].methods = vec![method(&[ReadSheet])];
+    s.paths[1].methods = vec![method(&[WriteFile, EditableSheet])];
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    let original = path("A", "X");
+    for field in 0..8 {
+        let mut p = original.clone();
+        match field {
+            0 => p.workspace = "different".into(),
+            1 => p.agent_id.clear(),
+            2 => p.source.clear(),
+            3 => p.path_ref.clear(),
+            4 => p.instance_id.clear(),
+            5 => p.model.clear(),
+            6 => p.settings.clear(),
+            _ => p.path_revision.clear(),
+        }
+        s.paths = vec![p];
+        assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    }
+    s.paths = vec![original.clone(), original];
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    s.paths.pop();
+    s.paths[0].automatic = Gate::Resumable;
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    s.policy.allow_wait = true;
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    s.paths[0].automatic = Gate::Blocked;
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+}
+
+#[test]
+fn explicit_priority_is_obeyed_but_word_order_alone_does_not_decide() {
+    let mut s = snapshot();
+    s.paths.remove(1);
+    s.policy.defaults.clear();
+    s.paths[0].methods[0]
+        .capabilities
+        .extend([ReadFile, UseTemplate]);
+    s.paths[1].methods[0]
+        .capabilities
+        .extend([ReadFile, PreserveNotes]);
+    let run_template = |s: &Snapshot, extra: &str| {
+        run(
+            s,
+            &format!("{SHEET}，{extra}"),
+            &[Material::Sheet, Material::Template],
+        )
+    };
+    for text in [
+        "尽量沿用模板和保留备注",
+        "尽量保留备注和沿用模板",
+        "尽量保留备注，尽量沿用模板",
+    ] {
+        assert_eq!(run_template(&s, text), Hold(Action::ManualChoice));
+    }
+    assert_eq!(
+        run_template(&s, "优先沿用模板，其次保留备注"),
+        plan(&s, "AX")
+    );
+    assert_eq!(
+        run_template(&s, "优先保留备注，其次沿用模板"),
+        plan(&s, "BX")
+    );
+    s.paths[1].methods[0].capabilities.push(UseTemplate);
+    assert_eq!(run_template(&s, "尽量沿用模板和保留备注"), plan(&s, "BX"));
+}
+
+#[test]
+fn incomparable_scores_partial_records_and_outdated_results_cannot_win() {
+    let mut s = snapshot();
+    for (p, score) in s.paths.iter_mut().zip([15, 20, 30]) {
+        p.evaluation = Some(evidence(p, score));
+    }
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    s.policy.compare_evaluations = true;
+    assert_eq!(sheet(&s, ""), plan(&s, "BX"));
+    s.paths[0].evaluation.as_mut().unwrap().comparison = "other-rubric".into();
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    s.paths[0].evaluation = None;
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    let old = evidence(&s.paths[0], 15);
+    s.paths[0].path_revision = "rotated".into();
+    s.paths[0].evaluation = Some(old);
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    s.paths[0].evaluation.as_mut().unwrap().kind = TaskKind::Media;
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    s.paths[0].automatic = Gate::Blocked;
+    s.paths[1].automatic = Gate::Blocked;
+    assert_eq!(sheet(&s, ""), plan(&s, "BX"));
+}
+
+#[test]
+fn cost_or_latency_must_be_whole_and_comparable_without_synthetic_minima() {
+    let mut s = snapshot();
+    s.policy.defaults.clear();
+    for (p, (cost, elapsed)) in s.paths.iter_mut().zip([(200, 800), (800, 200), (500, 500)]) {
+        p.cost = Some(evidence(p, money(cost)));
+        p.elapsed_ms = Some(evidence(p, elapsed));
+    }
+    for text in ["整项便宜且更快", "更快，整项便宜", "整项便宜，更快"] {
+        assert_eq!(sheet(&s, text), Hold(Action::ManualChoice));
+    }
+    assert_eq!(sheet(&s, "优先便宜，其次更快"), plan(&s, "AX"));
+    assert_eq!(sheet(&s, "优先更快，其次便宜"), plan(&s, "AY"));
+    s.paths[1].cost.as_mut().unwrap().value.currency = "USD".into();
+    assert_eq!(sheet(&s, "整项便宜"), Hold(Action::ManualChoice));
+    assert_eq!(sheet(&s, "更快"), plan(&s, "AY"));
+    s.paths[1].cost = None;
+    assert_eq!(sheet(&s, "整项便宜"), Hold(Action::ManualChoice));
+    s.paths[1].elapsed_ms.as_mut().unwrap().comparison = "only-first-token".into();
+    assert_eq!(sheet(&s, "更快"), Hold(Action::ManualChoice));
+}
+
+#[test]
+fn recent_verified_delivery_requires_the_same_window_kind_and_revision() {
+    let mut s = snapshot();
+    for p in &mut s.paths {
+        p.recent_delivery = Some(evidence(p, p.agent_id == "B"));
+    }
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    s.policy.recent_window = Some("same-task-and-conditions".into());
+    assert_eq!(sheet(&s, ""), plan(&s, "BX"));
+    s.paths[0].recent_delivery.as_mut().unwrap().kind = TaskKind::Media;
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    s.paths[0].recent_delivery = Some(evidence(&s.paths[0], false));
+    s.paths[1].recent_delivery.as_mut().unwrap().comparison = "other-window".into();
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+    s.paths[1].recent_delivery = None;
+    assert_eq!(sheet(&s, ""), plan(&s, "AX"));
+}
+
+#[test]
+fn preference_order_beats_features_but_never_a_revoked_permission() {
+    let mut s = snapshot();
+    s.policy.presets = vec![
+        preference(&s.paths[2], 4, true),
+        preference(&s.paths[1], 1, true),
+    ];
+    assert_eq!(sheet(&s, "尽量保留版式"), plan(&s, "AY"));
+    s.policy.presets.reverse();
+    assert_eq!(sheet(&s, "尽量保留版式"), plan(&s, "AY"));
+    s.paths[1].automatic = Gate::Blocked;
+    assert_eq!(sheet(&s, ""), plan(&s, "BX"));
+    s.policy.presets.clear();
+    s.policy.defaults = vec![preference(&s.paths[1], 1, true)];
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+}
+
+#[test]
+fn two_independent_sends_cannot_share_a_plan_or_attempt() {
+    let i = intent();
+    let mut s = snapshot();
+    let t = interpret(&i, &input(SHEET, &[Material::Sheet]), &s);
+    for changed in 0..7 {
+        let mut other = i.clone();
+        match changed {
+            0 => other.id.push('2'),
+            1 => other.draft_ref.push('2'),
+            2 => other.attempt += 1,
+            3 => other.workspace.push('2'),
+            4 => other.material_rev.push('2'),
+            5 => other.text_rev.push('2'),
+            _ => other.target = Target::Manual("AX".into()),
+        }
+        assert_eq!(decide(&other, &t, &s), Hold(Action::ReviewDraft));
+    }
+    s.policy.revision.push('2');
+    assert_eq!(decide(&i, &t, &s), Hold(Action::ReviewDraft));
+    s.policy.revision.pop();
+    let mut original = input(SHEET, &[Material::Sheet]);
+    original.material_rev.push('2');
+    assert_eq!(
+        decide(&i, &interpret(&i, &original, &s), &s),
+        Hold(Action::ReviewDraft)
+    );
+    s.request = RequestState::Cancelled;
+    assert_eq!(decide(&i, &t, &s), Hold(Action::ReviewDraft));
+    for state in [
+        RequestState::Preparing,
+        RequestState::Submitted,
+        RequestState::Unknown,
+    ] {
+        s.request = state;
+        assert_eq!(decide(&i, &t, &s), CheckOriginal(i.id.clone()));
+    }
+}
+
+#[test]
+fn closing_automatic_never_replaces_manual_or_original_session_choices() {
+    let mut s = snapshot();
+    s.policy.automatic = false;
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    let mut i = intent();
+    let fixed = |i: &Intent, s: &Snapshot, text: &str| {
+        let t = interpret(i, &input(text, &[]), s);
+        decide(i, &t, s)
+    };
+    for target in [Target::Manual("AY".into()), Target::Continue("AY".into())] {
+        i.target = target.clone();
+        assert_eq!(fixed(&i, &s, "接着做"), ExistingFlow(target));
+        assert!(matches!(fixed(&i, &s, "交给 B 执行"), Hold(_)));
+        assert!(matches!(fixed(&i, &s, "只用项目 X"), Hold(_)));
+    }
+    s.paths[1].manual = Gate::Blocked;
+    assert_eq!(fixed(&i, &s, "接着做"), Hold(Action::RestoreOriginal));
+    s.paths.remove(1);
+    assert_eq!(fixed(&i, &s, "接着做"), Hold(Action::RestoreOriginal));
+    i.workspace.clear();
+    assert_eq!(fixed(&i, &s, "接着做"), Hold(Action::ChooseWorkspace));
+}
+fn card(id: &str, positive: &str, negative: &str) -> Card {
+    Card {
+        id: id.into(),
+        positive: positive.into(),
+        negative: negative.into(),
+    }
+}
+
+#[test]
+fn retrieval_uses_two_indexes_bigrams_aliases_cutoff_and_stable_tie_breaks() {
+    assert_eq!(
+        retrieval::tokens("保留公式，PPTX Excel"),
+        ["保留", "留公", "公式", "幻灯", "灯片", "表格"]
+    );
+    assert!(retrieval::hints("表格", &[]).is_empty());
+    assert!(retrieval::hints("表格", &[card("empty", "", "")]).is_empty());
+    assert!(retrieval::hints("表格", &[card("negative", "", "表格")]).is_empty());
+    assert!(retrieval::hints("表格", &[card("cancel", "表格", "xlsx")]).is_empty());
+    let mut cards: Vec<_> = ["e", "a", "b", "d", "c"]
+        .map(|id| card(id, "表格", ""))
+        .into();
+    assert_eq!(retrieval::hints("xlsx", &cards), ["a", "b", "c"]);
+    cards.reverse();
+    assert_eq!(retrieval::hints("Excel", &cards), ["a", "b", "c"]);
+    let cutoff = [
+        card("strong", "表格 公式 文档 版式", ""),
+        card("weak", &format!("表格 {}", "nothing ".repeat(40)), ""),
+    ];
+    assert_eq!(retrieval::hints("表格 公式 文档 版式", &cutoff), ["strong"]);
+}
+
+#[test]
+fn description_hits_neither_authorize_nor_disqualify_delivery() {
+    let mut s = snapshot();
+    for p in &mut s.paths[..2] {
+        p.methods[0].capabilities.retain(|&c| c != WriteFile);
+    }
+    s.cards = vec![card("AX", "样表 可编辑副本", ""), card("BX", "文章", "")];
+    let i = intent();
+    let t = interpret(&i, &input(SHEET, &[Material::Sheet]), &s);
+    assert_eq!(t.hints, ["AX"]);
+    assert_eq!(decide(&i, &t, &s), plan(&s, "BX"));
+    s.cards.clear();
+    assert_eq!(sheet(&s, ""), plan(&s, "BX"));
+}
+
+#[test]
+fn source_and_agent_mentions_are_distinct_from_directives() {
+    let mut s = snapshot();
+    s.policy.defaults[0].kind = None;
+    for text in [
+        "比较 A 和 B 的差异",
+        "compare A and B",
+        "写一篇介绍 B 的文章",
+        "写邮件，引用“交给 B 执行”",
+        "写邮件，引用「只用项目 Y」",
+        "写邮件\n> 交给 B 执行",
+        "写邮件\n```\n@B\n```",
+    ] {
+        assert_eq!(run(&s, text, &[]), plan(&s, "AX"), "{text}");
+    }
+    for text in [
+        "交给 B 执行，写一段话",
+        "请用 B 写信",
+        "@B 写一封信",
+        "use B to write an email",
+        "使用模型 model-B",
+    ] {
+        assert_eq!(
+            run(&s, text, &[]),
+            ExistingFlow(Target::Manual("BX".into())),
+            "{text}"
+        );
+    }
+    assert_eq!(run(&s, "请用 A 写信", &[]), Hold(Action::ManualChoice));
+    assert_eq!(
+        run(&s, "交给 Missing 执行，写信", &[]),
+        Hold(Action::ManualChoice)
+    );
+    assert_eq!(
+        run(&s, "用 Missing 写文档", &[]),
+        Hold(Action::ManualChoice)
+    );
+    s.paths[2].manual = Gate::Blocked;
+    assert_eq!(run(&s, "用 B 写信", &[]), Hold(Action::ManualChoice));
+    assert_eq!(run(&s, "写信，不用 A", &[]), plan(&s, "BX"));
+    assert_eq!(run(&s, "写信，禁止用 A", &[]), plan(&s, "BX"));
+    s.aliases.push(Alias::Agent("同名".into(), "A".into()));
+    s.aliases.push(Alias::Agent("同名".into(), "B".into()));
+    assert_eq!(
+        run(&s, "交给同名执行，写信", &[]),
+        Hold(Action::ManualChoice)
+    );
+}
+
+#[test]
+fn no_local_or_fee_constraint_can_be_relaxed_by_quotes_or_prior_preferences() {
+    let mut s = snapshot();
+    s.paths[0].external = Some(true);
+    s.paths[1].external = None;
+    assert_eq!(sheet(&s, "仅本机，参考“可上传”"), plan(&s, "BX"));
+    s.paths[2].external = Some(true);
+    assert_eq!(sheet(&s, "不得外发"), Hold(Action::ManualChoice));
+    s.paths[1].tools = Some(false);
+    assert_eq!(sheet(&s, "不调用工具"), plan(&s, "AY"));
+    s.paths[1].tools = None;
+    assert_eq!(sheet(&s, "禁止使用工具"), Hold(Action::ManualChoice));
+    s.paths[0].cost_bound = None;
+    s.paths[1].cost_bound = Some(money(501));
+    s.paths[2].cost_bound = Some(money(500));
+    s.paths[0].cost = Some(evidence(&s.paths[0], money(1)));
+    assert_eq!(sheet(&s, "整项预算不超过5.00元"), plan(&s, "BX"));
+    assert_eq!(sheet(&s, "预算 5.1 元，预算 5 元"), plan(&s, "BX"));
+    assert_eq!(sheet(&s, "不新增费用"), Hold(Action::ManualChoice));
+    assert_eq!(sheet(&s, "预算5美元"), Hold(Action::ManualChoice));
+    for text in [
+        "预算待定",
+        "预算-1元",
+        "预算5.123元",
+        "预算5元，预算3美元",
+        "预算999999999999999999999元",
+        "如果允许上传，写一份报告",
+        "只用项目 Y，排除项目 Y",
+    ] {
+        assert_eq!(sheet(&s, text), Hold(Action::ClarifyLimits), "{text}");
+    }
+}
+
+#[test]
+fn negation_template_strength_and_editable_formula_delivery() {
+    let mut s = snapshot();
+    s.paths.truncate(1);
+    assert_eq!(run(&s, "不用做幻灯片，只写大纲", &[]), plan(&s, "AX"));
+    assert_eq!(
+        run(&s, "do not make slides, write an outline", &[]),
+        plan(&s, "AX")
+    );
+    assert_eq!(run(&s, "生成幻灯片", &[]), Hold(Action::ManualChoice));
+    assert_eq!(sheet(&s, "必须沿用模板"), Hold(Action::AddTemplate));
+    assert_eq!(sheet(&s, "尽量沿用模板"), plan(&s, "AX"));
+    assert_eq!(run(&s, SHEET, &[]), Hold(Action::AddSheet));
+    assert_eq!(run(&s, "必须保留公式", &[]), Hold(Action::AddSheet));
+    assert_eq!(sheet(&s, "必须保留公式"), Hold(Action::ManualChoice));
+    s.paths[0].methods[0].capabilities.push(PreserveFormula);
+    assert_eq!(sheet(&s, "必须保留公式"), plan(&s, "AX"));
+    let i = intent();
+    let t = interpret(&i, &input("必须保留公式", &[Material::Sheet]), &s);
+    assert_eq!(t.goals()[0].output, Output::Sheet);
+    for c in [ReadSheet, EditableSheet, WriteFile, PreserveFormula] {
+        assert!(t.required().iter().any(|(cap, _)| *cap == c));
+    }
+    for c in [ReadSheet, WriteFile, EditableSheet, PreserveFormula] {
+        s.paths[0].methods[0].invalidated = vec![c];
+        assert_eq!(sheet(&s, "必须保留公式"), Hold(Action::ManualChoice));
+    }
+}
+
+#[test]
+fn draft_revision_offsets_and_attachment_types_are_kept_without_material_text() {
+    let s = snapshot();
+    let i = intent();
+    let q = "引用“可上传”，仅本机，生成可编辑三页文档";
+    let t = interpret(
+        &i,
+        &input(q, &[Material::ReviewedText, Material::Image]),
+        &s,
+    );
+    assert!(t.limits().local_only);
+    assert_eq!(t.goals()[0].pages, Some(3));
+    assert_eq!(t.goals()[0].output, Output::Document);
+    let Origin::Sentence(r) = &t.goals()[0].origin else {
+        panic!()
+    };
+    assert_eq!(&q[r.clone()], "生成可编辑三页文档");
+    assert!(t.required().contains(&(ReadImage, Origin::Material(1))));
+    assert!(t.required().contains(&(Text, Origin::Material(0))));
+    assert_eq!(decide(&i, &t, &s), Hold(Action::ManualChoice));
+    assert_eq!(
+        run(&s, "根据附件写一篇报告", &[]),
+        Hold(Action::CheckMaterials)
+    );
+    assert_eq!(
+        run(&s, "请总结", &[Material::Unverified]),
+        Hold(Action::CheckMaterials)
+    );
+    assert_eq!(
+        run(&s, "生成三页文档和四页文档", &[]),
+        Hold(Action::ClarifyGoal)
+    );
+    assert_eq!(run(&s, "“不完整引用", &[]), Hold(Action::ClarifyGoal));
+    assert_eq!(run(&s, "", &[]), Hold(Action::ClarifyGoal));
+}
+
+#[test]
+fn multiple_task_types_are_detected_without_changing_the_snapshot() {
+    let mut s = snapshot();
+    s.paths.truncate(1);
+    s.paths[0].methods[0].capabilities.extend([
+        Text,
+        Research,
+        ReadImage,
+        Web,
+        ReadDocument,
+        Code,
+        ModifyProject,
+    ]);
+    let before = s.clone();
+    let i = intent();
+    let q = input(
+        "分析图中内容，读取文档，联网查找资料，写代码并修复项目代码，生成表格副本，写邮件",
+        &[Material::Sheet, Material::Image, Material::Document],
+    );
+    let t = interpret(&i, &q, &s);
+    assert_eq!(t.kinds().len(), 7);
+    assert_eq!(decide(&i, &t, &s), plan(&s, "AX"));
+    assert_eq!(s, before);
+    assert_eq!(
+        run(&s, "仅本机，联网查找资料", &[]),
+        Hold(Action::ClarifyLimits)
+    );
+    assert_eq!(
+        run(&s, "禁止使用工具，调用工具查询", &[]),
+        Hold(Action::ClarifyLimits)
+    );
+}
+#[test]
+fn bilingual_money_limits_are_exact_and_ambiguous_values_cannot_authorize() {
+    let mut s = snapshot();
+    s.paths.truncate(1);
+    s.paths[0].cost_bound = Some(money(500));
+    for q in [
+        "整项费用不高于 5.00 元",
+        "最多 5 元",
+        "at most CNY 5",
+        "费用≤￥5",
+        "低于 5.01 元",
+    ] {
+        assert_eq!(sheet(&s, q), plan(&s, "AX"), "{q}");
+    }
+    assert_eq!(sheet(&s, "费用低于5元"), Hold(Action::ManualChoice));
+    s.paths[0].cost_bound = Some(Money {
+        currency: "USD".into(),
+        minor: 125,
+    });
+    for q in [
+        "budget $1.25",
+        "no more than 1.25 USD",
+        "cost <= USD 1.25",
+        "最多1.25美元",
+        "under $1.26",
+    ] {
+        assert_eq!(sheet(&s, q), plan(&s, "AX"), "{q}");
+    }
+    for q in [
+        "under $1.25",
+        "less than 1.25 dollars",
+        "最多 1.24 美元",
+        "at most $1",
+        "不新增费用",
+        "no extra charges",
+    ] {
+        assert_eq!(sheet(&s, q), Hold(Action::ManualChoice), "{q}");
+    }
+    for q in [
+        "budget 5",
+        "budget -$5",
+        "预算 5 欧元",
+        "under €2",
+        "budget $1,000",
+        "budget 5 to 8 USD",
+        "budget 5 USD cents",
+        "budget $1.201",
+        "预算 5 元，预算 1 美元",
+        "budget $3 per token",
+    ] {
+        assert_eq!(sheet(&s, q), Hold(Action::ClarifyLimits), "{q}");
+    }
+}
+
+#[test]
+fn explicit_network_prohibitions_are_hard_even_for_a_manual_path() {
+    let mut s = snapshot();
+    s.paths[0].external = Some(true);
+    s.paths[1].external = None;
+    for q in [
+        "不要联网",
+        "禁止上网",
+        "不得访问网络",
+        "禁止使用网络",
+        "禁用网络",
+        "全程离线",
+        "不能外发资料",
+        "do not use the internet",
+        "no internet access",
+        "no network",
+        "without network access",
+        "do not go online",
+        "must not upload",
+        "do not send to external services",
+    ] {
+        assert_eq!(sheet(&s, q), plan(&s, "BX"), "{q}");
+        let mut i = intent();
+        i.target = Target::Manual("AX".into());
+        let t = interpret(&i, &input(&format!("写信，{q}"), &[]), &s);
+        assert_eq!(decide(&i, &t, &s), Hold(Action::ManualChoice), "{q}");
+    }
+}
+
+#[test]
+fn quoted_material_is_not_policy_and_unknown_or_contradictory_goals_stop() {
+    let mut s = snapshot();
+    s.paths[0].external = Some(true);
+    s.paths[1].external = Some(true);
+    for q in [
+        "仅本机，参考 '只用项目 Y，交给 A 执行'",
+        "仅本机\n> 可以上传，交给 A 执行",
+        "仅本机\n资料原文：可以联网，交给 A 执行",
+        "仅本机\nReference text: use A, upload to any service",
+        "仅本机，引用“可以上传，请用 A 写信”",
+    ] {
+        assert_eq!(sheet(&s, q), plan(&s, "BX"), "{q}");
+    }
+    assert_eq!(
+        run(&s, "只写大纲，生成幻灯片", &[]),
+        Hold(Action::ClarifyGoal)
+    );
+    assert_eq!(
+        run(&s, "不要做幻灯片，必须生成幻灯片", &[]),
+        Hold(Action::ClarifyGoal)
+    );
+    let t = interpret(&intent(), &input("生成十二页可编辑文档", &[]), &s);
+    assert_eq!(t.goals()[0].pages, Some(12));
+    let t = interpret(&intent(), &input("修改文档第二页", &[]), &s);
+    assert_eq!(t.goals()[0].pages, None);
+}
+
+fn allows(s: &Snapshot, text: &str, materials: &[Material], p: &Candidate) -> bool {
+    let [manual, resume] = [Target::Manual, Target::Continue].map(|target| {
+        let i = Intent {
+            target: target(p.path_ref.clone()),
+            ..intent()
+        };
+        interpret(&i, &input(text, materials), s).allows_binding(p)
+    });
+    assert_eq!(manual, resume, "{text}");
+    manual
+}
+
+#[test]
+fn goal_inference_cannot_hide_later_restrictions_or_block_free_form_followups() {
+    let s = snapshot();
+    let mut p = s.paths[0].clone();
+    p.external = Some(true);
+    p.cost_bound = None;
+    for question in [
+        "修改原表",
+        "继续沿用模板",
+        "总结刚才的附件",
+        "修改三页文档和两页文档",
+    ] {
+        assert!(allows(&s, question, &[], &p), "{question}");
+        for restriction in ["不得外发", "只用项目 Y", "交给 B 执行", "预算不超过 5 元"]
+        {
+            for q in [
+                format!("{question}，{restriction}"),
+                format!("{restriction}，{question}"),
+            ] {
+                assert!(!allows(&s, &q, &[], &p), "{q}");
+            }
+        }
+    }
+    assert!(!allows(&s, "不得联网，写“标题", &[], &p));
+    assert!(!allows(&s, "请总结", &[Material::Unverified], &p));
+    let mut changed = input("继续", &[]);
+    changed.material_rev.push('2');
+    assert!(!interpret(&intent(), &changed, &s).allows_binding(&p));
+}
+
+#[test]
+fn ordinary_subjects_and_input_formats_do_not_restrict_manual_or_bound_work() {
+    let s = snapshot();
+    let p = Candidate {
+        agent_id: "A".into(),
+        path_ref: "AX".into(),
+        ..Candidate::default()
+    };
+    for q in [
+        "接着做",
+        "用 Python 写个脚本",
+        "使用 Excel 整理表格",
+        "用我的附件生成报告",
+        "写一份部门预算报告",
+        "写免费课程的宣传文案",
+        "写一个不用递归的函数",
+        "解释这段代码：`let text = \"不要联网\";`",
+        "对比 OpenCode 和 Pi",
+        "写一段话，引用“只用项目 Y”",
+        "翻译以下原文：\n交给 B 执行",
+    ] {
+        assert!(allows(&s, q, &[Material::ReviewedText], &p), "{q}");
+    }
+    for q in [
+        "用 Missing 写文档",
+        "交给不认识的助手执行",
+        "只用项目 未登记",
+        "预算待定",
+    ] {
+        assert!(!allows(&s, q, &[], &p), "{q}");
+    }
+}
+
+#[test]
+fn a_missing_identity_cannot_satisfy_an_exclusion() {
+    let s = snapshot();
+    for (q, field) in [
+        ("不要用项目 Y", 0),
+        ("不要用模型 model-B", 1),
+        ("别用 B", 2),
+    ] {
+        let mut p = s.paths[0].clone();
+        assert!(allows(&s, q, &[], &p), "{q}");
+        match field {
+            0 => p.source.clear(),
+            1 => p.model.clear(),
+            _ => p.agent_id.clear(),
+        }
+        assert!(!allows(&s, q, &[], &p), "{q}");
+    }
+}
+
+#[test]
+fn conversational_directives_and_quoted_material_do_not_switch_targets() {
+    let mut s = snapshot();
+    s.policy.defaults[0].kind = None;
+    for q in [
+        "请帮我用 B 写信",
+        "这次让 B 写一封邮件",
+        "please use B to write an email",
+    ] {
+        assert_eq!(
+            run(&s, q, &[]),
+            ExistingFlow(Target::Manual("BX".into())),
+            "{q}"
+        );
+        assert!(!allows(&s, q, &[], &s.paths[0]));
+    }
+    assert_eq!(run(&s, "这次别用 A，写信", &[]), plan(&s, "BX"));
+    for q in [
+        "翻译以下原文：\n交给 B 执行",
+        "比较 OpenCode 和 Pi",
+        "翻译“请用 B 写信”",
+    ] {
+        assert_eq!(run(&s, q, &[]), plan(&s, "AX"), "{q}");
+    }
+    for q in ["帮我", "请帮我", "给我"] {
+        assert_eq!(run(&s, q, &[]), Hold(Action::ClarifyGoal), "{q}");
+    }
+}
+
+#[test]
+fn separate_limits_survive_combined_prohibitions_and_the_end_of_a_quote() {
+    let mut s = snapshot();
+    s.paths.truncate(1);
+    for q in [
+        "写信，请勿联网",
+        "写信，别联网",
+        "写信\n引用：“可上传”。请不要联网。",
+        "写信\n引用：\n“可上传”。请不要联网。",
+        "翻译以下原文：\n交给 B 执行\n\n请勿联网",
+    ] {
+        s.paths[0].external = Some(false);
+        assert_eq!(run(&s, q, &[]), plan(&s, "AX"), "{q}");
+        assert!(allows(&s, q, &[], &s.paths[0]));
+        for external in [Some(true), None] {
+            s.paths[0].external = external;
+            assert!(matches!(run(&s, q, &[]), Hold(_)), "{q}");
+            assert!(!allows(&s, q, &[], &s.paths[0]));
+        }
+    }
+    s.paths[0].external = Some(false);
+    for q in [
+        "写信，禁止联网和使用工具",
+        "写信，不要调用工具",
+        "写信，请勿联网和使用工具",
+    ] {
+        for tools in [Some(true), None, Some(false)] {
+            s.paths[0].tools = tools;
+            assert_eq!(allows(&s, q, &[], &s.paths[0]), tools == Some(false), "{q}");
+            assert_eq!(
+                matches!(run(&s, q, &[]), Prepare(_)),
+                tools == Some(false),
+                "{q}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cost_prohibitions_and_unresolved_conditions_apply_to_both_selection_modes() {
+    let mut s = snapshot();
+    s.paths.truncate(1);
+    for q in [
+        "写信，不要花钱",
+        "写信，不要产生任何费用",
+        "写信，不能联网或产生额外费用",
+        "写信，禁止收费",
+    ] {
+        for cost in [None, Some(1), Some(0)] {
+            s.paths[0].cost_bound = cost.map(money);
+            assert_eq!(allows(&s, q, &[], &s.paths[0]), cost == Some(0), "{q}");
+            assert_eq!(
+                matches!(run(&s, q, &[]), Prepare(_)),
+                cost == Some(0),
+                "{q}"
+            );
+        }
+    }
+    for q in [
+        "写信，如果需要联网，先问我",
+        "写信，联网前先问我",
+        "写信，如果要花钱，先问我",
+        "写信，禁止联网和使用未确认账号",
+        "写信，不要调用未确认的资源",
+    ] {
+        assert_eq!(run(&s, q, &[]), Hold(Action::ClarifyLimits), "{q}");
+        assert!(!allows(&s, q, &[], &s.paths[0]), "{q}");
+    }
+}

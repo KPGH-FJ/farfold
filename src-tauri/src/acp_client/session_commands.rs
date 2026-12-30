@@ -88,40 +88,7 @@ fn merge_sdk_draft_config(config: &mut Vec<(String, Value)>, draft: Value) -> Re
 }
 
 #[cfg(test)]
-mod sdk_draft_config_tests {
-    use super::merge_sdk_draft_config;
-    use serde_json::json;
-
-    #[test]
-    fn draft_only_fills_config_ids_not_supplied_explicitly() {
-        let mut config = vec![("model".to_owned(), json!("provider/selected"))];
-        merge_sdk_draft_config(
-            &mut config,
-            json!({"model":"provider/draft","thought_level":"medium"}),
-        )
-        .unwrap();
-        assert_eq!(
-            config,
-            vec![
-                ("model".to_owned(), json!("provider/selected")),
-                ("thought_level".to_owned(), json!("medium")),
-            ]
-        );
-    }
-
-    #[test]
-    fn invalid_draft_options_do_not_modify_the_launch_config() {
-        let mut config = Vec::new();
-        for draft in [
-            json!({"model":"provider/selected","thought_level":["medium"]}),
-            json!({"model":"provider/selected","transport":"sdk"}),
-            json!({"model":"provider/selected\n"}),
-        ] {
-            assert!(merge_sdk_draft_config(&mut config, draft).is_err());
-            assert!(config.is_empty());
-        }
-    }
-}
+mod sdk_draft_config_tests;
 
 #[cfg(target_os = "macos")]
 pub(super) async fn prepare_official_history(
@@ -164,10 +131,21 @@ pub async fn session_open(
     process_ended_channel: Channel<ProcessEndedReceipt>,
     admission_channel: Channel<super::history_admission_commands::HistoryAdmissionPhase>,
     draft_wait_channel: Option<JavaScriptChannelId>,
+    prepared_intent: Option<String>,
 ) -> Result<SessionOpenResult, String> {
     // An empty native id means "create", never "load".
     let native_session_id = native_session_id.filter(|id| !id.is_empty());
     let resumed = native_session_id.is_some();
+    if prepared_intent.is_some()
+        && (resumed
+            || service.is_none()
+            || draft_wait_channel.is_none()
+            || config_options.is_some()
+            || draft_config_options.is_some()
+            || !matches!(open_purpose.as_deref(), None | Some("conversation")))
+    {
+        return Err("无法确认新稿设置，请检查后重试。".into());
+    }
     let intent = match open_purpose.as_deref() {
         Some("preparation") => SessionOpenIntent::Preparation,
         Some("service-reconnect") => SessionOpenIntent::ServiceReconnect,
@@ -326,6 +304,20 @@ pub async fn session_open(
             .owner(&window, &open_token, &agent_id)
             .map_err(super::cold_history_open::error)?;
         let wait = manager.draft_waits.register(&open_token, owner)?;
+        if let Some(reference) = prepared_intent {
+            let selected = super::compute_dispatch::preparation::claim(
+                &manager,
+                &store,
+                &window,
+                &reference,
+                &row,
+                &cwd,
+                service.as_ref(),
+            )?;
+            wait.preparation
+                .set(selected)
+                .map_err(|_| "请重新打开草稿")?;
+        }
         channel
             .channel_on(webview)
             .send(DraftWaitReceipt {
@@ -712,6 +704,7 @@ pub async fn session_prompt(
     session_id: String,
     content: Value,
     draft_input: Option<Value>,
+    prepared_intent: Option<String>,
     connection_id: Option<String>,
     expected_current: Value,
     prompt_token: String,
@@ -747,6 +740,8 @@ pub async fn session_prompt(
             token: &prompt_token,
             content: &content,
             draft: draft_input,
+            reference: prepared_intent.as_deref(),
+            window: &window,
             connection: connection_id.as_deref(),
         },
     ) else {

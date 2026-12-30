@@ -13,14 +13,14 @@ const AGENT_A: &str = "opencode";
 const AGENT_B: &str = "codex";
 const MODEL: &str = "same-model";
 
-struct Fixture {
-    store: MetaStore,
+pub(crate) struct Fixture {
+    pub(crate) store: MetaStore,
     root: tempfile::TempDir,
-    cwd: PathBuf,
+    pub(crate) cwd: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let store = MetaStore::open(&root.path().join("metadata.db")).unwrap();
         let cwd = root.path().canonicalize().unwrap();
@@ -64,7 +64,7 @@ impl Fixture {
         paths::snapshot(&self.store, &self.cwd).unwrap()
     }
 
-    fn get(&self, agent: &str, service: &str) -> ResourcePath {
+    pub(crate) fn get(&self, agent: &str, service: &str) -> ResourcePath {
         paths::snapshot_for(&self.store, &self.cwd, &self.cwd)
             .unwrap()
             .paths
@@ -77,7 +77,7 @@ impl Fixture {
         update(&self.store, &self.cwd, change)
     }
 
-    fn access(
+    pub(crate) fn access(
         &self,
         agent: &str,
         service: &str,
@@ -95,12 +95,24 @@ impl Fixture {
         }))
     }
 
-    fn grant(&self, agent: &str, service: &str, access: Access) {
+    pub(crate) fn rank(&self, agent: &str, service: &str, rank: u16) {
+        self.apply(Change::Access(AccessInput {
+            revision: self.all().revision,
+            path_id: self.get(agent, service).path_id,
+            access: Access::Automatic,
+            paid: Rule::Allow,
+            external: Rule::Allow,
+            priority: Some(rank),
+        }))
+        .unwrap();
+    }
+
+    pub(crate) fn grant(&self, agent: &str, service: &str, access: Access) {
         self.access(agent, service, access, Rule::Allow, Rule::Allow)
             .unwrap();
     }
 
-    fn enable(&self, enabled: bool) {
+    pub(crate) fn enable(&self, enabled: bool) {
         self.apply(Change::Automatic(AutomaticInput {
             revision: self.all().revision,
             enabled,
@@ -108,7 +120,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn pause(&self, service_id: &str, paused: bool) {
+    pub(crate) fn pause(&self, service_id: &str, paused: bool) {
         self.apply(Change::Pause(PauseInput {
             revision: self.all().revision,
             service_id: service_id.into(),
@@ -127,7 +139,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn selection(&self, agent: &str, service: &str) -> ServiceSelection {
+    pub(crate) fn selection(&self, agent: &str, service: &str) -> ServiceSelection {
         let path = self.get(agent, service);
         ServiceSelection {
             id: path.service_id,
@@ -136,11 +148,11 @@ impl Fixture {
         }
     }
 
-    fn row(&self, name: &str) -> AgentRow {
+    pub(crate) fn row(&self, name: &str) -> AgentRow {
         self.store.get_agent(name).unwrap().unwrap()
     }
 
-    fn permit(
+    pub(crate) fn permit(
         &self,
         agent: &str,
         service: &str,
@@ -157,7 +169,7 @@ impl Fixture {
         )
     }
 
-    fn launch(&self, service: &str) -> (ServiceIdentity, String) {
+    pub(crate) fn launch(&self, service: &str) -> (ServiceIdentity, String) {
         let current =
             resource::selected(self.store.get_setting(SETTING).unwrap(), service, MODEL).unwrap();
         let identity = current.identity(MODEL);
@@ -173,7 +185,7 @@ impl Fixture {
         )
     }
 
-    fn fact(&self, agent: &str, service: &str) -> SourceFact {
+    pub(crate) fn fact(&self, agent: &str, service: &str) -> SourceFact {
         let path = self.get(agent, service);
         let observed_at_ms = now().unwrap();
         SourceFact {

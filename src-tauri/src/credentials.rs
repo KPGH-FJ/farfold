@@ -241,7 +241,7 @@ fn complete_service(item: &Credential) -> bool {
         && validate_models(&item.models, true).is_ok()
 }
 
-#[derive(Clone, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ServiceSelection {
     pub id: String,

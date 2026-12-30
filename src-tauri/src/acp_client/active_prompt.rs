@@ -240,8 +240,14 @@ impl AcpManager {
             &blocks,
             &request.expected_current,
             [cwd_text, session, &connection],
-            std::mem::size_of::<(Request, Granted, RequestGuard, Waiting, Permit)>()
-                + super::process::PromptEscrow::coordination_bytes(),
+            (std::mem::size_of::<(Request, Granted, RequestGuard, Waiting, Permit)>()
+                + super::process::PromptEscrow::coordination_bytes())
+            .saturating_add(
+                request
+                    .resource
+                    .as_deref()
+                    .map_or(0, |p| p.retained_bytes()),
+            ),
             self.prompt_admission.policy().bytes,
         )
         .map_err(failure)?;

@@ -7,6 +7,10 @@ const selected = new WeakMap<PromptBlock[], string>();
 export const bindPreparedIntent = (blocks: PromptBlock[], reference: string) =>
   selected.set(blocks, reference);
 
+export function clearPreparedIntent(blocks: PromptBlock[], reference: string) {
+  if (selected.get(blocks) === reference) selected.delete(blocks);
+}
+
 export function localInput(blocks: readonly PromptBlock[]) {
   return blocks.map((block) => {
     switch (block.type) {

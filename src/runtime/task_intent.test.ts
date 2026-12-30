@@ -50,9 +50,12 @@ function fixture() {
   const implementation = {
     select: async (): Promise<unknown> => prepared,
     prompt: async (): Promise<unknown> => ({ status: "accepted" }),
+    confirm: async (): Promise<boolean> => true,
   };
   transport.mockReset().mockImplementation(async (command: string, args) => {
     if (command === "compute_prepare") return implementation.select();
+    if (command === "compute_confirm_preparation")
+      return implementation.confirm();
     if (command === "session_open") {
       emitOpeningHeader(args, reply);
       return reply;
@@ -65,8 +68,11 @@ function fixture() {
   const draft = { text: "my instruction", attachments: [], sendPending: true };
   composerDrafts.update("new", () => draft);
   const blocks = [{ type: "text" as const, text: draft.text }];
-  const start = () =>
+  const start = (
+    confirm?: Parameters<typeof sendAutomaticConversation>[0]["confirm"],
+  ) =>
     sendAutomaticConversation({
+      confirm,
       draft,
       blocks,
       cwd: reply.cwd,
@@ -181,3 +187,99 @@ it("retains the original target on an unknown result and never silently retries"
   expect(calls("session_prompt")).toHaveLength(1);
   expect(calls("compute_cancel_preparation")).toHaveLength(0);
 });
+
+function withPermission() {
+  const f = fixture();
+  const { prepared, implementation } = f;
+  const permission = {
+    permission: "payment",
+    pathId: "only-current",
+    serviceRevision: prepared.service.revision,
+    source: "One",
+    serviceId: prepared.service.id,
+    agentId: prepared.agentId,
+    model: prepared.service.model,
+    cwd: prepared.cwd,
+  };
+  implementation.select = async () => ({ ...prepared, confirm: permission });
+  return { ...f, permission };
+}
+
+it("rechecks a single consent for the exact same draft and never repeats it at handoff", async () => {
+  const { start, permission, controller, prepared, blocks } = withPermission();
+  const approve = vi.fn(async () => true);
+  const sent = start(approve);
+  expect(start(approve)).toBe(sent);
+  await sent;
+  expect(approve).toHaveBeenCalledExactlyOnceWith(
+    permission,
+    controller.signal,
+  );
+  expect(calls("compute_confirm_preparation")).toEqual([
+    { reference: prepared.reference, blocks },
+  ]);
+  expect(calls("session_open")).toHaveLength(1);
+  expect(calls("session_prompt")).toHaveLength(1);
+});
+
+it.each(["decline", "stale", "cancel", "changed"])(
+  "does not launch after %s during one-time authorization",
+  async (reason) => {
+    const { start, controller, implementation, prepared, permission } =
+      withPermission();
+    if (reason === "changed") permission.agentId = "another";
+    implementation.confirm = async () => reason !== "stale";
+    await expect(
+      start(async () => {
+        if (reason === "cancel") controller.abort();
+        return reason !== "decline";
+      }),
+    ).rejects.toThrow();
+    expect(calls("compute_confirm_preparation")).toHaveLength(
+      reason === "stale" ? 1 : 0,
+    );
+    expect(calls("compute_cancel_preparation")).toEqual([
+      { reference: prepared.reference },
+    ]);
+    expect(calls("session_open")).toHaveLength(0);
+    expect(calls("session_prompt")).toHaveLength(0);
+  },
+);
+
+it.each(["prepare", "consent", "confirmed"])(
+  "retains both drafts when an edit interrupts %s",
+  async (phase) => {
+    const { start, controller, implementation, prepared, permission } =
+      withPermission();
+    const count = () =>
+      composerDrafts.preserved().filter(([, d]) => d.text === "my instruction")
+        .length;
+    const before = count();
+    const revise = () => {
+      composerDrafts.update("new", (draft) => ({
+        ...draft,
+        text: "next draft",
+      }));
+      controller.abort();
+    };
+    if (phase === "prepare")
+      implementation.select = async () => {
+        revise();
+        return { ...prepared, confirm: permission };
+      };
+    implementation.confirm = async () => {
+      if (phase === "confirmed") revise();
+      return true;
+    };
+    await expect(
+      start(async () => {
+        if (phase === "consent") revise();
+        return true;
+      }),
+    ).rejects.toThrow();
+    expect(calls("session_open")).toHaveLength(0);
+    expect(calls("session_prompt")).toHaveLength(0);
+    expect(composerDrafts.read("new").text).toBe("next draft");
+    expect(count()).toBe(before + 1);
+  },
+);

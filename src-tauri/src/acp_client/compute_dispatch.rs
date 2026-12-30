@@ -1,6 +1,8 @@
 //! A configured service belongs to one conversation process. Keep its
 //! original credential revision in the existing history, never the key.
-mod input;
+pub(crate) mod input;
+pub(crate) mod preparation;
+mod selection;
 use super::{
     manager::ManagedConnection,
     model_guard::Snapshot,
@@ -11,9 +13,14 @@ use crate::{
     credentials::{self, ServiceSelection, resource},
     meta_store::{AgentRow, MetaStore},
 };
+use preparation::Prepared;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 
 const CHANGED: &str = "无法核实原对话的费用来源，请检查账号与服务。原内容已保留。";
 
@@ -50,6 +57,8 @@ pub(super) struct Launch {
     instance: String,
     path: String,
     source: Option<String>,
+    prepared: Option<Arc<Prepared>>,
+    text: Mutex<Weak<TextObservation>>,
 }
 
 impl Launch {
@@ -102,16 +111,37 @@ pub(super) fn restore(
     Ok(())
 }
 
+pub(super) fn require_launch(
+    store: &MetaStore,
+    row: &AgentRow,
+    cwd: &Path,
+    selected: &ServiceSelection,
+    prepared: Option<&Prepared>,
+) -> Result<Permit, String> {
+    if let Some(prepared) = prepared {
+        let permit = prepared.authorize(store, row, cwd, selected)?;
+        if !prepared.launching() {
+            return Err(CHANGED.into());
+        }
+        return Ok(permit);
+    }
+    resources::authorize(store, row, selected, cwd, false, "open")
+}
+
 pub(super) fn before_launch(
     store: &MetaStore,
     row: &AgentRow,
     cwd: &Path,
     selection: &mut Option<ServiceSelection>,
+    prepared: Option<Arc<Prepared>>,
 ) -> Result<Option<Launch>, String> {
     let Some(selected) = selection else {
+        if prepared.is_some() {
+            return Err(CHANGED.into());
+        }
         return Ok(None);
     };
-    let review = resources::authorize(store, row, selected, cwd, false, "open")?;
+    let review = require_launch(store, row, cwd, selected, prepared.as_deref())?;
     // The subsequent secret lookup must match this very review.
     selected.revision = Some(review.service_revision.clone());
     Ok(Some(Launch {
@@ -123,6 +153,8 @@ pub(super) fn before_launch(
         instance: review.instance_id,
         path: review.path_id,
         source: review.display,
+        prepared,
+        text: Default::default(),
     }))
 }
 
@@ -194,6 +226,8 @@ pub(super) struct Submission<'a> {
     pub token: &'a str,
     pub content: &'a Value,
     pub draft: Option<Value>,
+    pub reference: Option<&'a str>,
+    pub window: &'a tauri::Window,
     pub connection: Option<&'a str>,
 }
 pub(super) fn check(
@@ -201,44 +235,164 @@ pub(super) fn check(
     store: &MetaStore,
     input: Submission<'_>,
 ) -> Result<Option<Box<Permit>>, String> {
-    let Submission {
-        agent,
-        cwd,
-        session,
-        current,
-        token,
-        content,
-        draft,
-        connection,
-    } = input;
-    if !draft.is_some_and(|draft| input::matches(draft, content)) {
+    let actual = manager.session_connection(input.agent, input.cwd, input.session)?;
+    if input.connection != Some(actual.connection_id.as_str()) {
         return Err(CHANGED.into());
     }
-    let actual = manager.session_connection(agent, cwd, session)?;
-    if connection != Some(actual.connection_id.as_str()) {
+    let launch = actual.life.resource.get();
+    let pending = launch
+        .and_then(|r| r.prepared.as_ref())
+        .filter(|p| !p.offered());
+    if pending.is_some_and(|p| !p.same_owner(manager, input.window)) {
         return Err(CHANGED.into());
     }
-    Ok(prompt(store, &actual, agent, cwd, current, token)?.map(Box::new))
+    let permit = match &actual.service {
+        Some(service) => {
+            let launch = launch.ok_or(CHANGED)?;
+            let selected = selection(service, launch.binding.revision.clone(), input.current)?;
+            let row = store.get_agent(input.agent)?.ok_or(CHANGED)?;
+            let permit = if let Some(guard) = pending {
+                guard.authorize(store, &row, input.cwd, &selected)?
+            } else {
+                resources::authorize(store, &row, &selected, input.cwd, false, input.token)?
+            };
+            launch.check(&permit)?;
+            Some(permit)
+        }
+        None => {
+            if launch.is_some() {
+                return Err(CHANGED.into());
+            }
+            resources::with_existing(store, input.cwd, || ())?;
+            None
+        }
+    };
+    if let Some(guard) = pending {
+        if input.draft.is_some() {
+            return Err(CHANGED.into());
+        }
+        guard.prompt(
+            input.reference,
+            input.content,
+            input.current,
+            permit.as_ref().ok_or(CHANGED)?,
+        )?;
+    } else {
+        if input.reference.is_some() {
+            return Err(CHANGED.into());
+        }
+        let blocks: Vec<input::Block> =
+            serde_json::from_value(input.draft.ok_or(CHANGED)?).map_err(|_| CHANGED)?;
+        let path = selection::fixed_candidate(input.agent, input.current, permit.as_ref());
+        selection::fixed(
+            store,
+            &blocks,
+            input.cwd,
+            input.token,
+            path,
+            permit.as_ref(),
+        )?;
+        if input::projection(blocks).ok_or(CHANGED)? != input::fingerprint(input.content.clone()) {
+            return Err(CHANGED.into());
+        }
+    }
+    Ok(permit.map(Box::new))
 }
 
-fn prompt(
-    store: &MetaStore,
-    connection: &ManagedConnection,
-    agent: &str,
-    cwd: &Path,
-    current: &Value,
-    token: &str,
-) -> Result<Option<Permit>, String> {
-    let Some(service) = &connection.service else {
-        resources::with_existing(store, cwd, || ())?;
-        return Ok(None);
+pub(super) fn commit<T>(
+    launch: Option<&Launch>,
+    permit: Option<&Permit>,
+    send: impl FnOnce() -> Result<T, super::history_admission::Failure>,
+) -> Result<T, super::history_admission::Failure> {
+    use super::history_admission::Failure;
+    let prepared = launch.and_then(|launch| launch.prepared.as_deref());
+    if permit.is_some_and(Permit::automatic) {
+        return prepared.ok_or(Failure::Cancelled)?.commit(send);
+    }
+    if prepared.is_some_and(|p| !p.offered()) {
+        return Err(Failure::Cancelled);
+    }
+    send()
+}
+
+struct TextObservation {
+    session: String,
+    received: AtomicBool,
+}
+
+/// Only observe the active prompt's own raw update, before presentation.
+/// A history replay, thought, tool output or another session is not a reply.
+pub(super) fn observe_text(launch: Option<&Launch>, params: &Value) {
+    let Some(launch) = launch else {
+        return;
     };
-    let launch = connection.life.resource.get().ok_or(CHANGED)?;
-    let selected = selection(service, launch.binding.revision.clone(), current)?;
-    let row = store.get_agent(agent)?.ok_or(CHANGED)?;
-    let permit = resources::authorize(store, &row, &selected, cwd, false, token)?;
-    launch.check(&permit)?;
-    Ok(Some(permit))
+    if params
+        .pointer("/update/sessionUpdate")
+        .and_then(Value::as_str)
+        != Some("agent_message_chunk")
+    {
+        return;
+    }
+    let Some(text) = launch.text.lock().ok().and_then(|guard| guard.upgrade()) else {
+        return;
+    };
+    if params.get("sessionId").and_then(Value::as_str) == Some(text.session.as_str())
+        && params
+            .pointer("/update/content/type")
+            .and_then(Value::as_str)
+            == Some("text")
+        && params
+            .pointer("/update/content/text")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        text.received.store(true, Ordering::Release);
+    }
+}
+
+pub(super) struct Reply {
+    text: Arc<TextObservation>,
+    store: MetaStore,
+    permit: Box<Permit>,
+    started: u64,
+    confirmed: bool,
+}
+
+impl Reply {
+    pub(super) fn start(
+        launch: Option<&Launch>,
+        session: &str,
+        store: &MetaStore,
+        permit: Option<Box<Permit>>,
+        current: &Value,
+    ) -> Option<Self> {
+        let permit = permit?;
+        if permit.settings.is_empty() || credentials::digest(current) != permit.settings {
+            return None;
+        }
+        let text = Arc::new(TextObservation {
+            session: session.into(),
+            received: AtomicBool::new(false),
+        });
+        *launch?.text.lock().ok()? = Arc::downgrade(&text);
+        Some(Self {
+            text,
+            store: store.clone(),
+            permit,
+            started: resources::now().ok()?,
+            confirmed: false,
+        })
+    }
+
+    pub(super) fn finish(mut self, confirmed: bool) {
+        self.confirmed = confirmed && self.text.received.load(Ordering::Acquire);
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        resources::text_outcome(&self.store, &self.permit, self.started, self.confirmed);
+    }
 }
 
 pub(super) fn observe_settings(

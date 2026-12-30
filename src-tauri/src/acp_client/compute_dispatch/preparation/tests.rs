@@ -1,0 +1,300 @@
+//! Use the real service catalog, local policy, pure selector, one-shot
+//! preparation and queue handoff with isolated observations and no vault.
+use super::super::{Launch, Reply, before_launch, commit, observe_text};
+use super::*;
+use crate::compute::{
+    policy::{Access, Rule},
+    resources::tests::Fixture,
+};
+use serde_json::{Value, json};
+
+const A: &str = "opencode";
+const B: &str = "codex";
+const TEXT: &str = "写一封邮件";
+fn current() -> Value {
+    json!({"choices":[{"category":"model","id":"model","type":"select","value":"same-model"}]})
+}
+fn wire(text: &str) -> Value {
+    json!([{"type":"text","text":text}])
+}
+fn blocks(text: &str) -> Vec<Block> {
+    serde_json::from_value(wire(text)).unwrap()
+}
+fn draft(f: &Fixture, reference: &str) -> Draft {
+    Draft {
+        id: format!("synthetic-intent-{reference}"),
+        attempt: 1,
+        cwd: f.cwd.to_string_lossy().into_owned(),
+        blocks: blocks(TEXT),
+    }
+}
+fn manager(f: &Fixture) -> AcpManager {
+    AcpManager::new(f.cwd.join("logs"), f.cwd.clone())
+}
+fn owner(m: &AcpManager, reference: &str) -> Owner {
+    m.history_admission
+        .fixture_owner("main", reference, "compute")
+}
+fn prepare_one(f: &Fixture, m: &AcpManager, reference: &str) -> Response {
+    prepare(
+        &f.store,
+        m,
+        draft(f, reference),
+        reference.into(),
+        owner(m, reference),
+    )
+    .unwrap()
+}
+fn get(f: &Fixture, m: &AcpManager, reference: &str) -> Arc<Prepared> {
+    let response = prepare_one(f, m, reference);
+    let payload = serde_json::to_string(&response).unwrap();
+    for private in [
+        "private-",
+        TEXT,
+        "settings",
+        "rank",
+        "score",
+        "reason",
+        "candidates",
+        "endpoint",
+    ] {
+        assert!(!payload.contains(private));
+    }
+    assert!(matches!(response, Response::Prepared { .. }), "{payload}");
+    m.preparations
+        .current(reference, &owner(m, reference))
+        .unwrap()
+}
+fn observed(f: &Fixture, agent: &str, service: &str, rank: u16) {
+    let mut data = f.fact(agent, service);
+    data.settings = digest(&current());
+    resources::observe(&f.store, data).unwrap();
+    f.rank(agent, service, rank);
+    let permit = f.permit(agent, service, false, "manual").unwrap();
+    resources::text_outcome(&f.store, &permit, resources::now().unwrap(), true);
+}
+fn waiting(f: &Fixture, p: &Arc<Prepared>) -> (Launch, Permit) {
+    let row = f.row(&p.agent);
+    let s = &p.service;
+    p.open(&f.store, &row, &f.cwd, s).unwrap();
+    assert!(p.open(&f.store, &row, &f.cwd, s).is_err());
+    let launch = before_launch(
+        &f.store,
+        &row,
+        &f.cwd,
+        &mut Some(s.clone()),
+        Some(p.clone()),
+    )
+    .unwrap()
+    .unwrap();
+    let permit = p.authorize(&f.store, &row, &f.cwd, s).unwrap();
+    launch.check(&permit).unwrap();
+    for (key, body, config) in [
+        (None, wire(TEXT), current()),
+        (Some("someone-else"), wire(TEXT), current()),
+        (Some(p.reference.as_str()), wire("different"), current()),
+        (Some(&p.reference), wire(TEXT), json!({"choices":[]})),
+    ] {
+        assert!(p.prompt(key, &body, &config, &permit).is_err());
+    }
+    p.prompt(Some(&p.reference), &wire(TEXT), &current(), &permit)
+        .unwrap();
+    assert!(
+        p.prompt(Some(&p.reference), &wire(TEXT), &current(), &permit)
+            .is_err()
+    );
+    (launch, permit)
+}
+fn handoff(f: &Fixture, launch: &Launch, permit: &Permit, offered: &mut Vec<String>) -> bool {
+    let (identity, revision) = f.launch(&launch.service_id);
+    matches!(
+        resources::with_permit(&f.store, permit, &identity, &revision, || commit(
+            Some(launch),
+            Some(permit),
+            || {
+                offered.push(launch.service_id.clone());
+                Ok(())
+            }
+        )),
+        Ok(Some(Ok(())))
+    )
+}
+
+#[tokio::test]
+async fn selection_through_the_real_catalog_fixes_one_target_and_one_offer() {
+    let f = Fixture::new();
+    let m = manager(&f);
+    assert!(matches!(
+        prepare_one(&f, &m, "closed"),
+        Response::Hold { .. }
+    ));
+    observed(&f, A, "X", 3);
+    f.enable(true);
+    let only = get(&f, &m, "first");
+    assert_eq!(only.agent, A);
+    assert!(only.cancel());
+    assert!(
+        only.open(&f.store, &f.row(A), &f.cwd, &only.service)
+            .is_err()
+    );
+    observed(&f, B, "X", 1);
+    observed(&f, A, "Y", 2);
+    let p = get(&f, &m, "second");
+    assert_eq!(p.agent, B);
+    assert_eq!(p.service.id, "X");
+    assert!(matches!(
+        prepare_one(&f, &m, "second"),
+        Response::CheckOriginal
+    ));
+    let other = m
+        .history_admission
+        .fixture_owner("other", "second", "compute");
+    assert!(m.preparations.current("second", &other).is_err());
+    assert!(p.open(&f.store, &f.row(A), &f.cwd, &p.service).is_err());
+    assert!(
+        p.open(&f.store, &f.row(B), &f.cwd, &f.selection(A, "Y"))
+            .is_err()
+    );
+    let (launch, permit) = waiting(&f, &p);
+    let mut offered = Vec::new();
+    assert!(handoff(&f, &launch, &permit, &mut offered));
+    assert!(p.offered());
+    assert!(!p.cancel());
+    assert!(!handoff(&f, &launch, &permit, &mut offered));
+    assert_eq!(offered, ["X"]);
+    f.rank(A, "Y", 1);
+    f.rank(B, "X", 2);
+    let p = get(&f, &m, "third");
+    assert_eq!(p.agent, A);
+    assert_eq!(p.service.id, "Y");
+    f.pause("Y", true);
+    assert!(p.open(&f.store, &f.row(A), &f.cwd, &p.service).is_err());
+    assert_eq!(offered, ["X"]);
+}
+
+#[tokio::test]
+async fn same_target_drafts_have_separate_withdrawals_and_revocation_precedes_escrow() {
+    let f = Fixture::new();
+    let m = manager(&f);
+    observed(&f, A, "X", 1);
+    f.enable(true);
+    let mut sent = Vec::new();
+    let a = get(&f, &m, "a");
+    let b = get(&f, &m, "b");
+    let (la, pa) = waiting(&f, &a);
+    let (lb, pb) = waiting(&f, &b);
+    assert!(a.cancel());
+    assert!(!handoff(&f, &la, &pa, &mut sent));
+    assert!(handoff(&f, &lb, &pb, &mut sent));
+    let c = get(&f, &m, "c");
+    let (lc, pc) = waiting(&f, &c);
+    f.grant(A, "X", Access::Revoked);
+    assert!(!handoff(&f, &lc, &pc, &mut sent));
+    assert_eq!(sent, ["X"]);
+    assert!(matches!(prepare_one(&f, &m, "d"), Response::Hold { .. }));
+}
+
+#[tokio::test]
+async fn a_scoped_confirmation_cannot_outlive_the_input_policy_or_automatic_switch() {
+    let f = Fixture::new();
+    let m = manager(&f);
+    observed(&f, A, "X", 1);
+    f.enable(true);
+    for (paid, external, ask) in [
+        (Rule::Ask, Rule::Allow, Consent::Payment),
+        (Rule::Allow, Rule::Ask, Consent::External),
+    ] {
+        f.access(A, "X", Access::Automatic, paid, external).unwrap();
+        let p = get(&f, &m, if paid == Rule::Ask { "pay" } else { "share" });
+        assert_eq!(p.ask, Some(ask));
+        assert!(p.open(&f.store, &f.row(A), &f.cwd, &p.service).is_err());
+        assert!(!p.confirm(&f.store, &blocks("different")).unwrap());
+        assert!(p.confirm(&f.store, &blocks(TEXT)).unwrap());
+        assert!(p.confirm(&f.store, &blocks(TEXT)).is_err());
+        let (l, permit) = waiting(&f, &p);
+        f.enable(false);
+        f.enable(true);
+        assert!(!handoff(&f, &l, &permit, &mut Vec::new()));
+        assert!(p.cancel());
+    }
+}
+
+#[tokio::test]
+async fn eligibility_needs_a_positive_matching_reply_with_the_exact_settings_and_location() {
+    let f = Fixture::new();
+    let m = manager(&f);
+    let mut data = f.fact(A, "X");
+    data.settings = digest(&current());
+    resources::observe(&f.store, data).unwrap();
+    f.rank(A, "X", 1);
+    f.enable(true);
+    assert!(matches!(
+        prepare_one(&f, &m, "no-reply"),
+        Response::Hold { .. }
+    ));
+    let l = before_launch(
+        &f.store,
+        &f.row(A),
+        &f.cwd,
+        &mut Some(f.selection(A, "X")),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let turn = |session: &str, kind: &str, text: &str, success: bool| {
+        let permit = f.permit(A, "X", false, "manual").unwrap();
+        let reply = Reply::start(
+            Some(&l),
+            "own",
+            &f.store,
+            Some(Box::new(permit)),
+            &current(),
+        )
+        .unwrap();
+        observe_text(
+            Some(&l),
+            &json!({"sessionId":session,"update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}),
+        );
+        reply.finish(success);
+        f.get(A, "X").text_confirmed
+    };
+    assert!(!turn(
+        "other",
+        "agent_message_chunk",
+        "from another session",
+        true
+    ));
+    assert!(!turn("own", "agent_thought_chunk", "reasoning", true));
+    assert!(!turn("own", "agent_message_chunk", " ", true));
+    assert!(!turn("own", "agent_message_chunk", "partial", false));
+    assert!(turn("own", "agent_message_chunk", "answer", true));
+    let p = get(&f, &m, "text");
+    let mut with_image = draft(&f, "media");
+    with_image.blocks.push(Block::Image {
+        data: "YQ==".into(),
+        mime_type: "image/png".into(),
+        uri: None,
+    });
+    assert!(matches!(
+        prepare(&f.store, &m, with_image, "media".into(), owner(&m, "media")).unwrap(),
+        Response::Hold { .. }
+    ));
+    let other = tempfile::tempdir().unwrap();
+    let mut moved = draft(&f, "other");
+    moved.cwd = other
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(matches!(
+        prepare(&f.store, &m, moved, "other".into(), owner(&m, "other")).unwrap(),
+        Response::Hold { .. }
+    ));
+    assert!(!turn("own", "agent_message_chunk", "incomplete", false));
+    assert!(p.open(&f.store, &f.row(A), &f.cwd, &p.service).is_err());
+    assert!(matches!(
+        prepare_one(&f, &m, "no-longer-known"),
+        Response::Hold { .. }
+    ));
+}

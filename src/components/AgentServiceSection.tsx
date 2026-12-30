@@ -1,4 +1,6 @@
-import { useRef } from "react";
+import { useState, useRef } from "react";
+import { AgentServiceAccess } from "./AgentServiceAccess";
+import { serviceOrigin } from "./useComputeResources";
 import type { Credential, ServiceCapability } from "../runtime/credentials";
 import {
   apiConfigurationState,
@@ -59,6 +61,7 @@ export function AgentServiceSection({
       ? emptyServiceGuidance(capability, items)
       : null;
   const blocked = disabled || error || state !== "supported";
+  const [expanded, setExpanded] = useState<string | null>(null);
   const context = JSON.stringify([
     agentId,
     blocked,
@@ -91,10 +94,31 @@ export function AgentServiceSection({
           </div>
           {!readonly &&
             (onChangeService || onEditService || onChangeMethod) && (
-              <details className="agent-account-more">
+              <details
+                key={context}
+                className="agent-account-more"
+                onToggle={(event) =>
+                  setExpanded(event.currentTarget.open ? context : null)
+                }
+              >
                 <summary>{R.manage}</summary>
-                <p className="auth-note">{selected.endpoint}</p>
+                <p className="auth-note">{serviceOrigin(selected)}</p>
+                {expanded === context && (
+                  <AgentServiceAccess
+                    agentId={agentId}
+                    service={selected}
+                    model={value?.model ?? ""}
+                  />
+                )}
                 <div className="auth-actions">
+                  <button
+                    type="button"
+                    className="btn btn-text"
+                    disabled={blocked}
+                    onClick={() => manage(onOpenApi, false)}
+                  >
+                    {STRINGS.compute.manage}
+                  </button>
                   {onChangeService && (
                     <button
                       className="btn btn-text"

@@ -37,6 +37,7 @@ import {
 } from "@phosphor-icons/react";
 import { useContentOwner } from "./useContentOwner";
 import { ThreadView } from "./ThreadView";
+import { promptProgress } from "./useThreadServiceLabel";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
 import { SessionForkDialog } from "./SessionForkDialog";
@@ -308,7 +309,7 @@ export function ThreadPage({
         </button>
         <div className="thread-title">
           <h1 title={title}>{title}</h1>
-          <span title={thread?.cwd ?? row?.cwd}>
+          <span role="status" title={thread?.cwd ?? row?.cwd}>
             {(thread?.cwd ?? row?.cwd) === defaultCwd
               ? LIBRARY.ordinary
               : basename(thread?.cwd ?? row?.cwd ?? "")}
@@ -320,9 +321,10 @@ export function ThreadPage({
                   ? STRINGS.thread.unknown
                   : threads.needsAttention(thread)
                     ? LIBRARY.attention
-                    : thread.running || hasActiveWork(thread)
-                      ? LIBRARY.running
-                      : LIBRARY.notRunning}
+                    : (promptProgress(thread) ??
+                      (thread.running || hasActiveWork(thread)
+                        ? LIBRARY.running
+                        : LIBRARY.notRunning))}
               </>
             )}
           </span>

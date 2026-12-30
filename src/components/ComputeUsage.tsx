@@ -1,0 +1,98 @@
+import type { ComputePath } from "../runtime/compute";
+import { STRINGS } from "../runtime/strings";
+
+const S = STRINGS.compute;
+
+function observed(ms: number) {
+  const date = new Date(ms);
+  return Number.isSafeInteger(ms) && ms > 0 && Number.isFinite(date.getTime())
+    ? date.toLocaleString()
+    : null;
+}
+
+function money(value: number | null, currency: string) {
+  if (
+    currency !== "USD" ||
+    value === null ||
+    !Number.isSafeInteger(value) ||
+    value < 0
+  )
+    return S.unknown;
+  return value === 0 ? "< USD 0.01" : "USD " + (value / 100).toFixed(2);
+}
+
+function usageOf(path: ComputePath) {
+  const usage = path.sourceVerified && path.usage;
+  if (!usage || !observed(usage.observedAtMs)) return S.usageUnknown;
+  const used = money(usage.minor, usage.currency);
+  return used === S.unknown ? S.usageUnknown : S.usage + " " + used;
+}
+
+/** Never sum shared billing reports, mixed windows, or unverified sources. */
+export function usageSummary(paths: ComputePath[]) {
+  const first = paths[0];
+  if (
+    first?.source &&
+    paths.every(
+      (path) =>
+        path.sourceVerified &&
+        path.serviceId === first.serviceId &&
+        path.serviceRevision === first.serviceRevision &&
+        path.source === first.source &&
+        path.usage?.observedAtMs === first.usage?.observedAtMs &&
+        usageOf(path) === usageOf(first),
+    )
+  )
+    return usageOf(first);
+  return paths.some((path) => usageOf(path) !== S.usageUnknown)
+    ? S.usageDetails
+    : S.usageUnknown;
+}
+
+export function ComputeUsage({ path }: { path: ComputePath }) {
+  const usage = path.sourceVerified && path.usage;
+  const quota = path.sourceVerified ? (path.quota ?? []) : [];
+  return (
+    <>
+      {usage && observed(usage.observedAtMs) ? (
+        <p>
+          {usageOf(path)} · {S.remaining}{" "}
+          {money(usage.remainingMinor, usage.currency)}
+          {" · "}
+          {S.observed} {observed(usage.observedAtMs)}
+        </p>
+      ) : (
+        <p>{S.usageUnknown}</p>
+      )}
+      {quota.length ? (
+        quota.map((window, index) => {
+          const checked = observed(window.observedAtMs);
+          const reset = observed(window.resetAtMs);
+          const remaining = window.remaining;
+          return (
+            <p key={index}>
+              {S.remaining}{" "}
+              {checked &&
+              remaining !== null &&
+              Number.isSafeInteger(remaining) &&
+              remaining >= 0 &&
+              window.unit
+                ? String(remaining) + " " + window.unit
+                : S.unknown}
+              {checked && (
+                <>
+                  {" "}
+                  · {S.observed} {checked}
+                </>
+              )}
+              {" · "}
+              {reset ? S.resets + " " + reset : S.resetUnknown}
+            </p>
+          );
+        })
+      ) : (
+        <p>{S.resetUnknown}</p>
+      )}
+    </>
+  );
+}

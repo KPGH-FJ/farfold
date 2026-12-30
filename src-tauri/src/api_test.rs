@@ -78,7 +78,7 @@ pub fn api_test_cancel(request_id: String) -> bool {
         .unwrap_or(false)
 }
 
-fn client() -> Result<reqwest::Client, String> {
+pub(crate) fn client() -> Result<reqwest::Client, String> {
     crate::transport_security::ensure_rustls_crypto_provider();
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -102,7 +102,7 @@ fn http_error(code: u16) -> String {
     }
 }
 
-fn network_error(error: reqwest::Error) -> String {
+pub(crate) fn network_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
         "连接或响应超时，请检查网络和服务地址".into()
     } else {
@@ -110,7 +110,7 @@ fn network_error(error: reqwest::Error) -> String {
     }
 }
 
-async fn response_json(mut response: reqwest::Response) -> Result<Value, String> {
+pub(crate) async fn response_json(mut response: reqwest::Response) -> Result<Value, String> {
     if !response.status().is_success() {
         return Err(http_error(response.status().as_u16()));
     }

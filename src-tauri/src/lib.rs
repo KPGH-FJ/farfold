@@ -11,7 +11,7 @@ mod audio_preview;
 mod auth;
 mod browser_sharing;
 mod browser_workspace;
-mod compute;
+pub mod compute;
 mod conversation_directory;
 mod credentials;
 mod data_reset;
@@ -351,6 +351,10 @@ pub fn run() {
                 manual_auth::auth_manual_get,
                 manual_auth::auth_manual_set,
                 manual_auth::auth_manual_run,
+                compute::source::compute_verify_source,
+                acp_client::compute_dispatch::preparation::compute_prepare,
+                acp_client::compute_dispatch::preparation::compute_confirm_preparation,
+                acp_client::compute_dispatch::preparation::compute_cancel_preparation,
                 compute::commands::compute_resources,
                 compute::commands::compute_set_access,
                 compute::commands::compute_set_automatic,

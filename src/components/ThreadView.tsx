@@ -133,7 +133,7 @@ import { SessionOptionsList, sessionOptions } from "./SessionOptionsMenu";
 import { ReasoningControl } from "./ReasoningControl";
 import { useAuthenticationActivity } from "../runtime/authentication";
 import { PermissionControl } from "./PermissionControl";
-import { listCredentials } from "../runtime/credentials";
+import { useThreadServiceLabel } from "./useThreadServiceLabel";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { THREAD_VIEW_STRINGS as T } from "../runtime/thread_view_strings";
 import { ElicitationCard } from "./ElicitationCard";
@@ -425,24 +425,7 @@ export function ThreadView({
     if (!activeRef.current) return;
     onNewFromMessage?.(item);
   };
-  const [sourceLabel, setSourceLabel] = useState<string>(W.savedSource);
-  useEffect(() => {
-    let current = true;
-    if (!thread.service) return;
-    setSourceLabel(W.savedSource);
-    void listCredentials()
-      .then((items) => {
-        if (current)
-          setSourceLabel(
-            items.find((item) => item.id === thread.service?.id)?.label ??
-              STRINGS.service.unavailable,
-          );
-      })
-      .catch(() => undefined);
-    return () => {
-      current = false;
-    };
-  }, [thread.service?.id]);
+  const sourceLabel = useThreadServiceLabel(thread);
   const agent = useMemo(
     () => agents.find((a) => a.id === thread.agentId) ?? null,
     [agents, thread.agentId],
@@ -1342,6 +1325,11 @@ export function ThreadView({
                         <span>{agent?.name ?? thread.agentId}</span>
                         <span className="workspace-identity-model">
                           {modelLabel}
+                          {thread.identity === "established" &&
+                            thread.service &&
+                            !thread.uncertainPrompt &&
+                            !thread.connectionOutcomeUnknown &&
+                            " · " + sourceLabel}
                         </span>
                       </>
                     }
@@ -1402,6 +1390,11 @@ export function ThreadView({
                             <dt>服务来源</dt>
                             <dd>
                               {thread.service ? sourceLabel : W.existingSource}
+                              {thread.service &&
+                                thread.serviceBinding?.source &&
+                                !thread.uncertainPrompt &&
+                                !thread.connectionOutcomeUnknown &&
+                                " · " + thread.serviceBinding.source}
                             </dd>
                           </dl>
                           {thread.connectionId &&

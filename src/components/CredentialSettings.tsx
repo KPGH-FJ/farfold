@@ -33,6 +33,7 @@ import { canUseService } from "../runtime/service_capability";
 import { STRINGS } from "../runtime/strings";
 import { ApiTestPanel } from "./ApiTestPanel";
 import { AgentLogo } from "./AgentLogo";
+import { ComputeSettings } from "./ComputeSettings";
 import { availableServices } from "./ServicePicker";
 import { ACCESS_STRINGS as A } from "../runtime/access_strings";
 import { API_EDITOR_STRINGS as E } from "../runtime/api_editor_strings";
@@ -898,11 +899,13 @@ function LegacyGrants({
 
 export function CredentialSettings({
   cards,
+  onManageAgent,
   active = true,
   editService,
   onReturn,
 }: {
   cards: AgentCardModel[];
+  onManageAgent?: (agentId?: string) => void;
   active?: boolean;
   editService?: ServiceEditRequest;
   onReturn?: () => void;
@@ -1062,9 +1065,16 @@ export function CredentialSettings({
   }
   const library = (
     <section className="api-settings" hidden={!libraryActive}>
+      {libraryActive && (
+        <ComputeSettings
+          cards={cards}
+          context={cardKey}
+          onManageAgent={onManageAgent}
+        />
+      )}
       <div className="api-page-heading">
         <div>
-          <h1>{S.heading}</h1>
+          <h2>{S.heading}</h2>
         </div>
         <button
           ref={addTrigger}
