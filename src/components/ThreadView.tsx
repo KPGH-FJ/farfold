@@ -899,11 +899,6 @@ export function ThreadView({
                           {W.stepsPending}
                         </span>
                       )}
-                      {block.some(
-                        (item) =>
-                          item.kind === "tool" &&
-                          stepActivity(item.call) === "unknown",
-                      ) && <span>{STRINGS.thread.toolResultUnknown}</span>}
                       <ToolOutcomeChips items={block} activity={stepActivity} />
                       <CaretRightIcon
                         className="workspace-step-caret"

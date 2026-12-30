@@ -19,13 +19,22 @@ export function libraryLoadedResult(state: ThreadState | undefined) {
     // A newer message must not inherit an older round's result.
     if (item.kind === "user") return null;
     if (item.kind !== "settled") continue;
+    const result = settledRoundResults(state).get(item.id);
+    if (result === "background_unknown")
+      return {
+        label:
+          item.status === "done"
+            ? STRINGS.thread.backgroundPending
+            : STRINGS.thread[item.status],
+        title: item.error ?? STRINGS.thread.backgroundUnconfirmed,
+        attention: true,
+      };
     if (item.status !== "done")
       return {
         label: STRINGS.thread[item.status],
         title: item.error,
         attention: item.status !== "stopped",
       };
-    const result = settledRoundResults(state).get(item.id);
     return {
       label:
         maintenanceLabel(result) ??

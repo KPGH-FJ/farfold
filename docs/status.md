@@ -184,6 +184,8 @@ G4 [智能路由规格](specs/compute-routing.md)已完成首批固定输入的�
 
 原表 S7 的四个失败要回看 Autohand 的子进程、Copilot 的工具终态、Mistral Vibe 的回收和 OpenCode 的后台 Shell。[Autohand 后续源码核对](evidence/2026-11-22-cycle12-official-return/README.md#autohand-停止回执)和 [Copilot SDK 观察](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md#copilot-sdk-的历史审批停止与恢复)另列，不能替代原接法实测。前台通过不能抹去后台反例，旧失败也不能直接判当前版本失败。先查同一风险能否从拟开放路径触发。[Mistral Vibe 原中断样本](evidence/2026-11-20-cycle12-mistral-queue-recovery/README.md#两次读取都触发厂商在原轮继续推理)中加载曾触发继续推理，不能把预览或重开当作无副作用的只读查证。
 
+**OpenCode 后台执行。** [原反例](evidence/2026-11-19-cycle12-official-background-stop/README.md)中，停止回复后命令仍写入文件。已对照 2.2.7、2.4.3、2.5.1、2.7.0 的 [Shell 启动回执](https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/tool/plugin/shell.ts#L254-L268)和 [ACP 完成通知](https://github.com/anomalyco/opencode/blob/v2.4.3/packages/cli/src/acp/tool.ts#L100-L125)。本地候选在[已核连接](../src-tauri/src/acp_client/live_status.rs)报告后台仍运行时，[区分回复结束和命令退出](../src/components/ThreadView.tool_activity.test.tsx)，保留未知、暂停本轮待发并抑制成功通知。仅受控验证。没有同一连接的实际终止证据，不放行受影响操作。
+
 **Windows 准备 Pi。** [#215](https://github.com/KPGH-FJ/farfold/pull/215)（`0183f1e0f`）的普通用户安装版在安装 pi-acp 0.0.36 时失败，尚未进入 Pi 真实任务。用 npm 10.9.3 的同一目录解析函数对照，普通盘符路径解析成功，同一目录的扩展路径引发递归溢出。本批仅在核实同一安装目录后调整传给 npm 的路径写法。见[两条安装入口的回归用例](../src-tauri/src/node_runtime/windows_tests.rs)和[准备与取消](specs/infra-journeys.md#ac-infra-02)。后续已装入，另见表后连接、一次结果未知和原稿恢复的分项，真实续答仍待核对。
 
 | ID                     | 对象                                                     | 结果   | 原因                                                                                   | 证据                                                                                               |

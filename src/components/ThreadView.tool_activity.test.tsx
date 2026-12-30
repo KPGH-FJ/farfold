@@ -14,6 +14,8 @@ import {
   applyTurnEnd,
   applyConnectionLost,
 } from "../runtime/sessions";
+import { libraryLoadedResult } from "./library_loaded_result";
+import { observedArchiveEnding } from "../runtime/archive_admission";
 import { ThreadView } from "./ThreadView";
 import { composerDrafts } from "../runtime/drafts";
 import { applySessionEvent } from "../runtime/session_event_projection";
@@ -204,7 +206,7 @@ it.each([false, true])(
     const hint = { kind: "toolResultInterrupted", ...owner, toolCallId };
     for (const unowned of [
       { ...hint, connectionId: "previous-connection" },
-      { ...hint, sessionId: "other-session" },
+      { ...hint, sessionId: "other" },
       { ...hint, toolCallId: "not-execution" },
       { ...hint, toolCallId: "successful" },
       { ...hint, update: {} },
@@ -309,3 +311,119 @@ it("explains the explicit queue path only for a failed reply whose new input can
   }));
   expect(render(failed())).not.toContain(hint);
 });
+
+it.each(["cancelled", "end_turn"] as const)(
+  "keeps a background command distinct from a finished reply (%s)",
+  (stopReason) => {
+    const thread = freshThreadState("a:/p:tools", "a", "/p", "tools");
+    thread.connectionId = "owner";
+    thread.running = true;
+    const toolCallId = "command";
+    const following = [{ type: "text" as const, text: "wait" }];
+    thread.queued.push(following);
+    const rawOutput = { metadata: { status: "running", shellID: "example" } };
+    applyUpdate(thread, {
+      sessionUpdate: "tool_call",
+      toolCallId,
+      kind: "execute",
+      status: "in_progress",
+    });
+    applyUpdate(thread, {
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: "completed",
+      rawOutput,
+    });
+    const event = {
+      kind: "toolResultUnconfirmed",
+      background: true,
+      sessionId: "tools",
+      connectionId: "owner",
+      toolCallId,
+    };
+    for (const change of [
+      { connectionId: "other" },
+      { sessionId: "other" },
+      { toolCallId: "other" },
+      { background: "true" },
+      { extra: true },
+    ]) {
+      applySessionEvent(thread, { ...event, ...change }, true);
+    }
+    expect(render(thread)).toContain("执行 · 步骤已结束");
+    applySessionEvent(thread, event, true);
+    applyUpdate(thread, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Job accepted" },
+    });
+    expect(applyTurnEnd(thread, { stopReason })).toBe("background_unknown");
+    expect(thread.queuePaused).toBe("stopped");
+    expect(thread.queued).toEqual([following]);
+    const displayed = render(thread);
+    expect(displayed).toContain("后台命令尚未确认结束");
+    expect(displayed).not.toContain("执行 · 步骤已结束");
+    expect(displayed).not.toContain("停止任务");
+    if (stopReason === "cancelled") expect(displayed).toContain("回复已停止");
+    expect(displayed).not.toContain("✓ 已完成");
+    expect(thread.items.find((i) => i.kind === "tool")?.call.rawOutput).toEqual(
+      rawOutput,
+    );
+    expect(libraryLoadedResult(thread)?.attention).toBe(true);
+    expect(observedArchiveEnding(thread, new WeakSet())).toBeUndefined();
+    applyUpdate(thread, {
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: "completed",
+      rawOutput: { output: "done" },
+    });
+    expect(render(thread)).toContain("后台命令尚未确认结束");
+    thread.roundItemBase = thread.items.length;
+    thread.queuePaused = null;
+    applyUpdate(thread, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "New reply" },
+    });
+    expect(applyTurnEnd(thread, { stopReason: "end_turn" })).toBe("reply");
+    expect(libraryLoadedResult(thread)?.attention).toBe(false);
+  },
+);
+
+it.each(["replay", "stale", "different-kind", "lost"] as const)(
+  "only labels matching execution receipts in loaded steps (%s)",
+  (mode) => {
+    const thread = freshThreadState("a:/p:tools", "a", "/p", "tools");
+    thread.connectionId = "opened";
+    applyUpdate(thread, {
+      sessionUpdate: "tool_call",
+      kind: mode === "different-kind" ? "edit" : "execute",
+      toolCallId: "tool",
+      status: "in_progress",
+    });
+    applyUpdate(thread, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tool",
+      status: "completed",
+      rawOutput: { metadata: { status: "running", shellID: "example" } },
+    });
+    if (mode === "lost") applyConnectionLost(thread);
+    const event = {
+      kind: "toolResultUnconfirmed",
+      sessionId: "tools",
+      connectionId: "opened",
+      toolCallId: "tool",
+      background: true,
+    };
+    applySessionEvent(
+      thread,
+      event,
+      false,
+      undefined,
+      mode === "stale" ? "old" : "opened",
+    );
+    expect(render(thread).includes("后台命令尚未确认结束")).toBe(
+      mode === "replay",
+    );
+    expect(thread.queuePaused).toBeNull();
+    expect(thread.activeToolCallIds).toEqual([]);
+  },
+);

@@ -25,6 +25,7 @@ pub(super) enum ToolOutcomeSource {
     Unavailable,
     Kilo,
     OpenCode,
+    OpenCodeBackground,
     Devin,
 }
 
@@ -42,6 +43,9 @@ impl ToolOutcomeSource {
         match (info.name.as_str(), info.version.as_str()) {
             ("Kilo", "7.8.1") if managed_kilo => Self::Kilo,
             ("OpenCode", "2.4.3") if reviewed_opencode => Self::OpenCode,
+            ("OpenCode", "2.2.7" | "2.5.1" | "2.7.0") if reviewed_opencode => {
+                Self::OpenCodeBackground
+            }
             ("affogato", "3000.16.11") if managed_devin => Self::Devin,
             _ => Self::Unavailable,
         }
@@ -368,6 +372,27 @@ fn reported_tool_outcome(
         {
             TOOL_RESULT_UNCONFIRMED
         }
+        // Shell can *finish launching* a command that is still running. ACP
+        // reports completed on both live and replay updates, often without kind.
+        // https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/tool/plugin/shell.ts#L254-L268
+        // https://github.com/anomalyco/opencode/blob/v2.4.3/packages/cli/src/acp/tool.ts#L100-L125
+        ToolOutcomeSource::OpenCode | ToolOutcomeSource::OpenCodeBackground
+            if status == "completed"
+                && update
+                    .get("kind")
+                    .is_none_or(|kind| kind.as_str() == Some("execute"))
+                && update.pointer("/rawOutput/metadata/status")?.as_str()? == "running"
+                && update
+                    .pointer("/rawOutput/metadata/shellID")?
+                    .as_str()
+                    .is_some_and(|id| {
+                        !id.trim().is_empty()
+                            && id.len() <= 1024
+                            && !id.chars().any(char::is_control)
+                    }) =>
+        {
+            TOOL_RESULT_UNCONFIRMED
+        }
         // The original Shell authors this flag on the user-stop path of a
         // started command. The official live and replay updates retain it.
         // https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/tool/plugin/shell.ts#L362-L379
@@ -404,12 +429,21 @@ fn reported_tool_outcome(
     if tool.trim().is_empty() || tool.len() > 1024 || tool.chars().any(char::is_control) {
         return None;
     }
-    Some(json!({
+    let mut event = json!({
         "kind": kind,
         "connectionId": connection,
         "sessionId": session,
         "toolCallId": tool,
-    }))
+    });
+    if kind == TOOL_RESULT_UNCONFIRMED
+        && matches!(
+            source,
+            ToolOutcomeSource::OpenCode | ToolOutcomeSource::OpenCodeBackground
+        )
+    {
+        event["background"] = Value::Bool(true);
+    }
+    Some(event)
 }
 
 pub(crate) fn history_point(params: Value, owner: &Owner) -> Value {

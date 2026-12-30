@@ -653,7 +653,13 @@ function upsertToolCall(
   const replacesOutput =
     newCall || (update.rawOutput !== undefined && update.rawOutput !== null);
   if (replacesOutput) clearToolMedia(call);
-  if (replacesOutput || statusChanged) delete call.resultUnconfirmed;
+  // A later ordinary tool update cannot prove a background process exited.
+  if (
+    newCall ||
+    (call.resultUnconfirmed !== "background" &&
+      (replacesOutput || statusChanged))
+  )
+    delete call.resultUnconfirmed;
   if (update.title !== undefined && update.title !== null) {
     call.title = String(update.title);
   }
@@ -1217,7 +1223,9 @@ export function applyTurnEnd(
         : status === "done"
           ? maintenance === "maintenance_failed"
             ? "failed"
-            : result === "pending" || maintenance
+            : result === "pending" ||
+                result === "background_unknown" ||
+                maintenance
               ? "stopped"
               : "no_result"
           : status,

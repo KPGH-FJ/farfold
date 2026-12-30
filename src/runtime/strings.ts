@@ -686,6 +686,9 @@ export const STRINGS = {
     toolsAfterReply: "回复已结束，仍有步骤未确认结束",
     failedToolQueueHint: "新消息会先加入待发；检查后点“继续发送”。",
     toolResultUnknown: "步骤结果未知",
+    backgroundPending: "后台命令尚未确认结束",
+    backgroundUnconfirmed:
+      "停止回复后，后台命令可能仍在运行。请在原 Agent 核实后再继续。",
     plan: "计划",
     toolDetail: "技术详情",
     diffNew: "新文件",

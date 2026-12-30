@@ -17,6 +17,7 @@ export function SettledLine({
   onOpenArtifacts: MouseEventHandler<HTMLButtonElement>;
 }) {
   const maintenance = maintenanceLabel(result);
+  const background = result === "background_unknown";
   const { ownedTerminalExitCount = 0 } = item;
   const label =
     item.status === "done"
@@ -25,7 +26,7 @@ export function SettledLine({
           ? STRINGS.thread.noResult
           : result === "pending"
             ? STRINGS.thread.resultPending
-            : result === "tool"
+            : result === "tool" || background
               ? STRINGS.thread.ended
               : STRINGS.thread.done))
       : item.status === "stopped"
@@ -37,7 +38,7 @@ export function SettledLine({
     item.status === "done"
       ? result === "none"
         ? "warn"
-        : result === "tool" || result === "pending" || maintenance
+        : result === "tool" || background || result === "pending" || maintenance
           ? undefined
           : "ok"
       : item.status === "unknown"
@@ -56,7 +57,7 @@ export function SettledLine({
               ? "! "
               : result === "pending"
                 ? "… "
-                : result === "tool" || maintenance
+                : result === "tool" || background || maintenance
                   ? "· "
                   : "✓ "
             : item.status === "stopped"
@@ -78,6 +79,11 @@ export function SettledLine({
       {item.status === "done" && result === "none" && (
         <p className="completion-note" role="status">
           {STRINGS.thread.noResultNote}
+        </p>
+      )}
+      {background && (
+        <p className="completion-note" role="status">
+          {STRINGS.thread.backgroundUnconfirmed}
         </p>
       )}
       {artifactCount > 0 && (

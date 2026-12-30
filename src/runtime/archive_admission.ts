@@ -49,9 +49,10 @@ export function observedArchiveEnding(
     recordedEndings.has(end)
   )
     return;
+  const result = settledRoundResults(s).get(end.id) ?? "none";
   if (
-    end.status === "done" &&
-    !["reply", "tool"].includes(settledRoundResults(s).get(end.id) ?? "none")
+    result === "background_unknown" ||
+    (end.status === "done" && !["reply", "tool"].includes(result))
   )
     return;
   return end;

@@ -110,7 +110,7 @@ export interface ToolCallView extends ReportedDetailsOwner {
   /** Exact official outcome evidence from a live stop or history. */
   historyOutcome?: import("./history_tool_outcomes").HistoryToolOutcome;
   /** A structured result conflicts with the reported command status. */
-  resultUnconfirmed?: true;
+  resultUnconfirmed?: true | "background";
   locations: ToolLocation[];
   content: ToolContent[];
   /** Local observation time; 0 means the start was not observed (e.g. replay). */

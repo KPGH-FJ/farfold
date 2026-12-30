@@ -394,3 +394,42 @@ it.each(["next-send", "connection-lost", "close", "tool-unconfirmed"])(
     expect(f.submissions()).toHaveLength(1);
   },
 );
+
+it("does not notify success or advance pending work after a background launch receipt", async () => {
+  const f = setup();
+  await threads.send(f.s.key, [{ type: "text", text: "Request" }]);
+  const pending = [{ type: "text" as const, text: "Keep queued" }];
+  f.s.queued.push(pending);
+  f.event({
+    update: {
+      sessionUpdate: "tool_call",
+      toolCallId: "command",
+      kind: "execute",
+      status: "in_progress",
+    },
+  });
+  f.event({
+    update: {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "command",
+      status: "completed",
+      rawOutput: { metadata: { status: "running", shellID: "example" } },
+    },
+  });
+  f.event({
+    kind: "toolResultUnconfirmed",
+    toolCallId: "command",
+    sessionId: f.s.nativeSessionId,
+    connectionId: f.s.connectionId,
+    background: true,
+  });
+  f.reply();
+  f.event({ kind: "turnEnd", stopReason: "end_turn" });
+  await tick();
+  expect(f.s.queuePaused).toBe("stopped");
+  expect(f.s.queued).toEqual([pending]);
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+  ).toHaveLength(1);
+  expect(f.submissions()).toHaveLength(0);
+});

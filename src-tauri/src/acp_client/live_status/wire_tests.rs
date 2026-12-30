@@ -54,6 +54,50 @@ async fn devin_live_interruption_follows_the_raw_update_only_for_the_owned_stop(
     fixture.manager.stop_for_shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn background_command_receipt_preserves_raw_live_and_stop_and_rechecks_owner() {
+    let session = "owned-background";
+    let (fixture, connection) = Fixture::open(session, true).await;
+    let mut owner = Owner::bind(
+        false,
+        &connection.connection_id,
+        connection.state.clone(),
+        session,
+        &connection.sessions,
+    );
+    owner.tool_outcome_source = ToolOutcomeSource::OpenCodeBackground;
+    let raw = json!({"sessionId":session,"update":{
+        "sessionUpdate":"tool_call_update","toolCallId":"owned-tool","status":"completed",
+        "rawOutput":{"metadata":{"status":"running","shellID":"example-shell"}}
+    }});
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let received = captured.clone();
+    let sink: super::super::pump::SessionSink =
+        Arc::new(move |value| received.lock().unwrap().push(value));
+    for stopping in [false, true] {
+        forward_update(raw.clone(), &owner, stopping, &sink);
+        assert_eq!(
+            *captured.lock().unwrap(),
+            [
+                raw.clone(),
+                json!({"kind":TOOL_RESULT_UNCONFIRMED,"background":true,"connectionId":connection.connection_id,
+                "sessionId":session,"toolCallId":"owned-tool"})
+            ]
+        );
+        captured.lock().unwrap().clear();
+    }
+    let routes = connection.sessions.clone();
+    let received = captured.clone();
+    let (replacement, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let replaces_route: super::super::pump::SessionSink = Arc::new(move |value| {
+        received.lock().unwrap().push(value);
+        routes.lock().unwrap().get_mut(session).unwrap().control = replacement.clone();
+    });
+    forward_update(raw.clone(), &owner, true, &replaces_route);
+    assert_eq!(*captured.lock().unwrap(), [raw]);
+    fixture.manager.stop_for_shutdown();
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     cwd: PathBuf,

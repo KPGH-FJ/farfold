@@ -463,8 +463,10 @@ function receiveReportedToolOutcome(
   kind: "toolResultUnconfirmed" | "toolResultInterrupted",
 ): boolean {
   const { connectionId, sessionId, toolCallId } = event;
+  const background =
+    kind === "toolResultUnconfirmed" && event.background === true;
   if (
-    Object.keys(event).length !== 4 ||
+    Object.keys(event).length !== (background ? 5 : 4) ||
     !thread.connectionId ||
     connectionId !== thread.connectionId ||
     sessionId !== thread.nativeSessionId ||
@@ -485,7 +487,9 @@ function receiveReportedToolOutcome(
   )
     return false;
   if (kind === "toolResultUnconfirmed" && item.call.status === "completed") {
-    item.call.resultUnconfirmed = true;
+    item.call.resultUnconfirmed = background
+      ? "background"
+      : (item.call.resultUnconfirmed ?? true);
     return true;
   }
   if (
