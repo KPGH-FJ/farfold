@@ -22,18 +22,6 @@ fn confirmed_service<'a>(
     }
 }
 
-fn official_scope_rejected(
-    official_work: bool,
-    matched_wire_error: bool,
-    error: &agent_client_protocol::Error,
-) -> bool {
-    official_work
-        && matched_wire_error
-        && error.code == ErrorCode::InternalError
-        && error.data.is_none()
-        && error.message == "Codex work scope could not be confirmed before turn/start"
-}
-
 fn copilot_text_preparation_error(
     verified_copilot_sdk: bool,
     matched_wire_error: bool,
@@ -421,7 +409,7 @@ pub(super) async fn send(
                         && observation.matched_wire_error()
                 });
                 let rejected_before_start = outcome.as_ref().is_err_and(|error| {
-                    official_scope_rejected(official_work, matched_wire_error, error)
+                    matched_wire_error && observation.finish_preflight_decline(official_work, error)
                 });
                 let outcome = outcome
                     .and_then(|response| {
@@ -682,30 +670,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn scope_rejection_requires_this_worker_and_its_matched_error_only() {
-        let message = "Codex work scope could not be confirmed before turn/start";
-        let error = agent_client_protocol::Error::new(-32603, message);
-        assert!(official_scope_rejected(true, true, &error));
-        assert!(!official_scope_rejected(false, true, &error));
-        assert!(!official_scope_rejected(true, false, &error));
-        assert!(!official_scope_rejected(
-            true,
-            true,
-            &error.data(serde_json::json!({}))
-        ));
-        assert!(!official_scope_rejected(
-            true,
-            true,
-            &agent_client_protocol::Error::new(-32602, message)
-        ));
-        assert!(!official_scope_rejected(
-            true,
-            true,
-            &agent_client_protocol::Error::new(-32603, "Codex reported that this request failed")
-        ));
-    }
 
     #[test]
     fn verified_copilot_maps_only_the_exact_matched_preparation_error() {

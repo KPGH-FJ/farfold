@@ -557,3 +557,72 @@ async fn close_acknowledges_but_never_deletes_after_work_arrives_during_close() 
         assert!(f.store.list_dismissed().unwrap().is_empty());
     }
 }
+
+#[tokio::test]
+async fn only_a_matched_original_worker_decline_can_release_its_own_offer() {
+    use crate::acp_client::process::{PromptEscrow, SessionCloseConfirmation};
+    const MESSAGE: &str = "Codex work scope could not be confirmed before turn/start";
+    let exact = || agent_client_protocol::Error::new(-32603, MESSAGE);
+    for stale in [true, false] {
+        let g = crate::acp_client::active_prompt::production();
+        let life = ConnectionLife::new();
+        life.ready().unwrap();
+        let cell = PromptEscrow::for_pool(g.clone());
+        let permit = g
+            .enqueue_prompt(g.fixture_owner("window", "first", "worker"), 128)
+            .unwrap()
+            .acquire()
+            .await
+            .unwrap();
+        let first = cell
+            .commit(
+                "test",
+                &permit,
+                life.work().unwrap(),
+                tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            )
+            .unwrap();
+        drop(permit);
+        let inspect = |value: Value, outgoing| {
+            cell.inspect(&serde_json::from_value(value).unwrap(), outgoing)
+        };
+        inspect(
+            json!({"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"test"}}),
+            true,
+        );
+        let reply =
+            |id, msg| json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":msg}});
+        inspect(reply(8, MESSAGE), false);
+        assert!(!first.finish_preflight_decline(true, &exact()));
+        if stale {
+            inspect(reply(7, "other refusal"), false);
+        }
+        inspect(reply(7, MESSAGE), false);
+        assert!(!first.finish_preflight_decline(false, &exact()));
+        for error in [
+            exact().data(json!({})),
+            agent_client_protocol::Error::new(-32602, MESSAGE),
+            agent_client_protocol::Error::new(-32603, "Codex reported that this request failed"),
+        ] {
+            assert!(!first.finish_preflight_decline(true, &error));
+        }
+        assert_eq!(g.counts().0, 1);
+        assert_eq!(first.finish_preflight_decline(true, &exact()), !stale);
+        assert!(!first.finish_preflight_decline(true, &exact()));
+        assert_eq!(first.unresolved(), stale);
+        if stale {
+            assert_eq!(g.counts().0, 1);
+            assert_eq!(life.work.load(Ordering::SeqCst), 1);
+            assert!(matches!(
+                first.confirm_session_close("test", true, || true),
+                SessionCloseConfirmation::Confirmed
+            ));
+        }
+        assert_eq!(life.work.load(Ordering::SeqCst), 0);
+        assert_eq!(g.counts(), (0, 0, 0));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[path = "official_reconnect.rs"]
+mod official_reconnect;

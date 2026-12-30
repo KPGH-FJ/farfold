@@ -10,6 +10,12 @@ use crate::meta_store::{
 use serde_json::Value;
 use std::{collections::HashMap, path::Path};
 
+pub(super) fn preflight_declined(error: &agent_client_protocol::Error) -> bool {
+    error.code == agent_client_protocol::schema::v1::ErrorCode::InternalError
+        && error.data.is_none()
+        && error.message == "Codex work scope could not be confirmed before turn/start"
+}
+
 pub(super) fn requested_scope(purpose: Option<&str>) -> Option<WorkScope> {
     match purpose {
         Some("codex-official-readonly-work") => Some(WorkScope::ReadOnly),
