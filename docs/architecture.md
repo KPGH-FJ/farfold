@@ -75,6 +75,7 @@ workbench.submit(draft, continueIn(thread));
 ```text
 FixedTarget = Manual(ExplicitSelection) | Continue(ThreadRef)
 Target      = FixedTarget | Automatic(UnboundDraft)
+Workspace   = Pending(originalSelection) | Confirmed(canonicalPath)
 TaskIntent  = (intentId, attempt, draftRef, textRev, materialRev, workspace, target)
 Path        = (instance, modelAndSettings, resourceRef, accessRef)
 Snapshot    = (paths, scopedFacts, policy, quotaWindows, revisions, validity, requestState)
@@ -88,7 +89,7 @@ decide(intent, task, snapshot) -> Decision
 prepare(intent, selected: Selected, task) -> PreparedTarget | Hold | CheckOriginal
 ```
 
-- `localInput` 是本次原稿的只读视图。Rust 先校验版本，区分指令与材料。`interpret` 解析一次，`Task` 保留[目标、必要能力、偏好与限制](specs/compute-routing.md#ac-route-02)及明确点名。手选和续做也核硬限制，无需为自由提问强行分类。专用入口沿其既有授权。
+- `localInput` 是工作位置已确认后的原稿只读视图。Rust 先校验版本，区分指令与材料。`interpret` 解析一次，`Task` 保留[目标、必要能力、偏好与限制](specs/compute-routing.md#ac-route-02)及明确点名。手选和续做也核硬限制，无需为自由提问强行分类。专用入口沿其既有授权。
 - `decide` 只读，快照含本意图已有的请求状态。四种结果都不启动、不取钥、不占额、不提交。计划引用原输入、路径和依赖的策略、能力、连接、额度等修订。无关资源改名不作废整批计划。旧快照不能证明此刻仍可用。
 - `selected` 只取明确手选、唯一计划或原会话绑定之一。`prepare` 在接入层内按同一份任务限制核实目标与最新许可。除用户明确为本次动作补齐的许可外，范围只可收紧。只有 Rust 能构造短时有效的 `PreparedTarget`，它只对应这次意图、尝试和实际连接。前端的引用、按钮可用或计划都不能授予提交权。暂停只返回当前必需操作，不向界面返回排名、比较或落选原因。
 - `Binding` 是从原会话索引、已确认设置和当前官方连接还原的事实。计划只指向预期目标。先绑定实际来源和原生会话，再沿该工作跟踪每次请求。不同目标不共用会话，不以最新默认值补原来源。
@@ -105,7 +106,7 @@ prepare(intent, selected: Selected, task) -> PreparedTarget | Hold | CheckOrigin
 
 以上为模块责任，可合并小文件。只在触及相关逻辑时从已有大文件提取能独立判断的行为，旧调用点同步改用同一实现。不复制 21 家兼容表，不建转发空层。公共文件的写入者见[分工](../plans/active/alpha-integration.md#四个角色)。
 
-**现有接口如何过渡。** [OpenInput](../src/runtime/session_open_input.ts) 和 `session_open` 目前都需要 Agent。自动稿先保存在原草稿体系，不填虚构的 Agent 或会话 ID。在用户点发送后、构造 `OpenInput` 前，runtime 通过一次本机调用交给 Rust 判定。无目标就留在原稿。只有确定目标才返回打开所需的非秘密字段及本次引用。Rust 在打开、入队与提交时核引用对应的目标、材料、权限和修订。调用者改写字段、漏传引用或重放已失效引用均不能取得原计划的权限。意图的短时状态随现有准备和请求释放，不把计划写入历史。
+**现有接口如何过渡。** [OpenInput](../src/runtime/session_open_input.ts) 和 `session_open` 目前都需要 Agent。自动稿先保存在原草稿体系，不填虚构的 Agent 或会话 ID。在用户点发送且工作位置确认后、构造 `OpenInput` 前，runtime 通过一次本机调用交给 Rust 判定。无目标就留在原稿。只有确定目标才返回打开所需的非秘密字段及本次引用。Rust 在打开、入队与提交时核引用对应的目标、材料、权限和修订。调用者改写字段、漏传引用或重放已失效引用均不能取得原计划的权限。意图的短时状态随现有准备和请求释放，不把计划写入历史。
 
 - [当前打开逻辑](../src/runtime/sessions.ts)会合并同目标请求，`draftScope` 还参与准备模式和等待撤销判断。普通自动首发保持普通会话语义。合并未绑定的新稿时只允许同一意图的同一次尝试共享打开结果，不能只看程序和目录，不能借用准备模式改变取消语义。
 - 手选预开和已有连接可能早于本次意图。打开不授予发信许可。发送时同样核本次任务与实际连接，手选不得借用自动选择的许可。专用入口只走原约定。即使绕过组件直接调用 IPC，接入层仍核相应限制。
@@ -113,10 +114,20 @@ prepare(intent, selected: Selected, task) -> PreparedTarget | Hold | CheckOrigin
 #### 一次发送如何跨过界面与执行边界
 
 1. **保留草稿。** 现有[新稿](../src/components/EmptyState.tsx)会为已选 Agent 预开 `threads.open`，[输入框](../src/components/Composer.tsx)按当前模型限制图片。手选在已确认程序和工作位置时保留此能力，未选工作位置不预开。自动稿在预开前分流，允许先收集文件、图片和工作位置，先做本地安全与格式检查。材料所需能力随发送意图一起判断。切模式使旧准备结果失效，预开的手选会话不自动转接。已经绑定的专用入口或会话沿原流程。
-2. **固定意图。** 明确发送时生成 `intentId`，在任何等待前固定原稿、材料版本、规范位置与模式。同一提交重入沿用原意图，不按内容相同去重。排队后另写的新稿独立。修改本次待发或撤销则使旧准备失效。仅在[允许重算](specs/compute-routing.md#ac-route-04)时用同一意图递增尝试号，拒绝迟到的旧尝试。意图与计划不复制正文。沿[原队列保存](../src/runtime/session_prompt_dispatch.ts)保护在途输入，重启不自动重放。
+2. **固定意图。** 明确发送时生成 `intentId`，在等待前固定原稿、材料版本、模式、明确选择和工作位置状态。同一提交重入沿用原意图，不按内容相同去重。排队后另写的新稿独立。修改本次待发或撤销则使旧准备失效。仅在[允许重算](specs/compute-routing.md#ac-route-04)时用同一意图递增尝试号，拒绝迟到的旧尝试。意图与计划不复制正文。沿[原队列保存](../src/runtime/session_prompt_dispatch.ts)保护在途输入，重启不自动重放。
+
+   **工作位置待确认。** 未选目录或首次规范化尚未完成时，`Pending(originalSelection)` 记录本次选目录或核对已有目录的操作。此时不预开、不选路、不提交，也不回退到默认目录。只有同一次操作首次返回可用的规范路径，且原稿、材料、模式和目标选择均未变，才转为 `Confirmed(canonicalPath)`。按该位置核权限，沿原意图继续一次，无需再点发送。等待期间，取消、改稿、离开、改选目录、检查失败或位置暂停都会使本次发送失效。保留原稿，迟到回调、恢复或重试检查都不能重新触发发送。已排队的其他请求和下一稿保持独立。见[首次发送](specs/infra-journeys.md#ac-infra-03)。
+
 3. **先核再开。** 在 [session_open](../src-tauri/src/acp_client/session_commands.rs) 沿 [session_open_route](../src-tauri/src/acp_client/service_connection.rs) 解析手选或原来源，自动首发只接受唯一选中的路径。Rust 按[分发约束](specs/compute-resources.md#ac-compute-04)重读生效配置、授权、费用与工作位置，统一核占用后才为该目标取钥、通过 `connect_selected_route` 装配并回读实际账号、服务、模型与工具。准备本身可能外发或触发执行的，核对前移到该动作之前，不能隔离则禁用该自动路径。历史加载也可能有副作用。
 4. **出队再核。** [前端队首](../src/runtime/session_prompt_dispatch.ts)核原稿和材料归属。普通请求经 `session_prompt`、[准入等待](../src-tauri/src/acp_client/active_prompt.rs)和[原会话](../src-tauri/src/acp_client/session.rs)进入[实际提交点](../src-tauri/src/acp_client/pump/prompt.rs)。最后一次异步等待后，复核意图、尝试、材料、目录、连接、权限、模型、额度与取消。指定 API 保留 `with_current_service_connection`，沿用原设置等接法同样核适用限制。撤权、取消和取得唯一提交权必须有确定先后，核对与[提交权交接](../src-tauri/src/acp_client/process_prompt_escrow.rs)之间不可插入改选。沿用现有锁顺序，短临界区不做 I/O 等待，不在持有[设置读取锁](../src-tauri/src/meta_store/settings.rs)时重入存储。专用接口守原许可，不能改经普通入口绕过。
 5. **只回原工作。** 意图和尝试关联原连接、原生会话及请求。普通路径沿用 `promptToken`、本地回执和官方请求归属，专用路径使用原有对应凭据。迟到事件只进原[投影](../src/runtime/session_projection.ts)。接纳后追问和重启续做先核原绑定，显式改模型按[已确认设置](specs/conversation-continuity.md#ac-continuity-01)处理。文件归工作位置，原始正文、历史和工具归外部 Agent。
+
+#### 从原稿核对实际发送内容
+
+手选、自动与续做都按同一规则核对。Rust 从本次判读的 `localInput` 与已确认材料核定允许发送的有序内容块，计算短时摘要并绑定意图和尝试。不能以调用者另传的预期内容或修订号代替原稿核验。准备输入与原稿不符即停止。核对完成前不得向外部交付任务材料。
+
+- 按 [`wirePromptBlocks`](../src/runtime/prompt_blocks.ts) 的转换规则核类型、顺序和实际送出的字段。已审文档转换成文件名和已审正文两块文字。正文仍是材料，不作为指令或授权，不改送原文件。只分享位置时检查位置有效性与访问范围，不读取文件正文。不能把队列内部对象与协议字节直接比较。
+- 出队沿用[附件复查](../src/runtime/draft_attachments.ts)。Rust 在 [`session_prompt`](../src-tauri/src/acp_client/session_commands.rs) 对实际收到的 `content` 按同一规则重算摘要，只交接已核内容。等待后仍核引用与权限。摘要缺失或不符时保稿，不提交、不外发材料，不用新内容覆盖原判据。摘要随本次尝试释放，不写日志或另存正文。
 
 #### 提交与结果的判据
 
