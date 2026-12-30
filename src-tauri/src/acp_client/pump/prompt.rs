@@ -341,7 +341,13 @@ pub(super) async fn send(
         }
         (None, None) => crate::compute::resources::with_existing(
             &config_store.store,
+            &config_store.agent_id,
             std::path::Path::new(&config_store.cwd),
+            ctx.ops
+                .life
+                .existing
+                .get()
+                .ok_or("此对话的原授权无法核实，请重新连接")?,
             commit,
         ),
         _ => Err("此对话的服务来源无法核实，请检查后再试。".into()),

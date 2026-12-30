@@ -4,7 +4,24 @@ use std::sync::{Arc, Weak, atomic::AtomicU64};
 
 use super::{AgentRow, MetaStore, mcp_pending, row_to_agent, sqlite_receipt};
 
-fn setting(connection: &Connection, key: &str) -> Result<Option<Value>, String> {
+pub(super) fn resource_agent(
+    connection: &Connection,
+    id: &str,
+) -> Result<(Option<AgentRow>, Option<Value>), String> {
+    let row = connection
+        .query_row(
+            "SELECT id, name, source, command, args, env, version, handshake,
+                 created_at, updated_at FROM agents WHERE id = ?1",
+            [id],
+            row_to_agent,
+        )
+        .optional()
+        .map_err(sqlite_receipt)?;
+    let sdk = setting(connection, &format!("conversation.sdkInstallation.v1:{id}"))?;
+    Ok((row, sdk))
+}
+
+pub(super) fn setting(connection: &Connection, key: &str) -> Result<Option<Value>, String> {
     connection
         .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
             row.get::<_, String>(0)
@@ -86,23 +103,10 @@ impl MetaStore {
         ) -> Result<(T, Option<Value>), String>,
     ) -> Result<T, String> {
         let connection = self.lock()?;
-        let mut row = None;
-        let mut sdk = None;
-        if let Some(id) = agent {
-            row = connection
-                .query_row(
-                    "SELECT id, name, source, command, args, env, version, handshake,
-                 created_at, updated_at FROM agents WHERE id = ?1",
-                    [id],
-                    row_to_agent,
-                )
-                .optional()
-                .map_err(sqlite_receipt)?;
-            sdk = setting(
-                &connection,
-                &format!("conversation.sdkInstallation.v1:{id}"),
-            )?;
-        }
+        let (row, sdk) = match agent {
+            Some(id) => resource_agent(&connection, id)?,
+            None => (None, None),
+        };
         let (result, update) = decide(
             row,
             sdk,

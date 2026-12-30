@@ -1,11 +1,62 @@
 //! Validated metadata for the resource picker and the final no-vault check.
 //! The vault reference is consumed inside this module, never handed to routing.
 use super::{
-    Credential, ServiceIdentity, decode_pool, selected_service_revision, service_fingerprint,
-    service_revision, validate_api_type, validate_endpoint, validate_models,
+    Credential, Grant, ServiceIdentity, credential_revision, decode_pool,
+    selected_service_revision, service_fingerprint, service_revision, validate_api_type,
+    validate_endpoint, validate_models,
 };
 use serde_json::Value;
 use std::collections::HashSet;
+
+/// Metadata for an explicitly saved environment grant. Only credential
+/// delivery can see the vault reference. It never enters a launch token.
+pub(crate) struct EnvironmentGrant {
+    pub id: String,
+    pub revision: String,
+    pub service: Option<Service>,
+    pub grants: Vec<Grant>,
+    pub(super) secret_ref: String,
+}
+
+pub(crate) fn environment_grants(
+    value: Option<Value>,
+    agent_id: &str,
+) -> Result<Vec<EnvironmentGrant>, String> {
+    let pool = decode_pool(value)?;
+    let mut grants = Vec::new();
+    for item in &pool {
+        let selected: Vec<_> = item
+            .grants
+            .iter()
+            .filter(|g| g.agent_id == agent_id)
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            continue;
+        }
+        if item.deleting
+            || item.id.is_empty()
+            || item.secret_ref.is_empty()
+            || item.purpose.is_some()
+            || pool.iter().any(|other| {
+                !std::ptr::eq(other, item)
+                    && (other.id == item.id || other.secret_ref == item.secret_ref)
+            })
+        {
+            return Err("无法确认已授权的密钥，请在账号与服务中核实。".into());
+        }
+        grants.push(EnvironmentGrant {
+            id: item.id.clone(),
+            revision: credential_revision(item),
+            // Legacy entries can predate endpoints and model lists.
+            service: Service::from_saved(item.clone()).ok(),
+            grants: selected,
+            secret_ref: item.secret_ref.clone(),
+        });
+    }
+    grants.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(grants)
+}
 
 pub(crate) struct Service {
     pub id: String,

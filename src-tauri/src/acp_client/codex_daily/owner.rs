@@ -383,7 +383,8 @@ fn checked_open(
                 short_text: empty
                     .then(|| {
                         super::short_text::offer(
-                            &row.id,
+                            store,
+                            &row,
                             Path::new(cwd),
                             &receipt.thread_id,
                             &connection_id,

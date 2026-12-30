@@ -1045,25 +1045,8 @@ pub(crate) fn with_permit<T, E>(
     })
 }
 
-/// A path using the Agent's own settings cannot claim a verified zero cost
-/// or a local-only destination. Folder restrictions still apply.
-pub(crate) fn with_existing<T>(
-    store: &MetaStore,
-    workspace: &Path,
-    commit: impl FnOnce() -> T,
-) -> Result<T, String> {
-    store.with_setting(MetaStore::RESOURCE_POLICY, |raw| {
-        let (paid, external, _) = Policy::read(raw)?.for_workspace(workspace);
-        if !workspace.is_absolute()
-            || workspace.to_str().is_none()
-            || paid != Rule::Allow
-            || external != Rule::Allow
-        {
-            return Err(RESTRICTED.into());
-        }
-        Ok(commit())
-    })
-}
+mod existing;
+pub(crate) use existing::{Existing, existing, with_environment, with_existing};
 
 #[cfg(test)]
 pub(crate) mod tests;

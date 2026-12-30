@@ -122,7 +122,11 @@ pub async fn auth_manual_run(
                 scope,
                 attempt,
             },
-            || Ok(auth::environment_for(&store, &row)?.into_iter().collect()),
+            || {
+                Ok(auth::environment_for(&store, &row, &cwd)?
+                    .into_iter()
+                    .collect())
+            },
         )
         .map_err(run_error)
     })

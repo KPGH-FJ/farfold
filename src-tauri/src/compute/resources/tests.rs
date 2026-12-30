@@ -10,6 +10,7 @@ use serde_json::json;
 use std::{fs, sync::Barrier};
 
 mod evidence;
+mod existing_access;
 
 const AGENT_A: &str = "opencode";
 const AGENT_B: &str = "codex";
@@ -131,7 +132,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn scope(&self, folder: &Path, paid: Rule, external: Rule) {
+    pub(crate) fn scope(&self, folder: &Path, paid: Rule, external: Rule) {
         self.apply(Change::Scope(ScopeInput {
             revision: self.all().revision,
             workspace: folder.to_str().unwrap().into(),
@@ -372,8 +373,10 @@ fn scope_cannot_relax_an_ancestor_and_resuming_does_not_revive_a_queued_attempt(
     f.scope(&parent.join("."), Rule::Allow, Rule::Deny);
     f.scope(&child, Rule::Allow, Rule::Allow);
     assert!(authorize(&f.store, &row, &selection, &child, false, "two").is_err());
-    assert!(with_existing(&f.store, &child, || ()).is_err());
-    assert!(with_existing(&f.store, &f.cwd, || ()).is_ok());
+    let restricted = existing(&f.store, &row, &child, false).unwrap();
+    assert!(with_existing(&f.store, AGENT_A, &child, &restricted, || ()).is_err());
+    let other = existing(&f.store, &row, &f.cwd, false).unwrap();
+    assert!(with_existing(&f.store, AGENT_A, &f.cwd, &other, || ()).is_ok());
     assert!(f.permit(AGENT_A, "X", false, "unrelated").is_ok());
     f.scope(&parent, Rule::Allow, Rule::Allow);
     assert!(!f.commit(&queued, "X"));

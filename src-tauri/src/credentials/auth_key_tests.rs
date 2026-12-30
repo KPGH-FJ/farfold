@@ -56,6 +56,20 @@ fn method_key_save_is_reference_only_and_has_no_service_or_environment_authority
         "synthetic-key"
     );
     let mut environment = HashMap::new();
+    store
+        .insert_agent(&crate::meta_store::AgentRow {
+            id: "selected-agent".into(),
+            name: "fixture".into(),
+            source: "custom".into(),
+            command: "fixture".into(),
+            args: vec![],
+            env: vec![],
+            version: None,
+            handshake: None,
+            created_at: 1,
+            updated_at: 1,
+        })
+        .unwrap();
     apply_with(&store, "selected-agent", &mut environment, &vault).unwrap();
     assert!(environment.is_empty());
 }

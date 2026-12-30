@@ -306,6 +306,14 @@ impl Policy {
         Ok(())
     }
 
+    pub fn environment_revision(&self, service: &str) -> Result<u64, String> {
+        match self.pauses.get(&digest(&service)) {
+            Some(pause) if pause.enabled => Err("所选服务已暂停，请核实后再恢复。".into()),
+            Some(pause) => Ok(pause.revision),
+            None => Ok(0),
+        }
+    }
+
     pub fn set_scope(&mut self, input: ScopeInput) -> Result<(), String> {
         let revision = self.bump()?;
         // Keep the revision when lifting a restriction. A queued attempt

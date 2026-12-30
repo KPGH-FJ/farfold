@@ -1,7 +1,8 @@
 use super::{ShortTextAccess, ShortTextOutcome, owner, transport, wire};
 use crate::acp_client::extension_inventory::{Code, execution, launch, output, process};
 use crate::acp_client::{official_preflight::offline, session_index::session_row_id};
-use crate::meta_store::{AgentRow, MetaStore, codex_app_server::FirstText};
+use crate::compute::resources::{self, Existing};
+use crate::meta_store::{AgentRow, MetaStore, codex_app_server::FirstTextChange};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -22,6 +23,7 @@ struct Scope {
 
 struct Grant {
     scope: Scope,
+    access: Existing,
     expires: Instant,
 }
 
@@ -31,11 +33,15 @@ fn grants() -> &'static Mutex<HashMap<String, Grant>> {
 }
 
 pub(super) fn offer(
-    agent: &str,
+    store: &MetaStore,
+    row: &AgentRow,
     cwd: &Path,
     session: &str,
     connection: &str,
 ) -> Option<ShortTextAccess> {
+    let agent = row.id.as_str();
+    let access = resources::existing(store, row, cwd, false).ok()?;
+    resources::with_existing(store, agent, cwd, &access, || ()).ok()?;
     let permit = owner::check_identifier().ok()?;
     let mut grants = grants().lock().ok()?;
     let now = Instant::now();
@@ -48,6 +54,7 @@ pub(super) fn offer(
     grants.insert(
         permit.clone(),
         Grant {
+            access,
             scope: Scope {
                 agent: agent.into(),
                 cwd: cwd.into(),
@@ -60,18 +67,15 @@ pub(super) fn offer(
     Some(ShortTextAccess { permit })
 }
 
-fn accept(permit: &str, scope: &Scope) -> bool {
-    let Ok(mut grants) = grants().lock() else {
-        return false;
-    };
+fn accept(permit: &str, scope: &Scope) -> Option<Grant> {
+    let mut grants = grants().lock().ok()?;
     if grants
         .get(permit)
         .is_some_and(|grant| &grant.scope == scope && grant.expires > Instant::now())
     {
-        grants.remove(permit);
-        true
+        grants.remove(permit)
     } else {
-        false
+        None
     }
 }
 
@@ -103,9 +107,9 @@ pub(crate) async fn dispatch(app: &AppHandle, input: AttemptInput) -> ShortTextO
         session: input.session_id,
         connection: input.connection_id,
     };
-    if !accept(&input.permit, &scope) {
+    let Some(grant) = accept(&input.permit, &scope) else {
         return reject;
-    }
+    };
     let store = app.state::<MetaStore>().inner().clone();
     let Ok(attempt_id) = owner::check_identifier() else {
         return reject;
@@ -137,7 +141,7 @@ pub(crate) async fn dispatch(app: &AppHandle, input: AttemptInput) -> ShortTextO
             deadline: Instant::now() + Duration::from_secs(150),
         };
         run_attempt(
-            &store, &data, &admission, &row, scope, attempt_id, input.text,
+            &store, &data, &admission, &row, grant, attempt_id, input.text,
         )
     })
     .await
@@ -149,10 +153,15 @@ fn run_attempt(
     data: &Path,
     admission: &owner::Admission,
     row: &AgentRow,
-    scope: Scope,
+    grant: Grant,
     attempt_id: String,
     text: String,
 ) -> ShortTextOutcome {
+    let Grant {
+        scope,
+        access,
+        expires,
+    } = grant;
     let rejected = ShortTextOutcome::Rejected {
         message: BEFORE_SEND,
     };
@@ -170,6 +179,20 @@ fn run_attempt(
     };
     if previous.work_scope().is_some() || previous.first_text.is_some() {
         return unknown;
+    }
+    if Instant::now() >= expires
+        || resources::with_existing(store, &scope.agent, &scope.cwd, &access, || ()).is_err()
+        || crate::acp_client::compute_dispatch::check_first_text(
+            store,
+            &scope.agent,
+            &scope.cwd,
+            &previous.model,
+            &text,
+            &attempt_id,
+        )
+        .is_err()
+    {
+        return rejected;
     }
     let Ok(mut original) = offline::launch(row) else {
         return rejected;
@@ -213,7 +236,8 @@ fn run_attempt(
     let gate_identity = dedicated.identity();
     let gate_operation = admission.operation.clone();
     let gate = move |receipt: &wire::Receipt| {
-        if !gate_operation.interested()
+        if Instant::now() >= expires
+            || !gate_operation.interested()
             || !original.unchanged()
             || !gate_identity.current()
             || !receipt
@@ -229,9 +253,10 @@ fn run_attempt(
                 .update_codex_first_text(
                     &gate_index,
                     &gate_previous,
-                    Some(FirstText::Pending {
+                    FirstTextChange::Claim {
                         attempt: attempt_id,
-                    }),
+                        access: &access,
+                    },
                 )
                 .map_err(|_| Code::SelectionChanged)?,
         );
@@ -286,9 +311,9 @@ fn run_attempt(
                 .update_codex_first_text(
                     &index,
                     &pending,
-                    Some(FirstText::Completed {
+                    FirstTextChange::Complete {
                         turn_id: result.turn_id.clone(),
-                    }),
+                    },
                 )
                 .is_err()
             {
@@ -304,7 +329,7 @@ fn run_attempt(
         Err(_)
             if !uncertain
                 && store
-                    .update_codex_first_text(&index, &pending, None)
+                    .update_codex_first_text(&index, &pending, FirstTextChange::Unsent)
                     .is_ok() =>
         {
             rejected

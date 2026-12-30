@@ -158,3 +158,17 @@ fn bare_model_is_not_a_provider_receipt_for_responses_or_cli() {
     service.identity.fingerprint = "other".into();
     assert!(!proves_provider("opencode", &service, false));
 }
+
+#[test]
+fn a_short_text_permit_does_not_override_explicit_cost_or_external_limits() {
+    let f = crate::compute::resources::tests::Fixture::new();
+    let check = |text| check_first_text(&f.store, "codex", &f.cwd, "selected", text, "synthetic");
+    for text in [
+        "写一封邮件，不要发到外部",
+        "不要扣费，请给一句问候",
+        "只使用本地，不要把内容发给第三方",
+    ] {
+        assert!(check(text).is_err(), "{text}");
+    }
+    assert!(check("用 JSON 返回结果").is_ok());
+}

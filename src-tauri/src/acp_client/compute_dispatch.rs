@@ -297,6 +297,32 @@ fn selection(
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn check_first_text(
+    store: &MetaStore,
+    agent: &str,
+    folder: &Path,
+    model: &str,
+    text: &str,
+    token: &str,
+) -> Result<(), String> {
+    let path = crate::compute::routing::Candidate {
+        agent_id: agent.into(),
+        path_ref: agent.into(),
+        model: model.into(),
+        external: Some(true),
+        ..Default::default()
+    };
+    selection::fixed(
+        store,
+        &[input::Block::Text { text: text.into() }],
+        folder,
+        token,
+        path,
+        None,
+    )
+}
+
 pub(super) struct Submission<'a> {
     pub agent: &'a str,
     pub cwd: &'a Path,
@@ -369,7 +395,13 @@ pub(super) fn check(
             if launch.is_some() {
                 return Err(CHANGED.into());
             }
-            resources::with_existing(store, input.cwd, || ())?;
+            resources::with_existing(
+                store,
+                input.agent,
+                input.cwd,
+                actual.life.existing.get().ok_or(CHANGED)?,
+                || (),
+            )?;
             None
         }
     };

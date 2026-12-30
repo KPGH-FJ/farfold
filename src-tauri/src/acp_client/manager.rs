@@ -640,12 +640,26 @@ impl AcpManager {
             previous.life.closed().await?;
         }
         let single_session_worker = work.is_some();
+        // Only the registered launch may receive a legacy grant. An
+        // installation probe has no authority for an existing conversation.
+        let pooled = sdk.is_none() && !single_session_worker;
+        let existing = (service.is_none() && !candidate)
+            .then(|| crate::compute::resources::existing(store, registered, cwd, pooled))
+            .transpose()?;
         let (environment, service_delivery, service_relay) = if let Some(launch) = work.as_mut() {
             (std::mem::take(&mut launch.environment), None, None)
         } else if let Some((_, launch)) = copilot.as_mut() {
             (std::mem::take(&mut launch.environment), None, None)
         } else {
-            launch_environment::resolve(agent, cwd, store, prepared, sdk.is_some()).await?
+            launch_environment::resolve(
+                agent,
+                cwd,
+                store,
+                prepared,
+                sdk.is_some(),
+                existing.clone(),
+            )
+            .await?
         };
         let copilot_api_type = super::service_config::copilot::launched_api_type(&environment);
         // Reusing a READY entry above is not a new startup. Candidate callers
@@ -817,6 +831,15 @@ impl AcpManager {
         // since the credential was read. Drop the private launch on change.
         if let Some(resource) = resource {
             resource.before_start(store, registered, cwd, service.as_ref())?;
+        }
+        if let Some(existing) = existing {
+            let checked = crate::compute::resources::existing(store, registered, cwd, pooled)?;
+            if existing.revision() != checked.revision() {
+                return Err("连接权限已改变，请重新核实".into());
+            }
+            life.existing
+                .set(existing)
+                .map_err(|_| "无法核实原连接权限")?;
         }
 
         // Reserve the key before spawning: a concurrent connect() waits on

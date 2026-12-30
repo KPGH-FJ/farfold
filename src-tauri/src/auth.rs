@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 
-use crate::acp_client::auth_route::ManagedTerminalProof;
+use crate::acp_client::auth_route::{ManagedTerminalProof, ProtocolApiKey as ProtocolKey};
 use crate::acp_client::manager::{AcpManager, auth_requires_browser_confirmation};
 use crate::meta_store::{AgentRow, MetaStore};
 use crate::pty::{self, PtyManager};
@@ -155,6 +155,7 @@ fn parse_auth_methods_with_proof(
                     } else {
                         name.to_string()
                     };
+                    let uses_key = api_key_meta.is_some();
                     Some(ParsedAuthMethod {
                         kind,
                         env_names,
@@ -171,7 +172,7 @@ fn parse_auth_methods_with_proof(
                         is_terminal: invocation.is_some()
                             || method.get("type").and_then(serde_json::Value::as_str)
                                 == Some("terminal"),
-                        is_api_key: api_key_meta.is_some(),
+                        is_api_key: uses_key,
                         api_key_meta,
                         api_key_provider: (kind == "api-key")
                             .then(|| {
@@ -410,10 +411,21 @@ pub(crate) fn keychain_delete(service: &str) -> Result<(), String> {
 pub(crate) fn environment_for(
     store: &MetaStore,
     row: &AgentRow,
+    cwd: &std::path::Path,
 ) -> Result<std::collections::HashMap<String, String>, String> {
+    let existing = crate::compute::resources::existing(store, row, cwd, true)?;
+    checked_environment(store, row, &existing)
+}
+
+pub(crate) fn checked_environment(
+    store: &MetaStore,
+    row: &AgentRow,
+    existing: &crate::compute::resources::Existing,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    crate::compute::resources::with_environment(store, &row.id, existing, |_| ())?;
     let mut env = shell_env::command_env();
     shell_env::EnvNames::current().extend(&mut env, resolve_agent_env(&row.id, &row.env)?);
-    crate::credentials::apply(store, &row.id, &mut env)?;
+    crate::credentials::apply(store, &row.id, &mut env, existing)?;
     Ok(env)
 }
 
@@ -750,7 +762,7 @@ pub async fn auth_run(
                     attempt,
                 },
                 || {
-                    let mut env = environment_for(&app.state::<MetaStore>(), &row)?;
+                    let mut env = environment_for(&app.state::<MetaStore>(), &row, &cwd)?;
                     shell_env::EnvNames::current().extend(&mut env, invocation.env);
                     Ok(env.into_iter().collect())
                 },
@@ -813,9 +825,8 @@ pub async fn auth_run(
         Some(
             attempt
                 .setup(store.run(move |store| {
-                    crate::credentials::auth_key(store, &id, &revision, &provider).and_then(|key| {
-                        crate::acp_client::auth_route::ProtocolApiKey::new(provider, key)
-                    })
+                    let key = crate::credentials::auth_key(store, &id, &revision, &provider)?;
+                    ProtocolKey::new(provider, key)
                 }))
                 .await?,
         )
