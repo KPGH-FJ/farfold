@@ -2,6 +2,7 @@
 
 唯一原型目录：[workbench](2026-09-26-agent-access-redesign/workbench/README.md)。
 
+- [算力与自动选择 · 离线交互样例](2026-09-26-agent-access-redesign/workbench/public/compute.html)可直接用浏览器打开。只读[交互范围](../docs/specs/infra-journeys.md#ac-workbench-01)。
 - [打开原型](http://127.0.0.1:8847/)
 - [页面、流程与运行方式](2026-09-26-agent-access-redesign/workbench/README.md)
 - [产品契约](../PRODUCT.md)

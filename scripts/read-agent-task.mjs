@@ -137,7 +137,7 @@ function prepareRequirements(args) {
       );
     }
     const focus = routes.map(({ text, current, refs, ids: goals }) => {
-      if (!current) return "已验范围 · " + text;
+      if (!current) return "历史记录 · " + text;
       const confirmed =
         advisory &&
         !advisory.stale &&
@@ -159,6 +159,7 @@ function prepareRequirements(args) {
     return (
       [
         "当前接续（" + plan + "#当前接续）",
+        scope,
         ...focus,
         "保护原稿、授权和未知请求，结果未知不补发。NEW-24 受限发送暂停，不自行邀请、发包或合入。",
         "核实当前委托、主责与用量，计划和报告不授权。" +

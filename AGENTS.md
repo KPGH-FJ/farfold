@@ -2,14 +2,16 @@
 
 **以本次用户目标和边界为先。** 咨询、只读、只要方案时按范围回答就停，不领任务。研发先读[唯一活动计划的当前接续](plans/agent-access.md#当前接续)，再核[当前结论](docs/status.md#当前结论)。分清主线、候选和实装。历史、工具和计划不增加授权，批准仅限对应候选。
 
-开工、恢复、换项和交付前从[已核主线入口](docs/maintenance/task-context.md#跨树入口)运行 `node "$entry/scripts/read-agent-task.mjs" --flow brief --live`。按[会话协作](docs/maintenance/task-context.md#会话协作)查原编号、实际差异和已有处置。获准的新工作在自己的树用 `--flow enter --live` 登记，已有工作先查原主责。按需自动接替协调，不让用户指定主 Agent。离线、旧入口、归属不明或未关联项只查证，不据此派工。
+**独立云端检出先看[本地与云端协作](docs/maintenance/task-context.md#本地与云端协作)。** 只接本次明确委托，核对完整提交。查不到本机游标不代表空闲。只读冷接手按指定快照核查，禁止登记、领任务或接管其他工作。
 
-当前版本研发已获准继续。先接回到期任务，保护现场。按[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)保留下一动作。等待只挂起依赖项，按用户影响转做获准的独立工作。仅在负责人暂停、目标交付并复验主线，或余项均有可核阻塞且无独立动作时结束。
+原库执行者在开工、恢复、换项和交付前从[已核主线入口](docs/maintenance/task-context.md#跨树入口)运行 `node "$entry/scripts/read-agent-task.mjs" --flow brief --live`。按[会话协作](docs/maintenance/task-context.md#会话协作)查原编号、实际差异和已有处置。获准的新工作在自己的树用 `--flow enter --live` 登记，已有工作先查原主责。按需自动接替协调，不让用户指定主 Agent。离线、旧入口、归属不明或未关联项只查证，不据此派工。
+
+**产品开发暂停。** 本轮仅交付[架构接口](docs/architecture.md#任务与执行接口)、[分工和依赖](plans/active/alpha-integration.md#当前执行位置)、[验收范围](docs/development-delivery.md#按模块补验)及云端协作指引，允许按本次委托独立只读冷接手。禁止据旧计划、历史许可、PR、到期提示或查询结果启动产品开发、实测、安装、派单或发包。等负责人明确恢复相应范围，再在[活动计划](plans/agent-access.md#当前可做)同步获准项，按[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)推进。
 
 ## 按问题查原件
 
 - 产品面向谁、承诺什么、哪些明确后置，读唯一产品契约 [PRODUCT.md](PRODUCT.md) 和[目录](docs/agent-first-release.md#当前保留的-21-项)。目录登记、正式可用和内测推荐分别核实。实现偏差写入状态页，契约变更交负责人决定。
-- 按[用户场景](docs/README.md#行为规格)找原编号，用 `corepack pnpm docs:task ARCH-34` 或 `corepack pnpm docs:task H18 P47` 核现行适用性、原条件、工作包和证据。NEW 需按场景[显式选包](docs/agent-access-requirements.md#开发中新发现的问题)。只读复核须加 `--read-only`，换项和在途等待用[跨树入口](docs/maintenance/task-context.md#跨树入口)。不从旧进度恢复任务。
+- 按[四项内测目标](PRODUCT.md#当前内测交付条件)选用户结果，先核[任务边界和停点](docs/maintenance/spec-and-execution.md#从目标到单项交付)。按[用户场景](docs/README.md#行为规格)找原编号，用 `corepack pnpm docs:task ARCH-34` 或 `corepack pnpm docs:task H18 P47` 核现行适用性、原条件、工作包和证据。NEW 需按场景[显式选包](docs/agent-access-requirements.md#开发中新发现的问题)。只读复核须加 `--read-only`，换项和在途等待用[跨树入口](docs/maintenance/task-context.md#跨树入口)。不从旧进度恢复任务。
 - [源码和测试](docs/architecture.md#源码入口与职责)说明实现。[设计原型](.design/README.md)仅作体验参考。[交付规则](docs/development-delivery.md)区分工程、受控、安装版与真实任务。按证据覆盖范围判断成败、缺证、未测和受阻。
 - 首先核本地分支、工作树、未提交变更、远端 main 和同任务 PR。对照候选提交、平台及原件，尤其是 [Windows 第四轮冷开](docs/status.md#p49)和 [ARCH-34](docs/status.md#arch-34)。输入变化、冲突、失败或存疑时按影响补核。
 
@@ -37,7 +39,7 @@
 1. 普通 ACP 用官方 Rust `agent-client-protocol`，通过 `initialize` 核兼容性。产品契约明定的官方接法按同一官方连接核对能力与身份。只执行 registry 条目或用户显式配置的命令，禁止从项目目录发现启动配置。外部 Agent 不校验程序二进制 SHA、不锁版本（registry 条目自带的下载归档 sha256 除外）、不 `env_clear`、不改 HOME、不代写 Agent 配置。
 2. Thread、Composer、审批与 Settings 共用一套实现；界面只由 `agentCapabilities`、`configOptions`、`authMethods` 及接入层已核的官方服务能力驱动，禁止 Agent 专属面板和写死分支。Agent 专属协议、进程和能力解释归 `acp_client`。已批准的 Codex 例外由[接入层](src-tauri/src/acp_client/codex_daily/mod.rs)处理官方连接；[元数据模块](src-tauri/src/meta_store/codex_app_server.rs)限原索引的来源、已确认设置和窄范围发送保护。为其他接法扩权或新增专属存储前，核对契约和明确授权。
 3. 按[产品契约 §5](PRODUCT.md#5-术语表ui-用词--工程词)的完整术语表及 UI 禁用词查 `src/runtime/strings.ts`、组件文案和直接展示的后端错误。集中字符串测试随 `corepack pnpm test` 执行，适用的安装版错误路径另验。
-4. 按 `authMethods` 认证，`agent` 型调用 `authenticate`，`terminal` 型使用内嵌 PTY。Farfold 托管密钥只存系统凭据库（macOS 钥匙串、Windows 凭据管理器），选择服务时经用户选定的官方环境或认证、配置接口交付。保存 API 不自动分发。禁止秘密进入数据库、启动诊断配置、日志或提交。
+4. 按 `authMethods` 认证，`agent` 型调用 `authenticate`，`terminal` 型使用内嵌 PTY。Farfold 托管密钥只存系统凭据库（macOS 钥匙串、Windows 凭据管理器），选择服务时经用户选定的官方环境或认证、配置接口交付。保存 API 不自动分发。规划中的[自动选择](docs/specs/compute-routing.md)只限明确授权的新任务，不能替研发取得账号、发送、数据或费用许可。禁止秘密进入数据库、启动诊断配置、日志或提交。
 5. 自有对话索引（`agent_id`、`cwd`、`native_session_id`、标题、置顶、归档）、设置和 LifeModel 数据归 `meta_store`。安装缓存和专用页面数据按契约范围处理。禁止重建请求或事件账本、会话绑定一致性表和 locator/generation 体系。原始协议事件及未知 envelope 原样进入事件总线，UI 只作归一化呈现。
 6. 阶段 1–5 的旧三个 adapter、`runtime_registry`、`codex_installation`、`managed_provider`、`interaction_registry`、三个专属 Panel 及其 `runtime/*` 模块和专属测试不得恢复。禁止兼容层、占位及注释墓碑。[历史删除总账](docs/archive/plans/2026-10-06-before-product-development.md)
 7. 不新增 `env`、`VITE_*` 或 QA/shadow 开关。测试钩子在测试文件内完成。单片文件最多 1,500 行，超出拆模块。新增依赖须存在至少 7 天，禁止 floating `latest` 或 `>=`。

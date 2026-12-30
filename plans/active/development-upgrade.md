@@ -4,6 +4,10 @@
 
 ## 当前执行位置
 
+**历史交接，当前不执行。** 此前交付已收尾，工具效果按实际样本核对。下文限原版本、原委托和当时权限。恢复依据只查[全局计划](../agent-access.md#当前接续)。
+
+## 原交接记录
+
 **[会话协作](../../docs/maintenance/task-context.md#会话协作)。** 接续与交付维护者负责实现、验证和独立环境，基线为 #247 合入后的 `bee18923d`。在合成仓库验证了[跨会话交接、工程等待与候选换版](../../scripts/task-flow.test.mjs)及[依赖、互斥与未知结果保护](../../scripts/task-coordination.test.mjs)。正式采用前复核同一候选的工具检查、独审与产品在途情况。已在做的产品保留原主责和现场。先让新工作使用，旧会话只在安全切换点复核。未获另行委托不启用后台。沿[原评价入口](../../docs/maintenance/harness-evaluation.md#触发与复核)观察误领、误拦、人工接回与重复验收，隔离结果不能证明实际提效。环境保留至获准交付和复验。
 
 2026-12-25 核实[评价改动 #245](https://github.com/KPGH-FJ/farfold/pull/245) 已合入 `25c0559f7`，[首次主线检查](https://github.com/KPGH-FJ/farfold/actions/runs/51739307028/attempts/1)与入口复验通过，勿按旧计划重派。主 Agent 沿[当前可做](../agent-access.md#当前可做)处理两项产品和共用工程阻塞，复用已交付改动的隔离环境，保留原分支与原件。换项先核[主线与候选差异](../../docs/maintenance/task-context.md#跨树入口)、原领取和本轮许可。

@@ -2,7 +2,42 @@
 
 ## 当前结论
 
-**先核[活动计划](../plans/agent-access.md#当前接续)和[现行授权](../AGENTS.md#当前有效的授权与限制)。** 2026-12-23 [#236](https://github.com/KPGH-FJ/farfold/pull/236) 已合入主线 `0cc45fd82`，[主线检查](https://github.com/KPGH-FJ/farfold/actions/runs/51103956563)通过。2026-12-22 已核 [#233](https://github.com/KPGH-FJ/farfold/pull/233) 合入主线 `3988fdbde`，[主线检查](https://github.com/KPGH-FJ/farfold/actions/runs/50955635749)通过。此前主线 `fcfb229ca` 已合入 [#231](https://github.com/KPGH-FJ/farfold/pull/231)，[主线工具检查](https://github.com/KPGH-FJ/farfold/actions/runs/50743448131)的三项命令与受测提交已核。此前合入 [#202](#arch-34) 和 [#228](https://github.com/KPGH-FJ/farfold/pull/228)。下列版本分开判断。旧失败和旧草稿的状态只描述当时输入。当前候选以实际 PR、合并预览和[对应证据](evidence/README.md#本轮分候选实测)为准。
+**产品开发暂停，尚无可发包结论。** 核[唯一计划](../plans/agent-access.md#当前接续)、[实测限制](../AGENTS.md#当前有效的授权与限制)和[内测契约](../PRODUCT.md#当前内测交付条件)。2026-12-30 复核主线 `7fa66bcca`。基于既有设计补齐[任务与执行接口](architecture.md#任务与执行接口)、[四个开发角色与依赖](../plans/active/alpha-integration.md#当前执行位置)和[补验范围](development-delivery.md#按模块补验)。仅文档交接，未启动产品开发、安装或真实请求。[工作台原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。以下结论与旧样本分开。
+
+- [#209](https://github.com/KPGH-FJ/farfold/pull/209) `df8ffb0b0` 和 [#200](https://github.com/KPGH-FJ/farfold/pull/200) `02cf726bb` 均已合入。Mac 停止、恢复和服务选择与 Windows 目录、归档、提醒、服务列表等只覆盖各自样本。展示了服务不代表切换后续答生效，旧未知请求不补发。原任务和安装额度不重开。
+- [#250](https://github.com/KPGH-FJ/farfold/pull/250) `ae13dea6c`、[#251](https://github.com/KPGH-FJ/farfold/pull/251) `05f9958cb`、[#252](https://github.com/KPGH-FJ/farfold/pull/252) `e8a5ebd43`、[#253](https://github.com/KPGH-FJ/farfold/pull/253) `7fa66bcca` 已合入。沿用程序版本检查和现有 CI，工程通过和产品实测分别记录。
+
+<!-- task-current: NEW-30 -->
+
+### NEW-30
+
+G1 尚未证明任一拟发平台 21/21。[逐家入口](#接入路径)关联旧样本及本轮缺口。先校验证据、平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)。优先核旧停止反例是否影响所选路径。Gemini 与 Antigravity 暂缓，Codex 受 NEW-24 限制，Claude 需分清服务来源。缺授权不试发，历史后置不豁免整家。
+<!-- /task-current -->
+
+<!-- task-current: NEW-31 -->
+
+### NEW-31
+
+G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），缺拟交付包独立安装、跨家真实重叠及完整成果续做判断。先沿原要求核差异和反例，再列未覆盖观察。旧开发者实装不能替独立安装。
+<!-- /task-current -->
+
+<!-- task-current: NEW-32 -->
+
+### NEW-32
+
+G3 [资源、聚合和分发](specs/compute-resources.md)设计已定义，产品未完成。已有手选和 API 配置。历史 [OpenCode 使用 MiMo、Goose 使用 OpenRouter](evidence/2026-11-17-cycle12-stop-delivery-approval/README.md)及 [Goose 使用 MiMo](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md)可供查证。后者在原登记 1.59.1 可首答和冷续答，未独立核实外部账单。相同服务名不能证明同一份权益、配置一次、授权复用或费用归属。先核[三组配置身份](development-delivery.md#合并取证)和可观察条件，不指定必须使用的厂家。
+<!-- /task-current -->
+
+<!-- task-current: NEW-33 -->
+
+### NEW-33
+
+G4 [智能路由规格](specs/compute-routing.md)已定义，产品未开发、未测。实现获准后先用固定输入验证本地筛选、排序、失效和零副作用。集成先通手选分发。真实交付依赖 G3 的有效组合与实测授权。手选旧样本不能代证自动派发。
+<!-- /task-current -->
+
+## 之前的版本与实测
+
+下文的在途、接续和许可按当时日期理解，不能启动工作。2026-12-23 [#236](https://github.com/KPGH-FJ/farfold/pull/236) 已合入主线 `0cc45fd82`，[主线检查](https://github.com/KPGH-FJ/farfold/actions/runs/51103956563)通过。2026-12-22 已核 [#233](https://github.com/KPGH-FJ/farfold/pull/233) 合入主线 `3988fdbde`，[主线检查](https://github.com/KPGH-FJ/farfold/actions/runs/50955635749)通过。此前主线 `fcfb229ca` 已合入 [#231](https://github.com/KPGH-FJ/farfold/pull/231)，[主线工具检查](https://github.com/KPGH-FJ/farfold/actions/runs/50743448131)的三项命令与受测提交已核。此前合入 [#202](#arch-34) 和 [#228](https://github.com/KPGH-FJ/farfold/pull/228)。下列版本分开判断。旧失败和旧草稿的状态只描述当时输入。当前候选以实际 PR、合并预览和[对应证据](evidence/README.md#本轮分候选实测)为准。
 
 - **0.1.11 网页授权。** [#227](https://github.com/KPGH-FJ/farfold/pull/227) 已合入 `3ed55d7ad`。Mac 与 Windows 正式应用均已原位更新，版本号未变。两端程序与[受审预览](https://github.com/KPGH-FJ/farfold/actions/runs/51679654709/attempts/1)和合入提交对应同一源码树。见[网页实测与限制](#p25)。[主线首轮](https://github.com/KPGH-FJ/farfold/actions/runs/51705563813/attempts/1) Windows 通过，Mac 步骤 05 报第 14 组 [交付证据测试](../scripts/delivery-evidence.test.mjs)失败，具体用例与原因未知。[Mac 单独复验](https://github.com/KPGH-FJ/farfold/actions/runs/51705563813/attempts/2)沿原提交保留。
 - **程序版本来源。** 安装记录、最近的检查和当前连接报告的版本可能不同。原详情页在断开后仍可能把安装记录标为接入版本，多条连接并存时还可能随返回顺序变化。[显示回归](../src/components/AgentDetails.test.tsx)区分所选程序的记录、同路径检测结果与一致的连接报告。[安装详情](../src/components/ProgramManager.selection.test.tsx)区分本机清单与官方程序检查。同路径检测可能更新清单，不据此认定安装时的版本。切换程序后不沿用旧检查结论或报错，迟到结果和切回原程序分别测试。原程序的检查提示留在原页面。更换确认框不沿用旧错误，提交时无法确认安装参数会说明原因并保留输入。仅核受控界面，未验安装版。
@@ -145,23 +180,41 @@
 
 ### 接入路径
 
+**21 个精确身份，非通过计数。** `corepack pnpm acceptance:index --axis paths` 定位每家原件，加 `--agent <精确 ID>` 查一家。新增入口从[原逐家记录](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)定位，表内的 ACP、服务和旧样本仅描述待核路径。逐条先读旧观察、剩余项与后续修正，再按[当前候选](development-delivery.md#变更影响与证据复用)判断。未写平台时不推断跨端有效。已批准后置只描述特定操作，仍计入 G1 分母。
+
+原表 S7 的四个失败要回看 Autohand 的子进程、Copilot 的工具终态、Mistral Vibe 的回收和 OpenCode 的后台 Shell。[Autohand 后续源码核对](evidence/2026-11-22-cycle12-official-return/README.md#autohand-停止回执)和 [Copilot SDK 观察](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md#copilot-sdk-的历史审批停止与恢复)另列，不能替代原接法实测。前台通过不能抹去后台反例，旧失败也不能直接判当前版本失败。先查同一风险能否从拟开放路径触发。[Mistral Vibe 原中断样本](evidence/2026-11-20-cycle12-mistral-queue-recovery/README.md#两次读取都触发厂商在原轮继续推理)中加载曾触发继续推理，不能把预览或重开当作无副作用的只读查证。
+
 **Windows 准备 Pi。** [#215](https://github.com/KPGH-FJ/farfold/pull/215)（`0183f1e0f`）的普通用户安装版在安装 pi-acp 0.0.36 时失败，尚未进入 Pi 真实任务。用 npm 10.9.3 的同一目录解析函数对照，普通盘符路径解析成功，同一目录的扩展路径引发递归溢出。本批仅在核实同一安装目录后调整传给 npm 的路径写法。见[两条安装入口的回归用例](../src-tauri/src/node_runtime/windows_tests.rs)和[准备与取消](specs/infra-journeys.md#ac-infra-02)。正式安装复验、Pi 程序兼容性及真实续答仍待核对，旧配置的结果仅适用于下列原样本。
 
-| ID                   | 对象                                                     | 结果   | 原因                                                                                   | 证据                                                                                               |
-| -------------------- | -------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| opencode/acp         | OpenCode 普通 ACP，正式 2.4.3 / Xiaomi / mimo-v2.6-flash | 待补证 | 缺少验证条件，已核同配置零发送准备与冷恢复，真实续发和 Big Pickle 待发各限原版本与服务 | [installed](evidence/2026-12-11-p01-formal-prepared/README.md)                                     |
-| pi-acp/acp           | Pi 普通 ACP，正式 OpenRouter / Ultra / Medium 的已核样本 | 待补证 | 缺少验证条件，原配置同 ID 冷开且显式续答有证，适用基础场景尚未对齐                     | [real-agent](evidence/2026-11-17-cycle12-pi-history-scope/README.md#pi-本机任务双前台停止和冷续答) |
-| codex-acp/app-server | Codex 官方 App Server，已批准独立目录的新对话接法        | 后置   | 已批准后置，受影响新真实发送暂停；新建与同 ID 冷开官方权限零发送已有分项               | [installed](evidence/2026-11-22-cycle12-codex-daily-storage/README.md)                             |
-| goose/acp            | Goose 普通 ACP 的已核会话工具接法                        | 待补证 | 缺少验证条件，旧会话工具已有实际调用，拟交付候选基础使用另验                           | [real-agent](evidence/2026-11-12-current-session-mcp/saved-editor-summary.json)                    |
-| claude-acp/acp       | Claude 官方终端来源的 ACP 接法                           | 受阻   | 缺少验证条件，订阅或 Console 实际登录由用户完成，托管 Messages 交接另核                | [installed](evidence/2026-11-22-cycle12-official-return/README.md)                                 |
-| gemini/acp           | Gemini CLI 普通 ACP                                      | 后置   | 已批准后置，实际登录与授权暂停                                                         | —                                                                                                  |
-| antigravity-acp/acp  | Antigravity 普通 ACP                                     | 后置   | 已批准后置，实际登录与授权暂停                                                         | —                                                                                                  |
+| ID                     | 对象                                                     | 结果   | 原因                                                                                   | 证据                                                                                               |
+| ---------------------- | -------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| opencode/acp           | OpenCode 普通 ACP，正式 2.4.3 / Xiaomi / mimo-v2.6-flash | 待补证 | 缺少验证条件，已核同配置零发送准备与冷恢复，真实续发和 Big Pickle 待发各限原版本与服务 | [installed](evidence/2026-12-11-p01-formal-prepared/README.md)                                     |
+| pi-acp/acp             | Pi 普通 ACP，正式 OpenRouter / Ultra / Medium 的已核样本 | 待补证 | 缺少验证条件，原配置同 ID 冷开且显式续答有证，适用基础场景尚未对齐                     | [real-agent](evidence/2026-11-17-cycle12-pi-history-scope/README.md#pi-本机任务双前台停止和冷续答) |
+| codex-acp/app-server   | Codex 官方 App Server，已批准独立目录的新对话接法        | 后置   | 已批准后置，受影响新真实发送暂停；新建与同 ID 冷开官方权限零发送已有分项               | [installed](evidence/2026-11-22-cycle12-codex-daily-storage/README.md)                             |
+| goose/acp              | Goose 普通 ACP 的已核会话工具接法                        | 待补证 | 缺少验证条件，旧会话工具已有实际调用，拟交付候选基础使用另验                           | [real-agent](evidence/2026-11-12-current-session-mcp/saved-editor-summary.json)                    |
+| claude-acp/acp         | Claude 官方终端来源的 ACP 接法                           | 受阻   | 缺少验证条件，订阅或 Console 实际登录由用户完成，托管 Messages 交接另核                | [installed](evidence/2026-11-22-cycle12-official-return/README.md)                                 |
+| gemini/acp             | Gemini CLI 普通 ACP                                      | 后置   | 已批准后置，实际登录与授权暂停                                                         | —                                                                                                  |
+| antigravity-acp/acp    | Antigravity 普通 ACP                                     | 后置   | 已批准后置，实际登录与授权暂停                                                         | —                                                                                                  |
+| amp-acp/acp            | Amp 既有官方账号与 MiMo                                  | 待补证 | 缺少验证条件，前台停止有分项，复核模型参数、原线程与实发                               | [real-agent](evidence/2026-11-17-cycle12-amp-stop-official-routes/README.md)                       |
+| autohand/acp           | Autohand 原 Fantail                                      | 待补证 | 缺少验证条件，旧停止后子进程仍运行，核官方终态与实际退出                               | [real-agent](evidence/2026-11-18-cycle12-autohand-stop-receipt/README.md)                          |
+| cline/acp              | Cline 原工作目录                                         | 待补证 | 缺少验证条件，有同目录双任务，核真实隔离与重开                                         | [real-agent](evidence/2026-11-20-cycle12-cline-shared-folder/README.md)                            |
+| codebuddy-code/acp     | CodeBuddy 原 Hy4 / On                                    | 待补证 | 缺少验证条件，有原配置停止和恢复，核实际模型与待发归属                                 | [real-agent](evidence/2026-11-20-cycle12-codebuddy-disconnect-queue/README.md)                     |
+| cursor/acp             | Cursor CLI 原 Auto                                       | 待补证 | 缺少验证条件，有前台及工具停止观察，核工具终态和授权边界                               | [real-agent](evidence/2026-11-18-cycle12-cursor-stop-receipt/README.md)                            |
+| devin/acp              | Devin 原自有会话                                         | 待补证 | 缺少验证条件，有双任务及断线观察，核设置与待发恢复                                     | [real-agent](evidence/2026-11-20-cycle12-native-entry/README.md)                                   |
+| dirac/acp              | Dirac 原 Ultra / Medium                                  | 待补证 | 缺少验证条件，有单侧停止，核历史缺用户正文时的恢复边界                                 | [real-agent](evidence/2026-11-17-cycle12-four-agent-control/README.md)                             |
+| fast-agent/acp         | fast-agent 已核终端接法                                  | 待补证 | 缺少验证条件，实际命令退出与原工具终态分开，原 CLI 带入样本仍暂停发送                  | [real-agent](evidence/2026-11-19-cycle12-fast-terminal-exit/README.md)                             |
+| github-copilot-cli/acp | GitHub Copilot 原 Auto                                   | 待补证 | 缺少验证条件，子进程退出不证明旧工具终态，核原对象与审批回执                           | [real-agent](evidence/2026-11-18-cycle12-copilot-grok/README.md)                                   |
+| grok-build/acp         | Grok Build 原服务                                        | 待补证 | 缺少验证条件，旧停止及恢复有样本，核实际文件与工具终态                                 | [real-agent](evidence/2026-11-17-cycle12-history-and-stop/README.md)                               |
+| kilo/acp               | Kilo 原官方入口                                          | 待补证 | 缺少验证条件，有双任务和冷开分项，核结果、换行及原始工具状态                           | [real-agent](evidence/2026-11-18-cycle12-kilo-stop-display/README.md)                              |
+| minimax-code/acp       | MiniMax Code 原 MiMo                                     | 待补证 | 缺少验证条件，有后台停止与冷续答，核正文后延迟的终态                                   | [real-agent](evidence/2026-11-19-cycle12-minimax-077/README.md)                                    |
+| mistral-vibe/acp       | Mistral Vibe 原服务和模型                                | 待补证 | 缺少验证条件，旧中断样本加载可触发推理，不用预览补查                                   | [real-agent](evidence/2026-11-20-cycle12-mistral-queue-recovery/README.md)                         |
+| qoder/acp              | Qoder 官方 Custom / MiMo                                 | 待补证 | 缺少验证条件，有原任务停止与冷续答，核工具回执和实际服务                               | [real-agent](evidence/2026-11-18-cycle12-qoder-stop-receipt/README.md)                             |
 
 **Windows 启动 Pi。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 的 `f043b1115` 已完成 pi-acp 0.0.36 的 npm 安装，随后连接结束。Windows 上用 Node 22.20.0 运行自有模块，普通盘符路径成功，同一文件的扩展路径在解析时失败。原启动修复只对核实为同一本地文件的[新安装脚本](../src-tauri/src/node_runtime/windows_tests.rs)和[配套程序启动器](../src-tauri/src/program_launch/windows_tests.rs)调整传参，保留原选择。后续十九项版 `cee677c7f` 含原启动修复和 [#218](https://github.com/KPGH-FJ/farfold/pull/218) 的版本适配，Windows 已能完成[准备](specs/infra-journeys.md#ac-infra-02)，不能由此推断首答通过。
 
 **Windows 上 Pi 的工作目录。** 十九项版使用 pi-acp 0.0.36、Pi 1.10.0 和小米 MiMo v2.6 Flash，关闭思考。一次真实任务未见目标文件，显示结果未知，未重发。Pi 依据工作目录生成会话目录名，扩展盘符前缀中的问号被保留。Windows 合成样本创建该目录报 `EINVAL`，同一位置用普通盘符拼写可以创建。尚不能确认这是首答未完成的唯一原因，也无法确定上游是否收到请求。
 
-[#220](https://github.com/KPGH-FJ/farfold/pull/220) 后续候选仅在登记组件和本次握手匹配时，为 Pi 的新建、按原对话加载和带目录的分页查询使用[核实为同一目录的普通盘符路径](../src-tauri/src/acp_client/session_config/pi/windows.rs)。本地归属不变，无法核实则停止，不改旧记录。实装还需包含 #218，补验[真实首答](specs/infra-journeys.md#ac-infra-03)、成果和[重开续做](specs/infra-journeys.md#ac-infra-08)。
+[#220](https://github.com/KPGH-FJ/farfold/pull/220) 后续候选仅在登记组件和本次握手匹配时，为 Pi 的新建、按原对话加载和带目录的分页查询使用[核实为同一目录的普通盘符路径](../src-tauri/src/acp_client/session_config/pi/windows.rs)。本地归属不变，无法核实则停止，不改旧记录。该修正随 [#215](https://github.com/KPGH-FJ/farfold/pull/215) 进入主线。`1d0e976ec` 的跨日样本核了 Pi 原稿、顺序和重开。仍不能据此证明该 Windows 路径的[真实首答](specs/infra-journeys.md#ac-infra-03)、成果和[重开续做](specs/infra-journeys.md#ac-infra-08)。原未知请求不补发。
 
 未列路径可查[逐家历史记录](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)，不计作通过或失败。OpenCode 与 Pi 见[正式应用基线](#正式应用与最近功能基线)。[21 家及能力范围](agent-first-release.md#当前保留的-21-项)
 
@@ -175,10 +228,14 @@
 
 ### 差异化能力
 
-| ID                   | 对象                         | 结果   | 原因                                                                      | 证据                                               |
-| -------------------- | ---------------------------- | ------ | ------------------------------------------------------------------------- | -------------------------------------------------- |
-| shared-browser       | 共用公开网页的授权读取及撤回 | 待补证 | 缺少验证条件，历史按 Agent 有真实分项，拟交付候选精确页面与实际撤回待复核 | [real-agent](evidence/2026-11-13-cycle7/README.md) |
-| lifemodel-collection | LifeModel 真实采集和注入     | 后置   | 已批准后置，依产品契约的授权和范围决定                                    | —                                                  |
+按[资源与分发](specs/compute-resources.md)和[路由规格](specs/compute-routing.md)验实际组合、选择与分发。手选成功及本地模拟不能代证整项。
+
+| ID                   | 对象                          | 结果   | 原因                                                                      | 证据                                               |
+| -------------------- | ----------------------------- | ------ | ------------------------------------------------------------------------- | -------------------------------------------------- |
+| compute-distribution | G3 资源复用、调度与真实分发   | 未测   | —                                                                         | —                                                  |
+| automatic-routing    | G4 新任务自动选择、执行与续做 | 未测   | —                                                                         | —                                                  |
+| shared-browser       | 共用公开网页的授权读取及撤回  | 待补证 | 缺少验证条件，历史按 Agent 有真实分项，拟交付候选精确页面与实际撤回待复核 | [real-agent](evidence/2026-11-13-cycle7/README.md) |
+| lifemodel-collection | LifeModel 真实采集和注入      | 后置   | 已批准后置，依产品契约的授权和范围决定                                    | —                                                  |
 
 ## 能力与验证范围
 
@@ -600,7 +657,7 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 ### H18
 
-**当前实测与等待。** [#200](https://github.com/KPGH-FJ/farfold/pull/200) 的 `8848c00d5` 在 Mac 和 Windows 同一普通用户分别隔离原库，由正式应用创建空库，完成无关联对话的工作树归档、冷开与原位恢复。原分支、提交及三类文件摘要相符，原库已换回核对。Mac 还核到同名占位拒绝覆盖。原库里的无目录保留稿仍会拦截归档。带关联对话的完整交接待验。
+**原版实测与未覆盖范围。** [#200](https://github.com/KPGH-FJ/farfold/pull/200) 的 `8848c00d5` 在 Mac 和 Windows 同一普通用户分别隔离原库，由正式应用创建空库，完成无关联对话的工作树归档、冷开与原位恢复。原分支、提交及三类文件摘要相符，原库已换回核对。Mac 还核到同名占位拒绝覆盖。原库里的无目录保留稿仍会拦截归档。带关联对话的完整交接待验。
 
 **草稿位置核查。** 无法判定未发送内容的位置时，原归档保护保持不变。先核对新对话的当前草稿。如有保留的草稿，输入列表显示的“尚未选择”也能找到未选工作位置的条目。搜索仍会匹配正文、附件名和路径，需逐项核对。[搜索回归](../src/components/PreservedDrafts.feedback.test.tsx)和[归档拦截](../src/components/WorktreeRecycleReview.test.tsx)仅覆盖受控界面，未改动旧稿。
 
@@ -634,7 +691,7 @@ Goose 仅支持无凭据 HTTP 添加，安全接纳限完整可展示的内置�
 
 **取消后重选和等待提示。** 同版未再重复相同原句，但超时警报旁仍有近义长标题。取消后重新选好仓库，约 83 秒后仍要求重选。修订保留完整警报、核查和停止入口，标题只提醒保留位置。仅当上次创建已确定取消或失败、当前草稿未变且重新检查通过，才把原结果标为上次创建并收起旧指引。未改动停止、创建或归档逻辑。[状态切换](../src/components/WorktreeDialog.observation.test.tsx)和[未取得回执](../src/components/WorktreeDialog.test.tsx)已受控核查，修订待实装。
 
-[Windows 场景](specs/infra-journeys.md#ac-windows-01)的修正仍在 [#200](https://github.com/KPGH-FJ/farfold/pull/200)。`30fcc37ea` 与 `d3dbd865c` 的产品路径一致，至 `5d6ade187` 仅调整 [P47](#p47) 提示顺序。`a55e6825f` 将 Windows 归档和恢复的只读预检等待延至 60 秒。按[分版记录](evidence/README.md#本轮分候选实测)核对。
+[Windows 场景](specs/infra-journeys.md#ac-windows-01)的修正已随 [#200](https://github.com/KPGH-FJ/farfold/pull/200) 合入，以下限原受测版本。`30fcc37ea` 与 `d3dbd865c` 的产品路径一致，至 `5d6ade187` 仅调整 [P47](#p47) 提示顺序。`a55e6825f` 将 Windows 归档和恢复的只读预检等待延至 60 秒。按[分版记录](evidence/README.md#本轮分候选实测)核对。
 
 - [#200 分版实测](https://github.com/KPGH-FJ/farfold/pull/200)中，`e170d53ea` 在 Windows 保护原稿，另在可核清归属后正常归档、重开和恢复，三类文件摘要不变。另建工作树时检查超时，重查确认未开始。`b5893a817` 仅纠正已确认失败时的提示，仍须复验创建。
 - `5d6ade187` 在 Windows 两处菜单均打开目标目录。准备超时后核实未启动，明确继续一次，仅创建一树。归档预检失败，文件未移动。Mac 创建一次、冷开重查成功。

@@ -18,7 +18,7 @@ describe("task requirement text line endings", () => {
     ["mixed checkout", withCrLf(reference).replace(/\r\n/, "\n")],
   ])("preserves all requirements and scope for %s", (_label, text) => {
     const expected = parseTaskReference(reference);
-    expect(expected.tasks.size).toBe(151);
+    expect(expected.tasks.size).toBe(155);
     expect(expected.packages.size).toBe(16);
     expect(parseTaskReference(text)).toEqual(expected);
   });

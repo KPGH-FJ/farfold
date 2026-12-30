@@ -1,10 +1,10 @@
 # Farfold 内部使用说明
 
-本页介绍主线 `077230256` 的操作入口与限制。开发任务先读[活动计划](plans/agent-access.md#当前接续)和[权限约定](AGENTS.md#当前有效的授权与限制)。可操作的控件不代表获准执行真实测试。
+本页介绍历史版本 `077230256` 的操作入口与限制。[新内测目标](PRODUCT.md#当前内测交付条件)中的自动选择等功能不能依据本页认定可用。开发任务先读[活动计划](plans/agent-access.md#当前接续)和[权限约定](AGENTS.md#当前有效的授权与限制)。可操作的控件不代表获准执行真实测试。
 
 ## 应用与更新
 
-主线配置为 0.1.7。macOS Apple Silicon 使用 `/Applications/Farfold.app`。Windows 配置为当前用户 NSIS 安装，启动依赖 WebView2。核对实际包、安装、运行程序与[分端证据](docs/status.md#当前结论)。[#200 的 Windows 11 辅助登录样本](docs/status.md#p49)中，安装版 `d3dbd865c` 两处菜单用词已改，实际打开目录均失败，测试提醒读取设置失败、未送达。普通用户完整登录后的结果未知。Mac 本地试用组合与主线分开记录。
+该版配置为 0.1.7。macOS Apple Silicon 使用 `/Applications/Farfold.app`。Windows 配置为当前用户 NSIS 安装，启动依赖 WebView2。核对实际包、安装、运行程序与[分端证据](docs/status.md#当前结论)。[#200 的 Windows 11 辅助登录样本](docs/status.md#p49)中，安装版 `d3dbd865c` 两处菜单用词已改，实际打开目录均失败，测试提醒读取设置失败、未送达。普通用户完整登录后的结果未知。Mac 本地试用组合与主线分开记录。
 
 开发和正式应用共用标识 `ai.farfold.desktop`，避免同时使用同一数据目录。替换条件见[应用与数据保护](AGENTS.md#应用数据与候选)。本地 ad-hoc 签名只供内部使用。当前未配置公开更新源，检查失败不能判定“已是最新”。
 

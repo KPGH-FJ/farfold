@@ -68,6 +68,11 @@ const timestamp = (value) => {
 };
 
 function supportsProductPass({ axis, id }, level) {
+  if (
+    axis === "differentiated" &&
+    ["compute-distribution", "automatic-routing"].includes(id)
+  )
+    return level === "real-agent";
   const levels =
     axis === "infrastructure" ? infrastructureLevels[id] : passLevels[axis];
   return levels?.includes(level) ?? false;

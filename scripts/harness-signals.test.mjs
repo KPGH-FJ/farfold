@@ -220,6 +220,9 @@ describe("Beijing schedule and task follow-up", () => {
     const monday = check([], { phase: "start" });
     expect(check([])).toEqual([]);
     expect(monday.map(({ kind }) => kind)).toEqual(["period", "period"]);
+    expect(
+      monday.find(({ key }) => key.startsWith("period:week:")).action,
+    ).toContain("只读、暂停或未获授权时跳过");
     expect(keys(monday).filter((key) => keys(sunday).includes(key))).toEqual(
       [],
     );
