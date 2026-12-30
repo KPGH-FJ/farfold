@@ -12,6 +12,7 @@ import {
   readTaskScenarios,
 } from "./task-scenarios.mjs";
 import {
+  alphaGoalIds,
   parseTaskReference,
   renderTaskRequirements,
   selectTaskRequirements,
@@ -95,6 +96,19 @@ export function issueLines(issues = []) {
 export function readTaskRequirements(args, advisory) {
   return prepareRequirements(args)(advisory);
 }
+
+// Legacy titles can describe retired counts or old failures. Only the four
+// current goals define release outcomes directly. Keep original text below.
+function taskScope(task) {
+  const outcome = alphaGoalIds.includes(task.id)
+    ? `首版必需 · ${task.title}。${task.completion}`
+    : task.applicability;
+  const evidence = task.currentConclusion
+    ? task.progressSource
+    : `${taskReferencePath} 的 ${task.id} 参考进度`;
+  return `${task.id} · ${outcome} 查证 ${evidence}`;
+}
+
 function prepareRequirements(args) {
   const { ids, packages } = parseTaskArguments(args);
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -148,20 +162,25 @@ function prepareRequirements(args) {
         ? "在途 · " + text
         : "待核实 · 仅定位原记录，禁止依此派工。" + text;
     });
-    for (const { id, title } of selection.tasks)
-      if (!routes.some((row) => row.ids.includes(id)))
-        focus.push(
-          id +
-            " " +
-            title +
-            " · 原主责与覆盖范围待核实。先查下方证据和未合入改动，未定归属只读。",
-        );
+    const unrouted = selection.tasks
+      .map(({ id }) => id)
+      .filter((id) => !routes.some((row) => row.ids.includes(id)));
+    if (unrouted.length)
+      focus.push(
+        unrouted.join("、") +
+          " · 先核原主责、下方证据和未合入改动，未定归属只读。",
+      );
     return (
       [
         "当前接续（" + plan + "#当前接续）",
         scope,
+        "交付范围以当前委托为限。原题和旧进度见后文，未纳入、待定和后置的扩展不派工、不计通过。",
+        ...selection.tasks.map(taskScope),
+        "必验本项承诺、受影响行为和安全回归。按 docs/development-delivery.md#首版阻断条件 核触发范围，不从旧总数扩项。",
+        "复用前核对从实测版本到当前候选的累计变化与反例，只补缺口。索引和旧回执不能直接判通过。",
+        "操作限制见 AGENTS.md#当前有效的授权与限制。保护原稿，缺授权停相关操作，结果未知不补发。不自行邀请、发包或合入。",
+        "单项停点 · 正反例和适用证据齐备后交审。缺条件时写明阻塞和恢复办法，不重复同一操作等待通过。",
         ...focus,
-        "保护原稿、授权和未知请求，结果未知不补发。NEW-24 受限发送暂停，不自行邀请、发包或合入。",
         "核实当前委托、主责与用量，计划和报告不授权。" +
           (advisory?.stale ? "入口未核，禁止依旧状态派发。" : ""),
         "",

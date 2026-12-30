@@ -186,19 +186,15 @@ export function renderTaskRequirements(
   const lines = [
     "# 按ID读取的要求（只读参考，无调度权）",
     "",
-    "执行顺序只见 plans/agent-access.md；当前证据见 docs/status.md。现行交付出口见 PRODUCT.md §3，S1–S8 保留历史口径。适用性说明当前要求，验收结论由实际证据决定。",
+    "执行顺序见 plans/agent-access.md，当前证据见 docs/status.md。按 PRODUCT.md §3 和现行适用性核对下列原题、专项与工作包。S1–S8 只供追溯，引用工作包不派发整包。",
     "",
     "已归并条目的最新结论直接读取 docs/status.md；要求参考只保留链接。其他条目明确标作参考进度，仍需核对原件。结论和参考进度中的相对证据链接以 docs/ 为起点；现行授权段中的 docs/ 路径以仓库根为起点。",
-    "",
-    ...selection.common.flatMap((line) => [line, ""]),
-    "## 官方接口与范围约束",
-    "",
-    selection.scope,
     "",
   ];
   for (const task of selection.tasks) {
     lines.push(`## ${task.id} ${task.title}`, "");
     const details = context.get(task.id);
+    if (task.applicability) lines.push(`现行适用性：${task.applicability}`, "");
     if (details?.authorization) lines.push(...details.authorization, "");
     if (task.progress !== null) {
       lines.push(
@@ -207,7 +203,6 @@ export function renderTaskRequirements(
       );
       lines.push(`结论来源：${task.progressSource ?? taskReferencePath}`, "");
     }
-    if (task.applicability) lines.push(`现行适用性：${task.applicability}`, "");
     lines.push(`原专项完成条件（保留原文）：${task.completion}`, "");
     const targets = scenarios.get(task.id);
     if (targets?.length) lines.push(`验收场景：${targets.join("、")}`, "");
@@ -225,6 +220,17 @@ export function renderTaskRequirements(
         "",
       );
   }
+  lines.push(
+    "## 共同完成条件",
+    "",
+    ...selection.common.flatMap((line) => [line, ""]),
+    "## 官方接口与范围约束",
+    "",
+    "X 包的长期范围在拟纳入时另决。首版按各条现行适用性执行，未纳入的扩展不阻断内测。",
+    "",
+    selection.scope,
+    "",
+  );
   for (const item of selection.packages)
     lines.push(`## 工作包 ${item.id}：${item.title}`, "", item.completion, "");
   lines.push(`完整原文：${taskReferencePath}`, "");

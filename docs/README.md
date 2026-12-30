@@ -21,7 +21,7 @@
 
 ### 原要求与证据
 
-从 [151 条原要求与四项内测目标](agent-access-requirements.md)核现行适用性、原题、专项与工作包共同条件。只读查询按下例执行。仅在研发获准、实际换项时去掉 `--read-only`，从[已核入口](maintenance/task-context.md#跨树入口)接回本机等待并处理提示。
+先看查询开头的现行范围、查证入口、限制和停点。对照[首版阻断条件](development-delivery.md#首版阻断条件)判断本次触发的动作，再查[原题、专项和工作包](agent-access-requirements.md)。查询不授予操作权限，也不会自动核定哪些旧证据仍有效。仅在研发获准、实际换项时去掉 `--read-only`，从[已核入口](maintenance/task-context.md#跨树入口)接回本机等待并处理提示。
 
 ```sh
 corepack pnpm docs:task NEW-30 --package A,B,C,K --read-only
