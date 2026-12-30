@@ -16,6 +16,15 @@ export default function ReviewToolbar({ pendingSend, setModal, storageIssue }) {
         >
           改版导览
         </button>
+        <a
+          className="review-guide-trigger"
+          href="./compute.html"
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ color: "inherit", textDecoration: "none", padding: "4px 7px" }}
+        >
+          算力与自动选择
+        </a>
         <button disabled={pendingSend} onClick={() => setModal("examples")}>
           载入示例
         </button>

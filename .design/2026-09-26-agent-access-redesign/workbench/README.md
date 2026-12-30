@@ -8,6 +8,16 @@
 - [Agent 接入与管理](review/agent-redesign.md) · [对话与内容栏](review/conversation-redesign.md) · [设置、历史与维护](review/settings-library-redesign.md)
 - [浏览器验证与边界](review/verification.md)
 
+## 算力与自动选择 · 2026-12-30
+
+从原型顶部「算力与自动选择」进入。本轮在原工作台补充[可直接打开的离线样例](public/compute.html)。浏览器打开此文件，或在下方原型服务运行时访问 [/compute.html](http://127.0.0.1:8847/compute.html)。沿用原型 07 的布局、品牌与图标，旧演示中的 29 条历史样例不定义[当前 21 项](../../../docs/agent-first-release.md#当前保留的-21-项)。
+
+1. 先写新稿，选工作文件夹。用手选或启用自动选择。转至「账号与服务」，双向查资源与 Agent，试着暂停、恢复或修改允许范围。
+2. 返回原稿发送，在原对话处理请求、查看成果、修改时间。另开新稿改用另一来源，再从对话库回原工作。
+3. 用演示栏切换异常，观察保留原稿和结果未知两种出口。按[交互规格](../../../docs/specs/infra-journeys.md#ac-workbench-01)核对状态。
+
+仅用内存中的合成输入和模拟结果。无真实账号、请求、扣费、文件操作或持久化。样例中的程序与来源搭配不证明厂商能力。原型不能验证[资源分发](../../../docs/specs/compute-resources.md)、[决策算法](../../../docs/specs/compute-routing.md)或实际恢复。
+
 ## 启动与检查
 
 在仓库根目录运行：
@@ -18,7 +28,7 @@ node --test .design/2026-09-26-agent-access-redesign/workbench/tests/*.test.mjs
 node node_modules/vite/bin/vite.js build .design/2026-09-26-agent-access-redesign/workbench --config .design/2026-09-26-agent-access-redesign/workbench/vite.config.mjs
 ```
 
-唯一入口是 `index.html → src/main.jsx → AppV2.jsx`。不另起一份视觉稿，不改生产 `src/` 或正式应用。新增说明不是第二份活动计划；执行状态仍在 `plans/agent-access.md`。
+原工作台入口是 `index.html → src/main.jsx → AppV2.jsx`。算力演示只在原型工具栏打开，沿用同一目录的品牌和样例资源。不改生产 `src/` 或正式应用。新增说明不是第二份活动计划；执行状态仍在 `plans/agent-access.md`。
 
 ## 本版方向
 
@@ -58,7 +68,7 @@ node node_modules/vite/bin/vite.js build .design/2026-09-26-agent-access-redesig
 
 ## Agent 与服务
 
-目录使用当前 29 个精确身份与已有官方图标。10 个既有条目提供能力夹具，其余 19 个不推测认证、模型和历史能力。目录数量不等于接入通过。
+旧演示目录使用当时的 29 个精确身份与已有官方图标。10 个既有条目提供能力夹具，其余 19 个不推测认证、模型和历史能力。目录数量不等于接入通过。
 
 程序维护按当前使用、检查进度、更新影响和可折叠位置版本组织。移除先说明接入、受管理程序、账号和历史各自范围；旧受管理版本可独立清理。当前工作保护破坏性变更。
 

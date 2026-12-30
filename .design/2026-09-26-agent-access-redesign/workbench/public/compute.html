@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'"
+    />
+    <title>Farfold · 新对话与算力使用演示</title>
+    <link rel="stylesheet" href="./compute.css" />
+    <script defer src="./compute.js"></script>
+  </head>
+  <body>
+    <header id="review" aria-label="演示控制">
+      <strong>FARFOLD</strong><span>离线交互样例 · 模拟数据</span>
+      <label for="scene">首发演示</label>
+      <select id="scene" aria-label="首发演示">
+        <option value="ok">正常工作</option>
+        <option value="style">偏好版式</option>
+        <option value="one">只用工作 API</option>
+        <option value="blocked">无法自动选择</option>
+        <option value="prep">准备中撤回</option>
+        <option value="lost">提交后失联</option>
+      </select>
+      <button data-act="help">使用说明</button>
+      <button data-act="reset">重置</button>
+    </header>
+    <div id="shell">
+      <nav id="rail" aria-label="工作台"></nav>
+      <main id="main" tabindex="-1"></main>
+    </div>
+    <dialog aria-labelledby="title"></dialog>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <noscript>此离线演示需要浏览器启用 JavaScript。</noscript>
+  </body>
+</html>

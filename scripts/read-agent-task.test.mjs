@@ -232,7 +232,7 @@ it("离线查多个目标也留主责、范围和未映射任务，不将旧关�
 it.each([
   ["NEW-30", "A,B,C,K", "infra-journeys.md#ac-alpha-01"],
   ["NEW-31", "C,F,G,J,K", "infra-journeys.md#ac-alpha-01"],
-  ["NEW-32", "A,B,C,K", "compute-routing.md#ac-compute-01"],
+  ["NEW-32", "A,B,C,K", "compute-resources.md#ac-compute-01"],
   ["NEW-33", "A,B,C,F,G,K", "compute-routing.md#ac-route-06"],
 ])(
   "shows the current scope and a real status and scenario for %s",

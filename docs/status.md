@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**产品开发暂停，尚无可发包结论。** 核[唯一计划](../plans/agent-access.md#当前接续)、[实测限制](../AGENTS.md#当前有效的授权与限制)和[内测契约](../PRODUCT.md#当前内测交付条件)。2026-12-30 复核主线 `7fa66bcca`。本轮只调整目标、任务、验收及其工具。没有产品实现、安装或真实请求。以下结论与旧样本分开。
+**产品开发暂停，尚无可发包结论。** 核[唯一计划](../plans/agent-access.md#当前接续)、[实测限制](../AGENTS.md#当前有效的授权与限制)和[内测契约](../PRODUCT.md#当前内测交付条件)。2026-12-30 复核主线 `7fa66bcca`。本轮在目标、任务和验收调整上补齐[架构](architecture.md#算力与路由的接入边界)、资源、路由及[工作台交互](specs/infra-journeys.md#ac-workbench-01)设计。离线原型仅为模拟。没有产品实现、安装或真实请求。以下结论与旧样本分开。
 
 - [#209](https://github.com/KPGH-FJ/farfold/pull/209) `df8ffb0b0` 和 [#200](https://github.com/KPGH-FJ/farfold/pull/200) `02cf726bb` 均已合入。Mac 停止、恢复和服务选择与 Windows 目录、归档、提醒、服务列表等只覆盖各自样本。展示了服务不代表切换后续答生效，旧未知请求不补发。原任务和安装额度不重开。
 - [#250](https://github.com/KPGH-FJ/farfold/pull/250) `ae13dea6c`、[#251](https://github.com/KPGH-FJ/farfold/pull/251) `05f9958cb`、[#252](https://github.com/KPGH-FJ/farfold/pull/252) `e8a5ebd43`、[#253](https://github.com/KPGH-FJ/farfold/pull/253) `7fa66bcca` 已合入。沿用程序版本检查和现有 CI，工程通过和产品实测分别记录。
@@ -25,7 +25,7 @@ G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同
 
 ### NEW-32
 
-G3 未完成。已有手选和 API 配置。历史 [OpenCode 使用 MiMo、Goose 使用 OpenRouter](evidence/2026-11-17-cycle12-stop-delivery-approval/README.md)及 [Goose 使用 MiMo](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md)可供查证。相同服务名不能证明同一份权益、配置一次、授权复用或费用归属。先核三组配置身份和可观察条件，不指定必须使用的厂家。
+G3 [资源、聚合和分发](specs/compute-resources.md)设计已定义，产品未完成。已有手选和 API 配置。历史 [OpenCode 使用 MiMo、Goose 使用 OpenRouter](evidence/2026-11-17-cycle12-stop-delivery-approval/README.md)及 [Goose 使用 MiMo](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md)可供查证。相同服务名不能证明同一份权益、配置一次、授权复用或费用归属。先核三组配置身份和可观察条件，不指定必须使用的厂家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-33 -->
@@ -228,7 +228,7 @@ G4 [智能路由规格](specs/compute-routing.md)已定义，产品未开发、�
 
 ### 差异化能力
 
-按[资源与路由规格](specs/compute-routing.md)验实际组合、选择与分发。手选成功及本地模拟不能代证整项。
+按[资源与分发](specs/compute-resources.md)和[路由规格](specs/compute-routing.md)验实际组合、选择与分发。手选成功及本地模拟不能代证整项。
 
 | ID                   | 对象                          | 结果   | 原因                                                                      | 证据                                               |
 | -------------------- | ----------------------------- | ------ | ------------------------------------------------------------------------- | -------------------------------------------------- |

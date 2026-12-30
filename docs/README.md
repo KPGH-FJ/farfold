@@ -13,7 +13,7 @@
 
 ### 行为规格
 
-- [G1 逐家可用与 G2 工作台](specs/infra-journeys.md#ac-alpha-01)按每个拟发平台核 21 家真实路径与共用体验。[G3 资源与分发、G4 路由](specs/compute-routing.md)规定功能、决策、异常及正反例。核[单项停点](maintenance/spec-and-execution.md#从目标到单项交付)与[跨版本复用](development-delivery.md#变更影响与证据复用)。
+- [G1 逐家可用与 G2 工作台](specs/infra-journeys.md#ac-alpha-01)按每个拟发平台核 21 家真实路径与共用体验。[产品架构](architecture.md#算力与路由的接入边界)说明模块和调用边界。[G3 资源与分发](specs/compute-resources.md)、[G4 智能路由](specs/compute-routing.md)、[五处工作台交互](specs/infra-journeys.md#ac-workbench-01)规定目标行为及正反例。核[单项停点](maintenance/spec-and-execution.md#从目标到单项交付)与[跨版本复用](development-delivery.md#变更影响与证据复用)。
 - [共用基础设施](specs/infra-journeys.md)包括启动、首发、呈现、并发、审批、停止、恢复、交付和长期使用。[Windows](specs/infra-journeys.md#ac-windows-01)、[桌面交互](specs/infra-journeys.md#ac-desktop-01)和[范围决定](specs/infra-journeys.md#ac-scope-01)另核适用条件。
 - [请求与资料](specs/request-control.md)覆盖[暂停待发](specs/request-control.md#ac-request-02)、[目录变化与重连](specs/request-control.md#ac-request-04)、[草稿冷开](specs/request-control.md#ac-request-05)、[原服务和附件](specs/request-control.md#ac-request-06)、文件、网页与工作树。
 - [对话与接入](specs/conversation-continuity.md)覆盖原对话、账号权限、官方能力、查找、整理与工具。场景里的 AC 编号用于跳转，查询命令使用场景列出的原 ID。
