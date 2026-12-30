@@ -179,10 +179,12 @@ fn instructions(input: &str) -> Result<String, Action> {
                 Some(line)
             } else {
                 trimmed.split_once(['：', ':']).and_then(|(label, body)| {
+                    let body_label = label.rsplit(['，', ',']).next()?.trim();
                     if !matches!(
                         label,
                         "引用" | "引用文档" | "原文" | "资料原文" | "参考材料"
-                    ) && !label.ends_with("以下原文")
+                    ) && !matches!(body_label, "正文" | "邮件正文")
+                        && !label.ends_with("以下原文")
                         && !label.ends_with("翻译以下文字")
                         && !label.eq_ignore_ascii_case("quoted text")
                         && !label.eq_ignore_ascii_case("reference text")
@@ -267,6 +269,15 @@ fn clauses(text: &str) -> Vec<Range<usize>> {
             && text[..i].ends_with(|c: char| c.is_ascii_digit())
             && rest[1..].starts_with(|c: char| c.is_ascii_digit())
         {
+            continue;
+        }
+        let before = &text[start..i];
+        if rest.starts_with("交给") && limits::negates_assignment(before) {
+            continue;
+        }
+        if i > start && limits::embedded_exclusion(before, rest) {
+            spans.push(start..i);
+            start = i;
             continue;
         }
         if matches!(

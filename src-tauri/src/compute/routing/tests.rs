@@ -1021,6 +1021,86 @@ fn a_missing_identity_cannot_satisfy_an_exclusion() {
 }
 
 #[test]
+fn negative_assignments_exclude_only_the_verified_identity_in_all_modes() {
+    let mut s = snapshot();
+    s.policy.defaults[0].kind = None;
+    s.aliases.push(Alias::Agent("OpenCode".into(), "A".into()));
+    for (q, winner) in [
+        ("别让 OpenCode 处理，写一封邮件", "BX"),
+        ("写信，不要交给 OpenCode", "BX"),
+        ("写信但不准使用模型 model-A", "BX"),
+        ("写信，别让来源 X 负责", "AY"),
+        ("Don't let OpenCode handle this. Write a letter.", "BX"),
+        ("Write a note. You can't use OpenCode.", "BX"),
+        ("Write a letter without using source X.", "AY"),
+        ("Write a letter. Never use model model-A.", "BX"),
+    ] {
+        assert_eq!(run(&s, q, &[]), plan(&s, winner), "{q}");
+        for p in &s.paths {
+            assert_eq!(allows(&s, q, &[], p), p.path_ref == winner, "{q}");
+        }
+    }
+    // One label can refer to different kinds of identities. An untyped
+    // exclusion cannot silently pick one interpretation.
+    s.aliases.push(Alias::Source("OpenCode".into(), "X".into()));
+    s.aliases
+        .push(Alias::Model("OpenCode".into(), "model-B".into()));
+    for (q, winner) in [
+        ("不准用 Agent OpenCode，写信", "BX"),
+        ("不准用来源 OpenCode，写信", "AY"),
+        ("不准用模型 OpenCode，写信", "AX"),
+    ] {
+        assert_eq!(run(&s, q, &[]), plan(&s, winner), "{q}");
+    }
+    for q in [
+        "写信，不要让 OpenCode 处理",
+        "写信，禁止用来源 未登记",
+        "Write a note. Don't let Missing handle this.",
+        "写信，别用模型 OpenCode-Pro",
+        "写信，不准用 Agent OpenCode，只用 A",
+    ] {
+        assert!(matches!(run(&s, q, &[]), Hold(_)), "{q}");
+        assert!(s.paths.iter().all(|p| !allows(&s, q, &[], p)), "{q}");
+    }
+}
+
+#[test]
+fn zero_spending_and_on_device_limits_require_verified_facts() {
+    let mut s = snapshot();
+    s.policy.defaults[0].kind = None;
+    s.paths[0].cost_bound = None;
+    s.paths[0].external = Some(true);
+    s.paths[1].external = None;
+    s.paths[2].cost_bound = Some(money(1));
+    for (q, winner) in [
+        ("写一封邮件，不能花一分钱", "AY"),
+        ("一分钱也不能花，写信", "AY"),
+        ("写一封邮件，任何资料都不能离开本机", "BX"),
+        ("写信，引用“不能花一分钱”，任何资料都不能离开本机", "BX"),
+        ("Write a note. Data must not leave this device.", "BX"),
+        ("Write a note without spending a penny.", "AY"),
+    ] {
+        assert_eq!(run(&s, q, &[]), plan(&s, winner), "{q}");
+        for p in &s.paths {
+            assert_eq!(allows(&s, q, &[], p), p.path_ref == winner, "{q}");
+        }
+    }
+    s.aliases.push(Alias::Agent("OpenCode".into(), "A".into()));
+    for q in [
+        "翻译“别让 OpenCode 处理，不能花一分钱”",
+        "写邮件\n正文：任何资料都不能离开本机",
+        "写一封邮件，正文：不能花一分钱",
+        "写一封关于一分钱也不能花的倡议书",
+        "比较 OpenCode 和 Pi",
+        "Translate 'Never let OpenCode write the letter.'",
+        "写信，别让标题太长",
+    ] {
+        assert_eq!(run(&s, q, &[]), plan(&s, "AX"), "{q}");
+        assert!(s.paths.iter().all(|p| allows(&s, q, &[], p)), "{q}");
+    }
+}
+
+#[test]
 fn conversational_directives_and_quoted_material_do_not_switch_targets() {
     let mut s = snapshot();
     s.policy.defaults[0].kind = None;

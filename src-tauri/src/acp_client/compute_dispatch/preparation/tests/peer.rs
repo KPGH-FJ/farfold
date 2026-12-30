@@ -613,9 +613,16 @@ async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_bounda
         "写一封邮件，一旦需要扣费就停止",
         "写一封邮件，需要发到外部就停下",
         "扣费就停",
+        "别让 OpenCode 处理，写一封邮件",
+        "不要交给 OpenCode，写一封邮件",
+        "写一封邮件，不能花一分钱",
+        "写一封邮件，任何资料都不能离开本机",
     ];
     for text in held {
-        assert!(submit(&f, &m, &session, None, text, false).await.is_err());
+        assert!(
+            submit(&f, &m, &session, None, text, false).await.is_err(),
+            "{text}"
+        );
     }
     submit(&f, &m, &session, None, "用 JSON 返回结果", false)
         .await
@@ -630,7 +637,10 @@ async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_bounda
             prepare(&f.store, &m, input, id.clone(), owner(&m, &id)).unwrap(),
             Response::Hold { .. }
         ));
-        assert!(submit(&f, &m, &session, None, text, false).await.is_err());
+        assert!(
+            submit(&f, &m, &session, None, text, false).await.is_err(),
+            "{text}"
+        );
     }
     submit(&f, &m, &session, None, "请解释 12\" 是多少厘米", false)
         .await
@@ -788,6 +798,32 @@ async fn manual_review_requests_reconnect_on_rotation_before_admission() {
             action: "reconnect"
         })
     ));
+    assert_eq!(
+        std::fs::read_to_string(f.cwd.join("seen")).unwrap(),
+        "opened\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn existing_agent_checks_explicit_exclusions_at_submission_without_a_manual_token() {
+    let f = Fixture::new();
+    register_peer(&f);
+    let m = manager(&f);
+    let state = m
+        .open_session(&f.row(A), &f.cwd, None, vec![], Arc::new(|_| {}), &f.store)
+        .await
+        .unwrap();
+    for text in [
+        "别让 OpenCode 处理，写一封邮件",
+        "不要让 OpenCode 来写这封邮件",
+        "不准用 OpenCode，帮我改一下措辞",
+        "写一封邮件，不能花一分钱",
+        "写一封邮件，任何资料都不能离开本机",
+    ] {
+        let result = offer(&f, &m, A, &state.session_id, (None, None), text, || ()).await;
+        assert_eq!(result, Err(dispatch::LIMITS.to_owned()), "{text}");
+    }
+    m.disconnect(A, &f.cwd).await.unwrap();
     assert_eq!(
         std::fs::read_to_string(f.cwd.join("seen")).unwrap(),
         "opened\n"

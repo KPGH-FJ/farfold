@@ -48,6 +48,80 @@ fn single<T: Eq>(target: &mut Option<T>, value: T) -> Result<(), Action> {
     Ok(())
 }
 
+// Keep the negation attached to the selector. In particular "不要交给"
+// cannot be split into an unrelated denial and a positive assignment.
+const DENIALS: &[&str] = &[
+    "不要",
+    "不准",
+    "不许",
+    "不允许",
+    "不得",
+    "不能",
+    "不可",
+    "禁止",
+    "严禁",
+    "切勿",
+    "勿",
+    "别",
+    "禁",
+    "不",
+];
+
+pub(super) fn negates_assignment(before: &str) -> bool {
+    DENIALS.iter().any(|p| before.trim_end().ends_with(p))
+}
+
+pub(super) fn embedded_exclusion(before: &str, rest: &str) -> bool {
+    // Keep constructions such as "写一个不用递归的函数" in one clause.
+    let boundary = rest.starts_with(['别', '勿', '禁', '严', '切', '排'])
+        || rest.starts_with('不')
+            && (!rest.starts_with("不用") || before.ends_with(['但', '也', '且']))
+        || before.ends_with(char::is_whitespace)
+            && rest.starts_with(|c: char| c.is_ascii_alphabetic());
+    boundary && exclusion(rest).is_some()
+}
+
+fn exclusion(s: &str) -> Option<&str> {
+    for (denials, verbs) in [
+        (DENIALS, &["使用", "用", "让", "由", "交给", "指定"][..]),
+        (
+            &[
+                "do not ",
+                "don't ",
+                "don’t ",
+                "cannot ",
+                "can't ",
+                "can’t ",
+                "never ",
+                "must not ",
+                "without ",
+            ][..],
+            &[
+                "use ",
+                "using ",
+                "let ",
+                "ask ",
+                "have ",
+                "assign to ",
+                "assign this to ",
+                "assign this task to ",
+                "delegate to ",
+                "delegate this to ",
+                "give this task to ",
+            ][..],
+        ),
+    ] {
+        if let Some(rest) = denials.iter().find_map(|p| s.strip_prefix(p))
+            && let Some(object) = verbs.iter().find_map(|v| rest.trim_start().strip_prefix(v))
+        {
+            return Some(object.trim_start());
+        }
+    }
+    s.strip_prefix("排除")
+        .or_else(|| s.strip_prefix("exclude "))
+        .map(str::trim_start)
+}
+
 fn identify(
     s: &str,
     next: &str,
@@ -62,38 +136,11 @@ fn identify(
     {
         return Ok(false);
     }
-    let mut rest = s;
-    let mut directive = false;
-    let mut exclude = false;
+    let excluded = exclusion(s);
+    let mut rest = excluded.unwrap_or(s);
+    let exclude = excluded.is_some();
+    let mut directive = exclude;
     let mut strict = false;
-    for prefix in [
-        "禁止用",
-        "不得用",
-        "不能用",
-        "不许用",
-        "别用",
-        "不允许使用",
-        "勿用",
-        "勿使用",
-        "不要使用",
-        "不得使用",
-        "禁止使用",
-        "不能使用",
-        "不要用",
-        "不用",
-        "禁用",
-        "排除",
-        "do not use ",
-        "don't use ",
-        "exclude ",
-    ] {
-        if let Some(tail) = rest.strip_prefix(prefix) {
-            rest = tail.trim_start();
-            directive = true;
-            exclude = true;
-            break;
-        }
-    }
     if !directive {
         for prefix in [
             "限用",
@@ -140,7 +187,7 @@ fn identify(
             .or_else(|| s.rsplit_once("并请"))
         && !subject.trim_start().starts_with('谁')
     {
-        if prohibition(before) {
+        if negates_assignment(before) || prohibition(before) {
             return Err(Action::ClarifyLimits);
         }
         rest = subject.trim_start();
@@ -153,10 +200,7 @@ fn identify(
             Name::Agent,
             &["agent ", "agent:", "agent：", "执行者", "代理 "][..],
         ),
-        (
-            Name::Model,
-            &["模型 ", "模型:", "模型：", "model ", "model:"][..],
-        ),
+        (Name::Model, &["模型", "model ", "model:"][..]),
         (
             Name::Source,
             &[
@@ -170,6 +214,9 @@ fn identify(
                 "project ",
                 "account ",
                 "source ",
+                "source:",
+                "account:",
+                "project:",
             ][..],
         ),
     ] {
@@ -233,6 +280,16 @@ fn identify(
         // A disclosed but absent executor is never replaced. Ordinary input
         // nouns such as "用公开样表" and "不用做幻灯片" are not selectors.
         let object = rest.strip_prefix("我的").unwrap_or(rest);
+        if exclude
+            && expected.is_none()
+            && (["me ", "the subject ", "exclamation "]
+                .iter()
+                .any(|p| object.starts_with(p))
+                || word(object, &["data", "material", "files"])
+                    && word(object, &["leave", "leaving"]))
+        {
+            return Ok(false);
+        }
         let format = object
             .split(|c: char| {
                 !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | '+')
@@ -329,6 +386,12 @@ fn identify(
         return Ok(false);
     };
     let tail = rest[longest..].trim_start();
+    if exclude
+        && (tail.starts_with("这个名字") || tail.starts_with("这个词"))
+        && any(tail, &["出现", "提到"])
+    {
+        return Ok(false);
+    }
     let question = tail == "时" && (next.starts_with("如何") || next.starts_with("怎么"))
         || tail.starts_with('能') && tail.ends_with('吗');
     if !strict && !exclude && question {
@@ -512,7 +575,7 @@ fn budget_requested(s: &str) -> bool {
 }
 
 fn prohibition(s: &str) -> bool {
-    if s.starts_with(['别', '勿', '禁']) {
+    if s.starts_with(['别', '勿', '禁']) || s.ends_with("不花") {
         return true;
     }
     any(
@@ -549,11 +612,17 @@ fn prohibition(s: &str) -> bool {
             "不收费",
             "不付",
             "不花钱",
+            "不花一",
+            "不花1",
+            "不离开",
             "不使用",
             "不用",
             "do not ",
             "don't ",
             "don’t ",
+            "cannot ",
+            "can't ",
+            "can’t ",
             "must not ",
             "never ",
             "without ",
@@ -616,6 +685,17 @@ fn disclosure(s: &str) -> Subject {
             &["外部", "对外", "向外", "外面", "外网", "云端", "outside"],
         );
     if transfer && outside
+        || any(
+            s,
+            &[
+                "离开本机",
+                "离开本地",
+                "离开这台电脑",
+                "离开我的电脑",
+                "离开设备",
+            ],
+        )
+        || word(s, &["leave", "leaving"]) && word(s, &["device", "computer", "machine"])
         || recipient && any(s, &["提供", "透露"])
         || any(
             s,
@@ -687,6 +767,9 @@ fn payment(s: &str) -> Subject {
         Subject::Unclear
     } else if s.contains("费用") && any(s, &["产生", "新增", "额外", "收取", "扣", "付"])
         || s.contains('扣') && s.contains('钱')
+        || any(s, &["一分钱", "1分钱", "一毛钱"])
+            && (any(s, &["花一", "花1", "付一", "收一"]) || s.ends_with('花'))
+        || word(s, &["spend", "spending"]) && word(s, &["cent", "penny"])
         || any(
             s,
             &[
