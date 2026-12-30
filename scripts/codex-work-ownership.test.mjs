@@ -46,6 +46,41 @@ const interrupted = {
 const native = it.runIf(hasRolloutOwner);
 
 native(
+  "confirms only a fully read native zero-turn history for the original owner",
+  async () => {
+    for (const [page, empty] of [
+      [{ data: [], nextCursor: null }, true],
+      [{ data: [], nextCursor: null, backwardsCursor: "omitted" }, false],
+      [
+        {
+          data: [{ ...interrupted, status: "completed", items: [] }],
+          nextCursor: null,
+        },
+        false,
+      ],
+      [{ data: [interrupted], nextCursor: null }, false],
+    ]) {
+      const f = await readWorker((method) =>
+        method === "thread/turns/list" ? page : undefined,
+      );
+      const opened = await f.worker.request("session/load", loadParams);
+      assert.equal(
+        opened._meta?.farfoldVerifiedEmpty,
+        empty ? threadId : undefined,
+      );
+      assert.equal(
+        methods(f).filter((name) => name === "thread/turns/list").length,
+        1,
+      );
+      assert.ok(!methods(f).includes("turn/start"));
+    }
+    const f = await readWorker();
+    const created = await f.worker.request("session/new", openParams);
+    assert.equal(created._meta?.farfoldVerifiedEmpty, undefined);
+  },
+);
+
+native(
   "replays a stopped turn before admitting a new reply on the same idle owner",
   async () => {
     const f = await readWorker((method) => {

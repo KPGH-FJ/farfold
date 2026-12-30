@@ -391,6 +391,7 @@ export class PromptRequestOwner {
     private onOffer: () => void,
     private onEnd: () => void,
     readonly confirmDelivery: () => void,
+    readonly restoreUnsubmitted: () => boolean,
   ) {
     this.connectionId = thread.connectionId;
     this.submission = currentSubmission(thread);

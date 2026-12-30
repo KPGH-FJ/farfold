@@ -43,6 +43,17 @@ fn allows_worker_history(
         && preview_token.is_none()
 }
 
+fn worker_confirmed_empty(
+    official_work: bool,
+    original_load: bool,
+    session_id: &str,
+    response: &serde_json::Value,
+) -> bool {
+    official_work
+        && original_load
+        && response.get("_meta") == Some(&serde_json::json!({"farfoldVerifiedEmpty": session_id}))
+}
+
 /// Open a session inside the connection task: send `session/new` (or
 /// `session/load` for a known id), install the session route, spawn the
 /// pump, register the handle, then apply requested config options.
@@ -143,14 +154,14 @@ pub(crate) async fn open_session_on_connection(
     let resumed = native_session_id.is_some();
     let mut received =
         load_notifications::Opening::new(native_session_id.as_deref(), &ops, pending);
-    if allows_worker_history(
+    let worker_history = allows_worker_history(
         pi_sdk,
         copilot_sdk,
         ops.official_work,
         purpose,
         preview_token.as_deref(),
-    ) && let Some(prefix) = received.as_mut()
-    {
+    );
+    if worker_history && let Some(prefix) = received.as_mut() {
         // Interpret a worker outcome only in its original load, never live.
         prefix.worker_history = true;
     }
@@ -293,7 +304,12 @@ pub(crate) async fn open_session_on_connection(
         drop(mcp.take());
         browser_unavailable = Some(super::super::transient_mcp::McpUnavailable::PreparationFailed);
     }
-    let mut history_empty_confirmed = false;
+    let mut history_empty_confirmed = worker_confirmed_empty(
+        ops.official_work,
+        resumed && worker_history,
+        &session_id,
+        &response,
+    );
     if resumed
         && purpose == super::super::open_purpose::OpenPurpose::Conversation
         && ops.live_status_enabled
@@ -758,7 +774,23 @@ async fn set_draft_title(
 
 #[cfg(test)]
 mod tests {
-    use super::allows_worker_history;
+    use super::{allows_worker_history, worker_confirmed_empty};
+
+    #[test]
+    fn worker_empty_requires_matching_original_load_and_official_owner() {
+        let matched = serde_json::json!({"_meta":{"farfoldVerifiedEmpty":"original"}});
+        assert!(worker_confirmed_empty(true, true, "original", &matched));
+        assert!(!worker_confirmed_empty(false, true, "original", &matched));
+        assert!(!worker_confirmed_empty(true, false, "original", &matched));
+        assert!(!worker_confirmed_empty(true, true, "other", &matched));
+        for reply in [
+            serde_json::json!({}),
+            serde_json::json!({"_meta":{"farfoldVerifiedEmpty":true}}),
+            serde_json::json!({"_meta":{"farfoldVerifiedEmpty":"original","messageCount":1}}),
+        ] {
+            assert!(!worker_confirmed_empty(true, true, "original", &reply));
+        }
+    }
 
     #[test]
     fn stopped_history_requires_the_original_sdk_conversation_prefix() {

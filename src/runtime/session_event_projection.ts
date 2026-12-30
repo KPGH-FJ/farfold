@@ -229,6 +229,29 @@ export function applySessionEvent(
     const owner = endingOwner;
     if (!s.running && !s.uncertainPrompt && !s.connectionOutcomeUnknown) return;
     effects?.clearStop();
+    if (
+      live &&
+      effects?.owns() &&
+      owner &&
+      (activityConnectionId === undefined ||
+        activityConnectionId === s.connectionId) &&
+      e.rejectedBeforeStart === true &&
+      e.error === "SERVICE_UNAVAILABLE" &&
+      !e.stopReason &&
+      !e.failure &&
+      !e.resultUnconfirmed &&
+      owner.restoreUnsubmitted()
+    ) {
+      owner.end();
+      forgetSessionIdentity(s);
+      s.sourceError = true;
+      s.openError = STRINGS.service.unsubmitted;
+      pauseQueue(s, s.connectionOutcomeUnknown ? "uncertain" : "unavailable");
+      effects.emit();
+      effects.finishActivity();
+      effects.refresh();
+      return;
+    }
     const delivered =
       owner &&
       typeof e.stopReason === "string" &&

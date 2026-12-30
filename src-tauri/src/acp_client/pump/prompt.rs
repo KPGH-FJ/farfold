@@ -22,6 +22,18 @@ fn confirmed_service<'a>(
     }
 }
 
+fn official_scope_rejected(
+    official_work: bool,
+    matched_wire_error: bool,
+    error: &agent_client_protocol::Error,
+) -> bool {
+    official_work
+        && matched_wire_error
+        && error.code == ErrorCode::InternalError
+        && error.data.is_none()
+        && error.message == "Codex work scope could not be confirmed before turn/start"
+}
+
 fn copilot_text_preparation_error(
     verified_copilot_sdk: bool,
     matched_wire_error: bool,
@@ -106,6 +118,7 @@ pub(super) struct Outcome {
     pub receipt_id: u64,
     pub result: Result<Value, String>,
     pub matched_wire_error: bool,
+    pub rejected_before_start: bool,
     pub result_unconfirmed: bool,
 }
 pub(super) struct Active {
@@ -386,6 +399,7 @@ pub(super) async fn send(
         config_store.service_record.as_ref(),
         Some(ServiceRecord::PiSdk { origin }) if origin.source_fingerprint.is_some()
     );
+    let official_work = ctx.ops.official_work;
     let verified_copilot_sdk = config_store
         .service_record
         .as_ref()
@@ -406,12 +420,18 @@ pub(super) async fn send(
                     !agent_client_protocol::is_incoming_transport_closed(error)
                         && observation.matched_wire_error()
                 });
+                let rejected_before_start = outcome.as_ref().is_err_and(|error| {
+                    official_scope_rejected(official_work, matched_wire_error, error)
+                });
                 let outcome = outcome
                     .and_then(|response| {
                         serde_json::to_value(&response)
                             .map_err(agent_client_protocol::Error::into_internal_error)
                     })
                     .map_err(|error| {
+                        if rejected_before_start {
+                            return "SERVICE_UNAVAILABLE".into();
+                        }
                         if let Some(message) = copilot_text_preparation_error(
                             verified_copilot_sdk,
                             matched_wire_error,
@@ -441,6 +461,7 @@ pub(super) async fn send(
                     receipt_id,
                     result: outcome,
                     matched_wire_error,
+                    rejected_before_start,
                     result_unconfirmed,
                 });
                 Ok(())
@@ -561,6 +582,7 @@ pub(super) fn publish_turn_end(
         receipt_id,
         result,
         matched_wire_error,
+        rejected_before_start,
         result_unconfirmed,
     } = outcome;
     ctx.tools.finish_prompt(
@@ -577,7 +599,9 @@ pub(super) fn publish_turn_end(
     let failure = failures.finish(result.as_ref().ok());
     let mut event = turn_end_event(result, result_unconfirmed);
     event["promptReceiptId"] = receipt_id.into();
-    if matched_wire_error {
+    if rejected_before_start {
+        event["rejectedBeforeStart"] = true.into();
+    } else if matched_wire_error {
         event["failedWorkCloseAvailable"] = true.into();
     }
     if let Some(failure) = failure {
@@ -658,6 +682,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn scope_rejection_requires_this_worker_and_its_matched_error_only() {
+        let message = "Codex work scope could not be confirmed before turn/start";
+        let error = agent_client_protocol::Error::new(-32603, message);
+        assert!(official_scope_rejected(true, true, &error));
+        assert!(!official_scope_rejected(false, true, &error));
+        assert!(!official_scope_rejected(true, false, &error));
+        assert!(!official_scope_rejected(
+            true,
+            true,
+            &error.data(serde_json::json!({}))
+        ));
+        assert!(!official_scope_rejected(
+            true,
+            true,
+            &agent_client_protocol::Error::new(-32602, message)
+        ));
+        assert!(!official_scope_rejected(
+            true,
+            true,
+            &agent_client_protocol::Error::new(-32603, "Codex reported that this request failed")
+        ));
+    }
 
     #[test]
     fn verified_copilot_maps_only_the_exact_matched_preparation_error() {

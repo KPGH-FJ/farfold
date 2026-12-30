@@ -190,6 +190,7 @@ export async function drainPrompt(
     }
   };
   let admitted = false;
+  let restored = false;
   const admit = () => {
     if (admitted) return;
     admitted = true;
@@ -282,6 +283,37 @@ export async function drainPrompt(
           settleEditor?.();
         }
       },
+      () => {
+        if (
+          restored ||
+          submission.deliveryConfirmed ||
+          !submission.connectionId ||
+          submission.connectionId !== s.connectionId ||
+          s.connectionLost ||
+          hooks.thread(key) !== s ||
+          hooks.owners.get(s) !== owner ||
+          (s.promptSubmission && s.promptSubmission !== submission) ||
+          (s.uncertainPrompt && s.uncertainPrompt !== blocks)
+        )
+          return false;
+        // The local handoff succeeded, but the source refused this input
+        // before starting. Keep it once at the head, even when the final
+        // admission reply comes later or was lost. Never replace the editor.
+        restored = true;
+        const awaiting = s.promptSubmission === submission;
+        s.items = s.items.filter((entry) => entry !== item);
+        s.roundItemBase = s.items.length;
+        admit();
+        if (awaiting) s.promptSubmission = undefined;
+        if (!s.queued.includes(blocks)) s.queued.unshift(blocks);
+        s.running = false;
+        s.stopping = false;
+        s.stopUnconfirmed = false;
+        s.connectionOutcomeUnknown =
+          owner.unconfirmedToolExit || unconfirmedCompactionOutcome(s);
+        if (!awaiting) settleEditor?.();
+        return true;
+      },
     );
     hooks.owners.set(s, owner);
     submission.dispatched = true;
@@ -302,6 +334,7 @@ export async function drainPrompt(
       reported.status === "unknown" && owner.hasCurrentWaitingCancellation()
         ? { status: "rejected", reason: "send_wait_cancelled" }
         : reported;
+    if (restored) return { status: "accepted" };
     if (hooks.thread(key) !== s) return result;
     if (result.status === "accepted") delete item.deliveryPending;
     if (
@@ -423,6 +456,7 @@ export async function drainPrompt(
   } catch (error) {
     if (hooks.thread(key) !== s) return { status: "unknown" };
     if (!submission.dispatched && !canPrepare()) return rejectPreparation();
+    if (restored) return { status: "accepted" };
     if (submission.dispatched && submission.deliveryConfirmed) {
       admit();
       return { status: "accepted" };

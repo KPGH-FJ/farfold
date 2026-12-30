@@ -64,6 +64,8 @@ class RpcError extends Error {
   }
 }
 
+class ScopeRejection extends RpcError {}
+
 const unavailable = () =>
   new RpcError(-32603, "Codex work connection could not be verified");
 const invalid = () =>
@@ -201,6 +203,13 @@ function displayLocationsFit(locations) {
 }
 
 function errorResult(error) {
+  if (error instanceof ScopeRejection)
+    return {
+      error: {
+        code: -32603,
+        message: "Codex work scope could not be confirmed before turn/start",
+      },
+    };
   const safe = error instanceof RpcError ? error : unavailable();
   return { error: { code: safe.code, message: safe.message } };
 }
@@ -682,17 +691,20 @@ export function createCodexWork(target, native, host, fail) {
         name: newThreadName,
       });
     }
-    const updates = resumed ? await replay() : [];
+    const history = resumed ? await replay() : undefined;
     await verifyIdleThread(!resumed);
     await verifyAccount();
     if (!owner.valid || epoch !== accountEpoch) throw unavailable();
-    for (const update of updates) {
+    for (const update of history?.updates ?? []) {
       await emit(update);
       if (!owner.valid || epoch !== accountEpoch) throw unavailable();
     }
     owner.ready = true;
     return resumed
-      ? { configOptions: options }
+      ? {
+          configOptions: options,
+          ...(history.empty && { _meta: { farfoldVerifiedEmpty: owner.id } }),
+        }
       : { sessionId: owner.id, configOptions: options };
   }
 
@@ -740,6 +752,7 @@ export function createCodexWork(target, native, host, fail) {
 
   async function replay() {
     const turns = [];
+    let empty = false;
     const seen = new Set();
     let cursor;
     let bytes = 0;
@@ -763,6 +776,14 @@ export function createCodexWork(target, native, host, fail) {
         throw unavailable();
       bytes += Buffer.byteLength(JSON.stringify(page.data));
       if (bytes > maxHistoryBytes) throw unavailable();
+      // A completed zero-turn response is stronger than having no
+      // display updates (e.g. a non-text turn). Never infer it from those.
+      if (!cursor && !page.data.length && page.nextCursor === null)
+        empty =
+          page.backwardsCursor == null &&
+          Object.keys(page).every((k) =>
+            ["data", "nextCursor", "backwardsCursor"].includes(k),
+          );
       turns.push(...page.data);
       cursor = page.nextCursor;
       if (cursor) {
@@ -770,7 +791,7 @@ export function createCodexWork(target, native, host, fail) {
         seen.add(cursor);
       }
     } while (cursor);
-    return historyUpdates(owner.id, turns, target.cwd);
+    return { updates: historyUpdates(owner.id, turns, target.cwd), empty };
   }
 
   function interrupt(run) {
@@ -959,7 +980,14 @@ export function createCodexWork(target, native, host, fail) {
         throw new RpcError(-32603, "Codex reported that this request failed");
       fail();
     } catch (error) {
-      if (!run.sent || run.terminal?.status === "failed") throw error;
+      if (!run.sent) {
+        // Only this branch can certify no turn/start. Keep the pipe open
+        // for its matching reply, but never reuse the obsolete verification.
+        owner.valid = false;
+        const safe = error instanceof RpcError ? error : unavailable();
+        throw new ScopeRejection(-32603, safe.message);
+      }
+      if (run.terminal?.status === "failed") throw error;
       // No known outcome: never reply as rejected or retry the native prompt.
       fail();
     } finally {

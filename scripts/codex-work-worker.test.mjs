@@ -42,8 +42,9 @@ import {
 
 const stdioPeer = `
 import { createInterface } from "node:readline";
-const { replies, threadId, turnId, limit, oversize, readOnly } = JSON.parse(process.argv[1]);
+const { replies, threadId, turnId, limit, oversize, readOnly, drift } = JSON.parse(process.argv[1]);
 let turns = 0;
+let checks = 0;
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 const notification = (method, params) => ({jsonrpc:"2.0", method, params});
 for await (const line of createInterface({input: process.stdin})) {
@@ -53,6 +54,9 @@ for await (const line of createInterface({input: process.stdin})) {
   if (id === undefined) continue;
   if (method !== "turn/start") {
     if (!Object.hasOwn(replies, method)) process.exit(2);
+    if (drift && method === "thread/read" && ++checks === 2) {
+      send(notification(drift, {threadId, status:{type:"active"}}));
+    }
     send({jsonrpc:"2.0", id, result: replies[method]});
     continue;
   }
@@ -78,7 +82,7 @@ for await (const line of createInterface({input: process.stdin})) {
 }
 `;
 
-async function stdioFixture(oversize, readOnly = false) {
+async function stdioFixture(oversize, readOnly = false, drift) {
   const original = { ...thread, name: "Farfold", path: rollout };
   const limit = 8 * 1024 * 1024;
   const replies = {
@@ -112,7 +116,15 @@ async function stdioFixture(oversize, readOnly = false) {
       "--input-type=module",
       "-e",
       stdioPeer,
-      JSON.stringify({ replies, threadId, turnId, limit, oversize, readOnly }),
+      JSON.stringify({
+        replies,
+        threadId,
+        turnId,
+        limit,
+        oversize,
+        readOnly,
+        drift,
+      }),
     ],
     {
       env: { ...process.env, CODEX_HOME: profile },
@@ -152,6 +164,37 @@ async function stdioFixture(oversize, readOnly = false) {
     throw error;
   }
 }
+
+it
+  .runIf(hasRolloutOwner)
+  .each([
+    "account/updated",
+    "thread/status/changed",
+    "model/rerouted",
+    "thread/settings/updated",
+  ])(
+  "reports drift before turn/start on the original request without reusing the invalid owner: %s",
+  async (drift) => {
+    const { send, next, close } = await stdioFixture(false, true, drift);
+    try {
+      send(3, "session/prompt", promptParams);
+      assert.deepEqual(await next(), {
+        jsonrpc: "2.0",
+        id: 3,
+        error: {
+          code: -32603,
+          message: "Codex work scope could not be confirmed before turn/start",
+        },
+      });
+      send(4, "session/prompt", promptParams);
+      const later = await next();
+      assert.equal(later.id, 4);
+      assert.equal(later.error.code, -32602);
+    } finally {
+      close();
+    }
+  },
+);
 
 it("forwards an owned near-limit stdio frame and its expanded edit before the prompt result", async ({
   skip,

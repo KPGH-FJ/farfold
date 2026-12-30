@@ -138,6 +138,77 @@ function event(value: unknown) {
 const calls = (name: string) =>
   h.invoke.mock.calls.filter(([command]) => command === name);
 
+it.each(["before", "after", "lost", "late"])(
+  "pauses the owned unsubmitted input before newer work and retires its connection proof, admission %s",
+  async (order) => {
+    state.readOnlyWorkVerified = true;
+    const { request, args, resolve } = await send();
+    progress(args, "offered");
+    const following: PromptBlock[] = [{ type: "text", text: "keep next" }];
+    await threads.send(state.key, following);
+    const refused = {
+      kind: "turnEnd",
+      promptReceiptId: 11,
+      error: "SERVICE_UNAVAILABLE",
+      rejectedBeforeStart: true,
+    };
+    event({ ...refused, promptReceiptId: 12 });
+    expect(state.running).toBe(true);
+    expect(state.sourceError).toBeFalsy();
+    if (order === "before" || order === "lost") event(refused);
+    resolve({
+      status: order === "lost" || order === "late" ? "unknown" : "accepted",
+    });
+    await request;
+    if (order === "after" || order === "late") event(refused);
+    expect(state.sourceError).toBe(true);
+    expect(state.openError).toContain("尚未发送");
+    expect(state.connectionOutcomeUnknown).toBe(false);
+    expect(state.running).toBe(false);
+    expect(state.uncertainPrompt).toBeNull();
+    expect(state.queued).toEqual([blocks, following]);
+    expect(state.queuePaused).toBe("unavailable");
+    expect(state.items.some((x) => x.kind === "user")).toBe(false);
+    expect(drafts.composerDrafts.read("session:" + state.key).text).toBe(
+      "keep local draft",
+    );
+    event(refused);
+    expect(state.queued).toEqual([blocks, following]);
+    expect(calls("session_prompt")).toHaveLength(1);
+    await drafts.draftPersistence.flush();
+    const saved = drafts.draftQueues.read(state.key);
+    expect(saved?.blocks).toEqual([blocks, following]);
+    expect(saved?.uncertainIndex).toBeNull();
+    expect(saved?.outcomeUnknown).toBeFalsy();
+    const { restoreQueue } = await import("./session_recovery");
+    const cold = { ...state, queued: [] as PromptBlock[][], queuePaused: null };
+    restoreQueue(cold, saved);
+    expect(cold.queued).toEqual([blocks, following]);
+    expect(cold.queuePaused).toBe("stopped");
+    expect(cold.uncertainPrompt).toBeNull();
+  },
+);
+
+it("does not requeue an ordinary wire error, a lookalike string or a foreign session event", async () => {
+  const { request, args, resolve } = await send();
+  progress(args, "offered");
+  resolve({ status: "accepted" });
+  await request;
+  event({
+    kind: "turnEnd",
+    sessionId: state.nativeSessionId,
+    promptReceiptId: 11,
+    error: "SERVICE_UNAVAILABLE",
+    rejectedBeforeStart: true,
+  });
+  expect(state.running).toBe(true);
+  event({ kind: "turnEnd", promptReceiptId: 11, error: "SERVICE_UNAVAILABLE" });
+  expect(state.connectionOutcomeUnknown).toBe(true);
+  expect(state.queued).toEqual([]);
+  expect(state.sourceError).toBeFalsy();
+  expect(calls("session_prompt")).toHaveLength(1);
+});
+
 it.each([false, true])(
   "keeps the original service recovery action when its private notice arrived first: %s",
   async (receiveNotice) => {

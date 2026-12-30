@@ -446,6 +446,7 @@ it.each(["both", "service", "check", "write with service"] as const)(
 );
 it.each([
   "lost",
+  "scope unverified",
   "opening",
   "changed model",
   "missing check",
@@ -459,6 +460,10 @@ it.each([
     thread.connectionId = "current";
     expect(workComposer(thread).note).toBe(S.readOnlyWorkConfirmed);
     if (cause === "lost") thread.connectionLost = true;
+    if (cause === "scope unverified") {
+      thread.sourceError = true;
+      thread.openError = STRINGS.service.unsubmitted;
+    }
     if (cause === "opening") thread.reconnecting = true;
     if (cause === "changed model") thread.modelDrift = true;
     if (cause === "missing check") thread.configCheck = null;

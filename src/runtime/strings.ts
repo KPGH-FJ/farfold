@@ -180,6 +180,7 @@ export const STRINGS = {
     loadFailed: "无法读取 API 配置",
     retry: "重试",
     reconnect: "请检查账号与服务，再重新连接此对话",
+    unsubmitted: "尚未发送。未能核实账号或权限，原内容已保留在队列中。",
   },
   access: {
     authRequired:
