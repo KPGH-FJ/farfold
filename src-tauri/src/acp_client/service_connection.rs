@@ -1,6 +1,10 @@
 //! Service selection is launch metadata on the existing connection owner.
 //! Secrets live in launch delivery, never in keys, status or history.
-use std::{collections::HashMap, path::Path, sync::atomic::Ordering};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, atomic::Ordering},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -311,6 +315,7 @@ impl AcpManager {
             draft_wait,
             preparation_view,
             None,
+            None,
         )
         .await
     }
@@ -328,6 +333,7 @@ impl AcpManager {
         draft_wait: Option<&super::draft_wait::DraftWait>,
         preparation_view: Option<PreparationView>,
         sdk: Option<SdkOpen>,
+        restored: Option<super::compute_dispatch::Binding>,
     ) -> Result<(AgentConnectionStatus, ManagedConnection), String> {
         let _configuration = if let Some(wait) = draft_wait {
             wait.admit(&agent.id, |owner| {
@@ -356,13 +362,16 @@ impl AcpManager {
         }
         let mut selection = selection;
         let choice = draft_wait.and_then(|wait| wait.preparation.get()).cloned();
-        let resource = super::compute_dispatch::before_launch(
-            store,
-            &current,
-            cwd,
-            &mut selection,
-            choice.clone(),
-        )?;
+        let resource =
+            super::compute_dispatch::before_launch(store, &current, cwd, &mut selection, choice)?
+                .map(Arc::new);
+        if let Some(restored) = restored
+            && !resource
+                .as_ref()
+                .is_some_and(|launch| launch.binding == restored)
+        {
+            return Err("原对话的费用来源已改变，请检查账号与服务。".into());
+        }
         let (sdk, copilot) = match sdk {
             Some(SdkOpen::Pi(open)) => {
                 let row = current.clone();
@@ -383,7 +392,7 @@ impl AcpManager {
                     selection.as_ref(),
                     expected.as_ref(),
                     open,
-                    choice.clone(),
+                    resource.clone(),
                 )
                 .await?,
             ),
@@ -399,6 +408,7 @@ impl AcpManager {
             let row = current.clone();
             let data_dir = self.data_directory().to_owned();
             let location = cwd.to_owned();
+            let launch = resource.clone().ok_or("请重新选择账号与服务")?;
             let (mut prepared, goose_upstream) = store
                 .run(move |store| {
                     if super::service_config::copilot::registered(&row)
@@ -410,13 +420,7 @@ impl AcpManager {
                     if goose && !super::service_config::goose::verified(&row, store, &data_dir) {
                         return Err(super::service_config::goose::UNAVAILABLE.into());
                     }
-                    super::compute_dispatch::require_launch(
-                        store,
-                        &row,
-                        &location,
-                        &selection,
-                        choice.as_deref(),
-                    )?;
+                    launch.recheck(store, &row, &location, &selection)?;
                     let snapshot =
                         crate::credentials::service_snapshot(store, &selection, expected.as_ref())?;
                     // Explicit service selection does not inherit the legacy global
@@ -507,7 +511,7 @@ impl AcpManager {
                 preparation_view,
                 sdk,
                 copilot,
-                Some(agent),
+                Some((agent, resource.as_deref())),
             )
             .await?;
         let connection = self
@@ -534,7 +538,7 @@ impl AcpManager {
         selection: Option<&ServiceSelection>,
         expected: Option<&ServiceIdentity>,
         open: SdkOpen,
-        choice: Option<std::sync::Arc<super::compute_dispatch::preparation::Prepared>>,
+        launch: Option<Arc<super::compute_dispatch::Launch>>,
     ) -> Result<Option<(ServiceContext, super::copilot_sdk::launch::Launch)>, String> {
         let agent = agent.clone();
         let data = self.data_directory().to_owned();
@@ -592,7 +596,7 @@ impl AcpManager {
                         &installation,
                         restored,
                     )?;
-                    super::compute_dispatch::require_launch(store, &agent, &cwd, &selected, choice.as_deref())?;
+                    launch.as_deref().ok_or(COPILOT_SDK_UNAVAILABLE)?.recheck(store, &agent, &cwd, &selected)?;
                     let snapshot =
                         crate::credentials::service_snapshot(store, &selected, expected.as_ref())?;
                     let context = ServiceContext {

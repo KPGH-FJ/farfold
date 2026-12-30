@@ -157,8 +157,8 @@ impl Prepared {
         Ok(())
     }
 
-    pub(super) fn same_owner(&self, manager: &AcpManager, window: &Window) -> bool {
-        owner(manager, window, &self.reference).is_ok_and(|caller| caller == self.owner)
+    pub(super) fn same_owner(&self, caller: &Owner) -> bool {
+        *caller == self.owner
     }
 
     fn confirm(&self, store: &MetaStore, blocks: &[Block]) -> Result<bool, String> {
@@ -316,7 +316,11 @@ impl Pool {
     }
 }
 
-fn owner(manager: &AcpManager, window: &Window, reference: &str) -> Result<Owner, String> {
+pub(in crate::acp_client) fn owner(
+    manager: &AcpManager,
+    window: &Window,
+    reference: &str,
+) -> Result<Owner, String> {
     manager
         .history_admission
         .owner(window, reference, "compute")
@@ -366,15 +370,13 @@ fn bound_target(
 
 pub(super) fn manual_guard(
     manager: &AcpManager,
-    window: &Window,
+    caller: &Owner,
     reference: &str,
     session: &str,
     connection: &str,
     current: &serde_json::Value,
 ) -> Result<Arc<Prepared>, String> {
-    let guard = manager
-        .preparations
-        .current(reference, &owner(manager, window, reference)?)?;
+    let guard = manager.preparations.current(reference, caller)?;
     guard.bind_manual(session, connection, current)?;
     Ok(guard)
 }

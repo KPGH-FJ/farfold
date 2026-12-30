@@ -5,7 +5,7 @@ use crate::{
         commands::{Change, update},
         policy::{Access, AccessInput, PauseInput, Rule},
     },
-    credentials::SETTING,
+    credentials::{SETTING, ServiceSelection},
     meta_store::AgentRow,
 };
 use serde_json::{Value, json};
@@ -41,6 +41,29 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn reopen(&mut self) {
+        self.store = MetaStore::open(&self.dir.path().join("metadata.db")).unwrap();
+    }
+
+    fn manual(&self, path: &ResourcePath) -> bool {
+        self.permit(path).is_ok()
+    }
+
+    fn permit(&self, path: &ResourcePath) -> Result<resources::Permit, String> {
+        resources::authorize(
+            &self.store,
+            &self.store.get_agent(&path.agent_id).unwrap().unwrap(),
+            &ServiceSelection {
+                id: path.service_id.clone(),
+                revision: Some(path.service_revision.clone()),
+                model: path.model.clone(),
+            },
+            &self.dir.path().canonicalize().unwrap(),
+            false,
+            "manual",
+        )
+    }
+
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = MetaStore::open(&dir.path().join("metadata.db")).unwrap();
@@ -199,12 +222,183 @@ fn one_configuration_no_other_service_no_implicit_grant_or_price() {
     ] {
         assert!(!serialized.contains(private));
     }
+    // Only model:free has a window. The stored recheck cannot grant the
+    // service, identify an account, or stand in for a balance.
+    let policy = f
+        .store
+        .get_setting(MetaStore::RESOURCE_POLICY)
+        .unwrap()
+        .unwrap();
+    assert!(policy["grants"].as_object().unwrap().is_empty());
+    assert_eq!(policy["automatic"]["enabled"], false);
+    let marks = policy["rechecks"].as_object().unwrap();
+    assert_eq!(marks.len(), 1);
+    for (key, value) in marks {
+        for reference in [key.as_str(), value.as_str().unwrap()] {
+            assert_eq!(reference.len(), 64);
+            assert!(reference.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+    }
+    for private in [
+        "fixture-",
+        "never-display",
+        "usage",
+        "remaining",
+        "model:free",
+    ] {
+        assert!(!policy.to_string().contains(private));
+    }
+}
+
+#[test]
+fn known_limits_survive_reopening_for_new_and_previously_manual_choices() {
+    for manual in [false, true] {
+        let mut f = Fixture::new();
+        let snapshot = f.all();
+        assert!(f.manual(selected(&snapshot)));
+        if manual {
+            update(
+                &f.store,
+                f.dir.path(),
+                Change::Access(AccessInput {
+                    revision: snapshot.revision.clone(),
+                    path_id: selected(&snapshot).path_id.clone(),
+                    access: Access::Manual,
+                    paid: Rule::Allow,
+                    external: Rule::Allow,
+                    priority: None,
+                }),
+            )
+            .unwrap();
+            let old_policy = f
+                .store
+                .get_setting(MetaStore::RESOURCE_POLICY)
+                .unwrap()
+                .unwrap();
+            assert!(old_policy.get("rechecks").is_none());
+        }
+        f.publish(&capped());
+        f.reopen();
+        let reopened = f.all();
+        assert!(!selected(&reopened).available);
+        assert!(!f.manual(selected(&reopened)));
+        assert!(
+            f.manual(
+                reopened
+                    .paths
+                    .iter()
+                    .find(|p| p.service_id == "two" && p.model == "model")
+                    .unwrap()
+            )
+        );
+        assert!(
+            f.finish(&f.target(), Err(ReadError::Unverified(UNVERIFIED.into())))
+                .is_err()
+        );
+        f.reopen();
+        assert!(!f.manual(selected(&f.all())));
+        let mut other = body();
+        other["data"]["workspace_id"] = json!("other-workspace");
+        let changed = f.publish(&other);
+        assert!(!f.manual(selected(&changed)));
+        f.reopen();
+        let cleared = f.publish(&body());
+        assert_eq!(cleared.revision, f.all().revision);
+        assert!(selected(&cleared).available);
+        f.reopen();
+        let restored = f.all();
+        assert!(f.manual(selected(&restored)));
+        assert!(
+            !f.manual(
+                restored
+                    .paths
+                    .iter()
+                    .find(|p| p.service_id == "one" && p.model == "model:free")
+                    .unwrap()
+            )
+        );
+    }
+}
+
+#[test]
+fn first_budget_blocks_other_models_before_any_path_is_published() {
+    let mut f = Fixture::new();
+    let before = f.all();
+    let target = f.target();
+    let first = selected(&before);
+    let second = before
+        .paths
+        .iter()
+        .find(|path| path.service_id == first.service_id && path.model != first.model)
+        .unwrap();
+    let pending = f.permit(second).unwrap();
+    let service = credentials::resource::selected(
+        f.store.get_setting(SETTING).unwrap(),
+        &second.service_id,
+        &second.model,
+    )
+    .unwrap();
+    let identity = service.identity(&second.model);
+    let launch = credentials::selected_service_revision(&identity, &service.revision);
+    let report = openrouter::report(&capped(), resources::now().unwrap()).unwrap();
+    target.restrict(&f.store, &report, first).unwrap();
+    // Interleave a final send and a fresh manual choice ahead of the
+    // per-path publications. Neither may consume the former permission.
     assert!(
-        f.store
-            .get_setting(MetaStore::RESOURCE_POLICY)
-            .unwrap()
-            .is_none()
+        resources::with_permit(
+            &f.store,
+            &pending,
+            &identity,
+            &launch,
+            || -> Result<(), ()> {
+                panic!("committed while the other model was awaiting publication")
+            }
+        )
+        .is_err()
     );
+    assert!(!f.manual(first) && !f.manual(second));
+    assert!(f.all().paths.iter().all(|p| !p.source_verified));
+    resources::observe(&f.store, report.fact(first)).unwrap();
+    target.invalidate(&f.store).unwrap();
+    f.reopen();
+    let recovered = f.all();
+    for path in &recovered.paths {
+        assert_eq!(f.manual(path), path.service_id != first.service_id);
+    }
+}
+
+#[test]
+fn interrupted_multi_model_read_cannot_release_an_earlier_restriction() {
+    let mut f = Fixture::new();
+    f.publish(&capped());
+    f.reopen();
+    let snapshot = f.all();
+    let report = openrouter::report(&body(), resources::now().unwrap()).unwrap();
+    resources::observe(&f.store, report.fact(selected(&snapshot))).unwrap();
+    let partial = f.all();
+    assert!(!f.manual(selected(&partial)));
+    let mut paths = vec![selected(&partial)];
+    paths.push(
+        partial
+            .paths
+            .iter()
+            .find(|p| p.service_id == "one" && p.model == "model:free")
+            .unwrap(),
+    );
+    assert!(resources::finish_read(&f.store, &paths, &partial.policy_revision).is_err());
+    f.reopen();
+    assert!(!f.manual(selected(&f.all())));
+    let mut pool = f.store.get_setting(SETTING).unwrap().unwrap();
+    pool[0]["secretRef"] = json!("replacement");
+    f.store.set_setting(SETTING, &pool).unwrap();
+    assert!(f.manual(selected(&f.all())));
+    f.pause(true);
+    let policy = f
+        .store
+        .get_setting(MetaStore::RESOURCE_POLICY)
+        .unwrap()
+        .unwrap();
+    assert!(policy.get("rechecks").is_none());
 }
 
 #[test]
@@ -320,6 +514,12 @@ fn expired_unknown_owner_management_and_malformed_limits_never_attest() {
     let old = openrouter::report(&body(), resources::now().unwrap() - 301_000).unwrap();
     assert!(f.finish(&f.target(), Ok(old)).is_err());
     assert!(!selected(&f.all()).source_verified);
+    assert!(
+        f.store
+            .get_setting(MetaStore::RESOURCE_POLICY)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

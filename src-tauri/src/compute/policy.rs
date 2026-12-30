@@ -1,9 +1,12 @@
 //! User policy lives in settings. A revision belongs to the path, resource,
 //! automatic mode or canonical folder it actually changed.
-use crate::credentials::digest;
+use crate::credentials::{digest, resource::Service};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 pub(super) const CHANGED: &str = "账号、服务或使用范围已改变，请重新核实。";
 const INVALID: &str = "无法读取账号与服务的使用范围，原设置已保留。";
@@ -70,6 +73,10 @@ pub(super) struct Policy {
     pauses: BTreeMap<String, Switch>,
     scopes: BTreeMap<String, Folder>,
     grants: BTreeMap<String, Grant>,
+    // Only remember that this exact service revision and model require a
+    // new reading. No account names, balances, requests or grants.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rechecks: BTreeMap<String, String>,
 }
 
 pub(super) struct Effective {
@@ -126,10 +133,21 @@ impl Policy {
                 pauses: BTreeMap::new(),
                 scopes: BTreeMap::new(),
                 grants: BTreeMap::new(),
+                rechecks: BTreeMap::new(),
             });
         };
         let policy: Self = serde_json::from_value(value).map_err(|_| INVALID)?;
         if policy.version != 1
+            || policy
+                .rechecks
+                .keys()
+                .chain(policy.rechecks.values())
+                .any(|id| {
+                    id.len() != 64
+                        || !id
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
             || policy.automatic.revision > policy.serial
             || policy.grants.values().any(|grant| {
                 grant.revision > policy.serial
@@ -152,6 +170,59 @@ impl Policy {
 
     pub fn encode(&self) -> Result<Value, String> {
         serde_json::to_value(self).map_err(|_| INVALID.into())
+    }
+
+    // Receiving a reading changes path eligibility, never the user's
+    // decision. The source command checks the latter across the whole read.
+    pub fn user_revision(&self) -> String {
+        digest(&(
+            self.version,
+            self.serial,
+            &self.automatic,
+            &self.pauses,
+            &self.scopes,
+            &self.grants,
+        ))
+    }
+
+    fn key(service: &Service, model: &str) -> String {
+        digest(&(&service.id, &service.revision, model))
+    }
+
+    pub fn requires_reading(&self, service: &Service, model: &str) -> bool {
+        !self.rechecks.is_empty() && self.rechecks.contains_key(&Self::key(service, model))
+    }
+
+    pub fn restrict(&mut self, service: &Service, model: &str, payer: &str) -> bool {
+        let key = Self::key(service, model);
+        let proof = digest(&(&key, payer));
+        if self.rechecks.get(&key) == Some(&proof) {
+            return false;
+        }
+        self.rechecks.insert(key, proof);
+        true
+    }
+
+    pub fn clear_restriction(&mut self, service: &Service, model: &str, payer: &str) -> bool {
+        let key = Self::key(service, model);
+        if self.rechecks.get(&key) != Some(&digest(&(&key, payer))) {
+            return false;
+        }
+        self.rechecks.remove(&key);
+        true
+    }
+
+    pub fn prune_rechecks(&mut self, services: &[Service]) -> bool {
+        if self.rechecks.is_empty() {
+            return false;
+        }
+        let current: BTreeSet<_> = services
+            .iter()
+            .flat_map(|service| service.models.iter().map(|model| Self::key(service, model)))
+            .collect();
+        let before = self.rechecks.len();
+        self.rechecks.retain(|key, _| current.contains(key));
+        before != self.rechecks.len()
     }
 
     pub fn automatic(&self) -> bool {

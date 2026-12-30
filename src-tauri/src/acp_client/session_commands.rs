@@ -738,7 +738,9 @@ pub async fn session_prompt(
             content: &content,
             draft: draft_input,
             reference: prepared_intent.as_deref(),
-            window: &window,
+            caller: prepared_intent.as_deref().and_then(|reference| {
+                super::compute_dispatch::preparation::owner(&manager, &window, reference).ok()
+            }),
             connection: connection_id.as_deref(),
         },
     ) else {

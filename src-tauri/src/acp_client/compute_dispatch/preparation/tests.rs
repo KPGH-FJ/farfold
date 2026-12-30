@@ -384,3 +384,5 @@ async fn manual_confirmation_reuses_the_original_queue_without_automatic_or_a_ne
     }
     assert_eq!(offered, 1);
 }
+
+mod peer;

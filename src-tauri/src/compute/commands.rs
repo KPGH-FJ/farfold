@@ -5,11 +5,7 @@ use super::{
     policy::{Access, AccessInput, AutomaticInput, CHANGED, PauseInput, Policy, ScopeInput},
     resources::{self, Request},
 };
-use crate::{
-    acp_client::manager::validate_cwd,
-    credentials::{digest, resource},
-    meta_store::MetaStore,
-};
+use crate::{acp_client::manager::validate_cwd, credentials::resource, meta_store::MetaStore};
 use serde_json::Value;
 use std::path::Path;
 use tauri::{AppHandle, Manager};
@@ -65,9 +61,10 @@ pub(super) fn update(
         selected.map(|path| path.agent_id.as_str()),
         |row, sdk, values, raw| {
             let mut policy = Policy::read(raw)?;
-            if digest(&policy) != snapshot.policy_revision {
+            if policy.user_revision() != snapshot.policy_revision {
                 return Err(CHANGED.into());
             }
+            policy.prune_rechecks(&resource::services(values.clone())?);
             match change {
                 Change::Access(input) => {
                     let path = selected.ok_or(CHANGED)?;
@@ -83,6 +80,7 @@ pub(super) fn update(
                             state,
                             Request {
                                 path: &path.path_id,
+                                model: &path.model,
                                 service: &service,
                                 workspace: None,
                                 automatic: true,
@@ -95,12 +93,17 @@ pub(super) fn update(
                         if input.access == Access::Automatic && review.evidence.is_none() {
                             return Err("请先在账号与服务中核实费用来源。".into());
                         }
+                        let revoke = input.access == Access::Revoked;
                         policy.set_access(
                             input,
                             &path.agent_id,
                             service.revision,
                             path.source_id.clone(),
-                        )
+                        )?;
+                        if revoke {
+                            state.retire_path(&path.path_id);
+                        }
+                        Ok(())
                     })?;
                 }
                 Change::Automatic(input) => policy.set_automatic(input.enabled)?,
@@ -112,6 +115,12 @@ pub(super) fn update(
                         return Err(CHANGED.into());
                     }
                     policy.set_paused(&input.service_id, input.paused)?;
+                    if input.paused {
+                        resources::live(store, |state| {
+                            state.retire_service(&input.service_id);
+                            Ok(())
+                        })?;
+                    }
                 }
                 Change::Scope(input) => policy.set_scope(input)?,
             }

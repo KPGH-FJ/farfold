@@ -31,11 +31,14 @@ pub(super) struct Report {
 }
 
 impl Report {
+    pub(super) fn windows(&self, model: &str) -> impl Iterator<Item = &Limit> {
+        self.budgets
+            .iter()
+            .chain(model.ends_with(":free").then_some(&self.free_requests))
+    }
+
     pub(super) fn fact(&self, path: &ResourcePath) -> SourceFact {
-        let mut windows = self.budgets.clone();
-        if path.model.ends_with(":free") {
-            windows.push(self.free_requests.clone());
-        }
+        let windows: Vec<_> = self.windows(&path.model).cloned().collect();
         let expires_at_ms = windows
             .iter()
             .fold(self.expires, |expiry, w| expiry.min(w.reset_at_ms));

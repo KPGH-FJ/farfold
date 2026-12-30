@@ -103,6 +103,17 @@ impl Target {
         resources::invalidate(store, &self.selection.id, &self.service_revision)
     }
 
+    fn restrict(
+        &self,
+        store: &MetaStore,
+        report: &openrouter::Report,
+        first: &ResourcePath,
+    ) -> Result<(), String> {
+        resources::restrict_read(store, &self.policy_revision, &report.fact(first), |model| {
+            report.windows(model).next().is_some()
+        })
+    }
+
     fn request(&self, store: &MetaStore) -> Result<reqwest::RequestBuilder, String> {
         // The picker already verified the allowlist on this exact revision.
         // The credential reader checks it again before asking the system vault.
@@ -127,11 +138,17 @@ impl Target {
             })?;
             // The issuer attests this configuration, never a model selection
             // or an Agent grant. Each path is checked again by the resource owner.
+            self.restrict(store, &report, selected.first().ok_or(CHANGED)?)?;
             for path in selected {
                 resources::observe(store, report.fact(path))?;
             }
             let after = paths::snapshot(store, data)?;
-            self.check(&after, true)?;
+            let selected = self.check(&after, true)?;
+            if resources::finish_read(store, &selected, &self.policy_revision)? {
+                let updated = paths::snapshot(store, data)?;
+                self.check(&updated, true)?;
+                return Ok(updated);
+            }
             Ok(after)
         };
         let result = publish();

@@ -45,7 +45,7 @@ impl Binding {
     fn allows(&self, permit: &Permit) -> bool {
         let same_payer = self.payer.is_some() && self.payer == permit.source_id;
         if self.revision == permit.service_revision {
-            self.payer.is_none() || same_payer
+            self.payer == permit.source_id
         } else {
             // A new key needs positive entitlement proof and a fresh grant.
             same_payer && permit.explicit
@@ -58,6 +58,7 @@ pub(super) struct Launch {
     pub service_id: String,
     instance: String,
     path: String,
+    path_revision: String,
     source: Option<String>,
     confirm: bool,
     prepared: Option<Arc<Prepared>>,
@@ -71,6 +72,51 @@ impl Launch {
             source: self.source.clone(),
             confirm: self.confirm,
         }
+    }
+
+    // Credentials and process launch may be separated by waits for the
+    // installed program, keychain or original owner. The authorization
+    // just checked must still be for the exact plan that started the open.
+    pub(super) fn recheck(
+        &self,
+        store: &MetaStore,
+        row: &AgentRow,
+        cwd: &Path,
+        selected: &ServiceSelection,
+    ) -> Result<(), String> {
+        let permit = require_launch(store, row, cwd, selected, self.prepared.as_deref())?;
+        if selected.id != self.service_id
+            || self.path != permit.path_id
+            || self.path_revision != permit.path_revision
+        {
+            return Err(CHANGED.into());
+        }
+        self.check(&permit)
+    }
+
+    pub(super) fn before_start(
+        &self,
+        store: &MetaStore,
+        row: &AgentRow,
+        cwd: &Path,
+        context: Option<&ServiceContext>,
+    ) -> Result<(), String> {
+        let context = context.ok_or(CHANGED)?;
+        if context.revision
+            != credentials::selected_service_revision(&context.identity, &self.binding.revision)
+        {
+            return Err(CHANGED.into());
+        }
+        self.recheck(
+            store,
+            row,
+            cwd,
+            &ServiceSelection {
+                id: context.identity.id.clone(),
+                model: context.identity.model.clone(),
+                revision: Some(self.binding.revision.clone()),
+            },
+        )
     }
 
     fn check(&self, permit: &Permit) -> Result<(), String> {
@@ -92,12 +138,12 @@ pub(super) fn restore(
     cwd: &Path,
     record: Option<&ServiceRecord>,
     selection: &mut Option<ServiceSelection>,
-) -> Result<(), String> {
+) -> Result<Option<Binding>, String> {
     let Some(ServiceRecord::Configured {
         identity, binding, ..
     }) = record
     else {
-        return Ok(());
+        return Ok(None);
     };
     let service = resource::current(store, identity)?;
     if binding.is_none() && service.rotated {
@@ -106,16 +152,23 @@ pub(super) fn restore(
     let selected = selection.as_mut().ok_or(CHANGED)?;
     selected.revision = Some(service.revision);
     let active = resources::connection(store, row, selected, cwd)?;
+    // A new reading cannot retroactively attribute a historical request
+    // to today's project. An unchanged legacy service stays unattributed.
     if binding
         .as_ref()
-        .is_some_and(|original| !original.allows(&active))
+        .map_or(active.source_id.is_some(), |original| {
+            !original.allows(&active)
+        })
     {
         return Err(CHANGED.into());
     }
-    Ok(())
+    Ok(Some(Binding {
+        revision: active.service_revision,
+        payer: active.source_id,
+    }))
 }
 
-pub(super) fn require_launch(
+fn require_launch(
     store: &MetaStore,
     row: &AgentRow,
     cwd: &Path,
@@ -157,6 +210,7 @@ pub(super) fn before_launch(
         },
         instance: review.instance_id,
         path: review.path_id,
+        path_revision: review.path_revision,
         source: review.display,
         prepared,
         text: Default::default(),
@@ -232,7 +286,7 @@ pub(super) struct Submission<'a> {
     pub content: &'a Value,
     pub draft: Option<Value>,
     pub reference: Option<&'a str>,
-    pub window: &'a tauri::Window,
+    pub caller: Option<super::history_admission::Owner>,
     pub connection: Option<&'a str>,
 }
 pub(super) struct Authorized {
@@ -257,7 +311,7 @@ pub(super) fn check(
         (Some(guard), _) => Some(guard.clone()),
         (None, Some(reference)) => Some(preparation::manual_guard(
             manager,
-            input.window,
+            input.caller.as_ref().ok_or(CHANGED)?,
             reference,
             input.session,
             &actual.connection_id,
@@ -265,10 +319,12 @@ pub(super) fn check(
         )?),
         (None, None) => None,
     };
-    if pending
-        .as_ref()
-        .is_some_and(|p| !p.same_owner(manager, input.window))
-    {
+    if pending.as_ref().is_some_and(|p| {
+        !input
+            .caller
+            .as_ref()
+            .is_some_and(|owner| p.same_owner(owner))
+    }) {
         return Err(CHANGED.into());
     }
     let permit = match &actual.service {
@@ -448,13 +504,10 @@ pub(super) fn observe_settings(
     let Some(payer) = &resource.binding.payer else {
         return;
     };
-    if check.status != "ready" {
-        return;
-    }
-    let Ok(selected) = selection(service, resource.binding.revision.clone(), &check.current) else {
-        return;
-    };
-    if selected.model == service.identity.model {
+    if check.status == "ready"
+        && selection(service, resource.binding.revision.clone(), &check.current)
+            .is_ok_and(|selected| selected.model == service.identity.model)
+    {
         let _ = resources::confirm_settings(
             store,
             &resource.path,
@@ -462,6 +515,9 @@ pub(super) fn observe_settings(
             payer,
             &credentials::digest(&check.current),
         );
+    } else {
+        let _ =
+            resources::retire_settings(store, &resource.path, &resource.binding.revision, payer);
     }
 }
 

@@ -533,12 +533,12 @@ impl AcpManager {
             super::service_connection::ServiceContext,
             super::copilot_sdk::launch::Launch,
         )>,
-        selected: Option<&AgentRow>,
+        selected: Option<(&AgentRow, Option<&super::compute_dispatch::Launch>)>,
     ) -> Result<AgentConnectionStatus, String> {
         // Environment, identity and spawn must use the same executable.
         // Keep the exact registration separately for the handshake transaction.
         let pinned = selected
-            .and_then(|row| super::service_connection::selected_alias_target(row, agent))
+            .and_then(|(row, _)| super::service_connection::selected_alias_target(row, agent))
             .map(|target| {
                 let mut launch = agent.clone();
                 launch.command = target.to_owned();
@@ -558,6 +558,7 @@ impl AcpManager {
             sdk,
             copilot,
             None,
+            selected.and_then(|(_, launch)| launch),
         )
         .await
     }
@@ -586,6 +587,7 @@ impl AcpManager {
             None,
             None,
             Some(launch),
+            None,
         )
         .await
     }
@@ -609,6 +611,7 @@ impl AcpManager {
             super::copilot_sdk::launch::Launch,
         )>,
         mut work: Option<super::codex_work::Launch>,
+        resource: Option<&super::compute_dispatch::Launch>,
     ) -> Result<AgentConnectionStatus, String> {
         let admission = crate::managed_update::activity()?;
         let launch_identity = LaunchIdentity::from_launch(&agent.command, &agent.args);
@@ -809,6 +812,12 @@ impl AcpManager {
         let agent_label_for_task = agent_label.clone();
         let handshake = Arc::new(std::sync::OnceLock::<Handshake>::new());
         let account = Arc::new(Mutex::new(None));
+
+        // The store, runtime and previous owner may all have awaited work
+        // since the credential was read. Drop the private launch on change.
+        if let Some(resource) = resource {
+            resource.before_start(store, registered, cwd, service.as_ref())?;
+        }
 
         // Reserve the key before spawning: a concurrent connect() waits on
         // this CONNECTING entry instead of starting a duplicate process.

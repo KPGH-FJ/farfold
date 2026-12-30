@@ -112,7 +112,7 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
     let (policy, services) = store.with_resource_settings(None, |_, _, values, raw| {
         Ok(((Policy::read(raw)?, resource::services(values)?), None))
     })?;
-    let policy_revision = digest(&policy);
+    let policy_revision = policy.user_revision();
     let mut agents = Vec::new();
     for row in store.list_agents()? {
         let capability = new_service_capability(&row, store, data)?;
@@ -138,6 +138,7 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
                 let path = {
                     let request = |automatic| Request {
                         path: &path_id,
+                        model,
                         service,
                         workspace,
                         automatic,
@@ -170,12 +171,12 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
                         }),
                         source_id: known.map(|e| e.source_id.clone()),
                         maximum: known.and_then(|e| e.maximum.clone()),
-                        settings: known.map_or_else(String::new, |e| e.settings.clone()),
+                        settings: manual
+                            .settings
+                            .map_or_else(String::new, ToString::to_string),
                         automatic_eligible: *installed && auto.allowed.is_ok(),
                         ask: auto.ask.filter(|_| *installed),
-                        text_confirmed: workspace.is_some_and(|cwd| {
-                            known.and_then(|source| source.text_workspace.as_deref()) == Some(cwd)
-                        }),
+                        text_confirmed: manual.text_confirmed,
                     }
                 };
                 paths.push(path);

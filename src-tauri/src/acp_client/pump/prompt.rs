@@ -286,7 +286,7 @@ pub(super) async fn send(
     {
         return Err(reason.into());
     }
-    let resource_launch = ctx.ops.life.resource.get();
+    let resource_launch = ctx.ops.life.resource.get().map(|r| r.as_ref());
     let permit = grant.resource.as_ref().map(|r| r.permit.as_ref());
     let guard = grant.resource.as_ref().and_then(|r| r.prepared.as_deref());
     let commit = || {

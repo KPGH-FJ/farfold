@@ -2,7 +2,7 @@
 //! Metadata lock -> transient resource lock -> existing prompt escrow. Never
 //! acquire storage from inside a resource or escrow callback.
 use super::{
-    paths::{instance_id, path_id},
+    paths::{ResourcePath, instance_id, path_id},
     policy::{Access, CHANGED, Effective, Policy, Rule},
     quota::{Limit, Quota, Receipt},
 };
@@ -64,18 +64,74 @@ pub(crate) struct SourceFact {
     pub usage: Option<Usage>,
 }
 
+impl SourceFact {
+    fn ownership(&self) -> (String, String, String) {
+        let billing = digest(&(&self.issuer, &self.tenant, &self.billing_project));
+        let payer = digest(&(&billing, &self.subject));
+        let source = digest(&(&billing, &self.subject, &self.entitlement));
+        (billing, payer, source)
+    }
+}
+
+/// A billing refresh cannot attest to a live connection. Keep its original
+/// deadline and identity even if a newer account reading lasts longer.
+#[derive(Clone)]
+struct Transport {
+    settings: Arc<str>,
+    observed_at_ms: u64,
+    expires_at_ms: u64,
+    text_workspace: Option<PathBuf>,
+    last_text_ms: u64,
+}
+
+impl Transport {
+    fn new(settings: &str, observed_at_ms: u64, expires_at_ms: u64) -> Self {
+        Self {
+            settings: settings.into(),
+            observed_at_ms,
+            expires_at_ms,
+            text_workspace: None,
+            last_text_ms: 0,
+        }
+    }
+
+    fn current(&self, now: u64) -> bool {
+        self.observed_at_ms <= now && now < self.expires_at_ms
+    }
+
+    // A usage-only reading has no settings. It may shorten the lifetime
+    // of matching evidence but cannot extend it or revive expired evidence.
+    fn refresh(
+        previous: Option<&Self>,
+        settings: &str,
+        observed_at_ms: u64,
+        expires_at_ms: u64,
+        now: u64,
+    ) -> Option<Self> {
+        if let Some(previous) = previous
+            && previous.current(now)
+            && (settings.is_empty() || previous.settings.as_ref() == settings)
+        {
+            let mut proof = previous.clone();
+            proof.expires_at_ms = previous.expires_at_ms.min(expires_at_ms);
+            return Some(proof);
+        }
+        (!settings.is_empty()).then(|| Self::new(settings, observed_at_ms, expires_at_ms))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Evidence {
     pub source_id: String,
+    payer: String,
     pub display: String,
-    pub settings: String,
-    pub text_workspace: Option<PathBuf>,
-    last_text_ms: u64,
+    transport: Option<Transport>,
     pub maximum: Option<Charge>,
     pub usage: Option<Usage>,
     pub billing: String,
     pub windows: Vec<Limit>,
     pub revision: String,
+    agent_id: String,
     service_id: String,
     service_revision: String,
     observed_at_ms: u64,
@@ -90,12 +146,50 @@ pub(super) struct Live {
 }
 
 impl Live {
+    fn check_read(
+        &self,
+        service: &Service,
+        source_id: &str,
+        observed_at_ms: u64,
+        expires_at_ms: u64,
+        now: u64,
+    ) -> Result<(), String> {
+        if observed_at_ms > now
+            || expires_at_ms <= now
+            || self.sources.values().any(|old| {
+                old.service_id == service.id
+                    && old.service_revision == service.revision
+                    && (old.observed_at_ms > observed_at_ms
+                        || (old.observed_at_ms == observed_at_ms && old.source_id != source_id))
+            })
+        {
+            return Err(VERIFY.into());
+        }
+        Ok(())
+    }
+
     pub fn evidence(&self, path: &str, revision: &str, now: u64) -> Option<&Evidence> {
         self.sources.get(path).filter(|fact| {
             fact.service_revision == revision
                 && fact.observed_at_ms <= now
                 && now < fact.expires_at_ms
         })
+    }
+
+    pub fn retire_path(&mut self, path: &str) {
+        if let Some(source) = self.sources.get_mut(path) {
+            source.transport = None;
+        }
+    }
+
+    pub fn retire_service(&mut self, service: &str) {
+        for source in self
+            .sources
+            .values_mut()
+            .filter(|s| s.service_id == service)
+        {
+            source.transport = None;
+        }
     }
 }
 
@@ -129,6 +223,40 @@ fn valid_currency(currency: &str) -> bool {
     currency.len() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
+/// Tighten all affected models in one settings write before publishing any
+/// path. An interruption between paths must not leave a second model open.
+pub(super) fn restrict_read(
+    store: &MetaStore,
+    user_revision: &str,
+    fact: &SourceFact,
+    limited: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    let (_, payer, source_id) = fact.ownership();
+    store.with_resource_settings(None, |_, _, values, raw| {
+        let service = resource::selected(values, &fact.service_id, &fact.model)?;
+        let mut policy = Policy::read(raw)?;
+        if service.revision != fact.service_revision || policy.user_revision() != user_revision {
+            return Err(CHANGED.into());
+        }
+        live(store, |state| {
+            state.check_read(
+                &service,
+                &source_id,
+                fact.observed_at_ms,
+                fact.expires_at_ms,
+                now()?,
+            )
+        })?;
+        let mut changed = false;
+        for model in &service.models {
+            if limited(model) {
+                changed |= policy.restrict(&service, model, &payer);
+            }
+        }
+        Ok(((), changed.then(|| policy.encode()).transpose()?))
+    })
+}
+
 pub(crate) fn observe(store: &MetaStore, fact: SourceFact) -> Result<(), String> {
     observe_reconciled(store, fact, &[])
 }
@@ -149,6 +277,7 @@ pub(crate) fn observe_reconciled(
     .any(|value| {
         value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control)
     }) || fact.settings.len() > 1024
+        || (!fact.settings.is_empty() && fact.settings.trim().is_empty())
         || fact.settings.chars().any(char::is_control)
         || fact
             .maximum
@@ -160,8 +289,7 @@ pub(crate) fn observe_reconciled(
     {
         return Err(VERIFY.into());
     }
-    let billing = digest(&(&fact.issuer, &fact.tenant, &fact.billing_project));
-    let source_id = digest(&(&billing, &fact.subject, &fact.entitlement));
+    let (billing, payer, source_id) = fact.ownership();
     let revision = digest(&(
         &source_id,
         &fact.service_revision,
@@ -170,8 +298,9 @@ pub(crate) fn observe_reconciled(
         fact.expires_at_ms,
         &fact.maximum,
         &fact.windows,
+        &fact.usage,
     ));
-    store.with_resource_settings(Some(&fact.agent_id), |row, sdk, values, _| {
+    store.with_resource_settings(Some(&fact.agent_id), |row, sdk, values, raw| {
         let row = row.ok_or(CHANGED)?;
         let service = resource::selected(values, &fact.service_id, &fact.model)?;
         let path = path_id(
@@ -182,23 +311,46 @@ pub(crate) fn observe_reconciled(
         if path != fact.path_id || service.revision != fact.service_revision {
             return Err(CHANGED.into());
         }
+        let mut policy = Policy::read(raw)?;
+        let access = policy.effective(
+            &path,
+            &service.id,
+            &service.revision,
+            Some(&source_id),
+            false,
+        );
+        let update = (!fact.windows.is_empty() && policy.restrict(&service, &fact.model, &payer))
+            .then(|| policy.encode())
+            .transpose()?;
         live(store, |state| {
             let now = now()?;
-            if fact.observed_at_ms > now
-                || fact.expires_at_ms <= now
-                || state.sources.values().any(|old| {
-                    old.service_id == service.id
-                        && old.service_revision == service.revision
-                        && (old.observed_at_ms > fact.observed_at_ms
-                            || (old.observed_at_ms == fact.observed_at_ms
-                                && old.source_id != source_id))
-                })
-            {
-                return Err(VERIFY.into());
-            }
+            state.check_read(
+                &service,
+                &source_id,
+                fact.observed_at_ms,
+                fact.expires_at_ms,
+                now,
+            )?;
             state
                 .quota
                 .observe(&billing, &fact.windows, receipts, now)?;
+            // Only the same live instance, model, credential and entitlement
+            // can retain transport observations, including a later failure.
+            let transport = if access.paused || access.access == Access::Revoked {
+                None
+            } else {
+                let previous = state
+                    .evidence(&path, &service.revision, now)
+                    .filter(|old| old.service_id == service.id && old.source_id == source_id)
+                    .and_then(|old| old.transport.as_ref());
+                Transport::refresh(
+                    previous,
+                    &fact.settings,
+                    fact.observed_at_ms,
+                    fact.expires_at_ms,
+                    now,
+                )
+            };
             // One configuration cannot simultaneously attest two payers.
             // Never extend the proof to another path by matching a label.
             state.sources.retain(|_, previous| {
@@ -211,21 +363,61 @@ pub(crate) fn observe_reconciled(
                 Evidence {
                     display: format!("{} · {}", fact.issuer, &billing[..8]),
                     source_id,
-                    settings: fact.settings,
-                    text_workspace: None,
-                    last_text_ms: 0,
+                    payer,
+                    transport,
                     maximum: fact.maximum,
                     usage: fact.usage,
                     billing,
                     windows: fact.windows,
                     revision,
+                    agent_id: row.id,
                     service_id: service.id,
                     service_revision: service.revision,
                     observed_at_ms: fact.observed_at_ms,
                     expires_at_ms: fact.expires_at_ms,
                 },
             );
-            Ok(((), None))
+            Ok(((), update))
+        })
+    })
+}
+
+/// Only a complete issuer response may remove a known restriction. A
+/// missing path, another payer or a failed read cannot open a manual route.
+pub(super) fn finish_read(
+    store: &MetaStore,
+    paths: &[&ResourcePath],
+    user_revision: &str,
+) -> Result<bool, String> {
+    let first = paths.first().ok_or(CHANGED)?;
+    store.with_resource_settings(None, |_, _, values, raw| {
+        let services = resource::services(values)?;
+        let service = services
+            .iter()
+            .find(|s| s.id == first.service_id && s.revision == first.service_revision)
+            .ok_or(CHANGED)?;
+        let mut policy = Policy::read(raw)?;
+        if policy.user_revision() != user_revision {
+            return Err(CHANGED.into());
+        }
+        let mut changed = policy.prune_rechecks(&services);
+        live(store, |state| {
+            let now = now()?;
+            for path in paths {
+                let source = state
+                    .evidence(&path.path_id, &service.revision, now)
+                    .ok_or(VERIFY)?;
+                if source.service_id != service.id
+                    || path.source_id.as_ref() != Some(&source.source_id)
+                    || !service.models.contains(&path.model)
+                {
+                    return Err(CHANGED.into());
+                }
+                if source.windows.is_empty() {
+                    changed |= policy.clear_restriction(service, &path.model, &source.payer);
+                }
+            }
+            Ok((changed, changed.then(|| policy.encode()).transpose()?))
         })
     })
 }
@@ -243,12 +435,22 @@ pub(crate) fn confirm_settings(
     {
         return Err(CHANGED.into());
     }
-    store.with_resource_settings(None, |_, _, values, _| {
+    store.with_resource_settings(None, |_, _, values, raw| {
         let services = resource::services(values)?;
+        let policy = Policy::read(raw)?;
         live(store, |state| {
             let now = now()?;
             let source = state.sources.get_mut(path_id).ok_or(VERIFY)?;
-            if source.service_revision != service_revision
+            let access = policy.effective(
+                path_id,
+                &source.service_id,
+                service_revision,
+                Some(source_id),
+                false,
+            );
+            if access.paused
+                || access.access == Access::Revoked
+                || source.service_revision != service_revision
                 || source.source_id != source_id
                 || source.expires_at_ms <= now
                 || source.observed_at_ms > now
@@ -258,13 +460,35 @@ pub(crate) fn confirm_settings(
             {
                 return Err(VERIFY.into());
             }
-            if source.settings != settings {
-                source.revision = digest(&(&source.revision, settings));
-                source.settings = settings.into();
-                source.text_workspace = None;
+            if !source
+                .transport
+                .as_ref()
+                .is_some_and(|proof| proof.current(now) && proof.settings.as_ref() == settings)
+            {
+                source.revision = digest(&(&source.revision, settings, now));
+                source.transport = Some(Transport::new(settings, now, source.expires_at_ms));
             }
             Ok(((), None))
         })
+    })
+}
+
+/// A conflicting model or settings response retires only this connection's
+/// evidence, leaving a different payer, credential and all charges untouched.
+pub(crate) fn retire_settings(
+    store: &MetaStore,
+    path_id: &str,
+    service_revision: &str,
+    source_id: &str,
+) -> Result<(), String> {
+    live(store, |state| {
+        if let Some(source) = state.sources.get_mut(path_id)
+            && source.service_revision == service_revision
+            && source.source_id == source_id
+        {
+            source.transport = None;
+        }
+        Ok(())
     })
 }
 
@@ -275,21 +499,27 @@ pub(crate) fn text_outcome(store: &MetaStore, permit: &Permit, started: u64, com
         let Some(source) = state.sources.get_mut(&permit.path_id) else {
             return Ok(());
         };
+        let Some(proof) = source.transport.as_mut() else {
+            return Ok(());
+        };
+        let now = now()?;
         if Some(&source.source_id) != permit.source_id.as_ref()
             || source.service_revision != permit.service_revision
-            || source.settings != permit.settings
-            || source.settings.is_empty()
-            || started < source.observed_at_ms
-            || started < source.last_text_ms
-            || now()? >= source.expires_at_ms
+            || !permit.matches_settings(Some(&proof.settings))
+            || started > now
+            || started < proof.observed_at_ms
+            || started < proof.last_text_ms
+            || !proof.current(now)
+            || now < source.observed_at_ms
+            || now >= source.expires_at_ms
         {
             return Ok(());
         }
-        source.last_text_ms = started;
+        proof.last_text_ms = started;
         let text_workspace = complete.then(|| permit.workspace.clone());
-        if source.text_workspace != text_workspace {
+        if proof.text_workspace != text_workspace {
             source.revision = digest(&(&source.revision, &text_workspace, started));
-            source.text_workspace = text_workspace;
+            proof.text_workspace = text_workspace;
         }
         Ok(())
     });
@@ -308,6 +538,7 @@ pub(crate) fn invalidate(
             // Losing a reading never turns a restricted window into an
             // unrestricted route. A new authoritative reading is required.
             value.expires_at_ms = 0;
+            value.transport = None;
             !value.windows.is_empty()
         });
         Ok(())
@@ -342,6 +573,16 @@ pub(crate) fn forget_agent(store: &MetaStore, agent_id: &str) -> Result<(), Stri
             .remove_agent(agent_id)?
             .then(|| policy.encode())
             .transpose()?;
+        live(store, |state| {
+            for source in state
+                .sources
+                .values_mut()
+                .filter(|s| s.agent_id == agent_id)
+            {
+                source.transport = None;
+            }
+            Ok(())
+        })?;
         Ok(((), update))
     })
 }
@@ -357,6 +598,8 @@ pub(super) struct Review<'a> {
     pub ask: Option<Consent>,
     pub access: Effective,
     pub evidence: Option<&'a Evidence>,
+    pub settings: Option<&'a Arc<str>>,
+    pub text_confirmed: bool,
     pub revision: String,
     pub allowed: Result<(), String>,
 }
@@ -376,6 +619,7 @@ impl Review<'_> {
 }
 pub(super) struct Request<'a> {
     pub path: &'a str,
+    pub model: &'a str,
     pub service: &'a Service,
     pub workspace: Option<&'a Path>,
     pub automatic: bool,
@@ -385,12 +629,21 @@ pub(super) struct Request<'a> {
 pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>) -> Review<'a> {
     let Request {
         path,
+        model,
         service,
         workspace,
         automatic,
         now,
     } = request;
     let evidence = state.evidence(path, &service.revision, now);
+    let restricted = policy.requires_reading(service, model);
+    let transport = evidence
+        .and_then(|e| e.transport.as_ref())
+        .filter(|proof| proof.current(now));
+    let settings = transport.map(|proof| &proof.settings);
+    let text_confirmed = workspace.is_some_and(|cwd| {
+        transport.and_then(|proof| proof.text_workspace.as_deref()) == Some(cwd)
+    });
     let source = evidence.map(|e| e.source_id.as_str());
     let access = policy.effective(path, &service.id, &service.revision, source, automatic);
     let scope = workspace.map(|cwd| policy.for_workspace(cwd));
@@ -398,7 +651,16 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
         path,
         &service.revision,
         &access.revision,
+        restricted,
         evidence.map(|e| &e.revision),
+        transport.map(|proof| {
+            (
+                proof.settings.as_ref(),
+                proof.observed_at_ms,
+                proof.expires_at_ms,
+                &proof.text_workspace,
+            )
+        }),
         &scope,
     ));
     let free = evidence
@@ -412,11 +674,8 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
         let (mut paid, mut external, _) =
             scope.unwrap_or((Rule::Allow, Rule::Allow, String::new()));
         if automatic {
-            let source = evidence.ok_or(VERIFY)?;
-            if !policy.automatic()
-                || access.access != Access::Automatic
-                || source.settings.trim().is_empty()
-            {
+            evidence.ok_or(VERIFY)?;
+            if !policy.automatic() || access.access != Access::Automatic || settings.is_none() {
                 return Err("请先核实自动使用的范围和费用。".into());
             }
             paid = paid.min(access.paid);
@@ -435,6 +694,9 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
             (Rule::Allow, Rule::Ask) => Some(Consent::External),
             _ => return Err(RESTRICTED.into()),
         };
+        if restricted && evidence.is_none_or(|source| source.windows.is_empty()) {
+            return Err(VERIFY.into());
+        }
         if let Some(source) = evidence {
             state.quota.check(&source.billing, &source.windows, now)?;
         } else if state.sources.get(path).is_some_and(|source| {
@@ -457,6 +719,8 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
         ask,
         access,
         evidence,
+        settings,
+        text_confirmed,
         revision,
         allowed,
     }
@@ -471,6 +735,9 @@ pub(crate) struct Permit {
     pub source_id: Option<String>,
     pub display: Option<String>,
     pub settings: String,
+    // A reply issued before revocation cannot revive identical settings
+    // observed after a fresh grant, even within the same millisecond.
+    transport: Option<Weak<str>>,
     pub maximum: Option<Charge>,
     pub explicit: bool,
     pub model: String,
@@ -485,6 +752,16 @@ pub(crate) struct Permit {
 }
 
 impl Permit {
+    fn matches_settings(&self, settings: Option<&Arc<str>>) -> bool {
+        match (&self.transport, settings) {
+            (Some(original), Some(current)) => {
+                original.ptr_eq(&Arc::downgrade(current)) && current.as_ref() == self.settings
+            }
+            (None, None) => self.settings.is_empty(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn confirmation(&self) -> Option<Consent> {
         self.consent
     }
@@ -597,6 +874,7 @@ fn authorize_stage(
                 state,
                 Request {
                     path: &path,
+                    model: &selection.model,
                     service: &service,
                     workspace: Some(workspace),
                     automatic,
@@ -614,8 +892,9 @@ fn authorize_stage(
                     display: review.evidence.map(|source| source.display.clone()),
                     source_id: review.evidence.map(|source| source.source_id.clone()),
                     settings: review
-                        .evidence
-                        .map_or_else(String::new, |source| source.settings.clone()),
+                        .settings
+                        .map_or_else(String::new, ToString::to_string),
+                    transport: review.settings.map(Arc::downgrade),
                     maximum: review.evidence.and_then(|e| e.maximum.clone()),
                     explicit: matches!(review.access.access, Access::Manual | Access::Automatic),
                     model: selection.model.clone(),
@@ -667,6 +946,7 @@ pub(crate) fn with_permit<T, E>(
                 state,
                 Request {
                     path: &path,
+                    model: &permit.model,
                     service: &service,
                     workspace: Some(&permit.workspace),
                     automatic: permit.automatic,
@@ -675,6 +955,7 @@ pub(crate) fn with_permit<T, E>(
             );
             review.require(permit.consent)?;
             if review.revision != permit.path_revision
+                || !permit.matches_settings(review.settings)
                 || permit.consumed.swap(true, Ordering::AcqRel)
             {
                 return Err(CHANGED.into());

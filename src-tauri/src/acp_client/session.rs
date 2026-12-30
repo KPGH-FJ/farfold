@@ -699,7 +699,7 @@ impl AcpManager {
                 intent == SessionOpenIntent::Regular
                     && purpose == super::open_purpose::OpenPurpose::Conversation,
             )?;
-            super::compute_dispatch::restore(
+            let restored = super::compute_dispatch::restore(
                 store,
                 agent,
                 cwd,
@@ -718,6 +718,7 @@ impl AcpManager {
                     draft_wait,
                     None,
                     route.sdk,
+                    restored,
                 )
                 .await?;
             (connection, None)

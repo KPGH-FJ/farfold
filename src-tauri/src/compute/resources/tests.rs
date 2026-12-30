@@ -9,6 +9,8 @@ use crate::credentials::{SETTING, selected_service_revision};
 use serde_json::json;
 use std::{fs, sync::Barrier};
 
+mod evidence;
+
 const AGENT_A: &str = "opencode";
 const AGENT_B: &str = "codex";
 const MODEL: &str = "same-model";

@@ -95,3 +95,43 @@ fn same_endpoint_and_model_cannot_substitute_a_payer_during_a_reconnect() {
         .is_err()
     );
 }
+
+#[test]
+fn a_new_usage_reading_cannot_supply_a_missing_payer_to_a_conversation() {
+    let f = resources::tests::Fixture::new();
+    let a = "opencode";
+    let row = f.row(a);
+    let selected = f.selection(a, "X");
+    let old = before_launch(&f.store, &row, &f.cwd, &mut Some(selected.clone()), None)
+        .unwrap()
+        .unwrap();
+    let (identity, _) = f.launch("X");
+    let restore_with = |binding| {
+        let record = ServiceRecord::Configured {
+            identity: identity.clone(),
+            binding,
+            copilot_sdk: None,
+        };
+        restore(
+            &f.store,
+            &row,
+            &f.cwd,
+            Some(&record),
+            &mut Some(selected.clone()),
+        )
+        .is_ok()
+    };
+    assert!(restore_with(Some(old.binding.clone())));
+    resources::observe(&f.store, f.fact(a, "X")).unwrap();
+    let new_permit = f.permit(a, "X", false, "next").unwrap();
+    assert!(old.check(&new_permit).is_err());
+    assert!(!restore_with(Some(old.binding)));
+    assert!(!restore_with(None));
+    let fresh = before_launch(&f.store, &row, &f.cwd, &mut Some(selected.clone()), None)
+        .unwrap()
+        .unwrap();
+    assert!(fresh.check(&new_permit).is_ok());
+    assert!(restore_with(Some(fresh.binding.clone())));
+    resources::invalidate(&f.store, "X", selected.revision.as_deref().unwrap()).unwrap();
+    assert!(!restore_with(Some(fresh.binding)));
+}
