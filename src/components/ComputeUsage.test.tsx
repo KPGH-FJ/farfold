@@ -66,3 +66,19 @@ it("keeps an issuer workspace separate from a verified payer", () => {
   first.billingWorkspace = "hidden\u202e";
   expect(display()).not.toContain("USD");
 });
+
+it("reports when a team was checked without inventing usage or a spending limit", () => {
+  const now = Date.now();
+  const team = {
+    ...path("A", "X"),
+    source: "Grok · a4a15498",
+    sourceObservedAtMs: now - 1000,
+    sourceExpiresAtMs: now + 120000,
+  };
+  const display = () => JSON.stringify(ComputeUsage({ path: team }));
+  expect(display()).toContain(S.observed);
+  expect(display()).toContain(S.usageUnknown);
+  expect(display()).not.toContain("USD");
+  team.sourceExpiresAtMs = now;
+  expect(display()).not.toContain(S.observed);
+});

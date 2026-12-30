@@ -1,6 +1,10 @@
 import type { Credential } from "../runtime/credentials";
 import { STRINGS } from "../runtime/strings";
-import { serviceFor, useComputeResources } from "./useComputeResources";
+import {
+  hasVerifiedSource,
+  serviceFor,
+  useComputeResources,
+} from "./useComputeResources";
 
 const S = STRINGS.compute;
 
@@ -42,8 +46,7 @@ export function AgentServiceAccess({
             : !path.available
               ? " · " + S.unavailable
               : ""}
-          {path.sourceVerified &&
-            path.source &&
+          {hasVerifiedSource(path) &&
             " · " + S.costSource + " · " + path.source}
         </li>
       ))}

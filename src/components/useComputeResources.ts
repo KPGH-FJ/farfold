@@ -130,6 +130,26 @@ export function useComputeResources(active: boolean, context = "") {
       stop();
     };
   }, [scope]);
+  // Expiration changes only the local view. Never start a provider read
+  // or a credential prompt from this timer.
+  useEffect(() => {
+    const paths = latest?.data?.snapshot.paths;
+    if (!active || !paths || refreshing) return;
+    const now = Date.now();
+    let next = Infinity;
+    for (const path of paths) {
+      const expires = path.sourceExpiresAtMs;
+      if (
+        expires !== undefined &&
+        Number.isSafeInteger(expires) &&
+        expires > now
+      )
+        next = Math.min(next, expires);
+    }
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(read, Math.min(next - now, 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [latest, refreshing, scope]);
   const revision = ticket.current;
   // update() publishes one synchronous change event. Share that event's read
   // with the dialog and reject an intervening refresh, replacement or unmount.
@@ -169,11 +189,26 @@ export function serviceFor(path: ComputePath, services: Credential[]) {
   );
 }
 
+function currentSource(path: ComputePath) {
+  const { sourceObservedAtMs: at, sourceExpiresAtMs: expires } = path;
+  const now = Date.now();
+  return (
+    at !== undefined &&
+    expires !== undefined &&
+    Number.isSafeInteger(at) &&
+    Number.isSafeInteger(expires) &&
+    at > 0 &&
+    at <= now &&
+    now < expires
+  );
+}
+
 export function hasVerifiedSource(
   path: ComputePath,
 ): path is ComputePath & { sourceVerified: true; source: string } {
   return (
     path.sourceVerified === true &&
+    currentSource(path) &&
     path.billingWorkspace === undefined &&
     typeof path.source === "string" &&
     !!path.source.trim() &&
@@ -185,6 +220,7 @@ export function hasVerifiedSource(
 export function hasWorkspaceReading(path: ComputePath) {
   return (
     path.sourceVerified === false &&
+    currentSource(path) &&
     path.source === null &&
     typeof path.billingWorkspace === "string" &&
     !!path.billingWorkspace.trim() &&

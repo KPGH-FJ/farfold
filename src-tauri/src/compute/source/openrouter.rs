@@ -129,7 +129,7 @@ impl Report {
             model: path.model.clone(),
             path_id: path.path_id.clone(),
             service_revision: path.service_revision.clone(),
-            issuer: "OpenRouter".into(),
+            issuer: super::Provider::OpenRouter.name().into(),
             workspace_only: true,
             subject: self.subject.clone(),
             tenant: self.tenant.clone(),
@@ -401,7 +401,7 @@ fn delivery_policy(key: &Value) -> Option<String> {
     Some(digest(&(regions, policy)))
 }
 
-pub(super) fn report(response: &Value, now: u64) -> Option<Report> {
+pub(super) fn report(response: &Value, now: u64) -> Option<super::Report> {
     if response.get("error").is_some() {
         return None;
     }
@@ -475,7 +475,7 @@ pub(super) fn report(response: &Value, now: u64) -> Option<Report> {
         },
         observed_at_ms: now,
     };
-    Some(Report {
+    Some(super::Report::OpenRouter(Box::new(Report {
         subject,
         tenant,
         project,
@@ -490,5 +490,5 @@ pub(super) fn report(response: &Value, now: u64) -> Option<Report> {
         usage,
         budgets,
         free_requests: free_requests(key, now, expires)?,
-    })
+    })))
 }

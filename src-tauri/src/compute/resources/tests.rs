@@ -302,7 +302,7 @@ fn one_intersection_both_directions_no_probe_or_implicit_permission() {
 
 #[test]
 fn official_verification_never_follows_a_lookalike_destination() {
-    assert!(paths::verification("https://openrouter.ai/api/v1/").is_some());
+    assert!(paths::verification("https://openrouter.ai/api/v1/", "chat-completions").is_some());
     for other in [
         "https://openrouter.ai.other.test/api/v1",
         "http://openrouter.ai/api/v1",
@@ -311,7 +311,7 @@ fn official_verification_never_follows_a_lookalike_destination() {
         "https://other@openrouter.ai/api/v1",
         "https://openrouter.ai:8443/api/v1",
     ] {
-        assert!(paths::verification(other).is_none());
+        assert!(paths::verification(other, "chat-completions").is_none());
     }
 }
 

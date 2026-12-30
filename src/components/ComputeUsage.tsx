@@ -61,6 +61,8 @@ export function usageSummary(paths: ComputePath[]) {
 export function ComputeUsage({ path }: { path: ComputePath }) {
   const verified = !!usageSource(path);
   const usage = verified && path.usage;
+  const checked =
+    verified && path.sourceObservedAtMs && observed(path.sourceObservedAtMs);
   const quota = verified ? (path.quota ?? []) : [];
   return (
     <>
@@ -77,7 +79,10 @@ export function ComputeUsage({ path }: { path: ComputePath }) {
           {S.observed} {observed(usage.observedAtMs)}
         </p>
       ) : (
-        <p>{S.usageUnknown}</p>
+        <p>
+          {S.usageUnknown}
+          {checked ? " · " + S.observed + " " + checked : ""}
+        </p>
       )}
       {quota.length ? (
         quota.map((window, index) => {

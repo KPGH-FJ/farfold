@@ -736,10 +736,15 @@ fn stable_identity_changes_with_owner_project_or_terms_not_with_spend() {
 
 #[test]
 fn only_builds_a_sensitive_bearer_get_for_the_exact_official_service() {
-    let request = request_for("https://openrouter.ai/api/v1/", "synthetic".into())
-        .unwrap()
-        .build()
-        .unwrap();
+    let request = request_for(
+        "https://openrouter.ai/api/v1/",
+        "chat-completions",
+        Provider::OpenRouter,
+        "synthetic".into(),
+    )
+    .unwrap()
+    .build()
+    .unwrap();
     assert_eq!(request.method(), reqwest::Method::GET);
     assert_eq!(request.url().as_str(), "https://openrouter.ai/api/v1/key");
     assert!(request.body().is_none());
@@ -751,7 +756,15 @@ fn only_builds_a_sensitive_bearer_get_for_the_exact_official_service() {
         "https://openrouter.ai:8443/api/v1",
         "http://openrouter.ai/api/v1",
     ] {
-        assert!(request_for(invalid, "synthetic".into()).is_err());
+        assert!(
+            request_for(
+                invalid,
+                "chat-completions",
+                Provider::OpenRouter,
+                "synthetic".into()
+            )
+            .is_err()
+        );
     }
 }
 
@@ -970,3 +983,5 @@ fn incomplete_identity_does_not_hide_a_budget_or_a_restricted_key() {
     }
     assert!(openrouter_read(&capped(), 1000).is_ok());
 }
+
+pub(crate) mod team;

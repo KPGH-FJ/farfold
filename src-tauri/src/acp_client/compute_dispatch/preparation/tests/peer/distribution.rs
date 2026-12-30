@@ -6,6 +6,8 @@ use crate::{
     credentials::{resource::test_vault::TestVault, selected_service_revision},
 };
 
+mod team;
+
 // The program gets its Agent role, never a requested service or session ID.
 // Decode the actual per-process configuration before acknowledging a model.
 const CONFIGURED: &str = r#"
@@ -29,11 +31,17 @@ else:
  variable=entry["env_key"]
  extra.append({"id":"mode","category":"mode","name":"Mode","type":"select","currentValue":"read-only",
                "options":[{"value":v,"name":v} for v in ["read-only","agent","agent-full-access"]]})
-target={"https://service.fixture.test/v1":"X","https://second.fixture.test/v1":"Y"}[url]
-if raw!="same-model" or os.environ[variable]!="synthetic-"+target:
+team=url=="https://api.grok.com/v1"
+if team:
+ target={"synthetic-X":"X","synthetic-Y":"Y"}[os.environ[variable]]
+else:
+ target={"https://service.fixture.test/v1":"X","https://second.fixture.test/v1":"Y"}[url]
+expected={"X":"grok-4.3","Y":"grok-4.20"}[target] if team else "same-model"
+if raw!=expected or os.environ[variable]!="synthetic-"+target:
  raise ValueError("wrong model or synthetic credential")
 def initialize():
- return role+"-"+target
+ suffix="-"+str(len(Path("seen").read_text(encoding="utf-8").splitlines())) if team else ""
+ return role+"-"+target+suffix
 "#;
 
 fn setup(f: &Fixture, known_payer: bool) {
@@ -70,7 +78,18 @@ async fn connect(
     pair: (&str, &str),
     previous: Option<(&str, Value)>,
 ) -> Result<(String, Arc<AtomicUsize>), String> {
-    open_selected(f, m, pair, None, previous, |row, selection, expected| {
+    connect_guarded(f, m, vault, pair, previous, None).await
+}
+
+async fn connect_guarded(
+    f: &Fixture,
+    m: &AcpManager,
+    vault: &TestVault,
+    pair: (&str, &str),
+    previous: Option<(&str, Value)>,
+    guard: Option<Arc<Prepared>>,
+) -> Result<(String, Arc<AtomicUsize>), String> {
+    open_selected(f, m, pair, guard, previous, |row, selection, expected| {
         let snapshot = vault.snapshot(&f.store, selection, expected);
         let config = service_config::compile(row, &snapshot, &Default::default()).unwrap();
         let revision = selected_service_revision(&snapshot.identity, &snapshot.connection_revision);

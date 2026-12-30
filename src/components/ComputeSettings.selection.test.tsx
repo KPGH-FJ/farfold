@@ -61,6 +61,8 @@ function path(agentId: string, serviceId: string): ComputePath {
     external: "allow",
     source: "Example project",
     sourceVerified: true,
+    sourceObservedAtMs: Date.now() - 100,
+    sourceExpiresAtMs: Date.now() + 300000,
     paused: false,
     available: true,
     priority: null,
@@ -995,4 +997,42 @@ it("preserves access by keyboard and allows long action labels and folder names 
     "white-space: break-spaces",
   );
   expect(css).toContain(".compute-settings :is(summary, button):focus-visible");
+});
+
+it("expires an open source locally without checking a provider again", async () => {
+  vi.useFakeTimers();
+  try {
+    data.paths[0].sourceExpiresAtMs = Date.now() + 500;
+    const old = await load();
+    flush();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    const saved = button(row(old, "AX"), S.accessTitle);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    data.revision = "expired";
+    data.paths[0].source = null;
+    data.paths[0].sourceVerified = false;
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    click(saved);
+    const latest = page();
+    expect(
+      latest.some(
+        (node) =>
+          typeof node.type === "function" &&
+          node.type.name === "ComputePermissionDialog",
+      ),
+    ).toBe(false);
+    click(button(row(latest, "AX"), S.accessTitle));
+    const form = permission();
+    expect(
+      form.find(
+        (node) => node.type === "option" && node.props.value === "automatic",
+      )?.props.disabled,
+    ).toBe(true);
+    expect(writes()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

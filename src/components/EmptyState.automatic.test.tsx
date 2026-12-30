@@ -578,6 +578,8 @@ it.each(["same", "replaced", "moved"] as const)(
           pathRevision: "rev",
           paused: false,
           sourceVerified: true,
+          sourceObservedAtMs: Date.now() - 100,
+          sourceExpiresAtMs: Date.now() + 300000,
           access: "automatic",
           paid: "allow",
           external: "ask",

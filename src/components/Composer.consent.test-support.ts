@@ -33,6 +33,8 @@ export function prepareBoundService(thread: ThreadState, route: string) {
     external: "ask",
     available: false,
     sourceVerified: true,
+    sourceObservedAtMs: Date.now() - 100,
+    sourceExpiresAtMs: Date.now() + 300000,
     paused: false,
   };
   vi.stubGlobal("window", new EventTarget());

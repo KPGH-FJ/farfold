@@ -14,24 +14,70 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
 use tauri::{AppHandle, Manager, Webview};
 
+mod grok;
 mod openrouter;
 
 const UNVERIFIED: &str = "无法核实此服务的费用来源或使用限制，请检查账号与服务。";
 const PAUSED: &str = "所选服务已暂停，请核实后再恢复。";
-const ENDPOINT: &str = "https://openrouter.ai/api/v1/key";
+const OPENROUTER: &str = "https://openrouter.ai/api/v1/key";
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) enum Provider {
+    OpenRouter,
+    Grok,
+}
+
+impl Provider {
+    pub(super) fn for_service(endpoint: &str, api: &str) -> Option<Self> {
+        match (credentials::validate_endpoint(endpoint).ok()?.as_str(), api) {
+            (openrouter::BASE, "chat-completions" | "responses" | "messages") => {
+                Some(Self::OpenRouter)
+            }
+            (grok::BASE, "chat-completions" | "responses") => Some(Self::Grok),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "OpenRouter",
+            Self::Grok => "Grok",
+        }
+    }
+
+    fn url(self) -> &'static str {
+        match self {
+            Self::OpenRouter => OPENROUTER,
+            Self::Grok => grok::ENDPOINT,
+        }
+    }
+}
 
 /// An explicit service choice cannot delegate model selection to a preset
-/// or add a separate paid operation. This scope is specific to this API.
+/// or add a separate paid operation. Interpret modifiers only on the relevant API.
 pub(crate) fn fixed_model(endpoint: &str, model: &str) -> bool {
-    endpoint != openrouter::BASE || openrouter::fixed_model(model)
+    match endpoint {
+        openrouter::BASE => openrouter::fixed_model(model),
+        grok::BASE => grok::fixed_model(model),
+        _ => true,
+    }
 }
 
 pub(crate) fn allows_body(upstream: &reqwest::Url, model: &str, body: &serde_json::Value) -> bool {
-    let Some(path) = upstream.as_str().strip_prefix(openrouter::BASE) else {
-        return true;
-    };
-    !matches!(path, "/chat/completions" | "/responses" | "/messages")
-        || (openrouter::fixed_model(model) && openrouter::fixed_request(body))
+    for base in [openrouter::BASE, grok::BASE] {
+        if matches!(
+            upstream.as_str().strip_prefix(base),
+            Some("/chat/completions" | "/responses" | "/messages")
+        ) {
+            return fixed_model(base, model)
+                && match base {
+                    openrouter::BASE => openrouter::fixed_request(body),
+                    grok::BASE => grok::fixed_request(body),
+                    _ => false,
+                };
+        }
+    }
+    true
 }
 
 // Do not let two reads of a shared account overtake each other. A second
@@ -46,6 +92,7 @@ pub(crate) struct VerifyInput {
 }
 
 struct Target {
+    provider: Provider,
     selection: ServiceSelection,
     revision: String,
     policy_revision: String,
@@ -63,23 +110,24 @@ impl Target {
         let service_revision = snapshot.services.get(&id).ok_or(CHANGED)?.clone();
         let mut paths = BTreeMap::new();
         let mut first = None;
+        let mut provider = None;
         for path in snapshot.paths.into_iter().filter(|p| p.service_id == id) {
             if path.paused {
                 return Err(PAUSED.into());
             }
+            let current = path.verification.as_ref().ok_or(UNVERIFIED)?.provider;
             if path.service_revision != service_revision
-                || path
-                    .verification
-                    .as_ref()
-                    .is_none_or(|v| v.provider != "OpenRouter")
+                || provider.is_some_and(|previous| previous != current)
             {
                 return Err(UNVERIFIED.into());
             }
+            provider = Some(current);
             paths.insert(path.path_id.clone(), path.reading.clone());
             first.get_or_insert(path);
         }
         let first = first.ok_or(UNVERIFIED)?;
         Ok(Self {
+            provider: provider.ok_or(UNVERIFIED)?,
             selection: ServiceSelection {
                 id,
                 model: first.model.clone(),
@@ -109,6 +157,10 @@ impl Target {
             || paths.iter().any(|path| {
                 !self.paths.contains_key(&path.path_id)
                     || path.service_revision != self.service_revision
+                    || path
+                        .verification
+                        .as_ref()
+                        .is_none_or(|v| v.provider != self.provider)
                     || path.paused
                     || (published && path.reading.is_none())
             })
@@ -125,7 +177,7 @@ impl Target {
     fn restrict(
         &self,
         store: &MetaStore,
-        report: &openrouter::Report,
+        report: &Report,
         first: &ResourcePath,
     ) -> Result<(), String> {
         resources::restrict_read(store, &report.fact(first), |model| {
@@ -137,7 +189,12 @@ impl Target {
         // The picker already verified the allowlist on this exact revision.
         // The credential reader checks it again before asking the system vault.
         let service = credentials::service_snapshot(store, &self.selection, None)?;
-        request_for(&service.endpoint, service.secret)
+        request_for(
+            &service.endpoint,
+            &service.api_type,
+            self.provider,
+            service.secret,
+        )
     }
 
     fn finish(
@@ -169,6 +226,9 @@ impl Target {
                 ReadError::Unverified(message) => message,
                 ReadError::Refused => PAUSED.into(),
             })?;
+            if report.provider() != self.provider {
+                return Err(UNVERIFIED.into());
+            }
             // The issuer attests this configuration, never a model selection
             // or an Agent grant. Each path is checked again by the resource owner.
             self.restrict(store, &report, &self.first)?;
@@ -195,17 +255,50 @@ impl Target {
     }
 }
 
-fn request_for(endpoint: &str, secret: String) -> Result<reqwest::RequestBuilder, String> {
-    if paths::verification(endpoint).is_none_or(|v| v.provider != "OpenRouter") {
+fn request_for(
+    endpoint: &str,
+    api: &str,
+    expected: Provider,
+    secret: String,
+) -> Result<reqwest::RequestBuilder, String> {
+    if Provider::for_service(endpoint, api) != Some(expected) {
         return Err(CHANGED.into());
     }
     Ok(api_test::client()?
-        .get(ENDPOINT)
+        .get(expected.url())
         .header(reqwest::header::CACHE_CONTROL, "no-cache, no-store")
         .bearer_auth(secret))
 }
 
-type Read = Result<openrouter::Report, ReadError>;
+enum Report {
+    OpenRouter(Box<openrouter::Report>),
+    Grok(grok::Team),
+}
+
+impl Report {
+    fn provider(&self) -> Provider {
+        match self {
+            Self::OpenRouter(_) => Provider::OpenRouter,
+            Self::Grok(_) => Provider::Grok,
+        }
+    }
+
+    fn fact(&self, path: &ResourcePath) -> resources::SourceFact {
+        match self {
+            Self::OpenRouter(report) => report.fact(path),
+            Self::Grok(report) => report.fact(path),
+        }
+    }
+
+    fn has_windows(&self, model: &str) -> bool {
+        match self {
+            Self::OpenRouter(report) => report.has_windows(model),
+            Self::Grok(_) => false,
+        }
+    }
+}
+
+type Read = Result<Report, ReadError>;
 
 enum ReadError {
     Refused,
@@ -242,12 +335,22 @@ fn status(code: u16) -> Result<(), ReadError> {
 }
 
 async fn read(request: reqwest::RequestBuilder, observed: u64) -> Read {
-    let response = request
+    let mut response = request
         .send()
         .await
         .map_err(api_test::network_error)
         .map_err(ReadError::Unverified)?;
     status(response.status().as_u16())?;
+    match response.url().as_str() {
+        grok::ENDPOINT => {
+            let bytes = api_test::response_bytes(&mut response, 32 * 1024)
+                .await
+                .map_err(ReadError::Unverified)?;
+            return grok::parse(&bytes, observed);
+        }
+        OPENROUTER => {}
+        _ => return Err(ReadError::Unverified(UNVERIFIED.into())),
+    }
     let body = api_test::response_json(response)
         .await
         .map_err(ReadError::Unverified)?;

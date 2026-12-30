@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     acp_client::{pi_sdk, service_connection::new_service_capability},
-    credentials::{self, digest, resource},
+    credentials::{digest, resource},
     meta_store::{AgentRow, MetaStore},
 };
 use serde::Serialize;
@@ -15,14 +15,11 @@ use std::{collections::BTreeMap, path::Path};
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Verification {
-    pub provider: String,
+    pub provider: super::source::Provider,
 }
 
-pub(crate) fn verification(endpoint: &str) -> Option<Verification> {
-    (credentials::validate_endpoint(endpoint).ok()?.as_str() == "https://openrouter.ai/api/v1")
-        .then(|| Verification {
-            provider: "OpenRouter".into(),
-        })
+pub(crate) fn verification(endpoint: &str, api: &str) -> Option<Verification> {
+    super::source::Provider::for_service(endpoint, api).map(|provider| Verification { provider })
 }
 
 #[derive(Clone, Serialize)]
@@ -42,6 +39,10 @@ pub(crate) struct ResourcePath {
     pub combination_priority: Option<u16>,
     pub paused: bool,
     pub source_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_observed_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_expires_at_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub billing_workspace: Option<String>,
     pub source: Option<String>,
@@ -210,13 +211,15 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
                         combination_priority: access.combination_priority,
                         paused: access.paused,
                         source_verified: known.is_some_and(|e| !e.workspace_only),
+                        source_observed_at_ms: known.map(|e| e.observed_at_ms),
+                        source_expires_at_ms: known.map(|e| e.expires_at_ms),
                         billing_workspace: known
                             .filter(|e| e.workspace_only)
                             .map(|e| e.display.clone()),
                         source: known
                             .filter(|e| !e.workspace_only)
                             .map(|e| e.display.clone()),
-                        verification: verification(&service.endpoint),
+                        verification: verification(&service.endpoint, &service.api_type),
                         available: *installed && manual.allowed.is_ok(),
                         usage: known.and_then(|e| e.usage.clone()),
                         quota: known.map_or_else(Vec::new, |e| {

@@ -112,7 +112,7 @@ fn vocabulary(snapshot: &mut routing::Snapshot, path: &ResourcePath) {
             .push(routing::Alias::Source(name.clone(), source.clone()));
         if let Some(provider) = &path.verification {
             snapshot.aliases.push(routing::Alias::Source(
-                provider.provider.clone(),
+                provider.provider.name().to_owned(),
                 source.clone(),
             ));
         }

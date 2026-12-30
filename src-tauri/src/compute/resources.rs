@@ -156,8 +156,8 @@ pub(super) struct Evidence {
     agent_id: String,
     service_id: String,
     service_revision: String,
-    observed_at_ms: u64,
-    expires_at_ms: u64,
+    pub observed_at_ms: u64,
+    pub expires_at_ms: u64,
 }
 
 #[derive(Clone)]

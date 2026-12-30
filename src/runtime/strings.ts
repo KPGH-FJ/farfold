@@ -63,7 +63,7 @@ export const STRINGS = {
     resets: "重置于",
     verify: "核对费用来源",
     verifyHint: (provider: string) =>
-      `向${provider}核对当前账号和用量，不发送任务内容。`,
+      `向${provider}核对当前账号和可查的用量信息，不发送任务内容。`,
     verifyError: "未能确认费用来源。请检查账号与服务，原授权不会扩大。",
     verifying: "正在核对…",
     verified: "已核对费用来源",

@@ -15,6 +15,8 @@ export function computePath(agentId: string, serviceId: string): ComputePath {
     priority: null,
     paused: false,
     sourceVerified: true,
+    sourceObservedAtMs: Date.now() - 100,
+    sourceExpiresAtMs: Date.now() + 300000,
     source: "Example project",
     available: true,
   };
