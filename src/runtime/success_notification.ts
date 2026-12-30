@@ -1,3 +1,4 @@
+import { currentRoundItems } from "./round_result";
 import { completion } from "./completion";
 import {
   hasPendingRequests,
@@ -159,9 +160,9 @@ export class SuccessNotifications {
     )
       return false;
     // A received reply cannot hide a failed or still-running tool/compaction.
-    const currentTools = s.items
-      .slice(c.base)
-      .filter((item) => item.kind === "tool");
+    const currentTools = currentRoundItems(s).filter(
+      (item) => item.kind === "tool",
+    );
     const carriedTools = s.items.filter(
       (item) =>
         item.kind === "tool" && c.priorActiveTools.has(item.call.toolCallId),

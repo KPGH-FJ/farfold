@@ -109,6 +109,10 @@ export interface ToolCallView extends ReportedDetailsOwner {
   status: string;
   /** Exact official outcome evidence from a live stop or history. */
   historyOutcome?: import("./history_tool_outcomes").HistoryToolOutcome;
+  /** An omitted category is different from an explicitly reported "other". */
+  kindOmitted?: true;
+  /** First observed before the current input's ordered handoff. Display only. */
+  beforePrompt?: true;
   /** A structured result conflicts with the reported command status. */
   resultUnconfirmed?: true | "background";
   locations: ToolLocation[];

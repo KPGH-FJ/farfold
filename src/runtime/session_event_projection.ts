@@ -394,12 +394,19 @@ export function applySessionEvent(
       (e.sessionId !== undefined && e.sessionId !== s.nativeSessionId) ||
       (activityConnectionId !== undefined &&
         activityConnectionId !== s.connectionId);
-    if (
+    const promptEffects =
       live &&
       effects?.owns() &&
-      (s.running || s.submitting || s.uncertainPrompt) &&
-      (foreign || earlierReply(s, update, effects.promptOwner()))
-    ) {
+      (s.running || s.submitting || s.uncertainPrompt)
+        ? effects
+        : undefined;
+    // While saving or waiting, this connection can still deliver work
+    // from a previous request. Progress alone is not an ordered handoff.
+    const beforePrompt =
+      promptEffects &&
+      (s.promptSubmission?.dispatched === false ||
+        promptEffects.promptOwner()?.hasPendingPreparation());
+    if (promptEffects && (foreign || earlierReply(s, update, beforePrompt))) {
       // A foreign update or a repeated earlier ID cannot produce a result,
       // release queued input or complete the current notification.
       pushRawSessionEvent(s, e);
@@ -410,7 +417,7 @@ export function applySessionEvent(
         typeof update?.messageId === "string"
       )
         retained.earlierReplyId = update.messageId;
-      effects.emit();
+      promptEffects.emit();
       return;
     }
     if (
@@ -440,6 +447,9 @@ export function applySessionEvent(
       previousTool?.kind === "tool" ? previousTool.call.content : [];
     try {
       const call = applyUpdate(s, e.update, e);
+      // Keep the original card, including later output and safety hints.
+      // A completion after the offer still belongs to this same tool.
+      if (call && !previousTool && beforePrompt) call.beforePrompt = true;
       rememberToolMediaSource(
         s,
         e,
@@ -464,6 +474,7 @@ export function applySessionEvent(
           );
         if (
           s.promptAdmission?.phase === "offered" &&
+          !beforePrompt &&
           !s.promptAdmission.processing &&
           ((update?.sessionUpdate === "agent_message_chunk" &&
             update.content?.type === "text" &&
@@ -514,16 +525,10 @@ interface DisplayUpdate {
 function earlierReply(
   s: ThreadState,
   update: DisplayUpdate | null,
-  owner?: PromptRequestOwner,
+  beforePrompt?: boolean,
 ): boolean {
   if (update?.sessionUpdate !== "agent_message_chunk") return false;
-  // Saving an optimistic queue item can overlap the previous turn's
-  // notifications. Before handoff no response can belong to the new item.
-  if (
-    s.promptSubmission?.dispatched === false ||
-    owner?.hasPendingPreparation()
-  )
-    return true;
+  if (beforePrompt) return true;
   // ACP v1 permits an absent or null ID on a live reply.
   if (update.messageId == null) return false;
   const id = update.messageId;
@@ -569,26 +574,18 @@ function receiveReportedToolOutcome(
   if (
     items.length !== 1 ||
     item?.kind !== "tool" ||
-    item.call.kind !== "execute"
+    (item.call.kind !== "execute" &&
+      !(live && background && item.call.kindOmitted))
   )
     return false;
   if (kind === "toolResultUnconfirmed" && item.call.status === "completed") {
     item.call.resultUnconfirmed = background
       ? "background"
       : (item.call.resultUnconfirmed ?? true);
-    // A matching tool can report its background launch after the next
-    // prompt starts. Match the observed ending by tool item, never by time.
-    if (
-      live &&
-      background &&
-      thread.items.some(
-        (ended) =>
-          ended.kind === "settled" &&
-          ended.replyReceived !== undefined &&
-          ended.artifactToolItemIds?.includes(item.id),
-      )
-    )
-      parkBackgroundWork(thread);
+    // A confirmed launch can first appear before, during or after a
+    // response. The live connection owns the safety hold in every case.
+    // Only an actual round result can attribute the tool to that input.
+    if (live && background) parkBackgroundWork(thread);
     return true;
   }
   if (

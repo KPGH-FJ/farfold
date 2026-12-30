@@ -281,6 +281,9 @@ export function paneCards(
 }
 
 /** Diff/command cards produced during the current/last round. */
-export function roundArtifactCount(s: ThreadState): number {
-  return paneCards(s, s.roundItemBase, NO_STOPPED_TOOL_CALLS).length;
+export function roundArtifactCount(
+  s: ThreadState,
+  items: ThreadState["items"],
+): number {
+  return paneCards({ ...s, items }, 0, NO_STOPPED_TOOL_CALLS).length;
 }

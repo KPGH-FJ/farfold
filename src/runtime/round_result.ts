@@ -17,6 +17,15 @@ export type RoundResult =
 type Settled = Extract<ThreadItem, { kind: "settled" }>;
 type IndexedCompaction = { order: number; item: CompactionView };
 
+/** A late tool is visible in the thread, never evidence for the new input. */
+export function currentRoundItems(
+  s: Pick<ThreadState, "items" | "roundItemBase">,
+) {
+  return s.items
+    .slice(s.roundItemBase)
+    .filter((item) => item.kind !== "tool" || !item.call.beforePrompt);
+}
+
 export function hasAgentReply(items: readonly ThreadItem[]): boolean {
   return hasReadableMessages(items.filter((item) => item.kind === "agent"));
 }

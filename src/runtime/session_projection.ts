@@ -18,7 +18,12 @@ import {
   canContinueAfterCompletion,
   type CompletionEvent,
 } from "./completion";
-import { hasAgentReply, roundResult, type RoundResult } from "./round_result";
+import {
+  currentRoundItems,
+  hasAgentReply,
+  roundResult,
+  type RoundResult,
+} from "./round_result";
 import { pauseQueue } from "./queue";
 import { retirePromptSubmission } from "./prompt_admission";
 import { forgetConfigurationPause } from "./configuration_pause";
@@ -638,6 +643,7 @@ function upsertToolCall(
           toolCallId,
           title: permTitle ?? "",
           kind: "other",
+          kindOmitted: true,
           status: "pending",
           locations: [],
           content: [],
@@ -668,6 +674,7 @@ function upsertToolCall(
   }
   if (update.kind !== undefined && update.kind !== null) {
     call.kind = String(update.kind);
+    delete call.kindOmitted;
   }
   if (typeof status === "string") call.status = status;
   // ACP v1 nullable optional fields treat null like omission. Explicit []
@@ -1199,7 +1206,7 @@ export function applyTurnEnd(
   clearPendingRequests(s);
   sealStreams(s);
   const { status, error } = completion(event);
-  const round = s.items.slice(s.roundItemBase);
+  const round = currentRoundItems(s);
   const replyReceived = !event.resultUnconfirmed && hasAgentReply(round);
   const compactions = round.flatMap((item) =>
     item.kind === "compaction" ? [item] : [],
@@ -1237,9 +1244,7 @@ export function applyTurnEnd(
     stopReason: event.stopReason,
     error,
     ...(event.failedWorkCloseAvailable && { failedWorkCloseAvailable: true }),
-    diffCount: diffCountInItems(s.items.slice(s.roundItemBase)),
-    artifactCount: roundArtifactCount(s),
-    artifactToolItemIds: roundToolItemIds(s),
+    ...roundArtifacts(s, round),
     compactionItemIds: round.flatMap((item) =>
       item.kind === "compaction" ? [item.id] : [],
     ),
@@ -1282,9 +1287,7 @@ export function applyConnectionLost(s: ThreadState, reason?: unknown): void {
       kind: "settled",
       id: nextItemId(),
       status: "unknown",
-      diffCount: diffCountInItems(s.items.slice(s.roundItemBase)),
-      artifactCount: roundArtifactCount(s),
-      artifactToolItemIds: roundToolItemIds(s),
+      ...roundArtifacts(s, currentRoundItems(s)),
       time: Date.now(),
     });
   }
@@ -1303,11 +1306,14 @@ function appendSettledRound(
   thread.items.push(item);
 }
 
-function roundToolItemIds(s: ThreadState): string[] {
-  return s.items
-    .slice(s.roundItemBase)
-    .filter((item) => item.kind === "tool")
-    .map((item) => item.id);
+function roundArtifacts(s: ThreadState, round: ThreadItem[]) {
+  return {
+    diffCount: diffCountInItems(round),
+    artifactCount: roundArtifactCount(s, round),
+    artifactToolItemIds: round
+      .filter((item) => item.kind === "tool")
+      .map((item) => item.id),
+  };
 }
 
 function readTerminalCommand(value: unknown): TerminalCommandPermission | null {

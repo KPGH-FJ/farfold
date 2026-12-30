@@ -10,7 +10,7 @@ import { threads } from "./sessions";
 import { draftPersistence, draftQueues } from "./drafts";
 import { showUnknownOutcome, threadNeedsAttention } from "./thread_attention";
 import { configChangeBusyReason } from "./protected_config";
-import { archiveBlockReason } from "./archive_admission";
+import { archiveBlockReason, observedArchiveEnding } from "./archive_admission";
 import { conversationKey } from "./conversation_key";
 import {
   emitOpeningHeader,
@@ -466,13 +466,19 @@ it("does not notify success or advance pending work after a background launch re
   expect(f.submissions()).toHaveLength(0);
 });
 
-it.each(["end_turn", "cancelled"])(
-  "keeps an unconfirmed background launch through an empty queue and a new view (%s)",
-  async (stopReason) => {
+it.each([
+  ["end_turn", "complete"],
+  ["cancelled", "complete"],
+  ["end_turn", "sparse"],
+  ["cancelled", "sparse"],
+])(
+  "keeps an unconfirmed background launch through an empty queue and a new view (%s, %s)",
+  async (stopReason, shape) => {
     const f = setup();
     const { key, agentId, cwd, nativeSessionId } = f.s;
     await threads.send(key, [{ type: "text", text: "Background" }]);
-    backgroundLaunch(f);
+    if (shape === "sparse") reportBackground(f);
+    else backgroundLaunch(f);
     f.reply();
     f.event({ kind: "turnEnd", stopReason });
     await tick();
@@ -501,6 +507,68 @@ it.each(["end_turn", "cancelled"])(
     ).toHaveLength(1);
   },
 );
+
+it.each(["foreign", "stale", "replayed", "edit", "other", "no-hint"])(
+  "does not infer background work from raw metadata or a %s hint",
+  async (mode) => {
+    const f = setup();
+    const { key, nativeSessionId: sessionId, connectionId } = f.s;
+    await threads.send(key, [{ type: "text", text: "Observe" }]);
+    f.event({
+      sessionId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "command",
+        status: "completed",
+        ...(mode === "edit" || mode === "other" ? { kind: mode } : {}),
+        rawOutput: { metadata: { status: "running", shellID: "example" } },
+      },
+    });
+    if (mode !== "no-hint")
+      f.event(
+        {
+          kind: "toolResultUnconfirmed",
+          toolCallId: "command",
+          background: true,
+          sessionId: mode === "foreign" ? "another" : sessionId,
+          connectionId: mode === "stale" ? "another" : connectionId,
+        },
+        mode !== "replayed",
+      );
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    expect(
+      f.s.items.find((i) => i.kind === "tool")?.call.resultUnconfirmed,
+    ).toBeUndefined();
+    expect(draftQueues.read(key)).toBeNull();
+    expect(f.s.queuePaused).toBeNull();
+    expect(f.submissions()).toHaveLength(1);
+  },
+);
+
+it("isolates sparse live background outcomes on simultaneous connections with identical tool IDs", async () => {
+  const a = setup(),
+    b = setup();
+  await Promise.all(
+    [a, b].map((f) =>
+      threads.send(f.s.key, [{ type: "text", text: "Parallel" }]),
+    ),
+  );
+  const pending = [{ type: "text" as const, text: "Next" }];
+  a.s.queued.push(pending);
+  reportBackground(a);
+  commandResult(b, 0);
+  for (const f of [a, b]) f.event({ kind: "turnEnd", stopReason: "end_turn" });
+  await tick();
+  expect(draftQueues.read(a.s.key)?.outcomeUnknown).toBe(true);
+  expect(a.s.queued).toEqual([pending]);
+  expect(draftQueues.read(b.s.key)).toBeNull();
+  expect(b.s.queuePaused).toBeNull();
+  expect(b.submissions()).toHaveLength(1);
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+  ).toHaveLength(2);
+});
 
 it.each(["text", "tool"])(
   "shows confirmation after local IPC until an owned live %s update, independent of delivery",
@@ -570,6 +638,19 @@ it.each(["text", "tool"])(
     expect(promptProgress(f.s)).toBeNull();
   },
 );
+
+it("keeps a background command first reported after the response ended", async () => {
+  const f = setup();
+  await threads.send(f.s.key, [{ type: "text", text: "Request" }]);
+  f.reply();
+  f.event({ kind: "turnEnd", stopReason: "end_turn" });
+  reportBackground(f);
+  await tick();
+  expect.soft(showUnknownOutcome(f.s)).toBe(true);
+  expect.soft(draftQueues.read(f.s.key)?.outcomeUnknown).toBe(true);
+  expect.soft(f.s.queuePaused).toBe("stopped");
+  expect(f.submissions()).toHaveLength(0);
+});
 
 it("protects a late background result for the original ended round without treating replay as live", async () => {
   const f = setup();
@@ -749,6 +830,50 @@ it.each(["with-queue", "without-queue", "foreign", "fresh"])(
   },
 );
 
+it.each(["local", "progress-only"])(
+  "does not announce or archive pre-offer tools with no waiting input (%s)",
+  async (phase) => {
+    const f = setup();
+    const { key, nativeSessionId: sessionId } = f.s;
+    const normal = invoke.getMockImplementation()!;
+    let owner!: PromptArgs;
+    invoke.mockImplementation((command: string, ...args: unknown[]) => {
+      if (command !== "session_prompt") return normal(command, ...args);
+      owner = args[0] as PromptArgs;
+      if (phase === "progress-only") progress(owner);
+      else offer(owner);
+      return Promise.resolve({ status: "accepted" });
+    });
+    const sent = threads.send(key, [{ type: "text", text: "Observe" }]);
+    if (phase === "progress-only") await sent;
+    else expect(f.s.promptSubmission?.dispatched).toBe(false);
+    f.event({
+      sessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "command",
+        kind: "execute",
+        status: "in_progress",
+      },
+    });
+    if (phase === "progress-only") {
+      expect(promptProgress(f.s)).toBe(STRINGS.compute.confirming);
+      offer(owner);
+    }
+    await sent;
+    commandResult(f, 0);
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    expect(f.s.items.filter((i) => i.kind === "settled").at(-1)).toMatchObject({
+      artifactCount: 0,
+      artifactToolItemIds: [],
+      replyReceived: false,
+    });
+    expect(observedArchiveEnding(f.s, new WeakSet())).toBeUndefined();
+    expect(f.submissions()).toHaveLength(0);
+  },
+);
+
 it.each(["omitted", "null", "different", "own"])(
   "does not count a late reply during local queue preparation (%s)",
   async (shape) => {
@@ -797,9 +922,19 @@ it.each(["omitted", "null", "different", "own"])(
   },
 );
 
-it.each(["before-first-receipt", "waiting", "preparing"])(
-  "old text during native %s cannot release the third message",
-  async (phase) => {
+it.each([
+  ["before-first-receipt", "text"],
+  ["waiting", "text"],
+  ["preparing", "text"],
+  ["before-first-receipt", "tool"],
+  ["waiting", "tool"],
+  ["preparing", "tool"],
+  ["waiting", "spanning"],
+  ["preparing", "fresh"],
+  ["waiting", "background"],
+])(
+  "attributes results at the ordered offer while %s (%s)",
+  async (phase, shape) => {
     const f = setup();
     const { key } = f.s;
     await threads.send(key, [{ type: "text", text: "First" }]);
@@ -826,17 +961,71 @@ it.each(["before-first-receipt", "waiting", "preparing"])(
     expect(f.s.promptAdmission?.phase).toBe(
       phase === "before-first-receipt" ? "preparing" : phase,
     );
-    f.reply();
+    const priorNotices = f.submissions().length;
+    if (shape === "text") f.reply();
+    else if (shape === "background") reportBackground(f);
+    else {
+      startCommand(f);
+      if (shape !== "spanning") commandResult(f, 0);
+    }
     invoke.mockImplementation(normal);
     accept();
     await tick();
+    if (shape === "spanning")
+      f.event({
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "command",
+          status: "completed",
+          content: [{ type: "diff", path: "earlier.txt", newText: "Earlier" }],
+        },
+      });
+    if (shape === "fresh")
+      f.event({
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "new",
+          kind: "read",
+          status: "completed",
+        },
+      });
+    if (shape === "background") f.reply();
     f.event({ kind: "turnEnd", stopReason: "end_turn" });
     await tick();
-    expect.soft(f.s.queuePaused).toBe("no_result");
-    expect.soft(f.s.queued).toEqual([last]);
+    const ended = f.s.items.filter((i) => i.kind === "settled").at(-1);
+    if (shape === "fresh") {
+      const own = f.s.items.find(
+        (i) => i.kind === "tool" && i.call.toolCallId === "new",
+      );
+      expect.soft(ended?.artifactToolItemIds).toEqual([own?.id]);
+    } else {
+      expect
+        .soft(f.s.queuePaused)
+        .toBe(shape === "background" ? "stopped" : "no_result");
+      expect.soft(f.s.queued).toEqual([last]);
+      expect.soft(ended).toMatchObject({
+        artifactToolItemIds: [],
+        artifactCount: 0,
+        diffCount: 0,
+      });
+      expect.soft(f.submissions()).toHaveLength(priorNotices);
+      if (shape === "background") {
+        expect.soft(draftQueues.read(key)?.outcomeUnknown).toBe(true);
+        expect.soft(threads.canContinueQueue(f.s)).toBe(false);
+      } else
+        expect.soft(observedArchiveEnding(f.s, new WeakSet())).toBeUndefined();
+    }
+    if (shape !== "text")
+      expect
+        .soft(
+          f.s.items.filter(
+            (i) => i.kind === "tool" && i.call.toolCallId === "command",
+          ),
+        )
+        .toMatchObject([{ call: { status: "completed" } }]);
     expect(
       invoke.mock.calls.filter(([name]) => name === "session_prompt"),
-    ).toHaveLength(2);
+    ).toHaveLength(shape === "fresh" ? 3 : 2);
   },
 );
 
