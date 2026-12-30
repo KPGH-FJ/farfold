@@ -11,28 +11,28 @@
 
 ### NEW-30
 
-G1 尚未证明任一拟发平台 21/21。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 受 NEW-24 限制，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)限 macOS，Windows 另核正式路径。缺授权不试发，历史后置不豁免整家。
+G1 尚未证明任一拟发平台 21/21。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 仅恢复 [NEW-24 已批范围](#arch-08)，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)限 macOS，Windows 另核正式路径。缺授权不试发，历史后置不豁免整家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-31 -->
 
 ### NEW-31
 
-G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），缺拟交付包独立安装、跨家真实重叠及完整成果续做判断。先沿原要求核差异和反例，再列未覆盖观察。旧开发者实装不能替独立安装。
+G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），缺拟交付包独立安装、跨家真实重叠及完整成果续做判断。先沿原要求核差异和反例，再列未覆盖观察。旧开发者实装不能替独立安装。[同目标独立草稿](../src/runtime/sessions.draft-intent.test.ts)和[单次交接](../src/runtime/task_intent.test.ts)已在本地受控环境覆盖，仍需安装版验证。
 <!-- /task-current -->
 
 <!-- task-current: NEW-32 -->
 
 ### NEW-32
 
-G3 [资源、聚合和分发](specs/compute-resources.md)设计已定义，产品未完成。已有手选和 API 配置。历史 [OpenCode 使用 MiMo、Goose 使用 OpenRouter](evidence/2026-11-17-cycle12-stop-delivery-approval/README.md)及 [Goose 使用 MiMo](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md)可供查证。后者在原登记 1.59.1 可首答和冷续答，未独立核实外部账单。相同服务名不能证明同一份权益、配置一次、授权复用或费用归属。先核[三组配置身份](development-delivery.md#合并取证)和可观察条件，不指定必须使用的厂家。
+G3 [资源、聚合和分发](specs/compute-resources.md)已在本地接回[兼容路径](../src-tauri/src/compute/paths.rs)、[权限与额度](../src-tauri/src/compute/resources/tests.rs)以及[原服务绑定](../src-tauri/src/acp_client/compute_dispatch/tests.rs)。已核合成样本，真实来源与三组交付仍缺。历史 [OpenCode 使用 MiMo、Goose 使用 OpenRouter](evidence/2026-11-17-cycle12-stop-delivery-approval/README.md)及 [Goose 使用 MiMo](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md)可供查证。后者在原登记 1.59.1 可首答和冷续答，未独立核实外部账单。相同服务名不能证明同一份权益、配置一次、授权复用或费用归属。先核[三组配置身份](development-delivery.md#合并取证)和可观察条件，不指定必须使用的厂家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-33 -->
 
 ### NEW-33
 
-G4 [智能路由规格](specs/compute-routing.md)已定义，产品未开发、未测。先用固定输入验证本地筛选、排序、失效和零副作用。集成先通手选分发。真实交付依赖 G3 的有效组合与实测授权。手选旧样本不能代证自动派发。
+G4 [智能路由规格](specs/compute-routing.md)已完成首批固定输入的本地纯决策对照和自动新稿受控交接。原生提交与执行反馈在集成中。真实交付依赖 G3 的有效组合与实测授权。手选旧样本不能代证自动派发。
 <!-- /task-current -->
 
 ## 之前的版本与实测
@@ -239,19 +239,19 @@ G4 [智能路由规格](specs/compute-routing.md)已定义，产品未开发、�
 
 ## 能力与验证范围
 
-| 范围             | 已有结果与证据                                                                                                                                                           | 未覆盖或受限                                                                                   |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| NEW-24 / P08权限 | 已补作用时点说明及已识别命令的发送保护。官方连接已有零发送的文件范围、工具网络、审批与冷恢复分项。                                                                       | 同一官方连接的普通发送、实际工作中的文件与网络权限及恢复仍待实测。受影响的新真实发送继续暂停。 |
-| 认证与服务       | [账号、服务与登录](#arch-08)、[卸载保护](#h04)分开记录。                                                                                                                 | 测试成功不能证明真实对话获得所选服务，未确认身份不得换源重试。                                 |
-| 对话与文件       | [草稿](#p01)、[历史](#p33)、[并发](#h08)、[停止](#arch-44)、[工具](#p18)、[返工](#p22)均有分项。                                                                         | 仍需逐场景核原 ID、位置、配置、文件版本、真实结果与冷开。                                      |
-| 平台             | [工作位置](#h18)、[小屏](#p46)、[通知](#p47)、[中文附件](#p49)均有 #200 对照。                                                                                           | 首次身份采集失败。真实升级迁移与部分提醒仍待验。                                               |
-| 历史口径         | [29 家原台账](evidence/2026-11-06-cycle-01/agent-conditions.json)和 [21 家 S1–S8](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)保留失败、未测和限制。 | 168 格有记录、整家 0/21 只属旧口径。正式可用按实际路径判断。                                   |
+| 范围             | 已有结果与证据                                                                                                                                                           | 未覆盖或受限                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| NEW-24 / P08权限 | 已补作用时点说明及已识别命令的发送保护。官方连接已有零发送的文件范围、工具网络、审批与冷恢复分项。                                                                       | 同一官方连接的普通发送、实际文件与网络权限及恢复待验。仅恢复本轮获准的 macOS 官方只读范围。 |
+| 认证与服务       | [账号、服务与登录](#arch-08)、[卸载保护](#h04)分开记录。                                                                                                                 | 测试成功不能证明真实对话获得所选服务，未确认身份不得换源重试。                              |
+| 对话与文件       | [草稿](#p01)、[历史](#p33)、[并发](#h08)、[停止](#arch-44)、[工具](#p18)、[返工](#p22)均有分项。                                                                         | 仍需逐场景核原 ID、位置、配置、文件版本、真实结果与冷开。                                   |
+| 平台             | [工作位置](#h18)、[小屏](#p46)、[通知](#p47)、[中文附件](#p49)均有 #200 对照。                                                                                           | 首次身份采集失败。真实升级迁移与部分提醒仍待验。                                            |
+| 历史口径         | [29 家原台账](evidence/2026-11-06-cycle-01/agent-conditions.json)和 [21 家 S1–S8](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)保留失败、未测和限制。 | 168 格有记录、整家 0/21 只属旧口径。正式可用按实际路径判断。                                |
 
 ## 第 12 周期待配合
 
 这里保留逐家依赖。执行范围以[唯一计划](../plans/agent-access.md#当前接续)和[现行限制](../AGENTS.md#当前有效的授权与限制)为准，历史一次性许可不可重用。Windows [P49 第四轮已冷开，原附件类型待核](#p49)，首次认证失败请求仍未知，禁止重发。
 
-- **Codex**。旧正式 1.13.1 可启动并有工作区可写的既有实答。所测官方 0.171.0 的独立只读实答和正式模型准备页零发送检查均有证。正常新建的 App Server 对话已零发送实证同原 ID 的实际文件范围、工具网络、审批和冷恢复。NEW-24 仍需该接法的普通发送、实际工作中的权限与恢复。已有三次单项许可均已用，包括 11 月 21 日旧正式入口、随后未收到实答的一次尝试及 11 月 22 日官方独立短测。失败尝试的厂商接纳和用量未知。未扩大单次授权，新的受影响真实发送继续暂停。 [现行结论](#arch-08) · [2.9.0 源码核对](evidence/2026-11-22-cycle12-official-return/README.md#codex-官方只读预设复核) · [官方接口复核](evidence/2026-11-19-cycle12-official-route-recheck/README.md#codex-的-new-24-发送保护)
+- **Codex**。旧正式 1.13.1 可启动并有工作区可写的既有实答。所测官方 0.171.0 的独立只读实答和正式模型准备页零发送检查均有证。正常新建的 App Server 对话已零发送实证同原 ID 的实际文件范围、工具网络、审批和冷恢复。NEW-24 仍需该接法的普通发送、实际工作中的权限与恢复。已有三次单项许可均已用，包括 11 月 21 日旧正式入口、随后未收到实答的一次尝试及 11 月 22 日官方独立短测。失败尝试的厂商接纳和用量未知。负责人另批本轮 macOS 官方只读首答、停止与原 ID 冷开续答，须先核独审候选、逐次权限、费用和余量，旧请求不补发。 [现行结论](#arch-08) · [2.9.0 源码核对](evidence/2026-11-22-cycle12-official-return/README.md#codex-官方只读预设复核) · [官方接口复核](evidence/2026-11-19-cycle12-official-route-recheck/README.md#codex-的-new-24-发送保护)
 - **Claude Code**。Farfold 独立小米 Messages 测试已有实答。官方 0.109.1 的跟进只证明分开的合成凭据分别用于模型列表。实际 Messages 交接与服务隔离未验，统一 API 保持关闭。Claude 订阅与 Console 的正式终端启动、取消和回原草稿已验。两种真实登录及来源仍待用户在对应官方入口完成。 [正式复验](evidence/2026-11-22-cycle12-official-return/README.md#claude-官方终端取消)
 - **Gemini CLI 与 Antigravity**。保持暂缓，后续恢复该验收时由用户本人完成官方登录。
 - **fast-agent**。[原 CLI 带入样本](#p33)仍暂停发送。官方只读补充历史与逐命令审批的终端许可不扩大到该样本续问。
@@ -538,7 +538,7 @@ Mac 正式 `699b` 已在 Goose 自有对话选择明确历史节点，官方分�
 
 ### ARCH-08
 
-**Codex 的三次历史许可均已用，受影响的新真实发送暂停。** [现行依赖](#第-12-周期待配合)与 [NEW-24](#能力与验证范围)区分独立入口、准备页、新建与同 ID 冷开。失败尝试的厂商接纳和用量未知，不能补发。
+**Codex 的三次历史许可均已用，新请求仅恢复本轮获准的 macOS 官方只读范围。** 见[活动计划](../plans/active/alpha-integration.md#当前执行位置)。当前零发送核对入口和工作区可写对话都不能证明只读实发。 [现行依赖](#第-12-周期待配合)与 [NEW-24](#能力与验证范围)区分独立入口、准备页、新建与同 ID 冷开。失败尝试的厂商接纳和用量未知，不能补发。
 
 - 11 月 21 日，旧入口 1.13.1 [单次实答](evidence/2026-11-21-cycle12-s1-s2-restore/README.md#codex-单次首答与实际权限)，6 Astra / Ultra，实际工作区可写，严格只读未通过。
 - 11 月 22 日，0.171.0 独立临时对话沿原账号、原模型只读实答，工具网络关闭。旧 ACP 2.9.0 没有把完整权限交给客户端。[新授权短测](evidence/2026-11-22-cycle12-codex-startup-and-route/README.md#用户批准的新短测) · [官方回执缺口](evidence/2026-11-22-cycle12-codex-startup-and-route/README.md#正常入口还缺的官方回执) · [同连接、路由与诊断](evidence/2026-11-22-cycle12-codex-startup-and-route/README.md#新版账号只读与路由)
@@ -583,7 +583,7 @@ Mac 正式 `699b` 已在 Goose 自有对话选择明确历史节点，官方分�
 
 ### ARCH-36
 
-Goose 旧正式 091 的 compact 及同对话代号续接只证明命令与结果。所核手动路径缺可辨识的专用开始和终态，不能由文字、用量或普通请求结束推断整理成功。Mistral 由带身份的工具活动回报，所核 Codex 和 Claude 版本有专用活动。完整开始、成功、失败、取消和上下文变化仍未齐，保留 [NEW-24 暂停和登录限制](#第-12-周期待配合)。不自建摘要或改写历史。[官方接口与实际边界](evidence/2026-11-12-cycle4/compaction-boundary.json) · [原进度与旧实测](maintenance/2026-11-11-task-current-source/previous-progress.json)
+Goose 旧正式 091 的 compact 及同对话代号续接只证明命令与结果。所核手动路径缺可辨识的专用开始和终态，不能由文字、用量或普通请求结束推断整理成功。Mistral 由带身份的工具活动回报，所核 Codex 和 Claude 版本有专用活动。完整开始、成功、失败、取消和上下文变化仍未齐，保留 [NEW-24 权限和登录限制](#第-12-周期待配合)。不自建摘要或改写历史。[官方接口与实际边界](evidence/2026-11-12-cycle4/compaction-boundary.json) · [原进度与旧实测](maintenance/2026-11-11-task-current-source/previous-progress.json)
 
 <!-- /task-current -->
 
@@ -623,7 +623,7 @@ Goose 旧正式 091 的 compact 及同对话代号续接只证明命令与结果
 
 2026-11-12核。所选Codex官方技能停用、启用、清除偏好与只读核查的既有正式分项保留。c68本轮新增自有项目技能的审阅后位置失效：一次明确确认在配置写入前被拒，原配置字节保持；恢复技能原字节后查询仍启用，再次审阅后直接关闭，后查仍启用。零模型请求，不把确认前关闭称为在途取消或实际采用。[本轮失败/取消分项](evidence/2026-11-12-cycle4/skill-recovery-summary.json) · [既有启停/清除](evidence/2026-11-07-cycle4-management/skill-preference-clear-installed.json)。
 
-完整发现、安装和其他来源的统一管理仍有开发缺口；Mistral管理入口及真实会话归属未落实，Goose来源枚举可能刷新到期Git插件，不能直接接成无副作用只读查询。旧Mistral一次声明/采用窄正例保持，不扩为当前Codex采用或完整管理；当前实际采用、长等待/在途取消和其他Agent仍待。NEW-24受影响发送继续暂停，其他缺账号路径逐项保留。[完整原进度与旧正反例](maintenance/2026-11-11-task-current-source/previous-progress.json)。
+完整发现、安装和其他来源的统一管理仍有开发缺口；Mistral管理入口及真实会话归属未落实，Goose来源枚举可能刷新到期Git插件，不能直接接成无副作用只读查询。旧Mistral一次声明/采用窄正例保持，不扩为当前Codex采用或完整管理；当前实际采用、长等待/在途取消和其他Agent仍待。NEW-24 仅恢复本轮获准范围，其他缺账号路径逐项保留。[完整原进度与旧正反例](maintenance/2026-11-11-task-current-source/previous-progress.json)。
 
 <!-- /task-current -->
 
@@ -954,7 +954,7 @@ Mac 正式样本核过[Goose 同请求截图](evidence/2026-11-12-cycle6/formal-
 
 Mac 历史 OpenCode 2.2.7 / 小米 MiMo 的[同一请求截图](evidence/2026-11-13-cycle7/history-supplement-summary.json)、Goose 及 fast-agent、Mistral Vibe 的[网页许可](#p25)和[工具图片](#p27)分项有证。OpenCode 更早免费服务失败保留。[fast-agent 指定只读导出](evidence/2026-11-13-cycle7/fast-export-summary.json)可补原工具及图片，无法证明无损完整恢复。[未加入历史图片预览](evidence/2026-11-13-cycle7/preview-media-summary.json)仍需正式样本。
 
-Pi 的[受控助手隔离](evidence/2026-11-18-cycle12-copilot-grok/README.md#pi-网页传输前置复核) · [旧 SDK 与历史字节](evidence/2026-11-17-cycle12-history-and-stop/README.md#pi-sdk-零请求核验) · [pi-acp 0.0.34 转发缺口](evidence/2026-11-15-official-alternatives/pi.md)仅限当时版本。新版需从实际官方接法核同一会话和进程、页面授权、撤回及冷开回放。Codex 受 [NEW-24](#第-12-周期待配合) 暂停限制。
+Pi 的[受控助手隔离](evidence/2026-11-18-cycle12-copilot-grok/README.md#pi-网页传输前置复核) · [旧 SDK 与历史字节](evidence/2026-11-17-cycle12-history-and-stop/README.md#pi-sdk-零请求核验) · [pi-acp 0.0.34 转发缺口](evidence/2026-11-15-official-alternatives/pi.md)仅限当时版本。新版需从实际官方接法核同一会话和进程、页面授权、撤回及冷开回放。Codex 受 [NEW-24](#第-12-周期待配合) 实测范围限制。
 
 <!-- /task-current -->
 

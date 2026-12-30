@@ -30,7 +30,7 @@
 - CodeBuddy 的独立测试草稿限 Hy4 / On。MiniMax 可用已有小米 MiMo 新建及同配置续答。Mistral Vibe 沿已选服务和模型。OpenCode 可用已配置的小米 MiMo v2.6 Flash。
 - fast-agent 的已核 ACP 工具终端按[契约 §11](PRODUCT.md#11-共享网页与真实文件交付2026-10-03-新授权)逐命令审批，显示实际程序、逐项参数和工作目录。指定原对话先核原 Agent、位置与服务，只能用同一已选安装的 `fast-agent export <原对话ID> --agent <原角色> --format codex --output <临时文件>` 补只读历史。读完清理本次临时文件，不改原记录、不记正文账本、不借此发送。[原 CLI 带入样本仍暂停发送](docs/status.md#p33)。公开网页许可及撤回同见 §11。
 - Codex 新对话获准按[契约 §8](PRODUCT.md#8-架构边界开发者约束)用官方 App Server 和独立 Codex 目录。同一账号和工作区，保留原目录、历史与系统 HOME。零发送核查限已有正式准备页只读回执、正常新建与按原 ID 冷开时同一官方连接的文件范围、工具网络和审批，逐连接核账号、服务、模型与推理。
-- **NEW-24 受影响的新真实发送仍暂停**。三次单项许可均已用，失败尝试的厂商接纳与用量未知。恢复须有当前授权和同一官方连接的真实权限及恢复条件。运行 `corepack pnpm docs:task NEW-24 --package B,C,K` 核[原件](docs/status.md#arch-08)与[限制](docs/status.md#能力与验证范围)。
+- **NEW-24 仅恢复本轮获准范围**。三次历史单项许可均已用，失败尝试的厂商接纳与用量未知，旧请求不补发。本轮新请求仅限主责在已独审的冻结正式候选按[受限批准](plans/active/alpha-integration.md#当前执行位置)执行，须逐次核同一官方连接的实际权限与恢复条件。运行 `corepack pnpm docs:task NEW-24 --package B,C,K` 核[原件](docs/status.md#arch-08)与[限制](docs/status.md#能力与验证范围)。
 
 ### 应用、数据与候选
 
