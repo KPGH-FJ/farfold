@@ -1,4 +1,4 @@
-import { dispatchInput } from "./intent_input";
+import { automaticFirstSend, dispatchInput } from "./intent_input";
 import { invoke } from "@tauri-apps/api/core";
 import { beginSuccessDesktopNotification } from "./desktop_notifications";
 import { acceptedSessionIndex } from "./accepted_session_index";
@@ -162,7 +162,12 @@ export async function drainPrompt(
     s.stopUnconfirmed = false;
     s.items = s.items.filter((entry) => entry !== item);
     const notice = promptRejectionItem(result, nextItemId);
-    if (notice) {
+    // The unbound editor already reports a definite rejection. Do not
+    // make an otherwise empty temporary conversation non-discardable.
+    if (
+      notice &&
+      (returnedToEditor || !firstPrompt || !automaticFirstSend(blocks))
+    ) {
       if (returnedToEditor) notice.message = PROMPT_ADMISSION.cancelledToEditor;
       s.items.push(notice);
     }

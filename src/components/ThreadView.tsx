@@ -1455,6 +1455,7 @@ export function ThreadView({
       </div>
       {active && resend.open && (
         <MessageResendDialog
+          consentAgents={agents}
           thread={thread}
           imageEnabled={imageOk}
           audioEnabled={audioCapability(agent?.handshake)}

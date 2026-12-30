@@ -3,6 +3,8 @@ import { composerDrafts, draftPersistence, type ComposerDraft } from "./drafts";
 import { validateQueuedAttachments } from "./draft_attachments";
 import {
   bindPreparedIntent,
+  bindManualAuthority,
+  clearManualAuthority,
   clearPreparedIntent,
   localInput,
 } from "./intent_input";
@@ -13,6 +15,7 @@ import {
   type PendingAttempt,
 } from "./pending_conversation";
 import { threads, type PromptBlock, type ThreadState } from "./sessions";
+import { ownsQueueContinuation, type QueueContinuation } from "./queue";
 import { SENDING_STRINGS } from "./sending_strings";
 
 export function newDraftIntent() {
@@ -205,7 +208,7 @@ async function submit({
     const configurationCurrent = pending.configurationCurrent;
     pending.configurationCurrent = () =>
       (parked() || valid()) && configurationCurrent?.() !== false;
-    bindPreparedIntent(blocks, reference);
+    bindPreparedIntent(blocks, reference, true);
     stopObserving = threads.subscribe(() => {
       if (threads.thread(target.key) !== target) return;
       switch (target.promptAdmission?.phase) {
@@ -293,8 +296,7 @@ export async function confirmManualTask(
     !thread.configError;
   if (
     !valid() ||
-    !serviceBinding?.source ||
-    !serviceBinding.confirm ||
+    !serviceBinding?.revision ||
     !connectionId ||
     !service ||
     !config
@@ -307,13 +309,29 @@ export async function confirmManualTask(
     connectionId,
     current: config.current,
   };
-  const result = await invoke<Preparation | { kind: "current" }>(
-    "compute_prepare",
-    {
-      input: { ...newDraftIntent(), cwd, blocks: localInput(blocks), manual },
-    },
-  );
-  if (result.kind === "current" && valid()) return;
+  // A user-initiated review replaces only this entry's prior, unoffered
+  // decision. A decline or interrupted review must not restore that ticket.
+  const prior = clearManualAuthority(blocks);
+  if (prior)
+    void invoke("compute_cancel_preparation", { reference: prior }).catch(
+      () => {},
+    );
+  const result = await invoke<
+    Preparation | { kind: "current"; authorization: string }
+  >("compute_prepare", {
+    input: { ...newDraftIntent(), cwd, blocks: localInput(blocks), manual },
+  });
+  if (
+    result.kind === "current" &&
+    valid() &&
+    typeof result.authorization === "string" &&
+    result.authorization.trim()
+  ) {
+    bindManualAuthority(blocks, result.authorization);
+    return;
+  }
+  if (result.kind === "hold" && result.action === "limits")
+    throw new ComputeHold("limits");
   if (result.kind !== "prepared") throw new ComputeHold("access");
   const { reference, confirm: ask } = result;
   try {
@@ -336,6 +354,7 @@ export async function confirmManualTask(
       !reference ||
       !ask ||
       ask.manual !== true ||
+      !serviceBinding.source ||
       result.agentId !== agentId ||
       result.cwd !== cwd ||
       result.service.id !== service.id ||
@@ -367,4 +386,50 @@ export async function confirmManualTask(
       void invoke("compute_cancel_preparation", { reference }).catch(() => {});
     throw error;
   }
+}
+
+const reviewing = new WeakSet<PromptBlock[]>();
+
+/** Called only by the explicit continue button. Never renew an earlier
+ * permission on background drain, configuration change, or restart. */
+export async function reviewQueuedTask(
+  target: QueueContinuation,
+  controller: AbortController,
+  ask: (
+    request: PermissionRequest,
+    signal: AbortSignal,
+    blocks: readonly PromptBlock[],
+    current: () => boolean,
+  ) => Promise<boolean>,
+) {
+  const { thread, head, key } = target;
+  if (!head || !thread.serviceBinding)
+    return threads.continueQueue(key, target);
+  const connection = thread.connectionId;
+  const interrupted = draftPersistence.captureInteractionInterruption();
+  const current = () =>
+    !controller.signal.aborted &&
+    !interrupted() &&
+    threads.canContinueQueue(thread) &&
+    thread.connectionId === connection &&
+    ownsQueueContinuation(thread, target);
+  if (reviewing.has(head) || !current()) return;
+  reviewing.add(head);
+  const off = threads.subscribeThread(key, () => {
+    if (!current()) controller.abort();
+  });
+  try {
+    await confirmManualTask(
+      thread,
+      head,
+      controller.signal,
+      current,
+      (request, signal) => ask(request, signal, head, current),
+    );
+    if (!current()) return;
+  } finally {
+    off();
+    reviewing.delete(head);
+  }
+  return threads.continueQueue(key, target);
 }

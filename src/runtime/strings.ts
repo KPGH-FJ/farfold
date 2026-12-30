@@ -121,6 +121,7 @@ export const STRINGS = {
     unsent: "尚未发送",
     hold: {
       access: "请核对授权和费用范围。",
+      limits: "请核对任务要求、费用和对外发送范围。",
       manual: "请手动选择 Agent 和模型。",
       material: "请检查任务要求和所需材料。",
     },

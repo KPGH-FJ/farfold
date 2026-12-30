@@ -8,6 +8,7 @@ import {
 } from "./drafts";
 import { threads, type ThreadState } from "./sessions";
 import { SENDING_STRINGS } from "./sending_strings";
+import { followPendingDraft } from "./pending_draft_move";
 
 export interface PendingAttempt {
   draftKey: string;
@@ -15,7 +16,7 @@ export interface PendingAttempt {
   snapshot: ComposerDraft;
   target: PendingConversation;
   unchangedAtTarget: boolean;
-  retainRejectedInput?: () => void;
+  retainRejectedInput?: (key: string) => void;
   configurationCurrent?: () => boolean;
   state: ThreadState;
   connectionId?: string;
@@ -49,20 +50,22 @@ export async function rememberPendingConversation(
     sendPending: true,
     pendingConversation: target,
   }));
-  const attempt = {
+  const attempt: PendingAttempt = {
     draftKey,
     submitted,
     snapshot: composerDrafts.read(draftKey),
     target,
     unchangedAtTarget: current === submitted,
     configurationCurrent,
-    retainRejectedInput:
-      draftKey === "new"
-        ? composerDrafts.captureRejectedNew(submitted)
-        : undefined,
     state,
     connectionId: state.connectionId,
   };
+  followPendingDraft(attempt);
+  if (draftKey === "new")
+    attempt.retainRejectedInput = composerDrafts.captureRejectedNew(
+      submitted,
+      target,
+    );
   try {
     await draftPersistence.flush();
     if (composerDrafts.read(draftKey).pendingConversation !== target)
@@ -89,7 +92,7 @@ export function finishPendingConversation(
     !attempt.state.uncertainPrompt &&
     !attempt.state.connectionOutcomeUnknown
   )
-    attempt.retainRejectedInput?.();
+    attempt.retainRejectedInput?.(attempt.draftKey);
   if (
     outcome === "accepted" &&
     // A text edit can span the service check and target save. Compare with

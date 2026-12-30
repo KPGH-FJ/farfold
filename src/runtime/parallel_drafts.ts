@@ -6,6 +6,7 @@ import {
   type ComposerDraft,
 } from "./drafts";
 import { firstPromptOwner } from "./prompt_admission";
+import { PROMPT_ADMISSION } from "./prompt_admission_strings";
 import { REDESIGN as R } from "./redesign_strings";
 import { threads } from "./sessions";
 
@@ -41,7 +42,19 @@ export function retainedSend(draft: ComposerDraft) {
       : ("unknown" as const);
   const admission = thread.promptAdmission;
   if (admission?.phase !== "waiting") return "confirming" as const;
-  return admission.cancelling ? ("withdrawing" as const) : ("waiting" as const);
+  return admission.cancelling || admission.notice === PROMPT_ADMISSION.cancelled
+    ? ("withdrawing" as const)
+    : ("waiting" as const);
+}
+
+/** The cancellation promise also resolves for an unconfirmed transport.
+ * Inspect only the admission belonging to this exact waiting input. */
+export function retainedWithdrawalUnconfirmed(draft: ComposerDraft) {
+  const entry = bound(draft);
+  return (
+    !!entry?.attempt &&
+    entry.thread.promptAdmission?.notice === PROMPT_ADMISSION.unconfirmed
+  );
 }
 
 export function canSeparateDraft(draft: ComposerDraft) {
@@ -84,16 +97,7 @@ export async function separateDraft(
   } else {
     await draftPersistence.flush();
     requireCurrent();
-    const currentOwner = bound(draft)?.attempt;
-    composerDrafts.retainBoundNew(draft, (key, saved) => {
-      if (currentOwner) {
-        currentOwner.draftKey = key;
-        currentOwner.snapshot = saved;
-        // The submitted input itself is now on the shelf. Rejection must
-        // not copy it into or compare it against the next independent edit.
-        currentOwner.retainRejectedInput = undefined;
-      }
-    });
+    composerDrafts.retainBoundNew(draft);
   }
   onNewDraft();
   await draftPersistence.flush();

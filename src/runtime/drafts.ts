@@ -18,6 +18,7 @@ import {
 import { draftPersistence } from "./draft_storage";
 import { legacyConversationKey } from "./conversation_key";
 import { REDESIGN } from "./redesign_strings";
+import { movePendingDraft, pendingDraftChoice } from "./pending_draft_move";
 import { archiveActivity, parseArchiveActivity } from "./archive_activity";
 import {
   templateEditDrafts,
@@ -279,10 +280,10 @@ export const composerDrafts = {
     );
   },
   /** The editor can change independently while its first prompt is queued. */
-  captureRejectedNew(submitted: ComposerDraft) {
-    const selected = structuredClone(choice);
-    return () => {
-      if (sameDraftInput(this.read("new"), submitted)) return;
+  captureRejectedNew(submitted: ComposerDraft, target?: PendingConversation) {
+    const selected = structuredClone(pendingDraftChoice(choice, target));
+    return (key = "new") => {
+      if (sameDraftInput(this.read(key), submitted)) return;
       const { text, attachments } = submitted;
       storePreservedNew({ text, attachments }, selected);
       changed();
@@ -290,15 +291,17 @@ export const composerDrafts = {
   },
   /** Move a durable, bound input without cloning the target or attachments:
    * late queue responses compare these identities before writing. */
-  retainBoundNew(
-    draft: ComposerDraft,
-    transfer: (key: string, saved: ComposerDraft) => void,
-  ) {
+  retainBoundNew(draft: ComposerDraft) {
     if (!draft.pendingConversation || draft !== this.read("new"))
       throw new Error(REDESIGN.draftChanged);
     const key = `saved-new:${crypto.randomUUID()}`;
-    const saved = { ...draft, savedChoice: structuredClone(choice) };
-    transfer(key, saved);
+    const saved = {
+      ...draft,
+      savedChoice: structuredClone(
+        pendingDraftChoice(choice, draft.pendingConversation),
+      ),
+    };
+    movePendingDraft("new", draft, key, saved);
     values.set(key, saved);
     this.clear("new");
   },
@@ -350,11 +353,15 @@ export const composerDrafts = {
     await draftPersistence.flush();
     assertPreservedNew(ticket);
     if (values.get(key) !== saved) return false;
-    const { savedChoice, ...content } = structuredClone(saved);
+    const { savedChoice: selected, ...content } = saved;
+    const savedChoice = structuredClone(
+      pendingDraftChoice(selected, saved.pendingConversation),
+    );
+    const restored = structuredClone(content);
     savingRestoredDrafts.add(saved);
     const active = {
-      ...content,
-      attachments: content.attachments.map((a) => ({
+      ...restored,
+      attachments: restored.attachments.map((a) => ({
         ...a,
         recovered: true,
         imageChecked: undefined,
@@ -372,6 +379,16 @@ export const composerDrafts = {
     const generation = this.generation("new") + 1;
     generations.set("new", generation);
     if (restoredHandoff) releaseRestoredHandoff(restoredHandoff);
+    if (saved.pendingConversation) {
+      // Only one copy can own a late receipt, including while this move is
+      // saving. A failed write leaves the active input and the save guard.
+      movePendingDraft(key, saved, "new", active);
+      values.delete(key);
+      savingRestoredDrafts.delete(saved);
+      changed();
+      void draftPersistence.flush().catch(() => undefined);
+      return true;
+    }
     const revision = draftPersistence.revision() + 1;
     const handoff: RestoredHandoff = {
       key,
@@ -1440,7 +1457,13 @@ draftPersistence.configure(
         values.set(key, draft);
       }
     }
-    Object.assign(choice, parsed.selected);
+    Object.assign(
+      choice,
+      pendingDraftChoice(
+        parsed.selected,
+        values.get("new")?.pendingConversation,
+      ),
+    );
     for (const [key, data] of parsed.feedback)
       if (!feedbackValues.has(key)) feedbackValues.set(key, data);
     for (const [key, data] of parsed.queues) {

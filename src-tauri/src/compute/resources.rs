@@ -642,6 +642,7 @@ pub(crate) enum Consent {
 }
 
 pub(super) struct Review<'a> {
+    queue_revision: String,
     pub ask: Option<Consent>,
     pub access: Effective,
     pub evidence: Option<&'a Evidence>,
@@ -718,8 +719,11 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
         if access.paused || access.access == Access::Revoked {
             return Err("所选服务已暂停或授权已改变，请在账号与服务中核实。".into());
         }
-        let (mut paid, mut external, _) =
-            scope.unwrap_or((Rule::Allow, Rule::Allow, String::new()));
+        let (mut paid, mut external) = scope
+            .as_ref()
+            .map_or((Rule::Allow, Rule::Allow), |(paid, external, _)| {
+                (*paid, *external)
+            });
         if automatic {
             evidence.ok_or(VERIFY)?;
             if !policy.automatic() || access.access != Access::Automatic || settings.is_none() {
@@ -762,7 +766,20 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
         }
         Ok(())
     })();
+    // A reply or a refresh of an unchanged balance must not invalidate
+    // the next user message. Authorizations and cost bounds must not drift.
+    let queue_revision = digest(&(
+        path,
+        &service.revision,
+        source,
+        &access.revision,
+        &scope,
+        restricted,
+        ask,
+        evidence.and_then(|e| e.maximum.as_ref()),
+    ));
     Review {
+        queue_revision,
         ask,
         access,
         evidence,
@@ -775,6 +792,7 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
 
 #[derive(Clone)]
 pub(crate) struct Permit {
+    pub queue_revision: String,
     pub path_revision: String,
     pub path_id: String,
     pub instance_id: String,
@@ -821,6 +839,7 @@ impl Permit {
     pub(crate) fn retained_bytes(&self) -> usize {
         [
             &self.path_revision,
+            &self.queue_revision,
             &self.path_id,
             &self.instance_id,
             &self.service_revision,
@@ -943,6 +962,7 @@ fn authorize_stage(
             review.require(consent)?;
             Ok((
                 Permit {
+                    queue_revision: review.queue_revision,
                     path_revision: review.revision,
                     path_id: path,
                     instance_id: instance,

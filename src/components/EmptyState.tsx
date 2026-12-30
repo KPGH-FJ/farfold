@@ -11,7 +11,7 @@ import {
   restoreSavedConfiguration,
 } from "../runtime/saved_configuration_restore";
 /** 开始页：仅本次明确选择或首发准备草稿，恢复的选择不会自动打开。 */
-import { useDraftNavigation } from "./useRetainedDrafts";
+import { needsDraftReview, useDraftNavigation } from "./useRetainedDrafts";
 import { PreservedDrafts } from "./PreservedDrafts";
 import type { EmptyStateProps } from "./EmptyStateProps";
 import { NewConversationLocationBar } from "./NewConversationLocationBar";
@@ -132,12 +132,8 @@ export function EmptyState({
   useEffect(() => {
     newConversationChoice.cwd = folder;
   }, [folder]);
-  const [selectionNeedsReview, setSelectionNeedsReview] = useState(
-    newConversationChoice.reviewRequired === true ||
-      Boolean(
-        newConversationChoice.service &&
-        !newConversationChoice.service.revision,
-      ),
+  const [selectionNeedsReview, setSelectionNeedsReview] = useState(() =>
+    needsDraftReview(newConversationChoice),
   );
   const selectionReviewRef = useRef(selectionNeedsReview);
   selectionReviewRef.current = selectionNeedsReview;
@@ -408,6 +404,7 @@ export function EmptyState({
   useEffect(() => {
     if (
       !initialAgentId ||
+      unsent.pendingConversation ||
       !initialCandidatePresentable ||
       (requestedAgent.current.id === initialAgentId &&
         requestedAgent.current.revision === initialAgentRevision)
@@ -1181,6 +1178,8 @@ export function EmptyState({
       {onRestoreDraft && (
         <PreservedDrafts
           active={active}
+          agents={agents}
+          onFocusEditor={edit}
           onNewDraft={onNewDraft}
           availableFeedbackOwners={availableFeedbackOwners}
           onRestore={async (key) => {
@@ -1203,9 +1202,7 @@ export function EmptyState({
             setFolder(restored.cwd);
             setAgentId(restored.agentId);
             setService(restored.service);
-            const review =
-              restored.reviewRequired === true ||
-              Boolean(restored.service && !restored.service.revision);
+            const review = needsDraftReview(restored);
             selectionReviewRef.current = review;
             setSelectionNeedsReview(review);
             newConversationChoice.reviewRequired = review;

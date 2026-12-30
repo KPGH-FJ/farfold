@@ -11,6 +11,7 @@ import { DOCUMENT_INPUT_STRINGS as S } from "./document_input_strings";
 import type { PromptAdmission } from "./queue";
 import { documentMediaFormat } from "./document_media_type";
 import { COMPOSER_CONTROLS as C } from "./composer_strings";
+import { SENDING_STRINGS } from "./sending_strings";
 import { PROMPT_ADMISSION as P } from "./prompt_admission_strings";
 import { WORKSPACE_STRINGS } from "./workspace_strings";
 
@@ -42,6 +43,10 @@ export function promptRejectionNotice(result: PromptAdmission): string | null {
       return P.attachmentUnavailable;
     case "send_wait_timeout":
       return P.timeout;
+    case "compute_review":
+      return SENDING_STRINGS.reviewQueue;
+    case "compute_limits":
+      return SENDING_STRINGS.computeHold.limits;
     case "permission_scope_unverified":
       return C.permissionScopeUnverified;
   }

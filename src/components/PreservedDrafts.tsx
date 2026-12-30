@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { AgentCardModel } from "../runtime/agents";
 import { CaretRightIcon } from "@phosphor-icons/react";
 import {
   composerDrafts,
@@ -7,7 +8,7 @@ import {
   fileFeedbackDrafts,
   retainedLegacyWork,
 } from "../runtime/drafts";
-import { useRetainedDrafts } from "./useRetainedDrafts";
+import { useRetainedDrafts, useRetainedLabels } from "./useRetainedDrafts";
 import { retainedSend, separateDraft } from "../runtime/parallel_drafts";
 import { STRINGS } from "../runtime/strings";
 import { REDESIGN as R } from "../runtime/redesign_strings";
@@ -17,11 +18,15 @@ import "./PreservedDrafts.css";
 
 export function PreservedDrafts({
   active = true,
+  agents = [],
+  onFocusEditor,
   onNewDraft,
   onRestore,
   availableFeedbackOwners,
 }: {
   active?: boolean;
+  agents?: AgentCardModel[];
+  onFocusEditor?: () => void;
   onNewDraft?: () => void;
   onRestore: (key: string) => Promise<void>;
   availableFeedbackOwners?: ReadonlySet<string>;
@@ -30,6 +35,7 @@ export function PreservedDrafts({
   const [query, setQuery] = useState("");
   const controls = useRetainedDrafts(active, !!onNewDraft);
   const { saved, draft: editor } = controls;
+  const describe = useRetainedLabels(active && expanded, saved, agents);
   const [busy, setBusy] = useState<string | null>(null);
   const [restored, setRestored] = useState<{
     previous: string | null;
@@ -38,6 +44,25 @@ export function PreservedDrafts({
   const [showPrevious, setShowPrevious] = useState(false);
   const pending = useRef(false);
   const history = useRef<HTMLDetailsElement>(null);
+  const focused = useRef<{
+    control: HTMLElement;
+    current: () => boolean;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const owner = focused.current;
+    if (!owner || owner.control.isConnected) return;
+    focused.current = null;
+    const doc = owner.control.ownerDocument;
+    if (
+      !owner.current() ||
+      doc.activeElement !== doc.body ||
+      doc.hasFocus?.() === false
+    )
+      return;
+    if (!saved.length) onFocusEditor?.();
+    else
+      history.current?.querySelector("summary")?.focus({ preventScroll: true });
+  }, [saved, active, onFocusEditor]);
   const search = useRef<HTMLInputElement>(null);
   const previous = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<{
@@ -215,10 +240,12 @@ export function PreservedDrafts({
     .filter(Boolean);
   const visible = terms.length
     ? saved.filter(([, draft]) => {
+        const { names, files } = describe(draft);
         const text = [
           draft.text,
           draft.savedChoice?.cwd || R.noFolder,
-          ...draft.attachments.map((attachment) => attachment.name),
+          names,
+          files,
         ]
           .join(" ")
           .normalize("NFKC")
@@ -226,12 +253,27 @@ export function PreservedDrafts({
         return terms.every((term) => text.includes(term));
       })
     : saved;
+  const failureVisible =
+    expanded && visible.some(([, draft]) => controls.failed.has(draft));
+  const summary =
+    controls.failed.size && !failureVisible
+      ? [controls.summary, R.withdrawUnconfirmed].join(" · ")
+      : controls.summary;
   return (
     <div className="draft-history">
       {separate}
       <details
         className="draft-history-disclosure"
         ref={history}
+        onFocusCapture={(event) => {
+          focused.current = {
+            control: event.target,
+            current: controls.current,
+          };
+        }}
+        onBlurCapture={(event) => {
+          if (event.relatedTarget) focused.current = null;
+        }}
         onToggle={(event) => {
           if (event.target === event.currentTarget)
             setExpanded(event.currentTarget.open);
@@ -240,7 +282,7 @@ export function PreservedDrafts({
         <summary>
           <CaretRightIcon size={12} aria-hidden="true" />
           {R.savedDrafts(saved.length)}
-          {controls.summary && <span role="status">{controls.summary}</span>}
+          {summary && <span role="status">{summary}</span>}
         </summary>
         {expanded && (
           <div className="draft-history-content">
@@ -259,11 +301,15 @@ export function PreservedDrafts({
               {visible.map(([key, draft], index) => {
                 const phase = retainedSend(draft);
                 const withdrawing = controls.withdrawing.has(draft);
+                const { destination, files } = describe(draft);
                 const label =
                   draft.text.trim().slice(0, 60) ||
                   (draft.attachments.length
                     ? R.attachmentCount(draft.attachments.length)
                     : "未填写正文的草稿");
+                const actionLabel = [label, destination, files]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
                   <li key={key}>
                     <div>
@@ -273,12 +319,14 @@ export function PreservedDrafts({
                         </span>
                       )}
                       <strong>{label}</strong>
+                      <small>{destination}</small>
                       <small>
                         {draft.savedChoice?.cwd || R.noFolder}
                         {draft.text.trim() && draft.attachments.length > 0
                           ? ` · ${R.attachmentCount(draft.attachments.length)}`
                           : null}
                       </small>
+                      {files && <small>{files}</small>}
                       {phase && (
                         <small className="retained-send">
                           {phase === "unknown"
@@ -298,7 +346,7 @@ export function PreservedDrafts({
                         type="button"
                         className="btn btn-text"
                         disabled={!active || controls.locked || withdrawing}
-                        aria-label={R.withdrawDraft(index + 1, label)}
+                        aria-label={R.withdrawDraft(index + 1, actionLabel)}
                         onClick={() => controls.withdraw(key, draft)}
                       >
                         {withdrawing
@@ -312,7 +360,9 @@ export function PreservedDrafts({
                         className="btn btn-text"
                         ref={restored?.previous === key ? previous : undefined}
                         aria-label={
-                          busy === key ? undefined : R.restoreNamedDraft(label)
+                          busy === key
+                            ? undefined
+                            : R.restoreNamedDraft(actionLabel)
                         }
                         aria-description={
                           phase === "unknown" ? R.retainedUnknown : undefined

@@ -47,6 +47,8 @@ export interface PromptAdmission {
     | "config_confirmation_required"
     | "config_record_failed"
     | "service_unavailable"
+    | "compute_review"
+    | "compute_limits"
     | "image_transport_unsupported"
     | "image_model_unsupported"
     | "image_disabled_by_settings"

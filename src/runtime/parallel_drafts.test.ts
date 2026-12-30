@@ -9,6 +9,10 @@ import type { PromptBlock } from "./session_types";
 import type { PromptAdmission } from "./queue";
 
 const invoke = vi.hoisted(() => vi.fn());
+vi.mock("react", async (original) => {
+  const react = await original<typeof import("react")>();
+  return { ...react, useState: vi.fn(react.useState) };
+});
 vi.mock("@tauri-apps/api/core", () => ({
   invoke,
   Channel: class {
@@ -32,6 +36,8 @@ type Prompt = {
   resolve: (v: PromptAdmission) => void;
 };
 let prompts: Prompt[];
+let cancel: ((receiptId: number) => Promise<unknown>) | undefined;
+let beforeWrite: (() => Promise<void>) | undefined;
 let db: ReturnType<typeof createDraftSqliteFixture>;
 const calls = (name: string) =>
   invoke.mock.calls
@@ -49,13 +55,18 @@ async function load() {
 beforeEach(async () => {
   if (!draftSqliteAvailable) return;
   prompts = [];
+  cancel = undefined;
+  beforeWrite = undefined;
   db = createDraftSqliteFixture();
   let id = 0;
   invoke.mockReset().mockImplementation(async (command, args) => {
     if (command === "settings_get")
       return args.key === db.key ? JSON.parse(db.read() ?? "null") : null;
     if (command === "settings_set") {
-      if (args.key === db.key) db.write(args.value);
+      if (args.key === db.key) {
+        if (beforeWrite) await beforeWrite();
+        db.write(args.value);
+      }
       return;
     }
     if (command === "compute_prepare")
@@ -88,7 +99,10 @@ beforeEach(async () => {
     if (command === "session_prompt")
       return new Promise((resolve) => prompts.push({ args, resolve }));
     if (command === "session_prompt_cancel")
-      return { receiptId: args.receiptId, outcome: "cancelledBeforeOffer" };
+      return cancel
+        ? cancel(args.receiptId)
+        : { receiptId: args.receiptId, outcome: "cancelledBeforeOffer" };
+    if (command === "draft_attachment_check") return null;
     return [];
   });
   await load();
@@ -108,11 +122,28 @@ afterEach(async () => {
   }
 });
 
-async function send(text: string, automatic: boolean) {
-  const draft: ComposerDraft = { text, attachments: [], sendPending: true };
+async function send(text: string, automatic: boolean, file?: string) {
+  const attachment = file && {
+    kind: "file" as const,
+    id: "attached",
+    name: file,
+    uri: "file:///owned/" + file,
+    deliveryMode: "location" as const,
+  };
+  const draft: ComposerDraft = {
+    text,
+    attachments: attachment ? [attachment] : [],
+    sendPending: true,
+  };
   drafts.composerDrafts.update("new", () => draft);
   const controller = new AbortController();
   const blocks: PromptBlock[] = [{ type: "text", text }];
+  if (attachment)
+    blocks.push({
+      type: "resource_link",
+      name: attachment.name,
+      uri: attachment.uri,
+    });
   const index = prompts.length;
   const job = async () => {
     if (automatic) {
@@ -184,6 +215,8 @@ it.skipIf(!draftSqliteAvailable).each([false, true])(
     expect(first.args.connectionId).not.toBe(second.args.connectionId);
     expect(first.args.promptToken).not.toBe(second.args.promptToken);
     await runtime.cancelRetainedSend(held);
+    expect(runtime.retainedSend(held)).toBe("withdrawing");
+    await expect(runtime.cancelRetainedSend(held)).rejects.toThrow();
     expect(calls("session_prompt_cancel")).toMatchObject([
       {
         sessionId: first.args.sessionId,
@@ -363,5 +396,268 @@ it.skipIf(!draftSqliteAvailable)(
       sendPending: false,
     });
     expect(calls("session_cancel")).toHaveLength(0);
+  },
+);
+
+const originalFile = "brief.txt";
+const sameText = "same title";
+
+it.skipIf(!draftSqliteAvailable).each(
+  (
+    [
+      "unknown then separate",
+      "separate then restore",
+      "restore then separate again",
+    ] as const
+  ).flatMap((move) =>
+    (["delivered", "withdrawn"] as const).map((outcome) => ({
+      move,
+      outcome,
+    })),
+  ),
+)(
+  "settles a late $outcome on the exact moved input ($move)",
+  async ({ move, outcome }) => {
+    const prompt = await send(
+      sameText,
+      move !== "unknown then separate",
+      originalFile,
+    );
+    prompt.waiting();
+    const message = calls("session_open")[0].channel;
+    const separate = () => runtime.separateDraft(editor(), vi.fn());
+    if (move !== "unknown then separate") await separate();
+    let confirm!: () => void;
+    let stopping: Promise<void> | undefined;
+    if (outcome === "withdrawn") {
+      cancel = (receiptId) =>
+        new Promise((resolve) => {
+          confirm = () =>
+            resolve({ receiptId, outcome: "cancelledBeforeOffer" });
+        });
+      const key = (await import("./conversation_key")).conversationKey(
+        agentId,
+        cwd,
+        prompt.args.sessionId,
+      );
+      stopping = threads.cancel(key);
+      await vi.waitFor(() => expect(confirm).toBeDefined());
+    }
+    prompt.resolve({ status: "unknown" });
+    const result = await prompt.result;
+    if (!("key" in result)) throw result.error;
+    const state = threads.thread(result.key)!;
+    expect(state.uncertainPrompt).toBe(state.queued[0]);
+    if (move === "unknown then separate") await separate();
+    const other = {
+      text: sameText,
+      attachments: [
+        {
+          kind: "file" as const,
+          id: "attached",
+          name: "other.txt",
+          uri: "file:///owned/other.txt",
+        },
+      ],
+    };
+    drafts.composerDrafts.update("new", () => other);
+    if (move !== "unknown then separate") {
+      expect(await drafts.composerDrafts.restorePreserved(saved()[0][0])).toBe(
+        true,
+      );
+      await drafts.draftPersistence.flush();
+      expect(editor().pendingConversation?.nativeSessionId).toBe(
+        prompt.args.sessionId,
+      );
+      if (move === "restore then separate again") await separate();
+    }
+    const all = () => [editor(), ...saved().map(([, row]) => row)];
+    const original = () =>
+      all().find((input) => input.attachments[0]?.name === originalFile);
+    const replacement = () =>
+      all().find((input) => input.attachments[0]?.name === "other.txt");
+    message.onmessage({
+      kind: "turnEnd",
+      promptReceiptId: 12,
+      stopReason: "end_turn",
+    });
+    expect(original()?.sendPending).toBe(true);
+    expect(state.queued.length).toBe(1);
+    if (outcome === "withdrawn") {
+      confirm();
+      await stopping;
+    } else {
+      message.onmessage({
+        kind: "turnEnd",
+        promptReceiptId: 11,
+        stopReason: "end_turn",
+      });
+    }
+    await drafts.draftPersistence.flush();
+    expect.soft(state.uncertainPrompt).toBeNull();
+    expect.soft(state.queued).toHaveLength(0);
+    function assertSettled() {
+      expect(replacement()?.text).toBe(sameText);
+      expect(
+        all().filter((input) => input.attachments[0]?.name === "other.txt"),
+      ).toHaveLength(1);
+      expect(
+        all().some((input) => input.sendPending || input.pendingConversation),
+      ).toBe(false);
+      if (outcome === "withdrawn") {
+        expect(original()?.text).toBe(sameText);
+        expect(
+          all().filter((input) => input.attachments[0]?.name === originalFile),
+        ).toHaveLength(1);
+      } else expect(original()).toBeUndefined();
+    }
+    assertSettled();
+    await load();
+    assertSettled();
+    expect(calls("session_prompt")).toHaveLength(1);
+    expect(calls("session_prompt_cancel")).toHaveLength(
+      outcome === "withdrawn" ? 1 : 0,
+    );
+  },
+);
+
+it.skipIf(!draftSqliteAvailable)(
+  "shows a failed cancellation even when the real cancel method resolves",
+  async () => {
+    const prompt = await send("only this request", false);
+    prompt.waiting();
+    await runtime.separateDraft(editor(), vi.fn());
+    const held = saved()[0][1];
+    cancel = async () => {
+      throw new Error("private transport details");
+    };
+    await expect(runtime.cancelRetainedSend(held)).resolves.toBeUndefined();
+    const React = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { PreservedDrafts } = await import("../components/PreservedDrafts");
+    const { REDESIGN } = await import("./redesign_strings");
+    const collapsed = renderToStaticMarkup(
+      React.createElement(PreservedDrafts, { onRestore: vi.fn() }),
+    );
+    expect(collapsed).toContain(REDESIGN.withdrawUnconfirmed);
+    expect(collapsed).not.toContain("only this request");
+    vi.mocked(React.useState).mockReturnValueOnce([true, vi.fn()]);
+    const markup = renderToStaticMarkup(
+      React.createElement(PreservedDrafts, { onRestore: vi.fn() }),
+    );
+    expect(markup).not.toContain("private transport details");
+    expect(markup).toContain(REDESIGN.withdrawUnconfirmed);
+    expect(markup).toContain('role="alert"');
+    expect(calls("session_prompt_cancel")).toHaveLength(1);
+    expect(calls("session_prompt")).toHaveLength(1);
+    prompt.resolve({ status: "unknown" });
+    await prompt.result;
+  },
+);
+
+it.skipIf(!draftSqliteAvailable)(
+  "recovers the selected automatic target rather than an unrelated manual preference",
+  async () => {
+    Object.assign(drafts.newConversationChoice, {
+      agentId: "manual",
+      service: { id: "other", model: "other", revision: "other" },
+      config: { reasoning: "other" },
+    });
+    const prompt = await send("automatic", true);
+    prompt.waiting();
+    await runtime.separateDraft(editor(), vi.fn());
+    prompt.resolve({ status: "unknown" });
+    await prompt.result;
+    await drafts.draftPersistence.flush();
+    await load();
+    const [key, draft] = saved()[0];
+    expect(draft.pendingConversation?.agentId).toBe(agentId);
+    expect(await drafts.composerDrafts.restorePreserved(key)).toBe(true);
+    expect(drafts.newConversationChoice).toMatchObject({
+      agentId,
+      cwd,
+      service: { id: service.id, model: service.model },
+      config: {},
+    });
+    expect(editor().sendPending).toBe(true);
+    expect(calls("session_prompt")).toHaveLength(1);
+  },
+);
+
+it
+  .skipIf(!draftSqliteAvailable)
+  .each(["moved", "replacement", "write failure"])(
+  "settles a late delivery while restoring the original draft (%s)",
+  async (mode) => {
+    const prompt = await send(sameText, false, originalFile);
+    prompt.waiting();
+    await runtime.separateDraft(editor(), vi.fn());
+    prompt.resolve({ status: "unknown" });
+    await prompt.result;
+    drafts.composerDrafts.update("new", () => ({
+      text: "unrelated",
+      attachments: [],
+    }));
+    await drafts.draftPersistence.flush();
+    const key = saved()[0][0];
+    let unblock!: () => void;
+    const writing = new Promise<void>((resolve) => {
+      beforeWrite = () => {
+        beforeWrite = undefined;
+        resolve();
+        return new Promise<void>((done) => {
+          unblock = done;
+        });
+      };
+    });
+    const unlock = mode === "write failure" ? db.holdWriteLock() : () => {};
+    try {
+      expect(await drafts.composerDrafts.restorePreserved(key)).toBe(true);
+      await writing;
+      expect(drafts.draftPersistence.snapshot().saving).toBe(true);
+      expect(runtime.retainedSend(editor())).toBe("unknown");
+      if (mode === "replacement") {
+        drafts.composerDrafts.update("new", (original) => ({
+          ...original,
+          attachments: original.attachments.map((file) => ({
+            ...file,
+            uri: "file:///owned/other/brief.txt",
+          })),
+        }));
+      }
+      calls("session_open")[0].channel.onmessage({
+        kind: "turnEnd",
+        promptReceiptId: 11,
+        stopReason: "end_turn",
+      });
+      unblock();
+      if (mode === "write failure") {
+        await expect(drafts.draftPersistence.flush()).rejects.toThrow();
+        expect(drafts.draftPersistence.snapshot().error).toBeTruthy();
+      }
+    } finally {
+      unblock?.();
+      unlock();
+    }
+    const assertInput = () => {
+      expect(saved()).toHaveLength(1);
+      expect(saved()[0][1].text).toBe("unrelated");
+      expect(editor().pendingConversation).toBeUndefined();
+      expect(editor().sendPending).toBeFalsy();
+      if (mode === "replacement")
+        expect(editor()).toMatchObject({
+          text: sameText,
+          attachments: [
+            { name: originalFile, uri: "file:///owned/other/brief.txt" },
+          ],
+        });
+      else expect(editor()).toMatchObject({ text: "", attachments: [] });
+    };
+    assertInput();
+    await drafts.draftPersistence.flush();
+    await load();
+    assertInput();
+    expect(calls("session_prompt")).toHaveLength(1);
+    expect(calls("session_prompt_cancel")).toHaveLength(0);
   },
 );

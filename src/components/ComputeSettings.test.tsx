@@ -19,6 +19,7 @@ import { STRINGS } from "../runtime/strings";
 import { composerDrafts, draftPersistence } from "../runtime/drafts";
 import { sendAutomaticConversation } from "../runtime/task_intent";
 import { consentTarget, useComputeConsent } from "./useComputeConsent";
+import { useModalDialog } from "./useModalDialog";
 import { AutomaticScopeDialog } from "./AutomaticScopeDialog";
 import { AgentServiceAccess } from "./AgentServiceAccess";
 import { ComputeSettings, resourceGroups } from "./ComputeSettings";
@@ -1059,3 +1060,401 @@ it.each(["approve", "decline", "edit"] as const)(
     composerDrafts.clear("new");
   },
 );
+
+type Block = import("../runtime/session_types").PromptBlock;
+function pausedHead(): Block[] {
+  return [
+    { type: "text", text: "Summarize the queued report" },
+    {
+      type: "resource",
+      resource: {
+        uri: "file:///private/work/report.pdf",
+        mimeType: "text/plain",
+        text: "private report content",
+      },
+    },
+    {
+      type: "resource_link",
+      name: "notes.txt",
+      uri: "file:///private/work/notes.txt",
+    },
+    {
+      type: "image",
+      mimeType: "image/png",
+      data: "aW1hZ2U=",
+      uri: "file:///private/photo.png",
+    },
+    {
+      type: "audio",
+      mimeType: "audio/wav",
+      data: "YXVkaW8=",
+      uri: "file:///private/sound.wav",
+    },
+  ];
+}
+function queuedRequest() {
+  const request = {
+    ...requested("external"),
+    manual: true as const,
+    cost: { currency: "USD", minor: 37 },
+  };
+  data.automatic = false;
+  data.paths[0].access = "manual";
+  data.paths[0].paid = "deny";
+  return request;
+}
+async function askQueued(
+  blocks = pausedHead(),
+  request: OnceRequest = queuedRequest(),
+  focus?: { current: HTMLElement | null },
+  activeElement = focus?.current ?? null,
+) {
+  const page = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+    hasFocus: () => true,
+    activeElement,
+    body: {},
+    querySelector: () => null,
+  });
+  vi.stubGlobal("document", page);
+  let chooser!: ReturnType<typeof useComputeConsent>;
+  const show = () =>
+    render("queued", () => {
+      chooser = useComputeConsent(cards, focus);
+      return chooser.dialog;
+    });
+  show();
+  flush();
+  const abort = new AbortController();
+  const queue = [blocks];
+  const current = () => queue[0] === blocks;
+  const answer = chooser.askQueued(request, abort.signal, blocks, current);
+  await settle();
+  return { form: show(), answer, abort, show, queue, chooser, page, request };
+}
+it("asks for the paused message without using the editor or exposing material bodies, addresses or media", async () => {
+  const key = "session:original";
+  const edit = { text: "new editor text", attachments: [] };
+  composerDrafts.update(key, () => edit);
+  const head = pausedHead();
+  head.push({
+    type: "resource_link",
+    name: "https://private.example/untrusted",
+    uri: "https://private.example/untrusted",
+  });
+  const { form, answer, chooser } = await askQueued(head);
+  const display = JSON.stringify(form);
+  expect(display).toContain("待发消息");
+  expect(display).toContain("Summarize the queued report");
+  expect(display).toContain("report.pdf");
+  expect(display).toContain("notes.txt");
+  expect(display).toContain("图片");
+  expect(display).toContain("音频");
+  expect(display).toContain("USD 0.37");
+  expect(display).toContain("Example project");
+  expect(display).toContain("https://service.example");
+  expect(display).not.toMatch(
+    /private|file:|aW1hZ2U=|YXVkaW8=|new editor text|untrusted/,
+  );
+  expect(display).not.toContain(S.once.scope);
+  expect(display).not.toContain(S.once.materials);
+  expect(
+    await chooser.ask(
+      queuedRequest(),
+      new AbortController().signal,
+      edit,
+      () => true,
+      key,
+    ),
+  ).toBe(false);
+  composerDrafts.update(key, () => ({ text: "a newer edit", attachments: [] }));
+  const accept = button(form, S.once.allow);
+  click(accept);
+  click(accept);
+  expect(await answer).toBe(true);
+  expect(vi.mocked(invoke)).toHaveBeenCalledTimes(2);
+  expect(changes()).toEqual([]);
+  expect(composerDrafts.read(key).text).toBe("a newer edit");
+});
+it.each(["automatic", "blank", "missing", "malformed"] as const)(
+  "does not use a queued question for %s",
+  async (caseName) => {
+    const request: OnceRequest = queuedRequest();
+    const blocks = pausedHead();
+    if (caseName === "automatic") {
+      delete request.manual;
+      data.automatic = true;
+      data.paths[0].access = "automatic";
+      data.paths[0].paid = "allow";
+    }
+    if (caseName === "blank")
+      blocks.splice(0, blocks.length, { type: "text", text: " " });
+    if (caseName === "missing") blocks.length = 0;
+    if (caseName === "malformed")
+      blocks.push({ type: "unknown" } as unknown as Block);
+    const { form, answer } = await askQueued(blocks, request);
+    expect(form).toHaveLength(0);
+    expect(await answer).toBe(false);
+    expect(changes()).toEqual([]);
+  },
+);
+it.each([
+  "reordered",
+  "new head",
+  "replacement",
+  "text",
+  "link",
+  "body",
+  "resource",
+  "image",
+  "audio",
+  "metadata",
+  "source",
+  "cost",
+  "target",
+  "revoke",
+  "blur",
+  "abort",
+  "cancel",
+] as const)(
+  "invalidates queued approval during the second read on %s",
+  async (event) => {
+    const head = pausedHead();
+    const [text, file, link, image, audio] = head;
+    if (
+      text.type !== "text" ||
+      file.type !== "resource" ||
+      link.type !== "resource_link" ||
+      image.type !== "image" ||
+      audio.type !== "audio"
+    )
+      throw new Error();
+    const detail = { file: { name: "original.wav" } };
+    audio.localAudio = detail as typeof audio.localAudio;
+    const { form, answer, request, abort, queue, show } = await askQueued(head);
+    let release!: (value: ComputeSnapshot) => void;
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          release = done;
+        }),
+    );
+    const allow = button(form, S.once.allow);
+    click(allow);
+    if (event === "reordered") head.reverse();
+    if (event === "new head") queue[0] = head.slice();
+    if (event === "replacement") head[0] = { ...text };
+    if (event === "text") text.text += " extra";
+    if (event === "link") link.uri += "/other";
+    if (event === "body") file.resource.text += " other";
+    if (event === "resource") file.resource = { ...file.resource };
+    if (event === "image") image.data = "YQ==";
+    if (event === "audio") audio.data = "Yg==";
+    if (event === "metadata") detail.file.name = "new.wav";
+    if (event === "source") data.paths[0].source = "new";
+    if (event === "cost") request.cost!.minor++;
+    if (event === "target") data.paths[0].instanceId = "other";
+    if (event === "revoke")
+      window.dispatchEvent(new Event("compute-resources-changed"));
+    if (event === "blur") window.dispatchEvent(new Event("blur"));
+    if (event === "abort") abort.abort();
+    if (event === "cancel") click(button(form, S.once.decline));
+    release(data);
+    await settle();
+    click(allow);
+    expect(await answer).toBe(false);
+    expect(show()).toHaveLength(0);
+    expect(changes()).toEqual([]);
+  },
+);
+
+class ConsentControl {
+  isConnected = true;
+  disabled = false;
+  hidden = false;
+  focus = vi.fn();
+  constructor(readonly tagName: string) {}
+  closest(selector: string) {
+    if (selector === ".composer") return { contains: () => true };
+    return this.hidden ? {} : null;
+  }
+  getClientRects() {
+    return [{}];
+  }
+  matches() {
+    return this.disabled;
+  }
+}
+function mountConsentDialog(form: Element[]) {
+  const props = byComponent(form, "WorkspaceDialog").props;
+  const dialog = { showModal: vi.fn(), close: vi.fn() };
+  render("modal", () => {
+    useModalDialog({
+      ...props,
+      dialogRef: { current: dialog as unknown as HTMLDialogElement },
+    });
+    return null;
+  });
+  flush();
+  expect(dialog.showModal).toHaveBeenCalledOnce();
+  return () => {
+    for (const effect of h.effects.get("modal")!) effect?.cleanup?.();
+    h.effects.delete("modal");
+    expect(dialog.close).toHaveBeenCalledOnce();
+  };
+}
+it.each([
+  "button",
+  "approve",
+  "editor",
+  "disabled button",
+  "new owner",
+  "changed head",
+  "blur",
+  "moved focus",
+  "aborted",
+  "hidden",
+  "nested",
+] as const)(
+  "returns focus after queued consent only to its owner (%s)",
+  async (mode) => {
+    vi.stubGlobal("HTMLElement", ConsentControl);
+    const editor = new ConsentControl("TEXTAREA");
+    const opener = new ConsentControl("BUTTON");
+    const focus = { current: editor as unknown as HTMLElement };
+    const { form, page, answer, abort, queue } = await askQueued(
+      pausedHead(),
+      queuedRequest(),
+      focus,
+      (mode === "editor" ? editor : opener) as unknown as HTMLElement,
+    );
+    const close = mountConsentDialog(form);
+    page.activeElement = null;
+    if (mode === "hidden") editor.hidden = opener.hidden = true;
+    if (mode === "disabled button") opener.disabled = true;
+    if (mode === "moved focus") page.activeElement = {} as HTMLElement;
+    if (mode === "new owner")
+      focus.current = new ConsentControl("TEXTAREA") as unknown as HTMLElement;
+    if (mode === "nested") Object.assign(page, { querySelector: () => ({}) });
+    if (mode === "changed head") queue.shift();
+    if (mode === "aborted") abort.abort();
+    if (mode === "blur") window.dispatchEvent(new Event("blur"));
+    click(button(form, mode === "approve" ? S.once.allow : S.once.decline));
+    expect(await answer).toBe(mode === "approve");
+    close();
+    expect(opener.focus).toHaveBeenCalledTimes(
+      ["button", "approve"].includes(mode) ? 1 : 0,
+    );
+    expect(editor.focus).toHaveBeenCalledTimes(
+      ["editor", "disabled button"].includes(mode) ? 1 : 0,
+    );
+  },
+);
+
+it("can focus the same editor after declining releases its pending marker", async () => {
+  const { beginComposerPendingSend } = await import("./composer_pending_send");
+  const key = "session:original";
+  composerDrafts.update(key, () => ({
+    text: "a manual follow-up",
+    attachments: [],
+  }));
+  const release = beginComposerPendingSend(key);
+  const submitted = composerDrafts.read(key);
+  vi.stubGlobal("HTMLElement", ConsentControl);
+  const editor = new ConsentControl("TEXTAREA");
+  const focus = { current: editor as unknown as HTMLElement };
+  const page = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+    hasFocus: () => true,
+    activeElement: focus.current,
+    querySelector: () => null,
+  });
+  vi.stubGlobal("document", page);
+  let chooser!: ReturnType<typeof useComputeConsent>;
+  const show = () =>
+    render("manual", () => {
+      chooser = useComputeConsent(cards, focus);
+      return chooser.dialog;
+    });
+  show();
+  flush();
+  const answer = chooser.ask(
+    queuedRequest(),
+    new AbortController().signal,
+    submitted,
+    () => composerDrafts.read(key) === submitted,
+    key,
+  );
+  await settle();
+  const form = show();
+  const close = mountConsentDialog(form);
+  click(button(form, S.once.decline));
+  expect(await answer).toBe(false);
+  expect(release()).toBe(true);
+  close();
+  expect(editor.focus).toHaveBeenCalledOnce();
+});
+
+it("identifies a queued payment with no hard limit, conceals attachment addresses and preserves unknown cost", async () => {
+  const request: OnceRequest = { ...queuedRequest(), permission: "payment" };
+  delete request.cost;
+  data.scopes = [{ workspace: "/", paid: "ask", external: "allow" }];
+  data.paths[0].available = true;
+  data.paths[0].external = "allow";
+  const { form, answer } = await askQueued(
+    [
+      { type: "text", text: "file:///private/notes.txt Queued analysis" },
+      {
+        type: "resource_link",
+        name: "data:text/plain;base64,YWJj",
+        uri: "file:///private/file",
+      },
+      {
+        type: "resource_link",
+        name: "/private/file",
+        uri: "file:///private/file",
+      },
+    ],
+    request,
+  );
+  const display = JSON.stringify(form);
+  expect(display).toContain("Queued analysis");
+  expect(display).toContain(S.once.unknown);
+  expect(display).not.toMatch(/private|file:|YWJj|base64/);
+  click(button(form, S.once.allow));
+  expect(await answer).toBe(true);
+});
+
+it("reviews an attachment-only head, rejecting a simultaneous second question", async () => {
+  const head = pausedHead().slice(1);
+  const { form, answer, chooser } = await askQueued(head);
+  expect(JSON.stringify(form)).toContain("report.pdf");
+  expect(JSON.stringify(form)).not.toContain(S.once.scope);
+  expect(
+    await chooser.askQueued(
+      queuedRequest(),
+      new AbortController().signal,
+      head,
+      () => true,
+    ),
+  ).toBe(false);
+  click(button(form, S.once.allow));
+  expect(await answer).toBe(true);
+  expect(vi.mocked(invoke)).toHaveBeenCalledTimes(2);
+});
+
+it("cannot accept a previous queue question after the active editor is replaced", async () => {
+  const focus = {
+    current: new ConsentControl("TEXTAREA") as unknown as HTMLElement,
+  };
+  const { form, answer } = await askQueued(
+    pausedHead(),
+    queuedRequest(),
+    focus,
+  );
+  const allow = button(form, S.once.allow);
+  click(allow);
+  focus.current = new ConsentControl("TEXTAREA") as unknown as HTMLElement;
+  expect(await answer).toBe(false);
+  expect(changes()).toEqual([]);
+});

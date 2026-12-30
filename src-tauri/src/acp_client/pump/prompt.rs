@@ -258,7 +258,8 @@ pub(super) async fn send(
                         .prepared
                         .as_ref()
                         .ok_or("PROMPT_QUEUE_CANCELLED")?
-                        .recheck(store, &mut target.permit)?;
+                        .recheck(store, &mut target.permit)
+                        .map_err(|_| super::super::compute_dispatch::REVIEW)?;
                     Ok(target)
                 })
                 .await?,
@@ -354,6 +355,9 @@ pub(super) async fn send(
     };
     let observation = checked
         .map_err(|error| {
+            if !*service_revision_rejected && permit.is_some() {
+                return super::super::compute_dispatch::REVIEW;
+            }
             (ctx.events)(serde_json::json!({"kind":"serviceUnavailable","message":error}));
             "SERVICE_UNAVAILABLE"
         })?

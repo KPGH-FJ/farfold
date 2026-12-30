@@ -29,7 +29,7 @@ import { captureSubmissionStop } from "../runtime/stop_confirmation";
 import type { UiNotice } from "../runtime/ui_error";
 
 import type { QueueContinuation } from "../runtime/queue";
-import { confirmManualTask } from "../runtime/task_intent";
+import { confirmManualTask, reviewQueuedTask } from "../runtime/task_intent";
 import { useComputeConsent } from "./useComputeConsent";
 
 export type ComposerSend = (
@@ -41,6 +41,7 @@ export type ComposerSend = (
 export function useComposerSend({
   input,
   consentAgents,
+  areaRef,
   active = true,
   draftKey,
   errorContext,
@@ -62,6 +63,7 @@ export function useComposerSend({
 }: {
   input: ComposerDraft;
   consentAgents?: import("../runtime/agents").AgentCardModel[];
+  areaRef?: RefObject<HTMLTextAreaElement | null>;
   active?: boolean;
   draftKey: string;
   errorContext: string;
@@ -100,15 +102,38 @@ export function useComposerSend({
   const reading = useRef<{ attempt: object; input: ComposerDraft } | null>(
     null,
   );
-  const consent = useComputeConsent(consentAgents ?? []);
+  const consent = useComputeConsent(consentAgents ?? [], areaRef);
   const approving = useRef<AbortController | null>(null);
   useEffect(
     () => () => approving.current?.abort(),
     [active, thread, draftKey, errorContext],
   );
+  const continueQueue = async (target: QueueContinuation) => {
+    if (
+      !active ||
+      target.thread !== thread ||
+      approving.current ||
+      busy.current
+    )
+      return;
+    const controller = new AbortController();
+    approving.current = controller;
+    try {
+      await reviewQueuedTask(target, controller, consent.askQueued);
+    } catch (error) {
+      if (
+        !controller.signal.aborted &&
+        isCurrentDraft() &&
+        isCurrentSelection()
+      )
+        setSendFailure(error);
+    } finally {
+      if (approving.current === controller) approving.current = null;
+    }
+  };
   const configChanged = useSendConfigNotice(input, errorContext);
   const send = async () => {
-    if (!canSend || busy.current) return;
+    if (!canSend || busy.current || approving.current) return;
     const attempt =
       onSend && draftKey === "new" ? { cancelled: false, thread } : null;
     checking.current = attempt;
@@ -208,7 +233,7 @@ export function useComposerSend({
         }
         return;
       }
-      if (!queueEditing && thread?.serviceBinding?.confirm) {
+      if (!queueEditing && thread?.serviceBinding) {
         const controller = new AbortController();
         approving.current = controller;
         const current = () =>
@@ -327,5 +352,10 @@ export function useComposerSend({
     }
     return send();
   };
-  return { send: submit, configChanged, consentDialog: consent.dialog };
+  return {
+    send: submit,
+    continueQueue,
+    configChanged,
+    consentDialog: consent.dialog,
+  };
 }

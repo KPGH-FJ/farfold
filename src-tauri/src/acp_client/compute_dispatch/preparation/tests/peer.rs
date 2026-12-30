@@ -176,6 +176,33 @@ async fn submit(
     text: &str,
     withdraw: bool,
 ) -> Result<(), String> {
+    let authorization = if reference.is_none() {
+        let Response::Current { authorization } = manual_review(f, m, session, text)? else {
+            return Err(CHANGED.into());
+        };
+        Some(authorization)
+    } else {
+        None
+    };
+    offer(
+        f,
+        m,
+        session,
+        (reference, authorization.as_deref()),
+        text,
+        withdraw,
+    )
+    .await
+}
+
+async fn offer(
+    f: &Fixture,
+    m: &AcpManager,
+    session: &str,
+    (reference, authorization): (Option<&str>, Option<&str>),
+    text: &str,
+    withdraw: bool,
+) -> Result<(), String> {
     let (connection, current, _) = m.prompt_snapshot(A, &f.cwd, session)?;
     let token = next_connection_id();
     let content = wire(text);
@@ -190,6 +217,7 @@ async fn submit(
             token: &token,
             content: &content,
             draft: reference.is_none().then(|| content.clone()),
+            authorization,
             reference,
             caller: reference.map(|r| owner(m, r)),
             connection: Some(&connection),
@@ -552,6 +580,85 @@ async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_bounda
             "opened",
             "selected-1 用 JSON 返回结果",
             "selected-1 请解释 12\" 是多少厘米"
+        ]
+    );
+}
+
+fn manual_review(
+    f: &Fixture,
+    m: &AcpManager,
+    session: &str,
+    text: &str,
+) -> Result<Response, String> {
+    let (connection_id, current, _) = m.prompt_snapshot(A, &f.cwd, session)?;
+    let reference = next_connection_id();
+    let mut request = draft(f, &reference);
+    request.blocks = blocks(text);
+    request.manual = Some(Manual {
+        agent_id: A.into(),
+        connection_id,
+        current,
+        session_id: session.into(),
+    });
+    prepare(
+        &f.store,
+        m,
+        request,
+        reference.clone(),
+        owner(m, &reference),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_manual_input_is_not_reauthorized_by_resume_or_an_unrelated_reply() {
+    let f = Fixture::new();
+    register_peer(&f);
+    let m = manager(&f);
+    let mut data = f.fact(A, "X");
+    data.settings.clear();
+    resources::observe(&f.store, data).unwrap();
+    f.grant(A, "X", Access::Manual);
+    let (session, ended) = open(&f, &m, None).await;
+    let before = manual_review(&f, &m, &session, "queued").unwrap();
+    let Response::Current { authorization } = before else {
+        panic!("manual stamp missing")
+    };
+    let proof = (None, Some(authorization.as_str()));
+    submit(&f, &m, &session, None, "first", false)
+        .await
+        .unwrap();
+    until_end(&ended, 1).await;
+    f.pause("Y", true);
+    offer(&f, &m, &session, proof, "queued", false)
+        .await
+        .unwrap();
+    until_end(&ended, 2).await;
+    f.pause("X", true);
+    f.pause("X", false);
+    assert_eq!(
+        offer(&f, &m, &session, proof, "queued", false)
+            .await
+            .unwrap_err(),
+        dispatch::REVIEW
+    );
+    assert!(
+        offer(&f, &m, &session, (None, None), "queued", false)
+            .await
+            .is_err()
+    );
+    submit(&f, &m, &session, None, "user reviewed", false)
+        .await
+        .unwrap();
+    until_end(&ended, 3).await;
+    m.disconnect(A, &f.cwd).await.unwrap();
+    let seen = std::fs::read_to_string(f.cwd.join("seen")).unwrap();
+    assert_eq!(
+        seen.lines().collect::<Vec<_>>(),
+        [
+            "opened",
+            "selected-1 first",
+            "selected-1 queued",
+            "selected-1 user reviewed"
         ]
     );
 }

@@ -584,10 +584,12 @@ export function Composer({
   const [sendAttempt, setSendAttempt] = useState(0);
   const {
     send: doSend,
+    continueQueue,
     configChanged,
     consentDialog,
   } = useComposerSend({
     consentAgents,
+    areaRef,
     active,
     input,
     draftKey: storageKey,
@@ -1094,9 +1096,7 @@ export function Composer({
               type="button"
               className="btn btn-ghost"
               disabled={disabled || !threads.canContinueQueue(thread)}
-              onClick={() =>
-                void threads.continueQueue(continuation.key, continuation)
-              }
+              onClick={() => void continueQueue(continuation)}
             >
               {STRINGS.repair.continueQueue}
             </button>

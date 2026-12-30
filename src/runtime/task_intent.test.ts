@@ -2,7 +2,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { composerDrafts, draftPersistence } from "./drafts";
 import { emitOpeningHeader } from "./session_open_test_fixture";
 import { threads } from "./sessions";
-import { sendAutomaticConversation, confirmManualTask } from "./task_intent";
+import { captureQueueContinuation, pauseQueue } from "./queue";
+import {
+  sendAutomaticConversation,
+  confirmManualTask,
+  reviewQueuedTask,
+} from "./task_intent";
 import { dispatchInput } from "./intent_input";
 
 const transport = vi.hoisted(() => vi.fn());
@@ -395,3 +400,156 @@ it("does not consume a manual confirmation in automatic mode", async () => {
   expect(confirm).not.toHaveBeenCalled();
   expect(calls("session_open")).toHaveLength(0);
 });
+
+it("checks the live manual policy even if this connection did not ask on open", async () => {
+  const { prepared, implementation, controller, blocks } = fixture();
+  const thread = await threads.open({
+    agentId: prepared.agentId,
+    cwd: prepared.cwd,
+    fresh: true,
+    service: prepared.service,
+  });
+  thread.serviceBinding = { revision: prepared.service.revision };
+  thread.configCheck = {
+    status: "ready",
+    issues: [],
+    current: {
+      choices: [
+        {
+          id: "model",
+          category: "model",
+          type: "select",
+          value: prepared.service.model,
+        },
+      ],
+    },
+  };
+  const confirm = vi.fn(async () => false);
+  implementation.select = async () => ({
+    kind: "current",
+    authorization: "original-review",
+  });
+  await confirmManualTask(
+    thread,
+    blocks,
+    controller.signal,
+    () => true,
+    confirm,
+  );
+  expect(dispatchInput(blocks)).toEqual({
+    draftInput: blocks,
+    manualAuthorization: "original-review",
+  });
+  expect(dispatchInput([...blocks])).toEqual({ draftInput: blocks });
+  expect(confirm).not.toHaveBeenCalled();
+  implementation.select = async () => ({ kind: "current" });
+  await expect(
+    confirmManualTask(thread, blocks, controller.signal, () => true, confirm),
+  ).rejects.toThrow();
+  expect(dispatchInput(blocks)).toEqual({ draftInput: blocks });
+});
+it.each(["compute_review", "compute_limits", "send_wait_limit"])(
+  "releases an empty automatic target after definite %s without losing input",
+  async (reason) => {
+    const { start, implementation, reply } = fixture();
+    implementation.prompt = async () => ({ status: "rejected", reason });
+    await expect(start()).rejects.toThrow();
+    expect(composerDrafts.read("new")).toMatchObject({
+      text: "my instruction",
+      sendPending: false,
+    });
+    expect(calls("session_prompt")).toHaveLength(1);
+    expect(calls("session_close")).toMatchObject([
+      { sessionId: reply.nativeSessionId },
+    ]);
+  },
+);
+
+it.each([
+  "agree",
+  "decline",
+  "edit",
+  "switch",
+  "current",
+  "another head",
+  "cancel",
+])(
+  "reviews only the original queued input when continuing after %s",
+  async (action) => {
+    const { prepared, implementation, permission, blocks, controller } =
+      withPermission();
+    const s = await threads.open({
+      agentId: prepared.agentId,
+      cwd: prepared.cwd,
+      fresh: true,
+      service: prepared.service,
+    });
+    s.identity = "established";
+    s.serviceBinding = {
+      revision: prepared.service.revision,
+      source: permission.source,
+    };
+    s.configCheck = {
+      status: "ready",
+      issues: [],
+      current: {
+        choices: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            value: prepared.service.model,
+          },
+        ],
+      },
+    };
+    const original = structuredClone(blocks);
+    s.queued.push(original);
+    pauseQueue(s, "stopped");
+    const target = captureQueueContinuation(s);
+    const independent = "not the queue";
+    composerDrafts.update("session:" + s.key, () => ({
+      text: independent,
+      attachments: [],
+    }));
+    expect(threads.canContinueQueue(s)).toBe(true);
+    implementation.select = async () =>
+      action === "current"
+        ? { kind: "current", authorization: "fresh" }
+        : { ...prepared, confirm: { ...permission, manual: true } };
+    const ask = vi.fn(async (_request, signal, head, current) => {
+      expect(head).toBe(original);
+      expect(current()).toBe(true);
+      if (action === "edit")
+        threads.replaceQueued(s.key, original, [
+          { type: "text", text: "replacement" },
+        ]);
+      if (action === "switch") s.connectionId = "different";
+      if (action === "another head") s.queued[0] = structuredClone(original);
+      if (action === "cancel") controller.abort();
+      if (action === "cancel") expect(signal.aborted).toBe(true);
+      return action !== "decline";
+    });
+    const job = reviewQueuedTask(target, controller, ask);
+    await reviewQueuedTask(target, new AbortController(), ask);
+    if (action === "agree" || action === "current") {
+      await job;
+      expect(calls("session_prompt")).toMatchObject([
+        {
+          content: original,
+          ...(action === "agree"
+            ? { preparedIntent: prepared.reference }
+            : { manualAuthorization: "fresh" }),
+        },
+      ]);
+    } else {
+      await expect(job).rejects.toThrow();
+      expect(calls("session_prompt")).toHaveLength(0);
+      expect(s.queued).toHaveLength(1);
+      expect(s.queuePaused).toBeTruthy();
+    }
+    expect(ask).toHaveBeenCalledTimes(action === "current" ? 0 : 1);
+    expect(calls("compute_prepare")).toHaveLength(1);
+    expect(composerDrafts.read("session:" + s.key).text).toBe(independent);
+  },
+);

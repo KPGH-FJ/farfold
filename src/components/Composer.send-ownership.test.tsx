@@ -1368,7 +1368,7 @@ it.each(["edited", "rejected", "undo", "attachment", "late"])(
   },
 );
 
-it.each(["new", "existing", "cancel"])(
+it.each(["new", "existing", "cancel", "changed-policy"])(
   "asks for only the reviewed material before the %s manual send",
   async (route) => {
     const thread = conversation("bound");
@@ -1381,7 +1381,7 @@ it.each(["new", "existing", "cancel"])(
     thread.serviceBinding = {
       revision: "chosen",
       source: "Confirmed",
-      confirm: true,
+      ...(route === "changed-policy" ? {} : { confirm: true }),
     };
     const choices = [
       { category: "model", type: "select", value: "small", id: "model" },

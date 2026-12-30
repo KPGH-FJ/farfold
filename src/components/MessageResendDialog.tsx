@@ -40,6 +40,7 @@ export function useMessageResendEditor(threadKey: string) {
 /** Reuse dispatch, attachment checks and queue ownership; the main draft is untouched. */
 export function MessageResendDialog({
   thread,
+  consentAgents,
   imageEnabled,
   audioEnabled,
   embedContext,
@@ -48,6 +49,7 @@ export function MessageResendDialog({
   onGoSettings,
 }: {
   thread: ThreadState;
+  consentAgents?: import("../runtime/agents").AgentCardModel[];
   imageEnabled: boolean;
   audioEnabled?: boolean;
   embedContext: boolean;
@@ -83,6 +85,7 @@ export function MessageResendDialog({
         <p>{R.resendNote}</p>
         {continued && <p role="status">{R.resendContinue}</p>}
         <Composer
+          consentAgents={consentAgents}
           thread={thread}
           draftKey={key}
           imageEnabled={imageEnabled}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { AgentCardModel } from "../runtime/agents";
 import {
   getComputeResources,
@@ -20,7 +20,10 @@ import {
   localDrivePathComponents,
 } from "../runtime/file_paths";
 import { STRINGS } from "../runtime/strings";
+import { QUEUED_CONSENT as Q } from "../runtime/queued_consent_strings";
+import type { PromptBlock } from "../runtime/session_types";
 import type { sendAutomaticConversation } from "../runtime/task_intent";
+import { queuedConsentMaterial } from "./queuedConsent";
 import {
   describePath,
   hasVerifiedSource,
@@ -43,7 +46,18 @@ type Target = {
   instanceId: string;
   pathRevision: string;
 };
-type Choice = Target & { files: string[]; finish: (approved: boolean) => void };
+type Material = {
+  files: string[];
+  queuedText?: string;
+  unchanged: () => boolean;
+  released?: () => boolean;
+};
+type Choice = Target &
+  Pick<Material, "files" | "queuedText"> & {
+    finish: (approved: boolean) => void;
+    returnFocusRef?: RefObject<HTMLElement | null>;
+    returnFocusWhen: () => boolean;
+  };
 
 type Rules = Pick<ComputeScope, "paid" | "external">;
 const unrestricted: Rules = { paid: "allow", external: "allow" };
@@ -241,6 +255,10 @@ export function captureConsentDraft(
   key: string,
   draft = composerDrafts.read(key),
 ) {
+  return captureEditor(key, draft).unchanged;
+}
+
+function captureEditor(key: string, draft: ComposerDraft) {
   const generation = composerDrafts.generation(key);
   const { text, attachments } = draft;
   const checks = attachments.map((file, index) => {
@@ -253,16 +271,73 @@ export function captureConsentDraft(
       keys.every((key) => reviewed[key] === file[key]) &&
       file.documentText?.text === approvedText;
   });
-  return () =>
+  const sameInput = (value: ComposerDraft) =>
     composerDrafts.generation(key) === generation &&
-    composerDrafts.read(key) === draft &&
-    draft.text === text &&
-    draft.attachments === attachments &&
+    value.text === text &&
+    value.attachments === attachments &&
     attachments.length === checks.length &&
     checks.every((check) => check());
+  return {
+    unchanged: () => composerDrafts.read(key) === draft && sameInput(draft),
+    // Declining may release the pending flag before React closes the dialog.
+    // This check is for focus only. It must never authorize a submission.
+    released: () => {
+      const next = composerDrafts.read(key);
+      return (
+        draft.sendPending === true &&
+        !draft.pendingConversation &&
+        next.sendPending === false &&
+        !next.pendingConversation &&
+        sameInput(next)
+      );
+    },
+  };
 }
 
-export function useComputeConsent(agents: AgentCardModel[]) {
+// The browser can leave focus on the editor after a pointer click. Return to
+// the initiating button only when it belongs to that same composer.
+function captureFocus(editorRef?: RefObject<HTMLElement | null>) {
+  const editor = editorRef?.current;
+  const active = document.activeElement as HTMLElement | null;
+  const sameComposer =
+    !editor ||
+    active === editor ||
+    (active && editor.closest(".composer")?.contains(active));
+  const opener =
+    sameComposer && active?.tagName === "BUTTON"
+      ? active
+      : (editor ?? (active?.tagName === "TEXTAREA" ? active : null));
+  const ownsEditor = () =>
+    editorRef?.current === editor && (!editor || editor.isConnected);
+  const sameOwner = () =>
+    ownsEditor() &&
+    (!active || active === document.body || !!sameComposer) &&
+    (!document.activeElement ||
+      document.activeElement === active ||
+      document.activeElement === document.body ||
+      document.activeElement === opener);
+  const usable = (control?: HTMLElement | null) =>
+    control?.isConnected &&
+    !control.matches(":disabled") &&
+    !control.closest("[hidden], [inert]") &&
+    control.getClientRects().length > 0;
+  return {
+    ref: opener ? { current: opener } : undefined,
+    ownsEditor,
+    sameOwner,
+    canReturn: () => {
+      if (!sameOwner() || document.querySelector("dialog[open]")) return false;
+      if (usable(opener)) return true;
+      if (editor && usable(editor)) editor.focus({ preventScroll: true });
+      return false;
+    },
+  };
+}
+
+export function useComputeConsent(
+  agents: AgentCardModel[],
+  returnFocusRef?: RefObject<HTMLElement | null>,
+) {
   const [choice, setChoice] = useState<Choice | null>(null);
   const pending = useRef<(() => void) | null>(null);
   const cards = useRef(agents);
@@ -282,35 +357,62 @@ export function useComputeConsent(agents: AgentCardModel[]) {
     current: () => boolean,
     draftKey = "new",
   ): Promise<boolean> {
-    if (
-      pending.current ||
-      typeof document === "undefined" ||
-      !draftKey ||
-      !composerDrafts.hasContent(draftKey)
-    )
+    if (!draftKey || !composerDrafts.hasContent(draftKey))
       return Promise.resolve(false);
-    const unchanged = captureConsentDraft(draftKey, draft);
+    return review(request, signal, current, {
+      files: draft.attachments.map((file) => file.name),
+      ...captureEditor(draftKey, draft),
+    });
+  }
+  function askQueued(
+    request: Request,
+    signal: AbortSignal,
+    blocks: readonly PromptBlock[],
+    current: () => boolean,
+  ): Promise<boolean> {
+    if (request.manual !== true || pending.current || signal.aborted)
+      return Promise.resolve(false);
+    const material = queuedConsentMaterial(blocks);
+    return material
+      ? review(request, signal, current, material)
+      : Promise.resolve(false);
+  }
+  function review(
+    request: Request,
+    signal: AbortSignal,
+    current: () => boolean,
+    { files, queuedText, unchanged, released }: Material,
+  ): Promise<boolean> {
+    if (pending.current || typeof document === "undefined")
+      return Promise.resolve(false);
+    const focus = captureFocus(returnFocusRef);
+    const interrupted = draftPersistence.captureInteractionInterruption();
     const original = structuredClone(request);
     const identity = JSON.stringify(original);
-    const valid = () =>
+    const active = () =>
       mounted.current &&
-      current() &&
       !signal.aborted &&
+      !interrupted() &&
+      focus.ownsEditor() &&
       document.visibilityState === "visible" &&
-      document.hasFocus() &&
+      document.hasFocus();
+    const valid = () =>
+      active() &&
+      current() &&
       unchanged() &&
       JSON.stringify(request) === identity;
     if (!valid()) return Promise.resolve(false);
     return new Promise((resolve) => {
+      let granted = false;
       const cancel = () => finish(false);
       const check = () => {
         if (!valid()) cancel();
       };
       const off = [
         subscribeComputeChanges(cancel),
-        composerDrafts.subscribe(check),
         draftPersistence.subscribe(check),
       ];
+      if (queuedText === undefined) off.push(composerDrafts.subscribe(check));
       signal.addEventListener("abort", cancel);
       window.addEventListener("blur", cancel);
       document.addEventListener("visibilitychange", check);
@@ -323,7 +425,8 @@ export function useComputeConsent(agents: AgentCardModel[]) {
         document.removeEventListener("visibilitychange", check);
         signal.removeEventListener("abort", cancel);
         if (mounted.current) setChoice(null);
-        resolve(approved && valid());
+        granted = approved && valid();
+        resolve(granted);
       }
       const read = async () =>
         consentTarget(
@@ -333,12 +436,22 @@ export function useComputeConsent(agents: AgentCardModel[]) {
         );
       void read()
         .then((target) => {
-          if (!target || pending.current !== cancel || !valid())
+          if (
+            !target ||
+            pending.current !== cancel ||
+            !valid() ||
+            !focus.sameOwner()
+          )
             return cancel();
           let reviewing = false;
+          let declined = false;
           const decide = (approved: boolean) => {
-            if (!approved || !valid()) return cancel();
-            if (reviewing || pending.current !== cancel) return;
+            if (pending.current !== cancel) return;
+            if (!approved || !valid()) {
+              declined = !approved && valid();
+              return cancel();
+            }
+            if (reviewing) return;
             reviewing = true;
             void read()
               .then((next) =>
@@ -356,7 +469,15 @@ export function useComputeConsent(agents: AgentCardModel[]) {
           };
           setChoice({
             ...target,
-            files: draft.attachments.map((file) => file.name),
+            files,
+            queuedText,
+            returnFocusRef: focus.ref,
+            returnFocusWhen: () =>
+              (declined || granted) &&
+              !pending.current &&
+              active() &&
+              ((declined && released?.() === true) || valid()) &&
+              focus.canReturn(),
             finish: decide,
           });
         })
@@ -367,9 +488,16 @@ export function useComputeConsent(agents: AgentCardModel[]) {
     <WorkspaceDialog
       title={O[choice.request.permission]}
       onClose={() => choice.finish(false)}
+      returnFocusRef={choice.returnFocusRef}
+      returnFocusWhen={choice.returnFocusWhen}
     >
       <div className="workspace-dialog-body compute-review">
-        <p>{O.scope}</p>
+        <p>{choice.queuedText === undefined ? O.scope : Q.scope}</p>
+        {choice.queuedText && (
+          <span>
+            {Q.excerpt} · {choice.queuedText}
+          </span>
+        )}
         <strong>{choice.label}</strong>
         {choice.program && (
           <span>
@@ -382,7 +510,7 @@ export function useComputeConsent(agents: AgentCardModel[]) {
         <span>
           {S.destinations} · {choice.destination}
         </span>
-        <p>{O.materials}</p>
+        <p>{choice.queuedText === undefined ? O.materials : Q.materials}</p>
         {!!choice.files.length && (
           <ul aria-label={O.files}>
             {choice.files.map((file, index) => (
@@ -417,5 +545,5 @@ export function useComputeConsent(agents: AgentCardModel[]) {
       </footer>
     </WorkspaceDialog>
   );
-  return { ask, dialog, cancel: () => pending.current?.() };
+  return { ask, askQueued, dialog, cancel: () => pending.current?.() };
 }

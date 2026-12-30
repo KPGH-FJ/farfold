@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ComponentProps, ReactNode } from "react";
-import { h, nodes, props, render } from "./EmptyState.selection.test-harness";
+import {
+  composer,
+  h,
+  nodes,
+  props,
+  render,
+} from "./EmptyState.selection.test-harness";
 import { PreservedDrafts } from "./PreservedDrafts";
 import {
   composerDrafts,
   draftPersistence,
+  newConversationChoice,
   type ComposerDraft,
 } from "../runtime/drafts";
 import { REDESIGN as R } from "../runtime/redesign_strings";
@@ -15,6 +22,7 @@ const parallel = vi.hoisted(() => ({
   canSeparateDraft: vi.fn(),
   separateDraft: vi.fn(),
   retainedSend: vi.fn(),
+  retainedWithdrawalUnconfirmed: vi.fn(() => false),
   cancelRetainedSend: vi.fn(),
 }));
 vi.mock("../runtime/parallel_drafts", () => parallel);
@@ -91,6 +99,53 @@ it("only offers a blank draft through the first editor with both handlers", () =
     render().find((node) => node.type === PreservedDrafts)?.props.active,
   ).toBe(false);
   expect(h.open).not.toHaveBeenCalled();
+});
+
+it("restores the actual automatic target, ignoring the old preference and late selection", async () => {
+  const write = vi
+    .spyOn(draftPersistence, "flush")
+    .mockResolvedValue(undefined);
+  try {
+    composerDrafts.clear("new");
+    props.onRestoreDraft = (key) => composerDrafts.restorePreserved(key);
+    composerDrafts.update(keys[0], () => ({
+      text: "pending",
+      attachments: [],
+      pendingConversation: {
+        agentId: "B",
+        cwd: "/work",
+        nativeSessionId: "original",
+        service: { id: "original", model: "picked" },
+        serviceRevision: "old-context",
+      },
+      sendPending: true,
+      savedChoice: {
+        agentId: "A",
+        cwd: "/work",
+        service: { id: "other", model: "other", revision: "another" },
+        config: { model: "other" },
+      },
+    }));
+    const list = render().find((node) => node.type === PreservedDrafts)!;
+    await (list.props.onRestore as Function)(keys[0]);
+    props.initialAgentId = "A";
+    props.initialAgentRevision = 1;
+    expect(composer().props.workContext).toEqual({
+      agentId: "B",
+      cwd: "/work",
+    });
+    expect(newConversationChoice).toEqual({
+      agentId: "B",
+      cwd: "/work",
+      service: { id: "original", model: "picked", revision: "" },
+      config: {},
+      reviewRequired: true,
+    });
+    expect(composerDrafts.read("new").sendPending).toBe(true);
+    expect(h.open).not.toHaveBeenCalled();
+  } finally {
+    write.mockRestore();
+  }
 });
 
 it("saves once before a blank draft and never calls restore or opens a connection", async () => {
@@ -333,4 +388,121 @@ it("allows a precise withdrawal but blocks restoring over the active waiting edi
   await click(action(0)!);
   expect(parallel.cancelRetainedSend).toHaveBeenCalledExactlyOnceWith(saved);
   expect(composerDrafts.read("new")).toBe(editor);
+});
+
+it("identifies the target and attachment for equal-title drafts without exposing private fields", async () => {
+  options.agents = props.agents.map((agent) => ({
+    ...agent,
+    name: "Agent " + agent.id,
+  }));
+  h.credentials.mockResolvedValue([
+    {
+      id: "same-service",
+      revision: "active-revision",
+      models: ["picked"],
+      label: "Chosen service",
+      complete: true,
+      deleting: false,
+    },
+  ]);
+  for (const [i, id] of ["A", "B"].entries()) {
+    const draft: ComposerDraft = {
+      text: "same text",
+      attachments: [
+        {
+          id: "attached",
+          kind: "file",
+          name: id + ".txt",
+          uri: "file:///private/location/" + id + ".txt",
+          content: "private material",
+        },
+      ],
+      savedChoice: {
+        agentId: "A",
+        cwd: "/work",
+        service: { id: "old", model: "other", revision: "old-revision" },
+        config: {},
+      },
+      pendingConversation: {
+        agentId: id,
+        cwd: "/work",
+        nativeSessionId: "native-" + id,
+        service: { id: "same-service", model: "picked" },
+        serviceRevision: i ? "active-revision" : "retired-revision",
+      },
+      sendPending: true,
+    };
+    composerDrafts.update(keys[i], () => draft);
+    retained.set(draft, i ? "unknown" : "waiting");
+  }
+  rows();
+  await Promise.resolve();
+  const visible = rows().map((row) =>
+    row
+      .filter((node) => node.type === "small")
+      .map((node) => node.props.children)
+      .join(" "),
+  );
+  for (const [i, id] of ["A", "B"].entries()) {
+    const label = String(action(i)?.props["aria-label"]);
+    for (const value of [visible[i], label]) {
+      expect(value).toContain("Agent " + id);
+      expect(value).toContain("picked");
+      expect(value).toContain(id + ".txt");
+      expect(value).not.toMatch(/private|native-|other|revision|same-service/);
+    }
+  }
+  expect(visible[0]).not.toContain("Chosen service");
+  expect(visible[1]).toContain("Chosen service");
+  expect(visible[1]).not.toContain("Agent A");
+  expect(h.open).not.toHaveBeenCalled();
+});
+
+it.each(["body", "another control", "inactive", "lost focus"])(
+  "returns focus when the last row disappears only for its owner (%s)",
+  (caseName) => {
+    const focus = vi.fn();
+    options.onFocusEditor = focus;
+    save(0, "waiting");
+    const details = history().find((node) => node.type === "details")!;
+    const body = {};
+    const document = {
+      body,
+      activeElement: body,
+      hasFocus: () => caseName !== "lost focus",
+    };
+    const trigger = { ownerDocument: document, isConnected: true };
+    document.activeElement = trigger;
+    (details.props.onFocusCapture as Function)({ target: trigger });
+    if (caseName === "inactive") options.active = false;
+    trigger.isConnected = false;
+    document.activeElement = caseName === "another control" ? {} : body;
+    composerDrafts.clear(keys[0]);
+    history();
+    expect(focus).toHaveBeenCalledTimes(caseName === "body" ? 1 : 0);
+    history();
+    expect(focus).toHaveBeenCalledTimes(caseName === "body" ? 1 : 0);
+  },
+);
+
+it("uses the summary when a different retained draft still exists", () => {
+  const focus = vi.fn();
+  options.onFocusEditor = vi.fn();
+  save(0, "waiting");
+  save(1, "waiting");
+  const details = history().find((node) => node.type === "details")!;
+  (details.props.ref as { current: unknown }).current = {
+    isConnected: true,
+    querySelector: () => ({ focus }),
+  };
+  const body = {};
+  const trigger = {
+    ownerDocument: { body, activeElement: body },
+    isConnected: false,
+  };
+  (details.props.onFocusCapture as Function)({ target: trigger });
+  composerDrafts.clear(keys[0]);
+  history();
+  expect(focus).toHaveBeenCalledOnce();
+  expect(options.onFocusEditor).not.toHaveBeenCalled();
 });

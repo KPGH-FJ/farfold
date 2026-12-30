@@ -319,5 +319,5 @@ pub(super) fn fixed(
     let (_, task) = task(&input, target, cwd, token, &snapshot);
     task.allows_binding(&snapshot.paths[0])
         .then_some(())
-        .ok_or_else(|| CHANGED.into())
+        .ok_or_else(|| super::LIMITS.into())
 }

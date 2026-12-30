@@ -611,6 +611,8 @@ fn prompt_failure_admission(error: &str) -> PromptAdmission {
         "FAILED: PROMPT_IMAGE_DISABLED_BY_SETTINGS" => "image_disabled_by_settings",
         "FAILED: PROMPT_PERMISSION_SCOPE_UNVERIFIED" => "permission_scope_unverified",
         "FAILED: SERVICE_UNAVAILABLE" => "service_unavailable",
+        "FAILED: PROMPT_COMPUTE_REVIEW" => "compute_review",
+        "FAILED: PROMPT_COMPUTE_LIMITS" => "compute_limits",
         error if error.starts_with("FAILED: CONFIG_") => {
             if error.contains("RECORD_FAILED") {
                 "config_record_failed"
@@ -636,60 +638,7 @@ fn prompt_failure_admission(error: &str) -> PromptAdmission {
 }
 
 #[cfg(test)]
-#[test]
-fn permission_scope_rejection_is_definite_only_with_pre_dispatch_failure_prefix() {
-    let rejected = serde_json::to_value(prompt_failure_admission(
-        "FAILED: PROMPT_PERMISSION_SCOPE_UNVERIFIED",
-    ))
-    .unwrap();
-    assert_eq!(
-        rejected,
-        serde_json::json!({"status":"rejected","reason":"permission_scope_unverified"})
-    );
-    for unknown in [
-        "PROMPT_PERMISSION_SCOPE_UNVERIFIED",
-        "lost reply",
-        "timeout",
-    ] {
-        let unknown = serde_json::to_value(prompt_failure_admission(unknown)).unwrap();
-        assert_eq!(
-            unknown,
-            serde_json::json!({"status":"unknown","reason":"uncertain"})
-        );
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn send_wait_timeout_serialization_requires_exact_unsent_native_code() {
-    assert_eq!(
-        serde_json::to_value(prompt_failure_admission("FAILED: PROMPT_QUEUE_TIMEOUT")).unwrap(),
-        serde_json::json!({"status":"rejected","reason":"send_wait_timeout"})
-    );
-    assert_eq!(
-        serde_json::to_value(prompt_failure_admission("FAILED: PROMPT_QUEUE_CANCELLED")).unwrap(),
-        serde_json::json!({"status":"rejected","reason":"send_wait_cancelled"})
-    );
-    assert_eq!(
-        serde_json::to_value(prompt_failure_admission(
-            "FAILED: PROMPT_ATTACHMENT_UNAVAILABLE"
-        ))
-        .unwrap(),
-        serde_json::json!({"status":"rejected","reason":"attachment_unavailable"})
-    );
-    for error in [
-        "PROMPT_ATTACHMENT_UNAVAILABLE",
-        "PROMPT_QUEUE_TIMEOUT",
-        "session prompt deadline elapsed",
-        "lost reply",
-        "cancel unconfirmed",
-    ] {
-        assert_eq!(
-            serde_json::to_value(prompt_failure_admission(error)).unwrap(),
-            serde_json::json!({"status":"unknown","reason":"uncertain"})
-        );
-    }
-}
+mod admission_tests;
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -701,6 +650,7 @@ pub async fn session_prompt(
     session_id: String,
     content: Value,
     draft_input: Option<Value>,
+    manual_authorization: Option<String>,
     prepared_intent: Option<String>,
     connection_id: Option<String>,
     expected_current: Value,
@@ -726,7 +676,7 @@ pub async fn session_prompt(
         }
     }
     let manager = app.state::<AcpManager>();
-    let Ok(resource) = super::compute_dispatch::check(
+    let resource = match super::compute_dispatch::check(
         &manager,
         &store,
         super::compute_dispatch::Submission {
@@ -737,14 +687,22 @@ pub async fn session_prompt(
             token: &prompt_token,
             content: &content,
             draft: draft_input,
+            authorization: manual_authorization.as_deref(),
             reference: prepared_intent.as_deref(),
             caller: prepared_intent.as_deref().and_then(|reference| {
                 super::compute_dispatch::preparation::owner(&manager, &window, reference).ok()
             }),
             connection: connection_id.as_deref(),
         },
-    ) else {
-        return Ok(prompt_failure_admission("FAILED: SERVICE_UNAVAILABLE"));
+    ) {
+        Ok(resource) => resource,
+        Err(error) => {
+            return Ok(prompt_failure_admission(match error.as_str() {
+                super::compute_dispatch::RECONNECT => "FAILED: SERVICE_UNAVAILABLE",
+                super::compute_dispatch::LIMITS => "FAILED: PROMPT_COMPUTE_LIMITS",
+                _ => "FAILED: PROMPT_COMPUTE_REVIEW",
+            }));
+        }
     };
     let blocks: Vec<ContentBlock> = serde_json::from_value(content)
         .map_err(|error| format!("invalid prompt content: {error}"))?;

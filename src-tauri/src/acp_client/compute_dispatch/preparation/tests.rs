@@ -322,7 +322,7 @@ async fn manual_confirmation_reuses_the_original_queue_without_automatic_or_a_ne
         let target = Selected {
             ask: read.confirmation(),
             path_id: read.path_id,
-            path_revision: read.path_revision,
+            path_revision: read.queue_revision,
             agent_id: A.into(),
             service_id: "X".into(),
             service_revision: read.service_revision,

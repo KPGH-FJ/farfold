@@ -323,6 +323,22 @@ pub(super) fn check_first_text(
     )
 }
 
+pub(super) const LIMITS: &str = "PROMPT_COMPUTE_LIMITS";
+pub(super) const REVIEW: &str = "PROMPT_COMPUTE_REVIEW";
+pub(super) const RECONNECT: &str = "SERVICE_UNAVAILABLE";
+
+/// Queue entries keep only an opaque digest. Content, model, folder, grant
+/// and connection are all checked again. This value never grants permission.
+fn manual_authorization(
+    revision: &str,
+    session: &str,
+    connection: &str,
+    current: &Value,
+    blocks: &[input::Block],
+) -> String {
+    credentials::digest(&(revision, session, connection, current, blocks))
+}
+
 pub(super) struct Submission<'a> {
     pub agent: &'a str,
     pub cwd: &'a Path,
@@ -331,6 +347,7 @@ pub(super) struct Submission<'a> {
     pub token: &'a str,
     pub content: &'a Value,
     pub draft: Option<Value>,
+    pub authorization: Option<&'a str>,
     pub reference: Option<&'a str>,
     pub caller: Option<super::history_admission::Owner>,
     pub connection: Option<&'a str>,
@@ -376,6 +393,17 @@ pub(super) fn check(
     let permit = match &actual.service {
         Some(service) => {
             let launch = launch.ok_or(CHANGED)?;
+            if !matches!(
+                credentials::with_current_service_connection(
+                    store,
+                    &service.identity,
+                    &service.revision,
+                    || ()
+                ),
+                Ok(Some(()))
+            ) {
+                return Err(RECONNECT.into());
+            }
             let selected = selection(service, launch.binding.revision.clone(), input.current)?;
             let row = store.get_agent(input.agent)?.ok_or(CHANGED)?;
             let permit = if let Some(guard) = &pending {
@@ -406,7 +434,7 @@ pub(super) fn check(
         }
     };
     if let Some(guard) = &pending {
-        if input.draft.is_some() {
+        if input.draft.is_some() || input.authorization.is_some() {
             return Err(CHANGED.into());
         }
         guard.prompt(
@@ -421,6 +449,18 @@ pub(super) fn check(
         }
         let blocks: Vec<input::Block> =
             serde_json::from_value(input.draft.ok_or(CHANGED)?).map_err(|_| CHANGED)?;
+        let expected = permit.as_ref().map(|permit| {
+            manual_authorization(
+                &permit.queue_revision,
+                input.session,
+                &actual.connection_id,
+                input.current,
+                &blocks,
+            )
+        });
+        if expected.as_deref() != input.authorization {
+            return Err(REVIEW.into());
+        }
         let path = selection::fixed_candidate(input.agent, input.current, permit.as_ref());
         selection::fixed(
             store,

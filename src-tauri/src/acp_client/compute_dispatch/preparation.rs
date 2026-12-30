@@ -111,7 +111,9 @@ pub(crate) enum Response {
         action: &'static str,
     },
     CheckOriginal,
-    Current,
+    Current {
+        authorization: String,
+    },
     Prepared {
         reference: String,
         agent_id: String,
@@ -210,7 +212,12 @@ impl Prepared {
             &self.id,
             self.ask,
         )?;
-        if self.path != permit.path_id || self.revision != permit.path_revision {
+        let current = if self.manual.is_some() {
+            &permit.queue_revision
+        } else {
+            &permit.path_revision
+        };
+        if self.path != permit.path_id || &self.revision != current {
             return Err(CHANGED.into());
         }
         self.recheck(store, &mut permit)?;
@@ -369,7 +376,7 @@ fn bound_target(
     Ok(Selected {
         ask: permit.confirmation(),
         path_id: permit.path_id,
-        path_revision: permit.path_revision,
+        path_revision: permit.queue_revision,
         agent_id: agent.clone(),
         service_id: selected.id,
         service_revision: permit.service_revision,
@@ -422,9 +429,21 @@ fn prepare(
         return Err(CHANGED.into());
     }
     let path = if let Some(request) = &input.manual {
-        let selected = bound_target(store, manager, &folder, request, &input)?;
+        let selected = match bound_target(store, manager, &folder, request, &input) {
+            Ok(selected) => selected,
+            Err(error) if error == super::LIMITS => return Ok(Response::Hold { action: "limits" }),
+            Err(error) => return Err(error),
+        };
         if selected.ask.is_none() {
-            return Ok(Response::Current);
+            return Ok(Response::Current {
+                authorization: super::manual_authorization(
+                    &selected.path_revision,
+                    &request.session_id,
+                    &request.connection_id,
+                    &request.current,
+                    &input.blocks,
+                ),
+            });
         }
         selected
     } else {
