@@ -321,6 +321,7 @@ export function useAutomaticDraft({
     <>
       {review && active && canChoose && (
         <AutomaticScopeDialog
+          cwd={cwd}
           cards={agents}
           trigger={trigger}
           onClose={() => setReview(false)}

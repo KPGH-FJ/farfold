@@ -26,6 +26,7 @@ export class ComputeHold extends Error {
   }
 }
 interface PermissionRequest {
+  manual?: true;
   permission: "payment" | "external" | "usage";
   pathId: string;
   serviceRevision: string;
@@ -151,6 +152,7 @@ async function submit({
       const ask = result.confirm;
       if (
         !confirm ||
+        ask.manual !== undefined ||
         ask.cwd !== result.cwd ||
         ask.agentId !== result.agentId ||
         ask.model !== result.service.model ||
@@ -252,5 +254,117 @@ async function submit({
     if (reference) clearPreparedIntent(blocks, reference);
     stopObserving?.();
     signal.removeEventListener("abort", withdraw);
+  }
+}
+
+/** A fixed manual conversation never starts a new worker or selects another
+ * target. The existing queue receives the one-use reference with these blocks. */
+export async function confirmManualTask(
+  thread: ThreadState,
+  blocks: PromptBlock[],
+  signal: AbortSignal,
+  current: () => boolean,
+  confirm: NonNullable<Send["confirm"]>,
+) {
+  const {
+    connectionId,
+    service,
+    serviceBinding,
+    agentId,
+    cwd,
+    nativeSessionId,
+  } = thread;
+  const config = thread.configCheck;
+  const valid = () =>
+    !signal.aborted &&
+    current() &&
+    threads.thread(thread.key) === thread &&
+    thread.nativeSessionId === nativeSessionId &&
+    thread.agentId === agentId &&
+    thread.cwd === cwd &&
+    thread.connectionId === connectionId &&
+    thread.serviceBinding === serviceBinding &&
+    thread.service === service &&
+    !thread.connectionLost &&
+    thread.configCheck === config &&
+    config?.status === "ready" &&
+    !thread.modelDrift &&
+    !thread.configuring &&
+    !thread.configError;
+  if (
+    !valid() ||
+    !serviceBinding?.source ||
+    !serviceBinding.confirm ||
+    !connectionId ||
+    !service ||
+    !config
+  )
+    throw new ComputeHold("access");
+  const launch = thread.serviceModelValue ?? service.model;
+  const manual = {
+    agentId,
+    sessionId: thread.nativeSessionId,
+    connectionId,
+    current: config.current,
+  };
+  const result = await invoke<Preparation | { kind: "current" }>(
+    "compute_prepare",
+    {
+      input: { ...newDraftIntent(), cwd, blocks: localInput(blocks), manual },
+    },
+  );
+  if (result.kind === "current" && valid()) return;
+  if (result.kind !== "prepared") throw new ComputeHold("access");
+  const { reference, confirm: ask } = result;
+  try {
+    const stillSelected = () => {
+      const snapshot = config.current as { choices?: unknown } | null;
+      if (!valid() || !Array.isArray(snapshot?.choices)) return false;
+      const choices = snapshot.choices.filter((c) => c?.category === "model");
+      return (
+        !!service.model &&
+        launch.endsWith(service.model) &&
+        (thread.serviceModelValue ?? service.model) === launch &&
+        choices.length === 1 &&
+        choices[0]?.type === "select" &&
+        choices[0].value ===
+          launch.slice(0, -service.model.length) + result.service.model
+      );
+    };
+    if (
+      !stillSelected() ||
+      !reference ||
+      !ask ||
+      ask.manual !== true ||
+      result.agentId !== agentId ||
+      result.cwd !== cwd ||
+      result.service.id !== service.id ||
+      result.service.revision !== serviceBinding.revision ||
+      ask.serviceRevision !== serviceBinding.revision ||
+      ask.source !== serviceBinding.source ||
+      ask.agentId !== agentId ||
+      ask.cwd !== cwd ||
+      ask.serviceId !== service.id ||
+      ask.model !== result.service.model ||
+      !ask.model ||
+      !(await confirm(ask, signal)) ||
+      !stillSelected()
+    )
+      throw new ComputeHold("access");
+    await validateQueuedAttachments(blocks, { canApplyUpdates: valid, signal });
+    if (
+      !stillSelected() ||
+      (await invoke<boolean>("compute_confirm_preparation", {
+        reference,
+        blocks: localInput(blocks),
+      })) !== true ||
+      !stillSelected()
+    )
+      throw new ComputeHold("access");
+    bindPreparedIntent(blocks, reference);
+  } catch (error) {
+    if (reference)
+      void invoke("compute_cancel_preparation", { reference }).catch(() => {});
+    throw error;
   }
 }

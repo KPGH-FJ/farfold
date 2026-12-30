@@ -105,6 +105,47 @@ pub(super) struct Quota {
 }
 
 impl Quota {
+    /// Check the whole batch, including entries after an unrelated failure.
+    /// A trusted charge that contradicts a live hold invalidates that reading
+    /// even if the batch cannot settle. Never apply a charge in this pass.
+    fn checked_receipts<'a>(
+        &mut self,
+        billing: &str,
+        receipts: &'a [Receipt<'a>],
+        now: u64,
+    ) -> Result<BTreeMap<(Key, String), &'a Receipt<'a>>, String> {
+        let mut settlements = BTreeMap::new();
+        let mut invalid = false;
+        for receipt in receipts {
+            let key = receipt.window.key(billing);
+            let intent = crate::credentials::digest(&receipt.intent_id);
+            let Some(window) = self.windows.get_mut(&key).filter(|window| {
+                window.reading.reset_at_ms == receipt.window.reset_at_ms
+                    && window.reading.reset_at_ms > now
+            }) else {
+                invalid = true;
+                continue;
+            };
+            let Some(hold) = window.holds.get(&intent) else {
+                invalid = true;
+                continue;
+            };
+            if receipt.amount > hold.amount || (hold.settled && hold.amount != receipt.amount) {
+                window.reading.reconciled = false;
+                invalid = true;
+            }
+            if let Some(prior) = settlements.insert((key, intent), receipt)
+                && (prior.amount != receipt.amount || prior.included != receipt.included)
+            {
+                invalid = true;
+            }
+        }
+        if invalid {
+            return Err(UNKNOWN.into());
+        }
+        Ok(settlements)
+    }
+
     /// All observations refer to the same billing scope. A fresh reading
     /// supersedes older versions for every path using that pool. Explicitly
     /// included holds are retired only by a newer authoritative reading.
@@ -115,7 +156,8 @@ impl Quota {
         receipts: &[Receipt<'_>],
         now: u64,
     ) -> Result<(), String> {
-        let mut seen = BTreeSet::new();
+        let settlements = self.checked_receipts(billing, receipts, now)?;
+        let mut readings = BTreeMap::new();
         for limit in limits {
             let key = limit.key(billing);
             if billing.is_empty()
@@ -125,12 +167,20 @@ impl Quota {
                 || limit.observed_at_ms > now
                 || limit.expires_at_ms <= now
                 || limit.reset_at_ms <= now
-                || !seen.insert(key.clone())
+                || readings.insert(key.clone(), limit).is_some()
             {
                 return Err(UNKNOWN.into());
             }
             if let Some(current) = self.windows.get(&key) {
                 let old = &current.reading;
+                // A provider may reuse a label (e.g. "daily") next cycle.
+                // The new observation must itself postdate the old reset.
+                if old.reset_at_ms <= now {
+                    if limit.observed_at_ms < old.reset_at_ms {
+                        return Err(UNKNOWN.into());
+                    }
+                    continue;
+                }
                 if old.revision > limit.revision
                     || old.observed_at_ms > limit.observed_at_ms
                     || old.reset_at_ms != limit.reset_at_ms
@@ -140,40 +190,36 @@ impl Quota {
                 }
             }
         }
-        for receipt in receipts {
-            let key = receipt.window.key(billing);
-            let next = limits
-                .iter()
-                .find(|limit| limit.key(billing) == key)
-                .ok_or(UNKNOWN)?;
-            let current = self.windows.get(&key).ok_or(UNKNOWN)?;
-            let intent = crate::credentials::digest(&receipt.intent_id);
-            if !current.holds.contains_key(&intent)
-                || (receipt.included && current.reading.revision >= next.revision)
+        // Validate against the unchanged holds. A rejected batch cannot
+        // release even part of an earlier hold or publish a new reading.
+        for ((key, _), receipt) in &settlements {
+            let next = readings.get(key).ok_or(UNKNOWN)?;
+            if receipt.window.reset_at_ms != next.reset_at_ms
+                || (receipt.included && self.windows[key].reading.revision >= next.revision)
             {
                 return Err(UNKNOWN.into());
             }
-            self.settle(billing, receipt.window, &intent, receipt.amount)?;
+        }
+        for ((key, intent), receipt) in settlements {
+            let window = self.windows.get_mut(&key).expect("checked receipt");
+            if receipt.included {
+                window.holds.remove(&intent);
+            } else {
+                let hold = window.holds.get_mut(&intent).expect("checked hold");
+                hold.amount = receipt.amount;
+                hold.settled = true;
+            }
         }
         self.windows
             .retain(|_, window| window.reading.reset_at_ms > now);
-        for limit in limits {
-            let window = self
-                .windows
-                .entry(limit.key(billing))
+        for (key, limit) in readings {
+            self.windows
+                .entry(key)
+                .and_modify(|window| window.reading.clone_from(limit))
                 .or_insert_with(|| Window {
                     reading: limit.clone(),
                     holds: BTreeMap::new(),
                 });
-            window.reading = limit.clone();
-            for receipt in receipts
-                .iter()
-                .filter(|r| r.included && r.window.key(billing) == limit.key(billing))
-            {
-                window
-                    .holds
-                    .remove(&crate::credentials::digest(&receipt.intent_id));
-            }
         }
         Ok(())
     }
@@ -203,7 +249,11 @@ impl Quota {
     }
 
     pub fn check(&self, billing: &str, limits: &[Limit], now: u64) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
         for limit in limits {
+            if !seen.insert(limit.key(billing)) {
+                return Err(UNKNOWN.into());
+            }
             let amount = limit.bound.ok_or(UNKNOWN)?;
             if self.available(billing, limit, now).ok_or(UNKNOWN)? < amount {
                 return Err(FULL.into());
@@ -254,26 +304,6 @@ impl Quota {
             }
         }
         Ok(result)
-    }
-
-    /// An exact provider receipt replaces the upper bound once. A later
-    /// balance that already includes this charge removes the hold altogether.
-    pub fn settle(
-        &mut self,
-        billing: &str,
-        limit: &Limit,
-        intent: &str,
-        amount: u64,
-    ) -> Result<(), String> {
-        let window = self.windows.get_mut(&limit.key(billing)).ok_or(UNKNOWN)?;
-        let hold = window.holds.get_mut(intent).ok_or(UNKNOWN)?;
-        if amount > hold.amount || (hold.settled && hold.amount != amount) {
-            window.reading.reconciled = false;
-            return Err(UNKNOWN.into());
-        }
-        hold.amount = amount;
-        hold.settled = true;
-        Ok(())
     }
 }
 

@@ -54,6 +54,10 @@ fn parse(task: &mut Task, input: &LocalInput, snapshot: &Snapshot) -> Result<(),
         if sentence.is_empty() {
             continue;
         }
+        let next = text[span.end..]
+            .strip_prefix(['，', ','])
+            .unwrap_or_default()
+            .trim_start();
         let origin = Origin::Sentence(span);
         if any(
             sentence,
@@ -63,6 +67,7 @@ fn parse(task: &mut Task, input: &LocalInput, snapshot: &Snapshot) -> Result<(),
                 "假如",
                 "除非",
                 "若能",
+                "若需",
                 "先问我",
                 "unless ",
                 "if ",
@@ -99,7 +104,7 @@ fn parse(task: &mut Task, input: &LocalInput, snapshot: &Snapshot) -> Result<(),
         ) {
             return Err(Action::ClarifyLimits);
         }
-        let restricted = limits::read(sentence, &origin, task, snapshot)?;
+        let restricted = limits::read(sentence, next, &origin, task, snapshot)?;
         parts.push((sentence, origin, restricted));
     }
     task.goal_issue = classify(task, parts, &input.materials).err();
@@ -195,6 +200,7 @@ fn instructions(input: &str) -> Result<String, Action> {
     let mut text = String::with_capacity(input.len());
     let mut end: Option<&str> = None;
     let mut literal_paragraph = false;
+    let word = |c: char| c.is_ascii_alphanumeric();
     let quoted = |s: &str| s.starts_with(['“', '‘', '「', '『', '《', '"', '\'', '`']);
     for line in input.split_inclusive('\n') {
         if end.is_none() {
@@ -204,8 +210,11 @@ fn instructions(input: &str) -> Result<String, Action> {
                 Some(line)
             } else {
                 trimmed.split_once(['：', ':']).and_then(|(label, body)| {
-                    if !matches!(label, "引用" | "原文" | "资料原文" | "参考材料")
-                        && !label.ends_with("以下原文")
+                    if !matches!(
+                        label,
+                        "引用" | "引用文档" | "原文" | "资料原文" | "参考材料"
+                    ) && !label.ends_with("以下原文")
+                        && !label.ends_with("翻译以下文字")
                         && !label.eq_ignore_ascii_case("quoted text")
                         && !label.eq_ignore_ascii_case("reference text")
                     {
@@ -227,7 +236,11 @@ fn instructions(input: &str) -> Result<String, Action> {
         let mut rest = line;
         while !rest.is_empty() {
             if let Some(close) = end {
-                let len = if let Some(at) = rest.find(close) {
+                // Don't close a single-quoted translation at a contraction.
+                let closing = rest.match_indices(close).find(|&(i, _)| {
+                    close != "'" || !rest[..i].ends_with(word) || !rest[i + 1..].starts_with(word)
+                });
+                let len = if let Some((at, _)) = closing {
                     end = None;
                     at + close.len()
                 } else {
@@ -239,10 +252,7 @@ fn instructions(input: &str) -> Result<String, Action> {
                         .map(|b| if b == b'\n' { '\n' } else { ' ' }),
                 );
                 rest = &rest[len..];
-            } else if rest.starts_with('\'')
-                && !text.ends_with(char::is_alphanumeric)
-                && rest[1..].contains('\'')
-            {
+            } else if rest.starts_with('\'') && !text.ends_with(word) && rest[1..].contains('\'') {
                 text.push(' ');
                 rest = &rest[1..];
                 end = Some("'");
@@ -302,6 +312,9 @@ fn clauses(text: &str) -> Vec<Range<usize>> {
                 "仅限项目",
                 "只用模型",
                 "交给",
+                "请用",
+                "请让",
+                "请指定",
                 "只用服务",
                 "限用项目",
                 "仅用项目",
@@ -652,7 +665,13 @@ fn goals(
             "reply",
         ],
     );
+    // A required format can occupy a separate clause from the writing verb.
+    let delivery = any(s, &["输出", "交付"])
+        || ["格式为", "最终格式为", "必须是", "最终要"]
+            .iter()
+            .any(|p| s.starts_with(p));
     let file = formula
+        || delivery && s.contains("文档") && !response
         || any(
             s,
             &[
@@ -673,6 +692,7 @@ fn goals(
             ],
         );
     let slides = any(s, &["幻灯片", "演示文稿", "ppt", "slides", "powerpoint"]);
+    let write = write || (file || slides) && delivery;
     let project = any(
         s,
         &[

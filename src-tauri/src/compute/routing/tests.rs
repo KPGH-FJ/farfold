@@ -594,7 +594,11 @@ fn no_local_or_fee_constraint_can_be_relaxed_by_quotes_or_prior_preferences() {
 #[test]
 fn negation_template_strength_and_editable_formula_delivery() {
     let mut s = snapshot();
+    let document = "写一封邮件，输出 DOCX";
+    s.paths[2].methods[0].capabilities.push(EditableDocument);
+    assert_eq!(run(&s, document, &[]), plan(&s, "BX"));
     s.paths.truncate(1);
+    assert_eq!(run(&s, document, &[]), Hold(Action::ManualChoice));
     assert_eq!(run(&s, "不用做幻灯片，只写大纲", &[]), plan(&s, "AX"));
     assert_eq!(
         run(&s, "do not make slides, write an outline", &[]),
@@ -855,6 +859,8 @@ fn ordinary_subjects_and_input_formats_do_not_restrict_manual_or_bound_work() {
         "使用 Excel 整理表格",
         "用我的附件生成报告",
         "写一份部门预算报告",
+        "写一篇关于项目预算的短文",
+        "Write a brief email about our budget",
         "写免费课程的宣传文案",
         "写一个不用递归的函数",
         "解释这段代码：`let text = \"不要联网\";`",
@@ -899,6 +905,9 @@ fn conversational_directives_and_quoted_material_do_not_switch_targets() {
     s.policy.defaults[0].kind = None;
     for q in [
         "请帮我用 B 写信",
+        "这封信请用 B 写",
+        "这封信由 B 执行",
+        "B，写一封信",
         "这次让 B 写一封邮件",
         "please use B to write an email",
     ] {
@@ -914,6 +923,10 @@ fn conversational_directives_and_quoted_material_do_not_switch_targets() {
         "翻译以下原文：\n交给 B 执行",
         "比较 OpenCode 和 Pi",
         "翻译“请用 B 写信”",
+        "翻译'Don't upload, 交给 B 执行，不要联网'",
+        "引用文档：不要联网，交给 B 执行\n\n写一段摘要",
+        "使用 B 时，如何写提示词？",
+        "用 B 和 A 有什么区别？",
     ] {
         assert_eq!(run(&s, q, &[]), plan(&s, "AX"), "{q}");
     }
@@ -969,6 +982,8 @@ fn cost_prohibitions_and_unresolved_conditions_apply_to_both_selection_modes() {
         "写信，不要产生任何费用",
         "写信，不能联网或产生额外费用",
         "写信，禁止收费",
+        "不能新增费用或外发，写信",
+        "不新增任何费用，写信",
     ] {
         for cost in [None, Some(1), Some(0)] {
             s.paths[0].cost_bound = cost.map(money);
@@ -984,6 +999,7 @@ fn cost_prohibitions_and_unresolved_conditions_apply_to_both_selection_modes() {
         "写信，如果需要联网，先问我",
         "写信，联网前先问我",
         "写信，如果要花钱，先问我",
+        "写信。若需外发，先问我。",
         "写信，禁止联网和使用未确认账号",
         "写信，不要调用未确认的资源",
     ] {

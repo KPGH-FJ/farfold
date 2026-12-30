@@ -39,12 +39,54 @@ pub(crate) struct Draft {
     attempt: u32,
     cwd: String,
     blocks: Vec<Block>,
+    manual: Option<Manual>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Manual {
+    agent_id: String,
+    session_id: String,
+    connection_id: String,
+    current: serde_json::Value,
+}
+
+struct Selected {
+    path_id: String,
+    path_revision: String,
+    agent_id: String,
+    service_id: String,
+    service_revision: String,
+    model: String,
+    ask: Option<Consent>,
+    source: Option<String>,
+    maximum: Option<Charge>,
+    manual: Option<String>,
+}
+
+impl From<ResourcePath> for Selected {
+    fn from(path: ResourcePath) -> Self {
+        Self {
+            path_id: path.path_id,
+            path_revision: path.path_revision,
+            agent_id: path.agent_id,
+            service_id: path.service_id,
+            service_revision: path.service_revision,
+            model: path.model,
+            ask: path.ask,
+            source: path.source,
+            maximum: path.maximum,
+            manual: None,
+        }
+    }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Confirmation {
     permission: Consent,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    manual: bool,
     path_id: String,
     service_revision: String,
     source: String,
@@ -67,6 +109,7 @@ pub(crate) enum Response {
         action: &'static str,
     },
     CheckOriginal,
+    Current,
     Prepared {
         reference: String,
         agent_id: String,
@@ -94,6 +137,7 @@ pub(in crate::acp_client) struct Prepared {
     expires: Instant,
     raw: String,
     projection: String,
+    manual: Option<String>,
     path: String,
     revision: String,
     folder: PathBuf,
@@ -154,8 +198,15 @@ impl Prepared {
         {
             return Err(CHANGED.into());
         }
-        let permit =
-            resources::authorize_with_consent(store, row, service, cwd, true, &self.id, self.ask)?;
+        let permit = resources::authorize_with_consent(
+            store,
+            row,
+            service,
+            cwd,
+            self.manual.is_none(),
+            &self.id,
+            self.ask,
+        )?;
         if self.path != permit.path_id || self.revision != permit.path_revision {
             return Err(CHANGED.into());
         }
@@ -169,6 +220,9 @@ impl Prepared {
         cwd: &Path,
         service: &ServiceSelection,
     ) -> Result<(), String> {
+        if self.manual.is_some() {
+            return Err(CHANGED.into());
+        }
         self.authorize(store, row, cwd, service)?;
         self.transition(Phase::Ready, Phase::Opening)
     }
@@ -181,6 +235,18 @@ impl Prepared {
                 .is_ok_and(|phase| *phase == Phase::Opening)
     }
 
+    fn bind_manual(
+        &self,
+        session: &str,
+        connection: &str,
+        current: &serde_json::Value,
+    ) -> Result<(), String> {
+        if self.manual.as_ref() != Some(&digest(&(session, connection, current))) {
+            return Err(CHANGED.into());
+        }
+        self.transition(Phase::Ready, Phase::Opening)
+    }
+
     pub(super) fn prompt(
         &self,
         reference: Option<&str>,
@@ -190,7 +256,7 @@ impl Prepared {
     ) -> Result<(), String> {
         if Some(self.reference.as_str()) != reference
             || input::fingerprint(content.clone()) != self.projection
-            || digest(current) != permit.settings
+            || (self.manual.is_none() && digest(current) != permit.settings)
         {
             return Err(CHANGED.into());
         }
@@ -257,6 +323,62 @@ fn owner(manager: &AcpManager, window: &Window, reference: &str) -> Result<Owner
         .map_err(|_| CHANGED.into())
 }
 
+fn bound_target(
+    store: &MetaStore,
+    manager: &AcpManager,
+    folder: &Path,
+    request: &Manual,
+    input: &Draft,
+) -> Result<Selected, String> {
+    let agent = &request.agent_id;
+    let actual = manager.session_connection(agent, folder, &request.session_id)?;
+    if actual.connection_id != request.connection_id {
+        return Err(CHANGED.into());
+    }
+    let launch = actual.life.resource.get().ok_or(CHANGED)?;
+    if launch.prepared.as_ref().is_some_and(|p| !p.offered()) {
+        return Err(CHANGED.into());
+    }
+    let service = actual.service.as_ref().ok_or(CHANGED)?;
+    let selected = super::selection(service, launch.binding.revision.clone(), &request.current)?;
+    let row = store.get_agent(agent)?.ok_or(CHANGED)?;
+    let permit = resources::connection(store, &row, &selected, folder)?;
+    launch.check(&permit)?;
+    let path = selection::fixed_candidate(agent, &request.current, Some(&permit));
+    selection::fixed(store, &input.blocks, folder, &input.id, path, Some(&permit))?;
+    Ok(Selected {
+        ask: permit.confirmation(),
+        path_id: permit.path_id,
+        path_revision: permit.path_revision,
+        agent_id: agent.clone(),
+        service_id: selected.id,
+        service_revision: permit.service_revision,
+        model: selected.model,
+        source: permit.display,
+        maximum: permit.maximum,
+        manual: Some(digest(&(
+            &request.session_id,
+            &request.connection_id,
+            &request.current,
+        ))),
+    })
+}
+
+pub(super) fn manual_guard(
+    manager: &AcpManager,
+    window: &Window,
+    reference: &str,
+    session: &str,
+    connection: &str,
+    current: &serde_json::Value,
+) -> Result<Arc<Prepared>, String> {
+    let guard = manager
+        .preparations
+        .current(reference, &owner(manager, window, reference)?)?;
+    guard.bind_manual(session, connection, current)?;
+    Ok(guard)
+}
+
 fn prepare(
     store: &MetaStore,
     manager: &AcpManager,
@@ -280,26 +402,48 @@ fn prepare(
     if input.cwd != cwd {
         return Err(CHANGED.into());
     }
-    let path = match selection::select(
-        store,
-        manager.data_directory(),
-        &folder,
-        &input.blocks,
-        &input.id,
-    )? {
-        Choice::Original => return Ok(Response::CheckOriginal),
-        Choice::Hold(action) => {
-            return Ok(Response::Hold {
-                action: match action {
-                    Action::CheckMaterials | Action::AddSheet | Action::AddTemplate => "material",
-                    Action::RestoreOriginal | Action::SourceChoice => "access",
-                    _ => "manual",
-                },
-            });
+    let path = if let Some(request) = &input.manual {
+        let selected = bound_target(store, manager, &folder, request, &input)?;
+        if selected.ask.is_none() {
+            return Ok(Response::Current);
         }
-        Choice::Ready(path) => path,
+        selected
+    } else {
+        match selection::select(
+            store,
+            manager.data_directory(),
+            &folder,
+            &input.blocks,
+            &input.id,
+        )? {
+            Choice::Original => return Ok(Response::CheckOriginal),
+            Choice::Hold(action) => {
+                return Ok(Response::Hold {
+                    action: match action {
+                        Action::CheckMaterials | Action::AddSheet | Action::AddTemplate => {
+                            "material"
+                        }
+                        Action::RestoreOriginal | Action::SourceChoice => "access",
+                        _ => "manual",
+                    },
+                });
+            }
+            Choice::Ready(path) => Selected::from(*path),
+        }
     };
-    let ResourcePath {
+    register(manager, input, reference, owner, folder, path)
+}
+
+fn register(
+    manager: &AcpManager,
+    input: Draft,
+    reference: String,
+    owner: Owner,
+    folder: PathBuf,
+    path: Selected,
+) -> Result<Response, String> {
+    let cwd = input.cwd;
+    let Selected {
         path_id,
         path_revision,
         agent_id,
@@ -309,8 +453,8 @@ fn prepare(
         ask,
         source,
         maximum,
-        ..
-    } = *path;
+        manual,
+    } = path;
     let raw = digest(&input.blocks);
     let projection = input::projection(input.blocks).ok_or(CHANGED)?;
     let service = ServiceSelection {
@@ -321,6 +465,7 @@ fn prepare(
     let confirm = if let Some(permission) = ask {
         Some(Box::new(Confirmation {
             permission,
+            manual: manual.is_some(),
             path_id: path_id.clone(),
             service_revision,
             source: source.ok_or(CHANGED)?,
@@ -340,6 +485,7 @@ fn prepare(
         owner,
         raw,
         projection,
+        manual,
         path: path_id,
         revision: path_revision,
         folder,

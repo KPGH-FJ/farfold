@@ -97,6 +97,8 @@ import { COMPOSER_CONTROLS } from "../runtime/composer_strings";
 import { SENDING_STRINGS } from "../runtime/sending_strings";
 import { STRINGS } from "../runtime/strings";
 import { Composer } from "./Composer";
+import { threads } from "../runtime/sessions";
+import { dispatchInput } from "../runtime/intent_input";
 
 const mounts: { unmount: () => void }[] = [];
 const keys = new Set<string>();
@@ -1363,5 +1365,129 @@ it.each(["edited", "rejected", "undo", "attachment", "late"])(
       await vi.advanceTimersByTimeAsync(0);
       vi.useRealTimers();
     }
+  },
+);
+
+it.each(["new", "existing", "cancel"])(
+  "asks for only the reviewed material before the %s manual send",
+  async (route) => {
+    const thread = conversation("bound");
+    const fresh = route === "new";
+    const draftKey = fresh ? "new" : "session:" + thread.key;
+    keys.add(draftKey);
+    thread.identity = fresh ? "draft" : "established";
+    thread.connectionId = "target";
+    thread.service = { id: "X", model: "small", fingerprint: "original" };
+    thread.serviceBinding = {
+      revision: "chosen",
+      source: "Confirmed",
+      confirm: true,
+    };
+    const choices = [
+      { category: "model", type: "select", value: "small", id: "model" },
+    ];
+    thread.configCheck = { status: "ready", issues: [], current: { choices } };
+    vi.spyOn(threads, "thread").mockImplementation((k) =>
+      k === thread.key ? thread : undefined,
+    );
+    const path = {
+      pathId: "AX",
+      pathRevision: "policy",
+      agentId: thread.agentId,
+      instanceId: "my-program",
+      model: "small",
+      serviceId: "X",
+      serviceRevision: "chosen",
+      source: "Confirmed",
+      access: "manual",
+      paid: "deny",
+      external: "ask",
+      available: false,
+      sourceVerified: true,
+      paused: false,
+    };
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal(
+      "document",
+      Object.assign(new EventTarget(), {
+        visibilityState: "visible",
+        hasFocus: () => true,
+      }),
+    );
+    const commands: Record<string, unknown> = {
+      compute_prepare: {
+        kind: "prepared",
+        confirm: {
+          ...path,
+          cwd: thread.cwd,
+          permission: "external",
+          manual: true,
+        },
+        reference: "once",
+        agentId: thread.agentId,
+        cwd: thread.cwd,
+        service: { id: "X", model: "small", revision: "chosen" },
+      },
+      compute_resources: {
+        revision: "r1",
+        automatic: false,
+        paths: [path],
+        scopes: [],
+      },
+      credential_list: [
+        {
+          id: "X",
+          label: "My service",
+          revision: "chosen",
+          models: ["small"],
+          complete: true,
+          deleting: false,
+          endpoint: "https://service.example/v1",
+        },
+      ],
+      compute_confirm_preparation: true,
+    };
+    vi.mocked(invoke).mockImplementation(
+      async (command) => commands[command] as never,
+    );
+    composerDrafts.update(draftKey, () => ({
+      text: "approved message",
+      attachments: [],
+    }));
+    const send = vi.fn(async (blocks: Parameters<typeof dispatchInput>[0]) => {
+      expect(dispatchInput(blocks)).toEqual({ preparedIntent: "once" });
+    });
+    const props: ComponentProps<typeof Composer> = {
+      thread,
+      draftKey,
+      onSend: send,
+      onGoSettings: () => {},
+      imageEnabled: false,
+      consentAgents: [
+        {
+          id: thread.agentId,
+          name: "Agent A",
+          status: "connected",
+        } as import("../runtime/agents").AgentCardModel,
+      ],
+    };
+    const ui = mount(props);
+    ui.send();
+    const choice =
+      STRINGS.compute.once[route === "cancel" ? "decline" : "allow"];
+    const action = () =>
+      ui.render().find(({ props }) => props.children === choice);
+    await vi.waitFor(() => expect(action()).toBeDefined());
+    expect(send).not.toHaveBeenCalled();
+    (action()!.props.onClick as () => void)();
+    await vi.waitFor(() =>
+      expect(composerDrafts.read(draftKey).sendPending).toBeFalsy(),
+    );
+    expect(send).toHaveBeenCalledTimes(route === "cancel" ? 0 : 1);
+    expect(composerDrafts.hasContent(draftKey)).toBe(route === "cancel");
+    const calls = vi.mocked(invoke).mock.calls.map(([cmd]) => cmd);
+    expect(
+      calls.filter((cmd) => cmd === "compute_confirm_preparation"),
+    ).toHaveLength(route === "cancel" ? 0 : 1);
   },
 );

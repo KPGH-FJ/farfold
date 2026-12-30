@@ -431,8 +431,8 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
         }
         let missing = match (paid, external) {
             (Rule::Allow, Rule::Allow) => None,
-            (Rule::Ask, Rule::Allow) if automatic => Some(Consent::Payment),
-            (Rule::Allow, Rule::Ask) if automatic => Some(Consent::External),
+            (Rule::Ask, Rule::Allow) => Some(Consent::Payment),
+            (Rule::Allow, Rule::Ask) => Some(Consent::External),
             _ => return Err(RESTRICTED.into()),
         };
         if let Some(source) = evidence {
@@ -443,6 +443,11 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
             return Err(VERIFY.into());
         }
         if missing.is_some() {
+            // A one-use confirmation cannot stand in for the separate
+            // executor grant or establish an unverified payment identity.
+            if evidence.is_none() || access.access == Access::Unconfirmed {
+                return Err(VERIFY.into());
+            }
             ask = missing;
             return Err(RESTRICTED.into());
         }
@@ -472,6 +477,7 @@ pub(crate) struct Permit {
     pub workspace: PathBuf,
     agent_id: String,
     automatic: bool,
+    connection_only: bool,
     consent: Option<Consent>,
     intent: String,
     owner: Weak<AtomicU64>,
@@ -479,6 +485,10 @@ pub(crate) struct Permit {
 }
 
 impl Permit {
+    pub(crate) fn confirmation(&self) -> Option<Consent> {
+        self.consent
+    }
+
     pub(crate) fn automatic(&self) -> bool {
         self.automatic
     }
@@ -528,7 +538,39 @@ pub(crate) fn authorize_with_consent(
     intent_id: &str,
     consent: Option<Consent>,
 ) -> Result<Permit, String> {
-    if intent_id.trim().is_empty() || !workspace.is_absolute() || workspace.to_str().is_none() {
+    authorize_stage(
+        store,
+        agent,
+        selection,
+        workspace,
+        automatic,
+        Some((intent_id, consent)),
+    )
+}
+
+/// The already permitted connection can confirm settings. This token can
+/// never release a task or consume a quota, even with a matching prompt.
+pub(crate) fn connection(
+    store: &MetaStore,
+    agent: &AgentRow,
+    selection: &ServiceSelection,
+    workspace: &Path,
+) -> Result<Permit, String> {
+    authorize_stage(store, agent, selection, workspace, false, None)
+}
+
+fn authorize_stage(
+    store: &MetaStore,
+    agent: &AgentRow,
+    selection: &ServiceSelection,
+    workspace: &Path,
+    automatic: bool,
+    task: Option<(&str, Option<Consent>)>,
+) -> Result<Permit, String> {
+    if task.is_some_and(|(id, _)| id.trim().is_empty())
+        || !workspace.is_absolute()
+        || workspace.to_str().is_none()
+    {
         return Err(CHANGED.into());
     }
     store.with_resource_settings(Some(&agent.id), |row, sdk, values, raw| {
@@ -561,6 +603,7 @@ pub(crate) fn authorize_with_consent(
                     now: now()?,
                 },
             );
+            let (intent_id, consent) = task.unwrap_or(("connection", review.ask));
             review.require(consent)?;
             Ok((
                 Permit {
@@ -579,6 +622,7 @@ pub(crate) fn authorize_with_consent(
                     workspace: workspace.to_path_buf(),
                     agent_id: agent.id.clone(),
                     automatic,
+                    connection_only: task.is_none(),
                     consent,
                     intent: digest(&intent_id),
                     owner: store.resource_lifetime(),
@@ -599,7 +643,7 @@ pub(crate) fn with_permit<T, E>(
     launch_revision: &str,
     commit: impl FnOnce() -> Result<T, E>,
 ) -> Result<Option<Result<T, E>>, String> {
-    if !permit.owner.ptr_eq(&store.resource_lifetime()) {
+    if permit.connection_only || !permit.owner.ptr_eq(&store.resource_lifetime()) {
         return Err(CHANGED.into());
     }
     store.with_resource_settings(Some(&permit.agent_id), |row, sdk, values, raw| {

@@ -72,7 +72,10 @@ impl AcpManager {
             blocks,
             store: &store,
             request: Request {
-                resource,
+                resource: resource.map(|permit| super::compute_dispatch::Authorized {
+                    permit,
+                    prepared: None,
+                }),
                 owner,
                 connection_id,
                 expected_current,

@@ -1265,6 +1265,7 @@ export function ThreadView({
             <div className="prepared-composer-host" ref={draftComposerRef} />
           ) : (
             <Composer
+              consentAgents={agents}
               contextChips={
                 browserPage?.taskKey === thread.key &&
                 browserPage.phase === "ready" ? (

@@ -559,3 +559,48 @@ fn upstream_denial_retires_a_pending_permission_without_disabling_a_replacement(
     suspend(&f.store, "X", &path.service_revision).unwrap();
     assert!(!f.get(AGENT_A, "X").paused);
 }
+
+#[test]
+fn manual_consent_is_single_use_and_cannot_expand_to_other_terms() {
+    let f = Fixture::new();
+    observe(&f.store, f.fact(AGENT_A, "X")).unwrap();
+    f.access(AGENT_A, "X", Access::Manual, Rule::Deny, Rule::Ask)
+        .unwrap();
+    assert!(!f.all().automatic);
+    let authorize_once = |consent| {
+        authorize_with_consent(
+            &f.store,
+            &f.row(AGENT_A),
+            &f.selection(AGENT_A, "X"),
+            &f.cwd,
+            false,
+            "once",
+            Some(consent),
+        )
+    };
+    assert!(f.permit(AGENT_A, "X", false, "ordinary").is_err());
+    assert!(authorize_once(Consent::Payment).is_err());
+    let setup = connection(
+        &f.store,
+        &f.row(AGENT_A),
+        &f.selection(AGENT_A, "X"),
+        &f.cwd,
+    )
+    .unwrap();
+    assert_eq!(setup.confirmation(), Some(Consent::External));
+    assert!(!f.commit(&setup, "X"));
+    let external = authorize_once(Consent::External).unwrap();
+    assert!(f.commit(&external, "X"));
+    assert!(!f.commit(&external, "X"));
+    let before = authorize_once(Consent::External).unwrap();
+    f.scope(&f.cwd, Rule::Ask, Rule::Allow);
+    assert!(!f.commit(&before, "X"));
+    assert!(authorize_once(Consent::Payment).is_err());
+    assert!(authorize_once(Consent::External).is_err());
+    f.access(AGENT_A, "X", Access::Manual, Rule::Deny, Rule::Allow)
+        .unwrap();
+    let approved = authorize_once(Consent::Payment).unwrap();
+    f.scope(&f.cwd, Rule::Deny, Rule::Allow);
+    assert!(!f.commit(&approved, "X"));
+    assert!(authorize_once(Consent::Payment).is_err());
+}

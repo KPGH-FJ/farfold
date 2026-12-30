@@ -50,6 +50,7 @@ fn single<T: Eq>(target: &mut Option<T>, value: T) -> Result<(), Action> {
 
 fn identify(
     s: &str,
+    next: &str,
     snapshot: &Snapshot,
     named: &mut Named,
     limits: &mut Limits,
@@ -110,8 +111,10 @@ fn identify(
             "use only ",
             "必须使用",
             "指定使用",
+            "指定",
             "交给",
             "请让",
+            "只由",
             "由",
             "让",
             "请用",
@@ -124,10 +127,25 @@ fn identify(
             if let Some(tail) = rest.strip_prefix(prefix) {
                 rest = tail.trim_start();
                 directive = true;
-                strict = !matches!(prefix, "用" | "请用" | "使用" | "use " | "由");
+                strict = !matches!(prefix, "用" | "请用" | "使用" | "use " | "由" | "指定");
                 break;
             }
         }
+    }
+    // An explicit assignment can follow the object in the same clause.
+    if !directive
+        && (s.ends_with("执行") || s.ends_with("负责"))
+        && let Some((before, subject)) = s
+            .rsplit_once(['由', '让'])
+            .or_else(|| s.rsplit_once("并请"))
+        && !subject.trim_start().starts_with('谁')
+    {
+        if prohibition(before) {
+            return Err(Action::ClarifyLimits);
+        }
+        rest = subject.trim_start();
+        directive = true;
+        strict = true;
     }
     let mut expected = None;
     for (kind, prefixes) in [
@@ -166,7 +184,8 @@ fn identify(
             break;
         }
     }
-    if !directive {
+    let addressed = next.starts_with('写') || next.starts_with("帮我");
+    if !directive && !addressed && !any(s, &["帮我", "执行", "负责"]) {
         return Ok(false);
     }
     let mut matched = BTreeSet::new();
@@ -183,6 +202,16 @@ fn identify(
             continue;
         }
         let following = &rest[label.len()..];
+        if !directive {
+            let verb = following.trim_start();
+            if kind != Name::Agent
+                || !(verb.starts_with("帮我")
+                    || matches!(verb, "执行" | "负责")
+                    || addressed && verb.is_empty())
+            {
+                continue;
+            }
+        }
         if following.starts_with(|c: char| {
             c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '+')
         }) {
@@ -198,6 +227,9 @@ fn identify(
         return Err(Action::ManualChoice);
     }
     let Some((kind, id)) = matched.first().copied() else {
+        if !directive {
+            return Ok(false);
+        }
         // A disclosed but absent executor is never replaced. Ordinary input
         // nouns such as "用公开样表" and "不用做幻灯片" are not selectors.
         let object = rest.strip_prefix("我的").unwrap_or(rest);
@@ -292,11 +324,16 @@ fn identify(
         return Ok(false);
     };
     let tail = rest[longest..].trim_start();
+    let question = tail == "时" && (next.starts_with("如何") || next.starts_with("怎么"))
+        || tail.starts_with('能') && tail.ends_with('吗');
+    if !strict && !exclude && question {
+        return Ok(false);
+    }
     if ["和", "与", "或", "或者", "and ", "or "]
         .iter()
         .any(|p| tail.starts_with(p))
     {
-        if !strict && any(tail, &["比", "compare"]) {
+        if !strict && !exclude && any(tail, &["比", "区别", "差异", "compare"]) {
             return Ok(false);
         }
         return Err(Action::ClarifyLimits);
@@ -395,11 +432,15 @@ fn budget(s: &str) -> Option<Money> {
 
 fn budget_requested(s: &str) -> bool {
     // A document about budgeting doesn't set the price of this request.
-    if s.match_indices("预算")
-        .any(|(i, word)| !s[i + word.len()..].starts_with(['表', '报', '案']))
-        || s.match_indices("budget")
-            .any(|(i, word)| !s[i + word.len()..].starts_with(" report"))
-    {
+    if s.match_indices("预算").any(|(i, word)| {
+        let tail = &s[i + word.len()..];
+        !(tail.starts_with(['表', '报', '案'])
+            || tail.starts_with("说明")
+            || s[..i].contains("关于") && tail.starts_with('的'))
+    }) || s.match_indices("budget").any(|(i, word)| {
+        let tail = &s[i + word.len()..];
+        !(tail.starts_with(" report") || s[..i].contains("about ") && tail.is_empty())
+    }) {
         return true;
     }
     any(
@@ -466,7 +507,7 @@ fn budget_requested(s: &str) -> bool {
 }
 
 fn prohibition(s: &str) -> bool {
-    if s.starts_with(['别', '勿']) {
+    if s.starts_with(['别', '勿', '禁']) {
         return true;
     }
     any(
@@ -484,6 +525,9 @@ fn prohibition(s: &str) -> bool {
             "不准",
             "严禁",
             "切勿",
+            "请勿",
+            "不产生",
+            "不新增",
             "不使用",
             "不用",
             "do not ",
@@ -556,6 +600,7 @@ fn local_only(s: &str, prohibited: bool) -> bool {
 
 pub(super) fn read(
     sentence: &str,
+    next: &str,
     origin: &Origin,
     task: &mut Task,
     snapshot: &Snapshot,
@@ -576,16 +621,16 @@ pub(super) fn read(
                     "付费",
                     "产生费用",
                     "产生任何费用",
+                    "新增费用",
+                    "新增任何费用",
                     "额外费用",
                 ],
             )
         || any(
             s,
             &[
-                "禁止新增费用",
                 "零成本",
                 "不付费",
-                "不新增费用",
                 "不额外付费",
                 "不花钱",
                 "必须免费",
@@ -620,7 +665,7 @@ pub(super) fn read(
         }
         found = true;
     }
-    let target = identify(s, snapshot, &mut task.named, k)?;
+    let target = identify(s, next, snapshot, &mut task.named, k)?;
     found |= target;
     // A recognized restriction must not hide an unresolved second one.
     let unresolved = denied

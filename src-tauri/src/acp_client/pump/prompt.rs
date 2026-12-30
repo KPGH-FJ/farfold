@@ -287,14 +287,16 @@ pub(super) async fn send(
         return Err(reason.into());
     }
     let resource_launch = ctx.ops.life.resource.get();
+    let permit = grant.resource.as_ref().map(|r| r.permit.as_ref());
+    let guard = grant.resource.as_ref().and_then(|r| r.prepared.as_deref());
     let commit = || {
-        super::super::compute_dispatch::commit(resource_launch, grant.resource.as_deref(), || {
+        super::super::compute_dispatch::commit(resource_launch, permit, guard, || {
             ctx.ops
                 .prompt_escrow
                 .commit(ctx.session_id, &grant.permit, lease, grant.deadline)
         })
     };
-    let checked = match (service, grant.resource.as_deref()) {
+    let checked = match (service, permit) {
         (Some(launch), Some(resource)) => {
             if !matches!(config_store.service_record.as_ref(),
                 Some(ServiceRecord::Configured {identity,..}) if identity.model == resource.model)
@@ -362,7 +364,7 @@ pub(super) async fn send(
         resource_launch,
         ctx.session_id,
         &config_store.store,
-        grant.resource,
+        grant.resource.map(|r| r.permit),
         &grant.expected_current,
     );
     let sent = cx

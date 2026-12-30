@@ -1250,6 +1250,7 @@ export function EmptyState({
       )}
       {mode.feedback}
       <Composer
+        consentAgents={automatic ? undefined : agents}
         suppressThreadOpenError={archiveBlocked}
         locationOwnsDirectoryError={recoverFolder}
         thread={draft}

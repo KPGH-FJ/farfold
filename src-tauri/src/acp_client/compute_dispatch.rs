@@ -35,6 +35,8 @@ pub(crate) struct Binding {
 #[derive(Clone, Debug, Serialize)]
 pub struct DisplayBinding {
     revision: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    confirm: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<String>,
 }
@@ -57,6 +59,7 @@ pub(super) struct Launch {
     instance: String,
     path: String,
     source: Option<String>,
+    confirm: bool,
     prepared: Option<Arc<Prepared>>,
     text: Mutex<Weak<TextObservation>>,
 }
@@ -66,6 +69,7 @@ impl Launch {
         DisplayBinding {
             revision: self.binding.revision.clone(),
             source: self.source.clone(),
+            confirm: self.confirm,
         }
     }
 
@@ -101,7 +105,7 @@ pub(super) fn restore(
     }
     let selected = selection.as_mut().ok_or(CHANGED)?;
     selected.revision = Some(service.revision);
-    let active = resources::authorize(store, row, selected, cwd, false, "history")?;
+    let active = resources::connection(store, row, selected, cwd)?;
     if binding
         .as_ref()
         .is_some_and(|original| !original.allows(&active))
@@ -125,7 +129,7 @@ pub(super) fn require_launch(
         }
         return Ok(permit);
     }
-    resources::authorize(store, row, selected, cwd, false, "open")
+    resources::connection(store, row, selected, cwd)
 }
 
 pub(super) fn before_launch(
@@ -146,6 +150,7 @@ pub(super) fn before_launch(
     selected.revision = Some(review.service_revision.clone());
     Ok(Some(Launch {
         service_id: selected.id.clone(),
+        confirm: review.confirmation().is_some(),
         binding: Binding {
             revision: review.service_revision,
             payer: review.source_id,
@@ -230,20 +235,40 @@ pub(super) struct Submission<'a> {
     pub window: &'a tauri::Window,
     pub connection: Option<&'a str>,
 }
+pub(super) struct Authorized {
+    pub(super) permit: Box<Permit>,
+    pub(super) prepared: Option<Arc<Prepared>>,
+}
+
 pub(super) fn check(
     manager: &super::manager::AcpManager,
     store: &MetaStore,
     input: Submission<'_>,
-) -> Result<Option<Box<Permit>>, String> {
+) -> Result<Option<Authorized>, String> {
     let actual = manager.session_connection(input.agent, input.cwd, input.session)?;
     if input.connection != Some(actual.connection_id.as_str()) {
         return Err(CHANGED.into());
     }
     let launch = actual.life.resource.get();
-    let pending = launch
+    let automatic = launch
         .and_then(|r| r.prepared.as_ref())
         .filter(|p| !p.offered());
-    if pending.is_some_and(|p| !p.same_owner(manager, input.window)) {
+    let pending = match (automatic, input.reference) {
+        (Some(guard), _) => Some(guard.clone()),
+        (None, Some(reference)) => Some(preparation::manual_guard(
+            manager,
+            input.window,
+            reference,
+            input.session,
+            &actual.connection_id,
+            input.current,
+        )?),
+        (None, None) => None,
+    };
+    if pending
+        .as_ref()
+        .is_some_and(|p| !p.same_owner(manager, input.window))
+    {
         return Err(CHANGED.into());
     }
     let permit = match &actual.service {
@@ -251,7 +276,7 @@ pub(super) fn check(
             let launch = launch.ok_or(CHANGED)?;
             let selected = selection(service, launch.binding.revision.clone(), input.current)?;
             let row = store.get_agent(input.agent)?.ok_or(CHANGED)?;
-            let permit = if let Some(guard) = pending {
+            let permit = if let Some(guard) = &pending {
                 guard.authorize(store, &row, input.cwd, &selected)?
             } else {
                 resources::authorize(store, &row, &selected, input.cwd, false, input.token)?
@@ -267,7 +292,7 @@ pub(super) fn check(
             None
         }
     };
-    if let Some(guard) = pending {
+    if let Some(guard) = &pending {
         if input.draft.is_some() {
             return Err(CHANGED.into());
         }
@@ -296,20 +321,34 @@ pub(super) fn check(
             return Err(CHANGED.into());
         }
     }
-    Ok(permit.map(Box::new))
+    Ok(permit.map(|permit| Authorized {
+        permit: Box::new(permit),
+        prepared: pending,
+    }))
 }
 
 pub(super) fn commit<T>(
     launch: Option<&Launch>,
     permit: Option<&Permit>,
+    guard: Option<&Prepared>,
     send: impl FnOnce() -> Result<T, super::history_admission::Failure>,
 ) -> Result<T, super::history_admission::Failure> {
     use super::history_admission::Failure;
     let prepared = launch.and_then(|launch| launch.prepared.as_deref());
     if permit.is_some_and(Permit::automatic) {
-        return prepared.ok_or(Failure::Cancelled)?.commit(send);
+        let original = prepared.ok_or(Failure::Cancelled)?;
+        if !guard.is_some_and(|p| std::ptr::eq(p, original)) {
+            return Err(Failure::Cancelled);
+        }
+        return original.commit(send);
     }
     if prepared.is_some_and(|p| !p.offered()) {
+        return Err(Failure::Cancelled);
+    }
+    if permit.is_some_and(|p| p.confirmation().is_some()) {
+        return guard.ok_or(Failure::Cancelled)?.commit(send);
+    }
+    if guard.is_some() {
         return Err(Failure::Cancelled);
     }
     send()

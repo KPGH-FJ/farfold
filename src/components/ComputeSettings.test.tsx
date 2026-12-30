@@ -19,6 +19,7 @@ import { STRINGS } from "../runtime/strings";
 import { composerDrafts, draftPersistence } from "../runtime/drafts";
 import { sendAutomaticConversation } from "../runtime/task_intent";
 import { consentTarget, useComputeConsent } from "./useComputeConsent";
+import { AutomaticScopeDialog } from "./AutomaticScopeDialog";
 import { AgentServiceAccess } from "./AgentServiceAccess";
 import { ComputeSettings, resourceGroups } from "./ComputeSettings";
 import { ComputeUsage, usageSummary } from "./ComputeUsage";
@@ -122,6 +123,8 @@ afterEach(() => {
     for (const effect of effects) effect?.cleanup?.();
   vi.unstubAllGlobals();
   newConversationChoice.cwd = null;
+  composerDrafts.clear("new");
+  composerDrafts.clear("session:original");
 });
 it("keeps the two views on the same revision and excludes rotated paths", async () => {
   expect(
@@ -325,6 +328,119 @@ it("never enables an empty or paused range", async () => {
   expect(button(automatic(), S.enable)).toBeUndefined();
   expect(changes()).toEqual([]);
 });
+async function reviewDraft(cwd: string | null) {
+  const onSelected = vi.fn();
+  const show = (location = cwd) =>
+    render("range", () =>
+      AutomaticScopeDialog({
+        cards,
+        trigger: { current: null },
+        cwd: location,
+        onClose: vi.fn(),
+        onSelected,
+      }),
+    );
+  show();
+  flush();
+  await settle();
+  return { show, onSelected };
+}
+it("shows the narrowest inherited rules for this draft without weakening the global grant", async () => {
+  requested("external");
+  data.paths[0].external = "allow";
+  data.paths[0].available = true;
+  data.scopes = [
+    { workspace: "/task/sub", paid: "allow", external: "ask" },
+    { workspace: "/task", paid: "deny", external: "allow" },
+  ];
+  const { show, onSelected } = await reviewDraft("/task/sub/folder");
+  const form = show();
+  const content = JSON.stringify(form);
+  expect(content).toContain("/task/sub/folder");
+  expect(content).toContain(S.rules.deny);
+  expect(content).toContain(S.rules.ask);
+  expect(content).not.toContain(S.automaticCost);
+  const select = button(form, S.chooseForDraft);
+  expect(select).toBeDefined();
+  show("/task/other");
+  click(select);
+  expect(onSelected).not.toHaveBeenCalled();
+  expect(changes()).toEqual([]);
+});
+it.each([
+  "external",
+  "source",
+  "destination",
+  "unknown owner",
+  "unsafe folder",
+])("does not activate an automatic range with a blocked %s", async (issue) => {
+  requested("external");
+  if (issue === "external")
+    data.scopes = [{ workspace: "/", paid: "allow", external: "deny" }];
+  if (issue === "source") data.paths[0].source = null;
+  if (issue === "destination")
+    (h.items[0] as Credential).endpoint = "http://service.example/api";
+  if (issue === "unknown owner")
+    data.paths.push({ ...data.paths[0], instanceId: "other" });
+  const { show } = await reviewDraft(
+    issue === "unsafe folder" ? "/../sub" : "/task/sub",
+  );
+  expect(button(show(), S.chooseForDraft)).toBeUndefined();
+  expect(JSON.stringify(show())).toContain(S.unavailable);
+  expect(changes()).toEqual([]);
+});
+it("keeps the global range available before a draft has a location and asks for data separately", async () => {
+  requested("external");
+  data.paths[0].paid = "deny";
+  data.scopes = [{ workspace: "/private", paid: "deny", external: "deny" }];
+  const { show, onSelected } = await reviewDraft(null);
+  const chooseDraft = button(show(), S.chooseForDraft);
+  click(chooseDraft);
+  click(chooseDraft);
+  expect(onSelected).toHaveBeenCalledOnce();
+  expect(changes()).toEqual([]);
+});
+it.each(["clear", "edit", "blur", "policy", "close"])(
+  "retires an automatic range action when the draft is interrupted (%s)",
+  async (action) => {
+    requested("external");
+    const { show, onSelected } = await reviewDraft("/task");
+    const form = show();
+    const choose = button(form, S.chooseForDraft);
+    if (action === "clear") composerDrafts.clear("new");
+    if (action === "edit")
+      composerDrafts.update("new", () => ({
+        text: "Changed",
+        attachments: [],
+      }));
+    if (action === "blur") window.dispatchEvent(new Event("blur"));
+    if (action === "policy")
+      window.dispatchEvent(new Event("compute-resources-changed"));
+    if (action === "close") click(button(form, STRINGS.credentials.cancel));
+    click(choose);
+    expect(onSelected).not.toHaveBeenCalled();
+    expect(changes()).toEqual([]);
+  },
+);
+it.each(["same", "changed folder", "withdrawn scope", "replaced draft"])(
+  "only selects the reviewed draft if enabling automatic use returns the reviewed grant (%s)",
+  async (action) => {
+    requested("external");
+    data.automatic = false;
+    const { show, onSelected } = await reviewDraft("/task");
+    const enable = button(show(), S.enableForDraft);
+    data = { ...structuredClone(data), automatic: true, revision: "new" };
+    if (action === "withdrawn scope")
+      data.scopes = [{ workspace: "/", paid: "allow", external: "deny" }];
+    click(enable);
+    click(enable);
+    if (action === "changed folder") show("/another");
+    if (action === "replaced draft") composerDrafts.clear("new");
+    await settle();
+    expect(onSelected).toHaveBeenCalledTimes(action === "same" ? 1 : 0);
+    expect(changes()).toHaveLength(1);
+  },
+);
 it("only starts a source and usage check for an explicitly confirmed supported provider", async () => {
   data.paths[0].verification = { provider: "Provider" };
   data.paths[0].sourceVerified = false;
@@ -480,6 +596,166 @@ it("respects the stricter folder rule, charging limits and existing automatic gr
   data.paths[0].sourceVerified = false;
   expect(target()).toBeNull();
 });
+it.each([
+  ["/task/sub/work", "/task", "/tasks"],
+  ["/task/sub/work", "/", "/task/sub/other"],
+  ["C:\\task\\sub\\work", "C:\\task", "C:\\tasks"],
+  ["C:\\task", "C:\\", "D:\\"],
+  ["\\\\?\\C:\\task\\sub", "\\\\?\\C:\\task", "\\\\?\\C:\\tasks"],
+])(
+  "applies every parent rule, never a sibling's, to %s (parent %s)",
+  (cwd, parent, other) => {
+    const request = { ...requested(), cwd };
+    const target = () => consentTarget(request, data, services, cards);
+    data.scopes = [
+      { workspace: cwd, paid: "allow", external: "allow" },
+      { workspace: other, paid: "deny", external: "deny" },
+    ];
+    expect(target()).not.toBeNull();
+    data.scopes.push({ workspace: parent, paid: "allow", external: "ask" });
+    expect(target()).toBeNull();
+    data.scopes.reverse();
+    expect(target()).toBeNull();
+    data.scopes[0].external = "allow";
+    data.scopes[0].paid = "deny";
+    expect(target()).toBeNull();
+    data.scopes[0].paid = "ask";
+    data.paths[0].paid = "allow";
+    expect(target()).not.toBeNull();
+  },
+);
+it.each([
+  "relative",
+  "/task/../other",
+  "/task/./other",
+  "/task//other",
+  "/task\u0000",
+  "/task\\other",
+  "C:task",
+  "C:\\task\\..\\other",
+  "\\\\server\\share\\task",
+  "\\\\?\\UNC\\server\\share",
+  "C:\\COM1",
+])("stops on an unverified or ambiguous work folder %j", (cwd) => {
+  expect(
+    consentTarget({ ...requested(), cwd }, data, services, cards),
+  ).toBeNull();
+});
+it.each(["deny", "ask"] as const)(
+  "only asks for external access when a verified zero resolves a %s payment rule",
+  (paid) => {
+    const request = { ...requested("external"), cwd: "/task/sub" };
+    data.paths[0].paid = paid;
+    data.scopes = [{ workspace: "/", paid, external: "ask" }];
+    const target = (cost?: OnceRequest["cost"]) =>
+      consentTarget({ ...request, cost }, data, services, cards);
+    expect(target({ currency: "USD", minor: 0 })).not.toBeNull();
+    expect(target()).toBeNull();
+    for (const minor of [
+      -1,
+      0.1,
+      1,
+      NaN,
+      Infinity,
+      Number.MAX_SAFE_INTEGER + 1,
+    ])
+      expect(target({ currency: "USD", minor })).toBeNull();
+    expect(target({ currency: "other", minor: 0 })).toBeNull();
+    data.scopes[0].external = "deny";
+    expect(target({ currency: "USD", minor: 0 })).toBeNull();
+  },
+);
+it("does not ask for payment when the entire task is verified free", () => {
+  const request = { ...requested(), cost: { currency: "USD", minor: 0 } };
+  expect(consentTarget(request, data, services, cards)).toBeNull();
+});
+it("handles a single folder-level material question on an otherwise paid path", () => {
+  const request = { ...requested("external"), cwd: "/task/child" };
+  data.paths[0].external = "allow";
+  data.scopes = [{ workspace: "/task", paid: "allow", external: "ask" }];
+  expect(consentTarget(request, data, services, cards)).not.toBeNull();
+  data.scopes[0].paid = "ask";
+  expect(consentTarget(request, data, services, cards)).toBeNull();
+});
+it.each(["manual", "automatic"] as const)(
+  "keeps a manual request separate from automatic payment for %s access",
+  (access) => {
+    const request = {
+      ...requested("external"),
+      manual: true as const,
+      cwd: "/work/sub",
+    };
+    const path = data.paths[0];
+    data.automatic = false;
+    path.access = access;
+    path.paid = "deny";
+    const target = (permission: "payment" | "external" = "external") =>
+      consentTarget({ ...request, permission }, data, services, cards);
+    expect(target()).not.toBeNull();
+    expect(
+      consentTarget({ ...request, manual: undefined }, data, services, cards),
+    ).toBeNull();
+    data.scopes = [{ workspace: "/work", paid: "deny", external: "allow" }];
+    expect(target()).toBeNull();
+    data.scopes[0].paid = "ask";
+    expect(target()).toBeNull();
+    expect(target("payment")).toBeNull();
+    path.external = "allow";
+    path.available = true;
+    expect(target("payment")).not.toBeNull();
+    data.scopes[0].external = "deny";
+    expect(target("payment")).toBeNull();
+    data.scopes = [];
+    path.paid = "ask";
+    expect(target("payment")).toBeNull();
+  },
+);
+it("requires one verified manual owner, a safe destination and the original source", () => {
+  const request = { ...requested("external"), manual: true as const };
+  data.automatic = false;
+  const original = data.paths[0];
+  original.access = "manual";
+  const target = () => consentTarget(request, data, services, cards);
+  expect(target()).not.toBeNull();
+  for (const patch of [
+    { access: "revoked" },
+    { access: "unconfirmed" },
+    { paused: true },
+    { sourceVerified: false },
+    { source: "different" },
+    { source: null },
+    { external: "deny" },
+    { serviceRevision: "different" },
+    { instanceId: "" },
+    { pathRevision: "" },
+  ] as const) {
+    data.paths[0] = { ...original, ...patch };
+    expect(target()).toBeNull();
+  }
+  data.paths[0] = original;
+  expect(
+    consentTarget(request, data, [...services, services[0]], cards),
+  ).toBeNull();
+  expect(
+    consentTarget(request, data, services, [...cards, cards[0]]),
+  ).toBeNull();
+  expect(
+    consentTarget(
+      request,
+      data,
+      [{ ...services[0], endpoint: "https://user@service.example/path" }],
+      cards,
+    ),
+  ).toBeNull();
+  expect(
+    consentTarget(
+      { ...request, manual: "yes" } as unknown as OnceRequest,
+      data,
+      services,
+      cards,
+    ),
+  ).toBeNull();
+});
 it.each(["payment", "external"] as const)(
   "shows only the single %s target and approves exactly once without writing settings",
   async (permission) => {
@@ -509,7 +785,11 @@ it.each(["payment", "external"] as const)(
   },
 );
 type OnceRequest = Parameters<typeof consentTarget>[0];
-async function askOnce(request: OnceRequest) {
+async function askOnce(
+  request: OnceRequest,
+  draftKey = "new",
+  readKey = draftKey,
+) {
   vi.stubGlobal(
     "document",
     Object.assign(new EventTarget(), {
@@ -527,15 +807,126 @@ async function askOnce(request: OnceRequest) {
   flush();
   const abort = new AbortController();
   const interrupted = draftPersistence.captureInteractionInterruption();
+  if (!composerDrafts.hasContent(readKey))
+    composerDrafts.update(readKey, () => ({
+      text: "My task",
+      attachments: [],
+    }));
   const answer = chooser.ask(
     request,
     abort.signal,
-    composerDrafts.read("new"),
+    composerDrafts.read(readKey),
     () => !interrupted(),
+    draftKey,
   );
   await settle();
   return { answer, form: show(), abort, show };
 }
+it("uses only the original conversation draft even with a separate new draft open", async () => {
+  const request = {
+    ...requested("external"),
+    manual: true as const,
+    cost: { currency: "USD", minor: 0 },
+  };
+  data.automatic = false;
+  data.paths[0].access = "manual";
+  data.paths[0].paid = "deny";
+  composerDrafts.update("new", () => ({
+    text: "A separate draft",
+    attachments: [],
+  }));
+  const { form, answer } = await askOnce(request, "session:original");
+  expect(JSON.stringify(form)).toContain("USD 0.00");
+  expect(JSON.stringify(form)).not.toContain(S.once.unknown);
+  composerDrafts.update("new", (draft) => ({ ...draft, text: "edited" }));
+  click(button(form, S.once.allow));
+  expect(await answer).toBe(true);
+  expect(changes()).toEqual([]);
+});
+it("refuses a new draft presented as a follow-up", async () => {
+  const { form, answer } = await askOnce(
+    requested(),
+    "session:original",
+    "new",
+  );
+  expect(form).toHaveLength(0);
+  expect(await answer).toBe(false);
+});
+it("displays all accepted USD limits as exact integer cents", async () => {
+  const { form, answer } = await askOnce({
+    ...requested(),
+    cost: { currency: "USD", minor: Number.MAX_SAFE_INTEGER - 6 },
+  });
+  expect(JSON.stringify(form)).toContain("USD 90071992547409.85");
+  click(button(form, S.once.decline));
+  expect(await answer).toBe(false);
+});
+it("cannot accept a delayed review after withdrawal while the user is approving it", async () => {
+  const { answer, form, abort, show } = await askOnce(requested());
+  let release!: (value: ComputeSnapshot) => void;
+  vi.mocked(invoke).mockImplementationOnce(
+    () =>
+      new Promise((done) => {
+        release = done;
+      }),
+  );
+  click(button(form, S.once.allow));
+  abort.abort();
+  expect(await answer).toBe(false);
+  release(data);
+  await settle();
+  expect(show()).toHaveLength(0);
+  expect(changes()).toEqual([]);
+});
+it.each([
+  "edit",
+  "mutate",
+  "change file",
+  "revoke",
+  "blur",
+  "withdraw",
+  "cost",
+  "switch",
+  "clear",
+] as const)(
+  "invalidates a follow-up while permission is pending (%s)",
+  async (action) => {
+    const request = {
+      ...requested("external"),
+      manual: true as const,
+      cost: { currency: "USD", minor: 5 },
+    };
+    data.automatic = false;
+    data.paths[0].access = "manual";
+    const key = "session:original";
+    const draft = {
+      text: "Earlier",
+      attachments: [{ id: "doc", name: "input.csv", kind: "file" as const }],
+    };
+    composerDrafts.update(key, () => draft);
+    const { answer, form, show, abort } = await askOnce(request, key);
+    const allow = button(form, S.once.allow);
+    expect(allow).toBeDefined();
+    if (action === "edit")
+      composerDrafts.update(key, () => ({ ...draft, text: "Later" }));
+    if (action === "mutate") draft.text = "Later";
+    if (action === "change file") draft.attachments[0].name = "different.csv";
+    if (action === "revoke")
+      window.dispatchEvent(new Event("compute-resources-changed"));
+    if (action === "blur") window.dispatchEvent(new Event("blur"));
+    if (action === "withdraw") abort.abort();
+    if (action === "cost") request.cost.minor++;
+    if (action === "switch") data.paths[0].instanceId = "different";
+    if (action === "clear") {
+      composerDrafts.clear(key);
+      composerDrafts.update(key, () => draft);
+    }
+    click(allow);
+    expect(await answer).toBe(false);
+    expect(show()).toHaveLength(0);
+    expect(changes()).toEqual([]);
+  },
+);
 it.each([
   "close",
   "deny",

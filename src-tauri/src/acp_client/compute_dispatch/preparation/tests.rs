@@ -26,6 +26,7 @@ fn draft(f: &Fixture, reference: &str) -> Draft {
         attempt: 1,
         cwd: f.cwd.to_string_lossy().into_owned(),
         blocks: blocks(TEXT),
+        manual: None,
     }
 }
 fn manager(f: &Fixture) -> AcpManager {
@@ -111,6 +112,7 @@ fn handoff(f: &Fixture, launch: &Launch, permit: &Permit, offered: &mut Vec<Stri
         resources::with_permit(&f.store, permit, &identity, &revision, || commit(
             Some(launch),
             Some(permit),
+            launch.prepared.as_deref(),
             || {
                 offered.push(launch.service_id.clone());
                 Ok(())
@@ -297,4 +299,88 @@ async fn eligibility_needs_a_positive_matching_reply_with_the_exact_settings_and
         prepare_one(&f, &m, "no-longer-known"),
         Response::Hold { .. }
     ));
+}
+
+#[tokio::test]
+async fn manual_confirmation_reuses_the_original_queue_without_automatic_or_a_new_connection() {
+    let f = Fixture::new();
+    let m = manager(&f);
+    observed(&f, A, "X", 1);
+    f.access(A, "X", Access::Manual, Rule::Deny, Rule::Ask)
+        .unwrap();
+    let row = f.row(A);
+    let service = f.selection(A, "X");
+    let launch = before_launch(&f.store, &row, &f.cwd, &mut Some(service.clone()), None)
+        .unwrap()
+        .unwrap();
+    assert!(launch.display().confirm);
+    assert!(launch.prepared.is_none());
+    let (identity, revision) = f.launch("X");
+    let mut offered = 0;
+    for label in ["withdrawn", "sent", "revoked"] {
+        let read = resources::connection(&f.store, &row, &service, &f.cwd).unwrap();
+        let target = Selected {
+            ask: read.confirmation(),
+            path_id: read.path_id,
+            path_revision: read.path_revision,
+            agent_id: A.into(),
+            service_id: "X".into(),
+            service_revision: read.service_revision,
+            model: read.model,
+            source: read.display,
+            maximum: read.maximum,
+            manual: Some(digest(&("native", "original", current()))),
+        };
+        let response = register(
+            &m,
+            draft(&f, label),
+            label.into(),
+            owner(&m, label),
+            f.cwd.clone(),
+            target,
+        )
+        .unwrap();
+        let response = serde_json::to_value(&response).unwrap();
+        assert_eq!(response["confirm"]["manual"], true);
+        assert_eq!(response["confirm"]["permission"], "external");
+        let guard = m.preparations.current(label, &owner(&m, label)).unwrap();
+        assert!(guard.bind_manual("native", "original", &current()).is_err());
+        assert!(!guard.confirm(&f.store, &blocks("changed")).unwrap());
+        assert!(guard.confirm(&f.store, &blocks(TEXT)).unwrap());
+        assert!(guard.open(&f.store, &row, &f.cwd, &service).is_err());
+        assert!(
+            guard
+                .bind_manual("native", "replacement", &current())
+                .is_err()
+        );
+        assert!(guard.bind_manual("other", "original", &current()).is_err());
+        assert!(guard.bind_manual("native", "original", &json!({})).is_err());
+        guard.bind_manual("native", "original", &current()).unwrap();
+        assert!(guard.bind_manual("native", "original", &current()).is_err());
+        let permit = guard.authorize(&f.store, &row, &f.cwd, &service).unwrap();
+        assert!(!permit.automatic());
+        assert!(
+            guard
+                .prompt(Some(label), &wire("other"), &current(), &permit)
+                .is_err()
+        );
+        guard
+            .prompt(Some(label), &wire(TEXT), &current(), &permit)
+            .unwrap();
+        if label == "withdrawn" {
+            assert!(guard.cancel());
+        }
+        if label == "revoked" {
+            f.pause("X", true);
+        }
+        let result = resources::with_permit(&f.store, &permit, &identity, &revision, || {
+            commit(Some(&launch), Some(&permit), Some(&guard), || {
+                offered += 1;
+                Ok(())
+            })
+        });
+        assert_eq!(matches!(result, Ok(Some(Ok(())))), label == "sent");
+        assert_eq!(guard.offered(), label == "sent");
+    }
+    assert_eq!(offered, 1);
 }

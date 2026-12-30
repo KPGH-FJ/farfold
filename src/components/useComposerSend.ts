@@ -29,6 +29,8 @@ import { captureSubmissionStop } from "../runtime/stop_confirmation";
 import type { UiNotice } from "../runtime/ui_error";
 
 import type { QueueContinuation } from "../runtime/queue";
+import { confirmManualTask } from "../runtime/task_intent";
+import { useComputeConsent } from "./useComputeConsent";
 
 export type ComposerSend = (
   blocks: PromptBlock[],
@@ -38,6 +40,8 @@ export type ComposerSend = (
 
 export function useComposerSend({
   input,
+  consentAgents,
+  active = true,
   draftKey,
   errorContext,
   thread,
@@ -57,6 +61,8 @@ export function useComposerSend({
   setSendFailure,
 }: {
   input: ComposerDraft;
+  consentAgents?: import("../runtime/agents").AgentCardModel[];
+  active?: boolean;
   draftKey: string;
   errorContext: string;
   thread: ThreadState | null;
@@ -93,6 +99,12 @@ export function useComposerSend({
   }
   const reading = useRef<{ attempt: object; input: ComposerDraft } | null>(
     null,
+  );
+  const consent = useComputeConsent(consentAgents ?? []);
+  const approving = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => approving.current?.abort(),
+    [active, thread, draftKey, errorContext],
   );
   const configChanged = useSendConfigNotice(input, errorContext);
   const send = async () => {
@@ -196,6 +208,31 @@ export function useComposerSend({
         }
         return;
       }
+      if (!queueEditing && thread?.serviceBinding?.confirm) {
+        const controller = new AbortController();
+        approving.current = controller;
+        const current = () =>
+          active &&
+          !submissionInterrupted() &&
+          isCurrentSelection() &&
+          isCurrentDraft() &&
+          !controller.signal.aborted &&
+          composerDrafts.generation(draftKey) === generation &&
+          composerDrafts.read(draftKey) === submitted;
+        try {
+          await confirmManualTask(
+            thread,
+            payload,
+            controller.signal,
+            current,
+            (request, signal) =>
+              consent.ask(request, signal, submitted, current, draftKey),
+          );
+          if (!current()) throw new Error(SENDING_STRINGS.inputChanged);
+        } finally {
+          if (approving.current === controller) approving.current = null;
+        }
+      }
       // The owner now decides whether the target can still accept this send.
       checking.current = null;
       let sent: void | boolean = true;
@@ -290,5 +327,5 @@ export function useComposerSend({
     }
     return send();
   };
-  return { send: submit, configChanged };
+  return { send: submit, configChanged, consentDialog: consent.dialog };
 }

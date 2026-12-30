@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { setComputeAutomatic, type ComputeSnapshot } from "../runtime/compute";
+import { composerDrafts } from "../runtime/drafts";
 import type { AgentCardModel } from "../runtime/agents";
 import { STRINGS } from "../runtime/strings";
 import {
-  serviceOrigin,
-  describePath,
-  useComputeResources,
-} from "./useComputeResources";
+  captureConsentDraft,
+  computeFolderRules,
+  reviewComputePath,
+} from "./useComputeConsent";
+import { useComputeResources } from "./useComputeResources";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import "./ComputeSettings.css";
 
@@ -45,14 +47,30 @@ export function useComputeWrite() {
   return { run, busy, failed, clearError: () => setFailed(false) };
 }
 
+// Enabling automatic use changes the path revisions. It must not silently
+// change the reviewed owners, terms or folder restrictions.
+function reviewedRange(snapshot: ComputeSnapshot, cwd?: string | null) {
+  return JSON.stringify([
+    computeFolderRules(snapshot.scopes, cwd),
+    snapshot.paths
+      .filter((path) => path.access === "automatic")
+      .map(
+        ({ pathRevision: _revision, usage: _usage, quota: _quota, ...path }) =>
+          path,
+      ),
+  ]);
+}
+
 export function AutomaticScopeDialog({
   cards,
+  cwd,
   trigger,
   onClose,
   onManage,
   onSelected,
 }: {
   cards: AgentCardModel[];
+  cwd?: string | null;
   trigger: RefObject<HTMLElement | null>;
   onClose: () => void;
   onManage?: () => void;
@@ -62,24 +80,56 @@ export function AutomaticScopeDialog({
   const writer = useComputeWrite();
   const data = view.data;
   const snapshot = data?.snapshot;
-  const paths = (data?.snapshot.paths ?? []).filter(
-    (path) => path.access === "automatic",
-  );
-  const canChoose =
-    !!data &&
-    paths.some((path) => {
-      const { agent, service } = describePath(path, data.services, cards);
-      return (
-        agent &&
-        service &&
-        (path.available || path.external === "ask") &&
-        path.sourceVerified &&
-        !path.paused
+  const folder = computeFolderRules(snapshot?.scopes ?? [], cwd);
+  const counts = new Map<string, number>();
+  for (const path of snapshot?.paths ?? [])
+    counts.set(path.pathId, (counts.get(path.pathId) ?? 0) + 1);
+  const paths = (snapshot?.paths ?? [])
+    .filter((path) => path.access === "automatic")
+    .map((path) => {
+      const review = reviewComputePath(
+        path,
+        data?.services ?? [],
+        cards,
+        folder,
       );
+      return {
+        ...review,
+        path,
+        usable: review.usable && counts.get(path.pathId) === 1,
+      };
     });
+  const canChoose =
+    !!snapshot?.revision.trim() &&
+    typeof snapshot.automatic === "boolean" &&
+    paths.some((item) => item.usable);
+
+  const [draft] = useState(() => onSelected && captureConsentDraft("new"));
+  const active = useRef({ cwd, closed: false });
+  if (active.current.cwd !== cwd) active.current = { cwd, closed: false };
+  const owner = active.current;
+  const valid = () =>
+    owner === active.current && !owner.closed && (!draft || draft());
+  const close = () => {
+    if (owner !== active.current || owner.closed) return;
+    owner.closed = true;
+    onClose();
+  };
+  useEffect(() => {
+    if (!draft) return;
+    const stop = composerDrafts.subscribe(() => {
+      if (!valid()) close();
+    });
+    window.addEventListener("blur", close);
+    return () => {
+      stop();
+      window.removeEventListener("blur", close);
+    };
+  }, [owner, draft]);
   const confirm = () => {
     if (
       !snapshot ||
+      !valid() ||
       !view.current() ||
       !canChoose ||
       writer.busy ||
@@ -87,27 +137,43 @@ export function AutomaticScopeDialog({
     )
       return;
     const done = (value: ComputeSnapshot) => {
-      if (!value.automatic) return;
-      onClose();
+      if (value.automatic !== true || !valid()) return;
+      close();
       onSelected?.();
     };
     if (snapshot.automatic) done(snapshot);
-    else
-      void writer.run(
-        () =>
-          setComputeAutomatic({ revision: snapshot.revision, enabled: true }),
-        done,
-      );
+    else {
+      const reviewed = reviewedRange(snapshot, cwd);
+      void writer.run(async () => {
+        const changed = await setComputeAutomatic({
+          revision: snapshot.revision,
+          enabled: true,
+        });
+        if (
+          changed.automatic !== true ||
+          reviewedRange(changed, cwd) !== reviewed
+        )
+          throw new Error(S.changed);
+        return changed;
+      }, done);
+    }
   };
   return (
     <WorkspaceDialog
       title={S.range}
       returnFocusRef={trigger}
-      onClose={onClose}
+      onClose={close}
       busy={writer.busy}
     >
       <div className="workspace-dialog-body compute-review">
         <p>{S.rangeHint}</p>
+        {cwd != null ? (
+          <p>
+            {S.once.directory} · {folder ? cwd : S.unknown}
+          </p>
+        ) : (
+          <p>{S.global}</p>
+        )}
         {view.failed ? (
           <p role="alert">{S.readFailed}</p>
         ) : !data ? (
@@ -116,42 +182,35 @@ export function AutomaticScopeDialog({
           <p role="status">{S.noAccess}</p>
         ) : (
           <ul className="compute-grants">
-            {paths.map((path) => {
-              const { label, service, agent, source } = describePath(
-                path,
-                data.services,
-                cards,
-              );
-              return (
-                <li key={path.pathId}>
-                  <strong>{label}</strong>
-                  {service && (
+            {paths.map(
+              ({ path, label, destination, source, rules, usable }, index) => {
+                return (
+                  <li key={path.pathId + "-" + index}>
+                    <strong>{label}</strong>
                     <span>
-                      {S.destinations} · {serviceOrigin(service)}
+                      {S.destinations} · {destination}
                     </span>
-                  )}
-                  <span>
-                    {S.costSource} · {source}
-                  </span>
-                  <span>
-                    {S.paid} · {S.rules[path.paid]}　{S.external} ·{" "}
-                    {S.rules[path.external]}
-                  </span>
-                  <span>
-                    {S.priority} · {path.priority ?? S.noPriority}
-                  </span>
-                  {path.paid === "allow" && <span>{S.automaticCost}</span>}
-                  {path.paused ? (
-                    <span>{S.paused}</span>
-                  ) : (
-                    (!agent ||
-                      !service ||
-                      (!path.available && path.external !== "ask") ||
-                      !path.sourceVerified) && <span>{S.unavailable}</span>
-                  )}
-                </li>
-              );
-            })}
+                    <span>
+                      {S.costSource} · {source}
+                    </span>
+                    <span>
+                      {S.paid} · {rules ? S.rules[rules.paid] : S.unknown}　
+                      {S.external} ·{" "}
+                      {rules ? S.rules[rules.external] : S.unknown}
+                    </span>
+                    <span>
+                      {S.priority} · {path.priority ?? S.noPriority}
+                    </span>
+                    {rules?.paid === "allow" && <span>{S.automaticCost}</span>}
+                    {path.paused ? (
+                      <span>{S.paused}</span>
+                    ) : (
+                      !usable && <span>{S.unavailable}</span>
+                    )}
+                  </li>
+                );
+              },
+            )}
           </ul>
         )}
         {writer.failed && <p role="alert">{S.writeFailed}</p>}
@@ -161,7 +220,7 @@ export function AutomaticScopeDialog({
           type="button"
           className="btn btn-ghost"
           disabled={writer.busy}
-          onClick={onClose}
+          onClick={close}
         >
           {STRINGS.credentials.cancel}
         </button>
@@ -175,7 +234,11 @@ export function AutomaticScopeDialog({
             type="button"
             className={canChoose ? "btn btn-ghost" : "btn btn-primary"}
             disabled={writer.busy}
-            onClick={onManage}
+            onClick={() => {
+              if (!valid() || writer.busy) return;
+              owner.closed = true;
+              onManage();
+            }}
           >
             {S.editRange}
           </button>

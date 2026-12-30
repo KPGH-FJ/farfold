@@ -3,6 +3,8 @@ import type { AgentCardModel } from "../runtime/agents";
 import {
   getComputeResources,
   subscribeComputeChanges,
+  type ComputePath,
+  type ComputeScope,
   type ComputeSnapshot,
   type ComputeRule,
 } from "../runtime/compute";
@@ -12,6 +14,10 @@ import {
   draftPersistence,
   type ComposerDraft,
 } from "../runtime/drafts";
+import {
+  isLocalProgramPath,
+  localDrivePathComponents,
+} from "../runtime/file_paths";
 import { STRINGS } from "../runtime/strings";
 import type { sendAutomaticConversation } from "../runtime/task_intent";
 import { describePath, serviceOrigin } from "./useComputeResources";
@@ -29,17 +35,124 @@ type Target = {
   destination: string;
   program?: string | null;
   revision: string;
+  instanceId: string;
+  pathRevision: string;
 };
 type Choice = Target & { files: string[]; finish: (approved: boolean) => void };
 
-function stricter(global: ComputeRule, folder?: ComputeRule) {
+type Rules = Pick<ComputeScope, "paid" | "external">;
+const unrestricted: Rules = { paid: "allow", external: "allow" };
+function stricter(a: ComputeRule, b: ComputeRule): ComputeRule {
+  if (a === "deny" || b === "deny") return "deny";
+  return a === "ask" || b === "ask" ? "ask" : "allow";
+}
+
+function validRules(rules: Rules) {
+  return [rules.paid, rules.external].every(
+    (rule) => rule === "deny" || rule === "ask" || rule === "allow",
+  );
+}
+
+// Both inputs are canonical receipts. Compare components, never string
+// prefixes, and do not resolve traversal, aliases or network paths here.
+function folderParts(value: string) {
+  if (typeof value !== "string" || /[\p{Cc}\p{Bidi_Control}]/u.test(value))
+    return null;
+  if (value === "/") return ["/"];
+  if (value.startsWith("/"))
+    return !value.includes("\\") && isLocalProgramPath(value)
+      ? ["/", ...value.slice(1).split("/")]
+      : null;
+  if (value.includes("/") && value.includes("\\")) return null;
+  const root = /^(?:\\\\\?\\)?([a-z]):[\\/]$/i.exec(value);
+  return root
+    ? [root[1].toUpperCase() + ":\\"]
+    : localDrivePathComponents(value);
+}
+
+export function computeFolderRules(
+  scopes: ComputeScope[],
+  cwd?: string | null,
+) {
+  if (cwd == null) return unrestricted;
+  const location = folderParts(cwd);
+  if (!location) return null;
+  let { paid, external } = unrestricted;
+  for (const scope of scopes) {
+    const parts = folderParts(scope.workspace);
+    if (!parts || !validRules(scope)) return null;
+    if (parts.every((part, index) => part === location[index])) {
+      paid = stricter(paid, scope.paid);
+      external = stricter(external, scope.external);
+    }
+  }
+  return { paid, external };
+}
+
+function identified(value: unknown) {
+  return (
+    typeof value === "string" &&
+    !!value.trim() &&
+    !/[\p{Cc}\p{Bidi_Control}]/u.test(value)
+  );
+}
+
+function safeDestination(service: Credential) {
+  const destination = serviceOrigin(service);
   if (
-    (global !== "allow" && global !== "ask") ||
-    (folder !== undefined && folder !== "allow" && folder !== "ask")
+    destination === S.unknown ||
+    !identified(service.endpoint) ||
+    /[\\?#]/.test(service.endpoint)
   )
-    return "deny";
-  if (global === "ask" || folder === "ask") return "ask";
-  return "allow";
+    return S.unknown;
+  const url = new URL(service.endpoint);
+  return url.username || url.password ? S.unknown : destination;
+}
+
+/** Review the declared grant. Only the execution layer can prove the cost
+ * of one particular task or request a one-time exception. */
+export function reviewComputePath(
+  path: ComputePath,
+  services: Credential[],
+  agents: AgentCardModel[],
+  folder: Rules | null,
+  manual = false,
+) {
+  const view = describePath(path, services, agents);
+  const { agent, service } = view;
+  const destination = service ? safeDestination(service) : S.unknown;
+  const rules =
+    folder && validRules(path)
+      ? {
+          paid: manual ? folder.paid : stricter(path.paid, folder.paid),
+          external: stricter(path.external, folder.external),
+        }
+      : null;
+  const usable =
+    !!rules &&
+    rules.external !== "deny" &&
+    (path.access === "automatic" || (manual && path.access === "manual")) &&
+    path.paused === false &&
+    path.sourceVerified === true &&
+    [
+      path.agentId,
+      path.serviceId,
+      path.model,
+      path.instanceId,
+      path.source,
+      path.pathId,
+      path.pathRevision,
+      path.serviceRevision,
+      agent?.name,
+      service?.label,
+    ].every(identified) &&
+    destination !== S.unknown &&
+    (agent?.status === "installed" || agent?.status === "connected") &&
+    agents.filter((item) => item.id === path.agentId).length === 1 &&
+    services.filter((item) => item.id === path.serviceId).length === 1 &&
+    (path.available === true ||
+      (path.available === false && rules.external === "ask"));
+  return { ...view, destination, rules, usable };
 }
 
 /** Only the executor can nominate a target. A second unanswered rule,
@@ -51,12 +164,15 @@ export function consentTarget(
   agents: AgentCardModel[],
 ): Target | null {
   if (
-    !snapshot.automatic ||
-    !request.source ||
-    !request.pathId ||
-    !request.serviceRevision ||
+    !identified(snapshot.revision) ||
+    (request.manual !== undefined && request.manual !== true) ||
+    (request.manual !== true && snapshot.automatic !== true) ||
     !request.cwd ||
-    (request.permission !== "payment" && request.permission !== "external")
+    (request.permission !== "payment" && request.permission !== "external") ||
+    (request.cost !== undefined &&
+      (request.cost?.currency !== "USD" ||
+        !Number.isSafeInteger(request.cost.minor) ||
+        request.cost.minor < 0))
   )
     return null;
   const matches = snapshot.paths.filter(
@@ -65,43 +181,69 @@ export function consentTarget(
   const path = matches[0];
   if (
     matches.length !== 1 ||
-    !path.sourceVerified ||
     path.source !== request.source ||
-    path.paused ||
-    path.access !== "automatic" ||
     path.agentId !== request.agentId ||
     path.serviceId !== request.serviceId ||
     path.model !== request.model ||
     path.serviceRevision !== request.serviceRevision
   )
     return null;
-  const scope = snapshot.scopes.find((item) => item.workspace === request.cwd);
-  const paid = stricter(path.paid, scope?.paid);
-  const external = stricter(path.external, scope?.external);
+  const { usable, rules, agent, label, destination } = reviewComputePath(
+    path,
+    services,
+    agents,
+    computeFolderRules(snapshot.scopes, request.cwd),
+    request.manual,
+  );
+  if (!usable || !rules || !agent) return null;
+  const paid = request.cost?.minor === 0 ? "allow" : rules.paid;
+  const external = rules.external;
   if (
     request.permission === "payment"
       ? paid !== "ask" || external !== "allow"
       : external !== "ask" || paid !== "allow"
   )
     return null;
-  if (
-    request.cost &&
-    (request.cost.currency !== "USD" ||
-      !Number.isSafeInteger(request.cost.minor) ||
-      request.cost.minor < 0)
-  )
-    return null;
-  const { agent, service, label } = describePath(path, services, agents);
-  if (!agent || !service) return null;
-  const destination = serviceOrigin(service);
-  if (destination === S.unknown) return null;
   return {
     request,
     label,
     destination,
     program: agent.programPath,
     revision: snapshot.revision,
+    instanceId: path.instanceId,
+    pathRevision: path.pathRevision,
   };
+}
+
+function usdLimit(minor: number) {
+  const digits = String(minor).padStart(3, "0");
+  return O.limit + " · USD " + digits.slice(0, -2) + "." + digits.slice(-2);
+}
+
+/** Keep the reviewed material by reference, without serializing the draft. */
+export function captureConsentDraft(
+  key: string,
+  draft = composerDrafts.read(key),
+) {
+  const generation = composerDrafts.generation(key);
+  const { text, attachments } = draft;
+  const checks = attachments.map((file, index) => {
+    const reviewed = { ...file };
+    const keys = Object.keys(reviewed) as (keyof typeof file)[];
+    const approvedText = file.documentText?.text;
+    return () =>
+      attachments[index] === file &&
+      Object.keys(file).length === keys.length &&
+      keys.every((key) => reviewed[key] === file[key]) &&
+      file.documentText?.text === approvedText;
+  });
+  return () =>
+    composerDrafts.generation(key) === generation &&
+    composerDrafts.read(key) === draft &&
+    draft.text === text &&
+    draft.attachments === attachments &&
+    attachments.length === checks.length &&
+    checks.every((check) => check());
 }
 
 export function useComputeConsent(agents: AgentCardModel[]) {
@@ -109,21 +251,39 @@ export function useComputeConsent(agents: AgentCardModel[]) {
   const pending = useRef<(() => void) | null>(null);
   const cards = useRef(agents);
   cards.current = agents;
-  useEffect(() => () => pending.current?.(), []);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      pending.current?.();
+    };
+  }, []);
   function ask(
     request: Request,
     signal: AbortSignal,
     draft: ComposerDraft,
     current: () => boolean,
+    draftKey = "new",
   ): Promise<boolean> {
-    if (pending.current || typeof document === "undefined")
+    if (
+      pending.current ||
+      typeof document === "undefined" ||
+      !draftKey ||
+      !composerDrafts.hasContent(draftKey)
+    )
       return Promise.resolve(false);
+    const unchanged = captureConsentDraft(draftKey, draft);
+    const original = structuredClone(request);
+    const identity = JSON.stringify(original);
     const valid = () =>
+      mounted.current &&
       current() &&
       !signal.aborted &&
       document.visibilityState === "visible" &&
       document.hasFocus() &&
-      composerDrafts.read("new") === draft;
+      unchanged() &&
+      JSON.stringify(request) === identity;
     if (!valid()) return Promise.resolve(false);
     return new Promise((resolve) => {
       const cancel = () => finish(false);
@@ -146,12 +306,12 @@ export function useComputeConsent(agents: AgentCardModel[]) {
         window.removeEventListener("blur", cancel);
         document.removeEventListener("visibilitychange", check);
         signal.removeEventListener("abort", cancel);
-        setChoice(null);
+        if (mounted.current) setChoice(null);
         resolve(approved && valid());
       }
       const read = async () =>
         consentTarget(
-          request,
+          original,
           ...(await Promise.all([getComputeResources(), listCredentials()])),
           cards.current,
         );
@@ -169,6 +329,8 @@ export function useComputeConsent(agents: AgentCardModel[]) {
                 finish(
                   !!next &&
                     next.revision === target.revision &&
+                    next.instanceId === target.instanceId &&
+                    next.pathRevision === target.pathRevision &&
                     next.label === target.label &&
                     next.destination === target.destination &&
                     next.program === target.program,
@@ -217,7 +379,7 @@ export function useComputeConsent(agents: AgentCardModel[]) {
         </span>
         <strong>
           {choice.request.cost
-            ? O.limit + " · USD " + (choice.request.cost.minor / 100).toFixed(2)
+            ? usdLimit(choice.request.cost.minor)
             : O.unknown}
         </strong>
       </div>

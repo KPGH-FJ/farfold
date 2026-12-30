@@ -308,7 +308,7 @@ export interface ThreadState extends ReportedDetailsOwner {
   cwd: string;
   nativeSessionId: string;
   service?: import("./credentials").ServiceIdentity;
-  serviceBinding?: { revision: string; source?: string };
+  serviceBinding?: { revision: string; source?: string; confirm?: true };
   serviceContext?: string;
   /** Exact wire model option for the connection's selected service. */
   serviceModelValue?: string;

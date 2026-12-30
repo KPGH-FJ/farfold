@@ -28,7 +28,7 @@ pub struct Progress {
     pub phase: Phase,
 }
 pub(super) struct Request {
-    pub resource: Option<Box<crate::compute::resources::Permit>>,
+    pub resource: Option<super::compute_dispatch::Authorized>,
     pub owner: Owner,
     pub connection_id: String,
     pub expected_current: Value,
@@ -36,7 +36,7 @@ pub(super) struct Request {
     pub deadline: Instant,
 }
 pub(crate) struct Granted {
-    pub(super) resource: Option<Box<crate::compute::resources::Permit>>,
+    pub(super) resource: Option<super::compute_dispatch::Authorized>,
     pub(super) permit: Permit,
     pub(super) owner: Owner,
     pub(super) connection_id: String,
@@ -245,8 +245,8 @@ impl AcpManager {
             .saturating_add(
                 request
                     .resource
-                    .as_deref()
-                    .map_or(0, |p| p.retained_bytes()),
+                    .as_ref()
+                    .map_or(0, |p| p.permit.retained_bytes()),
             ),
             self.prompt_admission.policy().bytes,
         )

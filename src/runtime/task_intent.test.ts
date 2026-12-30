@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { composerDrafts, draftPersistence } from "./drafts";
 import { emitOpeningHeader } from "./session_open_test_fixture";
 import { threads } from "./sessions";
-import { sendAutomaticConversation } from "./task_intent";
+import { sendAutomaticConversation, confirmManualTask } from "./task_intent";
+import { dispatchInput } from "./intent_input";
 
 const transport = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
@@ -283,3 +284,114 @@ it.each(["prepare", "consent", "confirmed"])(
     expect(count()).toBe(before + 1);
   },
 );
+
+it.each([
+  "agree",
+  "decline",
+  "other-mode",
+  "changed",
+  "changed-source",
+  "wrong-model",
+  "withdraw",
+])(
+  "only releases the manually opened connection and its original input after %s",
+  async (scenario) => {
+    const { prepared, reply, implementation, permission, controller, blocks } =
+      withPermission();
+    const thread = await threads.open({
+      agentId: prepared.agentId,
+      cwd: prepared.cwd,
+      fresh: true,
+      service: prepared.service,
+    });
+    thread.serviceModelValue = "custom/" + prepared.service.model;
+    const current = {
+      choices: [
+        {
+          type: "select",
+          category: "model",
+          id: "model",
+          value: thread.serviceModelValue,
+        },
+      ],
+    };
+    thread.configCheck = { status: "ready", issues: [], current };
+    thread.serviceBinding = {
+      revision: prepared.service.revision,
+      source: permission.source,
+      confirm: true,
+    };
+    const ask = {
+      ...permission,
+      ...(scenario === "other-mode" ? {} : { manual: true }),
+    };
+    const model =
+      scenario === "wrong-model" ? "another" : prepared.service.model;
+    implementation.select = async () => ({
+      ...prepared,
+      service: { ...prepared.service, model },
+      confirm: { ...ask, model },
+    });
+    const confirm = vi.fn(async () => {
+      if (scenario === "changed") thread.connectionId = "replaced";
+      if (scenario === "withdraw") controller.abort();
+      if (scenario === "changed-source")
+        thread.serviceBinding = {
+          revision: "other",
+          source: permission.source,
+        };
+      return scenario !== "decline";
+    });
+    const result = confirmManualTask(
+      thread,
+      blocks,
+      controller.signal,
+      () => true,
+      confirm,
+    );
+    if (scenario === "agree") {
+      await result;
+      expect(dispatchInput(blocks)).toEqual({
+        preparedIntent: prepared.reference,
+      });
+      expect(dispatchInput([...blocks])).toEqual({ draftInput: blocks });
+    } else {
+      await expect(result).rejects.toThrow();
+      expect(dispatchInput(blocks)).toEqual({ draftInput: blocks });
+      expect(calls("compute_cancel_preparation")).toEqual([
+        { reference: prepared.reference },
+      ]);
+    }
+    expect(calls("compute_prepare")).toMatchObject([
+      {
+        input: {
+          manual: {
+            sessionId: reply.nativeSessionId,
+            connectionId: reply.connectionId,
+            agentId: prepared.agentId,
+            current,
+          },
+        },
+      },
+    ]);
+    expect(calls("session_open")).toHaveLength(1);
+    expect(calls("session_prompt")).toHaveLength(0);
+    expect(calls("compute_confirm_preparation")).toHaveLength(
+      scenario === "agree" ? 1 : 0,
+    );
+    expect(confirm).toHaveBeenCalledTimes(
+      ["other-mode", "wrong-model"].includes(scenario) ? 0 : 1,
+    );
+  },
+);
+it("does not consume a manual confirmation in automatic mode", async () => {
+  const { start, prepared, permission, implementation } = withPermission();
+  implementation.select = async () => ({
+    ...prepared,
+    confirm: { ...permission, manual: true },
+  });
+  const confirm = vi.fn(async () => true);
+  await expect(start(confirm)).rejects.toThrow();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(calls("session_open")).toHaveLength(0);
+});

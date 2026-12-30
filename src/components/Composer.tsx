@@ -110,6 +110,7 @@ import {
 } from "../runtime/draft_storage";
 export function Composer({
   thread,
+  consentAgents,
   imageEnabled,
   imageInputBlocked = currentModelImageInputBlock(thread),
   audioEnabled,
@@ -145,6 +146,7 @@ export function Composer({
   sendActionLabel,
 }: {
   thread: ThreadState | null;
+  consentAgents?: import("../runtime/agents").AgentCardModel[];
   imageEnabled: boolean;
   /** Override only when this editor uses a separately verified owner. */
   imageInputBlocked?: ImageInputBlock | null;
@@ -580,7 +582,13 @@ export function Composer({
     areaRef.current?.focus();
   };
   const [sendAttempt, setSendAttempt] = useState(0);
-  const { send: doSend, configChanged } = useComposerSend({
+  const {
+    send: doSend,
+    configChanged,
+    consentDialog,
+  } = useComposerSend({
+    consentAgents,
+    active,
     input,
     draftKey: storageKey,
     errorContext,
@@ -813,6 +821,7 @@ export function Composer({
         }
       }}
     >
+      {consentDialog}
       {draftSave.error && (
         <ErrorNotice message={draftSave.error}>
           <button
