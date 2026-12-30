@@ -801,6 +801,11 @@ fn respond(status: StatusCode, content_type: &'static str, body: RelayBody) -> R
 #[cfg(test)]
 mod tests {
     mod overlap;
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(windows, target_arch = "x86_64")
+    ))]
+    mod upstream;
     use super::*;
     use hyper::header::LOCATION;
     use tokio::sync::{mpsc, oneshot};

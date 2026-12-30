@@ -6,6 +6,11 @@ use crate::{
     credentials::{resource::test_vault::TestVault, selected_service_revision},
 };
 
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(windows, target_arch = "x86_64")
+))]
+mod goose_peer;
 mod team;
 
 // The program gets its Agent role, never a requested service or session ID.

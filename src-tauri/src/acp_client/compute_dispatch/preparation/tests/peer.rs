@@ -18,11 +18,12 @@ mod distribution;
 const HEADER: &str = r#"
 import json,sys
 from pathlib import Path
+sys.stdin.reconfigure(encoding="utf-8")
 extra=[]
 def emit(data): print(json.dumps(dict(jsonrpc="2.0", **data)),flush=True)
 def respond(m,body): emit({"id":m["id"],"result":body})
 def record(value):
- with Path("seen").open("a",encoding="utf-8") as f: f.write(value+"\n")
+ with Path("seen").open("a",encoding="utf-8",newline="\n") as f: f.write(value+"\n")
 "#;
 
 const PEER: &str = r#"
