@@ -24,6 +24,7 @@ import {
 } from "./ComputePermissionDialog";
 import {
   hasVerifiedSource,
+  hasWorkspaceReading,
   serviceFor,
   serviceOrigin,
   servicePaused,
@@ -679,7 +680,16 @@ export function ComputeSettings({
             onSaved={(result) => {
               setNotice({
                 revision: result.revision,
-                text: review.kind === "verify" ? S.verified : S.approved,
+                text:
+                  review.kind !== "verify"
+                    ? S.approved
+                    : result.paths.some(
+                          (path) =>
+                            path.serviceId === review.service.id &&
+                            hasWorkspaceReading(path),
+                        )
+                      ? S.workspaceChecked
+                      : S.verified,
                 confirmed: review.kind === "pause" ? result : undefined,
               });
               close();

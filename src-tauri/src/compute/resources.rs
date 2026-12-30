@@ -52,6 +52,9 @@ pub(crate) struct SourceFact {
     pub path_id: String,
     pub service_revision: String,
     pub issuer: String,
+    // An intermediary can identify a workspace without controlling which
+    // provider key (and therefore which payer) will fund the next request.
+    pub workspace_only: bool,
     pub subject: String,
     pub tenant: String,
     pub billing_project: String,
@@ -69,7 +72,19 @@ impl SourceFact {
     fn ownership(&self) -> (String, String, String) {
         let billing = digest(&(&self.issuer, &self.tenant, &self.billing_project));
         let payer = digest(&(&billing, &self.subject));
-        let source = digest(&(&billing, &self.subject, &self.entitlement));
+        let source = if self.workspace_only {
+            // Bind manual work to this project and exact credential only.
+            // Matching workspace readings can never authorize rotation.
+            digest(&(
+                "workspace",
+                &billing,
+                &self.subject,
+                &self.entitlement,
+                &self.service_revision,
+            ))
+        } else {
+            digest(&(&billing, &self.subject, &self.entitlement))
+        };
         (billing, payer, source)
     }
 }
@@ -128,6 +143,7 @@ pub(super) struct Evidence {
     pub source_id: String,
     payer: String,
     pub display: String,
+    pub workspace_only: bool,
     transport: Option<Transport>,
     delivery: Option<String>,
     model: String,
@@ -326,7 +342,8 @@ pub(crate) fn observe_reconciled(
     .into_iter()
     .any(|value| {
         value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control)
-    }) || fact.settings.len() > 1024
+    }) || (fact.workspace_only && fact.maximum.is_some())
+        || fact.settings.len() > 1024
         || (!fact.settings.is_empty() && fact.settings.trim().is_empty())
         || fact.settings.chars().any(char::is_control)
         || fact
@@ -367,7 +384,7 @@ pub(crate) fn observe_reconciled(
         let delivery = fact
             .delivery_policy
             .as_ref()
-            .filter(|_| service.api_type == "responses")
+            .filter(|_| !fact.workspace_only && service.api_type == "responses")
             .map(|policy| {
                 digest(&(
                     &fact.issuer,
@@ -433,6 +450,7 @@ pub(crate) fn observe_reconciled(
                 path,
                 Evidence {
                     display: format!("{} · {}", fact.issuer, &billing[..8]),
+                    workspace_only: fact.workspace_only,
                     source_id,
                     payer,
                     delivery,
@@ -775,8 +793,12 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
             .map_or((Rule::Allow, Rule::Allow), |(paid, external, _)| {
                 (*paid, *external)
             });
+        if !super::source::fixed_model(&service.endpoint, model) {
+            return Err("请选择具体模型，不能让服务另选模型或附加收费功能。".into());
+        }
+        let payer = evidence.filter(|e| !e.workspace_only);
         if automatic {
-            evidence.ok_or(VERIFY)?;
+            payer.ok_or(VERIFY)?;
             if !policy.automatic() || access.access != Access::Automatic || settings.is_none() {
                 return Err("请先核实自动使用的范围和费用。".into());
             }
@@ -809,7 +831,7 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
         if missing.is_some() {
             // A one-use confirmation cannot stand in for the separate
             // executor grant or establish an unverified payment identity.
-            if evidence.is_none() || access.access == Access::Unconfirmed {
+            if payer.is_none() || access.access == Access::Unconfirmed {
                 return Err(VERIFY.into());
             }
             ask = missing;
@@ -1022,7 +1044,10 @@ fn authorize_stage(
                     path_id: path,
                     instance_id: instance,
                     service_revision: service.revision,
-                    display: review.evidence.map(|source| source.display.clone()),
+                    display: review
+                        .evidence
+                        .filter(|source| !source.workspace_only)
+                        .map(|source| source.display.clone()),
                     source_id: review.evidence.map(|source| source.source_id.clone()),
                     settings: review
                         .settings

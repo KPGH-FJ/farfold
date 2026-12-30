@@ -168,7 +168,7 @@ fn request(
         request.bearer_auth(&config.secret)
     };
     if let Some(model) = model {
-        if !credentials::valid_model(model) {
+        if !credentials::valid_model(model) || !crate::compute::source::fixed_model(&base, model) {
             return Err("请选择有效的模型".into());
         }
         let body = match config.api_type.as_str() {
@@ -349,6 +349,11 @@ fn model_test_configuration(
             let catalog = credentials::resource::Catalog::read(values)?;
             let id = service.filter(|_| using_saved_key);
             let saved = catalog.services.iter().find(|s| Some(s.id.as_str()) == id);
+            if saved
+                .is_some_and(|entry| !crate::compute::source::fixed_model(&entry.endpoint, model))
+            {
+                return Err("请选择具体模型，不能让服务另选模型或附加收费功能。".into());
+            }
             let revision = crate::compute::policy::model_test_revision(
                 raw,
                 service,

@@ -345,6 +345,7 @@ async fn inference(request: Request<Incoming>, route: &Route) -> Response<RelayB
     };
     if body.get("model").and_then(Value::as_str) != Some(route.model.as_str())
         || body.get("models").is_some()
+        || !crate::compute::source::allows_body(&route.upstream, &route.model, &body)
         || !match route.wire_api {
             WireApi::ChatCompletions => body.get("messages").and_then(Value::as_array).is_some(),
             WireApi::Responses => responses_text_body(&body),

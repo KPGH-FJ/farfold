@@ -1,6 +1,6 @@
 import type { ComputePath } from "../runtime/compute";
 import { STRINGS } from "../runtime/strings";
-import { hasVerifiedSource } from "./useComputeResources";
+import { hasVerifiedSource, hasWorkspaceReading } from "./useComputeResources";
 
 const S = STRINGS.compute;
 
@@ -24,8 +24,13 @@ function money(value: number | null, currency: string) {
   return "USD " + digits.slice(0, -2) + "." + digits.slice(-2);
 }
 
+function usageSource(path: ComputePath) {
+  if (hasVerifiedSource(path)) return path.source;
+  return hasWorkspaceReading(path) ? path.billingWorkspace : undefined;
+}
+
 function usageOf(path: ComputePath) {
-  const usage = hasVerifiedSource(path) && path.usage;
+  const usage = usageSource(path) && path.usage;
   if (!usage || !observed(usage.observedAtMs)) return S.usageUnknown;
   const used = money(usage.minor, usage.currency);
   return used === S.unknown ? S.usageUnknown : S.usage + " " + used;
@@ -35,13 +40,14 @@ function usageOf(path: ComputePath) {
 export function usageSummary(paths: ComputePath[]) {
   const first = paths[0];
   if (
-    first?.source &&
+    first &&
+    usageSource(first) &&
     paths.every(
       (path) =>
-        hasVerifiedSource(path) &&
+        path.sourceVerified === first.sourceVerified &&
         path.serviceId === first.serviceId &&
         path.serviceRevision === first.serviceRevision &&
-        path.source === first.source &&
+        usageSource(path) === usageSource(first) &&
         path.usage?.observedAtMs === first.usage?.observedAtMs &&
         usageOf(path) === usageOf(first),
     )
@@ -53,11 +59,16 @@ export function usageSummary(paths: ComputePath[]) {
 }
 
 export function ComputeUsage({ path }: { path: ComputePath }) {
-  const verified = hasVerifiedSource(path);
+  const verified = !!usageSource(path);
   const usage = verified && path.usage;
   const quota = verified ? (path.quota ?? []) : [];
   return (
     <>
+      {hasWorkspaceReading(path) && (
+        <p>
+          {path.billingWorkspace} · {S.workspaceOnly}
+        </p>
+      )}
       {usage && observed(usage.observedAtMs) ? (
         <p>
           {usageOf(path)} · {S.remaining}{" "}

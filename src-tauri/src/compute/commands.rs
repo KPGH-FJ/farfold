@@ -97,7 +97,9 @@ pub(super) fn update(
                         if review.revision != path.path_revision {
                             return Err(CHANGED.into());
                         }
-                        if input.access == Access::Automatic && review.evidence.is_none() {
+                        if input.access == Access::Automatic
+                            && review.evidence.is_none_or(|e| e.workspace_only)
+                        {
                             return Err("请先在账号与服务中核实费用来源。".into());
                         }
                         let revoke = input.access == Access::Revoked;

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 fn body() -> Value {
     json!({"data":{
+        "allowed_data_regions":["global"],
         "workspace_id":"fixture-workspace", "creator_user_id":"fixture-member",
         "organization_id":null, "label":"never-display", "expires_at":null,
         "is_management_key":false, "is_provisioning_key":false, "is_free_tier":true,
@@ -29,7 +30,11 @@ fn scoped_body(region: &str) -> Value {
         "paid_model_training_disabled":true,
         "zdr_required":{"anthropic":true,"google":true,"openai":true,"other":true,"xai":true}
     });
-    value["data"]["allowed_data_regions"] = json!([region]);
+    value["data"]["allowed_data_regions"] = if region == "global" {
+        json!(["global"])
+    } else {
+        json!(["global", region])
+    };
     value
 }
 
@@ -37,9 +42,14 @@ fn scoped_body(region: &str) -> Value {
 pub(crate) fn text_fact(path: &ResourcePath, region: &str) -> resources::SourceFact {
     let mut value = scoped_body(region);
     value["data"]["workspace_id"] = json!(path.service_id);
-    openrouter::report(&value, resources::now().unwrap())
+    // This fixture independently supplies a payer guarantee, which the
+    // issuer's current-key response alone cannot establish.
+    let mut fact = openrouter::report(&value, resources::now().unwrap())
         .unwrap()
-        .fact(path)
+        .fact(path);
+    fact.workspace_only = false;
+    fact.issuer = "Synthetic".into();
+    fact
 }
 
 #[test]
@@ -48,10 +58,7 @@ fn only_matching_data_controls_and_an_explicit_model_can_supply_delivery_evidenc
     let mut path = selected(&f.all()).clone();
     let now = resources::now().unwrap();
     let policy = |key: &Value, path: &ResourcePath| {
-        openrouter::report(key, now)
-            .unwrap()
-            .fact(path)
-            .delivery_policy
+        openrouter::report(key, now).and_then(|report| report.fact(path).delivery_policy)
     };
     let value = scoped_body("global");
     for name in [
@@ -265,21 +272,37 @@ fn strict_input_single_request_and_allowlist_before_retrieval() {
 fn one_configuration_no_other_service_no_implicit_grant_or_price() {
     let f = Fixture::new();
     let s = f.publish(&body());
-    assert_eq!(s.paths.iter().filter(|p| p.source_verified).count(), 2);
+    assert!(
+        s.paths
+            .iter()
+            .all(|p| !p.source_verified && p.source.is_none())
+    );
+    assert_eq!(
+        s.paths
+            .iter()
+            .filter(|p| p.billing_workspace.is_some())
+            .count(),
+        2
+    );
     for path in &s.paths {
-        assert_eq!(path.source_verified, path.service_id == "one");
+        assert_eq!(path.billing_workspace.is_some(), path.service_id == "one");
         assert!(path.settings.is_empty() && path.maximum.is_none() && !path.automatic_eligible);
         assert_eq!(path.access, Access::Unconfirmed);
     }
     let path = selected(&s);
-    assert!(path.source.as_ref().unwrap().starts_with("OpenRouter · "));
+    assert!(
+        path.billing_workspace
+            .as_ref()
+            .unwrap()
+            .starts_with("OpenRouter · ")
+    );
     assert!(path.available);
     assert_eq!(path.usage.as_ref().unwrap().minor, 29);
     assert_eq!(path.usage.as_ref().unwrap().remaining_minor, None);
     assert!(
         s.paths
             .iter()
-            .any(|p| p.source_verified && p.model.ends_with(":free") && !p.available)
+            .any(|p| p.billing_workspace.is_some() && p.model.ends_with(":free") && !p.available)
     );
     let serialized = serde_json::to_string(&s).unwrap();
     for private in [
@@ -426,7 +449,7 @@ fn first_budget_blocks_other_models_before_any_path_is_published() {
         .is_err()
     );
     assert!(!f.manual(first) && !f.manual(second));
-    assert!(f.all().paths.iter().all(|p| !p.source_verified));
+    assert!(f.all().paths.iter().all(unverified));
     resources::observe(&f.store, report.fact(first)).unwrap();
     target.invalidate(&f.store).unwrap();
     f.reopen();
@@ -470,6 +493,13 @@ fn interrupted_multi_model_read_cannot_release_an_earlier_restriction() {
     assert!(policy.get("rechecks").is_none());
 }
 
+fn unverified(path: &ResourcePath) -> bool {
+    !path.source_verified
+        && path.billing_workspace.is_none()
+        && path.reading.is_none()
+        && path.usage.is_none()
+}
+
 #[test]
 fn conservative_hard_budget_and_failed_read() {
     let f = Fixture::new();
@@ -480,7 +510,7 @@ fn conservative_hard_budget_and_failed_read() {
     assert_eq!(path.quota.len(), 1);
     let result = f.finish(&f.target(), Err(ReadError::Unverified(UNVERIFIED.into())));
     assert!(result.is_err());
-    assert!(!selected(&f.all()).source_verified);
+    assert!(unverified(selected(&f.all())));
 }
 
 #[tokio::test]
@@ -522,7 +552,7 @@ async fn completing_another_turn_cannot_hide_a_new_budget_or_preserve_a_failed_r
             assert!(!f.manual(selected(&f.all())));
         } else {
             assert!(result.is_err());
-            assert!(!selected(&f.all()).source_verified);
+            assert!(unverified(selected(&f.all())));
         }
     }
 }
@@ -537,7 +567,7 @@ fn a_stale_permission_form_can_only_tighten_the_same_credential() {
     assert!(f.finish(&target, Ok(read)).is_err());
     f.reopen();
     let current = f.all();
-    assert!(!selected(&current).source_verified);
+    assert!(unverified(selected(&current)));
     assert!(!f.manual(selected(&current)));
     assert!(
         current
@@ -559,7 +589,7 @@ fn losing_the_window_cannot_publish_a_source_or_discard_its_limit() {
     );
     f.reopen();
     let path = f.all();
-    assert!(!selected(&path).source_verified && !selected(&path).available);
+    assert!(unverified(selected(&path)) && !selected(&path).available);
 }
 
 #[test]
@@ -583,7 +613,7 @@ fn revoked_or_changed_policy_rejects_late_refresh_and_cannot_regrant() {
     .unwrap();
     let report = openrouter::report(&body(), resources::now().unwrap()).unwrap();
     assert!(f.finish(&old, Ok(report)).is_err());
-    assert!(!selected(&f.all()).source_verified);
+    assert!(unverified(selected(&f.all())));
     let refreshed = f.publish(&body());
     assert_eq!(selected(&refreshed).access, Access::Revoked);
     assert!(!selected(&refreshed).available);
@@ -627,7 +657,7 @@ fn refusal_blocks_until_explicit_resume_and_server_failures_are_not_retried() {
     let f = Fixture::new();
     f.publish(&body());
     assert!(f.finish(&f.target(), Err(ReadError::Refused)).is_err());
-    assert!(selected(&f.all()).paused && !selected(&f.all()).source_verified);
+    assert!(selected(&f.all()).paused && unverified(selected(&f.all())));
     assert!(
         f.all()
             .paths
@@ -636,7 +666,7 @@ fn refusal_blocks_until_explicit_resume_and_server_failures_are_not_retried() {
             .all(|p| !p.paused)
     );
     f.pause(false);
-    assert!(!selected(&f.all()).source_verified);
+    assert!(unverified(selected(&f.all())));
 }
 
 #[test]
@@ -669,7 +699,7 @@ fn expired_unknown_owner_management_and_malformed_limits_never_attest() {
     let f = Fixture::new();
     let old = openrouter::report(&body(), resources::now().unwrap() - 301_000).unwrap();
     assert!(f.finish(&f.target(), Ok(old)).is_err());
-    assert!(!selected(&f.all()).source_verified);
+    assert!(unverified(selected(&f.all())));
     assert!(
         f.store
             .get_setting(MetaStore::RESOURCE_POLICY)
@@ -796,4 +826,147 @@ fn key_windows_follow_one_saved_credential_while_shared_windows_follow_the_issue
         }
         other.service_id = first.service_id.clone();
     }
+}
+
+#[test]
+fn a_zero_external_usage_total_is_not_authority_to_pay_from_this_project() {
+    let f = Fixture::new();
+    let snapshot = f.publish(&body());
+    let path = selected(&snapshot);
+    let grant = |access| {
+        update(
+            &f.store,
+            f.dir.path(),
+            Change::Access(AccessInput {
+                revision: snapshot.revision.clone(),
+                path_id: path.path_id.clone(),
+                access,
+                paid: Rule::Allow,
+                external: Rule::Allow,
+                priority: None,
+                combination_priority: None,
+            }),
+        )
+    };
+    assert!(grant(Access::Automatic).is_err());
+    assert!(grant(Access::Manual).is_ok());
+    assert!(!path.source_verified && path.source.is_none());
+    assert!(f.permit(path).unwrap().display.is_none());
+    assert_eq!(path.usage.as_ref().unwrap().minor, 29);
+}
+
+#[test]
+fn global_key_read_requires_an_express_unambiguous_global_region() {
+    for regions in [
+        Value::Null,
+        json!([]),
+        json!(["us"]),
+        json!(["europe"]),
+        json!(["global", "other"]),
+        json!(["global", "global"]),
+    ] {
+        let mut value = body();
+        value["data"]["allowed_data_regions"] = regions;
+        assert!(openrouter::report(&value, 1000).is_none(), "{value}");
+    }
+    let mut value = body();
+    value["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("allowed_data_regions");
+    assert!(openrouter::report(&value, 1000).is_none());
+}
+
+#[test]
+fn a_router_alias_or_paid_modifier_cannot_act_as_the_chosen_model() {
+    for model in [
+        "openrouter/auto",
+        "openrouter/free",
+        "@preset/rewrite",
+        "provider/name:free:online",
+        "provider/name:online:free",
+    ] {
+        let f = Fixture::new();
+        let mut saved = f.store.get_setting(SETTING).unwrap().unwrap();
+        saved[0]["models"] = json!([model]);
+        f.store.set_setting(SETTING, &saved).unwrap();
+        let snapshot = f.all();
+        let path = snapshot
+            .paths
+            .iter()
+            .find(|p| p.service_id == "one")
+            .unwrap();
+        assert!(!f.manual(path), "{model}");
+    }
+}
+
+#[test]
+fn workspace_history_does_not_prove_a_new_credential_is_funded_the_same_way() {
+    let f = Fixture::new();
+    let a = f.publish(&body());
+    let before = selected(&a);
+    let mut saved = f.store.get_setting(SETTING).unwrap().unwrap();
+    saved[0]["secretRef"] = json!("different-reference");
+    f.store.set_setting(SETTING, &saved).unwrap();
+    let b = f.publish(&body());
+    let after = selected(&b);
+    assert_eq!(before.billing_workspace, after.billing_workspace);
+    assert!(before.source_id.is_some());
+    assert_ne!(before.source_id, after.source_id);
+    assert!(after.source.is_none());
+}
+
+#[test]
+fn selected_route_owns_the_model_and_cannot_request_provider_extras() {
+    let selected = "example/selected:free";
+    for method in ["responses", "chat/completions", "messages"] {
+        let to = reqwest::Url::parse(&format!("https://openrouter.ai/api/v1/{method}")).unwrap();
+        assert!(allows_body(
+            &to,
+            selected,
+            &json!({"model":selected,"stream":true})
+        ));
+        assert!(!allows_body(&to, "openrouter/free", &json!({})));
+        for extra in [
+            "provider",
+            "preset",
+            "route",
+            "models",
+            "plugins",
+            "transforms",
+            "web_search_options",
+            "modalities",
+            "service_tier",
+        ] {
+            let request = json!({"model":selected,(extra):"unconfirmed"});
+            assert!(!allows_body(&to, selected, &request), "{extra}");
+        }
+    }
+}
+
+#[test]
+fn incomplete_identity_does_not_hide_a_budget_or_a_restricted_key() {
+    let mut incomplete = body();
+    incomplete["data"]["creator_user_id"] = Value::Null;
+    assert!(matches!(
+        openrouter_read(&incomplete, 1000),
+        Err(ReadError::Unverified(_))
+    ));
+    for (name, constraint) in [
+        ("limit", json!(0)),
+        ("budgets", json!([{}])),
+        ("effective_budget", json!({})),
+        ("is_management_key", json!(true)),
+        ("allowed_data_regions", json!(["europe"])),
+        ("disabled", json!(true)),
+        ("byok_usage", json!(1)),
+    ] {
+        let mut value = incomplete.clone();
+        value["data"][name] = constraint;
+        assert!(
+            matches!(openrouter_read(&value, 1000), Err(ReadError::Refused)),
+            "{name}"
+        );
+    }
+    assert!(openrouter_read(&capped(), 1000).is_ok());
 }

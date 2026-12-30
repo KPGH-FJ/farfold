@@ -450,3 +450,24 @@ fn diagnostics_cannot_skip_a_known_service_budget_even_when_it_arrives_during_a_
         model_test_configuration(&f.store, &draft, "same-model", || panic!("no key read")).is_err()
     );
 }
+
+#[test]
+fn explicit_tests_never_delegate_model_selection_or_add_an_online_operation() {
+    let client = client().unwrap();
+    for api in ["chat-completions", "messages", "responses"] {
+        let mut config = configuration(api);
+        let alias = "openrouter/auto";
+        assert!(request(&client, &config, Some(alias)).is_ok());
+        config.endpoint = "https://openrouter.ai/api/v1/".into();
+        for name in [
+            alias,
+            "@preset/other",
+            "vendor/model:online",
+            "vendor/model:free:online",
+        ] {
+            assert!(request(&client, &config, Some(name)).is_err(), "{name}");
+        }
+        assert!(request(&client, &config, None).is_ok());
+        assert!(request(&client, &config, Some("vendor/model")).is_ok());
+    }
+}

@@ -245,6 +245,7 @@ impl Fixture {
             path_id: path.path_id,
             service_revision: path.service_revision,
             issuer: "Synthetic".into(),
+            workspace_only: false,
             subject: "private-subject".into(),
             tenant: "private-tenant".into(),
             billing_project: format!("private-project-{service}"),

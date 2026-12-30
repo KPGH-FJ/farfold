@@ -42,6 +42,8 @@ pub(crate) struct ResourcePath {
     pub combination_priority: Option<u16>,
     pub paused: bool,
     pub source_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billing_workspace: Option<String>,
     pub source: Option<String>,
     pub verification: Option<Verification>,
     pub available: bool,
@@ -207,8 +209,13 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
                         priority: access.priority,
                         combination_priority: access.combination_priority,
                         paused: access.paused,
-                        source_verified: known.is_some(),
-                        source: known.map(|e| e.display.clone()),
+                        source_verified: known.is_some_and(|e| !e.workspace_only),
+                        billing_workspace: known
+                            .filter(|e| e.workspace_only)
+                            .map(|e| e.display.clone()),
+                        source: known
+                            .filter(|e| !e.workspace_only)
+                            .map(|e| e.display.clone()),
                         verification: verification(&service.endpoint),
                         available: *installed && manual.allowed.is_ok(),
                         usage: known.and_then(|e| e.usage.clone()),

@@ -20,6 +20,20 @@ const UNVERIFIED: &str = "无法核实此服务的费用来源或使用限制，
 const PAUSED: &str = "所选服务已暂停，请核实后再恢复。";
 const ENDPOINT: &str = "https://openrouter.ai/api/v1/key";
 
+/// An explicit service choice cannot delegate model selection to a preset
+/// or add a separate paid operation. This scope is specific to this API.
+pub(crate) fn fixed_model(endpoint: &str, model: &str) -> bool {
+    endpoint != openrouter::BASE || openrouter::fixed_model(model)
+}
+
+pub(crate) fn allows_body(upstream: &reqwest::Url, model: &str, body: &serde_json::Value) -> bool {
+    let Some(path) = upstream.as_str().strip_prefix(openrouter::BASE) else {
+        return true;
+    };
+    !matches!(path, "/chat/completions" | "/responses" | "/messages")
+        || (openrouter::fixed_model(model) && openrouter::fixed_request(body))
+}
+
 // Do not let two reads of a shared account overtake each other. A second
 // click while busy never queues another request. No storage lock spans I/O.
 static READING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -96,7 +110,7 @@ impl Target {
                 !self.paths.contains_key(&path.path_id)
                     || path.service_revision != self.service_revision
                     || path.paused
-                    || (published && !path.source_verified)
+                    || (published && path.reading.is_none())
             })
         {
             return Err(CHANGED.into());
@@ -237,7 +251,19 @@ async fn read(request: reqwest::RequestBuilder, observed: u64) -> Read {
     let body = api_test::response_json(response)
         .await
         .map_err(ReadError::Unverified)?;
-    openrouter::report(&body, observed).ok_or_else(|| ReadError::Unverified(UNVERIFIED.into()))
+    openrouter_read(&body, observed)
+}
+
+fn openrouter_read(body: &serde_json::Value, observed: u64) -> Read {
+    if let Some(report) = openrouter::report(body, observed) {
+        return Ok(report);
+    }
+    // A concrete restriction must survive even when the response cannot
+    // establish an identity or describe the complete limit.
+    if body.get("data").is_some_and(openrouter::restricted) {
+        return Err(ReadError::Refused);
+    }
+    Err(ReadError::Unverified(UNVERIFIED.into()))
 }
 
 fn caller(webview: &Webview) -> Result<(), String> {

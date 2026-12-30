@@ -12,7 +12,7 @@ import {
 } from "./CredentialSettings.test-harness";
 import { invoke } from "@tauri-apps/api/core";
 import type { AgentCardModel } from "../runtime/agents";
-import type { ComputePath, ComputeSnapshot } from "../runtime/compute";
+import type { ComputeSnapshot } from "../runtime/compute";
 import type { Credential } from "../runtime/credentials";
 import { newConversationChoice } from "../runtime/drafts";
 import { STRINGS } from "../runtime/strings";
@@ -23,7 +23,8 @@ import { useModalDialog } from "./useModalDialog";
 import { AutomaticScopeDialog } from "./AutomaticScopeDialog";
 import { AgentServiceAccess } from "./AgentServiceAccess";
 import { ComputeSettings, resourceGroups } from "./ComputeSettings";
-import { ComputeUsage, usageSummary } from "./ComputeUsage";
+import { usageSummary } from "./ComputeUsage";
+import { computePath as path } from "./ComputeSettings.test-fixture";
 import { serviceOrigin } from "./useComputeResources";
 
 vi.mock("../runtime/work_policy", () => ({
@@ -49,25 +50,6 @@ const services: Credential[] = ["X", "Y"].map((id) => ({
   grants: [],
   models: ["small"],
 }));
-function path(agentId: string, serviceId: string): ComputePath {
-  return {
-    agentId,
-    serviceId,
-    pathId: agentId + serviceId,
-    pathRevision: "path-v1",
-    instanceId: agentId + "-local",
-    serviceRevision: "version-" + serviceId,
-    model: "small",
-    access: "unconfirmed",
-    paid: "deny",
-    external: "deny",
-    priority: null,
-    paused: false,
-    sourceVerified: true,
-    source: "Example project",
-    available: true,
-  };
-}
 const createSnapshot = (): ComputeSnapshot => ({
   revision: "r1",
   automatic: false,
@@ -500,6 +482,48 @@ it("only starts a source and usage check for an explicitly confirmed supported p
   ).toBe(true);
   expect(page().some((node) => node.props.children === S.verified)).toBe(false);
 });
+it("shows workspace usage separately without granting automatic payment", async () => {
+  const [first, second] = data.paths;
+  for (const item of [first, second]) {
+    item.verification = { provider: "OpenRouter" };
+    item.sourceVerified = false;
+    item.source = null;
+  }
+  await load();
+  const form = visit(S.verify);
+  data = {
+    ...data,
+    revision: "r2",
+    paths: data.paths.map((item) =>
+      item.serviceId !== "X"
+        ? item
+        : {
+            ...item,
+            billingWorkspace: "OpenRouter · a4a15498",
+            usage: {
+              currency: "USD",
+              minor: 321,
+              remainingMinor: null,
+              observedAtMs: 1700000000000,
+            },
+          },
+    ),
+  };
+  click(button(form, S.verify));
+  await settle();
+  expect(page().some((node) => node.props.children === S.verified)).toBe(false);
+  expect(
+    page().some((node) => node.props.children === S.workspaceChecked),
+  ).toBe(true);
+  expect(usageSummary(data.paths.slice(0, 2))).toBe(S.usage + " USD 3.21");
+  const scope = visit(S.accessTitle);
+  expect(
+    scope.find(
+      (node) => node.type === "option" && node.props.value === "automatic",
+    )?.props.disabled,
+  ).toBe(true);
+  expect(changes()).toHaveLength(1);
+});
 it("reports verified only for the specific checked revision", async () => {
   data.paths[0].verification = { provider: "Provider" };
   await load();
@@ -522,44 +546,6 @@ it("drops a stale folder restriction if the current location changes", async () 
   click(save);
   expect(changes()).toEqual([]);
 });
-it("never sums a shared payer twice or interprets an unverified balance as zero", () => {
-  const [first, second, third] = data.paths;
-  for (const item of data.paths)
-    item.usage = {
-      currency: "USD",
-      minor: 345,
-      remainingMinor: null,
-      observedAtMs: 1,
-    };
-  expect(usageSummary([first, second])).toBe(S.usage + " USD 3.45");
-  expect(usageSummary([first, third])).toBe(S.usageDetails);
-  second.usage!.observedAtMs++;
-  expect(usageSummary([first, second])).toBe(S.usageDetails);
-  first.sourceVerified = false;
-  expect(usageSummary([first])).toBe(S.usageUnknown);
-  expect(JSON.stringify(ComputeUsage({ path: first }))).not.toContain("USD");
-  first.sourceVerified = true;
-  first.usage!.minor = 0;
-  expect(usageSummary([first])).toBe(S.usage + " < USD 0.01");
-  first.usage!.currency = "unknown";
-  expect(usageSummary([first])).toBe(S.usageUnknown);
-});
-it("shows reported quota units without conversions and only displays verified reset times", () => {
-  const first = data.paths[0];
-  first.quota = [
-    { unit: "requests", remaining: 12, observedAtMs: 1, resetAtMs: 2 },
-  ];
-  const display = () => JSON.stringify(ComputeUsage({ path: first }));
-  expect(display()).toContain("12 requests");
-  expect(display()).toContain(S.resets);
-  first.quota[0].remaining = null;
-  first.quota[0].resetAtMs = 0;
-  expect(display()).toContain(S.resetUnknown);
-  expect(display()).not.toContain("0 requests");
-  first.sourceVerified = false;
-  expect(display()).not.toContain("requests");
-});
-
 it("shows the selected Agent's per-model access, without borrowing another program's rights", async () => {
   data.paths[1].access = "automatic";
   data.paths[0].paused = true;

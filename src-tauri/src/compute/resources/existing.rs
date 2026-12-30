@@ -84,6 +84,7 @@ fn environment_revision(
                 // cannot isolate one restricted model or enforce its cap.
                 if access.access == Access::Revoked
                     || (access.access != Access::Unconfirmed && access.external != Rule::Allow)
+                    || !crate::compute::source::fixed_model(&service.endpoint, model)
                     || policy.requires_reading(service, model)
                     || source.is_some_and(|s| !s.windows.is_empty())
                 {

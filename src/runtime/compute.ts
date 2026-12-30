@@ -27,6 +27,7 @@ export interface ComputePath {
   combinationPriority?: number | null;
   paused: boolean;
   sourceVerified: boolean;
+  billingWorkspace?: string;
   verification?: { provider: string } | null;
   usage?: {
     currency: string;

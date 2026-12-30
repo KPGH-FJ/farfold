@@ -14,6 +14,38 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+pub(super) const BASE: &str = "https://openrouter.ai/api/v1";
+
+pub(super) fn fixed_model(model: &str) -> bool {
+    let base = model.strip_suffix(":free").unwrap_or(model);
+    !base.is_empty()
+        && base.split('/').count() <= 2
+        && !base
+            .split('/')
+            .any(|part| part.is_empty() || part.eq_ignore_ascii_case("openrouter"))
+        && base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'/' | b'_' | b'.'))
+}
+
+pub(super) fn fixed_request(body: &Value) -> bool {
+    [
+        "service_tier",
+        "provider",
+        "preset",
+        "route",
+        "models",
+        "transforms",
+        "plugins",
+        "web_search_options",
+        "auto_router",
+        "user_routing",
+        "modalities",
+    ]
+    .iter()
+    .all(|name| body.get(name).is_none())
+}
+
 const MAX_AGE: u64 = 5 * 60 * 1000;
 const DAY: u64 = 86_400_000;
 const SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -98,6 +130,7 @@ impl Report {
             path_id: path.path_id.clone(),
             service_revision: path.service_revision.clone(),
             issuer: "OpenRouter".into(),
+            workspace_only: true,
             subject: self.subject.clone(),
             tenant: self.tenant.clone(),
             billing_project: self.project.clone(),
@@ -319,18 +352,45 @@ fn dated_model(model: &str) -> bool {
         && utc(&Value::String(format!("{date}T00:00:00Z"))).is_some()
 }
 
+pub(super) fn restricted(key: &Value) -> bool {
+    !global(key)
+        || ["is_management_key", "is_provisioning_key", "disabled"]
+            .iter()
+            .any(|name| key.get(name).is_some_and(|v| v.as_bool() != Some(false)))
+        || key
+            .get("byok_usage")
+            .is_some_and(|v| v.as_f64() != Some(0.0))
+        || [
+            "limit",
+            "limit_remaining",
+            "limit_reset",
+            "effective_budget",
+        ]
+        .iter()
+        .any(|name| key.get(name).is_some_and(|v| !v.is_null()))
+        || key
+            .get("budgets")
+            .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
+}
+
+fn global(key: &Value) -> bool {
+    let Some(regions) = key.get("allowed_data_regions").and_then(Value::as_array) else {
+        return false;
+    };
+    let mut seen = BTreeSet::new();
+    regions.len() <= 3
+        && regions.iter().all(|r| {
+            r.as_str().is_some_and(|value| {
+                matches!(value, "global" | "europe" | "us") && seen.insert(value)
+            })
+        })
+        && seen.contains("global")
+}
+
 // Only comparable receipts can share an execution group. A missing field
 // does not invalidate an otherwise useful reading of the payer and balance.
 fn delivery_policy(key: &Value) -> Option<String> {
     let regions = key.get("allowed_data_regions")?.as_array()?;
-    if regions.is_empty()
-        || regions.len() > 3
-        || regions
-            .iter()
-            .any(|r| !matches!(r.as_str(), Some("global" | "europe" | "us")))
-    {
-        return None;
-    }
     let policy = key.get("data_policy")?;
     policy.get("free_model_training_disabled")?.as_bool()?;
     policy.get("paid_model_training_disabled")?.as_bool()?;
@@ -346,7 +406,8 @@ pub(super) fn report(response: &Value, now: u64) -> Option<Report> {
         return None;
     }
     let key = response.get("data")?;
-    if key.get("is_management_key")?.as_bool()?
+    if !global(key)
+        || key.get("is_management_key")?.as_bool()?
         || key.get("is_provisioning_key")?.as_bool()?
         || key
             .get("disabled")
@@ -420,7 +481,7 @@ pub(super) fn report(response: &Value, now: u64) -> Option<Report> {
         project,
         delivery_policy: delivery_policy(key),
         entitlement: digest(&(
-            "openrouter-credits",
+            "openrouter-workspace",
             key.get("is_free_tier")?.as_bool()?,
             byok,
             rules,

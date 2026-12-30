@@ -79,6 +79,7 @@ export function sameComputePath(item: ComputePath, path: ComputePath) {
     item.serviceRevision === path.serviceRevision &&
     item.source === path.source &&
     item.sourceVerified === path.sourceVerified &&
+    item.billingWorkspace === path.billingWorkspace &&
     item.access === path.access &&
     item.external === path.external &&
     item.paid === path.paid &&
@@ -173,9 +174,24 @@ export function hasVerifiedSource(
 ): path is ComputePath & { sourceVerified: true; source: string } {
   return (
     path.sourceVerified === true &&
+    path.billingWorkspace === undefined &&
     typeof path.source === "string" &&
     !!path.source.trim() &&
     !/[\p{Cc}\p{Bidi_Control}]/u.test(path.source)
+  );
+}
+
+/** Issuer-confirmed usage does not identify which account will pay next. */
+export function hasWorkspaceReading(path: ComputePath) {
+  return (
+    path.sourceVerified === false &&
+    path.source === null &&
+    typeof path.billingWorkspace === "string" &&
+    !!path.billingWorkspace.trim() &&
+    !/[\p{Cc}\p{Bidi_Control}]/u.test(path.billingWorkspace) &&
+    !!path.usage &&
+    Number.isSafeInteger(path.usage.observedAtMs) &&
+    path.usage.observedAtMs > 0
   );
 }
 

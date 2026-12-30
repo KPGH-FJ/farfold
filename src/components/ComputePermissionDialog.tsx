@@ -19,6 +19,7 @@ import { safeDestination } from "./useComputeConsent";
 import {
   describePath,
   hasVerifiedSource,
+  hasWorkspaceReading,
   sameComputePath,
   serviceOrigin,
   servicePaused,
@@ -206,7 +207,16 @@ export function ComputePermissionDialog({
                 item.serviceId === change.service.id &&
                 item.serviceRevision === change.service.revision,
             );
-            return verified.length > 0 && verified.every(hasVerifiedSource);
+            return (
+              verified.length > 0 &&
+              (verified.every(hasVerifiedSource) ||
+                verified.every(
+                  (path) =>
+                    hasWorkspaceReading(path) &&
+                    path.billingWorkspace === verified[0].billingWorkspace &&
+                    path.verification?.provider === change.provider,
+                ))
+            );
           },
         );
       if (change.kind === "global")
@@ -289,7 +299,7 @@ export function ComputePermissionDialog({
           updated.priority === input.priority &&
           (updated.combinationPriority ?? null) === input.combinationPriority &&
           (input.access !== "automatic" ||
-            (updated.sourceVerified === true &&
+            (hasVerifiedSource(updated) &&
               updated.source === change.path.source))
         );
       });

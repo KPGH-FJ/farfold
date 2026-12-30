@@ -67,6 +67,9 @@ export const STRINGS = {
     verifyError: "未能确认费用来源。请检查账号与服务，原授权不会扩大。",
     verifying: "正在核对…",
     verified: "已核对费用来源",
+    workspaceChecked:
+      "已核对工作区和用量。实际扣费方尚未确认，暂不能自动使用。",
+    workspaceOnly: "工作区可能使用另一个账号付费。实际扣费方尚未确认。",
     resetUnknown: "重置时间未知",
     service: "API 服务",
     program: "Agent",
