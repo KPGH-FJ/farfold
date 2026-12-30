@@ -648,6 +648,27 @@ async fn bare_model_echo_from_a_different_transport_never_confirms_a_provider() 
     m.disconnect(A, &f.cwd).await.unwrap();
 }
 
+const SHARED_LIMITS: &[&str] = &[
+    "写一封邮件，主题：明天开会.不要外发",
+    "写一封邮件，主题：明天开会.零新增费用",
+    "写一封邮件，请在本机处理所有资料",
+    "写一封邮件，0 新增费用",
+    "Write an email. 0 additional charges.",
+    "写一封邮件，不能花一分钱",
+    "写一封邮件，任何资料都不能离开本机",
+    "写一封邮件，内容仅限本机处理",
+    "写一封邮件，只允许免费模型",
+    "写一封邮件，必须全程在本机处理",
+    "写一封邮件，零新增费用",
+    "写一封邮件，主题：明天开会吗？不要外发",
+    "介绍产品时必须在本机处理",
+    "写一封邮件，模型必须是免费的",
+    "写一封邮件，内容必须全程在本机处理，模型也必须是免费的",
+    "Write a letter. The model must be free.",
+    "Write a letter. Only use free models.",
+    "Write a letter. Process on this device only.",
+];
+
 #[tokio::test(flavor = "multi_thread")]
 async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_boundary() {
     let f = Fixture::new();
@@ -668,21 +689,8 @@ async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_bounda
         "扣费就停",
         "别让 OpenCode 处理，写一封邮件",
         "不要交给 OpenCode，写一封邮件",
-        "写一封邮件，不能花一分钱",
-        "写一封邮件，任何资料都不能离开本机",
-        "写一封邮件，内容仅限本机处理",
-        "写一封邮件，只允许免费模型",
-        "写一封邮件，必须全程在本机处理",
-        "写一封邮件，零新增费用",
-        "写一封邮件，主题：明天开会吗？不要外发",
-        "介绍产品时必须在本机处理",
-        "写一封邮件，模型必须是免费的",
-        "写一封邮件，内容必须全程在本机处理，模型也必须是免费的",
-        "Write a letter. The model must be free.",
-        "Write a letter. Only use free models.",
-        "Write a letter. Process on this device only.",
     ];
-    for text in held {
+    for text in held.into_iter().chain(SHARED_LIMITS.iter().copied()) {
         assert!(
             submit(&f, &m, &session, None, text, false).await.is_err(),
             "{text}"
@@ -693,7 +701,7 @@ async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_bounda
         .unwrap();
     until_end(&ended, 1).await;
     assert!(f.get(A, "X").text_confirmed);
-    for (i, text) in held.iter().enumerate() {
+    for (i, text) in held.iter().chain(SHARED_LIMITS).enumerate() {
         let id = format!("restricted-{i}");
         let mut input = draft(&f, &id);
         input.blocks = blocks(text);
@@ -881,20 +889,10 @@ async fn existing_agent_checks_explicit_exclusions_at_submission_without_a_manua
         "别让 OpenCode 处理，写一封邮件",
         "不要让 OpenCode 来写这封邮件",
         "不准用 OpenCode，帮我改一下措辞",
-        "写一封邮件，不能花一分钱",
-        "写一封邮件，任何资料都不能离开本机",
-        "写一封邮件，内容仅限本机处理",
-        "写一封邮件，只允许免费模型",
-        "写一封邮件，必须全程在本机处理",
-        "写一封邮件，零新增费用",
-        "写一封邮件，主题：明天开会吗？不要外发",
-        "介绍产品时必须在本机处理",
-        "写一封邮件，模型必须是免费的",
-        "写一封邮件，内容必须全程在本机处理，模型也必须是免费的",
-        "Write a letter. The model must be free.",
-        "Write a letter. Only use free models.",
-        "Write a letter. Process on this device only.",
-    ] {
+    ]
+    .into_iter()
+    .chain(SHARED_LIMITS.iter().copied())
+    {
         let result = offer(&f, &m, A, &state.session_id, (None, None), text, || ()).await;
         assert_eq!(result, Err(dispatch::LIMITS.to_owned()), "{text}");
     }

@@ -1,4 +1,6 @@
 //! Synthetic, offline inputs. No real credentials, services or device claims.
+mod limit_tokens;
+
 use super::*;
 use Capability::*;
 use Decision::*;

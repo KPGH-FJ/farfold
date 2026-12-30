@@ -1076,20 +1076,22 @@ fn location(s: &str) -> bool {
             && (word(s, &["this", "my"]) || s.contains("on-device"))
 }
 
+pub(super) fn cost_noun(s: &str) -> bool {
+    any(s, &["费用", "成本"]) || word(s, &["cost", "costs", "fee", "fees", "charge", "charges"])
+}
+
 // A stated zero amount sets a ceiling without a modal. A bare adjective
 // such as "free" can also describe the content to be written.
 fn zero_bound(s: &str) -> bool {
-    let money = any(s, &["费用", "成本"])
-        || word(s, &["cost", "costs", "fee", "fees", "charge", "charges"]);
-    let amount = s
-        .trim_end_matches([' ', '元'])
-        .rsplit(|c: char| !c.is_ascii_digit() && c != '.')
-        .next();
-    if !money || matches!(amount, Some("0" | "0.0" | "0.00")) {
-        return money;
+    if !cost_noun(s) {
+        return false;
     }
+    let amounts = s
+        .match_indices('0')
+        .filter_map(|(at, _)| interpret::numeric_zero(s, at));
     s.match_indices('零')
         .chain(s.match_indices("zero"))
+        .chain(amounts)
         .any(|(at, number)| {
             let before = s[..at].trim_end();
             let after = s[at + number.len()..].trim_start();
@@ -1099,7 +1101,7 @@ fn zero_bound(s: &str) -> bool {
             {
                 return false;
             }
-            number == "zero"
+            number != "零"
                 || after.is_empty()
                 || before.ends_with(['为', '是'])
                 || ["费用", "成本", "新增", "额外"]
@@ -1334,10 +1336,12 @@ fn requirements(
 }
 
 fn device_processing(s: &str) -> bool {
-    let place = ["处理", "运行", "执行"]
+    let end = ["处理", "运行", "执行"]
         .iter()
-        .find_map(|p| s.strip_suffix(p))
-        .unwrap_or(s);
+        .filter_map(|p| s.find(p))
+        .min()
+        .unwrap_or(s.len());
+    let place = s[..end].trim_end().trim_end_matches('上');
     DEVICES.iter().any(|device| place.ends_with(device))
 }
 
@@ -1351,11 +1355,12 @@ fn local_only(s: &str) -> bool {
             exclusive(lead) && !topic
         })
     });
+    let directed = word(s, &["only", "must"]) || s.starts_with("process ");
     if device
         || s.starts_with('在') && device_processing(s)
         || any(s, &["this device", "this computer", "on-device"])
-            && (word(s, &["only", "must", "keep"]) || s.contains("restricted to "))
-        || word(s, &["locally"]) && (word(s, &["only", "must"]) || s.starts_with("process "))
+            && (directed || word(s, &["keep"]) || s.contains("restricted to "))
+        || word(s, &["locally"]) && directed
         || s.starts_with("keep ") && s.ends_with(" local")
     {
         return true;

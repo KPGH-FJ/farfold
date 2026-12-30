@@ -276,16 +276,54 @@ fn instructions(input: &str) -> Result<String, Action> {
     Ok(text)
 }
 
-// Only punctuation ends a subject. Use the same token boundaries as the
-// directive parser, including decimal points and grouped numbers.
+// Read a whole amount, never part of a decimal, grouped number or version.
+pub(super) fn numeric_zero(s: &str, at: usize) -> Option<(usize, &str)> {
+    let numeric = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '_');
+    if s[..at].ends_with(numeric) {
+        return None;
+    }
+    let n = s[at..].split(|c| !numeric(c)).next()?;
+    matches!(n, "0" | "0.0" | "0.00").then_some((at, n))
+}
+
+const SEPARATORS: &[char] = &['，', '；', ';', '。', '！', '!', '？', '?', '\n'];
+
+// Spaces are optional after a sentence. Keep decimal/version components
+// and dotted identifiers together unless a new directive is explicit.
+fn period_break(before: &str, after: &str) -> bool {
+    let digit = |c: char| c.is_ascii_digit();
+    if after.starts_with(digit) {
+        // A leading fraction like ".50 USD" must stay attached to its
+        // budget, including when the amount needs clarification.
+        return !before.ends_with(digit)
+            && numeric_zero(after, 0).is_some_and(|(_, n)| {
+                let rest = &after[n.len()..];
+                let tail = rest
+                    .split(|c| matches!(c, ',' | '.') || SEPARATORS.contains(&c))
+                    .next()
+                    .unwrap_or_default();
+                limits::cost_noun(&tail.to_ascii_lowercase())
+            });
+    }
+    let label = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    if !before.ends_with(label) || !after.starts_with(label) {
+        return true;
+    }
+    ["do not ", "please ", "process ", "zero "].iter().any(|p| {
+        after
+            .get(..p.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(p))
+    })
+}
+
+// Use the same token boundaries for subject masking and directives.
 fn clause_break(text: &str, i: usize, c: char) -> bool {
     let after = &text[i + c.len_utf8()..];
     let digit = |c: char| c.is_ascii_digit();
     match c {
         ',' => !(text[..i].ends_with(digit) && after.starts_with(digit)),
-        '.' => after.is_empty() || after.starts_with(char::is_whitespace),
-        '，' | '；' | ';' | '。' | '！' | '!' | '？' | '?' | '\n' => true,
-        _ => false,
+        '.' => period_break(&text[..i], after),
+        _ => SEPARATORS.contains(&c),
     }
 }
 
