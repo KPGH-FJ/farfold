@@ -438,7 +438,7 @@ function periods(now, phase, version, last, emit) {
       "period",
       "week",
       local.toISOString().slice(0, 10),
-      "在授权范围内选一条薄弱旅程完成真实工作，核对步骤、等待、理解成本与成果质量。",
+      "每周回顾仅作提醒，只读、暂停或未获授权时跳过。从活动计划已获准的真实工作中选一条薄弱旅程，核对步骤、等待、理解成本与成果质量。",
     );
     const task = last?.harnessEvaluation?.taskId ?? last?.taskId;
     if (phase === "finish" && known(task)) {

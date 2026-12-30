@@ -44,5 +44,5 @@ NEW 没有固定所属包。按[实际场景](agent-access-requirements.md#开�
 ## 维护入口
 
 - 只在状态页对应区块维护已归并结论，要求表留 `[最新结论](status.md#原编号小写)` 指针。未归并的条目同批更新参考进度与相关状态。证据按日期和主题留在 `docs/evidence/`，注明对应版本、平台、用户操作、结果和未覆盖条件。修复影响多个编号时同步核对。保留失败原件，删除过时的待办表述。
-- [专项执行位置](maintenance/spec-and-execution.md#任务级执行计划结构)记录已选任务的恢复条件。结束后退出活动目录，执行顺序仅改全局计划。[归档](archive/README.md)仅供追溯。
+- [专项执行位置](maintenance/spec-and-execution.md#任务级执行计划结构)记录恢复条件。任务结束就从全局计划的[当前可做](../plans/agent-access.md#当前可做)移出。仍被原编号查询或证据引用的计划留在原路径，首段标明历史。目录位置和[归档](archive/README.md)均不授予执行权。
 - `corepack pnpm docs:check` 核原条件、计划和导航。再按实际编号核查询结果、证据与源码。工程、安装和实测结论分别复核。PR 审查、批准与合入结果按[交付规则](development-delivery.md#独立复核和合入)核实。

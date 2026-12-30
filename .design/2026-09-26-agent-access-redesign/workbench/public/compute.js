@@ -726,7 +726,8 @@
         render('[data-act="preview"]');
         break;
       case "editTime":
-        current.note = change;
+        if (!current.note) current.note = change;
+        else if (current.note !== change) notify("已保留修改意见。清空后可填入示例。");
         expanded = false;
         render("#feedback");
         break;
