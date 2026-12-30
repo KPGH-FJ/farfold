@@ -772,33 +772,8 @@ impl AcpManager {
         let identity_read = super::identity_read::Availability::new(account_query);
         let session_tools = super::session_tools::Availability::new(agent);
         let live_status_enabled = super::recipes::goose_acp(agent);
-        let opencode_tool_outcomes = super::browser_capability::reviewed_opencode_launch(agent);
-        let kilo_shell_exit = if agent.id == "registry:kilo" {
-            let row = agent.clone();
-            let data = self.data_dir.clone();
-            store
-                .run(move |store| Ok(super::auth_route::managed_kilo(&row, store, &data)))
-                .await
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        let devin_tool_outcomes = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            && agent.id == "registry:devin"
-            && agent.source == "registry"
-            && agent.args == ["acp"]
-        {
-            let row = agent.clone();
-            let data = self.data_dir.clone();
-            store
-                .run(move |store| {
-                    super::preparation_actions::has_registry_installation(store, &row, &data)
-                })
-                .await
-                .unwrap_or(false)
-        } else {
-            false
-        };
+        let tool_launch =
+            super::live_status::ToolLaunch::review(agent, store, &self.data_dir).await;
         let receive_session_tools = session_tools.clone();
         let receive_workspace_access = workspace_access.clone();
         let receive_identity_read = identity_read.clone();
@@ -1027,7 +1002,7 @@ impl AcpManager {
                     let mut ops = ops;
                     ops.session_title_supported = init_response.session_title_supported;
                     ops.tool_outcome_source = super::live_status::ToolOutcomeSource::from_initialize(
-                        kilo_shell_exit, opencode_tool_outcomes, devin_tool_outcomes, &init_response,
+                        tool_launch, &init_response,
                     );
                     ops.configuration_dialect = if codebuddy_conversation {
                         super::session_config::Dialect::CodeBuddy

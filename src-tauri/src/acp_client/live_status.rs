@@ -29,24 +29,98 @@ pub(super) enum ToolOutcomeSource {
     Devin,
 }
 
+// This is only evidence for interpreting tool outcomes. In particular it
+// cannot grant page access or change how an Agent is launched.
+pub(super) enum ToolLaunch {
+    Unavailable,
+    Kilo,
+    DiscoveredOpenCode,
+    ManagedOpenCode(String),
+    Devin,
+}
+
+impl ToolLaunch {
+    pub(super) async fn review(
+        row: &crate::meta_store::AgentRow,
+        store: &crate::meta_store::MetaStore,
+        data: &std::path::Path,
+    ) -> Self {
+        if super::browser_capability::reviewed_opencode_launch(row) {
+            return Self::DiscoveredOpenCode;
+        }
+        if row.source != "registry"
+            || row.args != ["acp"]
+            || !matches!(
+                row.id.as_str(),
+                "registry:kilo" | "registry:devin" | "opencode"
+            )
+        {
+            return Self::Unavailable;
+        }
+        let row = row.clone();
+        let data = data.to_owned();
+        store
+            .run(move |store| {
+                Ok(match row.id.as_str() {
+                    "registry:kilo" if super::auth_route::managed_kilo(&row, store, &data) => {
+                        Self::Kilo
+                    }
+                    "registry:devin"
+                        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                            && super::preparation_actions::has_registry_installation(
+                                store, &row, &data,
+                            )? =>
+                    {
+                        Self::Devin
+                    }
+                    "opencode" if row.version.is_some() => {
+                        let executable = if cfg!(windows) {
+                            "opencode.exe"
+                        } else {
+                            "opencode"
+                        };
+                        if super::preparation_actions::managed_binary(
+                            &row,
+                            store,
+                            &data,
+                            std::path::Path::new(executable),
+                        )
+                        .is_some()
+                        {
+                            Self::ManagedOpenCode(row.version.unwrap_or_default())
+                        } else {
+                            Self::Unavailable
+                        }
+                    }
+                    _ => Self::Unavailable,
+                })
+            })
+            .await
+            .unwrap_or(Self::Unavailable)
+    }
+}
+
 impl ToolOutcomeSource {
     pub(super) fn from_initialize(
-        managed_kilo: bool,
-        reviewed_opencode: bool,
-        managed_devin: bool,
+        launch: ToolLaunch,
         handshake: &super::handshake::Handshake,
     ) -> Self {
         let Some(info) = handshake.typed.agent_info.as_ref() else {
             return Self::Unavailable;
         };
+        let reviewed_opencode = match &launch {
+            ToolLaunch::DiscoveredOpenCode => true,
+            ToolLaunch::ManagedOpenCode(version) => version == &info.version,
+            _ => false,
+        };
         // Scope interpretation of these receipts, never program admission.
         match (info.name.as_str(), info.version.as_str()) {
-            ("Kilo", "7.8.1") if managed_kilo => Self::Kilo,
+            ("Kilo", "7.8.1") if matches!(launch, ToolLaunch::Kilo) => Self::Kilo,
             ("OpenCode", "2.4.3") if reviewed_opencode => Self::OpenCode,
             ("OpenCode", "2.2.7" | "2.5.1" | "2.7.0") if reviewed_opencode => {
                 Self::OpenCodeBackground
             }
-            ("affogato", "3000.16.11") if managed_devin => Self::Devin,
+            ("affogato", "3000.16.11") if matches!(launch, ToolLaunch::Devin) => Self::Devin,
             _ => Self::Unavailable,
         }
     }

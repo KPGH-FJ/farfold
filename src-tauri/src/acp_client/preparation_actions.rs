@@ -79,6 +79,54 @@ fn recorded_installations(store: &MetaStore) -> Result<Vec<Installation>, String
         .unwrap_or_default())
 }
 
+/// A binary supplement needs the one reviewed executable under its receipt,
+/// excluding aliases, reparse points and files linked from another package.
+pub(super) fn managed_binary(
+    row: &AgentRow,
+    store: &MetaStore,
+    data: &Path,
+    relative: &Path,
+) -> Option<()> {
+    use crate::{
+        file_access::{open_directory, open_relative, stamp},
+        managed_paths::{Layout, recorded_root},
+    };
+    if row.source != "registry" || !relative.is_relative() {
+        return None;
+    }
+    let entries = recorded_installations(store).ok()?;
+    let mut exact = entries.iter().filter(|entry| {
+        entry.agent_id == row.id && entry.command == row.command && entry.args == row.args
+    });
+    let entry = exact.next()?;
+    if exact.next().is_some()
+        || entry.source != "managed"
+        || entry.program_only
+        || entry.version != row.version
+        || entry.node_launch.is_some()
+        || entry.release.is_some()
+    {
+        return None;
+    }
+    let root = recorded_root(
+        data,
+        &row.id,
+        Path::new(entry.managed_root.as_deref()?),
+        Layout::Agent,
+        false,
+    )?;
+    let command = root.join(relative);
+    if command.as_os_str() != Path::new(&row.command).as_os_str()
+        || command.canonicalize().ok()?.as_os_str() != command.as_os_str()
+    {
+        return None;
+    }
+    let directory = open_directory(&root).ok()?;
+    let file = open_relative(&directory, relative).ok()?;
+    let info = stamp(&file).ok()?;
+    (info.regular && info.links == 1).then_some(())
+}
+
 pub(super) fn has_registry_installation(
     store: &MetaStore,
     row: &AgentRow,

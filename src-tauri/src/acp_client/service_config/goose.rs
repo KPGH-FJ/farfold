@@ -7,9 +7,6 @@ use serde_json::{Value, json};
 use super::{ServiceCapability, goose_relay::Relay};
 use crate::{
     acp_client::{handshake::Handshake, session_tools::Availability},
-    file_access::{open_directory, open_relative, stamp},
-    installations::Installation,
-    managed_paths::{Layout, recorded_root},
     meta_store::{AgentRow, MetaStore},
     shell_env::EnvNames,
 };
@@ -67,39 +64,7 @@ impl Package {
     }
 
     fn installation(self, row: &AgentRow, store: &MetaStore, data: &Path) -> Option<()> {
-        let entries: Vec<Installation> =
-            serde_json::from_value(store.get_setting("installations.v1").ok()??).ok()?;
-        let mut exact = entries.iter().filter(|entry| {
-            entry.agent_id == row.id && entry.command == row.command && entry.args == row.args
-        });
-        let entry = exact.next()?;
-        if exact.next().is_some()
-            || entry.source != "managed"
-            || entry.program_only
-            || entry.version != row.version
-            || entry.node_launch.is_some()
-            || entry.release.is_some()
-        {
-            return None;
-        }
-        let root = recorded_root(
-            data,
-            &row.id,
-            Path::new(entry.managed_root.as_deref()?),
-            Layout::Agent,
-            false,
-        )?;
-        let relative = self.binary();
-        let command = root.join(&relative);
-        if command.as_os_str() != Path::new(&row.command).as_os_str()
-            || command.canonicalize().ok()?.as_os_str() != command.as_os_str()
-        {
-            return None;
-        }
-        let directory = open_directory(&root).ok()?;
-        let file = open_relative(&directory, &relative).ok()?;
-        let info = stamp(&file).ok()?;
-        (info.regular && info.links == 1).then_some(())
+        crate::acp_client::preparation_actions::managed_binary(row, store, data, &self.binary())
     }
 }
 
@@ -249,33 +214,3 @@ fn prepare(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod provider_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn a_matching_model_does_not_substitute_for_the_exact_provider() {
-        for actual in [
-            Value::Null,
-            json!([]),
-            json!([
-                {"id":"model", "category":"model", "currentValue":"fixture"},
-                {"id":"provider", "type":"select", "currentValue":"openrouter"}
-            ]),
-            json!([
-                {"id":"provider", "type":"select", "currentValue":"openai"},
-                {"id":"provider", "type":"select", "currentValue":"openai"}
-            ]),
-        ] {
-            assert!(validate_provider(Some(&actual)).is_err());
-        }
-        assert!(
-            validate_provider(Some(&json!([
-                {"id":"provider", "type":"select", "currentValue":"openai"}
-            ])))
-            .is_ok()
-        );
-    }
-}

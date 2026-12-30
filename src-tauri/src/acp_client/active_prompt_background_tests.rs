@@ -40,19 +40,36 @@ for line in sys.stdin:
 "#;
 
 async fn open(s: &mut Suite) -> Conversation {
-    let command = crate::platform_tests::python_peer(&s.cwd, "opencode", SHELL_PEER);
+    open_package(s, None).await
+}
+async fn open_package(s: &mut Suite, package: Option<(&str, bool)>) -> Conversation {
+    let (root, source, code) = if package.is_some() {
+        let parent = crate::managed_paths::prepare_agent_parent(&s.cwd, "opencode").unwrap();
+        let root = parent.join("install-synthetic");
+        std::fs::create_dir(&root).unwrap();
+        (root, "registry", SHELL_PEER.replace("2.5.1", "2.7.0"))
+    } else {
+        (s.cwd.clone(), "discovered", SHELL_PEER.to_owned())
+    };
+    let command = crate::platform_tests::python_peer(&root, "opencode", &code);
     let row = AgentRow {
         id: "opencode".into(),
         name: "Fixture".into(),
-        source: "discovered".into(),
+        source: source.into(),
         command: command.to_string_lossy().into(),
         args: vec!["acp".into()],
         env: vec![],
-        version: None,
+        version: package.map(|(version, _)| version.into()),
         handshake: None,
         created_at: 0,
         updated_at: 0,
     };
+    if let Some((_, record)) = package {
+        if record {
+            crate::installations::record(&s.store, &row, &root).unwrap();
+        }
+        assert!(!super::super::browser_capability::eligible(&row));
+    }
     let mut c = s.open_row(row, s.cwd.join("routed")).await;
     s.manager
         .session_prompt(&c.agent, &s.cwd, &c.session, blocks(0).0)
@@ -215,6 +232,39 @@ async fn earlier_launch_does_not_withdraw_an_already_offered_second_prompt() {
                     std::fs::read_to_string(s.cwd.join("sent")).unwrap(),
                     "sent\nsent\n"
                 );
+            })
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn managed_opencode_holds_new_input_only_for_matching_installation_and_runtime() {
+    for (version, record, expected) in [
+        ("2.7.0", true, true),
+        ("2.5.1", true, false),
+        ("2.7.0", false, false),
+    ] {
+        checked(move |s| {
+            Box::pin(async move {
+                let mut c = open_package(s, Some((version, record))).await;
+                release(s);
+                actor_fence(&c).await;
+                let (request, progress) =
+                    s.request(&c, "later", Instant::now() + Duration::from_secs(20));
+                let result = next(s, &c, request).await;
+                if expected {
+                    refused(s, progress, result);
+                    unconfirmed(&mut c).await;
+                } else {
+                    result.unwrap();
+                    boundary(&mut c).await;
+                    ending(&mut c).await;
+                    assert_eq!(
+                        std::fs::read_to_string(s.cwd.join("sent")).unwrap(),
+                        "sent\nsent\n"
+                    );
+                }
             })
         })
         .await;

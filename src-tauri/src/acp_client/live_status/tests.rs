@@ -309,36 +309,32 @@ fn tool_outcome_source_requires_the_reviewed_opencode_launch_and_initialize() {
     let kilo = handshake("Kilo", "7.8.1");
     let devin = handshake("affogato", "3000.16.11");
     assert!(matches!(
-        ToolOutcomeSource::from_initialize(false, reviewed_opencode_launch(&row), false, &opencode),
+        ToolOutcomeSource::from_initialize(ToolLaunch::DiscoveredOpenCode, &opencode),
         ToolOutcomeSource::OpenCode
     ));
     for other in [
-        ToolOutcomeSource::from_initialize(false, false, false, &opencode),
-        ToolOutcomeSource::from_initialize(false, true, false, &handshake("OpenCode", "2.4.4")),
-        ToolOutcomeSource::from_initialize(true, false, false, &opencode),
-        ToolOutcomeSource::from_initialize(false, true, false, &kilo),
-        ToolOutcomeSource::from_initialize(false, false, false, &devin),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Unavailable, &opencode),
         ToolOutcomeSource::from_initialize(
-            false,
-            false,
-            true,
-            &handshake("affogato", "3000.15.14"),
+            ToolLaunch::DiscoveredOpenCode,
+            &handshake("OpenCode", "2.4.4"),
         ),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Kilo, &opencode),
+        ToolOutcomeSource::from_initialize(ToolLaunch::DiscoveredOpenCode, &kilo),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Unavailable, &devin),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Devin, &handshake("affogato", "3000.15.14")),
         ToolOutcomeSource::from_initialize(
-            false,
-            false,
-            true,
+            ToolLaunch::Devin,
             &handshake("Devin Agent", "3000.16.11"),
         ),
     ] {
         assert!(matches!(other, ToolOutcomeSource::Unavailable));
     }
     assert!(matches!(
-        ToolOutcomeSource::from_initialize(true, false, false, &kilo),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Kilo, &kilo),
         ToolOutcomeSource::Kilo
     ));
     assert!(matches!(
-        ToolOutcomeSource::from_initialize(false, false, true, &devin),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Devin, &devin),
         ToolOutcomeSource::Devin
     ));
 }
@@ -367,7 +363,14 @@ fn background_command_receipt_does_not_claim_a_command_exit_or_reach_other_progr
             "protocolVersion":1, "agentInfo":{"name":"OpenCode","version":version}
         }))
         .unwrap();
-        let source = ToolOutcomeSource::from_initialize(false, reviewed, false, &handshake);
+        let source = ToolOutcomeSource::from_initialize(
+            if reviewed {
+                ToolLaunch::DiscoveredOpenCode
+            } else {
+                ToolLaunch::Unavailable
+            },
+            &handshake,
+        );
         reported_tool_outcome(source, params, "owned", "connection")
     };
     let expected = json!({"kind":"toolResultUnconfirmed","background":true,"connectionId":"connection",

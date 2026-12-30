@@ -1,5 +1,6 @@
 // Synthetic packages, no installed program or provider is accessed.
 use super::*;
+use crate::installations::Installation;
 
 fn fixture(
     package: Package,
@@ -176,4 +177,28 @@ fn unix_preserves_both_proxy_exclusions() {
     .unwrap();
     assert_eq!(env["NO_PROXY"], "one,127.0.0.1");
     assert_eq!(env["no_proxy"], "two,127.0.0.1");
+}
+
+#[test]
+fn a_matching_model_does_not_substitute_for_the_exact_provider() {
+    for actual in [
+        Value::Null,
+        json!([]),
+        json!([
+            {"id":"model", "category":"model", "currentValue":"fixture"},
+            {"id":"provider", "type":"select", "currentValue":"openrouter"}
+        ]),
+        json!([
+            {"id":"provider", "type":"select", "currentValue":"openai"},
+            {"id":"provider", "type":"select", "currentValue":"openai"}
+        ]),
+    ] {
+        assert!(validate_provider(Some(&actual)).is_err());
+    }
+    assert!(
+        validate_provider(Some(&json!([
+            {"id":"provider", "type":"select", "currentValue":"openai"}
+        ])))
+        .is_ok()
+    );
 }
