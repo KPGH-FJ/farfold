@@ -141,7 +141,7 @@ pub(super) struct Input<'a, 'event> {
 pub(super) async fn send(
     input: Input<'_, '_>,
     blocks: Vec<ContentBlock>,
-    grant: Granted,
+    mut grant: Granted,
     result: &oneshot::Sender<DispatchResult>,
 ) -> Result<Started, String> {
     let Input {
@@ -244,6 +244,26 @@ pub(super) async fn send(
     // Directory admission and the configuration writes can both outlive
     // the composer's check. Drain changes after this last asynchronous step.
     grant.recheck_locations(&blocks, location_deadline).await?;
+    if grant
+        .resource
+        .as_ref()
+        .is_some_and(|r| r.permit.automatic())
+    {
+        let mut target = grant.resource.take().ok_or("PROMPT_QUEUE_CANCELLED")?;
+        grant.resource = Some(
+            config_store
+                .store
+                .run(move |store| {
+                    target
+                        .prepared
+                        .as_ref()
+                        .ok_or("PROMPT_QUEUE_CANCELLED")?
+                        .recheck(store, &mut target.permit)?;
+                    Ok(target)
+                })
+                .await?,
+        );
+    }
     restore_config::drain(
         inbox,
         ctx,

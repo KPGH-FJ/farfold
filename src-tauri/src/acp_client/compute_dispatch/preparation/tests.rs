@@ -329,6 +329,7 @@ async fn manual_confirmation_reuses_the_original_queue_without_automatic_or_a_ne
             model: read.model,
             source: read.display,
             maximum: read.maximum,
+            decision: None,
             manual: Some(digest(&("native", "original", current()))),
         };
         let response = register(
@@ -386,3 +387,53 @@ async fn manual_confirmation_reuses_the_original_queue_without_automatic_or_a_ne
 }
 
 mod peer;
+
+#[tokio::test]
+async fn changed_competition_stops_the_original_selection_without_redirecting() {
+    for after_queue in [true, false] {
+        let f = Fixture::new();
+        let m = manager(&f);
+        observed(&f, A, "X", 2);
+        observed(&f, B, "X", 3);
+        f.enable(true);
+        let first = get(&f, &m, "ordering");
+        assert_eq!(first.agent, A);
+        if after_queue {
+            let (launch, permit) = waiting(&f, &first);
+            f.rank(B, "X", 1);
+            let mut sent = Vec::new();
+            assert!(!handoff(&f, &launch, &permit, &mut sent));
+            assert!(sent.is_empty());
+        } else {
+            f.rank(B, "X", 1);
+            assert!(
+                first
+                    .open(&f.store, &f.row(A), &f.cwd, &first.service)
+                    .is_err()
+            );
+        }
+        assert!(!first.offered());
+        assert_eq!(get(&f, &m, "next").agent, B);
+    }
+}
+#[tokio::test]
+async fn newly_observed_competitor_is_checked_but_other_services_do_not_cancel_the_winner() {
+    let f = Fixture::new();
+    let m = manager(&f);
+    observed(&f, A, "X", 2);
+    f.enable(true);
+    let plan = get(&f, &m, "before");
+    observed(&f, B, "X", 1);
+    assert!(
+        plan.open(&f.store, &f.row(A), &f.cwd, &plan.service)
+            .is_err()
+    );
+    let next = get(&f, &m, "after");
+    assert_eq!(next.agent, B);
+    f.pause("Y", true);
+    let (launch, permit) = waiting(&f, &next);
+    f.pause("Y", false);
+    let mut sent = Vec::new();
+    assert!(handoff(&f, &launch, &permit, &mut sent));
+    assert_eq!(sent, ["X"]);
+}

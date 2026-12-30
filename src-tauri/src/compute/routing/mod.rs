@@ -193,6 +193,48 @@ impl Task {
             && select::matches_limits(path, &self.limits)
     }
 
+    /// Recheck the original automatic result against all current candidates.
+    /// The caller supplies the original path, revision and confirmation, and
+    /// still owns the final draft, permission and dispatch checks.
+    pub fn still_selected(
+        &self,
+        current: &Snapshot,
+        path_ref: &str,
+        path_revision: &str,
+        confirmation: Option<Permission>,
+    ) -> bool {
+        // Fixed requests can also return Confirm. Never promote one to auto.
+        if self.intent.target != Target::Automatic
+            || self.named != Named::default()
+            || self.policy_revision.trim().is_empty()
+        {
+            return false;
+        }
+        // Keep the original task immutable. Only this comparison can evaluate
+        // a new policy revision, and no replacement plan escapes it.
+        let mut check = self.clone();
+        check.policy_revision.clone_from(&current.policy.revision);
+        match decide(&self.intent, &check, current) {
+            Decision::Prepare(plan) => {
+                confirmation.is_none()
+                    && plan.path_ref == path_ref
+                    && plan.path_revision == path_revision
+            }
+            Decision::Hold(Action::Confirm {
+                path_ref: selected,
+                permission,
+            }) => {
+                confirmation == Some(permission)
+                    && selected == path_ref
+                    && current
+                        .paths
+                        .iter()
+                        .any(|p| p.path_ref == path_ref && p.path_revision == path_revision)
+            }
+            _ => false,
+        }
+    }
+
     pub fn limits(&self) -> &Limits {
         &self.limits
     }

@@ -62,10 +62,11 @@ struct Selected {
     source: Option<String>,
     maximum: Option<Charge>,
     manual: Option<String>,
+    decision: Option<Box<selection::Recheck>>,
 }
 
-impl From<ResourcePath> for Selected {
-    fn from(path: ResourcePath) -> Self {
+impl From<(ResourcePath, selection::Recheck)> for Selected {
+    fn from((path, decision): (ResourcePath, selection::Recheck)) -> Self {
         Self {
             path_id: path.path_id,
             path_revision: path.path_revision,
@@ -76,6 +77,7 @@ impl From<ResourcePath> for Selected {
             ask: path.ask,
             source: path.source,
             maximum: path.maximum,
+            decision: Some(Box::new(decision)),
             manual: None,
         }
     }
@@ -138,6 +140,7 @@ pub(in crate::acp_client) struct Prepared {
     raw: String,
     projection: String,
     manual: Option<String>,
+    decision: Option<Box<selection::Recheck>>,
     path: String,
     revision: String,
     folder: PathBuf,
@@ -198,7 +201,7 @@ impl Prepared {
         {
             return Err(CHANGED.into());
         }
-        let permit = resources::authorize_with_consent(
+        let mut permit = resources::authorize_with_consent(
             store,
             row,
             service,
@@ -210,7 +213,20 @@ impl Prepared {
         if self.path != permit.path_id || self.revision != permit.path_revision {
             return Err(CHANGED.into());
         }
+        self.recheck(store, &mut permit)?;
         Ok(permit)
+    }
+
+    pub(in crate::acp_client) fn recheck(
+        &self,
+        store: &MetaStore,
+        permit: &mut Permit,
+    ) -> Result<(), String> {
+        match (&self.decision, permit.automatic()) {
+            (Some(check), true) => check.validate(store, permit),
+            (None, false) => Ok(()),
+            _ => Err(CHANGED.into()),
+        }
     }
 
     fn open(
@@ -360,6 +376,7 @@ fn bound_target(
         model: selected.model,
         source: permit.display,
         maximum: permit.maximum,
+        decision: None,
         manual: Some(digest(&(
             &request.session_id,
             &request.connection_id,
@@ -455,6 +472,7 @@ fn register(
         ask,
         source,
         maximum,
+        decision,
         manual,
     } = path;
     let raw = digest(&input.blocks);
@@ -487,6 +505,7 @@ fn register(
         owner,
         raw,
         projection,
+        decision,
         manual,
         path: path_id,
         revision: path_revision,

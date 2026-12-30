@@ -12,7 +12,7 @@ pub fn interpret(intent: &Intent, input: &LocalInput, snapshot: &Snapshot) -> Ta
         goals: Vec::new(),
         required: Vec::new(),
         preferred: BTreeMap::new(),
-        metrics: snapshot.policy.metrics,
+        metrics: Metrics::None,
         limits: Limits::default(),
         limit_origins: Vec::new(),
         named: Named::default(),
@@ -54,56 +54,17 @@ fn parse(task: &mut Task, input: &LocalInput, snapshot: &Snapshot) -> Result<(),
         if sentence.is_empty() {
             continue;
         }
-        let next = text[span.end..]
+        // A clause can also end at an in-sentence qualifier such as
+        // "必须" in "扣费前必须先问我". Keep the adjacent condition.
+        let tail = &text[span.end..];
+        let next = tail
             .strip_prefix(['，', ','])
+            .unwrap_or(tail)
+            .split(['，', ',', '；', ';', '。', '.', '！', '!', '？', '?', '\n'])
+            .next()
             .unwrap_or_default()
             .trim_start();
         let origin = Origin::Sentence(span);
-        if any(
-            sentence,
-            &[
-                "如果",
-                "倘若",
-                "假如",
-                "除非",
-                "若能",
-                "若需",
-                "先问我",
-                "unless ",
-                "if ",
-                "ask first",
-            ],
-        ) && any(
-            sentence,
-            &[
-                "授权",
-                "允许",
-                "可用",
-                "账号",
-                "网络",
-                "联网",
-                "上网",
-                "花钱",
-                "外发",
-                "上传",
-                "费用",
-                "付费",
-                "预算",
-                "权限",
-                "同意",
-                "account",
-                "permission",
-                "network",
-                "internet",
-                "cost",
-                "allowed",
-                "upload",
-                "available",
-                "free",
-            ],
-        ) {
-            return Err(Action::ClarifyLimits);
-        }
         let restricted = limits::read(sentence, next, &origin, task, snapshot)?;
         parts.push((sentence, origin, restricted));
     }
@@ -188,9 +149,7 @@ fn classify(
     {
         return Err(Action::ClarifyGoal);
     }
-    if metrics != Metrics::None {
-        task.metrics = metrics;
-    }
+    task.metrics = metrics;
     Ok(())
 }
 
@@ -252,6 +211,10 @@ fn instructions(input: &str) -> Result<String, Action> {
                         .map(|b| if b == b'\n' { '\n' } else { ' ' }),
                 );
                 rest = &rest[len..];
+            } else if rest.starts_with('"') && text.ends_with(|c: char| c.is_ascii_digit()) {
+                // A measurement such as 12" must not swallow a later limit.
+                text.push('"');
+                rest = &rest[1..];
             } else if rest.starts_with('\'') && !text.ends_with(word) && rest[1..].contains('\'') {
                 text.push(' ');
                 rest = &rest[1..];

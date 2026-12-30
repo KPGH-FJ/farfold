@@ -505,3 +505,53 @@ async fn bare_model_echo_from_a_different_transport_never_confirms_a_provider() 
     );
     m.disconnect(A, &f.cwd).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_boundary() {
+    let f = Fixture::new();
+    register_peer(&f);
+    let m = manager(&f);
+    let mut data = f.fact(A, "X");
+    data.settings.clear();
+    resources::observe(&f.store, data).unwrap();
+    f.rank(A, "X", 1);
+    f.enable(true);
+    let (session, ended) = open(&f, &m, None).await;
+    let held = [
+        "写一封邮件，不要扣费",
+        "写一封邮件，不要发到外部",
+        "写一封邀请信，不要把内容发给第三方，不要扣费",
+    ];
+    for text in held {
+        assert!(submit(&f, &m, &session, None, text, false).await.is_err());
+    }
+    submit(&f, &m, &session, None, "用 JSON 返回结果", false)
+        .await
+        .unwrap();
+    until_end(&ended, 1).await;
+    assert!(f.get(A, "X").text_confirmed);
+    for (i, text) in held.iter().enumerate() {
+        let id = format!("restricted-{i}");
+        let mut input = draft(&f, &id);
+        input.blocks = blocks(text);
+        assert!(matches!(
+            prepare(&f.store, &m, input, id.clone(), owner(&m, &id)).unwrap(),
+            Response::Hold { .. }
+        ));
+        assert!(submit(&f, &m, &session, None, text, false).await.is_err());
+    }
+    submit(&f, &m, &session, None, "请解释 12\" 是多少厘米", false)
+        .await
+        .unwrap();
+    until_end(&ended, 2).await;
+    m.disconnect(A, &f.cwd).await.unwrap();
+    let seen = std::fs::read_to_string(f.cwd.join("seen")).unwrap();
+    assert_eq!(
+        seen.lines().collect::<Vec<_>>(),
+        [
+            "opened",
+            "selected-1 用 JSON 返回结果",
+            "selected-1 请解释 12\" 是多少厘米"
+        ]
+    );
+}

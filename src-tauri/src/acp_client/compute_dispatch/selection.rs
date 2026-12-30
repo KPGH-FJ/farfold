@@ -145,7 +145,68 @@ fn task(
 pub(super) enum Choice {
     Hold(Action),
     Original,
-    Ready(Box<ResourcePath>),
+    Ready(Box<(ResourcePath, Recheck)>),
+}
+
+fn candidates(paths: &paths::Snapshot, cwd: &str) -> routing::Snapshot {
+    let mut snapshot = routing::Snapshot {
+        request: routing::RequestState::Fresh,
+        policy: routing::Policy {
+            revision: paths.revision.clone(),
+            automatic: paths.automatic,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for item in &paths.paths {
+        let path = candidate(item, cwd);
+        if let Some(rank) = item.priority {
+            snapshot.policy.defaults.push(routing::Preference {
+                kind: None,
+                instance_id: item.instance_id.clone(),
+                model: item.model.clone(),
+                settings: item.settings.clone(),
+                source: item.source_id.clone(),
+                rank,
+            });
+        }
+        snapshot.paths.push(path);
+    }
+    snapshot
+}
+
+/// Keep only the parsed requirements. Re-evaluate the same local decision
+/// without probing a second Agent, copying text or exposing a fallback.
+pub(super) struct Recheck {
+    task: routing::Task,
+    data: std::path::PathBuf,
+}
+
+impl Recheck {
+    pub(super) fn validate(
+        &self,
+        store: &MetaStore,
+        permit: &mut crate::compute::resources::Permit,
+    ) -> Result<(), String> {
+        let paths = paths::snapshot_for(store, &self.data, &permit.workspace)?;
+        let current = candidates(&paths, permit.workspace.to_str().ok_or(CHANGED)?);
+        let confirmation = permit.confirmation().map(|c| match c {
+            Consent::Payment => Permission::Payment,
+            Consent::External => Permission::External,
+        });
+        if !permit.automatic()
+            || !self.task.still_selected(
+                &current,
+                &permit.path_id,
+                &permit.path_revision,
+                confirmation,
+            )
+        {
+            return Err(CHANGED.into());
+        }
+        permit.competition = Some(paths.competition.ok_or(CHANGED)?);
+        Ok(())
+    }
 }
 
 pub(super) fn select(
@@ -160,31 +221,11 @@ pub(super) fn select(
         return Ok(Choice::Hold(Action::ManualChoice));
     }
     let cwd = cwd.to_str().ok_or(CHANGED)?;
-    let mut snapshot = routing::Snapshot {
-        request: routing::RequestState::Fresh,
-        aliases: aliases(store)?,
-        cards: cards(),
-        policy: routing::Policy {
-            revision: paths.revision.clone(),
-            automatic: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let mut snapshot = candidates(&paths, cwd);
+    snapshot.aliases = aliases(store)?;
+    snapshot.cards = cards();
     for item in &paths.paths {
-        let path = candidate(item, cwd);
         vocabulary(&mut snapshot, item);
-        if let Some(rank) = item.priority {
-            snapshot.policy.defaults.push(routing::Preference {
-                kind: None,
-                instance_id: item.instance_id.clone(),
-                model: item.model.clone(),
-                settings: item.settings.clone(),
-                source: item.source_id.clone(),
-                rank,
-            });
-        }
-        snapshot.paths.push(path);
     }
     let input = input::interpret_input(blocks);
     let (intent, task) = task(&input, Target::Automatic, cwd, id, &snapshot);
@@ -208,7 +249,13 @@ pub(super) fn select(
     if path_gate(&path) != ask.map_or(Gate::Allowed, Gate::Ask) {
         return Err(CHANGED.into());
     }
-    Ok(Choice::Ready(Box::new(path)))
+    Ok(Choice::Ready(Box::new((
+        path,
+        Recheck {
+            task,
+            data: data.to_owned(),
+        },
+    ))))
 }
 
 pub(super) fn fixed_candidate(

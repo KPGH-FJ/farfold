@@ -320,9 +320,12 @@ fn comparable<'a, T>(
         .then_some(first)
 }
 
-fn metrics(w: &mut Vec<Witness<'_>>, task: &Task) {
+fn metrics(w: &mut Vec<Witness<'_>>, task: &Task, policy: &Policy) {
     use Metrics::*;
-    let order = task.metrics;
+    let order = match task.metrics {
+        None => policy.metrics,
+        explicit => explicit,
+    };
     if order == None {
         return;
     }
@@ -385,7 +388,7 @@ pub(super) fn rank(w: &mut Vec<Witness<'_>>, task: &Task, policy: &Policy) {
     if single_group(w) {
         return;
     }
-    metrics(w, task);
+    metrics(w, task, policy);
     if single_group(w) {
         return;
     }
@@ -405,7 +408,7 @@ pub(super) fn rank(w: &mut Vec<Witness<'_>>, task: &Task, policy: &Policy) {
 
 fn sources(w: &mut Vec<Witness<'_>>, task: &Task, policy: &Policy) {
     preferences(w, task, &policy.presets, true);
-    metrics(w, task);
+    metrics(w, task, policy);
     best(w, |p| {
         policy
             .source_order

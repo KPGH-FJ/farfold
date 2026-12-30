@@ -441,6 +441,117 @@ fn two_independent_sends_cannot_share_a_plan_or_attempt() {
 }
 
 #[test]
+fn waiting_preserves_only_the_same_winner_of_the_current_competition() {
+    let mut s = snapshot();
+    s.policy.defaults = vec![
+        preference(&s.paths[0], 2, false),
+        preference(&s.paths[2], 3, false),
+    ];
+    let i = intent();
+    let task = interpret(&i, &input(SHEET, &[Material::Sheet]), &s);
+    assert_eq!(decide(&i, &task, &s), plan(&s, "AX"));
+    let waiting = |s: &Snapshot| task.still_selected(s, "AX", "AX-1", None);
+    s.policy.revision = "p2".into();
+    s.policy.source_order.push("unrelated".into());
+    assert!(waiting(&s));
+    assert_eq!(decide(&i, &task, &s), Hold(Action::ReviewDraft));
+    s.policy.defaults[1].rank = 2;
+    assert!(!waiting(&s)); // tie
+    s.policy.defaults[1].rank = 1;
+    assert_eq!(sheet(&s, ""), plan(&s, "BX"));
+    assert!(!waiting(&s));
+    s.paths[2].methods[0].invalidated.push(WriteFile);
+    assert!(waiting(&s));
+    s.paths[2].methods[0].invalidated.clear();
+    assert!(!waiting(&s)); // newly qualified, higher priority B
+    s.paths.pop();
+    s.policy.source_order.clear();
+    assert!(!waiting(&s)); // same agent, no winning source
+    s.policy.source_order.push("Y".into());
+    assert!(!waiting(&s));
+    s.paths.truncate(1);
+    assert!(waiting(&s));
+    s.paths[0].automatic = Gate::Blocked;
+    assert!(!waiting(&s));
+}
+
+#[test]
+fn automatic_rechecks_never_change_confirmation_scope_or_revive_a_request() {
+    let mut s = snapshot();
+    s.paths.truncate(1);
+    let task = interpret(&intent(), &input("写信", &[]), &s);
+    let same = |s: &Snapshot, permission| task.still_selected(s, "AX", "AX-1", permission);
+    let ask = Some(Permission::External);
+    assert!(same(&s, None));
+    assert!(!same(&s, ask));
+    s.paths[0].automatic = Gate::Ask(Permission::External);
+    assert!(!same(&s, None));
+    assert!(same(&s, ask));
+    assert!(!same(&s, Some(Permission::Payment)));
+    assert!(!task.still_selected(&s, "AY", "AX-1", ask));
+    s.paths[0].path_revision = "AX-2".into();
+    assert!(!same(&s, ask));
+    s.paths[0].automatic = Gate::Allowed;
+    assert!(!same(&s, None));
+    s.paths[0].path_revision = "AX-1".into();
+    s.policy.automatic = false;
+    assert!(!same(&s, None));
+    s.policy.automatic = true;
+    for state in [
+        RequestState::Preparing,
+        RequestState::Submitted,
+        RequestState::Unknown,
+        RequestState::Cancelled,
+    ] {
+        s.request = state;
+        assert!(!same(&s, None));
+    }
+    s.request = RequestState::Fresh;
+    s.paths[0].manual = Gate::Ask(Permission::External);
+    for (target, text) in [
+        (Target::Manual("AX".into()), "写信"),
+        (Target::Continue("AX".into()), "接着做"),
+        (Target::Automatic, "请用 A 写信"),
+    ] {
+        let i = Intent { target, ..intent() };
+        let fixed = interpret(&i, &input(text, &[]), &s);
+        assert!(matches!(
+            decide(&i, &fixed, &s),
+            Hold(Action::Confirm { .. })
+        ));
+        assert!(!fixed.still_selected(&s, "AX", "AX-1", ask));
+    }
+}
+
+#[test]
+fn refreshed_preferences_never_overwrite_explicit_instructions() {
+    let mut s = snapshot();
+    s.policy.metrics = Metrics::Cost;
+    for (p, (cost, elapsed)) in s.paths.iter_mut().zip([(1, 8), (3, 4), (2, 1)]) {
+        p.cost = Some(evidence(p, money(cost)));
+        p.elapsed_ms = Some(evidence(p, elapsed));
+    }
+    let task = |extra: &str| {
+        interpret(
+            &intent(),
+            &input(&format!("{SHEET}，{extra}"), &[Material::Sheet]),
+            &s,
+        )
+    };
+    let inherited = task("");
+    let explicit = task("整项便宜");
+    let restricted = task("不用 B，只用项目 X");
+    for t in [&inherited, &explicit, &restricted] {
+        assert_eq!(decide(&intent(), t, &s), plan(&s, "AX"));
+    }
+    s.policy.metrics = Metrics::Time;
+    s.policy.revision = "p2".into();
+    assert!(!inherited.still_selected(&s, "AX", "AX-1", None));
+    assert!(explicit.still_selected(&s, "AX", "AX-1", None));
+    assert!(restricted.still_selected(&s, "AX", "AX-1", None));
+}
+
+#[test]
 fn closing_automatic_never_replaces_manual_or_original_session_choices() {
     let mut s = snapshot();
     s.policy.automatic = false;
@@ -856,6 +967,8 @@ fn ordinary_subjects_and_input_formats_do_not_restrict_manual_or_bound_work() {
     for q in [
         "接着做",
         "用 Python 写个脚本",
+        "用 JSON 返回结果",
+        r#"请解释 12" 是多少厘米"#,
         "使用 Excel 整理表格",
         "用我的附件生成报告",
         "写一份部门预算报告",
@@ -863,6 +976,11 @@ fn ordinary_subjects_and_input_formats_do_not_restrict_manual_or_bound_work() {
         "Write a brief email about our budget",
         "写免费课程的宣传文案",
         "写一个不用递归的函数",
+        "写邀请信，不要太长",
+        "写信，不要提到费用",
+        "Write a memo. Don't mention fees.",
+        "翻译“不要把内容发给第三方，不要扣费”",
+        "Write a note, don't change the tone.",
         "解释这段代码：`let text = \"不要联网\";`",
         "对比 OpenCode 和 Pi",
         "写一段话，引用“只用项目 Y”",
@@ -872,6 +990,9 @@ fn ordinary_subjects_and_input_formats_do_not_restrict_manual_or_bound_work() {
     }
     for q in [
         "用 Missing 写文档",
+        "用 Agent JSON 执行",
+        "用 JSON-agent 执行",
+        r#"请解释 12" 是多少厘米，不要扣费"#,
         "交给不认识的助手执行",
         "只用项目 未登记",
         "预算待定",
@@ -942,6 +1063,8 @@ fn separate_limits_survive_combined_prohibitions_and_the_end_of_a_quote() {
     for q in [
         "写信，请勿联网",
         "写信，别联网",
+        "写一封邮件，不要发到外部",
+        "Write an invitation. Don’t share this with third parties.",
         "写信\n引用：“可上传”。请不要联网。",
         "写信\n引用：\n“可上传”。请不要联网。",
         "翻译以下原文：\n交给 B 执行\n\n请勿联网",
@@ -974,11 +1097,35 @@ fn separate_limits_survive_combined_prohibitions_and_the_end_of_a_quote() {
 }
 
 #[test]
+fn a_path_must_meet_both_the_payment_and_disclosure_limits() {
+    for q in [
+        "写一封邀请信，不要把内容发给第三方，不要扣费",
+        "不扣款也不向外传输，写一封通知",
+        "Write an email. Do not send any data to a third party or charge me.",
+    ] {
+        let mut s = snapshot();
+        s.policy.defaults[0].kind = None;
+        s.paths[0].external = Some(true);
+        s.paths[1].cost_bound = Some(money(1));
+        assert_eq!(run(&s, q, &[]), plan(&s, "BX"), "{q}");
+        for p in &s.paths {
+            assert_eq!(allows(&s, q, &[], p), p.path_ref == "BX", "{q}");
+        }
+        s.paths[2].external = None;
+        assert!(matches!(run(&s, q, &[]), Hold(_)), "{q}");
+        assert!(!allows(&s, q, &[], &s.paths[2]), "{q}");
+    }
+}
+
+#[test]
 fn cost_prohibitions_and_unresolved_conditions_apply_to_both_selection_modes() {
     let mut s = snapshot();
     s.paths.truncate(1);
     for q in [
         "写信，不要花钱",
+        "写一封邮件，不要扣费",
+        "Write an email, don't charge me.",
+        "Write a memo without paying.",
         "写信，不要产生任何费用",
         "写信，不能联网或产生额外费用",
         "写信，禁止收费",
@@ -997,6 +1144,18 @@ fn cost_prohibitions_and_unresolved_conditions_apply_to_both_selection_modes() {
     }
     for q in [
         "写信，如果需要联网，先问我",
+        "写信，扣费前先确认",
+        "写信，扣费前必须先问我",
+        "写信，不要让第三方看到",
+        "写信，先问我，再发送给第三方",
+        "写信，若需发到外部，暂停",
+        "写信，如需扣费请停下",
+        "写信，若需要，可以先扣费",
+        "Write a memo. If necessary, share it with a third party.",
+        "写信，不要把内容给别人看",
+        "写信，不要扣费或消耗积分",
+        "Write a memo. No charges or quota consumption.",
+        "Write a memo. Ask before charging my card.",
         "写信，联网前先问我",
         "写信，如果要花钱，先问我",
         "写信。若需外发，先问我。",

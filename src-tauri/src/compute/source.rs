@@ -11,7 +11,7 @@ use crate::{
     meta_store::MetaStore,
 };
 use serde::Deserialize;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use tauri::{AppHandle, Manager, Webview};
 
 mod openrouter;
@@ -36,7 +36,8 @@ struct Target {
     revision: String,
     policy_revision: String,
     service_revision: String,
-    paths: Vec<String>,
+    first: ResourcePath,
+    paths: BTreeMap<String, Option<String>>,
 }
 
 impl Target {
@@ -46,29 +47,34 @@ impl Target {
         }
         let id = input.service_id;
         let service_revision = snapshot.services.get(&id).ok_or(CHANGED)?.clone();
-        let mut paths = Vec::new();
-        let mut model = None;
+        let mut paths = BTreeMap::new();
+        let mut first = None;
         for path in snapshot.paths.into_iter().filter(|p| p.service_id == id) {
             if path.paused {
                 return Err(PAUSED.into());
             }
             if path.service_revision != service_revision
-                || path.verification.is_none_or(|v| v.provider != "OpenRouter")
+                || path
+                    .verification
+                    .as_ref()
+                    .is_none_or(|v| v.provider != "OpenRouter")
             {
                 return Err(UNVERIFIED.into());
             }
-            paths.push(path.path_id);
-            model.get_or_insert(path.model);
+            paths.insert(path.path_id.clone(), path.reading.clone());
+            first.get_or_insert(path);
         }
+        let first = first.ok_or(UNVERIFIED)?;
         Ok(Self {
             selection: ServiceSelection {
                 id,
-                model: model.ok_or(UNVERIFIED)?,
+                model: first.model.clone(),
                 revision: Some(service_revision.clone()),
             },
             revision: input.revision,
             policy_revision: snapshot.policy_revision,
             service_revision,
+            first,
             paths,
         })
     }
@@ -83,12 +89,11 @@ impl Target {
             .iter()
             .filter(|path| path.service_id == self.selection.id)
             .collect();
-        if (!published && self.revision != snapshot.revision)
-            || self.policy_revision != snapshot.policy_revision
+        if self.policy_revision != snapshot.policy_revision
             || snapshot.services.get(&self.selection.id) != Some(&self.service_revision)
             || paths.len() != self.paths.len()
-            || paths.iter().zip(&self.paths).any(|(path, expected)| {
-                path.path_id != *expected
+            || paths.iter().any(|path| {
+                !self.paths.contains_key(&path.path_id)
                     || path.service_revision != self.service_revision
                     || path.paused
                     || (published && !path.source_verified)
@@ -109,7 +114,7 @@ impl Target {
         report: &openrouter::Report,
         first: &ResourcePath,
     ) -> Result<(), String> {
-        resources::restrict_read(store, &self.policy_revision, &report.fact(first), |model| {
+        resources::restrict_read(store, &report.fact(first), |model| {
             report.windows(model).next().is_some()
         })
     }
@@ -121,16 +126,30 @@ impl Target {
         request_for(&service.endpoint, service.secret)
     }
 
-    fn finish(&self, store: &MetaStore, data: &Path, result: Read) -> Result<Snapshot, String> {
-        let before = paths::snapshot(store, data)?;
-        if before.services.get(&self.selection.id) != Some(&self.service_revision) {
+    fn finish(
+        &self,
+        store: &MetaStore,
+        data: &Path,
+        result: Read,
+        active: Result<(), String>,
+    ) -> Result<Snapshot, String> {
+        let before = paths::snapshot(store, data);
+        // A later issuer receipt or replacement key wins. A settings update
+        // or a reply from a conversation is not a new billing observation.
+        if let Ok(current) = &before
+            && (current.services.get(&self.selection.id) != Some(&self.service_revision)
+                || current.paths.iter().any(|path| {
+                    path.service_id == self.selection.id
+                        && path.reading.is_some()
+                        && self.paths.get(&path.path_id) != Some(&path.reading)
+                }))
+        {
             return Err(CHANGED.into());
         }
         if let Err(ReadError::Refused) = result {
             resources::suspend(store, &self.selection.id, &self.service_revision)?;
             return Err(PAUSED.into());
         }
-        let selected = self.check(&before, false)?;
         let publish = || {
             let report = result.map_err(|error| match error {
                 ReadError::Unverified(message) => message,
@@ -138,7 +157,10 @@ impl Target {
             })?;
             // The issuer attests this configuration, never a model selection
             // or an Agent grant. Each path is checked again by the resource owner.
-            self.restrict(store, &report, selected.first().ok_or(CHANGED)?)?;
+            self.restrict(store, &report, &self.first)?;
+            active?;
+            let before = before?;
+            let selected = self.check(&before, false)?;
             for path in selected {
                 resources::observe(store, report.fact(path))?;
             }
@@ -232,7 +254,11 @@ pub(crate) async fn compute_verify_source(
                 }
             };
             // The vault may have blocked on a system prompt.
-            target.check(&paths::snapshot(store, &root)?, false)?;
+            let current = paths::snapshot(store, &root)?;
+            if target.revision != current.revision {
+                return Err(CHANGED.into());
+            }
+            target.check(&current, false)?;
             Ok((target, request, slot, activity))
         })
         .await?;
@@ -241,8 +267,7 @@ pub(crate) async fn compute_verify_source(
     store
         .run(move |store| {
             let (_slot, _activity) = (slot, activity);
-            caller(&webview)?;
-            target.finish(store, &data, result)
+            target.finish(store, &data, result, caller(&webview))
         })
         .await
 }

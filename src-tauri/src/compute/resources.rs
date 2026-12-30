@@ -126,10 +126,12 @@ pub(super) struct Evidence {
     payer: String,
     pub display: String,
     transport: Option<Transport>,
+    model: String,
     pub maximum: Option<Charge>,
     pub usage: Option<Usage>,
     pub billing: String,
     pub windows: Vec<Limit>,
+    pub reading: String,
     pub revision: String,
     agent_id: String,
     service_id: String,
@@ -149,7 +151,7 @@ impl Live {
     fn check_read(
         &self,
         service: &Service,
-        source_id: &str,
+        source_id: Option<&str>,
         observed_at_ms: u64,
         expires_at_ms: u64,
         now: u64,
@@ -160,7 +162,8 @@ impl Live {
                 old.service_id == service.id
                     && old.service_revision == service.revision
                     && (old.observed_at_ms > observed_at_ms
-                        || (old.observed_at_ms == observed_at_ms && old.source_id != source_id))
+                        || (old.observed_at_ms == observed_at_ms
+                            && source_id.is_some_and(|id| old.source_id != id)))
             })
         {
             return Err(VERIFY.into());
@@ -174,6 +177,47 @@ impl Live {
                 && fact.observed_at_ms <= now
                 && now < fact.expires_at_ms
         })
+    }
+
+    /// Only live text paths in this workspace can change the current
+    /// comparison. A rename, an unrelated grant, or an unverified model
+    /// cannot invalidate a reservation. Reuse the same review as the picker.
+    pub(super) fn competition(
+        &self,
+        policy: &Policy,
+        services: &[Service],
+        workspace: &Path,
+        now: u64,
+    ) -> String {
+        let eligible = self
+            .sources
+            .iter()
+            .filter_map(|(path, evidence)| {
+                let service = services.iter().find(|s| {
+                    s.id == evidence.service_id && s.revision == evidence.service_revision
+                })?;
+                let candidate = review(
+                    policy,
+                    self,
+                    Request {
+                        path,
+                        model: &evidence.model,
+                        service,
+                        workspace: Some(workspace),
+                        automatic: true,
+                        now,
+                    },
+                );
+                (candidate.text_confirmed && (candidate.allowed.is_ok() || candidate.ask.is_some()))
+                    .then_some((
+                        path,
+                        candidate.revision,
+                        candidate.ask,
+                        candidate.access.priority,
+                    ))
+            })
+            .collect::<Vec<_>>();
+        digest(&eligible)
     }
 
     pub fn retire_path(&mut self, path: &str) {
@@ -227,21 +271,22 @@ fn valid_currency(currency: &str) -> bool {
 /// path. An interruption between paths must not leave a second model open.
 pub(super) fn restrict_read(
     store: &MetaStore,
-    user_revision: &str,
     fact: &SourceFact,
     limited: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
-    let (_, payer, source_id) = fact.ownership();
+    let (_, payer, _) = fact.ownership();
     store.with_resource_settings(None, |_, _, values, raw| {
         let service = resource::selected(values, &fact.service_id, &fact.model)?;
         let mut policy = Policy::read(raw)?;
-        if service.revision != fact.service_revision || policy.user_revision() != user_revision {
+        // An outdated permission form cannot grant or clear anything, but
+        // it cannot suppress a restriction confirmed for this same key.
+        if service.revision != fact.service_revision {
             return Err(CHANGED.into());
         }
         live(store, |state| {
             state.check_read(
                 &service,
-                &source_id,
+                None,
                 fact.observed_at_ms,
                 fact.expires_at_ms,
                 now()?,
@@ -326,7 +371,7 @@ pub(crate) fn observe_reconciled(
             let now = now()?;
             state.check_read(
                 &service,
-                &source_id,
+                Some(&source_id),
                 fact.observed_at_ms,
                 fact.expires_at_ms,
                 now,
@@ -365,10 +410,12 @@ pub(crate) fn observe_reconciled(
                     source_id,
                     payer,
                     transport,
+                    model: fact.model,
                     maximum: fact.maximum,
                     usage: fact.usage,
                     billing,
                     windows: fact.windows,
+                    reading: revision.clone(),
                     revision,
                     agent_id: row.id,
                     service_id: service.id,
@@ -744,6 +791,7 @@ pub(crate) struct Permit {
     pub workspace: PathBuf,
     agent_id: String,
     automatic: bool,
+    pub competition: Option<String>,
     connection_only: bool,
     consent: Option<Consent>,
     intent: String,
@@ -783,7 +831,13 @@ impl Permit {
         ]
         .iter()
         .map(|s| s.len())
-        .chain(self.source_id.iter().chain(&self.display).map(String::len))
+        .chain(
+            self.source_id
+                .iter()
+                .chain(&self.display)
+                .chain(&self.competition)
+                .map(String::len),
+        )
         .chain(self.maximum.iter().map(|cost| cost.currency.len()))
         .chain([
             self.workspace.as_os_str().len(),
@@ -857,6 +911,9 @@ fn authorize_stage(
         if instance != instance_id(agent, sdk) {
             return Err(CHANGED.into());
         }
+        let candidates = automatic
+            .then(|| resource::services(values.clone()))
+            .transpose()?;
         let service = resource::selected(values, &selection.id, &selection.model)?;
         if selection
             .revision
@@ -869,6 +926,7 @@ fn authorize_stage(
         let path = path_id(&instance, &service.id, &selection.model);
         let policy = Policy::read(raw)?;
         live(store, |state| {
+            let now = now()?;
             let review = review(
                 &policy,
                 state,
@@ -878,7 +936,7 @@ fn authorize_stage(
                     service: &service,
                     workspace: Some(workspace),
                     automatic,
-                    now: now()?,
+                    now,
                 },
             );
             let (intent_id, consent) = task.unwrap_or(("connection", review.ask));
@@ -901,6 +959,9 @@ fn authorize_stage(
                     workspace: workspace.to_path_buf(),
                     agent_id: agent.id.clone(),
                     automatic,
+                    competition: candidates
+                        .as_ref()
+                        .map(|services| state.competition(&policy, services, workspace, now)),
                     connection_only: task.is_none(),
                     consent,
                     intent: digest(&intent_id),
@@ -927,6 +988,10 @@ pub(crate) fn with_permit<T, E>(
     }
     store.with_resource_settings(Some(&permit.agent_id), |row, sdk, values, raw| {
         let row = row.ok_or(CHANGED)?;
+        let candidates = permit
+            .automatic
+            .then(|| resource::services(values.clone()))
+            .transpose()?;
         let service = resource::selected(values, &identity.id, &identity.model)?;
         if !service.matches(identity, launch_revision) {
             return Ok((None, None));
@@ -941,6 +1006,12 @@ pub(crate) fn with_permit<T, E>(
         let policy = Policy::read(raw)?;
         live(store, |state| {
             let now = now()?;
+            if let Some(services) = candidates
+                && permit.competition.as_ref()
+                    != Some(&state.competition(&policy, &services, &permit.workspace, now))
+            {
+                return Err(CHANGED.into());
+            }
             let review = review(
                 &policy,
                 state,

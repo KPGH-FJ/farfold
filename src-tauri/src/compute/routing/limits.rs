@@ -233,7 +233,11 @@ fn identify(
         // A disclosed but absent executor is never replaced. Ordinary input
         // nouns such as "用公开样表" and "不用做幻灯片" are not selectors.
         let object = rest.strip_prefix("我的").unwrap_or(rest);
-        let format = object.split(|c: char| !c.is_ascii_alphanumeric()).next();
+        let format = object
+            .split(|c: char| {
+                !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | '+')
+            })
+            .next();
         if expected.is_none()
             && !strict
             && matches!(
@@ -244,6 +248,7 @@ fn identify(
                         | "javascript"
                         | "typescript"
                         | "sql"
+                        | "json"
                         | "excel"
                         | "word"
                         | "markdown"
@@ -516,6 +521,8 @@ fn prohibition(s: &str) -> bool {
             "禁止",
             "禁用",
             "别用",
+            "别扣",
+            "别发",
             "不得",
             "不能",
             "不许",
@@ -528,10 +535,25 @@ fn prohibition(s: &str) -> bool {
             "请勿",
             "不产生",
             "不新增",
+            "不扣",
+            "不收取",
+            "不发",
+            "不把",
+            "不向",
+            "不对外",
+            "不外传",
+            "不分享",
+            "不外泄",
+            "不传",
+            "不计费",
+            "不收费",
+            "不付",
+            "不花钱",
             "不使用",
             "不用",
             "do not ",
             "don't ",
+            "don’t ",
             "must not ",
             "never ",
             "without ",
@@ -540,9 +562,62 @@ fn prohibition(s: &str) -> bool {
     )
 }
 
-fn local_only(s: &str, prohibited: bool) -> bool {
-    prohibited
-        && any(
+fn word(s: &str, terms: &[&str]) -> bool {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| terms.contains(&w))
+}
+
+// Use the same subjects for conditional approvals and prohibitions. When a
+// subject is clear but the requested boundary isn't, stop before selection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    Absent,
+    Unclear,
+    Explicit,
+}
+
+fn disclosure(s: &str) -> Subject {
+    let transfer = any(
+        s,
+        &[
+            "发送", "发给", "发到", "发往", "转发", "转交", "分享", "共享",
+        ],
+    ) || any(s, &["传输", "传给", "传到", "传送", "提供给"])
+        || word(
+            s,
+            &[
+                "send",
+                "sending",
+                "share",
+                "sharing",
+                "forward",
+                "forwarding",
+                "transfer",
+                "transmit",
+                "disclose",
+                "disclosing",
+            ],
+        );
+    let recipient = any(
+        s,
+        &[
+            "第三方",
+            "别人",
+            "他人",
+            "外人",
+            "任何人",
+            "third part",
+            "third-part",
+        ],
+    ) || word(s, &["others", "anyone"]);
+    let outside = recipient
+        || any(
+            s,
+            &["外部", "对外", "向外", "外面", "外网", "云端", "outside"],
+        );
+    if transfer && outside
+        || recipient && any(s, &["提供", "透露"])
+        || any(
             s,
             &[
                 "联网",
@@ -551,9 +626,8 @@ fn local_only(s: &str, prohibited: bool) -> bool {
                 "互联网",
                 "上传",
                 "外发",
+                "外传",
                 "云服务",
-                "发给外部",
-                "对外发送",
                 "internet",
                 "network",
                 "upload",
@@ -562,40 +636,191 @@ fn local_only(s: &str, prohibited: bool) -> bool {
                 "external",
             ],
         )
+    {
+        Subject::Explicit
+    } else if transfer
+        || outside
+            && (any(s, &["给", "让", "看到", "提交", "处理", "访问"])
+                || word(s, &["pass", "submit", "access"]))
         || any(
             s,
             &[
-                "仅本地",
-                "仅在本地",
-                "仅本机",
-                "仅在本机",
-                "只在本地",
-                "只在本机",
-                "只用本机",
-                "仅用本机",
-                "只用本地",
-                "不外发",
-                "不上传",
-                "不联网",
-                "不上网",
-                "禁网",
-                "离线处理",
-                "断网",
-                "完全离线",
-                "必须离线",
-                "全程离线",
-                "只能本地",
-                "本地处理",
-                "数据不出",
-                "local only",
-                "local-only",
-                "offline only",
-                "strictly offline",
-                "on device only",
-                "on-device only",
-                "network access forbidden",
+                "外部",
+                "向外",
+                "外界",
+                "发出去",
+                "传出去",
+                "隐私",
+                "透露",
+                "泄露",
+                "泄密",
+                "外泄",
+                "云",
+                "disclos",
             ],
         )
+    {
+        Subject::Unclear
+    } else {
+        Subject::Absent
+    }
+}
+
+fn payment(s: &str) -> Subject {
+    // A writing instruction can describe a fee. Strip only an unambiguous
+    // object at the end, keeping any preceding prohibition in force.
+    let s = [
+        "提到费用",
+        "提到扣费",
+        "提费用",
+        "mention costs",
+        "mention fees",
+        "charge the battery",
+    ]
+    .into_iter()
+    .find_map(|suffix| s.strip_suffix(suffix))
+    .unwrap_or(s);
+    // Free execution is not proof that an allowance won't be debited.
+    if any(s, &["余额", "额度", "积分", "点数", "太贵", "花太多"])
+        || word(s, &["balance", "credits", "quota"])
+    {
+        Subject::Unclear
+    } else if s.contains("费用") && any(s, &["产生", "新增", "额外", "收取", "扣", "付"])
+        || s.contains('扣') && s.contains('钱')
+        || any(
+            s,
+            &[
+                "花钱",
+                "收费",
+                "付费",
+                "扣费",
+                "扣款",
+                "计费",
+                "付钱",
+                "no extra cost",
+                "no additional cost",
+                "no cost",
+                "spend money",
+                "spending money",
+            ],
+        )
+        || word(s, &["incur", "incurring"]) && word(s, &["cost", "costs"])
+        || word(
+            s,
+            &[
+                "charge", "charges", "charging", "charged", "fee", "fees", "bill", "billing",
+                "pay", "paying", "payment", "payments", "paid",
+            ],
+        )
+    {
+        Subject::Explicit
+    } else if any(s, &["开销", "开支", "支付", "扣除", "扣减"])
+        || word(s, &["spend", "spending", "deduct", "debit"])
+        || (any(s, &["费用", "花费"]) || word(s, &["cost", "costs"])) && !budget_requested(s)
+    {
+        Subject::Unclear
+    } else {
+        Subject::Absent
+    }
+}
+
+fn asks_first(s: &str) -> bool {
+    any(
+        s,
+        &[
+            "先问我",
+            "先确认",
+            "先向我",
+            "先征求",
+            "经我同意",
+            "未经",
+            "ask first",
+            "ask me",
+            "ask before",
+            "confirm before",
+            "confirm first",
+        ],
+    )
+}
+
+fn gated(s: &str, next: &str, data: Subject, cost: Subject) -> bool {
+    let conditional = any(
+        s,
+        &[
+            "如果",
+            "若",
+            "假如",
+            "如需",
+            "必要时",
+            "除非",
+            "要是",
+            "的话",
+            "unless ",
+            "if ",
+        ],
+    );
+    let sensitive = data != Subject::Absent
+        || cost != Subject::Absent
+        || any(
+            s,
+            &[
+                "授权",
+                "允许",
+                "可用",
+                "账号",
+                "预算",
+                "budget",
+                "权限",
+                "同意",
+                "account",
+                "permission",
+                "allowed",
+                "available",
+                "free",
+            ],
+        );
+    sensitive && asks_first(next)
+        || (conditional || asks_first(s))
+            && (sensitive
+                || disclosure(next) != Subject::Absent
+                || payment(next) != Subject::Absent)
+}
+
+fn local_only(s: &str) -> bool {
+    any(
+        s,
+        &[
+            "仅本地",
+            "仅在本地",
+            "仅本机",
+            "仅在本机",
+            "只在本地",
+            "只在本机",
+            "只用本机",
+            "仅用本机",
+            "只用本地",
+            "不外发",
+            "不上传",
+            "不联网",
+            "不上网",
+            "禁网",
+            "离线处理",
+            "断网",
+            "完全离线",
+            "必须离线",
+            "全程离线",
+            "只能本地",
+            "本地处理",
+            "数据不出",
+            "local only",
+            "local-only",
+            "offline only",
+            "strictly offline",
+            "on device only",
+            "on-device only",
+            "network access forbidden",
+        ],
+    )
 }
 
 pub(super) fn read(
@@ -608,43 +833,25 @@ pub(super) fn read(
     let s = directive(sentence);
     let k = &mut task.limits;
     let denied = prohibition(s);
-    let local = local_only(s, denied);
+    let data = disclosure(s);
+    let cost = payment(s);
+    if gated(s, next, data, cost) {
+        return Err(Action::ClarifyLimits);
+    }
+    let local = local_only(s) || denied && data == Subject::Explicit;
     let no_tools =
         denied && any(s, &["用工具", "任何工具", "tools"]) || any(s, &["不调用工具", "禁止工具"]);
     let free = s == "免费"
-        || denied
-            && any(
-                s,
-                &[
-                    "花钱",
-                    "收费",
-                    "付费",
-                    "产生费用",
-                    "产生任何费用",
-                    "新增费用",
-                    "新增任何费用",
-                    "额外费用",
-                ],
-            )
+        || denied && cost == Subject::Explicit
         || any(
             s,
             &[
                 "零成本",
-                "不付费",
                 "不额外付费",
-                "不花钱",
                 "必须免费",
                 "只用免费",
                 "零费用",
-                "no extra cost",
-                "no new charges",
-                "no extra charge",
-                "no additional cost",
-                "no paid",
-                "no charge",
-                "no cost",
                 "free only",
-                "do not pay",
             ],
         );
     k.local_only |= local;
@@ -669,11 +876,11 @@ pub(super) fn read(
     found |= target;
     // A recognized restriction must not hide an unresolved second one.
     let unresolved = denied
-        && (!local && any(s, &["分享", "隐私", "云", "send", "share"])
+        && (data == Subject::Unclear
+            || cost == Subject::Unclear
             || !target && any(s, &["账号", "账户", "资源", "account"])
             || !target && !local && any(s, &["服务", "接口", "api"])
-            || !no_tools && any(s, &["调用", "工具", "tool"])
-            || !free && any(s, &["付费", "pay"]));
+            || !no_tools && any(s, &["调用", "工具", "tool"]));
     if unresolved
         || k.source
             .as_ref()

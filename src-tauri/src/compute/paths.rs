@@ -49,6 +49,8 @@ pub(crate) struct ResourcePath {
     #[serde(skip)]
     pub source_id: Option<String>,
     #[serde(skip)]
+    pub(super) reading: Option<String>,
+    #[serde(skip)]
     pub maximum: Option<Charge>,
     #[serde(skip)]
     pub settings: String,
@@ -69,6 +71,8 @@ pub(crate) struct Snapshot {
     pub scopes: Vec<Scope>,
     #[serde(skip)]
     pub(super) policy_revision: String,
+    #[serde(skip)]
+    pub competition: Option<String>,
     #[serde(skip)]
     pub(super) services: BTreeMap<String, String>,
 }
@@ -170,6 +174,7 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
                             state.quota.balances(&e.billing, &e.windows, now)
                         }),
                         source_id: known.map(|e| e.source_id.clone()),
+                        reading: known.map(|e| e.reading.clone()),
                         maximum: known.and_then(|e| e.maximum.clone()),
                         settings: manual
                             .settings
@@ -184,6 +189,9 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
         }
     }
     paths.sort_unstable_by(|left, right| left.path_id.cmp(&right.path_id));
+    let competition = workspace
+        .filter(|_| policy.automatic())
+        .map(|cwd| state.competition(&policy, &services, cwd, now));
     let services = services
         .into_iter()
         .map(|service| (service.id, service.revision))
@@ -197,6 +205,7 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
         paths,
         scopes: policy.scopes(),
         policy_revision,
+        competition,
         services,
     })
 }

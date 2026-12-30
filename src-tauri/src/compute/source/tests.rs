@@ -118,7 +118,7 @@ impl Fixture {
     }
 
     fn finish(&self, target: &Target, read: Read) -> Result<Snapshot, String> {
-        target.finish(&self.store, self.dir.path(), read)
+        target.finish(&self.store, self.dir.path(), read, Ok(()))
     }
 
     fn publish(&self, value: &Value) -> Snapshot {
@@ -414,6 +414,84 @@ fn conservative_hard_budget_and_failed_read() {
     assert!(!selected(&f.all()).source_verified);
 }
 
+#[tokio::test]
+async fn completing_another_turn_cannot_hide_a_new_budget_or_preserve_a_failed_read() {
+    for success in [false, true] {
+        let mut f = Fixture::new();
+        let first = openrouter::report(&body(), resources::now().unwrap() - 2_000).unwrap();
+        let initial = f.finish(&f.target(), Ok(first)).unwrap();
+        let path = selected(&initial);
+        resources::confirm_settings(
+            &f.store,
+            &path.path_id,
+            &path.service_revision,
+            path.source_id.as_deref().unwrap(),
+            "confirmed",
+        )
+        .unwrap();
+        let in_flight = f.permit(path).unwrap();
+        let target = f.target();
+        let read = if success {
+            Ok(openrouter::report(&capped(), resources::now().unwrap()).unwrap())
+        } else {
+            Err(ReadError::Unverified(UNVERIFIED.into()))
+        };
+        let (release, delayed) = tokio::sync::oneshot::channel();
+        let waiting = async { f.finish(&target, delayed.await.unwrap()) };
+        let other = async {
+            resources::text_outcome(&f.store, &in_flight, resources::now().unwrap(), true);
+            assert_ne!(f.all().revision, target.revision);
+            assert!(release.send(read).is_ok());
+        };
+        let (result, ()) = tokio::join!(waiting, other);
+        if success {
+            let current = result.unwrap();
+            assert!(!selected(&current).available);
+            assert_eq!(selected(&current).quota.len(), 1);
+            f.reopen();
+            assert!(!f.manual(selected(&f.all())));
+        } else {
+            assert!(result.is_err());
+            assert!(!selected(&f.all()).source_verified);
+        }
+    }
+}
+
+#[test]
+fn a_stale_permission_form_can_only_tighten_the_same_credential() {
+    let mut f = Fixture::new();
+    let target = f.target();
+    let read = openrouter::report(&capped(), resources::now().unwrap()).unwrap();
+    f.pause(true);
+    f.pause(false);
+    assert!(f.finish(&target, Ok(read)).is_err());
+    f.reopen();
+    let current = f.all();
+    assert!(!selected(&current).source_verified);
+    assert!(!f.manual(selected(&current)));
+    assert!(
+        current
+            .paths
+            .iter()
+            .any(|p| p.service_id == "two" && p.available)
+    );
+}
+
+#[test]
+fn losing_the_window_cannot_publish_a_source_or_discard_its_limit() {
+    let mut f = Fixture::new();
+    let target = f.target();
+    let report = openrouter::report(&capped(), resources::now().unwrap()).unwrap();
+    assert!(
+        target
+            .finish(&f.store, f.dir.path(), Ok(report), Err(CHANGED.into()))
+            .is_err()
+    );
+    f.reopen();
+    let path = f.all();
+    assert!(!selected(&path).source_verified && !selected(&path).available);
+}
+
 #[test]
 fn revoked_or_changed_policy_rejects_late_refresh_and_cannot_regrant() {
     let f = Fixture::new();
@@ -444,13 +522,20 @@ fn revoked_or_changed_policy_rejects_late_refresh_and_cannot_regrant() {
 fn old_credential_or_old_report_cannot_replace_new_evidence_or_pause_new_service() {
     let f = Fixture::new();
     let stale = f.target();
-    let old = openrouter::report(&body(), resources::now().unwrap()).unwrap();
+    let old = openrouter::report(&capped(), resources::now().unwrap()).unwrap();
     let mut pool = f.store.get_setting(SETTING).unwrap().unwrap();
     pool[0]["secretRef"] = json!("replacement");
     f.store.set_setting(SETTING, &pool).unwrap();
     assert!(f.finish(&stale, Ok(old)).is_err());
     assert!(f.finish(&stale, Err(ReadError::Refused)).is_err());
     assert!(!selected(&f.all()).paused);
+    assert!(f.manual(selected(&f.all())));
+    assert!(
+        f.store
+            .get_setting(MetaStore::RESOURCE_POLICY)
+            .unwrap()
+            .is_none()
+    );
     let first = f.target();
     let published = f.publish(&body());
     assert!(
