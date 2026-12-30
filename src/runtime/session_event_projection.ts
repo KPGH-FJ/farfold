@@ -18,15 +18,16 @@ import { replacePermissionEffect } from "./permission_effect";
 import { retainReportedDetails } from "./reported_details";
 import { hasOwnUpdate, isHistoryMarkerShape } from "./session_open_replay";
 import { conversationReadState } from "./conversation_read_state";
-import { historyBlocksContinuation, pauseQueue, removeQueued } from "./queue";
+import {
+  historyBlocksContinuation,
+  parkBackgroundWork,
+  pauseQueue,
+  removeQueued,
+} from "./queue";
 import { STRINGS } from "./strings";
 import { forgetSessionIdentity } from "./session_identity_types";
 import { receiveSessionUsage } from "./session_usage_notification";
-import {
-  recordUnconfirmedHistoricalOutcome,
-  type ThreadState,
-  type ToolContent,
-} from "./session_types";
+import { type ThreadState, type ToolContent } from "./session_types";
 import type { PromptRequestOwner } from "./prompt_admission";
 import {
   applyUpdate,
@@ -379,7 +380,7 @@ export function applySessionEvent(
       ((e.sessionId !== undefined && e.sessionId !== s.nativeSessionId) ||
         (activityConnectionId !== undefined &&
           activityConnectionId !== s.connectionId) ||
-        earlierReply(s, update))
+        earlierReply(s, update, effects.promptOwner()))
     ) {
       // A foreign update or a repeated earlier ID cannot produce a result,
       // release queued input or complete the current notification.
@@ -485,14 +486,21 @@ interface DisplayUpdate {
   toolCallId?: unknown;
   content?: { type?: unknown; text?: unknown };
 }
-function earlierReply(s: ThreadState, update: DisplayUpdate | null): boolean {
-  // ACP v1 permits an absent or null ID. Only an actual repeated
-  // identifier can tie a chunk back to the preceding round.
+function earlierReply(
+  s: ThreadState,
+  update: DisplayUpdate | null,
+  owner?: PromptRequestOwner,
+): boolean {
+  if (update?.sessionUpdate !== "agent_message_chunk") return false;
+  // Saving an optimistic queue item can overlap the previous turn's
+  // notifications. Before IPC no response can belong to the new item.
   if (
-    update?.sessionUpdate !== "agent_message_chunk" ||
-    update.messageId == null
+    s.promptSubmission?.dispatched === false ||
+    owner?.hasPendingPreparation()
   )
-    return false;
+    return true;
+  // ACP v1 permits an absent or null ID on a live reply.
+  if (update.messageId == null) return false;
   const id = update.messageId;
   if (typeof id !== "string" || !id.trim()) return true;
   const tail = s.items.at(-1);
@@ -506,15 +514,6 @@ function earlierReply(s: ThreadState, update: DisplayUpdate | null): boolean {
     (entry, i) =>
       i < s.roundItemBase && entry.kind === "agent" && entry.messageId === id,
   );
-}
-
-/** A late launch is still part of the same conversation. Keep any following
- * input parked, including an item already in local preparation, without
- * cancelling an independent prompt that has actually been handed off. */
-function parkBackgroundWork(thread: ThreadState) {
-  recordUnconfirmedHistoricalOutcome(thread);
-  thread.historicalOutcomeRestored = "parked";
-  if (!thread.queuePaused) pauseQueue(thread, "stopped");
 }
 
 function receiveReportedToolOutcome(

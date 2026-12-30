@@ -139,6 +139,11 @@ pub(super) struct Input<'a, 'event> {
     pub unresolved: bool,
     pub service_revision_rejected: &'a mut bool,
 }
+pub(super) fn observe_text(ctx: &DispatchContext<'_>, params: &serde_json::Value) {
+    let launch = ctx.ops.life.resource.get().map(AsRef::as_ref);
+    super::super::compute_dispatch::observe_text(launch, ctx.session_id, params);
+}
+
 pub(super) async fn send(
     input: Input<'_, '_>,
     blocks: Vec<ContentBlock>,
@@ -165,6 +170,7 @@ pub(super) async fn send(
     if grant.connection_id != ctx.ops.connection_id || grant.session_id != ctx.session_id {
         return Err("SESSION_UNAVAILABLE".into());
     }
+    ctx.tools.require_prompt_ready()?;
     if ctx.compactions.busy() {
         return Err("上下文整理尚未结束，请等待明确结果".into());
     }
@@ -277,6 +283,7 @@ pub(super) async fn send(
         mutation,
     );
     config_store.validate_provider(configuration.modern_options())?;
+    ctx.tools.require_prompt_ready()?;
     if ctx.compactions.busy() {
         return Err("上下文整理尚未结束，请等待明确结果".into());
     }

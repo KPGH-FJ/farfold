@@ -1,6 +1,7 @@
 import {
   hasActiveTools,
   hasPendingRequests,
+  recordUnconfirmedHistoricalOutcome,
   type PromptBlock,
   type ThreadState,
 } from "./session_types";
@@ -38,6 +39,7 @@ export interface PromptAdmission {
     | "send_wait_payload"
     | "send_wait_cancelled"
     | "send_wait_timeout"
+    | "background_unconfirmed"
     | "attachment_unavailable"
     | "work_disabled"
     | "unavailable"
@@ -107,6 +109,15 @@ export function updateReviewedQueueAttachments(
   updates.forEach(({ index }, i) => {
     state.queued[index] = copies[i];
   });
+}
+
+/** A late launch is still part of the same conversation. Keep any following
+ * input parked, including an item already in local preparation, without
+ * cancelling an independent prompt that has actually been handed off. */
+export function parkBackgroundWork(thread: ThreadState) {
+  recordUnconfirmedHistoricalOutcome(thread);
+  thread.historicalOutcomeRestored = "parked";
+  if (!thread.queuePaused) pauseQueue(thread, "stopped");
 }
 
 export function historyBlocksContinuation(s: ThreadState): boolean {

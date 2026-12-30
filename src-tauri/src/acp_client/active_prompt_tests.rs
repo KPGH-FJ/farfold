@@ -86,6 +86,8 @@ impl AcpManager {
         .await
     }
 }
+#[path = "active_prompt_background_tests.rs"]
+mod background;
 const TEXT_BYTES: usize = 64 * 1024;
 const MAX_EVENTS: usize = 128;
 #[cfg(windows)]
@@ -236,6 +238,11 @@ impl Suite {
             created_at: 0,
             updated_at: 0,
         };
+        self.open_row(row, fence).await
+    }
+
+    async fn open_row(&mut self, row: AgentRow, fence: PathBuf) -> Conversation {
+        let agent = row.id.as_str();
         if self.store.get_agent(agent).unwrap().is_none() {
             self.store.insert_agent(&row).unwrap();
         }

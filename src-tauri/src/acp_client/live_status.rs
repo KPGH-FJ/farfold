@@ -321,7 +321,7 @@ pub(crate) fn forward_update(
     owner: &Owner,
     stopping_owned_tool: bool,
     events: &super::pump::SessionSink,
-) {
+) -> bool {
     let media = tool_media(&params, owner);
     let result = reported_tool_outcome(
         owner
@@ -333,9 +333,15 @@ pub(crate) fn forward_update(
     );
     let params = super::tool_media::guard_notification(params);
     (events)(history_point(params, owner));
+    // Only the local interpretation of this exact route can block a later
+    // offer. A raw annotation, replay or a retired sink has no such authority.
+    let mut background = false;
     if let Some(result) = result
         && owner.route_owner()
     {
+        background = owner.opening.is_none()
+            && owner.display_allowed.load(Ordering::SeqCst)
+            && result["background"] == true;
         (events)(result);
     }
     // The raw callback may synchronously retire its route. Recheck before the
@@ -345,6 +351,7 @@ pub(crate) fn forward_update(
     {
         (events)(media);
     }
+    background
 }
 
 fn reported_tool_outcome(

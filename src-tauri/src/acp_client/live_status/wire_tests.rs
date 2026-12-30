@@ -74,8 +74,11 @@ async fn background_command_receipt_preserves_raw_live_and_stop_and_rechecks_own
     let received = captured.clone();
     let sink: super::super::pump::SessionSink =
         Arc::new(move |value| received.lock().unwrap().push(value));
+    assert!(!forward_update(raw.clone(), &owner, false, &sink));
+    captured.lock().unwrap().clear();
+    owner.set_display_allowed(true);
     for stopping in [false, true] {
-        forward_update(raw.clone(), &owner, stopping, &sink);
+        assert!(forward_update(raw.clone(), &owner, stopping, &sink));
         assert_eq!(
             *captured.lock().unwrap(),
             [
@@ -93,7 +96,7 @@ async fn background_command_receipt_preserves_raw_live_and_stop_and_rechecks_own
         received.lock().unwrap().push(value);
         routes.lock().unwrap().get_mut(session).unwrap().control = replacement.clone();
     });
-    forward_update(raw.clone(), &owner, true, &replaces_route);
+    assert!(!forward_update(raw.clone(), &owner, true, &replaces_route));
     assert_eq!(*captured.lock().unwrap(), [raw]);
     fixture.manager.stop_for_shutdown();
 }

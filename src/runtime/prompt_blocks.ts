@@ -41,6 +41,8 @@ export function promptRejectionNotice(result: PromptAdmission): string | null {
       return P.cancelled;
     case "attachment_unavailable":
       return P.attachmentUnavailable;
+    case "background_unconfirmed":
+      return P.backgroundPending;
     case "send_wait_timeout":
       return P.timeout;
     case "compute_review":

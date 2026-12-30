@@ -344,8 +344,7 @@ fn handle_session_dispatch(dispatch: Dispatch, ctx: &mut DispatchContext<'_>) {
         Dispatch::Notification(message) => {
             if message.method() == "session/update" {
                 let (_, params) = message.into_parts();
-                let launch = ctx.ops.life.resource.get().map(AsRef::as_ref);
-                super::compute_dispatch::observe_text(launch, &params);
+                prompt::observe_text(ctx, &params);
                 // Observe the owner before a terminal update removes its tool.
                 let stopping_owned_tool = ctx.prompt_cancelling
                     && params
@@ -360,12 +359,13 @@ fn handle_session_dispatch(dispatch: Dispatch, ctx: &mut DispatchContext<'_>) {
                 let file_input = super::reported_file_input::input_event(&params);
                 // Raw passthrough moves the owned envelope after passive reads.
                 // Unknown fields and `_meta` survive untouched.
-                super::live_status::forward_update(
+                let background = super::live_status::forward_update(
                     params,
                     ctx.live_status,
                     stopping_owned_tool,
                     ctx.events,
                 );
+                ctx.tools.observe_background(background);
                 if let Some(activity) = compaction_activity {
                     (ctx.events)(activity);
                 }

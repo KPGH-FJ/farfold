@@ -581,6 +581,55 @@ it("protects a late background result for the original ended round without treat
   expect(f.s.activeToolCallIds).toEqual([]);
 });
 
+it.each(["before", "after", "absent"])(
+  "keeps the locally refused next prompt exactly once when the earlier launch hint arrives %s the rejection",
+  async (when) => {
+    const f = setup();
+    const { key } = f.s;
+    await threads.send(key, [{ type: "text", text: "Initial" }]);
+    startCommand(f);
+    f.reply();
+    const next = [{ type: "text" as const, text: "Second" }];
+    const last = [{ type: "text" as const, text: "Third" }];
+    f.s.queued.push(next, last);
+    const normal = invoke.getMockImplementation()!;
+    let release!: () => void;
+    invoke.mockImplementation((command: string, ...args: unknown[]) => {
+      if (command !== "session_prompt") return normal(command, ...args);
+      offer(args[0] as PromptArgs, "waiting");
+      return new Promise((resolve) => {
+        release = () =>
+          resolve({ status: "rejected", reason: "background_unconfirmed" });
+      });
+    });
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    expect(f.s.promptSubmission?.dispatched).toBe(true);
+    if (when === "before") reportBackground(f);
+    release();
+    await tick();
+    if (when === "after") reportBackground(f);
+    expect.soft(f.s.queued).toEqual([next, last]);
+    expect.soft(f.s.queuePaused).toBe("stopped");
+    expect.soft(f.s.uncertainPrompt).toBeNull();
+    expect
+      .soft(
+        f.s.items.some(
+          (v) => v.kind === "notice" && v.message.includes("后台命令"),
+        ),
+      )
+      .toBe(true);
+    expect.soft(showUnknownOutcome(f.s)).toBe(true);
+    expect.soft(threads.canContinueQueue(f.s)).toBe(false);
+    expect.soft(draftQueues.read(key)?.outcomeUnknown).toBe(true);
+    invoke.mockImplementation(normal);
+    await threads.continueQueue(key);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
+    ).toHaveLength(2);
+  },
+);
+
 it.each(["preparing", "offered"])(
   "keeps an older background receipt when a new input is %s",
   async (phase) => {
@@ -685,6 +734,93 @@ it.each(["with-queue", "without-queue", "foreign", "fresh"])(
       expect.soft(f.submissions().length).toBe(before);
     }
     if (situation === "with-queue") expect.soft(f.s.queued).toEqual([pending]);
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+    ).toHaveLength(2);
+  },
+);
+
+it.each(["omitted", "null", "different", "own"])(
+  "does not count a late reply during local queue preparation (%s)",
+  async (shape) => {
+    const f = setup();
+    const { key, nativeSessionId: sessionId } = f.s;
+    await threads.send(key, [{ type: "text", text: "First" }]);
+    f.reply();
+    const next = [{ type: "text" as const, text: "Next" }];
+    const pending = [{ type: "text" as const, text: "Last" }];
+    f.s.queued.push(next, pending);
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    expect(f.s.promptSubmission?.dispatched).toBe(false);
+    const late = {
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        ...(shape === "different"
+          ? { messageId: "late" }
+          : shape === "null"
+            ? { messageId: null }
+            : {}),
+        content: { type: "text", text: "Earlier response" },
+      },
+    };
+    f.event(late);
+    await tick();
+    expect(f.s.running).toBe(true);
+    expect
+      .soft(
+        f.s.items.some((item) => item.kind === "raw" && item.update === late),
+      )
+      .toBe(true);
+    if (shape === "own") f.reply();
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    const current = f.s.items.filter((i) => i.kind === "settled").at(-1);
+    expect.soft(current).toMatchObject({ replyReceived: shape === "own" });
+    if (shape !== "own") {
+      expect.soft(f.s.queuePaused).toBe("no_result");
+      expect.soft(f.s.queued).toEqual([pending]);
+    }
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+    ).toHaveLength(shape === "own" ? 3 : 2);
+  },
+);
+
+it.each(["waiting", "preparing"])(
+  "old text during native %s cannot release the third message",
+  async (phase) => {
+    const f = setup();
+    const { key } = f.s;
+    await threads.send(key, [{ type: "text", text: "First" }]);
+    f.reply();
+    const next = [{ type: "text" as const, text: "Second" }];
+    const last = [{ type: "text" as const, text: "Third" }];
+    f.s.queued.push(next, last);
+    const normal = invoke.getMockImplementation()!;
+    let accept!: () => void;
+    invoke.mockImplementation((command: string, ...args: unknown[]) => {
+      if (command !== "session_prompt") return normal(command, ...args);
+      const owner = args[0] as PromptArgs;
+      offer(owner, phase);
+      return new Promise((resolve) => {
+        accept = () => {
+          offer(owner);
+          resolve({ status: "accepted" });
+        };
+      });
+    });
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    expect(f.s.promptAdmission?.phase).toBe(phase);
+    f.reply();
+    invoke.mockImplementation(normal);
+    accept();
+    await tick();
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    expect.soft(f.s.queuePaused).toBe("no_result");
+    expect.soft(f.s.queued).toEqual([last]);
     expect(
       invoke.mock.calls.filter(([name]) => name === "session_prompt"),
     ).toHaveLength(2);

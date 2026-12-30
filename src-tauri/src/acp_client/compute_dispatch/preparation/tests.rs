@@ -274,6 +274,64 @@ async fn a_scoped_confirmation_cannot_outlive_the_input_policy_or_automatic_swit
 }
 
 #[tokio::test]
+async fn an_earlier_message_never_establishes_new_text_eligibility() {
+    let f = Fixture::new();
+    let m = manager(&f);
+    let mut data = f.fact(A, "X");
+    data.settings = digest(&current());
+    resources::observe(&f.store, data).unwrap();
+    f.rank(A, "X", 1);
+    f.enable(true);
+    let launch = before_launch(
+        &f.store,
+        &f.row(A),
+        &f.cwd,
+        &mut Some(f.selection(A, "X")),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let chunk = |id: Value| {
+        json!({"sessionId":"own","update":{
+            "sessionUpdate":"agent_message_chunk","messageId":id,
+            "content":{"type":"text","text":"A response"}
+        }})
+    };
+    observe_text(Some(&launch), "own", &chunk(json!("replayed")));
+    observe_text(Some(&launch), "another", &chunk(json!("fresh")));
+    let turn = |ids: Vec<Value>, complete| {
+        let permit = f.permit(A, "X", false, "manual").unwrap();
+        let reply = Reply::start(
+            Some(&launch),
+            "own",
+            &f.store,
+            Some(Box::new(permit)),
+            &current(),
+        )
+        .unwrap();
+        for id in ids {
+            observe_text(Some(&launch), "own", &chunk(id));
+        }
+        reply.finish(complete);
+        f.get(A, "X").text_confirmed
+    };
+    assert!(!turn(vec![json!("replayed")], true));
+    assert!(!turn(vec![json!("cancelled")], false));
+    assert!(!turn(vec![json!("cancelled")], true));
+    assert!(matches!(
+        prepare_one(&f, &m, "stale"),
+        Response::Hold { .. }
+    ));
+    assert!(!turn(vec![json!(false), json!(" ")], true));
+    assert!(turn(
+        vec![json!("cancelled"), json!("fresh"), json!("fresh")],
+        true
+    ));
+    assert!(!turn(vec![json!("fresh"), json!("cancelled")], true));
+    assert!(turn(vec![Value::Null], true));
+}
+
+#[tokio::test]
 async fn eligibility_needs_a_positive_matching_reply_with_the_exact_settings_and_location() {
     let f = Fixture::new();
     let m = manager(&f);
@@ -307,6 +365,7 @@ async fn eligibility_needs_a_positive_matching_reply_with_the_exact_settings_and
         .unwrap();
         observe_text(
             Some(&l),
+            "own",
             &json!({"sessionId":session,"update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}),
         );
         reply.finish(success);

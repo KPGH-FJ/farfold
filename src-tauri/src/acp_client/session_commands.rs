@@ -595,6 +595,7 @@ fn prompt_failure_admission(error: &str) -> PromptAdmission {
         "FAILED: PROMPT_QUEUE_PAYLOAD" => "send_wait_payload",
         "FAILED: PROMPT_QUEUE_CANCELLED" => "send_wait_cancelled",
         "FAILED: PROMPT_QUEUE_TIMEOUT" => "send_wait_timeout",
+        "FAILED: PROMPT_BACKGROUND_UNCONFIRMED" => "background_unconfirmed",
         "FAILED: PROMPT_ATTACHMENT_UNAVAILABLE" => "attachment_unavailable",
         "FAILED: PROMPT_QUEUE_UNAVAILABLE" => "unavailable",
         "UNAVAILABLE" | "FAILED: SESSION_UNAVAILABLE" => "unavailable",

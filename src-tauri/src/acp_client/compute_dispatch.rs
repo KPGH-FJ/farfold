@@ -62,7 +62,7 @@ pub(super) struct Launch {
     source: Option<String>,
     confirm: bool,
     prepared: Option<Arc<Prepared>>,
-    text: Mutex<Weak<TextObservation>>,
+    text: Mutex<TextEvidence>,
 }
 
 impl Launch {
@@ -520,31 +520,54 @@ struct TextObservation {
     received: AtomicBool,
 }
 
-/// Only observe the active prompt's own raw update, before presentation.
-/// A history replay, thought, tool output or another session is not a reply.
-pub(super) fn observe_text(launch: Option<&Launch>, params: &Value) {
+/// Scoped to this configured process. Remember only opaque identities, never
+/// the reply body. Replays and cancelled replies also retire their IDs.
+#[derive(Default)]
+struct TextEvidence {
+    active: Weak<TextObservation>,
+    seen: std::collections::HashSet<String>,
+}
+
+pub(super) fn observe_text(launch: Option<&Launch>, session: &str, params: &Value) {
     let Some(launch) = launch else {
         return;
     };
-    if params
-        .pointer("/update/sessionUpdate")
-        .and_then(Value::as_str)
-        != Some("agent_message_chunk")
+    if params.get("sessionId").and_then(Value::as_str) != Some(session)
+        || params
+            .pointer("/update/sessionUpdate")
+            .and_then(Value::as_str)
+            != Some("agent_message_chunk")
+        || params
+            .pointer("/update/content/type")
+            .and_then(Value::as_str)
+            != Some("text")
+        || params
+            .pointer("/update/content/text")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
     {
         return;
     }
-    let Some(text) = launch.text.lock().ok().and_then(|guard| guard.upgrade()) else {
+    let Ok(mut evidence) = launch.text.lock() else {
         return;
     };
-    if params.get("sessionId").and_then(Value::as_str) == Some(text.session.as_str())
-        && params
-            .pointer("/update/content/type")
-            .and_then(Value::as_str)
-            == Some("text")
-        && params
-            .pointer("/update/content/text")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
+    // ACP v1 allows omitted/null IDs. At capacity, never evict a retired
+    // identity to admit a duplicate as evidence for a later automatic task.
+    match params.pointer("/update/messageId") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(id))
+            if id.len() <= 1024 && !id.trim().is_empty() && !id.chars().any(char::is_control) =>
+        {
+            if evidence.seen.len() >= 4096
+                || !evidence.seen.insert(credentials::digest(&(session, id)))
+            {
+                return;
+            }
+        }
+        _ => return,
+    }
+    if let Some(text) = evidence.active.upgrade()
+        && text.session == session
     {
         text.received.store(true, Ordering::Release);
     }
@@ -574,7 +597,7 @@ impl Reply {
             session: session.into(),
             received: AtomicBool::new(false),
         });
-        *launch?.text.lock().ok()? = Arc::downgrade(&text);
+        launch?.text.lock().ok()?.active = Arc::downgrade(&text);
         Some(Self {
             text,
             store: store.clone(),

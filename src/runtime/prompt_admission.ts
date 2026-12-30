@@ -546,6 +546,11 @@ export class PromptRequestOwner {
     if (this.cancelRequested && !this.cancelling) void this.cancel(false);
     return true;
   }
+  hasPendingPreparation(): boolean {
+    return (
+      this.receipt !== null && !this.offered && !this.ended && this.current()
+    );
+  }
   isOffered(): boolean {
     return this.offered;
   }

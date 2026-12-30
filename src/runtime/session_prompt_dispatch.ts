@@ -17,6 +17,7 @@ import {
 import {
   canContinueQueue,
   canDrain,
+  parkBackgroundWork,
   pauseQueue,
   removeQueued,
   type PromptAdmission,
@@ -395,6 +396,13 @@ export async function drainPrompt(
         // Rejected admission proves this prompt never began; no completion
         // can arrive to settle a stop requested while its reply was pending.
         withdrawPendingDisplay(result);
+        if (result.reason === "background_unconfirmed") {
+          // The admission reply can arrive before (or without) the older
+          // launch hint. This request is still queued and was never offered.
+          if (s.connectionId === submission.connectionId) parkBackgroundWork(s);
+          else if (!s.queuePaused) pauseQueue(s, "unavailable");
+          return reject(result.reason);
+        }
         if (
           result.reason === "service_unavailable" &&
           s.connectionId === submission.connectionId &&

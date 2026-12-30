@@ -1,0 +1,179 @@
+//! A synthetic peer reports a background launch after the first prompt
+//! already ended. Fence the second submission on both sides of admission.
+use super::*;
+
+const SHELL_PEER: &str = r#"
+import json,sys,time,threading,pathlib
+root=pathlib.Path.cwd()
+sid="owned-shell"
+def send(**packet):
+ print(json.dumps(dict(jsonrpc="2.0",**packet)),flush=True)
+def update(tag,**fields):
+ send(method="session/update",params=dict(sessionId=sid,update=dict(sessionUpdate=tag,**fields)))
+def late():
+ while not (root/"release-command").exists(): time.sleep(.005)
+ update("tool_call_update",toolCallId="cmd",status="completed",rawOutput={"metadata":{"status":"running","shellID":"cmd-owner"}})
+ send(id=900,method="fixture/inbox_fence",params={})
+for line in sys.stdin:
+ m=json.loads(line)
+ method=m.get("method")
+ if method=="initialize":
+  send(id=m["id"],result=dict(protocolVersion=1,agentCapabilities={},authMethods=[],agentInfo=dict(name="OpenCode",version="2.5.1")))
+ elif method=="session/new": send(id=m["id"],result=dict(sessionId=sid))
+ elif method=="session/prompt":
+  first=not (root/"sent").exists()
+  with (root/"sent").open("a") as f: f.write("sent\n")
+  if first:
+   update("tool_call",toolCallId="cmd",title="Synthetic",kind="execute",status="in_progress")
+   update("tool_call_update",toolCallId="cmd",status="completed")
+  update("agent_message_chunk",content=dict(type="text",text="answer"))
+  send(id=m["id"],result=dict(stopReason="end_turn"))
+  if first: threading.Thread(target=late,daemon=True).start()
+ elif method is None and m.get("id")==900:
+  assert m["error"]["code"]==-32601
+  (root/"routed").write_text("prior-updates-dispatched")
+"#;
+
+async fn open(s: &mut Suite) -> Conversation {
+    let command = crate::platform_tests::python_peer(&s.cwd, "opencode", SHELL_PEER);
+    let row = AgentRow {
+        id: "opencode".into(),
+        name: "Fixture".into(),
+        source: "discovered".into(),
+        command: command.to_string_lossy().into(),
+        args: vec!["acp".into()],
+        env: vec![],
+        version: None,
+        handshake: None,
+        created_at: 0,
+        updated_at: 0,
+    };
+    let mut c = s.open_row(row, s.cwd.join("routed")).await;
+    s.manager
+        .session_prompt(&c.agent, &s.cwd, &c.session, blocks(0).0)
+        .await
+        .unwrap();
+    ending(&mut c).await;
+    c
+}
+async fn ending(c: &mut Conversation) {
+    while let Some(v) = c.events.recv().await {
+        if v["kind"] == "turnEnd" {
+            assert_eq!(v["stopReason"], "end_turn", "{v}");
+            return;
+        }
+    }
+    panic!("no ending");
+}
+async fn unconfirmed(c: &mut Conversation) {
+    while let Some(v) = c.events.recv().await {
+        if v["kind"] == "toolResultUnconfirmed" {
+            assert_eq!(v["connectionId"], c.connection);
+            assert_eq!(v["sessionId"], c.session);
+            assert_eq!(v["background"], true);
+            return;
+        }
+    }
+    panic!("no owned receipt");
+}
+fn release(s: &Suite) {
+    std::fs::write(s.cwd.join("release-command"), "now").unwrap();
+}
+
+async fn next(s: &Suite, c: &Conversation, request: Request) -> Result<(), String> {
+    s.manager
+        .admit_prompt(Input {
+            agent: &c.agent,
+            cwd: &s.cwd,
+            session: &c.session,
+            blocks: blocks(1).0,
+            request,
+            store: &s.store,
+        })
+        .await
+}
+fn refused(s: &Suite, mut progress: mpsc::UnboundedReceiver<Progress>, result: Result<(), String>) {
+    assert_eq!(result, Err("FAILED: PROMPT_BACKGROUND_UNCONFIRMED".into()));
+    while let Ok(event) = progress.try_recv() {
+        assert_ne!(event.phase, Phase::Offered);
+    }
+    assert_eq!(
+        std::fs::read_to_string(s.cwd.join("sent")).unwrap(),
+        "sent\n"
+    );
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn previous_background_launch_during_a_capacity_wait_prevents_the_next_offer() {
+    checked(|s|Box::pin(async move{
+    let mut c=open(s).await;
+    let mut a=s.open(1,"agent-a","empty").await;
+    let mut b=s.open(2,"agent-b","empty").await;
+    for (index,other) in [(2,&mut a),(3,&mut b)]{
+        let (content,digest)=blocks(index);
+        s.manager.session_prompt(&other.agent,&s.cwd,&other.session,content).await.unwrap();
+        start(other,&digest).await;
+    }
+    let (request,mut progress)=s.request(&c,"queued",Instant::now()+Duration::from_secs(20));
+    let outcome={
+        let pending=next(s,&c,request);
+        tokio::pin!(pending);
+        tokio::select!{_=waiting(&mut progress)=>{},_=&mut pending=>panic!("must be queued")}
+        release(s);
+        actor_fence(&c).await;
+        s.manager.session_cancel(&a.agent,&s.cwd,&a.session).await.unwrap();
+        terminal(&mut a).await;
+        pending.await
+    };
+    unconfirmed(&mut c).await;
+    s.manager.session_cancel(&b.agent,&s.cwd,&b.session).await.unwrap();
+    terminal(&mut b).await;
+    refused(s,progress,outcome);
+ })).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn previous_background_launch_during_a_config_save_prevents_the_next_offer() {
+    checked(|s|Box::pin(async move{
+    let mut c=open(s).await;
+    let (request,progress)=s.request(&c,"preparing",Instant::now()+Duration::from_secs(20));
+    let life=&s.lives[0];
+    assert_eq!(life.work.load(Ordering::SeqCst),0);
+    let database=rusqlite::Connection::open(s.cwd.join("metadata.db")).unwrap();
+    database.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let outcome={
+        let pending=next(s,&c,request);
+        tokio::pin!(pending);
+        tokio::select!{
+            _=async{while life.work.load(Ordering::SeqCst)==0{tokio::task::yield_now().await;}}=>{},
+            value=&mut pending=>panic!("resolved before saving: {value:?}"),
+        }
+        release(s);
+        actor_fence(&c).await;
+        database.execute_batch("ROLLBACK").unwrap();
+        pending.await
+    };
+    unconfirmed(&mut c).await;
+    refused(s,progress,outcome);
+ })).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn earlier_launch_does_not_withdraw_an_already_offered_second_prompt() {
+    checked(|s| {
+        Box::pin(async move {
+            let mut c = open(s).await;
+            let (request, mut progress) =
+                s.request(&c, "offered", Instant::now() + Duration::from_secs(20));
+            next(s, &c, request).await.unwrap();
+            while progress.recv().await.unwrap().phase != Phase::Offered {}
+            release(s);
+            ending(&mut c).await;
+            unconfirmed(&mut c).await;
+            assert_eq!(
+                std::fs::read_to_string(s.cwd.join("sent")).unwrap(),
+                "sent\nsent\n"
+            );
+        })
+    })
+    .await;
+}

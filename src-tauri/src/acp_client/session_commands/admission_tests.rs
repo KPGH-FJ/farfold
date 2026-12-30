@@ -58,6 +58,7 @@ fn send_wait_timeout_serialization_requires_exact_unsent_native_code() {
 fn compute_refusals_are_correctable_only_with_a_definite_pre_offer_receipt() {
     for (code, reason) in [
         ("PROMPT_COMPUTE_LIMITS", "compute_limits"),
+        ("PROMPT_BACKGROUND_UNCONFIRMED", "background_unconfirmed"),
         ("PROMPT_COMPUTE_REVIEW", "compute_review"),
     ] {
         let rejected = prompt_failure_admission(&format!("FAILED: {code}"));

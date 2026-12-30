@@ -22,6 +22,7 @@ pub(super) struct ToolActivity {
     active: BTreeMap<String, bool>,
     lease: Option<WorkLease>,
     live: bool,
+    background_unconfirmed: bool,
     prompt_owner: Option<u64>,
     permission_input: Option<permission_input::PermissionInput>,
     stopped_close: stopped_close::Proof,
@@ -34,6 +35,7 @@ impl ToolActivity {
             active: BTreeMap::new(),
             lease: None,
             live: false,
+            background_unconfirmed: false,
             prompt_owner: None,
             permission_input: None,
             stopped_close: Default::default(),
@@ -147,6 +149,17 @@ impl ToolActivity {
         self.permission_input = None;
         self.stopped_close.invalidate();
         self.owned_stop = None;
+    }
+    // This is not an active tool lease or evidence of an exit. Keep the
+    // next input held on this live route without interrupting an offered turn.
+    pub(super) fn observe_background(&mut self, reported: bool) {
+        self.background_unconfirmed |= self.live && reported;
+    }
+    pub(super) fn require_prompt_ready(&self) -> Result<(), String> {
+        if self.background_unconfirmed {
+            return Err("PROMPT_BACKGROUND_UNCONFIRMED".into());
+        }
+        Ok(())
     }
     pub(super) fn busy(&self) -> bool {
         !self.active.is_empty()
