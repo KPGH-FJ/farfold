@@ -835,5 +835,16 @@ it
     expect(editor().text).toBe("later");
     expect(calls("session_prompt")).toHaveLength(1);
     expect(calls("session_prompt_cancel")).toHaveLength(1);
+    if (mode === "edited during close") {
+      const key = "session:" + result.key;
+      expect(drafts.composerDrafts.read(key).text).toBe("preserve this");
+      await load();
+      expect(drafts.composerDrafts.read(key).text).toBe("preserve this");
+      expect(editor().text).toBe("later");
+      expect(saved()[0][1]).toMatchObject({
+        text: "earlier",
+        attachments: [{ name: "first.txt" }],
+      });
+    }
   },
 );

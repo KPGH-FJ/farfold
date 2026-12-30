@@ -12,6 +12,9 @@ import {
 import { DRAFT_STRINGS } from "../runtime/draft_storage";
 import { DocumentComposerAttachments } from "./DocumentComposerAttachments";
 import { Composer } from "./Composer";
+import { NewConversationAgentDialog } from "./NewConversationPickers";
+import { firstRelease } from "../runtime/first_release.test-support";
+import { toAgentCard } from "../runtime/agents";
 import { invoke } from "@tauri-apps/api/core";
 import {
   composerDrafts,
@@ -73,6 +76,91 @@ function mountEditor() {
     unmount: () => slots.forEach((slot) => slot.cleanup?.()),
   };
 }
+
+it.each(firstRelease)(
+  "offers a prepared $registryId manually and enters the shared first send only for its own session",
+  async ({ id }) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    h.enabled = true;
+    newConversationChoice.agentId = null;
+    newConversationChoice.config = {};
+    props.agents = firstRelease.map(({ id, registryId }) => {
+      h.selections.set(id, { service: null, config: {} });
+      return toAgentCard(
+        {
+          agentId: id,
+          registryId,
+          displayName: registryId,
+          description: "",
+          firstBatchVisible: true,
+          installLaunch: null,
+          discovered: null,
+          registered: {
+            id,
+            name: registryId,
+            source: "registry",
+            command: "fixture",
+            args: [],
+            env: [],
+            version: null,
+            handshake: null,
+            createdAt: 0,
+            updatedAt: 0,
+          },
+          registryVersion: null,
+          installable: true,
+        },
+        undefined,
+      );
+    });
+    const state = freshThreadState("picked-" + id, id, "/work", "native-" + id);
+    h.live = state;
+    h.open.mockResolvedValue(state);
+    const flush = vi.spyOn(draftPersistence, "flush").mockResolvedValue();
+    const dispatch = vi
+      .spyOn(sending, "sendNewConversation")
+      .mockResolvedValue();
+    const editor = mountEditor();
+    try {
+      const dialog = picker().props as ComponentProps<
+        typeof NewConversationAgentDialog
+      >;
+      const parent = { slots: h.slots, effects: h.effects, cursor: h.cursor };
+      Object.assign(h, { slots: [], effects: [], cursor: 0 });
+      try {
+        const rows = nodes(NewConversationAgentDialog(dialog)).filter(
+          (row) => row.props["aria-pressed"] !== undefined,
+        );
+        expect(rows.map((row) => row.key)).toEqual(
+          firstRelease.map((row) => row.id),
+        );
+        (rows.find((row) => row.key === id)!.props.onClick as () => void)();
+      } finally {
+        Object.assign(h, parent);
+      }
+      editor.render();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(h.open).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ agentId: id, cwd: state.cwd, service: null }),
+      );
+      expect(newConversationChoice.agentId).toBe(id);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(composer().props.thread).toBe(state);
+      editor.enter();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        state.key,
+        [{ type: "text", text: "Keep my draft" }],
+        expect.objectContaining({ state }),
+      );
+    } finally {
+      editor.unmount();
+      dispatch.mockRestore();
+      flush.mockRestore();
+    }
+  },
+);
 
 it.each([
   "stay",
