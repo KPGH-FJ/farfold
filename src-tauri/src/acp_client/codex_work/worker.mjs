@@ -374,6 +374,7 @@ function matchesWorkConfig(value, target) {
   const mcpServers = config?.mcp_servers;
   if (
     config?.default_permissions !== workPermissions(target) ||
+    config.service_tier != null ||
     (target.readOnly && config.web_search !== "disabled") ||
     !record(profile) ||
     profile.extends != null ||
@@ -423,50 +424,61 @@ function matchesWorkConfig(value, target) {
   );
 }
 
-export function matchesSettings(value, target) {
+function matchesPolicy(value, sandbox, target) {
+  const mode = value.collaborationMode;
   if (
-    !record(value) ||
     value.model !== target.model ||
     value.modelProvider !== "openai" ||
+    value.serviceTier != null ||
+    (mode != null &&
+      (mode.settings?.model !== target.model ||
+        (mode.settings.reasoning_effort != null &&
+          mode.settings.reasoning_effort !== target.effort))) ||
     value.cwd !== target.cwd ||
     value.approvalPolicy !== "on-request" ||
     value.approvalsReviewer !== "user" ||
-    (value.reasoningEffort ?? value.effort) !== target.effort ||
-    (value.reasoningEffort !== undefined &&
-      value.effort !== undefined &&
-      value.reasoningEffort !== value.effort) ||
     value.activePermissionProfile?.id !== workPermissions(target) ||
     value.activePermissionProfile?.extends != null ||
-    (value.runtimeWorkspaceRoots !== undefined &&
-      !sameRoot(value.runtimeWorkspaceRoots, target.cwd)) ||
-    (value.environments !== undefined &&
-      value.environments !== null &&
-      !isLocalEnvironment(value.environments, target.cwd))
-  )
-    return false;
-  const sandbox = value.sandbox ?? value.sandboxPolicy;
-  if (
     !record(sandbox) ||
-    sandbox.networkAccess !== false ||
-    (Object.hasOwn(value, "sandbox") && Object.hasOwn(value, "sandboxPolicy"))
+    sandbox.networkAccess !== false
   )
     return false;
-  // An omitted read scope may mean unrestricted host reads. Neither the
-  // requested profile name nor the readOnly tag alone confirms our scope.
+  // v2 exposes file rules through config/read and activePermissionProfile.
+  // Its readOnly tag only confirms the sandbox kind and tool network.
   if (target.readOnly)
-    return (
-      sandbox.type === "readOnly" &&
-      sandbox.access?.type === "restricted" &&
-      sameRoot(sandbox.access.readableRoots, target.cwd) &&
-      !Object.hasOwn(sandbox, "writableRoots") &&
-      !Object.hasOwn(sandbox, "readOnlyAccess")
-    );
+    return sandbox.type === "readOnly" && Object.keys(sandbox).length === 2;
   return (
     sandbox.type === "workspaceWrite" &&
     sandbox.excludeTmpdirEnvVar === true &&
     sandbox.excludeSlashTmp === true &&
     Array.isArray(sandbox.writableRoots) &&
     sandbox.writableRoots.length === 0
+  );
+}
+
+export function matchesSettings(value, target) {
+  return (
+    record(value) &&
+    value.reasoningEffort === target.effort &&
+    sameRoot(value.runtimeWorkspaceRoots, target.cwd) &&
+    !Object.hasOwn(value, "sandboxPolicy") &&
+    !Object.hasOwn(value, "effort") &&
+    (!Object.hasOwn(value, "environments") ||
+      isLocalEnvironment(value.environments, target.cwd)) &&
+    matchesPolicy(value, value.sandbox, target)
+  );
+}
+
+function matchesSettingsUpdate(value, target) {
+  return (
+    record(value) &&
+    value.effort === target.effort &&
+    isLocalEnvironment(value.environments, target.cwd) &&
+    !Object.hasOwn(value, "sandbox") &&
+    !Object.hasOwn(value, "reasoningEffort") &&
+    (!Object.hasOwn(value, "runtimeWorkspaceRoots") ||
+      sameRoot(value.runtimeWorkspaceRoots, target.cwd)) &&
+    matchesPolicy(value, value.sandboxPolicy, target)
   );
 }
 
@@ -651,15 +663,20 @@ export function createCodexWork(target, native, host, fail) {
       openingDrift ||
       !matchesSettings(result, target) ||
       !validThread(thread) ||
-      (resumed &&
-        (thread.id !== params.sessionId ||
-          !["idle", "notLoaded"].includes(thread.status?.type)))
+      !["idle", "notLoaded"].includes(thread.status?.type) ||
+      (resumed && thread.id !== params.sessionId)
     )
       throw unavailable();
-    owner = { id: thread.id, valid: true, ready: false };
+    owner = { id: thread.id, path: thread.path, valid: true, ready: false };
     if (resumed) await ownedRollout(target.historyRoot, thread.path, thread.id);
-    else await persistNewThread(thread);
+    else {
+      await native.request("thread/name/set", {
+        threadId: owner.id,
+        name: newThreadName,
+      });
+    }
     const updates = resumed ? await replay() : [];
+    await verifyIdleThread(!resumed);
     await verifyAccount();
     if (!owner.valid || epoch !== accountEpoch) throw unavailable();
     for (const update of updates) {
@@ -678,6 +695,10 @@ export function createCodexWork(target, native, host, fail) {
       thread.sessionId === thread.id &&
       thread.cwd === target.cwd &&
       thread.ephemeral === false &&
+      thread.modelProvider === "openai" &&
+      (thread.model == null || thread.model === target.model) &&
+      (thread.reasoningEffort == null ||
+        thread.reasoningEffort === target.effort) &&
       Array.isArray(thread.turns) &&
       thread.turns.length === 0 &&
       (thread.environments == null ||
@@ -685,12 +706,10 @@ export function createCodexWork(target, native, host, fail) {
     );
   }
 
-  async function persistNewThread(provisional) {
+  // turn/start may append to a running turn. Check the loaded thread on
+  // this same connection after replay and before each new submission.
+  async function verifyIdleThread(initial = false) {
     if (!owner.valid) throw unavailable();
-    await native.request("thread/name/set", {
-      threadId: owner.id,
-      name: newThreadName,
-    });
     const { thread } = await native.request("thread/read", {
       threadId: owner.id,
       includeTurns: false,
@@ -698,11 +717,18 @@ export function createCodexWork(target, native, host, fail) {
     if (
       !validThread(thread) ||
       thread.id !== owner.id ||
-      thread.name !== newThreadName ||
-      (provisional.path != null && provisional.path !== thread.path)
-    )
+      thread.status?.type !== "idle" ||
+      thread.model !== target.model ||
+      thread.reasoningEffort !== target.effort ||
+      !isLocalEnvironment(thread.environments, target.cwd) ||
+      (initial && thread.name !== newThreadName) ||
+      (owner.path != null && owner.path !== thread.path)
+    ) {
+      owner.valid = false;
       throw unavailable();
+    }
     await ownedRollout(target.historyRoot, thread.path, owner.id);
+    owner.path = thread.path;
   }
 
   async function replay() {
@@ -780,31 +806,57 @@ export function createCodexWork(target, native, host, fail) {
 
   function notification(method, params, envelope) {
     try {
-      if (
-        method === "account/updated" &&
-        params?.reason !== "workspaceRoutingReady"
-      ) {
+      if (method === "account/updated") {
+        if (
+          params?.reason === "workspaceRoutingReady" &&
+          params.authMode === "chatgpt" &&
+          (params.planType == null || setting(params.planType))
+        )
+          return;
         accountEpoch += 1;
         if (owner) owner.valid = false;
         if (active?.sent) fail();
         return;
       }
-      // This process owns only one thread. A settings notification can
-      // overtake the start/resume reply before its id has been installed.
-      if (!owner && attemptedOpen && method === "thread/settings/updated") {
-        if (!matchesSettings(params?.threadSettings, target))
-          openingDrift = true;
+      if (
+        !attemptedOpen ||
+        (owner && (params?.threadId !== owner.id || !owner.valid))
+      )
         return;
-      }
-      if (!owner || params?.threadId !== owner.id) return;
-      if (method === "thread/settings/updated") {
-        if (!matchesSettings(params.threadSettings, target)) {
-          owner.valid = false;
-          if (active?.sent) fail();
+      const run = active;
+      // A server event may overtake the open response or arrive during
+      // replay. This connection must never join another turn.
+      const drift =
+        (method === "thread/settings/updated" &&
+          !matchesSettingsUpdate(params?.threadSettings, target)) ||
+        (method === "thread/status/changed" &&
+          params?.status?.type !== "idle" &&
+          !(run?.sent && params?.status?.type === "active")) ||
+        (method === "turn/started" && !run?.sent) ||
+        method === "model/rerouted";
+      if (drift) {
+        if (!owner) openingDrift = true;
+        else owner.valid = false;
+        if (run?.sent) {
+          if (method === "model/rerouted") {
+            // Preserve the original event before closing as outcome unknown.
+            return pendingUpdates
+              .then(() =>
+                host({
+                  method: "_farfold/session/native_event",
+                  params: {
+                    sessionId: owner.id,
+                    event: envelope ?? { method, params },
+                  },
+                }),
+              )
+              .then(fail, fail);
+          }
+          fail();
         }
         return;
       }
-      const run = active;
+      if (!owner || method === "thread/settings/updated") return;
       if (!run?.sent) return;
       if (method === "turn/started") {
         const id = params.turn?.id;
@@ -870,6 +922,7 @@ export function createCodexWork(target, native, host, fail) {
       await verifyAccount();
       await verifyOnlineAccount();
       await verifyWorkspace();
+      await verifyIdleThread();
       if (!owner.valid) throw unavailable();
       if (run.cancelled) return { stopReason: "cancelled" };
       run.sent = true;

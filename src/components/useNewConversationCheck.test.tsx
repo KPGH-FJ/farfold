@@ -598,6 +598,7 @@ it("exposes three separate choices and opens only the selected work permissions"
   expect(choices.notice).toContain("文件只读");
   expect(choices.notice).toContain("工具网络关闭");
   expect(choices.notice).toContain("你批准");
+  expect(choices.notice).toContain("自动拒绝");
   expect(choices.notice).not.toContain("免费");
   const button = readOnlyButton(choices);
   expect(button.children).toBe(S.openReadOnlyWork);

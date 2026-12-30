@@ -201,11 +201,23 @@ export function historyUpdates(threadId, turns, cwd = null) {
   if (!id(threadId) || !Array.isArray(turns))
     throw new Error("未能核对对话历史");
   const updates = [];
+  const turnIds = new Set();
   for (const turn of turns) {
-    if (!id(turn?.id) || !Array.isArray(turn.items))
+    if (
+      !id(turn?.id) ||
+      turnIds.has(turn.id) ||
+      !["completed", "failed", "interrupted"].includes(turn.status) ||
+      // v2 defaults a missing itemsView to full.
+      (turn.itemsView !== undefined && turn.itemsView !== "full") ||
+      !Array.isArray(turn.items)
+    )
       throw new Error("未能核对对话历史");
+    turnIds.add(turn.id);
+    const itemIds = new Set();
     for (const item of turn.items) {
-      if (!id(item?.id)) throw new Error("未能核对对话历史");
+      if (!id(item?.id) || itemIds.has(item.id))
+        throw new Error("未能核对对话历史");
+      itemIds.add(item.id);
       const key = `${turn.id}:${item.id}`;
       switch (item.type) {
         case "userMessage":

@@ -25,9 +25,9 @@ export const ZERO_SEND_STRINGS = {
   openingReadOnlyWork: "正在核对只读工作对话…",
   openReadOnlyWorkFailed: "未能确认官方账号、所选模型或只读权限，草稿已保留。",
   readOnlyWorkLimits:
-    "只读工作对话中，文件只读，工具网络关闭。需要审批时由你批准。费用请另行确认。",
+    "只读工作对话中，文件只读，工具网络关闭。超出你批准范围的请求会自动拒绝。费用请另行确认。",
   readOnlyWorkConfirmed:
-    "已核对官方账号和当前模型。文件只读，工具网络关闭。需要审批时由你批准。费用请另行确认。",
+    "已核对官方账号和当前模型。文件只读，工具网络关闭。超出你批准范围的请求会自动拒绝。费用请另行确认。",
   workAccessConflict: "这条对话的权限信息不一致，请重新连接并核对。",
   openWork: "打开可写工作对话",
   openingWork: "正在核对可写工作对话…",

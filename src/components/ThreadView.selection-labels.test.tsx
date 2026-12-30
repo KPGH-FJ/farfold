@@ -421,6 +421,7 @@ it.each(["read", "write", "ordinary"] as const)(
       expect(composer.note).toContain("文件只读");
       expect(composer.note).toContain("工具网络关闭");
       expect(composer.note).toContain("你批准");
+      expect(composer.note).toContain("自动拒绝");
       expect(composer.note).not.toContain("免费");
       expect(composer.note).not.toContain("可修改");
     }
