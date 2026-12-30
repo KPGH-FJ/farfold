@@ -661,7 +661,10 @@ impl AcpManager {
             )
             .await?
         };
-        let copilot_api_type = super::service_config::copilot::launched_api_type(&environment);
+        use super::service_config::{copilot, goose};
+        let goose_version = (service.is_some() && goose::registered(agent))
+            .then(|| agent.version.clone().unwrap_or_default());
+        let copilot_api_type = copilot::launched_api_type(&environment);
         // Reusing a READY entry above is not a new startup. Candidate callers
         // keep their observer through directory cleanup; ordinary connections
         // open one only after a new launch has actually been admitted.
@@ -1044,10 +1047,12 @@ impl AcpManager {
                     ops.async_task_protocol = super::async_tasks::Protocol::from_initialize(
                         &task_agent_id, &init_response.public_json(), codebuddy_conversation,
                     );
-                    // A configured service owns this fresh process. Do not
-                    // publish ready or admit session work until the official
-                    // route has been declared, applied and read back. Failure
-                    // cannot fall through to the Agent's saved account.
+                    // Never fall back to the saved account when a selected service fails.
+                    if let Some(version) = goose_version
+                        && !goose::verify_runtime(&cx, &ops.session_tools, &version, &init_response).await {
+                        let _ = init_tx.send(Err(InitializeFailure::ServiceRuntimeUnverified));
+                        return Err(agent_client_protocol::Error::internal_error());
+                    }
                     if let Some(delivery) = service_delivery
                         && delivery.apply(&cx, &init_response).await.is_err()
                     {
@@ -1171,6 +1176,9 @@ impl AcpManager {
                 };
                 diagnostics.outcome(match failure {
                     InitializeFailure::Failed => Outcome::Failed,
+                    InitializeFailure::ServiceRuntimeUnverified => {
+                        Outcome::ServiceRuntimeUnverified
+                    }
                     InitializeFailure::Timeout => Outcome::Timeout,
                     InitializeFailure::Ended => Outcome::Ended,
                     InitializeFailure::StartFailed => Outcome::StartFailed,
@@ -1195,7 +1203,6 @@ impl AcpManager {
                 return Err("无法核对原对话的位置，请检查所选程序".into());
             }
         }
-        use super::service_config::{copilot, goose};
         let verified_text_worker = init_response
             .typed
             .agent_info
@@ -1206,10 +1213,8 @@ impl AcpManager {
         if (managed_copilot && !verified_text_worker)
             || (!managed_copilot
                 && service.is_some()
-                && ((copilot::registered(agent)
-                    && copilot::verify_runtime(&init_response, copilot_api_type).is_err())
-                    || (goose::registered(agent)
-                        && goose::verify_runtime(&init_response).is_err())))
+                && copilot::registered(agent)
+                && copilot::verify_runtime(&init_response, copilot_api_type).is_err())
         {
             diagnostics.outcome(Outcome::ServiceRuntimeUnverified);
             return Err("AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED".into());

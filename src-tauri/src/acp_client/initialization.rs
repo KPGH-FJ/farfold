@@ -6,6 +6,7 @@ use tokio::sync::oneshot;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
     Failed,
+    ServiceRuntimeUnverified,
     Timeout,
     Ended,
     StartFailed,
@@ -15,6 +16,7 @@ impl Failure {
     pub fn code(self) -> &'static str {
         match self {
             Self::Failed => "AGENT_INITIALIZE_FAILED",
+            Self::ServiceRuntimeUnverified => "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED",
             Self::Timeout => "AGENT_INITIALIZE_TIMEOUT",
             Self::Ended => "AGENT_CONNECTION_ENDED",
             Self::StartFailed => "AGENT_START_FAILED",

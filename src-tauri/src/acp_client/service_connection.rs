@@ -472,7 +472,7 @@ impl AcpManager {
                     &mut prepared.environment,
                     &relay,
                     model,
-                );
+                )?;
                 prepared.relay = Some(relay);
             }
             Some(prepared)
