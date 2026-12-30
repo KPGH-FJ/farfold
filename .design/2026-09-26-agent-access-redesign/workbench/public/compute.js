@@ -296,10 +296,10 @@
     ${select("data", "读书会文件夹", { project: "限已授权服务", local: "仅本机" })}
     <details><summary>高级</summary>${check("reserve", "为个人套餐保留最后 40 次", policy.reserve)}</details>
     <p id="warning" role="alert"></p>`,
-      btn("save", "保存设置", "primary"),
+      btn("save", "保存设置", "primary", enable ? 'data-activate="yes"' : ""),
     );
   }
-  function savePolicy() {
+  function savePolicy(activateDraft) {
     const pairs = ["ax", "bx", "ay"].filter((k) => $("#" + k)?.checked);
     const enabled = $("#enabled").checked;
     if (enabled && !pairs.length) {
@@ -316,12 +316,12 @@
       reserve: $("#reserve").checked,
     });
     if (!hold?.unknown) {
-      draft.auto = enabled;
+      draft.auto = enabled && (activateDraft || draft.auto);
       hold = null;
     }
     dismiss();
     render();
-    notify(enabled ? "使用范围已保存，新稿使用自动选择" : "自动选择已关闭，已保留原对话");
+    notify(enabled ? "使用范围已保存" : "自动选择已关闭，已保留原对话");
   }
   function stopDraft(message, act, label, locked = false) {
     hold = { message, act, label, locked };
@@ -343,21 +343,22 @@
             : scene.value === "style"
               ? ["bx", "ax", "ay"]
               : defaults;
-      const permitted = options.filter(
-        (key) =>
-          available(key) &&
-          policy.pairs.includes(key) &&
-          policy.data !== "local" &&
-          (key === "ay" ? policy.cost !== "free" : !policy.reserve),
+      const inScope = options.filter(
+        (key) => available(key) && policy.pairs.includes(key) && policy.data !== "local",
+      );
+      const permitted = inScope.filter((key) =>
+        key === "ay" ? policy.cost === "paid" : !policy.reserve,
       );
       if (
-        scene.value === "ok" &&
+        scene.value !== "style" &&
         policy.fallback === "ask" &&
         permitted.includes("bx") &&
         permitted.length > 1
       )
         return stopDraft("尚未发送，请手动选择。", "pick", "手动选择");
       k = permitted[0];
+      // A one-time confirmation is useful only when nothing is already eligible.
+      if (!k && policy.cost === "ask" && inScope.includes("ay")) k = "ay";
       if (k === "ax" && permitted.includes("ay") && policy.order === "api") k = "ay";
       if (!k) return stopDraft("尚未发送，请调整使用范围或手选。", "policy", "调整范围");
     }
@@ -365,7 +366,6 @@
     if (!available(k)) return stopDraft("尚未发送，原资源不可用。", "settings", "管理资源");
     if (paths[k].service === "plan" && policy.reserve)
       return stopDraft("尚未发送，需保留套餐额度。", "policy", "调整范围");
-    if (scene.value === "prep") return stopDraft("正在准备…", "withdraw", "撤回", true);
     if (paths[k].service === "api" && (!draft.auto || policy.cost === "ask")) {
       pop(
         "确认本次费用",
@@ -378,6 +378,7 @@
   }
   function accept(k, original = false) {
     if (dialog.open) dismiss();
+    if (!original && scene.value === "prep") return stopDraft("正在准备…", "withdraw", "撤回", true);
     if (!original && scene.value === "lost") {
       hold = {
         locked: true,
@@ -621,7 +622,7 @@
         preferences(false);
         break;
       case "save":
-        savePolicy();
+        savePolicy(button.dataset.activate === "yes");
         break;
       case "view":
         view = id;
