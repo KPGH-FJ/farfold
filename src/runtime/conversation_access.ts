@@ -19,8 +19,8 @@ export const ZERO_SEND_STRINGS = {
   open: "打开核对对话",
   opening: "正在打开核对对话…",
   openFailed: "未能确认新对话，可以重试。",
-  openLimits:
-    "可写工作对话可以修改工作文件夹中的文件。打开核对对话时不发送消息。",
+  writableScope: "可写工作对话可以修改工作文件夹中的文件。",
+  checkScope: "打开核对对话时不发送消息。",
   openReadOnlyWork: "打开只读工作对话",
   openingReadOnlyWork: "正在核对只读工作对话…",
   openReadOnlyWorkFailed: "未能确认官方账号、所选模型或只读权限，草稿已保留。",

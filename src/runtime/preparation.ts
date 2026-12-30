@@ -47,6 +47,8 @@ export interface PreparationInfo {
 }
 
 export interface OfficialReadOnlyCheck {
+  zeroSend?: boolean;
+  workspaceWrite?: boolean;
   readOnlyWork?: boolean;
   id: string;
   modelOptionId: string;

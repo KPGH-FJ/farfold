@@ -577,6 +577,8 @@ function checkedConversation() {
             id: "official-check",
             modelOptionId: "model",
             reasoningOptionId: "reasoning",
+            zeroSend: true,
+            workspaceWrite: true,
           },
         }
       : null,

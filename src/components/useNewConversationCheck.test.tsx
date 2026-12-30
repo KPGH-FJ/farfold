@@ -81,6 +81,8 @@ const checked = {
     id: "official-check",
     modelOptionId: "model",
     reasoningOptionId: "reasoning",
+    zeroSend: true,
+    workspaceWrite: true,
   },
 };
 const connection = {
@@ -592,6 +594,30 @@ it.each([undefined, false, null, "true", 1])(
     expect(current.readOnlyWorkAction).toBeNull();
     expect(current.workAction).toBeTruthy();
     expect(current.action).toBeTruthy();
+    expect(h.open).not.toHaveBeenCalled();
+  },
+);
+it.each([false, undefined, null, "true", 1])(
+  "offers only the read-only task when other operations are not explicitly granted (%j)",
+  async (permission) => {
+    h.invoke.mockResolvedValue({
+      ...readOnly,
+      officialConversationCheck: {
+        ...readOnly.officialConversationCheck,
+        workspaceWrite: permission,
+        zeroSend: permission,
+      },
+    });
+    render();
+    await settle();
+    const ready = render();
+    expect(readOnlyButton(ready).disabled).toBe(false);
+    expect(ready.workAction).toBeNull();
+    expect(ready.action).toBeNull();
+    expect(ready.notice).toContain("文件只读");
+    expect(ready.notice).not.toContain("可写");
+    expect(ready.notice).not.toContain("核对对话");
+    expect(ready.blocksOrdinaryPreparation).toBe(true);
     expect(h.open).not.toHaveBeenCalled();
   },
 );

@@ -32,7 +32,10 @@ function hasPreparationInfo(
     check === undefined ||
     (typeof check?.id === "string" &&
       typeof check.modelOptionId === "string" &&
-      typeof check.reasoningOptionId === "string")
+      typeof check.reasoningOptionId === "string" &&
+      (check.readOnlyWork === true ||
+        check.workspaceWrite === true ||
+        check.zeroSend === true))
   );
 }
 
@@ -42,6 +45,17 @@ const openPurpose = {
   work: "codex-official-work",
 } as const;
 type Opening = keyof typeof openPurpose;
+
+function supports(check: OfficialReadOnlyCheck, kind: Opening) {
+  switch (kind) {
+    case "check":
+      return check.zeroSend === true;
+    case "readOnly":
+      return check.readOnlyWork === true;
+    case "work":
+      return check.workspaceWrite === true;
+  }
+}
 
 function offers(option: ConfigOptionView | undefined, value: string) {
   return (
@@ -58,6 +72,7 @@ function matchesOpening(
   target: OfficialReadOnlyTarget,
 ) {
   if (
+    !supports(check, kind) ||
     thread.identity !== "established" ||
     thread.resumed ||
     thread.agentId !== target.agentId ||
@@ -85,7 +100,6 @@ function matchesOpening(
     thread.conversationAccess != null ||
     readOnly !== (kind === "readOnly") ||
     writable !== (kind === "work") ||
-    (readOnly && check.readOnlyWork !== true) ||
     !Array.isArray(thread.configOptions) ||
     thread.configCheck?.status !== "ready" ||
     thread.configuring ||
@@ -309,7 +323,7 @@ export function useNewConversationCheck({
       !allowed ||
       running.current ||
       !current() ||
-      (kind === "readOnly" && check.readOnlyWork !== true)
+      !supports(check, kind)
     )
       return;
     running.current = true;
@@ -360,10 +374,16 @@ export function useNewConversationCheck({
     }
   };
 
-  const readOnlyAvailable = enabled && check?.readOnlyWork === true;
-  const limits = readOnlyAvailable
-    ? `${S.readOnlyWorkLimits} ${S.openLimits}`
-    : S.openLimits;
+  const readOnlyAvailable = enabled && check && supports(check, "readOnly");
+  const writeAvailable = enabled && check && supports(check, "work");
+  const checkAvailable = enabled && check && supports(check, "check");
+  const limits = [
+    readOnlyAvailable && S.readOnlyWorkLimits,
+    writeAvailable && S.writableScope,
+    checkAvailable && S.checkScope,
+  ]
+    .filter(Boolean)
+    .join(" ");
   return {
     hasCheck: Boolean(check),
     modelCandidateHint: check ? S.modelCandidateHint : undefined,
@@ -436,18 +456,17 @@ export function useNewConversationCheck({
         {opening === "readOnly" ? S.openingReadOnlyWork : S.openReadOnlyWork}
       </button>
     ) : null,
-    workAction:
-      check && cwd ? (
-        <button
-          key="official-work"
-          type="button"
-          className="btn btn-primary"
-          disabled={!allowed || !target || opening !== null}
-          onClick={() => void open("work")}
-        >
-          {opening === "work" ? S.openingWork : S.openWork}
-        </button>
-      ) : null,
+    workAction: writeAvailable ? (
+      <button
+        key="official-work"
+        type="button"
+        className="btn btn-primary"
+        disabled={!allowed || !target || opening !== null}
+        onClick={() => void open("work")}
+      >
+        {opening === "work" ? S.openingWork : S.openWork}
+      </button>
+    ) : null,
     action: readFailed ? (
       <button
         key="check-route"
@@ -459,7 +478,7 @@ export function useNewConversationCheck({
       >
         {S.retryRouteCheck}
       </button>
-    ) : check && cwd ? (
+    ) : checkAvailable ? (
       <button
         key="official-check"
         type="button"

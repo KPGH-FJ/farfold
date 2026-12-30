@@ -15,7 +15,7 @@ pub(super) mod transport;
 )]
 mod wire;
 
-use crate::meta_store::AgentRow;
+use crate::meta_store::{AgentRow, codex_app_server::WorkScope};
 use serde::Serialize;
 
 pub(super) const PURPOSE: &str = "codex-official-check";
@@ -26,7 +26,18 @@ pub struct Descriptor {
     id: &'static str,
     model_option_id: &'static str,
     reasoning_option_id: &'static str,
+    zero_send: bool,
+    workspace_write: bool,
     read_only_work: bool,
+}
+
+impl Descriptor {
+    pub(super) fn permits(&self, scope: WorkScope) -> bool {
+        match scope {
+            WorkScope::ReadOnly => self.read_only_work,
+            WorkScope::WorkspaceWrite => self.workspace_write,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -67,6 +78,8 @@ pub(super) fn descriptor(
             id: PURPOSE,
             model_option_id: "model",
             reasoning_option_id: "reasoning_effort",
+            zero_send: true,
+            workspace_write: true,
             read_only_work: true,
         }));
     }
@@ -100,4 +113,31 @@ pub enum ShortTextOutcome {
     Unknown {
         message: &'static str,
     },
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn read_only_work_grants_no_other_opening() {
+        let mut selected = Descriptor {
+            id: PURPOSE,
+            model_option_id: "model",
+            reasoning_option_id: "reasoning_effort",
+            zero_send: false,
+            workspace_write: false,
+            read_only_work: true,
+        };
+        assert!(selected.permits(WorkScope::ReadOnly));
+        assert!(!selected.permits(WorkScope::WorkspaceWrite));
+        let wire = serde_json::to_value(&selected).unwrap();
+        assert_eq!(wire["readOnlyWork"], true);
+        assert_eq!(wire["zeroSend"], false);
+        assert_eq!(wire["workspaceWrite"], false);
+        selected.read_only_work = false;
+        selected.zero_send = true;
+        assert!(!selected.permits(WorkScope::ReadOnly));
+        assert!(!selected.permits(WorkScope::WorkspaceWrite));
+    }
 }

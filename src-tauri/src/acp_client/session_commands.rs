@@ -215,11 +215,13 @@ pub async fn session_open(
     use crate::meta_store::codex_app_server::WorkScope;
     let explicit_work = super::codex_work::requested_scope(open_purpose.as_deref());
     let work = explicit_work.or_else(|| previous.as_ref()?.work_scope());
-    if work.is_some() {
+    if let Some(scope) = work {
         if !crate::browser_workspace::caller_allowed(&webview)
             || service.is_some()
             || explicit_check
             || (explicit_work.is_some() && resumed)
+            || super::codex_daily::descriptor(&row, manager.data_directory(), &store)?
+                .is_none_or(|check| !check.permits(scope))
         {
             return Err("无法确认这段对话的账号来源".into());
         }

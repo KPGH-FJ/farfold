@@ -38,6 +38,8 @@ const declaration = {
     id: "official",
     modelOptionId: "model",
     reasoningOptionId: "reasoning",
+    zeroSend: true,
+    workspaceWrite: true,
     readOnlyWork: true,
   },
 };
