@@ -743,11 +743,47 @@ fn asks_first(s: &str) -> bool {
     )
 }
 
-fn gated(s: &str, next: &str, data: Subject, cost: Subject) -> bool {
+fn stop_requested(s: &str) -> bool {
+    let s = directive(s);
+    // Match a command or consequence, not a noun such as "bus stop" or
+    // a subject such as "停止收费的通知". Quoted material is already masked.
+    if s.ends_with('停')
+        || any(s, &["不要继续", "别继续"])
+        || ["停下", "停止", "暂停", "中止", "终止"].iter().any(|verb| {
+            s.match_indices(verb).any(|(at, _)| {
+                let before = s[..at].trim_end();
+                before.is_empty()
+                    || at + verb.len() == s.len()
+                    || before.ends_with(['就', '即', '则', '前', '时', '先', '请'])
+                    || ["必须", "立即", "立刻", "马上"]
+                        .iter()
+                        .any(|p| before.ends_with(p))
+            })
+        })
+    {
+        return true;
+    }
+    let condition = ["when ", "once ", "as soon as "]
+        .iter()
+        .any(|p| s.starts_with(p));
+    let mut command = true;
+    let mut negative = false;
+    s.split_whitespace().any(|w| {
+        let stop = (command || condition) && matches!(w, "stop" | "pause" | "halt" | "abort")
+            || negative && matches!(w, "continue" | "proceed");
+        command = matches!(w, "then" | "please" | "must" | "immediately" | "and")
+            || w.ends_with([':', '—', '-']);
+        negative = matches!(w, "not" | "don't" | "don’t");
+        stop
+    })
+}
+
+fn gated(s: &str, next: &str, adjacent: &str, data: Subject, cost: Subject) -> bool {
     let conditional = any(
         s,
         &[
             "如果",
+            "一旦",
             "若",
             "假如",
             "如需",
@@ -779,11 +815,19 @@ fn gated(s: &str, next: &str, data: Subject, cost: Subject) -> bool {
                 "free",
             ],
         );
-    sensitive && asks_first(next)
-        || (conditional || asks_first(s))
-            && (sensitive
-                || disclosure(next) != Subject::Absent
-                || payment(next) != Subject::Absent)
+    let approval = conditional || asks_first(s);
+    let stop = stop_requested(s);
+    if sensitive {
+        return approval || stop || asks_first(next) || stop_requested(adjacent);
+    }
+    let related = if stop {
+        adjacent
+    } else if approval {
+        next
+    } else {
+        return false;
+    };
+    disclosure(related) != Subject::Absent || payment(related) != Subject::Absent
 }
 
 fn local_only(s: &str) -> bool {
@@ -826,6 +870,7 @@ fn local_only(s: &str) -> bool {
 pub(super) fn read(
     sentence: &str,
     next: &str,
+    adjacent: &str,
     origin: &Origin,
     task: &mut Task,
     snapshot: &Snapshot,
@@ -835,7 +880,7 @@ pub(super) fn read(
     let denied = prohibition(s);
     let data = disclosure(s);
     let cost = payment(s);
-    if gated(s, next, data, cost) {
+    if gated(s, next, adjacent, data, cost) {
         return Err(Action::ClarifyLimits);
     }
     let local = local_only(s) || denied && data == Subject::Explicit;

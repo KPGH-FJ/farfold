@@ -1,0 +1,204 @@
+//! Two synthetic ACP identities exercise the two catalog configuration formats.
+//! They have no provider client. Only the local fixture supplies billing facts.
+use super::*;
+use crate::{
+    acp_client::service_config,
+    credentials::{resource::test_vault::TestVault, selected_service_revision},
+};
+
+// The program gets its Agent role, never a requested service or session ID.
+// Decode the actual per-process configuration before acknowledging a model.
+const CONFIGURED: &str = r#"
+import os
+role=sys.argv[1]
+record("start "+role)
+if role=="A":
+ cfg=json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+ model=cfg["model"]
+ provider,raw=model.split("/",1)
+ entry=cfg["provider"][provider]
+ url=entry["options"]["baseURL"]
+ variable=entry["options"]["apiKey"][5:-1]
+else:
+ cfg=json.loads(os.environ["CODEX_CONFIG"])
+ provider=cfg["model_provider"]
+ assert os.environ["MODEL_PROVIDER"]==provider
+ model=raw=cfg["model"]
+ entry=cfg["model_providers"][provider]
+ url=entry["base_url"]
+ variable=entry["env_key"]
+ extra.append({"id":"mode","category":"mode","name":"Mode","type":"select","currentValue":"read-only",
+               "options":[{"value":v,"name":v} for v in ["read-only","agent","agent-full-access"]]})
+target={"https://service.fixture.test/v1":"X","https://second.fixture.test/v1":"Y"}[url]
+if raw!="same-model" or os.environ[variable]!="synthetic-"+target:
+ raise ValueError("wrong model or synthetic credential")
+def initialize():
+ return role+"-"+target
+"#;
+
+fn setup(f: &Fixture) {
+    register(f, A, "A", CONFIGURED);
+    register(f, B, "B", CONFIGURED);
+    let mut pool = f
+        .store
+        .get_setting(crate::credentials::SETTING)
+        .unwrap()
+        .unwrap();
+    pool[1]["endpoint"] = json!("https://second.fixture.test/v1");
+    f.store
+        .set_setting(crate::credentials::SETTING, &pool)
+        .unwrap();
+    for (agent, service) in [(A, "X"), (B, "X"), (A, "Y")] {
+        let mut fact = f.fact(agent, service);
+        fact.settings.clear();
+        resources::observe(&f.store, fact).unwrap();
+        f.grant(agent, service, Access::Manual);
+    }
+    assert!(
+        !crate::compute::paths::snapshot(&f.store, &f.cwd)
+            .unwrap()
+            .automatic
+    );
+}
+
+async fn connect(
+    f: &Fixture,
+    m: &AcpManager,
+    vault: &TestVault,
+    pair: (&str, &str),
+    previous: Option<(&str, Value)>,
+) -> Result<(String, Arc<AtomicUsize>), String> {
+    open_selected(f, m, pair, None, previous, |row, selection, expected| {
+        let snapshot = vault.snapshot(&f.store, selection, expected);
+        let config = service_config::compile(row, &snapshot, &Default::default()).unwrap();
+        let revision = selected_service_revision(&snapshot.identity, &snapshot.connection_revision);
+        PreparedService {
+            environment: config.env_overrides.into_iter().collect(),
+            context: ServiceContext {
+                identity: snapshot.identity,
+                revision,
+                model_id: config.model_id,
+            },
+            delivery: config.delivery,
+            relay: None,
+        }
+    })
+    .await
+}
+
+fn review(f: &Fixture, m: &AcpManager, agent: &str, session: &str, text: &str) -> String {
+    let Response::Current { authorization } = manual_review(f, m, agent, session, text).unwrap()
+    else {
+        panic!("missing manual authorization")
+    };
+    authorization
+}
+
+fn saved(f: &Fixture, agent: &str, session: &str, service: &str) -> Value {
+    let mut matches =
+        f.store.list_sessions().unwrap().into_iter().filter(|row| {
+            row.agent_id == agent && row.native_session_id.as_deref() == Some(session)
+        });
+    let config = matches.next().unwrap().config_options.unwrap();
+    assert!(matches.next().is_none());
+    let source = &config["_farfoldService"];
+    let path = f.get(agent, service);
+    assert_eq!(source["identity"], json!(f.launch(service).0));
+    assert_eq!(source["binding"]["revision"], path.service_revision);
+    assert_eq!(source["binding"]["payer"], path.source_id.unwrap());
+    assert!(!config.to_string().contains("synthetic-"));
+    assert!(!config.to_string().contains("private-"));
+    config
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn three_manual_pairs_resume_the_original_after_switching_and_revoke_only_one_agent() {
+    let f = Fixture::new();
+    setup(&f);
+    let m = manager(&f);
+    let vault = TestVault::default();
+    let mut reads = Vec::new();
+    let mut seen = Vec::new();
+    for (agent, service, expected, text) in [
+        (A, "X", "A-X", "first"),
+        (B, "X", "B-X", "shared"),
+        (A, "Y", "A-Y", "other"),
+    ] {
+        let (session, ended) = connect(&f, &m, &vault, (agent, service), None)
+            .await
+            .unwrap();
+        assert_eq!(session, expected);
+        reads.push(service);
+        seen.push(format!("start {}", &expected[..1]));
+        let stamp = review(&f, &m, agent, &session, text);
+        assert_eq!(*vault.reads.borrow(), reads);
+        assert_eq!(
+            std::fs::read_to_string(f.cwd.join("seen"))
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            seen
+        );
+        offer(&f, &m, agent, &session, (None, Some(&stamp)), text, || ())
+            .await
+            .unwrap();
+        until_end(&ended, 1).await;
+        seen.push(format!("{session} {text}"));
+        if expected == "A-X" {
+            m.disconnect(A, &f.cwd).await.unwrap();
+        }
+    }
+
+    let original = saved(&f, A, "A-X", "X");
+    let shared = saved(&f, B, "B-X", "X");
+    let other = saved(&f, A, "A-Y", "Y");
+    assert_eq!(original["_farfoldService"], shared["_farfoldService"]);
+    assert_ne!(
+        original["_farfoldService"]["binding"]["payer"],
+        other["_farfoldService"]["binding"]["payer"]
+    );
+    assert!(f.get(A, "X").text_confirmed && f.get(A, "Y").text_confirmed);
+    assert!(!f.get(B, "X").text_confirmed);
+
+    // Revoke after the initial submission check, before admission. Neither
+    // this pending prompt nor new work can use B's old authority.
+    let pending = review(&f, &m, B, "B-X", "waiting");
+    assert!(
+        offer(&f, &m, B, "B-X", (None, Some(&pending)), "waiting", || {
+            f.grant(B, "X", Access::Revoked);
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(f.get(B, "X").access, Access::Revoked);
+    assert!(manual_review(&f, &m, B, "B-X", "new").is_err());
+    assert!(connect(&f, &m, &vault, (B, "X"), None).await.is_err());
+    assert_eq!(*vault.reads.borrow(), reads);
+
+    // Y stays connected. Only the saved history selects the original X.
+    let (resumed, ended) = connect(&f, &m, &vault, (A, "X"), Some(("A-X", original.clone())))
+        .await
+        .unwrap();
+    assert_eq!(resumed, "A-X");
+    submit(&f, &m, &resumed, None, "follow up", false)
+        .await
+        .unwrap();
+    until_end(&ended, 1).await;
+    assert_eq!(
+        saved(&f, A, &resumed, "X")["_farfoldService"],
+        original["_farfoldService"]
+    );
+    assert!(m.session_connection(A, &f.cwd, "A-Y").is_ok());
+    for agent in [A, B] {
+        m.disconnect(agent, &f.cwd).await.unwrap();
+    }
+    assert_eq!(vault.reads.into_inner(), ["X", "X", "Y", "X"]);
+    seen.extend(["start A", "loaded A-X", "A-X follow up"].map(str::to_string));
+    assert_eq!(
+        std::fs::read_to_string(f.cwd.join("seen"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        seen
+    );
+}

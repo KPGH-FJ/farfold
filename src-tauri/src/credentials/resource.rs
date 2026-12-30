@@ -8,6 +8,9 @@ use super::{
 use serde_json::Value;
 use std::collections::HashSet;
 
+#[cfg(test)]
+pub(crate) mod test_vault;
+
 /// Metadata for an explicitly saved environment grant. Only credential
 /// delivery can see the vault reference. It never enters a launch token.
 pub(crate) struct EnvironmentGrant {

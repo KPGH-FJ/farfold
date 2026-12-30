@@ -13,21 +13,25 @@ use crate::acp_client::{
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::time::{Instant, timeout};
 
-const PEER: &str = r#"
+mod distribution;
+
+const HEADER: &str = r#"
 import json,sys
 from pathlib import Path
+extra=[]
 def emit(data): print(json.dumps(dict(jsonrpc="2.0", **data)),flush=True)
 def respond(m,body): emit({"id":m["id"],"result":body})
 def record(value):
  with Path("seen").open("a",encoding="utf-8") as f: f.write(value+"\n")
-model="provider/same-model"
-config=[{"id":"model","category":"model","name":"Model","type":"select","currentValue":model,"options":[{"value":model,"name":"selected"}]}]
+"#;
+
+const PEER: &str = r#"
+config=[{"id":"model","category":"model","name":"Model","type":"select","currentValue":model,"options":[{"value":model,"name":"selected"}]}]+extra
 for line in sys.stdin:
  m=json.loads(line)
  method=m.get("method")
  if method=="initialize":
-  sid=sys.argv[1]+("-2" if Path("seen").exists() else "-1")
-  record("opened")
+  sid=initialize()
   respond(m,{"protocolVersion":1,"agentCapabilities":{"loadSession":True},"authMethods":[]})
  elif method=="session/new":
   respond(m,{"sessionId":sid,"configOptions":config})
@@ -42,19 +46,29 @@ for line in sys.stdin:
 "#;
 
 fn register_peer(f: &Fixture) {
-    let mut agent = f.row(A);
-    f.store.remove_agent(A).unwrap();
+    let setup = format!(
+        r#"
+model={:?}
+def initialize():
+ sid=sys.argv[1]+("-2" if Path("seen").exists() else "-1")
+ record("opened")
+ return sid
+"#,
+        context(f).model_id
+    );
+    register(f, A, "selected", &setup);
+}
+
+fn register(f: &Fixture, agent_id: &str, name: &str, setup: &str) {
+    let mut agent = f.row(agent_id);
+    f.store.remove_agent(agent_id).unwrap();
     agent.command = crate::platform_tests::python();
-    let file = f.cwd.join("peer.py");
-    std::fs::write(
-        &file,
-        PEER.replace("provider/same-model", &context(f).model_id),
-    )
-    .unwrap();
+    let file = f.cwd.join(format!("{agent_id}-peer.py"));
+    std::fs::write(&file, format!("{HEADER}{setup}{PEER}")).unwrap();
     agent.args = vec![
         "-u".into(),
         file.to_string_lossy().into_owned(),
-        "selected".into(),
+        name.into(),
     ];
     f.store.insert_agent(&agent).unwrap();
 }
@@ -81,46 +95,77 @@ async fn reopen(
     guard: Option<Arc<Prepared>>,
     previous: Option<(&str, Value)>,
 ) -> (String, Arc<AtomicUsize>) {
-    let row = f.row(A);
-    let mut service = Some(f.selection(A, "X"));
+    open_selected(f, m, (A, "X"), guard, previous, |_, _, _| PreparedService {
+        environment: crate::shell_env::command_env(),
+        context: context(f),
+        delivery: None,
+        relay: None,
+    })
+    .await
+    .unwrap()
+}
+
+async fn open_selected(
+    f: &Fixture,
+    m: &AcpManager,
+    (agent, target): (&str, &str),
+    guard: Option<Arc<Prepared>>,
+    previous: Option<(&str, Value)>,
+    prepare_service: impl FnOnce(
+        &AgentRow,
+        &ServiceSelection,
+        Option<&crate::credentials::ServiceIdentity>,
+    ) -> PreparedService,
+) -> Result<(String, Arc<AtomicUsize>), String> {
+    let row = f.row(agent);
+    let id = previous.as_ref().map(|(id, _)| id.to_string());
+    let mut recorded_config = previous.map(|(_, v)| v);
+    let recorded =
+        crate::acp_client::service_connection::recorded_service(recorded_config.as_ref())?;
+    let (mut service, expected) =
+        crate::acp_client::service_connection::selection_for_session_open(
+            &row,
+            id.is_some(),
+            recorded.as_ref(),
+            id.is_none().then(|| f.selection(agent, target)),
+        )?;
     if let Some(g) = guard.as_ref() {
         g.open(&f.store, &row, &f.cwd, service.as_ref().unwrap())
             .unwrap();
     }
-    let id = previous.as_ref().map(|(id, _)| id.to_string());
-    let mut recorded_config = previous.map(|(_, v)| v);
-    let recorded =
-        crate::acp_client::service_connection::recorded_service(recorded_config.as_ref()).unwrap();
     let previous_binding =
-        dispatch::restore(&f.store, &row, &f.cwd, recorded.as_ref(), &mut service).unwrap();
-    let launch = before_launch(&f.store, &row, &f.cwd, &mut service, guard)
-        .unwrap()
-        .unwrap();
-    let context = context(f);
+        dispatch::restore(&f.store, &row, &f.cwd, recorded.as_ref(), &mut service)?;
+    let launch = before_launch(&f.store, &row, &f.cwd, &mut service, guard)?.unwrap();
+    let selected = service.as_ref().unwrap();
+    launch.recheck(&f.store, &row, &f.cwd, selected)?;
+    let prepared = prepare_service(&row, selected, expected.as_ref());
     assert!(previous_binding.is_none_or(|binding| binding == launch.binding));
-    let record = recorded.unwrap_or_else(|| ServiceRecord::configured(context.identity.clone()));
-    m.connect_launch_owned(
-        &row,
-        &f.cwd,
-        &f.store,
-        false,
-        Some(PreparedService {
-            environment: crate::shell_env::command_env(),
-            context,
-            delivery: None,
-            relay: None,
-        }),
-        Some(next_connection_id()),
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some((&row, Some(&launch))),
-    )
-    .await
-    .unwrap();
-    let connection = m.lock().unwrap().values().next().unwrap().clone();
+    let record =
+        recorded.unwrap_or_else(|| ServiceRecord::configured(prepared.context.identity.clone()));
+    let status = m
+        .connect_launch_owned(
+            &row,
+            &f.cwd,
+            &f.store,
+            false,
+            Some(prepared),
+            Some(next_connection_id()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some((&row, Some(&launch))),
+        )
+        .await
+        .unwrap();
+    let connection = m
+        .lock()
+        .unwrap()
+        .values()
+        .find(|c| c.connection_id == status.connection_id)
+        .unwrap()
+        .clone();
     assert!(connection.life.resource.set(Arc::new(launch)).is_ok());
     let record = dispatch::bind_record(
         &f.store,
@@ -132,6 +177,7 @@ async fn reopen(
     let (result, receive) = tokio::sync::oneshot::channel();
     let ended = Arc::new(AtomicUsize::new(0));
     let sink = ended.clone();
+    let replies = AtomicUsize::new(0);
     connection
         .send(ManagerCommand::OpenSession {
             fork_owned: false,
@@ -142,17 +188,24 @@ async fn reopen(
             recorded_config,
             config_store: Box::new(ConfigStore {
                 store: f.store.clone(),
-                agent_id: A.into(),
+                agent_id: agent.into(),
                 cwd: f.cwd.to_string_lossy().into(),
                 service_record: record,
                 expected_model: Some(connection.service.as_ref().unwrap().model_id.clone()),
-                verified_permission_option: false,
+                verified_permission_option:
+                    crate::acp_client::service_config::verified_permission_option(&row),
             }),
             config_options: vec![],
             mcp: None,
             browser_unavailable: None,
             events: Arc::new(move |e| {
-                if e["kind"] == "turnEnd" {
+                if e.pointer("/update/content/text").and_then(Value::as_str) == Some("reply") {
+                    replies.fetch_add(1, Ordering::SeqCst);
+                }
+                if e["kind"] == "turnEnd"
+                    && e["stopReason"] == "end_turn"
+                    && replies.swap(0, Ordering::SeqCst) == 1
+                {
                     sink.fetch_add(1, Ordering::SeqCst);
                 }
             }),
@@ -165,8 +218,8 @@ async fn reopen(
         "{:?}",
         opened.config_check
     );
-    dispatch::observe_settings(&f.store, A, &connection, &opened.config_check);
-    (opened.session_id, ended)
+    dispatch::observe_settings(&f.store, agent, &connection, &opened.config_check);
+    Ok((opened.session_id, ended))
 }
 async fn submit(
     f: &Fixture,
@@ -177,7 +230,7 @@ async fn submit(
     withdraw: bool,
 ) -> Result<(), String> {
     let authorization = if reference.is_none() {
-        let Response::Current { authorization } = manual_review(f, m, session, text)? else {
+        let Response::Current { authorization } = manual_review(f, m, A, session, text)? else {
             return Err(CHANGED.into());
         };
         Some(authorization)
@@ -187,10 +240,15 @@ async fn submit(
     offer(
         f,
         m,
+        A,
         session,
         (reference, authorization.as_deref()),
         text,
-        withdraw,
+        || {
+            if withdraw {
+                f.pause("X", true);
+            }
+        },
     )
     .await
 }
@@ -198,19 +256,20 @@ async fn submit(
 async fn offer(
     f: &Fixture,
     m: &AcpManager,
+    agent: &str,
     session: &str,
     (reference, authorization): (Option<&str>, Option<&str>),
     text: &str,
-    withdraw: bool,
+    before_admission: impl FnOnce(),
 ) -> Result<(), String> {
-    let (connection, current, _) = m.prompt_snapshot(A, &f.cwd, session)?;
+    let (connection, current, _) = m.prompt_snapshot(agent, &f.cwd, session)?;
     let token = next_connection_id();
     let content = wire(text);
     let resource = dispatch::check(
         m,
         &f.store,
         Submission {
-            agent: A,
+            agent,
             cwd: &f.cwd,
             session,
             current: &current,
@@ -223,18 +282,16 @@ async fn offer(
             connection: Some(&connection),
         },
     )?;
-    if withdraw {
-        f.pause("X", true);
-    }
+    before_admission();
     m.admit_prompt(Input {
-        agent: A,
+        agent,
         cwd: &f.cwd,
         session,
         store: &f.store,
         blocks: serde_json::from_value(content).unwrap(),
         request: Request {
             resource,
-            owner: m.prompt_admission.fixture_owner("main", &token, A),
+            owner: m.prompt_admission.fixture_owner("main", &token, agent),
             connection_id: connection,
             expected_current: current,
             progress: Arc::new(|_| Ok(())),
@@ -549,6 +606,9 @@ async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_bounda
         "写一封邮件，不要扣费",
         "写一封邮件，不要发到外部",
         "写一封邀请信，不要把内容发给第三方，不要扣费",
+        "写一封邮件，一旦需要扣费就停止",
+        "写一封邮件，需要发到外部就停下",
+        "扣费就停",
     ];
     for text in held {
         assert!(submit(&f, &m, &session, None, text, false).await.is_err());
@@ -587,15 +647,16 @@ async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_bounda
 fn manual_review(
     f: &Fixture,
     m: &AcpManager,
+    agent: &str,
     session: &str,
     text: &str,
 ) -> Result<Response, String> {
-    let (connection_id, current, _) = m.prompt_snapshot(A, &f.cwd, session)?;
+    let (connection_id, current, _) = m.prompt_snapshot(agent, &f.cwd, session)?;
     let reference = next_connection_id();
     let mut request = draft(f, &reference);
     request.blocks = blocks(text);
     request.manual = Some(Manual {
-        agent_id: A.into(),
+        agent_id: agent.into(),
         connection_id,
         current,
         session_id: session.into(),
@@ -619,7 +680,7 @@ async fn waiting_manual_input_is_not_reauthorized_by_resume_or_an_unrelated_repl
     resources::observe(&f.store, data).unwrap();
     f.grant(A, "X", Access::Manual);
     let (session, ended) = open(&f, &m, None).await;
-    let before = manual_review(&f, &m, &session, "queued").unwrap();
+    let before = manual_review(&f, &m, A, &session, "queued").unwrap();
     let Response::Current { authorization } = before else {
         panic!("manual stamp missing")
     };
@@ -629,20 +690,20 @@ async fn waiting_manual_input_is_not_reauthorized_by_resume_or_an_unrelated_repl
         .unwrap();
     until_end(&ended, 1).await;
     f.pause("Y", true);
-    offer(&f, &m, &session, proof, "queued", false)
+    offer(&f, &m, A, &session, proof, "queued", || ())
         .await
         .unwrap();
     until_end(&ended, 2).await;
     f.pause("X", true);
     f.pause("X", false);
     assert_eq!(
-        offer(&f, &m, &session, proof, "queued", false)
+        offer(&f, &m, A, &session, proof, "queued", || ())
             .await
             .unwrap_err(),
         dispatch::REVIEW
     );
     assert!(
-        offer(&f, &m, &session, (None, None), "queued", false)
+        offer(&f, &m, A, &session, (None, None), "queued", || ())
             .await
             .is_err()
     );

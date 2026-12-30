@@ -56,16 +56,26 @@ fn parse(task: &mut Task, input: &LocalInput, snapshot: &Snapshot) -> Result<(),
         }
         // A clause can also end at an in-sentence qualifier such as
         // "必须" in "扣费前必须先问我". Keep the adjacent condition.
-        let tail = &text[span.end..];
-        let next = tail
+        let tail = text[span.end..]
             .strip_prefix(['，', ','])
+            .unwrap_or(&text[span.end..])
+            .trim_start_matches([' ', '\t', '\r']);
+        let adjacent = tail
+            .strip_prefix(['；', ';', '\n'])
             .unwrap_or(tail)
             .split(['，', ',', '；', ';', '。', '.', '！', '!', '？', '?', '\n'])
             .next()
             .unwrap_or_default()
-            .trim_start();
+            .trim();
+        // A stop condition can continue on the next line. Never join a name
+        // across a line break or semicolon to infer an executor.
+        let next = if tail.starts_with(['；', ';', '\n']) {
+            ""
+        } else {
+            adjacent
+        };
         let origin = Origin::Sentence(span);
-        let restricted = limits::read(sentence, next, &origin, task, snapshot)?;
+        let restricted = limits::read(sentence, next, adjacent, &origin, task, snapshot)?;
         parts.push((sentence, origin, restricted));
     }
     task.goal_issue = classify(task, parts, &input.materials).err();

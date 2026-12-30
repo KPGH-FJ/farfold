@@ -1118,6 +1118,43 @@ fn a_path_must_meet_both_the_payment_and_disclosure_limits() {
 }
 
 #[test]
+fn conditional_stops_precede_routing_and_free_form_binding() {
+    let mut s = snapshot();
+    s.paths.truncate(1);
+    s.paths[0].external = Some(true);
+    s.paths[0].cost_bound = Some(money(1));
+    for q in [
+        "写一封邮件，一旦需要扣费就停止",
+        "写一封邮件，需要发到外部就停下",
+        "扣费就停",
+        "外发前必须停下来",
+        "写信，需要扣费，\n请停下",
+        "写信，需外发；立即停止",
+        "写信，余额不足就暂停",
+        "Write an email. Stop before charging me.",
+        "Write a memo. Once payment is required stop.",
+        "Write a memo. External sharing required, please stop.",
+        "A fee applies, don’t continue.",
+        "Pause before sharing.",
+    ] {
+        assert_eq!(run(&s, q, &[]), Hold(Action::ClarifyLimits), "{q}");
+        assert!(!allows(&s, q, &[], &s.paths[0]), "{q}");
+    }
+    for q in [
+        "写信，写满三句就停下",
+        "写一份关于停止收费的通知",
+        "翻译“需要外发，就停下”",
+        "A；写信",
+        "A\n写信",
+        "Write a note about a bus stop near the payment office.",
+        "Translate 'Stop before charging me.'",
+    ] {
+        assert_eq!(run(&s, q, &[]), plan(&s, "AX"), "{q}");
+        assert!(allows(&s, q, &[], &s.paths[0]), "{q}");
+    }
+}
+
+#[test]
 fn cost_prohibitions_and_unresolved_conditions_apply_to_both_selection_modes() {
     let mut s = snapshot();
     s.paths.truncate(1);
