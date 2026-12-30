@@ -6,7 +6,7 @@
 
 原库执行者在开工、恢复、换项和交付前从[已核主线入口](docs/maintenance/task-context.md#跨树入口)运行 `node "$entry/scripts/read-agent-task.mjs" --flow brief --live`。按[会话协作](docs/maintenance/task-context.md#会话协作)查原编号、实际差异和已有处置。获准的新工作在自己的树用 `--flow enter --live` 登记，已有工作先查原主责。按需自动接替协调，不让用户指定主 Agent。离线、旧入口、归属不明或未关联项只查证，不据此派工。
 
-**产品开发暂停。** 本轮仅调整研发规则、任务查询和[验收范围](docs/development-delivery.md#首版阻断条件)，验证这些指引与工具。禁止据旧计划、历史许可、PR、到期提示或查询结果启动产品开发、实测、安装、派单或发包。等负责人明确恢复相应范围，再在[活动计划](plans/agent-access.md#当前可做)同步获准项，按[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)推进。
+**已恢复邀请内测 G1–G4 的研发、工程验证与研发分工。** 按[活动计划](plans/agent-access.md#当前可做)、[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)和[验收范围](docs/development-delivery.md#首版阻断条件)推进。限获准的源码、测试、文档、本地提交、隔离验证和独审。云端仅限可公开源码及合成样本。正式安装更新、真实调用、账号与费用、历史暂停项、公开送审、合入、发包及邀请仍须另核授权。旧许可、PR、到期提示或查询结果均不增加权限。
 
 ## 按问题查原件
 

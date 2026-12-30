@@ -213,7 +213,8 @@ it("同编号已交付的结果不重派，保留新的反例入口", () => {
 it("先给出本项范围和停点，保留原条件、依赖与证据供核对", () => {
   const view = readTaskRequirements(["P28", "ARCH-29", "P28"]);
   const first = view.split("\n\n")[0];
-  expect(first).toContain("产品开发暂停");
+  expect(first).toContain("已恢复 G1–G4 产品研发");
+  expect(first).toMatch(/正式安装、真实调用.*另核授权/);
   expect(first).toMatch(/P28 .*撤回/);
   expect(first).toMatch(/ARCH-29 .*实际停止/);
   expect(first).not.toMatch(/29家|29项|全部接入Agent|NEW-24/);

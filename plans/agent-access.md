@@ -2,13 +2,15 @@
 
 ## 当前接续
 
-**产品开发暂停。** 本轮限研发与验收规则、任务查询及相应工程验证。核[状态](../docs/status.md#当前结论)、[原要求](../docs/agent-access-requirements.md)、[权限](../AGENTS.md#当前有效的授权与限制)和[首版阻断条件](../docs/development-delivery.md#首版阻断条件)。不派产品任务、不实发、不安装。
+**已恢复 G1–G4 产品研发、工程验证和研发分工。** 按[状态](../docs/status.md#当前结论)、[原要求](../docs/agent-access-requirements.md)、[权限](../AGENTS.md#当前有效的授权与限制)和[首版阻断条件](../docs/development-delivery.md#首版阻断条件)执行。正式安装、真实调用、账号及费用、原暂停操作、公开送审、合入、发包与邀请另核授权。
 
 ## 当前可做
 
-产品队列为空。负责人明确恢复范围后才将获准项列入本节。下方顺序、旧许可和工具提示均不派工。
+- **NEW-30 NEW-31** · 主 Agent 核 21 家、公共会话与执行，工作台 Agent 负责输入与交互。[分工与验证](active/alpha-integration.md#当前执行位置)
+- **NEW-32** · 算力 Agent 复用配置和凭据，实现资源、路径、授权及额度复核。[手选分发](active/alpha-integration.md#交付依赖)
+- **NEW-33** · 路由 Agent 实现本地纯决策。主 Agent 在手选与离线对照成立后接回共用执行。[组合判断](../docs/specs/compute-routing.md#ac-route-06)
 
-## 恢复后的选择顺序
+## 开发与补验顺序
 
 1. 从含本设计的已核主线按[原任务](../docs/maintenance/spec-and-execution.md#从目标到单项交付)查重。主 Agent 先核 G1/G2 的[逐家缺口](../docs/status.md#接入路径)、安全反例和外部条件。按[操作与样本](../AGENTS.md#真实-agent-与指定例外)汇总仍需的授权，共用根因优先，缺条件只挂起受影响路径。
 2. 按[分工](active/alpha-integration.md#四个角色)并行做 G3 资源、G4 离线决策和工作台。先通手选分发，自动实发依赖有效组合。按[集成顺序](active/alpha-integration.md#交付依赖)稳定共用执行后集中补验。
