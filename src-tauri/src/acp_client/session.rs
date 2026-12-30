@@ -690,13 +690,20 @@ impl AcpManager {
             .await?;
             (connection, Some(owner))
         } else {
-            let route = super::service_connection::session_open_route(
+            let mut route = super::service_connection::session_open_route(
                 agent,
                 native_session_id.as_deref(),
                 recorded.as_ref(),
                 selection,
                 intent == SessionOpenIntent::Regular
                     && purpose == super::open_purpose::OpenPurpose::Conversation,
+            )?;
+            super::compute_dispatch::restore(
+                store,
+                agent,
+                cwd,
+                recorded.as_ref(),
+                &mut route.selection,
             )?;
             let (_, connection) = self
                 .connect_selected_route(
@@ -777,6 +784,8 @@ impl AcpManager {
             recorded
         };
         let (result_tx, result_rx) = oneshot::channel();
+        let service_record =
+            super::compute_dispatch::bind_record(store, &command_tx, service_record)?;
         let _history_delivery = history.clone();
         command_tx.send_reserved_with_history(
             ManagerCommand::OpenSession {

@@ -154,6 +154,7 @@ async fn offer_a(manager: &AcpManager, agent: &str, cwd: &Path) -> (Owner, u64) 
             blocks: serde_json::from_value(json!([{"type":"text","text":"fixture"}])).unwrap(),
             store: &store,
             request: Request {
+                resource: None,
                 owner: owner.clone(),
                 connection_id,
                 expected_current,

@@ -144,6 +144,7 @@ mod tests {
                 expected_model: Some(route.registered_model.clone()),
                 service_record: Some(ServiceRecord::Configured {
                     identity: route.service.identity.clone(),
+                    binding: None,
                     copilot_sdk: Some(origin),
                 }),
             }

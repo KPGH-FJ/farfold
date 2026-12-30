@@ -12,6 +12,7 @@ export type StoredServiceRecord =
   | { kind: "piSdk" }
   | {
       kind: "configured";
+      binding?: { revision: string; source?: string };
       identity?: { id?: string; model?: string; fingerprint?: string };
     };
 
@@ -99,15 +100,17 @@ export function storedConversationSelection(
     typeof source.identity?.id === "string" &&
     typeof source.identity.model === "string"
   ) {
-    // A revision also changes on key rotation and model-list edits. Reuse the
-    // backend's address/format identity to distinguish those from a different
-    // source; only an unchanged source with the saved model can adopt today's
-    // revision. Otherwise keep the old choice visible for explicit reselection.
+    // A matching address and model cannot establish the original payer.
+    // Reopening with the original binding can independently verify a rotation.
     const current = credentials.find((item) => item.id === source.identity!.id);
     const sameSource =
       typeof source.identity.fingerprint === "string" &&
       !!source.identity.fingerprint &&
       current?.fingerprint === source.identity.fingerprint &&
+      (source.binding === undefined
+        ? current.rotated === false
+        : !!source.binding?.revision &&
+          source.binding.revision === current.revision) &&
       current.complete &&
       !current.deleting &&
       current.models.includes(source.identity.model);

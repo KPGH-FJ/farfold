@@ -1,0 +1,103 @@
+//! Validated metadata for the resource picker and the final no-vault check.
+//! The vault reference is consumed inside this module, never handed to routing.
+use super::{
+    Credential, ServiceIdentity, decode_pool, selected_service_revision, service_fingerprint,
+    service_revision, validate_api_type, validate_endpoint, validate_models,
+};
+use serde_json::Value;
+use std::collections::HashSet;
+
+pub(crate) struct Service {
+    pub id: String,
+    pub endpoint: String,
+    pub api_type: String,
+    pub models: Vec<String>,
+    pub revision: String,
+    pub fingerprint: String,
+    pub rotated: bool,
+}
+
+impl Service {
+    fn from_saved(item: Credential) -> Result<Self, String> {
+        if item.deleting
+            || item.id.is_empty()
+            || item.secret_ref.is_empty()
+            || item.purpose.is_some()
+        {
+            return Err("此对话使用的 API 配置已移除".into());
+        }
+        let endpoint = validate_endpoint(&item.endpoint)?;
+        validate_api_type(&item.api_type)?;
+        let models = validate_models(&item.models, true)?;
+        Ok(Self {
+            revision: service_revision(&endpoint, &item.api_type, &models, &item.secret_ref),
+            fingerprint: service_fingerprint(&endpoint, &item.api_type),
+            id: item.id,
+            endpoint,
+            api_type: item.api_type,
+            models,
+            rotated: !item.retired.is_empty(),
+        })
+    }
+
+    pub fn identity(&self, model: &str) -> ServiceIdentity {
+        ServiceIdentity {
+            id: self.id.clone(),
+            fingerprint: self.fingerprint.clone(),
+            model: model.into(),
+        }
+    }
+
+    pub fn matches(&self, identity: &ServiceIdentity, launch_revision: &str) -> bool {
+        identity.id == self.id
+            && identity.fingerprint == self.fingerprint
+            && self.models.contains(&identity.model)
+            && selected_service_revision(identity, &self.revision) == launch_revision
+    }
+}
+
+pub(crate) fn services(value: Option<Value>) -> Result<Vec<Service>, String> {
+    let mut ids = HashSet::new();
+    let mut services = vec![];
+    for item in decode_pool(value)? {
+        if !ids.insert(item.id.clone()) {
+            return Err("有重复的 API 配置，请在账号与服务中核实".into());
+        }
+        // Incomplete legacy keys and authentication-only methods are never
+        // service candidates. They remain in the original credential editor.
+        if let Ok(item) = Service::from_saved(item) {
+            services.push(item);
+        }
+    }
+    Ok(services)
+}
+
+pub(crate) fn selected(value: Option<Value>, id: &str, model: &str) -> Result<Service, String> {
+    let mut matches = decode_pool(value)?.into_iter().filter(|item| item.id == id);
+    let item = matches.next().ok_or("此对话使用的 API 配置已移除")?;
+    if matches.next().is_some() {
+        return Err("无法确认所选 API 配置".into());
+    }
+    let service = Service::from_saved(item)?;
+    if !service.models.iter().any(|saved| saved == model) {
+        return Err("此模型已不在 API 配置中，请检查设置".into());
+    }
+    Ok(service)
+}
+
+/// The history owner can compare an original fingerprint and model with the
+/// current configuration before supplying a revision to the credential reader.
+pub(crate) fn current(
+    store: &super::MetaStore,
+    identity: &ServiceIdentity,
+) -> Result<Service, String> {
+    let service = selected(
+        store.get_setting(super::SETTING)?,
+        &identity.id,
+        &identity.model,
+    )?;
+    if service.identity(&identity.model) != *identity {
+        return Err("此对话的 API 来源已改变，无法继续使用原设置".into());
+    }
+    Ok(service)
+}

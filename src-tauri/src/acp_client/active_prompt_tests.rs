@@ -46,6 +46,7 @@ impl AcpManager {
             blocks,
             store: &store,
             request: Request {
+                resource: None,
                 owner,
                 connection_id,
                 expected_current,
@@ -264,6 +265,7 @@ impl Suite {
         let (send, receive) = mpsc::unbounded_channel();
         (
             Request {
+                resource: None,
                 owner,
                 connection_id: c.connection.clone(),
                 expected_current: c.current.clone(),

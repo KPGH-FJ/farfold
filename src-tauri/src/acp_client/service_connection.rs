@@ -39,6 +39,8 @@ pub(crate) enum ServiceRecord {
     },
     Configured {
         identity: ServiceIdentity,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<super::compute_dispatch::Binding>,
         #[serde(
             rename = "copilotSdk",
             default,
@@ -52,6 +54,7 @@ impl ServiceRecord {
     pub(super) fn configured(identity: ServiceIdentity) -> Self {
         Self::Configured {
             identity,
+            binding: None,
             copilot_sdk: None,
         }
     }
@@ -351,6 +354,9 @@ impl AcpManager {
         if history.is_some() && !super::cold_history_open::same_launch(agent, &current) {
             return Err("读取设置已变化，本次尚未开始，请重新打开".into());
         }
+        let mut selection = selection;
+        let resource =
+            super::compute_dispatch::before_launch(store, &current, cwd, &mut selection)?;
         let (sdk, copilot) = match sdk {
             Some(SdkOpen::Pi(open)) => {
                 let row = current.clone();
@@ -454,6 +460,15 @@ impl AcpManager {
         } else {
             None
         };
+        if let Some(authority) = &resource {
+            let relay = prepared
+                .as_ref()
+                .and_then(|p| p.relay.as_ref())
+                .or_else(|| copilot.as_ref().map(|(_, launch)| &launch.relay));
+            if let Some(relay) = relay {
+                relay.observe_denial(store, &authority.service_id, &authority.binding.revision)?;
+            }
+        }
         let key = ConnectionKey {
             agent_id: current.id.clone(),
             cwd: cwd.to_path_buf(),
@@ -485,6 +500,13 @@ impl AcpManager {
             .get(&key)
             .cloned()
             .ok_or("连接已结束，请重试")?;
+        if conversation && let Some(resource) = resource {
+            connection
+                .life
+                .resource
+                .set(resource)
+                .map_err(|_| "无法核对原服务连接")?;
+        }
         Ok((status, connection))
     }
 
@@ -529,11 +551,9 @@ impl AcpManager {
                                 native_id,
                             );
                             let row = store.get_session(&row_id)?.ok_or(COPILOT_SDK_UNAVAILABLE)?;
-                            if recorded_service(row.config_options.as_ref())?
-                                != Some(ServiceRecord::Configured {
-                                    identity: source.clone(),
-                                    copilot_sdk: Some(origin.clone()),
-                                })
+                            if !matches!(recorded_service(row.config_options.as_ref())?,
+                                Some(ServiceRecord::Configured {identity, copilot_sdk: Some(ref saved), ..})
+                                    if &identity == source && saved == origin)
                             {
                                 return Err(COPILOT_SDK_UNAVAILABLE.into());
                             }

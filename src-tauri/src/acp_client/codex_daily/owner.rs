@@ -428,6 +428,7 @@ fn checked_open(
             resumed,
             warnings: vec![],
             service: None,
+            service_binding: None,
             service_context: None,
             service_model_value: None,
         },

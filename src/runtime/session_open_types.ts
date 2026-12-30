@@ -31,6 +31,7 @@ export interface OpenResult {
   permissionState?: ThreadState["permissionState"];
   permissionEffect?: unknown;
   service?: import("./credentials").ServiceIdentity | null;
+  serviceBinding?: { revision: string; source?: string };
   serviceContext?: string | null;
   serviceModelValue?: string;
 }

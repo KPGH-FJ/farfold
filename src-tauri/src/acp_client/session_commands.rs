@@ -496,6 +496,7 @@ pub async fn session_open(
     } else {
         None
     };
+    super::compute_dispatch::observe_settings(&store, &connection, &opened.config_check);
     let source = connection.service;
     let cwd_string = cwd.to_string_lossy().into_owned();
     if resumed {
@@ -518,6 +519,11 @@ pub async fn session_open(
         service: source.as_ref().map(|s| s.identity.clone()),
         service_model_value: source.as_ref().map(|s| s.model_id.clone()),
         service_context: source.map(|s| s.revision),
+        service_binding: connection
+            .life
+            .resource
+            .get()
+            .map(|binding| binding.display()),
         native_session_id: opened.session_id,
         cwd: cwd_string,
         config_options: opened.config_options.unwrap_or(Value::Null),
@@ -705,6 +711,7 @@ pub async fn session_prompt(
     cwd: String,
     session_id: String,
     content: Value,
+    draft_input: Option<Value>,
     connection_id: Option<String>,
     expected_current: Value,
     prompt_token: String,
@@ -728,6 +735,23 @@ pub async fn session_prompt(
             return Err("无法确认这段对话的账号来源".into());
         }
     }
+    let manager = app.state::<AcpManager>();
+    let Ok(resource) = super::compute_dispatch::check(
+        &manager,
+        &store,
+        super::compute_dispatch::Submission {
+            agent: &agent_id,
+            cwd: &cwd,
+            session: &session_id,
+            current: &expected_current,
+            token: &prompt_token,
+            content: &content,
+            draft: draft_input,
+            connection: connection_id.as_deref(),
+        },
+    ) else {
+        return Ok(prompt_failure_admission("FAILED: SERVICE_UNAVAILABLE"));
+    };
     let blocks: Vec<ContentBlock> = serde_json::from_value(content)
         .map_err(|error| format!("invalid prompt content: {error}"))?;
     if blocks.is_empty() {
@@ -740,7 +764,6 @@ pub async fn session_prompt(
         .run(move |s| Ok(lifemodel::context_blocks_for_prompt(s, &context_agent)))
         .await?;
     prompt.extend(blocks);
-    let manager = app.state::<AcpManager>();
     let owner = manager
         .prompt_admission
         .owner(&window, &prompt_token, &agent_id)
@@ -756,6 +779,7 @@ pub async fn session_prompt(
                     blocks: prompt,
                     store: &store,
                     request: super::active_prompt::Request {
+                        resource,
                         owner,
                         connection_id,
                         expected_current,

@@ -34,7 +34,15 @@ const START_ERROR: &str = "无法准备所选 API 服务，请检查配置后重
 
 type RelayBody = UnsyncBoxBody<Bytes, io::Error>;
 
+struct Denial {
+    store: crate::meta_store::MetaStore,
+    service: String,
+    revision: String,
+}
+type DenialObserver = Arc<std::sync::OnceLock<Denial>>;
+
 pub(crate) struct Relay {
+    denial: DenialObserver,
     base_url: String,
     #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     port: u16,
@@ -43,6 +51,22 @@ pub(crate) struct Relay {
 }
 
 impl Relay {
+    /// Observe only the selected provider's HTTP response. The local
+    /// connection token and Agent error text are never provider evidence.
+    pub(in crate::acp_client) fn observe_denial(
+        &self,
+        store: &crate::meta_store::MetaStore,
+        service: &str,
+        revision: &str,
+    ) -> Result<(), String> {
+        self.denial
+            .set(Denial {
+                store: store.clone(),
+                service: service.into(),
+                revision: revision.into(),
+            })
+            .map_err(|_| START_ERROR.into())
+    }
     #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     pub(crate) fn port(&self) -> u16 {
         self.port
@@ -73,6 +97,7 @@ enum WireApi {
 
 // No Debug or serialization. Only the local credential crosses into the Agent.
 struct Route {
+    denial: DenialObserver,
     host: String,
     authorization: String,
     model: String,
@@ -141,6 +166,7 @@ async fn spawn(
         .map_err(|_| START_ERROR)?;
     let address = listener.local_addr().map_err(|_| START_ERROR)?;
     let route = Arc::new(Route {
+        denial: Default::default(),
         host: address.to_string(),
         authorization: format!("Bearer {token}"),
         model,
@@ -150,6 +176,7 @@ async fn spawn(
         wire_api,
     });
     Ok(Relay {
+        denial: route.denial.clone(),
         base_url: format!("http://{address}/v1"),
         #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
         port: address.port(),
@@ -296,6 +323,17 @@ async fn inference(request: Request<Incoming>, route: &Route) -> Response<RelayB
         Err(_) => return error(StatusCode::BAD_GATEWAY, "无法连接所选模型服务"),
     };
     if !response.status().is_success() {
+        if matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS
+        ) && let Some(denial) = route.denial.get()
+        {
+            let _ = crate::compute::resources::suspend(
+                &denial.store,
+                &denial.service,
+                &denial.revision,
+            );
+        }
         return upstream_error(response.status());
     }
     if !has_mime(response.headers(), content_type)

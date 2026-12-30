@@ -41,6 +41,8 @@ pub struct SessionOpenResult {
     pub warnings: Vec<String>,
     pub service: Option<crate::credentials::ServiceIdentity>,
     pub service_context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_binding: Option<crate::acp_client::compute_dispatch::DisplayBinding>,
     /// The concrete wire model option for the connection's selected service.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_model_value: Option<String>,

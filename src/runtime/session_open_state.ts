@@ -90,6 +90,7 @@ export function applyOpeningResult(
   state.nativeSessionId = result.nativeSessionId;
   state.service = result.service ?? undefined;
   state.serviceContext = result.serviceContext ?? undefined;
+  state.serviceBinding = result.serviceBinding;
   state.serviceModelValue = result.serviceModelValue;
   state.connectionId = result.connectionId;
   state.sessionOperations = sessionOperations(result.sessionOperations);

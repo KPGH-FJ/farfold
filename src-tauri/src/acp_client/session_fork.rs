@@ -202,6 +202,11 @@ fn opened_result(
         service: source.as_ref().map(|s| s.identity.clone()),
         service_model_value: None,
         service_context: source.map(|s| s.revision),
+        service_binding: connection
+            .life
+            .resource
+            .get()
+            .map(|binding| binding.display()),
     }
 }
 

@@ -8,7 +8,8 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use tauri::{AppHandle, Manager};
-const SETTING: &str = "credentials.v1";
+pub(crate) const SETTING: &str = "credentials.v1";
+pub(crate) mod resource;
 const SERVICE_EDIT_CHANGED: &str = "这份服务已更新或移除，请返回准备与连接后重新打开。";
 static MUTATION: Mutex<()> = Mutex::new(());
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
@@ -49,6 +50,7 @@ pub struct View {
     revision: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     fingerprint: Option<String>,
+    rotated: bool,
     complete: bool,
     grants: Vec<Grant>,
     deleting: bool,
@@ -68,6 +70,7 @@ impl From<&Credential> for View {
                 .ok()
                 .filter(|_| validate_api_type(&c.api_type).is_ok())
                 .map(|endpoint| service_fingerprint(&endpoint, &c.api_type)),
+            rotated: !c.retired.is_empty(),
             complete: complete_service(c),
             grants: c.grants.clone(),
             deleting: c.deleting,
@@ -264,7 +267,7 @@ pub(crate) struct ServiceSnapshot {
     pub connection_revision: String,
 }
 
-fn digest(value: &impl Serialize) -> String {
+pub(crate) fn digest(value: &impl Serialize) -> String {
     let bytes = serde_json::to_vec(value).expect("service digest uses serializable strings");
     let mut result = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
@@ -309,16 +312,8 @@ pub(crate) fn with_current_service_connection<T>(
     commit: impl FnOnce() -> T,
 ) -> Result<Option<T>, String> {
     store.with_setting(SETTING, |value| {
-        let item = decode_pool(value)?
-            .into_iter()
-            .find(|c| c.id == identity.id && !c.deleting)
-            .ok_or("此对话使用的 API 配置已移除")?;
-        let models = validate_models(&item.models, true)?;
-        let current = service_revision(&item.endpoint, &item.api_type, &models, &item.secret_ref);
-        if selected_service_revision(identity, &current) != launch_revision {
-            return Ok(None);
-        }
-        Ok(Some(commit()))
+        let current = resource::selected(value, &identity.id, &identity.model)?;
+        Ok(current.matches(identity, launch_revision).then(commit))
     })
 }
 
@@ -1442,6 +1437,7 @@ pub fn environment_for_launch(
 pub fn revoke_agent(store: &MetaStore, id: &str) -> Result<(), String> {
     let _lock = MUTATION.lock().map_err(|_| "密钥设置暂时不可用")?;
     store.require_mcp_agent_ready(id)?;
+    crate::compute::resources::forget_agent(store, id)?;
     let mut pool = read(store)?;
     for c in &mut pool {
         c.grants.retain(|g| g.agent_id != id);

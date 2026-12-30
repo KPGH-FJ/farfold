@@ -1,0 +1,297 @@
+//! User policy lives in settings. A revision belongs to the path, resource,
+//! automatic mode or canonical folder it actually changed.
+use crate::credentials::digest;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, path::Path};
+
+pub(super) const CHANGED: &str = "账号、服务或使用范围已改变，请重新核实。";
+const INVALID: &str = "无法读取账号与服务的使用范围，原设置已保留。";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Access {
+    Unconfirmed,
+    Manual,
+    Automatic,
+    Revoked,
+}
+
+#[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Rule {
+    Deny,
+    Ask,
+    Allow,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Scope {
+    pub workspace: String,
+    pub paid: Rule,
+    pub external: Rule,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Folder {
+    revision: u64,
+    paid: Rule,
+    external: Rule,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Switch {
+    revision: u64,
+    enabled: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Grant {
+    revision: u64,
+    agent: String,
+    service_revision: String,
+    source: Option<String>,
+    pub access: Access,
+    pub paid: Rule,
+    pub external: Rule,
+    pub priority: Option<u16>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Policy {
+    version: u8,
+    serial: u64,
+    automatic: Switch,
+    pauses: BTreeMap<String, Switch>,
+    scopes: BTreeMap<String, Folder>,
+    grants: BTreeMap<String, Grant>,
+}
+
+pub(super) struct Effective {
+    pub access: Access,
+    pub paid: Rule,
+    pub external: Rule,
+    pub priority: Option<u16>,
+    pub paused: bool,
+    pub revision: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AccessInput {
+    pub revision: String,
+    pub path_id: String,
+    pub access: Access,
+    pub paid: Rule,
+    pub external: Rule,
+    pub priority: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AutomaticInput {
+    pub revision: String,
+    pub enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PauseInput {
+    pub revision: String,
+    pub service_id: String,
+    pub paused: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ScopeInput {
+    pub revision: String,
+    pub workspace: String,
+    pub paid: Rule,
+    pub external: Rule,
+}
+
+impl Policy {
+    pub fn read(raw: Option<Value>) -> Result<Self, String> {
+        let Some(value) = raw else {
+            return Ok(Self {
+                version: 1,
+                serial: 0,
+                automatic: Switch::default(),
+                pauses: BTreeMap::new(),
+                scopes: BTreeMap::new(),
+                grants: BTreeMap::new(),
+            });
+        };
+        let policy: Self = serde_json::from_value(value).map_err(|_| INVALID)?;
+        if policy.version != 1
+            || policy.automatic.revision > policy.serial
+            || policy.grants.values().any(|grant| {
+                grant.revision > policy.serial
+                    || grant.priority == Some(0)
+                    || grant.access == Access::Unconfirmed
+            })
+            || policy
+                .scopes
+                .iter()
+                .any(|(key, scope)| !Path::new(key).is_absolute() || scope.revision > policy.serial)
+            || policy
+                .pauses
+                .values()
+                .any(|pause| pause.revision > policy.serial)
+        {
+            return Err(INVALID.into());
+        }
+        Ok(policy)
+    }
+
+    pub fn encode(&self) -> Result<Value, String> {
+        serde_json::to_value(self).map_err(|_| INVALID.into())
+    }
+
+    pub fn automatic(&self) -> bool {
+        self.automatic.enabled
+    }
+
+    pub fn scopes(&self) -> Vec<Scope> {
+        self.scopes
+            .iter()
+            .filter(|(_, scope)| scope.paid != Rule::Allow || scope.external != Rule::Allow)
+            .map(|(workspace, scope)| Scope {
+                workspace: workspace.clone(),
+                paid: scope.paid,
+                external: scope.external,
+            })
+            .collect()
+    }
+
+    fn bump(&mut self) -> Result<u64, String> {
+        self.serial = self.serial.checked_add(1).ok_or(INVALID)?;
+        Ok(self.serial)
+    }
+
+    pub fn set_access(
+        &mut self,
+        input: AccessInput,
+        agent: &str,
+        service_revision: String,
+        source: Option<String>,
+    ) -> Result<(), String> {
+        if input.access == Access::Unconfirmed || input.priority == Some(0) {
+            return Err("请选择使用范围和有效的来源顺序。".into());
+        }
+        let revision = self.bump()?;
+        self.grants.insert(
+            input.path_id,
+            Grant {
+                revision,
+                agent: digest(&agent),
+                service_revision,
+                source,
+                access: input.access,
+                paid: input.paid,
+                external: input.external,
+                priority: input.priority,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn remove_agent(&mut self, agent: &str) -> Result<bool, String> {
+        let agent = digest(&agent);
+        let size = self.grants.len();
+        self.grants.retain(|_, grant| grant.agent != agent);
+        let changed = self.grants.len() != size;
+        if changed {
+            self.bump()?;
+        }
+        Ok(changed)
+    }
+
+    pub fn set_automatic(&mut self, enabled: bool) -> Result<(), String> {
+        if self.automatic.enabled != enabled {
+            self.automatic = Switch {
+                revision: self.bump()?,
+                enabled,
+            };
+        }
+        Ok(())
+    }
+
+    pub fn set_paused(&mut self, service: &str, paused: bool) -> Result<(), String> {
+        let revision = self.bump()?;
+        self.pauses.insert(
+            digest(&service),
+            Switch {
+                revision,
+                enabled: paused,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn set_scope(&mut self, input: ScopeInput) -> Result<(), String> {
+        let revision = self.bump()?;
+        // Keep the revision when lifting a restriction. A queued attempt
+        // invalidated by a pause must not revive if the user later resumes.
+        self.scopes.insert(
+            input.workspace,
+            Folder {
+                revision,
+                paid: input.paid,
+                external: input.external,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn for_workspace(&self, workspace: &Path) -> (Rule, Rule, String) {
+        let mut paid = Rule::Allow;
+        let mut external = Rule::Allow;
+        let mut revisions = Vec::new();
+        for path in workspace.ancestors() {
+            if let Some(scope) = path.to_str().and_then(|key| self.scopes.get(key)) {
+                paid = paid.min(scope.paid);
+                external = external.min(scope.external);
+                revisions.push(scope.revision);
+            }
+        }
+        (paid, external, digest(&revisions))
+    }
+
+    pub fn effective(
+        &self,
+        path: &str,
+        service: &str,
+        revision: &str,
+        source: Option<&str>,
+        automatic: bool,
+    ) -> Effective {
+        let pause = self.pauses.get(&digest(&service));
+        let grant = self.grants.get(path);
+        let access = match grant {
+            None => Access::Unconfirmed,
+            Some(g)
+                if g.service_revision != revision
+                    || g.source.as_deref().is_some_and(|id| Some(id) != source) =>
+            {
+                Access::Revoked
+            }
+            Some(g) if automatic && g.source.is_none() => Access::Unconfirmed,
+            Some(g) => g.access,
+        };
+        Effective {
+            access,
+            paid: grant.map_or(Rule::Deny, |grant| grant.paid),
+            external: grant.map_or(Rule::Ask, |grant| grant.external),
+            priority: grant.and_then(|grant| grant.priority),
+            paused: pause.is_some_and(|pause| pause.enabled),
+            revision: digest(&(grant, pause, automatic.then_some(&self.automatic))),
+        }
+    }
+}

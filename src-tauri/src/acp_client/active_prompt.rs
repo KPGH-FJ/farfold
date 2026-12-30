@@ -28,6 +28,7 @@ pub struct Progress {
     pub phase: Phase,
 }
 pub(super) struct Request {
+    pub resource: Option<Box<crate::compute::resources::Permit>>,
     pub owner: Owner,
     pub connection_id: String,
     pub expected_current: Value,
@@ -35,6 +36,7 @@ pub(super) struct Request {
     pub deadline: Instant,
 }
 pub(crate) struct Granted {
+    pub(super) resource: Option<Box<crate::compute::resources::Permit>>,
     pub(super) permit: Permit,
     pub(super) owner: Owner,
     pub(super) connection_id: String,
@@ -274,6 +276,7 @@ impl AcpManager {
         // A cancellation in the progress callback must not enter the pump.
         permit.check_reserved(request.deadline).map_err(failure)?;
         let granted = Granted {
+            resource: request.resource,
             permit,
             owner: guard.owner().clone(),
             connection_id: connection,

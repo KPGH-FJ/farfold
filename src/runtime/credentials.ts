@@ -17,6 +17,8 @@ export interface Credential {
   revision: string;
   /** Address/format identity from the backend; absent for non-service keys. */
   fingerprint?: string;
+  /** Legacy records have no service revision to compare after a key change. */
+  rotated?: boolean;
   complete: boolean;
   deleting: boolean;
   grants: CredentialGrant[];

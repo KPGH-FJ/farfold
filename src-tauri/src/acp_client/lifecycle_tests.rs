@@ -484,6 +484,7 @@ async fn expired_queued_prompt_never_reaches_the_agent() {
     let receipt_id = waiting.receipt_id();
     let permit = waiting.acquire().await.unwrap();
     let grant = super::active_prompt::Granted {
+        resource: None,
         permit,
         owner,
         receipt_id,

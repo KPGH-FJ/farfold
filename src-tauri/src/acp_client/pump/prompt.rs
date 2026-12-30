@@ -291,10 +291,17 @@ pub(super) async fn send(
             .prompt_escrow
             .commit(ctx.session_id, &grant.permit, lease, grant.deadline)
     };
-    let checked = match service {
-        Some(launch) => {
-            match crate::credentials::with_current_service_connection(
+    let checked = match (service, grant.resource.as_deref()) {
+        (Some(launch), Some(resource)) => {
+            if !matches!(config_store.service_record.as_ref(),
+                Some(ServiceRecord::Configured {identity,..}) if identity.model == resource.model)
+                || resource.workspace != std::path::Path::new(&config_store.cwd)
+            {
+                return Err("SERVICE_UNAVAILABLE".into());
+            }
+            match crate::compute::resources::with_permit(
                 &config_store.store,
+                resource,
                 &launch.identity,
                 &launch.revision,
                 commit,
@@ -307,7 +314,12 @@ pub(super) async fn send(
                 Err(error) => Err(error),
             }
         }
-        None => Ok(commit()),
+        (None, None) => crate::compute::resources::with_existing(
+            &config_store.store,
+            std::path::Path::new(&config_store.cwd),
+            commit,
+        ),
+        _ => Err("此对话的服务来源无法核实，请检查后再试。".into()),
     };
     let observation = checked
         .map_err(|error| {

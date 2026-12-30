@@ -168,6 +168,7 @@ export function retainRecoveryFailure(
   if (result?.resumed && result.service !== undefined) {
     state.service = result.service ?? undefined;
     state.serviceContext = result.serviceContext ?? undefined;
+    state.serviceBinding = result.serviceBinding;
     // Explicit null is the backend's confirmed existing-settings source.
     // A missing wire slot cannot authorize silently choosing that source.
     sourceKnown = result.service === null || knownService(state.service);

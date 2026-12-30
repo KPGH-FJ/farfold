@@ -39,7 +39,9 @@ export async function rememberPendingConversation(
     service: state.service
       ? { id: state.service.id, model: state.service.model }
       : undefined,
-    serviceRevision: state.serviceContext,
+    // Old open replies provided only their opaque process context. Preserve
+    // the recovery hint. Native recovery always reads the original index.
+    serviceRevision: state.serviceBinding?.revision ?? state.serviceContext,
   };
   const configurationCurrent = captureDraftConfiguration(state);
   composerDrafts.update(draftKey, (draft) => ({
