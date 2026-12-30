@@ -13,7 +13,10 @@ import {
 import { tmpdir } from "node:os";
 import { resolve, dirname, join } from "node:path";
 
-import { previousCompactionFixture } from "./public-check.mjs";
+import {
+  previousAlphaSource,
+  previousCompactionFixture,
+} from "./public-check.mjs";
 
 let root, repo, dest;
 const marker = "DEMO" + "LOCALLOOKUP";
@@ -370,3 +373,108 @@ test("the same compaction peer fields still block a staged file", () => {
   stage(compactionPath, oldPeer);
   rejected(save());
 });
+
+const workerSource = "scripts/codex-work-worker.test.mjs";
+const previousWorker = "cc263013f41c0687099ecaecb9a0ee7da4b52040";
+const updatedWorker = "e518c68b7bb0970e5cb179c0754498537f3b5780";
+const previewWorker = "b76e0de117e8e9615565a185a22d414fd93572a3";
+const workerChange = `:100644 100644 ${previousWorker} ${updatedWorker} M`;
+const workerFields = [
+  [31, "fixture-thread"],
+  [90, "fixture-login"],
+  [92, "fixture-user1"],
+  [94, "fixture-workspace"],
+  [100, "fixture-user1"],
+  [851, "another-user"],
+  [1053, "different-thread"],
+];
+
+test("only exact previous regular-file transitions isolate the reviewed tokens", () => {
+  const lines = Array(1054).fill("");
+  for (const [number, field] of workerFields)
+    lines[number - 1] = `before "${field}" after`;
+  lines[30] += " " + fixture;
+  lines[1053] = encodeURIComponent(fixture);
+  const source = lines.join("\n");
+  const inspect = (change, path = workerSource, data = source) =>
+    previousAlphaSource(path, change, data);
+  for (const next of [updatedWorker, previewWorker]) {
+    const result = inspect(workerChange.replace(updatedWorker, next));
+    expect(result).toBe(source.replace(/"([a-z0-9-]+)"/g, '("$1")'));
+  }
+  for (const change of [
+    undefined,
+    workerChange.replace(previousWorker, newFixture),
+    workerChange.replace(updatedWorker, oldFixture),
+    workerChange.replace("100644 ", "100755 "),
+    workerChange.replace(" 100644 ", " 100755 "),
+    `:100644 100644 ${updatedWorker} ${previousWorker} M`,
+    `:100644 000000 ${previousWorker} ${"0".repeat(40)} D`,
+  ])
+    expect(inspect(change)).toBeUndefined();
+  expect(inspect(workerChange, "scripts/another.mjs")).toBeUndefined();
+  for (const data of [
+    "\n" + source,
+    source.replace("fixture-thread", marker),
+    source.replace('"fixture-user1"', '"fixture-user1" "fixture-user1"'),
+  ])
+    expect(inspect(workerChange, workerSource, data)).toBeUndefined();
+});
+
+test("the exact same synthetic values on a new side still block publication", () => {
+  const previous = ok(git("rev-parse", "HEAD"));
+  const sample = ["const threadId", '"fixture-thread";'].join(" = ");
+  stage(workerSource, sample);
+  rejected(cmd("staged"));
+  rejected(save());
+  // Commit only inside the isolated fixture to exercise the outbound check.
+  ok(save("--no-verify"));
+  const next = ok(git("rev-parse", "HEAD"));
+  rejected(cmd("range", previous, next));
+  stage(workerSource, "");
+  ok(save());
+  const result = cmd("range", next, ok(git("rev-parse", "HEAD")));
+  rejected(result);
+  expect(result.err).toContain("deletion-review");
+});
+
+test(
+  "previous Rust expressions and path samples keep both operands under inspection",
+  multiplePushes,
+  () => {
+    const auth = "src-tauri/src/auth.rs";
+    const authChange =
+      ":100644 100644 0cf671fbca3c768b94da09c9aff15e911fc7b9fe 0b2765e9b05cf76605ba6df865557f24c1635edf M";
+    const fields = Array(817).fill("");
+    fields[173] = ["is_api_key", "api_key_meta.is_some(),"].join(": ");
+    fields[816] = ["ProtocolApiKey", "new(provider, key)"].join("::");
+    const original = fields.join("\n");
+    const inspected = previousAlphaSource(auth, authChange, original);
+    expect(inspected).toContain("( api_key_meta.is_some() )");
+    expect(inspected).toContain("ProtocolApiKey :: new(provider, key)");
+    stage(auth, original);
+    rejected(cmd("staged"));
+    stage(auth, inspected);
+    ok(cmd("staged"));
+    fields[173] += encodeURIComponent(fixture);
+    stage(auth, previousAlphaSource(auth, authChange, fields.join("\n")));
+    rejected(cmd("staged"));
+    stage(auth, "");
+    const workspace =
+      "src-tauri/src/acp_client/codex_daily/transport/workspace.rs";
+    const workspaceChange =
+      ":100644 100644 2923afba25e453646811b2cb3da62ba8998388d6 9079e186a6536e5bc2ed934f597377b93cdca223 M";
+    const paths = Array(307).fill("");
+    for (const number of [278, 284, 292, 300, 305, 306, 307])
+      paths[number - 1] = ["", "home", "user", "sample"].join("/");
+    stage(workspace, paths.join("\n"));
+    rejected(cmd("staged"));
+    const reviewed = () =>
+      previousAlphaSource(workspace, workspaceChange, paths.join("\n"));
+    stage(workspace, reviewed());
+    ok(cmd("staged"));
+    paths[306] += " " + fixture;
+    stage(workspace, reviewed());
+    rejected(cmd("staged"));
+  },
+);
