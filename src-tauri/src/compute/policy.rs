@@ -340,8 +340,16 @@ impl Policy {
         Ok(())
     }
 
+    fn pause(&self, service: &str) -> Option<&Switch> {
+        self.pauses.get(&digest(&service))
+    }
+
+    pub fn paused(&self, service: &str) -> bool {
+        self.pause(service).is_some_and(|pause| pause.enabled)
+    }
+
     pub fn environment_revision(&self, service: &str) -> Result<u64, String> {
-        match self.pauses.get(&digest(&service)) {
+        match self.pause(service) {
             Some(pause) if pause.enabled => Err("所选服务已暂停，请核实后再恢复。".into()),
             Some(pause) => Ok(pause.revision),
             None => Ok(0),
@@ -413,7 +421,7 @@ impl Policy {
         source: Option<&str>,
         automatic: bool,
     ) -> Effective {
-        let pause = self.pauses.get(&digest(&service));
+        let pause = self.pause(service);
         let grant = self.grants.get(path);
         let access = match grant {
             None => Access::Unconfirmed,

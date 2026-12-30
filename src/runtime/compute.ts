@@ -46,6 +46,12 @@ export interface ComputePath {
 export interface ComputeSnapshot {
   revision: string;
   automatic: boolean;
+  serviceStates: {
+    serviceId: string;
+    serviceRevision: string;
+    normalizedRevision?: string;
+    paused: boolean;
+  }[];
   paths: ComputePath[];
   global?: ComputeLimits;
   scopes: ComputeScope[];

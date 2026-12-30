@@ -63,12 +63,47 @@ pub(crate) struct ResourcePath {
     pub text_confirmed: bool,
 }
 
+#[derive(PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ServiceState {
+    pub service_id: String,
+    service_revision: String,
+    // The editor retains the raw list. Only a legacy launch may have
+    // trimmed or deduplicated models from this same saved credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    normalized_revision: Option<String>,
+    paused: bool,
+}
+
+pub(super) fn service_states(policy: &Policy, catalog: &resource::Catalog) -> Vec<ServiceState> {
+    let dispatch: BTreeMap<_, _> = catalog
+        .services
+        .iter()
+        .map(|item| (&item.id, &item.revision))
+        .collect();
+    catalog
+        .revisions
+        .iter()
+        .map(|(service_id, service_revision)| ServiceState {
+            paused: policy.paused(service_id),
+            normalized_revision: dispatch
+                .get(service_id)
+                .copied()
+                .filter(|revision| *revision != service_revision)
+                .cloned(),
+            service_id: service_id.clone(),
+            service_revision: service_revision.clone(),
+        })
+        .collect()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
     pub revision: String,
     pub automatic: bool,
     pub paths: Vec<ResourcePath>,
+    pub(super) service_states: Vec<ServiceState>,
     pub global: Limits,
     pub scopes: Vec<Scope>,
     #[serde(skip)]
@@ -115,9 +150,11 @@ pub(crate) fn snapshot_for(
 }
 
 fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<Snapshot, String> {
-    let (policy, services) = store.with_resource_settings(None, |_, _, values, raw| {
-        Ok(((Policy::read(raw)?, resource::services(values)?), None))
+    let (policy, catalog) = store.with_resource_settings(None, |_, _, values, raw| {
+        Ok(((Policy::read(raw)?, resource::Catalog::read(values)?), None))
     })?;
+    let service_states = service_states(&policy, &catalog);
+    let services = catalog.services;
     let policy_revision = policy.user_revision();
     let mut agents = Vec::new();
     for row in store.list_agents()? {
@@ -201,11 +238,12 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
         .collect::<BTreeMap<_, _>>();
     // A global edit token protects a stale settings form. Execution uses the
     // narrower path revision above, so unrelated edits cannot cancel work.
-    let revision = digest(&(&policy_revision, &services, &paths));
+    let revision = digest(&(&policy_revision, &services, &service_states, &paths));
     Ok(Snapshot {
         revision,
         automatic: policy.automatic(),
         paths,
+        service_states,
         global: policy.global(),
         scopes: policy.scopes(),
         policy_revision,

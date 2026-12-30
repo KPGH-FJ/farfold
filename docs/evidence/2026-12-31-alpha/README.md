@@ -1,6 +1,6 @@
 # 2026-12-31 邀请内测候选的证据复核
 
-原证复核已到本地源码 `06647fc59`，相对 [#255](https://github.com/KPGH-FJ/farfold/pull/255) 的 `d73548302`。本次仅有工程和受控新增观察。两端均无本轮正式安装或真实任务，尚未冻结交付包。按[交付判断](../../development-delivery.md#邀请内测的交付判断)计数。
+原证复核以本地源码 `06647fc59` 及下列增量为准，相对 [#255](https://github.com/KPGH-FJ/farfold/pull/255) 的 `d73548302`。本次仅有工程和受控新增观察。两端均无本轮正式安装或真实任务，尚未冻结交付包。按[交付判断](../../development-delivery.md#邀请内测的交付判断)计数。
 
 | 平台        | 有真实工作原件的身份              | 已确认可抵本包的成功分项涉及身份 | 仍缺真实观察 | 整条成立 |
 | ----------- | --------------------------------- | -------------------------------- | ------------ | -------- |
@@ -63,7 +63,9 @@
 
 - `06647fc59` 的 Mac 七项工程检查通过，前端 14,771 项通过、11 项跳过，Rust 3,344 项通过、11 项忽略。独审发现旧授权暂停、无路径服务恢复、不同语序下的硬限制与跨轮结果归属仍需处理。仅为该源码的检查结果。分支模型沿[目标连接回读](../../../src-tauri/src/acp_client/session_fork_wire_tests.rs)，未用其他服务补全。
 - `14b1b03aa` 在[会话与通知测试](../../../src/runtime/desktop_notifications.success-channel.test.ts)复现并修复后台启动结果迟到、点继续误派发、上一轮重复正文误放行。受控重载仅保留空队列的未知状态，另核原会话恢复和未重复发送。未据此认定后台进程已经停止。
-
+- `0bc81f42b` 在[手选及原对话](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer.rs)复现「必须全程在本机处理」误放行，和[模型必须免费、组合限制及引用](../../../src-tauri/src/compute/routing/tests.rs)一同补验。只覆盖受测的中英文表达。
+- 复现[旧环境授权](../../../src-tauri/src/api_test/tests/denial/legacy.rs)无模型时未随已存服务的拒绝暂停。现核 401、429 后旧授权不可继续，恢复后旧待发仍失效。另核[服务暂停和恢复](../../../src/components/ComputeSettings.selection.test.tsx)在没有兼容程序、模型不完整或去重后修订不同的情形。恢复只改暂停状态，不替用户授权和提交。
+- [费用来源读回](../../../src-tauri/src/compute/source.rs)当前限用户主动检查指定 OpenRouter 服务。用量、限额或免费标识不能单独证明一次任务的费用上界。未核实 MiMo 的费用主体和 Codex 的订阅超额条件，不据服务名称或旧用量放行零新增费用的操作。
 - `5e28dcc2e` 的 Mac 七项工程检查通过，独立冷接手和源码审查发现首版问题。后续已在本地分别修正[组合与来源顺序](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests.rs)、[服务拒绝后的暂停](../../../src-tauri/src/api_test/tests/denial.rs)、[新稿模型及思考选项](../../../src/components/EmptyState.official-model.test.tsx)和[本机与免费限制](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer.rs)。旧版本成功不替代修订后的检查。
 - `36a9a045c` [逐家手选](../../../src/components/EmptyState.first-send-return.test.tsx)用已准备的合成配置，核每个身份进入既有发送入口一次。[独立新稿](../../../src/runtime/sessions.draft-intent.test.ts)分别撤回，原稿、队首与后写内容分开保留。
 - `53433129c` [本机合成进程](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution.rs)核 A+X、B+X、A+Y 和原会话回到 X，B 撤权后不取钥。后续补核自动等待期间选择变化、费用与外发限制、断开重连和停止归属。真实付款主体、额度、扣费及三组正式交付仍缺。

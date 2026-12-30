@@ -69,6 +69,11 @@ function path(agentId: string, serviceId: string): ComputePath {
 const fresh = (): ComputeSnapshot => ({
   automatic: false,
   revision: "version-1",
+  serviceStates: ["X", "Y"].map((serviceId) => ({
+    serviceId,
+    serviceRevision: service(serviceId).revision,
+    paused: false,
+  })),
   paths: [path("A", "X"), path("B", "X"), path("A", "Y")],
   scopes: [],
 });
@@ -547,8 +552,314 @@ it("keeps the original draft until manual access is granted and chosen separatel
   expect(writes()).toHaveLength(1);
   expect(composerDrafts.read("new")).toBe(draft);
 });
+function pauseX(paused: boolean) {
+  data.serviceStates[0].paused = paused;
+  for (const path of data.paths)
+    if (path.serviceId === "X") path.paused = paused;
+}
+function resource(id = "X") {
+  const group = page().find((node) => node.key === "service:" + id);
+  expect(group).toBeDefined();
+  return elements(group);
+}
+function confirmPause(label: string) {
+  const opener = button(resource(), label);
+  expect(opener).toBeDefined();
+  click(opener);
+  const form = permission();
+  flush();
+  expect(button(form, label).props.disabled).toBeFalsy();
+  return form;
+}
+function savePaused(paused: boolean) {
+  data.revision = "next";
+  pauseX(paused);
+  return structuredClone(data);
+}
+const afterPause = () => new Promise<void>((resolve) => setImmediate(resolve));
+function expectPauseWrite(paused: boolean, revision = "version-1") {
+  expect(writes()).toEqual([
+    ["compute_set_paused", { input: { revision, serviceId: "X", paused } }],
+  ]);
+  expect(use).not.toHaveBeenCalled();
+}
+const approved = () =>
+  page().some((node) => node.props.children === S.approved);
+
+it.each([false, true])(
+  "pauses or restores every route using a single service (%s)",
+  async (paused) => {
+    pauseX(paused);
+    await load();
+    const action = paused ? S.resume : S.pause;
+    const form = confirmPause(action);
+    expect(form.filter((item) => item.type === "li")).toHaveLength(2);
+    vi.mocked(invoke).mockImplementationOnce(
+      async <T,>() => savePaused(!paused) as T,
+    );
+    click(button(form, action));
+    await afterPause();
+    expectPauseWrite(!paused);
+    expect(approved()).toBe(true);
+    expect(choose(page(), "AY")).toBeDefined();
+  },
+);
+it("resumes the exact saved key when launch trims and deduplicates legacy models", async () => {
+  const raw = "legacy-X";
+  h.items[0] = {
+    ...service("X"),
+    revision: raw,
+    models: [" small ", "small "],
+  };
+  data.serviceStates[0] = {
+    serviceId: "X",
+    serviceRevision: raw,
+    normalizedRevision: "config-X",
+    paused: true,
+  };
+  pauseX(true);
+  await load();
+  const form = confirmPause(S.resume);
+  expect(form.filter((item) => item.type === "li")).toHaveLength(2);
+  vi.mocked(invoke).mockImplementationOnce(
+    async <T,>() => savePaused(false) as T,
+  );
+  click(button(form, S.resume));
+  await afterPause();
+  expectPauseWrite(false);
+  expect(approved()).toBe(true);
+  // An editor receipt cannot silently authorize the normalized launch.
+  expect(button(resource(), S.chooseForDraft)).toBeUndefined();
+  expect(button(resource(), S.accessTitle)).toBeUndefined();
+  expect(choose(page(), "AY")).toBeDefined();
+});
+
+it.each(["no proof", "old proof", "contradictory model"])(
+  "rejects an unproved legacy pause (%s)",
+  async (fault) => {
+    h.items[0] = {
+      ...service("X"),
+      revision: "legacy-X",
+      models: fault === "contradictory model" ? ["other "] : [" small "],
+    };
+    const state = data.serviceStates[0];
+    state.serviceRevision = "legacy-X";
+    if (fault !== "no proof")
+      state.normalizedRevision = fault === "old proof" ? "old" : "config-X";
+    pauseX(true);
+    await load();
+    expect(button(resource(), S.resume)).toBeUndefined();
+    expect(writes()).toEqual([]);
+  },
+);
+
+it.each([true, false])(
+  "shows and explicitly resumes a paused service without compatible routes (complete %s)",
+  async (complete) => {
+    const original = composerDrafts.read("new");
+    if (!complete)
+      h.items[0] = { ...service("X"), complete, models: [], endpoint: "" };
+    data.paths = data.paths.filter((path) => path.serviceId !== "X");
+    await load();
+    pauseX(true);
+    data.revision = "after-refusal";
+    window.dispatchEvent(new Event("compute-resources-changed"));
+    await settle();
+    const summary = resource().find((node) => node.type === "summary");
+    expect(JSON.stringify(summary)).toContain(S.paused);
+    expect(JSON.stringify(resource())).toContain(S.noPaths);
+    expect(button(resource(), C.edit)).toBeDefined();
+    expect(button(resource(), S.chooseForDraft)).toBeUndefined();
+    expect(button(resource(), S.accessTitle)).toBeUndefined();
+    const form = confirmPause(S.resume);
+    expect(JSON.stringify(form)).toContain(S.resumeHint);
+    expect(JSON.stringify(form)).toContain(S.noPaths);
+    expect(writes()).toEqual([]);
+    vi.mocked(invoke).mockImplementationOnce(
+      async <T,>() => savePaused(false) as T,
+    );
+    const confirm = button(form, S.resume);
+    click(confirm);
+    click(confirm);
+    await afterPause();
+    expectPauseWrite(false, "after-refusal");
+    expect(approved()).toBe(true);
+    expect(byComponent(page(), "ComputePermissionDialog")).toBeUndefined();
+    expect(button(resource(), S.resume)).toBeUndefined();
+    expect(JSON.stringify(resource())).toContain(S.noPaths);
+    expect(button(resource(), S.chooseForDraft)).toBeUndefined();
+    expect(button(resource(), S.accessTitle)).toBeUndefined();
+    expect(choose(page(), "AY")).toBeDefined();
+    expect(composerDrafts.read("new")).toBe(original);
+  },
+);
+it.each(["current", "rotated", "missing", "changed", "interrupted"] as const)(
+  "waits for the one resource readback before announcing a pathless recovery (%s)",
+  async (outcome) => {
+    data.paths = [];
+    pauseX(true);
+    await load();
+    const form = confirmPause(S.resume);
+    let resolve!: (value: ComputeSnapshot) => void;
+    vi.mocked(invoke)
+      .mockImplementationOnce(async <T,>() => savePaused(false) as T)
+      .mockReturnValueOnce(new Promise((done) => (resolve = done)));
+    click(button(form, S.resume));
+    await afterPause();
+    expect(approved()).toBe(false);
+    expect(button(permission(), S.saving).props.disabled).toBe(true);
+    expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).toEqual([
+      "compute_resources",
+      "compute_set_paused",
+      "compute_resources",
+    ]);
+    if (outcome === "rotated") data.serviceStates[0].serviceRevision = "new";
+    if (outcome === "missing") data.serviceStates = [];
+    if (outcome === "changed") data.serviceStates[0].paused = true;
+    if (outcome === "interrupted")
+      window.dispatchEvent(new Event("credentials-changed"));
+    resolve(structuredClone(data));
+    await afterPause();
+    expectPauseWrite(false);
+    expect(approved()).toBe(outcome === "current");
+    if (outcome === "current") {
+      pauseX(true);
+      window.dispatchEvent(new Event("compute-resources-changed"));
+      await settle();
+      expect(approved()).toBe(false);
+      expect(button(resource(), S.resume)).toBeDefined();
+    } else expect(JSON.stringify(permission())).toContain(S.writeFailed);
+  },
+);
+it.each(["duplicate", "missing", "revision", "status", "old route"] as const)(
+  "cannot select or change a service with conflicting state (%s)",
+  async (fault) => {
+    const state = data.serviceStates[0];
+    if (fault === "duplicate") data.serviceStates.push({ ...state });
+    if (fault === "missing") data.serviceStates.shift();
+    if (fault === "revision") state.serviceRevision = "old";
+    if (fault === "status") state.paused = true;
+    if (fault === "old route") data.paths[1].serviceRevision = "old";
+    await load();
+    expect(button(resource(), S.pause)).toBeUndefined();
+    expect(button(resource(), S.resume)).toBeUndefined();
+    expect(button(resource(), S.chooseForDraft)).toBeUndefined();
+    expect(choose(page(), "AY")).toBeDefined();
+    click(button(page(), S.byAgent));
+    expect(choose(page())).toBeUndefined();
+    expect(choose(page(), "AY")).toBeDefined();
+    expect(writes()).toEqual([]);
+  },
+);
+it("rechecks the service state when handing the original draft back", async () => {
+  const original = choose(await load());
+  data.serviceStates[0].paused = true;
+  click(original);
+  await afterPause();
+  expect(use).not.toHaveBeenCalled();
+  expect(writes()).toEqual([]);
+});
+it("refuses to resume a service changed while the confirmation was open", async () => {
+  pauseX(true);
+  await load();
+  const confirm = button(confirmPause(S.resume), S.resume);
+  h.items = [{ ...service("X"), revision: "rotated" }, service("Y")];
+  window.dispatchEvent(new Event("credentials-changed"));
+  click(confirm);
+  await settle();
+  const current = button(permission(), S.resume);
+  expect(current.props.disabled).toBe(true);
+  click(current);
+  expect(writes()).toEqual([]);
+});
+
+it.each(["receipt", "readback"] as const)(
+  "rejects a wrong %s for a pause or recovery even with a matching resource version",
+  async (stage) => {
+    pauseX(true);
+    await load();
+    const form = confirmPause(S.resume);
+    vi.mocked(invoke).mockImplementationOnce(async <T,>() => {
+      const result = savePaused(false);
+      const wrong = stage === "receipt" ? result : data;
+      wrong.serviceStates[0].paused = true;
+      return result as T;
+    });
+    click(button(form, S.resume));
+    await afterPause();
+    expectPauseWrite(false);
+    expect(approved()).toBe(false);
+    expect(JSON.stringify(permission())).toContain(S.writeFailed);
+  },
+);
+it.each([
+  "missing state",
+  "wrong id",
+  "old service",
+  "duplicate",
+  "old snapshot",
+  "partial routes",
+  "old path",
+  "conflicting path",
+  "credential rotation",
+  "removed service",
+  "authentication",
+  "pending deletion",
+  "new snapshot",
+  "failed read",
+] as const)("does not announce a recovery after %s", async (fault) => {
+  pauseX(true);
+  await load();
+  const form = confirmPause(S.resume);
+  vi.mocked(invoke).mockImplementationOnce(async <T,>() => {
+    const result = savePaused(false);
+    const state = result.serviceStates[0];
+    if (fault === "missing state") result.serviceStates.shift();
+    if (fault === "wrong id") state.serviceId = "another";
+    if (fault === "old service") state.serviceRevision = "old";
+    if (fault === "duplicate") result.serviceStates.push({ ...state });
+    if (fault === "old snapshot") result.revision = data.revision = "version-1";
+    if (fault === "partial routes") result.paths.shift();
+    if (fault === "old path") data.paths[1].serviceRevision = "old";
+    if (fault === "conflicting path") data.paths[1].paused = true;
+    if (fault === "credential rotation")
+      h.items = [{ ...service("X"), revision: "rotated" }, service("Y")];
+    if (fault === "removed service") h.items = [service("Y")];
+    if (fault === "authentication")
+      h.items = [{ ...service("X"), purpose: "authentication" }, service("Y")];
+    if (fault === "pending deletion")
+      h.items = [{ ...service("X"), deleting: true }, service("Y")];
+    if (fault === "new snapshot") data.revision = "newer";
+    if (fault === "failed read")
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("offline"));
+    return result as T;
+  });
+  click(button(form, S.resume));
+  await afterPause();
+  expectPauseWrite(false);
+  expect(approved()).toBe(false);
+  expect(JSON.stringify(permission())).toContain(S.writeFailed);
+});
+it("does not accept a late receipt across an intervening refresh", async () => {
+  pauseX(true);
+  await load();
+  const form = confirmPause(S.resume);
+  let done!: (value: ComputeSnapshot) => void;
+  vi.mocked(invoke).mockReturnValueOnce(
+    new Promise((resolve) => (done = resolve)),
+  );
+  click(button(form, S.resume));
+  const result = savePaused(false);
+  window.dispatchEvent(new Event("credentials-changed"));
+  await settle();
+  done(result);
+  await afterPause();
+  expectPauseWrite(false);
+  expect(approved()).toBe(false);
+  expect(JSON.stringify(permission())).toContain(S.writeFailed);
+});
 it("names all affected programs before resuming a paused service in the Agent view", async () => {
-  for (const path of data.paths) if (path.serviceId === "X") path.paused = true;
+  pauseX(true);
   const view = await load();
   click(button(view, S.byAgent));
   click(button(row(page(), "BX"), S.resume));

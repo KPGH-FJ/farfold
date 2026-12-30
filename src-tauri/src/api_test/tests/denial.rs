@@ -11,6 +11,8 @@ use crate::{
 const A: &str = "opencode";
 const B: &str = "codex";
 
+mod legacy;
+
 fn saved(f: &Fixture) -> ApiSource {
     ApiSource::Saved {
         id: "X".into(),
@@ -19,9 +21,13 @@ fn saved(f: &Fixture) -> ApiSource {
 }
 
 fn draft(f: &Fixture, key: &str) -> ApiSource {
+    draft_for(f.selection(A, "X").revision.unwrap(), key)
+}
+
+fn draft_for(revision: String, key: &str) -> ApiSource {
     serde_json::from_value(json!({
         "kind": "draft",
-        "revision": f.selection(A, "X").revision,
+        "revision": revision,
         "input": {
             "id": "X", "label": "edit", "provider": "synthetic",
             "endpoint": "https://service.fixture.test/v1/", "apiType": "responses",

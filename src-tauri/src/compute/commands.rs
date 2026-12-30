@@ -65,10 +65,13 @@ pub(super) fn update(
         selected.map(|path| path.agent_id.as_str()),
         |row, sdk, values, raw| {
             let mut policy = Policy::read(raw)?;
-            if policy.user_revision() != snapshot.policy_revision {
+            let catalog = resource::Catalog::read(values.clone())?;
+            if policy.user_revision() != snapshot.policy_revision
+                || paths::service_states(&policy, &catalog) != snapshot.service_states
+            {
                 return Err(CHANGED.into());
             }
-            policy.prune_rechecks(&resource::services(values.clone())?);
+            policy.prune_rechecks(&catalog.services);
             match change {
                 Change::Access(input) => {
                     let path = selected.ok_or(CHANGED)?;
@@ -112,10 +115,11 @@ pub(super) fn update(
                 }
                 Change::Automatic(input) => policy.set_automatic(input.enabled)?,
                 Change::Pause(input) => {
-                    let expected = snapshot.services.get(&input.service_id).ok_or(CHANGED)?;
-                    if !resource::services(values)?.iter().any(|service| {
-                        service.id == input.service_id && service.revision == *expected
-                    }) {
+                    if !snapshot
+                        .service_states
+                        .iter()
+                        .any(|state| state.service_id == input.service_id)
+                    {
                         return Err(CHANGED.into());
                     }
                     policy.set_paused(&input.service_id, input.paused)?;

@@ -71,6 +71,11 @@ function path(agentId: string, serviceId: string): ComputePath {
 const createSnapshot = (): ComputeSnapshot => ({
   revision: "r1",
   automatic: false,
+  serviceStates: services.map(({ id, revision }) => ({
+    serviceId: id,
+    serviceRevision: revision,
+    paused: false,
+  })),
   paths: [path("A", "X"), path("B", "X"), path("A", "Y")],
   scopes: [],
 });
@@ -269,26 +274,6 @@ it.each(["manual", "automatic"] as const)(
             combinationPriority: null,
           },
         },
-      ],
-    ]);
-  },
-);
-it.each([false, true])(
-  "pauses or restores every route using a single service (%s)",
-  async (paused) => {
-    data.paths
-      .filter((path) => path.serviceId === "X")
-      .forEach((path) => (path.paused = paused));
-    await load();
-    const action = paused ? S.resume : S.pause;
-    const form = visit(action);
-    expect(form.filter((item) => item.type === "li")).toHaveLength(2);
-    click(button(form, action));
-    await settle();
-    expect(changes()).toEqual([
-      [
-        "compute_set_paused",
-        { input: { revision: "r1", serviceId: "X", paused: !paused } },
       ],
     ]);
   },

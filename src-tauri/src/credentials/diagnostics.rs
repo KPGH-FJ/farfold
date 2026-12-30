@@ -1,6 +1,7 @@
 use super::{
-    Keychain, MUTATION, MetaStore, SaveInput, Vault, credential_revision, read, service_revision,
-    validate_api_type, validate_endpoint, validate_models, validate_secret,
+    Keychain, MUTATION, MetaStore, SaveInput, Vault, credential_revision, read,
+    resource::saved_api, service_revision, validate_api_type, validate_endpoint, validate_models,
+    validate_secret,
 };
 use serde::Deserialize;
 
@@ -48,7 +49,7 @@ impl ApiSource {
         let item = id
             .map(|id| {
                 pool.iter()
-                    .find(|c| c.id == id && !c.deleting)
+                    .find(|c| c.id == id && saved_api(c))
                     .ok_or("此 API 配置已移除")
             })
             .transpose()?;
@@ -73,19 +74,19 @@ impl ApiSource {
             if validate_endpoint(&item.endpoint)? != endpoint || item.api_type != api_type {
                 return Err("服务地址或接口已改变，请重新输入 API Key".into());
             }
-            if revision != Some(credential_revision(item).as_str()) {
+            let reviewed = credential_revision(item);
+            if revision != Some(reviewed.as_str()) {
                 return Err("此服务的配置已改变，请重新打开测试并核对后再试".into());
             }
             let secret = vault
                 .get(&item.secret_ref)
                 .ok_or("无法读取 API Key，请检查系统钥匙串后重试")?;
-            // Launch normalizes legacy duplicates and whitespace in model
-            // lists. An incomplete legacy entry has no dispatchable service.
-            let saved = validate_models(&item.models, true).ok().map(|models| {
-                let revision = service_revision(&endpoint, &api_type, &models, &item.secret_ref);
-                (item.id.clone(), revision)
+            // Match dispatch's normalized model list. Legacy keys without
+            // a valid list can still authorize an environment grant.
+            let revision = validate_models(&item.models, true).map_or(reviewed, |models| {
+                service_revision(&endpoint, &api_type, &models, &item.secret_ref)
             });
-            (secret, saved)
+            (secret, Some((item.id.clone(), revision)))
         } else {
             (provided_key.to_string(), None)
         };

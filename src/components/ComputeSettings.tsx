@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { hasConversationProgram } from "../runtime/agent_directory";
 import type { AgentCardModel } from "../runtime/agents";
-import { setComputeAutomatic, type ComputePath } from "../runtime/compute";
+import {
+  setComputeAutomatic,
+  type ComputePath,
+  type ComputeSnapshot,
+} from "../runtime/compute";
 import type { Credential } from "../runtime/credentials";
 import { newConversationChoice } from "../runtime/drafts";
 import { STRINGS } from "../runtime/strings";
@@ -22,6 +26,7 @@ import {
   hasVerifiedSource,
   serviceFor,
   serviceOrigin,
+  servicePaused,
   useComputeResources,
 } from "./useComputeResources";
 
@@ -116,6 +121,7 @@ export function ComputeSettings({
   const [notice, setNotice] = useState<{
     revision: string;
     text: string;
+    confirmed?: ComputeSnapshot;
   } | null>(null);
   const [review, setReview] = useState<ComputeChange | "automatic" | null>(
     null,
@@ -173,6 +179,12 @@ export function ComputeSettings({
     cards,
     snapshot?.paths ?? [],
     byAgent,
+  );
+  const pauses = new Map(
+    services.map((service) => [
+      service.id,
+      servicePaused(snapshot, services, service),
+    ]),
   );
   function open(target: HTMLElement, change: ComputeChange | "automatic") {
     if (!resources.current() || disabled || review) return;
@@ -339,6 +351,7 @@ export function ComputeSettings({
       {resources.loading && <p role="status">{STRINGS.common.loading}</p>}
       {notice &&
         notice.revision === snapshot?.revision &&
+        (!notice.confirmed || notice.confirmed === snapshot) &&
         !resources.loading &&
         !resources.failed && <p role="status">{notice.text}</p>}
       {snapshot && !groups.length && (
@@ -359,10 +372,18 @@ export function ComputeSettings({
       {snapshot &&
         groups.map((group) => {
           const service = group.service;
-          const provider = group.paths.find(
-            (path) => path.verification?.provider,
-          )?.verification?.provider;
-          const paused = group.paths.some((path) => path.paused);
+          const paths = group.paths.filter(
+            (path) => pauses.get(path.serviceId) !== undefined,
+          );
+          const provider = paths.find((path) => path.verification?.provider)
+            ?.verification?.provider;
+          const paused = service && pauses.get(service.id);
+          const status =
+            service && paused === undefined
+              ? S.unknown
+              : paused
+                ? S.paused
+                : groupStatus(paths);
           const revision = snapshot.revision;
           return (
             <details
@@ -373,14 +394,10 @@ export function ComputeSettings({
                 <strong>{group.name}</strong>
                 <span>{service ? S.service : S.program}</span>
                 <span>
-                  {resources.loading
-                    ? S.usageUnknown
-                    : usageSummary(group.paths)}
+                  {resources.loading ? S.usageUnknown : usageSummary(paths)}
                 </span>
                 <span>
-                  {resources.loading
-                    ? STRINGS.common.loading
-                    : groupStatus(group.paths)}
+                  {resources.loading ? STRINGS.common.loading : status}
                 </span>
               </summary>
               <div className="compute-detail">
@@ -432,6 +449,9 @@ export function ComputeSettings({
                 {!group.paths.length && (
                   <>
                     <p>{S.noPaths}</p>
+                    {service && paused === undefined && (
+                      <p>{S.serviceChanged}</p>
+                    )}
                     {group.agent && onEditService && (
                       <button
                         type="button"
@@ -446,6 +466,15 @@ export function ComputeSettings({
                 )}
                 {group.paths.map((path) => {
                   const item = selection.review(path);
+                  if (pauses.get(path.serviceId) === undefined)
+                    return (
+                      <div key={path.pathId} className="compute-path">
+                        <div>
+                          <strong>{item.label}</strong>
+                          <p>{S.serviceChanged}</p>
+                        </div>
+                      </div>
+                    );
                   const ask =
                     item.selectable &&
                     (item.rules?.external === "ask" ||
@@ -607,7 +636,7 @@ export function ComputeSettings({
                     </div>
                   );
                 })}
-                {service && group.paths.length > 0 && (
+                {service && paused !== undefined && (
                   <button
                     type="button"
                     className="btn btn-ghost"
@@ -646,10 +675,12 @@ export function ComputeSettings({
             trigger={trigger}
             onClose={close}
             onRefresh={resources.read}
+            afterWrite={resources.afterWrite}
             onSaved={(result) => {
               setNotice({
                 revision: result.revision,
                 text: review.kind === "verify" ? S.verified : S.approved,
+                confirmed: review.kind === "pause" ? result : undefined,
               });
               close();
             }}

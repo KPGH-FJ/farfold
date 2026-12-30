@@ -602,10 +602,7 @@ pub(crate) fn suspend(
 ) -> Result<(), String> {
     store.with_resource_settings(None, |_, _, values, raw| {
         invalidate(store, service_id, service_revision)?;
-        if !resource::services(values)?
-            .iter()
-            .any(|item| item.id == service_id && item.revision == service_revision)
-        {
+        if resource::Catalog::read(values)?.denial_revision(service_id) != Some(service_revision) {
             return Ok(((), None));
         }
         let mut policy = Policy::read(raw)?;

@@ -17,6 +17,56 @@ export async function readComputeResources() {
   return { snapshot, services };
 }
 
+type ResourceData = Awaited<ReturnType<typeof readComputeResources>>;
+
+/** A pause belongs to one stored API, even if it has no compatible routes.
+ * Missing or contradictory evidence cannot mean that the service is active. */
+export function servicePaused(
+  snapshot: ComputeSnapshot | undefined,
+  services: Credential[],
+  owner: Credential,
+): boolean | undefined {
+  if (
+    !snapshot?.revision?.trim() ||
+    !owner.id?.trim() ||
+    !owner.revision?.trim() ||
+    !Array.isArray(snapshot.serviceStates)
+  )
+    return;
+  const owners = services.filter((service) => service.id === owner.id);
+  const service = owners[0];
+  const states = snapshot.serviceStates.filter(
+    (item) => item.serviceId === owner.id,
+  );
+  const state = states[0];
+  // Only the pause control can use this link from the same saved key.
+  // Selection and authorization still require their exact launch revisions.
+  const normalized = state?.normalizedRevision;
+  const revision = normalized ?? owner.revision;
+  if (
+    owners.length !== 1 ||
+    service.deleting ||
+    service.purpose === "authentication" ||
+    service.revision !== owner.revision ||
+    states.length !== 1 ||
+    state.serviceRevision !== owner.revision ||
+    !revision.trim() ||
+    typeof state.paused !== "boolean" ||
+    snapshot.paths.some(
+      (path) =>
+        path.serviceId === owner.id &&
+        (path.serviceRevision !== revision ||
+          path.paused !== state.paused ||
+          !service.complete ||
+          !service.models.some(
+            (model) => (normalized ? model.trim() : model) === path.model,
+          )),
+    )
+  )
+    return;
+  return state.paused;
+}
+
 /** A refreshed row must identify the same program, payer and permission. */
 export function sameComputePath(item: ComputePath, path: ComputePath) {
   return (
@@ -48,7 +98,7 @@ export function useComputeResources(active: boolean, context = "") {
   const scope = owner.current;
   const [result, setResult] = useState<{
     scope: typeof scope;
-    data: { snapshot: ComputeSnapshot; services: Credential[] } | null;
+    data: ResourceData | null;
   } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const latest = result?.scope === scope ? result : null;
@@ -56,17 +106,17 @@ export function useComputeResources(active: boolean, context = "") {
   const failed = !!latest && !latest.data;
   const ticket = useRef(0);
   const mounted = useRef(false);
+  const pending = useRef<Promise<ResourceData | null> | null>(null);
   const read = () => {
     if (!mounted.current || !active || owner.current !== scope) return;
     const request = ++ticket.current;
     setRefreshing(true);
-    void readComputeResources()
-      .catch(() => null)
-      .then((data) => {
-        if (ticket.current !== request || owner.current !== scope) return;
-        setResult({ scope, data });
-        setRefreshing(false);
-      });
+    pending.current = readComputeResources().catch(() => null);
+    void pending.current.then((data) => {
+      if (ticket.current !== request || owner.current !== scope) return;
+      setResult({ scope, data });
+      setRefreshing(false);
+    });
   };
   useEffect(() => {
     if (!active) return;
@@ -80,11 +130,22 @@ export function useComputeResources(active: boolean, context = "") {
     };
   }, [scope]);
   const revision = ticket.current;
+  // update() publishes one synchronous change event. Share that event's read
+  // with the dialog and reject an intervening refresh, replacement or unmount.
+  const sameWrite = () =>
+    mounted.current &&
+    owner.current === scope &&
+    ticket.current === revision + 1;
   return {
     data: latest?.data ?? null,
     failed: failed && !loading,
     loading,
     read,
+    afterWrite: async () => {
+      if (!sameWrite()) return null;
+      const data = await pending.current;
+      return sameWrite() ? data : null;
+    },
     current: () =>
       mounted.current &&
       active &&

@@ -18,7 +18,11 @@ import {
   computeFolderRules,
   reviewComputePath,
 } from "./useComputeConsent";
-import { readComputeResources, sameComputePath } from "./useComputeResources";
+import {
+  readComputeResources,
+  sameComputePath,
+  servicePaused,
+} from "./useComputeResources";
 
 export interface ComputeDraftActions {
   onUseService?: (
@@ -148,6 +152,8 @@ export function useComputeSelection(input: SelectionContext) {
           !sameComputePath(target, path) ||
           !fresh?.selectable ||
           !fresh.service ||
+          servicePaused(next.snapshot, next.services, fresh.service) !==
+            false ||
           !fresh.agent ||
           !hasConversationProgram(fresh.agent) ||
           !next.snapshot.revision ||

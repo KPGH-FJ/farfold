@@ -11,6 +11,7 @@ use std::{fs, sync::Barrier};
 
 mod evidence;
 mod existing_access;
+mod service_states;
 
 const AGENT_A: &str = "opencode";
 const AGENT_B: &str = "codex";

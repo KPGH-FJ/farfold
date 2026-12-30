@@ -6,10 +6,14 @@ use super::{
     validate_endpoint, validate_models,
 };
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[cfg(test)]
 pub(crate) mod test_vault;
+
+pub(super) fn saved_api(item: &Credential) -> bool {
+    !item.deleting && !item.id.is_empty() && !item.secret_ref.is_empty() && item.purpose.is_none()
+}
 
 /// Metadata for an explicitly saved environment grant. Only credential
 /// delivery can see the vault reference. It never enters a launch token.
@@ -37,10 +41,7 @@ pub(crate) fn environment_grants(
         if selected.is_empty() {
             continue;
         }
-        if item.deleting
-            || item.id.is_empty()
-            || item.secret_ref.is_empty()
-            || item.purpose.is_some()
+        if !saved_api(item)
             || pool.iter().any(|other| {
                 !std::ptr::eq(other, item)
                     && (other.id == item.id || other.secret_ref == item.secret_ref)
@@ -73,11 +74,7 @@ pub(crate) struct Service {
 
 impl Service {
     fn from_saved(item: Credential) -> Result<Self, String> {
-        if item.deleting
-            || item.id.is_empty()
-            || item.secret_ref.is_empty()
-            || item.purpose.is_some()
-        {
+        if !saved_api(&item) {
             return Err("此对话使用的 API 配置已移除".into());
         }
         let endpoint = validate_endpoint(&item.endpoint)?;
@@ -110,20 +107,54 @@ impl Service {
     }
 }
 
-pub(crate) fn services(value: Option<Value>) -> Result<Vec<Service>, String> {
+fn unique_pool(value: Option<Value>) -> Result<Vec<Credential>, String> {
+    let pool = decode_pool(value)?;
     let mut ids = HashSet::new();
-    let mut services = vec![];
-    for item in decode_pool(value)? {
-        if !ids.insert(item.id.clone()) {
-            return Err("有重复的 API 配置，请在账号与服务中核实".into());
-        }
-        // Incomplete legacy keys and authentication-only methods are never
-        // service candidates. They remain in the original credential editor.
-        if let Ok(item) = Service::from_saved(item) {
-            services.push(item);
-        }
+    if pool.iter().any(|item| !ids.insert(&item.id)) {
+        return Err("有重复的 API 配置，请在账号与服务中核实".into());
     }
-    Ok(services)
+    Ok(pool)
+}
+
+fn dispatchable(pool: Vec<Credential>) -> Vec<Service> {
+    pool.into_iter()
+        .filter_map(|item| Service::from_saved(item).ok())
+        .collect()
+}
+
+pub(crate) fn services(value: Option<Value>) -> Result<Vec<Service>, String> {
+    Ok(dispatchable(unique_pool(value)?))
+}
+
+/// A saved API can grant environment access before it has any models.
+/// Editing uses the credential list's original revision. Dispatch still
+/// requires a complete service and uses its normalized model list.
+pub(crate) struct Catalog {
+    pub revisions: BTreeMap<String, String>,
+    pub services: Vec<Service>,
+}
+
+impl Catalog {
+    pub fn read(value: Option<Value>) -> Result<Self, String> {
+        let pool = unique_pool(value)?;
+        let revisions = pool
+            .iter()
+            .filter(|item| saved_api(item))
+            .map(|item| (item.id.clone(), credential_revision(item)))
+            .collect();
+        Ok(Self {
+            revisions,
+            services: dispatchable(pool),
+        })
+    }
+
+    pub fn denial_revision(&self, id: &str) -> Option<&str> {
+        self.services
+            .iter()
+            .find(|service| service.id == id)
+            .map(|service| service.revision.as_str())
+            .or_else(|| self.revisions.get(id).map(String::as_str))
+    }
 }
 
 pub(crate) fn selected(value: Option<Value>, id: &str, model: &str) -> Result<Service, String> {

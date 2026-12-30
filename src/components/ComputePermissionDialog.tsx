@@ -21,6 +21,8 @@ import {
   hasVerifiedSource,
   sameComputePath,
   serviceOrigin,
+  servicePaused,
+  type useComputeResources,
 } from "./useComputeResources";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { ComputeUsage } from "./ComputeUsage";
@@ -38,6 +40,18 @@ export type ComputeChange = Change & { revision: string };
 
 function validOrder(value: string) {
   return !value || (/^[1-9]\d{0,4}$/.test(value) && Number(value) <= 65535);
+}
+
+// Pausing can change availability, evidence and path revisions. The service's
+// affected programs and models must still be exactly those the user reviewed.
+function affectedRoutes(snapshot: ComputeSnapshot, serviceId: string) {
+  return snapshot.paths
+    .filter((path) => path.serviceId === serviceId)
+    .map(({ pathId, instanceId, agentId, model, serviceRevision }) =>
+      JSON.stringify([pathId, instanceId, agentId, model, serviceRevision]),
+    )
+    .sort()
+    .join("\n");
 }
 
 function Rule({
@@ -76,6 +90,7 @@ export function ComputePermissionDialog({
   trigger,
   onClose,
   onRefresh,
+  afterWrite,
   onSaved,
 }: {
   change: ComputeChange;
@@ -87,6 +102,7 @@ export function ComputePermissionDialog({
   trigger: RefObject<HTMLElement | null>;
   onClose: () => void;
   onRefresh: () => void;
+  afterWrite: ReturnType<typeof useComputeResources>["afterWrite"];
   onSaved: (snapshot: ComputeSnapshot) => void;
 }) {
   const path = "path" in change ? change.path : null;
@@ -102,6 +118,10 @@ export function ComputePermissionDialog({
     path && snapshot?.paths.filter((item) => item.pathId === path.pathId);
   const owner = matches?.length === 1 ? matches[0] : null;
   const sourceKnown = path && hasVerifiedSource(path);
+  const affected =
+    change.kind === "pause"
+      ? snapshot?.paths.filter((item) => item.serviceId === change.service.id)
+      : undefined;
   const writer = useComputeWrite();
   const previous =
     path?.access === "automatic" || path?.access === "manual" ? path : null;
@@ -140,6 +160,8 @@ export function ComputePermissionDialog({
           : title;
   const stale =
     change.revision !== snapshot?.revision ||
+    (change.kind === "pause" &&
+      servicePaused(snapshot, services, change.service) !== change.paused) ||
     (scope && folder !== scope.workspace) ||
     (path && (!owner || !sameComputePath(owner, path)));
   const blocked =
@@ -172,7 +194,7 @@ export function ComputePermissionDialog({
     return result;
   }
   const save = () => {
-    if (blocked || !current()) return;
+    if (blocked || !snapshot || !current()) return;
     const { revision } = change;
     void writer.run(() => {
       if (change.kind === "verify")
@@ -211,27 +233,33 @@ export function ComputePermissionDialog({
             );
           },
         );
-      if (change.kind === "pause")
+      if (change.kind === "pause") {
+        const { service, paused } = change;
+        const routes = affectedRoutes(snapshot, service.id);
+        const confirmed = (
+          result: ComputeSnapshot,
+          credentials: Credential[],
+        ) =>
+          result.revision !== revision &&
+          servicePaused(result, credentials, service) === !paused &&
+          affectedRoutes(result, service.id) === routes;
         return checked(
           setComputePaused({
             revision,
-            serviceId: change.service.id,
-            paused: !change.paused,
+            serviceId: service.id,
+            paused: !paused,
           }),
-          (result) => {
-            const paths = result.paths.filter(
-              (item) => item.serviceId === change.service.id,
-            );
-            return (
-              paths.length > 0 &&
-              paths.every(
-                (item) =>
-                  item.serviceRevision === change.service.revision &&
-                  item.paused === !change.paused,
-              )
-            );
-          },
-        );
+          (result) => confirmed(result, services),
+        ).then(async (receipt) => {
+          const next = await afterWrite();
+          if (
+            next?.snapshot.revision !== receipt.revision ||
+            !confirmed(next.snapshot, next.services)
+          )
+            throw new Error(S.writeFailed);
+          return next.snapshot;
+        });
+      }
       const revoke = change.kind === "revoke";
       const input = {
         revision,
@@ -307,15 +335,18 @@ export function ComputePermissionDialog({
           <>
             <strong>{change.service.label}</strong>
             <p>{change.paused ? S.resumeHint : S.pauseHint}</p>
-            <ul>
-              {snapshot?.paths
-                .filter((item) => item.serviceId === change.service.id)
-                .map((item) => (
-                  <li key={item.pathId}>
-                    {describePath(item, services, cards).label}
-                  </li>
-                ))}
-            </ul>
+            {affected &&
+              (affected.length ? (
+                <ul>
+                  {affected.map((item) => (
+                    <li key={item.pathId}>
+                      {describePath(item, services, cards).label}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p>{S.noPaths}</p>
+              ))}
           </>
         )}
         {change.kind === "revoke" && <p>{S.revokeHint}</p>}

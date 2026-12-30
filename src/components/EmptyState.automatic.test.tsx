@@ -563,6 +563,13 @@ it.each(["same", "replaced", "moved"] as const)(
     vi.mocked(getComputeResources).mockResolvedValueOnce({
       revision: "current",
       automatic: true,
+      serviceStates: [
+        {
+          serviceId: target.serviceId,
+          serviceRevision: target.serviceRevision,
+          paused: false,
+        },
+      ],
       scopes: [],
       paths: [
         {
