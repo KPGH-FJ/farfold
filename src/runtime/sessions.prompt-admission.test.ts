@@ -95,7 +95,7 @@ beforeEach(async () => {
     "owned-prompt-wait",
     "owned",
     "/owned",
-    "owned-session",
+    "owned-chat",
     "fixture",
   );
   state.openError = null;
@@ -148,7 +148,7 @@ it.each([false, true])(
     await request;
     expect(state.sourceError).toBe(true);
     expect(state.openError).toBe(
-      receiveNotice ? message : "请检查 API 配置，再重新连接此对话",
+      receiveNotice ? message : "请检查账号与服务，再重新连接此对话",
     );
     expect(state.queued).toEqual([blocks]);
     expect(state.queuePaused).toBe("unavailable");
@@ -194,7 +194,7 @@ it.each([true, false])(
     const target = failedWorkTarget(state)!;
     expect(target).toMatchObject({
       connectionId: "owned-connection",
-      sessionId: "owned-session",
+      sessionId: "owned-chat",
     });
     const other = threads.markOpenFailed(
       "neighbor",
@@ -343,7 +343,7 @@ it("real send waits without claiming Agent work and keeps the exact queue/draft 
   expect(calls("session_prompt_cancel")[0][1]).toMatchObject({
     agentId: "owned",
     cwd: "/owned",
-    sessionId: "owned-session",
+    sessionId: "owned-chat",
     connectionId: "owned-connection",
     receiptId: 11,
     promptToken: args.promptToken,
@@ -383,7 +383,7 @@ it("reports an unconfirmed early stop while keeping the original request eligibl
     await vi.advanceTimersByTimeAsync(0);
     expect(calls("session_prompt_cancel")).toHaveLength(1);
     expect(calls("session_prompt_cancel")[0][1]).toMatchObject({
-      sessionId: "owned-session",
+      sessionId: "owned-chat",
       receiptId: 11,
       promptToken: args.promptToken,
     });
@@ -493,7 +493,7 @@ it("reissues only an explicitly retried owned stop after the previous reply is l
       Array(3).fill({
         agentId: state.agentId,
         cwd: state.cwd,
-        sessionId: "owned-session",
+        sessionId: "owned-chat",
         connectionId: "owned-connection",
         promptToken: args.promptToken,
         receiptId: 11,
@@ -615,7 +615,7 @@ it("raw Agent envelopes and a foreign receipt cannot forge an offer/ending", asy
   const { request, args, resolve } = await send();
   progress(args, "waiting");
   event({
-    sessionId: "owned-session",
+    sessionId: "owned-chat",
     kind: "turnEnd",
     promptReceiptId: 11,
     stopReason: "cancelled",
@@ -780,7 +780,7 @@ it("an Agent ending envelope during first preflight stays raw without a notifica
   const noOwner = state.promptAdmission == null;
   const noDispatch = calls("session_prompt").length;
   const foreign = {
-    sessionId: "owned-session",
+    sessionId: "owned-chat",
     kind: "turnEnd",
     promptReceiptId: 11,
     error: "controlled preflight raw envelope",
@@ -819,7 +819,7 @@ it.each([
   { kind: "turnEnd", promptReceiptId: 999, stopReason: "end_turn" },
   { kind: "turnEnd", promptReceiptId: 999, error: "controlled foreign error" },
   {
-    sessionId: "owned-session",
+    sessionId: "owned-chat",
     kind: "turnEnd",
     promptReceiptId: 11,
     error: "controlled raw envelope",
@@ -835,7 +835,7 @@ it.each([
     await Promise.resolve();
     const beforeOwnedEnding = h.submitNotification.mock.calls.length;
     event({
-      sessionId: "owned-session",
+      sessionId: "owned-chat",
       update: {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "controlled public reply" },

@@ -465,6 +465,19 @@ async fn conflicting_connected_settings_retire_only_the_proved_transport() {
     m.disconnect(A, &f.cwd).await.unwrap();
 }
 
+fn rotate_x(f: &Fixture) {
+    let mut entries = f
+        .store
+        .get_setting(crate::credentials::SETTING)
+        .unwrap()
+        .unwrap();
+    entries[0]["retired"] = json!([entries[0]["secretRef"].clone()]);
+    entries[0]["secretRef"] = json!("different");
+    f.store
+        .set_setting(crate::credentials::SETTING, &entries)
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn same_source_cold_open_accepts_a_pre_binding_api_history_and_a_proved_rotation() {
     for rotate in [false, true] {
@@ -491,16 +504,7 @@ async fn same_source_cold_open_accepts_a_pre_binding_api_history_and_a_proved_ro
         let settings = saved.config_options.as_mut().unwrap();
         assert_eq!(settings["_farfoldConfig"], 2);
         if rotate {
-            let mut entries = f
-                .store
-                .get_setting(crate::credentials::SETTING)
-                .unwrap()
-                .unwrap();
-            entries[0]["retired"] = json!([entries[0]["secretRef"].clone()]);
-            entries[0]["secretRef"] = json!("different");
-            f.store
-                .set_setting(crate::credentials::SETTING, &entries)
-                .unwrap();
+            rotate_x(&f);
             let fact = f.fact(A, "X");
             resources::observe(&f.store, fact).unwrap();
             f.grant(A, "X", Access::Manual);
@@ -721,5 +725,71 @@ async fn waiting_manual_input_is_not_reauthorized_by_resume_or_an_unrelated_repl
             "selected-1 queued",
             "selected-1 user reviewed"
         ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn existing_settings_need_a_fresh_connection_after_a_folder_restriction_cycle() {
+    let f = Fixture::new();
+    register_peer(&f);
+    let m = manager(&f);
+    let row = f.row(A);
+    let ended = Arc::new(AtomicUsize::new(0));
+    let observe = || {
+        let sink = ended.clone();
+        Arc::new(move |e: Value| {
+            if e["kind"] == "turnEnd" && e["stopReason"] == "end_turn" {
+                sink.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+    };
+    let first = m
+        .open_session(&row, &f.cwd, None, vec![], observe(), &f.store)
+        .await
+        .unwrap();
+    let id = &first.session_id;
+    offer(&f, &m, A, id, (None, None), "original", || ())
+        .await
+        .unwrap();
+    until_end(&ended, 1).await;
+    f.scope(&f.cwd, Rule::Allow, Rule::Deny);
+    f.scope(&f.cwd, Rule::Allow, Rule::Allow);
+    let blocked = offer(&f, &m, A, id, (None, None), "stale", || ()).await;
+    m.disconnect(A, &f.cwd).await.unwrap();
+    assert_eq!(blocked, Err(dispatch::RECONNECT.into()));
+    let resumed = m
+        .open_session(&row, &f.cwd, Some(id.clone()), vec![], observe(), &f.store)
+        .await
+        .unwrap();
+    assert_eq!(&resumed.session_id, id);
+    offer(&f, &m, A, id, (None, None), "reviewed", || ())
+        .await
+        .unwrap();
+    until_end(&ended, 2).await;
+    m.disconnect(A, &f.cwd).await.unwrap();
+    let seen = std::fs::read_to_string(f.cwd.join("seen")).unwrap();
+    assert!(!seen.contains("stale"));
+    assert_eq!(seen.matches("original").count(), 1);
+    assert_eq!(seen.matches("reviewed").count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn manual_review_requests_reconnect_on_rotation_before_admission() {
+    let f = Fixture::new();
+    register_peer(&f);
+    let m = manager(&f);
+    let (session, _) = open(&f, &m, None).await;
+    rotate_x(&f);
+    let result = manual_review(&f, &m, A, &session, "only after review");
+    m.disconnect(A, &f.cwd).await.unwrap();
+    assert!(matches!(
+        result,
+        Ok(Response::Hold {
+            action: "reconnect"
+        })
+    ));
+    assert_eq!(
+        std::fs::read_to_string(f.cwd.join("seen")).unwrap(),
+        "opened\n"
     );
 }

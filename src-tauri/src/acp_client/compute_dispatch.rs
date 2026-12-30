@@ -327,6 +327,23 @@ pub(super) const LIMITS: &str = "PROMPT_COMPUTE_LIMITS";
 pub(super) const REVIEW: &str = "PROMPT_COMPUTE_REVIEW";
 pub(super) const RECONNECT: &str = "SERVICE_UNAVAILABLE";
 
+// A stale connection cannot be renewed by reviewing the same message.
+// Both manual review and queue admission must expose the reconnect action.
+fn check_service(store: &MetaStore, service: &ServiceContext) -> Result<(), String> {
+    if !matches!(
+        credentials::with_current_service_connection(
+            store,
+            &service.identity,
+            &service.revision,
+            || ()
+        ),
+        Ok(Some(()))
+    ) {
+        return Err(RECONNECT.into());
+    }
+    Ok(())
+}
+
 /// Queue entries keep only an opaque digest. Content, model, folder, grant
 /// and connection are all checked again. This value never grants permission.
 fn manual_authorization(
@@ -393,17 +410,7 @@ pub(super) fn check(
     let permit = match &actual.service {
         Some(service) => {
             let launch = launch.ok_or(CHANGED)?;
-            if !matches!(
-                credentials::with_current_service_connection(
-                    store,
-                    &service.identity,
-                    &service.revision,
-                    || ()
-                ),
-                Ok(Some(()))
-            ) {
-                return Err(RECONNECT.into());
-            }
+            check_service(store, service)?;
             let selected = selection(service, launch.binding.revision.clone(), input.current)?;
             let row = store.get_agent(input.agent)?.ok_or(CHANGED)?;
             let permit = if let Some(guard) = &pending {
@@ -411,7 +418,7 @@ pub(super) fn check(
             } else {
                 resources::authorize(store, &row, &selected, input.cwd, false, input.token)?
             };
-            launch.check(&permit)?;
+            launch.check(&permit).map_err(|_| RECONNECT)?;
             if permit.automatic()
                 && !proves_provider(input.agent, service, actual.copilot_sdk_origin.is_some())
             {
@@ -427,9 +434,10 @@ pub(super) fn check(
                 store,
                 input.agent,
                 input.cwd,
-                actual.life.existing.get().ok_or(CHANGED)?,
+                actual.life.existing.get().ok_or(RECONNECT)?,
                 || (),
-            )?;
+            )
+            .map_err(|_| RECONNECT)?;
             None
         }
     };

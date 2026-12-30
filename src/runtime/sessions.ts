@@ -1294,6 +1294,19 @@ class ThreadsStore {
     );
   }
 
+  requireServiceReconnect(s: ThreadState, connection: string): void {
+    if (
+      this.thread(s.key) !== s ||
+      s.connectionId !== connection ||
+      s.sourceError
+    )
+      return;
+    this.applyChannelEvent(s.key, {
+      kind: "serviceUnavailable",
+      message: STRINGS.service.reconnect,
+    });
+  }
+
   async reconnect(
     key: string,
     interest?: Pick<OpenInput, "inquiryCurrent" | "inquirySignal">,

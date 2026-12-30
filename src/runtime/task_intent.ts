@@ -17,6 +17,7 @@ import {
 import { threads, type PromptBlock, type ThreadState } from "./sessions";
 import { ownsQueueContinuation, type QueueContinuation } from "./queue";
 import { SENDING_STRINGS } from "./sending_strings";
+import { STRINGS } from "./strings";
 import { PROMPT_ADMISSION } from "./prompt_admission_strings";
 
 export function newDraftIntent() {
@@ -333,7 +334,9 @@ export async function confirmManualTask(
       () => {},
     );
   const result = await invoke<
-    Preparation | { kind: "current"; authorization: string }
+    | Preparation
+    | { kind: "current"; authorization: string }
+    | { kind: "hold"; action: "reconnect" }
   >("compute_prepare", {
     input: { ...newDraftIntent(), cwd, blocks: localInput(blocks), manual },
   });
@@ -345,6 +348,10 @@ export async function confirmManualTask(
   ) {
     bindManualAuthority(blocks, result.authorization);
     return;
+  }
+  if (result.kind === "hold" && result.action === "reconnect") {
+    if (valid()) threads.requireServiceReconnect(thread, connectionId);
+    throw new Error(STRINGS.service.reconnect);
   }
   if (result.kind === "hold" && result.action === "limits")
     throw new ComputeHold("limits");

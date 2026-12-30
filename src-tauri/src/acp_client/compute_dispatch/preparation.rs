@@ -367,10 +367,11 @@ fn bound_target(
         return Err(CHANGED.into());
     }
     let service = actual.service.as_ref().ok_or(CHANGED)?;
+    super::check_service(store, service)?;
     let selected = super::selection(service, launch.binding.revision.clone(), &request.current)?;
     let row = store.get_agent(agent)?.ok_or(CHANGED)?;
     let permit = resources::connection(store, &row, &selected, folder)?;
-    launch.check(&permit)?;
+    launch.check(&permit).map_err(|_| super::RECONNECT)?;
     let path = selection::fixed_candidate(agent, &request.current, Some(&permit));
     selection::fixed(store, &input.blocks, folder, &input.id, path, Some(&permit))?;
     Ok(Selected {
@@ -432,6 +433,11 @@ fn prepare(
         let selected = match bound_target(store, manager, &folder, request, &input) {
             Ok(selected) => selected,
             Err(error) if error == super::LIMITS => return Ok(Response::Hold { action: "limits" }),
+            Err(error) if error == super::RECONNECT => {
+                return Ok(Response::Hold {
+                    action: "reconnect",
+                });
+            }
             Err(error) => return Err(error),
         };
         if selected.ask.is_none() {

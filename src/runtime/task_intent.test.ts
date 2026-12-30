@@ -475,6 +475,8 @@ it.each([
   "switch",
   "current",
   "another head",
+  "reconnect",
+  "late reconnect",
   "cancel",
 ])(
   "reviews only the original queued input when continuing after %s",
@@ -516,10 +518,14 @@ it.each([
       attachments: [],
     }));
     expect(threads.canContinueQueue(s)).toBe(true);
-    implementation.select = async () =>
-      action === "current"
+    const reconnect = action.endsWith("reconnect");
+    implementation.select = async () => {
+      if (action === "late reconnect") s.connectionId = "replacement";
+      if (reconnect) return { kind: "hold", action: "reconnect" };
+      return action === "current"
         ? { kind: "current", authorization: "fresh" }
         : { ...prepared, confirm: { ...permission, manual: true } };
+    };
     const ask = vi.fn(async (_request, signal, head, current) => {
       expect(head).toBe(original);
       expect(current()).toBe(true);
@@ -551,7 +557,18 @@ it.each([
       expect(s.queued).toHaveLength(1);
       expect(s.queuePaused).toBeTruthy();
     }
-    expect(ask).toHaveBeenCalledTimes(action === "current" ? 0 : 1);
+    if (reconnect) {
+      expect(Boolean(s.sourceError)).toBe(action === "reconnect");
+      expect(calls("session_open")).toHaveLength(1);
+      expect(s.queued[0]).toBe(original);
+      if (action === "reconnect") {
+        expect(s.openError).toContain("重新连接");
+        expect(threads.canContinueQueue(s)).toBe(false);
+      }
+    }
+    expect(ask).toHaveBeenCalledTimes(
+      action === "current" || reconnect ? 0 : 1,
+    );
     expect(calls("compute_prepare")).toHaveLength(1);
     expect(composerDrafts.read("session:" + s.key).text).toBe(independent);
   },

@@ -179,7 +179,7 @@ export const STRINGS = {
     unavailable: "配置不可用",
     loadFailed: "无法读取 API 配置",
     retry: "重试",
-    reconnect: "请检查 API 配置，再重新连接此对话",
+    reconnect: "请检查账号与服务，再重新连接此对话",
   },
   access: {
     authRequired:
