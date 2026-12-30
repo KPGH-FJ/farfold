@@ -281,7 +281,7 @@ export function applySessionEvent(
         live && owner && e.failedWorkCloseAvailable === true ? true : undefined,
     });
     if (live && effects?.owns() && owner && result === "background_unknown")
-      recordUnconfirmedHistoricalOutcome(s);
+      parkBackgroundWork(s);
     if (owner) {
       if (delivered) {
         // A known terminal reason confirms delivery before IPC settles.
@@ -373,6 +373,21 @@ export function applySessionEvent(
   } else if (updateEnvelope || e.update !== undefined) {
     const update = e.update as DisplayUpdate | null;
     if (
+      live &&
+      effects?.owns() &&
+      (s.running || s.submitting || s.uncertainPrompt) &&
+      ((e.sessionId !== undefined && e.sessionId !== s.nativeSessionId) ||
+        (activityConnectionId !== undefined &&
+          activityConnectionId !== s.connectionId) ||
+        earlierReply(s, update))
+    ) {
+      // A foreign update or a repeated earlier ID cannot produce a result,
+      // release queued input or complete the current notification.
+      pushRawSessionEvent(s, e);
+      effects.emit();
+      return;
+    }
+    if (
       [
         "config_option_update",
         "current_model_update",
@@ -424,7 +439,10 @@ export function applySessionEvent(
         if (
           s.promptAdmission?.phase === "offered" &&
           !s.promptAdmission.processing &&
-          (freshReplyText(s, update) ||
+          ((update?.sessionUpdate === "agent_message_chunk" &&
+            update.content?.type === "text" &&
+            typeof update.content.text === "string" &&
+            update.content.text.trim()) ||
             (call &&
               !previousTool &&
               update?.sessionUpdate === "tool_call" &&
@@ -467,26 +485,36 @@ interface DisplayUpdate {
   toolCallId?: unknown;
   content?: { type?: unknown; text?: unknown };
 }
-function freshReplyText(s: ThreadState, update: DisplayUpdate | null): boolean {
+function earlierReply(s: ThreadState, update: DisplayUpdate | null): boolean {
+  // ACP v1 permits an absent or null ID. Only an actual repeated
+  // identifier can tie a chunk back to the preceding round.
   if (
     update?.sessionUpdate !== "agent_message_chunk" ||
-    update.content?.type !== "text" ||
-    typeof update.content.text !== "string" ||
-    !update.content.text.trim()
+    update.messageId == null
   )
     return false;
   const id = update.messageId;
-  return (
-    id === undefined ||
-    (typeof id === "string" &&
-      !!id.trim() &&
-      !s.items.some(
-        (entry, i) =>
-          i < s.roundItemBase &&
-          entry.kind === "agent" &&
-          entry.messageId === id,
-      ))
+  if (typeof id !== "string" || !id.trim()) return true;
+  const tail = s.items.at(-1);
+  if (
+    s.items.length > s.roundItemBase &&
+    tail?.kind === "agent" &&
+    tail.messageId === id
+  )
+    return false;
+  return s.items.some(
+    (entry, i) =>
+      i < s.roundItemBase && entry.kind === "agent" && entry.messageId === id,
   );
+}
+
+/** A late launch is still part of the same conversation. Keep any following
+ * input parked, including an item already in local preparation, without
+ * cancelling an independent prompt that has actually been handed off. */
+function parkBackgroundWork(thread: ThreadState) {
+  recordUnconfirmedHistoricalOutcome(thread);
+  thread.historicalOutcomeRestored = "parked";
+  if (!thread.queuePaused) pauseQueue(thread, "stopped");
 }
 
 function receiveReportedToolOutcome(
@@ -523,23 +551,19 @@ function receiveReportedToolOutcome(
     item.call.resultUnconfirmed = background
       ? "background"
       : (item.call.resultUnconfirmed ?? true);
-    // The matching tool can report its background launch just after turnEnd.
-    // A replayed step has no live ending and cannot park a new round.
+    // A matching tool can report its background launch after the next
+    // prompt starts. Match the observed ending by tool item, never by time.
     if (
       live &&
       background &&
-      !thread.running &&
       thread.items.some(
-        (ended, i) =>
-          i >= thread.roundItemBase &&
+        (ended) =>
           ended.kind === "settled" &&
           ended.replyReceived !== undefined &&
           ended.artifactToolItemIds?.includes(item.id),
       )
-    ) {
-      recordUnconfirmedHistoricalOutcome(thread);
-      if (!thread.queuePaused) pauseQueue(thread, "stopped");
-    }
+    )
+      parkBackgroundWork(thread);
     return true;
   }
   if (

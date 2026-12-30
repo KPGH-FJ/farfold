@@ -405,7 +405,7 @@ it.each(["next-send", "connection-lost", "close", "tool-unconfirmed"])(
   },
 );
 
-function backgroundLaunch(f: ReturnType<typeof setup>) {
+function startCommand(f: ReturnType<typeof setup>) {
   f.event({
     update: {
       sessionUpdate: "tool_call",
@@ -414,6 +414,8 @@ function backgroundLaunch(f: ReturnType<typeof setup>) {
       status: "in_progress",
     },
   });
+}
+function reportBackground(f: ReturnType<typeof setup>) {
   f.event({
     update: {
       sessionUpdate: "tool_call_update",
@@ -430,6 +432,10 @@ function backgroundLaunch(f: ReturnType<typeof setup>) {
     background: true,
   });
 }
+function backgroundLaunch(f: ReturnType<typeof setup>) {
+  startCommand(f);
+  reportBackground(f);
+}
 it("does not notify success or advance pending work after a background launch receipt", async () => {
   const f = setup();
   await threads.send(f.s.key, [{ type: "text", text: "Request" }]);
@@ -441,6 +447,10 @@ it("does not notify success or advance pending work after a background launch re
   await tick();
   expect(f.s.queuePaused).toBe("stopped");
   expect(f.s.queued).toEqual([pending]);
+  expect.soft(threads.canContinueQueue(f.s)).toBe(false);
+  threads.acknowledgeHistoricalOutcome(f.s);
+  await threads.continueQueue(f.s.key);
+  expect.soft(f.s.queued).toEqual([pending]);
   expect(
     invoke.mock.calls.filter(([name]) => name === "session_prompt"),
   ).toHaveLength(1);
@@ -569,6 +579,135 @@ it("protects a late background result for the original ended round without treat
   expect(f.s.queuePaused).toBe("stopped");
   expect(f.s.queued).toEqual([]);
   expect(f.s.activeToolCallIds).toEqual([]);
+});
+
+it.each(["preparing", "offered"])(
+  "keeps an older background receipt when a new input is %s",
+  async (phase) => {
+    const f = setup();
+    const { key } = f.s;
+    await threads.send(key, [{ type: "text", text: "First" }]);
+    startCommand(f);
+    f.reply();
+    const pending = [{ type: "text" as const, text: "Next" }];
+    if (phase === "preparing") f.s.queued.push(pending);
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    if (phase === "offered") {
+      await threads.send(key, pending);
+      expect(f.s.running).toBe(true);
+    } else {
+      expect(f.s.submitting).toBe(true);
+    }
+    reportBackground(f);
+    await tick();
+    if (phase === "offered") {
+      expect(f.s.running).toBe(true);
+      f.reply();
+      f.event({ kind: "turnEnd", stopReason: "end_turn" });
+      await tick();
+      expect(f.s.items.filter((i) => i.kind === "settled")).toHaveLength(2);
+    }
+    expect.soft(f.s.running).toBe(false);
+    expect.soft(f.s.queued).toEqual(phase === "offered" ? [] : [pending]);
+    expect.soft(showUnknownOutcome(f.s)).toBe(true);
+    expect.soft(draftQueues.read(key)?.outcomeUnknown).toBe(true);
+    expect.soft(threads.canContinueQueue(f.s)).toBe(false);
+    await threads.continueQueue(key);
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+    ).toHaveLength(phase === "offered" ? 2 : 1);
+  },
+);
+
+it.each(["with-queue", "without-queue", "foreign", "fresh"])(
+  "does not attribute a prior Agent message ID to a later offer (%s)",
+  async (situation) => {
+    const f = setup();
+    const { key, nativeSessionId: sessionId } = f.s;
+    const first = {
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        messageId: "prior",
+        content: { type: "text", text: "Previous answer" },
+      },
+    };
+    await threads.send(key, [{ type: "text", text: "First" }]);
+    f.event(first);
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    const before = f.submissions().length;
+    await threads.send(key, [{ type: "text", text: "Second" }]);
+    const pending = [{ type: "text" as const, text: "Later" }];
+    if (situation === "with-queue") f.s.queued.push(pending);
+    const stale =
+      situation === "foreign"
+        ? {
+            ...first,
+            sessionId: "foreign",
+            update: { ...first.update, messageId: "new" },
+          }
+        : first;
+    f.event(stale);
+    expect(promptProgress(f.s)).toBe(STRINGS.compute.confirming);
+    if (situation === "fresh") {
+      for (const text of ["New ", "answer"])
+        f.event({
+          sessionId,
+          update: {
+            ...first.update,
+            messageId: "current",
+            content: { type: "text", text },
+          },
+        });
+      expect(promptProgress(f.s)).toBe(STRINGS.compute.processing);
+    }
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    const current = f.s.items.filter((i) => i.kind === "settled").at(-1);
+    expect
+      .soft(current)
+      .toMatchObject({ replyReceived: situation === "fresh" });
+    expect
+      .soft(f.s.items.filter((i) => i.kind === "agent").map((i) => i.text))
+      .toEqual(
+        situation === "fresh"
+          ? ["Previous answer", "New answer"]
+          : ["Previous answer"],
+      );
+    expect
+      .soft(
+        f.s.items.some((item) => item.kind === "raw" && item.update === stale),
+      )
+      .toBe(true);
+    if (situation !== "fresh") {
+      expect.soft(f.s.queuePaused).toBe("no_result");
+      expect.soft(f.submissions().length).toBe(before);
+    }
+    if (situation === "with-queue") expect.soft(f.s.queued).toEqual([pending]);
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+    ).toHaveLength(2);
+  },
+);
+
+it("keeps v1 optional message IDs usable on the live channel", async () => {
+  const f = setup();
+  await threads.send(f.s.key, [{ type: "text", text: "Reply" }]);
+  f.event({
+    sessionId: f.s.nativeSessionId,
+    update: {
+      sessionUpdate: "agent_message_chunk",
+      messageId: null,
+      content: { type: "text", text: "New content" },
+    },
+  });
+  expect(promptProgress(f.s)).toBe(STRINGS.compute.processing);
+  f.event({ kind: "turnEnd", stopReason: "end_turn" });
+  expect(f.s.items.at(-1)).toMatchObject({
+    kind: "settled",
+    replyReceived: true,
+  });
 });
 
 it("persists only uncertainty after a background launch, then opens the original ID without replaying input", async () => {
