@@ -21,7 +21,7 @@ Farfold 用 [React 19](../package.json) 实现共用工作台。[Tauri 入口](.
 
 ### 算力与路由的接入边界
 
-下图是[工作台](specs/infra-journeys.md#ac-workbench-01)的目标架构。上文是现有链路。[资源与分发](specs/compute-resources.md)、[自动选择](specs/compute-routing.md)尚未整体实现。编号是职责，02 的两个阶段共用一条路径定义。实线是操作和输入，虚线是已经核实的反馈。
+上文是现有链路，下图是[工作台](specs/infra-journeys.md#ac-workbench-01)的目标设计。[资源与分发](specs/compute-resources.md)和[自动选择](specs/compute-routing.md)尚未整体实现。五个编号表示职责，02A 与 02B 使用同一条路径定义。实线表示操作和输入，虚线只传可核事实。
 
 ```mermaid
 flowchart TB
@@ -31,7 +31,7 @@ flowchart TB
     Thread["工作对话 · 对话库"]
     Output["文件 · 网页 · 成果"]
   end
-  subgraph Local["本机资源与决策"]
+  subgraph Local["本机 Rust · 资源与决策"]
     Resource["01 资源、权限与额度"]
     Paths["02A 兼容路径"]
     Evidence["03 组合能力与证据"]
@@ -43,7 +43,7 @@ flowchart TB
     Events["05 执行与反馈"]
   end
   Setup --> Resource --> Paths --> Select
-  Setup --> Paths
+  Paths -->|双向查询| Setup
   Evidence --> Select
   Draft -->|自动首次发送| Select
   Draft -->|手选| Bind
@@ -58,26 +58,80 @@ flowchart TB
   Events -.->|可核交付| Evidence
 ```
 
+#### 任务与执行接口
+
+**选择放在本机 Rust 进程，工作台保留交互。** 如果由 React 汇总准备状态并选路，执行端还须重建同一套资格判断，账号、等待或权限变化时两处很难一致。改由 Rust 对同一快照决策并在执行时重读事实。代价是自动新稿要等选定后再建连。手选保留安全的预开，分别量测冷启动、热连接与[各段等待](specs/compute-routing.md#ac-route-06)。沿用已有会话、审批和事件链。
+
+工作台只交一次用户动作。下列是目标调用示意，名称可随现有代码调整。每行是一种独立操作。调用返回这次提交的处置与原工作引用，后续状态走原事件通道。
+
+```ts
+workbench.submit(draft, manual(selection));
+workbench.submit(draft, automatic());
+workbench.submit(draft, continueIn(thread));
+```
+
+示意中的 `workbench` 属于前端 runtime。组件只管原稿、模式、继续对象和处置结果。runtime 负责衔接[打开会话](../src/runtime/sessions.ts)、[发送队列](../src/runtime/session_prompt_dispatch.ts)与本机 IPC。组件不维护路由候选集、额度占用或连接生命周期。以下为 Rust 内部的逻辑类型与签名，不新增同名网络接口或存储表。
+
+```text
+FixedTarget = Manual(ExplicitSelection) | Continue(ThreadRef)
+Target      = FixedTarget | Automatic(UnboundDraft)
+TaskIntent  = (intentId, attempt, draftRef, textRev, materialRev, workspace, target)
+Path        = (instance, modelAndSettings, resourceRef, accessRef)
+Snapshot    = (paths, scopedFacts, policy, quotaWindows, revisions, validity, requestState)
+Plan        = (intentId, attempt, pathRef, inputRevisions, requiredRevisions, costBounds)
+Binding     = (actualPath, confirmedSource, workspace, nativeSession, confirmedSettings)
+Decision    = EXISTING_FLOW(FixedTarget) | HOLD(action) | CHECK_ORIGINAL(intentId) | PREPARE(Plan)
+Selected    = FixedTarget | Plan
+
+interpret(intent, localInput, snapshot) -> Task
+decide(intent, task, snapshot) -> Decision
+prepare(intent, selected: Selected, task) -> PreparedTarget | Hold | CheckOriginal
+```
+
+- `localInput` 是本次原稿的只读视图。Rust 先校验版本，区分指令与材料。`interpret` 解析一次，`Task` 保留[目标、必要能力、偏好与限制](specs/compute-routing.md#ac-route-02)及明确点名。手选和续做也核硬限制，无需为自由提问强行分类。专用入口沿其既有授权。
+- `decide` 只读，快照含本意图已有的请求状态。四种结果都不启动、不取钥、不占额、不提交。计划引用原输入、路径和依赖的策略、能力、连接、额度等修订。无关资源改名不作废整批计划。旧快照不能证明此刻仍可用。
+- `selected` 只取明确手选、唯一计划或原会话绑定之一。`prepare` 在接入层内按同一份任务限制核实目标与最新许可。除用户明确为本次动作补齐的许可外，范围只可收紧。只有 Rust 能构造短时有效的 `PreparedTarget`，它只对应这次意图、尝试和实际连接。前端的引用、按钮可用或计划都不能授予提交权。暂停只返回当前必需操作，不向界面返回排名、比较或落选原因。
+- `Binding` 是从原会话索引、已确认设置和当前官方连接还原的事实。计划只指向预期目标。先绑定实际来源和原生会话，再沿该工作跟踪每次请求。不同目标不共用会话，不以最新默认值补原来源。
+
 #### 输入、输出与所有者
 
-| 何时                              | 输入与处理                                                                                                                                                                                   | 交给下一步的结果                                                                                                 |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| 01 接入、编辑、撤权或收到可靠用量 | 沿[设置](../src/runtime/setup_storage.ts)、原厂登录及[服务身份](../src-tauri/src/credentials.rs)读取授权范围。资源、接法、额度和策略见[对象定义](specs/compute-resources.md#ac-compute-01)。 | 权益引用及各自修订。托管秘密留在系统凭据库。                                                                     |
-| 02A 程序、服务或能力变化          | 合并官方适配范围、[设备就绪状态](../src/runtime/agent_readiness.ts)和有效证据。按受影响实例与接法更新。                                                                                      | 可供手选的路径及条件、可供自动判断的已核子集。无批量预连。                                                       |
-| 03 版本变化或任务结果核实         | 按[能力范围](specs/compute-routing.md#ac-route-02)关联随包事实、实时状态和同条件证据。                                                                                                       | 可用、不可用或未知。仅让依赖变化的事实失效。                                                                     |
-| 04 未绑定自动稿首次发送           | 本地纯函数读同一时点的路径、事实、限制和材料描述。只计算一次组合与实际来源。                                                                                                                 | [原流程、暂停、核原请求或待复核计划](specs/compute-routing.md#ac-route-03)。不打开连接、不索取密钥、不联系模型。 |
-| 02B 已选定或需恢复                | Rust 用本地权威状态核目标、范围和共享额度。新建或复用一条符合条件的官方连接。续做只核原绑定。                                                                                                | 确认的实际目标与原请求的占用，或未发状态和可用动作。                                                             |
-| 05 每次出队、执行和结束           | 核对原意图和当前条件，沿原队列、事件泵与投影处理回执、工具、审批和停止。                                                                                                                     | 接纳、结束、交回成果和可核费用分别归原工作。未确认的结果不得写成成功。                                           |
+| 责任与建议位置                         | 持有与提供的事实                                                                                                                                            | 边界                                                                                                                            |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| React 工作台与 `runtime/task_intent`   | 原稿、材料引用、显式选择及本次意图。沿用[草稿保护](../src/runtime/drafts.ts)和[手选默认](../src/runtime/setup_storage.ts)。                                 | 交互不写资源许可或推断终态。共享选择类型归 runtime，组件只消费。                                                                |
+| 01 本机 `compute/resources` 与 `quota` | 按[权益、接法和策略](specs/compute-resources.md#ac-compute-01)读写允许的非秘密设置，管理共享窗口与在途占用。                                                | 专用操作校验目标与修订。通用设置写入不能授予使用权。密钥留在[凭据模块](../src-tauri/src/credentials.rs)和系统凭据库。           |
+| 02A、03 `compute/paths`                | 从[适配声明](../src-tauri/src/acp_client/service_config.rs)、当前设备事实和同条件证据派生兼容关系与只读快照。资源看程序、程序看资源、路由取候选共用此来源。 | [准备状态](../src/runtime/agent_readiness.ts)仅供交互。可配置、可手选、允许自动和已实际使用分别判断。不得为刷新而预连所有程序。 |
+| 04 `compute/routing`                   | 任务解析、资格判断与[两级选择](specs/compute-routing.md#ac-route-03)。只消费领域值。                                                                        | 不导入 UI、Tauri、数据库、厂商协议或凭据。无可比证据时跳过相应排序，硬条件未知不通过。                                          |
+| 02B、05 现有 `acp_client`              | 复用接入、会话、队列、进程和事件泵。原连接确认生效目标，调用同一份资源规则完成最终复核。                                                                    | 专属配置和协议只在接入层解释。归属、接纳、交付和结算各按原证。                                                                  |
+
+以上为模块责任，可合并小文件。只在触及相关逻辑时从已有大文件提取能独立判断的行为，旧调用点同步改用同一实现。不复制 21 家兼容表，不建转发空层。公共文件的写入者见[分工](../plans/active/alpha-integration.md#四个角色)。
+
+**现有接口如何过渡。** [OpenInput](../src/runtime/session_open_input.ts) 和 `session_open` 目前都需要 Agent。自动稿先保存在原草稿体系，不填虚构的 Agent 或会话 ID。在用户点发送后、构造 `OpenInput` 前，runtime 通过一次本机调用交给 Rust 判定。无目标就留在原稿。只有确定目标才返回打开所需的非秘密字段及本次引用。Rust 在打开、入队与提交时核引用对应的目标、材料、权限和修订。调用者改写字段、漏传引用或重放已失效引用均不能取得原计划的权限。意图的短时状态随现有准备和请求释放，不把计划写入历史。
+
+- [当前打开逻辑](../src/runtime/sessions.ts)会合并同目标请求，`draftScope` 还参与准备模式和等待撤销判断。普通自动首发保持普通会话语义。合并未绑定的新稿时只允许同一意图的同一次尝试共享打开结果，不能只看程序和目录，不能借用准备模式改变取消语义。
+- 手选预开和已有连接可能早于本次意图。打开不授予发信许可。发送时同样核本次任务与实际连接，手选不得借用自动选择的许可。专用入口只走原约定。即使绕过组件直接调用 IPC，接入层仍核相应限制。
 
 #### 一次发送如何跨过界面与执行边界
 
 1. **保留草稿。** 现有[新稿](../src/components/EmptyState.tsx)会为已选 Agent 预开 `threads.open`，[输入框](../src/components/Composer.tsx)按当前模型限制图片。手选在已确认程序和工作位置时保留此能力，未选工作位置不预开。自动稿在预开前分流，允许先收集文件、图片和工作位置，先做本地安全与格式检查。材料所需能力随发送意图一起判断。切模式使旧准备结果失效，预开的手选会话不自动转接。已经绑定的专用入口或会话沿原流程。
-2. **固定意图。** 每次明确发送关联一份意图引用、原稿修订、附件及内容版本、规范工作位置、模式与显式选择。重入沿同一引用。决策用一个只读快照，覆盖路径及模型设置、授权、计费、额度、能力与规则版本。计划只带意图引用、选中路径引用、所依赖的修订和必要费用边界。正文沿原发送流程，计划不复制正文。暂停只返回所需操作。
-3. **先核再开。** 在 `session_open` 及[服务连接](../src-tauri/src/acp_client/service_connection.rs)的 `session_open_route`、`connect_selected_route` 核对原目标。前端传入的计划不能授权。Rust 重读生效配置，在原发送保护下核范围和占用，再按选中接法取凭据、建连、确认服务与模型。若接法在建连时就会外发材料或触发执行，必须把相应检查提前到该动作之前。无法隔离则不开放自动使用。
-4. **出队再核。** [前端队首](../src/runtime/session_prompt_dispatch.ts)核草稿归属和材料变化。经 [`session_prompt`](../src-tauri/src/acp_client/session_commands.rs) 到[实际写出前](../src-tauri/src/acp_client/pump/prompt.rs)，在现有 `with_current_service_connection` 等保护旁核相关修订、实际身份、额度占用与取消状态。等待、恢复或异步检查后不得凭旧快照写出。最后一次核对与交给唯一提交者之间不留可并发改选的空档。写出可能发生后只查原请求，不能用新计划重发。
-5. **按真实归属回传。** 官方回执关联原连接、原生会话和请求，经[既有投影](../src/runtime/session_projection.ts)更新原对话。用户文件留在工作位置。原始正文、工具和历史归外部 Agent。Farfold 索引保留原来源和确认设置，重开先核该绑定。新稿默认值变化不改历史。
+2. **固定意图。** 明确发送时生成 `intentId`，在任何等待前固定原稿、材料版本、规范位置与模式。同一提交重入沿用原意图，不按内容相同去重。排队后另写的新稿独立。修改本次待发或撤销则使旧准备失效。仅在[允许重算](specs/compute-routing.md#ac-route-04)时用同一意图递增尝试号，拒绝迟到的旧尝试。意图与计划不复制正文。沿[原队列保存](../src/runtime/session_prompt_dispatch.ts)保护在途输入，重启不自动重放。
+3. **先核再开。** 在 [session_open](../src-tauri/src/acp_client/session_commands.rs) 沿 [session_open_route](../src-tauri/src/acp_client/service_connection.rs) 解析手选或原来源，自动首发只接受唯一选中的路径。Rust 按[分发约束](specs/compute-resources.md#ac-compute-04)重读生效配置、授权、费用与工作位置，统一核占用后才为该目标取钥、通过 `connect_selected_route` 装配并回读实际账号、服务、模型与工具。准备本身可能外发或触发执行的，核对前移到该动作之前，不能隔离则禁用该自动路径。历史加载也可能有副作用。
+4. **出队再核。** [前端队首](../src/runtime/session_prompt_dispatch.ts)核原稿和材料归属。普通请求经 `session_prompt`、[准入等待](../src-tauri/src/acp_client/active_prompt.rs)和[原会话](../src-tauri/src/acp_client/session.rs)进入[实际提交点](../src-tauri/src/acp_client/pump/prompt.rs)。最后一次异步等待后，复核意图、尝试、材料、目录、连接、权限、模型、额度与取消。指定 API 保留 `with_current_service_connection`，沿用原设置等接法同样核适用限制。撤权、取消和取得唯一提交权必须有确定先后，核对与[提交权交接](../src-tauri/src/acp_client/process_prompt_escrow.rs)之间不可插入改选。沿用现有锁顺序，短临界区不做 I/O 等待，不在持有[设置读取锁](../src-tauri/src/meta_store/settings.rs)时重入存储。专用接口守原许可，不能改经普通入口绕过。
+5. **只回原工作。** 意图和尝试关联原连接、原生会话及请求。普通路径沿用 `promptToken`、本地回执和官方请求归属，专用路径使用原有对应凭据。迟到事件只进原[投影](../src/runtime/session_projection.ts)。接纳后追问和重启续做先核原绑定，显式改模型按[已确认设置](specs/conversation-continuity.md#ac-continuity-01)处理。文件归工作位置，原始正文、历史和工具归外部 Agent。
 
-快照、决策、中间比较与本次占用优先在本机内存中处理。恢复沿[已有存储](#持久化归属)和发送保护，无法证明旧占用已解除时按[额度未知](specs/compute-resources.md#ac-compute-03)处理。禁止凭进程重启推断未扣费。首版不建独立调度服务、模型网关、云端能力库、请求账本或第二套执行循环。第三方接法不确定时沿[有界探索](maintenance/spec-and-execution.md#选择研发路径)只核当前缺口。
+#### 提交与结果的判据
+
+普通路径以 `permit.commit_prompt` 成功为提交权交接点。取消或撤权先完成则旧尝试不得交接。交接在先时，即使尚未观察到协议写出，也不能宣称撤回成功或另发。交接本身不证明已写出。确实未交接的失败、明确拒绝和交接后结果未知分别处理。其他接法按各自实际不可撤回点和回执判断。
+
+| 事实             | 可以依据什么                                                                                                                                                     | 不可推断                                                                         |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| 选中、准备、排队 | 唯一计划、连接回读、队列回执各证本步                                                                                                                             | 不能据此显示已执行                                                               |
+| 本机交给 SDK     | 普通路径的 [`DispatchResult::Offered`](../src-tauri/src/acp_client/session.rs) 成功可使 `session_prompt` 返回 `accepted`。沿用其队列交接语义，界面先显示正在确认 | 单凭该值不能认定外部接纳、付费或完成                                             |
+| 外部接纳与终态   | [原请求的官方响应或可归属更新](specs/request-control.md#发送与停止的观察时点)分别证明接纳和执行结果。明确拒绝单列                                                | 可能已提交又失联时保持未知，只查安全的原回执，禁止重发、改派或以停止推断外部完成 |
+| 交付与结算       | 对照目标核实际产物、版本和内容。按原权益、窗口及可信用量单独核结算                                                                                               | 结束不能代证交付，释放并发名额不能代证退款。两者可分别未知                       |
+
+快照、计划、中间比较与本次占用优先留在本机内存。恢复沿[已有存储](#持久化归属)与原发送保护，无法核销的占用按[额度未知](specs/compute-resources.md#ac-compute-03)处理。首版不建独立调度服务、模型网关、云端能力库、绑定表、请求账本或第二套执行循环。第三方行为存疑时只对当前缺口做[有界探索](maintenance/spec-and-execution.md#选择研发路径)。
+
+**恢复后先验证的约束。** 同一已选来源能否在首发、重连和续做时核实实际付款方？在现有队列与 IPC 间能否让两个同目标新稿各自取消，且只有原意图能提交？先用手选与受控回执验证这两点，再接入自动。来源不明就保留限制。若现有存储不能安全恢复，不自动扩表，先报告具体缺口与用户影响。
 
 ### 复杂度控制
 

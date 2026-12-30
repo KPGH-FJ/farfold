@@ -101,25 +101,30 @@ p* ∈ argmin[p∈W(c*)] rank_P(p)
 只在唯一组合的剩余 W 中确定来源。`rank_P` 在 W 内依次看仍适用的任务级来源偏好、本次明确的整项费用或耗时要求（同第 4 级的可比条件）、一般来源顺序。只有一组时仍按此顺序决定，不能因跳过组间比较而漏掉任务预设。复核费用、预留和数据去向。单路径可直接准备。未列出的获准来源同列末位，无顺序就同级。仍并列、需要新许可或失去胜出依据时暂停。绝不按目录、返回顺序或随机数决定。费用优先若已作为本次硬限制，必须在 F 阶段满足。
 
 ```text
-choose(req, snapshot, policy)
-  if duplicate(req, snapshot)               return CHECK_ORIGINAL
-  if not automaticUnboundNew(req)           return EXISTING_FLOW(req)
-  T = parseLocal(req, snapshot, policy)
-  if explicitExecutorOrModel(T)             return EXISTING_FLOW(req,T)
-  if unresolvedRequired(T)                  return HOLD(requiredAction)
-  F = {p in snapshot.paths | eligible(p,T,snapshot,policy) == YES}
-  if empty(F)                               return HOLD(requiredAction)
+T = interpret(intent, localInput, snapshot)
+decide(intent, T, snapshot)
+  if alreadyInFlightOrSentOrUnknown(intent,snapshot) return CHECK_ORIGINAL(intent.intentId)
+  if staleInput(intent,T) or conflictingTarget(intent,T) or unresolvedLimits(T)
+    return HOLD(requiredAction)
+  if fixedTargetOrExplicit(intent,T)
+    if missingTargetDetails(intent,T)               return HOLD(manualChoice)
+    return EXISTING_FLOW(resolveFixedTarget(intent,T))
+  if not automaticUnboundNew(intent) or unresolvedRequired(T)
+    return HOLD(requiredAction)
+  P = snapshot.policy
+  F = {p in snapshot.paths | eligible(p,T,snapshot,P) == YES}
+  if empty(F)                                       return HOLD(requiredAction)
   E, W = groupEquivalent(F,T)
   for rule in sixRulesInOrder
-    if size(E) == 1                         break
-    if comparable(rule,E,W,T)               E,W = keepBestWithEvidence(rule,E,W,T)
-  if size(E) != 1                           return HOLD(manualChoice)
-  sources = bestAllowedSources(W[only(E)],T,policy)
-  if size(sources) != 1                     return HOLD(sourceChoice)
-  return PREPARE(req.intentId, only(sources).id, snapshot.id, req.materialRev, checks)
+    if size(E) == 1                                 break
+    if comparable(rule,E,W,T)                       E,W = keepBestWithEvidence(rule,E,W,T)
+  if size(E) != 1                                   return HOLD(manualChoice)
+  sources = bestAllowedSources(W[only(E)],T,P)
+  if size(sources) != 1                             return HOLD(sourceChoice)
+  return PREPARE(planFor(intent,T,only(sources),snapshot))
 ```
 
-四种返回值均为零提交。`EXISTING_FLOW` 只跳过自动选择。手选、明确点名和原会话续做同样提取本次硬限制，按[分发规格](compute-resources.md#ac-compute-04)复核实际目标、权限、费用和数据去向，条件不符时停在原目标。凡是要求用户手选却未确定目标的情况，保持未发，不进入准备、等待接纳或结果未知。`checks` 引用本次须复核的权限、目标和额度版本。`HOLD` 只给下一步动作。受控验证可在内存比对输入、F、E、W、返回类型与目标。正式产品不为此保存指令、逐候选比较或诊断正文。
+和[调用接口](../architecture.md#任务与执行接口)一致，四种返回值均为零提交。`EXISTING_FLOW` 只跳过自动选择。明确点名不能更改已绑定的会话。手选和续做沿[分发规格](compute-resources.md#ac-compute-04)复核本次硬限制、实际目标、权限、费用和数据去向。`planFor` 记录本次必须复核的引用、修订与费用边界。准备时还要排除决策后同一意图已被接走的情况。`HOLD` 只给下一步动作，保持未发。受控验证可在内存比对输入、F、E、W、返回类型与目标。正式产品不为此保存指令、逐候选比较或诊断正文。
 
 **验收。** 打乱列表，同快照结果不变。两组分别保留模板、备注，无序时两者进入下一级，交换明确偏好顺序应改变选中项。部分有评测、费用不可比、默认已撤权均不能错误决胜。若 A 同一模型的 X、Y 两来源分别耗 2、8 元，另一组合 B 耗 5 元，用户要求整项便宜且同条件可比，第 4 级只能留下 A 的 X。即使一般来源顺序是 Y 优先也不能改用 Y。若一开始只有 A 一组、X/Y 都合格且无明确来源次序或其他可决胜的来源策略，则停下让用户选。
 
@@ -129,18 +134,18 @@ choose(req, snapshot, policy)
 
 原要求编号：`NEW-33`、`NEW-32`、`NEW-24`。
 
-**决策只允许准备。** [新稿预开前分流](../architecture.md#算力与路由的接入边界)，固定意图、材料、工作位置和策略版本。准备与出队均遵守[同一分发规则](compute-resources.md#ac-compute-04)。实际写出前可撤回。准备不提交正文。按意图和尝试号隔离过期回调，沿原连接、原生会话、`promptToken` 和尝试号归属事件，迟到结果只更新原工作。
+**决策只允许准备。** [新稿预开前分流](../architecture.md#算力与路由的接入边界)，固定意图、材料、工作位置和策略版本。准备与出队均遵守[同一分发规则](compute-resources.md#ac-compute-04)。准备不提交正文。撤回以本机交接结果为准。按意图和尝试号隔离过期回调，沿原连接、原生会话、`promptToken` 和尝试号归属事件，迟到结果只更新原工作。
 
-| 实际状态                           | 允许动作与停止条件                                                                                                                                 |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 已点发送，尚未写出                 | 重复点击沿同一意图。撤销、编辑材料、换号、权限或费用范围变化使旧决定失效。等待新的用户操作。                                                       |
-| 尚未提交，仅可刷新的事实过期       | 只有自动新稿、证明前次不可能再提交、原意图与授权仍有效时，允许本地刷新重算一次。沿用意图号，递增尝试号。目标、数据去向或费用变化，或再次不符即停。 |
-| 确认拒绝或未接纳                   | 给出原稿与适用处理动作。已发生真实提交就不自动重试。按实际消耗处理占用。                                                                           |
-| 已写出待确认、断开、超时或结果未知 | 保留原请求、占用和用户材料。只用已证实无副作用的接口查原回执。若加载历史、预览或重开可能触发工作继续执行，保留未知，不能以查证为由重开。           |
-| 已接纳或部分执行                   | 固定原组合，审批和停止只回原请求。取消不重启，已产生的文件和费用可能保留。                                                                         |
-| 结束                               | 分别核实交付、用量和续做条件。不能从结束事件推断已交付或已结算。                                                                                   |
+| 实际状态                     | 允许动作与停止条件                                                                                                                                             |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 已点发送，尚未交出提交权     | 重复点击沿同一意图。撤销、编辑材料、换号、权限或费用范围变化使旧决定失效。等待新的用户操作。                                                                   |
+| 尚未提交，仅可刷新的事实过期 | 只有自动新稿、证明前次不可能再提交、原意图与授权仍有效时，允许本地刷新重算一次。沿用意图号，递增尝试号。目标、数据去向或费用变化，或再次不符即停。             |
+| 确认拒绝或未接纳             | 给出原稿与适用处理动作。已发生真实提交就不自动重试。按实际消耗处理占用。                                                                                       |
+| 已交接待确认、交接或结果未知 | 保留原请求、占用和用户材料。断线或超时不等于未发。只用已证实无副作用的接口查原回执。若加载历史、预览或重开可能触发工作继续执行，保留未知，不能以查证为由重开。 |
+| 已接纳或部分执行             | 固定原组合，审批和停止只回原请求。取消不重启，已产生的文件和费用可能保留。                                                                                     |
+| 结束                         | 分别核实交付、用量和续做条件。不能从结束事件推断已交付或已结算。                                                                                               |
 
-同一意图至多一个提交者。运行期错误不改派、不自动补发，不承诺跨服务恰好执行一次。误发、越权或重复写入时暂停受影响路径，保护证据与原工作。
+同一意图至多一个提交者。准备或等待期间可撤回。撤回成功须确认提交权未交出且旧尝试已失效。交接在先时，只能沿原请求核结果或申请停止。依据[提交与结果的判据](../architecture.md#提交与结果的判据)区分本机已交接、外部接纳、交付和结算。运行期错误不改派、不自动补发，不承诺跨服务恰好执行一次。误发、越权或重复写入时暂停受影响路径，保护证据与原工作。
 
 **验收。** 受控替身核准备、取钥、提交与未选端收到的内容。双击、改附件、换服务地址、撤权、同名异源回读、迟到和写后断线分别验。原决定作废不得写出，成功一次提交，结果未知零新增。特殊接法沿[真实 Agent 限制](../../AGENTS.md#真实-agent-与指定例外)，不向真实服务制造事故。
 

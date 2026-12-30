@@ -4,7 +4,7 @@
 
 开工、恢复、换项和交付前从[已核主线入口](docs/maintenance/task-context.md#跨树入口)运行 `node "$entry/scripts/read-agent-task.mjs" --flow brief --live`。按[会话协作](docs/maintenance/task-context.md#会话协作)查原编号、实际差异和已有处置。获准的新工作在自己的树用 `--flow enter --live` 登记，已有工作先查原主责。按需自动接替协调，不让用户指定主 Agent。离线、旧入口、归属不明或未关联项只查证，不据此派工。
 
-**产品开发暂停。** 本轮仅补齐[产品设计](docs/README.md#行为规格)和离线交互样例，完成后独立只读冷接手。禁止据旧计划、历史许可、PR、到期提示或查询结果启动产品开发、实测、安装、派单或发包。等负责人明确恢复相应范围，再在[活动计划](plans/agent-access.md#当前可做)同步获准项，按[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)推进。
+**产品开发暂停。** 本轮仅补齐[架构接口](docs/architecture.md#任务与执行接口)、[分工和依赖](plans/active/alpha-integration.md#当前执行位置)、[验收范围](docs/development-delivery.md#按模块补验)的文档并独立只读冷接手。禁止据旧计划、历史许可、PR、到期提示或查询结果启动产品开发、实测、安装、派单或发包。等负责人明确恢复相应范围，再在[活动计划](plans/agent-access.md#当前可做)同步获准项，按[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)推进。
 
 ## 按问题查原件
 
