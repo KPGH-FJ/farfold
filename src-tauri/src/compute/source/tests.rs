@@ -267,6 +267,7 @@ fn known_limits_survive_reopening_for_new_and_previously_manual_choices() {
                     paid: Rule::Allow,
                     external: Rule::Allow,
                     priority: None,
+                    combination_priority: None,
                 }),
             )
             .unwrap();
@@ -507,6 +508,7 @@ fn revoked_or_changed_policy_rejects_late_refresh_and_cannot_regrant() {
             paid: Rule::Deny,
             external: Rule::Deny,
             priority: None,
+            combination_priority: None,
         }),
     )
     .unwrap();

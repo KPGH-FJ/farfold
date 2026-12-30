@@ -484,7 +484,9 @@ export function ComputeSettings({
                               <p>
                                 {S.autoPaid} · {S.rules[path.paid]}　
                                 {S.external} · {S.rules[path.external]}　
-                                {S.priority} · {path.priority ?? S.noPriority}
+                                {S.priority} · {path.priority ?? S.noPriority}　
+                                {S.combinationPriority} ·{" "}
+                                {path.combinationPriority ?? S.noPriority}
                               </p>
                             )}
                             {path.access === "manual" && (

@@ -288,6 +288,7 @@ fn preferences(w: &mut Vec<Witness<'_>>, task: &Task, rules: &[Preference], sour
             .iter()
             .filter(|r| {
                 (!sources_only || r.source.is_some())
+                    && r.path_ref.as_ref().is_none_or(|id| id == &p.path_ref)
                     && r.kind.is_none_or(|kind| task.kinds.contains(&kind))
                     && r.instance_id == p.instance_id
                     && r.model == p.model
@@ -412,8 +413,9 @@ fn sources(w: &mut Vec<Witness<'_>>, task: &Task, policy: &Policy) {
     best(w, |p| {
         policy
             .source_order
-            .iter()
-            .position(|source| source == &p.path.source)
-            .unwrap_or(usize::MAX)
+            .get(&p.path.path_ref)
+            .copied()
+            .map(u32::from)
+            .unwrap_or(u32::MAX)
     });
 }

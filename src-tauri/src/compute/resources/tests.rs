@@ -95,17 +95,33 @@ impl Fixture {
             paid,
             external,
             priority: Some(1),
+            combination_priority: None,
         }))
     }
 
     pub(crate) fn rank(&self, agent: &str, service: &str, rank: u16) {
+        self.order(agent, service, None, Some(rank))
+    }
+
+    pub(crate) fn source_order(&self, agent: &str, service: &str, rank: u16) {
+        self.order(agent, service, Some(rank), None)
+    }
+
+    fn order(
+        &self,
+        agent: &str,
+        service: &str,
+        priority: Option<u16>,
+        combination_priority: Option<u16>,
+    ) {
         self.apply(Change::Access(AccessInput {
             revision: self.all().revision,
             path_id: self.get(agent, service).path_id,
             access: Access::Automatic,
             paid: Rule::Allow,
             external: Rule::Allow,
-            priority: Some(rank),
+            priority,
+            combination_priority,
         }))
         .unwrap();
     }

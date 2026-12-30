@@ -76,6 +76,9 @@ pub(super) struct Grant {
     pub paid: Rule,
     pub external: Rule,
     pub priority: Option<u16>,
+    // Older grants exposed only "source order". They never select an execution combination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combination_priority: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,6 +103,7 @@ pub(super) struct Effective {
     pub paid: Rule,
     pub external: Rule,
     pub priority: Option<u16>,
+    pub combination_priority: Option<u16>,
     pub paused: bool,
     pub revision: String,
 }
@@ -113,6 +117,7 @@ pub(crate) struct AccessInput {
     pub paid: Rule,
     pub external: Rule,
     pub priority: Option<u16>,
+    pub combination_priority: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -173,6 +178,8 @@ impl Policy {
             || policy.grants.values().any(|grant| {
                 grant.revision > policy.serial
                     || grant.priority == Some(0)
+                    || grant.combination_priority == Some(0)
+                    || (grant.combination_priority.is_some() && grant.access != Access::Automatic)
                     || grant.access == Access::Unconfirmed
             })
             || policy
@@ -275,8 +282,12 @@ impl Policy {
         service_revision: String,
         source: Option<String>,
     ) -> Result<(), String> {
-        if input.access == Access::Unconfirmed || input.priority == Some(0) {
-            return Err("请选择使用范围和有效的来源顺序。".into());
+        if input.access == Access::Unconfirmed
+            || input.priority == Some(0)
+            || input.combination_priority == Some(0)
+            || (input.combination_priority.is_some() && input.access != Access::Automatic)
+        {
+            return Err("请选择使用范围并检查组合与来源顺序。".into());
         }
         let revision = self.bump()?;
         self.grants.insert(
@@ -290,6 +301,7 @@ impl Policy {
                 paid: input.paid,
                 external: input.external,
                 priority: input.priority,
+                combination_priority: input.combination_priority,
             },
         );
         Ok(())
@@ -419,6 +431,7 @@ impl Policy {
             paid: grant.map_or(Rule::Deny, |grant| grant.paid),
             external: grant.map_or(Rule::Ask, |grant| grant.external),
             priority: grant.and_then(|grant| grant.priority),
+            combination_priority: grant.and_then(|grant| grant.combination_priority),
             paused: pause.is_some_and(|pause| pause.enabled),
             revision: digest(&(grant, pause, automatic.then_some(&self.automatic))),
         }

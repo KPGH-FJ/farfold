@@ -21,6 +21,7 @@ export interface ComputePath {
   paid: ComputeRule;
   external: ComputeRule;
   priority: number | null;
+  combinationPriority?: number | null;
   paused: boolean;
   sourceVerified: boolean;
   verification?: { provider: string } | null;
@@ -49,7 +50,9 @@ export interface ComputeSnapshot {
 
 type Expected = { revision: string };
 export type ComputeAccessInput = Expected &
-  Pick<ComputePath, "pathId" | "access" | "paid" | "external" | "priority">;
+  Pick<ComputePath, "pathId" | "access" | "paid" | "external" | "priority"> & {
+    combinationPriority: number | null;
+  };
 
 const changed = "compute-resources-changed";
 export function subscribeComputeChanges(refresh: () => void): () => void {

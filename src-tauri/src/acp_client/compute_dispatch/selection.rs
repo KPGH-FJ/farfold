@@ -161,7 +161,14 @@ fn candidates(paths: &paths::Snapshot, cwd: &str) -> routing::Snapshot {
     for item in &paths.paths {
         let path = candidate(item, cwd);
         if let Some(rank) = item.priority {
+            snapshot
+                .policy
+                .source_order
+                .insert(item.path_id.clone(), rank);
+        }
+        if let Some(rank) = item.combination_priority {
             snapshot.policy.defaults.push(routing::Preference {
+                path_ref: Some(item.path_id.clone()),
                 kind: None,
                 instance_id: item.instance_id.clone(),
                 model: item.model.clone(),

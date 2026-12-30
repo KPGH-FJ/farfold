@@ -199,7 +199,9 @@ export function AutomaticScopeDialog({
                       {rules ? S.rules[rules.external] : S.unknown}
                     </span>
                     <span>
-                      {S.priority} · {path.priority ?? S.noPriority}
+                      {S.priority} · {path.priority ?? S.noPriority}　
+                      {S.combinationPriority} ·{" "}
+                      {path.combinationPriority ?? S.noPriority}
                     </span>
                     {rules?.paid === "allow" && <span>{S.automaticCost}</span>}
                     {path.paused ? (

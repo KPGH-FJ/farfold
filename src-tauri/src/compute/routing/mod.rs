@@ -319,6 +319,9 @@ pub struct Candidate {
 /// order. A source-specific preference cannot be met by another source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preference {
+    /// A default saved on a grant is limited to that path. Distinct service
+    /// configurations can share the same payer, entitlement and model.
+    pub path_ref: Option<String>,
     pub kind: Option<TaskKind>,
     pub instance_id: String,
     pub model: String,
@@ -334,7 +337,9 @@ pub struct Policy {
     pub allow_wait: bool,
     pub presets: Vec<Preference>,
     pub defaults: Vec<Preference>,
-    pub source_order: Vec<String>,
+    /// Per authorized path, compared only within a single equivalent group.
+    /// Unlisted sources share last place. Equal values remain a tie.
+    pub source_order: BTreeMap<String, u16>,
     pub compare_evaluations: bool,
     pub recent_window: Option<String>,
     pub metrics: Metrics,

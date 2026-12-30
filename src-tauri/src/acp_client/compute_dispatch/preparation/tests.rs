@@ -123,6 +123,58 @@ fn handoff(f: &Fixture, launch: &Launch, permit: &Permit, offered: &mut Vec<Stri
 }
 
 #[tokio::test]
+async fn source_order_alone_never_selects_a_different_execution_combination() {
+    let f = Fixture::new();
+    let m = manager(&f);
+    observed(&f, A, "X", 2);
+    observed(&f, B, "X", 1);
+    f.enable(true);
+    for (first, second) in [(1, 2), (2, 1), (1, 1)] {
+        f.source_order(A, "X", first);
+        f.source_order(B, "X", second);
+        let id = format!("source-only-{first}-{second}");
+        assert!(
+            matches!(prepare_one(&f, &m, &id), Response::Hold { .. }),
+            "{id}"
+        );
+        assert!(m.preparations.current(&id, &owner(&m, &id)).is_err());
+    }
+    f.source_order(A, "X", 1);
+    f.rank(B, "X", 2);
+    let selected = get(&f, &m, "explicit-combination");
+    assert_eq!(selected.agent, B);
+    assert!(selected.cancel());
+    f.rank(A, "X", 2);
+    assert!(matches!(
+        prepare_one(&f, &m, "still-tied"),
+        Response::Hold { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_saved_combination_default_does_not_follow_the_payer_to_another_service() {
+    let f = Fixture::new();
+    let m = manager(&f);
+    observed(&f, A, "X", 1);
+    observed(&f, B, "X", 2);
+    // Same account and entitlement but a separate wire format and grant.
+    let mut other = f.fact(A, "Y");
+    other.billing_project = f.fact(A, "X").billing_project;
+    other.settings = digest(&current());
+    resources::observe(&f.store, other).unwrap();
+    f.rank(A, "Y", 3);
+    let permit = f.permit(A, "Y", false, "manual").unwrap();
+    resources::text_outcome(&f.store, &permit, resources::now().unwrap(), true);
+    f.enable(true);
+    let first = get(&f, &m, "original-service");
+    assert_eq!((&*first.agent, &*first.service.id), (A, "X"));
+    assert!(first.cancel());
+    f.grant(A, "X", Access::Revoked);
+    let next = get(&f, &m, "remaining-grants");
+    assert_eq!((&*next.agent, &*next.service.id), (B, "X"));
+}
+
+#[tokio::test]
 async fn selection_through_the_real_catalog_fixes_one_target_and_one_offer() {
     let f = Fixture::new();
     let m = manager(&f);

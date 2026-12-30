@@ -63,6 +63,7 @@ fn path(agent: &str, source: &str) -> Candidate {
 
 fn preference(p: &Candidate, rank: u16, source: bool) -> Preference {
     Preference {
+        path_ref: None,
         kind: Some(TaskKind::Spreadsheet),
         instance_id: p.instance_id.clone(),
         model: p.model.clone(),
@@ -83,7 +84,7 @@ fn snapshot() -> Snapshot {
             automatic: true,
             revision: "p1".into(),
             defaults: vec![default],
-            source_order: vec!["X".into(), "Y".into()],
+            source_order: BTreeMap::from([("AX".into(), 1), ("BX".into(), 1), ("AY".into(), 2)]),
             ..Policy::default()
         },
         request: RequestState::Fresh,
@@ -172,15 +173,34 @@ fn group_witnesses_are_real_paths_and_policy_never_grants_access() {
 }
 
 #[test]
+fn equal_source_ranks_hold_and_last_explicit_rank_precedes_missing() {
+    let mut s = snapshot();
+    s.policy.defaults.clear();
+    s.policy.source_order = BTreeMap::from([
+        ("BX".into(), 1),
+        ("AX".into(), u16::MAX),
+        ("AY".into(), u16::MAX),
+    ]);
+    assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
+    s.paths.pop();
+    for _ in 0..2 {
+        assert_eq!(sheet(&s, ""), Hold(Action::SourceChoice));
+        s.paths.reverse();
+    }
+    s.policy.source_order.remove("AX");
+    assert_eq!(sheet(&s, ""), plan(&s, "AY"));
+}
+
+#[test]
 fn one_group_requires_an_exact_source_and_absent_equivalence_never_collapses_groups() {
     let mut s = snapshot();
     s.paths.pop();
     s.policy.source_order.clear();
     assert_eq!(sheet(&s, ""), Hold(Action::SourceChoice));
-    s.policy.source_order.push("unused".into());
+    s.policy.source_order.insert("unused".into(), 1);
     assert_eq!(sheet(&s, ""), Hold(Action::SourceChoice));
     s.paths[0].equivalence = None;
-    s.policy.source_order.push("Y".into());
+    s.policy.source_order.insert("AY".into(), 1);
     assert_eq!(sheet(&s, ""), Hold(Action::ManualChoice));
     s.paths[0].equivalence = Some("same-methods".into());
     s.paths[0].methods[0].capabilities.push(UseTemplate);
@@ -208,7 +228,7 @@ fn only_mutually_compatible_methods_count_and_conflicting_facts_are_withdrawn() 
 #[test]
 fn least_total_cost_keeps_only_the_winning_source_even_with_opposite_general_order() {
     let mut s = snapshot();
-    s.policy.source_order.reverse();
+    s.policy.source_order = BTreeMap::from([("AY".into(), 1), ("AX".into(), 2), ("BX".into(), 2)]);
     s.policy.defaults.clear();
     for (p, amount) in s.paths.iter_mut().zip([200, 800, 500]) {
         p.cost = Some(evidence(p, money(amount)));
@@ -452,7 +472,7 @@ fn waiting_preserves_only_the_same_winner_of_the_current_competition() {
     assert_eq!(decide(&i, &task, &s), plan(&s, "AX"));
     let waiting = |s: &Snapshot| task.still_selected(s, "AX", "AX-1", None);
     s.policy.revision = "p2".into();
-    s.policy.source_order.push("unrelated".into());
+    s.policy.source_order.insert("unrelated".into(), 1);
     assert!(waiting(&s));
     assert_eq!(decide(&i, &task, &s), Hold(Action::ReviewDraft));
     s.policy.defaults[1].rank = 2;
@@ -467,7 +487,7 @@ fn waiting_preserves_only_the_same_winner_of_the_current_competition() {
     s.paths.pop();
     s.policy.source_order.clear();
     assert!(!waiting(&s)); // same agent, no winning source
-    s.policy.source_order.push("Y".into());
+    s.policy.source_order.insert("AY".into(), 1);
     assert!(!waiting(&s));
     s.paths.truncate(1);
     assert!(waiting(&s));

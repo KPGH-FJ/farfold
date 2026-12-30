@@ -214,6 +214,7 @@ impl Live {
                         candidate.revision,
                         candidate.ask,
                         candidate.access.priority,
+                        candidate.access.combination_priority,
                     ))
             })
             .collect::<Vec<_>>();

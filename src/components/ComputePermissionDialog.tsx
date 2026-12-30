@@ -36,6 +36,10 @@ type Change =
 
 export type ComputeChange = Change & { revision: string };
 
+function validOrder(value: string) {
+  return !value || (/^[1-9]\d{0,4}$/.test(value) && Number(value) <= 65535);
+}
+
 function Rule({
   label,
   rule,
@@ -109,9 +113,9 @@ export function ComputePermissionDialog({
     limits?.external ?? previous?.external ?? "deny",
   );
   const [order, setOrder] = useState(String(previous?.priority ?? ""));
-  const priority = order ? Number(order) : null;
-  const validOrder =
-    !order || (/^[1-9]\d{0,4}$/.test(order) && Number(order) <= 65535);
+  const [combination, setCombination] = useState(
+    String(previous?.combinationPriority ?? ""),
+  );
   const title =
     change.kind === "global"
       ? S.globalLimits
@@ -153,7 +157,7 @@ export function ComputePermissionDialog({
       (!grant?.service ||
         safeDestination(grant.service) === S.unknown ||
         !grant.agent ||
-        (automatic && !validOrder) ||
+        (automatic && (!validOrder(order) || !validOrder(combination))) ||
         (automatic && !sourceKnown)));
   async function checked(
     action: Promise<ComputeSnapshot>,
@@ -235,7 +239,9 @@ export function ComputePermissionDialog({
         access: revoke ? "revoked" : automatic ? "automatic" : "manual",
         paid: revoke || !automatic ? "deny" : paid,
         external: revoke ? "deny" : external,
-        priority: revoke || !automatic ? null : priority,
+        priority: !revoke && automatic && order ? Number(order) : null,
+        combinationPriority:
+          !revoke && automatic && combination ? Number(combination) : null,
       } as const;
       return checked(setComputeAccess(input), (result) => {
         const matches = result.paths.filter(
@@ -253,6 +259,7 @@ export function ComputePermissionDialog({
           updated.paid === input.paid &&
           updated.external === input.external &&
           updated.priority === input.priority &&
+          (updated.combinationPriority ?? null) === input.combinationPriority &&
           (input.access !== "automatic" ||
             (updated.sourceVerified === true &&
               updated.source === change.path.source))
@@ -364,18 +371,34 @@ export function ComputePermissionDialog({
               />
             )}
             {automatic && (
-              <label>
-                {S.priority}
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={order}
-                  placeholder={S.noPriority}
-                  aria-invalid={!validOrder}
-                  onChange={(event) => setOrder(event.currentTarget.value)}
-                />
-                <small>{S.priorityHint}</small>
-              </label>
+              <>
+                {(
+                  [
+                    [S.priority, S.priorityHint, order, setOrder],
+                    [
+                      S.combinationPriority,
+                      S.combinationHint,
+                      combination,
+                      setCombination,
+                    ],
+                  ] as const
+                ).map(([label, hint, value, update]) => (
+                  <label key={label}>
+                    {label}
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      aria-label={label}
+                      value={value}
+                      placeholder={S.noPriority}
+                      aria-invalid={!validOrder(value)}
+                      onChange={(event) => update(event.currentTarget.value)}
+                    />
+                    <small>{hint}</small>
+                  </label>
+                ))}
+                <small>{S.orderRange}</small>
+              </>
             )}
             {!limits && external !== "allow" && <p>{S.restricted}</p>}
             {automatic && paid === "allow" && <p>{S.automaticCost}</p>}

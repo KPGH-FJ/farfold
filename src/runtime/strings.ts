@@ -101,7 +101,11 @@ export const STRINGS = {
     external: "向外部发送材料",
     rules: { deny: "禁止", ask: "先询问", allow: "允许" },
     priority: "来源顺序",
-    priorityHint: "可留空。数字越小，越优先使用。可填 1 至 65535。",
+    priorityHint: "仅在选定的组合有多个等效来源时使用。",
+    combinationPriority: "组合顺序",
+    combinationHint:
+      "多个组合并列时，优先使用你指定的 Agent、模型和服务。没有明确选择时会暂停。",
+    orderRange: "两项可分别留空。填 1 至 65535，数字越小越优先。",
     noPriority: "未设置",
     inherit: "沿用所有任务、上级文件夹和服务的限制",
     grant: "确认授权",

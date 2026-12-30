@@ -530,6 +530,7 @@ it("keeps the original draft until manual access is granted and chosen separatel
           paid: "deny",
           external: "allow",
           priority: null,
+          combinationPriority: null,
         },
       },
     ],

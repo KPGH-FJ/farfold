@@ -189,10 +189,19 @@ it("requires a separate choice for payments and external data and saves one path
   expect(options(auto, S.autoPaid).props.value).toBe("deny");
   choose(options(auto, S.autoPaid), "ask");
   choose(options(auto, S.external), "allow");
-  const order = auto.find((node) => node.type === "input")!;
-  choose(order, "65536");
+  const orders = auto.filter((node) => node.type === "input");
+  expect(orders).toHaveLength(2);
+  const order = orders.find((node) => node.props["aria-label"] === S.priority);
+  const combination = orders.find(
+    (node) => node.props["aria-label"] === S.combinationPriority,
+  );
+  expect(combination?.props.value).toBe("");
+  choose(combination!, "0");
   expect(button(permission(), S.grant).props.disabled).toBe(true);
-  choose(order, "2");
+  choose(combination!, "5");
+  choose(order!, "65536");
+  expect(button(permission(), S.grant).props.disabled).toBe(true);
+  choose(order!, "2");
   const save = button(permission(), S.grant);
   click(save);
   click(save);
@@ -208,10 +217,22 @@ it("requires a separate choice for payments and external data and saves one path
           external: "allow",
           paid: "ask",
           priority: 2,
+          combinationPriority: 5,
         },
       },
     ],
   ]);
+});
+it("keeps previous source order independent from the opt-in combination default", async () => {
+  data.paths[0].access = "automatic";
+  data.paths[0].priority = 11;
+  await load();
+  const form = visit(S.accessTitle);
+  const value = (label: string) =>
+    form.find((node) => node.props["aria-label"] === label)?.props.value;
+  expect(value(S.priority)).toBe("11");
+  expect(value(S.combinationPriority)).toBe("");
+  expect(changes()).toEqual([]);
 });
 it("rejects stale confirmation both before and after the refreshed settings render", async () => {
   await load();
@@ -245,6 +266,7 @@ it.each(["manual", "automatic"] as const)(
             external: "deny",
             paid: "deny",
             priority: null,
+            combinationPriority: null,
           },
         },
       ],

@@ -33,6 +33,7 @@ export function sameComputePath(item: ComputePath, path: ComputePath) {
     item.external === path.external &&
     item.paid === path.paid &&
     item.priority === path.priority &&
+    (item.combinationPriority ?? null) === (path.combinationPriority ?? null) &&
     item.paused === path.paused &&
     item.available === path.available
   );
